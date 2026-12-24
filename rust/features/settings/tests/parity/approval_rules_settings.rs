@@ -149,6 +149,37 @@ fn rows_land_in_their_group_with_who_they_answer_for_and_the_mac_s_grants_read_a
     assert!(remove.info.path.starts_with(&format!("{}/", mac.info.path)));
 }
 
+/// rust-only: workspace Ask and Block rows say they also answer in its worktrees, while Allow stays scoped to the workspace
+#[test]
+fn workspace_ask_and_block_rows_say_they_also_answer_in_its_worktrees_while_allow_stays_scoped_to_the_workspace() {
+    let mut host = base_host();
+    let row = |id: &str, group| ApprovalRuleRow {
+        row_ref: ApprovalRuleRowRef::Rule { id: id.into() },
+        group,
+        title: id.into(),
+        kind: "Tool".into(),
+        scope: ApprovalRuleRowScope { kind: "workspace".into(), label: Some("Aiden".into()) },
+        legacy: false,
+        decisions: vec![ApprovalRuleDecision::Allow, ApprovalRuleDecision::Ask, ApprovalRuleDecision::Block],
+        hand_off: None,
+        created_at: None,
+    };
+    host.approval_rules_rows = Some(vec![
+        row("run_command", ApprovalRuleRowGroup::Allow),
+        row("read_file", ApprovalRuleRowGroup::Ask),
+        row("write_file", ApprovalRuleRowGroup::Block),
+    ]);
+    let h = mount_rules(host);
+    for (group, scope) in [
+        ("Always allow", "Tool · Only in Aiden"),
+        ("Always ask", "Tool · In Aiden and its worktrees"),
+        ("Blocked", "Tool · In Aiden and its worktrees"),
+    ] {
+        let node = h.by_key(group_key(group)).expect(group);
+        assert!(text_under(&h, &node).contains(scope), "{group}: {}", text_under(&h, &node));
+    }
+}
+
 /// ts: on Linux the grants are allowed on this computer, and their hint leaves out Computer Use
 #[test]
 fn on_linux_the_grants_are_allowed_on_this_computer_and_their_hint_leaves_out_computer_use() {
@@ -198,8 +229,14 @@ fn the_segmented_control_and_remove_report_the_row_they_belong_to() {
 fn in_never_ask_only_block_rules_apply_the_page_says_so_and_the_other_rows_read_as_dimmed() {
     let mut host = base_host();
     host.set_stored(aiden_json::Value::from(json!({ "approvalMode": "never" })).as_object().unwrap().clone());
-    let h = mount_rules(host);
+    let mut h = mount_rules(host);
     assert!(crate::has_text(&h, "In Never ask, only Block rules apply"));
+
+    // #1134: in Never ask, Blocked stays open while Always allow / Always ask fold as inert disclosures.
+    assert!(h.by_role("group", "bank.example").is_some(), "Blocked stays open in Never ask");
+    assert!(h.click(group_key("Always allow")));
+    assert!(h.click(group_key("Always ask")));
+    h.settle();
 
     let opacity_of = |title: &str| -> f32 {
         let node = h.by_role("group", title).unwrap_or_else(|| panic!("missing group {title}"));
@@ -262,21 +299,32 @@ fn loading_and_a_failed_read_offer_no_rule_actions_try_again_reads_again() {
 #[test]
 fn the_trust_links_open_their_pages_and_the_locked_note_is_always_there() {
     let mut host = base_host();
+    host.capabilities.bots = Some(true);
     host.approval_rules_rows = Some(Vec::new());
     let mut h = mount_rules(host);
 
+    // #1134/#1140: Also decides what runs folds behind a disclosure and includes Bot messaging (M8).
+    assert!(h.click("approval-rules-trust-links"));
+    h.settle();
     let open_hooks = h.by_role("button", "Open Hooks").expect("Open Hooks");
     assert!(h.click(open_hooks.key()));
     h.settle();
     let open_devices = h.by_role("button", "Open Paired devices").expect("Open Paired devices");
     assert!(h.click(open_devices.key()));
     h.settle();
-    assert_eq!(h.state().approval_rules_calls, vec!["open hooks", "open remoteAccess"]);
+    let open_bots = h.by_role("button", "Open Bot messaging").expect("Open Bot messaging");
+    assert!(h.click(open_bots.key()));
+    h.settle();
+    assert_eq!(h.state().approval_rules_calls, vec!["open hooks", "open remoteAccess", "open bots"]);
     assert!(crate::has_text(
         &h,
         "Passwords and two-factor codes always come to you, in every mode. Purchases and money do too, except in Never ask"
     ));
-    let allow = h.by_key(group_key("Always allow")).expect("Always allow");
+
+    // When zero rules exist, Rules sits behind a closed fold with an Add rule header action.
+    assert!(h.click("approval-rules-empty-fold"));
+    h.settle();
+    let allow = h.by_key(&format!("{}-empty", group_key("Always allow"))).expect("Always allow");
     assert!(text_under(&h, &allow).contains("Choose Always on a card"));
 }
 

@@ -27,8 +27,7 @@ use aiden_remote_proto::bot::{
     parse_bot_summary, parse_host_feed_bot, parse_spending_summary,
 };
 use aiden_remote_proto::contract_fixture::{ContractFixture, parse_aiden_remote_contract_fixture};
-use aiden_remote_proto::dto::ServerHost;
-use aiden_remote_proto::dto::StreamInputQueue;
+use aiden_remote_proto::dto::{ServerHost, StreamInputQueue};
 use aiden_remote_proto::fork::parse_device_capabilities_update_request;
 use aiden_remote_proto::host_feed_fixture::{HOST_FEED_EVENT_TYPES, RUN_STATES};
 use aiden_remote_proto::limits::{
@@ -976,7 +975,7 @@ fn revision_56_plans_decode_strictly_preserve_absent_versus_null_and_exclude_pri
     assert_eq!(section.respond_request, text(source, "respond.request.decision"));
     assert_eq!(&aiden_json::to_value(&section.expired).unwrap(), at(source, "expired"));
     assert_eq!(BOT_PLANS_CONTRACT_REVISION, 56);
-    assert_eq!(CONTRACT_REVISION, 73);
+    assert_eq!(CONTRACT_REVISION, 76);
     assert_eq!(text(&section.pending, "status"), "pending");
     assert_eq!(text(&section.active, "steps.0.status"), "done");
     for change in [
@@ -1149,7 +1148,7 @@ fn revision_57_allowed_fixture_is_strict_and_exposes_only_bounded_public_list_an
     }
     assert_eq!(&aiden_json::to_value(&section.denied).unwrap(), at(source, "denied"));
     assert_eq!(BOT_ALLOWED_CONTRACT_REVISION, 57);
-    assert_eq!(CONTRACT_REVISION, 73);
+    assert_eq!(CONTRACT_REVISION, 76);
     let all: Vec<&Value> =
         list(&section.first_page, "entries").iter().chain(list(&section.next_page, "entries")).collect();
     assert_eq!(all.len(), 53);
@@ -1270,7 +1269,7 @@ fn revision_66_host_feed_bot_rows_carry_a_one_line_preview_and_refuse_anything_e
 #[test]
 fn revision_67_session_pages_and_queued_withdraw_receipts_decode_strictly_and_match_the_open_api_contract() {
     assert_eq!(BOT_SESSION_PAGES_CONTRACT_REVISION, 67);
-    assert_eq!(CONTRACT_REVISION, 73);
+    assert_eq!(CONTRACT_REVISION, 76);
     let raw = contract();
     let entries = list(&raw, "botSession.entries")[..2].to_vec();
     let page = json!({
@@ -1308,7 +1307,7 @@ fn revision_67_session_pages_and_queued_withdraw_receipts_decode_strictly_and_ma
 #[test]
 fn revision_68_bot_summaries_carry_needs_you_only_as_true_and_the_opt_in_is_negotiable() {
     assert_eq!(BOT_NEEDS_YOU_CONTRACT_REVISION, 68);
-    assert_eq!(CONTRACT_REVISION, 73);
+    assert_eq!(CONTRACT_REVISION, 76);
     assert!(negotiable("bot:needs-you"));
     let raw = contract();
     let bot = at(&raw, "botList.bots.0");
@@ -1491,6 +1490,9 @@ fn openapi_freezes_every_planned_route_under_authenticated_aiden_v1_semantics() 
         "/server",
         "/device/identity",
         "/device/capabilities",
+        "/device/push",
+        "/device/push/test",
+        "/device/push/live-activities/{runId}",
         "/workspaces",
         "/workspaces/{workspaceId}",
         "/workspace-browser/roots",
@@ -1613,7 +1615,9 @@ fn openapi_freezes_every_planned_route_under_authenticated_aiden_v1_semantics() 
         "/chats/{chatId}/read-aloud/stop",
         "/chats/{chatId}/read-aloud/audio/{jobId}/{segment}/{offset}",
         "/host/events",
+        "/inbox/events",
         "/chats/{chatId}/messages",
+        "/chats/{chatId}/runs/current/prompt",
         "/chats/{chatId}/runs/current/events",
         "/runs/{runId}/events",
         "/runs/{runId}/cancel",
@@ -1624,6 +1628,7 @@ fn openapi_freezes_every_planned_route_under_authenticated_aiden_v1_semantics() 
         "/pairing/requests/{requestId}/reveal",
         "/pairing/requests/{requestId}",
         "/chats/{chatId}/controls/{panelId}",
+        "/chats/{chatId}/proposals/{proposalId}",
         "/bots/{botId}/session/images/{entryId}",
         "/chats/{chatId}/recordings/{recordingId}",
         "/bots/{botId}/open-work",
@@ -1676,12 +1681,7 @@ fn openapi_freezes_every_planned_route_under_authenticated_aiden_v1_semantics() 
     let security_schemes = at(&document, "components.securitySchemes");
     assert_eq!(
         at(security_schemes, "protocolVersion"),
-        &json!({
-            "type": "apiKey",
-            "in": "header",
-            "name": "Aiden-Protocol-Version",
-            "description": "Must be exactly 1.",
-        })
+        &json!({ "type": "apiKey", "in": "header", "name": "Aiden-Protocol-Version", "description": "Must be exactly 1." })
     );
     let schemas = at(&document, "components.schemas");
     let pairing_request_properties = at(schemas, "PairingExchangeRequest.properties");
@@ -2543,25 +2543,10 @@ fn revision_60_marks_only_user_messages_aiden_live_sent_by_voice_and_clients_dro
         .insert("voiceMessageIds", json!(["message_fixture_voice_user", "message_fixture_voice_assistant"]));
     refuses(parse_aiden_remote_contract_fixture(&wrong), "marks different messages");
     let mut older = raw.clone();
-    for key in [
-        "continueInNewChat",
-        "streamRecovery",
-        "agentSlider",
-        "phoneDirection",
-        "liveVoice",
-        "agentWorktrees",
-        "agentBackground",
-        "agentControl",
-        "agentQuestions",
-        "agentAcceptance",
-        "agentCustom",
-        "agentUsage",
-        "agentWatchdog",
-        "agentWorkflows",
-        "agentWorkflowResume",
-    ] {
+    for key in ["continueInNewChat", "streamRecovery", "agentSlider", "phoneDirection", "liveVoice"] {
         older.as_object_mut().unwrap().remove(key);
     }
+    crate::remove_sections_since_73(&mut older);
     older.as_object_mut().unwrap().insert("contractRevision", 59.into());
     at_mut(&mut older, "hostHealth").as_object_mut().unwrap().insert("contractRevision", 59.into());
     refuses(parse_aiden_remote_contract_fixture(&older), "revision 60");
@@ -2680,22 +2665,10 @@ fn revision_71_adds_host_bot_recency_and_memory_text_keep_awake_spend_by_bot_and
     older.as_object_mut().unwrap().insert("contractRevision", (revision - 1).into());
     at_mut(&mut older, "hostHealth").as_object_mut().unwrap().insert("contractRevision", (revision - 1).into());
     refuses(parse_aiden_remote_contract_fixture(&older), "require contract revision 71");
-    for key in [
-        "phoneDirection",
-        "liveVoice",
-        "agentWorktrees",
-        "agentBackground",
-        "agentControl",
-        "agentQuestions",
-        "agentAcceptance",
-        "agentCustom",
-        "agentUsage",
-        "agentWatchdog",
-        "agentWorkflows",
-        "agentWorkflowResume",
-    ] {
+    for key in ["phoneDirection", "liveVoice"] {
         older.as_object_mut().unwrap().remove(key);
     }
+    crate::remove_sections_since_73(&mut older);
     at_mut(&mut older, "server").as_object_mut().unwrap().remove("host");
     assert!(parse_aiden_remote_contract_fixture(&older).unwrap().sections.phone_direction.is_none());
 
@@ -2736,7 +2709,7 @@ fn revision_71_adds_host_bot_recency_and_memory_text_keep_awake_spend_by_bot_and
 fn revision_72_carries_live_voice_for_phones_behind_the_negotiable_live_voice_opt_in() {
     let raw = contract();
     assert_eq!(LIVE_VOICE_CONTRACT_REVISION, 72);
-    assert_eq!(CONTRACT_REVISION, 73);
+    assert_eq!(CONTRACT_REVISION, 76);
     assert!(negotiable("live:voice"));
     assert_eq!(
         parse_device_capabilities_update_request(&json!({ "accepts": ["live:voice"] })).unwrap(),

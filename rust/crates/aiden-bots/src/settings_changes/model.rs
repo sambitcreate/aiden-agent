@@ -70,7 +70,7 @@ impl BotSettingsField {
 
 /// `BOT_SETTINGS_PERSON_ONLY`: settings only the person changes, named so the tool can say why it
 /// refuses them.
-const PERSON_ONLY: [&str; 28] = [
+const PERSON_ONLY: [&str; 27] = [
     "access",
     "accessMode",
     "tools",
@@ -94,7 +94,6 @@ const PERSON_ONLY: [&str; 28] = [
     "hooks",
     "spending",
     "spendingLimit",
-    "telegram",
     "routines",
     "delete",
     "pause",

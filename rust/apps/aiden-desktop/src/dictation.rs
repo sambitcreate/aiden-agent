@@ -53,7 +53,7 @@ use aiden_voice::history_store::{
     parse_dictation_capture,
 };
 use aiden_voice::history_store::{DictationHistoryRetryDeps, RetryVoice, retry_dictation_history};
-use aiden_voice::paste::{PasteDeliveryResult, PasteDeps, PasteTransactionError, paste_transcript};
+use aiden_voice::paste::{self, PasteDeliveryResult};
 use aiden_voice::preferences::{DictationActivationMode, resolve_dictation_activation_mode};
 use aiden_voice::transcription::{CloudTranscriptionInput, GEMINI_INTERACTIONS_ENDPOINT, OPENAI_DEFAULT_BASE_URL};
 use aiden_voice::vocabulary::parse_dictation_vocabulary;
@@ -682,7 +682,7 @@ struct MacPasteDeps<'a> {
 }
 
 #[cfg(target_os = "macos")]
-impl PasteDeps for MacPasteDeps<'_> {
+impl paste::PasteDeps for MacPasteDeps<'_> {
     fn write_clipboard(&mut self, text: &str) {
         self.clipboard.push(text.to_owned());
     }
@@ -697,7 +697,7 @@ impl PasteDeps for MacPasteDeps<'_> {
     fn is_secure_input_active(&mut self) -> Result<bool, String> {
         aiden_voice::paste::detect_mac_secure_input(aiden_voice::paste::run_jxa)
     }
-    fn paste_with_preserved_clipboard(&mut self, text: &str) -> Result<bool, PasteTransactionError> {
+    fn paste_with_preserved_clipboard(&mut self, text: &str) -> Result<bool, paste::PasteTransactionError> {
         aiden_voice::paste::run_atomic_mac_paste(text, |script, args| {
             let out =
                 std::process::Command::new("/usr/bin/osascript").arg("-e").arg(script).args(args).output().map_err(
@@ -739,7 +739,7 @@ impl DictationPaster for SystemPaster {
     }
     #[cfg(target_os = "macos")]
     fn deliver(&mut self, text: &str, clipboard: &mut Vec<String>) -> PasteDeliveryResult {
-        paste_transcript(text, &mut MacPasteDeps { clipboard })
+        paste::paste_transcript(text, &mut MacPasteDeps { clipboard })
     }
     #[cfg(target_os = "linux")]
     fn deliver_with_settings(
@@ -762,8 +762,8 @@ impl DictationPaster for SystemPaster {
         // `deliverTranscript` does without accessibility paste.
         clipboard.push(text.to_owned());
         PasteDeliveryResult {
-            outcome: aiden_voice::paste::PasteOutcome::Copied,
-            reason: Some(aiden_voice::paste::DictationCopiedReason::PasteUnavailable),
+            outcome: paste::PasteOutcome::Copied,
+            reason: Some(paste::DictationCopiedReason::PasteUnavailable),
             message: Some("Copied — automatic paste is not available on this system.".to_owned()),
         }
     }

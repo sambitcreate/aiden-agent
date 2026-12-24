@@ -930,7 +930,7 @@ async fn a_refused_link_call_gives_back_only_its_own_place_so_valid_calls_never_
 /// `AidenRemoteSimulatorRelay(() => host)`: which audiences have a host, which share, and the
 /// phone host's recorded calls.
 #[derive(Default)]
-struct Simulators {
+pub(crate) struct Simulators {
     /// No audience has a host (`() => null`).
     absent: bool,
     sharing_desktop: bool,
@@ -942,7 +942,7 @@ struct Simulators {
 
 impl Simulators {
     /// `simulatorHost(sharing)` for both audiences.
-    fn desktop(sharing: bool) -> Arc<Self> {
+    pub(crate) fn desktop(sharing: bool) -> Arc<Self> {
         Arc::new(Self { sharing_desktop: sharing, sharing_phone: sharing, ..Self::default() })
     }
 

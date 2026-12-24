@@ -235,11 +235,13 @@ fn modal_stage<H: QuickChatHost + ModelsHost + ApprovalsHost>(host: &H, p: &Pal,
         );
     }
 
-    // Footer stack: approval card, queued indicator, docked composer
+    // Footer stack: priority-ordered detached `BannerStack` (status queued banner -> attention
+    // approval card), then the floating composer.
+    use aiden_ui::components::banner_stack::{
+        BannerGroup, BannerSlot, BannerStack, BannerSurface, BannerTone, ComposerBanner,
+    };
     let mut footer = col().key("quick-chat-footer").w_full().gap(8.0).px(12.0).pb(12.0).pt(8.0);
-    if host.approvals().pending.is_some() {
-        footer = footer.child(aiden_feature_approvals::view_with(host, p, t));
-    }
+    let mut stack = BannerStack::new("quick-chat-banner-stack").layout(BannerSurface::Detached).reduced_motion(reduced);
     if !st.queued_messages.is_empty() {
         let count_label = if st.queued_messages.len() == 1 {
             "1 follow-up queued".to_owned()
@@ -252,19 +254,23 @@ fn modal_stage<H: QuickChatHost + ModelsHost + ApprovalsHost>(host: &H, p: &Pal,
             .reduced(reduced)
             .on_press(|s: &mut H, _| s.qc_state_mut().queued_messages.clear())
             .build(p, t);
-        footer = footer.child(
-            row()
-                .key("quick-chat-queued-banner")
-                .w_full()
-                .items_center()
-                .justify_between()
-                .radius(RADII.control)
-                .fill(p.well)
-                .px(12.0)
-                .py(6.0)
-                .child(text(count_label).font(t.small).color(p.text2))
-                .child(clear_btn),
-        );
+        stack = stack.slot(BannerSlot::banner(
+            BannerGroup::Status,
+            ComposerBanner::new("quick-chat-queued-banner")
+                .tone(BannerTone::Neutral)
+                .body(text(count_label).font(t.small).color(p.text2))
+                .actions(clear_btn),
+        ));
+    }
+    if host.approvals().pending.is_some() {
+        stack = stack.slot(BannerSlot::custom(
+            "quick-chat-approval",
+            BannerGroup::Attention,
+            aiden_feature_approvals::view_with(host, p, t),
+        ));
+    }
+    if let Some(banners) = stack.build(p, t) {
+        footer = footer.child(banners);
     }
     footer = footer.child(floating_composer(host, false, p, t, reduced));
 

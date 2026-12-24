@@ -67,6 +67,13 @@ fn wire_unsafe_key_names_are_recognised_after_normalisation() {
     for name in ["Path", "tool_args", "children", "subAgents", "refresh-token", "Results", "prompt", "api.key"] {
         assert!(!is_wire_safe_key(name), "{name}");
     }
+    for name in ["child", "child_id", "subagent", "sub-agent-run"] {
+        assert!(!is_wire_safe_key(name), "{name}");
+    }
+    for key in aiden_shared::private_wire_keys::BASE_PRIVATE_WIRE_KEYS {
+        let separated = format!("{}_{}", &key[..2], &key[2..]).to_uppercase();
+        assert!(!is_wire_safe_key(key) && !is_wire_safe_key(&separated), "{key}, {separated}");
+    }
     for name in ["label", "text", "c", "k", "op", "value", "url", "columns"] {
         assert!(is_wire_safe_key(name), "{name}");
     }

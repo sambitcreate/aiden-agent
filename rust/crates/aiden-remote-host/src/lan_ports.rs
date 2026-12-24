@@ -1,5 +1,7 @@
 //! `aiden-remote-ports.ts`: per-profile LAN listener port ranges.
 
+use std::net::{Ipv4Addr, TcpListener};
+
 use aiden_profile::RuntimeProfileId;
 
 /// `AIDEN_REMOTE_PRODUCTION_LAN_PORT`.
@@ -57,4 +59,16 @@ pub fn port_candidates_for_profile(profile: RuntimeProfileId, preferred: Option<
     };
     let safe = if is_reserved_lan_port(preferred, other) { i64::from(default_lan_port(profile)) } else { preferred };
     port_candidates_for_range(safe, default_lan_port(profile))
+}
+
+/// A free even loopback port, held until the listener drops. Remote needs an even port, but Linux
+/// answers port 0 with odd ones until they run out, so there the port below an odd one is tried.
+pub fn hold_even_loopback_port() -> Option<(TcpListener, u32)> {
+    let mut held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).ok()?;
+    let mut port = held.local_addr().ok()?.port();
+    if cfg!(target_os = "linux") && !port.is_multiple_of(2) {
+        port -= 1;
+        held = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).ok()?;
+    }
+    (port.is_multiple_of(2) && (1024..65_534).contains(&port)).then(|| (held, u32::from(port)))
 }

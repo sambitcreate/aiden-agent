@@ -37,9 +37,7 @@ fn schedule_call(arguments: serde_json::Value) -> aiden_e2e::ScriptedCall {
 }
 
 fn stored_task_id(app: &AppHarness, name: &str) -> Option<String> {
-    let value = aiden_e2e::read_optional_json(&app.paths().user_data.join("schedules.json"))?;
-    value
-        .as_array()?
+    crate::scheduled_storage_mcp::stored_tasks(&app.paths().user_data)
         .iter()
         .find(|task| task.get("name").and_then(aiden_json::Value::as_str) == Some(name))
         .and_then(|task| task.get("id").and_then(aiden_json::Value::as_str).map(str::to_owned))

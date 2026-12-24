@@ -103,8 +103,8 @@ fn status_primitives_keep_semantic_fills_and_icons_without_decorative_edges() {
             assert_eq!(line.text_color, Some(p.status(Tone::Red).ink), "{:?} uses text-status-red", line.text);
         }
 
-        // RadioGroupItem: bg-tertiary, hover:bg-secondary, checked bg-fill-accent with the
-        // fill-accent-foreground dot; never an edge.
+        // RadioGroupItem: empty well on bg-control-hover (hover:bg-control-active, pressed shadow)
+        // when unchecked, bg-fill-accent with the fill-accent-foreground dot when checked; no edge.
         let on = element(&h, "radio-on");
         assert_eq!(on.fill, p.fill_accent.rest);
         assert_eq!(on.border_color, None, "the checked item has no edge");
@@ -113,10 +113,10 @@ fn status_primitives_keep_semantic_fills_and_icons_without_decorative_edges() {
         assert_eq!(indicator[0].fill, p.fill_accent.foreground);
         assert_eq!((indicator[0].rect[2], indicator[0].rect[3]), (6.0, 6.0), "size-1.5 indicator");
         let off = element(&h, "radio-off");
-        assert_eq!(off.fill, p.text3, "bg-tertiary");
+        assert_eq!(off.fill, p.control_hover, "bg-control-hover empty well");
         assert_eq!(off.border_color, None, "the unchecked item has no edge");
         assert!(descendants(&h, "radio-off").is_empty(), "no indicator while unchecked");
-        // `hover:bg-secondary`: the fill is a paint-time replacement (not `ElementInfo::fill`),
+        // `hover:bg-control-active`: the fill is a paint-time replacement (not `ElementInfo::fill`),
         // so read the dot's centre pixel.
         assert!(h.hover("radio-off"));
         h.settle();
@@ -126,12 +126,14 @@ fn status_primitives_keep_semantic_fills_and_icons_without_decorative_edges() {
             let (x, y) = ((rect[0] + rect[2] / 2.0) as usize, (rect[1] + rect[3] / 2.0) as usize);
             let at = (y * snap.width as usize + x) * 4;
             let got = [snap.rgba[at], snap.rgba[at + 1], snap.rgba[at + 2]];
-            let want = p.text2.premul_srgb(1.0);
+            let fg = p.control_active.premul_srgb(1.0);
+            let bg = p.window_base.premul_srgb(1.0);
+            let want = [fg[0] + bg[0] * (1.0 - fg[3]), fg[1] + bg[1] * (1.0 - fg[3]), fg[2] + bg[2] * (1.0 - fg[3])];
             for (channel, (g, w)) in got.iter().zip(want.iter()).enumerate() {
                 let expected = (w * 255.0).round() as i32;
                 assert!(
                     (*g as i32 - expected).abs() <= 2,
-                    "{} hover:bg-secondary channel {channel}: {got:?} vs {:?}",
+                    "{} hover:bg-control-active channel {channel}: {got:?} vs {:?}",
                     scheme_name(dark),
                     [want[0] * 255.0, want[1] * 255.0, want[2] * 255.0]
                 );

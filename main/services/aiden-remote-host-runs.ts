@@ -17,6 +17,7 @@ import {
   AIDEN_REMOTE_PROTOCOL_VERSION,
   AIDEN_REMOTE_MAX_SSE_FRAME_BYTES,
   type AidenRemoteCapability,
+  type AidenRemoteCurrentRunPromptProjection,
   type AidenRemoteErrorCode,
   type AidenRemoteErrorEnvelope,
   type AidenRemoteRunInputMode,
@@ -340,7 +341,7 @@ export function hostRunEndedEvent(summary: HostRunSummary): AidenRemoteRunEvent 
  * card), or whose details were too large to journal, can be denied from a
  * phone but allowed only on the host.
  */
-function phoneMayAllow(payload: Record<string, unknown>): boolean {
+export function phoneMayAllow(payload: Record<string, unknown>): boolean {
   if (payload.detailsOmitted === true) return false;
   const details = isRecord(payload.details) ? payload.details : undefined;
   return (
@@ -446,11 +447,71 @@ export class AidenRemoteHostRunService {
     return summary.chatId;
   }
 
+  /** True when the run exists and has not reached a terminal state. */
+  isRunActive(runId: string): boolean {
+    const summary = this.options.registry.summary(runId);
+    return (
+      summary !== undefined &&
+      summary.state !== "done" &&
+      summary.state !== "failed" &&
+      summary.state !== "cancelled"
+    );
+  }
+
   /** The newest retained run for a chat; `run_gone` when none is retained. */
   currentRunId(chatId: string): string {
     const summary = this.options.registry.currentRunForChat(chatId);
     if (!summary) throw runGone();
     return summary.runId;
+  }
+
+  /**
+   * Revision 73 (`runs:prompt-snapshot`): direct pending approval and question
+   * snapshot for a chat's current run, read straight from `currentRunForChat`,
+   * `summary`, and `pendingPrompt` (never `read(..., checkpoint)`). Approvals
+   * pass through `runProjectionForDevice` / `projectPayload` so phone cards,
+   * plain words, schedule cards, and `canAllow` match SSE byte-for-byte;
+   * questions stay unprojected like `hostRunGapSnapshotEvent`.
+   */
+  currentPendingPrompt(
+    chatId: string,
+    device: AidenRemoteHostRunDevice,
+  ): AidenRemoteCurrentRunPromptProjection {
+    const current = this.options.registry.currentRunForChat(chatId);
+    const summary = current ? this.options.registry.summary(current.runId) : undefined;
+    if (!summary) {
+      return {
+        protocolVersion: AIDEN_REMOTE_PROTOCOL_VERSION,
+        chatId,
+        runId: null,
+        state: null,
+        approvals: [],
+        questions: [],
+      };
+    }
+    const projection = runProjectionForDevice(device);
+    const approvals: Record<string, unknown>[] = [];
+    for (const approvalId of summary.pendingApprovalIds) {
+      const prompt = this.options.registry.pendingPrompt(approvalId);
+      if (prompt?.type === "approval_required") {
+        approvals.push(projectPayload(prompt.type, prompt.payload, projection));
+      }
+    }
+    const questions: Record<string, unknown>[] = [];
+    for (const promptId of summary.pendingQuestionIds) {
+      const prompt = this.options.registry.pendingPrompt(promptId);
+      if (prompt?.type === "question_required") {
+        questions.push(prompt.payload);
+      }
+    }
+    return {
+      protocolVersion: AIDEN_REMOTE_PROTOCOL_VERSION,
+      chatId,
+      runId: summary.runId,
+      state: summary.state,
+      approvals,
+      questions,
+    };
   }
 
   /**

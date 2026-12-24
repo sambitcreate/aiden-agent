@@ -44,12 +44,11 @@ use super::mentions::{
     MENTION_LIST_KEY, announce_mention, drop_foreign_mentions, mention_chips, mention_option_key, mention_picker,
     mention_session, mentions_are_foreign, pick_mention, refresh_mention_dismissal,
 };
-use super::meter::context_meter_with_compact;
-use super::notices::{ExpiryNotice, ask_user_question_countdown, expired_cache_offer, expiry_notice, spending_notice};
+use super::meter::context_meter_with_options;
+use super::notices::{composer_banner_stack, expired_cache_offer};
 use super::picker::{close_picker, open_picker, workspace_picker};
 use super::question::{ask_user_question_composer_within, focus_proxy};
 use super::sr_only;
-use super::todo::todo_panel;
 use super::{css_mix, kit, shadows};
 use crate::design::{
     DesignCommentSendToken, DesignCommentTray, DesignModeControls, DesignModeSource, MarkDesignCommentsResult,
@@ -1644,13 +1643,12 @@ fn slash_palette<H: ComposerHost + 'static>(host: &H, has_context_bar: bool, p: 
                 let available = avail.available;
                 let on = available && selected == Some(i);
                 let session = session.clone();
-                let detail_text = if available {
-                    command.description.to_owned()
-                } else {
-                    avail.reason.clone().unwrap_or_else(|| command.description.to_owned())
+                let (detail_text, a11y_detail) = match (!available).then_some(avail.reason.as_deref()).flatten() {
+                    Some(reason) => (reason.to_owned(), format!("Unavailable: {reason}")),
+                    None => (command.description.to_owned(), command.description.to_owned()),
                 };
                 let detail = show_detail.then(|| {
-                    text(detail_text.clone())
+                    text(detail_text)
                         .font(t.small)
                         .color(p.text3)
                         .truncate()
@@ -1671,9 +1669,8 @@ fn slash_palette<H: ComposerHost + 'static>(host: &H, has_context_bar: bool, p: 
                 let mut item = row()
                     .key(slash_option_key(&command))
                     .role("option")
-                    // React's option has no aria-label: its name is the title then the description.
-                    .label(format!("{} {}", command.title, detail_text))
-                    .description(detail_text)
+                    .label(format!("{} {a11y_detail}", command.title))
+                    .description(a11y_detail)
                     .focus_selected(on)
                     .disabled(!available)
                     .items_center()
@@ -1846,10 +1843,9 @@ fn slash_palette<H: ComposerHost + 'static>(host: &H, has_context_bar: bool, p: 
         .clip_rounded(aiden_theme::generated::RADII.dialog)
         .radius(aiden_theme::generated::RADII.dialog)
         .fill(p.popover.alpha(p.popover.a * 0.98))
-        .backdrop_blur(24.0)
-        // `bottom-full mb-2` against the composer root; raise above the composer card and clear
-        // the context bar when one sits above `COMPOSER_KEY`.
-        .anchored_fit(COMPOSER_KEY.to_owned(), Side::Top, Align::Center, if has_context_bar { 36.0 } else { 8.0 })
+        // `bottom-full mb-2` against `.composer-responsive`: `.composer-shell` pulls up `-mt-1`
+        // (-4 pt), so the palette sits 4 pt above `COMPOSER_KEY` (36 pt when the context bar shows).
+        .anchored_fit(COMPOSER_KEY.to_owned(), Side::Top, Align::Center, if has_context_bar { 36.0 } else { 4.0 })
         .raise()
         .child(list);
     if width > 0.0 {
@@ -2665,8 +2661,8 @@ fn voice_button<H: ComposerHost + 'static>(voice: crate::ComposerVoiceInput, sen
         .icon(if transcribing { &lucide::LOADER_CIRCLE } else { &lucide::MIC })
         .icon_only()
         // The desktop queues follow-ups (`onQueue`), so a running reply does not disable the mic.
-        // Keep the active transcribing spinner at full contrast (busy, non-triggering) rather
-        // than dimming it with disabled opacity.
+        // Transcribing disables it below, without the disabled opacity, so its spinner keeps full
+        // contrast.
         .disabled(sending || (voice.mic_busy && !voice.recording))
         .on_press(move |h: &mut H, tx| {
             if !transcribing {
@@ -2678,7 +2674,7 @@ fn voice_button<H: ComposerHost + 'static>(voice: crate::ComposerVoiceInput, sen
     }
     let mut button = builder.build(p, t);
     if transcribing {
-        button = button.busy(true);
+        button = button.busy(true).disabled(true).focusable(false);
     }
     if voice.mic_busy && !voice.recording {
         button = button.help("Aiden Live is using the microphone");
@@ -2740,30 +2736,7 @@ fn send_controls<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &T
 pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Type) -> El {
     let snap = host.snapshot();
     let state = host.composer();
-    // The blocks docked above the message box: in React each is its own `aiden-dock-inset
-    // chat-content-column pb-2` block stacked over the composer, whose own `pt-3` then
-    // separates the last block from the shell (8 + 12 pt).
-    let mut docked: Vec<El> = Vec::new();
-    if let Some(card) = host.slot(ComposerSlot::ApprovalCard, p, t) {
-        docked.push(col().w_full().shrink().min_h(0.0).pb(8.0).child(card));
-    }
-    if snap.todo.is_some() {
-        docked.push(col().w_full().pb(6.0).child(todo_panel::<H>(snap.todo.as_ref(), state.todo_open, m, p, t)));
-    }
-    if let Some(spending) = &snap.spending {
-        docked.push(col().w_full().pb(8.0).child(spending_notice::<H>(spending, state.spending_allowing, p, t)));
-    }
-    if let Some(expiry) = snap.expiry {
-        docked.push(col().w_full().pb(8.0).child(expiry_notice::<H>(
-            ExpiryNotice { state: expiry, queued: snap.is_generating, sending: state.late_sending },
-            p,
-            t,
-        )));
-    }
-    if snap.question.is_some() {
-        // `AskUserQuestionCountdown` (`pb-1` of its own) sits right above the questionnaire.
-        docked.push(ask_user_question_countdown(snap.question_ms_left.unwrap_or(0), p, t));
-    }
+    let docked: Vec<El> = composer_banner_stack(host, m, p, t).into_iter().collect();
     let mut out = col().key("composer-dock").w_full().gap(6.0);
     if !snap.queued.is_empty() {
         // The queue strip sits 4 pt over the shell's top edge, as the stack's bar does
@@ -3017,12 +2990,13 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
     }
     // Design mode uses a quieter composer beside the canvas, so it hides the context meter.
     if snap.show_context_meter && !active_design_controls(host).is_some_and(|c| c.on) {
-        trailing = trailing.child(context_meter_with_compact::<H>(
+        trailing = trailing.child(context_meter_with_options::<H>(
             snap.context.as_ref(),
             snap.compacting,
             snap.recently_compacted,
             state.meter_open,
             meter_compact,
+            snap.quiet_context_meter,
             m,
             p,
             t,
@@ -3146,8 +3120,9 @@ pub fn composer<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Ty
 /// and move focus out of it.
 fn dock(docked: Vec<El>, composer: El, lead: f32) -> El {
     let composer = if docked.is_empty() { composer } else { composer.mt(lead) };
-    // Only the approval card gives up room (`ScrollAreaFooterStack`); the composer keeps its own.
-    let mut out = col().key("composer-docked").w_full().shrink().min_h(0.0);
+    // Only the approval card gives up room (`ScrollAreaFooterStack`); the composer keeps its own,
+    // and `justify_end()` lets any remaining overflow leave through the top so input & Send stay in view.
+    let mut out = col().key("composer-docked").w_full().shrink().min_h(0.0).justify_end();
     for block in docked {
         out = out.child(block);
     }
@@ -3220,9 +3195,13 @@ fn context_bar<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Typ
                     .items_center()
                     .gap(2.0)
                     .corners([card, card, 0.0, 0.0])
-                    // Opaque semantic mix (Owner Q1, W1-3): avoids persistent `.backdrop_blur(12.0)`
-                    // so macOS Metal keeps `CAMetalLayer.framebufferOnly = true`.
-                    .fill(aiden_ui::components::button::opaque_over(p.context_bar, p.window_base))
+                    // Borderless floating eyebrow (`#1128`): `color-mix(in srgb, sidebar 80%, canvas)`,
+                    // composited over `window_base` so it stays opaque and macOS Metal keeps
+                    // `CAMetalLayer.framebufferOnly = true`.
+                    .fill(aiden_ui::components::button::opaque_over(
+                        css_mix(p.sidebar, p.window_base, 80.0),
+                        p.window_base,
+                    ))
                     .px(6.0)
                     .min_h(32.0)
                     .pt(4.0)

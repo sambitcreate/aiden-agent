@@ -31,11 +31,12 @@
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_chats_service.rs",
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_chats_fork.rs",
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_chats_v03.rs",
-      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_chats_v05.rs"
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_chats_v05.rs",
+      "rust/crates/aiden-remote-server/tests/parity/seamless_sync/chats_conditional.rs"
     ],
     "portedAgainst": {
-      "commit": "fef272760",
-      "sha256": "589e650bdae25f7d1c5868a122df9db01d80fc1d5a1dfab18dee1a01bcce486d"
+      "commit": "b9c5ec2d50",
+      "sha256": "05077d733aee52868f53183b1c74a2e74d1ac48a2dd3f851455e0f3ab15bfec8"
     }
   },
   {
@@ -141,8 +142,8 @@
       "rust/crates/aiden-remote-host/tests/parity/aiden_remote_state.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "1af4a2d5452970d2f202e083fafb095ea4721c73133293bcc4a1e6b6226a0dab"
+      "commit": "eface8d7bb",
+      "sha256": "b05bc4e56fcbe60886c330c68b30715c4275b7ec60113f3687c0dbb6898c8d83"
     }
   },
   {

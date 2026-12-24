@@ -900,6 +900,7 @@ struct AidenChatDetailView: View {
                 renderIDs: model.messageRenderIDs,
                 imageArrivalRevealIDs: model.imageArrivalRevealGenerationIDs,
                 appControlsAvailable: model.canReadAppControls,
+                appControlsCanRespond: model.canRespondAppControls,
                 onAskAbout: model.isReadOnlyPresentation ? nil : { selection in
                     if model.askAbout(selection) { composerSession.raiseKeyboard() }
                 },

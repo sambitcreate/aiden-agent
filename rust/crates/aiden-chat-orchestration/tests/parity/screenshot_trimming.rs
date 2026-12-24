@@ -1,8 +1,10 @@
 //! port-of: main/services/screenshot-trimming.test.ts
 
 use aiden_agent_core::{AgentMessage, AgentToolResultMessage};
-use aiden_chat_orchestration::generation::{
-    OLDER_BROWSER_SCREENSHOT_NOTE, OLDER_COMPUTER_SCREENSHOT_NOTE, SCREENSHOT_TRIM_LIMITS, trim_request_screenshots,
+use aiden_agent_runtime::media::{
+    InlineMediaMeasurement, OLDER_BROWSER_SCREENSHOT_NOTE, OLDER_COMPUTER_SCREENSHOT_NOTE, OLDER_TOOL_IMAGE_NOTE,
+    OLDER_USER_IMAGE_NOTE, SCREENSHOT_TRIM_LIMITS, ScreenshotTrimLimits, measure_inline_media, trim_request_media,
+    trim_request_screenshots,
 };
 use aiden_pi_ai::{Content, ImageContent, MessageContent, UserMessage};
 
@@ -132,24 +134,79 @@ fn the_newest_screenshot_stays_even_when_it_alone_passes_both_limits() {
     assert!(carried(&requests[2]) == [huge.as_str()]);
 }
 
-/// ts: the screenshot tools share one count, and other images are neither counted nor cut
+fn all_images(messages: &[AgentMessage]) -> Vec<&str> {
+    messages
+        .iter()
+        .flat_map(|message| match message {
+            AgentMessage::User(UserMessage { content: MessageContent::Blocks(blocks), .. }) => blocks.as_slice(),
+            AgentMessage::ToolResult(result) => result.content.as_slice(),
+            _ => &[],
+        })
+        .filter_map(|part| match part {
+            Content::Image(image) => Some(image.data.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// rust-only: all inline images (user attachments, screenshot tools, and other tools) share one
+/// rolling budget with distinct notes (main `c4eed4f557` replaced this checkout's case)
 #[test]
-fn the_screenshot_tools_share_one_count_and_other_images_are_neither_counted_nor_cut() {
+fn all_inline_images_share_one_rolling_budget_with_distinct_notes() {
     let mut transcript = vec![user(MessageContent::Blocks(vec![Content::text("Look."), image("person")]))];
-    let tools = ["computer_use", "browser_snapshot", "computer"];
-    for index in 0..9 {
-        transcript.push(screenshot(&format!("shot-{index}"), tools[index % 3], &format!("png-{index}")));
-        transcript.push(screenshot(&format!("read-{index}"), "read_file", &format!("file-{index}")));
+    let tools = ["computer_use", "browser_snapshot", "computer", "canvas_read"];
+    for index in 0..8 {
+        transcript.push(screenshot(&format!("shot-{index}"), tools[index % 4], &format!("png-{index}")));
     }
+    // One user image and eight tool images pass the limit of eight and are cut to the newest three.
     let request = trim_request_screenshots(&transcript);
-    let (pngs, files): (Vec<&str>, Vec<&str>) = carried(&request).into_iter().partition(|d| d.starts_with("png-"));
-    assert_eq!(pngs, ["png-6", "png-7", "png-8"], "nine screenshots across three tools make one cut");
-    assert_eq!(files.len(), 9);
-    assert_eq!(request[0], transcript[0], "the person's image is untouched");
-    let cut = [
-        ("computer_use", OLDER_COMPUTER_SCREENSHOT_NOTE),
-        ("browser_snapshot", OLDER_BROWSER_SCREENSHOT_NOTE),
-        ("computer", OLDER_COMPUTER_SCREENSHOT_NOTE),
+    assert_eq!(all_images(&request), ["png-5", "png-6", "png-7"]);
+    assert_eq!(
+        request[0],
+        user(MessageContent::Blocks(vec![Content::text("Look."), Content::text(OLDER_USER_IMAGE_NOTE)]))
+    );
+    assert_eq!(
+        notes(&request),
+        [
+            ("computer_use", OLDER_COMPUTER_SCREENSHOT_NOTE),
+            ("browser_snapshot", OLDER_BROWSER_SCREENSHOT_NOTE),
+            ("computer", OLDER_COMPUTER_SCREENSHOT_NOTE),
+            ("canvas_read", OLDER_TOOL_IMAGE_NOTE),
+            ("computer_use", OLDER_COMPUTER_SCREENSHOT_NOTE),
+        ]
+    );
+    assert_eq!(measure_inline_media(&transcript), InlineMediaMeasurement { image_count: 9, total_bytes: 6 + 8 * 5 });
+    assert_eq!(measure_inline_media(&request), InlineMediaMeasurement { image_count: 3, total_bytes: 3 * 5 });
+}
+
+fn learned(max_bytes: usize) -> ScreenshotTrimLimits {
+    ScreenshotTrimLimits {
+        max_images: 8,
+        max_bytes,
+        keep_images: 3,
+        keep_bytes: max_bytes / 4 * 3,
+        allow_drop_all: true,
+    }
+}
+
+/// rust-only: learned limits with allowDropAll can drop even a single oversized image
+#[test]
+fn learned_limits_that_allow_it_drop_even_a_single_oversized_image() {
+    let transcript = vec![user(MessageContent::Blocks(vec![Content::text("Inspect."), image(&"x".repeat(4 * MIB))]))];
+    let trimmed = trim_request_media(transcript, learned(2 * MIB));
+    assert_eq!(measure_inline_media(&trimmed), InlineMediaMeasurement::default());
+}
+
+/// rust-only: learned byte limits keep the newest image whenever it alone fits the trigger
+#[test]
+fn learned_byte_limits_keep_the_newest_image_whenever_it_alone_fits() {
+    let newest = "new".repeat(MIB);
+    let transcript = vec![
+        user(MessageContent::Blocks(vec![Content::text("Older."), image(&"old".repeat(2 * MIB))])),
+        user(MessageContent::Blocks(vec![Content::text("Newer."), image(&newest)])),
     ];
-    assert_eq!(notes(&request), cut.repeat(2));
+    let trimmed = trim_request_media(transcript.clone(), learned(4 * MIB));
+    assert!(all_images(&trimmed) == [newest.as_str()], "the newest fitting image is kept");
+    let single = vec![transcript[1].clone()];
+    assert!(trim_request_media(single.clone(), learned(4 * MIB)) == single, "one image within the trigger is not cut");
 }

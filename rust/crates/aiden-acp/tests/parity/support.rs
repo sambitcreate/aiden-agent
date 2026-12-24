@@ -455,6 +455,7 @@ impl AcpProcessLauncher for FakeLauncher {
             cwd: PathBuf::from(cwd),
             env,
             on_stderr_line: observers.on_stderr_line,
+            on_raw_stderr_line: observers.on_raw_stderr_line,
             on_stdout_noise: None,
             on_spawn: None,
             on_exit: None,

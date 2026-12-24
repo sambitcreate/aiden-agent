@@ -985,7 +985,7 @@ struct FunnelHarness {
     _tmp: TempDir,
     profile_dir: std::path::PathBuf,
     channels: Arc<Mutex<Vec<String>>>,
-    fail_telegram: Arc<AtomicBool>,
+    fail_mac: Arc<AtomicBool>,
     log: BotDeliveryLog,
     funnel: BotDeliveryFunnel,
     pair: String,
@@ -997,14 +997,14 @@ impl FunnelHarness {
         let tmp = TempDir::new().unwrap();
         let profile_dir = tmp.path().to_path_buf();
         let channels: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-        let fail_telegram = Arc::new(AtomicBool::new(false));
+        let fail_mac = Arc::new(AtomicBool::new(false));
         let log = Self::open_log(profile_dir.clone(), f.clock.clone());
         let funnel = Self::build_funnel(
             &f.service,
             log.clone(),
             f.clock.clone(),
             channels.clone(),
-            fail_telegram.clone(),
+            fail_mac.clone(),
             mode,
             None,
         );
@@ -1033,7 +1033,7 @@ impl FunnelHarness {
                 .map(|_| ())
         }));
         let pair = f.approve("A", "B");
-        Self { _tmp: tmp, profile_dir, channels, fail_telegram, log, funnel, pair, mode }
+        Self { _tmp: tmp, profile_dir, channels, fail_mac, log, funnel, pair, mode }
     }
 
     fn open_log(dir: std::path::PathBuf, clock: Arc<AtomicI64>) -> BotDeliveryLog {
@@ -1045,16 +1045,15 @@ impl FunnelHarness {
         log: BotDeliveryLog,
         clock: Arc<AtomicI64>,
         channels: Arc<Mutex<Vec<String>>>,
-        fail_telegram: Arc<AtomicBool>,
+        fail_mac: Arc<AtomicBool>,
         mode: &'static str,
         settle_override: Option<Arc<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>>,
     ) -> BotDeliveryFunnel {
         let s1 = svc.clone();
         let s2 = svc.clone();
         let s3 = svc.clone();
-        let ch1 = channels.clone();
-        let ch2 = channels;
-        let ft = fail_telegram;
+        let ch1 = channels;
+        let fm = fail_mac;
         let mode_s = mode;
         struct ModeGate(&'static str);
         impl BotDeliveryFunnelGate for ModeGate {
@@ -1071,14 +1070,10 @@ impl FunnelHarness {
             gate: Arc::new(ModeGate(mode_s)),
             now: Arc::new(move || clock.load(Ordering::SeqCst)),
             mac: Arc::new(move |_| {
-                ch1.lock().unwrap().push("mac".into());
-                Ok(())
-            }),
-            telegram: Arc::new(move |_| {
-                if ft.load(Ordering::SeqCst) {
-                    return Err("Temporary Telegram failure".into());
+                if fm.load(Ordering::SeqCst) {
+                    return Err("Temporary Mac banner failure".into());
                 }
-                ch2.lock().unwrap().push("telegram".into());
+                ch1.lock().unwrap().push("mac".into());
                 Ok(())
             }),
             owns_peer_final: None,
@@ -1123,7 +1118,7 @@ impl FunnelHarness {
             self.log.clone(),
             f.clock.clone(),
             self.channels.clone(),
-            self.fail_telegram.clone(),
+            self.fail_mac.clone(),
             self.mode,
             settle_override,
         );
@@ -1136,9 +1131,9 @@ fn run_delayed_or_partial_final_proof(partial: bool) {
     let first = d.complete(&f, "first-person");
     assert!(first.sent_at.is_none());
     if partial {
-        d.fail_telegram.store(true, Ordering::SeqCst);
+        d.fail_mac.store(true, Ordering::SeqCst);
         d.funnel.flush(2_000).unwrap();
-        assert_eq!(*d.channels.lock().unwrap(), vec!["mac"]);
+        assert!(d.channels.lock().unwrap().is_empty());
     }
     f.advance(86_400_001);
     f.service.accept(f.source("A", None, "next-person", false), req_msg(&d.pair, "Next", "Next work")).unwrap();
@@ -1151,12 +1146,12 @@ fn run_delayed_or_partial_final_proof(partial: bool) {
     keys.sort();
     assert_eq!(keys, vec!["botId", "incarnation", "rootId"]);
 
-    d.fail_telegram.store(false, Ordering::SeqCst);
+    d.fail_mac.store(false, Ordering::SeqCst);
     d.reopen(&mut f, None);
     d.funnel.flush(86_401_001).unwrap();
-    assert_eq!(*d.channels.lock().unwrap(), vec!["mac", "telegram"]);
+    assert_eq!(*d.channels.lock().unwrap(), vec!["mac"]);
     d.funnel.flush(86_401_001).unwrap();
-    assert_eq!(d.channels.lock().unwrap().len(), 2);
+    assert_eq!(d.channels.lock().unwrap().len(), 1);
 
     f.service.accept(f.source("A", None, "later-person", false), req_msg(&d.pair, "Later", "Later work")).unwrap();
     assert!(f.service.final_publication("A", root_id).unwrap().is_none());
@@ -1197,14 +1192,14 @@ fn a_completed_multi_root_digest_recovers_its_proof_settlement_without_resending
         })),
     );
     d.funnel.flush(86_401_001).unwrap();
-    assert_eq!(*d.channels.lock().unwrap(), vec!["mac", "telegram"]);
+    assert_eq!(*d.channels.lock().unwrap(), vec!["mac"]);
 
     d.reopen(&mut f, None);
     f.service
         .accept(f.source("A", None, "after-crash-person", false), req_msg(&d.pair, "After crash", "Prune"))
         .unwrap();
     d.funnel.flush(86_401_001).unwrap();
-    assert_eq!(d.channels.lock().unwrap().len(), 2);
+    assert_eq!(d.channels.lock().unwrap().len(), 1);
     let saved: Value = serde_json::from_str(f.st.lock().unwrap().doc.as_deref().unwrap()).unwrap();
     for root_id in [first.request_id.as_deref().unwrap(), second.request_id.as_deref().unwrap()] {
         let rec = saved["publications"].as_array().and_then(|arr| arr.iter().find(|r| r["rootId"] == root_id));
@@ -1279,10 +1274,10 @@ fn quiet_final_proofs_settle_without_channels_and_prune_with_completed_history()
 fn run_suppressed_final_proof(retire: bool) {
     let mut f = ActorFixture::new();
     let mut d = FunnelHarness::new(&mut f, "suppress");
-    d.fail_telegram.store(true, Ordering::SeqCst);
+    d.fail_mac.store(true, Ordering::SeqCst);
     let first = d.complete(&f, "capped-person");
     assert!(first.suppressed);
-    assert_eq!(*d.channels.lock().unwrap(), vec!["mac"]);
+    assert!(d.channels.lock().unwrap().is_empty());
     let root_id = first.request_id.as_deref().unwrap();
     let initial: Value = serde_json::from_str(f.st.lock().unwrap().doc.as_deref().unwrap()).unwrap();
     let proof = initial["publications"].as_array().unwrap().iter().find(|r| r["rootId"] == root_id).unwrap();
@@ -1298,13 +1293,13 @@ fn run_suppressed_final_proof(retire: bool) {
         f.service.forget_bot("A").unwrap();
         f.st.lock().unwrap().bots.get_mut("A").unwrap().incarnation = "recreated-A".into();
     }
-    d.fail_telegram.store(false, Ordering::SeqCst);
+    d.fail_mac.store(false, Ordering::SeqCst);
     d.reopen(&mut f, None);
     d.funnel.flush(86_401_001).unwrap();
-    assert_eq!(*d.channels.lock().unwrap(), if retire { vec!["mac"] } else { vec!["mac", "telegram"] });
+    assert_eq!(*d.channels.lock().unwrap(), if retire { Vec::<String>::new() } else { vec!["mac".to_owned()] });
     if !retire {
         d.funnel.flush(86_401_001).unwrap();
-        assert_eq!(d.channels.lock().unwrap().len(), 2);
+        assert_eq!(d.channels.lock().unwrap().len(), 1);
         let rows = d.log.list("A").unwrap();
         assert!(
             rows.iter()

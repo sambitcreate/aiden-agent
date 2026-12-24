@@ -449,7 +449,7 @@ fn counts_every_assistant_turn_outcome() {
         "gpt-test",
         "openai",
         &p.base_url,
-        ModelCost { input: 1.0, output: 2.0, cache_read: 0.5, cache_write: 1.5, tiers: None },
+        ModelCost { input: 1.0, output: 2.0, cache_read: 0.5, cache_write: 1.5, ..ModelCost::default() },
     );
     for stop in [StopReason::ToolUse, StopReason::Error, StopReason::Length, StopReason::Aborted] {
         s.record(&assistant_usage_record(&message(&m, Usage::default(), stop), &p, &m, "chat")).unwrap();
@@ -697,4 +697,14 @@ fn create_images_requests_persist_as_their_own_source() {
     let summary = store(memory.clone()).summary("7d").unwrap();
     assert_eq!((summary.totals.requests, summary.totals.hosted_cost_usd), (1.0, 0.039));
     assert_eq!(memory.buckets()[0].get("source").unwrap().as_str(), Some("create-images"));
+}
+
+/// Rust-only (origin/main #1124): usage recorded by the retired Telegram bridge still counts.
+#[test]
+fn usage_recorded_by_the_retired_telegram_bridge_still_counts() {
+    let memory = Arc::new(Memory::default());
+    store(memory.clone()).record(&priced("telegram", "openai", "gpt-test", 0.01)).unwrap();
+    assert_eq!(memory.buckets()[0].get("source").unwrap().as_str(), Some("telegram"));
+    let summary = store(memory).summary("1y").unwrap();
+    assert_eq!(summary.totals.requests, 1.0);
 }

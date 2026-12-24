@@ -43,7 +43,7 @@ use aiden_pi_ai::{
     AbortHandle, AssistantMessage, AssistantMessageEvent, Content, Context, Message, MessageContent, Model,
 };
 use aiden_provider_prefs::custom_model_options::{
-    ImageLimitMessage, assert_custom_model_image_limit, parse_custom_model_options,
+    ImageLimitMessage, assert_custom_model_image_limit, parse_custom_model_options, stored_max_images,
 };
 use aiden_provider_prefs::types::Provider;
 use aiden_providers::catalog::{CatalogProvider, ModelCatalog as DevCatalog, resolve_provider_runtime_limits};
@@ -448,6 +448,10 @@ impl ModelCatalog for ProviderBook {
         }
         Some((build_model(&provider, model), deployment))
     }
+
+    fn max_images_override(&self, provider_id: &str, model: &str) -> Option<f64> {
+        stored_max_images(&self.get(provider_id)?, model)
+    }
 }
 
 /// Where a needs-key provider's key comes from (the secrets store in the app; a map in tests).
@@ -830,23 +834,16 @@ impl PiRuntime {
             let image_messages: Vec<ImageLimitMessage> = messages
                 .iter()
                 .filter_map(|message| match message {
-                    Message::User(user) => {
-                        let kinds = match &user.content {
-                            MessageContent::Text(_) => Vec::new(),
-                            MessageContent::Blocks(blocks) => blocks
-                                .iter()
-                                .filter_map(|block| match block {
-                                    Content::Image(_) => Some("image".to_owned()),
-                                    _ => None,
-                                })
-                                .collect(),
-                        };
-                        Some(ImageLimitMessage { role: "user".to_owned(), attachment_kinds: kinds })
+                    Message::User(aiden_pi_ai::UserMessage { content: MessageContent::Blocks(blocks), .. }) => {
+                        let images = blocks.iter().filter(|block| matches!(block, Content::Image(_)));
+                        let attachment_kinds = images.map(|_| "image".to_owned()).collect();
+                        Some(ImageLimitMessage { role: "user".to_owned(), attachment_kinds })
                     }
                     _ => None,
                 })
                 .collect();
-            assert_custom_model_image_limit(custom_options.as_ref(), &image_messages).map_err(|e| e.to_string())?;
+            assert_custom_model_image_limit(custom_options.as_ref(), &image_messages, None)
+                .map_err(|e| e.to_string())?;
         }
         // The transcript's system messages carry the prompt and the tool deltas
         // (`toolsAdded`/`toolsRemoved`); pi-ai resolves them per API, so they pass through whole.
@@ -1760,8 +1757,8 @@ impl Prompt {
         inputs: &PromptTurnInputs,
     ) -> Option<String> {
         use aiden_chat_orchestration::prompt::{
-            AssistantPromptInput, AssistantSurface, build_assistant_system_prompt, build_system_prompt,
-            with_telegram_agent_contract, with_unattended_assistant_contract,
+            AssistantPromptInput, build_assistant_system_prompt, build_system_prompt,
+            with_unattended_assistant_contract,
         };
         if turn.mode == "assistant-automation" {
             let folder = inputs.folder_path.as_deref();
@@ -1775,11 +1772,7 @@ impl Prompt {
                 None,
                 false,
             );
-            return Some(if turn.telegram {
-                with_telegram_agent_contract(&base, folder.is_some())
-            } else {
-                with_unattended_assistant_contract(&base)
-            });
+            return Some(with_unattended_assistant_contract(&base));
         }
         if !matches!(turn.mode, "assistant" | "assistant-unattended") {
             return None;
@@ -1806,8 +1799,7 @@ impl Prompt {
                 .map(|tool| tool.name().to_owned())
                 .collect(),
             mcp_inventory,
-            unattended: turn.mode == "assistant-unattended" && !turn.telegram,
-            surface: if turn.telegram { AssistantSurface::Telegram } else { AssistantSurface::Desktop },
+            unattended: turn.mode == "assistant-unattended",
         }))
     }
 }
@@ -2638,12 +2630,12 @@ mod tests {
         let _orphan = sessions2.open("orphan-2").unwrap();
         assert_eq!(pi_journals(temp.path(), "orphan-2").len(), 1);
         std::fs::create_dir_all(temp.path().join("rust-runs")).unwrap();
-        std::fs::write(temp.path().join("rust-runs").join("pi-runtime-effects.json"), "{}").unwrap();
+        std::fs::write(temp.path().join("rust-runs").join("workflow-evidence.json"), "{}").unwrap();
         let valid = BTreeSet::from(["keep-1".to_owned()]);
         sessions2.reconcile_chats(&valid).unwrap();
         assert_eq!(pi_journals(temp.path(), "keep-1").len(), 1);
         assert!(pi_journals(temp.path(), "orphan-2").is_empty());
-        assert!(temp.path().join("rust-runs").join("pi-runtime-effects.json").exists());
+        assert!(temp.path().join("rust-runs").join("workflow-evidence.json").exists());
 
         sessions2.delete_chat("keep-1").unwrap();
         assert!(pi_journals(temp.path(), "keep-1").is_empty());

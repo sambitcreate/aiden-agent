@@ -10,6 +10,7 @@ use aiden_remote_proto::tokens::{LEGACY_CAPABILITIES, NEGOTIABLE_CAPABILITIES};
 use aiden_remote_proto::{Capability, ErrorCode};
 use tokio::sync::{oneshot, watch};
 
+use super::auth_cache::{AuthDigestCache, DerivationClaim, DerivationGuard};
 use super::document::{
     AGENT_CLIENT_VERSION, AgentAccess, ApprovedRoot, ConnectionMode, DeviceType, LAST_SEEN_WRITE_INTERVAL_MS,
     MAX_AGENT_APPS, MAX_APPROVED_ROOTS, MAX_DEVICES, MAX_RETAINED_DEVICES, McpServerSettings, StateDocument,
@@ -305,6 +306,7 @@ pub struct StateRegistry {
     deps: Arc<dyn StateDependencies>,
     policy: Arc<dyn StateHostPolicy>,
     document: tokio::sync::Mutex<Option<StateDocument>>,
+    auth_cache: AuthDigestCache,
     fence: Arc<Mutex<Fence>>,
     pending_revocations: Mutex<HashMap<String, watch::Receiver<RevocationResult>>>,
 }
@@ -344,14 +346,26 @@ impl StateRegistry {
         deps: Arc<dyn StateDependencies>,
         policy: Arc<dyn StateHostPolicy>,
     ) -> Self {
+        let cache_key = deps
+            .random_bytes(32)
+            .ok()
+            .or_else(|| aiden_remote_crypto::RandomSource::bytes(&aiden_remote_crypto::OsRandom, 32).ok());
+        let auth_cache = AuthDigestCache::new(cache_key);
         Self {
             storage,
             deps,
             policy,
             document: tokio::sync::Mutex::new(None),
+            auth_cache,
             fence: Arc::new(Mutex::new(Fence::default())),
             pending_revocations: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn set_cached_document(&self, slot: &mut Option<StateDocument>, document: StateDocument) {
+        let blocked = lock(&self.fence).blocked.clone();
+        self.auth_cache.prune_for_document(&document, &blocked);
+        *slot = Some(document);
     }
 
     async fn load_into(&self, slot: &mut Option<StateDocument>) -> HostResult<StateDocument> {
@@ -394,7 +408,7 @@ impl StateRegistry {
         if storage_needs_save || vocabulary_migration || host_migration {
             self.storage.save(loaded.to_value()).await?;
         }
-        *slot = Some(loaded.clone());
+        self.set_cached_document(slot, loaded.clone());
         Ok(loaded)
     }
 
@@ -405,7 +419,7 @@ impl StateRegistry {
     }
 
     /// `mutateIfChanged(operation)`: validate, save, then commit.
-    async fn mutate_if_changed<T>(
+    pub(super) async fn mutate_if_changed<T>(
         &self,
         operation: impl FnOnce(&mut StateDocument) -> HostResult<(bool, T)>,
     ) -> HostResult<T> {
@@ -417,11 +431,15 @@ impl StateRegistry {
         }
         let validated = draft.validated()?;
         self.storage.save(validated.to_value()).await?;
-        *slot = Some(validated);
+        self.set_cached_document(&mut slot, validated);
         Ok(value)
     }
 
-    async fn mutate<T>(&self, operation: impl FnOnce(&mut StateDocument) -> HostResult<T>) -> HostResult<T> {
+    pub(super) fn now_ms(&self) -> i64 {
+        self.deps.now()
+    }
+
+    pub(super) async fn mutate<T>(&self, operation: impl FnOnce(&mut StateDocument) -> HostResult<T>) -> HostResult<T> {
         self.mutate_if_changed(|draft| operation(draft).map(|value| (true, value))).await
     }
 
@@ -446,7 +464,8 @@ impl StateRegistry {
     /// Test seam for the TS test that pokes the private cached document.
     #[doc(hidden)]
     pub async fn replace_cached_document_for_test(&self, document: StateDocument) {
-        *self.document.lock().await = Some(document);
+        let mut slot = self.document.lock().await;
+        self.set_cached_document(&mut slot, document);
     }
 
     /// `setEnabled`.
@@ -687,11 +706,13 @@ impl StateRegistry {
             credential_salt: b64url(&salt),
             credential_digest: b64url(&digest),
             capabilities: spec.capabilities,
+            unserved_capabilities: Vec::new(),
             accepts_bot_capabilities: spec.accepts_bot,
             accepts_progress_capabilities: spec.accepts_progress,
             created_at: now,
             last_seen_at: 0,
             revoked_at: None,
+            push: None,
         };
         let authorize = spec.authorize_commit;
         let stored = device.clone();
@@ -734,6 +755,57 @@ impl StateRegistry {
         Ok((credential, device))
     }
 
+    async fn derive_credential_digest_coalesced(
+        &self,
+        credential: &str,
+        salt: Vec<u8>,
+        salt_b64: &str,
+    ) -> HostResult<Vec<u8>> {
+        loop {
+            match self.auth_cache.claim_derivation(salt_b64, credential) {
+                DerivationClaim::Bypass => {
+                    return self.deps.derive_credential_digest(credential.to_owned(), salt).await;
+                }
+                DerivationClaim::Join(mut rx) => loop {
+                    if let Some(result) = rx.borrow().clone() {
+                        return result;
+                    }
+                    if rx.changed().await.is_err() {
+                        if let Some(result) = rx.borrow().clone() {
+                            return result;
+                        }
+                        break;
+                    }
+                },
+                DerivationClaim::Lead { key, sender } => {
+                    let guard = DerivationGuard::new(&self.auth_cache, key, sender);
+                    let result = self.deps.derive_credential_digest(credential.to_owned(), salt).await;
+                    guard.settle(result.clone());
+                    return result;
+                }
+            }
+        }
+    }
+
+    fn build_authenticated_device(&self, device: &StoredDevice) -> Option<AuthenticatedDevice> {
+        let accepts_bot = self.policy.bot_capabilities_supported() && device.accepts_bot_capabilities;
+        let capabilities = filter_persisted_capabilities(
+            &device.capabilities,
+            accepts_bot,
+            device.accepts_progress_capabilities,
+            device.device_type,
+        )?;
+        Some(AuthenticatedDevice {
+            id: device.id.clone(),
+            name: device.name.clone(),
+            device_type: device.device_type,
+            capabilities,
+            accepts_bot_capabilities: accepts_bot,
+            accepts_progress_capabilities: device.accepts_progress_capabilities,
+            revoked: device.revoked_at.is_some(),
+        })
+    }
+
     /// `authenticate(credential)`.
     pub async fn authenticate(&self, credential: &str) -> HostResult<Option<AuthenticatedDevice>> {
         if !is_digest_string(credential) {
@@ -744,38 +816,38 @@ impl StateRegistry {
         let Some(device) = document.devices.iter().find(|d| d.lookup_digest == lookup) else {
             return Ok(None);
         };
-        let salt = aiden_remote_crypto::decode_base64url_exact(&device.credential_salt, 32);
-        let stored = aiden_remote_crypto::decode_base64url_exact(&device.credential_digest, 32);
-        let (Some(salt), Some(stored)) = (salt, stored) else { return Ok(None) };
-        let actual = self.deps.derive_credential_digest(credential.to_owned(), salt).await?;
-        if !aiden_remote_crypto::constant_time_eq(&stored, &actual) {
-            return Ok(None);
+        let blocked = self.is_device_blocked(&device.id);
+        let cache_hit = self.auth_cache.verify_cached(device, credential, blocked);
+        if !cache_hit {
+            let salt = aiden_remote_crypto::decode_base64url_exact(&device.credential_salt, 32);
+            let stored = aiden_remote_crypto::decode_base64url_exact(&device.credential_digest, 32);
+            let (Some(salt), Some(stored)) = (salt, stored) else { return Ok(None) };
+            let actual = self.derive_credential_digest_coalesced(credential, salt, &device.credential_salt).await?;
+            if !aiden_remote_crypto::constant_time_eq(&stored, &actual) {
+                return Ok(None);
+            }
+            let blocked_now = self.is_device_blocked(&device.id);
+            self.auth_cache.remember(device, credential, blocked_now);
         }
         let now = self.deps.now();
+        let blocked_now = self.is_device_blocked(&device.id);
+        let needs_last_seen = device.revoked_at.is_none()
+            && !blocked_now
+            && (device.last_seen_at == 0 || now - device.last_seen_at >= LAST_SEEN_WRITE_INTERVAL_MS);
+        if !needs_last_seen && !blocked_now && device.revoked_at.is_none() {
+            return Ok(self.build_authenticated_device(device));
+        }
         let device_id = device.id.clone();
-        let bots_supported = self.policy.bot_capabilities_supported();
         self.mutate_if_changed(|draft| {
             let Some(current) = draft.devices.iter_mut().find(|d| d.id == device_id) else {
                 return Ok((false, None));
             };
-            let accepts_bot = bots_supported && current.accepts_bot_capabilities;
-            let Some(capabilities) = filter_persisted_capabilities(
-                &current.capabilities,
-                accepts_bot,
-                current.accepts_progress_capabilities,
-                current.device_type,
-            ) else {
+            let Some(mut authenticated) = self.build_authenticated_device(current) else {
                 return Ok((false, None));
             };
-            let authenticated = AuthenticatedDevice {
-                id: current.id.clone(),
-                name: current.name.clone(),
-                device_type: current.device_type,
-                capabilities,
-                accepts_bot_capabilities: accepts_bot,
-                accepts_progress_capabilities: current.accepts_progress_capabilities,
-                revoked: current.revoked_at.is_some(),
-            };
+            if self.is_device_blocked(&current.id) {
+                authenticated.revoked = true;
+            }
             let persist = !authenticated.revoked
                 && (current.last_seen_at == 0 || now - current.last_seen_at >= LAST_SEEN_WRITE_INTERVAL_MS);
             if persist {
@@ -881,8 +953,10 @@ impl StateRegistry {
         RevocationStart::Lead(sender)
     }
 
-    /// Raises the synchronous revocation fence for a device.
+    /// Raises the synchronous revocation fence for a device and evicts its cached credential
+    /// before revocation is acknowledged.
     pub fn begin_revocation(&self, device_id: &str) {
+        self.auth_cache.evict(device_id);
         lock(&self.fence).blocked.insert(device_id.to_owned());
     }
 
@@ -895,6 +969,8 @@ impl StateRegistry {
                     Some(device) if device.revoked_at.is_some() => RevokeStatus::AlreadyRevoked,
                     Some(device) => {
                         device.revoked_at = Some(now);
+                        // A removed phone gets no more alerts.
+                        device.push = None;
                         RevokeStatus::Revoked
                     }
                 })

@@ -362,7 +362,7 @@ fn rules_page_a_rule_from_the_book_decides_the_real_call_and_never_reaches_the_m
                 connector: server_id.map(|id| (id.to_owned(), input.connector.as_ref().unwrap().remote_name.clone())),
                 host: approval_rule_host_of(&input.args),
                 workspace_id: Some("w1".to_owned()),
-                bot_id: None,
+                ..ApprovalRuleSubject::default()
             };
             let resolved = resolve_approval_rule(&rules, &subject);
             let mut next = in_mode(input.clone(), mode, &[]);

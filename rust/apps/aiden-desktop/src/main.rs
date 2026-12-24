@@ -54,12 +54,10 @@ fn main() {
             }
         },
     };
-    if let Err(message) = aiden_desktop::launch::bootstrap(&paths) {
-        eprintln!("aiden: {message}");
-        std::process::exit(1);
-    }
-    let lease = match aiden_desktop::launch::take_lease(&paths) {
-        Ok(lease) => lease,
+    let cwd = std::env::current_dir().map(|dir| dir.to_string_lossy().into_owned()).unwrap_or_else(|_| ".".to_owned());
+    let profile_lock = match aiden_desktop::singleton::acquire_for_launch(&paths, &env, &cwd, &argv) {
+        Ok(aiden_desktop::singleton::StartupOutcome::Owned(lock)) => lock,
+        Ok(aiden_desktop::singleton::StartupOutcome::Activated) => return,
         Err(message) => {
             eprintln!("aiden: {message}");
             std::process::exit(1);
@@ -71,18 +69,33 @@ fn main() {
     let launch = aiden_desktop::launch::launch_env(&env, platform, aiden_desktop::initial_window_size(&window));
     let post_exit_update = aiden_desktop::PostExitUpdateSlot::new();
     let post_exit_for_app = post_exit_update.clone();
-    aiden_desktop::rune_app(
+    let launch_argv = argv;
+    // Tell Rune that only `aiden://` launch arguments are deep links (never `--flag http://...`).
+    rune::url_schemes([aiden_shared::deep_link::AIDEN_PROTOCOL_SCHEME]);
+    let app = aiden_desktop::rune_app(
         move || {
             let mut app = aiden_desktop::App::new(paths, launch);
             app.attach_post_exit_update(post_exit_for_app);
+            // Queue any cold-start `aiden://chat/<id>` argument; it flushes once `App::start` finishes.
+            let _ = aiden_desktop::singleton::deep_link::handle_cold_start_argv(&mut app, &launch_argv[1..]);
             // The window's `online` event (the follow chip's listener): the OS's own reachability,
             // never a network probe.
             aiden_desktop::online_signal::watch_os(app.services.ui.clone());
             app
         },
         &window,
-    )
-    .run();
-    drop(lease);
-    post_exit_update.run_after_lease_release();
+    );
+    let _ = aiden_desktop::singleton::deep_link::register_protocol_if_enabled(&app.handle(), &env, platform);
+    profile_lock.attach_app_handle(app.handle());
+    let run_result = app.try_run();
+    profile_lock.release();
+    match run_result {
+        Ok(()) => {
+            post_exit_update.run_after_lease_release();
+        }
+        Err(message) => {
+            eprintln!("aiden: {message}");
+            std::process::exit(1);
+        }
+    }
 }

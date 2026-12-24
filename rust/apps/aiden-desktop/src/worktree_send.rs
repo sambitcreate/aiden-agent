@@ -1045,12 +1045,13 @@ impl WorktreeApplicationDependencies for AppDeps<'_> {
             ownership_token: managed.ownership_token.clone(),
             base_commit: managed.created_from_head.clone(),
         })?;
-        let source = self.worker.stores.get_workspace(&self.source_id()).ok().flatten();
+        let source = self.worker.stores.get_workspace(&self.worker.source_workspace_id).ok().flatten();
         let permission =
             source.as_ref().and_then(|s| s.get("permission").and_then(Value::as_str)).unwrap_or("ask").to_owned();
         let now = self.worker.clock.now_ms() as f64;
         let path = |p: &Path| Value::from(p.to_string_lossy().as_ref());
         let mut mw = Object::new();
+        crate::worktree_delete::record_root_source(&self.worker.stores, &self.worker.source_workspace_id, &mut mw);
         mw.insert("repositoryPath", path(&managed.repository_path));
         mw.insert("worktreePath", path(&managed.worktree_path));
         mw.insert("branch", Value::from(managed.branch.as_str()));
@@ -1084,6 +1085,7 @@ impl WorktreeApplicationDependencies for AppDeps<'_> {
         self.worker.stores.remove_workspace(workspace_id).map_err(|e| e.to_string())?;
         // `removeWorkspace`: the record goes, then its artifacts (`removeWorkspaceArtifacts`).
         crate::artifacts_ui::remove_workspace_artifacts(&self.worker.user_data, workspace_id);
+        crate::worktree_delete::forget_saved_worktree_rules(&self.worker.stores, workspace_id);
         Ok(())
     }
     fn rollback_worktree(&mut self, managed: &ManagedWorktree) -> Result<(), String> {
@@ -1123,12 +1125,6 @@ impl WorktreeApplicationDependencies for AppDeps<'_> {
     }
     fn log_error(&mut self, scope: &str, message: &str, error: &str) {
         eprintln!("aiden: {scope}: {message}: {error}");
-    }
-}
-
-impl AppDeps<'_> {
-    fn source_id(&self) -> String {
-        self.worker.source_workspace_id.clone()
     }
 }
 

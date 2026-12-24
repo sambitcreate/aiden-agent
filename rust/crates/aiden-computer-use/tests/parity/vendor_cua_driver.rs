@@ -20,13 +20,15 @@ fn checked_in_cua_driver_provenance_exactly_matches_the_compiled_pins() {
             "schemaVersion": 1,
             "upstream": "https://github.com/trycua/cua",
             "tag": tag,
-            "sourceCommit": "6d6c734c127025fb39ad5d585a10382808b39dc1",
+            "sourceCommit": "85e2b1318bd77ccf3cfa88ccdf875a4bb7eaed19",
             "version": version,
             "platform": "darwin",
             "architecture": "universal",
             "asset": asset,
             "url": format!("https://github.com/trycua/cua/releases/download/{tag}/{asset}"),
-            "sha256": "584e44435a26f5aa90c2f0097242307efbd63e843fc3f61072147c1963b0e592",
+            "archiveBytes": 53_208_248,
+            "sha256": "2bb8dc4a7e69185ffd04c4a9c0eab590bd2c54b72c2c1be13ab675be4f487732",
+            "binaryBytes": binary::CUA_DRIVER_BINARY_BYTES,
             "binarySha256": binary::CUA_DRIVER_BINARY_SHA256,
             "upstreamSigningIdentifier": binary::CUA_DRIVER_UPSTREAM_SIGNING_IDENTIFIER,
             "upstreamSigningTeamId": binary::CUA_DRIVER_UPSTREAM_SIGNING_TEAM_ID,
@@ -45,5 +47,35 @@ fn checked_in_cua_driver_provenance_exactly_matches_the_compiled_pins() {
             binary::CUA_DRIVER_UPSTREAM_SIGNING_IDENTIFIER,
             binary::CUA_DRIVER_UPSTREAM_SIGNING_TEAM_ID
         )
+    );
+}
+
+/// ts: checked-in Linux arm64 cua-driver provenance exactly matches the compiled pins
+#[test]
+fn checked_in_linux_arm64_cua_driver_provenance_exactly_matches_the_compiled_pins() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../resources/computer-use/cua-driver-linux-arm64-artifact.json");
+    let checked_in: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let pin = binary::CUA_DRIVER_LINUX_ARM64_PIN;
+    assert_eq!(pin.version, contract::CUA_DRIVER_VERSION);
+    assert_eq!(
+        checked_in,
+        json!({
+            "schemaVersion": 1,
+            "upstream": "https://github.com/trycua/cua",
+            "tag": pin.tag,
+            "sourceCommit": "85e2b1318bd77ccf3cfa88ccdf875a4bb7eaed19",
+            "version": pin.version,
+            "platform": "linux",
+            "architecture": "arm64",
+            "asset": pin.url.rsplit('/').next().unwrap(),
+            "url": pin.url,
+            "archiveBytes": pin.archive_bytes,
+            "sha256": pin.archive_sha256,
+            "binaryBytes": pin.binary_bytes,
+            "binarySha256": pin.binary_sha256,
+            "license": "MIT",
+            "releaseChannel": "pre-release",
+        })
     );
 }

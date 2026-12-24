@@ -313,7 +313,7 @@ fn seed_linux_helpers(root: &Path) {
     for helper in LINUX_REQUIRED_HELPERS {
         std::fs::write(native.join(helper), elf_x64_bytes()).unwrap();
     }
-    std::fs::write(native.join("aiden-bot-inbox-writer-test"), elf_x64_bytes()).unwrap();
+    std::fs::write(native.join("aiden-worktree-remover-test"), elf_x64_bytes()).unwrap();
     std::fs::write(native.join("aiden-worktree-remover.stamp"), b"stamp").unwrap();
 }
 
@@ -356,6 +356,9 @@ fn macos_signed_packaging_enforces_post_staple_zip_broker_signing_entitlements_a
     let result = package_macos_release(&cfg, &runner).unwrap();
     assert_eq!(result.app_bundle, out_dir.join(format!("{AIDEN_APP_NAME}.app")));
     assert!(result.app_bundle.join("Contents/MacOS/aiden-desktop").is_file());
+    let plist = std::fs::read_to_string(result.app_bundle.join("Contents/Info.plist")).unwrap();
+    assert!(plist.contains("<key>CFBundleURLTypes</key>"), "macOS Info.plist must register aiden:// URL scheme");
+    assert!(plist.contains("<string>aiden</string>"), "macOS Info.plist must register aiden scheme");
     assert!(result.app_bundle.join("Contents/MacOS/aiden-imcp-launcher").is_file());
     assert!(result.app_bundle.join("Contents/Resources/app-update.yml").is_file());
     assert!(result.app_bundle.join("Contents/Resources/model-capabilities.json").is_file());
@@ -640,6 +643,20 @@ fn linux_packaging_builds_all_formats_speech_libs_and_fails_closed_on_missing_rp
     let deb_stage = out.staged_dirs.iter().find(|(f, _)| *f == LinuxPackageFormat::Deb).unwrap().1.clone();
     let opt = deb_stage.join("opt").join(AIDEN_APP_NAME);
     assert!(opt.join(AIDEN_PACKAGE_NAME).is_file());
+    let appimage_stage = out.staged_dirs.iter().find(|(f, _)| *f == LinuxPackageFormat::AppImage).unwrap().1.clone();
+    let rpm_stage = out.staged_dirs.iter().find(|(f, _)| *f == LinuxPackageFormat::Rpm).unwrap().1.clone();
+    for (label, path) in [
+        ("appimage", appimage_stage.join("com.sambitcreate.aiden-agent.desktop")),
+        ("deb", deb_stage.join("usr/share/applications/com.sambitcreate.aiden-agent.desktop")),
+        ("rpm", rpm_stage.join("com.sambitcreate.aiden-agent.desktop")),
+    ] {
+        let desktop_entry = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            desktop_entry.contains("MimeType=x-scheme-handler/aiden;\n"),
+            "{label} .desktop entry must advertise x-scheme-handler/aiden"
+        );
+        assert!(desktop_entry.contains(" %U\n"), "{label} .desktop entry Exec must pass %U for aiden:// links");
+    }
     assert!(opt.join("aiden-global-shortcuts-portal").is_file());
     assert!(opt.join("resources/@transcribe-cpp/linux-x64-cpu-vulkan/libtranscribe.so").is_file());
     assert!(opt.join("resources/sherpa-onnx-linux-x64/libsherpa-onnx-c-api.so").is_file());
@@ -647,6 +664,7 @@ fn linux_packaging_builds_all_formats_speech_libs_and_fails_closed_on_missing_rp
     for h in LINUX_REQUIRED_HELPERS {
         assert!(opt.join("Helpers").join(h).is_file(), "missing Linux helper {h}");
     }
+    assert!(!opt.join("Helpers/aiden-bot-inbox-writer").exists(), "retired Telegram helper must not be bundled");
     assert!(opt.join("Helpers/aiden-package-install").is_file());
     assert_eq!(std::fs::read_to_string(opt.join("resources/package-type")).unwrap().trim(), "deb");
     assert_eq!(std::fs::read_to_string(opt.join("resources/app-update.yml")).unwrap(), app_update_yml_contents());

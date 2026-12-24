@@ -1,13 +1,19 @@
 //! `api/openai-completions.js`: OpenAI Chat Completions and compatible servers (LM Studio,
 //! llama.cpp, vLLM, OpenRouter, DeepSeek, ...).
 //!
-//! Not ported (v0.1): grammar (custom) tools, strict JSON-schema tools, GitHub Copilot dynamic
-//! headers, OpenRouter reported cost, the `PI_CACHE_RETENTION` env fallback.
+//! Not ported (v0.1): grammar (custom) tools, strict JSON-schema tools, the
+//! `PI_CACHE_RETENTION` env fallback.
+
+mod reasoning;
 
 use std::collections::HashMap;
 
 use aiden_json::{Object, Value};
 
+use self::reasoning::{
+    REASONING_FIELDS, ReasoningReplay, append_reasoning_detail, apply_native_finish_reason, flag_empty_stop,
+    native_finish_reason, parse_reasoning_detail,
+};
 use super::{
     Headers, HttpRequest, ProtocolStream, body_text, default_user_agent, has_option_header, mapped_effort,
     reasoning_effort, resolve_cache_retention,
@@ -15,7 +21,7 @@ use super::{
 use crate::error::{RequestFailure, connection_error, format_openai_http_error};
 use crate::event::AssistantMessageEvent;
 use crate::hash::short_hash;
-use crate::models::calculate_cost;
+use crate::models::{apply_openrouter_reported_cost, calculate_cost, is_openrouter_model};
 use crate::options::{
     clamp_max_tokens_to_context, clamp_thinking_budget_to_answer_room, resolve_sampling_params,
     thinking_budget_for_level,
@@ -73,7 +79,7 @@ pub fn compat(model: &Model) -> Compat {
         || base.contains("open.bigmodel.cn");
     let is_together = provider == "together" || base.contains("api.together.ai") || base.contains("api.together.xyz");
     let is_moonshot = provider == "moonshotai" || provider == "moonshotai-cn" || base.contains("api.moonshot.");
-    let is_openrouter = provider == "openrouter" || base.contains("openrouter.ai");
+    let is_openrouter = is_openrouter_model(model);
     let is_cf_workers = provider == "cloudflare-workers-ai" || base.contains("api.cloudflare.com");
     let is_cf_gateway = provider == "cloudflare-ai-gateway" || base.contains("gateway.ai.cloudflare.com");
     let is_nvidia = provider == "nvidia" || base.contains("integrate.api.nvidia.com");
@@ -103,14 +109,12 @@ pub fn compat(model: &Model) -> Compat {
         || is_ant_ling
         || is_zai;
     let is_openai = provider == "openai" || base.contains("api.openai.com");
-    let thinking_format = if is_deepseek {
+    let thinking_format = if is_deepseek || is_ant_ling {
         "deepseek"
     } else if is_zai {
         "zai"
     } else if is_together {
         "together"
-    } else if is_ant_ling {
-        "ant-ling"
     } else if is_openrouter {
         "openrouter"
     } else {
@@ -135,7 +139,10 @@ pub fn compat(model: &Model) -> Compat {
         requires_tools_with_tool_history: b("requiresToolsWithToolHistory", false),
         requires_thinking_as_text: b("requiresThinkingAsText", false),
         requires_reasoning_content_on_assistant_messages: b("requiresReasoningContentOnAssistantMessages", is_deepseek),
-        thinking_format: s("thinkingFormat", thinking_format),
+        thinking_format: match s("thinkingFormat", thinking_format) {
+            format if format == "ant-ling" => "deepseek".to_owned(),
+            format => format,
+        },
         chat_template_kwargs: o("chatTemplateKwargs"),
         chat_template_args: o("chatTemplateArgs"),
         zai_tool_stream: b("zaiToolStream", false),
@@ -217,42 +224,6 @@ pub fn convert_tools(tools: &[Tool], compat: &Compat) -> Vec<Value> {
             obj([("type", Value::from("function")), ("function", Value::Object(function))])
         })
         .collect()
-}
-
-const REASONING_FIELDS: [&str; 3] = ["reasoning", "reasoning_content", "reasoning_text"];
-
-fn is_reasoning_detail(detail: &Value) -> bool {
-    let Some(o) = detail.as_object() else { return false };
-    let id_ok = o.get("id").is_none_or(|v| v.is_null() || v.as_str().is_some());
-    let format_ok = o.get("format").is_none_or(|v| v.as_str().is_some());
-    let index_ok = o.get("index").is_none_or(|v| v.as_f64().is_some());
-    if !(id_ok && format_ok && index_ok) {
-        return false;
-    }
-    match o.get("type").and_then(Value::as_str) {
-        Some("reasoning.summary") => o.get("summary").and_then(Value::as_str).is_some(),
-        Some("reasoning.encrypted") => o.get("data").and_then(Value::as_str).is_some(),
-        Some("reasoning.text") => {
-            o.get("text").and_then(Value::as_str).is_some()
-                && o.get("signature").is_none_or(|v| v.is_null() || v.as_str().is_some())
-        }
-        _ => false,
-    }
-}
-
-fn parse_reasoning_details(signature: Option<&str>) -> Option<Vec<Value>> {
-    let parsed = aiden_json::parse(signature.filter(|s| !s.is_empty())?).ok()?;
-    let items = parsed.as_array()?;
-    (!items.is_empty() && items.iter().all(is_reasoning_detail)).then(|| items.clone())
-}
-
-fn parse_legacy_encrypted_detail(signature: Option<&str>) -> Option<Value> {
-    let parsed = aiden_json::parse(signature.filter(|s| !s.is_empty())?).ok()?;
-    let ok = is_reasoning_detail(&parsed)
-        && parsed.get("type").and_then(Value::as_str) == Some("reasoning.encrypted")
-        && parsed.get("id").and_then(Value::as_str).is_some_and(|s| !s.is_empty())
-        && parsed.get("data").and_then(Value::as_str).is_some_and(|s| !s.is_empty());
-    ok.then_some(parsed)
 }
 
 fn sanitize_id_part(part: &str) -> String {
@@ -389,12 +360,7 @@ pub fn convert_messages(model: &Model, messages: &[Message], compat: &Compat) ->
                         _ => None,
                     })
                     .collect();
-                let signed = thinking.iter().find_map(|t| parse_reasoning_details(t.thinking_signature.as_deref()));
-                let legacy: Vec<Value> = calls
-                    .iter()
-                    .filter_map(|c| parse_legacy_encrypted_detail(c.thought_signature.as_deref()))
-                    .collect();
-                let preserved = signed.or((!legacy.is_empty()).then_some(legacy));
+                let replay = ReasoningReplay::resolve(&thinking, &calls);
                 let non_empty: Vec<&&ThinkingContent> =
                     thinking.iter().filter(|t| !t.thinking.trim().is_empty()).collect();
                 if !non_empty.is_empty() {
@@ -408,16 +374,10 @@ pub fn convert_messages(model: &Model, messages: &[Message], compat: &Compat) ->
                         if !assistant_text.is_empty() {
                             out.insert("content", Value::from(assistant_text.as_str()));
                         }
-                        if preserved.is_none() {
-                            let mut signature = non_empty[0].thinking_signature.clone();
-                            if model.provider == "opencode-go" && signature.as_deref() == Some("reasoning") {
-                                signature = Some("reasoning_content".to_owned());
-                            }
-                            if let Some(sig) = signature.filter(|s| REASONING_FIELDS.contains(&s.as_str())) {
-                                let joined =
-                                    non_empty.iter().map(|t| t.thinking.as_str()).collect::<Vec<_>>().join("\n");
-                                out.insert(sig, Value::from(joined));
-                            }
+                        // `reasoning_details` is the structured alternative to a raw reasoning field.
+                        if let Some(field) = replay.as_ref().and_then(ReasoningReplay::field) {
+                            let joined = non_empty.iter().map(|t| t.thinking.as_str()).collect::<Vec<_>>().join("\n");
+                            out.insert(replay_field(model, field), Value::from(joined));
                         }
                     }
                 } else if !assistant_text.is_empty() {
@@ -445,8 +405,14 @@ pub fn convert_messages(model: &Model, messages: &[Message], compat: &Compat) ->
                         .collect();
                     out.insert("tool_calls", Value::Array(tool_calls));
                 }
-                if let Some(details) = preserved {
-                    out.insert("reasoning_details", Value::Array(details));
+                match replay {
+                    Some(ReasoningReplay::Details(details)) => {
+                        out.insert("reasoning_details", Value::Array(details));
+                    }
+                    Some(ReasoningReplay::Opaque { opaque, .. }) => {
+                        out.insert("reasoning_opaque", Value::from(opaque));
+                    }
+                    Some(ReasoningReplay::Field(_)) | None => {}
                 }
                 if compat.requires_reasoning_content_on_assistant_messages
                     && model.reasoning
@@ -525,6 +491,11 @@ pub fn convert_messages(model: &Model, messages: &[Message], compat: &Compat) ->
         i += 1;
     }
     params
+}
+
+/// OpenCode Go serves the text as `reasoning` but reads it back as `reasoning_content`.
+fn replay_field<'a>(model: &Model, field: &'a str) -> &'a str {
+    if model.provider == "opencode-go" && field == "reasoning" { "reasoning_content" } else { field }
 }
 
 fn has_tool_history(messages: &[Message]) -> bool {
@@ -786,11 +757,6 @@ fn build_params(model: &Model, messages: &[Message], options: &StreamOptions, co
                     params.insert("reasoning", obj([("effort", off.cloned().unwrap_or_else(|| Value::from("none")))]));
                 }
             }
-            "ant-ling" => {
-                if let Some(Value::String(s)) = effort.and_then(|level| model.thinking_map(level)) {
-                    params.insert("reasoning", obj([("effort", Value::String(s.clone()))]));
-                }
-            }
             "together" => {
                 params.insert("reasoning", obj([("enabled", Value::Bool(effort.is_some()))]));
                 if let Some(level) = effort.filter(|_| compat.supports_reasoning_effort) {
@@ -876,6 +842,7 @@ pub fn build_request(model: &Model, context: &Context, options: &SimpleStreamOpt
     headers.set("authorization", Some(&format!("Bearer {api_key}")));
     headers.set("user-agent", Some(&options.user_agent.clone().unwrap_or_else(default_user_agent)));
     headers.merge_object(model.headers.as_ref());
+    super::set_copilot_headers(&mut headers, model, &messages);
     let session = if resolved.cache_retention == CacheRetention::None { None } else { resolved.session_id.as_deref() };
     if let Some(session) = session.filter(|_| compat.send_session_affinity_headers) {
         if compat.session_affinity_format == "openrouter" {
@@ -929,10 +896,14 @@ pub fn parse_chunk_usage(raw: &Value, model: &Model) -> Usage {
         cache_write,
         cache_write_1h: None,
         reasoning: Some(reasoning),
+        image_output: None,
         total_tokens: input + output + cache_read + cache_write,
         cost: Default::default(),
     };
     calculate_cost(model, &mut usage);
+    if is_openrouter_model(model) {
+        apply_openrouter_reported_cost(&mut usage, raw);
+    }
     usage
 }
 
@@ -949,6 +920,12 @@ pub struct Parser {
     compat: Compat,
     output: AssistantMessage,
     streamed_reasoning_details: Option<Vec<Value>>,
+    streamed_reasoning_field: Option<String>,
+    /// Copilot sends one opaque value per reasoning segment; the latest is replayed.
+    streamed_reasoning_opaque: Option<String>,
+    /// OpenRouter's `native_finish_reason`, kept across chunks so a trailing chunk that repeats
+    /// `finish_reason` without it does not drop it.
+    native_finish_reason: Option<String>,
     text_block: Option<usize>,
     thinking_block: Option<usize>,
     has_finish_reason: bool,
@@ -966,6 +943,9 @@ impl Parser {
             compat: compat(model),
             output: AssistantMessage::pending(model, timestamp),
             streamed_reasoning_details: None,
+            streamed_reasoning_field: None,
+            streamed_reasoning_opaque: None,
+            native_finish_reason: None,
             text_block: None,
             thinking_block: None,
             has_finish_reason: false,
@@ -976,11 +956,18 @@ impl Parser {
         }
     }
 
-    fn apply_reasoning_details(&mut self, index: usize) {
-        if let (Some(details), Some(Content::Thinking(block))) =
-            (&self.streamed_reasoning_details, self.output.content.get_mut(index))
-        {
-            block.thinking_signature = Some(aiden_json::to_string(&Value::Array(details.clone())));
+    /// `applyStreamedReplayData(block)`: without details or an opaque value the block keeps the
+    /// reasoning field name it was created with.
+    fn apply_replay_data(&mut self, index: usize) {
+        let replay = if let Some(details) = &self.streamed_reasoning_details {
+            ReasoningReplay::Details(details.clone())
+        } else if let Some(opaque) = &self.streamed_reasoning_opaque {
+            ReasoningReplay::Opaque { field: self.streamed_reasoning_field.clone(), opaque: opaque.clone() }
+        } else {
+            return;
+        };
+        if let Some(Content::Thinking(block)) = self.output.content.get_mut(index) {
+            block.thinking_signature = Some(replay.encode());
         }
     }
 
@@ -1088,6 +1075,11 @@ impl Parser {
         {
             self.output.usage = parse_chunk_usage(u, &self.model);
         }
+        if is_openrouter_model(&self.model)
+            && let Some(native) = native_finish_reason(choice)
+        {
+            self.native_finish_reason = Some(native);
+        }
         if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str).filter(|r| !r.is_empty()) {
             self.output.raw_stop_reason = Some(reason.to_owned());
             let (stop, message) = map_stop_reason(reason);
@@ -1095,24 +1087,30 @@ impl Parser {
             if let Some(m) = message {
                 self.output.error_message = Some(m);
             }
+            if let Some(native) = &self.native_finish_reason {
+                apply_native_finish_reason(&mut self.output, reason, native);
+            }
             self.has_finish_reason = true;
         }
         let Some(delta) = choice.get("delta").filter(|d| d.is_object()) else { return };
-        let found = ["reasoning_content", "reasoning", "reasoning_text"]
-            .into_iter()
-            .find(|f| delta.get(f).and_then(Value::as_str).is_some_and(|s| !s.is_empty()));
+        let found =
+            REASONING_FIELDS.into_iter().find(|f| delta.get(f).and_then(Value::as_str).is_some_and(|s| !s.is_empty()));
         if let Some(field) = found {
             let text = delta.get(field).and_then(Value::as_str).unwrap_or("").to_owned();
-            let signature =
-                if self.model.provider == "opencode-go" && field == "reasoning" { "reasoning_content" } else { field };
+            let signature = replay_field(&self.model, field);
+            self.streamed_reasoning_field = Some(signature.to_owned());
             let i = self.ensure_thinking(signature, events);
             if let Some(Content::Thinking(block)) = self.output.content.get_mut(i) {
                 block.thinking.push_str(&text);
             }
             events.push(AssistantMessageEvent::ThinkingDelta { content_index: i, delta: text });
         }
+        if let Some(opaque) = delta.get("reasoning_opaque").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            self.ensure_thinking("", events);
+            self.streamed_reasoning_opaque = Some(opaque.to_owned());
+        }
         if let Some(details) = delta.get("reasoning_details").and_then(Value::as_array) {
-            for detail in details.iter().filter(|d| is_reasoning_detail(d)) {
+            for detail in details.iter().filter_map(parse_reasoning_detail) {
                 self.ensure_thinking("", events);
                 let list = self.streamed_reasoning_details.get_or_insert_with(Vec::new);
                 append_reasoning_detail(list, detail);
@@ -1163,7 +1161,7 @@ impl Parser {
     fn finish_blocks(&mut self, events: &mut Vec<AssistantMessageEvent>) {
         for index in 0..self.output.content.len() {
             if matches!(self.output.content[index], Content::Thinking(_)) {
-                self.apply_reasoning_details(index);
+                self.apply_replay_data(index);
             }
             if let Some(state) = self.tools.remove(&index) {
                 let (arguments, error) = state.arguments.finish();
@@ -1187,46 +1185,6 @@ impl Parser {
             }
         }
     }
-}
-
-fn append_reasoning_detail(details: &mut Vec<Value>, detail: &Value) {
-    let kind = detail.get("type").and_then(Value::as_str);
-    if let Some(Value::Object(last)) = details.last_mut() {
-        let last_kind = last.get("type").and_then(Value::as_str).map(str::to_owned);
-        let merge_field = match (kind, last_kind.as_deref()) {
-            (Some("reasoning.text"), Some("reasoning.text")) => Some("text"),
-            (Some("reasoning.summary"), Some("reasoning.summary")) => Some("summary"),
-            _ => None,
-        };
-        if let Some(field) = merge_field {
-            let add = detail.get(field).and_then(Value::as_str).unwrap_or("");
-            let joined = format!("{}{add}", last.get(field).and_then(Value::as_str).unwrap_or(""));
-            last.insert(field, Value::from(joined));
-            if field == "text" {
-                let has = last.get("signature").and_then(Value::as_str).is_some_and(|s| !s.is_empty());
-                if !has && let Some(sig) = detail.get("signature") {
-                    last.insert("signature", sig.clone());
-                }
-            }
-            if last.get("id").is_none_or(Value::is_null)
-                && let Some(v) = detail.get("id")
-            {
-                last.insert("id", v.clone());
-            }
-            if last.get("format").and_then(Value::as_str).is_none_or(str::is_empty)
-                && let Some(v) = detail.get("format")
-            {
-                last.insert("format", v.clone());
-            }
-            if last.get("index").is_none_or(Value::is_null)
-                && let Some(v) = detail.get("index")
-            {
-                last.insert("index", v.clone());
-            }
-            return;
-        }
-    }
-    details.push(detail.clone());
 }
 
 impl ProtocolStream for Parser {
@@ -1274,6 +1232,9 @@ impl ProtocolStream for Parser {
             let tool = self.output.content.iter().any(|b| matches!(b, Content::ToolCall(_)));
             self.output.stop_reason = if tool { StopReason::ToolUse } else { StopReason::Stop };
         }
+        if let Some(native) = &self.native_finish_reason {
+            flag_empty_stop(&mut self.output, native);
+        }
         if self.output.stop_reason == StopReason::Error {
             return Err(self
                 .output
@@ -1301,7 +1262,7 @@ impl ProtocolStream for Parser {
     fn before_error(&mut self) {
         for index in 0..self.output.content.len() {
             if matches!(self.output.content[index], Content::Thinking(_)) {
-                self.apply_reasoning_details(index);
+                self.apply_replay_data(index);
             }
         }
     }

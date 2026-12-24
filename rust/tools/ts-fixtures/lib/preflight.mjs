@@ -42,6 +42,35 @@ export function preflightProblems(extra = [], root = repoRoot) {
   return problems;
 }
 
+/** The pi-ai release the Rust port is pinned to (`aiden_pi_ai::PI_AI_VERSION`). */
+export function rustPiVersion() {
+  const lib = readFileSync(join(repoRoot, "rust", "crates", "aiden-pi-ai", "src", "lib.rs"), "utf8");
+  return /PI_AI_VERSION: &str = "([^"]+)"/u.exec(lib)?.[1];
+}
+
+/**
+ * The checkout a pi-ai fixture is generated from: this repository, or `--pi-ai-root <checkout>`.
+ * Its node_modules must match its own package-lock.json, and its pi-ai must be the release the
+ * Rust port is pinned to. The port follows `main`, so until this branch's own packages catch up
+ * the checkout is one of `main` (pass `--ts-commit <sha>` to record it in the fixture).
+ */
+export function pinnedPiRoot(extra = []) {
+  const flag = process.argv.indexOf("--pi-ai-root");
+  const root = flag === -1 ? repoRoot : resolve(process.argv[flag + 1] ?? "");
+  const problems = preflightProblems(extra, root);
+  const manifest = join(root, "node_modules", "@earendil-works", "pi-ai", "package.json");
+  const installed = existsSync(manifest) ? JSON.parse(readFileSync(manifest, "utf8")).version : undefined;
+  if (installed !== rustPiVersion()) {
+    problems.push(`@earendil-works/pi-ai: ${root} has ${installed}, the Rust port is pinned to ${rustPiVersion()}`);
+  }
+  if (problems.length > 0) {
+    console.error(`ts-fixtures preflight failed: ${root} cannot generate the pi-ai fixtures.`);
+    for (const problem of problems) console.error(`  ${problem}`);
+    process.exit(1);
+  }
+  return root;
+}
+
 /** Exit non-zero when node_modules does not match package-lock.json. */
 export function preflight(extra = []) {
   const problems = preflightProblems(extra);

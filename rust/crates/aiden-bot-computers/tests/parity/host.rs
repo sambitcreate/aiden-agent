@@ -17,7 +17,9 @@ use aiden_bot_computers::host::{
     BotComputerDirProvider, BotComputerHostDependencies, BotComputerHostService, BotComputerSecrets,
     GuestDriverExecutableProvider, HostSupport, LumeResolver, LumeRunner, VncExposureProbe,
 };
-use aiden_bot_computers::lume_cli::{LumeCommand, LumeInvocation, LumeRunResult, RunLumeOptions, lume_args};
+use aiden_bot_computers::lume_cli::{
+    LumeCommand, LumeInvocation, LumeLinuxVm, LumeRun, LumeRunResult, RunLumeOptions, lume_args,
+};
 use aiden_bot_computers::resources::BotComputerResourceProbe;
 use aiden_bot_computers::restore_image_download::{RestoreImageFetcher, RestoreImageSpec};
 use aiden_bot_computers::shared::{
@@ -301,8 +303,9 @@ impl LumeRunner for FakeLume {
         let op = command.op_name().to_owned();
         let name_for_log = match command {
             LumeCommand::Create { name, .. }
+            | LumeCommand::CreateLinux(LumeLinuxVm { name, .. })
             | LumeCommand::Clone { target: name, .. }
-            | LumeCommand::Run { name, .. }
+            | LumeCommand::Run(LumeRun { name, .. })
             | LumeCommand::Get { name }
             | LumeCommand::Stop { name, .. }
             | LumeCommand::Delete { name }
@@ -350,6 +353,7 @@ impl LumeRunner for FakeLume {
             }
         };
         match command {
+            LumeCommand::CreateLinux(_) => Ok(Self::fail("the macOS host never makes a Linux VM", 78)),
             LumeCommand::Create { name, ipsw, .. } => {
                 if !Path::new(ipsw).exists() {
                     return Ok(Self::fail("restore image not found", 1));
@@ -437,7 +441,8 @@ impl LumeRunner for FakeLume {
                 );
                 Ok(LumeRunResult { exit_code: Some(0), stdout: String::new(), stderr: String::new() })
             }
-            LumeCommand::Run { name, vnc_password, shared_dir, log_file } => {
+            LumeCommand::Run(LumeRun { name, vnc_password, shared_dir, log_file, .. }) => {
+                let vnc_password = vnc_password.clone().unwrap_or_default();
                 let config = self.inner.config.lock().unwrap().clone();
                 let shared_ok = Path::new(shared_dir).is_absolute() && Path::new(shared_dir).exists();
                 if !shared_ok {

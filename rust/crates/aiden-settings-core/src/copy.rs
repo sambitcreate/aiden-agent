@@ -30,46 +30,37 @@ pub mod shell {
     }
 }
 
-/// `OWN_HEADING`: pages that draw their own heading.
+/// `OWN_HEADING`: `SettingsPage` owns the single `<h1>` for every page (#1137).
 #[must_use]
-pub const fn draws_own_heading(page: SettingsPageId) -> bool {
-    matches!(
-        page,
-        SettingsPageId::Providers
-            | SettingsPageId::Skills
-            | SettingsPageId::Mcp
-            | SettingsPageId::Hooks
-            | SettingsPageId::Appearance
-            | SettingsPageId::Websearch
-            | SettingsPageId::Shortcut
-    )
+pub const fn draws_own_heading(_page: SettingsPageId) -> bool {
+    false
 }
 
-/// `settingsDescriptions(computer)[section]`.
+/// `settingsDescriptions(computer)[section]` (`renderer/shared/settings-descriptions.ts` on `main`).
 #[must_use]
 pub fn settings_description(section: SettingsSection, platform: Platform) -> String {
     use SettingsSection as S;
     let computer = local_computer_noun(platform);
     match section {
-        S::Providers => "Connect models to Aiden and manage the providers you use.".into(),
+        S::Providers => "Choose which AI services Aiden can use for chat.".into(),
         S::AgentSlider => "Choose the model and effort behind each stop of the composer\u{2019}s slider. Changes save as you make them.".into(),
         S::Limits => "Choose how long chats stay manageable, how replies wait out usage limits, and how much chats and Bots may spend.".into(),
         S::SubagentModels => "Choose default models for subagent roles, constrain allowed models, and verify response model IDs.".into(),
         S::Subagents => "Review built-in subagent roles and approve custom Markdown agents by digest.".into(),
         S::SubagentWatchdog => "Configure local LSP verification, the opt-in second-model subagent watchdog, and digest-approved WATCHDOG.md rules.".into(),
-        S::Skills => "Choose the reusable instructions Aiden can load in chats.".into(),
-        S::Mcp => "Connect tools and services to extend what Aiden can do.".into(),
+        S::Skills => "Reusable instruction sets the assistant can invoke as tools when a task matches.".into(),
+        S::Mcp => "Connect apps and tool servers the assistant can use.".into(),
         S::Hooks => "Run your own shell commands at points in a chat, such as before a tool runs. Each one runs only after you approve it.".into(),
-        S::Telegram => "Connect your Telegram bots and choose how they respond.".into(),
         S::RemoteAccess => format!("Use Aiden on this {computer} from your phone or another computer."),
         S::PeerHosts => "Pair the other computers you control from here, and manage them.".into(),
         S::OtherApps => "Let apps on this computer, such as Claude Code and Codex, read your chats and work in them.".into(),
-        S::Websearch => "Choose how Aiden searches and reads the web.".into(),
+        S::Websearch => "Search current information in attended conversations. No startup or background search occurs.".into(),
         S::ImageGeneration => "Connect image providers and choose the models Aiden uses to make images.".into(),
-        S::Approvals | S::Bots => "Choose when Aiden asks before acting, and review what it may repeat without asking.".into(),
+        S::Approvals => "Choose when Aiden asks before acting, and review what it may repeat without asking.".into(),
         S::AppControls => "Ask Aiden how a feature works or to show its settings. Chat controls use the same settings and permissions as the app.".into(),
         S::ComputerUse => "Manage Aiden\u{2019}s access to native apps and your screen.".into(),
-        S::BotComputers => "Give a Bot its own macOS computer to work in, apart from yours.".into(),
+        S::Bots => "Manage floating Bot bubbles, Bot-to-Bot messaging, and global Bot defaults.".into(),
+        S::BotComputers => "Give Bots a shared or dedicated Linux computer to work in, apart from yours.".into(),
         S::BotBubbles => "Choose whether Bot chats can shrink into floating bubbles, and where they float.".into(),
         S::Simulator => "Control iOS Simulator streaming, agent access, and the helper tools on this Mac.".into(),
         S::Memory => "Control what Aiden remembers across chats and Workspaces.".into(),
@@ -78,9 +69,10 @@ pub fn settings_description(section: SettingsSection, platform: Platform) -> Str
         S::Voice => "Set up voice input, transcription, and dictation.".into(),
         S::Tts => "Read Aiden\u{2019}s latest response aloud with Google Gemini.".into(),
         S::Links => "Choose where links you click open.".into(),
-        S::Shortcut => "Customize the keyboard controls for Aiden and the app.".into(),
+        S::Shortcut => "One command map powers the app, command palette, menus, and these controls. Global shortcuts work while Aiden is in the background.".into(),
         S::Appearance => "Pick a theme, choose when Aiden uses its light or dark look, and set how wide conversations read.".into(),
         S::Storage => format!("See how much disk Aiden uses on this {computer}, and clear out what you no longer need."),
+        S::Experiments => "Opt-in early features you can turn on and test.".into(),
         S::About => "App information, updates, and diagnostics.".into(),
     }
 }

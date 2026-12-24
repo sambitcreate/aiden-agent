@@ -218,7 +218,9 @@ fn project_scope_tools(remote: &[BotMcpRemoteTool]) -> Result<Vec<BotMcpScopeToo
 
 /// The connections a Bot may hold, in the order both resolvers use.
 fn bot_servers(mut servers: Vec<BotMcpServer>) -> Vec<BotMcpServer> {
-    servers.retain(|server| server.auth_provider.as_deref().unwrap_or_default().is_empty());
+    // A Bot has no workspace, so a connector kept for some workspaces is never its own.
+    servers
+        .retain(|server| server.auth_provider.as_deref().unwrap_or_default().is_empty() && !server.is_workspace_only());
     servers.sort_by(|left, right| locale_compare(&left.id, &right.id));
     servers.truncate(BOT_MCP_CONNECTIONS_LIMIT);
     servers

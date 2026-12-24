@@ -38,3 +38,5 @@ mod mcp_tool_inventory;
 mod mcp_tool_schema;
 mod phase2_parse;
 mod process_group;
+mod secret_groups;
+mod tool_catalog_cache;

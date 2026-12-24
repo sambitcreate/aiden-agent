@@ -5,7 +5,6 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use aiden_voice::local_speech::engine::SpeechEngine;
-use aiden_voice::local_speech::opus::decode_ogg_opus_to_pcm16k;
 use aiden_voice::local_speech::transcribe_cpp::{TranscribeCppEngine, TranscribeCppModule};
 use aiden_voice::local_speech::worker_core::{LocalSpeechMessageHandler, RoutedSpeechEngine};
 use aiden_voice::local_speech::worker_engines::SherpaWorkerEngine;
@@ -60,10 +59,7 @@ pub fn worker_handler_with(library: Option<PathBuf>, sherpa: Option<PathBuf>) ->
         Err(reason) => SherpaWorkerEngine::unavailable(reason),
     };
     let engine = RoutedSpeechEngine::new(Box::new(onnx), Some(Box::new(gguf)));
-    LocalSpeechMessageHandler::new(
-        Box::new(engine),
-        Some(Box::new(|bytes: &[u8], max: usize| decode_ogg_opus_to_pcm16k(bytes, Some(max)))),
-    )
+    LocalSpeechMessageHandler::new(Box::new(engine))
 }
 
 /// Runs the worker on this process's stdin/stdout until the parent closes the pipe; returns the

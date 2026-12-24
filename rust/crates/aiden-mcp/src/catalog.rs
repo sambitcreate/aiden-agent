@@ -66,6 +66,42 @@ pub struct ConnectorUnavailable {
     pub alternative_id: Option<String>,
 }
 
+/// Self-hosted endpoint option offered alongside a connector's hosted Cloud server
+/// (`ConnectorSelfHostedOption`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectorSelfHostedOption {
+    /// Radio title for the hosted Cloud server.
+    pub cloud_label: String,
+    /// Radio description for the hosted Cloud server.
+    pub cloud_description: String,
+    /// Radio title for a self-hosted server.
+    pub self_hosted_label: String,
+    /// Radio description for a self-hosted server.
+    pub self_hosted_description: String,
+    /// Placeholder for the self-hosted URL input.
+    pub url_placeholder: String,
+    /// Help text under the self-hosted URL input.
+    pub url_description: String,
+    /// Path appended when the person enters a bare instance origin (e.g. `"/mcp"`).
+    pub default_path: Option<String>,
+    /// Label for the Cloud API key field.
+    pub cloud_key_label: Option<String>,
+    /// Placeholder for the Cloud API key field.
+    pub cloud_key_placeholder: Option<String>,
+    /// Label for the self-hosted API key field.
+    pub self_hosted_key_label: Option<String>,
+    /// Placeholder for the self-hosted API key field.
+    pub self_hosted_key_placeholder: Option<String>,
+    /// Documentation link in Cloud mode (defaults to `docs_url`).
+    pub cloud_docs_url: Option<String>,
+    /// Documentation link in self-hosted mode (defaults to `docs_url`).
+    pub self_hosted_docs_url: Option<String>,
+    /// Help link under the API key input in self-hosted mode.
+    pub self_hosted_key_help_url: Option<String>,
+    /// Link text for the self-hosted key help link.
+    pub self_hosted_key_help_label: Option<String>,
+}
+
 /// `ConnectorCatalogEntry`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectorCatalogEntry {
@@ -89,6 +125,8 @@ pub struct ConnectorCatalogEntry {
     pub auth: McpPresetAuth,
     /// Runs on this device (plain HTTP on loopback only).
     pub local: bool,
+    /// Optional self-hosted server configuration alongside the hosted Cloud endpoint.
+    pub self_hosted: Option<ConnectorSelfHostedOption>,
     /// Served by a Mac app (stdio).
     pub mac_app: Option<ConnectorMacApp>,
 }
@@ -132,6 +170,7 @@ fn http(
         url: Some(url.to_owned()),
         auth,
         local: false,
+        self_hosted: None,
         mac_app: None,
     }
 }
@@ -226,6 +265,7 @@ pub fn connector_catalog() -> Vec<ConnectorCatalogEntry> {
         url: None,
         auth: McpPresetAuth::None,
         local: false,
+        self_hosted: None,
         mac_app: Some(ConnectorMacApp {
             bundle_name: "iMCP.app".to_owned(),
             bundle_id: "co.dododo.iMCP".to_owned(),
@@ -367,6 +407,45 @@ pub fn connector_catalog() -> Vec<ConnectorCatalogEntry> {
             "https://mcp.posthog.com/mcp",
             oauth(),
         ),
+        {
+            let mut umami = http(
+                "umami",
+                "Umami Analytics",
+                "Website traffic, events, funnels and retention from Umami Cloud or your own server.",
+                "By Umami",
+                "Data & Analytics",
+                "https://docs.umami.is/docs/mcp",
+                "https://cloud.umami.is/mcp",
+                McpPresetAuth::ApiKey {
+                    header_name: "Authorization".to_owned(),
+                    key_label: "Umami Cloud API key".to_owned(),
+                    key_help_url: "https://cloud.umami.is/settings/api-keys".to_owned(),
+                    header_value_prefix: Some("Bearer ".to_owned()),
+                },
+            );
+            umami.self_hosted = Some(ConnectorSelfHostedOption {
+                cloud_label: "Umami Cloud".to_owned(),
+                cloud_description: "Hosted at cloud.umami.is/mcp. Uses a Cloud API key (Pro, Business or Enterprise)."
+                    .to_owned(),
+                self_hosted_label: "Self-hosted".to_owned(),
+                self_hosted_description:
+                    "Your own Umami v3.4.0+ server with MCP_ENABLED=1 and a self-hosted API key.".to_owned(),
+                url_placeholder: "https://analytics.example.com/mcp".to_owned(),
+                url_description:
+                    "Your Umami instance’s /mcp endpoint (HTTPS, or HTTP on localhost). Include any base path, e.g. /umami/mcp."
+                        .to_owned(),
+                default_path: Some("/mcp".to_owned()),
+                cloud_key_label: Some("Umami Cloud API key".to_owned()),
+                cloud_key_placeholder: Some("api_…".to_owned()),
+                self_hosted_key_label: Some("Umami API key".to_owned()),
+                self_hosted_key_placeholder: Some("umami_…".to_owned()),
+                cloud_docs_url: Some("https://docs.umami.is/docs/cloud/mcp".to_owned()),
+                self_hosted_docs_url: Some("https://docs.umami.is/docs/mcp".to_owned()),
+                self_hosted_key_help_url: Some("https://docs.umami.is/docs/mcp#step-2-create-an-api-key".to_owned()),
+                self_hosted_key_help_label: Some("How to create a self-hosted API key".to_owned()),
+            });
+            umami
+        },
         http(
             "dropbox",
             "Dropbox",
@@ -470,8 +549,55 @@ pub fn search_aliases(entry_id: &str) -> &'static [&'static str] {
         "composio" => COMPOSIO_SEARCH_ALIASES,
         "atlassian-rovo" => &["Jira", "Confluence"],
         "imcp" => IMCP_SEARCH_ALIASES,
+        "umami" => &["Umami Cloud", "Web Analytics", "Website Analytics"],
         _ => &[],
     }
+}
+
+/// Whether `url` points at a self-hosted endpoint rather than the catalog's hosted Cloud origin
+/// (`isSelfHostedConnectorUrl`).
+pub fn is_self_hosted_connector_url(entry: &ConnectorCatalogEntry, raw_url: Option<&str>) -> bool {
+    if entry.self_hosted.is_none() {
+        return false;
+    }
+    let Some(trimmed) = raw_url.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let Some(entry_url) = entry.url.as_deref() else {
+        return false;
+    };
+    match (url::Url::parse(trimmed), url::Url::parse(entry_url)) {
+        (Ok(parsed), Ok(expected)) => parsed.origin().ascii_serialization() != expected.origin().ascii_serialization(),
+        _ => trimmed != entry_url,
+    }
+}
+
+/// Normalize a user-entered self-hosted endpoint URL (`normalizeConnectorUrl`). When `default_path`
+/// is set (e.g. `"/mcp"`) and the person entered a bare instance origin with no path, query,
+/// fragment, or credentials, appends `default_path`.
+pub fn normalize_connector_url(raw: &str, default_path: Option<&str>) -> String {
+    let trimmed = raw.trim();
+    let Some(default_path) = default_path.filter(|s| !s.is_empty()) else {
+        return trimmed.to_owned();
+    };
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return trimmed.to_owned();
+    };
+    if !matches!(parsed.scheme(), "https" | "http")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.path() != "/"
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return trimmed.to_owned();
+    }
+    let normalized_path =
+        if default_path.starts_with('/') { default_path.to_owned() } else { format!("/{default_path}") };
+    format!("{}{normalized_path}", parsed.origin().ascii_serialization())
 }
 
 /// One search result (`ConnectorSearchResult`).

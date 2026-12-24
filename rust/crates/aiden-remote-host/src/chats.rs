@@ -855,6 +855,16 @@ pub fn project_message(chat: &Object, message: &Object) -> Object {
     if !phone_panels.is_empty() {
         out.insert("appPanels", Value::Array(phone_panels.into_iter().map(Value::Object).collect()));
     }
+    // Revision 75: a Bot's chat never shows a card about the whole app.
+    if !aiden_app_proposals::belongs_to_bot(chat)
+        && message.get("role").and_then(Value::as_str) == Some("assistant")
+        && let Some(refs) = message.get("appProposals").and_then(aiden_app_proposals::parse_proposal_refs)
+    {
+        out.insert(
+            "appProposals",
+            refs.iter().map(aiden_app_proposals::ProposalRef::to_value).collect::<Vec<_>>().into(),
+        );
+    }
     let artifacts = html_artifacts(message);
     if !artifacts.is_empty() {
         out.insert(
@@ -1068,6 +1078,12 @@ pub fn project_chat(chat: &Object) -> HostResult<Value> {
 
 /// `projectAidenRemoteChat(chat, { titlePending })`.
 pub fn project_chat_with(chat: &Object, title_pending: bool) -> HostResult<Value> {
+    project_chat_at(chat, title_pending, &chat_revision(chat))
+}
+
+/// [`project_chat_with`] with the [`chat_revision`] the caller already computed
+/// (`precomputedRevision`).
+pub fn project_chat_at(chat: &Object, title_pending: bool, revision: &str) -> HostResult<Value> {
     let visible = visible_messages(chat);
     if visible.len() > aiden_remote_proto::MAX_CHAT_MESSAGES {
         return Err(HostError::service(
@@ -1093,7 +1109,7 @@ pub fn project_chat_with(chat: &Object, title_pending: bool) -> HostResult<Value
         &mut out,
         chat,
         Some(("messages", Value::Array(messages))),
-        Some(("revision", chat_revision(chat).into())),
+        Some(("revision", revision.into())),
         title_pending,
     );
     let mut projection = Value::Object(out);
@@ -1143,26 +1159,102 @@ pub fn project_messages_window_with(
     limit: u32,
     title_pending: bool,
 ) -> HostResult<Value> {
+    let end = messages_window_end(chat, before)?;
+    project_messages_window_at(chat, end, limit, title_pending, &chat_revision(chat))
+}
+
+/// `resolveMessagesWindowCursor(chat, before)`: where the window ends in the visible messages. An
+/// anchor that left the chat is a conflict, whatever the client already holds.
+pub fn messages_window_end(chat: &Object, before: Option<&str>) -> HostResult<usize> {
     let visible = visible_messages(chat);
-    let end = match before {
-        None => visible.len(),
-        Some(before) => {
-            visible.iter().position(|m| m.get("id").and_then(Value::as_str) == Some(before)).ok_or_else(|| {
-                HostError::service(
-                    ErrorCode::RevisionConflict,
-                    "That message is no longer in this chat. Reload the newest window.",
-                    409,
-                )
-            })?
-        }
+    let Some(before) = before else { return Ok(visible.len()) };
+    visible.iter().position(|m| m.get("id").and_then(Value::as_str) == Some(before)).ok_or_else(|| {
+        HostError::service(
+            ErrorCode::RevisionConflict,
+            "That message is no longer in this chat. Reload the newest window.",
+            409,
+        )
+    })
+}
+
+/// What a chat read's `ETag` depends on besides the stored chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChatReadInputs<'a> {
+    /// The chat's title is still being written.
+    pub title_pending: bool,
+    /// The window's anchor and size; `None` reads the whole chat.
+    pub window: Option<(Option<&'a str>, u32)>,
+    /// The device reads structured chat panels.
+    pub app_controls: bool,
+    /// The device reads structured proposal cards.
+    pub app_proposals: bool,
+}
+
+/// `chatReadEtag`: a weak `ETag` of the chat's revision and the read's inputs, so an unchanged
+/// chat answers `304` without projecting or serializing its messages.
+pub fn chat_read_etag(chat: &Object, revision: &str, inputs: ChatReadInputs<'_>) -> String {
+    /// Bump when the projected shape changes without a contract revision bump.
+    const CHAT_READ_PROJECTION_SCHEMA: &str = "chat:v2";
+    let flag = |on: bool| if on { "1" } else { "0" };
+    let messages = chat.get("messages").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+    // The revision does not cover cards, which can change without a new message.
+    let field = |message: &Value, name: &str| message.get(name).cloned().unwrap_or(Value::Null);
+    let cards: Vec<Value> = messages
+        .iter()
+        .enumerate()
+        .filter(|(_, message)| message.get("appPanels").is_some() || message.get("appProposals").is_some())
+        .map(|(index, message)| {
+            aiden_json::json!([
+                index as f64,
+                field(message, "id"),
+                field(message, "appPanels"),
+                field(message, "appProposals")
+            ])
+        })
+        .collect();
+    let cards = if cards.is_empty() {
+        "0".to_owned()
+    } else {
+        b64url(&crate::util::sha256(aiden_json::to_string(&Value::Array(cards)).as_bytes()))
     };
+    let (before, limit) = match inputs.window {
+        None => ("", "all".to_owned()),
+        Some((before, limit)) => (before.unwrap_or_default(), limit.to_string()),
+    };
+    let composite = [
+        CHAT_READ_PROJECTION_SCHEMA,
+        &format!("p{}", aiden_remote_proto::PROTOCOL_VERSION),
+        &format!("r{}", aiden_remote_proto::CONTRACT_REVISION),
+        revision,
+        flag(inputs.title_pending),
+        before,
+        &limit,
+        flag(inputs.app_controls),
+        flag(inputs.app_proposals),
+        &cards,
+    ]
+    .join(":");
+    format!("W/\"{}\"", b64url(&crate::util::sha256(composite.as_bytes())))
+}
+
+/// [`project_messages_window_with`] at the end [`messages_window_end`] resolved, with the
+/// [`chat_revision`] the caller already computed.
+pub fn project_messages_window_at(
+    chat: &Object,
+    end: usize,
+    limit: u32,
+    title_pending: bool,
+    revision: &str,
+) -> HostResult<Value> {
+    let visible = visible_messages(chat);
+    let end = end.min(visible.len());
     let mut first = end.saturating_sub(limit as usize);
     let mut messages: Vec<Value> =
         visible[first..end].iter().map(|m| Value::Object(project_message(chat, m))).collect();
     let build = |messages: Vec<Value>, has_older: bool| -> Value {
         let mut out = Object::new();
         out.insert("chatId", chat.get("id").cloned().unwrap_or(Value::Null));
-        out.insert("revision", chat_revision(chat).into());
+        out.insert("revision", revision.into());
         out.insert("messages", Value::Array(messages));
         out.insert("hasOlder", has_older.into());
         insert_header(&mut out, chat, None, None, title_pending);

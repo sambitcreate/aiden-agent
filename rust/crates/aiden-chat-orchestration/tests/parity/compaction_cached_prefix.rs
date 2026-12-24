@@ -417,6 +417,25 @@ async fn a_cached_summary_extends_the_parents_last_request_at_short_retention() 
     assert!(after[0].carries("List the workspace files."), "the next request reads the summary");
 }
 
+/// rust-only: main's "asks the summary to cover the latest messages only when their tail was cut
+/// short". The last turn is about ten tokens: over the first tail limit, within the second.
+#[tokio::test]
+async fn a_cached_summary_covers_the_latest_messages_only_when_their_tail_was_cut() {
+    for (reserve_tokens, shortened) in [(127_990.0, true), (127_950.0, false)] {
+        let mut chat = compacting_chat(&approved(&[]));
+        chat.two_turns(SYSTEM).await;
+        let summary = Summarizer::new(|_, _| SUMMARY.to_owned());
+        let settings = CompactionSettings { reserve_tokens, ..TRIGGER_NOW };
+        chat.compact(Compaction { settings, ..Compaction::now(&summary) });
+        chat.turn("Thanks.", SYSTEM, vec![says("Sure.")]).await;
+
+        let request = &summary.calls()[0].text;
+        assert!(request.contains(CONTINUATION), "the cached request was sent");
+        assert_eq!(request.contains("stay in the conversation word for word"), !shortened);
+        assert_eq!(request.contains("Most of the latest messages are removed too"), shortened);
+    }
+}
+
 /// ts: writes the short cache even when the parent paid for a longer one
 #[tokio::test]
 async fn a_cached_summary_writes_the_short_cache_when_the_parent_paid_for_a_longer_one() {

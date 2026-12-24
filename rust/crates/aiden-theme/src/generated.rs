@@ -31,7 +31,7 @@ pub const CODE_FONT_STACKS: [&str; 3] = ["ui-monospace, \"SFMono-Regular\", Menl
 pub const CHAT_WIDTHS: [(&str, &str, &str); 4] = [("narrow", "Narrow", "44rem"), ("default", "Default", "52rem"), ("wide", "Wide", "64rem"), ("full", "Full", "none")];
 
 /// `--radius-*` (styles.css `@theme inline`).
-pub const RADII: Radii = Radii { xs: 4.0, sm: 6.0, control: 12.0, button: 16.0, menu: 8.0, card: 12.0, dialog: 16.0, popover: 12.0, sheet: 24.0, composer: 40.0, pill: 9999.0 };
+pub const RADII: Radii = Radii { xs: 4.0, sm: 6.0, control: 12.0, button: 16.0, menu: 8.0, card: 12.0, dialog: 16.0, popover: 12.0, sheet: 24.0, composer: 32.0, pill: 9999.0 };
 
 /// Text steps as offsets from the UI font size: (size, line height).
 pub const TYPE_STEPS: TypeSteps = TypeSteps { heading1: StepOffset { size: 10.0, line_height: 18.0 }, heading2: StepOffset { size: 4.0, line_height: 10.0 }, large_strong: StepOffset { size: 2.0, line_height: 10.0 }, regular: StepOffset { size: 0.0, line_height: 6.0 }, strong: StepOffset { size: 0.0, line_height: 6.0 }, small: StepOffset { size: -2.0, line_height: 2.0 }, small_strong: StepOffset { size: -2.0, line_height: 2.0 }, mini: StepOffset { size: -4.0, line_height: 0.0 } };
@@ -140,7 +140,7 @@ pub const THEME_INLINE: &[(&str, &str)] = &[
     ("--radius-dialog", "16px"),
     ("--radius-popover", "12px"),
     ("--radius-sheet", "24px"),
-    ("--radius-composer", "40px"),
+    ("--radius-composer", "32px"),
     ("--radius-pill", "9999px"),
     ("--shadow-control", "var(--elevation-control)"),
     ("--shadow-control-hover", "var(--elevation-control-hover)"),

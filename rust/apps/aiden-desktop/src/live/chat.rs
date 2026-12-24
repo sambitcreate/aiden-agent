@@ -146,13 +146,11 @@ impl ChatLink {
         locked(&self.saved).get("aidenLiveChatAccess").and_then(Value::as_bool) != Some(false)
     }
 
-    fn messages(&self, chat_id: &str) -> Vec<Value> {
-        self.chats
-            .get(chat_id)
-            .ok()
-            .flatten()
-            .and_then(|chat| chat.get("messages").and_then(Value::as_array).cloned())
-            .unwrap_or_default()
+    /// What `project` makes of each saved message. Live reads words and counts, never image bytes.
+    fn messages<T>(&self, chat_id: &str, project: impl Fn(&Value) -> T) -> Vec<T> {
+        let chat = self.chats.get_shared(chat_id).ok().flatten();
+        let messages = chat.as_ref().and_then(|chat| chat.get("messages")).and_then(Value::as_array);
+        messages.into_iter().flatten().map(project).collect()
     }
 
     fn remember_sent(&self, chat_id: &str, text: &str) {
@@ -236,9 +234,7 @@ impl LiveChat {
                 move |chat_id| {
                     let link = Arc::clone(&link);
                     Box::pin(async move {
-                        let messages = link.messages(&chat_id);
-                        let turn: Vec<TurnMessage> =
-                            messages.iter().map(|message| turn_message(&link, &chat_id, message)).collect();
+                        let turn = link.messages(&chat_id, |message| turn_message(&link, &chat_id, message));
                         (!turn.is_empty()).then(|| live_chat_turn(&turn))
                     })
                 },
@@ -479,7 +475,7 @@ fn pane_state(link: &Arc<ChatLink>, chat_id: &str) -> LiveChatPaneState {
         // Another chat took the window: nothing can be read from or sent to this one any more.
         return LiveChatPaneState { chat_id: chat_id.to_owned(), ready: false, ..LiveChatPaneState::default() };
     };
-    let messages = link.messages(chat_id).iter().map(|message| pane_message(link, chat_id, message)).collect();
+    let messages = link.messages(chat_id, |message| pane_message(link, chat_id, message));
     let send = |mode: SendMode| {
         let link = Arc::clone(link);
         let chat_id = chat_id.to_owned();

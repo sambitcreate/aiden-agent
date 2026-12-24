@@ -11,10 +11,21 @@ use crate::Look;
 
 /// `.settings-page-heading`: margin 0 4 26; `h1` at `clamp(20, s·1.85, 32)`, 600, −0.025em,
 /// line height 1.25; the description `text-small`, secondary, line height 1.5, 6 below.
+/// The `<h1>` is programmatically focusable (`tabIndex={-1}`, no focus ring) so closing a compact
+/// sidebar drawer can move focus cleanly to the destination heading (#1140).
 pub fn page_heading(key: &str, title: &str, description: Option<&str>, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let mut heading = col().key(key.to_owned()).mx(4.0).mb(26.0).child(
-        text(title.to_owned()).role("heading").level(1).label(title.to_owned()).font(t.settings_h1).color(p.text),
+        text(title.to_owned())
+            .key(format!("{key}-title"))
+            .role("heading")
+            .level(1)
+            .label(title.to_owned())
+            .focusable(true)
+            .tab_index(-1)
+            .no_focus_ring()
+            .font(t.settings_h1)
+            .color(p.text),
     );
     if let Some(d) = description {
         heading = heading.child(text(d.to_owned()).font(t.small.lh(t.small.size * 1.5)).color(p.text2).mt(6.0).wrap());
@@ -100,19 +111,6 @@ pub fn roving<S: 'static>(
 /// The palette's ink for a selected or resting choice label.
 pub fn choice_ink(p: &Pal, checked: bool) -> rune::Color {
     if checked { p.text } else { p.text2 }
-}
-
-/// CSS `color-mix(in srgb, from, to t)`: `t` of the way from `from` to `to`, mixed in gamma
-/// sRGB as CSS does (Rune's `Color::mix` mixes linear light).
-pub fn srgb_mix(from: rune::Color, to: rune::Color, t: f32) -> rune::Color {
-    fn encode(c: f32) -> f32 {
-        if c <= 0.003_130_8 { 12.92 * c } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
-    }
-    fn decode(c: f32) -> f32 {
-        if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
-    }
-    let m = |a: f32, b: f32| decode(encode(a) + (encode(b) - encode(a)) * t);
-    rune::Color { r: m(from.r, to.r), g: m(from.g, to.g), b: m(from.b, to.b), a: from.a + (to.a - from.a) * t }
 }
 
 /// A settings `Field` row (`.settings-page .settings-field`): the `aiden_ui` field with its

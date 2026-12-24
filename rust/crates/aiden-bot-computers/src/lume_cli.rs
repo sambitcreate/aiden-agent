@@ -16,12 +16,39 @@ pub struct LumeInvocation {
     pub prefix_args: Vec<String>,
 }
 
+/// The Linux VM `lume create --os linux` makes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LumeLinuxVm {
+    pub name: String,
+    pub cpu: Option<u32>,
+    pub memory_gb: Option<u32>,
+    pub disk_size_gb: Option<u32>,
+    /// `WIDTHxHEIGHT`.
+    pub display: Option<String>,
+}
+
+/// One `lume run`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LumeRun {
+    pub name: String,
+    /// The password for Lume's own VNC server, which listens on every address. `None` turns that
+    /// server off.
+    pub vnc_password: Option<String>,
+    pub shared_dir: String,
+    pub log_file: Option<String>,
+    /// A read-only disk image to attach, such as the first-boot cloud-init one.
+    pub mount: Option<String>,
+    /// The primary disk image, when it isn't the VM's own.
+    pub disk_path: Option<String>,
+}
+
 /// Every Lume operation Aiden runs (no `serve`, `pull`, `update`, `push`, `ipsw`, or `setup`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LumeCommand {
     Create { name: String, ipsw: String, unattended: String },
+    CreateLinux(LumeLinuxVm),
     Clone { source: String, target: String },
-    Run { name: String, vnc_password: String, shared_dir: String, log_file: Option<String> },
+    Run(LumeRun),
     Get { name: String },
     List,
     Stop { name: String, force: bool, timeout_seconds: Option<u32> },
@@ -32,9 +59,9 @@ pub enum LumeCommand {
 impl LumeCommand {
     pub fn op_name(&self) -> &'static str {
         match self {
-            Self::Create { .. } => "create",
+            Self::Create { .. } | Self::CreateLinux(_) => "create",
             Self::Clone { .. } => "clone",
-            Self::Run { .. } => "run",
+            Self::Run(_) => "run",
             Self::Get { .. } => "get",
             Self::List => "list",
             Self::Stop { .. } => "stop",
@@ -50,6 +77,7 @@ pub const LUME_PRIVACY_ENVIRONMENT: &[(&str, &str)] =
 
 static VNC_PASSWORD_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z0-9-]{8,64}$").expect("vnc password regex"));
+static DISPLAY_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d{3,4}x\d{3,4}$").expect("display size regex"));
 static LC_VAR_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^LC_[A-Z]+$").expect("lc var regex"));
 
 fn require_absolute<'a>(value: &'a str, what: &str) -> Result<&'a str, BotComputerError> {
@@ -64,6 +92,24 @@ fn require_name(name: &str) -> Result<&str, BotComputerError> {
         return Err(BotComputerError::new(BotComputerErrorCode::Invalid, "That is not one of Aiden's computers."));
     }
     Ok(name)
+}
+
+/// One `create` option with a whole number in it, when it was asked for.
+fn push_number(
+    args: &mut Vec<String>,
+    flag: &str,
+    value: Option<u32>,
+    allowed: std::ops::RangeInclusive<u32>,
+    unit: &str,
+    refusal: &str,
+) -> Result<(), BotComputerError> {
+    if let Some(value) = value {
+        if !allowed.contains(&value) {
+            return Err(BotComputerError::new(BotComputerErrorCode::Invalid, refusal));
+        }
+        args.extend([flag.to_owned(), format!("{value}{unit}")]);
+    }
+    Ok(())
 }
 
 fn require_seconds(value: Option<u32>, fallback: u32) -> Result<String, BotComputerError> {
@@ -96,6 +142,28 @@ pub fn lume_args(command: &LumeCommand, storage: &str) -> Result<Vec<String>, Bo
                 storage.to_owned(),
             ])
         }
+        LumeCommand::CreateLinux(vm) => {
+            let mut args =
+                vec!["create".to_owned(), require_name(&vm.name)?.to_owned(), "--os".to_owned(), "linux".to_owned()];
+            let cpus = "Linux VM CPU count must be a whole number between 1 and 32.";
+            push_number(&mut args, "--cpu", vm.cpu, 1..=32, "", cpus)?;
+            let memory = "Linux VM memory must be a whole number of GB (at least 2 GB).";
+            push_number(&mut args, "--memory", vm.memory_gb, 2..=128, "GB", memory)?;
+            // Lume 0.8.0 refuses a Linux disk under 10 GB.
+            let disk = "Linux VM disk size must be a whole number of GB (at least 10 GB).";
+            push_number(&mut args, "--disk-size", vm.disk_size_gb, 10..=1024, "GB", disk)?;
+            if let Some(display) = &vm.display {
+                if !DISPLAY_RE.is_match(display) {
+                    return Err(BotComputerError::new(
+                        BotComputerErrorCode::Invalid,
+                        "VM display resolution must be WIDTHxHEIGHT.",
+                    ));
+                }
+                args.extend(["--display".to_owned(), display.clone()]);
+            }
+            args.extend(["--storage".to_owned(), storage.to_owned()]);
+            Ok(args)
+        }
         LumeCommand::Clone { source, target } => Ok(vec![
             "clone".to_owned(),
             require_name(source)?.to_owned(),
@@ -105,15 +173,15 @@ pub fn lume_args(command: &LumeCommand, storage: &str) -> Result<Vec<String>, Bo
             "--dest-storage".to_owned(),
             storage.to_owned(),
         ]),
-        LumeCommand::Run { name, vnc_password, shared_dir, log_file } => {
-            let shared_dir = require_absolute(shared_dir, "The shared folder")?;
+        LumeCommand::Run(run) => {
+            let shared_dir = require_absolute(&run.shared_dir, "The shared folder")?;
             if shared_dir.contains(':') {
                 return Err(BotComputerError::new(
                     BotComputerErrorCode::Invalid,
                     "The shared folder path can't contain a colon.",
                 ));
             }
-            if !VNC_PASSWORD_RE.is_match(vnc_password) {
+            if run.vnc_password.as_ref().is_some_and(|password| !VNC_PASSWORD_RE.is_match(password)) {
                 return Err(BotComputerError::new(
                     BotComputerErrorCode::Invalid,
                     "The VNC password has an unexpected shape.",
@@ -121,20 +189,28 @@ pub fn lume_args(command: &LumeCommand, storage: &str) -> Result<Vec<String>, Bo
             }
             let mut args = vec![
                 "run".to_owned(),
-                require_name(name)?.to_owned(),
+                require_name(&run.name)?.to_owned(),
                 "--detach".to_owned(),
                 "--display".to_owned(),
                 "none".to_owned(),
-                "--vnc-password".to_owned(),
-                vnc_password.clone(),
-                "--shared-dir".to_owned(),
-                format!("{shared_dir}:rw"),
-                "--storage".to_owned(),
-                storage.to_owned(),
             ];
-            if let Some(log) = log_file {
-                args.push("--log-file".to_owned());
-                args.push(require_absolute(log, "The Lume log")?.to_owned());
+            match &run.vnc_password {
+                Some(password) => args.extend(["--vnc-password".to_owned(), password.clone()]),
+                // The Linux lane, which only Lume 0.8.0 runs: the device switches came with it too.
+                None => {
+                    args.extend(["--no-audio-device", "--no-clipboard-device", "--vnc", "disabled"].map(str::to_owned))
+                }
+            }
+            args.extend(["--shared-dir".to_owned(), format!("{shared_dir}:rw")]);
+            args.extend(["--storage".to_owned(), storage.to_owned()]);
+            for (flag, path, what) in [
+                ("--mount", &run.mount, "The mount image"),
+                ("--disk-path", &run.disk_path, "The disk image"),
+                ("--log-file", &run.log_file, "The Lume log"),
+            ] {
+                if let Some(path) = path {
+                    args.extend([flag.to_owned(), require_absolute(path, what)?.to_owned()]);
+                }
             }
             Ok(args)
         }

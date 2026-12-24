@@ -190,14 +190,14 @@ enum Snapshot {
 }
 
 struct State<T> {
-    cache: Option<T>,
+    cache: Option<Arc<T>>,
     file_path: Option<PathBuf>,
     disk_snapshot: Snapshot,
     corrupt: bool,
     unsafe_: bool,
     live_held: HashSet<PathBuf>,
     owned: Vec<PathBuf>,
-    external_reload_previous: Option<Option<T>>,
+    external_reload_previous: Option<Option<Arc<T>>>,
 }
 
 /// Root resolver: the directory holding the file.
@@ -315,6 +315,13 @@ where
 
     /// `load()`: the cached value, reading the file once.
     pub fn load(&self) -> Result<T, StoreError> {
+        self.load_shared().map(|cache| T::clone(&cache))
+    }
+
+    /// [`DataStore::load`] without the deep copy, for readers that only look: the same access hook
+    /// and the same cache entry. Every commit (write, reload) replaces the entry, so a document a
+    /// caller holds never changes under it and the next call returns the new one.
+    pub fn load_shared(&self) -> Result<Arc<T>, StoreError> {
         self.before_access()?;
         if let Some(cache) = lock(&self.state).cache.clone() {
             return Ok(cache);
@@ -324,7 +331,7 @@ where
     }
 
     /// The load body; the caller holds the load gate.
-    fn load_gated(&self) -> Result<T, StoreError> {
+    fn load_gated(&self) -> Result<Arc<T>, StoreError> {
         if let Some(cache) = lock(&self.state).cache.clone() {
             return Ok(cache);
         }
@@ -343,7 +350,7 @@ where
         match attempt {
             Ok((bytes, parsed)) => {
                 lock(&self.state).disk_snapshot = Snapshot::Bytes(bytes);
-                let committed = (|| -> Result<T, StoreError> {
+                let committed = (|| -> Result<Arc<T>, StoreError> {
                     if let Some(hook) = &self.options.before_load_commit {
                         hook()?;
                     }
@@ -361,11 +368,12 @@ where
                     };
                     let previous = lock(&self.state).external_reload_previous.clone();
                     if let (Some(previous), Some(fence)) = (previous, &self.options.before_external_cache_commit) {
-                        fence(previous.as_ref(), &next)?;
+                        fence(previous.as_deref(), &next)?;
                     }
+                    let next = Arc::new(next);
                     let mut state = lock(&self.state);
                     state.unsafe_ = unsafe_ || shape_unsafe;
-                    state.cache = Some(next.clone());
+                    state.cache = Some(Arc::clone(&next));
                     state.corrupt = false;
                     Ok(next)
                 })();
@@ -383,7 +391,7 @@ where
         file_path: Option<&Path>,
         bytes: Option<Vec<u8>>,
         error: Option<&StoreError>,
-    ) -> Result<T, StoreError> {
+    ) -> Result<Arc<T>, StoreError> {
         // A missing file is the first-run path. A file that exists but will not parse is the
         // user's data, and a later write must not be allowed to quietly destroy it. A dangling
         // symlink also reads as ENOENT; it is an existing object and stays write-protected.
@@ -397,12 +405,13 @@ where
         let next = self.default_value.clone();
         let previous = lock(&self.state).external_reload_previous.clone();
         if let (Some(previous), Some(fence)) = (previous, &self.options.before_external_cache_commit) {
-            fence(previous.as_ref(), &next)?;
+            fence(previous.as_deref(), &next)?;
         }
+        let next = Arc::new(next);
         let mut state = lock(&self.state);
         state.disk_snapshot = if corrupt { bytes.map_or(Snapshot::Unknown, Snapshot::Bytes) } else { Snapshot::Absent };
         state.unsafe_ = false;
-        state.cache = Some(next.clone());
+        state.cache = Some(Arc::clone(&next));
         state.corrupt = corrupt;
         Ok(next)
     }
@@ -748,11 +757,11 @@ where
             let has_hooks = self.options.before_write_publish.is_some() || self.options.after_write_publish.is_some();
             let previous = if has_hooks { lock(&self.state).cache.clone() } else { None };
             if let Some(fence) = &self.options.before_write_publish {
-                fence(previous.as_ref(), data)?;
+                fence(previous.as_deref(), data)?;
             }
             let commit = || {
                 let mut state = lock(&self.state);
-                state.cache = Some(data.clone());
+                state.cache = Some(Arc::new(data.clone()));
                 state.disk_snapshot = Snapshot::Bytes(serialized.as_bytes().to_vec());
                 state.corrupt = false;
                 state.unsafe_ = false;
@@ -774,7 +783,7 @@ where
                 self.sync_directory(&directory)?;
             }
             if let Some(fence) = &self.options.after_write_publish {
-                fence(previous.as_ref(), data)?;
+                fence(previous.as_deref(), data)?;
             }
             Ok(())
         })();
@@ -851,14 +860,14 @@ where
         let _gate = lock(&self.load_gate);
         let previous = lock(&self.state).cache.take();
         let before = match &previous {
-            Some(value) => Some(json_text(value, true)?),
+            Some(value) => Some(json_text(value.as_ref(), true)?),
             None => None,
         };
         lock(&self.state).external_reload_previous = Some(previous);
         let outcome = (|| -> Result<bool, StoreError> {
             self.before_access()?;
             let next = self.load_gated()?;
-            Ok(before.as_deref() != Some(json_text(&next, true)?.as_str()))
+            Ok(before.as_deref() != Some(json_text(next.as_ref(), true)?.as_str()))
         })();
         lock(&self.state).external_reload_previous = None;
         outcome

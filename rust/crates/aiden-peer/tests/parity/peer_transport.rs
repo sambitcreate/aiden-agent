@@ -329,6 +329,14 @@ async fn real_https_verifies_ca_and_spki_rejects_redirects_oversized_json_and_pa
                         if target == "/target" {
                             redir.fetch_add(1, Ordering::SeqCst);
                         }
+                        // The connection ends before the declared length.
+                        if target.ends_with("/truncated-error") || target.ends_with("/truncated-json") {
+                            let status = if target.ends_with("/truncated-error") { "503 Unavailable" } else { "200 OK" };
+                            let head = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n{{\"error\":{{\"code\":\"x\"}}}}");
+                            let _ignored = tls.write_all(head.as_bytes()).await;
+                            let _ignored = tls.shutdown().await;
+                            return;
+                        }
                         if target.ends_with("/never-answers") {
                             conn_stop.cancelled().await;
                             return;
@@ -552,6 +560,14 @@ async fn real_https_verifies_ca_and_spki_rejects_redirects_oversized_json_and_pa
         .unwrap_err();
     assert_eq!(err.code, PeerTransportErrorCode::AuthenticationRequired);
     assert_eq!(err.remote.as_ref().map(|r| r.code.as_str()), Some("credential_revoked"));
+
+    // A response cut off mid-body is a failure, never a short answer (main #1112).
+    let err = client.json(PeerRequest { path: "/truncated-error".to_owned(), ..Default::default() }).await.unwrap_err();
+    assert_eq!(err.code, PeerTransportErrorCode::RequestFailed);
+    assert_eq!(err.status, Some(503));
+    assert!(err.remote.is_none());
+    let err = client.json(PeerRequest { path: "/truncated-json".to_owned(), ..Default::default() }).await.unwrap_err();
+    assert_eq!(err.code, PeerTransportErrorCode::Unavailable);
 
     // SSE resume + onOpen ordering
     let resumed = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -804,6 +820,7 @@ impl RemoteBotSessionHost for StoredBotUploads {
         _device: &'a str,
         _bot: &'a str,
         _audience: BotSessionAudience,
+        _last_event_id: Option<&'a str>,
         _admit: &'a (dyn Fn() -> HostResult<()> + Send + Sync),
     ) -> BoxFut<'a, HostResult<Box<dyn SseCursor>>> {
         unused()

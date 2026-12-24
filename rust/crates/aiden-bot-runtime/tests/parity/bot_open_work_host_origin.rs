@@ -166,6 +166,7 @@ async fn manual_run_now_issues_an_atomic_host_input_that_the_real_open_work_tool
         routine_id: task_id.into(),
         run_id: request_id.clone(),
         kind: "manual".into(),
+        model_authored_prompt: false,
     };
     let handle = tokio::runtime::Handle::current();
     let sender_runtime = runtime.clone();
@@ -275,6 +276,7 @@ async fn manual_run_now_issues_an_atomic_host_input_that_the_real_open_work_tool
                     routine_id: task_id.into(),
                     run_id: request_id,
                     kind: "manual".into(),
+                    model_authored_prompt: false,
                 }),
                 retry_of: None,
             },

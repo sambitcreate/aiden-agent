@@ -316,11 +316,6 @@ fn adding_another_computer_by_setup_code_reports_an_unreachable_address_and_retu
     app.press("ArrowRight");
     assert_eq!(focused_name(&app).as_deref(), Some("Apps using Aiden"));
     assert!(app.has_state("tab", "Apps using Aiden", "selected"));
-    app.press("ArrowRight");
-    assert_eq!(focused_name(&app).as_deref(), Some("Telegram"));
-    assert!(app.has_state("tab", "Telegram", "selected"));
-    app.press("ArrowLeft");
-    assert_eq!(focused_name(&app).as_deref(), Some("Apps using Aiden"));
     app.press("ArrowLeft");
     assert_eq!(focused_name(&app).as_deref(), Some("Control other devices"));
     app.wait_until("No computers yet again", |a| a.has_text("No computers yet"));

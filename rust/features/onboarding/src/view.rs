@@ -1,64 +1,124 @@
-//! The onboarding overlay (`OnboardingDialogShell` + `OnboardingFlow`'s render): a fixed
-//! `min(860, w−32) × min(600, h−60)` panel over the app with the progress aside, the step
-//! header, one scrolling content area and the fixed footer.
+//! The `#1047` onboarding gate (`OnboardingDialogShell` + `OnboardingFlow`): a full-window
+//! centered 3-step flow (`Identity & Theme` → `Connect AI` → `Project & Safety`) with top
+//! centered horizontal steps, a centered popover card (`540px` on Steps 1 & 3, `740px` on Step 2),
+//! one scrolling content area, and the footer below the card.
 
 use aiden_settings_core::copy::local_computer_noun;
-use aiden_theme::generated::RADII;
+use aiden_theme::generated::{PRESETS, RADII};
+use aiden_theme::{AppearanceMode, PresetId, Scheme, ThemeSelection};
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::{ChoiceCard, radio_cards, switch};
-use aiden_ui::components::field::{Focus, input};
-use aiden_ui::components::overlay::{
-    DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, dialog, dialog_footer,
-};
-use aiden_ui::components::shell::scroll_area;
+use aiden_ui::components::field::{Focus, input_submitting};
+use aiden_ui::components::overlay::DialogLayer;
+use aiden_ui::components::shell::SCROLLBAR_GUTTER;
 use aiden_ui::components::text::BadgeColor;
 use aiden_ui::components::usage_data_sheet::{UsageDataSheetProps, usage_data_sheet};
 use aiden_ui::focus::FocusExt;
-use aiden_ui::pal::to_shadow;
-use rune::{Cx, El, Key, KeyEvent, Tx, col, el, icon, row, text};
+use aiden_ui::pal::{Tone, to_shadow};
+use rune::{Color, Cx, El, Key, KeyEvent, Tx, col, el, icon, row, text};
 
 use crate::Look;
-use crate::host::{OnboardingHost, ProvidersState};
+use crate::host::{BotAccessDisclosure, OnboardingHost, StarterWorkspaceSafetyChoice};
 use crate::machine::{self, SCROLL_KEY, STEPS, Step, heading_key};
+use crate::view_provider::{google_access_dialog, provider_step};
 
-/// The overlay's copy, verbatim.
+/// The overlay's copy, verbatim from `origin/main` `#1047` (`onboarding-{flow,gate,get-started}.tsx`).
 pub mod copy {
+    use crate::StarterWorkspaceSafetyChoice;
+
     pub const TITLE: &str = "Set up Aiden";
-    pub const SR_DESCRIPTION: &str = "Add your profile and a model connection, then review Aiden's core features.";
-    pub const BLURB: &str = "Add your profile and one model connection. You can change either later in Settings.";
-    pub const PROGRESS: &str = "Setup progress";
-    pub const SET_UP_LATER: &str = "Set up later";
+    pub const SR_DESCRIPTION: &str =
+        "Personalize your profile and theme, connect a model provider, and choose your starter workspace approvals.";
+    pub const PROGRESS: &str = "Setup steps";
+    pub const SET_UP_LATER: &str = "Skip provider";
     pub const CHECKING: &str = "Checking setup…";
     pub const TRY_AGAIN: &str = "Try again";
-    pub const PROFILE_TITLE: &str = "What should Aiden call you?";
-    pub const PROFILE_BODY: &str = "This personalizes your profile and model context on this device.";
-    pub const NAME: &str = "Name";
+    pub const PROFILE_TITLE: &str = "Welcome to Aiden";
+    pub const PROFILE_BODY: &str = "Set your name and pick a look for your workspace.";
+    pub const NAME: &str = "Your name";
     pub const NAME_PLACEHOLDER: &str = "Your name";
-    pub const STORED_PRIVATELY: &str = "Stored privately on this device.";
+    pub const APPEARANCE_MODE_LABEL: &str = "Appearance mode";
+    pub const THEMES_LABEL: &str = "Themes";
     pub const PROVIDER_TITLE: &str = "Connect your AI";
-    pub const PROVIDER_BODY: &str = "Choose something you already use.";
-    pub const CHOOSE_ANOTHER: &str = "Choose another connection";
-    pub const LOADING_PROVIDERS: &str = "Loading providers…";
-    pub const PROVIDERS_FAILED: &str = "Couldn’t load providers.";
-    pub const SKIPPED: &str = "Provider setup skipped";
-    pub const SKIPPED_BODY: &str = "Add one anytime from Settings → Providers.";
-    pub const TOUR_TITLE: &str = "Finish setup";
-    pub const EXPLORE: &str = "Explore Aiden’s features";
-    pub const OTHER: &str = "Other features and privacy";
-    pub const DEVICES: &str = "Phone and tablet access starts off. After setup, choose Connect a device in Settings → Connections; Aiden must stay running, and Tailscale is optional. Paired computers can switch between verified local-network and Tailscale routes. If delivery is uncertain, review the saved request before choosing Retry.";
-    pub const PROMPT_CACHE: &str = "Settings → Context & Limits also offers optional prompt cache warming. It is off by default; enabling it allows paid refresh requests during active Aiden Agent chats when estimated savings justify the cost.";
-    pub const IMAGE_KEYS: &str = "Image generation uses its own keys, added later in Settings → Image Generation. The connection you choose here is never used for images.";
+    pub const PROVIDER_BODY: &str = "Sign in, paste an API key, or connect a local model server.";
+    pub const SAVED_CONNECTIONS: &str = "Saved";
+    pub const SIGN_IN_GROUP: &str = "Sign in";
+    pub const API_KEYS_GROUP: &str = "API keys";
+    pub const LOCAL_GROUP: &str = "Local & private models";
+    pub const MORE_PROVIDERS: &str = "More providers & custom endpoints";
+    pub const MORE_PROVIDERS_DESC: &str = "Tailscale, OpenAI-compatible servers, and additional providers";
+    pub const SEARCH_PROVIDERS: &str = "Search providers";
+    pub const SEARCH_PROVIDERS_PLACEHOLDER: &str = "Search providers…";
+    pub const PROVIDERS_LOAD_FAILED: &str = "Additional providers could not be loaded.";
+    pub const API_KEY_LABEL: &str = "API key";
+    pub const API_KEY_PLACEHOLDER: &str = "Paste your API key";
+    pub const VALIDATE_KEY: &str = "Validate key";
+    pub const VALIDATING: &str = "Validating…";
+    pub const SERVER_URL_LABEL: &str = "Server URL";
+    pub const TAILSCALE_URL_LABEL: &str = "Tailscale server URL";
+    pub const CHECK_SERVER: &str = "Check server";
+    pub const CHECKING_SERVER: &str = "Checking…";
+    pub const OPEN_SIGN_IN_PAGE: &str = "Open sign-in page";
+    pub const SUBMIT: &str = "Submit";
+    pub const SUBMITTING: &str = "Submitting…";
+    pub const NEXT_BLOCKED_CHOOSE_PROVIDER: &str = "Choose a model connection to continue.";
+    pub const NEXT_BLOCKED_REVIEW_GOOGLE: &str = "Review Google Gemini chat access to continue.";
+    pub const NEXT_BLOCKED_CHATGPT: &str = "Sign in with ChatGPT to continue, or choose another connection.";
+    pub const NEXT_BLOCKED_API_KEY: &str = "Paste an API key to continue.";
+    pub const NEXT_BLOCKED_TAILSCALE: &str = "Enter the Tailscale server URL to continue.";
+    pub const NEXT_BLOCKED_CUSTOM: &str = "Configure and save a custom provider to continue.";
+    pub const CONNECTING: &str = "Connecting…";
+    pub const VALIDATING_KEY: &str = "Validating key…";
+    pub const DISCOVERING_MODELS: &str = "Discovering models…";
+    pub const SKIPPED_BODY: &str = "Provider setup skipped — connect a provider anytime in Settings → Providers.";
+    pub const TOUR_TITLE: &str = "Project folder & safety";
+    pub const TOUR_BODY: &str =
+        "Configure your starter chat. Future folders follow Settings → Approvals unless customized.";
+    pub const FOLDER_SECTION: &str = "Project folder (optional)";
+    pub const FOLDER_NONE: &str = "No folder selected (general chat)";
+    pub const FOLDER_CHOOSE: &str = "Choose folder…";
+    pub const FOLDER_CHANGE: &str = "Change…";
+    pub const FOLDER_CLEAR: &str = "Clear";
+    pub const SAFETY_SECTION: &str = "Starter workspace approvals";
+    pub const CHAT_ONLY_DESCRIPTION: &str = "Chat without reading files or running commands in this workspace.";
+    pub const EXPLORE: &str = "Explore capabilities";
+    pub const OTHER: &str = "Privacy & billing notes";
+    pub const PROMPT_CACHE: &str = "Settings → Context & Limits offers optional prompt cache warming. It is off by default; enabling it allows paid refresh requests during active Aiden Agent chats when estimated savings justify the cost.";
+    pub const IMAGE_KEYS: &str = "Image generation uses separate keys configured in Settings → Image Generation. Your chat connection here is never used for images.";
+    pub const BOT_FULL_ACCESS_DISCLOSURE: &str = "Bots you make start with Full access: they can use your files, apps and the web as you can. Start using Aiden accepts this; you can narrow a Bot’s access any time in its Settings tab.";
+    pub const BOT_UNKNOWN_ACCESS_DISCLOSURE: &str = "You can choose what a Bot may reach any time in its Settings tab.";
     pub const BACK: &str = "Back";
-    pub const NEXT: &str = "Next";
-    pub const CONTINUE: &str = "Continue setup";
+    pub const NEXT: &str = "Continue";
+    pub const CONTINUE: &str = "Continue";
     pub const START: &str = "Start using Aiden";
     pub const USAGE_DATA_LABEL: &str = "Share anonymous usage and crash data";
     pub const USAGE_DATA_SUMMARY: &str = "Helps improve Aiden. Never includes your chats, files or keys.";
     pub const USAGE_DATA_ENV_DISABLED: &str = "Turned off by your environment (DO_NOT_TRACK or AIDEN_ANALYTICS)";
 
-    /// `Step N of M`.
-    pub fn step_of(n: usize, of: usize) -> String {
-        format!("Step {n} of {of}")
+    /// `Stored locally on this {computer}`.
+    pub fn stored_locally(computer: &str) -> String {
+        format!("Stored locally on this {computer}")
+    }
+
+    /// `approvalModeHelp` copy for Step 3 starter workspace approval choices.
+    pub fn starter_approval_help(choice: StarterWorkspaceSafetyChoice, computer: &str) -> String {
+        match choice {
+            StarterWorkspaceSafetyChoice::Auto => {
+                "A model approves routine actions and asks you about the rest.".to_owned()
+            }
+            StarterWorkspaceSafetyChoice::Ask => "Asks before sending, spending or changing anything.".to_owned(),
+            StarterWorkspaceSafetyChoice::Never => format!(
+                "Runs commands on your {computer}, changes files, uses Computer Use and goes ahead with purchases without asking. Passwords and codes still come to you, and your block rules, hand-off rules and approval hooks apply."
+            ),
+            StarterWorkspaceSafetyChoice::ChatOnly => CHAT_ONLY_DESCRIPTION.to_owned(),
+        }
+    }
+
+    /// Warning shown when Step 3 selects `Never ask`.
+    pub fn never_ask_warning(computer: &str) -> String {
+        format!(
+            "In this starter workspace Aiden won’t ask first, even before a purchase or the first use of your {computer}. Your other workspaces and your Bots follow Settings → Approvals."
+        )
     }
 
     /// The Read aloud disclosure (`data-onboarding-tts-privacy`).
@@ -103,38 +163,60 @@ pub const PANEL_KEY: &str = "onboarding-panel";
 pub const FOOTER_KEY: &str = "onboarding-footer";
 pub const BACK_KEY: &str = "onboarding-back";
 pub const NEXT_KEY: &str = "onboarding-next";
+pub const NEXT_BLOCKED_REASON_KEY: &str = "onboarding-next-blocked-reason";
 pub const SKIP_KEY: &str = "onboarding-skip";
+pub const LOAD_RETRY_KEY: &str = "onboarding-load-retry";
 pub const NAME_KEY: &str = "onboarding-name";
 pub const USAGE_ROW_KEY: &str = "onboarding-usage";
 pub const USAGE_SWITCH_KEY: &str = "onboarding-usage-switch";
 pub const USAGE_SHEET_LINK_KEY: &str = "onboarding-usage-whats-sent";
 pub const USAGE_SHEET_DIALOG_KEY: &str = "onboarding-usage-whats-sent-dialog";
 pub const GOOGLE_ACCESS_DIALOG_KEY: &str = "onboarding-google-access-dialog";
-/// Google's Finish connection / Review chat access button, the access dialog's opener.
 pub const GOOGLE_REPAIR_KEY: &str = "onboarding-repair-google";
-/// The access choice's radio group; its options are `option_key`s of it.
 pub const GOOGLE_SCOPE_KEY: &str = "onboarding-google-scope";
 pub const GOOGLE_SCOPE_MODELS_KEY: &str = "onboarding-google-scope-models_and_transcription";
 pub const GOOGLE_SCOPE_TRANSCRIPTION_KEY: &str = "onboarding-google-scope-transcription_only";
-/// The dialog's confirm and cancel (`dialog_footer`'s keys).
 pub const GOOGLE_SCOPE_SAVE_KEY: &str = "onboarding-google-access-dialog-confirm";
 pub const GOOGLE_SCOPE_CANCEL_KEY: &str = "onboarding-google-access-dialog-cancel";
 pub const GOOGLE_SCOPE_ERROR_KEY: &str = "onboarding-google-scope-error";
-/// The sheet's Close (`dialog_footer`'s `{key}-cancel`).
 pub const USAGE_SHEET_CLOSE_KEY: &str = "onboarding-usage-whats-sent-dialog-cancel";
 pub const EXPLORE_KEY: &str = "onboarding-explore";
 pub const OTHER_KEY: &str = "onboarding-other";
 pub const TTS_PRIVACY_KEY: &str = "onboarding-tts-privacy";
+pub const MORE_PROVIDERS_KEY: &str = "onboarding-more-providers-trigger";
+pub const PROVIDER_SEARCH_KEY: &str = "onboarding-provider-search";
+pub const HOSTED_API_KEY_INPUT_KEY: &str = "onboarding-api-key";
+pub const VALIDATE_KEY_BUTTON_KEY: &str = "onboarding-validate-key";
+pub const SERVER_URL_INPUT_KEY: &str = "onboarding-server-url";
+pub const CHECK_SERVER_BUTTON_KEY: &str = "onboarding-check-server";
+pub const INLINE_AUTH_INPUT_KEY: &str = "onboarding-inline-auth-input";
+pub const INLINE_AUTH_SUBMIT_KEY: &str = "onboarding-inline-auth-submit";
+pub const APPEARANCE_MODE_GROUP_KEY: &str = "onboarding-appearance-mode";
+pub const THEME_PRESET_GROUP_KEY: &str = "onboarding-theme-presets";
+pub const FOLDER_CHOOSE_KEY: &str = "onboarding-folder-choose";
+pub const FOLDER_CLEAR_KEY: &str = "onboarding-folder-clear";
+pub const SAFETY_GROUP_KEY: &str = "onboarding-starter-safety";
+pub const NEVER_ASK_WARNING_KEY: &str = "onboarding-never-ask-warning";
+pub const BOT_ACCESS_DISCLOSURE_KEY: &str = "onboarding-bot-access-disclosure";
 pub const NOTICE_KEY: &str = "usage-data-notice";
 pub const NOTICE_OK_KEY: &str = "usage-data-notice-ok";
 pub const NOTICE_TURN_OFF_KEY: &str = "usage-data-notice-turn-off";
 pub const NOTICE_DISMISS_KEY: &str = "usage-data-notice-dismiss";
 pub const CHECKING_KEY: &str = "onboarding-checking";
 
-/// The panel size for a window (`min(860, w−32) × min(600, h−60)`), or full-bleed below `760`
-/// (`max-[760px]:w-full max-[760px]:h-full`).
+/// Card max width for a step (`#1047`: `740px` on Connect AI, `540px` on Steps 1 & 3).
+pub const fn card_max_width(step: Step) -> f32 {
+    match step {
+        Step::Provider => 740.0,
+        Step::Profile | Step::Tour => 540.0,
+    }
+}
+
+/// Legacy panel size helper kept for narrow/wide geometry tests (`min(740, w−40) × min(h−84, ...)`).
 pub fn panel_size((w, h): (f32, f32)) -> (f32, f32) {
-    if w < 760.0 { (w.max(0.0), h.max(0.0)) } else { (860.0_f32.min(w - 32.0), 600.0_f32.min(h - 60.0)) }
+    let cw = 740.0_f32.min((w - 40.0).max(0.0));
+    let ch = (h - 84.0).max(0.0);
+    (cw, ch)
 }
 
 /// The overlay: `view(host, cx)` for the app's root while onboarding is open.
@@ -142,9 +224,7 @@ pub fn view<H: OnboardingHost + 'static>(host: &H, cx: &Cx<H>) -> El {
     view_with_window_controls(host, cx, None)
 }
 
-/// [`view`] with the Aiden-drawn window controls mounted inside the topmost open modal (setup,
-/// or the "What’s sent" sheet over it), so a press on them reaches the window while either is
-/// open, as `linux-window-controls.spec.ts` requires.
+/// [`view`] with the Aiden-drawn window controls mounted inside the topmost open modal.
 pub fn view_with_window_controls<H: OnboardingHost + 'static>(
     host: &H,
     _cx: &Cx<H>,
@@ -264,173 +344,113 @@ fn overlay_with_window_controls<H: OnboardingHost + 'static>(host: &H, look: &Lo
             None => el().key("onboarding-idle"),
         };
     }
-    let p = &look.p;
-    let (w, h) = panel_size(host.viewport());
-    // `overflow-hidden rounded-dialog bg-popover shadow-onboarding`: CSS `overflow: hidden` clips
-    // the children but never the box's own shadow, whereas Rune's `clip_rounded` clips the
-    // element's shadows too. The shadow therefore sits on an unclipped box behind the clipped
-    // panel, at the same size and radius.
-    let narrow = host.viewport().0 < 760.0;
-    let radius = if narrow { 0.0 } else { RADII.dialog };
-    let mut panel_inner = row()
-        .key(PANEL_KEY)
-        .role("region")
-        .label(copy::TITLE)
-        .busy(ui.saving)
-        .size(w, h)
-        .max_w(w)
-        .min_w(0.0)
-        .frame_motion(rune::Anim::INSTANT)
-        .radius(radius)
-        .clip_rounded(radius)
-        .fill(p.popover);
-    if !narrow {
-        panel_inner = panel_inner.child(aside(host, look));
-    }
-    let panel = panel_inner.child(main_column(host, look, narrow));
-    let mut panel = col().size(w, h).max_w(w).min_w(0.0).frame_motion(rune::Anim::INSTANT).radius(radius).child(panel);
-    if !narrow {
-        for s in p.elevation.onboarding {
-            panel = panel.box_shadow(to_shadow(s));
-        }
-    }
-    let mut overlay = col()
-        .key(OVERLAY_KEY)
-        .role("dialog")
-        .label(copy::TITLE)
-        .description(copy::SR_DESCRIPTION)
-        .modal_trap()
-        .w_full()
-        .h_full()
-        .frame_motion(rune::Anim::INSTANT)
-        .fill(p.window_base);
-    if narrow {
-        overlay = overlay.items_start().justify_start();
-    } else {
-        overlay = overlay.items_center().justify_center().pt(44.0).px(16.0).pb(16.0);
-    }
-    overlay = overlay
-        // `DialogPrimitive.Title className="sr-only"`: the dialog's name is also a heading in the
-        // tree, clipped out of sight.
-        .child(
-            text(copy::TITLE)
-                .role("heading")
-                .level(1)
-                .label(copy::TITLE)
-                .absolute(0.0, 0.0)
-                .size(1.0, 1.0)
-                .clip_rounded(0.0)
-                .opacity(0.0),
-        )
-        .child(panel);
-    if ui.usage_sheet_open {
-        overlay = overlay.child(usage_sheet(host, look, window_controls));
-    } else if ui.google_scope_dialog.is_some() {
-        overlay = overlay.child(google_access_dialog(host, look));
-    } else if let Some(controls) = window_controls {
-        overlay = overlay.child(controls);
-    }
-    overlay
-}
-
-fn aside<H: OnboardingHost>(host: &H, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
-    let index = host.onboarding_ui().index;
-    let mut steps = col().role("list").label(copy::PROGRESS).gap(8.0);
-    for (i, step) in STEPS.iter().enumerate() {
-        let reached = i <= index;
+    let step = machine::step(host);
+    let (vw, vh) = host.viewport();
+    let compact_steps = vw < 560.0;
+    let max_card_w = card_max_width(step).min((vw - 40.0).max(280.0));
+    // Reserve header (52) + main padding (32) + footer (~56) so only card content scrolls.
+    let card_max_h = (vh - 156.0).clamp(220.0, 620.0);
+
+    // Top bar (`h-13`): centered horizontal steps + right-aligned "Skip provider" on Step 2.
+    let mut stepper = row().role("list").label(copy::PROGRESS).items_center().gap(8.0);
+    for (i, item) in STEPS.iter().enumerate() {
+        if i > 0 {
+            stepper = stepper.child(text("·").font(t.small).color(p.text4).a11y_hidden());
+        }
+        let active = i == ui.index;
+        let completed = i < ui.index;
         let badge = el()
             .size(20.0, 20.0)
             .radius(RADII.pill)
-            .fill(if reached { p.fill_accent.rest } else { p.control })
+            .fill(if active {
+                p.fill_accent.rest
+            } else if completed {
+                p.control
+            } else {
+                p.well
+            })
             .items_center()
             .justify_center()
-            .child(if i < index {
-                icon(&aiden_icons::lucide::CHECK, 12.0).color(p.fill_accent.foreground)
+            .child(if completed {
+                icon(&aiden_icons::lucide::CHECK, 12.0).color(p.text)
             } else {
-                text((i + 1).to_string()).font(rune::TextStyle { weight: 600.0, ..t.mini }).color(if reached {
+                text((i + 1).to_string()).font(rune::TextStyle { weight: 600.0, ..t.mini }).color(if active {
                     p.fill_accent.foreground
                 } else {
-                    p.text
+                    p.text3
                 })
             });
-        // React's `<li>` has no `aria-label`: its number and label are StaticText children.
-        let mut item = row()
-            .key(format!("onboarding-progress-{}", step.id()))
+        let mut li = row()
+            .key(format!("onboarding-progress-{}", item.id()))
             .role("listitem")
             .items_center()
-            .gap(8.0)
-            .child(badge)
-            .child(text(step.label()).font(t.small_strong).color(if reached { p.text } else { p.text3 }));
-        if i == index {
-            item = item.current(rune::Current::Step);
+            .gap(6.0)
+            .child(badge);
+        if !compact_steps {
+            li = li.child(
+                text(item.label())
+                    .font(if active { t.small_strong } else { t.small })
+                    .color(if active { p.text } else { p.text3 })
+                    .nowrap(),
+            );
         }
-        steps = steps.child(item);
+        if active {
+            li = li.current(rune::Current::Step);
+        }
+        stepper = stepper.child(li);
     }
-    col()
-        .w(220.0)
-        .h_full()
-        .fill(p.sidebar)
-        .border_sides([0.0, 1.0, 0.0, 0.0], p.separator)
-        .px(20.0)
-        .pb(20.0)
-        .pt(28.0)
-        .justify_between()
-        .child(
-            col()
-                .child(app_icon(host.app_icon(), 56.0, p))
-                .child(
-                    text(copy::TITLE)
-                        .role("heading")
-                        .level(1)
-                        .label(copy::TITLE)
-                        .font(t.heading2)
-                        .color(p.text)
-                        .mt(20.0),
-                )
-                .child(text(copy::BLURB).font(t.small.lh(20.0)).color(p.text2).mt(8.0).wrap()),
-        )
-        .child(steps)
-}
 
-fn main_column<H: OnboardingHost + 'static>(host: &H, look: &Look, narrow: bool) -> El {
-    let (p, t) = (&look.p, &look.t);
-    let ui = host.onboarding_ui();
-    let step = machine::step(host);
-    let mut lead = row().items_center().gap(10.0);
-    if narrow {
-        lead = lead.child(app_icon(host.app_icon(), 28.0, p));
-    }
-    lead = lead.child(text(copy::step_of(ui.index + 1, STEPS.len())).font(t.small_strong).color(p.text2));
-    let mut header = row()
-        .h(56.0)
-        .items_center()
-        .justify_between()
-        .gap(16.0)
-        .px(24.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], p.separator)
-        .child(lead);
-    if step == Step::Provider && ui.connected.is_none() {
-        header = header.child(
+    let mut right_slot = row().grow(1.0).min_w(0.0).justify_end().items_center();
+    if step == Step::Provider {
+        right_slot = right_slot.child(
             Button::new(SKIP_KEY, copy::SET_UP_LATER)
                 .variant(Variant::Transparent)
                 .size(Size::Small)
                 .disabled(!ui.state_ready || ui.saving)
                 .on_press(|s: &mut H, tx: &mut Tx| machine::skip_provider(s, tx))
-                .build(p, t),
+                .build(p, t)
+                .no_window_drag(),
         );
     }
 
-    let mut content = col().w_full().min_w(0.0).px(24.0).py(20.0);
+    // Reserve symmetric horizontal padding for Aiden's top-right window controls on Linux so
+    // "Setup steps" stays centered and "Skip provider" never sits under Minimize/Maximize/Close.
+    let header_pad = 20.0_f32.max(host.window_controls_inset() + 12.0);
+    let top_bar = row()
+        .key("onboarding-header")
+        .window_drag()
+        .w_full()
+        .h(52.0)
+        .pl(header_pad)
+        .pr(header_pad)
+        .items_center()
+        .gap(12.0)
+        .child(row().grow(1.0).min_w(0.0))
+        .child(stepper)
+        .child(right_slot);
+
+    // Card content (`px-6 pt-5 pb-4`) inside the rounded popover card.
+    let mut content = col().w_full().min_w(0.0).px(24.0).pt(20.0).pb(16.0);
     if let Some(error) = &ui.load_error {
         content = content.child(
             col()
                 .role("alert")
                 .mb(16.0)
                 .radius(RADII.card)
-                .fill(p.status(aiden_ui::pal::Tone::Red).surface)
-                .padding(12.0)
-                .child(text(error.clone()).font(t.small).color(p.status(aiden_ui::pal::Tone::Red).ink).wrap()),
+                .fill(p.status(Tone::Red).surface)
+                .padding(14.0)
+                .gap(10.0)
+                .child(text(error.clone()).font(t.small).color(p.status(Tone::Red).ink).wrap())
+                .child(
+                    row().child(
+                        Button::new(LOAD_RETRY_KEY, copy::TRY_AGAIN)
+                            .variant(Variant::Filled)
+                            .size(Size::Small)
+                            .on_press(|s: &mut H, _tx: &mut Tx| s.reload_onboarding())
+                            .build(p, t),
+                    ),
+                ),
         );
     }
     if !ui.state_ready && ui.load_error.is_none() {
@@ -454,63 +474,135 @@ fn main_column<H: OnboardingHost + 'static>(host: &H, look: &Look, narrow: bool)
         });
     }
 
-    let back = Button::new(BACK_KEY, copy::BACK)
-        .variant(Variant::Transparent)
-        .icon(&aiden_icons::lucide::CHEVRON_LEFT)
-        .disabled(!ui.state_ready || ui.index == 0 || ui.saving || ui.creating_bot)
-        .on_press(|s: &mut H, tx: &mut Tx| machine::back(s, tx))
-        .build(p, t);
-    let mut actions = row().min_w(0.0).items_center().gap(12.0);
-    if step != Step::Provider || ui.connected.is_some() {
-        let label = match step {
-            Step::Tour => copy::START,
-            Step::Provider => copy::CONTINUE,
-            Step::Profile => copy::NEXT,
-        };
-        actions = actions.child(
-            Button::new(NEXT_KEY, label)
-                .variant(Variant::Accent)
-                // `{label} <ChevronRight />`: the label, then the chevron at the button's icon size.
-                .content(next_content(label, p, t))
-                .press_feedback(look.m.reduced)
-                .disabled(!machine::can_continue(host) || ui.saving)
-                .on_press(|s: &mut H, tx: &mut Tx| machine::next(s, tx))
+    let scroller = col()
+        .key(SCROLL_KEY)
+        .w_full()
+        .min_w(0.0)
+        .min_h(0.0)
+        .max_h(card_max_h)
+        .pr(SCROLLBAR_GUTTER)
+        .scroll(rune::ScrollSpec::default())
+        .scroll_edge_fade(12.0)
+        .child(content);
+    let card_inner = col()
+        .w_full()
+        .min_w(0.0)
+        .min_h(0.0)
+        .radius(RADII.card)
+        .clip_rounded(RADII.card)
+        .fill(p.popover)
+        .child(scroller);
+    let mut card = col().key(PANEL_KEY).w_full().min_w(0.0).radius(RADII.card).child(card_inner);
+    for s in p.elevation.popover {
+        card = card.box_shadow(to_shadow(s));
+    }
+
+    // Footer BELOW the card (`#1047`): Back omitted on Step 1; Continue always visible with blocked reason.
+    let mut left_footer = row().items_center();
+    if ui.index > 0 {
+        left_footer = left_footer.child(
+            Button::new(BACK_KEY, copy::BACK)
+                .variant(Variant::Transparent)
+                .icon(&aiden_icons::lucide::CHEVRON_LEFT)
+                .disabled(!ui.state_ready || ui.saving || ui.creating_bot)
+                .on_press(|s: &mut H, tx: &mut Tx| machine::back(s, tx))
                 .build(p, t),
         );
     }
-    // `px-6 py-4` over a 1 pt top border (`border-b` is inside the 65 pt band): the padding
-    // starts below the line, as the web's border-box does.
+
+    let can_continue = machine::can_continue(host);
+    let blocked_reason = machine::next_blocked_reason(host);
+    let primary_label = machine::primary_button_label(host);
+    let mut right_footer = row().min_w(0.0).items_center().gap(12.0);
+    if let Some(reason) = &blocked_reason
+        && vw >= 520.0
+    {
+        right_footer =
+            right_footer.child(text(reason.clone()).key(NEXT_BLOCKED_REASON_KEY).font(t.small).color(p.text2).nowrap());
+    }
+    let mut next_btn = Button::new(NEXT_KEY, primary_label)
+        .variant(Variant::Accent)
+        .content(next_content(primary_label, p, t))
+        .press_feedback(look.m.reduced)
+        .disabled(!can_continue || ui.saving || (step == Step::Tour && ui.picking_folder))
+        .on_press(|s: &mut H, tx: &mut Tx| machine::next(s, tx))
+        .build(p, t);
+    if let Some(reason) = blocked_reason {
+        next_btn = next_btn.description(reason);
+    }
+    right_footer = right_footer.child(next_btn);
     let footer = row()
         .key(FOOTER_KEY)
+        .w_full()
         .items_center()
         .justify_between()
-        .px(24.0)
-        .pt(17.0)
-        .pb(16.0)
-        .border_sides([1.0, 0.0, 0.0, 0.0], p.separator)
-        .child(back)
-        .child(actions);
+        .gap(12.0)
+        .px(4.0)
+        .pt(12.0)
+        .child(left_footer)
+        .child(right_footer);
 
-    col()
-        .grow(1.0)
+    let centered_column = col()
+        .w(max_card_w)
+        .max_w(max_card_w)
         .min_w(0.0)
+        .min_h(0.0)
+        .frame_motion(rune::Anim::INSTANT)
+        .child(card)
+        .child(footer);
+
+    let main =
+        col().w_full().grow(1.0).min_h(0.0).items_center().justify_center().px(20.0).py(16.0).child(centered_column);
+
+    let section =
+        col().role("region").label(copy::TITLE).busy(ui.saving).w_full().h_full().min_h(0.0).child(top_bar).child(main);
+
+    let mut overlay = col()
+        .key(OVERLAY_KEY)
+        .role("dialog")
+        .label(copy::TITLE)
+        .description(copy::SR_DESCRIPTION)
+        .modal_trap()
+        .w_full()
         .h_full()
-        .child(header)
-        .child(scroll_area(SCROLL_KEY, content).w_full().min_w(0.0).min_h(0.0).scroll_edge_fade(12.0))
-        .child(footer)
-}
+        .frame_motion(rune::Anim::INSTANT)
+        .fill(p.background)
+        .on_key(|s: &mut H, ev: &KeyEvent, tx: &mut Tx| {
+            // `#1047`: Cmd/Ctrl+Enter advances when ready and no sub-dialog covers the gate.
+            if ev.key == Key::Enter
+                && (ev.mods.cmd || ev.mods.ctrl)
+                && !s.onboarding_ui().usage_sheet_open
+                && s.onboarding_ui().google_scope_dialog.is_none()
+                && machine::can_continue(s)
+                && !s.onboarding_ui().saving
+            {
+                machine::next(s, tx);
+                return true;
+            }
+            false
+        })
+        .child(
+            text(copy::TITLE)
+                .role("heading")
+                .level(1)
+                .label(copy::TITLE)
+                .absolute(0.0, 0.0)
+                .size(1.0, 1.0)
+                .clip_rounded(0.0)
+                .opacity(0.0),
+        )
+        .child(section);
 
-/// The app icon (`<img className="size-14" aria-hidden>`): the app's decoded
-/// `resources/app-icon.png` when the host provides it, else the monochrome mark.
-fn app_icon(image: Option<rune::Pixels>, side: f32, p: &aiden_ui::Pal) -> El {
-    match image {
-        Some(pixels) => el().size(side, side).pixels(&pixels).a11y_hidden(),
-        None => icon(&aiden_icons::AIDEN, side).color(p.text).a11y_hidden(),
+    if ui.usage_sheet_open {
+        overlay = overlay.child(usage_sheet(host, look, window_controls));
+    } else if ui.google_scope_dialog.is_some() {
+        overlay = overlay.child(google_access_dialog(host, look));
+    } else if let Some(controls) = window_controls {
+        overlay = overlay.child(controls);
     }
+    overlay
 }
 
-/// The accent footer button's visible content: label then a trailing chevron, in the button's
-/// ink (`Button` draws a leading icon only).
 fn next_content(label: &str, p: &aiden_ui::Pal, t: &aiden_ui::Type) -> El {
     let ink = aiden_ui::components::button::look(p, Variant::Accent, false).ink;
     let (_, _, gap, icon_size) = aiden_ui::components::button::Size::Medium.metrics();
@@ -521,10 +613,9 @@ fn next_content(label: &str, p: &aiden_ui::Pal, t: &aiden_ui::Type) -> El {
         .child(icon(&aiden_icons::lucide::CHEVRON_RIGHT, icon_size).color(ink).a11y_hidden())
 }
 
-/// A step heading: icon, `h2` (focusable by script), and its lead.
-fn step_heading(step: Step, glyph: &'static rune::Icon, title: &str, body: Option<&str>, look: &Look) -> El {
+pub(crate) fn step_heading(step: Step, title: &str, body: Option<&str>, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
-    let mut copy_col = col().min_w(0.0).grow(1.0).child(
+    let mut col_ = col().min_w(0.0).grow(1.0).child(
         text(title.to_owned())
             .key(heading_key(step))
             .role("heading")
@@ -537,9 +628,9 @@ fn step_heading(step: Step, glyph: &'static rune::Icon, title: &str, body: Optio
             .color(p.text),
     );
     if let Some(body) = body {
-        copy_col = copy_col.child(text(body.to_owned()).font(t.small).color(p.text2).mt(6.0).wrap());
+        col_ = col_.child(text(body.to_owned()).font(t.small).color(p.text2).mt(4.0).wrap());
     }
-    row().w_full().items_start().gap(12.0).child(icon(glyph, 20.0).color(p.accent_text).mt(2.0)).child(copy_col)
+    col_
 }
 
 fn name_access<H: OnboardingHost>(host: &mut H) -> &mut rune::TextEdit {
@@ -550,10 +641,169 @@ fn set_name_focus<H: OnboardingHost>(host: &mut H, on: bool) {
     host.onboarding_ui_mut().name_focused = on;
 }
 
+fn hex_color(hex: &str) -> Color {
+    let [r, g, b] = aiden_theme::color::hex_to_rgb(hex);
+    Color::srgb_u8(r.round() as u8, g.round() as u8, b.round() as u8)
+}
+
+const fn tile_signature_scheme(id: PresetId) -> Scheme {
+    match id {
+        PresetId::Graphite | PresetId::Dusk | PresetId::Midnight => Scheme::Dark,
+        PresetId::Aiden
+        | PresetId::Slate
+        | PresetId::Berry
+        | PresetId::Moss
+        | PresetId::Paper
+        | PresetId::Calm
+        | PresetId::Monochrome => Scheme::Light,
+    }
+}
+
+fn radio_nav_delta(ev: &KeyEvent) -> Option<isize> {
+    if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt {
+        return None;
+    }
+    match ev.key {
+        Key::Right | Key::Down => Some(1),
+        Key::Left | Key::Up => Some(-1),
+        _ => None,
+    }
+}
+
+fn appearance_mode_picker<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let current = host.onboarding_appearance().mode;
+    const MODES: [(AppearanceMode, &str); 3] =
+        [(AppearanceMode::System, "System"), (AppearanceMode::Light, "Light"), (AppearanceMode::Dark, "Dark")];
+    let glyphs = [&aiden_icons::lucide::MONITOR, &aiden_icons::lucide::SUN, &aiden_icons::lucide::MOON];
+    let mut group = row()
+        .key(APPEARANCE_MODE_GROUP_KEY)
+        .role("radiogroup")
+        .label(copy::APPEARANCE_MODE_LABEL)
+        .w_full()
+        .gap(4.0)
+        .radius(RADII.control)
+        .fill(p.well)
+        .padding(4.0);
+    for (idx, ((mode, label), glyph)) in MODES.iter().zip(glyphs.iter()).enumerate() {
+        let mode = *mode;
+        let selected = current == mode;
+        let mut btn = row()
+            .key(format!("{APPEARANCE_MODE_GROUP_KEY}-{}", mode.as_str()))
+            .role("radio")
+            .label(*label)
+            .checked(selected)
+            .focusable(true)
+            .tab_index(if selected { 0 } else { -1 })
+            .focus_default(p)
+            .grow(1.0)
+            .min_w(0.0)
+            .h(32.0)
+            .items_center()
+            .justify_center()
+            .gap(6.0)
+            .px(10.0)
+            .radius(RADII.menu)
+            .fill(if selected { p.popover } else { aiden_ui::pal::CLEAR })
+            .hover_fill(if selected { p.popover } else { p.control })
+            .on_press(move |s: &mut H| s.set_onboarding_appearance_mode(mode))
+            .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| {
+                let next_idx = if ev.key == Key::Home {
+                    Some(0)
+                } else if ev.key == Key::End {
+                    Some(MODES.len() - 1)
+                } else {
+                    radio_nav_delta(ev).map(|d| (idx as isize + d).rem_euclid(MODES.len() as isize) as usize)
+                };
+                if let Some(target) = next_idx {
+                    let next_mode = MODES[target].0;
+                    s.set_onboarding_appearance_mode(next_mode);
+                    tx.focus(format!("{APPEARANCE_MODE_GROUP_KEY}-{}", next_mode.as_str()), true);
+                    return true;
+                }
+                false
+            })
+            .child(icon(glyph, 14.0).color(if selected { p.text } else { p.text2 }).a11y_hidden())
+            .child(text(*label).font(t.small_strong).color(if selected { p.text } else { p.text2 }));
+        if selected {
+            for s in p.elevation.control {
+                btn = btn.box_shadow(to_shadow(s));
+            }
+        }
+        group = group.child(btn);
+    }
+    group
+}
+
+fn theme_preset_grid<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let appearance = host.onboarding_appearance();
+    // `#1047` (m7): a preset tile is marked selected only when both light and dark match it.
+    let selected_preset = match (appearance.light.preset, appearance.dark.preset) {
+        (ThemeSelection::Preset(l), ThemeSelection::Preset(d)) if l == d => Some(l),
+        _ => None,
+    };
+    let focus_index = selected_preset.and_then(|id| PRESETS.iter().position(|preset| preset.id == id)).unwrap_or(0);
+    let mut grid =
+        row().key(THEME_PRESET_GROUP_KEY).role("radiogroup").label(copy::THEMES_LABEL).w_full().flex_wrap().gap(8.0);
+    for (idx, preset) in PRESETS.iter().enumerate() {
+        let id = preset.id;
+        let selected = selected_preset == Some(id);
+        let palette = preset.palette(tile_signature_scheme(id));
+        let swatch = row()
+            .size(20.0, 20.0)
+            .radius(RADII.pill)
+            .clip_rounded(RADII.pill)
+            .fill(hex_color(palette.canvas))
+            .items_center()
+            .justify_center()
+            .a11y_hidden()
+            .child(el().size(9.0, 9.0).radius(RADII.pill).fill(hex_color(palette.accent)));
+        let tile = row()
+            .key(format!("{THEME_PRESET_GROUP_KEY}-{}", id.as_str()))
+            .role("radio")
+            .label(preset.label)
+            .checked(selected)
+            .focusable(true)
+            .tab_index(if idx == focus_index { 0 } else { -1 })
+            .focus_default(p)
+            .min_w(108.0)
+            .h(38.0)
+            .px(10.0)
+            .items_center()
+            .gap(8.0)
+            .radius(RADII.control)
+            .fill(if selected { p.control_active } else { p.well })
+            .hover_fill(if selected { p.control_active } else { p.control })
+            .on_press(move |s: &mut H| s.set_onboarding_appearance_preset(id))
+            .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| {
+                let next_idx = if ev.key == Key::Home {
+                    Some(0)
+                } else if ev.key == Key::End {
+                    Some(PRESETS.len() - 1)
+                } else {
+                    radio_nav_delta(ev).map(|d| (idx as isize + d).rem_euclid(PRESETS.len() as isize) as usize)
+                };
+                if let Some(target) = next_idx {
+                    let next_id = PRESETS[target].id;
+                    s.set_onboarding_appearance_preset(next_id);
+                    tx.focus(format!("{THEME_PRESET_GROUP_KEY}-{}", next_id.as_str()), true);
+                    return true;
+                }
+                false
+            })
+            .child(swatch)
+            .child(text(preset.label).font(if selected { t.small_strong } else { t.small }).color(p.text));
+        grid = grid.child(tile);
+    }
+    grid
+}
+
 fn profile_step<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let ui = host.onboarding_ui();
-    let field = input(
+    let computer = local_computer_noun(host.platform());
+    let field = input_submitting(
         NAME_KEY,
         copy::NAME,
         &ui.name,
@@ -561,191 +811,41 @@ fn profile_step<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
         copy::NAME_PLACEHOLDER,
         (false, ui.saving),
         Focus { focused: ui.name_focused, set: set_name_focus::<H> },
+        Some(machine::next::<H>),
         p,
         t,
     )
     .h(40.0)
-    .mt(8.0)
-    .on_key(|s: &mut H, ev: &KeyEvent, tx: &mut Tx| {
-        if ev.key != Key::Enter {
-            return false;
-        }
-        machine::next(s, tx);
-        true
-    });
+    .mt(6.0);
     col()
         .key("onboarding-step-profile")
-        .max_w(448.0)
-        .child(step_heading(
-            Step::Profile,
-            &aiden_icons::lucide::USER_ROUND,
-            copy::PROFILE_TITLE,
-            Some(copy::PROFILE_BODY),
-            look,
-        ))
-        .child(col().mt(24.0).child(text(copy::NAME).font(t.small_strong).color(p.text)).child(field))
+        .w_full()
+        .min_w(0.0)
+        .gap(16.0)
+        .child(step_heading(Step::Profile, copy::PROFILE_TITLE, Some(copy::PROFILE_BODY), look))
         .child(
-            row()
-                .mt(16.0)
-                .items_center()
-                .gap(8.0)
-                .child(icon(&aiden_icons::lucide::LOCK, 16.0).color(p.accent_text))
-                .child(text(copy::STORED_PRIVATELY).font(t.small).color(p.text2)),
-        )
-}
-
-fn provider_step<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
-    let (p, t) = (&look.p, &look.t);
-    let ui = host.onboarding_ui();
-    let mut list = col().mt(16.0).gap(12.0);
-    if let Some(connected) = &ui.connected {
-        list = list.child(
             col()
-                .key("onboarding-connected")
-                .role("status")
-                .radius(RADII.card)
-                .fill(p.well)
-                .padding(16.0)
-                .child(text(copy::ready_for_chat(&connected.label)).font(t.strong).color(p.text))
-                .child(text(connected.model.clone()).font(t.small).color(p.text2))
+                .w_full()
+                .child(text(copy::NAME).font(t.small_strong.lh(t.ui_font_size * 1.5)).color(p.text))
+                .child(field)
                 .child(
-                    row().child(
-                        Button::new("onboarding-choose-another", copy::CHOOSE_ANOTHER)
-                            .variant(Variant::Transparent)
-                            .size(Size::Small)
-                            .disabled(ui.saving)
-                            .on_press(|s: &mut H, _tx: &mut Tx| machine::choose_another(s))
-                            .build(p, t),
-                    ),
-                ),
-        );
-    } else {
-        match host.onboarding_providers() {
-            ProvidersState::Loading => {
-                list = list.child(text(copy::LOADING_PROVIDERS).role("status").font(t.regular).color(p.text));
-            }
-            ProvidersState::Failed => {
-                list = list.child(
                     row()
-                        .role("alert")
+                        .mt(8.0)
                         .items_center()
-                        .gap(8.0)
-                        .child(text(copy::PROVIDERS_FAILED).font(t.regular).color(p.text))
-                        .child(
-                            Button::new("onboarding-providers-retry", copy::TRY_AGAIN)
-                                .on_press(|s: &mut H, _tx: &mut Tx| s.reload_providers())
-                                .build(p, t),
-                        ),
-                );
-            }
-            ProvidersState::Ready(providers) => {
-                let existing = providers.iter().filter(|pr| {
-                    // Codex is listed only while its sign-in is healthy, and its card repairs it.
-                    (pr.id != "openai-codex" || host.available_chat_model(pr).is_some())
-                        && (pr.is_builtin != Some(true) || pr.has_key || pr.can_logout == Some(true))
-                });
-                for provider in existing {
-                    let chosen = provider.clone();
-                    if host.available_chat_model(provider).is_some() {
-                        list = list.child(
-                            Button::new(
-                                format!("onboarding-use-{}", provider.id),
-                                copy::use_connection(&provider.label),
-                            )
-                            .disabled(ui.saving)
-                            .on_press(move |s: &mut H, _tx: &mut Tx| machine::use_connection(s, &chosen))
-                            .build(p, t),
-                        );
-                    } else {
-                        list = list.child(
-                            Button::new(
-                                format!("onboarding-repair-{}", provider.id),
-                                copy::repair_connection(
-                                    machine::needs_google_chat_access(host, provider),
-                                    &provider.label,
-                                ),
-                            )
-                            .disabled(ui.saving)
-                            .on_press(move |s: &mut H, tx: &mut Tx| machine::repair_connection(s, &chosen, tx))
-                            .build(p, t),
-                        );
-                    }
-                }
-                if let Some(chooser) = host.provider_chooser() {
-                    list = list.child(chooser(host, look));
-                }
-            }
-        }
-    }
-    let mut step = col()
-        .key("onboarding-step-provider")
-        .child(step_heading(
-            Step::Provider,
-            &aiden_icons::lucide::NETWORK,
-            copy::PROVIDER_TITLE,
-            Some(copy::PROVIDER_BODY),
-            look,
-        ))
-        .child(list);
-    if let Some(error) = &ui.provider_error {
-        step = step.child(
-            text(error.clone())
-                .role("alert")
-                .font(t.small)
-                .color(p.status(aiden_ui::pal::Tone::Red).ink)
-                .mt(12.0)
-                .wrap(),
-        );
-    }
-    step
-}
-
-/// A `<details>` box on the last step.
-fn disclosure<H: OnboardingHost + 'static>(
-    key: &str,
-    summary: &str,
-    open: bool,
-    toggle: fn(&mut H),
-    body: Vec<El>,
-    look: &Look,
-) -> El {
-    let (p, t) = (&look.p, &look.t);
-    let mut details =
-        col().key(key.to_owned()).w_full().min_w(0.0).mt(12.0).radius(RADII.card).fill(p.well).px(16.0).py(12.0).child(
-            row()
-                .key(format!("{key}-summary"))
-                .role("button")
-                .label(summary.to_owned())
-                .expanded(open)
-                .focusable(true)
-                .items_center()
-                .gap(6.0)
-                .child(
-                    icon(
-                        if open { &aiden_icons::lucide::CHEVRON_DOWN } else { &aiden_icons::lucide::CHEVRON_RIGHT },
-                        12.0,
-                    )
-                    .color(p.text),
-                )
-                .child(text(summary.to_owned()).font(t.small_strong).color(p.text))
-                .on_press(toggle),
-        );
-    if open {
-        for child in body {
-            details = details.child(child);
-        }
-    }
-    details
-}
-
-fn toggle_features<H: OnboardingHost>(host: &mut H) {
-    let ui = host.onboarding_ui_mut();
-    ui.features_open = !ui.features_open;
-}
-
-fn toggle_privacy<H: OnboardingHost>(host: &mut H) {
-    let ui = host.onboarding_ui_mut();
-    ui.privacy_open = !ui.privacy_open;
+                        .gap(6.0)
+                        .child(icon(&aiden_icons::lucide::LOCK, 14.0).color(p.text3).a11y_hidden())
+                        .child(text(copy::stored_locally(computer)).font(t.small).color(p.text2)),
+                ),
+        )
+        .child(
+            col()
+                .w_full()
+                .gap(8.0)
+                .child(text("Appearance").font(t.small_strong).color(p.text))
+                .child(appearance_mode_picker(host, look))
+                .child(theme_preset_grid(host, look)),
+        )
+        .child(usage_row(host, look))
 }
 
 /// `UsageDataOnboardingRow`.
@@ -765,7 +865,6 @@ pub fn usage_row<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
         .role("group")
         .label(copy::USAGE_DATA_LABEL)
         .description(summary)
-        .mt(20.0)
         .items_center()
         .gap(16.0)
         .radius(RADII.card)
@@ -778,8 +877,6 @@ pub fn usage_row<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
                 .grow(1.0)
                 .child(text(copy::USAGE_DATA_LABEL).font(t.small_strong).color(p.text))
                 .child(text(summary).font(t.small).color(p.text2).mt(2.0).wrap())
-                // `UsageDataSheetLink layer="onboarding"`: a link-styled trigger that keeps the
-                // shared focus-visible ring.
                 .child(
                     el().key(USAGE_SHEET_LINK_KEY)
                         .role("button")
@@ -796,13 +893,10 @@ pub fn usage_row<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
 
 fn close_usage_sheet<H: OnboardingHost>(s: &mut H, tx: &mut Tx) {
     s.onboarding_ui_mut().usage_sheet_open = false;
-    // `returnFocus={() => triggerRef.current}`: back to the row's link, ringed only when the sheet
-    // was dismissed from the keyboard.
     let ring = tx.by_keys();
     tx.focus(USAGE_SHEET_LINK_KEY, ring);
 }
 
-/// `UsageDataSheet` with `layer="onboarding"`, delegating to the shared `aiden-ui` dialog frame.
 fn usage_sheet<H: OnboardingHost + 'static>(host: &H, look: &Look, window_controls: Option<El>) -> El {
     let registry = aiden_analytics::commands::analytics_registry_view();
     usage_data_sheet(
@@ -821,221 +915,178 @@ fn usage_sheet<H: OnboardingHost + 'static>(host: &H, look: &Look, window_contro
     )
 }
 
-fn close_google_access<H: OnboardingHost>(s: &mut H, tx: &mut Tx) {
-    if s.onboarding_ui().saving {
-        return;
-    }
-    s.onboarding_ui_mut().google_scope_dialog = None;
-    let ring = tx.by_keys();
-    // `returnFocus`: the connection's own button, or Continue setup once the connection is ready.
-    if s.onboarding_ui().connected.is_some() {
-        tx.focus(NEXT_KEY, ring);
-    } else {
-        tx.focus(GOOGLE_REPAIR_KEY, ring);
-    }
-}
-
-/// `GeminiVoiceSetupDialog` with `activatesVoice={false}`: where Gemini may appear, what leaves
-/// the device, and the key's status.
-fn google_access_dialog<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
-    let (p, t) = (&look.p, &look.t);
-    let ui = host.onboarding_ui();
-    let scope = ui.google_scope_dialog.as_deref().unwrap_or(machine::TRANSCRIPTION_ONLY);
-    let has_key = match host.onboarding_providers() {
-        ProvidersState::Ready(list) => list.iter().any(|pr| pr.id == "google" && pr.has_key),
-        _ => false,
-    };
-    let cards = [
-        ChoiceCard {
-            value: machine::TRANSCRIPTION_ONLY.to_owned(),
-            title: "Transcription only".to_owned(),
-            description: copy::GOOGLE_TRANSCRIPTION_BODY.to_owned(),
-            badge: Some(("Recommended".to_owned(), BadgeColor::Blue)),
-        },
-        ChoiceCard {
-            value: machine::MODELS_AND_TRANSCRIPTION.to_owned(),
-            title: "Models + transcription".to_owned(),
-            description: copy::GOOGLE_MODELS_BODY.to_owned(),
-            badge: None,
-        },
-    ];
-    let mut body = col().gap(16.0).child(radio_cards(
-        GOOGLE_SCOPE_KEY,
-        "Gemini access",
-        &cards,
-        scope,
-        |s: &mut H, value: &str| s.onboarding_ui_mut().google_scope_dialog = Some(value.to_owned()),
-        p,
-        t,
-    ));
-    if has_key
-        && scope == machine::MODELS_AND_TRANSCRIPTION
-        && let Some(visibility) = host.google_model_visibility()
-    {
-        body = body.child(visibility(host, look));
-    }
-    let item = |glyph: &'static rune::Icon, lead: &'static str, rest: String| {
-        row().items_start().gap(8.0).child(icon(glyph, 14.0).color(p.text2).mt(2.0).a11y_hidden()).child(
-            col()
-                .min_w(0.0)
-                .grow(1.0)
-                .child(text(lead).font(t.small_strong).color(p.text))
-                .child(text(rest).font(t.small).color(p.text2).wrap()),
-        )
-    };
-    let paste = match host.platform() {
-        aiden_core::Platform::MacOs => copy::GOOGLE_PASTE_MAC,
-        aiden_core::Platform::Linux => copy::GOOGLE_PASTE_LINUX,
-        aiden_core::Platform::Other => copy::GOOGLE_PASTE_OTHER,
-    };
-    body = body
-        .child(
-            col()
-                .role("region")
-                .label(copy::GOOGLE_PRIVACY)
-                .radius(RADII.card)
-                .fill(p.well)
-                .padding(12.0)
-                .gap(8.0)
-                .child(text(copy::GOOGLE_PRIVACY).role("heading").level(3).font(t.small_strong).color(p.text))
-                .child(item(&aiden_icons::lucide::MIC_VOCAL, "Cloud audio.", copy::GOOGLE_CLOUD_AUDIO.to_owned()))
-                .child(item(&aiden_icons::lucide::KEY_ROUND, "API key.", copy::GOOGLE_API_KEY.to_owned()))
-                .child(item(
-                    &aiden_icons::lucide::SHIELD_CHECK,
-                    "System permissions.",
-                    format!("Microphone is required to record. {paste}"),
-                )),
-        )
-        .child(
-            text(if has_key { "A Google API key is configured." } else { "A Google API key is required next." })
-                .live_region(rune::LiveRegion::Polite)
-                .font(t.small)
-                .color(if has_key { p.text2 } else { p.text3 }),
-        );
-    if let Some(error) = &ui.provider_error {
-        body = body.child(
-            text(error.clone())
-                .key(GOOGLE_SCOPE_ERROR_KEY)
-                .role("alert")
-                .font(t.small)
-                .color(p.status(aiden_ui::pal::Tone::Red).ink)
-                .wrap(),
-        );
-    }
-    let mut state = DialogState::new();
-    state.open = true;
-    state.busy = ui.saving;
-    state.opener = Some(GOOGLE_REPAIR_KEY.to_owned());
-    let footer = dialog_footer(
-        DialogActions::<H> {
-            key: GOOGLE_ACCESS_DIALOG_KEY,
-            cancel_label: None,
-            confirm_label: Some(if has_key { "Save Gemini access" } else { "Continue to API key" }),
-            confirm_hidden: false,
-            confirm_disabled: false,
-            confirm_destructive: false,
-            on_cancel: Box::new(close_google_access::<H>),
-            on_confirm: Box::new(|s: &mut H, tx: &mut Tx| {
-                machine::save_google_scope(s);
-                if s.onboarding_ui().google_scope_dialog.is_none() {
-                    close_google_access(s, tx);
-                }
-            }),
-        },
-        &state,
-        p,
-        t,
-    );
-    dialog(
-        DialogFrame {
-            key: GOOGLE_ACCESS_DIALOG_KEY,
-            title: "Set up Google Gemini access?",
-            description: Some(copy::GOOGLE_ACCESS_BODY),
-            size: DialogSize::Default,
-            layer: DialogLayer::Onboarding,
-            viewport: host.viewport(),
-        },
-        &state,
-        body,
-        Some(footer),
-        close_google_access::<H>,
-        &look.m,
-        p,
-        t,
-    )
-}
-
 fn tour_step<H: OnboardingHost + 'static>(host: &H, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let ui = host.onboarding_ui();
-    let mut step = col().key("onboarding-step-tour").w_full().min_w(0.0);
+    let computer = local_computer_noun(host.platform());
+    let mut step = col().key("onboarding-step-tour").w_full().min_w(0.0).gap(16.0);
+    step = step.child(step_heading(Step::Tour, copy::TOUR_TITLE, Some(copy::TOUR_BODY), look));
+
     if ui.provider_skipped {
         step = step.child(
             col()
-                .mb(16.0)
+                .role("status")
                 .radius(RADII.card)
                 .fill(p.well)
-                .px(16.0)
-                .py(12.0)
-                .child(text(copy::SKIPPED).font(t.small_strong).color(p.text))
-                .child(text(copy::SKIPPED_BODY).font(t.small).color(p.text2).mt(4.0)),
+                .px(14.0)
+                .py(10.0)
+                .child(text(copy::SKIPPED_BODY).font(t.small).color(p.text2).wrap()),
         );
     }
-    let paragraph = |s: String, key: Option<&str>| {
-        let mut e = text(s).font(t.small.lh(20.0)).color(p.text2).mt(12.0).max_w(672.0).wrap();
-        if let Some(k) = key {
-            e = e.key(k.to_owned());
-        }
-        e
+
+    // Project folder (optional) — `#1047` verbatim copy & button order (`Change…` muted before `Clear` transparent).
+    let folder_meta = match &ui.picked_workspace {
+        Some(ws) => col()
+            .min_w(0.0)
+            .grow(1.0)
+            .gap(2.0)
+            .child(text(ws.name.clone()).font(t.small_strong).color(p.text).truncate())
+            .child(text(ws.folder_path.clone().unwrap_or_default()).font(t.small).color(p.text2).truncate()),
+        None => col().min_w(0.0).grow(1.0).child(text(copy::FOLDER_NONE).font(t.small).color(p.text2).wrap()),
     };
-    let computer = local_computer_noun(host.platform());
-    let privacy = vec![
-        text(copy::DEVICES).font(t.small).color(p.text3).mt(4.0).wrap(),
-        paragraph(copy::tts_privacy(computer), Some(TTS_PRIVACY_KEY)),
-        paragraph(copy::PROMPT_CACHE.to_owned(), None),
-        paragraph(copy::IMAGE_KEYS.to_owned(), None),
-    ];
-    let features_body = if ui.features_open {
-        let caps = host.feature_capabilities().unwrap_or_else(|| crate::provider::FeatureCapabilities {
-            computer_use: host.platform() == aiden_core::Platform::MacOs,
-            bots: false,
-            bot_computers: false,
-            platform: host.platform(),
-            design_mode: Some(false),
-            design_live: Some(false),
-            mcp_server: Some(true),
-            child_chats: Some(false),
-        });
-        let shown = crate::gallery::visible_gallery_features(&caps);
-        // The gallery lays out inside the disclosure inside the main column: panel width less
-        // the 220 pt aside (when shown), content `px-6` (48), scroll_area gutter (11), and
-        // disclosure inner `px-4` (32).
-        let (panel_w, _) = panel_size(host.viewport());
-        let aside_w = if host.viewport().0 < 760.0 { 0.0 } else { 220.0 };
-        let gallery_w = (panel_w - aside_w - 48.0 - aiden_ui::components::shell::SCROLLBAR_GUTTER - 32.0).max(0.0);
-        vec![crate::gallery::gallery_view(&shown, host.platform(), gallery_w, look)]
-    } else {
-        Vec::new()
-    };
-    let mut step = step
-        .child(step_heading(Step::Tour, &aiden_icons::lucide::CHECK, copy::TOUR_TITLE, None, look))
-        .child(usage_row(host, look));
-    if ui.first_bot_shown {
-        step = step.child(crate::bots_step::view(host, look));
+    let mut folder_actions = row().items_center().gap(6.0);
+    folder_actions = folder_actions.child(
+        Button::new(
+            FOLDER_CHOOSE_KEY,
+            if ui.picked_workspace.is_some() { copy::FOLDER_CHANGE } else { copy::FOLDER_CHOOSE },
+        )
+        .variant(Variant::Muted)
+        .size(Size::Small)
+        .disabled(ui.saving || ui.picking_folder)
+        .on_press(|s: &mut H, tx: &mut Tx| s.pick_onboarding_folder(tx))
+        .build(p, t),
+    );
+    if ui.picked_workspace.is_some() {
+        folder_actions = folder_actions.child(
+            Button::new(FOLDER_CLEAR_KEY, copy::FOLDER_CLEAR)
+                .variant(Variant::Transparent)
+                .size(Size::Small)
+                .disabled(ui.saving || ui.picking_folder)
+                .on_press(|s: &mut H, _tx: &mut Tx| machine::clear_picked_workspace(s))
+                .build(p, t),
+        );
     }
-    step.child(disclosure(EXPLORE_KEY, copy::EXPLORE, ui.features_open, toggle_features::<H>, features_body, look))
-        .child(disclosure(OTHER_KEY, copy::OTHER, ui.privacy_open, toggle_privacy::<H>, privacy, look))
+    let folder_section =
+        col().w_full().gap(6.0).child(text(copy::FOLDER_SECTION).font(t.small_strong).color(p.text)).child(
+            row()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(12.0)
+                .radius(RADII.card)
+                .fill(p.well)
+                .px(14.0)
+                .py(12.0)
+                .child(
+                    row()
+                        .min_w(0.0)
+                        .grow(1.0)
+                        .items_center()
+                        .gap(10.0)
+                        .child(icon(&aiden_icons::lucide::FOLDER_OPEN, 18.0).color(p.text2).a11y_hidden())
+                        .child(folder_meta),
+                )
+                .child(folder_actions),
+        );
+    step = step.child(folder_section);
+
+    // Starter workspace approvals (`disabled` while saving — m10).
+    let effective = machine::effective_safety_choice(host);
+    let cards = [
+        ChoiceCard {
+            value: StarterWorkspaceSafetyChoice::Auto.as_str().to_owned(),
+            title: "Auto".to_owned(),
+            description: copy::starter_approval_help(StarterWorkspaceSafetyChoice::Auto, computer),
+            badge: Some(("Recommended".to_owned(), BadgeColor::Blue)),
+        },
+        ChoiceCard {
+            value: StarterWorkspaceSafetyChoice::Ask.as_str().to_owned(),
+            title: "Ask".to_owned(),
+            description: copy::starter_approval_help(StarterWorkspaceSafetyChoice::Ask, computer),
+            badge: None,
+        },
+        ChoiceCard {
+            value: StarterWorkspaceSafetyChoice::Never.as_str().to_owned(),
+            title: "Never ask".to_owned(),
+            description: copy::starter_approval_help(StarterWorkspaceSafetyChoice::Never, computer),
+            badge: None,
+        },
+        ChoiceCard {
+            value: StarterWorkspaceSafetyChoice::ChatOnly.as_str().to_owned(),
+            title: "Chat only".to_owned(),
+            description: copy::starter_approval_help(StarterWorkspaceSafetyChoice::ChatOnly, computer),
+            badge: None,
+        },
+    ];
+    let mut safety_group = radio_cards(
+        SAFETY_GROUP_KEY,
+        copy::SAFETY_SECTION,
+        &cards,
+        effective.as_str(),
+        |s: &mut H, value: &str| {
+            if !s.onboarding_ui().saving
+                && let Some(choice) = StarterWorkspaceSafetyChoice::parse(value)
+            {
+                machine::set_safety_choice(s, choice);
+            }
+        },
+        p,
+        t,
+    );
+    if ui.saving {
+        safety_group = safety_group.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY);
+    }
+    let mut safety_section = col()
+        .w_full()
+        .gap(8.0)
+        .child(text(copy::SAFETY_SECTION).font(t.small_strong).color(p.text))
+        .child(safety_group);
+
+    if effective == StarterWorkspaceSafetyChoice::Never {
+        let warn = p.status(Tone::Warning);
+        safety_section = safety_section.child(
+            row()
+                .key(NEVER_ASK_WARNING_KEY)
+                .role("note")
+                .w_full()
+                .items_start()
+                .gap(10.0)
+                .radius(RADII.card)
+                .fill(warn.surface)
+                .px(14.0)
+                .py(10.0)
+                .child(icon(&aiden_icons::lucide::SHIELD_ALERT, 16.0).color(warn.ink).mt(2.0).a11y_hidden())
+                .child(text(copy::never_ask_warning(computer)).font(t.small.lh(20.0)).color(warn.ink).wrap()),
+        );
+    }
+
+    if ui.first_bot_shown {
+        safety_section = safety_section.child(crate::bots_step::view(host, look));
+    } else if let Some(disclosure) = ui.bot_access_disclosure {
+        // B-43: never claim Full access when notice is unread/failed (`Unknown`) or `ReviewFirst`.
+        let disclosure_text = match disclosure {
+            BotAccessDisclosure::Full => copy::BOT_FULL_ACCESS_DISCLOSURE,
+            BotAccessDisclosure::ReviewFirst => machine::copy::BOT_REVIEW_FIRST_KEPT,
+            BotAccessDisclosure::Unknown => copy::BOT_UNKNOWN_ACCESS_DISCLOSURE,
+        };
+        safety_section = safety_section
+            .child(text(disclosure_text).key(BOT_ACCESS_DISCLOSURE_KEY).font(t.small.lh(20.0)).color(p.text3).wrap());
+    }
+
+    step.child(safety_section)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::panel_size;
+    use super::{card_max_width, panel_size};
+    use crate::machine::Step;
 
     #[test]
-    fn panel_size_goes_full_bleed_below_760_and_caps_above() {
-        assert_eq!(panel_size((600.0, 700.0)), (600.0, 700.0));
-        assert_eq!(panel_size((759.0, 640.0)), (759.0, 640.0));
-        assert_eq!(panel_size((1280.0, 800.0)), (860.0, 600.0));
-        assert_eq!(panel_size((800.0, 620.0)), (768.0, 560.0));
+    fn card_widths_follow_1047_centered_gate() {
+        assert_eq!(card_max_width(Step::Profile), 540.0);
+        assert_eq!(card_max_width(Step::Provider), 740.0);
+        assert_eq!(card_max_width(Step::Tour), 540.0);
+        assert_eq!(panel_size((1280.0, 800.0)), (740.0, 716.0));
+        assert_eq!(panel_size((600.0, 700.0)), (560.0, 616.0));
     }
 }

@@ -560,9 +560,9 @@ async fn shutdown_delivers_whole_reply_to_slow_reading_client() {
 
     // Rewrite schedules.json with a 4 MiB prompt (far more than Unix socket buffer).
     let file = box_env.agent_dir.join("schedules.json");
-    let mut tasks: Vec<Value> = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
-    tasks[0]["prompt"] = json!("x".repeat(4 * 1024 * 1024));
-    atomic_json(&file, &tasks).unwrap();
+    let mut stored: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    stored["tasks"][0]["prompt"] = json!("x".repeat(4 * 1024 * 1024));
+    atomic_json(&file, &stored).unwrap();
 
     let mut client = UnixStream::connect(&box_env.socket).await.unwrap();
     client.write_all(b"{\"command\":\"schedule\",\"args\":[\"list\"]}\n").await.unwrap();

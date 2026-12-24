@@ -1030,10 +1030,10 @@ struct ActiveRunHandle {
     guidance_stopped: Arc<AtomicBool>,
 }
 
-/// Flush options for [`SubagentSupervisor::flush`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SupervisorFlushOptions {
     pub transcript_wait_ms: Option<u64>,
+    pub skip_transcripts: bool,
 }
 
 /// `SubagentSupervisor`: orchestrates foreground, nested, and background subagent execution.
@@ -1332,53 +1332,49 @@ impl SubagentSupervisor {
         count
     }
 
-    /// Flushes the projector/run store unconditionally and waits for transcript saves (capped by
-    /// `transcript_wait_ms` when provided).
+    /// Flushes projector/run snapshots and optionally helper transcript saves.
     pub async fn flush(&self, options: Option<SupervisorFlushOptions>) {
         if let Some(ref proj) = self.config.projector {
-            let p = proj.lock().await;
-            p.flush().await;
+            proj.lock().await.flush().await;
         }
-        let wait_ms = options.and_then(|o| o.transcript_wait_ms);
+        let opts = options.unwrap_or_default();
+        if !opts.skip_transcripts {
+            self.recordings.flush_with_wait(opts.transcript_wait_ms).await;
+        }
+    }
+
+    pub async fn flush_transcripts_only(&self, wait_ms: Option<u64>) {
         self.recordings.flush_with_wait(wait_ms).await;
     }
 
     fn note_nested_projection_failure(&self, parent: Option<&SubagentAuthorityV2>) {
-        if let Some(parent) = parent {
+        if let Some(p) = parent {
             self.nested_projection_failures
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(parent.run_id.clone());
+                .insert(p.run_id.clone());
         }
     }
-
     fn take_nested_projection_failure(&self, parent_run_id: &str) -> bool {
         self.nested_projection_failures.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(parent_run_id)
     }
-
     pub fn launches_used(&self) -> usize {
         self.launches_used.load(Ordering::Acquire)
     }
-
-    /// Charges launches spent by this generation's workflow half (`runPipeline` / `runWorkflow`
-    /// share TS `this.launches` with batches).
+    /// Charges launches spent by this generation's workflow half (`runPipeline` / `runWorkflow`).
     pub fn record_launches(&self, count: usize) {
         self.launches_used.fetch_add(count, Ordering::AcqRel);
     }
-
     /// The generation's launch budget (`policy.launchBudget`).
     pub fn launch_budget(&self) -> usize {
         self.config.policy.launch_budget
     }
-
     pub fn generation_id(&self) -> &str {
         &self.config.generation_id
     }
-
     pub fn chat_id(&self) -> &str {
         &self.config.chat_id
     }
-
     pub fn workspace_id(&self) -> &str {
         &self.config.workspace_id
     }

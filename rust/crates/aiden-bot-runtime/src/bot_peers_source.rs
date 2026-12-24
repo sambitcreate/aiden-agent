@@ -30,6 +30,7 @@ fn is_non_delegatable_request_id(request_id: &str) -> bool {
         || request_id.starts_with("wake:")
         || request_id.starts_with("peer:")
         || request_id.starts_with("memory:")
+        || request_id.starts_with(aiden_bots::messages::shared::BOT_CHAT_BRIDGE_REQUEST_PREFIX)
 }
 
 /// Verify actual task/input provenance for a Bot peer request (never trusting request names

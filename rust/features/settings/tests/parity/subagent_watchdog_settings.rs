@@ -57,17 +57,20 @@ fn renders_lsp_prepass_on_and_watchdog_off_by_default_toggles_and_switches_to_mi
     let lsp_switch = h.by_role("switch", "Workspace LSP pre-pass").expect("LSP pre-pass switch");
     let watchdog_switch =
         h.by_role("switch", "Enable second-model watchdog").expect("Enable second-model watchdog switch");
-    let fail_closed_switch = h.by_role("switch", "Fail closed if watchdog is unavailable").expect("Fail closed switch");
 
     assert!(states(&h, lsp_switch.key()).iter().any(|s| s == "checked"));
     assert!(!states(&h, watchdog_switch.key()).iter().any(|s| s == "checked"));
-    assert!(!states(&h, fail_closed_switch.key()).iter().any(|s| s == "checked"));
+    // #1131: model, effort, cadence, and fail-closed controls stay hidden while watchdog is off.
+    assert!(h.by_role("switch", "Fail closed if watchdog is unavailable").is_none());
+    assert!(h.by_role("radio", "Mid-run and completion").is_none());
 
-    // Enable watchdog -> dedicated settings:setSubagentWatchdog channel.
+    // Enable watchdog -> dedicated settings:setSubagentWatchdog channel and gated controls appear.
     h.click_node(&watchdog_switch);
     assert_eq!(h.state().subagent_watchdog_saves.len(), 1);
     assert_eq!(h.state().subagent_watchdog_saves[0], Some(json!({ "enabled": true })));
     assert!(h.state().settings_saves.is_empty());
+    let fail_closed_switch = h.by_role("switch", "Fail closed if watchdog is unavailable").expect("Fail closed switch");
+    assert!(!states(&h, fail_closed_switch.key()).iter().any(|s| s == "checked"));
 
     // Switch cadence to mid_run -> reveals numeric interval input and persists cadence.
     let mid_run_radio = h.by_role("radio", "Mid-run and completion").expect("Mid-run radio");
@@ -129,5 +132,44 @@ fn inspects_watchdog_md_sha256_digest_in_dialog_submits_exact_digest_to_approve_
             relative_path: ".aiden/WATCHDOG.md".to_owned(),
             digest: Some(digest),
         }
+    );
+}
+
+/// Disabling the watchdog hides its gated controls while preserving stored preferences in JSON (#1131).
+#[test]
+fn disabling_watchdog_hides_controls_and_preserves_stored_preferences() {
+    let mut host = FakeSettingsHost::new(SettingsSection::SubagentWatchdog).with_settings(&json!({
+        "subagentWatchdog": {
+            "enabled": true,
+            "model": "anthropic/claude-sonnet-4",
+            "effort": "high",
+            "cadence": "mid_run",
+            "midRunEveryToolCalls": 12,
+            "failClosedOnError": true
+        }
+    }));
+    host.subagent_watchdog_guidance = initial_guidance();
+    fn view(s: &FakeSettingsHost, _cx: &mut Cx<FakeSettingsHost>) -> El {
+        let look = s.settings_look();
+        col().w_full().fill(look.p.window_base).padding(24.0).child(watchdog_page(s, &look))
+    }
+    let mut h = Harness::mount(host, view, (960.0, 2400.0), false);
+    assert!(h.by_role("switch", "Fail closed if watchdog is unavailable").is_some());
+
+    let toggle = h.by_role("switch", "Enable second-model watchdog").expect("watchdog switch");
+    h.click_node(&toggle);
+    h.settle();
+
+    assert!(h.by_role("switch", "Fail closed if watchdog is unavailable").is_none());
+    assert!(h.by_role("radio", "Mid-run and completion").is_none());
+    assert_eq!(
+        h.state().subagent_watchdog_saves.last().cloned(),
+        Some(Some(json!({
+            "model": "anthropic/claude-sonnet-4",
+            "effort": "high",
+            "cadence": "mid_run",
+            "midRunEveryToolCalls": 12,
+            "failClosedOnError": true
+        })))
     );
 }

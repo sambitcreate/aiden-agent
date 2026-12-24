@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use aiden_icons::lucide;
 use aiden_theme::generated::RADII;
+use aiden_ui::ShapeExt;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::overlay::{MenuEntry, MenuItem};
 use rune::{Cx, El, Tx, icon, row, text};
@@ -80,10 +81,10 @@ pub fn workspace_chip(chip: &ChipData, look: &Look) -> El {
         .items_center()
         .gap(4.0)
         .px(8.0)
-        .radius(RADII.button)
+        .button_shape()
         .fill(p.control.alpha(p.control.a * 0.5))
         .child(icon(glyph, 14.0).color(p.text2).a11y_hidden())
-        .child(text(chip.name.clone()).font(look.t.strong_plain).color(p.text2).truncate().min_w(0.0));
+        .child(text(chip.name.clone()).font(look.t.small).color(p.text2).truncate().min_w(0.0));
     let help = match (&chip.folder_path, chip.status_line()) {
         (None, _) => format!("{} has no folder", chip.name),
         (Some(path), Some(status)) => format!("{path}\n{status}"),
@@ -124,11 +125,11 @@ fn workspace_chip_for<H: ShellHost>(h: &H, chip: &ChipData, look: &Look) -> El {
             .items_center()
             .gap(4.0)
             .px(8.0)
-            .radius(RADII.button)
+            .button_shape()
             .fill(p.control.alpha(p.control.a * 0.5))
             .help(format!("{} has no folder", chip.name))
             .child(icon(glyph, 14.0).color(p.text2).a11y_hidden())
-            .child(text(chip.name.clone()).font(look.t.strong_plain).color(p.text2).truncate().min_w(0.0));
+            .child(text(chip.name.clone()).font(look.t.small).color(p.text2).truncate().min_w(0.0));
     }
     let open = h.ui().menu_open(&OpenMenu::WorkspaceChip);
     let mut b = Button::<H>::new(CHIP_KEY, chip.name.clone())
@@ -136,6 +137,9 @@ fn workspace_chip_for<H: ShellHost>(h: &H, chip: &ChipData, look: &Look) -> El {
         .size(Size::Small)
         .aria_label(format!("Workspace {}", chip.name))
         .icon(glyph)
+        .icon_size(14.0)
+        .tint(p.text2)
+        .content(text(chip.name.clone()).font(look.t.small).color(p.text2).truncate().min_w(0.0))
         .padding(8.0)
         .gap(4.0)
         .expanded(open)
@@ -183,8 +187,9 @@ fn header_right_pad<H: ShellHost>(h: &H) -> f32 {
     }
 }
 
-/// ts chat-top-bar `TOOL_BUTTON_ORDER` (Device is v0.5, plan §10).
-const TOOL_BUTTON_ORDER: [TopBarToolTab; 3] = [TopBarToolTab::Review, TopBarToolTab::Browser, TopBarToolTab::Files];
+/// ts chat-top-bar `TOOL_BUTTON_ORDER`: Changes, Browser, Device, Files.
+const TOOL_BUTTON_ORDER: [TopBarToolTab; 4] =
+    [TopBarToolTab::Review, TopBarToolTab::Browser, TopBarToolTab::Devices, TopBarToolTab::Files];
 
 fn tool_available(tools: &TopBarTools, tab: TopBarToolTab) -> bool {
     if !tools.has_workspace {
@@ -195,6 +200,7 @@ fn tool_available(tools: &TopBarTools, tab: TopBarToolTab) -> bool {
         TopBarToolTab::Files => tools.has_folder && tools.has_folder_access,
         // ts chat-top-bar `available`: the Browser needs only a workspace (v0.4, plan §10).
         TopBarToolTab::Browser => true,
+        TopBarToolTab::Devices => tools.devices_enabled,
         TopBarToolTab::Context => true,
         TopBarToolTab::Subagents => tools.subagents_enabled,
     }
@@ -215,12 +221,21 @@ pub fn leaving_workspace_tool(focused: Option<&str>, tools: &TopBarTools) -> boo
     (key == TERMINAL_TOGGLE_KEY && !(tools.has_folder && tools.has_folder_access))
         || (key == tool_button_key(TopBarToolTab::Files) && !tool_available(tools, TopBarToolTab::Files))
         || (key == tool_button_key(TopBarToolTab::Review) && !tool_available(tools, TopBarToolTab::Review))
+        || (key == tool_button_key(TopBarToolTab::Devices) && !tool_available(tools, TopBarToolTab::Devices))
 }
+
+/// `QuickViewIcon` (`renderer/components/environment-panel.tsx:3255`): two status dots with bars.
+static QUICK_VIEW_ICON: rune::Icon = rune::Icon {
+    name: "quick-view",
+    view: 24.0,
+    body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="7" r="2.5"/><path d="M12 7h7"/><circle cx="7" cy="17" r="2.5"/><path d="M12 17h7"/></g>"#,
+};
 
 fn tool_icon(tab: TopBarToolTab) -> &'static rune::Icon {
     match tab {
         TopBarToolTab::Review => &lucide::GIT_COMPARE_ARROWS,
         TopBarToolTab::Browser => &lucide::GLOBE,
+        TopBarToolTab::Devices => &lucide::SMARTPHONE,
         TopBarToolTab::Files => &lucide::FOLDER_OPEN,
         TopBarToolTab::Context => &lucide::LAYERS,
         TopBarToolTab::Subagents => &lucide::WORKFLOW,
@@ -255,7 +270,7 @@ fn workspace_tool_buttons<H: ShellHost>(
         Button::<H>::new(QUICK_VIEW_TOGGLE_KEY, qv_label)
             .variant(Variant::Bar)
             .size(Size::Small)
-            .icon(&lucide::PANEL_RIGHT)
+            .icon(&QUICK_VIEW_ICON)
             .icon_only()
             .disabled(tools.git_dimmed)
             .on_press(|s: &mut H, tx| {
@@ -269,7 +284,8 @@ fn workspace_tool_buttons<H: ShellHost>(
             .help(qv_label.to_owned())
     };
     if !tight {
-        group = group.child(quick_view);
+        // React `chat-top-bar.tsx:583-587`: leading Quick View toggle followed by a vertical divider.
+        group = group.child(quick_view).child(rune::el().w(1.0).h(16.0).mx(4.0).fill(p.separator).a11y_hidden());
     }
     // Chat-scoped strip for presence-animated folder tools (Terminal, Review, Files): switching
     // chats changes the strip key so any mid-slide entrance/exit ends at once with no animation.
@@ -674,7 +690,7 @@ pub fn workspace_tools_menu<H: ShellHost>(h: &H, _cx: &Cx<H>, look: &Look) -> Op
     }
     let ui = h.ui();
     let left_pad = if ui.split.state().collapsed {
-        crate::look::collapsed_header_inset_for(ui.window_chrome) + 12.0
+        crate::look::collapsed_header_inset_with_menu(ui.window_chrome, ui.has_window_menu_button()) + 12.0
     } else {
         28.0
     };
@@ -685,7 +701,7 @@ pub fn workspace_tools_menu<H: ShellHost>(h: &H, _cx: &Cx<H>, look: &Look) -> Op
     // As `chat_top_bar` measures it: without the `gap-3` that `left_pad` carries here.
     if h.design_header().is_some() && content_w + 12.0 < TIGHT_TOOLBAR_CONTENT_WIDTH {
         let label = if tools.quick_view_open { "Hide Quick View" } else { "Show Quick View" };
-        entries.push(MenuEntry::Item(MenuItem::new(QUICK_VIEW_ITEM, label).icon(&lucide::PANEL_RIGHT)));
+        entries.push(MenuEntry::Item(MenuItem::new(QUICK_VIEW_ITEM, label).icon(&QUICK_VIEW_ICON)));
         if tools.has_folder && tools.has_folder_access {
             let label = if tools.terminal_open { "Hide terminal" } else { "Show terminal" };
             entries.push(MenuEntry::Item(MenuItem::new(TERMINAL_ITEM, label).icon(&lucide::SQUARE_TERMINAL)));
@@ -713,6 +729,7 @@ pub fn workspace_tools_menu<H: ShellHost>(h: &H, _cx: &Cx<H>, look: &Look) -> Op
         let tab = match id {
             "review" => TopBarToolTab::Review,
             "browser" => TopBarToolTab::Browser,
+            "devices" => TopBarToolTab::Devices,
             "files" => TopBarToolTab::Files,
             "context" => TopBarToolTab::Context,
             "subagents" => TopBarToolTab::Subagents,

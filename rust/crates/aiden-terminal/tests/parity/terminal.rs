@@ -87,6 +87,11 @@ fn ready_sh(dir: &Path, workspace: &str, sessions: Option<&WorkspaceSessions>) -
     pty
 }
 
+/// Runs `sleep 60` with Ctrl-C at its default. When the tests run from a shell's background job
+/// (`cargo test &`), every process here starts with SIGINT ignored, and a plain `sleep` would keep
+/// ignoring it.
+const INTERRUPTIBLE_SLEEP: &[u8] = b"perl -e '$SIG{INT} = \"DEFAULT\"; exec \"sleep\", \"60\"'\r";
+
 /// Sessions whose jobs are audited with `ps`: any live process of that POSIX session.
 fn audited() -> WorkspaceSessions {
     WorkspaceSessions::new(Arc::new(|shell| Ok(session_alive(shell))))
@@ -591,7 +596,7 @@ fn closing_reads_the_foreground_program_fresh() {
     // For real: the poll has not seen the program yet, the close check does.
     let dir = tempfile::tempdir().expect("tempdir");
     let mut pty = ready_sh(dir.path(), "workspace-1", None);
-    pty.write_input(b"sleep 60\r");
+    pty.write_input(INTERRUPTIBLE_SLEEP);
     eventually("the fresh reading", || pty.check_foreground_command_now().as_deref() == Some("sleep"));
     pty.write_input(b"\x03");
     eventually("the prompt again", || pty.check_foreground_command_now().is_none());
@@ -816,7 +821,7 @@ fn a_closed_pty_reads_as_idle() {
 fn an_exited_shell_stops_being_polled() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut pty = ready_sh(dir.path(), "workspace-1", None);
-    pty.write_input(b"sleep 60\r");
+    pty.write_input(INTERRUPTIBLE_SLEEP);
     eventually("the tab's program", || pty.foreground_command().as_deref() == Some("sleep"));
     // The shell goes; its program, which ignores nothing, goes with it.
     pty.write_input(b"\x03");

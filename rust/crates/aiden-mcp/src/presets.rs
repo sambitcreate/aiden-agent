@@ -4,8 +4,10 @@
 //! credential at all. A connector served by a Mac app (iMCP) runs the stdio command inside the
 //! installed app's bundle, and nothing else.
 
-use crate::catalog::{ConnectorCatalogEntry, ConnectorMacApp, McpPresetAuth, connector_catalog};
-use crate::server::{McpServer, McpTransport, validate_mcp_server_metadata};
+use crate::catalog::{
+    ConnectorCatalogEntry, ConnectorMacApp, McpPresetAuth, connector_catalog, normalize_connector_url,
+};
+use crate::server::{McpServer, McpTransport, is_mcp_loopback_host, validate_mcp_server_metadata};
 
 /// `DEFAULT_MCP_OAUTH_CLIENT_NAME`.
 pub const DEFAULT_MCP_OAUTH_CLIENT_NAME: &str = "Aiden Agent";
@@ -183,6 +185,17 @@ pub fn assert_mcp_preset_server(
 
     let url = url::Url::parse(server.url.as_deref().unwrap_or_default())
         .map_err(|_| format!("{} needs a valid server address.", declared_preset.name))?;
+    if declared_preset.self_hosted.is_some() {
+        let allowed_protocol =
+            url.scheme() == "https" || (url.scheme() == "http" && url.host_str().is_some_and(is_mcp_loopback_host));
+        if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() || !allowed_protocol {
+            return Err(format!(
+                "{} needs an HTTPS server address (or HTTP on localhost), without credentials or a fragment.",
+                declared_preset.name
+            ));
+        }
+        return Ok(Some(declared_preset));
+    }
     let allowed = preset_origin(&declared_preset)?;
     if !url.username().is_empty() || url.password().is_some() || url.origin().ascii_serialization() != allowed {
         return Err(if declared_preset.local {
@@ -212,13 +225,20 @@ pub fn server_from_preset(
             ..McpServer::default()
         }
     } else {
+        let resolved_url = if trimmed.is_empty() {
+            preset.url.clone().unwrap_or_default()
+        } else if let Some(self_hosted) = &preset.self_hosted {
+            normalize_connector_url(trimmed, self_hosted.default_path.as_deref())
+        } else {
+            trimmed.to_owned()
+        };
         McpServer {
             id: preset_server_id(&preset.id),
             name: preset.name.clone(),
             preset_id: Some(preset.id.clone()),
             enabled: true,
             transport: McpTransport::Http,
-            url: Some(if trimmed.is_empty() { preset.url.clone().unwrap_or_default() } else { trimmed.to_owned() }),
+            url: Some(resolved_url),
             oauth: preset.auth == McpPresetAuth::OAuth,
             ..McpServer::default()
         }

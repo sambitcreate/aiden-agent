@@ -350,6 +350,7 @@ async fn an_anthropic_chat_with_always_on_memory_caches_the_system_prompt_before
         BeginTurnOpts {
             stream_id: Some("head-1".to_owned()),
             text: "Remember that I prefer metric units.".to_owned(),
+            approve_memory: true,
             ..BeginTurnOpts::default()
         },
     )
@@ -578,7 +579,6 @@ async fn aiden_serve_asks_for_the_hour_long_cache_only_on_an_attended_chat_whose
     assert_eq!(ttls_of(&f, "attended", "chat").await, vec!["1h"]);
     assert!(!f.daemon.is_keeping_chat_warm("attended"));
     assert_eq!(ttls_of(&f, "scheduled", "scheduled").await, vec!["default"]);
-    assert_eq!(ttls_of(&f, "telegram", "telegram").await, vec!["default"]);
     f.daemon.stop().await;
 }
 
@@ -724,6 +724,7 @@ async fn aiden_serve_keeps_a_settled_attended_chat_warm_within_the_desktops_idle
             BeginTurnOpts {
                 stream_id: Some("told-1".to_owned()),
                 text: "Remember my bees.".to_owned(),
+                approve_memory: true,
                 ..BeginTurnOpts::default()
             },
         )
@@ -914,6 +915,7 @@ async fn a_fact_the_chat_was_told_and_then_forgot_does_not_survive_a_serve_compa
         BeginTurnOpts {
             stream_id: Some("s-0".to_owned()),
             text: "Remember my hobby.".to_owned(),
+            approve_memory: true,
             ..BeginTurnOpts::default()
         },
     )
@@ -951,6 +953,7 @@ async fn a_fact_the_chat_was_told_and_then_forgot_does_not_survive_a_serve_compa
         BeginTurnOpts {
             stream_id: Some("s-2".to_owned()),
             text: "Forget my hobby.".to_owned(),
+            approve_memory: true,
             create: false,
             ..BeginTurnOpts::default()
         },
@@ -984,6 +987,7 @@ async fn a_fact_the_chat_learned_only_from_the_always_on_prompt_then_removed_els
         BeginTurnOpts {
             stream_id: Some("s-0".to_owned()),
             text: "Remember my bees.".to_owned(),
+            approve_memory: true,
             ..BeginTurnOpts::default()
         },
     )
@@ -1015,6 +1019,7 @@ async fn a_fact_the_chat_learned_only_from_the_always_on_prompt_then_removed_els
         BeginTurnOpts {
             stream_id: Some("s-2".to_owned()),
             text: "Forget my bees.".to_owned(),
+            approve_memory: true,
             create: false,
             ..BeginTurnOpts::default()
         },
@@ -1065,7 +1070,7 @@ async fn a_serve_compaction_whose_summary_still_states_a_fact_across_lines_is_no
         &f.workspace,
         &f.provider_id,
         "split",
-        BeginTurnOpts { text: "Remember my boat.".to_owned(), ..BeginTurnOpts::default() },
+        BeginTurnOpts { text: "Remember my boat.".to_owned(), approve_memory: true, ..BeginTurnOpts::default() },
     )
     .await
     .unwrap();
@@ -1193,6 +1198,7 @@ async fn a_serve_compaction_after_a_removed_fact_sends_the_isolated_request() {
         BeginTurnOpts {
             stream_id: Some("s-0".to_owned()),
             text: "Remember my bees.".to_owned(),
+            approve_memory: true,
             ..BeginTurnOpts::default()
         },
     )
@@ -1224,6 +1230,7 @@ async fn a_serve_compaction_after_a_removed_fact_sends_the_isolated_request() {
         BeginTurnOpts {
             stream_id: Some("s-2".to_owned()),
             text: "Forget my bees.".to_owned(),
+            approve_memory: true,
             create: false,
             ..BeginTurnOpts::default()
         },

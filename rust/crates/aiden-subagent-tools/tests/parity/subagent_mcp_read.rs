@@ -57,6 +57,8 @@ struct MockClient {
     call_result: Arc<Mutex<Value>>,
     call_delay_ms: u64,
     on_after_call: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Runs before each `tools/list` answer; an error is the listing's own failure.
+    on_list: Option<Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> + Send + Sync>>,
 }
 
 impl MockClient {
@@ -70,6 +72,7 @@ impl MockClient {
             call_result: Arc::new(Mutex::new(result)),
             call_delay_ms: 0,
             on_after_call: None,
+            on_list: None,
         }
     }
 }
@@ -89,6 +92,9 @@ impl SubagentMcpClientPort for MockClient {
         }
     }
     async fn list_tools(&self, _signal: &CancellationToken) -> Result<Vec<SubagentMcpRemoteTool>, String> {
+        if let Some(on_list) = &self.on_list {
+            on_list().await?;
+        }
         let next = self.list_responses.lock().unwrap().pop_front();
         Ok(next.unwrap_or_else(|| self.default_tools.clone()))
     }
@@ -680,4 +686,141 @@ async fn structured_only_read_tools_return_their_structured_content_to_children_
     assert!(out.contains("Structured content:"));
     assert!(!out.contains("secret-tok-7777"));
     assert!(out.contains("[REDACTED MCP CREDENTIAL]"));
+}
+
+/// Three servers with one read tool each, and the exact scopes a child was granted on them.
+async fn three_servers(adjust: impl Fn(&str, &mut MockClient)) -> (Arc<MockHost>, Vec<SubagentMcpScopeV2>) {
+    let mut servers = HashMap::new();
+    let mut clients = HashMap::new();
+    let mut scopes = Vec::new();
+    for id in ["alpha", "beta", "gamma"] {
+        let server = http_server(id);
+        let tools = vec![read_tool(&format!("get_{id}"))];
+        let client = MockClient::new(&"c".repeat(64), tools.clone(), json!({ "content": [] }));
+        let host = MockHost::single(server.clone(), Arc::new(client));
+        let inspected = inspect_subagent_mcp_server(&server, &host, &CancellationToken::new(), None).await.unwrap();
+        scopes.push(SubagentMcpScopeV2 {
+            server_id: inspected.server_id,
+            connection_fingerprint: inspected.connection_fingerprint,
+            tools: inspected.tools,
+        });
+        let mut client = MockClient::new(&"c".repeat(64), tools, json!({ "content": [] }));
+        adjust(id, &mut client);
+        clients.insert(id.to_owned(), Arc::new(client));
+        servers.insert(id.to_owned(), server);
+    }
+    let host = MockHost {
+        servers: Arc::new(Mutex::new(servers)),
+        clients: Arc::new(Mutex::new(clients)),
+        connections: Arc::new(AtomicUsize::new(0)),
+    };
+    (Arc::new(host), scopes)
+}
+
+async fn assemble(
+    host: &Arc<MockHost>,
+    scopes: Vec<SubagentMcpScopeV2>,
+    signal: Option<CancellationToken>,
+) -> Result<Vec<String>, SubagentMcpReadError> {
+    create_read_only_subagent_mcp_tools(CreateReadOnlySubagentMcpToolsInput {
+        scopes,
+        host: Arc::clone(host) as Arc<dyn SubagentMcpReadHost>,
+        consume_network_operation: Arc::new(|| Ok(())),
+        assert_retry_authority: None,
+        signal,
+        policy: None,
+        peer_server_ids: None,
+    })
+    .await
+    .map(|tools| tools.into_iter().map(|tool| tool.label).collect())
+}
+
+/// Main #1117: read scope assembly validates all scopes before opening any network session.
+#[tokio::test]
+async fn an_invalid_scope_is_refused_before_any_server_is_contacted() {
+    let (host, mut scopes) = three_servers(|_, _| {}).await;
+    scopes[2].connection_fingerprint = "not-a-valid-hash".to_owned();
+    let error = assemble(&host, scopes, None).await.unwrap_err();
+    assert_eq!(error.code, SubagentMcpReadErrorCode::InvalidBinding);
+    assert_eq!(host.connections.load(Ordering::SeqCst), 0);
+}
+
+/// Main #1117: distinct servers are inspected concurrently, once each, in deterministic order.
+#[tokio::test(start_paused = true)]
+async fn distinct_servers_are_inspected_at_once_and_keep_their_order() {
+    // Nobody passes the barrier until all three servers are being listed.
+    let barrier = Arc::new(tokio::sync::Barrier::new(3));
+    let (host, scopes) = three_servers(|id, client| {
+        let barrier = Arc::clone(&barrier);
+        // The first server answers last.
+        let delay = Duration::from_millis(if id == "alpha" { 20 } else { 1 });
+        client.on_list = Some(Arc::new(move || {
+            let barrier = Arc::clone(&barrier);
+            Box::pin(async move {
+                barrier.wait().await;
+                tokio::time::sleep(delay).await;
+                Ok(())
+            })
+        }));
+    })
+    .await;
+    assert_eq!(assemble(&host, scopes, None).await.unwrap(), ["get_alpha", "get_beta", "get_gamma"]);
+    assert_eq!(host.connections.load(Ordering::SeqCst), 3);
+}
+
+/// Main #1117: one server's drift ends its siblings' sessions and is what the child reports.
+#[tokio::test(start_paused = true)]
+async fn a_failed_inspection_ends_its_siblings_and_names_the_real_cause() {
+    struct Ended(Arc<AtomicUsize>);
+    impl Drop for Ended {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let ended = Arc::new(AtomicUsize::new(0));
+    let (host, scopes) = three_servers(|id, client| {
+        if id == "beta" {
+            let mut drifted = read_tool("get_beta");
+            drifted.input_schema = Some(json!({ "type": "object", "properties": { "drifted": { "type": "string" } } }));
+            client.default_tools = vec![drifted];
+            client.on_list = Some(Arc::new(|| {
+                Box::pin(async {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    Ok(())
+                })
+            }));
+            return;
+        }
+        let ended = Arc::clone(&ended);
+        client.on_list = Some(Arc::new(move || {
+            let session = Ended(Arc::clone(&ended));
+            Box::pin(async move {
+                let _session = session;
+                std::future::pending().await
+            })
+        }));
+    })
+    .await;
+    let started = tokio::time::Instant::now();
+    let error = assemble(&host, scopes, None).await.unwrap_err();
+    assert_eq!(error.code, SubagentMcpReadErrorCode::AuthorityDrift);
+    assert_eq!(ended.load(Ordering::SeqCst), 2, "both siblings are finished before the failure is reported");
+    assert!(started.elapsed() < Duration::from_secs(1), "nobody waits for a sibling's own timeout");
+}
+
+/// Main #1117: a stopped child ends every open inspection.
+#[tokio::test(start_paused = true)]
+async fn stopping_the_child_ends_every_inspection() {
+    let (host, scopes) = three_servers(|_, client| {
+        client.on_list = Some(Arc::new(|| Box::pin(std::future::pending())));
+    })
+    .await;
+    let signal = CancellationToken::new();
+    let stop = signal.clone();
+    let (result, ()) = tokio::join!(assemble(&host, scopes, Some(signal)), async move {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        stop.cancel();
+    });
+    assert_eq!(result.unwrap_err().message, "MCP read cancelled.");
+    assert_eq!(host.connections.load(Ordering::SeqCst), 3);
 }

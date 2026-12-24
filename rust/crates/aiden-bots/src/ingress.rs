@@ -13,10 +13,11 @@ use crate::memory::recall::BOT_RECALL_TOOL_NAME;
 use crate::memory::tool::BOT_MEMORY_TOOL_NAME;
 use crate::memory::transcript::BOT_INTRO_REQUEST_PREFIX;
 use crate::messages::shared::{
-    BOT_MESSAGE_TOOL_NAME, BotMessageChain, BotMessageTurnKind, bot_message_chain_of, bot_message_turn_of,
-    is_bot_message_request_id,
+    BOT_CHAT_BRIDGE_REQUEST_PREFIX, BOT_MESSAGE_TOOL_NAME, BotMessageChain, BotMessageTurnKind, bot_message_chain_of,
+    bot_message_turn_of, is_bot_message_request_id,
 };
 use crate::plans::model::{BOT_PLAN_STEP_TOOL_NAME, BOT_PROPOSE_PLAN_TOOL_NAME, BOT_REQUEST_ACCESS_TOOL_NAME};
+use crate::proactive::{BOT_AWAIT_EVENT_TOOL_NAME, BOT_ROUTINE_NO_UPDATE_TOOL_NAME};
 use crate::routine_notes::ROUTINE_NOTES_TOOL_NAME;
 use crate::suggest_connection::SUGGEST_CONNECTION_TOOL_NAME;
 use crate::wake_ups::BOT_WAKE_UP_TOOL_NAME;
@@ -37,14 +38,16 @@ pub fn bot_intro_request_id(bot_id: &str) -> String {
 pub struct BotTurn {
     /// Another Bot's message or reply.
     pub bot_message: bool,
-    /// Telegram.
-    pub telegram: bool,
+    /// An input kept from the removed `tg:` channel: never the owner's, never attended.
+    pub retired_ingress: bool,
     /// A routine, an event, a catch-up or a started chat's ending.
     pub routine: bool,
     /// The self-introduction.
     pub intro: bool,
     /// An approved peer.
     pub peer: bool,
+    /// A message an ordinary chat sent with `aiden_bots`: unattended, and never the owner's.
+    pub chat_bridge: bool,
 }
 
 /// `botTurnOf`.
@@ -52,10 +55,11 @@ pub fn bot_turn_of(request_id: Option<&str>) -> BotTurn {
     let starts = |prefix: &str| request_id.is_some_and(|id| id.starts_with(prefix));
     BotTurn {
         bot_message: is_bot_message_request_id(request_id),
-        telegram: starts("tg:"),
+        retired_ingress: starts("tg:"),
         routine: starts("routine:"),
         intro: starts(BOT_INTRO_REQUEST_PREFIX),
         peer: starts("peer:"),
+        chat_bridge: starts(BOT_CHAT_BRIDGE_REQUEST_PREFIX),
     }
 }
 
@@ -63,9 +67,11 @@ fn turns<S: AsRef<str>>(request_ids: &[Option<S>]) -> impl Iterator<Item = BotTu
     request_ids.iter().map(|id| bot_turn_of(id.as_ref().map(AsRef::as_ref)))
 }
 
-/// `botRunUnattended`: some input came from a routine, Telegram, another Bot or a peer.
+/// `botRunUnattended`: some input came from a routine, a retired channel, another Bot, a peer or a
+/// chat bridge.
 pub fn bot_run_unattended<S: AsRef<str>>(request_ids: &[Option<S>]) -> bool {
-    turns(request_ids).any(|turn| turn.routine || turn.telegram || turn.bot_message || turn.peer)
+    turns(request_ids)
+        .any(|turn| turn.routine || turn.retired_ingress || turn.bot_message || turn.peer || turn.chat_bridge)
 }
 
 /// `botTurnAttended`: the person can answer an approval for a run serving these inputs. A run with
@@ -90,6 +96,9 @@ pub fn bot_run_started_by_owner<S: AsRef<str>>(request_ids: Option<&[Option<S>]>
 /// `UNATTENDED_WITHHELD`, less the browser names (see [`unattended_withheld`]).
 const UNATTENDED_WITHHELD: [&str; 7] =
     ["ask_user_question", "routines", "subagent", "hand_off", "sign_in", "browser", "propose_skill"];
+
+/// What a Bot reads about itself: its usage and its rules are not for another sender's turn.
+const SELF_READOUT_TOOL_NAMES: [&str; 2] = ["aiden_usage", "bot_list_rules"];
 
 /// `BROWSER_TOOL_NAMES` (`main/services/browser-tools.ts`).
 const BROWSER_TOOL_NAMES: [&str; 14] = [
@@ -137,7 +146,7 @@ pub fn bot_ingress_allows_tool_with_peer(name: &str, request_ids: &[Option<&str>
     {
         return false;
     }
-    if name == BOT_PEER_TOOL_NAME && facts.iter().any(|turn| turn.bot_message) {
+    if name == BOT_PEER_TOOL_NAME && facts.iter().any(|turn| turn.bot_message || turn.chat_bridge) {
         return false;
     }
     match name {
@@ -152,23 +161,33 @@ pub fn bot_ingress_allows_tool_with_peer(name: &str, request_ids: &[Option<&str>
             let owned: Vec<Option<String>> = ids.iter().map(|id| id.map(str::to_owned)).collect();
             matches!(bot_message_chain_of(&owned), BotMessageChain::CanSend { .. })
         }
-        // A routine's notepad belongs to routine runs alone; a turn reporting that started chats ended
-        // is no routine's, though it runs like one.
-        ROUTINE_NOTES_TOOL_NAME => {
+        // A routine's notepad and quiet-turn signal belong to routine runs alone; a turn reporting
+        // that started chats ended is no routine's, though it runs like one.
+        ROUTINE_NOTES_TOOL_NAME | BOT_ROUTINE_NO_UPDATE_TOOL_NAME => {
             !ids.is_empty()
-                && facts.iter().all(|turn| turn.routine && !turn.peer)
+                && facts.iter().all(|turn| turn.routine && !turn.peer && !turn.retired_ingress)
                 && ids.iter().flatten().all(|id| !id.starts_with(BOT_CHAT_ENDING_REQUEST_PREFIX))
         }
-        // No routine, event or wake-up run sets another wake-up, so a Bot cannot keep itself awake.
-        BOT_WAKE_UP_TOOL_NAME => {
-            facts.iter().all(|turn| !turn.routine && !turn.intro && !turn.peer && !turn.bot_message)
+        BOT_AWAIT_EVENT_TOOL_NAME => {
+            !ids.is_empty()
+                && facts.iter().all(|turn| !turn.intro && !turn.peer && !turn.bot_message && !turn.retired_ingress)
+                && ids.iter().flatten().all(|id| !id.starts_with(BOT_CHAT_ENDING_REQUEST_PREFIX))
         }
+        // No routine, event, retired-channel or wake-up run sets another wake-up, so a Bot cannot keep itself awake.
+        BOT_WAKE_UP_TOOL_NAME => facts.iter().all(|turn| {
+            !(turn.routine || turn.retired_ingress || turn.intro || turn.peer || turn.bot_message || turn.chat_bridge)
+        }),
         _ => facts.iter().all(|turn| {
             if turn.intro {
                 false
             } else if turn.peer {
-                name != BOT_MEMORY_TOOL_NAME && name != SUGGEST_CONNECTION_TOOL_NAME && !unattended_withheld(name)
-            } else if turn.telegram || turn.routine || turn.bot_message {
+                name != BOT_MEMORY_TOOL_NAME
+                    && name != SUGGEST_CONNECTION_TOOL_NAME
+                    && !SELF_READOUT_TOOL_NAMES.contains(&name)
+                    && !unattended_withheld(name)
+            } else if turn.retired_ingress || turn.bot_message || turn.chat_bridge {
+                !SELF_READOUT_TOOL_NAMES.contains(&name) && !unattended_withheld(name)
+            } else if turn.routine {
                 !unattended_withheld(name)
             } else {
                 true
@@ -196,11 +215,13 @@ pub fn bot_ingress_refusal_with_peer(name: &str, request_ids: &[Option<&str>], p
             BOT_MESSAGE_TOOL_NAME => {
                 ": this turn cannot message another Bot (a peer turn, or the Bot-message chain is at its limit)."
             }
-            BOT_PEER_TOOL_NAME => ": a Bot-message turn cannot ask a peer.",
+            BOT_PEER_TOOL_NAME => ": a Bot-message or chat-bridged turn cannot ask a peer.",
             ROUTINE_NOTES_TOOL_NAME => ": only a routine run has a notepad.",
+            BOT_ROUTINE_NO_UPDATE_TOOL_NAME => ": only a routine run can signal a quiet turn.",
+            BOT_AWAIT_EVENT_TOOL_NAME => ": waits are unavailable on intro, peer, or Bot-message turns.",
             BOT_WAKE_UP_TOOL_NAME => ": only a turn that answers the person can set a wake-up.",
             _ if peer_ingress || bot_run_unattended(request_ids) => {
-                ": nobody is here to answer it on a routine, Telegram, Bot-message or peer turn. Continue without it."
+                ": nobody is here to answer it on a routine, Bot-message or peer turn. Continue without it."
             }
             _ => ".",
         }
@@ -212,11 +233,13 @@ pub fn bot_ingress_refusal_with_peer(name: &str, request_ids: &[Option<&str>], p
 const TAINT_SOURCE_TOOL_NAMES: [&str; 4] = ["computer", "computer_shell", "browser", "inspect_image"];
 
 /// `BOT_NON_TAINTING_TOOL_NAMES`, less the file tools.
-const NON_TAINTING_TOOL_NAMES: [&str; 11] = [
+const NON_TAINTING_TOOL_NAMES: [&str; 13] = [
     "bot_memory",
     "bot_recall",
     "tidy_memory",
     "routine_notes",
+    "routine_no_update",
+    "await_event",
     "wake_up",
     "ask_user_question",
     "hand_off",
@@ -289,7 +312,7 @@ mod tests {
         assert!(!bot_ingress_allows_tool_with_peer("ask_user_question", &[Some("desk-1")], true));
         assert_eq!(
             bot_ingress_refusal("sign_in", &[Some("tg:4")]),
-            "sign_in is not available on this turn: nobody is here to answer it on a routine, Telegram, Bot-message or peer turn. Continue without it."
+            "sign_in is not available on this turn: nobody is here to answer it on a routine, Bot-message or peer turn. Continue without it."
         );
     }
 

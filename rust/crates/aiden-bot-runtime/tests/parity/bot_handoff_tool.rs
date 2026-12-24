@@ -552,7 +552,7 @@ async fn handoffs_and_questions_are_declared_on_every_turn_but_refused_at_call_t
         let mut ctx = BotToolAssemblyContext::for_request("bot-gate", facts.clone(), last, false);
         ctx.request_ids = request_ids.iter().map(|id| Some((*id).to_owned())).collect();
         ctx.turn.routine = request_ids.iter().any(|id| id.starts_with("routine:"));
-        ctx.turn.telegram = request_ids.iter().any(|id| id.starts_with("tg:"));
+        ctx.turn.retired_ingress = request_ids.iter().any(|id| id.starts_with("tg:"));
         for name in [BOT_HANDOFF_TOOL_NAME, "ask_user_question"] {
             match check_bot_tool_policy(&ctx, name, &json!({ "action": ACTION }), None).await {
                 BotAssembledPolicyDecision::Block { reason } => {

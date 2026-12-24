@@ -3,7 +3,7 @@
 
 use aiden_e2e::{AppHarness, Options, read_json};
 use aiden_feature_settings::approval_rules::ADD_DIALOG_KEY;
-use aiden_feature_settings::approvals::APPROVAL_MODEL_KEY;
+use aiden_feature_settings::approvals::{ADVANCED_GROUP_KEY, APPROVAL_MODEL_KEY};
 use aiden_feature_settings::shell::nav_key;
 use aiden_json::Value;
 use aiden_settings_core::SettingsPageId;
@@ -12,7 +12,7 @@ fn open_approvals(app: &mut AppHarness) {
     app.click_button("Settings");
     app.wait_until("Settings nav", |a| a.h.by_key(&nav_key(SettingsPageId::Approvals)).is_some());
     app.click_key(&nav_key(SettingsPageId::Approvals));
-    app.wait_until("Approvals page", |a| a.h.by_key("approval-rules-group-allow").is_some());
+    app.wait_until("Approvals page", |a| a.h.by_key("approval-rules-section").is_some());
     app.pump();
 }
 
@@ -24,7 +24,9 @@ fn settings_approvals_rules_add_relaunch_and_remove() {
 
     open_approvals(&mut app);
 
-    // Add a Block rule for Run commands via the real Add rule dialog.
+    // Expand the empty rules disclosure (`#1134`), then add a Block rule for Run commands.
+    app.click_key("approval-rules-empty-fold");
+    app.h.settle();
     app.click_role("button", "Add a rule to Blocked");
     app.wait_until("Add rule dialog", |a| a.h.by_key(ADD_DIALOG_KEY).is_some());
     app.click_role("option", "Run commands");
@@ -69,7 +71,9 @@ fn settings_approvals_approval_model_menu_save() {
 
     open_approvals(&mut app);
 
-    // Open the Approval model menu under Advanced and choose the connected LM Studio model.
+    // Expand the Advanced disclosure (`#1134`), then choose the connected LM Studio model.
+    app.click_key(ADVANCED_GROUP_KEY);
+    app.h.settle();
     app.click_key(APPROVAL_MODEL_KEY);
     app.wait_until("Approval model menu", |a| a.h.by_key("approvals-model-menu").is_some());
     let model_item = app

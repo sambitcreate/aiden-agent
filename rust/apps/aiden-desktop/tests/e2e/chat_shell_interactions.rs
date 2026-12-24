@@ -653,17 +653,12 @@ fn composer_selector_menus_use_opaque_theme_surfaces_on_hover_and_keyboard_focus
         let (pal, _, _) = aiden_desktop::hosts::kit(app.state());
         assert!((pal.popover.a - 1.0).abs() < 0.01, "theme popover surface must be opaque");
 
-        // Hover-opened menu uses the opaque theme popover fill.
-        let chip = app.starting_with("button", "Approvals: Never ask").expect("approvals chip");
-        let (cx, cy) = chip.center();
-        app.h.rt.pointer_move(cx - 20.0, cy);
-        app.pump();
-        app.h.rt.pointer_move(cx, cy);
-        app.pump();
-        let group = app.role("radiogroup", "Approvals").expect("approvals radiogroup on hover");
+        // Click-opened menu uses the opaque theme popover fill (`#1128` moved Approvals from hover to click/keyboard).
+        app.click_starting("button", "Approvals: Never ask");
+        let group = app.role("radiogroup", "Approvals").expect("approvals radiogroup on click");
         assert!(
             same_color(group.info.fill, pal.popover),
-            "hover fill {:?} != popover {:?} in dark={dark}",
+            "click fill {:?} != popover {:?} in dark={dark}",
             group.info.fill,
             pal.popover
         );
@@ -671,9 +666,12 @@ fn composer_selector_menus_use_opaque_theme_surfaces_on_hover_and_keyboard_focus
         app.h.rt.pointer_move(1.0, 1.0);
         app.pump();
 
-        // Keyboard-opened menu also uses the opaque theme popover fill.
-        app.click_starting("button", "Approvals: Never ask");
-        let group = app.role("radiogroup", "Approvals").expect("approvals radiogroup on focus/click");
+        // Keyboard-opened menu (focus + Enter) also uses the opaque theme popover fill.
+        let chip_key = app.starting_with("button", "Approvals: Never ask").expect("approvals chip").key().to_owned();
+        app.h.focus(&chip_key);
+        app.pump();
+        app.press("Enter");
+        let group = app.role("radiogroup", "Approvals").expect("approvals radiogroup on focus/Enter");
         assert!(
             same_color(group.info.fill, pal.popover),
             "focus fill {:?} != popover {:?} in dark={dark}",
@@ -1058,7 +1056,9 @@ fn command_slash_lists_every_key_and_menu_bar_reflects_state() {
     app.wait_until("shortcuts dialog from menu", |a| a.role("dialog", "Keyboard shortcuts").is_some());
     app.click_button("Change keys…");
     app.wait_until("Settings → Keyboard shortcuts opens", |a| {
-        a.role("heading", "Keyboard shortcuts").is_some() && a.role("heading", "Built-in keys").is_some()
+        a.role("heading", "Preferences").is_some()
+            && a.has_state("tab", "Keyboard shortcuts", "selected")
+            && a.role("heading", "Built-in keys").is_some()
     });
 }
 
@@ -1229,7 +1229,7 @@ fn title_reveal_plays_on_auto_title_and_clears_after_delay() {
     let mut app = launched();
     let ws = active_workspace_id(&app);
     seed_chats(&mut app, &ws, &[("reveal-1", "New chat", "Sketch the pricing table")]);
-    app.state().services.chats.replace_auto_title("reveal-1", "New chat", "Pricing table sketch").unwrap();
+    app.state().services.chats.replace_auto_title("reveal-1", "New chat", "Pricing table sketch", None).unwrap();
     app.wait_until("title_reveal set", |a| {
         a.state().title_reveal.as_ref().is_some_and(|r| r.chat_id == "reveal-1" && r.title == "Pricing table sketch")
     });
@@ -1439,31 +1439,31 @@ fn palette_options(app: &AppHarness) -> Vec<aiden_rune_test::Node> {
 /// ts: command palette selects each chat with identical labels independently
 #[test]
 fn command_palette_selects_each_chat_with_identical_labels_independently() {
+    use aiden_desktop::command_palette::{PALETTE_CONTENT_KEY, PALETTE_INPUT_KEY, items_for, resolved_selected_id};
     let mut app = launched();
     seed_palette_chats(&mut app);
 
     app.press("mod+k");
-    app.wait_until("palette open", |a| a.h.by_key(aiden_desktop::command_palette::PALETTE_CONTENT_KEY).is_some());
-    app.fill(aiden_desktop::command_palette::PALETTE_INPUT_KEY, "Search chats");
+    app.wait_until("palette open", |a| a.h.by_key(PALETTE_CONTENT_KEY).is_some());
+    app.fill(PALETTE_INPUT_KEY, "Search chats");
     app.click_role("option", "Search chats");
     app.wait_until("Search chats mode", |a| a.role("combobox", "Search chats").is_some());
 
-    // Chats match on title only (not id).
-    app.fill(aiden_desktop::command_palette::PALETTE_INPUT_KEY, "palette-chat");
-    assert_eq!(palette_options(&app).len(), 0);
+    // Chats match exact or 4+ char ID prefixes, not arbitrary ID substrings.
+    for (q, n) in [("palette-chat", 2), ("chat-first", 0), ("chat-second", 0), ("palette-chat-second", 1)] {
+        app.fill(PALETTE_INPUT_KEY, q);
+        assert_eq!(palette_options(&app).len(), n, "query={q}");
+    }
 
-    app.fill(aiden_desktop::command_palette::PALETTE_INPUT_KEY, "Repeated palette title");
+    app.fill(PALETTE_INPUT_KEY, "Repeated palette title");
     assert_eq!(palette_options(&app).len(), 2);
-    let sel0 = aiden_desktop::command_palette::resolved_selected_id(
-        &aiden_desktop::command_palette::items_for(app.state(), app.state().command_palette.as_ref().unwrap()).0,
-        app.state().command_palette.as_ref().unwrap().selected_id.as_deref(),
+    let pal = app.state().command_palette.as_ref().unwrap();
+    assert_eq!(
+        resolved_selected_id(&items_for(app.state(), pal).0, pal.selected_id.as_deref()).as_deref(),
+        Some("chat:palette-chat-first")
     );
-    assert_eq!(sel0.as_deref(), Some("chat:palette-chat-first"));
-
     app.press("ArrowDown");
-    let sel1 = app.state().command_palette.as_ref().unwrap().selected_id.as_deref();
-    assert_eq!(sel1, Some("chat:palette-chat-second"));
-
+    assert_eq!(app.state().command_palette.as_ref().unwrap().selected_id.as_deref(), Some("chat:palette-chat-second"));
     // Live rename updates the search index while palette stays open.
     app.h.update(|s, _| {
         if let Some(c) = s.sidebar.chats.iter_mut().find(|c| c.id == "palette-chat-second") {
@@ -1474,13 +1474,13 @@ fn command_palette_selects_each_chat_with_identical_labels_independently() {
     app.pump();
     assert_eq!(palette_options(&app).len(), 1);
 
-    app.fill(aiden_desktop::command_palette::PALETTE_INPUT_KEY, "Zebra orchard renamed");
+    app.fill(PALETTE_INPUT_KEY, "Zebra orchard renamed");
     assert_eq!(palette_options(&app).len(), 1);
-    app.fill(aiden_desktop::command_palette::PALETTE_INPUT_KEY, "2035");
+    app.fill(PALETTE_INPUT_KEY, "2035");
     assert_eq!(palette_options(&app).len(), 0, "chats do not match timestamp");
-    app.fill(aiden_desktop::command_palette::PALETTE_INPUT_KEY, "Zebra orchard renamed");
+    app.fill(PALETTE_INPUT_KEY, "Zebra orchard renamed");
     app.press("Enter");
-    app.wait_until("palette closed", |a| a.h.by_key(aiden_desktop::command_palette::PALETTE_CONTENT_KEY).is_none());
+    app.wait_until("palette closed", |a| a.h.by_key(PALETTE_CONTENT_KEY).is_none());
     assert_eq!(app.state().open_chat_id(), Some("palette-chat-second"));
     assert!(app.has_text("Opened palette-chat-second"));
 }

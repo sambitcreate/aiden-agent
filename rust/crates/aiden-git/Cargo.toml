@@ -10,6 +10,7 @@ description = "Hardened git runner, porcelain v2 parsers, `info` and generation 
 aiden-analytics.workspace = true
 aiden-core.workspace = true
 aiden-json.workspace = true
+aiden-shared.workspace = true
 icu_collator.workspace = true
 rustix.workspace = true
 serde.workspace = true

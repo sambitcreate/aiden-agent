@@ -1,4 +1,4 @@
-//! Port of pi-ai 1.6.0 `types.d.ts`: messages, content blocks, usage, `Model` and options.
+//! Port of pi-ai 1.8.0 `types.d.ts`: messages, content blocks, usage, `Model` and options.
 //!
 //! Serde field names stay camelCase so persisted Pi sessions round-trip. Strings are Rust
 //! strings, so pi's `sanitizeSurrogates` (dropping lone UTF-16 surrogates) has nothing to do.
@@ -154,6 +154,7 @@ pub struct UsageCost {
     pub cache_read: f64,
     pub cache_write: f64,
     pub total: f64,
+    /// Whether `total` is the cost the provider billed rather than the catalog estimate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_from_provider: Option<bool>,
 }
@@ -170,6 +171,9 @@ pub struct Usage {
     pub cache_write_1h: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<f64>,
+    /// The part of `output` spent on images, when the provider splits it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_output: Option<f64>,
     pub total_tokens: f64,
     pub cost: UsageCost,
 }
@@ -344,6 +348,9 @@ pub struct ModelCost {
     pub output: f64,
     pub cache_read: f64,
     pub cache_write: f64,
+    /// The price of image tokens, for models that price them apart from text output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_output: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tiers: Option<Vec<ModelCostTier>>,
 }

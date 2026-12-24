@@ -4,7 +4,6 @@
 use std::collections::HashSet;
 
 use aiden_approvals::tool_classes::brings_outside_content;
-use aiden_bots::file_tool_router::BOT_FILE_TOOL_NAMES;
 use aiden_bots::rules::classify::BotClassifiableAction;
 use aiden_bots::rules::types::BotRule;
 use aiden_mcp::identity::has_mcp_agent_tool_name_shape;
@@ -28,6 +27,8 @@ pub const BOT_NON_TAINTING_TOOL_NAMES: &[&str] = &[
     "bot_recall",
     "tidy_memory",
     "routine_notes",
+    "routine_no_update",
+    "await_event",
     "wake_up",
     "ask_user_question",
     "hand_off",
@@ -47,13 +48,7 @@ pub fn bot_brings_outside_content(tool_name: &str) -> bool {
 
 /// Whether a tool result already in the conversation's history taints it.
 pub fn bot_history_tool_taints(tool_name: &str) -> bool {
-    if bot_brings_outside_content(tool_name) || has_mcp_agent_tool_name_shape(tool_name) {
-        return true;
-    }
-    if BOT_NON_TAINTING_TOOL_NAMES.contains(&tool_name) || BOT_FILE_TOOL_NAMES.contains(&tool_name) {
-        return false;
-    }
-    true
+    aiden_bots::ingress::bot_history_tool_taints(tool_name)
 }
 
 /// Determine the effective [`ToolReplay`] policy for a candidate tool.
@@ -108,8 +103,9 @@ impl BotToolAssemblyContext {
             facts,
             turn: BotToolTurn {
                 bot_message: tf.bot_message,
-                telegram: tf.telegram,
+                retired_ingress: tf.retired_ingress,
                 routine: tf.routine,
+                chat_bridge: tf.chat_bridge,
                 peer: tf.peer || peer_ingress,
                 offer: false,
             },
@@ -137,9 +133,8 @@ pub async fn assemble_bot_tool_candidates(
         base_candidates.extend(comp_tools);
     }
 
-    // The offer depends on the Bot's access alone, never on this turn's ingress, so every
-    // turn of a chat declares the same tools and the provider's cached prefix survives a
-    // routine or Telegram turn. Call-time policy checks the calling run's ingress instead.
+    // Offer depends on the Bot's access alone so the provider's cached prefix survives routine turns;
+    // call-time policy checks the calling run's ingress instead.
     let offer_turn = BotToolTurn { offer: true, ..BotToolTurn::default() };
     let mut seen = HashSet::new();
     let mut offered = Vec::new();
@@ -1562,6 +1557,7 @@ struct OfferedTool {
 
 struct AssemblyInner {
     ports: BotToolAssemblyPorts,
+    routine_approved_read_actions: Mutex<Option<crate::bot_proactive_tools::RoutineApprovedReadLookup>>,
     offered: Mutex<HashMap<String, OfferedTool>>,
     entry_executions: Arc<Mutex<HashMap<String, EntryExecution>>>,
     tainted_runs: Mutex<VecDeque<String>>,
@@ -1573,11 +1569,11 @@ pub struct BotToolAssembly {
     inner: Arc<AssemblyInner>,
 }
 
-/// Create the assembly over its ports.
 pub fn create_bot_tool_assembly(ports: BotToolAssemblyPorts) -> BotToolAssembly {
     BotToolAssembly {
         inner: Arc::new(AssemblyInner {
             ports,
+            routine_approved_read_actions: Mutex::new(None),
             offered: Mutex::new(HashMap::new()),
             entry_executions: Arc::new(Mutex::new(HashMap::new())),
             tainted_runs: Mutex::new(VecDeque::new()),
@@ -1681,8 +1677,8 @@ async fn page_subject_of(
         tool: connector.is_none().then(|| tool_name.to_owned()),
         connector,
         host,
-        workspace_id: None,
         bot_id: Some(bot_id.to_owned()),
+        ..ApprovalRuleSubject::default()
     })
 }
 
@@ -1754,6 +1750,13 @@ async fn read_rules(
 }
 
 impl BotToolAssembly {
+    /// Register per-routine pre-approved read-only connector action lookup.
+    pub fn set_routine_approved_read_actions(
+        &self,
+        lookup: Option<crate::bot_proactive_tools::RoutineApprovedReadLookup>,
+    ) {
+        *self.inner.routine_approved_read_actions.lock().unwrap_or_else(|e| e.into_inner()) = lookup;
+    }
     /// `describePolicy`: baseline approval, action classification, rules and page rules.
     async fn describe_policy(
         &self,
@@ -1782,6 +1785,17 @@ impl BotToolAssembly {
             watch.pointer("/binding/adapter").and_then(Value::as_str) == Some("composio-calendar-v1")
                 && calendar_watch_call_allowed(watch, &call.args, crate::error::now_ms())
         });
+        let routine_approved_read = crate::bot_proactive_tools::routine_call_approved_read_async(
+            !calendar_read && live.is_none(),
+            &self.inner.routine_approved_read_actions,
+            bot_id,
+            tool_name,
+            call,
+            facts,
+            authority,
+        )
+        .await;
+        let baseline = if live.is_none() && (calendar_read || routine_approved_read) { None } else { baseline };
         let action = match &live {
             Some(live) => live.action.clone(),
             None if calendar_read => None,
@@ -2010,13 +2024,7 @@ impl BotToolAssembly {
         admission.revalidate_before_effect().await.ok()?;
         let fresh_facts = ports.sources.facts(bot_id, Arc::clone(&admission)).await.ok()?;
         let turns: Vec<_> = request_ids.iter().map(|id| bot_turn_of_request(id.as_deref())).collect();
-        let turn = BotToolTurn {
-            bot_message: turns.iter().any(|turn| turn.bot_message),
-            telegram: turns.iter().any(|turn| turn.telegram),
-            routine: turns.iter().any(|turn| turn.routine),
-            peer: turns.iter().any(|turn| turn.peer) || call.ambient_peer_ingress,
-            offer: false,
-        };
+        let turn = BotToolTurn::of(&turns, call.ambient_peer_ingress);
         let verdict =
             bot_tool_verdict_with_peer(tool_name, &fresh_facts, turn, Some(&call.args), call.ambient_peer_ingress)
                 .await
@@ -2392,13 +2400,7 @@ impl BotToolAssembly {
         if task_ingress.peer || peer_ingress {
             turns.push(BotTurnFacts { peer: true, ..task_ingress });
         }
-        let turn = BotToolTurn {
-            bot_message: turns.iter().any(|turn| turn.bot_message),
-            telegram: turns.iter().any(|turn| turn.telegram),
-            routine: turns.iter().any(|turn| turn.routine),
-            peer: turns.iter().any(|turn| turn.peer) || peer_ingress,
-            offer: false,
-        };
+        let turn = BotToolTurn::of(&turns, peer_ingress);
         let verdict =
             bot_tool_verdict_with_peer(tool_name, facts, turn, call.as_ref().map(|call| &call.args), peer_ingress)
                 .await
@@ -2455,12 +2457,13 @@ impl BotToolAssembly {
             built.rule = rule_ref.clone();
             Some(built)
         };
-        let routine_only = !turns.is_empty() && turns.iter().all(|turn| turn.routine && !turn.telegram && !turn.peer);
+        let routine_only =
+            !turns.is_empty() && turns.iter().all(|turn| turn.routine && !turn.retired_ingress && !turn.peer);
         let attendance = if turns.iter().any(|turn| turn.peer) || peer_ingress {
             GateAttendance::Peer
         } else if routine_only {
             GateAttendance::Routine
-        } else if turns.iter().any(|turn| turn.routine || turn.telegram) {
+        } else if turns.iter().any(|turn| turn.routine || turn.retired_ingress || turn.chat_bridge) {
             GateAttendance::Unattended
         } else if turns.iter().any(|turn| turn.bot_message) {
             GateAttendance::BotMessage
@@ -2487,7 +2490,9 @@ impl BotToolAssembly {
         let mode = ports.approval_mode.as_ref().and_then(|read| read().ok()).unwrap_or(ApprovalMode::Ask);
         let run = bot_judge_run(bot_id, &call);
         let owner_started = !turns.is_empty()
-            && turns.iter().all(|turn| !turn.bot_message && !turn.telegram && !turn.peer && !turn.intro);
+            && turns
+                .iter()
+                .all(|turn| !(turn.bot_message || turn.retired_ingress || turn.peer || turn.intro || turn.chat_bridge));
         let run_tainted = lock(&self.inner.tainted_runs).contains(&run);
         let judging = mode == ApprovalMode::Auto
             && ports.judge.is_some()
@@ -2899,13 +2904,7 @@ impl BotToolAssembly {
                 admission.revalidate_before_effect().await.ok()?;
                 let facts = ports.sources.facts(&bot_id, Arc::clone(&admission)).await.ok()?;
                 let turns: Vec<_> = request_ids.iter().map(|id| bot_turn_of_request(id.as_deref())).collect();
-                let turn = BotToolTurn {
-                    bot_message: turns.iter().any(|turn| turn.bot_message),
-                    telegram: turns.iter().any(|turn| turn.telegram),
-                    routine: turns.iter().any(|turn| turn.routine),
-                    peer: turns.iter().any(|turn| turn.peer) || call.ambient_peer_ingress,
-                    offer: false,
-                };
+                let turn = BotToolTurn::of(&turns, call.ambient_peer_ingress);
                 let verdict =
                     bot_tool_verdict_with_peer(&tool_name, &facts, turn, Some(&call.args), call.ambient_peer_ingress)
                         .await

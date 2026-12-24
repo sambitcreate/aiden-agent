@@ -1,12 +1,17 @@
-//! `main/services/generation-context.ts`, `main/services/screenshot-trimming.ts`, and
-//! `main/services/prompt-cache-lifetimes.ts`: request-local context projection, screenshot
-//! batch trimming, static context breakdown, prompt-cache window calculation, and emergency
-//! fitting within the model's context window.
+//! `main/services/generation-context.ts` and `main/services/prompt-cache-lifetimes.ts`:
+//! request-local context projection, static context breakdown, prompt-cache window calculation,
+//! and emergency fitting within the model's context window. Image trimming is
+//! [`aiden_agent_runtime::media`].
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use aiden_agent_core::{AgentMessage, AgentTool, AgentToolResultMessage};
+use aiden_agent_runtime::context_reduction::{
+    ReductionHost, active_turn_boundary_index, compact_completed_tool_calls_pass, has_compaction_at_or_after_anchor,
+    strip_thinking_pass,
+};
+use aiden_agent_runtime::media::{MediaLimitsResolver, resolve_media_limits, trim_request_media};
 use aiden_compaction::engine::{
     DEFAULT_COMPACTION_SETTINGS, estimate_context_tokens, estimate_tokens, render_system_message_update, should_compact,
 };
@@ -28,162 +33,6 @@ const MIN_RESERVE_TOKENS: f64 = 1_024.0;
 const CONTEXT_FALLBACK_TEXT: &str = "[Aiden context notice: The active conversation could not be safely retained within this model's context window. Explain that the user should retry with a larger-context model or fewer/lower-size attachments. Do not call tools for this notice.]";
 const OMITTED_IMAGE_TEXT: &str =
     "[Image content retained in Aiden's private journal but omitted from this text-only model request.]";
-
-const COMPUTER_USE_TOOL_NAME: &str = "computer_use";
-const BOT_COMPUTER_TOOL_NAME: &str = "computer";
-const BROWSER_SNAPSHOT_TOOL_NAME: &str = "browser_snapshot";
-
-/// What a cut browser screenshot leaves in a request, so the model knows to look again.
-pub const OLDER_BROWSER_SCREENSHOT_NOTE: &str =
-    "An older screenshot was left out of this request. Take a new snapshot to see the page now.";
-/// What a cut screen capture leaves in a request.
-pub const OLDER_COMPUTER_SCREENSHOT_NOTE: &str =
-    "An older screenshot was left out of this request. Take a new capture to see the screen now.";
-
-/// The batch thresholds, shared by workspace chats and Bots (`screenshot-trimming.ts`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ScreenshotTrimLimits {
-    /// A cut happens once more than this many screenshots are kept.
-    pub max_images: usize,
-    /// ...or once the kept screenshots pass this many bytes (base64, as sent).
-    pub max_bytes: usize,
-    /// A cut leaves at most this many screenshots...
-    pub keep_images: usize,
-    /// ...and at most this many bytes. The newest screenshot always stays.
-    pub keep_bytes: usize,
-}
-
-const MIB: usize = 1024 * 1024;
-
-/// `SCREENSHOT_TRIM_LIMITS`.
-pub const SCREENSHOT_TRIM_LIMITS: ScreenshotTrimLimits =
-    ScreenshotTrimLimits { max_images: 8, max_bytes: 15 * MIB, keep_images: 3, keep_bytes: 8 * MIB };
-
-/// How many of the oldest screenshots a request leaves out (`screenshotsLeftOut`).
-pub fn screenshots_left_out(sizes: &[usize], limits: ScreenshotTrimLimits) -> usize {
-    let mut first = 0usize;
-    let mut bytes = 0usize;
-    for (index, &size) in sizes.iter().enumerate() {
-        bytes += size;
-        let kept = index + 1 - first;
-        if kept <= limits.max_images && bytes <= limits.max_bytes {
-            continue;
-        }
-        while index + 1 - first > 1 && (index + 1 - first > limits.keep_images || bytes > limits.keep_bytes) {
-            bytes -= sizes[first];
-            first += 1;
-        }
-    }
-    first
-}
-
-fn default_screenshot_note(tool_name: &str) -> Option<&'static str> {
-    match tool_name {
-        COMPUTER_USE_TOOL_NAME | BOT_COMPUTER_TOOL_NAME => Some(OLDER_COMPUTER_SCREENSHOT_NOTE),
-        BROWSER_SNAPSHOT_TOOL_NAME => Some(OLDER_BROWSER_SCREENSHOT_NOTE),
-        _ => None,
-    }
-}
-
-/// `trimScreenshots`: replaces cut screenshots in `toolResult` messages with their tool's note.
-pub fn trim_screenshots(
-    messages: &[AgentMessage],
-    notes: &HashMap<String, String>,
-    limits: ScreenshotTrimLimits,
-) -> Vec<AgentMessage> {
-    let mut positions: Vec<(usize, usize)> = Vec::new();
-    let mut sizes: Vec<usize> = Vec::new();
-    for (msg_idx, message) in messages.iter().enumerate() {
-        let AgentMessage::ToolResult(result) = message else { continue };
-        if !notes.contains_key(&result.tool_name) {
-            continue;
-        }
-        for (part_idx, part) in result.content.iter().enumerate() {
-            if let Content::Image(img) = part {
-                positions.push((msg_idx, part_idx));
-                sizes.push(utf16_len(&img.data));
-            }
-        }
-    }
-    let left_out = screenshots_left_out(&sizes, limits);
-    if left_out == 0 {
-        return messages.to_vec();
-    }
-    let mut cut: HashMap<usize, HashSet<usize>> = HashMap::new();
-    for &(msg_idx, part_idx) in &positions[..left_out] {
-        cut.entry(msg_idx).or_default().insert(part_idx);
-    }
-    messages
-        .iter()
-        .enumerate()
-        .map(|(msg_idx, message)| {
-            let Some(parts) = cut.get(&msg_idx) else {
-                return message.clone();
-            };
-            let AgentMessage::ToolResult(result) = message else {
-                return message.clone();
-            };
-            let note = notes[&result.tool_name].as_str();
-            let mut next = result.clone();
-            next.content = result
-                .content
-                .iter()
-                .enumerate()
-                .map(|(part_idx, part)| if parts.contains(&part_idx) { Content::text(note) } else { part.clone() })
-                .collect();
-            AgentMessage::ToolResult(next)
-        })
-        .collect()
-}
-
-/// `trimRequestScreenshots`.
-pub fn trim_request_screenshots(messages: &[AgentMessage]) -> Vec<AgentMessage> {
-    let mut positions: Vec<(usize, usize)> = Vec::new();
-    let mut sizes: Vec<usize> = Vec::new();
-    for (msg_idx, message) in messages.iter().enumerate() {
-        let AgentMessage::ToolResult(result) = message else { continue };
-        if default_screenshot_note(&result.tool_name).is_none() {
-            continue;
-        }
-        for (part_idx, part) in result.content.iter().enumerate() {
-            if let Content::Image(img) = part {
-                positions.push((msg_idx, part_idx));
-                sizes.push(utf16_len(&img.data));
-            }
-        }
-    }
-    let left_out = screenshots_left_out(&sizes, SCREENSHOT_TRIM_LIMITS);
-    if left_out == 0 {
-        return messages.to_vec();
-    }
-    let mut cut: HashMap<usize, HashSet<usize>> = HashMap::new();
-    for &(msg_idx, part_idx) in &positions[..left_out] {
-        cut.entry(msg_idx).or_default().insert(part_idx);
-    }
-    messages
-        .iter()
-        .enumerate()
-        .map(|(msg_idx, message)| {
-            let Some(parts) = cut.get(&msg_idx) else {
-                return message.clone();
-            };
-            let AgentMessage::ToolResult(result) = message else {
-                return message.clone();
-            };
-            let Some(note) = default_screenshot_note(&result.tool_name) else {
-                return message.clone();
-            };
-            let mut next = result.clone();
-            next.content = result
-                .content
-                .iter()
-                .enumerate()
-                .map(|(part_idx, part)| if parts.contains(&part_idx) { Content::text(note) } else { part.clone() })
-                .collect();
-            AgentMessage::ToolResult(next)
-        })
-        .collect()
-}
 
 /// Discovery metadata for a tool in static context estimation / MCP section rendering.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -403,6 +252,9 @@ pub struct GenerationContextOptions {
     pub deferred_tools: Vec<ContextTool>,
     /// Optional pre-fitting message transform.
     pub prepare_messages: Option<PrepareMessagesFn>,
+    /// The media limits for this route, read for each request because they tighten while a turn
+    /// runs. `None` uses the shared defaults.
+    pub media_limits: Option<MediaLimitsResolver>,
 }
 
 impl std::fmt::Debug for GenerationContextOptions {
@@ -432,6 +284,7 @@ impl Default for GenerationContextOptions {
             prompt_sections: IndexMap::new(),
             deferred_tools: Vec::new(),
             prepare_messages: None,
+            media_limits: None,
         }
     }
 }
@@ -453,12 +306,14 @@ pub enum GenerationEmergencyProjection {
         /// Whether a durable compaction checkpoint is recommended (`true`).
         requires_durable_checkpoint: bool,
     },
-    /// Active tool results were truncated or elided.
+    /// Active tool results, reasoning or tool arguments were shortened.
     ActivePayloadReduced {
         /// Truncated tool results.
         truncated_tool_results: usize,
         /// Elided tool results.
         compacted_tool_results: usize,
+        /// Assistant messages whose reasoning or finished tool arguments were shortened.
+        reduced_assistant_payloads: usize,
         /// `false`.
         requires_durable_checkpoint: bool,
     },
@@ -488,6 +343,8 @@ pub struct GenerationContextCompaction {
     pub truncated_tool_results: usize,
     /// Number of tool results replaced with elision notices.
     pub compacted_tool_results: usize,
+    /// Assistant messages whose reasoning or finished tool arguments were shortened.
+    pub reduced_assistant_payloads: usize,
     /// Historical messages removed.
     pub removed_history_messages: usize,
     /// Current-turn messages removed.
@@ -915,8 +772,11 @@ pub fn project_messages_for_model(messages: &[AgentMessage], supports_images: bo
         .collect()
 }
 
-fn project_request_messages(messages: &[AgentMessage], supports_images: bool) -> Vec<AgentMessage> {
-    trim_request_screenshots(&project_messages_for_model(messages, supports_images))
+fn project_request_messages(messages: &[AgentMessage], options: &GenerationContextOptions) -> Vec<AgentMessage> {
+    trim_request_media(
+        project_messages_for_model(messages, options.supports_images != Some(false)),
+        resolve_media_limits(options.media_limits.as_ref()),
+    )
 }
 
 fn is_uuid_v4(s: &str) -> bool {
@@ -1187,7 +1047,7 @@ pub fn project_next_context_usage(
     messages: &[AgentMessage],
     options: &GenerationContextOptions,
 ) -> NextContextUsageProjection {
-    let projected = project_request_messages(messages, options.supports_images != Some(false));
+    let projected = project_request_messages(messages, options);
     let static_tokens = estimate_static_context_tokens(options);
     let estimated_messages = transcript_message_tokens(&projected, options);
     let provider_estimate = estimate_context_tokens(&projected);
@@ -1195,7 +1055,7 @@ pub fn project_next_context_usage(
     let candidate_anchor = candidate_anchor_index.and_then(|idx| projected.get(idx));
     let anchor_index = match (candidate_anchor, options.provider_id.as_deref(), options.model_id.as_deref()) {
         (Some(AgentMessage::Assistant(a)), Some(p), Some(m)) if a.provider == p && a.model == m => {
-            candidate_anchor_index
+            candidate_anchor_index.filter(|&idx| !has_compaction_at_or_after_anchor(&projected, idx))
         }
         _ => None,
     };
@@ -1402,21 +1262,9 @@ fn remove_old_historical_turns(
     removed
 }
 
-fn replace_tool_result(messages: &mut [AgentMessage], index: usize) -> bool {
-    let Some(AgentMessage::ToolResult(tr)) = messages.get(index) else {
-        return false;
-    };
-    messages[index] = AgentMessage::ToolResult(compacted_tool_result(tr));
-    true
-}
-
 fn current_turn_tool_result_indexes(messages: &[AgentMessage]) -> Vec<usize> {
-    let Some(current_user) = last_user_index(messages) else {
-        return Vec::new();
-    };
-    (current_user + 1..messages.len())
-        .filter(|&i| matches!(messages.get(i), Some(AgentMessage::ToolResult(_))))
-        .collect()
+    let turn_start = active_turn_boundary_index(messages).map_or(0, |boundary| boundary + 1);
+    (turn_start..messages.len()).filter(|&i| matches!(messages.get(i), Some(AgentMessage::ToolResult(_)))).collect()
 }
 
 fn protected_recent_tool_results(messages: &[AgentMessage], indexes: &[usize], budget_tokens: f64) -> HashSet<usize> {
@@ -1442,12 +1290,9 @@ fn remove_oldest_current_turn_batches(
     usage_anchor: Option<&AgentMessage>,
     over_budget: &impl Fn(&[AgentMessage]) -> bool,
 ) -> usize {
-    let Some(current_user) = last_user_index(messages) else {
-        return 0;
-    };
-    let assistant_indexes: Vec<usize> = (current_user + 1..messages.len())
-        .filter(|&i| matches!(messages.get(i), Some(AgentMessage::Assistant(_))))
-        .collect();
+    let turn_start = active_turn_boundary_index(messages).map_or(0, |boundary| boundary + 1);
+    let assistant_indexes: Vec<usize> =
+        (turn_start..messages.len()).filter(|&i| matches!(messages.get(i), Some(AgentMessage::Assistant(_)))).collect();
     if assistant_indexes.len() <= 1 {
         return 0;
     }
@@ -1510,12 +1355,86 @@ fn active_message_costs(messages: &[AgentMessage], anchor: Option<&AgentMessage>
     Some(ActiveMessageCosts { total, prefix, anchor_index })
 }
 
+/// Measures a candidate request against the input budget while the passes below shorten it. The
+/// provider's reported usage prices the prefix up to its anchor message.
+struct RequestFitting<'a> {
+    options: &'a GenerationContextOptions,
+    static_tokens: f64,
+    input_budget_tokens: f64,
+    provider_prefix_ratio: f64,
+    usage_anchor: Option<AgentMessage>,
+    /// Running totals once the passes edit messages in place, so each edit costs one estimate.
+    costs: Option<ActiveMessageCosts>,
+}
+
+impl RequestFitting<'_> {
+    fn estimated_total_tokens(&self, candidate: &[AgentMessage]) -> f64 {
+        let heuristic_total = self.static_tokens + transcript_message_tokens(candidate, self.options);
+        let Some(anchor_index) = find_anchor_index(candidate, self.usage_anchor.as_ref()) else {
+            return heuristic_total.ceil();
+        };
+        let retained_prefix_tokens = message_tokens(&candidate[..=anchor_index]);
+        let trailing_tokens = static_anchored_tail_tokens(candidate, anchor_index, self.options);
+        heuristic_total
+            .max(self.static_tokens + retained_prefix_tokens * self.provider_prefix_ratio + trailing_tokens)
+            .ceil()
+    }
+
+    fn passes_budget(&self, candidate: &[AgentMessage]) -> bool {
+        self.estimated_total_tokens(candidate) > self.input_budget_tokens
+    }
+
+    fn count(&mut self, messages: &[AgentMessage]) {
+        self.costs = active_message_costs(messages, self.usage_anchor.as_ref());
+    }
+
+    fn recount(&mut self, messages: &[AgentMessage]) {
+        if self.costs.is_some() {
+            self.count(messages);
+        }
+    }
+
+    fn compact_result(&mut self, messages: &mut [AgentMessage], index: usize) -> bool {
+        let Some(AgentMessage::ToolResult(result)) = messages.get(index) else { return false };
+        let next = AgentMessage::ToolResult(compacted_tool_result(result));
+        let old = std::mem::replace(&mut messages[index], next);
+        self.replaced(messages, index, &old);
+        true
+    }
+}
+
+impl ReductionHost for RequestFitting<'_> {
+    fn over_budget(&self, messages: &[AgentMessage]) -> bool {
+        let Some(costs) = &self.costs else { return self.passes_budget(messages) };
+        let heuristic = self.static_tokens + costs.total;
+        let tokens = match costs.anchor_index {
+            None => heuristic,
+            Some(_) => heuristic
+                .max(self.static_tokens + costs.prefix * self.provider_prefix_ratio + (costs.total - costs.prefix)),
+        };
+        tokens.ceil() > self.input_budget_tokens
+    }
+
+    fn replaced(&mut self, messages: &[AgentMessage], index: usize, old: &AgentMessage) {
+        if self.usage_anchor.as_ref() == Some(old) {
+            self.usage_anchor = Some(messages[index].clone());
+        }
+        if let Some(costs) = self.costs.as_mut() {
+            let delta = estimate_tokens(&messages[index]) - estimate_tokens(old);
+            costs.total += delta;
+            if costs.anchor_index.is_some_and(|anchor| index <= anchor) {
+                costs.prefix += delta;
+            }
+        }
+    }
+}
+
 /// `compactGenerationContext(messages, options)`.
 pub fn compact_generation_context(
     messages: &[AgentMessage],
     options: &GenerationContextOptions,
 ) -> GenerationContextCompaction {
-    let retained = project_request_messages(messages, options.supports_images != Some(false));
+    let retained = project_request_messages(messages, options);
     let GenerationContextLimits { context_window, reserve_tokens, static_tokens, input_budget_tokens } =
         context_limits(options);
     let estimated_message_tokens_before = transcript_message_tokens(&retained, options);
@@ -1525,7 +1444,7 @@ pub fn compact_generation_context(
         match (candidate_usage_anchor, options.provider_id.as_deref(), options.model_id.as_deref()) {
             (Some(AgentMessage::Assistant(a)), Some(p), Some(m)) => a.provider == p && a.model == m,
             _ => false,
-        };
+        } && provider_estimate.last_usage_index.is_some_and(|idx| !has_compaction_at_or_after_anchor(&retained, idx));
     let provider_aware_tokens = match (usage_anchor_is_current, provider_estimate.last_usage_index) {
         (true, Some(idx)) => {
             provider_estimate.tokens
@@ -1552,15 +1471,13 @@ pub fn compact_generation_context(
         } else {
             1.0
         };
-    let estimated_total_tokens = |candidate: &[AgentMessage]| -> f64 {
-        let estimated_messages = transcript_message_tokens(candidate, options);
-        let heuristic_total = static_tokens + estimated_messages;
-        let Some(anchor_index) = find_anchor_index(candidate, usage_anchor.as_ref()) else {
-            return heuristic_total.ceil();
-        };
-        let retained_prefix_tokens = message_tokens(&candidate[..=anchor_index]);
-        let trailing_tokens = static_anchored_tail_tokens(candidate, anchor_index, options);
-        heuristic_total.max(static_tokens + retained_prefix_tokens * provider_prefix_ratio + trailing_tokens).ceil()
+    let mut fitting = RequestFitting {
+        options,
+        static_tokens,
+        input_budget_tokens,
+        provider_prefix_ratio,
+        usage_anchor,
+        costs: None,
     };
     let message_budget_tokens = ((input_budget_tokens - static_tokens) / provider_prefix_ratio).floor().max(0.0);
     let mut settings = DEFAULT_COMPACTION_SETTINGS;
@@ -1575,6 +1492,7 @@ pub fn compact_generation_context(
             input_budget_tokens,
             truncated_tool_results: 0,
             compacted_tool_results: 0,
+            reduced_assistant_payloads: 0,
             removed_history_messages: 0,
             removed_current_turn_messages: 0,
             used_context_fallback: false,
@@ -1597,41 +1515,7 @@ pub fn compact_generation_context(
         })
         .collect();
 
-    let mut active_costs: Option<ActiveMessageCosts> = None;
-    let is_over_budget = |transformed: &[AgentMessage], active_costs: &Option<ActiveMessageCosts>| -> bool {
-        let Some(costs) = active_costs else {
-            return estimated_total_tokens(transformed) > input_budget_tokens;
-        };
-        let heuristic = static_tokens + costs.total;
-        let tokens = match costs.anchor_index {
-            None => heuristic,
-            Some(_) => {
-                heuristic.max(static_tokens + costs.prefix * provider_prefix_ratio + (costs.total - costs.prefix))
-            }
-        };
-        tokens.ceil() > input_budget_tokens
-    };
-
-    let replace_result =
-        |transformed: &mut [AgentMessage], active_costs: &mut Option<ActiveMessageCosts>, index: usize| -> bool {
-            let Some(old @ AgentMessage::ToolResult(_)) = transformed.get(index) else {
-                return false;
-            };
-            let before = if active_costs.is_some() { estimate_tokens(old) } else { 0.0 };
-            if !replace_tool_result(transformed, index) {
-                return false;
-            }
-            if let Some(costs) = active_costs.as_mut() {
-                let delta = estimate_tokens(&transformed[index]) - before;
-                costs.total += delta;
-                if costs.anchor_index.is_some_and(|a| index <= a) {
-                    costs.prefix += delta;
-                }
-            }
-            true
-        };
-
-    if is_over_budget(&transformed, &active_costs) {
+    if fitting.over_budget(&transformed) {
         let sys_msgs = to_pi_system_messages(&transformed);
         if let Some(current_system) = current_system_message(&sys_msgs) {
             let mut next = Vec::with_capacity(transformed.len());
@@ -1646,28 +1530,28 @@ pub fn compact_generation_context(
     let mut removed_current_turn_messages = 0usize;
     let mut used_context_fallback = false;
 
-    if is_over_budget(&transformed, &active_costs) {
+    if fitting.over_budget(&transformed) {
         removed_history_messages +=
-            remove_old_historical_turns(&mut transformed, 2, usage_anchor.as_ref(), &|candidate| {
-                estimated_total_tokens(candidate) > input_budget_tokens
+            remove_old_historical_turns(&mut transformed, 2, fitting.usage_anchor.as_ref(), &|candidate| {
+                fitting.passes_budget(candidate)
             });
     }
 
-    if is_over_budget(&transformed, &active_costs) {
-        active_costs = active_message_costs(&transformed, usage_anchor.as_ref());
+    if fitting.over_budget(&transformed) {
+        fitting.count(&transformed);
         let tool_indexes = current_turn_tool_result_indexes(&transformed);
         let recent_budget =
             RECENT_TOOL_OUTPUT_BUDGET_TOKENS.min((message_budget_tokens * 0.45).floor().max(MIN_RESERVE_TOKENS));
         let protected_indexes = protected_recent_tool_results(&transformed, &tool_indexes, recent_budget);
 
         for &index in &tool_indexes {
-            if !is_over_budget(&transformed, &active_costs) {
+            if !fitting.over_budget(&transformed) {
                 break;
             }
             if protected_indexes.contains(&index) {
                 continue;
             }
-            if replace_result(&mut transformed, &mut active_costs, index) {
+            if fitting.compact_result(&mut transformed, index) {
                 compacted_tool_results += 1;
             }
         }
@@ -1675,18 +1559,18 @@ pub fn compact_generation_context(
         let mut newest_protected: Vec<usize> = protected_indexes.into_iter().collect();
         newest_protected.sort_unstable();
         let mut protected_cursor = 0usize;
-        while is_over_budget(&transformed, &active_costs)
+        while fitting.over_budget(&transformed)
             && newest_protected.len().saturating_sub(protected_cursor) > MIN_RECENT_TOOL_RESULTS
         {
             let index = newest_protected[protected_cursor];
             protected_cursor += 1;
-            if replace_result(&mut transformed, &mut active_costs, index) {
+            if fitting.compact_result(&mut transformed, index) {
                 compacted_tool_results += 1;
             }
         }
     }
 
-    if is_over_budget(&transformed, &active_costs)
+    if fitting.over_budget(&transformed)
         && let Some(current_user) = last_user_index(&transformed)
         && current_user > 0
     {
@@ -1700,27 +1584,27 @@ pub fn compact_generation_context(
         if current_user > start {
             let removed = current_user - start;
             transformed.drain(start..current_user);
-            if active_costs.is_some() {
-                active_costs = active_message_costs(&transformed, usage_anchor.as_ref());
-            }
+            fitting.recount(&transformed);
             removed_history_messages += removed;
         }
     }
 
-    if is_over_budget(&transformed, &active_costs) {
+    // Old reasoning goes first, then the arguments of finished calls, before any whole batch.
+    let mut reduced_assistant_payloads = strip_thinking_pass(&mut transformed, &mut fitting, false);
+    reduced_assistant_payloads += compact_completed_tool_calls_pass(&mut transformed, &mut fitting);
+
+    if fitting.over_budget(&transformed) {
         removed_current_turn_messages +=
-            remove_oldest_current_turn_batches(&mut transformed, usage_anchor.as_ref(), &|candidate| {
-                estimated_total_tokens(candidate) > input_budget_tokens
+            remove_oldest_current_turn_batches(&mut transformed, fitting.usage_anchor.as_ref(), &|candidate| {
+                fitting.passes_budget(candidate)
             });
-        if active_costs.is_some() {
-            active_costs = active_message_costs(&transformed, usage_anchor.as_ref());
-        }
+        fitting.recount(&transformed);
     }
 
-    if is_over_budget(&transformed, &active_costs) {
+    if fitting.over_budget(&transformed) {
         let tool_indexes = current_turn_tool_result_indexes(&transformed);
         for index in tool_indexes {
-            if !is_over_budget(&transformed, &active_costs) {
+            if !fitting.over_budget(&transformed) {
                 break;
             }
             let already_omitted = matches!(
@@ -1728,13 +1612,15 @@ pub fn compact_generation_context(
                 Some(AgentMessage::ToolResult(tr))
                     if matches!(tr.content.first(), Some(Content::Text(t)) if t.text.contains("payload omitted to stay within"))
             );
-            if !already_omitted && replace_result(&mut transformed, &mut active_costs, index) {
+            if !already_omitted && fitting.compact_result(&mut transformed, index) {
                 compacted_tool_results += 1;
             }
         }
     }
 
-    if is_over_budget(&transformed, &active_costs) {
+    reduced_assistant_payloads += strip_thinking_pass(&mut transformed, &mut fitting, true);
+
+    if fitting.over_budget(&transformed) {
         let mut system_prefix_end = 0usize;
         while matches!(transformed.get(system_prefix_end), Some(AgentMessage::System(_))) {
             system_prefix_end += 1;
@@ -1752,10 +1638,11 @@ pub fn compact_generation_context(
         }
     } else if removed_history_messages > 0 {
         GenerationEmergencyProjection::HistoryRemoved { removed_history_messages, requires_durable_checkpoint: true }
-    } else if truncated_tool_results > 0 || compacted_tool_results > 0 {
+    } else if truncated_tool_results + compacted_tool_results + reduced_assistant_payloads > 0 {
         GenerationEmergencyProjection::ActivePayloadReduced {
             truncated_tool_results,
             compacted_tool_results,
+            reduced_assistant_payloads,
             requires_durable_checkpoint: false,
         }
     } else {
@@ -1763,13 +1650,14 @@ pub fn compact_generation_context(
     };
 
     GenerationContextCompaction {
-        estimated_tokens_after: estimated_total_tokens(&transformed),
+        estimated_tokens_after: fitting.estimated_total_tokens(&transformed),
         messages: transformed,
         compacted: true,
         estimated_tokens_before,
         input_budget_tokens,
         truncated_tool_results,
         compacted_tool_results,
+        reduced_assistant_payloads,
         removed_history_messages,
         removed_current_turn_messages,
         used_context_fallback,

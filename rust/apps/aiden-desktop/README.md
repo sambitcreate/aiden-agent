@@ -18,7 +18,7 @@ The library is split along the wave-2 ownership seams:
 | `src/app.rs` | `App`, `Services`, `App::new`/`start`/`sync`/`poll`, navigation, and `UiEvent` dispatch |
 | `src/turns/mod.rs` | `TurnsState` (live replies, busy mode, turn errors) and the turn methods: `ChatTurnAdmission` / `generation::start` send path, start, stop, busy, decide, compaction, generation events, finish |
 | `src/turns/queue.rs` | per-chat message queue, queued image follow-ups, Steer admission + async start-race retry, compaction hold, queued editor, and `ImageAttachRegistry` |
-| `src/turns/generation.rs` | the generation bridge: `aiden-providers::runtime` + `generation_runtime`, prompt assembly with memory, approval policy, `rust-runs/` `EffectStore` + session journals, and the event channel |
+| `src/turns/generation.rs` | the generation bridge: `aiden-providers::runtime` + `generation_runtime`, prompt assembly with memory, approval policy, the shared `pi-runtime-effects-v1.sqlite` `EffectStore`, `rust-runs/` session journals, and the event channel |
 | `src/turns/limits.rs` | `spending.json`, `usage-limits.json`, `usage.json` per-response usage recorder, and turn admission limits |
 | `src/turns/tools.rs` | the tool catalog construction over a chat's workspace folder (coding tools + `web_search`/`web_fetch` defaults) |
 | `src/providers/mod.rs` | `ProvidersState` (provider list, model selection, request bookkeeping) and provider list/selection/API-key/catalog-refresh handling |
@@ -46,7 +46,7 @@ The library is split along the wave-2 ownership seams:
 | `src/live.rs`, `src/live/` | Aiden Live (`aiden-live` + `aiden-feature-live`): `AssistantLiveController`, native `rune::Recorder` mic & `DisplayMediaStream` screen share, window app-control over the Rune tree, composer Live button, floating ribbon, Settings → Aiden Live, and Remote `live:voice` relay |
 | `src/devices.rs`, `src/devices_3d.rs`, `src/devices_h264.rs` | Simulators & Devices (`aiden-devices` + `aiden-feature-devices`): simctl/adb/hub, SSH hosts, peer devices, software 3D `PhoneViewer`/`DuoViewer` (`ViewerRuntime`), and macOS VideoToolbox H.264 decoding (MJPEG fallback off macOS) |
 | `src/bot_computers.rs` | Bot computers (`aiden-bot-computers`): Linux VMs on Apple silicon Macs per `host-platform-capabilities.ts`, manual-only provisioning/start, RFB/VNC live screen frames, SSH guest driver, bounded `vm_stat`/disk resource probes |
-| `src/bots/` (`runtime`, `execution_port`, `authority`, `tools`, `handlers`, `routine_events`, `telegram`, `peers`, `remote`, `remote_lists`, `live`, `chat_sync`, `panel`, `pending_changes`, `connect_cards`, `sidebar`, `starter`, `ui`, `bubbles`, `bubble_feed` and others) | desktop Bots subsystem (`aiden-bots`, `aiden-bot-runtime`, `aiden-bot-routine-events`, `aiden-bot-handlers`, `aiden-telegram`, `aiden-feature-bots`, `aiden-feature-bots-pages`, `aiden-feature-bot-bubbles`, and Remote Bots routes): durable sessions (`open_file_migrating`), streaming replies, shared `BotMutationGate` & `LegacyChatWorkHost`, capability anchor, isolated Bot browser credential boundary, routine events/Composio watches, Telegram bindings, Bot Inbox/panel/cards, panel changes kept in `bot-pending-changes.json` until the host answers, a paired computer's Bot chat page, and per-display Bot Bubbles overlay windows |
+| `src/bots/` (`runtime`, `execution_port`, `authority`, `tools`, `handlers`, `routine_events`, `peers`, `remote`, `remote_lists`, `live`, `chat_sync`, `panel`, `pending_changes`, `connect_cards`, `sidebar`, `starter`, `ui`, `bubbles`, `bubble_feed` and others) | desktop Bots subsystem (`aiden-bots`, `aiden-bot-runtime`, `aiden-bot-routine-events`, `aiden-bot-handlers`, `aiden-feature-bots`, `aiden-feature-bots-pages`, `aiden-feature-bot-bubbles`, and Remote Bots routes): durable sessions (Pi Durable's own SQLite format, shared with Electron), streaming replies, shared `BotMutationGate` & `LegacyChatWorkHost`, capability anchor, isolated Bot browser credential boundary, routine events/Composio watches, Bot Inbox/panel/cards, panel changes kept in `bot-pending-changes.json` until the host answers, a paired computer's Bot chat page, and per-display Bot Bubbles overlay windows |
 
 `UiEvent` is split by owner: `Turns(turns::Event)`, `Providers(providers::Event)` and
 `App(AppEvent)`, routed by `App::apply_event` to `turns::apply_event` and `providers::apply_event`.
@@ -80,7 +80,7 @@ The ledger rows are in `rust/parity/entries/desktop.json`. Partial entries list 
   launch. No bundled `models.dev` snapshot; ambient env keys cover `openai`/`anthropic`/`google`.
   `agentSlider` persists in portable `config.json`.
 - **Turns.** Starts follow TS `ChatTurnAdmission` → first-message commit →
-  `startGenerationAndMaybeTitle`, with `rust-runs/` `EffectStore` + session journals and workspace
+  `startGenerationAndMaybeTitle`, with the shared `EffectStore`, `rust-runs/` session journals and workspace
   memory facts in the prompt. Busy chats support Queue (pause/resume, queued editor, reorder,
   queued image follow-ups) and Steer (`ChatRunInputAdmission`, async start-race retry, busy-pill
   hold-drag). `"Responding…"` shows only while text deltas arrive within 2000 ms, else `"Thinking"`.
@@ -100,13 +100,13 @@ The ledger rows are in `rust/parity/entries/desktop.json`. Partial entries list 
   (`Aiden Browser Engine.app`) starts only on explicit use, with Keychain-backed cookie encryption
   on lasting profiles (mock key in tests).
 - **Bots, Bot computers, Speech/Read Aloud, Live voice, Simulators & Webhooks (v0.5).**
-  - **Bots:** `src/bots/` mounts the real durable Bot harness (`open_file_migrating` for Electron
-    session SQLite migration, streaming partials via `generate_streaming`, OpenRouter attribution
+  - **Bots:** `src/bots/` mounts the real durable Bot harness (sessions in Pi Durable's own
+    SQLite format, streaming partials via `generate_streaming`, OpenRouter attribution
     stripping), shared `BotMutationGate` and `LegacyChatWorkHost`, Keychain/Secret Service
     capability anchor (isolated from e2e via `EnvSnapshot`), isolated per-Bot browser workspaces
     behind `AidenBrowserBotService::with_live_browser` (`hold_and_watch` across navigations, masked
-    snapshots, ordinary-agent refusal), routine event watches & Composio probe, Telegram bindings &
-    ordinary-chat turns, Remote Bots routes, Onboarding first-Bot flow, and per-display Bot Bubbles
+    snapshots, ordinary-agent refusal), routine event watches & Composio probe,
+    Remote Bots routes, Onboarding first-Bot flow, and per-display Bot Bubbles
     overlay windows (`rune::open_window`, display-scoped access enforcement, headless-safe in tests).
   - **Bots on paired devices:** pairing grants a phone or Mac `bot:read` and `bot:write` where this
     computer has Bots (`HostBots` in `aiden-remote-server`); elsewhere saved Bot grants are dropped on load.
@@ -130,9 +130,9 @@ The ledger rows are in `rust/parity/entries/desktop.json`. Partial entries list 
 
 The master plan's Status and sections 8.3–8.9 list the deviations, and [docs/electron-cutover.md](../../docs/electron-cutover.md) tracks the v1.0 cutover gates; desktop-specific notes:
 
-- **Goldens.** All 7 tested scenes have React references (`PIXEL_REFERENCE_PENDING` is empty; `inline-visuals` has no React story yet). Both `rust-macos` and `rust-goldens-linux` stay report-only pending the orchestrator's v1.0 React reference refresh (updating `rust/tools/reference-shots/lib/v01-hidden.mjs` past `v0.4` and `rust/tools/linux/run.sh` past `v0.3`) and residual pixel/tree reconciliation (`docs/plans/rust-rune-port-plan.md` §8.3, §8.9).
+- **Goldens.** All 7 tested scenes have React references (`PIXEL_REFERENCE_PENDING` is empty; `inline-visuals` has no React story yet). Both `rust-macos` and `rust-goldens-linux` stay report-only: the references were recaptured at v1.0 on 2026-12-21, but all 7 scenes still differ in pixels or tree on both platforms (`docs/plans/rust-rune-port/tests.md` 3.6.2).
 - **Platform & capability gating (plan §8.2, `host-platform-capabilities.ts`).** v0.3–v0.7 surfaces (Scheduled, Browser, Voice/Mic, Read Aloud, Live, Devices, Bots, Bot computers, Design mode / Studios, Images Studio behind `AIDEN_EXPERIMENTAL_CREATE_IMAGES`) are mounted subject to `hostPlatformCapabilities` (macOS and Linux only; Windows is unsupported for v1.0). `SettingsSection::ImageGeneration` is implemented in `aiden-feature-settings`, but `settings_capabilities_for` (`src/hosts/settings.rs`) currently omits it from `ported`, so the Settings page stays hidden regardless of `AIDEN_EXPERIMENTAL_CREATE_IMAGES`.
-- **Profile singleton lock.** `aiden-desktop` currently enforces `aiden-rust.lock` (`ProfileLease`) only; wiring `aiden_profile::singleton` Chromium `ProcessSingleton` probe/claim is a Phase 0 pre-cutover gate in [docs/electron-cutover.md](../../docs/electron-cutover.md).
+- **Profile singleton lock.** `aiden-desktop` enforces both Chromium's `ProcessSingleton` (`SingletonLock`/`SingletonCookie`/`SingletonSocket`, `src/singleton/mod.rs`) and `aiden-rust.lock` (`ProfileLease`) so a second launch activates the running Electron or Rust instance (forwarding `aiden://` links) without concurrent writes; real packaged macOS/Linux interop verification remains tracked under Gate 3 in [docs/electron-cutover.md](../../docs/electron-cutover.md).
 - **Provider failures.** The runtime attaches `providerFailure` to the terminal outcome and the
   saved reply keeps it, so a failed turn reloads as the TS failure card with the fixed TS copy.
 - **Portable root README.** On first run, `aiden-config` writes the portable root's `README.md`

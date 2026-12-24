@@ -36,8 +36,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::support::{PeerTestHost, PeerTestHostOptions};
 
-const CAPABILITIES: &[&str] = &["chat:read", "chat:write", "host:events", "runs:observe", "runs:control"];
-const FEATURES: &[&str] = &["host-events-v1", "run-streams-v1", "run-control-v1"];
+pub(crate) const CAPABILITIES: &[&str] = &["chat:read", "chat:write", "host:events", "runs:observe", "runs:control"];
+pub(crate) const FEATURES: &[&str] = &["host-events-v1", "run-streams-v1", "run-control-v1"];
 
 fn credential() -> String {
     "c".repeat(43)
@@ -47,7 +47,7 @@ fn default_spki() -> String {
     format!("sha256/{}", base64::engine::general_purpose::STANDARD.encode([7u8; 32]))
 }
 
-async fn settle() {
+pub(crate) async fn settle() {
     for _ in 0..40 {
         tokio::task::yield_now().await;
     }
@@ -58,14 +58,14 @@ struct FakeTimerEntry {
     callback: Box<dyn FnOnce() + Send + 'static>,
 }
 
-struct FakeTimers {
+pub(crate) struct FakeTimers {
     now: AtomicI64,
     next_id: AtomicU64,
     entries: Mutex<BTreeMap<u64, FakeTimerEntry>>,
 }
 
 impl FakeTimers {
-    fn new(start_ms: i64) -> Arc<Self> {
+    pub(crate) fn new(start_ms: i64) -> Arc<Self> {
         Arc::new(Self {
             now: AtomicI64::new(start_ms),
             next_id: AtomicU64::new(1),
@@ -73,11 +73,11 @@ impl FakeTimers {
         })
     }
 
-    fn now_ms(&self) -> i64 {
+    pub(crate) fn now_ms(&self) -> i64 {
         self.now.load(Ordering::SeqCst)
     }
 
-    fn advance(&self, delta_ms: i64) {
+    pub(crate) fn advance(&self, delta_ms: i64) {
         let target = self.now.load(Ordering::SeqCst) + delta_ms;
         loop {
             let next_due = {
@@ -179,7 +179,7 @@ fn map_host_error(err: aiden_remote_host::error::HostError) -> PeerTransportErro
 }
 
 #[derive(Clone)]
-struct LiveSession {
+pub(crate) struct LiveSession {
     id: u64,
     path: String,
     action: Arc<Mutex<Option<oneshot::Sender<SessionControl>>>>,
@@ -196,7 +196,7 @@ impl LiveSession {
             let _ignored = tx.send(SessionControl::Cap);
         }
     }
-    fn drop_conn(&self) {
+    pub(crate) fn drop_conn(&self) {
         if let Some(tx) = self.action.lock().unwrap_or_else(PoisonError::into_inner).take() {
             let _ignored = tx.send(SessionControl::Drop);
         }
@@ -218,7 +218,7 @@ type JsonFn = Arc<
 type EndGateFn =
     Arc<dyn Fn(&str) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> + Send + Sync>;
 
-struct FakeHost {
+pub(crate) struct FakeHost {
     id: String,
     calls: Mutex<Vec<String>>,
     written: Mutex<Vec<(String, String)>>,
@@ -262,7 +262,7 @@ impl HostFeedSink for WireSink {
 }
 
 impl FakeHost {
-    fn new(id: &str, title: &str) -> Arc<Self> {
+    pub(crate) fn new(id: &str, title: &str) -> Arc<Self> {
         let now_f: Arc<dyn Fn() -> f64 + Send + Sync> = Arc::new(|| 5_000.0);
         let now_i: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(|| 5_000);
         let mut run_opts = HostRunOptions::new(Arc::clone(&now_f));
@@ -361,7 +361,7 @@ impl FakeHost {
         })
     }
 
-    fn set_server(&self, f: ServerFn) {
+    pub(crate) fn set_server(&self, f: ServerFn) {
         *self.server.lock().unwrap_or_else(PoisonError::into_inner) = f;
     }
 
@@ -385,7 +385,7 @@ impl FakeHost {
         self.calls_snapshot().into_iter().filter(|c| c != "GET /server").collect()
     }
 
-    fn streams(&self, prefix: &str) -> Vec<LiveSession> {
+    pub(crate) fn streams(&self, prefix: &str) -> Vec<LiveSession> {
         self.sessions
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -428,7 +428,7 @@ impl FakeHost {
         joined.split("\n\n").filter(|f| !f.is_empty()).map(|f| format!("{f}\n\n")).collect()
     }
 
-    fn close(&self) {
+    pub(crate) fn close(&self) {
         self.feed.close();
         self.service.revoke_device("desktop");
         for s in self.all_sessions() {
@@ -436,7 +436,7 @@ impl FakeHost {
         }
     }
 
-    fn client(self: &Arc<Self>) -> Arc<dyn PeerClient> {
+    pub(crate) fn client(self: &Arc<Self>) -> Arc<dyn PeerClient> {
         Arc::new(FakeHostClient { host: Arc::clone(self) })
     }
 }
@@ -663,7 +663,7 @@ impl PeerClient for FakeHostClient {
     }
 }
 
-fn stored_record(id: &str, enabled: bool) -> StoredPeerHost {
+pub(crate) fn stored_record(id: &str, enabled: bool) -> StoredPeerHost {
     StoredPeerHost {
         id: id.to_owned(),
         name: id.to_owned(),
@@ -680,7 +680,7 @@ fn stored_record(id: &str, enabled: bool) -> StoredPeerHost {
     }
 }
 
-struct MemHostStorage(Mutex<Vec<StoredPeerHost>>);
+pub(crate) struct MemHostStorage(pub(crate) Mutex<Vec<StoredPeerHost>>);
 #[async_trait]
 impl PeerHostStorage for MemHostStorage {
     async fn load(&self) -> Result<Vec<StoredPeerHost>, String> {
@@ -859,11 +859,7 @@ async fn two_hosts_with_colliding_chat_and_run_ids_keep_separate_feeds_and_live_
     let h = Harness::new(vec![Arc::clone(&a), Arc::clone(&b)], None, None);
     h.manager.when_ready().await;
     settle().await;
-    assert!(
-        matches!(h.status("host_a").state, PeerSupervisorState::Connected { .. }),
-        "got: {:?}",
-        h.status("host_a").state
-    );
+    assert_connected(&h.status("host_a").state);
     assert_eq!(h.status("host_a").feed, PeerFeedState::Live);
     assert_eq!(h.status("host_b").feed, PeerFeedState::Live);
     assert_eq!(
@@ -937,11 +933,7 @@ async fn a_pin_or_identity_mismatch_blocks_without_retrying_and_only_re_enabling
     h.manager.set_enabled("host_a", false).await.unwrap();
     h.manager.set_enabled("host_a", true).await.unwrap();
     settle().await;
-    assert!(
-        matches!(h.status("host_a").state, PeerSupervisorState::Connected { .. }),
-        "got: {:?}",
-        h.status("host_a").state
-    );
+    assert_connected(&h.status("host_a").state);
     assert_eq!(h.status("host_b").state, PeerSupervisorState::Blocked { reason: PeerBlockedReason::Auth });
 
     revoked.set_server(Arc::new(|| Box::pin(async { Ok(json!({ "protocolVersion": 1, "instanceId": "host_b", "capabilities": CAPABILITIES, "features": FEATURES })) })));
@@ -984,24 +976,34 @@ async fn transport_failure_categories_survive_supervision_and_clear_after_succes
     assert_eq!(h.status("host_a").failure, Some(PeerConnectionFailure::Dns));
     host.set_server(Arc::new(|| Box::pin(async { Ok(json!({ "protocolVersion": 1, "instanceId": "host_a", "capabilities": CAPABILITIES, "features": FEATURES })) })));
     h.advance(3_000).await;
-    assert!(
-        matches!(h.status("host_a").state, PeerSupervisorState::Connected { .. }),
-        "got: {:?}",
-        h.status("host_a").state
-    );
+    assert_connected(&h.status("host_a").state);
     assert_eq!(h.status("host_a").failure, None);
     h.close();
+}
+
+fn assert_connected(state: &PeerSupervisorState) {
+    assert!(matches!(state, PeerSupervisorState::Connected { .. }), "got: {state:?}");
+}
+
+fn fail_server_unavailable(host: &FakeHost) {
+    host.set_server(Arc::new(|| {
+        Box::pin(async {
+            Err(PeerTransportError::new(PeerTransportErrorCode::Unavailable, None, None, None, None, None))
+        })
+    }));
+}
+
+fn ok_server_host_a(host: &FakeHost) {
+    host.set_server(Arc::new(|| {
+        Box::pin(async { Ok(json!({ "protocolVersion": 1, "instanceId": "host_a", "capabilities": CAPABILITIES, "features": FEATURES })) })
+    }));
 }
 
 /// ts: reconnects back off 3, 4, 8, 16 and 30 seconds and reset after 30 seconds connected
 #[tokio::test]
 async fn reconnects_back_off_3_4_8_16_and_30_seconds_and_reset_after_30_seconds_connected() {
     let host = FakeHost::new("host_a", "Plans");
-    host.set_server(Arc::new(|| {
-        Box::pin(async {
-            Err(PeerTransportError::new(PeerTransportErrorCode::Unavailable, None, None, None, None, None))
-        })
-    }));
+    fail_server_unavailable(&host);
     let h = Harness::new(vec![Arc::clone(&host)], None, None);
     h.manager.when_ready().await;
     settle().await;
@@ -1021,28 +1023,23 @@ async fn reconnects_back_off_3_4_8_16_and_30_seconds_and_reset_after_30_seconds_
     assert_eq!(delays, expected);
     assert_eq!(host.calls_snapshot().len(), 7);
 
-    host.set_server(Arc::new(|| Box::pin(async { Ok(json!({ "protocolVersion": 1, "instanceId": "host_a", "capabilities": CAPABILITIES, "features": FEATURES })) })));
+    ok_server_host_a(&host);
     h.advance(30_000).await;
-    assert!(
-        matches!(h.status("host_a").state, PeerSupervisorState::Connected { .. }),
-        "got: {:?}",
-        h.status("host_a").state
-    );
+    assert_connected(&h.status("host_a").state);
 
-    host.streams("/host/events")[0].drop_conn();
-    settle().await;
+    fail_server_unavailable(&host);
+    h.manager.wake();
+    h.advance(PEER_WAKE_COALESCE_MS as i64).await;
     let PeerSupervisorState::Backoff { retry_at, .. } = h.status("host_a").state else { panic!("expected backoff") };
     assert_eq!(retry_at - h.timers.now_ms(), 30_000);
+    ok_server_host_a(&host);
     h.advance(30_000).await;
-    assert!(
-        matches!(h.status("host_a").state, PeerSupervisorState::Connected { .. }),
-        "got: {:?}",
-        h.status("host_a").state
-    );
+    assert_connected(&h.status("host_a").state);
 
     h.advance(PEER_STABLE_MS as i64).await;
-    host.streams("/host/events")[0].drop_conn();
-    settle().await;
+    fail_server_unavailable(&host);
+    h.manager.wake();
+    h.advance(PEER_WAKE_COALESCE_MS as i64).await;
     let PeerSupervisorState::Backoff { retry_at, .. } = h.status("host_a").state else { panic!("expected backoff") };
     assert_eq!(retry_at - h.timers.now_ms(), PEER_BACKOFF_STEPS_MS[0] as i64);
     h.close();
@@ -1058,11 +1055,7 @@ async fn reconnect_restarts_a_backing_off_or_outdated_host_at_once_and_leaves_a_
     let offline = FakeHost::new("host_a", "Plans");
     let blocked = FakeHost::new("host_b", "Other");
     let outdated = FakeHost::new("host_c", "Older");
-    offline.set_server(Arc::new(|| {
-        Box::pin(async {
-            Err(PeerTransportError::new(PeerTransportErrorCode::Unavailable, None, None, None, None, None))
-        })
-    }));
+    fail_server_unavailable(&offline);
     blocked.set_server(Arc::new(|| {
         Box::pin(async {
             Err(PeerTransportError::new(PeerTransportErrorCode::IdentityChanged, None, None, None, None, None))
@@ -1085,11 +1078,7 @@ async fn reconnect_restarts_a_backing_off_or_outdated_host_at_once_and_leaves_a_
     h.manager.reconnect("host_a", false).await.unwrap();
     settle().await;
     assert_eq!(offline.calls_snapshot().iter().filter(|c| *c == "GET /server").count(), 3);
-    assert!(
-        matches!(h.status("host_a").state, PeerSupervisorState::Connected { .. }),
-        "got: {:?}",
-        h.status("host_a").state
-    );
+    assert_connected(&h.status("host_a").state);
 
     h.manager.reconnect("host_b", false).await.unwrap();
     h.manager.reconnect("host_unknown", false).await.unwrap();
@@ -1102,24 +1091,16 @@ async fn reconnect_restarts_a_backing_off_or_outdated_host_at_once_and_leaves_a_
     outdated.set_server(Arc::new(|| Box::pin(async { Ok(json!({ "protocolVersion": 1, "instanceId": "host_c", "capabilities": CAPABILITIES, "features": FEATURES })) })));
     h.manager.reconnect("host_c", false).await.unwrap();
     settle().await;
-    assert!(
-        matches!(h.status("host_c").state, PeerSupervisorState::Connected { .. }),
-        "got: {:?}",
-        h.status("host_c").state
-    );
+    assert_connected(&h.status("host_c").state);
 
     let generation = h.status("host_a").generation;
     h.manager.reconnect("host_a", false).await.unwrap();
     settle().await;
     assert_eq!(h.status("host_a").generation, generation);
 
-    offline.set_server(Arc::new(|| {
-        Box::pin(async {
-            Err(PeerTransportError::new(PeerTransportErrorCode::Unavailable, None, None, None, None, None))
-        })
-    }));
-    offline.streams("/host/events")[0].drop_conn();
-    settle().await;
+    fail_server_unavailable(&offline);
+    h.manager.wake();
+    h.advance(PEER_WAKE_COALESCE_MS as i64).await;
     h.advance(PEER_STABLE_MS as i64).await;
     assert!(matches!(h.status("host_a").state, PeerSupervisorState::Backoff { .. }));
     h.manager.reconnect("host_a", false).await.unwrap();
@@ -1153,18 +1134,10 @@ async fn a_superseded_connection_attempt_cannot_move_the_host_and_generations_on
     assert!(matches!(h.status("host_a").state, PeerSupervisorState::Connecting { .. }));
     h.manager.wake();
     h.advance(PEER_WAKE_COALESCE_MS as i64).await;
-    assert!(
-        matches!(h.status("host_a").state, PeerSupervisorState::Connected { .. }),
-        "got: {:?}",
-        h.status("host_a").state
-    );
+    assert_connected(&h.status("host_a").state);
     late.notify_waiters();
     settle().await;
-    assert!(
-        matches!(h.status("host_a").state, PeerSupervisorState::Connected { .. }),
-        "got: {:?}",
-        h.status("host_a").state
-    );
+    assert_connected(&h.status("host_a").state);
     let seen = h.statuses("host_a");
     assert!(!seen.iter().any(|s| matches!(s.state, PeerSupervisorState::Backoff { .. })));
     for w in seen.windows(2) {
@@ -1193,11 +1166,7 @@ async fn feed_and_run_streams_cross_the_five_minute_cap_without_gaps_or_duplicat
     }
     settle().await;
     assert_eq!(h.status("host_a").feed, PeerFeedState::Live);
-    assert!(
-        matches!(h.status("host_a").state, PeerSupervisorState::Connected { .. }),
-        "got: {:?}",
-        h.status("host_a").state
-    );
+    assert_connected(&h.status("host_a").state);
     host.runs.publish("run-1", "chat:delta", &json!({ "delta": "two" }));
     host.runs.publish("run-1", "chat:done", &json!({ "chat": { "messages": [] } }));
     host.change_summaries(vec![summary_val("chat-1", "Renamed", 9_000)]).await;
@@ -1239,11 +1208,14 @@ async fn a_chats_stream_parks_after_its_run_ignores_the_replay_on_reconnect_and_
     assert_eq!(h.events("host_a").last().map(|e| e.event_type.as_str()), Some("run.ended"));
     assert_eq!(h.last_stream_state("host_a"), Some(PeerRunStreamState::Idle));
 
-    host.streams("/host/events")[0].drop_conn();
-    settle().await;
+    fail_server_unavailable(&host);
+    h.manager.wake();
+    h.advance(PEER_WAKE_COALESCE_MS as i64).await;
+    ok_server_host_a(&host);
     h.manager.wake();
     h.advance(PEER_WAKE_COALESCE_MS as i64).await;
     assert_eq!(host.calls_snapshot().iter().filter(|c| *c == "EVENTS /chats/chat-1/runs/current/events").count(), 2);
+    let server_calls_after_reconnect = host.calls_snapshot().iter().filter(|c| *c == "GET /server").count();
     assert_eq!(h.events("host_a").len(), ended);
 
     host.runs.begin("run-2", "chat-1", HostRunOrigin::Renderer);
@@ -1279,7 +1251,7 @@ async fn a_chats_stream_parks_after_its_run_ignores_the_replay_on_reconnect_and_
     assert!(serde_json::to_string(third).unwrap().contains("third answer"));
     assert_eq!(third.last().map(|e| e.event_type.as_str()), Some("run.ended"));
     assert_eq!(h.last_stream_state("host_a"), Some(PeerRunStreamState::Idle));
-    assert_eq!(host.calls_snapshot().iter().filter(|c| *c == "GET /server").count(), 2);
+    assert_eq!(host.calls_snapshot().iter().filter(|c| *c == "GET /server").count(), server_calls_after_reconnect);
     h.close();
 }
 
@@ -1490,11 +1462,7 @@ async fn an_ambiguous_mutation_is_reconciled_with_one_read_and_never_replayed() 
         PeerOperationOutcome::Err { error, .. } => assert_eq!(error.code, "invalid_request"),
         other => panic!("got {other:?}"),
     }
-    assert!(
-        matches!(h.status("host_a").state, PeerSupervisorState::Connected { .. }),
-        "got: {:?}",
-        h.status("host_a").state
-    );
+    assert_connected(&h.status("host_a").state);
     h.close();
 }
 
@@ -1555,8 +1523,10 @@ async fn a_request_admitted_by_a_superseded_connection_cannot_block_the_reconnec
         tokio::spawn(async move { mgr_c.call("host_a", &json!({ "operation": "summaries" }), None, None).await });
     settle().await;
 
-    host.streams("/host/events")[0].drop_conn();
-    settle().await;
+    fail_server_unavailable(&host);
+    h.manager.wake();
+    h.advance(PEER_WAKE_COALESCE_MS as i64).await;
+    ok_server_host_a(&host);
     h.manager.wake();
     h.advance(PEER_WAKE_COALESCE_MS as i64).await;
     let reconnected = h.status("host_a");
@@ -1575,11 +1545,7 @@ async fn a_request_admitted_by_a_superseded_connection_cannot_block_the_reconnec
         other => panic!("got {other:?}"),
     }
     h.advance(60_000).await;
-    assert!(
-        matches!(h.status("host_a").state, PeerSupervisorState::Connected { .. }),
-        "got: {:?}",
-        h.status("host_a").state
-    );
+    assert_connected(&h.status("host_a").state);
     assert_eq!(h.status("host_a").generation, reconnected.generation);
 
     host.set_json(Arc::new(|_| {
@@ -1809,14 +1775,10 @@ async fn cold_lan_automatically_learns_its_alternate_without_replacing_the_feed(
         assert_eq!(host.calls_snapshot().iter().filter(|c| *c == "GET /server").count(), expected_reads);
 
         lan_down.store(true, Ordering::SeqCst);
-        stream.drop_conn();
-        settle().await;
+        h.manager.wake();
+        h.advance(PEER_WAKE_COALESCE_MS as i64).await;
         h.advance(3_000).await;
-        assert!(
-            matches!(h.status(&host.id).state, PeerSupervisorState::Connected { .. }),
-            "got: {:?}",
-            h.status(&host.id).state
-        );
+        assert_connected(&h.status(&host.id).state);
         assert_eq!(h.status(&host.id).feed, PeerFeedState::Live);
         assert_eq!(h.registry.list().await.unwrap()[0].active_route_kind, Some(PeerRouteKind::Tailscale));
         assert_eq!(attempted.lock().unwrap().last().map(String::as_str), Some(alt_ep.as_str()));
@@ -1843,11 +1805,7 @@ async fn disabling_a_cold_lan_connection_cancels_remaining_discovery_reads() {
         let h = Harness::new(vec![Arc::clone(&host)], Some(vec![rec]), None);
         h.manager.when_ready().await;
         settle().await;
-        assert!(
-            matches!(h.status(&host.id).state, PeerSupervisorState::Connected { .. }),
-            "got: {:?}",
-            h.status(&host.id).state
-        );
+        assert_connected(&h.status(&host.id).state);
         h.advance(disable_at).await;
         h.manager.set_enabled(&host.id, false).await.unwrap();
         h.advance(120_000).await;
@@ -1926,6 +1884,7 @@ async fn a_registry_change_during_a_preferred_route_check_keeps_one_30_second_ch
         listener: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
         checks: AtomicUsize,
         in_flight: Mutex<Vec<oneshot::Sender<bool>>>,
+        route_policy: Arc<aiden_peer::PeerRoutePolicy>,
     }
     #[async_trait]
     impl PeerManagerRegistry for StubReg {
@@ -1938,11 +1897,18 @@ async fn a_registry_change_during_a_preferred_route_check_keeps_one_30_second_ch
         fn has_prefer_reachable_route(&self) -> bool {
             true
         }
-        async fn prefer_reachable_route(&self, _: &str, _: Option<CancellationToken>) -> bool {
+        fn route_policy(&self) -> Option<Arc<aiden_peer::PeerRoutePolicy>> {
+            Some(Arc::clone(&self.route_policy))
+        }
+        async fn prefer_reachable_route_with_options(&self, _: &str, _: Option<CancellationToken>, _: bool) -> bool {
             self.checks.fetch_add(1, Ordering::SeqCst);
             let (tx, rx) = oneshot::channel();
             self.in_flight.lock().unwrap().push(tx);
-            rx.await.unwrap_or(false)
+            let res = rx.await.unwrap_or(false);
+            if !res {
+                self.route_policy.record_unreachable("host_route_check");
+            }
+            res
         }
         async fn request(
             &self,
@@ -1971,6 +1937,7 @@ async fn a_registry_change_during_a_preferred_route_check_keeps_one_30_second_ch
         listener: Mutex::new(None),
         checks: AtomicUsize::new(0),
         in_flight: Mutex::new(Vec::new()),
+        route_policy: Arc::new(aiden_peer::PeerRoutePolicy::new()),
     });
     let t_c = Arc::clone(&timers);
     let manager = PeerHostManager::new(PeerHostManagerOptions {
@@ -1988,7 +1955,7 @@ async fn a_registry_change_during_a_preferred_route_check_keeps_one_30_second_ch
         manager.statuses()[0].state
     );
 
-    timers.advance(30_000);
+    timers.advance(60_000);
     settle().await;
     assert_eq!(reg.checks.load(Ordering::SeqCst), 1);
     if let Some(cb) = reg.listener.lock().unwrap().clone() {
@@ -2000,8 +1967,11 @@ async fn a_registry_change_during_a_preferred_route_check_keeps_one_30_second_ch
     }
     settle().await;
 
-    for expected in [2usize, 3, 4] {
-        timers.advance(30_000);
+    for (delay, expected) in [(120_000i64, 2usize), (240_000, 3), (480_000, 4)] {
+        timers.advance(delay - 1);
+        settle().await;
+        assert_eq!(reg.checks.load(Ordering::SeqCst), expected - 1);
+        timers.advance(1);
         settle().await;
         assert_eq!(reg.checks.load(Ordering::SeqCst), expected);
         for tx in reg.in_flight.lock().unwrap().drain(..) {
@@ -2247,11 +2217,7 @@ async fn a_paired_private_ca_local_host_retries_tls_collisions_via_backoff_recon
         );
         h.manager.when_ready().await;
         settle().await;
-        assert!(
-            matches!(h.status("host_ops").state, PeerSupervisorState::Connected { .. }),
-            "got: {:?}",
-            h.status("host_ops").state
-        );
+        assert_connected(&h.status("host_ops").state);
         let before = host.calls_snapshot().len();
 
         reject_unary.store(true, Ordering::SeqCst);
@@ -2263,11 +2229,7 @@ async fn a_paired_private_ca_local_host_retries_tls_collisions_via_backoff_recon
         ).await;
         assert_eq!(send, identity_changed_outcome());
         assert_eq!(host.calls_snapshot().len(), before);
-        assert!(
-            matches!(h.status("host_ops").state, PeerSupervisorState::Connected { .. }),
-            "got: {:?}",
-            h.status("host_ops").state
-        );
+        assert_connected(&h.status("host_ops").state);
 
         h.manager.wake();
         h.advance(PEER_WAKE_COALESCE_MS as i64).await;
@@ -2275,29 +2237,21 @@ async fn a_paired_private_ca_local_host_retries_tls_collisions_via_backoff_recon
         assert_eq!(h.status("host_ops").failure, Some(PeerConnectionFailure::Tls));
         reject_unary.store(false, Ordering::SeqCst);
         h.advance(PEER_BACKOFF_STEPS_MS[0] as i64).await;
-        assert!(
-            matches!(h.status("host_ops").state, PeerSupervisorState::Connected { .. }),
-            "got: {:?}",
-            h.status("host_ops").state
-        );
+        assert_connected(&h.status("host_ops").state);
         assert_eq!(h.status("host_ops").feed, PeerFeedState::Live);
 
         h.advance(PEER_STABLE_MS as i64).await;
         reject_stream.store(true, Ordering::SeqCst);
         host.streams("/host/events")[0].drop_conn();
         settle().await;
-        assert!(matches!(h.status("host_ops").state, PeerSupervisorState::Backoff { .. }));
-        h.advance(PEER_BACKOFF_STEPS_MS[0] as i64).await;
-        assert!(matches!(h.status("host_ops").state, PeerSupervisorState::Backoff { .. }));
-        assert_eq!(h.status("host_ops").failure, Some(PeerConnectionFailure::Tls));
+        assert!(matches!(h.status("host_ops").state, PeerSupervisorState::Connected { .. }));
+        assert_eq!(h.status("host_ops").feed, PeerFeedState::Syncing);
+        h.advance(250).await;
+        assert!(matches!(h.status("host_ops").state, PeerSupervisorState::Connected { .. }));
+        assert_eq!(h.status("host_ops").feed, PeerFeedState::Syncing);
         reject_stream.store(false, Ordering::SeqCst);
-        h.manager.reconnect("host_ops", false).await.unwrap();
-        settle().await;
-        assert!(
-            matches!(h.status("host_ops").state, PeerSupervisorState::Connected { .. }),
-            "got: {:?}",
-            h.status("host_ops").state
-        );
+        h.advance(500).await;
+        assert_connected(&h.status("host_ops").state);
         assert_eq!(h.status("host_ops").feed, PeerFeedState::Live);
         h.close();
     }

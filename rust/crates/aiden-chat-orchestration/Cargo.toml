@@ -18,6 +18,7 @@ aiden-mcp-oauth.workspace = true
 aiden-tools.workspace = true
 aiden-worktrees = { path = "../aiden-worktrees" }
 aiden-pi-ai.workspace = true
+aiden-provider-prefs.workspace = true
 aiden-generation-core.workspace = true
 aiden-agent-core.workspace = true
 aiden-agent-runtime.workspace = true
@@ -27,6 +28,15 @@ aiden-composer-core.workspace = true
 aiden-design-core.workspace = true
 # NOTE R-github: the single `composio` service tool in MCP turns (`createComposioServiceAgentTool`).
 aiden-composio.workspace = true
+# NOTE B-18: the app-management tools (`src/app_tools`) and the cards they propose.
+aiden-app-proposals.workspace = true
+aiden-config.workspace = true
+aiden-keymap.workspace = true
+aiden-limits.workspace = true
+aiden-providers.workspace = true
+aiden-subagents.workspace = true
+aiden-web.workspace = true
+url.workspace = true
 aiden-goals.workspace = true
 aiden-hooks.workspace = true
 # NOTE Gate-misc: `chatTurnToolRefusal` / `chatTurnArgsToolRefusal` for unattended turns.
@@ -53,6 +63,7 @@ aiden-agent-testkit.workspace = true
 aiden-extensions.workspace = true
 aiden-genui-core.workspace = true
 aiden-memory.workspace = true
+aiden-schedule.workspace = true
 aiden-testkit.workspace = true
 aiden-composer-core.workspace = true
 tempfile.workspace = true

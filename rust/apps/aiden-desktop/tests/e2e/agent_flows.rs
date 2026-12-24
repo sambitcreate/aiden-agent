@@ -299,10 +299,13 @@ fn fresh_profile_web_search_and_web_fetch_execute_with_loopback_fakes_and_respec
     let exa_url = exa_server.url("/mcp?tools=web_search_exa");
     app.h.update(|s, _| s.services.web_tools.set_for_tests(Some(exa_url.clone()), Some(fetch_override.clone())));
 
+    // Name `public.example.test` in the person's prompt: after `#1047` (`onboarding-flow.tsx:2022-2034`),
+    // fresh profiles finish onboarding in Auto mode where `web_search` taints the run
+    // (`main/services/approval-gate/run-taint.ts:3-10`), so an unnamed fetch host triggers the judge/card.
     let scenario = app
         .provider
         .enqueue_tool_scenario(ToolScenario {
-            prompt: "Search and fetch public fixture.".to_owned(),
+            prompt: "Search and fetch public.example.test fixture.".to_owned(),
             calls: vec![
                 ScriptedCall {
                     name: "web_search".to_owned(),
@@ -320,7 +323,7 @@ fn fresh_profile_web_search_and_web_fetch_execute_with_loopback_fakes_and_respec
         })
         .expect("enqueue web tools scenario");
 
-    app.send("Search and fetch public fixture.");
+    app.send("Search and fetch public.example.test fixture.");
     app.wait_for_reply("Web tools completed.");
 
     let state = scenario.state();

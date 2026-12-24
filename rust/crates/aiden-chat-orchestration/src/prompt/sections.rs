@@ -15,6 +15,7 @@ use aiden_core::{Clock as _, IdSource as _, RandomIds, SystemClock, utf16_len};
 use aiden_fs::sha256::sha256;
 use aiden_json::{Object, Value};
 use aiden_pi_ai::{MessageContent, SystemMessage};
+use aiden_shared::redaction::redact_model_text;
 
 /// The transcript section key the `mcp_servers` block is patched under.
 pub const MCP_SERVERS_SECTION: &str = "mcp-servers";
@@ -77,6 +78,10 @@ pub fn snapshot_mcp_server_instructions(
     if instructions.trim().is_empty() || instructions.len() > mcp_instruction_limits::INSTRUCTION_BYTES {
         return None;
     }
+    let instructions = redact_model_text(instructions);
+    if instructions.trim().is_empty() || instructions.len() > mcp_instruction_limits::INSTRUCTION_BYTES {
+        return None;
+    }
     if server_id.is_empty()
         || server_id.len() > mcp_instruction_limits::IDENTITY_BYTES
         || server_name.len() > mcp_instruction_limits::IDENTITY_BYTES
@@ -99,7 +104,7 @@ pub fn snapshot_mcp_server_instructions(
         server_id: server_id.to_owned(),
         server_name: server_name.to_owned(),
         tool_names: unique,
-        instructions: instructions.to_owned(),
+        instructions,
     })
 }
 
@@ -241,12 +246,13 @@ fn render_service_guidance(servers: &[&ServerEntry]) -> String {
     let mut used = 0usize;
     for server in servers {
         let Some(instructions) = server.instructions.as_deref() else { continue };
-        if instructions.len() > mcp_servers_section_limits::GUIDANCE_SERVER_BYTES {
+        let guidance = redact_model_text(instructions);
+        if guidance.trim().is_empty() || guidance.len() > mcp_servers_section_limits::GUIDANCE_SERVER_BYTES {
             continue;
         }
         let mut obj = Object::new();
         obj.insert("server", Value::from(server.handle.as_str()));
-        obj.insert("guidance", Value::from(instructions));
+        obj.insert("guidance", Value::from(guidance));
         let record = neutralize_tags(&aiden_json::to_string(&Value::Object(obj)));
         let size = record.len() + 1;
         if used + size > mcp_servers_section_limits::GUIDANCE_BYTES {
@@ -281,8 +287,10 @@ fn render_mcp_servers_section_body(tools: &[DiscoverableTool], options: &McpServ
             existing.direct |= direct;
             continue;
         }
-        let description = first_line(discovery.description.as_deref());
-        let instructions_line = first_line(discovery.instructions.as_deref());
+        let description = discovery.description.as_deref().map(redact_model_text);
+        let instructions = discovery.instructions.as_deref().map(redact_model_text);
+        let description = first_line(description.as_deref());
+        let instructions_line = first_line(instructions.as_deref());
         let summary = if !description.is_empty() {
             Some(SummarySource::Description(description))
         } else if !instructions_line.is_empty() {
@@ -290,12 +298,12 @@ fn render_mcp_servers_section_body(tools: &[DiscoverableTool], options: &McpServ
         } else {
             None
         };
-        let instructions = discovery.instructions.as_deref().filter(|s| !s.trim().is_empty()).map(str::to_owned);
+        let instructions = instructions.filter(|text| !text.trim().is_empty());
         servers.insert(
             discovery.namespace.clone(),
             ServerEntry {
                 handle: discovery.alias.clone().unwrap_or_else(|| discovery.namespace.clone()),
-                label: single_line(&discovery.label, 64),
+                label: single_line(&redact_model_text(&discovery.label), 64),
                 direct,
                 summary,
                 instructions,

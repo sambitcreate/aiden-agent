@@ -5,7 +5,7 @@ use aiden_icons::lucide;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
 use aiden_ui::components::field::{SelectSize, select_trigger};
-use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_set};
+use aiden_ui::components::settings::{Chrome, DisclosureOpenState, FieldLayout, field, field_set, settings_disclosure};
 use aiden_ui::components::text::{BadgeColor, badge, callout};
 use aiden_ui::pal::Tone;
 use aiden_ui::{Pal, Type};
@@ -143,6 +143,8 @@ pub struct DictationShortcutState {
     pub paste_open: bool,
     /// Error toast/banner message from a failed save.
     pub error: Option<String>,
+    /// Disclosure fold for "Capture options" (`#1136`).
+    pub capture_fold: DisclosureOpenState,
 }
 
 impl Default for DictationShortcutState {
@@ -164,6 +166,7 @@ impl Default for DictationShortcutState {
             behavior_open: false,
             paste_open: false,
             error: None,
+            capture_fold: DisclosureOpenState::default(),
         }
     }
 }
@@ -217,6 +220,7 @@ fn paste_method_label(method: DictationLinuxPasteMethod) -> &'static str {
         DictationLinuxPasteMethod::Auto => "Ctrl+V",
         DictationLinuxPasteMethod::CtrlShiftV => "Ctrl+Shift+V",
         DictationLinuxPasteMethod::ShiftInsert => "Shift+Insert",
+        DictationLinuxPasteMethod::SuperV => "Super+V",
         DictationLinuxPasteMethod::Type => "Type the text",
         DictationLinuxPasteMethod::Copy => "Copy only",
     }
@@ -230,6 +234,9 @@ fn paste_method_description(method: DictationLinuxPasteMethod) -> &'static str {
         DictationLinuxPasteMethod::CtrlShiftV => "Like Ctrl+V, for terminals that paste with Ctrl+Shift+V.",
         DictationLinuxPasteMethod::ShiftInsert => {
             "Presses Shift+Insert, which many terminals read from the primary selection."
+        }
+        DictationLinuxPasteMethod::SuperV => {
+            "Puts the transcript on the clipboard, presses Super+V (Omarchy universal paste), then puts your previous clipboard text back."
         }
         DictationLinuxPasteMethod::Type => {
             "Types the transcript key by key and leaves the clipboard alone. Slower, and some characters may not type."
@@ -521,6 +528,7 @@ fn linux_paste_rows<S: 'static>(
             DictationLinuxPasteMethod::Auto,
             DictationLinuxPasteMethod::CtrlShiftV,
             DictationLinuxPasteMethod::ShiftInsert,
+            DictationLinuxPasteMethod::SuperV,
             DictationLinuxPasteMethod::Type,
             DictationLinuxPasteMethod::Copy,
         ] {
@@ -748,17 +756,7 @@ pub fn dictation_shortcut_view<S: 'static>(
             t,
         )
     };
-    rows.push(switch_row(
-        "silence-stop",
-        "Stop after silence",
-        if caps.dictation_hold_to_talk {
-            "Applies to every shortcut behavior. Release or press the shortcut again to stop manually."
-        } else {
-            "Press the shortcut again to stop manually."
-        },
-        state.silence_stop,
-        DictationShortcutPatch::SilenceStop,
-    ));
+    // Clean up transcript stays visible in Dictation shortcut (sends text to model, #1136).
     rows.push(switch_row(
         "cleanup",
         "Clean up transcript",
@@ -766,13 +764,50 @@ pub fn dictation_shortcut_view<S: 'static>(
         state.cleanup,
         DictationShortcutPatch::Cleanup,
     ));
-    rows.push(switch_row(
-        "sounds",
-        "Play sounds",
-        "Short start, stop, and done cues from the dictation pill. Off by default.",
-        state.sounds,
-        DictationShortcutPatch::Sounds,
-    ));
 
-    field_set("dictation-shortcut-settings", "Dictation shortcut", None, rows, Chrome::Settings, p, t)
+    let capture_rows = vec![
+        switch_row(
+            "silence-stop",
+            "Stop after silence",
+            if caps.dictation_hold_to_talk {
+                "Applies to every shortcut behavior. Release or press the shortcut again to stop manually."
+            } else {
+                "Press the shortcut again to stop manually."
+            },
+            state.silence_stop,
+            DictationShortcutPatch::SilenceStop,
+        ),
+        switch_row(
+            "sounds",
+            "Play sounds",
+            "Short start, stop, and done cues from the dictation pill. Off by default.",
+            state.sounds,
+            DictationShortcutPatch::Sounds,
+        ),
+    ];
+    let capture_summary = format!(
+        "Silence stop {} · Sounds {}",
+        if state.silence_stop { "on" } else { "off" },
+        if state.sounds { "on" } else { "off" },
+    );
+    let capture_open = state.capture_fold.is_open(false, false);
+
+    col()
+        .key("dictation-shortcut-root")
+        .w_full()
+        .child(field_set("dictation-shortcut-settings", "Dictation shortcut", None, rows, Chrome::Settings, p, t))
+        .child(settings_disclosure(
+            "dictation-capture-options-fold",
+            "Capture options",
+            Some(&capture_summary),
+            None,
+            capture_open,
+            col().w_full().children(capture_rows),
+            move |s: &mut S| {
+                access(s).capture_fold.toggle(false, false);
+            },
+            Chrome::Settings,
+            p,
+            t,
+        ))
 }

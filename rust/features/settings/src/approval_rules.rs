@@ -24,7 +24,10 @@ use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, MenuEntry, MenuHandlers, MenuItem,
     alert_dialog, dialog, dialog_footer, info_hint_content, info_hint_trigger, menu,
 };
-use aiden_ui::components::settings::{Chrome, FieldLayout, FieldSetHead, field_set_with};
+use aiden_ui::components::settings::{
+    Chrome, DisclosureOpenState, FieldLayout, FieldSetHead, SettingsDisclosureExtras, field_set_with,
+    settings_disclosure_with,
+};
 use aiden_ui::components::text::callout;
 use aiden_ui::pal::Tone;
 use rune::{El, TextEdit, Tx, col, icon, row, text, text_input};
@@ -73,6 +76,13 @@ pub struct ApprovalRulesUi {
     pub row_menu_highlight: Option<usize>,
     /// Whether the "About what you allowed" InfoHint tooltip is open.
     pub mac_hint_open: bool,
+    /// Disclosure fold states (`#1134`).
+    pub empty_rules_fold: DisclosureOpenState,
+    pub other_groups_fold: DisclosureOpenState,
+    pub inert_allow_fold: DisclosureOpenState,
+    pub inert_ask_fold: DisclosureOpenState,
+    pub trust_links_fold: DisclosureOpenState,
+    pub advanced_fold: DisclosureOpenState,
 }
 
 impl Default for ApprovalRulesUi {
@@ -89,6 +99,12 @@ impl Default for ApprovalRulesUi {
             open_row_menu: None,
             row_menu_highlight: None,
             mac_hint_open: false,
+            empty_rules_fold: DisclosureOpenState::default(),
+            other_groups_fold: DisclosureOpenState::default(),
+            inert_allow_fold: DisclosureOpenState::default(),
+            inert_ask_fold: DisclosureOpenState::default(),
+            trust_links_fold: DisclosureOpenState::default(),
+            advanced_fold: DisclosureOpenState::default(),
         }
     }
 }
@@ -162,7 +178,7 @@ struct TrustLink {
     description: &'static str,
 }
 
-const TRUST_LINKS: [TrustLink; 3] = [
+const TRUST_LINKS: [TrustLink; 4] = [
     TrustLink {
         section: SettingsSection::Hooks,
         key: "approval-rules-trust-hooks",
@@ -181,6 +197,12 @@ const TRUST_LINKS: [TrustLink; 3] = [
         label: "Paired devices",
         description: "Phones and Macs that can answer approvals from afar.",
     },
+    TrustLink {
+        section: SettingsSection::Bots,
+        key: "approval-rules-trust-bots",
+        label: "Bot messaging",
+        description: "Let Bots ask each other for help and bring the answer back to their chat.",
+    },
 ];
 
 /// A row's stable key (`JSON.stringify(ref)`), also the pending marker while it saves.
@@ -195,7 +217,15 @@ fn target_key(target: &ApprovalRuleTarget) -> String {
 fn scope_text(row: &ApprovalRuleRow) -> String {
     match row.scope.kind.as_str() {
         "mac" => "Every Bot and workspace".to_owned(),
-        "workspace" => format!("Only in {}", row.scope.label.as_deref().unwrap_or("a workspace")),
+        "workspace" => {
+            let label = row.scope.label.as_deref().unwrap_or("a workspace");
+            // Its Block and Ask rules also answer in the worktrees made from it; Allow never does.
+            if matches!(row.group, ApprovalRuleRowGroup::Ask | ApprovalRuleRowGroup::Block) && !row.legacy {
+                format!("In {label} and its worktrees")
+            } else {
+                format!("Only in {label}")
+            }
+        }
         "bot" => format!("Only for {}", row.scope.label.as_deref().unwrap_or("a Bot")),
         "chat" => format!("{} · one chat", row.scope.label.as_deref().unwrap_or("A Bot")),
         _ => "Every Bot and workspace".to_owned(),
@@ -455,8 +485,81 @@ fn rule_row<H: SettingsHost + 'static>(
     row_el
 }
 
-/// The rules section mounted inside Settings → Approvals (`ApprovalRulesSettingsView`).
+/// The rules section mounted standalone (includes the locked security note at the bottom).
 pub fn section<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
+    section_with(host, true, look)
+}
+
+/// The rules section mounted inside Settings → Approvals (locked security note renders below
+/// `Advanced` via [`approval_locked_callout`], matching `#1134`).
+pub fn section_without_locked_note<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
+    section_with(host, false, look)
+}
+
+/// The locked security callout (`ApprovalLockedCallout`, always shown at the bottom of Approvals).
+pub fn approval_locked_callout(look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    row()
+        .key(RULES_SECURITY_NOTE_KEY)
+        .role("note")
+        .items_start()
+        .gap(12.0)
+        .radius(RADII.card)
+        .fill(p.well)
+        .px(16.0)
+        .py(16.0)
+        .mb(28.0)
+        .child(icon(&aiden_icons::lucide::LOCK, 16.0).color(p.text2).mt(2.0).a11y_hidden())
+        .child(text(crate::approvals::copy::SECURITY_NOTE).font(t.small).color(p.text2).wrap().min_w(0.0).grow(1.0))
+}
+
+fn add_rule_button<H: SettingsHost + 'static>(
+    key: String,
+    decision: ApprovalRuleDecision,
+    aria_label: String,
+    busy: bool,
+    look: &Look,
+) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let mut btn = Button::<H>::new(key, "Add rule")
+        .variant(Variant::Transparent)
+        .size(Size::Small)
+        .disabled(busy)
+        .on_press(move |s: &mut H, _tx: &mut Tx| {
+            s.settings_ui_mut().approval_rules.open_add(decision);
+            s.approval_rules_open_add(decision);
+        })
+        .build(p, t)
+        .label(aria_label);
+    if busy {
+        btn = btn.disabled(true);
+    }
+    btn
+}
+
+fn empty_group_field<H: SettingsHost + 'static>(spec: &GroupSpec, never: bool, busy: bool, look: &Look) -> El {
+    let add_btn = add_rule_button::<H>(
+        format!("{}-add", spec.key),
+        spec.decision,
+        format!("Add a rule to {}", spec.title),
+        busy,
+        look,
+    );
+    let mut row_el = crate::widgets::field(
+        &format!("{}-empty", spec.key),
+        spec.title,
+        Some(spec.empty),
+        add_btn,
+        FieldLayout::Trailing,
+        look,
+    );
+    if never && spec.group != ApprovalRuleRowGroup::Block {
+        row_el = row_el.opacity(0.55);
+    }
+    row_el
+}
+
+fn section_with<H: SettingsHost + 'static>(host: &H, show_locked_note: bool, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let rows = host.approval_rules_rows();
     let error = host.approval_rules_error();
@@ -466,6 +569,7 @@ pub fn section<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let mode = crate::approvals::mode(host);
     let never = mode == ApprovalMode::Never;
     let computer = computer_noun(host);
+    let ui = &host.settings_ui().approval_rules;
 
     let mut root = col().key("approval-rules-section").w_full();
 
@@ -562,59 +666,185 @@ pub fn section<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                     look,
                 ));
             } else {
-                for spec in &GROUPS {
-                    let items: Vec<&ApprovalRuleRow> = rows.iter().filter(|r| r.group == spec.group).collect();
-                    let decision = spec.decision;
-                    let mut add_btn = Button::<H>::new(format!("{}-add", spec.key), "Add rule")
-                        .variant(Variant::Transparent)
-                        .size(Size::Small)
-                        .disabled(busy)
-                        .on_press(move |s: &mut H, _tx: &mut Tx| {
-                            s.settings_ui_mut().approval_rules.open_add(decision);
-                            s.approval_rules_open_add(decision);
-                        })
-                        .build(p, t)
-                        .label(format!("Add a rule to {}", spec.title));
-                    if busy {
-                        add_btn = add_btn.disabled(true);
+                let grouped: Vec<(&GroupSpec, Vec<&ApprovalRuleRow>)> =
+                    GROUPS.iter().map(|spec| (spec, rows.iter().filter(|r| r.group == spec.group).collect())).collect();
+                let render_rule = |item: &ApprovalRuleRow| {
+                    let key = approval_rule_row_key(&item.row_ref);
+                    let dimmed = never
+                        && item.group != ApprovalRuleRowGroup::Block
+                        && item.group != ApprovalRuleRowGroup::Mac
+                        && item.hand_off != Some(true);
+                    rule_row(host, item, dimmed, pending == Some(key.as_str()), busy, look)
+                };
+                if never {
+                    // Never ask: Blocked stays expanded; Allow/Ask fold as inert disclosures (#1134).
+                    if let Some((block_spec, block_items)) =
+                        grouped.iter().find(|(s, _)| s.group == ApprovalRuleRowGroup::Block)
+                    {
+                        let add_btn = add_rule_button::<H>(
+                            format!("{}-add", block_spec.key),
+                            block_spec.decision,
+                            format!("Add a rule to {}", block_spec.title),
+                            busy,
+                            look,
+                        );
+                        let block_rows: Vec<El> = if block_items.is_empty() {
+                            vec![
+                                col()
+                                    .key(format!("{}-empty", block_spec.key))
+                                    .w_full()
+                                    .px(aiden_theme::generated::SETTINGS.row_inset)
+                                    .py(12.0)
+                                    .min_h(64.0)
+                                    .child(
+                                        text(block_spec.empty).font(t.small).color(p.text2).mt(2.0).max_w(544.0).wrap(),
+                                    ),
+                            ]
+                        } else {
+                            block_items.iter().copied().map(&render_rule).collect()
+                        };
+                        root = root.child(field_set_with(
+                            block_spec.key,
+                            block_spec.title,
+                            FieldSetHead { hint: None, action: Some(add_btn) },
+                            None,
+                            block_rows,
+                            Chrome::Settings,
+                            p,
+                            t,
+                        ));
                     }
-                    let group_rows: Vec<El> = if items.is_empty() {
-                        let mut empty_row = col()
-                            .key(format!("{}-empty", spec.key))
+                    for (spec, items) in grouped.iter().filter(|(s, _)| s.group != ApprovalRuleRowGroup::Block) {
+                        let summary = if items.is_empty() {
+                            "No rules yet · Not applied in Never ask".to_owned()
+                        } else {
+                            let noun = if items.len() == 1 { "rule" } else { "rules" };
+                            format!("{} {noun} · Not applied in Never ask", items.len())
+                        };
+                        let is_allow = spec.group == ApprovalRuleRowGroup::Allow;
+                        let open = if is_allow {
+                            ui.inert_allow_fold.is_open(false, false)
+                        } else {
+                            ui.inert_ask_fold.is_open(false, false)
+                        };
+                        let add_btn = add_rule_button::<H>(
+                            format!("{}-add", spec.key),
+                            spec.decision,
+                            format!("Add a rule to {}", spec.title),
+                            busy,
+                            look,
+                        );
+                        let body = if items.is_empty() {
+                            col()
+                                .key(format!("{}-empty", spec.key))
+                                .w_full()
+                                .px(aiden_theme::generated::SETTINGS.row_inset)
+                                .py(12.0)
+                                .min_h(64.0)
+                                .opacity(0.55)
+                                .child(text(spec.empty).font(t.small).color(p.text2).mt(2.0).max_w(544.0).wrap())
+                        } else {
+                            col().w_full().children(items.iter().copied().map(&render_rule))
+                        };
+                        root = root.child(settings_disclosure_with(
+                            spec.key,
+                            spec.title,
+                            Some(&summary),
+                            None,
+                            SettingsDisclosureExtras { action: Some(add_btn), ..Default::default() },
+                            open,
+                            body,
+                            move |s: &mut H| {
+                                let rules_ui = &mut s.settings_ui_mut().approval_rules;
+                                if is_allow {
+                                    rules_ui.inert_allow_fold.toggle(false, false);
+                                } else {
+                                    rules_ui.inert_ask_fold.toggle(false, false);
+                                }
+                            },
+                            Chrome::Settings,
+                            p,
+                            t,
+                        ));
+                    }
+                } else {
+                    let populated: Vec<_> = grouped.iter().filter(|(_, items)| !items.is_empty()).collect();
+                    let empty: Vec<_> = grouped.iter().filter(|(_, items)| items.is_empty()).collect();
+                    if populated.is_empty() {
+                        // Zero standing rules: collapse to one Rules fold with Add rule in header (#1134).
+                        let open = ui.empty_rules_fold.is_open(false, false);
+                        let header_add = add_rule_button::<H>(
+                            "approval-rules-header-add".to_owned(),
+                            ApprovalRuleDecision::Ask,
+                            "Add rule".to_owned(),
+                            busy,
+                            look,
+                        );
+                        let body = col()
                             .w_full()
-                            // `<Field description={empty} />`: a settings row (py 12, min-h 64)
-                            // whose description sits 2 below an absent label, max 34 rem.
-                            .px(aiden_theme::generated::SETTINGS.row_inset)
-                            .py(12.0)
-                            .min_h(64.0)
-                            .child(text(spec.empty).font(t.small).color(p.text2).mt(2.0).max_w(544.0).wrap());
-                        if never && spec.group != ApprovalRuleRowGroup::Block {
-                            empty_row = empty_row.opacity(0.55);
-                        }
-                        vec![empty_row]
+                            .children(empty.iter().map(|(spec, _)| empty_group_field::<H>(spec, false, busy, look)));
+                        root = root.child(settings_disclosure_with(
+                            "approval-rules-empty-fold",
+                            "Rules",
+                            Some("No standing rules yet · Add allow, ask, or block rules"),
+                            None,
+                            SettingsDisclosureExtras { action: Some(header_add), ..Default::default() },
+                            open,
+                            body,
+                            |s: &mut H| {
+                                s.settings_ui_mut().approval_rules.empty_rules_fold.toggle(false, false);
+                            },
+                            Chrome::Settings,
+                            p,
+                            t,
+                        ));
                     } else {
-                        items
-                            .into_iter()
-                            .map(|item| {
-                                let key = approval_rule_row_key(&item.row_ref);
-                                let dimmed = never
-                                    && item.group != ApprovalRuleRowGroup::Block
-                                    && item.group != ApprovalRuleRowGroup::Mac
-                                    && item.hand_off != Some(true);
-                                rule_row(host, item, dimmed, pending == Some(key.as_str()), busy, look)
-                            })
-                            .collect()
-                    };
-                    root = root.child(field_set_with(
-                        spec.key,
-                        spec.title,
-                        FieldSetHead { hint: None, action: Some(add_btn) },
-                        None,
-                        group_rows,
-                        Chrome::Settings,
-                        p,
-                        t,
-                    ));
+                        for (spec, items) in populated {
+                            let add_btn = add_rule_button::<H>(
+                                format!("{}-add", spec.key),
+                                spec.decision,
+                                format!("Add a rule to {}", spec.title),
+                                busy,
+                                look,
+                            );
+                            let group_rows: Vec<El> = items.iter().copied().map(&render_rule).collect();
+                            root = root.child(field_set_with(
+                                spec.key,
+                                spec.title,
+                                FieldSetHead { hint: None, action: Some(add_btn) },
+                                None,
+                                group_rows,
+                                Chrome::Settings,
+                                p,
+                                t,
+                            ));
+                        }
+                        if !empty.is_empty() {
+                            let summary = format!(
+                                "{} · No rules yet",
+                                empty.iter().map(|(s, _)| s.title).collect::<Vec<_>>().join(", ")
+                            );
+                            let open = ui.other_groups_fold.is_open(false, false);
+                            let body = col().w_full().children(
+                                empty.iter().map(|(spec, _)| empty_group_field::<H>(spec, false, busy, look)),
+                            );
+                            root = root.child(settings_disclosure_with(
+                                "approval-rules-other-groups-fold",
+                                "Other rule groups",
+                                Some(&summary),
+                                None,
+                                SettingsDisclosureExtras::default(),
+                                open,
+                                body,
+                                |s: &mut H| {
+                                    s.settings_ui_mut().approval_rules.other_groups_fold.toggle(false, false);
+                                },
+                                Chrome::Settings,
+                                p,
+                                t,
+                            ));
+                        }
+                    }
                 }
             }
 
@@ -674,46 +904,46 @@ pub fn section<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         }
     }
 
-    // "Also decides what runs"
-    let trust_rows: Vec<El> = TRUST_LINKS
-        .iter()
-        .map(|link| {
-            let target = link.section;
-            let open_btn = Button::<H>::new(format!("{}-btn", link.key), "Open")
-                .variant(Variant::Transparent)
-                .size(Size::Small)
-                .aria_label(format!("Open {}", link.label))
-                .trailing_icon(&aiden_icons::lucide::CHEVRON_RIGHT)
-                .on_press(move |s: &mut H, tx: &mut Tx| s.approval_rules_open_section(target, tx))
-                .build(p, t);
-            crate::widgets::field(link.key, link.label, Some(link.description), open_btn, FieldLayout::Split, look)
-        })
-        .collect();
-    root = root.child(crate::widgets::settings_group(
+    // "Also decides what runs" folded behind a disclosure (#1134, #1140).
+    let show_bots = host.settings_capabilities().bots != Some(false);
+    let active_trust_links: Vec<&TrustLink> =
+        TRUST_LINKS.iter().filter(|l| l.section != SettingsSection::Bots || show_bots).collect();
+    let trust_labels: Vec<&str> = active_trust_links.iter().map(|l| l.label).collect();
+    let trust_summary = if trust_labels.len() > 1 {
+        let last = trust_labels[trust_labels.len() - 1];
+        format!("{}, and {last}", trust_labels[..trust_labels.len() - 1].join(", "))
+    } else {
+        trust_labels.first().copied().unwrap_or("").to_owned()
+    };
+    let trust_open = ui.trust_links_fold.is_open(false, false);
+    let trust_body = col().w_full().children(active_trust_links.into_iter().map(|link| {
+        let target = link.section;
+        let open_btn = Button::<H>::new(format!("{}-btn", link.key), "Open")
+            .variant(Variant::Transparent)
+            .size(Size::Small)
+            .aria_label(format!("Open {}", link.label))
+            .trailing_icon(&aiden_icons::lucide::CHEVRON_RIGHT)
+            .on_press(move |s: &mut H, tx: &mut Tx| s.approval_rules_open_section(target, tx))
+            .build(p, t);
+        crate::widgets::field(link.key, link.label, Some(link.description), open_btn, FieldLayout::Split, look)
+    }));
+    root = root.child(settings_disclosure_with(
         "approval-rules-trust-links",
         "Also decides what runs",
+        Some(&trust_summary),
         None,
-        trust_rows,
-        look,
+        SettingsDisclosureExtras::default(),
+        trust_open,
+        trust_body,
+        |s: &mut H| {
+            s.settings_ui_mut().approval_rules.trust_links_fold.toggle(false, false);
+        },
+        Chrome::Settings,
+        p,
+        t,
     ));
 
-    // Security lock note (always shown).
-    root.child(
-        row()
-            .key(RULES_SECURITY_NOTE_KEY)
-            .role("note")
-            .items_start()
-            .gap(12.0)
-            .radius(RADII.card)
-            .fill(p.well)
-            .px(16.0)
-            .py(16.0)
-            .mb(28.0)
-            .child(icon(&aiden_icons::lucide::LOCK, 16.0).color(p.text2).mt(2.0))
-            .child(
-                text(crate::approvals::copy::SECURITY_NOTE).font(t.small).color(p.text2).wrap().min_w(0.0).grow(1.0),
-            ),
-    )
+    if show_locked_note { root.child(approval_locked_callout(look)) } else { root }
 }
 
 fn search_access<H: SettingsHost>(host: &mut H) -> &mut TextEdit {

@@ -26,6 +26,7 @@ use crate::http::is_safe_id;
 use aiden_remote_host::chats::{
     RunTimes, SummarySignals, revision_matches, safe_summary_metadata, safe_summary_rows, summarize_safe_rows,
 };
+pub mod conditional;
 pub use aiden_remote_host::chats::{
     bounded_scalar_prefix, chat_revision, iso_time, project_chat, project_chat_with, project_message,
     project_messages_window, project_messages_window_with,
@@ -318,6 +319,9 @@ pub struct TurnStart {
     /// The device cannot show question prompts (`questionPromptsUnavailable`): the chat keeps
     /// `ask_user_question` declared and the turn refuses its call (`chatTurnToolRefusal`).
     pub question_prompts_unavailable: bool,
+    /// The turn has no surface of its own to answer an approval card (`approvalsUnavailable`: an
+    /// outside MCP app's turn), so memory stays recall-only.
+    pub approvals_unavailable: bool,
     /// The Mac's Appearance inline-visuals preference the turn starts with (`inlineVisuals`), or
     /// `None` when the setting could not be read (the turn gets the default).
     pub inline_visuals: Option<String>,
@@ -610,6 +614,14 @@ pub type InlineVisualsLookup = Arc<dyn Fn() -> BoxFut<'static, Option<String>> +
 
 /// A per-device or per-workspace lookups the analytics decision needs.
 pub type AsyncFlagLookup = Arc<dyn Fn(&str) -> BoxFut<'static, bool> + Send + Sync>;
+
+/// A lookup's answer; an unwired lookup answers no.
+async fn flag(lookup: Option<&AsyncFlagLookup>, id: &str) -> bool {
+    match lookup {
+        Some(lookup) => lookup(id).await,
+        None => false,
+    }
+}
 
 /// Where a person's message came from, as `chat_message_sent` names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2250,10 +2262,7 @@ impl ChatService {
                 // Older phones refuse unknown detail keys, so only a device that negotiated
                 // Continue in a new chat hears why and whether it can.
                 let mut error = ServiceError::new(ErrorCode::WorkspaceUnavailable, refusal.message, 409);
-                let device_supports_continue = match &self.continue_in_new_chat {
-                    Some(lookup) => lookup(device_id).await,
-                    None => false,
-                };
+                let device_supports_continue = flag(self.continue_in_new_chat.as_ref(), device_id).await;
                 if device_supports_continue {
                     let messages = chat.get("messages").and_then(Value::as_array).cloned().unwrap_or_default();
                     let can_continue = self.supports_continue_in_new_chat()
@@ -2297,18 +2306,10 @@ impl ChatService {
             };
             // A lead chat's started chat asks on the desktop card, which always reads questions.
             let is_lead_chat = chat_audience_lead(device_id).is_some();
-            let question_prompts_unavailable = !(is_lead_chat
-                || match self.question_prompts.clone() {
-                    Some(lookup) => lookup(device_id).await,
-                    None => false,
-                });
-            let mut exclude_tool_names = BTreeSet::new();
-            if !is_lead_chat
-                && let Some(lookup) = self.device_is_outside_app.clone()
-                && lookup(device_id).await
-            {
-                exclude_tool_names.insert("child_chats".to_owned());
-            }
+            let question_prompts_unavailable = !(is_lead_chat || flag(self.question_prompts.as_ref(), device_id).await);
+            // An outside MCP app has nobody to answer a card and is never offered `child_chats`.
+            let approvals_unavailable = !is_lead_chat && flag(self.device_is_outside_app.as_ref(), device_id).await;
+            let exclude_tool_names = approvals_unavailable.then(|| "child_chats".to_owned()).into_iter().collect();
             let created_at = self.now();
             let mut message = aiden_json::json!({
                 "id": message_id.as_str(),
@@ -2402,6 +2403,7 @@ impl ChatService {
                 attachments,
                 skill: prepared_skill,
                 question_prompts_unavailable,
+                approvals_unavailable,
                 inline_visuals,
                 lead_chat_turn: is_lead_chat,
                 exclude_tool_names,
@@ -3163,10 +3165,7 @@ impl ChatService {
                     404,
                 ));
             }
-            let allowed = match &self.continue_in_new_chat {
-                Some(lookup) => lookup(device_id).await,
-                None => false,
-            };
+            let allowed = flag(self.continue_in_new_chat.as_ref(), device_id).await;
             if !allowed {
                 return Err(HostError::service(
                     ErrorCode::CapabilityDenied,

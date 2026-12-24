@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use aiden_shared::js::trim as js_trim;
+use aiden_shared::redaction::redact_credential_text;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
@@ -83,27 +84,22 @@ pub struct BotNotificationFeedDeps {
     pub now: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
-/// `redactRemoteText` (`main/services/aiden-remote-bot-session.ts`): local paths and key-shaped tokens
+/// `redactRemoteText` (`main/services/aiden-remote-bot-session.ts`): local paths and credentials
 /// never reach a phone, and the text is cut by code point.
 pub fn redact_remote_text(text: &str, max_chars: usize) -> String {
-    static PATTERNS: OnceLock<[(Regex, &'static str); 3]> = OnceLock::new();
+    static PATTERNS: OnceLock<[Regex; 2]> = OnceLock::new();
     let patterns = PATTERNS.get_or_init(|| {
         [
-            (
-                js_regex(
-                    r#"(?:file://)?(?:~|/(?:Users|home|private|var|tmp|Volumes|Library|opt))(?:/[^\s'"`)\]]*)+"#,
-                    false,
-                ),
-                "[path]",
-            ),
-            (js_regex(r#"\b[A-Za-z]:\\[^\s'"`)\]]+"#, false), "[path]"),
-            (js_regex(r"\b(?:sk|pk|rk|xox[abpr]|gh[pousr]|AIza)[-_A-Za-z0-9]{12,}", false), "[redacted]"),
+            r#"(?:file://)?(?:~|/(?:Users|home|private|var|tmp|Volumes|Library|opt))(?:/[^\s'"`)\]]*)+"#,
+            r#"\b[A-Za-z]:\\[^\s'"`)\]]+"#,
         ]
+        .map(|pattern| js_regex(pattern, false))
     });
-    let mut redacted = text.to_owned();
-    for (pattern, label) in patterns {
-        redacted = pattern.replace_all(&redacted, *label).into_owned();
+    let mut without_paths = text.to_owned();
+    for pattern in patterns {
+        without_paths = pattern.replace_all(&without_paths, "[path]").into_owned();
     }
+    let redacted = redact_credential_text(&without_paths, "[redacted]");
     let cut: String = js_trim(&redacted).chars().take(max_chars).collect();
     js_trim(&cut).to_owned()
 }

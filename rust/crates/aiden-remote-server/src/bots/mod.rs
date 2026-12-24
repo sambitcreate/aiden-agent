@@ -215,12 +215,14 @@ pub trait RemoteBotSessionHost: Send + Sync {
     /// `session(botId, options)`.
     fn session<'a>(&'a self, bot_id: &'a str, audience: BotSessionAudience) -> BoxFut<'a, HostResult<Value>>;
     /// `openEvents(deviceId, botId, response, admit, options)`: the session's event cursor.
-    /// `admit` crosses the revocation fence and must be called at registration.
+    /// `last_event_id` is the reconnecting client's `<epoch>:<seq>`; anything that cannot be resumed
+    /// starts with a snapshot. `admit` crosses the revocation fence and must be called at registration.
     fn open_events<'a>(
         &'a self,
         device_id: &'a str,
         bot_id: &'a str,
         audience: BotSessionAudience,
+        last_event_id: Option<&'a str>,
         admit: &'a (dyn Fn() -> HostResult<()> + Send + Sync),
     ) -> BoxFut<'a, HostResult<Box<dyn SseCursor>>>;
     /// `send(deviceId, botId, key, body, { handoffs })`.

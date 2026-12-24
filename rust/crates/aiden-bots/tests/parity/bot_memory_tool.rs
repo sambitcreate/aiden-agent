@@ -251,6 +251,7 @@ fn recall_defers_to_base_ingress_except_for_unknown_inputs_and_bot_message_prefi
         assert_eq!(with_bot_memory_ingress(Arc::new(|_, _| true))("bot_recall", &request_ids), false);
         assert_eq!(bot_memory_allowed(&request_ids), false);
     }
+    assert_eq!(bot_memory_allowed(&[None, Some("tg:1")]), false, "a retired-channel input");
     assert_eq!(bot_memory_allowed(&[None]), true, "one unnamed person input is known provenance");
     assert_eq!(with_bot_memory_ingress(Arc::new(bot_ingress_allows_tool))("bot_recall", &[Some("intro:hello")]), false);
 }

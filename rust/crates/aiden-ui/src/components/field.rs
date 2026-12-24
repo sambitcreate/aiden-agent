@@ -207,10 +207,16 @@ impl<S: 'static> ListSearch<'_, S> {
     /// Builds: `min-h 32 radius control fill input px 10 py 4 gap 8`, Search 16 tertiary, width 192
     /// or full; focus-within → control fill; clear button returns focus to the input.
     pub fn build(self, p: &Pal, t: &Type) -> El {
+        self.build_with_listbox(None, p, t)
+    }
+
+    /// Like [`Self::build`], attaching `aria-controls` and `aria-activedescendant` to the search
+    /// input when an associated listbox is active (`UI-09`, #1138).
+    pub fn build_with_listbox(self, listbox: Option<(&str, Option<&str>)>, p: &Pal, t: &Type) -> El {
         let input_key = self.input_key();
         let clear_key = self.clear_key();
         let fill = if self.focus.focused { p.control } else { p.input };
-        let field = self
+        let mut field = self
             .focus
             .attach(text_input(self.edit, t.regular))
             .key(input_key.clone())
@@ -223,6 +229,12 @@ impl<S: 'static> ListSearch<'_, S> {
             .grow(1.0)
             .min_w(MIN_FIELD_W)
             .on_edit(self.access);
+        if let Some((listbox_key, active_option)) = listbox {
+            field = field.auto_complete(rune::AutoComplete::List).controls(listbox_key.to_owned());
+            if let Some(active) = active_option {
+                field = field.active_descendant(active.to_owned());
+            }
+        }
         let mut shell = row()
             .key(self.key.to_owned())
             .items_center()

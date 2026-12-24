@@ -21,6 +21,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::diagnostic_contract::{self as contract, sanitize_diagnostic_text};
 use crate::diagnostic_journal::JournalError;
+#[cfg(unix)]
+use crate::diagnostic_support::NO_FOLLOW;
 
 /// `MAX_SUBAGENT_RUNTIME_LOG_BYTES` (2 MiB).
 pub const MAX_SUBAGENT_RUNTIME_LOG_BYTES: u64 = 2 * 1024 * 1024;
@@ -73,19 +75,6 @@ pub const PROVIDER_FAILURE_CATEGORIES: [&str; 11] = [
     "server",
     "unknown",
 ];
-
-#[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
-const O_NOFOLLOW_FLAG: i32 = 0x0100;
-#[cfg(target_os = "linux")]
-const O_NOFOLLOW_FLAG: i32 = 0o400_000;
-#[cfg(not(any(
-    target_os = "macos",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "linux"
-)))]
-const O_NOFOLLOW_FLAG: i32 = 0;
 
 /// One structured subagent runtime diagnostic item (`SubagentProcessDiagnostic`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -580,7 +569,7 @@ fn open_nofollow_rw_create(path: &Path) -> std::io::Result<std::fs::File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600).custom_flags(O_NOFOLLOW_FLAG);
+        opts.mode(0o600).custom_flags(NO_FOLLOW);
     }
     opts.open(path)
 }
@@ -591,7 +580,7 @@ fn open_nofollow_append_create(path: &Path) -> std::io::Result<std::fs::File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600).custom_flags(O_NOFOLLOW_FLAG);
+        opts.mode(0o600).custom_flags(NO_FOLLOW);
     }
     opts.open(path)
 }
@@ -602,7 +591,7 @@ fn open_nofollow_read(path: &Path) -> std::io::Result<std::fs::File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(O_NOFOLLOW_FLAG);
+        opts.custom_flags(NO_FOLLOW);
     }
     opts.open(path)
 }
@@ -1024,7 +1013,7 @@ fn copy_subagent_file(source: &Path, destination: &Path) -> Result<bool, Journal
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600).custom_flags(O_NOFOLLOW_FLAG);
+        opts.mode(0o600).custom_flags(NO_FOLLOW);
     }
     let mut dst = opts.open(destination)?;
     dst.write_all(&bytes)?;

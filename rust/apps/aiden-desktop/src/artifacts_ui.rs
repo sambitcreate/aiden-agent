@@ -39,6 +39,7 @@ use rune::{El, Tx, col};
 
 use crate::app::{App, UiSender};
 use crate::environment_ui::EnvironmentTab;
+use crate::remote_api::inbox_hints::{RemoteChange, RemoteChanges};
 
 /// The path each owner's native dialog answered, taken by the handler call it was shown for.
 type ChosenFiles = Arc<Mutex<HashMap<String, String>>>;
@@ -133,7 +134,7 @@ fn find_workspace_in_local(
     stores: &PortableConfigStores,
     workspace_id: &str,
 ) -> Option<(Option<PathBuf>, WorkspaceArtifactPermission)> {
-    let local = stores.local.load().ok()?;
+    let local = stores.local.load_shared().ok()?;
     let list = local.get("workspaces")?.as_array()?;
     for entry in list {
         if entry.get("id").and_then(AidenValue::as_str) == Some(workspace_id) {
@@ -152,6 +153,7 @@ pub struct DesktopArtifacts {
     pub runner: Arc<WorkspaceArtifactRunner>,
     pub handlers: Arc<WorkspaceArtifactHandlers>,
     pending_events: Arc<Mutex<Vec<WorkspaceArtifactsChangedEvent>>>,
+    remote_changes: RemoteChanges,
     rt: Arc<tokio::runtime::Runtime>,
     /// The native dialogs' answers for [`DesktopArtifactFiles`].
     chosen_files: ChosenFiles,
@@ -170,6 +172,7 @@ impl DesktopArtifacts {
         env_snapshot: &EnvSnapshot,
         clock: Arc<dyn Clock>,
         ui: UiSender,
+        remote_changes: &RemoteChanges,
     ) -> Self {
         let rt =
             Arc::new(tokio::runtime::Builder::new_current_thread().enable_all().build().expect("artifacts runtime"));
@@ -179,7 +182,9 @@ impl DesktopArtifacts {
         let pending_events: Arc<Mutex<Vec<WorkspaceArtifactsChangedEvent>>> = Arc::new(Mutex::new(Vec::new()));
         let notify_events = Arc::clone(&pending_events);
         let notify_ui = ui.clone();
+        let notify_remote = remote_changes.clone();
         let notify: Arc<dyn Fn(WorkspaceArtifactsChangedEvent) + Send + Sync> = Arc::new(move |ev| {
+            notify_remote.note(RemoteChange::Workspaces);
             notify_events.lock().unwrap_or_else(PoisonError::into_inner).push(ev);
             notify_ui.wake();
         });
@@ -247,7 +252,7 @@ impl DesktopArtifacts {
             }),
         }));
 
-        Self { store, runner, handlers, pending_events, rt, chosen_files }
+        Self { store, runner, handlers, pending_events, remote_changes: remote_changes.clone(), rt, chosen_files }
     }
 
     /// `export`'s checks before its save dialog: the page's title and suggested file name.
@@ -315,7 +320,9 @@ impl DesktopArtifacts {
         permission: WorkspaceArtifactPermission,
     ) -> Arc<dyn AgentTool> {
         let notify_events = Arc::clone(&self.pending_events);
+        let notify_remote = self.remote_changes.clone();
         let on_changed: Arc<dyn Fn(WorkspaceArtifactsChangedEvent) + Send + Sync> = Arc::new(move |ev| {
+            notify_remote.note(RemoteChange::Workspaces);
             notify_events.lock().unwrap_or_else(PoisonError::into_inner).push(ev);
         });
         let mut opts = WorkspaceArtifactToolOptions::new(

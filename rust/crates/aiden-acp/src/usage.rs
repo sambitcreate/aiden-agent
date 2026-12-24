@@ -13,6 +13,7 @@ pub fn empty_usage() -> Usage {
         cache_write: 0.0,
         cache_write_1h: None,
         reasoning: None,
+        image_output: None,
         total_tokens: 0.0,
         cost: UsageCost {
             input: 0.0,

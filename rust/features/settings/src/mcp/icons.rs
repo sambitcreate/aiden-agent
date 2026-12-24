@@ -124,6 +124,7 @@ pub const PLUGIN_ICON_SLUGS: &[(&str, &str)] = &[
 pub const PLUGIN_ICON_CATALOG_IDS: &[&str] = &[
     "composio",
     "imcp",
+    "umami",
     "linear",
     "atlassian-rovo",
     "canva",
@@ -155,6 +156,12 @@ pub const IMCP_ICON_PATH: &str = "M6,10h2v1.9h-2s0-1.9,0-1.9ZM12,10h2v1.9h-2s0-1
 /// Composio's primary brand mark path (`ComposioIcon`).
 pub const COMPOSIO_ICON_PATH: &str = "M48.1992 7.38531C48.1993 2.09223 53.6097 -1.44765 58.4546 0.57874L58.6851 0.679333L58.6902 0.68227L88.8308 14.6023C91.4759 15.7947 93.1338 18.4366 93.1346 21.3053V33.0975C93.1346 37.3994 89.4707 40.797 85.1902 40.4658L51.0547 37.918V61.8914L85.185 59.3435L85.585 59.323C89.6842 59.2231 93.1331 62.5334 93.109 66.6876V78.4797C93.109 81.3707 91.4075 83.9737 88.8105 85.1812L88.806 85.1827L58.691 99.0774L58.6917 99.0782C53.7808 101.351 48.1992 97.7714 48.1992 92.3759V81.1383C47.9779 81.2256 47.741 81.2834 47.4921 81.3015L30.8347 82.5007C29.4429 82.6007 28.2584 81.4977 28.2582 80.1023V67.7354C28.2583 67.256 28.4014 66.8063 28.6474 66.4277L14.9439 67.4513H14.9388C10.6701 67.7539 7.00001 64.3671 7 60.0823V39.7271C7.00031 35.4239 10.6671 32.0248 14.9491 32.3589H14.9483L28.3486 33.3589C28.2905 33.152 28.2583 32.9345 28.2582 32.7099V19.6826C28.2582 17.7807 29.9597 16.3299 31.8377 16.6304L47.6992 19.168C47.8735 19.1959 48.0404 19.2435 48.1992 19.3059V7.38531ZM85.4075 62.191H85.4023L51.0547 64.755V79.6601L90.2541 71.4669V66.6774L90.2496 66.435C90.1323 63.9438 87.9489 61.9928 85.4075 62.191ZM27.7075 36.1748C27.9471 36.5495 28.0863 36.9936 28.0864 37.4678V62.7813C28.0864 63.0748 28.0314 63.3559 27.9344 63.6169L48.1992 62.1044V37.7043L27.7075 36.1748ZM51.0547 35.0544L85.4023 37.6183L85.4075 37.6191L85.6511 37.6316C88.1632 37.6928 90.279 35.6595 90.279 33.0975V28.1405L51.0547 19.9411V35.0544Z";
 
+/// Umami's official logo mark path (`src/assets/logo.svg`, MIT; `UMAMI_ICON_PATH`).
+pub const UMAMI_ICON_PATH: &str = "M413 134.11H15.29a15 15 0 0 0-15 15v15.3C.12 168 0 171.52 0 175.11c0 118.19 95.81 214 214 214 116.4 0 211.1-92.94 213.93-208.67 0-.44.07-.88.07-1.33v-30a15 15 0 0 0-15-15Z";
+
+/// Full Umami SVG (circle + bowl path) drawn with `currentColor`.
+const UMAMI_ICON_SVG: &str = r#"<svg role="img" viewBox="0 0 428 389.11" fill="currentColor" xmlns="http://www.w3.org/2000/svg"><circle cx="214.15" cy="181" r="171" fill="none" stroke="currentColor" stroke-miterlimit="10" stroke-width="20"/><path d="M413 134.11H15.29a15 15 0 0 0-15 15v15.3C.12 168 0 171.52 0 175.11c0 118.19 95.81 214 214 214 116.4 0 211.1-92.94 213.93-208.67 0-.44.07-.88.07-1.33v-30a15 15 0 0 0-15-15Z"/></svg>"#;
+
 /// `pluginIconInitial(name)`: first letter or digit, uppercased; `"?"` when none exists.
 pub fn plugin_icon_initial(name: &str) -> String {
     for ch in name.trim().chars() {
@@ -183,6 +190,9 @@ pub fn preset_icon_mark(preset_id: &str, name: &str) -> PresetIconMark {
     if preset_id == "imcp" {
         return PresetIconMark::Svg { view_box: "1 -1 18 18", path: IMCP_ICON_PATH };
     }
+    if preset_id == "umami" {
+        return PresetIconMark::Svg { view_box: "0 0 428 389.11", path: UMAMI_ICON_PATH };
+    }
     if let Some((_, slug)) = PLUGIN_ICON_SLUGS.iter().find(|(id, _)| *id == preset_id)
         && let Some((_, path)) = SIMPLE_ICON_PATHS.iter().find(|(s, _)| s == slug)
     {
@@ -203,12 +213,16 @@ pub fn mcp_preset_icon(preset_id: &str, name: &str, size: f32, look: &Look) -> E
             let cache = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
             let icon_ref = cache.lock().ok().map(|mut map| {
                 *map.entry((view_box, path)).or_insert_with(|| {
-                    let svg: &'static str = Box::leak(
-                        format!(
-                            r#"<svg role="img" viewBox="{view_box}" xmlns="http://www.w3.org/2000/svg"><path fill="currentColor" d="{path}"/></svg>"#
+                    let svg: &'static str = if preset_id == "umami" {
+                        UMAMI_ICON_SVG
+                    } else {
+                        Box::leak(
+                            format!(
+                                r#"<svg role="img" viewBox="{view_box}" xmlns="http://www.w3.org/2000/svg"><path fill="currentColor" d="{path}"/></svg>"#
+                            )
+                            .into_boxed_str(),
                         )
-                        .into_boxed_str(),
-                    );
+                    };
                     Box::leak(Box::new(rune::Icon::svg("mcp-preset", svg)))
                 })
             });

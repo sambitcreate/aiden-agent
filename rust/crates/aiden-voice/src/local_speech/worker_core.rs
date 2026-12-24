@@ -5,16 +5,15 @@ use aiden_json::{Object, Value};
 
 use crate::local_speech::catalog::{SpeechModelFamily, SpeechModelSpec, speech_model};
 use crate::local_speech::engine::{EngineTranscribeRequest, EngineTranscribeResult, SpeechTask};
-use crate::local_speech::opus::OggOpusError;
 use crate::local_speech::protocol::{
-    LOCAL_SPEECH_PROTOCOL_VERSION, MAX_PCM_SAMPLES, ProtocolAudioPayload, is_local_speech_parent_message,
+    LOCAL_SPEECH_PROTOCOL_VERSION, ProtocolAudioPayload, is_local_speech_parent_message,
 };
 use crate::local_speech::transcribe_cpp::{StreamFeedText, StreamStartRequest};
 
 /// Worker engine error with structured failure code.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkerEngineError {
-    /// Failure code (`"model-missing"`, `"engine-unavailable"`, `"decode-failed"`, `"unsupported-audio"`, `"invalid-request"`).
+    /// Failure code (`"model-missing"`, `"engine-unavailable"`, `"decode-failed"`, `"invalid-request"`).
     pub code: String,
     /// User-facing message.
     pub message: String,
@@ -268,8 +267,6 @@ pub enum WorkerRequest {
 pub enum WorkerAudioPayload {
     /// 16 kHz mono signed 16-bit PCM.
     Pcm16(Vec<i16>),
-    /// Ogg/Opus bytes.
-    OggOpus(Vec<u8>),
 }
 
 /// Reply emitted by [`LocalSpeechMessageHandler`].
@@ -339,20 +336,16 @@ pub enum WorkerReply {
     },
 }
 
-/// Optional Ogg/Opus decoder hook.
-pub type OggOpusDecoder = Box<dyn FnMut(&[u8], usize) -> Result<Vec<f32>, OggOpusError> + Send>;
-
 /// Handles validated worker requests against an engine.
 pub struct LocalSpeechMessageHandler {
     engine: Box<dyn LocalSpeechWorkerEngine>,
-    decode_ogg_opus: Option<OggOpusDecoder>,
 }
 
 impl LocalSpeechMessageHandler {
-    /// Create a handler with an engine and optional Ogg/Opus decoder.
+    /// Create a handler with an engine.
     #[must_use]
-    pub fn new(engine: Box<dyn LocalSpeechWorkerEngine>, decode_ogg_opus: Option<OggOpusDecoder>) -> Self {
-        Self { engine, decode_ogg_opus }
+    pub fn new(engine: Box<dyn LocalSpeechWorkerEngine>) -> Self {
+        Self { engine }
     }
 
     /// Normalize PCM16 samples to `[-1.0, 1.0)`.
@@ -401,45 +394,6 @@ impl LocalSpeechMessageHandler {
             } => {
                 let samples = match audio {
                     WorkerAudioPayload::Pcm16(pcm) => Self::pcm16_to_f32(&pcm),
-                    WorkerAudioPayload::OggOpus(bytes) => {
-                        let Some(decoder) = &mut self.decode_ogg_opus else {
-                            return WorkerReply::Failure {
-                                version: LOCAL_SPEECH_PROTOCOL_VERSION,
-                                request_id,
-                                message: "Ogg/Opus voice notes are not supported by this worker.".to_string(),
-                                code: "unsupported-audio".to_string(),
-                            };
-                        };
-                        match decoder(&bytes, MAX_PCM_SAMPLES) {
-                            Ok(decoded) => {
-                                if decoded.len() > MAX_PCM_SAMPLES {
-                                    return WorkerReply::Failure {
-                                        version: LOCAL_SPEECH_PROTOCOL_VERSION,
-                                        request_id,
-                                        message: "This voice note is too long for on-device transcription.".to_string(),
-                                        code: "unsupported-audio".to_string(),
-                                    };
-                                }
-                                decoded
-                            }
-                            Err(OggOpusError::TooLong) => {
-                                return WorkerReply::Failure {
-                                    version: LOCAL_SPEECH_PROTOCOL_VERSION,
-                                    request_id,
-                                    message: "This voice note is too long for on-device transcription.".to_string(),
-                                    code: "unsupported-audio".to_string(),
-                                };
-                            }
-                            Err(err) => {
-                                return WorkerReply::Failure {
-                                    version: LOCAL_SPEECH_PROTOCOL_VERSION,
-                                    request_id,
-                                    message: err.to_string(),
-                                    code: "decode-failed".to_string(),
-                                };
-                            }
-                        }
-                    }
                 };
 
                 let task = if translate
@@ -569,7 +523,6 @@ pub fn reply_to_worker_frame(
             let spec = *speech_model(model_id)?;
             let payload = match audio? {
                 ProtocolAudioPayload::Pcm16(pcm) => WorkerAudioPayload::Pcm16(pcm),
-                ProtocolAudioPayload::OggOpus(bytes) => WorkerAudioPayload::OggOpus(bytes),
                 _ => return None,
             };
             let vocabulary = obj

@@ -332,6 +332,7 @@ pub fn application_menu_template(input: &MenuTemplateInput<'_>) -> Vec<MenuNode>
             shown_item("Compact", CommandId::ChatCompact),
             shown_item("Export", CommandId::ChatExport),
             shown_item("Copy Last Reply", CommandId::ChatCopyLatest),
+            shown_item("Copy Chat Link", CommandId::ChatCopyLink),
             shown_item("Chat Details", CommandId::ChatDetails),
             shown_item("Change Folder Access", CommandId::WorkspaceAccess),
             MenuNode::separator(),

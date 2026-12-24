@@ -110,6 +110,43 @@ pub struct NavIntent {
     route_opens: usize,
 }
 
+/// Handle to the running Rune main window, used by OS deep-link handlers to unhide/open/raise
+/// the window when an `aiden://` link arrives while hidden or closed on macOS.
+#[derive(Default)]
+pub(crate) struct MainWindowHandle {
+    handle: Option<rune::AppHandle<App>>,
+    open_requests: usize,
+}
+
+impl std::fmt::Debug for MainWindowHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MainWindowHandle")
+            .field("attached", &self.handle.is_some())
+            .field("open_requests", &self.open_requests)
+            .finish()
+    }
+}
+
+impl MainWindowHandle {
+    pub(crate) fn set(&mut self, handle: rune::AppHandle<App>) {
+        self.handle = Some(handle);
+    }
+
+    pub(crate) fn bring_forward(&mut self) {
+        if let Some(handle) = &self.handle {
+            handle.unhide_app();
+            handle.open();
+            handle.wake();
+            self.open_requests += 1;
+        }
+    }
+
+    #[must_use]
+    pub fn open_requests(&self) -> usize {
+        self.open_requests
+    }
+}
+
 /// Cohesive navigation coalescing, deferred side-effect, and workspace O(1) index state on [`App`].
 #[derive(Debug, Default)]
 pub struct NavigationState {
@@ -128,6 +165,16 @@ pub struct NavigationState {
     pub route_opens: usize,
     /// Count of settled deferred side-effect waves executed (observability for coalescing tests).
     pub side_effect_waves: usize,
+    /// Last `stores.local` `Arc` synced into `design_pane` (verified via `Weak::upgrade` + `Arc::ptr_eq`).
+    pub(crate) design_workspaces_local: Option<std::sync::Weak<aiden_json::Value>>,
+    /// Strict `aiden://chat/<id>` deep-link launch queue & dispatch coordinator.
+    pub deep_link: aiden_shell_core::app_navigation::DeepLinkCoordinator,
+    /// Open chat id for which [`crate::singleton::deep_link::MISSING_WORKSPACE_TOAST`] was already shown.
+    pub(crate) reported_missing_workspace_chat: Option<String>,
+    /// Main window handle for unhiding/opening on incoming OS `aiden://` links.
+    pub(crate) main_window: MainWindowHandle,
+    /// Raw cold-start `argv` deep-link candidate, consumed once if Rune also forwards it via `on_open_url`.
+    pub(crate) cold_start_link_dedup: Option<String>,
 }
 
 impl NavigationState {
@@ -279,6 +326,52 @@ impl App {
     #[must_use]
     pub fn is_managed_worktree_id(&self, workspace_id: &str) -> bool {
         self.navigation.is_managed_worktree(&self.workspaces, workspace_id)
+    }
+
+    /// Syncs `self.sidebar.workspaces` from `self.workspaces` only when entries differ.
+    pub(crate) fn sync_sidebar_workspaces(&mut self) {
+        let same = self.sidebar.workspaces.len() == self.workspaces.len()
+            && self.sidebar.workspaces.iter().zip(&self.workspaces).all(|(sw, w)| {
+                sw.id == w.id
+                    && sw.name == w.name
+                    && sw.folder_path == w.folder_path
+                    && sw.worktree_branch == w.worktree_branch
+                    && sw.no_workspace == w.no_workspace
+                    && sw.created_at == w.created_at as f64
+            });
+        if !same {
+            self.sidebar.workspaces = self
+                .workspaces
+                .iter()
+                .map(|w| aiden_shell_core::sidebar::SidebarWorkspace {
+                    id: w.id.clone(),
+                    name: w.name.clone(),
+                    folder_path: w.folder_path.clone(),
+                    worktree_branch: w.worktree_branch.clone(),
+                    no_workspace: w.no_workspace,
+                    created_at: w.created_at as f64,
+                    updated_at: w.created_at as f64,
+                })
+                .collect();
+        }
+    }
+
+    /// Whether `design_pane` already holds the exact same workspace list and `stores.local` `Arc`.
+    pub(crate) fn design_workspaces_unchanged(&self, local: Option<&std::sync::Arc<aiden_json::Value>>) -> bool {
+        let same_local = match (local, &self.navigation.design_workspaces_local) {
+            (Some(doc), Some(prev)) => prev.upgrade().is_some_and(|p| std::sync::Arc::ptr_eq(&p, doc)),
+            _ => false,
+        };
+        same_local
+            && self.design_pane.mode_store.workspaces.as_deref().is_some_and(|list| {
+                list.len() == self.workspaces.len()
+                    && list.iter().zip(&self.workspaces).all(|(d, w)| {
+                        d.id == w.id
+                            && d.name == w.name
+                            && d.folder_path == w.folder_path
+                            && d.no_workspace == w.no_workspace
+                    })
+            })
     }
 
     /// `chat-sidebar.tsx`: a draft opened from anywhere shows its workspace expanded, and the
@@ -462,8 +555,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
                     tx.wake_after(Duration::from_millis(rem));
                     return changed;
                 }
-                fire_deferred_side_effects(s, tx);
-                true
+                fire_deferred_side_effects(s, tx)
             }
             PendingChatSideEffects::Armed { chat_id, due_ms } => {
                 if s.open_chat_id() != Some(chat_id.as_str()) {
@@ -475,8 +567,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
                     tx.wake_after(Duration::from_millis(rem));
                     return changed;
                 }
-                fire_deferred_side_effects(s, tx);
-                true
+                fire_deferred_side_effects(s, tx)
             }
         }
 }
@@ -484,12 +575,58 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
 /// Executes the single coalesced wave of non-visual post-navigation side effects (Git status and
 /// branch probe, PR chip refresh); clearing `side_effects` to `Idle` also unblocks the
 /// read-marker flush and background diff/Git polls later in the same `app::poll` pass.
-fn fire_deferred_side_effects(s: &mut App, _tx: &mut Tx) {
+/// Returns `true` only when visible UI state actually changed.
+fn fire_deferred_side_effects(s: &mut App, _tx: &mut Tx) -> bool {
     s.navigation.side_effects = PendingChatSideEffects::Idle;
     s.navigation.wait_first_paint = false;
     s.navigation.side_effect_waves += 1;
+    let docked_before = s.shell.docked_right_panel;
+    let top_ws_before = s.top.workspace.clone();
+    let env_before = (
+        s.environment_ui.open_tabs.clone(),
+        s.environment_ui.active_tab,
+        s.environment_ui.review_subtab,
+        s.environment_ui.git_probe.is_repo,
+        s.environment_ui.git_probe.branch.clone(),
+    );
+    let pr_before = (
+        s.github_pr.links.clone(),
+        s.github_pr.current.clone(),
+        s.github_pr.remote_can_host,
+        s.github_pr.branch_can_open,
+        s.github_pr.chip_announcement.clone(),
+        s.github_pr.sidebar.clone(),
+    );
     s.sync_environment_ui();
     crate::github_pr::sync_sidebar_pull_requests(s);
+    let top_ws_changed = match (&top_ws_before, &s.top.workspace) {
+        (Some(a), Some(b)) => {
+            a.access != b.access
+                || a.git.as_ref().map(|g| (g.is_repo, g.branch.as_deref(), g.detached))
+                    != b.git.as_ref().map(|g| (g.is_repo, g.branch.as_deref(), g.detached))
+        }
+        (None, None) => false,
+        _ => true,
+    };
+    docked_before != s.shell.docked_right_panel
+        || top_ws_changed
+        || env_before
+            != (
+                s.environment_ui.open_tabs.clone(),
+                s.environment_ui.active_tab,
+                s.environment_ui.review_subtab,
+                s.environment_ui.git_probe.is_repo,
+                s.environment_ui.git_probe.branch.clone(),
+            )
+        || pr_before
+            != (
+                s.github_pr.links.clone(),
+                s.github_pr.current.clone(),
+                s.github_pr.remote_can_host,
+                s.github_pr.branch_can_open,
+                s.github_pr.chip_announcement.clone(),
+                s.github_pr.sidebar.clone(),
+            )
 }
 
 #[cfg(test)]

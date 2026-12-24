@@ -959,3 +959,69 @@ fn a_page_whose_entries_this_mac_cant_show_still_moves_load_older_past_them() {
     assert_eq!(skipped.older_cursor.as_deref(), Some("h3"), "the next page starts before the entries left out");
     assert!(skipped.has_older);
 }
+
+/// rust-only: #1160 start() subscribes without double-reading, auth 403 does not mark Bot gone, stream failures surface while empty, and non-snapshot events on empty view trigger a read
+#[test]
+fn auth_403_preserves_not_gone_and_stream_failure_and_empty_event_recover() {
+    // Cold start() issues only Subscribe (no eager Read); a Waiting reply followed by a stream
+    // snapshot loads the session with 0 HTTP Read requests (#1160).
+    let mut cold = RemoteBotSessionFollower::default();
+    let start_reqs = cold.start();
+    assert_eq!(
+        start_reqs,
+        vec![RemoteBotFollowerRequest::Subscribe],
+        "start() must not double-fetch with an eager Read"
+    );
+    let after_wait = cold.on_subscribed(Ok(("sub_cold".to_owned(), RemoteBotStream::Waiting)));
+    assert!(after_wait.is_empty(), "Waiting subscribe must wait for stream snapshot instead of issuing Read");
+    let after_snap = cold.on_event(&event(1, "snapshot", json!({ "session": session(json!({})) })));
+    assert!(after_snap.is_empty(), "stream snapshot populates the view without issuing a Read");
+    assert!(cold.view.is_some());
+
+    // 403 with code="authentication_required" sets failed (not gone).
+    let auth_err = RemoteCallError::new("authentication_required", "Pair this device again.").with_status(403);
+    let mut f = RemoteBotSessionFollower::default();
+    assert_eq!(f.start(), vec![RemoteBotFollowerRequest::Subscribe]);
+    let reqs = f.on_subscribed(Ok(("sub_auth".to_owned(), RemoteBotStream::Streaming)));
+    let read_id = reqs
+        .iter()
+        .find_map(|r| match r {
+            RemoteBotFollowerRequest::Read { request } => Some(*request),
+            _ => None,
+        })
+        .unwrap();
+    let _ = f.on_read(read_id, Err(auth_err));
+    assert!(!f.gone, "authentication_required 403 must not permanently mark Bot gone");
+    assert_eq!(f.failed.as_deref(), Some("Pair this device again."));
+
+    // Initial stream failure via on_subscribed_with_failure surfaces while view is empty,
+    // and an earlier on_stream(Streaming) is not clobbered by a late Waiting reply.
+    let mut f2 = RemoteBotSessionFollower::default();
+    let _ = f2.start();
+    f2.on_stream(RemoteBotStream::Streaming);
+    let _ = f2.on_subscribed_with_failure(Ok((
+        "sub_1".to_owned(),
+        RemoteBotStream::Waiting,
+        Some("Host offline".to_owned()),
+    )));
+    assert_eq!(f2.stream, RemoteBotStream::Streaming, "live stream state beats stale subscribe reply");
+    assert_eq!(f2.failed.as_deref(), Some("Host offline"));
+
+    // Non-snapshot event arriving while view is still empty triggers a fresh Read once no read is active.
+    let mut f3 = RemoteBotSessionFollower::default();
+    let _ = f3.start();
+    let reqs3 = f3.on_subscribed(Ok(("sub_3".to_owned(), RemoteBotStream::Streaming)));
+    let read3 = reqs3
+        .iter()
+        .find_map(|r| match r {
+            RemoteBotFollowerRequest::Read { request } => Some(*request),
+            _ => None,
+        })
+        .unwrap();
+    let _ = f3.on_read(read3, Err(RemoteCallError::new("network_error", "offline")));
+    let follow = f3.on_event(&event(2, "entry", json!({ "entry": message("m2", "Hi") })));
+    assert!(
+        follow.iter().any(|r| matches!(r, RemoteBotFollowerRequest::Read { .. })),
+        "non-snapshot event on empty view must trigger a fresh Read"
+    );
+}

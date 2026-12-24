@@ -444,6 +444,44 @@ async fn c2_suspend_during_a_live_stream_leaves_the_turn_placed_and_paused_with_
     host.shutdown().await.unwrap();
 }
 
+/// A provider whose request ends with its own error once the turn's signal aborts, all in one poll, so
+/// the harness cannot see the abort first.
+struct AbortsWithinOnePoll(AtomicBool);
+
+impl DurableModelProvider for AbortsWithinOnePoll {
+    fn generate(
+        &self,
+        _request: DurableModelRequest,
+        signal: BotSignal,
+    ) -> Pin<Box<dyn Future<Output = Result<AssistantMessage, String>> + Send>> {
+        self.0.store(true, Ordering::SeqCst);
+        Box::pin(async move {
+            while !signal.aborted() {
+                std::thread::yield_now();
+            }
+            Err("aborted".to_owned())
+        })
+    }
+}
+
+/// A close that lands while the provider's future runs still leaves the turn for the next open; it was
+/// settled as a model error, so a turn waiting for the person was lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_close_during_the_providers_last_poll_keeps_the_turn_interrupted() {
+    let profile = tempfile::tempdir().unwrap();
+    let models = Arc::new(AbortsWithinOnePoll(AtomicBool::new(false)));
+    let host = host_for(profile.path(), models.clone(), None, None, None, None);
+    let opened = host.open("bot-racing").await.unwrap();
+    opened.conversation.configure(faux_ref()).unwrap();
+    let sub = opened.conversation.submit(SubmitInput::input("go")).await.unwrap();
+    wait_for("the provider request", async || models.0.load(Ordering::SeqCst)).await;
+
+    assert_eq!(host.suspend("bot-racing", None).await.unwrap(), BotSuspendOutcome::Closed);
+    let insp = host.inspect("bot-racing").await.unwrap();
+    assert_eq!(insp.interrupted_submissions, vec![sub.record.id.to_string()]);
+    host.shutdown().await.unwrap();
+}
+
 /// ts: (c3) suspend of a Bot that is not open reports not_open
 #[tokio::test]
 async fn c3_suspend_of_a_bot_that_is_not_open_reports_not_open() {

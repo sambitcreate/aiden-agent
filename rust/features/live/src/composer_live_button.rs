@@ -360,13 +360,20 @@ pub fn composer_live_button<S: 'static>(
     };
     let accessible = label.clone();
     let needs_setup = state.needs_setup;
+    // React `composer.tsx:3958`: solid inverted fill tells voice apart from the accent Send it
+    // replaces (`bg-primary text-background hover:bg-primary/85 active:bg-primary/75`).
     let mut button = Button::new("composer-live-button", label)
         .variant(Variant::Filled)
         .size(Size::Small)
         .icon(&aiden_icons::lucide::AUDIO_LINES)
         .icon_only()
+        .tint(p.background)
         .on_press(on_press)
         .build(p, t)
+        .fill(p.text)
+        .hover_fill(p.text.alpha(p.text.a * 0.85))
+        .press_fill(p.text.alpha(p.text.a * 0.75))
+        .focus_fill(p.text.alpha(p.text.a * 0.85))
         .label(accessible.clone())
         .press_on_return()
         .help(accessible);

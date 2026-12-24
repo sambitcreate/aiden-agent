@@ -325,11 +325,16 @@ fn read_dump_no_follow(path: &Path, expected: u64) -> Result<Vec<u8>, JournalErr
     Ok(bytes)
 }
 
-/// `O_NOFOLLOW` (`<fcntl.h>`): 0x100 on macOS and the BSDs, 0o400000 on Linux.
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd"))]
-const NO_FOLLOW: i32 = 0x0100;
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd"))))]
-const NO_FOLLOW: i32 = 0o400_000;
+/// `O_NOFOLLOW` (`<fcntl.h>`): 0x100 on macOS and the BSDs. On Linux it depends on the architecture:
+/// 0o400000 on x86_64 but 0o100000 on arm64, where 0o400000 is `O_LARGEFILE` and refuses nothing.
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+pub(crate) const NO_FOLLOW: i32 = 0x0100;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) const NO_FOLLOW: i32 = 0o400_000;
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+pub(crate) const NO_FOLLOW: i32 = 0o100_000;
+#[cfg(all(target_os = "linux", not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
+compile_error!("check this Linux architecture's O_NOFOLLOW in <fcntl.h> and add it to NO_FOLLOW");
 
 /// `pruneExpiredDiagnosticCrashDumps`.
 pub fn prune_expired_diagnostic_crash_dumps(dumps_path: &Path) -> Result<(), JournalError> {
@@ -1008,5 +1013,19 @@ mod tests {
         for text in ["relative/Users/jane/", "a local record", "2026-08-27T12:00:00.000Z"] {
             assert!(!prohibited_text(text), "{text}");
         }
+    }
+
+    /// `NO_FOLLOW` is written out per architecture, so prove the value on the one running.
+    #[cfg(unix)]
+    #[test]
+    fn a_dump_is_read_directly_but_never_through_a_symlink() {
+        let dir = aiden_testkit::TempRoot::new();
+        let real = dir.path().join("real.dmp");
+        let link = dir.path().join("link.dmp");
+        std::fs::write(&real, "dump").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        assert_eq!(read_dump_no_follow(&real, 4).unwrap(), b"dump");
+        assert!(matches!(read_dump_no_follow(&link, 4), Err(JournalError::Io(_))));
     }
 }

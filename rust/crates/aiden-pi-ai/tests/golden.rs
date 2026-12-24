@@ -1,4 +1,4 @@
-//! Byte goldens recorded from pi-ai 1.6.0 by
+//! Byte goldens recorded from pi-ai 1.8.0 by
 //! `rust/tools/ts-fixtures/provider-protocol/pi-golden.mjs`: for each case the request URL,
 //! headers (minus the SDKs' `x-stainless-*` telemetry) and exact body bytes, then the event
 //! sequence pi emits for the recorded response chunks.
@@ -149,6 +149,9 @@ golden! {
     completions_reasoning => "completions-reasoning",
     completions_openrouter => "completions-openrouter",
     completions_deepseek => "completions-deepseek",
+    completions_openrouter_reasoning_details => "completions-openrouter-reasoning-details",
+    completions_reasoning_opaque => "completions-reasoning-opaque",
+    completions_openrouter_empty_stop => "completions-openrouter-empty-stop",
     completions_cut_off => "completions-cut-off",
     completions_http_400 => "completions-http-400",
     completions_http_500_text => "completions-http-500-text",
@@ -158,6 +161,7 @@ golden! {
     anthropic_budget_thinking => "anthropic-budget-thinking",
     anthropic_adaptive_managed => "anthropic-adaptive-managed",
     anthropic_oauth => "anthropic-oauth",
+    anthropic_tool_schema_dialect => "anthropic-tool-schema-dialect",
     anthropic_refusal => "anthropic-refusal",
     anthropic_cut_off => "anthropic-cut-off",
     anthropic_http_400 => "anthropic-http-400",

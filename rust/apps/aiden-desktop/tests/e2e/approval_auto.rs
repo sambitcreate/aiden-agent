@@ -120,8 +120,16 @@ fn launch(mode: &str, pages: &PageServer) -> AppHarness {
     web.insert("webSearch", web_search);
     app.state().services.stores.patch_settings(web).expect("Web Search is on");
     // Settings → Approvals' mode, saved the way the page saves it.
+    // `#1047` (`origin/main` `renderer/components/onboarding-flow.tsx:2022-2034`) sets
+    // `approvalMode: "auto"` on the starter workspace when finishing onboarding; clear that
+    // workspace override so it follows the global `mode` chosen below.
     let patch = aiden_json::json!({ "approvalMode": mode });
     app.h.update(|s, _| {
+        aiden_feature_composer::ComposerHost::change_workspace_approvals(
+            s,
+            aiden_feature_composer::ComposerApprovalsPatch { approval_mode: Some(None), permission: None },
+        )
+        .expect("follow global mode");
         s.services.settings.set(&patch).expect("the approval mode is saved");
     });
     app.pump();

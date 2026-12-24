@@ -498,6 +498,7 @@ fn hash_tools(h: &mut impl Hasher, tools: &TopBarTools) {
         tools.subagents_enabled,
     )
         .hash(h);
+    tools.devices_enabled.hash(h);
 }
 
 fn hash_editors(h: &mut impl Hasher, editors: &EditorAccess) {
@@ -558,6 +559,7 @@ pub fn top_bar_stamp<H: ShellHost>(host: &H, inset: Option<f32>, look: &Look) ->
     hash_f32(&mut h, ui.viewport.0);
     ui.docked_right_panel.hash(&mut h);
     std::mem::discriminant(&ui.window_chrome).hash(&mut h);
+    ui.has_window_menu_button().hash(&mut h);
     ui.window_full_screen.hash(&mut h);
     ui.top_bar_animate_tools.hash(&mut h);
     ui.menu_open(&OpenMenu::Title).hash(&mut h);

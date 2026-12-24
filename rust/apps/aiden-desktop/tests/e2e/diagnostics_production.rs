@@ -34,15 +34,7 @@ fn production_profile_retains_exports_and_deletes_only_bounded_local_diagnostics
     assert!(!journal(&target).contains("renderer-private-message"));
 
     let destination = app.root().join("production-diagnostics.json.gz");
-    app.click_button("Settings");
-    // v0.2's longer settings nav puts About below the fold: scroll the sidebar as a person would.
-    app.h.settle();
-    if app.button("About").is_some_and(|node| !app.hittable(&node)) {
-        app.h.wheel(aiden_feature_settings::shell::SIDEBAR_SCROLL_KEY, -400.0);
-        app.pump();
-        app.h.settle();
-    }
-    app.click_button("About");
+    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::About);
     app.wait_until("the Diagnostics group", |a| {
         a.role("button", "Export…").is_some() && a.role("button", "Delete…").is_some()
     });

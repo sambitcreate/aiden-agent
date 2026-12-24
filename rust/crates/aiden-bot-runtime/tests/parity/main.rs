@@ -27,6 +27,7 @@ mod bot_approval_judge;
 mod bot_approval_tallies;
 mod bot_approvals;
 mod bot_attention;
+mod bot_bridge_turns;
 mod bot_browser_handoff;
 mod bot_browser_tools;
 mod bot_claim_check;
@@ -42,7 +43,6 @@ mod bot_handoff_notifications;
 mod bot_handoff_open;
 mod bot_handoff_tool;
 mod bot_handoffs;
-mod bot_inbox_writer;
 mod bot_memory_compaction;
 mod bot_messages_real_courier;
 mod bot_open_work_host_origin;
@@ -53,6 +53,9 @@ mod bot_plan_tools;
 mod bot_question_tool;
 mod bot_questions;
 mod bot_reply_silence;
+mod images {
+    mod requests;
+}
 mod bot_routine_models_runtime;
 mod bot_routine_proposals_tool;
 mod bot_run_access;

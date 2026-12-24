@@ -18,6 +18,9 @@ mod mcp_apps;
 #[path = "serve_hosts/inbox_host.rs"]
 mod inbox_host;
 
+#[path = "serve_hosts/inbox_hints.rs"]
+mod inbox_hints;
+
 #[path = "serve_hosts/workspace_folder_missing.rs"]
 mod workspace_folder_missing;
 

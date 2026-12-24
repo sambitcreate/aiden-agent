@@ -421,6 +421,7 @@ async fn nested_operation_usage_is_counted_once_on_the_parent_tool_result() {
                             cache_write: 1.0,
                             cache_write_1h: None,
                             reasoning: Some(1.0),
+                            image_output: None,
                             total_tokens: 10.0,
                             cost: UsageCost {
                                 input: 0.01,

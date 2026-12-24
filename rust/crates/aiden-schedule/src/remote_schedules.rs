@@ -17,11 +17,25 @@ use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use tokio::sync::Mutex;
 
-use crate::trigger::validate_script_name;
+use crate::application::AppTestCodemodeInput;
+use crate::guard::{ScheduledTaskExecutionBoundary, assert_assistant_schedule_execution_boundary};
+use crate::settings::{parse_scheduled_daily_notification_limit, parse_scheduled_quiet_hours};
+use crate::trigger::{
+    ScheduledTaskCodemodePrecheck, ScheduledTaskCodemodeTestResult, ScheduledTaskTrigger, ScheduledTaskWatchSource,
+    format_scheduled_task_trigger_label, validate_script_name,
+};
 use crate::types::{
     ScheduledRun, ScheduledRunResult, ScheduledTask, ScheduledTaskInput, ScheduledTaskMode, ScheduledTaskPermission,
-    ScheduledTaskSettings,
+    ScheduledTaskQuietHours, ScheduledTaskSettings,
 };
+
+const TEST_CHECK_COOLDOWN_MS: i64 = 5_000;
+
+/// Opt-in query options for Remote scheduled-task endpoints (`?includeTriggers=1`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AidenRemoteScheduleQueryOptions {
+    pub include_triggers: bool,
+}
 
 const SCRIPT_CLAIM_TTL_MS: i64 = 10 * 60_000;
 const MAX_SCRIPT_CLAIMS: usize = 4_096;
@@ -51,6 +65,10 @@ pub struct RemoteScheduledSettingsView {
     pub default_mcp_enabled: bool,
     pub default_notify: bool,
     pub default_timezone: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_hours: Option<ScheduledTaskQuietHours>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_notification_limit: Option<u32>,
 }
 
 impl From<&ScheduledTaskSettings> for RemoteScheduledSettingsView {
@@ -62,6 +80,8 @@ impl From<&ScheduledTaskSettings> for RemoteScheduledSettingsView {
             default_mcp_enabled: value.default_mcp_enabled,
             default_notify: value.default_notify,
             default_timezone: value.default_timezone.clone(),
+            quiet_hours: value.quiet_hours.clone(),
+            daily_notification_limit: value.daily_notification_limit,
         }
     }
 }
@@ -121,6 +141,24 @@ pub struct AidenRemoteScheduledTaskProjection {
     pub last_result: Option<ScheduledRunResult>,
     pub created_at: String,
     pub updated_at: String,
+    /// Emitted only when the caller opts in with `includeTriggers: true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<ScheduledTaskTrigger>,
+    /// Emitted only when the caller opts in with `includeTriggers: true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_label: Option<String>,
+    /// Emitted only when the caller opts in with `includeTriggers: true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_at: Option<String>,
+    /// Emitted only when the caller opts in with `includeTriggers: true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+    /// Emitted only when the caller opts in with `includeTriggers: true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<String>,
+    /// Emitted only when the caller opts in with `includeTriggers: true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precheck: Option<ScheduledTaskCodemodePrecheck>,
 }
 
 /// Remote projection of a single completed run.
@@ -236,6 +274,12 @@ pub trait RemoteScheduleAppPort: Send + Sync {
         provider_id: Option<&str>,
         model_id: Option<&str>,
     ) -> Result<ResolvedRemoteModel, String>;
+    async fn test_codemode(&self, _input: AppTestCodemodeInput) -> Result<ScheduledTaskCodemodeTestResult, String> {
+        Err("This endpoint is unavailable.".to_owned())
+    }
+    fn supports_test_check(&self) -> bool {
+        false
+    }
 }
 
 /// Optional keep-awake host controller hooks.
@@ -266,6 +310,8 @@ pub struct AidenRemoteScheduleService {
     keep_awake: Option<RemoteKeepAwakeHost>,
     script_claims: Mutex<HashMap<String, ScriptClaim>>,
     idempotency: Mutex<HashMap<String, IdempotencyEntry>>,
+    active_test_checks: Mutex<HashSet<String>>,
+    last_test_check_at: Mutex<HashMap<String, i64>>,
 }
 
 impl AidenRemoteScheduleService {
@@ -284,6 +330,8 @@ impl AidenRemoteScheduleService {
             keep_awake,
             script_claims: Mutex::new(HashMap::new()),
             idempotency: Mutex::new(HashMap::new()),
+            active_test_checks: Mutex::new(HashSet::new()),
+            last_test_check_at: Mutex::new(HashMap::new()),
         }
     }
 
@@ -367,13 +415,30 @@ impl AidenRemoteScheduleService {
         Ok((claim.name.clone(), claim.selection.clone()))
     }
 
-    async fn project(&self, device_id: &str, task: &ScheduledTask) -> AidenRemoteScheduledTaskProjection {
+    async fn project(
+        &self,
+        device_id: &str,
+        task: &ScheduledTask,
+        include_triggers: bool,
+    ) -> AidenRemoteScheduledTaskProjection {
         let script_id = match &task.script {
             Some(script) => {
                 let sel = self.app.existing_script_selection(task);
                 Some(self.issue_script(device_id, task.workspace_id.as_deref(), script, Some(sel.selection)).await)
             }
             None => None,
+        };
+        let (trigger, trigger_label, run_at, expires_at, completed_at, precheck) = if include_triggers {
+            (
+                task.trigger.as_ref().map(project_trigger),
+                task.trigger.as_ref().map(format_scheduled_task_trigger_label),
+                task.run_at.and_then(iso_ms),
+                task.expires_at.and_then(iso_ms),
+                task.completed_at.and_then(iso_ms),
+                task.precheck.as_ref().map(project_precheck),
+            )
+        } else {
+            (None, None, None, None, None, None)
         };
         AidenRemoteScheduledTaskProjection {
             id: task.id.clone(),
@@ -397,12 +462,18 @@ impl AidenRemoteScheduleService {
             last_result: task.last_result,
             created_at: iso_ms(task.created_at).unwrap_or_default(),
             updated_at: iso_ms(task.updated_at).unwrap_or_default(),
+            trigger,
+            trigger_label,
+            run_at,
+            expires_at,
+            completed_at,
+            precheck,
         }
     }
 
-    async fn phone_task(&self, id: &str) -> Result<ScheduledTask, RemoteScheduleError> {
+    async fn resolve_task(&self, id: &str, include_triggers: bool) -> Result<ScheduledTask, RemoteScheduleError> {
         let task = self.app.get(id).await.map_err(map_app_error)?;
-        if task.trigger.is_some() {
+        if !include_triggers && (task.trigger.is_some() || task.run_at.is_some()) {
             return Err(RemoteScheduleError::new("not_found", "This scheduled task no longer exists.", 404));
         }
         Ok(task)
@@ -581,11 +652,19 @@ impl AidenRemoteScheduleService {
     }
 
     pub async fn list(&self, device_id: &str) -> Result<Vec<AidenRemoteScheduledTaskProjection>, RemoteScheduleError> {
+        self.list_with_options(device_id, AidenRemoteScheduleQueryOptions::default()).await
+    }
+
+    pub async fn list_with_options(
+        &self,
+        device_id: &str,
+        options: AidenRemoteScheduleQueryOptions,
+    ) -> Result<Vec<AidenRemoteScheduledTaskProjection>, RemoteScheduleError> {
         let tasks = self.app.list().await.map_err(map_app_error)?;
         let mut out = Vec::new();
         for task in tasks {
-            if task.trigger.is_none() {
-                out.push(self.project(device_id, &task).await);
+            if options.include_triggers || (task.trigger.is_none() && task.run_at.is_none()) {
+                out.push(self.project(device_id, &task, options.include_triggers).await);
             }
         }
         Ok(out)
@@ -596,9 +675,18 @@ impl AidenRemoteScheduleService {
         device_id: &str,
         task_id: &str,
     ) -> Result<AidenRemoteScheduledTaskProjection, RemoteScheduleError> {
+        self.get_with_options(device_id, task_id, AidenRemoteScheduleQueryOptions::default()).await
+    }
+
+    pub async fn get_with_options(
+        &self,
+        device_id: &str,
+        task_id: &str,
+        options: AidenRemoteScheduleQueryOptions,
+    ) -> Result<AidenRemoteScheduledTaskProjection, RemoteScheduleError> {
         let id = safe_task_id(task_id)?;
-        let task = self.phone_task(id).await?;
-        Ok(self.project(device_id, &task).await)
+        let task = self.resolve_task(id, options.include_triggers).await?;
+        Ok(self.project(device_id, &task, options.include_triggers).await)
     }
 
     pub async fn create(
@@ -615,7 +703,7 @@ impl AidenRemoteScheduleService {
             return Ok(proj);
         }
         let saved = self.app.save(input, None).await.map_err(map_app_error)?;
-        let proj = self.project(device_id, &saved).await;
+        let proj = self.project(device_id, &saved, false).await;
         if let Ok(val) = serde_json::to_value(&proj) {
             self.record_idempotency(scope_key, value, val).await;
         }
@@ -632,14 +720,23 @@ impl AidenRemoteScheduleService {
         let id = safe_task_id(task_id)?;
         let mut input = self.parse_mutation(device_id, value).await?;
         input.id = Some(id.to_owned());
-        self.phone_task(id).await?;
+        self.resolve_task(id, false).await?;
         let saved = self.app.save(input, Some(revision)).await.map_err(map_app_error)?;
-        Ok(self.project(device_id, &saved).await)
+        Ok(self.project(device_id, &saved, false).await)
     }
 
     pub async fn remove(&self, task_id: &str, revision: &str) -> Result<(), RemoteScheduleError> {
+        self.remove_with_options(task_id, revision, AidenRemoteScheduleQueryOptions::default()).await
+    }
+
+    pub async fn remove_with_options(
+        &self,
+        task_id: &str,
+        revision: &str,
+        options: AidenRemoteScheduleQueryOptions,
+    ) -> Result<(), RemoteScheduleError> {
         let id = safe_task_id(task_id)?;
-        self.phone_task(id).await?;
+        self.resolve_task(id, options.include_triggers).await?;
         self.app.remove(id, Some(revision)).await.map_err(map_app_error)
     }
 
@@ -650,17 +747,32 @@ impl AidenRemoteScheduleService {
         revision: &str,
         key: &str,
     ) -> Result<AidenRemoteScheduledTaskProjection, RemoteScheduleError> {
+        self.pause_with_options(device_id, task_id, revision, key, AidenRemoteScheduleQueryOptions::default()).await
+    }
+
+    pub async fn pause_with_options(
+        &self,
+        device_id: &str,
+        task_id: &str,
+        revision: &str,
+        key: &str,
+        options: AidenRemoteScheduleQueryOptions,
+    ) -> Result<AidenRemoteScheduledTaskProjection, RemoteScheduleError> {
         let id = safe_task_id(task_id)?;
-        self.phone_task(id).await?;
+        self.resolve_task(id, options.include_triggers).await?;
         let scope_key = format!("{device_id}:POST /scheduled-tasks/{id}/pause:{key}");
-        let fp = json!({ "revision": revision });
+        let fp = if options.include_triggers {
+            json!({ "revision": revision, "includeTriggers": true })
+        } else {
+            json!({ "revision": revision })
+        };
         if let Some(cached) = self.check_idempotency(&scope_key, key, &fp).await?
             && let Ok(proj) = serde_json::from_value(cached)
         {
             return Ok(proj);
         }
         let saved = self.app.pause(id, Some(revision)).await.map_err(map_app_error)?;
-        let proj = self.project(device_id, &saved).await;
+        let proj = self.project(device_id, &saved, options.include_triggers).await;
         if let Ok(val) = serde_json::to_value(&proj) {
             self.record_idempotency(scope_key, &fp, val).await;
         }
@@ -674,17 +786,32 @@ impl AidenRemoteScheduleService {
         revision: &str,
         key: &str,
     ) -> Result<AidenRemoteScheduledTaskProjection, RemoteScheduleError> {
+        self.resume_with_options(device_id, task_id, revision, key, AidenRemoteScheduleQueryOptions::default()).await
+    }
+
+    pub async fn resume_with_options(
+        &self,
+        device_id: &str,
+        task_id: &str,
+        revision: &str,
+        key: &str,
+        options: AidenRemoteScheduleQueryOptions,
+    ) -> Result<AidenRemoteScheduledTaskProjection, RemoteScheduleError> {
         let id = safe_task_id(task_id)?;
-        self.phone_task(id).await?;
+        self.resolve_task(id, options.include_triggers).await?;
         let scope_key = format!("{device_id}:POST /scheduled-tasks/{id}/resume:{key}");
-        let fp = json!({ "revision": revision });
+        let fp = if options.include_triggers {
+            json!({ "revision": revision, "includeTriggers": true })
+        } else {
+            json!({ "revision": revision })
+        };
         if let Some(cached) = self.check_idempotency(&scope_key, key, &fp).await?
             && let Ok(proj) = serde_json::from_value(cached)
         {
             return Ok(proj);
         }
         let saved = self.app.resume(id, Some(revision)).await.map_err(map_app_error)?;
-        let proj = self.project(device_id, &saved).await;
+        let proj = self.project(device_id, &saved, options.include_triggers).await;
         if let Ok(val) = serde_json::to_value(&proj) {
             self.record_idempotency(scope_key, &fp, val).await;
         }
@@ -698,10 +825,25 @@ impl AidenRemoteScheduleService {
         revision: &str,
         key: &str,
     ) -> Result<AidenRemoteRunAccepted, RemoteScheduleError> {
+        self.run_with_options(device_id, task_id, revision, key, AidenRemoteScheduleQueryOptions::default()).await
+    }
+
+    pub async fn run_with_options(
+        &self,
+        device_id: &str,
+        task_id: &str,
+        revision: &str,
+        key: &str,
+        options: AidenRemoteScheduleQueryOptions,
+    ) -> Result<AidenRemoteRunAccepted, RemoteScheduleError> {
         let id = safe_task_id(task_id)?;
-        self.phone_task(id).await?;
+        self.resolve_task(id, options.include_triggers).await?;
         let scope_key = format!("{device_id}:POST /scheduled-tasks/{id}/run:{key}");
-        let fp = json!({ "revision": revision });
+        let fp = if options.include_triggers {
+            json!({ "revision": revision, "includeTriggers": true })
+        } else {
+            json!({ "revision": revision })
+        };
         if let Some(cached) = self.check_idempotency(&scope_key, key, &fp).await?
             && let Ok(acc) = serde_json::from_value(cached)
         {
@@ -725,9 +867,124 @@ impl AidenRemoteScheduleService {
         Ok(accepted)
     }
 
-    pub async fn runs(&self, task_id: &str) -> Result<Vec<AidenRemoteRunProjection>, RemoteScheduleError> {
+    /// `POST /scheduled-tasks/{taskId}/test-check`: dry-run the task's codemode check, MCP filter,
+    /// or cron precheck with 5 s cooldown, single in-flight per task, and redacted output.
+    pub async fn test_check(
+        &self,
+        _device_id: &str,
+        task_id: &str,
+    ) -> Result<ScheduledTaskCodemodeTestResult, RemoteScheduleError> {
+        if !self.app.supports_test_check() {
+            return Err(RemoteScheduleError::new("not_found", "This endpoint is unavailable.", 404));
+        }
         let id = safe_task_id(task_id)?;
-        self.phone_task(id).await?;
+        let now = (self.now)();
+        {
+            let mut active = self.active_test_checks.lock().await;
+            if active.contains(id) {
+                return Err(RemoteScheduleError::retryable(
+                    "operation_in_progress",
+                    "A test check for this scheduled task is already running.",
+                    409,
+                ));
+            }
+            let mut last = self.last_test_check_at.lock().await;
+            if let Some(&prev) = last.get(id)
+                && now.saturating_sub(prev) < TEST_CHECK_COOLDOWN_MS
+            {
+                return Err(RemoteScheduleError::retryable(
+                    "rate_limited",
+                    "Wait a few seconds before testing this scheduled task again.",
+                    429,
+                ));
+            }
+            active.insert(id.to_owned());
+            last.insert(id.to_owned(), now);
+        }
+
+        let outcome = async {
+            let task = self.app.get(id).await.map_err(map_app_error)?;
+            assert_assistant_schedule_execution_boundary(&ScheduledTaskExecutionBoundary {
+                execution_profile: task.execution_profile.as_deref(),
+                mode: task.mode,
+                permission: task.permission,
+                script: task.script.as_deref(),
+                workspace_id: task.workspace_id.as_deref(),
+                mcp_server_ids: task.mcp_server_ids.as_deref(),
+                mcp_server_bindings: task.mcp_server_bindings.as_deref(),
+                provider_id: task.provider_id.as_deref(),
+                model: task.model.as_deref(),
+                provider_fingerprint: task.provider_fingerprint.as_deref(),
+                web_search_enabled: task.web_search_enabled,
+            })
+            .map_err(map_app_error)?;
+
+            let (code, args) = match (&task.trigger, &task.precheck) {
+                (
+                    Some(ScheduledTaskTrigger::Watch {
+                        source: ScheduledTaskWatchSource::Codemode { code, args }, ..
+                    }),
+                    _,
+                ) => (code.clone(), args.clone()),
+                (Some(ScheduledTaskTrigger::McpEvent { code: Some(code), args, .. }), _) => {
+                    (code.clone(), args.clone().map(Value::Object))
+                }
+                (_, Some(pre)) => (pre.code.clone(), pre.args.clone()),
+                _ => {
+                    return Err(RemoteScheduleError::new(
+                        "invalid_request",
+                        "This scheduled task does not have a codemode check or pre-check.",
+                        400,
+                    ));
+                }
+            };
+
+            let result = self
+                .app
+                .test_codemode(AppTestCodemodeInput {
+                    code,
+                    args,
+                    state: None,
+                    event: None,
+                    workspace_id: task.workspace_id.clone(),
+                    mcp_server_ids: task.mcp_server_ids.clone(),
+                    mcp_server_bindings: task.mcp_server_bindings.clone(),
+                    permission: task.permission,
+                })
+                .await
+                .map_err(map_app_error)?;
+            Ok(ScheduledTaskCodemodeTestResult {
+                ok: result.ok,
+                would_wake: result.would_wake,
+                wake_prompt: result.wake_prompt.map(|s| redact_remote_summary(&s, 24_000)),
+                wake_summary: result.wake_summary.map(|s| redact_remote_summary(&s, 500)),
+                next_state: result.next_state.as_ref().map(redact_json_value),
+                done: result.done,
+                logs: result.logs.into_iter().take(100).map(|l| redact_remote_summary(&l, 2_000)).collect(),
+                tool_calls: result.tool_calls,
+                approved_tools: result.approved_tools,
+                digest: result.digest,
+                duration_ms: result.duration_ms,
+                error: result.error.map(|s| redact_remote_summary(&s, 2_000)),
+            })
+        }
+        .await;
+
+        self.active_test_checks.lock().await.remove(id);
+        outcome
+    }
+
+    pub async fn runs(&self, task_id: &str) -> Result<Vec<AidenRemoteRunProjection>, RemoteScheduleError> {
+        self.runs_with_options(task_id, AidenRemoteScheduleQueryOptions::default()).await
+    }
+
+    pub async fn runs_with_options(
+        &self,
+        task_id: &str,
+        options: AidenRemoteScheduleQueryOptions,
+    ) -> Result<Vec<AidenRemoteRunProjection>, RemoteScheduleError> {
+        let id = safe_task_id(task_id)?;
+        self.resolve_task(id, options.include_triggers).await?;
         let stored = self.app.runs(id).await.map_err(map_app_error)?;
         let valid: Vec<&ScheduledRun> = stored.iter().filter(|r| is_well_formed_run(r)).collect();
         let per_run = (200_000 / valid.len().max(1)).clamp(500, 20_000);
@@ -896,8 +1153,16 @@ impl AidenRemoteScheduleService {
                 409,
             ));
         };
-        const OPT: &[&str] =
-            &["enabled", "defaultMode", "defaultPermission", "defaultMcpEnabled", "defaultNotify", "defaultTimezone"];
+        const OPT: &[&str] = &[
+            "enabled",
+            "defaultMode",
+            "defaultPermission",
+            "defaultMcpEnabled",
+            "defaultNotify",
+            "defaultTimezone",
+            "quietHours",
+            "dailyNotificationLimit",
+        ];
         if record.get("confirmedForeground").and_then(Value::as_bool) != Some(true)
             || record.len() < 2
             || !record.keys().all(|k| k == "confirmedForeground" || OPT.contains(&k.as_str()))
@@ -913,7 +1178,9 @@ impl AidenRemoteScheduleService {
             && record.get("defaultPermission").is_none_or(|v| matches!(v.as_str(), Some("read-only" | "full")))
             && record.get("defaultMcpEnabled").is_none_or(Value::is_boolean)
             && record.get("defaultNotify").is_none_or(Value::is_boolean)
-            && record.get("defaultTimezone").is_none_or(|v| v.as_str().is_some_and(|s| bounded_str(s, 120)));
+            && record.get("defaultTimezone").is_none_or(|v| v.as_str().is_some_and(|s| bounded_str(s, 120)))
+            && record.get("quietHours").is_none_or(|v| parse_scheduled_quiet_hours(v).is_ok())
+            && record.get("dailyNotificationLimit").is_none_or(|v| parse_scheduled_daily_notification_limit(v).is_ok());
         if !valid {
             return Err(RemoteScheduleError::new(
                 "invalid_request",
@@ -925,6 +1192,51 @@ impl AidenRemoteScheduleService {
         patch.remove("confirmedForeground");
         let saved = self.app.update_settings(revision, patch, false).await.map_err(map_app_error)?;
         Ok((remote_scheduled_settings_revision(&saved.value), RemoteScheduledSettingsView::from(&saved.value)))
+    }
+}
+
+fn project_trigger(trigger: &ScheduledTaskTrigger) -> ScheduledTaskTrigger {
+    match trigger {
+        ScheduledTaskTrigger::Watch {
+            source: ScheduledTaskWatchSource::Codemode { code, args },
+            every_minutes,
+            every_seconds,
+            ..
+        } => ScheduledTaskTrigger::Watch {
+            source: ScheduledTaskWatchSource::Codemode {
+                code: redact_remote_summary(code, 32_000),
+                args: args.as_ref().map(redact_json_value),
+            },
+            every_minutes: *every_minutes,
+            every_seconds: *every_seconds,
+            agent_proposed: None,
+        },
+        ScheduledTaskTrigger::McpEvent { server_id, event, resource_uri, args, code } => {
+            ScheduledTaskTrigger::McpEvent {
+                server_id: server_id.clone(),
+                event: event.clone(),
+                resource_uri: resource_uri.as_deref().map(|u| redact_remote_summary(u, 2_000)),
+                args: args.as_ref().and_then(|m| redact_json_value(&Value::Object(m.clone())).as_object().cloned()),
+                code: code.as_deref().map(|c| redact_remote_summary(c, 32_000)),
+            }
+        }
+        other => other.clone(),
+    }
+}
+
+fn project_precheck(precheck: &ScheduledTaskCodemodePrecheck) -> ScheduledTaskCodemodePrecheck {
+    ScheduledTaskCodemodePrecheck {
+        code: redact_remote_summary(&precheck.code, 32_000),
+        args: precheck.args.as_ref().map(redact_json_value),
+    }
+}
+
+fn redact_json_value(value: &Value) -> Value {
+    match value {
+        Value::String(s) => Value::String(redact_remote_summary(s, 8_000)),
+        Value::Array(arr) => Value::Array(arr.iter().map(redact_json_value).collect()),
+        Value::Object(map) => Value::Object(map.iter().map(|(k, v)| (k.clone(), redact_json_value(v))).collect()),
+        other => other.clone(),
     }
 }
 
@@ -1005,6 +1317,8 @@ pub fn redact_remote_summary(value: &str, limit: usize) -> String {
     let s = u.replace_all(value, "[local path]");
     let s = w.replace_all(&s, "[local path]");
     let s = f.replace_all(&s, "[local path]");
+    let s = aiden_shared::redaction::redact_credential_tokens(&s, "[redacted]");
+    // Remote summaries also mask long values that follow a credential-like word.
     let s = c.replace_all(&s, "[redacted]");
     s.chars().take(limit).collect()
 }
@@ -1047,11 +1361,32 @@ fn map_app_error(message: String) -> RemoteScheduleError {
     if lower.contains("already running") {
         return RemoteScheduleError::retryable("operation_in_progress", "This scheduled task is already running.", 409);
     }
-    if ["workspace", "script", "provider", "model", "mcp", "cron", "schedule", "timezone", "permission", "prompt"]
-        .iter()
-        .any(|kw| lower.contains(kw))
+    if [
+        "workspace",
+        "script",
+        "provider",
+        "model",
+        "mcp",
+        "cron",
+        "schedule",
+        "timezone",
+        "permission",
+        "prompt",
+        "codemode",
+        "precheck",
+        "trigger",
+        "quiethours",
+        "dailynotificationlimit",
+        "one-shot",
+        "expiry",
+        "sub-minute",
+        "in the future",
+        "one year",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
     {
-        return RemoteScheduleError::new("invalid_request", message.chars().take(500).collect::<String>(), 400);
+        return RemoteScheduleError::new("invalid_request", redact_remote_summary(&message, 500), 400);
     }
     RemoteScheduleError::new("internal_error", "Aiden could not complete this scheduled-task request.", 500)
 }

@@ -21,7 +21,7 @@ use aiden_bot_runtime::bot_execution::{
 };
 use aiden_bot_runtime::bot_execution_issues::BotExecutionIssues;
 use aiden_bot_runtime::bot_execution_spending::{
-    acknowledge_bot_unknown_cost, bot_execution_accountable_response, bot_execution_spending_owner,
+    BotResponseOrigin, acknowledge_bot_unknown_cost, bot_execution_accountable_response, bot_execution_spending_owner,
     bot_unknown_cost_receipt, from_limits_dispatch_input, to_limits_dispatch_input, to_limits_spending_owner,
 };
 use aiden_bot_runtime::bot_reply_silence::{
@@ -817,8 +817,9 @@ impl DesktopBotExecutionPort {
                 let dispatch = Arc::clone(&dispatch);
                 let (issues, claim) = (deps.execution_issues(), Arc::new(claim.clone()));
                 let owner_bot = claim.bot_id.clone();
-                Some(Arc::new(move |id: String, message: AssistantMessage| {
-                    let cost = bot_execution_accountable_response(&message).map(|known| known.usage.cost.total);
+                Some(Arc::new(move |id: String, message: AssistantMessage, origin: BotResponseOrigin| {
+                    let failed = matches!(message.stop_reason, StopReason::Error | StopReason::Aborted);
+                    let cost = bot_execution_accountable_response(&message, origin).map(|known| known.usage.cost.total);
                     let result = spending.after_dispatch(&to_limits_dispatch_input(&dispatch(&id)), cost);
                     locked(&held).remove(&id);
                     let (issues, claim, bot_id) = (issues.clone(), Arc::clone(&claim), owner_bot.clone());
@@ -832,7 +833,8 @@ impl DesktopBotExecutionPort {
                             BotExecutionError::new(kind, error.message)
                         })?;
                         // The answer is accounted for: a card that can't be cleared must not fail it.
-                        if let Some(issues) = issues
+                        if !failed
+                            && let Some(issues) = issues
                             && let Err(error) = issues.settled(&bot_id, &claim).await
                         {
                             eprintln!("aiden-desktop: Bot {bot_id} blocked-run card was not cleared: {error}");
@@ -1070,7 +1072,7 @@ impl BotExecutionPort for DesktopBotExecutionPort {
         let result = (|| {
             // A failure without a reported cost stays unknown.
             if matches!(message.stop_reason, StopReason::Error | StopReason::Aborted)
-                && bot_execution_accountable_response(&message).is_none()
+                && bot_execution_accountable_response(&message, BotResponseOrigin::DeferredOrUnknown).is_none()
             {
                 return Ok(());
             }

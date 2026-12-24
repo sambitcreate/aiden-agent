@@ -292,11 +292,17 @@ pub fn project_run_content_notification(
             if let Some(cancelled) = cancelled_projection(payload, context) {
                 return cancelled;
             }
-            let messages = payload.get("chat").and_then(|c| c.get("messages")).and_then(Value::as_array);
-            let assistant = messages
-                .and_then(|m| m.iter().rev().find(|m| m.get("role").and_then(Value::as_str) == Some("assistant")));
-            let id = bounded_text(assistant.and_then(|a| a.get("id")), 128);
-            let message_id = if id.is_empty() { format!("assistant_{}", context.turn_id) } else { id };
+            let settled_id =
+                bounded_text(payload.get("settlement").and_then(|s| s.get("message")).and_then(|m| m.get("id")), 128);
+            let message_id = if !settled_id.is_empty() {
+                settled_id
+            } else {
+                let messages = payload.get("chat").and_then(|c| c.get("messages")).and_then(Value::as_array);
+                let assistant = messages
+                    .and_then(|m| m.iter().rev().find(|m| m.get("role").and_then(Value::as_str) == Some("assistant")));
+                let id = bounded_text(assistant.and_then(|a| a.get("id")), 128);
+                if id.is_empty() { format!("assistant_{}", context.turn_id) } else { id }
+            };
             event("done", obj(&[("messageId", message_id.into())]), true, StreamState::Done)
         }
         _ => RunContentProjection::Unhandled,

@@ -107,6 +107,7 @@ fn choosing_a_model_in_the_manager_keeps_the_provider_choice_untouched() {
 #[test]
 fn trim_silence_is_on_by_default_and_can_be_turned_off() {
     let mut h = mount(None, default_catalog(), false);
+    click_key(&mut h, "local-voice-performance-fold");
     assert!(is_checked(&h, "switch-trim-silence"));
     click_key(&mut h, "switch-trim-silence");
     assert_eq!(h.state().patches, [LocalVoiceAction::SetTrimSilence(false)]);
@@ -116,6 +117,7 @@ fn trim_silence_is_on_by_default_and_can_be_turned_off() {
 #[test]
 fn load_in_advance_is_on_by_default_and_can_be_turned_off() {
     let mut h = mount(None, default_catalog(), false);
+    click_key(&mut h, "local-voice-performance-fold");
     assert!(is_checked(&h, "switch-local-preload"));
     click_key(&mut h, "switch-local-preload");
     assert_eq!(h.state().patches, [LocalVoiceAction::SetPreload(false)]);
@@ -124,7 +126,8 @@ fn load_in_advance_is_on_by_default_and_can_be_turned_off() {
 /// ts: Free memory when idle defaults to 10 minutes
 #[test]
 fn free_memory_when_idle_defaults_to_10_minutes() {
-    let h = mount(None, default_catalog(), false);
+    let mut h = mount(None, default_catalog(), false);
+    click_key(&mut h, "local-voice-performance-fold");
     let trigger = h.by_key("local-idle-unload-trigger").expect("Unload the on-device model");
     let name = format!("{:?} {:?}", trigger.info.label, trigger.info.text);
     assert!(name.contains("Unload the on-device model") || has_text(&h, "Unload the on-device model"));

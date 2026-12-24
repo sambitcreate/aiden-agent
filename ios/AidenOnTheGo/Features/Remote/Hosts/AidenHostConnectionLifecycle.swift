@@ -24,7 +24,7 @@ struct AidenHostConnectionLifecycle: Equatable {
 
     enum AttemptState: Equatable, Sendable {
         case idle
-        case inFlight(attempt: Int, route: AidenHostConnection.ConnectRoute)
+        case inFlight(attempt: Int, route: AidenHostConnection.ConnectRoute, settled: Bool)
     }
 
     struct BeginConnectResult: Equatable, Sendable {
@@ -82,12 +82,20 @@ struct AidenHostConnectionLifecycle: Equatable {
     /// it starts at `.connecting`, and `disconnect()` returns it there, with
     /// nothing in flight either time.
     var isConnectInFlight: Bool {
-        guard !isRevoked, case .inFlight(let attempt, _) = attemptState else { return false }
+        guard !isRevoked, case .inFlight(let attempt, _, _) = attemptState else { return false }
         return attempt == connectionGeneration
     }
 
+    /// True while a known-online connection is silently revalidating without
+    /// dropping out of `.connected`.
+    var isRevalidating: Bool {
+        guard !isRevoked, connectionState == .connected,
+              case .inFlight(let attempt, _, let settled) = attemptState else { return false }
+        return attempt == connectionGeneration && !settled
+    }
+
     var inFlightRoute: AidenHostConnection.ConnectRoute? {
-        guard isConnectInFlight, case .inFlight(_, let route) = attemptState else { return nil }
+        guard isConnectInFlight, case .inFlight(_, let route, _) = attemptState else { return nil }
         return route
     }
 
@@ -131,6 +139,11 @@ struct AidenHostConnectionLifecycle: Equatable {
 
     /// Starts a new connect attempt when custody is `.active`. Returns nil once
     /// revoked because terminal custody never reconnects.
+    ///
+    /// A machine already settled at `.connected` stays `.connected` while
+    /// revalidating (`isRevalidating == true`), so foreground wake and network
+    /// handovers do not flap `.connected → .connecting → .connected`, cancel
+    /// in-flight chat reloads, or disable Send/Write controls.
     mutating func beginConnect(over route: AidenHostConnection.ConnectRoute) -> BeginConnectResult? {
         guard !isRevoked else { return nil }
         connectionGeneration &+= 1
@@ -138,9 +151,11 @@ struct AidenHostConnectionLifecycle: Equatable {
         if connectionState != .connecting {
             settledState = SettledState(connectionState: connectionState, connectionIssue: connectionIssue)
         }
-        connectionState = .connecting
+        if connectionState != .connected {
+            connectionState = .connecting
+        }
         connectionIssue = nil
-        attemptState = .inFlight(attempt: attempt, route: route)
+        attemptState = .inFlight(attempt: attempt, route: route, settled: false)
         return BeginConnectResult(attempt: attempt, notifyWillConnect: route == .interactive)
     }
 
@@ -151,13 +166,16 @@ struct AidenHostConnectionLifecycle: Equatable {
         guard isCurrent(attempt: attempt) else { return false }
         connectionIssue = nil
         connectionState = .connected
+        if case .inFlight(let current, let route, _) = attemptState, current == attempt {
+            attemptState = .inFlight(attempt: current, route: route, settled: true)
+        }
         return true
     }
 
     /// Clears `attemptState` when `attempt`'s task exits, without disturbing a
     /// newer superseding attempt.
     mutating func finishConnect(attempt: Int) {
-        if case .inFlight(let current, _) = attemptState, current == attempt {
+        if case .inFlight(let current, _, _) = attemptState, current == attempt {
             attemptState = .idle
         }
     }
@@ -167,7 +185,7 @@ struct AidenHostConnectionLifecycle: Equatable {
     /// moves, so every live context stays live.
     @discardableResult
     mutating func cancelConnect(over route: AidenHostConnection.ConnectRoute? = nil) -> CancelConnectResult? {
-        guard isConnectInFlight, case .inFlight(let currentAttempt, let currentRoute) = attemptState else {
+        guard isConnectInFlight, case .inFlight(let currentAttempt, let currentRoute, _) = attemptState else {
             return nil
         }
         if let route, currentRoute != route { return nil }
@@ -180,26 +198,32 @@ struct AidenHostConnectionLifecycle: Equatable {
         return CancelConnectResult(cancelledAttempt: currentAttempt, route: currentRoute)
     }
 
-    /// Expires a still-connecting attempt whose deadline elapsed. Returns false
-    /// if the connection is revoked, superseded, or has already settled.
+    /// Expires a still-connecting or still-revalidating attempt whose deadline
+    /// elapsed. Returns false if the connection is revoked, superseded, or has
+    /// already settled.
     @discardableResult
     mutating func expireConnect(attempt: Int) -> Bool {
-        guard isCurrent(attempt: attempt), connectionState == .connecting else { return false }
+        guard isCurrent(attempt: attempt),
+              case .inFlight(let currentAttempt, _, let settled) = attemptState,
+              currentAttempt == attempt,
+              !settled else { return false }
         connectionGeneration &+= 1
         attemptState = .idle
         return true
     }
 
     /// Records a non-revocation failure. A structured server error on an
-    /// already-settled connection leaves it `.connected`; any other failure
-    /// takes it `.offline`. No-op once revoked.
+    /// already-settled connection leaves it `.connected` unless it came from
+    /// a connect attempt (whether initial or silent revalidation); any other
+    /// failure takes it `.offline`. No-op once revoked.
     @discardableResult
     mutating func recordNonRevocationFailure(
         isServerError: Bool,
+        fromConnectAttempt: Bool = false,
         issue: @autoclosure () -> AidenConnectionIssue
     ) -> Bool {
         guard !isRevoked else { return false }
-        if isServerError, connectionState != .connecting {
+        if isServerError, !fromConnectAttempt, connectionState != .connecting {
             connectionIssue = nil
             connectionState = .connected
         } else {

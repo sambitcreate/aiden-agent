@@ -27,7 +27,7 @@ The normal final result and status notifications follow the Bot's configured del
 
 ## Nesting and limits
 
-A Bot you ask can message another Bot. That recipient can ask one more Bot, then the answer travels back through the same chain. The final recipient and reply turns cannot send more messages, and no Bot can message one already in the chain. Routine, Telegram and self-introduction turns cannot start an exchange.
+A Bot you ask can message another Bot. That recipient can ask one more Bot, then the answer travels back through the same chain. The final recipient and reply turns cannot send more messages, and no Bot can message one already in the chain. Routine and self-introduction turns cannot start an exchange.
 
 Each accepted exchange has a **30-minute window**, including approval waits. A nested request shares the earlier ancestor deadline. Busy Bots finish their current work first. Messaging never resumes, stops or dismisses a person's work, or removes their queued messages.
 
@@ -42,6 +42,10 @@ Limits apply to accepted sends:
 | Sends per pair of Bots in a local day | 30, counting both directions |
 
 Refused attempts do not spend a quota slot; an accepted exchange that later fails still counts. A recipient that is paused, has no model or is over budget is refused before a new delivery is accepted.
+
+## Messages from an ordinary chat
+
+The `aiden_bots` tool lets a workspace chat message a Bot. The Bot treats that turn as one nobody on its side is watching: it cannot change its own rules, memory, routines or access, cannot show the person approval cards of its own, cannot pass the message on to another Bot, and its Auto mode never counts the request as the person's own. A chat with No Access cannot message or pause a Bot. A change to a Bot (creating one, or giving it an MCP server) always goes through an App Proposal card.
 
 ## CLI host
 

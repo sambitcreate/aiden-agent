@@ -49,16 +49,19 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
 use crate::contracts::{
-    DEFAULT_CHAT_TITLE, FORK_SUMMARY_HOLD_MESSAGE, can_replace_generated_chat_title, chat_surface,
-    derive_chat_title_seed, fork_summary_holds_send, is_default_chat_title, parse_chat_fork_lineage_v1,
-    parse_chat_owner_v1, parse_chat_started_by_v1,
+    DEFAULT_CHAT_TITLE, FORK_SUMMARY_HOLD_MESSAGE, chat_surface, derive_chat_title_seed, fork_summary_holds_send,
+    is_default_chat_title, parse_chat_fork_lineage_v1, parse_chat_owner_v1, parse_chat_started_by_v1,
 };
 use crate::images::{ChatImageStore, ImageStoreError};
 use crate::message_fields::{insert_stored_message_fields, node_base64_decode, safe_stored_attachments};
 use crate::summary_revision::{chat_summary_revision, is_chat_summary_revision, new_chat_summary_revision};
 
 mod file_stamp;
+mod index_coalescer;
+mod shared_reads;
+mod titles;
 pub use file_stamp::FileStamp;
+pub use titles::{TakeBackOptions, next_fork_title};
 
 const INDEX: &str = "index.json";
 /// `DEFAULT_WORKSPACE_ID`.
@@ -211,6 +214,9 @@ pub struct ChatStoreOptions {
     pub image_sweep_grace_ms: Option<u64>,
     /// The timer driving the image sweep (the process timer when absent).
     pub image_timer: Option<Arc<dyn crate::triage::TriageTimer>>,
+    /// When set (> 0), rapid `append_message` writes coalesce global `index.json` rewrites over
+    /// this window while keeping `.chat-transaction.<id>.pending` markers on disk until commit.
+    pub index_flush_delay_ms: Option<u64>,
     /// Clock for `createdAt`/`updatedAt`.
     pub clock: Option<Arc<dyn Clock>>,
     /// Ids for new chats, messages, staging and quarantine names.
@@ -332,17 +338,12 @@ fn project_visible_metadata(chat: &Object) -> Result<VisibleMetadata> {
     })
 }
 
-/// The visible copy's content: the message plus any app panels' readable fallbacks.
-fn copy_message_content(message: &Object) -> String {
-    let content = message.get("content").and_then(Value::as_str).unwrap_or_default();
-    let fallbacks: Vec<String> = message
-        .get("appPanels")
-        .and_then(Value::as_array)
-        .map(|panels| {
-            panels.iter().filter_map(|panel| panel.get("fallback").and_then(Value::as_str)).map(str::to_owned).collect()
-        })
-        .unwrap_or_default();
-    [content.to_owned()].into_iter().chain(fallbacks).filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n")
+/// The visible copy's content: the message plus its app panels' and proposals' readable fallbacks.
+pub(crate) fn copy_message_content(message: &Object) -> String {
+    let content = message.get("content").and_then(Value::as_str);
+    let cards = ["appPanels", "appProposals"].into_iter().filter_map(|key| message.get(key)?.as_array()).flatten();
+    let fallbacks = cards.filter_map(|card| card.get("fallback").and_then(Value::as_str));
+    content.into_iter().chain(fallbacks).filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n")
 }
 
 /// `remappedHtmlArtifactMediaId(targetChatId, sourceMediaId)`.
@@ -509,6 +510,9 @@ struct Inner {
     index_writes: usize,
     /// Shared operations admitted and not yet finished (`activeShared`); maintenance waits for 0.
     active_shared: usize,
+    kept: shared_reads::KeptChats,
+    titles: titles::TitleOrigins,
+    coalesce: index_coalescer::CoalesceState,
 }
 
 /// Per-chat admission lanes (`admissionTails` + `withLocks`): calls on one chat run one at a
@@ -634,13 +638,14 @@ pub struct ChatStore {
     sweeper: Arc<crate::sweeper::ImageSweeper>,
     clock: Arc<dyn Clock>,
     ids: Arc<dyn IdSource>,
-    inner: Mutex<Inner>,
+    inner: Arc<Mutex<Inner>>,
     /// Signalled when the last shared operation leaves, so maintenance can run alone.
     drained: Condvar,
     lanes: Lanes,
-    index_listeners: Listeners<dyn Fn() + Send + Sync>,
+    index_listeners: Arc<Listeners<dyn Fn() + Send + Sync>>,
     title_listeners: Listeners<dyn Fn(&str) + Send + Sync>,
     next_listener: AtomicU64,
+    coalescer: Arc<index_coalescer::IndexCoalescer>,
 }
 
 /// Removes a listener when dropped or [`Subscription::unsubscribe`]d.
@@ -811,7 +816,9 @@ pub fn meta_of(chat: &Object) -> Object {
     let last_assistant = messages.iter().rposition(|m| {
         m.get("role").and_then(Value::as_str) == Some("assistant")
             && (!trim(content_of(m)).is_empty()
-                || ["attachments", "htmlArtifacts", "uiVisuals", "appPanels"].iter().any(|k| has_items(m, k))
+                || ["attachments", "htmlArtifacts", "uiVisuals", "appPanels", "appProposals"]
+                    .iter()
+                    .any(|k| has_items(m, k))
                 || failed_turn(m))
             && safe_timestamp(m.get("createdAt"))
     });
@@ -948,6 +955,8 @@ impl ChatStore {
         let images = options.images.unwrap_or_else(|| {
             Arc::new(ChatImageStore::new(dir.clone(), Some(Arc::new(ImageIo(io.clone()))), Some(clock.clone())))
         });
+        let index_timer =
+            options.image_timer.clone().unwrap_or_else(|| Arc::new(crate::triage::SystemTriageTimer::default()));
         let sweeper = crate::sweeper::ImageSweeper::new(
             dir.clone(),
             images.clone(),
@@ -956,6 +965,17 @@ impl ChatStore {
             options.image_sweep_delay_ms,
             options.image_timer,
             Some(ids.clone()),
+        );
+        let inner = Arc::new(Mutex::default());
+        let index_listeners: Arc<Listeners<dyn Fn() + Send + Sync>> = Arc::new(Mutex::default());
+        let coalescer = index_coalescer::IndexCoalescer::new(
+            options.index_flush_delay_ms.unwrap_or(0),
+            index_timer,
+            dir.clone(),
+            io.clone(),
+            ids.clone(),
+            Arc::downgrade(&inner),
+            Arc::downgrade(&index_listeners),
         );
         Self {
             dir,
@@ -969,12 +989,13 @@ impl ChatStore {
             sweeper,
             clock,
             ids,
-            inner: Mutex::default(),
+            inner,
             drained: Condvar::new(),
             lanes: Lanes::default(),
-            index_listeners: Mutex::default(),
+            index_listeners,
             title_listeners: Mutex::default(),
             next_listener: AtomicU64::new(0),
+            coalescer,
         }
     }
 
@@ -1517,6 +1538,9 @@ impl ChatStore {
     // --- Transactions -------------------------------------------------------------------------
 
     fn begin_chat_transaction(&self, inner: &mut Inner, id: &str) -> Result<()> {
+        if inner.coalesce.bump_if_tracked(id) {
+            return Ok(());
+        }
         let target = self.transaction_path(id)?;
         if let Err(error) = self.write_new_file(&target, "1\n") {
             if error.code() == Some(io::ErrorKind::AlreadyExists) && inner.initialized {
@@ -1552,16 +1576,42 @@ impl ChatStore {
         chat: &mut Object,
         before_rename: &dyn Fn() -> Result<()>,
     ) -> Result<()> {
+        self.write_chat_and_meta_with(scope, chat, before_rename, false)
+    }
+
+    fn write_chat_and_meta_with<S: Scope + ?Sized>(
+        &self,
+        scope: &mut S,
+        chat: &mut Object,
+        before_rename: &dyn Fn() -> Result<()>,
+        coalesce_index: bool,
+    ) -> Result<()> {
         chat.insert("summaryRevision", new_chat_summary_revision(&*self.ids).into());
         let id = as_str(chat, "id").unwrap_or_default().to_owned();
         let result = (|| {
             self.begin_chat_transaction(scope.state(), &id)?;
             self.write_chat(scope, chat, before_rename)?;
-            self.update_meta(scope.state(), chat)?;
-            self.clear_chat_transaction(scope.state(), &id)
+            if coalesce_index && self.coalescer.enabled() {
+                let inner = scope.state();
+                let mut index = self.load_index(inner)?;
+                let meta = meta_of(chat);
+                match index.iter().position(|e| as_str(e, "id") == Some(id.as_str())) {
+                    Some(i) => index[i] = meta,
+                    None => index.push(meta),
+                }
+                inner.memo = Some(sorted_newest_first(index));
+                inner.coalesce.mark_dirty(&id);
+                self.coalescer.schedule();
+                Ok(())
+            } else {
+                self.update_meta(scope.state(), chat)?;
+                scope.state().coalesce.untrack(&id);
+                self.clear_chat_transaction(scope.state(), &id)
+            }
         })();
         if result.is_err() {
             // A marker may remain; reconcile it before the next operation.
+            scope.state().coalesce.untrack(&id);
             scope.state().reconcile_needed = true;
         }
         result
@@ -1645,6 +1695,9 @@ impl ChatStore {
         if inner.memo.is_some() && needs_index && inner.initialized && !inner.reconcile_needed {
             let stamp = self.current_index_stamp().unwrap_or_else(|_| Some("unreadable".into()));
             if stamp != inner.memo_stamp {
+                if inner.coalesce.is_pending() {
+                    inner.reconcile_needed = true;
+                }
                 inner.memo = None;
                 inner.memo_stamp = None;
             }
@@ -1665,7 +1718,9 @@ impl ChatStore {
             if !inner.initialized {
                 self.remove_crash_left_stages(inner)?;
             }
-            if !inner.initialized || inner.reconcile_needed {
+            if !inner.initialized || inner.reconcile_needed || inner.coalesce.is_pending() {
+                self.coalescer.cancel_timer();
+                inner.coalesce.clear_all();
                 self.reconcile_chat_transactions(inner)?;
             }
             inner.initialized = true;
@@ -1813,8 +1868,17 @@ impl ChatStore {
             .collect())
     }
 
+    /// Flushes any pending coalesced `index.json` rewrite and clears its transaction markers
+    /// (`flushIndex`, origin/main `#1165`).
+    pub fn flush_index(&self) -> Result<()> {
+        self.coalescer.flush_now()
+    }
+
     /// `listSummaryMetadata()`: transcript-free, skips reconciliation and payload binding.
     pub fn list_summary_metadata(&self) -> Result<Vec<Object>> {
+        if self.lock().coalesce.index_dirty {
+            self.flush_index()?;
+        }
         let (result, writes) = {
             let mut inner = self.lock();
             let result =
@@ -1843,20 +1907,17 @@ impl ChatStore {
         })
     }
 
-    /// `getWithImageReferences(id)`: the chat as stored.
-    pub fn get_with_image_references(&self, id: &str) -> Result<Option<Object>> {
-        self.shared(&[id], false, |inner| self.read_chat(inner, id, Policy::Owner))
-    }
-
     /// `getMeta(id)`: one chat's index row, without reading its transcript.
     pub fn get_meta(&self, id: &str) -> Result<Option<Object>> {
         self.shared(&[id], true, |inner| {
-            Ok(self.load_index(inner)?.into_iter().find(|m| as_str(m, "id") == Some(id)).map(|mut meta| {
-                if !meta.contains_key("workspaceId") {
-                    meta.insert("workspaceId", DEFAULT_WORKSPACE_ID.into());
-                }
-                meta
-            }))
+            let mut found = match &inner.memo {
+                Some(memo) => memo.iter().find(|m| as_str(m, "id") == Some(id)).cloned(),
+                None => self.load_index(inner)?.into_iter().find(|m| as_str(m, "id") == Some(id)),
+            };
+            if let Some(m) = found.as_mut().filter(|m| !m.contains_key("workspaceId")) {
+                m.insert("workspaceId", DEFAULT_WORKSPACE_ID.into());
+            }
+            Ok(found)
         })
     }
 
@@ -1960,7 +2021,9 @@ impl ChatStore {
             chat.insert("createdAt", now.into());
             chat.insert("updatedAt", now.into());
             chat.insert("messages", Value::Array(Vec::new()));
-            self.install_new_chat(inner, chat, assert_current)
+            let installed = self.install_new_chat(inner, chat, assert_current)?;
+            inner.titles.created_empty(&installed);
+            Ok(installed)
         })
     }
 
@@ -2065,7 +2128,9 @@ impl ChatStore {
                 "firstMessageCommit",
                 aiden_json::json!({ "turnId": input.turn_id.clone(), "fingerprint": input.fingerprint.clone() }),
             );
-            self.install_new_chat(inner, chat, input.assert_current)
+            let installed = self.install_new_chat(inner, chat, input.assert_current)?;
+            inner.titles.created_with_first_message(&installed, input.title.as_deref());
+            Ok(installed)
         })
     }
 
@@ -2138,7 +2203,9 @@ impl ChatStore {
                         }
                     }
                 }
-                if meta.auto_title && first_user && is_default_chat_title(as_str(&chat, "title").unwrap_or_default()) {
+                let seeds_title =
+                    meta.auto_title && first_user && is_default_chat_title(as_str(&chat, "title").unwrap_or_default());
+                if seeds_title {
                     chat.insert("title", derive_chat_title_seed(&full).into());
                 }
                 let fence = || {
@@ -2147,7 +2214,10 @@ impl ChatStore {
                     }
                     Ok(())
                 };
-                self.write_chat_and_meta(inner, &mut chat, &fence)?;
+                self.write_chat_and_meta_with(inner, &mut chat, &fence, self.coalescer.enabled())?;
+                if seeds_title {
+                    inner.titles.seeded(&chat, full.get("id").and_then(Value::as_str), before.as_deref());
+                }
                 Ok(Some(chat))
             })
         })?;
@@ -2189,60 +2259,6 @@ impl ChatStore {
             chat.insert("updatedAt", self.now().into());
             self.write_chat_and_meta(inner, &mut chat, &|| Ok(()))?;
             Ok(chat)
-        })
-    }
-
-    /// `rename(id, title, assertCurrent?)`: a blank title keeps the current one.
-    pub fn rename(&self, id: &str, title: &str, assert_current: Option<ChatFence<'_>>) -> Result<Object> {
-        let fence = assert_current.unwrap_or(&|_| Ok(()));
-        let chat = self.with_title_notice(id, |before| {
-            self.update_stored_chat(id, fence, |chat| {
-                let current = as_str(chat, "title").unwrap_or_default().to_owned();
-                *before = Some(current.clone());
-                let next = trim(title);
-                chat.insert("title", if next.is_empty() { current } else { next.to_owned() }.into());
-                true
-            })
-            .map(Some)
-        })?;
-        chat.ok_or_else(|| ChatStoreError::not_found(id))
-    }
-
-    fn replace_title_if(
-        &self,
-        id: &str,
-        title: &str,
-        can_replace: impl FnOnce(&Object) -> bool,
-    ) -> Result<Option<Object>> {
-        self.with_title_notice(id, |before| {
-            self.shared(&[id], true, |inner| {
-                let Some(mut chat) = self.read_chat(inner, id, Policy::Owner)? else { return Ok(None) };
-                if !can_replace(&chat) {
-                    return Ok(None);
-                }
-                let next = trim(title);
-                let current = as_str(&chat, "title").unwrap_or_default().to_owned();
-                if next.is_empty() || next == current {
-                    return Ok(None);
-                }
-                *before = Some(current);
-                chat.insert("title", next.into());
-                chat.insert("updatedAt", self.now().into());
-                self.write_chat_and_meta(inner, &mut chat, &|| Ok(()))?;
-                Ok(Some(chat))
-            })
-        })
-    }
-
-    /// `replaceTitleIfUnchanged(id, expectedTitle, title)`.
-    pub fn replace_title_if_unchanged(&self, id: &str, expected: &str, title: &str) -> Result<Option<Object>> {
-        self.replace_title_if(id, title, |chat| as_str(chat, "title") == Some(expected))
-    }
-
-    /// `replaceAutoTitle(id, expectedSeed, title)`: replace only the untouched seed.
-    pub fn replace_auto_title(&self, id: &str, expected_seed: &str, title: &str) -> Result<Option<Object>> {
-        self.replace_title_if(id, title, |chat| {
-            can_replace_generated_chat_title(as_str(chat, "title").unwrap_or_default(), expected_seed)
         })
     }
 
@@ -2419,6 +2435,8 @@ impl ChatStore {
                 Err(e) if is_not_found(&e) => false,
                 Err(e) => return Err(e.into()),
             };
+            inner.kept.forget(id);
+            inner.titles.forget(id);
             if removed_payload {
                 self.sync_directory_durably(inner, &self.dir)?;
             }
@@ -2426,6 +2444,9 @@ impl ChatStore {
             let next: Vec<Object> = index.iter().filter(|e| as_str(e, "id") != Some(id)).cloned().collect();
             if next.len() != index.len() {
                 self.write_index_durably(inner, next, "chat-delete")?;
+            }
+            if inner.coalesce.untrack(id) {
+                self.clear_chat_transaction(inner, id)?;
             }
             // Mark again: a sweep that overlapped the delete may have taken the first mark
             // while the chat still named its images.
@@ -2576,7 +2597,7 @@ impl ChatStore {
                 next_fork_title(&metadata.title, siblings.iter().map(String::as_str))
             } else {
                 let suffix = " (copy)";
-                let max_base = MAX_CHAT_TITLE_CHARS.saturating_sub(suffix.chars().count()).max(1);
+                let max_base = crate::contracts::MAX_CHAT_TITLE_CHARS.saturating_sub(suffix.chars().count()).max(1);
                 let base: String = metadata.title.chars().take(max_base).collect();
                 format!("{base}{suffix}")
             };
@@ -3042,55 +3063,6 @@ impl ChatStore {
             Ok(chat)
         })
     }
-}
-
-/// `MAX_CHAT_TITLE_CHARS` (`renderer/shared/chat-copy-contract.ts`).
-const MAX_CHAT_TITLE_CHARS: usize = 120;
-
-/// `parseForkSuffix`: the `n` of a trailing ` (fork)` / ` (fork n)` suffix (`(fork)` is 1).
-fn fork_suffix(title: &str) -> Option<(usize, u64)> {
-    let body = title.strip_suffix(')')?;
-    let at = body.rfind(" (fork")?;
-    let rest = &body[at + " (fork".len()..];
-    let n = if rest.is_empty() {
-        1
-    } else {
-        let digits = rest.strip_prefix(' ')?;
-        if digits.is_empty() || digits.len() > 6 || !digits.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        digits.parse().ok()?
-    };
-    Some((at, n))
-}
-
-/// `forkTitleBase`: the title a fork suffix was appended to.
-fn fork_title_base(title: &str) -> String {
-    let stripped = fork_suffix(title).map_or(title, |(at, _)| &title[..at]);
-    let base = trim(stripped);
-    if !base.is_empty() {
-        return base.to_owned();
-    }
-    let whole = trim(title);
-    if whole.is_empty() { "Chat".to_owned() } else { whole.to_owned() }
-}
-
-/// `nextForkTitle`: `Title (fork)`, then `Title (fork 2)`, numbered past the highest sibling fork.
-pub fn next_fork_title<'a>(source_title: &str, existing: impl IntoIterator<Item = &'a str>) -> String {
-    let base = fork_title_base(source_title);
-    let mut highest = 0u64;
-    for title in existing {
-        let Some((_, n)) = fork_suffix(title) else { continue };
-        let sibling_base = fork_title_base(title);
-        let truncated = title.chars().count() >= MAX_CHAT_TITLE_CHARS && base.starts_with(&sibling_base);
-        if sibling_base != base && !truncated {
-            continue;
-        }
-        highest = highest.max(n);
-    }
-    let suffix = if highest == 0 { " (fork)".to_owned() } else { format!(" (fork {})", highest + 1) };
-    let max_base = MAX_CHAT_TITLE_CHARS.saturating_sub(suffix.chars().count()).max(1);
-    format!("{}{suffix}", base.chars().take(max_base).collect::<String>())
 }
 
 /// Optional concurrency guard passed to [`ChatStore::remove_if`].

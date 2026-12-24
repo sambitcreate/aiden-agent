@@ -283,7 +283,7 @@ pub struct RetryEvent {
     pub attempt: u32,
     /// Attempt limit.
     pub max_attempts: u32,
-    /// Provider or overflow.
+    /// The request was made smaller (a compaction or fewer images), not only sent again.
     pub overflow: bool,
     /// The wait.
     pub delay_ms: f64,
@@ -1371,6 +1371,9 @@ impl RuntimeHarness {
             }
         });
         if let Some(opts) = initial_projection_opts.as_mut() {
+            if opts.media_limits.is_none() {
+                opts.media_limits = durability.as_ref().and_then(|d| d.compaction.media_limits());
+            }
             if opts.compaction_reserve_tokens.is_none() {
                 opts.compaction_reserve_tokens = extras.compaction_reserve_tokens;
             }
@@ -2624,7 +2627,7 @@ impl RuntimeHarness {
                 run_id: run_id.to_owned(),
                 session_id: durability.session.session_id(),
                 chat_id: binding.chat_id.clone(),
-                lane: Lane::Foreground,
+                lane: Lane::of(self.0.extras.runtime_identity.as_ref()),
                 contribution_revision: 0,
             })
             .map_err(|e| e.to_string())?;
@@ -2724,7 +2727,7 @@ impl RuntimeHarness {
                 }
             })
         });
-        let run_id = self.0.ids.uuid();
+        let run_id = self.0.extras.runtime_identity.as_ref().map_or_else(|| self.0.ids.uuid(), |r| r.run_id.clone());
         *lock(&self.0.scratch) = RunScratch { run_id: run_id.clone(), ..RunScratch::default() };
         *lock(&self.0.critical_fault) = None;
         *lock(&self.0.policy_fault_msg) = None;
@@ -2754,6 +2757,7 @@ impl RuntimeHarness {
         run_id: &str,
     ) -> TerminalOutcome {
         let mut attempts = 0u32;
+        let mut failed_in_row = 0u32;
         let mut continuations = 0u32;
         let mut stop_continuations = 0u32;
         let max_continuations = options.max_cut_off_continuations;
@@ -3125,6 +3129,7 @@ impl RuntimeHarness {
                 };
                 return self.finish(kind, None, false, attempts).await;
             };
+            failed_in_row = if assistant.stop_reason == StopReason::Error { failed_in_row + 1 } else { 0 };
             let at_spending_limit = lock(&self.0.scratch).stopped_at_spending_limit
                 || self.0.spending_limit_reached.as_ref().is_some_and(|hit| hit());
             if at_spending_limit {
@@ -3189,18 +3194,9 @@ impl RuntimeHarness {
                 _ => {}
             }
             if check.should_retry {
-                let kept = if !check.compacted && continuations < max_continuations {
-                    kept_cut_off_reply(&assistant, CutOffReason::Dropped)
-                } else {
-                    None
-                };
-                let retry = RetryEvent {
-                    attempt: check.retry_attempt.unwrap_or(attempts + 1),
-                    max_attempts: check.max_attempts.unwrap_or((attempts + 1).max(2)),
-                    overflow: check.compacted,
-                    delay_ms: check.retry_delay_ms.unwrap_or(0.0),
-                    keeps_partial: kept.is_some(),
-                };
+                let keeps = !check.compacted && !check.media_recovery && continuations < max_continuations;
+                let kept = keeps.then(|| kept_cut_off_reply(&assistant, CutOffReason::Dropped)).flatten();
+                let retry = RetryEvent::for_check(&check, failed_in_row, kept.is_some());
                 if retry.attempt > PI_RUNTIME_MAX_ATTEMPTS {
                     if !self.cancelled()
                         && !matches!(
@@ -3757,7 +3753,7 @@ impl RuntimeHarness {
             run_id: run_id.clone(),
             session_id: durability.session.session_id(),
             chat_id: binding.chat_id.clone(),
-            lane: Lane::Foreground,
+            lane: Lane::of(self.0.extras.runtime_identity.as_ref()),
             contribution_revision: 0,
         };
         binding

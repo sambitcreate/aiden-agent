@@ -852,7 +852,7 @@ pub fn install_bot_extension_with_handle(registry: &DurableRegistry, config: Bot
             if extension.config.disclose_browser_tools && !entries_disclosed_browser(&entries) {
                 request.tool_names.retain(|name| !is_browser_tool_name(name));
             }
-            request.messages = crate::durable_harness::trim_request_screenshot_messages(request.messages);
+            request.messages = crate::durable_harness::trim_request_images(request.messages);
             request.messages = without_removed_memory(request.messages);
             if let Some(prompt_tail) = &extension.config.prompt_tail {
                 let latest_key = request.messages.iter().rev().find_map(prompt_tail_key);
@@ -3866,6 +3866,7 @@ impl Runtime {
         let read_api = api.clone();
         let append_api = api.clone();
         let entries_api = api.clone();
+        let full_entries_api = api.clone();
         let runtime_ids = Arc::clone(self);
         let conversation_ids = conversation.clone();
         let call = BotToolCall {
@@ -3896,6 +3897,9 @@ impl Runtime {
             entries: Some(Arc::new(move || {
                 let entries = entries_api.entries().map_err(|error| BotError::new(error.to_string()))?;
                 Ok(entries.into_iter().map(|entry| (entry.kind, entry.data.unwrap_or(Value::Null))).collect())
+            })),
+            full_entries: Some(Arc::new(move || {
+                full_entries_api.entries().map_err(|error| BotError::new(error.to_string()))
             })),
         };
         let nested = api
@@ -4274,14 +4278,14 @@ impl Runtime {
         if message_expired || no_owner {
             request.tool_names.clear();
         }
-        // Screenshots are cut in batches, shared with workspace chats, so earlier messages stay
-        // byte-identical between cuts (`trimScreenshots` in `bot-extension.ts`).
-        messages = crate::durable_harness::trim_request_screenshot_messages(messages);
+        // Images are cut in batches, shared with workspace chats, so earlier messages stay
+        // byte-identical between cuts. A text-only Bot keeps its references to the person's images.
         if let Some(image_input) = &self.config.image_input
             && !image_input(&self.config.bot_id).await?
         {
             with_image_references(&mut messages);
         }
+        messages = crate::durable_harness::trim_request_images(messages);
         messages = without_removed_memory(messages);
         if let Some(prompt_tail) = self.config.prompt_tail.clone() {
             if let Some(latest_key) = messages.iter().rev().find_map(prompt_tail_key) {

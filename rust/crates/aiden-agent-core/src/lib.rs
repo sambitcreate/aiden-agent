@@ -1,4 +1,4 @@
-//! The Pi agent loop (pi-agent-core 1.6.0 `agent-loop.js` and `agent.js`): steering,
+//! The Pi agent loop (pi-agent-core 1.8.0 `agent-loop.js` and `agent.js`): steering,
 //! follow-ups, sequential and parallel tool batches, the truncated batch, before/after hooks,
 //! `declareToolChanges` and nested `runToolCall`.
 //!

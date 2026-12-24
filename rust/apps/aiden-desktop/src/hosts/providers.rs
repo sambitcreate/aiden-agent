@@ -19,7 +19,17 @@ pub(super) fn providers_page(s: &App, _section: SettingsSection, look: &Look) ->
 pub(super) fn with_disclosures(mut registry: PageRegistry<App>) -> PageRegistry<App> {
     registry
         .register_disclosure(aiden_feature_providers::page::ADVANCED_KEY, |s| s.providers_ui.advanced_open = true)
-        .register_disclosure("sim-helper-tools-summary", |s| s.devices_ui_mut().helper_tools_open = Some(true));
+        .register_disclosure("sim-helper-tools-summary", |s| s.devices_ui_mut().helper_tools_open = Some(true))
+        .register_disclosure("tts-delivery-code-fold", |s| {
+            s.voice_ui.tts.delivery_fold.set_open(true);
+            s.voice_ui.tts.disabled_options_fold.set_open(true);
+        })
+        .register_disclosure("dictation-vocabulary-group", |s| {
+            s.voice_ui.vocabulary_fold.set_open(true);
+        })
+        .register_disclosure("live-audio-group", |s| {
+            s.live.settings_page.audio_fold.set_open(true);
+        });
     registry
 }
 

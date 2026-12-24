@@ -1,4 +1,4 @@
-//! On-device local speech engine, catalog, manual-only downloads, VAD, Opus,
+//! On-device local speech engine, catalog, manual-only downloads, VAD,
 //! worker protocol, supervision, and preloading for dictation.
 
 pub mod catalog;
@@ -8,7 +8,6 @@ pub mod idle_unload;
 pub mod lane;
 pub mod live;
 pub mod model_state;
-pub mod opus;
 pub mod preload;
 pub mod process_core;
 pub mod protocol;

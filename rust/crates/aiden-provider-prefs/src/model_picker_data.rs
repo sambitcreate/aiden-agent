@@ -110,6 +110,22 @@ pub fn model_info_by_value(providers: &[Provider], info_by_provider: &InfoByProv
 
 /// `createModelEntries`.
 pub fn create_model_entries(providers: &[Provider], info_by_value: &InfoByValue) -> Vec<ModelEntry> {
+    entries_with(providers, |_, value| info_by_value.get(value))
+}
+
+/// `createModelEntries(providers, modelInfoByValue(providers, infoByProvider))` without building
+/// the flat map: views ask for the entries on every build, and most catalog answers belong to
+/// providers that list nothing here. Provider ids never contain `::` (`decodeSelection` splits on
+/// the first one), so a provider's own answer is the one the flat map holds.
+pub fn create_model_entries_from(providers: &[Provider], info_by_provider: &InfoByProvider) -> Vec<ModelEntry> {
+    entries_with(providers, |entry, _| info_by_provider.get(entry.0)?.get(entry.1))
+}
+
+/// The entries, with `info` answering for a `(provider id, model id)` and its encoded value.
+fn entries_with<'a>(
+    providers: &[Provider],
+    info: impl Fn((&str, &str), &str) -> Option<&'a ModelInfo>,
+) -> Vec<ModelEntry> {
     let mut ordered: Vec<(usize, &Provider, bool)> =
         providers.iter().filter(|p| is_usable(p)).enumerate().map(|(i, p)| (i, p, provider_is_local(p))).collect();
     ordered.sort_by_key(|(index, _, local)| (*local, *index));
@@ -117,7 +133,7 @@ pub fn create_model_entries(providers: &[Provider], info_by_value: &InfoByValue)
     for (_, provider, local) in ordered {
         for model in &provider.models {
             let value = encode_selection(&provider.id, model);
-            let info = info_by_value.get(&value);
+            let info = info((&provider.id, model), &value);
             let metadata_type = provider.metadata(model).and_then(|m| m.model_type.as_deref());
             if is_non_chat_model(model, metadata_type, info.and_then(|i| i.model_type.as_deref())) {
                 continue;
@@ -224,7 +240,7 @@ pub fn create_chat_model_providers(
     info_by_provider: &InfoByProvider,
 ) -> Vec<ChatModelProvider> {
     let mut models_by_provider: HashMap<String, Vec<String>> = HashMap::new();
-    for entry in create_model_entries(providers, &model_info_by_value(providers, info_by_provider)) {
+    for entry in create_model_entries_from(providers, info_by_provider) {
         models_by_provider.entry(entry.provider_id).or_default().push(entry.model);
     }
     providers

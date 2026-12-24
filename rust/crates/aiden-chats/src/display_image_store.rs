@@ -5,31 +5,43 @@
 //!
 //! A generated image is staged before the assistant message that carries it is committed, so a
 //! crash between the two does not lose the paid image. Startup recovery turns leftover records into
-//! an interrupted assistant message; an unreadable or unsupported file is quarantined beside itself
-//! and a clean store takes its place.
+//! an interrupted assistant message.
+//!
+//! `display-image-artifacts-v2.json` lists the images and `display-image-artifacts-blobs/` holds
+//! their bytes by SHA-256. `display-image-artifacts.json` is the older list with the images inline;
+//! see `artifact_index`. An unreadable or unsupported list is quarantined beside itself and a clean
+//! one takes its place.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use aiden_core::{Clock, IdSource, RandomIds, SystemClock};
-use aiden_fs::store::{DataStore, DataStoreOptions, RootResolver};
+use aiden_fs::StoreError;
+use aiden_fs::sha256::sha256_hex;
+use aiden_fs::store::RootResolver;
 use aiden_fs::time::iso_string;
 use aiden_json::{Object, Value};
+use base64::Engine as _;
 
+use crate::artifact_index::{ArtifactFiles, ArtifactRow, Payload, has_exact_keys, parse_hash, parse_head, utf16_len};
 use crate::chat_artifacts::{
-    ChatImageArtifact, MAX_ATTACHMENTS_PER_MESSAGE, MAX_DISPLAY_IMAGE_BYTES_PER_CHAT, MAX_DISPLAY_IMAGE_PIXELS,
-    MAX_DISPLAY_IMAGE_PIXELS_PER_CHAT, MAX_DISPLAY_IMAGES_PER_CHAT, displayed_assistant_image_usage,
-    parse_chat_image_artifact_v1, stored_attachment_ids, validate_display_image_dimensions,
+    ChatImageArtifact, ChatImageAttachment, MAX_ARTIFACT_NAME_CHARS, MAX_ATTACHMENTS_PER_MESSAGE,
+    MAX_DISPLAY_IMAGE_BYTES_PER_CHAT, MAX_DISPLAY_IMAGE_PIXELS, MAX_DISPLAY_IMAGE_PIXELS_PER_CHAT,
+    MAX_DISPLAY_IMAGES_PER_CHAT, MAX_INLINE_IMAGE_BYTES, displayed_assistant_image_usage,
+    is_canonical_raster_image_mime_type, parse_chat_image_artifact_v1, stored_attachment_ids,
+    validate_display_image_dimensions,
 };
 
-/// `STORE_VERSION`.
-pub const STORE_VERSION: f64 = 1.0;
-/// `STORE_FILE`.
+pub use crate::artifact_index::bounded_identity;
+
+/// `STORE_FILE`: the older list, with the images inline.
 pub const DISPLAY_IMAGE_ARTIFACT_FILE: &str = "display-image-artifacts.json";
-const MAX_STORE_BYTES: u64 = 48 * 1024 * 1024;
 /// `MAX_STAGED_ARTIFACTS`.
 pub const MAX_STAGED_ARTIFACTS: usize = 100;
+const INVALID_PAYLOAD: &str = "Invalid display-image artifact staging payload.";
+const IDENTITY_REUSED: &str = "Display-image artifact identity was reused.";
 
 /// Errors from the staging store. Messages match the TS errors.
 #[derive(Debug, thiserror::Error)]
@@ -44,31 +56,6 @@ pub enum DisplayImageStoreError {
 
 fn message(text: impl Into<String>) -> DisplayImageStoreError {
     DisplayImageStoreError::Message(text.into())
-}
-
-fn string_field<'v>(value: &'v Value, key: &str) -> Option<&'v str> {
-    value.get(key).and_then(Value::as_str)
-}
-
-fn number_field(value: &Value, key: &str) -> Option<f64> {
-    match value.get(key) {
-        Some(Value::Number(number)) => Some(*number),
-        _ => None,
-    }
-}
-
-fn has_exact_keys(value: &Value, required: &[&str], optional: &[&str]) -> bool {
-    let Some(object) = value.as_object() else { return false };
-    object.keys().map(String::as_str).all(|key| required.contains(&key) || optional.contains(&key))
-        && required.iter().all(|key| object.contains_key(key))
-}
-
-/// `boundedIdentity`: a non-empty, trimmed, control-free identity of at most 256 characters.
-pub fn bounded_identity(value: &str) -> bool {
-    !value.is_empty()
-        && value.chars().count() <= 256
-        && value.trim() == value
-        && !value.chars().any(|ch| (ch as u32) <= 0x1f || ch == '\u{7f}')
 }
 
 /// One staged artifact (`StagedDisplayImageArtifact`).
@@ -88,119 +75,173 @@ pub struct StagedDisplayImageArtifact {
     pub staged_at: f64,
 }
 
-impl StagedDisplayImageArtifact {
+/// Where a row's image is.
+#[derive(Debug, Clone, PartialEq)]
+enum ImageBody {
+    /// In the row, as base64.
+    Inline(Arc<str>),
+    /// Its SHA-256, which names its file.
+    Blob(String),
+}
+
+/// One listed image.
+#[derive(Debug, Clone, PartialEq)]
+struct ImageRow {
+    chat_id: String,
+    generation_id: String,
+    model: Option<String>,
+    id: String,
+    name: String,
+    mime_type: String,
+    size: u64,
+    body: ImageBody,
+    pixels: u64,
+    staged_at: f64,
+}
+
+/// The attachment of a row whose image is in the blob folder, without its data.
+fn parse_listed_attachment(artifact: &Value) -> Option<ChatImageAttachment> {
+    let text = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
+    let attachment = artifact.get("attachment")?;
+    if !has_exact_keys(artifact, &["version", "kind", "attachment"], &[])
+        || artifact.get("version").and_then(Value::as_f64) != Some(1.0)
+        || text(artifact, "kind")? != "image"
+        || !has_exact_keys(attachment, &["id", "name", "mimeType", "kind", "size"], &[])
+        || text(attachment, "kind")? != "image"
+    {
+        return None;
+    }
+    let size = attachment.get("size").and_then(Value::as_f64)?;
+    let (id, name, mime_type) = (text(attachment, "id")?, text(attachment, "name")?, text(attachment, "mimeType")?);
+    let valid = bounded_identity(&id)
+        && (1..=MAX_ARTIFACT_NAME_CHARS).contains(&utf16_len(&name))
+        && is_canonical_raster_image_mime_type(&mime_type)
+        && size.fract() == 0.0
+        && (1.0..=MAX_INLINE_IMAGE_BYTES as f64).contains(&size);
+    valid.then(|| ChatImageAttachment { id, name, mime_type, size: size as u64, data: String::new() })
+}
+
+fn has_pixels(bytes: &[u8], mime_type: &str, name: &str, pixels: u64) -> bool {
+    validate_display_image_dimensions(bytes, mime_type, name).is_ok_and(|(width, height)| width * height == pixels)
+}
+
+impl ArtifactRow for ImageRow {
+    fn parse(value: &Value, payload: Payload, version: f64) -> Option<Self> {
+        let keys: &[&str] = match payload {
+            Payload::Inline => &["artifact", "pixels"],
+            Payload::Blob => &["artifact", "pixels", "dataHash"],
+        };
+        let head = parse_head(value, version, keys)?;
+        let pixels = value
+            .get("pixels")
+            .and_then(Value::as_f64)
+            .filter(|n| n.fract() == 0.0 && (1.0..=MAX_DISPLAY_IMAGE_PIXELS as f64).contains(n))?
+            as u64;
+        let artifact = value.get("artifact")?;
+        let (attachment, body) = match payload {
+            Payload::Inline => {
+                let attachment = parse_chat_image_artifact_v1(artifact)?.attachment;
+                let bytes = attachment.bytes()?;
+                has_pixels(&bytes, &attachment.mime_type, &attachment.name, pixels).then_some(())?;
+                let body = ImageBody::Inline(attachment.data.as_str().into());
+                (attachment, body)
+            }
+            Payload::Blob => (parse_listed_attachment(artifact)?, ImageBody::Blob(parse_hash(value, "dataHash")?)),
+        };
+        Some(Self {
+            chat_id: head.chat_id,
+            generation_id: head.generation_id,
+            model: head.model,
+            id: attachment.id,
+            name: attachment.name,
+            mime_type: attachment.mime_type,
+            size: attachment.size,
+            body,
+            pixels,
+            staged_at: head.staged_at,
+        })
+    }
+
     fn to_value(&self) -> Value {
+        let mut attachment = Object::new();
+        attachment.insert("id", Value::from(self.id.as_str()));
+        attachment.insert("name", Value::from(self.name.as_str()));
+        attachment.insert("mimeType", Value::from(self.mime_type.as_str()));
+        attachment.insert("kind", Value::from("image"));
+        attachment.insert("size", Value::from(self.size as f64));
+        let payload = match &self.body {
+            ImageBody::Inline(data) => {
+                attachment.insert("data", Value::from(data.as_ref()));
+                Payload::Inline
+            }
+            ImageBody::Blob(_) => Payload::Blob,
+        };
+        let mut artifact = Object::new();
+        artifact.insert("version", Value::from(1.0));
+        artifact.insert("kind", Value::from("image"));
+        artifact.insert("attachment", Value::Object(attachment));
         let mut object = Object::new();
-        object.insert("version".to_owned(), Value::from(STORE_VERSION));
-        object.insert("chatId".to_owned(), Value::from(self.chat_id.as_str()));
-        object.insert("generationId".to_owned(), Value::from(self.generation_id.as_str()));
+        object.insert("version", Value::from(payload.version()));
+        object.insert("chatId", Value::from(self.chat_id.as_str()));
+        object.insert("generationId", Value::from(self.generation_id.as_str()));
         if let Some(model) = &self.model {
-            object.insert("model".to_owned(), Value::from(model.as_str()));
+            object.insert("model", Value::from(model.as_str()));
         }
-        object.insert("artifact".to_owned(), self.artifact.to_value());
-        object.insert("pixels".to_owned(), Value::from(self.pixels as f64));
-        object.insert("stagedAt".to_owned(), Value::from(self.staged_at));
+        object.insert("artifact", Value::Object(artifact));
+        if let ImageBody::Blob(hash) = &self.body {
+            object.insert("dataHash", Value::from(hash.as_str()));
+        }
+        object.insert("pixels", Value::from(self.pixels as f64));
+        object.insert("stagedAt", Value::from(self.staged_at));
         Value::Object(object)
     }
+
+    fn media_id(&self) -> &str {
+        &self.id
+    }
+
+    fn blob(&self) -> Option<&str> {
+        match &self.body {
+            ImageBody::Inline(_) => None,
+            ImageBody::Blob(hash) => Some(hash),
+        }
+    }
+
+    fn fit(rows: &[Self]) -> bool {
+        let usage = staged_usage(rows);
+        rows.len() <= MAX_STAGED_ARTIFACTS && usage.is_within_limits()
+    }
+
+    fn merge(&mut self, other: &Self) -> bool {
+        self.chat_id == other.chat_id && self.body == other.body && self.size == other.size
+    }
 }
 
-fn parse_record(value: &Value) -> Option<StagedDisplayImageArtifact> {
-    if !has_exact_keys(value, &["version", "chatId", "generationId", "artifact", "pixels", "stagedAt"], &["model"])
-        || number_field(value, "version") != Some(STORE_VERSION)
-    {
-        return None;
+impl ImageRow {
+    /// Whether `other` is this image, staged at any time.
+    fn is_same_image(&self, other: &Self) -> bool {
+        *self == Self { staged_at: self.staged_at, ..other.clone() }
     }
-    let chat_id = string_field(value, "chatId")?;
-    let generation_id = string_field(value, "generationId")?;
-    if !bounded_identity(chat_id) || !bounded_identity(generation_id) {
-        return None;
+
+    fn into_staged(self, data: String) -> StagedDisplayImageArtifact {
+        let attachment =
+            ChatImageAttachment { id: self.id, name: self.name, mime_type: self.mime_type, size: self.size, data };
+        StagedDisplayImageArtifact {
+            chat_id: self.chat_id,
+            generation_id: self.generation_id,
+            model: self.model,
+            artifact: ChatImageArtifact { attachment },
+            pixels: self.pixels,
+            staged_at: self.staged_at,
+        }
     }
-    if let Some(model) = value.get("model")
-        && (model.as_str().is_none() || model.as_str().is_some_and(|m| m.chars().count() > 512))
-    {
-        return None;
-    }
-    let pixels = number_field(value, "pixels")?;
-    if !pixels.is_finite() || pixels.fract() != 0.0 || !(1.0..=MAX_DISPLAY_IMAGE_PIXELS as f64).contains(&pixels) {
-        return None;
-    }
-    let staged_at = number_field(value, "stagedAt")?;
-    if !staged_at.is_finite() || staged_at < 0.0 {
-        return None;
-    }
-    let artifact = parse_chat_image_artifact_v1(value.get("artifact")?)?;
-    let bytes = artifact.attachment.bytes()?;
-    let dimensions =
-        validate_display_image_dimensions(&bytes, &artifact.attachment.mime_type, &artifact.attachment.name).ok()?;
-    if dimensions.0 * dimensions.1 != pixels as u64 {
-        return None;
-    }
-    Some(StagedDisplayImageArtifact {
-        chat_id: chat_id.to_owned(),
-        generation_id: generation_id.to_owned(),
-        model: value.get("model").and_then(Value::as_str).map(str::to_owned),
-        artifact,
-        pixels: pixels as u64,
-        staged_at,
-    })
 }
 
-/// The parsed on-disk database.
-#[derive(Debug, Clone, PartialEq)]
-pub struct DisplayImageArtifactDatabase {
-    /// The revision, bumped on every content change.
-    pub revision: u64,
-    /// The records.
-    pub records: Vec<StagedDisplayImageArtifact>,
-}
-
-fn empty_database() -> Value {
-    Value::Object(Object::from_iter([
-        ("version".to_owned(), Value::from(STORE_VERSION)),
-        ("revision".to_owned(), Value::from(0.0)),
-        ("records".to_owned(), Value::Array(Vec::new())),
-    ]))
-}
-
-/// `parseDatabase`.
-pub fn parse_database(value: &Value) -> Option<DisplayImageArtifactDatabase> {
-    if !has_exact_keys(value, &["version", "revision", "records"], &[])
-        || number_field(value, "version") != Some(STORE_VERSION)
-    {
-        return None;
-    }
-    let revision = number_field(value, "revision")?;
-    if !revision.is_finite() || revision.fract() != 0.0 || revision < 0.0 {
-        return None;
-    }
-    let records = value.get("records")?.as_array()?;
-    if records.len() > MAX_STAGED_ARTIFACTS {
-        return None;
-    }
-    let parsed: Vec<StagedDisplayImageArtifact> = records.iter().map(parse_record).collect::<Option<_>>()?;
-    let mut ids = std::collections::HashSet::new();
-    if !parsed.iter().all(|record| ids.insert(record.artifact.attachment.id.clone())) {
-        return None;
-    }
-    let bytes: u64 = parsed.iter().map(|record| record.artifact.attachment.size).sum();
-    let pixels: u64 = parsed.iter().map(|record| record.pixels).sum();
-    if bytes > MAX_DISPLAY_IMAGE_BYTES_PER_CHAT || pixels > MAX_DISPLAY_IMAGE_PIXELS_PER_CHAT {
-        return None;
-    }
-    Some(DisplayImageArtifactDatabase { revision: revision as u64, records: parsed })
-}
-
-fn database_value(revision: u64, records: &[StagedDisplayImageArtifact]) -> Value {
-    Value::Object(Object::from_iter([
-        ("version".to_owned(), Value::from(STORE_VERSION)),
-        ("revision".to_owned(), Value::from(revision as f64)),
-        ("records".to_owned(), Value::Array(records.iter().map(StagedDisplayImageArtifact::to_value).collect())),
-    ]))
-}
-
-fn staged_usage(records: &[StagedDisplayImageArtifact]) -> (u64, u64, u64) {
-    records.iter().fold((0, 0, 0), |(bytes, count, pixels), record| {
-        (bytes + record.artifact.attachment.size, count + 1, pixels + record.pixels)
+fn staged_usage<'a>(rows: impl IntoIterator<Item = &'a ImageRow>) -> DisplayImageArtifactUsage {
+    rows.into_iter().fold(DisplayImageArtifactUsage::default(), |usage, row| DisplayImageArtifactUsage {
+        bytes: usage.bytes + row.size,
+        count: usage.count + 1,
+        pixels: usage.pixels + row.pixels,
     })
 }
 
@@ -213,6 +254,12 @@ pub struct DisplayImageArtifactUsage {
     pub count: u64,
     /// Staged decoded pixels.
     pub pixels: u64,
+}
+
+impl DisplayImageArtifactUsage {
+    fn is_within_limits(self) -> bool {
+        self.bytes <= MAX_DISPLAY_IMAGE_BYTES_PER_CHAT && self.pixels <= MAX_DISPLAY_IMAGE_PIXELS_PER_CHAT
+    }
 }
 
 /// One chat offered to recovery (`DisplayImageArtifactRecoveryChat`).
@@ -250,7 +297,7 @@ pub enum DisplayImageAvailability {
 pub struct DisplayImageStoreOptions {
     /// The directory holding the store file.
     pub root: RootResolver,
-    /// The file name (`display-image-artifacts.json`).
+    /// The older list's file name (`display-image-artifacts.json`), which the other names follow.
     pub filename: String,
     /// Wall clock.
     pub now: Arc<dyn Fn() -> f64 + Send + Sync>,
@@ -274,45 +321,63 @@ impl DisplayImageStoreOptions {
     }
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
+struct Inner {
+    files: ArtifactFiles<ImageRow>,
+    initialized: bool,
+    unavailable_reason: Option<String>,
+    quarantined_path: Option<String>,
+}
+
+impl Inner {
+    /// The row with its image, unless the file is missing or was changed.
+    fn hydrate(&self, row: ImageRow) -> Option<StagedDisplayImageArtifact> {
+        let data = match &row.body {
+            ImageBody::Inline(data) => data.to_string(),
+            ImageBody::Blob(hash) => {
+                let bytes = self.files.payload(hash, MAX_INLINE_IMAGE_BYTES as u64)?;
+                let intact =
+                    bytes.len() as u64 == row.size && has_pixels(&bytes, &row.mime_type, &row.name, row.pixels);
+                intact.then(|| base64::engine::general_purpose::STANDARD.encode(&bytes))?
+            }
+        };
+        Some(row.into_staged(data))
+    }
+
+    /// Move an unusable list aside and open a clean one. The payloads its rows named are deleted by
+    /// the next sweep.
+    fn quarantine(&mut self, payload: Payload, preserved: &str) -> Result<(), DisplayImageStoreError> {
+        fs::rename(self.files.path(payload)?, preserved).map_err(|error| message(error.to_string()))?;
+        self.files.reopen(payload);
+        let replacement = self.files.list(payload);
+        replacement.load_shared()?;
+        if replacement.loaded_from_corrupt_file()? || replacement.loaded_from_unsafe_file()? {
+            return Err(message("The replacement display-image artifact store is unavailable."));
+        }
+        self.quarantined_path.get_or_insert_with(|| preserved.to_owned());
+        Ok(())
+    }
 }
 
 /// `DisplayImageArtifactStore`.
 pub struct DisplayImageArtifactStore {
-    options: DisplayImageStoreOptions,
-    data: Mutex<DataStore<Value>>,
-    initialized: Mutex<bool>,
-    unavailable_reason: Mutex<Option<String>>,
-    quarantined_path: Mutex<Option<String>>,
-}
-
-fn create_data_store(options: &DisplayImageStoreOptions) -> DataStore<Value> {
-    let store_options = DataStoreOptions::<Value> {
-        max_bytes: Some(MAX_STORE_BYTES),
-        file_mode: Some(0o600),
-        normalize: Some(Arc::new(|value: &Value| {
-            parse_database(value)
-                .map_or_else(empty_database, |database| database_value(database.revision, &database.records))
-        })),
-        is_safe: Some(Arc::new(|value: &Value| parse_database(value).is_some())),
-        reject_corrupt_write: true,
-        reject_unsafe_write: true,
-        ..Default::default()
-    };
-    DataStore::new(options.filename.clone(), empty_database(), options.root.clone(), store_options)
+    now: Arc<dyn Fn() -> f64 + Send + Sync>,
+    ids: Arc<dyn IdSource>,
+    inner: Mutex<Inner>,
 }
 
 impl DisplayImageArtifactStore {
     /// `new DisplayImageArtifactStore(options)`.
     pub fn new(options: DisplayImageStoreOptions) -> Self {
-        let data = create_data_store(&options);
+        let files = ArtifactFiles::new(
+            options.root,
+            &options.filename,
+            "bin",
+            "Display-image artifact blob directory is invalid.",
+        );
         Self {
-            options,
-            data: Mutex::new(data),
-            initialized: Mutex::new(false),
-            unavailable_reason: Mutex::new(None),
-            quarantined_path: Mutex::new(None),
+            now: options.now,
+            ids: options.ids,
+            inner: Mutex::new(Inner { files, initialized: false, unavailable_reason: None, quarantined_path: None }),
         }
     }
 
@@ -321,77 +386,56 @@ impl DisplayImageArtifactStore {
         Self::new(DisplayImageStoreOptions::at(root))
     }
 
-    fn database(&self) -> Result<DisplayImageArtifactDatabase, DisplayImageStoreError> {
-        let value = lock(&self.data).load()?;
-        Ok(parse_database(&value).unwrap_or(DisplayImageArtifactDatabase { revision: 0, records: Vec::new() }))
-    }
-
-    fn quarantine_invalid_store(&self, reason: &str) -> bool {
-        let source = match lock(&self.data).path() {
-            Ok(path) => path,
-            Err(_) => return false,
-        };
-        let stamp = iso_string((self.options.now)() as i64).replace([':', '.'], "-");
-        let preserved = format!("{}.invalid-{stamp}-{}", source.display(), (self.options.ids).uuid());
-        let outcome = (|| -> Result<(), DisplayImageStoreError> {
-            fs::rename(&source, &preserved).map_err(|error| message(error.to_string()))?;
-            let replacement = create_data_store(&self.options);
-            replacement.load()?;
-            if replacement.loaded_from_corrupt_file()? || replacement.loaded_from_unsafe_file()? {
-                return Err(message("The replacement display-image artifact store is unavailable."));
-            }
-            *lock(&self.data) = replacement;
-            *lock(&self.quarantined_path) = Some(preserved.clone());
-            Ok(())
-        })();
-        match outcome {
-            Ok(()) => true,
-            Err(error) => {
-                *lock(&self.unavailable_reason) =
-                    Some(format!("{reason} Aiden could not move {} to {preserved}: {error}", source.display()));
-                false
-            }
-        }
+    fn inner(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// `initialize()`.
     pub fn initialize(&self) -> Result<(), DisplayImageStoreError> {
-        if *lock(&self.initialized) {
+        let mut inner = self.inner();
+        if inner.initialized {
             return Ok(());
         }
-        lock(&self.data).load()?;
-        let corrupt = lock(&self.data).loaded_from_corrupt_file()?;
-        let unsafe_file = lock(&self.data).loaded_from_unsafe_file()?;
-        let reason = if corrupt {
-            Some("Display-image artifact staging is unreadable.")
-        } else if unsafe_file {
-            Some("Display-image artifact staging has an unsupported shape.")
-        } else {
-            None
-        };
-        if let Some(reason) = reason
-            && !self.quarantine_invalid_store(reason)
-        {
-            let mut unavailable = lock(&self.unavailable_reason);
-            if unavailable.is_none() {
-                *unavailable = Some(reason.to_owned());
+        // A failed move leaves the older list as it was, and the checks below quarantine it.
+        inner.files.move_interim_rows().ok();
+        for payload in [Payload::Inline, Payload::Blob] {
+            let list = inner.files.list(payload);
+            list.load_shared()?;
+            let reason = if list.loaded_from_corrupt_file()? {
+                "Display-image artifact staging is unreadable."
+            } else if list.loaded_from_unsafe_file()? {
+                "Display-image artifact staging has an unsupported shape."
+            } else {
+                continue;
+            };
+            let source = inner.files.path(payload)?.display().to_string();
+            let stamp = iso_string((self.now)() as i64).replace([':', '.'], "-");
+            let preserved = format!("{source}.invalid-{stamp}-{}", self.ids.uuid());
+            if let Err(error) = inner.quarantine(payload, &preserved) {
+                inner.unavailable_reason =
+                    Some(format!("{reason} Aiden could not move {source} to {preserved}: {error}"));
             }
         }
-        *lock(&self.initialized) = true;
+        inner.initialized = true;
         Ok(())
     }
 
-    fn require_initialized(&self) -> Result<(), DisplayImageStoreError> {
-        if !*lock(&self.initialized) {
-            return Err(message("Display-image artifact staging is not initialized."));
+    fn initialized(&self) -> Result<MutexGuard<'_, Inner>, DisplayImageStoreError> {
+        let inner = self.inner();
+        if inner.initialized { Ok(inner) } else { Err(message("Display-image artifact staging is not initialized.")) }
+    }
+
+    fn available(&self) -> Result<MutexGuard<'_, Inner>, DisplayImageStoreError> {
+        let inner = self.initialized()?;
+        match &inner.unavailable_reason {
+            Some(reason) => Err(message(reason.clone())),
+            None => Ok(inner),
         }
-        Ok(())
     }
 
     /// `availability()`: whether staging and recovery may run.
     pub fn availability(&self) -> Result<DisplayImageAvailability, DisplayImageStoreError> {
-        self.require_initialized()?;
-        Ok(match &*lock(&self.unavailable_reason) {
+        Ok(match &self.initialized()?.unavailable_reason {
             Some(reason) => DisplayImageAvailability::Unavailable(reason.clone()),
             None => DisplayImageAvailability::Available,
         })
@@ -399,16 +443,7 @@ impl DisplayImageArtifactStore {
 
     /// `quarantinedPath()`.
     pub fn quarantined_path(&self) -> Result<Option<String>, DisplayImageStoreError> {
-        self.require_initialized()?;
-        Ok(lock(&self.quarantined_path).clone())
-    }
-
-    fn require_available(&self) -> Result<(), DisplayImageStoreError> {
-        self.require_initialized()?;
-        if let Some(reason) = &*lock(&self.unavailable_reason) {
-            return Err(message(reason.clone()));
-        }
-        Ok(())
+        Ok(self.initialized()?.quarantined_path.clone())
     }
 
     /// `stage(input)`: `"inserted"` or `"existing"` for the same artifact.
@@ -420,117 +455,78 @@ impl DisplayImageArtifactStore {
         artifact: &ChatImageArtifact,
         pixels: u64,
     ) -> Result<&'static str, DisplayImageStoreError> {
-        self.require_available()?;
-        let mut object = Object::new();
-        object.insert("version".to_owned(), Value::from(STORE_VERSION));
-        object.insert("chatId".to_owned(), Value::from(chat_id));
-        object.insert("generationId".to_owned(), Value::from(generation_id));
-        if let Some(model) = model {
-            object.insert("model".to_owned(), Value::from(model));
+        let mut inner = self.available()?;
+        let attachment = &artifact.attachment;
+        let bytes = attachment.bytes().ok_or_else(|| message(INVALID_PAYLOAD))?;
+        let row = ImageRow {
+            chat_id: chat_id.to_owned(),
+            generation_id: generation_id.to_owned(),
+            model: model.map(str::to_owned),
+            id: attachment.id.clone(),
+            name: attachment.name.clone(),
+            mime_type: attachment.mime_type.clone(),
+            size: attachment.size,
+            body: ImageBody::Blob(sha256_hex(&bytes)),
+            pixels,
+            staged_at: (self.now)(),
+        };
+        let valid = parse_chat_image_artifact_v1(&artifact.to_value()).is_some()
+            && has_pixels(&bytes, &row.mime_type, &row.name, pixels)
+            && ImageRow::parse(&row.to_value(), Payload::Blob, Payload::Blob.version()).is_some();
+        if !valid {
+            return Err(message(INVALID_PAYLOAD));
         }
-        object.insert("artifact".to_owned(), artifact.to_value());
-        object.insert("pixels".to_owned(), Value::from(pixels as f64));
-        object.insert("stagedAt".to_owned(), Value::from((self.options.now)()));
-        let parsed = parse_record(&Value::Object(object))
-            .ok_or_else(|| message("Invalid display-image artifact staging payload."))?;
-        let id = parsed.artifact.attachment.id.clone();
-        let data = lock(&self.data);
-        let inserted = data.update(
-            move |value| {
-                let mut database =
-                    parse_database(value).unwrap_or(DisplayImageArtifactDatabase { revision: 0, records: Vec::new() });
-                if let Some(existing) = database.records.iter().find(|record| record.artifact.attachment.id == id) {
-                    if existing.chat_id == parsed.chat_id
-                        && existing.generation_id == parsed.generation_id
-                        && existing.model == parsed.model
-                        && existing.pixels == parsed.pixels
-                        && existing.artifact == parsed.artifact
-                    {
-                        return Ok::<bool, aiden_fs::StoreError>(false);
-                    }
-                    return Err(aiden_fs::StoreError::other("Display-image artifact identity was reused."));
-                }
-                if database.records.len() >= MAX_STAGED_ARTIFACTS {
-                    return Err(aiden_fs::StoreError::other("Display-image artifact staging is at capacity."));
-                }
-                let bytes: u64 = database.records.iter().map(|record| record.artifact.attachment.size).sum::<u64>()
-                    + parsed.artifact.attachment.size;
-                let pixels: u64 = database.records.iter().map(|record| record.pixels).sum::<u64>() + parsed.pixels;
-                if bytes > MAX_DISPLAY_IMAGE_BYTES_PER_CHAT || pixels > MAX_DISPLAY_IMAGE_PIXELS_PER_CHAT {
-                    return Err(aiden_fs::StoreError::other(
-                        "Display-image artifact staging reached its process-wide limit.",
-                    ));
-                }
-                database.records.push(parsed);
-                database.revision += 1;
-                *value = database_value(database.revision, &database.records);
-                Ok(true)
-            },
-            &|| true,
-            None,
-        )?;
-        drop(data);
-        Ok(if inserted { "inserted" } else { "existing" })
+
+        if let Some(existing) = inner.files.older.load_shared()?.rows.iter().find(|listed| listed.id == row.id) {
+            let inline = ImageRow { body: ImageBody::Inline(attachment.data.as_str().into()), ..row };
+            return if existing.is_same_image(&inline) { Ok("existing") } else { Err(message(IDENTITY_REUSED)) };
+        }
+        let hash = sha256_hex(&bytes);
+        let outcome = inner.files.publish(&[(&hash, &bytes)], |older, index| {
+            if let Some(existing) = index.rows.iter().find(|listed| listed.id == row.id) {
+                let same = existing.is_same_image(&row);
+                return if same { Ok("existing") } else { Err(StoreError::other(IDENTITY_REUSED)) };
+            }
+            if older.len() + index.rows.len() >= MAX_STAGED_ARTIFACTS {
+                return Err(StoreError::other("Display-image artifact staging is at capacity."));
+            }
+            if !staged_usage(older.iter().chain(&index.rows).chain([&row])).is_within_limits() {
+                return Err(StoreError::other("Display-image artifact staging reached its process-wide limit."));
+            }
+            index.rows.push(row);
+            index.revision += 1;
+            Ok("inserted")
+        })?;
+        Ok(outcome)
     }
 
     /// `remove(chatId, artifactIds)`.
     pub fn remove(&self, chat_id: &str, artifact_ids: &[String]) -> Result<(), DisplayImageStoreError> {
-        self.require_available()?;
+        let inner = self.available()?;
         if !bounded_identity(chat_id) || artifact_ids.iter().any(|id| !bounded_identity(id)) {
             return Err(message("Invalid display-image artifact cleanup identity."));
         }
-        let ids: std::collections::HashSet<String> = artifact_ids.iter().cloned().collect();
-        if ids.is_empty() {
-            return Ok(());
-        }
-        let chat = chat_id.to_owned();
-        lock(&self.data).mutate(move |value| {
-            let mut database =
-                parse_database(value).unwrap_or(DisplayImageArtifactDatabase { revision: 0, records: Vec::new() });
-            let before = database.records.len();
-            database.records.retain(|record| record.chat_id != chat || !ids.contains(&record.artifact.attachment.id));
-            if database.records.len() != before {
-                database.revision += 1;
-                *value = database_value(database.revision, &database.records);
-            }
-            Ok::<(), aiden_fs::StoreError>(())
-        })?;
-        Ok(())
+        let ids: HashSet<&str> = artifact_ids.iter().map(String::as_str).collect();
+        Ok(inner.files.remove(|row| row.chat_id == chat_id && ids.contains(row.media_id()))?)
     }
 
     /// `deleteChat(chatId)`.
     pub fn delete_chat(&self, chat_id: &str) -> Result<(), DisplayImageStoreError> {
-        self.require_available()?;
-        if !bounded_identity(chat_id) {
-            return Ok(());
-        }
-        let chat = chat_id.to_owned();
-        lock(&self.data).mutate(move |value| {
-            let mut database =
-                parse_database(value).unwrap_or(DisplayImageArtifactDatabase { revision: 0, records: Vec::new() });
-            let before = database.records.len();
-            database.records.retain(|record| record.chat_id != chat);
-            if database.records.len() != before {
-                database.revision += 1;
-                *value = database_value(database.revision, &database.records);
-            }
-            Ok::<(), aiden_fs::StoreError>(())
-        })?;
-        Ok(())
+        Ok(self.available()?.files.remove(|row| row.chat_id == chat_id)?)
     }
 
-    /// `pending()`.
+    /// `pending()`: the staged artifacts whose image can be read.
     pub fn pending(&self) -> Result<Vec<StagedDisplayImageArtifact>, DisplayImageStoreError> {
-        self.require_available()?;
-        Ok(self.database()?.records)
+        let inner = self.available()?;
+        Ok(inner.files.rows()?.into_iter().filter_map(|row| inner.hydrate(row)).collect())
     }
 
     /// `pendingChatIds()`.
     pub fn pending_chat_ids(&self) -> Result<Vec<String>, DisplayImageStoreError> {
         let mut ids = Vec::new();
-        for record in self.pending()? {
-            if !ids.contains(&record.chat_id) {
-                ids.push(record.chat_id);
+        for row in self.available()?.files.rows()? {
+            if !ids.contains(&row.chat_id) {
+                ids.push(row.chat_id);
             }
         }
         Ok(ids)
@@ -538,93 +534,89 @@ impl DisplayImageArtifactStore {
 
     /// `usageByChat(chatId)`.
     pub fn usage_by_chat(&self, chat_id: &str) -> Result<DisplayImageArtifactUsage, DisplayImageStoreError> {
-        self.require_available()?;
+        let inner = self.available()?;
         if !bounded_identity(chat_id) {
             return Err(message("Invalid display-image artifact chat identity."));
         }
-        let records: Vec<StagedDisplayImageArtifact> =
-            self.database()?.records.into_iter().filter(|record| record.chat_id == chat_id).collect();
-        let (bytes, count, pixels) = staged_usage(&records);
-        Ok(DisplayImageArtifactUsage { bytes, count, pixels })
+        Ok(staged_usage(inner.files.rows()?.iter().filter(|row| row.chat_id == chat_id)))
     }
 
     /// `hasPending(chatId)`.
     pub fn has_pending(&self, chat_id: &str) -> Result<bool, DisplayImageStoreError> {
-        self.require_initialized()?;
+        let unavailable = self.initialized()?.unavailable_reason.is_some();
         if !bounded_identity(chat_id) {
             return Err(message("Invalid display-image artifact chat identity."));
         }
-        if lock(&self.unavailable_reason).is_some() {
-            return Ok(true);
-        }
-        Ok(self.usage_by_chat(chat_id)?.count > 0)
+        Ok(unavailable || self.usage_by_chat(chat_id)?.count > 0)
     }
 
-    /// `recover(chats, append)`: append an interrupted assistant message per generation.
+    /// `recover(chats, append)`: append an interrupted assistant message per generation. A chat that
+    /// fails keeps its images, and the first error is returned once the others were recovered.
     pub fn recover(
         &self,
         chats: &[DisplayImageRecoveryChat],
         append: &mut dyn FnMut(RecoveredDisplayImageMessage) -> Result<(), DisplayImageStoreError>,
     ) -> Result<(), DisplayImageStoreError> {
-        self.require_available()?;
-        let records = self.pending()?;
-        let mut records_by_chat: Vec<(String, Vec<StagedDisplayImageArtifact>)> = Vec::new();
-        for record in records {
-            match records_by_chat.iter_mut().find(|(id, _)| *id == record.chat_id) {
-                Some((_, group)) => group.push(record),
-                None => records_by_chat.push((record.chat_id.clone(), vec![record])),
-            }
+        let mut by_chat: indexmap::IndexMap<String, Vec<ImageRow>> = indexmap::IndexMap::new();
+        for row in self.available()?.files.rows()? {
+            by_chat.entry(row.chat_id.clone()).or_default().push(row);
         }
-        for (chat_id, group) in records_by_chat {
+        let mut first_error = None;
+        for (chat_id, rows) in by_chat {
+            // A chat that is missing here may be unreadable, not deleted: keep the only copy.
             let Some(chat) = chats.iter().find(|chat| chat.id == chat_id) else { continue };
-            let persisted = stored_attachment_ids(&chat.messages);
-            let pending: Vec<StagedDisplayImageArtifact> =
-                group.iter().filter(|record| !persisted.contains(&record.artifact.attachment.id)).cloned().collect();
-            let (persisted_bytes, persisted_count, persisted_pixels) = displayed_assistant_image_usage(&chat.messages);
-            let (recovery_bytes, recovery_count, recovery_pixels) = staged_usage(&pending);
-            if persisted_bytes + recovery_bytes > MAX_DISPLAY_IMAGE_BYTES_PER_CHAT
-                || persisted_count + recovery_count > MAX_DISPLAY_IMAGES_PER_CHAT
-                || persisted_pixels + recovery_pixels > MAX_DISPLAY_IMAGE_PIXELS_PER_CHAT
-            {
-                return Err(message(format!("Recovered image artifacts would exceed chat {chat_id}'s limits.")));
+            if let Err(error) = self.recover_chat(chat, &rows, append) {
+                first_error.get_or_insert(error);
             }
-            let mut generations: Vec<(String, Vec<StagedDisplayImageArtifact>)> = Vec::new();
-            for record in pending {
-                match generations.iter_mut().find(|(id, _)| *id == record.generation_id) {
-                    Some((_, generation)) => generation.push(record),
-                    None => generations.push((record.generation_id.clone(), vec![record])),
-                }
-            }
-            generations.sort_by(|left, right| {
-                let left_min = left.1.iter().map(|record| record.staged_at).fold(f64::INFINITY, f64::min);
-                let right_min = right.1.iter().map(|record| record.staged_at).fold(f64::INFINITY, f64::min);
-                left_min.partial_cmp(&right_min).unwrap_or(std::cmp::Ordering::Equal)
-            });
-            for (_, generation) in generations {
-                let mut offset = 0usize;
-                while offset < generation.len() {
-                    let end = (offset + MAX_ATTACHMENTS_PER_MESSAGE).min(generation.len());
-                    let chunk = &generation[offset..end];
-                    if !chunk.is_empty() {
-                        let created_at = chunk.iter().map(|record| record.staged_at).fold(f64::INFINITY, f64::min);
-                        append(RecoveredDisplayImageMessage {
-                            chat_id: chat_id.clone(),
-                            attachments: chunk.iter().map(|record| record.artifact.attachment.to_value()).collect(),
-                            created_at,
-                            model: chunk[0].model.clone(),
-                        })?;
-                    }
-                    offset = end;
-                }
-            }
-            let ids: Vec<String> = group.iter().map(|record| record.artifact.attachment.id.clone()).collect();
-            self.remove(&chat_id, &ids)?;
         }
-        Ok(())
+        first_error.map_or(Ok(()), Err)
     }
 
-    /// The backing file's path.
+    fn recover_chat(
+        &self,
+        chat: &DisplayImageRecoveryChat,
+        rows: &[ImageRow],
+        append: &mut dyn FnMut(RecoveredDisplayImageMessage) -> Result<(), DisplayImageStoreError>,
+    ) -> Result<(), DisplayImageStoreError> {
+        let chat_id = &chat.id;
+        let persisted = stored_attachment_ids(&chat.messages);
+        let unpersisted: Vec<&ImageRow> = rows.iter().filter(|row| !persisted.contains(&row.id)).collect();
+        let (bytes, count, pixels) = displayed_assistant_image_usage(&chat.messages);
+        let staged = staged_usage(unpersisted.iter().copied());
+        let total = DisplayImageArtifactUsage {
+            bytes: bytes + staged.bytes,
+            count: count + staged.count,
+            pixels: pixels + staged.pixels,
+        };
+        if !total.is_within_limits() || total.count > MAX_DISPLAY_IMAGES_PER_CHAT {
+            return Err(message(format!("Recovered image artifacts would exceed chat {chat_id}'s limits.")));
+        }
+        let mut generations: indexmap::IndexMap<&str, Vec<StagedDisplayImageArtifact>> = indexmap::IndexMap::new();
+        for row in unpersisted {
+            let image = self.available()?.hydrate(row.clone()).ok_or_else(|| {
+                message(format!("Recovered image artifact {} for chat {chat_id} is missing or unreadable.", row.id))
+            })?;
+            generations.entry(&row.generation_id).or_default().push(image);
+        }
+        let staged_at =
+            |images: &[StagedDisplayImageArtifact]| images.iter().map(|i| i.staged_at).fold(f64::INFINITY, f64::min);
+        let mut generations: Vec<Vec<StagedDisplayImageArtifact>> = generations.into_values().collect();
+        generations.sort_by(|left, right| staged_at(left).total_cmp(&staged_at(right)));
+        for generation in generations {
+            for chunk in generation.chunks(MAX_ATTACHMENTS_PER_MESSAGE) {
+                append(RecoveredDisplayImageMessage {
+                    chat_id: chat_id.clone(),
+                    attachments: chunk.iter().map(|image| image.artifact.attachment.to_value()).collect(),
+                    created_at: staged_at(&generation),
+                    model: chunk[0].model.clone(),
+                })?;
+            }
+        }
+        self.remove(chat_id, &rows.iter().map(|row| row.id.clone()).collect::<Vec<_>>())
+    }
+
+    /// The older list's path.
     pub fn path(&self) -> Result<PathBuf, DisplayImageStoreError> {
-        Ok(lock(&self.data).path()?)
+        Ok(self.inner().files.path(Payload::Inline)?)
     }
 }

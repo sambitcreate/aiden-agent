@@ -3,7 +3,7 @@
 //! Aiden Live setup, Scheduled, Profile and About, then scheduling by conversation. The phone case
 //! uses a real paired phone on the loopback Remote instead of replaced channels.
 
-use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, E2E_PROFILE_NAME, Options, ScriptedCall, ToolScenario, read_json};
+use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, E2E_PROFILE_NAME, Options, ScriptedCall, ToolScenario};
 use aiden_feature_composer::{CUSTOM_INPUT_KEY, QUESTION_KEY, option_key};
 use aiden_feature_settings::profile::{
     PROFILE_NAME_CANCEL_KEY, PROFILE_NAME_EDIT_KEY, PROFILE_NAME_INPUT_KEY, PROFILE_NAME_SAVE_KEY,
@@ -115,11 +115,7 @@ fn local_aiden_live_scheduled_profile_and_about_surfaces_stay_safe_to_explore() 
     let summarize = suggested.find("Summarize").expect("the draft says what to do");
     assert!(suggested[summarize..].contains("Schedule:"), "{suggested}");
     assert!(app.all("dialog").is_empty());
-    assert!(
-        aiden_e2e::read_optional_json(&app.paths().user_data.join("schedules.json"))
-            .is_none_or(|tasks| tasks.as_array().is_some_and(|tasks| tasks.is_empty())),
-        "suggestions save no task"
-    );
+    assert!(crate::scheduled_storage_mcp::stored_tasks(&app.paths().user_data).is_empty(), "suggestions save no task");
 
     // Profile: a blank name cannot be saved, and Cancel keeps the old one.
     app.click_button("Profile");
@@ -138,15 +134,8 @@ fn local_aiden_live_scheduled_profile_and_about_surfaces_stay_safe_to_explore() 
     app.wait_until("the kept name", |a| a.role("heading", E2E_PROFILE_NAME).is_some());
 
     // About: diagnostics stay local, and both confirmations can be cancelled.
-    app.click_button("Settings");
-    app.wait_until("settings", |a| a.has_text("All settings"));
-    if app.button("About").is_some_and(|node| !app.hittable(&node)) {
-        app.h.wheel(aiden_feature_settings::shell::SIDEBAR_SCROLL_KEY, -400.0);
-        app.pump();
-        app.h.settle();
-    }
-    app.click_button("About");
-    app.wait_until("About", |a| a.role("heading", "About").is_some());
+    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::About);
+    app.wait_until("About", |a| a.has_state("tab", "About", "selected"));
     assert!(
         app.h
             .elements()
@@ -230,8 +219,7 @@ fn answers_a_visible_question_and_saves_the_approved_task_with_its_chosen_model(
 
     let state = scenario.state();
     assert_eq!(state.error, None);
-    let tasks = read_json(&app.paths().user_data.join("schedules.json"));
-    let tasks = tasks.as_array().expect("saved tasks");
+    let tasks = crate::scheduled_storage_mcp::stored_tasks(&app.paths().user_data);
     assert_eq!(tasks.len(), 1);
     let field = |key: &str| tasks[0].get(key).and_then(Value::as_str).unwrap_or_default();
     assert_eq!(field("name"), "Audit workspace brief");

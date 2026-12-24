@@ -10,6 +10,7 @@ pub mod copy;
 pub mod effects;
 pub mod onboarding;
 pub mod patch;
+pub mod save_errors;
 pub mod search;
 pub mod search_rows;
 pub mod section;
@@ -18,6 +19,10 @@ pub mod subparsers;
 pub use app_settings::AppSettings;
 pub use effects::{SettingsEffect, settings_application_effects};
 pub use patch::{ParsedSettingsPatch, SettingsPatchError, parse_settings_patch};
+pub use save_errors::{
+    DEFAULT_SAVE_ERROR_TITLE, PARTIAL_APPLY_TITLE, SETTINGS_EFFECTS_FAILURE_MARKER, settings_effects_failure_detail,
+    settings_effects_failure_error,
+};
 pub use search::{
     NARROW_YOUR_SEARCH, SETTINGS_SEARCH_LIMIT, SettingsCapability, SettingsSearchEntry, SettingsSearchGroup,
     SettingsSearchIndex, SettingsSearchResults,

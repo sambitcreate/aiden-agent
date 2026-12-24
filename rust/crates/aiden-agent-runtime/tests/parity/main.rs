@@ -4,6 +4,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests")]
 
 mod browser_discovery;
+mod effect_journal_storage;
+mod media_harness;
+mod media_limits;
 mod pi_agent_runtime_harness;
 mod pi_agent_runtime_harness_browser;
 mod pi_agent_runtime_harness_codemode;

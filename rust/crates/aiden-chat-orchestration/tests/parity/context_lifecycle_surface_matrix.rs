@@ -1,7 +1,6 @@
 //! port-of: main/services/context-lifecycle-surface-matrix.test.ts
 //!
-//! `ContextLifecycleService` over a real journal and a scripted model. The Telegram chat-id case is
-//! in `aiden-telegram` under the same module name.
+//! `ContextLifecycleService` over a real journal and a scripted model.
 
 use std::sync::Arc;
 
@@ -24,15 +23,15 @@ fn desktop(owner: &str) -> ContextLifecycleAudience {
     ContextLifecycleAudience::Desktop { owner_id: owner.into() }
 }
 
-fn telegram(profile: &str) -> ContextLifecycleAudience {
-    ContextLifecycleAudience::Telegram { profile: profile.into(), owner_id: format!("telegram:{profile}") }
+fn remote(owner: &str) -> ContextLifecycleAudience {
+    ContextLifecycleAudience::Remote { owner_id: owner.into() }
 }
 
 fn owner(audience: &ContextLifecycleAudience) -> String {
     match audience {
-        ContextLifecycleAudience::Desktop { owner_id }
-        | ContextLifecycleAudience::Telegram { owner_id, .. }
-        | ContextLifecycleAudience::Remote { owner_id } => owner_id.clone(),
+        ContextLifecycleAudience::Desktop { owner_id } | ContextLifecycleAudience::Remote { owner_id } => {
+            owner_id.clone()
+        }
     }
 }
 
@@ -64,21 +63,11 @@ async fn authorized_surfaces_share_admission_saved_model_authority_and_native_ch
     let surfaces = [
         ("ordinary workspace", desktop("renderer:1"), None),
         ("canonical Bot on Mac", desktop("renderer:2"), Some("bot-mac")),
-        ("Telegram-bound Bot", telegram("bot-profile"), Some("bot-telegram")),
-        ("ordinary Telegram", telegram("work"), None),
-        (
-            "remote/mobile Bot",
-            ContextLifecycleAudience::Remote { owner_id: "remote-device".into() },
-            Some("bot-mobile"),
-        ),
+        ("remote/mobile Bot", remote("remote-device"), Some("bot-mobile")),
     ];
     for (index, (name, audience, bot)) in surfaces.into_iter().enumerate() {
         let (provider, id) = (format!("matrix-provider-{index}"), format!("matrix-model-{index}"));
-        let chat_id = if name == "ordinary Telegram" {
-            "telegram-work-42-workspace-a".to_owned()
-        } else {
-            format!("matrix-chat-{index}")
-        };
+        let chat_id = format!("matrix-chat-{index}");
         let mut chat = with(
             base_chat(),
             json!({
@@ -144,12 +133,12 @@ async fn mac_and_bound_telegram_share_one_canonical_bot_journal() {
     messages.push(message("shared-a3", "assistant", "later answer", 6));
     let phone = ports(&saved(&messages, 6), &session, &faux, provider, id);
     ContextLifecycleService::new(Arc::clone(&phone) as _)
-        .compact_chat(chat_id, &telegram("bot-profile"), ContextLifecycleSource::Operator, None)
+        .compact_chat(chat_id, &remote("remote-device"), ContextLifecycleSource::Operator, None)
         .await
         .unwrap();
 
     assert_eq!(*mac.owners.lock().unwrap(), [(chat_id.to_owned(), "renderer:bot-window".to_owned())]);
-    assert_eq!(*phone.owners.lock().unwrap(), [(chat_id.to_owned(), "telegram:bot-profile".to_owned())]);
+    assert_eq!(*phone.owners.lock().unwrap(), [(chat_id.to_owned(), "remote-device".to_owned())]);
     for side in [&mac, &phone] {
         assert_eq!(*side.resolved.lock().unwrap(), [(provider.to_owned(), id.to_owned())]);
     }

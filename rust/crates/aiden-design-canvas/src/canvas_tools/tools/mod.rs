@@ -81,8 +81,6 @@ pub struct DesignTurn {
     pub bot_id: Option<String>,
     /// True if this is an assistant turn.
     pub assistant: bool,
-    /// True if this is a Telegram turn.
-    pub telegram: bool,
     /// True if the chat has a workspace folder.
     pub has_workspace_folder: bool,
 }
@@ -92,7 +90,6 @@ fn design_turn_eligible(turn: &DesignTurn) -> bool {
         && turn.local_renderer
         && turn.bot_id.as_deref().is_none_or(str::is_empty)
         && !turn.assistant
-        && !turn.telegram
         && turn.has_workspace_folder
 }
 

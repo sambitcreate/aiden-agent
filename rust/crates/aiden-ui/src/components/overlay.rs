@@ -11,6 +11,7 @@ use aiden_theme::generated::{RADII, Z};
 use rune::{Align, El, HasPopup, Icon, Key, ScrollSpec, Side, Transition, Tx, col, el, icon, row, text};
 
 use crate::components::button::{Button, Variant as ButtonVariant};
+use crate::focus::FocusExt;
 use crate::focus_return::{ClosingFocus, return_closing_focus};
 use crate::layers::{EscapeKey, LayerId, LayerKind, LayerSlot, LayerStack};
 use crate::modality::{ModalityKey, ModalityTracker};
@@ -1214,24 +1215,35 @@ pub fn tooltip(key: &str, anchor: &str, content: &str, p: &Pal, t: &Type) -> El 
     popup_motion(tip, PopupMotion::None, &Motion::new(true))
 }
 
-/// `InfoHint` trigger: an 18² circle with the Info glyph (14), named “About <topic>”; hover and
-/// open draw `bg-control` with primary ink.
+/// `InfoHint` trigger: a 24² circle (`size-6`, WCAG 2.2 AA SC 2.5.8) with the Info glyph (14),
+/// named “About <topic>”; hover and open draw `bg-control` with primary ink.
 pub fn info_hint_trigger(key: &str, topic: &str, open: bool, p: &Pal) -> El {
+    info_hint_trigger_for(key, topic, None, open, p)
+}
+
+/// Like [`info_hint_trigger`], also wiring `aria-describedby` to `content_key` while open (`#1133`).
+pub fn info_hint_trigger_for(key: &str, topic: &str, content_key: Option<&str>, open: bool, p: &Pal) -> El {
     let ink = if open { p.text } else { p.text3 };
-    el().key(key.to_owned())
+    let mut trigger = el()
+        .key(key.to_owned())
         .role("button")
         .label(format!("About {topic}"))
         .expanded(open)
         .focusable(true)
-        .size(18.0, 18.0)
+        .size(24.0, 24.0)
         .items_center()
         .justify_center()
         .radius(RADII.pill)
         .fill(if open { p.control } else { crate::pal::CLEAR })
         .hover_fill(p.control)
         .hover_group()
+        .focus_default(p)
         .color(ink)
-        .child(icon(&aiden_icons::lucide::INFO, 14.0).color(ink).group_color(p.text))
+        .child(icon(&aiden_icons::lucide::INFO, 14.0).color(ink).group_color(p.text).a11y_hidden());
+    if open && let Some(content) = content_key {
+        trigger = trigger.described_by(content.to_owned());
+    }
+    trigger
 }
 
 /// `InfoHint` content: max-w 256, radius popover, `px 12 py 10`, small secondary (wrapping),

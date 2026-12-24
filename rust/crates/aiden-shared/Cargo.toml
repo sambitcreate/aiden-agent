@@ -10,6 +10,7 @@ description = "Pure TS modules imported across package boundaries (master plan D
 aiden-core.workspace = true
 aiden-json.workspace = true
 aiden-protocol.workspace = true
+base64.workspace = true
 icu_collator.workspace = true
 icu_normalizer.workspace = true
 indexmap.workspace = true

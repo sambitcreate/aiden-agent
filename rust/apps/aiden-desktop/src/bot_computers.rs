@@ -642,6 +642,9 @@ impl DesktopBotComputers {
         );
         #[allow(clippy::expect_used, reason = "fails only for a malformed restore-image pin, which is compiled in")]
         let host = BotComputerHostService::from_deps(deps).expect("production Bot computers host");
+        // Only macOS guests can be built here, and Aiden has replaced those with Linux ones.
+        // Remove this once the Linux lane runs (docs/electron-cutover.md, Bot computers).
+        host.turn_off_set_up();
         let sessions = build_sessions(host.clone(), control.clone(), activity.clone());
         let viewer = build_viewer(host.clone(), sessions.clone(), control.clone(), &data_dir);
         let service = Self {

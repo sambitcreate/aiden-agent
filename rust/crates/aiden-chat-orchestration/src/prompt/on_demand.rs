@@ -37,6 +37,7 @@ pub const ON_DEMAND_TOOL_NAMES: &[&str] = &[
     "workspace_artifact",
     "render_artifact",
     "render_ui",
+    "preview_visual",
     "visualize_guide",
     "display_image",
     "generate_image",
@@ -50,6 +51,16 @@ pub const ON_DEMAND_TOOL_NAMES: &[&str] = &[
     "aiden_show_controls",
     "aiden_set_preference",
     "aiden_open",
+    "aiden_manage_mcp",
+    "aiden_manage_providers",
+    "aiden_manage_chats",
+    "aiden_manage_workspaces",
+    "aiden_git",
+    "pull_request",
+    "aiden_bots",
+    "aiden_propose_skill",
+    "aiden_propose_automation",
+    "aiden_system_proposals",
     "vcc_recall",
     "computer_use",
     "form_fill",
@@ -336,10 +347,39 @@ pub fn on_demand_catalog_line(tool: &AdmittedTool) -> String {
     tool.on_demand_summary.clone().unwrap_or_else(|| on_demand_tool_summary(tool.tool.description()))
 }
 
-/// `onDemandToolsUsed(messages, available)`: on-demand tool names loaded or called, in first-use order.
+/// On-demand tools that load with another (`ON_DEMAND_COMPANIONS`): loading or calling the key
+/// also declares these when the chat has them. A drawing tool brings `preview_visual`, so checking
+/// what was drawn needs no second load.
+pub const ON_DEMAND_COMPANIONS: &[(&str, &[&str])] =
+    &[("render_artifact", &["preview_visual"]), ("render_ui", &["preview_visual"])];
+
+fn with_companions(names: impl IntoIterator<Item = String>, available: &HashSet<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for name in names {
+        if !available.contains(&name) {
+            continue;
+        }
+        if seen.insert(name.clone()) {
+            out.push(name.clone());
+        }
+        for &(key, companions) in ON_DEMAND_COMPANIONS {
+            if key == name {
+                for &companion in companions {
+                    if available.contains(companion) && seen.insert(companion.to_owned()) {
+                        out.push(companion.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `onDemandToolsUsed(messages, available)`: on-demand tool names loaded or called, in first-use
+/// order, each followed by its companions (`ON_DEMAND_COMPANIONS`).
 pub fn on_demand_tools_used(messages: &[AgentMessage], available: &HashSet<String>) -> Vec<String> {
     let mut used = Vec::new();
-    let mut seen = HashSet::new();
     for message in messages {
         let AgentMessage::Assistant(assistant) = message else { continue };
         for block in &assistant.content {
@@ -347,19 +387,16 @@ pub fn on_demand_tools_used(messages: &[AgentMessage], available: &HashSet<Strin
             if tc.name == LOAD_TOOLS_TOOL_NAME {
                 let Some(names) = tc.arguments.get("names").and_then(Value::as_array) else { continue };
                 for entry in names {
-                    if let Some(name) = entry.as_str()
-                        && available.contains(name)
-                        && seen.insert(name.to_owned())
-                    {
+                    if let Some(name) = entry.as_str() {
                         used.push(name.to_owned());
                     }
                 }
-            } else if available.contains(&tc.name) && seen.insert(tc.name.clone()) {
+            } else {
                 used.push(tc.name.clone());
             }
         }
     }
-    used
+    with_companions(used, available)
 }
 
 fn tool_result_texts_contains(messages: &[AgentMessage], needle: &str) -> bool {
@@ -425,13 +462,8 @@ impl AgentTool for LoadToolsTool {
             };
             return Err(ToolFailure(format!("{prefix}Load one of: {}.", self.available.join(", "))));
         }
-        let mut loaded = Vec::new();
-        let mut seen = HashSet::new();
-        for name in list {
-            if seen.insert(name.clone()) {
-                loaded.push(name);
-            }
-        }
+        let available: HashSet<String> = self.by_name.keys().cloned().collect();
+        let loaded = with_companions(list, &available);
         let transcript = self.transcript.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         let mut note_seen = HashSet::new();
         let mut headed = HashSet::new();

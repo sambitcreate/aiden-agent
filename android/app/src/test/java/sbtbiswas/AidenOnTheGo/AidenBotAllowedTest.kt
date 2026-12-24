@@ -294,6 +294,19 @@ class AidenBotAllowedTest {
             assertEquals("/api/aiden/v1/server", server.takeRequest().path)
             assertNull(aidenRequestAgentsWorkflowsV1(client, agentMac(workflowsGranted), agentInstall.copy(deviceCapabilities=workflowsGranted, serverCapabilities=workflowsGranted)))
             assertNull(aidenRequestAgentsWorkflowsV1(client, agentMac(workflowsGranted), agentInstall, stillCurrent={false}))
+            // Revision 75: app-proposals:read negotiates alone only when offered in serverCapabilities.
+            val beforeProposalRequests = server.requestCount
+            assertNull(aidenRequestAppProposals(client, agentMac(agentBase), agentInstall))
+            assertEquals(beforeProposalRequests, server.requestCount)
+            val proposalsGranted = agentBase + AidenRemoteCapability.APP_PROPOSALS_READ
+            server.enqueue(MockResponse().setBody("{\"capabilities\":[\"server:read\",\"agents:read\",\"app-proposals:read\"]}"))
+            server.enqueue(MockResponse().setBody(AidenBotWireJson.json.encodeToString(AidenServer.serializer(), agentMac(proposalsGranted).copy(capabilities=proposalsGranted))))
+            val proposalsResult = aidenRequestAppProposals(client, agentMac(proposalsGranted), agentInstall)
+            assertTrue(requireNotNull(proposalsResult).granted!!.contains(AidenRemoteCapability.APP_PROPOSALS_READ))
+            assertEquals("{\"accepts\":[\"app-proposals:read\"]}", server.takeRequest().body.readUtf8())
+            assertEquals("/api/aiden/v1/server", server.takeRequest().path)
+            assertNull(aidenRequestAppProposals(client, agentMac(proposalsGranted), agentInstall.copy(deviceCapabilities=proposalsGranted, serverCapabilities=proposalsGranted)))
+            assertNull(aidenRequestAppProposals(client, agentMac(proposalsGranted), agentInstall, stillCurrent={false}))
             // agents:workflow-resume-v1 is never asked for, even when offered: the app has no Resume action.
             val workflowResumeOffered = workflowsGranted + AidenRemoteCapability.AGENTS_WORKFLOW_RESUME_V1
             val beforeWorkflowResumeRequests = server.requestCount

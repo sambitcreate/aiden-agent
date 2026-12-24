@@ -1,11 +1,15 @@
 //! Shared fixtures for `aiden-bot-runtime` parity tests.
 
 use aiden_bot_runtime::bot_access_requests::BotAccessRequestInput;
+use aiden_bot_runtime::bot_extension::{
+    BotExtensionRuntimeConfig, BotRuntimePolicyDecision, install_bot_extension_runtime,
+};
 use aiden_bot_runtime::bot_handoffs::BotHandoffRequest;
 use aiden_bot_runtime::contracts::{
     BotAccessAuthorization, BotAccessChoice, BotAccessTarget, BotHandoffKind, BotHandoffSource, BotPendingHandoff,
 };
 use aiden_bots::plans::model::AccessIdentity;
+use aiden_chat_orchestration::prompt::LOAD_TOOLS_TOOL_NAME;
 use std::sync::Arc;
 
 pub fn access_input(overrides: impl FnOnce(&mut BotAccessRequestInput)) -> BotAccessRequestInput {
@@ -234,6 +238,30 @@ pub fn open_memory_harness(
     (harness, conversation)
 }
 
+/// A harness with the production Bot extension over `tools`, which the Bot may always call.
+/// `image_input` is whether its model reads images (`None` leaves the check out).
+pub async fn open_extension_harness(
+    models: Arc<dyn DurableModelProvider>,
+    tools: Vec<BotToolCandidate>,
+    image_input: Option<bool>,
+) -> (DurableHarness, DurableConversation) {
+    let mut config = BotExtensionRuntimeConfig::new(
+        "bot-1",
+        Arc::new(|_| Box::pin(async { Ok(BotRuntimePolicyDecision::Allow { approval: None }) })),
+        Arc::new(|_| Box::pin(async { Err("nobody can answer a card".to_owned()) })),
+    );
+    config.current_tools = Some(Arc::new(move || {
+        let tools = tools.clone();
+        Box::pin(async move { Ok(tools) })
+    }));
+    if let Some(reads_images) = image_input {
+        config.image_input = Some(Arc::new(move |_| Box::pin(async move { Ok(reads_images) })));
+    }
+    let registry = registry_with(Vec::new());
+    install_bot_extension_runtime(&registry, config).await.unwrap();
+    open_memory_harness(models, registry)
+}
+
 pub fn host_for(
     profile: &Path,
     models: Arc<dyn DurableModelProvider>,
@@ -354,4 +382,19 @@ pub fn person_answers(
         answer,
         source: aiden_bot_runtime::bot_approval_tallies::BotApprovalSource::Person,
     }
+}
+
+/// Tools a request offers: the ones it declares plus those its `load_tools` catalog lists
+/// (`offeredTools`).
+pub fn offered_tools(declared: Vec<String>, registry: Option<&DurableRegistry>) -> Vec<String> {
+    let catalog = declared
+        .iter()
+        .find(|name| *name == LOAD_TOOLS_TOOL_NAME)
+        .and_then(|name| registry?.tool(name))
+        .map(|tool| tool.description)
+        .unwrap_or_default();
+    let listed = catalog.lines().filter_map(|line| line.strip_prefix("- ")?.split_once(':'));
+    let mut offered = declared;
+    offered.extend(listed.map(|(name, _)| name.to_owned()));
+    offered
 }

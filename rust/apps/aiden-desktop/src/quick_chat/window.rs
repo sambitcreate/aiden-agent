@@ -19,8 +19,8 @@ use aiden_core::{Clock, IdSource};
 use aiden_json::{Object, Value, json};
 use aiden_shell_core::quick_chat::{
     BlurHideInput, NextModeInput, QuickChatExpandRequest, QuickChatExpandResult, QuickChatHandoffCompletePayload,
-    QuickChatOpenSource, QuickChatWindowMode, RectBounds, compute_quick_chat_initial_bounds,
-    compute_quick_chat_transition_bounds, resolve_next_quick_chat_mode, resolve_quick_chat_mode_on_hide,
+    QuickChatOpenSource, QuickChatWindowMode, RectBounds, compute_quick_chat_initial_bounds_with_stage,
+    compute_quick_chat_transition_bounds_with_stage, resolve_next_quick_chat_mode, resolve_quick_chat_mode_on_hide,
     should_hide_quick_chat_on_blur,
 };
 use aiden_shell_core::quick_chat_handlers::{
@@ -73,7 +73,7 @@ pub struct QuickChatSnapshot {
     pub settings: QuickChatSettingsData,
     pub providers: Vec<QuickChatProvider>,
     /// The main window's model picker data, for Quick Chat's `AgentModelPopover`.
-    pub models: QuickChatModels,
+    pub models: Arc<QuickChatModels>,
     /// The effective `agentSlider.previous` / `agentSlider.next` accelerators.
     pub slider_shortcuts: [Option<String>; 2],
     pub workspaces: Vec<QuickChatWorkspace>,
@@ -324,7 +324,7 @@ impl QuickChatBridge {
             let look = look.or(g.snapshot.look);
             let changed = g.snapshot.settings != settings
                 || g.snapshot.providers != providers
-                || g.snapshot.models != models
+                || (!Arc::ptr_eq(&g.snapshot.models, &models) && g.snapshot.models != models)
                 || g.snapshot.slider_shortcuts != slider_shortcuts
                 || g.snapshot.workspaces != workspaces
                 || g.snapshot.live_turns != live_turns
@@ -452,10 +452,12 @@ pub struct QuickChatWindow {
     pub bridge: Arc<QuickChatBridge>,
     /// Last applied logical bounds of this window (`compute_quick_chat_initial_bounds` / transition).
     pub bounds: Option<RectBounds>,
-    /// The model popover's data, refreshed from the bridge snapshot (boxed, as `models_ui` is).
-    pub models: Box<QuickChatModels>,
+    /// The model popover's data, shared with the bridge snapshot.
+    pub models: Arc<QuickChatModels>,
     /// The window's own Sonner stack (`<Toaster position="bottom-center" offset={16} />`).
     pub toasts: aiden_ui::toast::ToastStack,
+    /// Tight gutter-free stage dimensions for Wayland tiling compositors (`#1079`).
+    pub compact_stage: bool,
     last_generation: u64,
     turn_seen_live: bool,
     pending_turn_start: bool,
@@ -467,10 +469,11 @@ impl QuickChatWindow {
     pub fn new(bridge: Arc<QuickChatBridge>) -> Self {
         Self {
             state: FloatingChatState::default(),
-            models: Box::new(bridge.snapshot().models),
+            models: bridge.snapshot().models,
             bridge,
             bounds: None,
             toasts: aiden_ui::toast::ToastStack::new(),
+            compact_stage: false,
             last_generation: 0,
             turn_seen_live: false,
             pending_turn_start: false,
@@ -529,7 +532,8 @@ impl QuickChatWindow {
         self.suppress_blur_hide(DEFAULT_BLUR_SUPPRESS_MS);
         self.state.window_mode = resolve_quick_chat_mode_on_hide(self.state.window_mode);
         let work_area = self.bridge.work_area();
-        let bounds = compute_quick_chat_initial_bounds(work_area, self.state.window_mode);
+        let bounds =
+            compute_quick_chat_initial_bounds_with_stage(work_area, self.state.window_mode, self.compact_stage);
         self.apply_bounds(bounds, tx);
         on_quick_chat_opened(self);
         self.mirror_window_meta();
@@ -594,10 +598,17 @@ impl QuickChatWindow {
         if decision.apply_resize {
             self.suppress_blur_hide(DEFAULT_BLUR_SUPPRESS_MS);
             let next_bounds = match self.bounds {
-                Some(current) => {
-                    compute_quick_chat_transition_bounds(current, self.bridge.work_area_for(current), decision.mode)
-                }
-                None => compute_quick_chat_initial_bounds(self.bridge.work_area(), decision.mode),
+                Some(current) => compute_quick_chat_transition_bounds_with_stage(
+                    current,
+                    self.bridge.work_area_for(current),
+                    decision.mode,
+                    self.compact_stage,
+                ),
+                None => compute_quick_chat_initial_bounds_with_stage(
+                    self.bridge.work_area(),
+                    decision.mode,
+                    self.compact_stage,
+                ),
             };
             self.apply_bounds(next_bounds, None);
         } else {
@@ -1131,7 +1142,7 @@ impl QuickChatHost for QuickChatWindow {
             Ok(saved) => {
                 self.bridge.update_snapshot(|snap| {
                     snap.settings.agent_slider = saved.as_ref().map(quick_chat_slider);
-                    snap.models.slider.clone_from(&saved);
+                    Arc::make_mut(&mut snap.models).slider.clone_from(&saved);
                 });
                 self.bridge.send_to_main(QuickChatMainCommand::ReloadAgentSlider, false);
                 PendingSliderSaveOutcome::Immediate(Ok(saved.as_ref().map_or(slider, quick_chat_slider)))
@@ -1189,18 +1200,22 @@ impl QuickChatHost for QuickChatWindow {
     }
 
     fn qc_refresh_models(&mut self) {
-        *self.models = self.bridge.snapshot().models;
+        self.models = self.bridge.snapshot().models;
     }
 
     fn qc_save_pinned_models(&mut self, pinned: Vec<String>) -> Result<Vec<String>, String> {
         self.save_model_preference("pinnedModels", &pinned)?;
-        self.bridge.update_snapshot(|snap| snap.models.preferences.pinned_models.clone_from(&pinned));
+        self.bridge.update_snapshot(|snap| {
+            Arc::make_mut(&mut snap.models).preferences.pinned_models.clone_from(&pinned);
+        });
         Ok(pinned)
     }
 
     fn qc_save_recent_models(&mut self, recent: Vec<String>) -> Result<(), String> {
         self.save_model_preference("recentModels", &recent)?;
-        self.bridge.update_snapshot(|snap| snap.models.preferences.recent_models = recent);
+        self.bridge.update_snapshot(|snap| {
+            Arc::make_mut(&mut snap.models).preferences.recent_models = recent;
+        });
         Ok(())
     }
 
@@ -1384,17 +1399,7 @@ pub fn sync_main_bridge(s: &mut App) {
             pending_approvals.insert(chat_id.clone(), mirror);
         }
     }
-    let models = {
-        use aiden_feature_models::ModelsHost;
-        QuickChatModels {
-            providers: s.model_providers().to_vec(),
-            catalog: s.model_catalog().cloned(),
-            hidden: s.hidden_models().cloned(),
-            slider: s.agent_slider().cloned(),
-            preferences: s.model_preferences(),
-            settings_loaded: s.settings_loaded(),
-        }
-    };
+    let models = mirrored_models(s);
     s.quick_chat_bridge.push_snapshot(QuickChatSnapshot {
         settings: s.qc_settings(),
         providers: s.qc_providers(),
@@ -1411,6 +1416,34 @@ pub fn sync_main_bridge(s: &mut App) {
         pending_approvals,
         generation: 0,
     });
+}
+
+/// The main window's model data for Quick Chat: the bridge's own copy while it still says the same.
+/// This runs every poll, and the catalog is far cheaper to compare than to copy.
+fn mirrored_models(s: &App) -> Arc<QuickChatModels> {
+    use aiden_feature_models::ModelsHost;
+    let mirrored = Arc::clone(&s.quick_chat_bridge.lock().snapshot.models);
+    let preferences = s.model_preferences();
+    // Taken apart so a new field can't be left out of the comparison.
+    let QuickChatModels { providers, catalog, hidden, slider, preferences: mirrored_preferences, settings_loaded } =
+        &*mirrored;
+    if providers.as_slice() == s.model_providers()
+        && catalog.as_ref() == s.model_catalog()
+        && hidden.as_ref() == s.hidden_models()
+        && slider.as_ref() == s.agent_slider()
+        && *mirrored_preferences == preferences
+        && *settings_loaded == s.settings_loaded()
+    {
+        return mirrored;
+    }
+    Arc::new(QuickChatModels {
+        providers: s.model_providers().to_vec(),
+        catalog: s.model_catalog().cloned(),
+        hidden: s.hidden_models().cloned(),
+        slider: s.agent_slider().cloned(),
+        preferences,
+        settings_loaded: s.settings_loaded(),
+    })
 }
 
 #[cfg(test)]
@@ -1446,7 +1479,10 @@ mod tests {
             (starter.width, starter.height),
             (QUICK_CHAT_STAGE_SIZES_STARTER.width, QUICK_CHAT_STAGE_SIZES_STARTER.height)
         );
-        assert_eq!(starter, compute_quick_chat_initial_bounds(work_area, QuickChatWindowMode::Starter));
+        assert_eq!(
+            starter,
+            aiden_shell_core::quick_chat::compute_quick_chat_initial_bounds(work_area, QuickChatWindowMode::Starter)
+        );
 
         qc.apply_mode(QuickChatWindowMode::StarterPopover);
         let popover = qc.bounds.expect("popover bounds");

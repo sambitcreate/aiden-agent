@@ -26,11 +26,9 @@ fn launched() -> AppHarness {
     app
 }
 
-/// `openAppearance`: Settings → Appearance.
+/// `openAppearance`: Settings → Preferences → Appearance.
 fn opened_appearance(app: &mut AppHarness) {
-    app.click_button("Settings");
-    app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
-    app.click_button("Appearance");
+    crate::open_settings_section(app, aiden_settings_core::SettingsSection::Appearance);
     app.wait_until("Themes", |a| a.role("radiogroup", "Themes").is_some());
 }
 
@@ -165,25 +163,21 @@ fn all_settings_pages_fit_narrow_and_wide_windows() {
     app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
     let destinations: Vec<String> =
         keyed(&app, "button", "settings-nav-").into_iter().filter_map(|n| n.name().map(str::to_owned)).collect();
-    // NOTE R-sched-A2: TS reads every destination from the nav (settings-unification.spec.ts:459);
-    // the order is `SETTINGS_PAGES` (renderer/shared/settings-section.ts:412-433): "Hooks" (:419)
-    // follows Connectors, "Scheduled tasks" (:424) follows Approvals, "Voice & Speech" (:427) shows
-    // its one available tab's title "Voice" (`availableSettingsPages`, :513-520), and "Storage" (:431)
-    // follows Keyboard shortcuts.
-    // Gate-hygiene v0.4: "Subagents" (:415) follows Context & Limits, and "Computers & VMs" (:424)
-    // shows its one available tab's title "Computer Use" where `hostPlatformCapabilities()
-    // .computerUse` holds (macOS, host-platform-capabilities.ts:69).
-    let mut expected: Vec<&str> =
-        vec!["Providers", "Agent Slider", "Context & Limits", "Subagents", "Skills", "Connectors", "Hooks"];
-    expected.extend(["Web Search", "Memory", "Approvals", "Scheduled tasks"]);
-    if cfg!(target_os = "macos") {
-        expected.push("Computers & VMs");
-    }
-    expected.push("Simulator");
-    expected.push("Voice & Speech");
-    // NOTE R-sched-B: Connections has both tabs now (Apps using Aiden landed), so TS
-    // `availableSettingsPages` keeps the page title (settings-section.ts:518-520).
-    expected.extend(["Connections", "Appearance", "Keyboard shortcuts", "Storage", "About"]);
+    // Canonical 4-group / 12-page Settings map (`UI-08`, #1140).
+    let expected: Vec<&str> = vec![
+        "Models & Providers",
+        "Subagents",
+        "Memory",
+        "Skills & Connectors",
+        "Web & Media",
+        "Voice & Speech",
+        "Approvals & Automation",
+        "Devices & Bots",
+        "Connections",
+        "Preferences",
+        "Experiments",
+        "Storage & About",
+    ];
     assert_eq!(destinations, expected);
 
     for destination in &destinations {
@@ -236,21 +230,21 @@ fn a_settings_page_opens_at_the_top_not_at_the_last_pages_offset() {
     app.click_button("Settings");
     app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
 
-    click_nav(&mut app, "Appearance");
-    app.wait_until("the Appearance heading", |a| a.role("heading", "Appearance").is_some());
+    click_nav(&mut app, "Preferences");
+    app.wait_until("the Preferences heading", |a| a.role("heading", "Preferences").is_some());
     // Scroll the page away from its top.
     app.h.wheel(CONTENT_KEY, -600.0);
     app.pump();
-    app.wait_until("a scrolled page", |a| !in_viewport(a, "heading", "Appearance"));
+    app.wait_until("a scrolled page", |a| !in_viewport(a, "heading", "Preferences"));
 
-    click_nav(&mut app, "Approvals");
-    app.wait_until("the Approvals heading", |a| a.role("heading", "Approvals").is_some());
-    assert!(in_viewport(&app, "heading", "Approvals"), "a page opens at its top");
+    click_nav(&mut app, "Approvals & Automation");
+    app.wait_until("the Approvals & Automation heading", |a| a.role("heading", "Approvals & Automation").is_some());
+    assert!(in_viewport(&app, "heading", "Approvals & Automation"), "a page opens at its top");
 
     // Reopening the previously scrolled page starts at the top too, not its old offset.
-    click_nav(&mut app, "Appearance");
-    app.wait_until("the Appearance heading", |a| a.role("heading", "Appearance").is_some());
-    assert!(in_viewport(&app, "heading", "Appearance"), "reopened page starts at its top");
+    click_nav(&mut app, "Preferences");
+    app.wait_until("the Preferences heading", |a| a.role("heading", "Preferences").is_some());
+    assert!(in_viewport(&app, "heading", "Preferences"), "reopened page starts at its top");
 
     // A tab on a merged page starts at the top too, and the chosen tab keeps focus.
     click_nav(&mut app, "Voice & Speech");
@@ -575,9 +569,7 @@ fn a_hidden_settings_sidebar(app: &AppHarness) -> bool {
 }
 
 fn open_context_and_limits(app: &mut AppHarness) {
-    app.click_button("Settings");
-    app.wait_until("Settings nav", |a| a.role("navigation", "Settings").is_some());
-    app.click_button("Context & Limits");
+    crate::open_settings_section(app, aiden_settings_core::SettingsSection::Limits);
     app.wait_until("Context & Limits page", |a| a.h.by_key("settings-limits-page").is_some());
 }
 
@@ -631,10 +623,9 @@ fn paid_cache_warming_stays_off_until_explicitly_enabled_and_can_be_disabled_aft
     let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
     app.wait_until("the setup dialog", |a| a.role("dialog", "Set up Aiden").is_some());
     app.fill("onboarding-name", aiden_e2e::E2E_PROFILE_NAME);
-    app.click_starting("button", "Next");
+    app.click_starting("button", "Continue");
     app.wait_until("Connect your AI", |a| a.role("heading", "Connect your AI").is_some());
-    app.connect_onboarding_lm_studio();
-    app.click_starting("button", "Other features and privacy");
+    app.click_starting("button", "Privacy & billing notes");
     app.wait_until("the prompt cache paragraph", |a| a.has_text_containing("optional prompt cache warming"));
     assert!(
         app.h.elements().iter().any(|e| !e.inert
@@ -643,6 +634,7 @@ fn paid_cache_warming_stays_off_until_explicitly_enabled_and_can_be_disabled_aft
                 .is_some_and(|t| t.contains("optional prompt cache warming") && t.contains("off by default"))),
         "onboarding says prompt cache warming is off by default"
     );
+    app.connect_onboarding_lm_studio();
     app.click_button("Start using Aiden");
     app.wait_until("the setup dialog to close", |a| a.role("dialog", "Set up Aiden").is_none());
     open_context_and_limits(&mut app);
@@ -794,8 +786,8 @@ fn disabling_skills_removes_hidden_instructions_from_the_next_provider_request()
     let skills_nav = app
         .within(&nav.info.path, "button")
         .into_iter()
-        .find(|n| n.name() == Some("Skills"))
-        .expect("Skills nav button");
+        .find(|n| n.name() == Some("Skills & Connectors"))
+        .expect("Skills & Connectors nav button");
     app.h.click_node(&skills_nav);
     app.pump();
     app.wait_until("Use skills globally switch", |a| a.role("switch", "Use skills globally").is_some());
@@ -876,6 +868,9 @@ fn text_fields_rest_on_a_fill_and_deepen_it_on_focus_without_an_accent_edge() {
     let mut app = launched();
     app.click_button("Settings");
     app.click_button("Voice & Speech");
+    app.wait_until("Vocabulary fold", |a| a.starting_with("button", "Vocabulary").is_some());
+    click_revealed(&mut app, "dictation-vocabulary-group");
+    app.h.settle();
     app.wait_until("the Heard as field", |a| a.role("textbox", "Heard as").is_some());
     let shell = |app: &AppHarness| {
         app.h
@@ -924,6 +919,9 @@ fn live_audio_selectors_keep_long_labels_and_chevrons_inside_their_bounds() {
     app.click_button("Voice & Speech");
     app.wait_until("Aiden Live tab", |a| a.role("tab", "Aiden Live").is_some());
     app.click_role("tab", "Aiden Live");
+    app.wait_until("Audio devices fold", |a| a.starting_with("button", "Audio devices").is_some());
+    click_revealed(&mut app, "live-audio-group");
+    app.h.settle();
     app.wait_until("Live input device", |a| a.role("combobox", "Live input device").is_some());
 
     for width in [1280.0_f32, 600.0, 390.0] {
@@ -961,7 +959,9 @@ fn the_bot_messaging_switch_persists_through_the_real_settings_handler() {
     let mut app = launched();
     app.click_button("Settings");
     app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
-    app.click_button("Approvals");
+    app.click_button("Devices & Bots");
+    app.wait_until("Bots tab", |a| a.role("tab", "Bots").is_some());
+    app.click_role("tab", "Bots");
     app.wait_until("Bot messaging switch", |a| a.role("switch", "Bot messaging").is_some());
     assert!(app.has_state("switch", "Bot messaging", "checked"));
 
@@ -979,7 +979,9 @@ fn the_bot_messaging_switch_persists_through_the_real_settings_handler() {
     let mut reopened = app.relaunch();
     reopened.click_button("Settings");
     reopened.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
-    reopened.click_button("Approvals");
+    reopened.click_button("Devices & Bots");
+    reopened.wait_until("Bots tab", |a| a.role("tab", "Bots").is_some());
+    reopened.click_role("tab", "Bots");
     reopened.wait_until("Bot messaging switch", |a| a.role("switch", "Bot messaging").is_some());
     assert!(!reopened.has_state("switch", "Bot messaging", "checked"));
 
@@ -1079,22 +1081,22 @@ fn settings_search_opens_the_tab_that_matched_the_links_row_on_appearance_and_bo
     app.wait_until("Text to Speech tab selected", |a| a.has_state("tab", "Text to Speech", "selected"));
 
     app.fill(&search_key, "open links");
-    app.click_button("Appearance");
+    app.click_button("Preferences");
     app.wait_until("Links combobox in viewport", |a| in_viewport(a, "combobox", "Open chat links in"));
-    let appearance_headings = app.all("heading").into_iter().filter(|n| n.name() == Some("Appearance")).count();
-    assert_eq!(appearance_headings, 1, "one Appearance heading");
+    let pref_headings = app.all("heading").into_iter().filter(|n| n.name() == Some("Preferences")).count();
+    assert_eq!(pref_headings, 1, "one Preferences heading");
 
     // Asking again brings the row back after the page was scrolled away from it.
     app.h.wheel(CONTENT_KEY, 2000.0);
     app.pump();
     assert!(!in_viewport(&app, "combobox", "Open chat links in"), "Links row scrolled out of viewport");
-    app.click_button("Appearance");
+    app.click_button("Preferences");
     app.wait_until("Links combobox back in viewport", |a| in_viewport(a, "combobox", "Open chat links in"));
 
-    // Bot messaging is a spot on Approvals: its tab shows and the switch scrolls into view.
+    // Bot messaging lives on Devices & Bots → Bots (#1140).
     app.fill(&search_key, "message each other");
-    app.click_button("Approvals");
-    app.wait_until("Approvals tab selected", |a| a.has_state("tab", "Approvals", "selected"));
+    app.click_button("Devices & Bots");
+    app.wait_until("Bots tab selected", |a| a.has_state("tab", "Bots", "selected"));
     app.wait_until("Bot messaging in viewport", |a| in_viewport(a, "switch", "Bot messaging"));
 }
 

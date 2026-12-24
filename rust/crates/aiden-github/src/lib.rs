@@ -22,3 +22,4 @@ pub mod reconciliation;
 pub mod request_gate;
 pub mod store;
 pub mod usage_ledger;
+pub mod workspace_pull_request;

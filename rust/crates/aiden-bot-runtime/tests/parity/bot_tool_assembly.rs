@@ -416,7 +416,7 @@ mod full_assembly {
     use async_trait::async_trait;
     use serde_json::{Value, json};
 
-    use crate::support::{faux_call, faux_text, faux_tool_use};
+    use crate::support::{faux_call, faux_text, faux_tool_use, offered_tools};
 
     type SendFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
@@ -1173,6 +1173,7 @@ mod full_assembly {
         contexts: Mutex<Vec<ContextView>>,
         conversation: OnceLock<DurableConversation>,
         entries: OnceLock<Arc<Mutex<Vec<EntryRecord>>>>,
+        registry: OnceLock<DurableRegistry>,
     }
 
     impl DurableModelProvider for ScriptedModel {
@@ -1188,7 +1189,7 @@ mod full_assembly {
                 return Box::pin(async { Ok(faux_text("done")) });
             };
             let context = ContextView {
-                offered: request.tool_names,
+                offered: offered_tools(request.tool_names, self.registry.get()),
                 prompt: request.system_prompt.unwrap_or_default(),
                 messages: request.messages,
             };
@@ -1305,9 +1306,8 @@ mod full_assembly {
             );
             let conversation = harness.root(DurableAgentConfig::default()).unwrap();
             let _ = model.conversation.set(conversation.clone());
-            let entries = options.entries.clone().unwrap_or_else(|| Arc::new(Mutex::new(Vec::new())));
-            let _ = model.entries.set(entries);
-            let options_for_hook = options.policy_hook.clone();
+            let _ = model.registry.set(registry.clone());
+            let _ = model.entries.set(options.entries.clone().unwrap_or_default());
             Self {
                 inner: Arc::new(FixtureInner {
                     state,
@@ -1315,6 +1315,7 @@ mod full_assembly {
                     approvals: Mutex::new(Vec::new()),
                     handoffs: Mutex::new(Vec::new()),
                     records: Mutex::new(Vec::new()),
+                    policy_hook: Mutex::new(options.policy_hook.clone()),
                     options,
                     harness,
                     registry,
@@ -1323,7 +1324,6 @@ mod full_assembly {
                     conversation,
                     settlements: Mutex::new(Vec::new()),
                     mutate_args: Arc::default(),
-                    policy_hook: Mutex::new(options_for_hook),
                 }),
             }
         }

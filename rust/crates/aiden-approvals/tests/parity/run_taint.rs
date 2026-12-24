@@ -126,6 +126,7 @@ fn outside_content_taints_the_run_the_web_every_browser_read_or_action_a_device_
         "device_screenshot",
         "subagent",
         "follow_pull_request",
+        "pull_request",
         "codemode",
     ] {
         assert!(tainted_after(tool_name), "{tool_name}");

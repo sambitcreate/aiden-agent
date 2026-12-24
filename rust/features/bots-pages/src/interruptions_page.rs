@@ -283,3 +283,82 @@ pub fn bot_interruptions_fields<S: 'static>(
         .child(field_set("bot-quiet-hours-set", "Quiet hours", None, quiet_rows, Chrome::Settings, p, t))
         .child(field_set("bot-each-day-set", "Each day", None, daily_rows, Chrome::Settings, p, t))
 }
+
+/// `BOT_DISMISSED_UNKNOWN_COST_HINT`: shown in chat when an unknown-cost issue's interrupted turn was dismissed.
+pub const BOT_DISMISSED_UNKNOWN_COST_HINT: &str = "The interrupted run was dismissed before its provider charge could be confirmed. Send a new message when you’re ready to review and confirm it.";
+
+/// Partition an in-chat `BotIssue`'s actions per `#1127`:
+/// hides `open_chat`, offers `Resume` for interrupted `execution:`/`execution-cost:` issues,
+/// and shows the dismissed-cost hint when `execution-cost:` is no longer interrupted.
+pub(crate) fn in_chat_issue_layout(
+    issue: &serde_json::Value,
+    interrupted: bool,
+) -> (Vec<&serde_json::Value>, bool, bool) {
+    let offered = issue.get("actions").and_then(serde_json::Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let has_open_chat = offered.iter().any(|a| a.get("kind").and_then(serde_json::Value::as_str) == Some("open_chat"));
+    let visible: Vec<&serde_json::Value> =
+        offered.iter().filter(|a| a.get("kind").and_then(serde_json::Value::as_str) != Some("open_chat")).collect();
+    let dedupe = issue.get("dedupeKey").and_then(serde_json::Value::as_str).unwrap_or_default();
+    let is_cost = dedupe.starts_with("execution-cost:");
+    let is_exec = is_cost || dedupe.starts_with("execution:");
+    (visible, has_open_chat && is_exec && interrupted, has_open_chat && is_cost && !interrupted)
+}
+
+/// Render an in-chat `BotIssueCard` inside `BotChatPane` (`#1127` / UI-23).
+pub(crate) fn render_in_chat_issue_card<S: 'static>(
+    state: &crate::chat_pane::BotChatPaneState,
+    issue_id: &str,
+    issue: &serde_json::Value,
+    cb: &crate::ActionCallback<S, crate::chat_pane::BotChatPaneAction>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    use crate::chat_pane::{BotCard, BotChatPaneAction, bot_issue_action_label};
+    use aiden_ui::components::button::{Size, Variant};
+
+    let title = issue.get("title").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
+    let interrupted = state.session_state().is_interrupted();
+    let (visible, show_resume, show_hint) = in_chat_issue_layout(issue, interrupted);
+    let mut children = vec![text(title.clone()).font(t.strong).color(p.text).wrap()];
+    if let Some(body) = issue.get("body").and_then(serde_json::Value::as_str).filter(|b| !b.is_empty()) {
+        children.push(text(body.to_owned()).font(t.small).color(p.text2).wrap());
+    }
+    if show_hint {
+        children.push(text(BOT_DISMISSED_UNKNOWN_COST_HINT).font(t.small).color(p.text3).wrap());
+    }
+    let busy = state.card_busy(&BotCard::Issue { issue_id: issue_id.to_owned() }).is_some();
+    if !visible.is_empty() || show_resume {
+        let mut actions = row().gap(8.0);
+        for (index, action) in visible.iter().enumerate() {
+            let variant =
+                if !show_resume && index + 1 == visible.len() { Variant::Accent } else { Variant::Transparent };
+            actions = actions.child(crate::chat_pane_view::button(
+                format!("bcp-issue-act-{issue_id}-{index}"),
+                bot_issue_action_label(action),
+                variant,
+                Size::Small,
+                busy,
+                cb.clone(),
+                BotChatPaneAction::AnswerIssue { issue_id: issue_id.to_owned(), action: (*action).clone() },
+                p,
+                t,
+            ));
+        }
+        if show_resume {
+            let label = if state.resume_sending { "Working…" } else { "Resume" };
+            actions = actions.child(crate::chat_pane_view::button(
+                format!("bcp-issue-resume-{issue_id}"),
+                label,
+                Variant::Accent,
+                Size::Small,
+                busy || state.resume_sending,
+                cb.clone(),
+                BotChatPaneAction::Resume,
+                p,
+                t,
+            ));
+        }
+        children.push(actions);
+    }
+    crate::chat_pane_view::card_group("bcp-issue-card", title, children, p, t)
+}

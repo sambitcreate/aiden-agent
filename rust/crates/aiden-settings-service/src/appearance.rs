@@ -119,3 +119,69 @@ impl AppearanceChangePublisher {
         &self.state
     }
 }
+
+/// Applies an `appearance.*` app control mutation onto `settings["appearance"]`, preserving any
+/// unknown stored fields (such as Electron v0.73+ `chatViewStyle`).
+pub(crate) fn apply_appearance_control(
+    settings: &mut aiden_json::Object,
+    control: &str,
+    value: &aiden_json::Value,
+) -> Result<(), String> {
+    let mut next = match settings.get("appearance") {
+        None => aiden_theme::normalize(&aiden_json::Value::Null).to_value(),
+        Some(raw) => aiden_theme::parse_strict(raw).map(|c| c.to_value()).map_err(|e| e.to_string())?,
+    };
+    if control == "appearance.theme" {
+        let preset = value
+            .as_str()
+            .and_then(aiden_theme::PresetId::parse)
+            .ok_or_else(|| "Unsupported color theme.".to_owned())?;
+        if let Some(root) = next.as_object_mut() {
+            root.insert("light", aiden_theme::preset_variant(preset, aiden_theme::Scheme::Light).to_value());
+            root.insert("dark", aiden_theme::preset_variant(preset, aiden_theme::Scheme::Dark).to_value());
+        }
+    } else if let Some(field) = control.strip_prefix("appearance.")
+        && let Some(root) = next.as_object_mut()
+    {
+        root.insert(field, value.clone());
+    }
+    let parsed = aiden_theme::parse_strict(&next).map_err(|e| e.to_string())?;
+    let merged = aiden_theme::preserve_unknown_appearance_fields(settings.get("appearance"), parsed.to_value());
+    settings.insert("appearance", merged);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use aiden_json::{Object, json};
+    use aiden_theme::AppearanceConfig;
+
+    use super::apply_appearance_control;
+
+    #[test]
+    fn appearance_control_preserves_unknown_fields_and_variant_keys() {
+        let mut initial = AppearanceConfig::default().to_value();
+        initial.as_object_mut().unwrap().insert("chatViewStyle", json!("cards"));
+        initial.as_object_mut().unwrap().insert("futureAppearanceKey", json!("compact"));
+        initial
+            .as_object_mut()
+            .unwrap()
+            .get_mut("dark")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .insert("futureDark", json!(true));
+        let mut settings = Object::new();
+        settings.insert("appearance", initial);
+
+        apply_appearance_control(&mut settings, "appearance.mode", &json!("dark")).unwrap();
+        apply_appearance_control(&mut settings, "appearance.theme", &json!("moss")).unwrap();
+
+        let saved = settings.get("appearance").unwrap();
+        assert_eq!(saved.get("mode"), Some(&json!("dark")));
+        assert_eq!(saved.get("chatViewStyle"), Some(&json!("cards")));
+        assert_eq!(saved.get("futureAppearanceKey"), Some(&json!("compact")));
+        assert_eq!(saved.get("dark").unwrap().get("preset"), Some(&json!("moss")));
+        assert_eq!(saved.get("dark").unwrap().get("futureDark"), Some(&json!(true)));
+    }
+}

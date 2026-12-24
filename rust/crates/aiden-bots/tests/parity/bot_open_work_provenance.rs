@@ -105,6 +105,7 @@ fn manual_routine_origin_is_durable_host_data_but_ordinary_senders_cannot_mint_a
         routine_id: "routine-one".to_owned(),
         run_id: "routine:routine-one:manual-one".to_owned(),
         kind: "manual".to_owned(),
+        model_authored_prompt: false,
     };
     let issued = issue_bot_routine_input_origin(raw_origin.clone());
     assert!(is_issued_bot_routine_input_origin(&issued));

@@ -39,7 +39,7 @@ npm run dev
 
 `npm run dev:sink` opens the development-only component sink, a page of every shared UI primitive in its states with a theme preset and Light/Dark toolbar. See [Component sink](design-guide.md#component-sink).
 
-The development launcher prepares a platform-appropriate **Aiden Agent Dev** runtime that can run beside the installed **Aiden Agent** app. Development uses separate app-data, Chromium session, log, crash, and `~/.aiden-dev` roots; it does not copy production data, register global shortcuts, or check the production update feed by default. Set `AIDEN_DEV_GLOBAL_SHORTCUTS=1` only when a development run intentionally needs the global bindings.
+The development launcher prepares a platform-appropriate **Aiden Agent Dev** runtime that can run beside the installed **Aiden Agent** app. Development uses separate app-data, Chromium session, log, crash, and `~/.aiden-dev` roots; it does not copy production data, register global shortcuts, register the `aiden://` OS URL handler, or check the production update feed by default. Set `AIDEN_DEV_GLOBAL_SHORTCUTS=1` only when a development run intentionally needs the global bindings, and set `AIDEN_DEV_DEEP_LINK_PROTOCOL=1` only when a development or E2E run intentionally needs to register Aiden as the OS handler for `aiden://` (otherwise it would take links from an installed production Aiden Agent). See [Chat links and cross-workspace search](chat-links.md).
 
 Native builds discover the newest compatible full Xcode without changing the machine-wide `xcode-select` setting; `DEVELOPER_DIR` remains available as a per-command override.
 
@@ -67,7 +67,7 @@ Native builds discover the newest compatible full Xcode without changing the mac
   ```
 
   See [`android/README.md`](../android/README.md).
-- **Headless server (`packages/cli/`)** — `aiden serve` is a serve-only daemon for paired phones and Macs with no interactive terminal UI. Build it from a clone, or verify the attested `aiden-server-keyed-linux-x64-<sha>-<run_id>-<run_attempt>` workflow artifact (`server-bundle.yml@refs/heads/main`), following [`packages/cli/README.md`](../packages/cli/README.md).
+- **Headless server (`packages/cli/`)** — `aiden serve` is a daemon for paired phones and Macs, and `aiden run` does one task from standard input and exits. There is no interactive terminal UI. Build it from a clone, or verify the attested `aiden-server-keyed-linux-x64-<sha>-<run_id>-<run_attempt>` workflow artifact (`server-bundle.yml@refs/heads/main`), following [`packages/cli/README.md`](../packages/cli/README.md).
 
 ## Verify changes
 

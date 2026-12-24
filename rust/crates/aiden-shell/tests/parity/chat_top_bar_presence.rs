@@ -73,6 +73,7 @@ impl Header {
             has_folder: true,
             has_folder_access: access,
             is_repo: false,
+            devices_enabled: true,
             ..TopBarTools::default()
         });
         header
@@ -300,11 +301,18 @@ fn with_workspace_access_off_terminal_and_files_are_left_out_of_header_and_menu(
     h.settle();
     assert!(h.by_role("button", "Show terminal").is_none());
     assert!(h.by_role("button", "Show Files").is_none());
-    // ts: "tools that still work stay" — the Browser among them; Device (simulators) is v0.5 (plan §10).
+    // ts: "tools that still work stay" — Browser and Device (when enabled) stay without folder access.
     assert!(h.by_role("button", "Show Browser").is_some());
-    assert!(h.by_role("button", "Show Device").is_none());
+    assert!(h.by_role("button", "Show Device").is_some());
     assert!(h.by_role("button", "Show Quick View").is_some());
     assert!(h.by_role("button", "Show Environment").is_some());
+
+    // When `devices_enabled` is false (e.g. Linux or kill switch), Show Device stays hidden.
+    let mut no_devices_header = Header::with_tools(false, 1000.0);
+    no_devices_header.tools.as_mut().unwrap().devices_enabled = false;
+    let mut no_devices = Harness::mount(no_devices_header, view, (1000.0, 200.0), false);
+    no_devices.settle();
+    assert!(no_devices.by_role("button", "Show Device").is_none());
 
     let mut narrow = Harness::mount(Header::with_tools(false, 600.0), view, (600.0, 200.0), false);
     narrow.settle();
@@ -316,7 +324,7 @@ fn with_workspace_access_off_terminal_and_files_are_left_out_of_header_and_menu(
     assert!(items.iter().any(|i| i == "Context"), "tools that still work stay in ⋯ menu: {items:?}");
     assert!(!items.iter().any(|i| i == "Files"), "no greyed Files row either: {items:?}");
     assert!(items.iter().any(|i| i == "Browser"), "ts: the ⋯ menu offers Browser: {items:?}");
-    assert!(!items.iter().any(|i| i == "Device"), "Device is v0.5: {items:?}");
+    assert!(items.iter().any(|i| i == "Device"), "ts: the ⋯ menu offers Device when enabled: {items:?}");
 }
 
 /// ts: a running Git operation refuses tool clicks at once but dims them only past the delay

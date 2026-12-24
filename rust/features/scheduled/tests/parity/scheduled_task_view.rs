@@ -308,6 +308,7 @@ fn a_task_that_runs_when_something_changes_reads_and_searches_by_what_it_watches
     watched.trigger = Some(ScheduledTaskTrigger::Watch {
         source: ScheduledTaskWatchSource::Url { url: "https://status.example.com/api/health?x=1".to_owned() },
         every_minutes: 15,
+        every_seconds: None,
         agent_proposed: None,
     });
     let mut script = task("script-watch", "Builds");
@@ -316,6 +317,7 @@ fn a_task_that_runs_when_something_changes_reads_and_searches_by_what_it_watches
     script.trigger = Some(ScheduledTaskTrigger::Watch {
         source: ScheduledTaskWatchSource::Script { script: "new-builds.sh".to_owned() },
         every_minutes: 60,
+        every_seconds: None,
         agent_proposed: None,
     });
     assert_eq!(format_task_when(&watched), "Every 15 min, when status.example.com/api/health changes");

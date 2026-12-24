@@ -134,7 +134,7 @@ fn retained_output_survives_restart_but_never_crosses_chat_authority_tool_deleti
     ] {
         expect_error(reopened.read(chat, &authority, &tools, &handle, 0, 8_000), "unavailable");
     }
-    let mode = std::fs::metadata(dir.path().join("tool-output-spills.json")).unwrap().permissions().mode();
+    let mode = std::fs::metadata(dir.path().join("tool-output-spills-v2.json")).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
     expect_error(
         store.read("chat-a", &scope, &scope_set(&["run_command"]), "../secret", 0, 1),
@@ -153,7 +153,7 @@ fn retained_output_survives_restart_but_never_crosses_chat_authority_tool_deleti
     expect_error(reopened.read("chat-a", &scope, &scope_set(&["run_command"]), &handle, 0, 1), "unavailable");
     reopened.prune_expired().unwrap();
     let rows: Value =
-        aiden_json::parse(&std::fs::read_to_string(dir.path().join("tool-output-spills.json")).unwrap()).unwrap();
+        aiden_json::parse(&std::fs::read_to_string(dir.path().join("tool-output-spills-v2.json")).unwrap()).unwrap();
     assert_eq!(rows, Value::Array(Vec::new()));
     clock.set(1_000);
     reopened.delete_by_chat("chat-a").unwrap();
@@ -298,15 +298,13 @@ fn global_retention_is_bounded_and_non_source_tool_executions_cannot_spill_priva
     store.put("a", &scope, "run_command", "z", &|| true).unwrap();
     expect_error(store.read("a", &scope, &scope_set(&["run_command"]), &first, 0, 1), "unavailable");
     let rows: Vec<Value> =
-        match aiden_json::parse(&std::fs::read_to_string(dir.path().join("tool-output-spills.json")).unwrap()).unwrap()
+        match aiden_json::parse(&std::fs::read_to_string(dir.path().join("tool-output-spills-v2.json")).unwrap())
+            .unwrap()
         {
             Value::Array(rows) => rows,
             other => panic!("expected rows, got {other:?}"),
         };
-    let total: usize = rows
-        .iter()
-        .map(|row| row.get("text").and_then(Value::as_str).map_or(0, |text| text.encode_utf16().count()))
-        .sum();
+    let total: usize = rows.iter().map(|row| row.get("length").and_then(Value::as_f64).unwrap() as usize).sum();
     assert!(total <= 4_000_000);
     let subagent = plain_tool("subagent", |_call, _args, sink| {
         ToolOutput::text(bounded_tool_output(&"private-child".repeat(100), 100, sink))
@@ -321,8 +319,9 @@ fn global_retention_is_bounded_and_non_source_tool_executions_cannot_spill_priva
     });
     let result = outputs.tools()[0].execute.as_ref()("child", &Value::Object(aiden_json::Object::new()), None).unwrap();
     assert!(tool_output_json(&result).contains("no retained output"));
-    let spills = std::fs::read_to_string(dir.path().join("tool-output-spills.json")).unwrap();
-    assert!(!spills.contains("private-child"));
+    for blob in std::fs::read_dir(dir.path().join("tool-output-spills-blobs")).unwrap() {
+        assert!(!std::fs::read_to_string(blob.unwrap().path()).unwrap().contains("private-child"));
+    }
     let mcp = execute_mcp_agent_tool(
         || {
             Ok(json!({ "content": (0..65).map(|index| json!({ "type": "text", "text": format!("part-{index}") })).collect::<Vec<_>>() }))

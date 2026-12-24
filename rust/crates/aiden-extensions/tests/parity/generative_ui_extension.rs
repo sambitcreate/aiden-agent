@@ -207,7 +207,7 @@ async fn render_ui_is_offered_only_when_the_host_can_present_native_visuals() {
     });
     let tools = with_ui.extension.tools();
     let names: Vec<&str> = tools.iter().map(|t| t.name()).collect();
-    assert_eq!(names, vec![GENERATIVE_UI_TOOL_NAME, "render_ui", "visualize_guide"]);
+    assert_eq!(names, vec![GENERATIVE_UI_TOOL_NAME, "render_ui", "preview_visual", "visualize_guide"]);
 
     let render_ui = tools.iter().find(|t| t.name() == "render_ui").unwrap();
     run_tool(
@@ -222,7 +222,7 @@ async fn render_ui_is_offered_only_when_the_host_can_present_native_visuals() {
     let html_only = create_generative_ui_extension_runtime(default_opts());
     let html_tools = html_only.extension.tools();
     let html_names: Vec<&str> = html_tools.iter().map(|t| t.name()).collect();
-    assert_eq!(html_names, vec![GENERATIVE_UI_TOOL_NAME, "visualize_guide"]);
+    assert_eq!(html_names, vec![GENERATIVE_UI_TOOL_NAME, "preview_visual", "visualize_guide"]);
 }
 
 /// ts: the catalog guide documents every component and its example compiles cleanly

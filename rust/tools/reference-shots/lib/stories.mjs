@@ -24,8 +24,9 @@
 // The fixture may also carry `localStorage` (keys seeded before load) and `now` (epoch ms the
 // page's `Date` is fixed at, the Rust golden's clock).
 //
-// Every capture shows the v0.1 surface only: lib/v01-hidden.mjs removes what plan 8.2 hides
-// (Profile, Scheduled, workspace tools, unported Settings pages and rows, ...) before the shot.
+// Every capture shows the surface of its `--milestone` (default v1.0, what the desktop ships now):
+// lib/v01-hidden.mjs removes what the Rust side does not build at that milestone (unported Settings
+// pages and rows, slash commands, ...) before the shot.
 // After the steps the pointer is parked in the window's bottom-right corner so no row keeps a
 // hover look the Rust render (which has no pointer) cannot have.
 
@@ -211,9 +212,15 @@ async function captureStory({ browser, origin, contract, shard, manifest, varian
     const fixture = readFixture(shard, manifest.story, { required: true });
     await page.addInitScript(
       installApiStub,
-      stubOptions({ fixture, storageKey: contract.storageKey, appearance: appearanceSeed(variant) }),
+      stubOptions({
+        fixture,
+        storageKey: contract.storageKey,
+        appearance: appearanceSeed(variant),
+        // Earlier milestones' desktop references were captured with the shared stub.
+        desktopHost: shard === "desktop" && milestone === "v1.0",
+      }),
     );
-    await page.addInitScript(installV01Hidden, hiddenOptionsForMilestone(milestone));
+    await page.addInitScript(installV01Hidden, { ...hiddenOptionsForMilestone(milestone), shard });
     // A fixture's `now` (epoch ms) fixes `Date` for the story, as the Rust golden fixes its clock
     // (relative times, Recent view groups). Timers keep running.
     if (typeof fixture.now === "number") await page.clock.setFixedTime(fixture.now);

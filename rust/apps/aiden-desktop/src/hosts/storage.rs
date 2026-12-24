@@ -121,6 +121,7 @@ struct DesktopStorageDeps {
     clock: Arc<dyn aiden_core::Clock>,
     tx: Mutex<Sender<StorageEvent>>,
     wake: WakeSlot,
+    post_turn_settlement: Arc<aiden_chat_orchestration::PostTurnSettlementQueue>,
 }
 
 impl DesktopStorageDeps {
@@ -249,6 +250,11 @@ impl StorageServiceDependencies for DesktopStorageDeps {
         chat_id: &str,
         assert_still_safe: AssertStillSafe<'_>,
     ) -> Result<(), StorageServiceError> {
+        assert_still_safe().map_err(in_use)?;
+        let _drained = self
+            .post_turn_settlement
+            .drain_chat(chat_id, Some(aiden_chat_orchestration::DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS))
+            .await;
         assert_still_safe().map_err(in_use)?;
         self.on_ui(UiRequest::RemoveChat(chat_id.to_owned())).await
     }
@@ -397,6 +403,7 @@ fn ensure_service(app: &mut App) {
         clock: app.env.clock.clone(),
         tx: Mutex::new(app.storage.tx.clone()),
         wake: app.services.wake.clone(),
+        post_turn_settlement: Arc::clone(&app.services.post_turn_settlement),
     };
     if let Some(service) = app.storage.service.take() {
         // The background half started since: the next service sees its busy chats.

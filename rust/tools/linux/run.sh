@@ -12,6 +12,7 @@
 #   all            capture, then goldens (the first run that adds a story)
 #
 # Environment honoured on the way in: AIDEN_CAPTURE_SHARD / AIDEN_CAPTURE_STORY (capture a subset),
+#   AIDEN_CAPTURE_MILESTONE (hide list, default v1.0; lib/v01-hidden.mjs),
 # AIDEN_GOLDEN_ARGS (extra cargo test arguments, e.g. "-p aiden-feature-settings about").
 set -euo pipefail
 
@@ -86,7 +87,7 @@ capture() {
     echo "run.sh: installing capture dependencies (npm ci)"
     (cd "$work" && npm ci --ignore-scripts --no-audit --no-fund >/dev/null)
   fi
-  local args=(--milestone "${AIDEN_CAPTURE_MILESTONE:-v0.3}")
+  local args=(--milestone "${AIDEN_CAPTURE_MILESTONE:-v1.0}")
   if [[ -n "${AIDEN_CAPTURE_SHARD:-}" ]]; then
     args+=(--shard "$AIDEN_CAPTURE_SHARD")
   fi

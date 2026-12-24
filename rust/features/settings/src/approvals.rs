@@ -14,9 +14,9 @@ use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::{radio_dot, switch};
 use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, info_hint_trigger, menu};
-use aiden_ui::components::settings::{FieldLayout, FieldSetHead};
+use aiden_ui::components::settings::{Chrome, FieldLayout, FieldSetHead, settings_disclosure};
 use aiden_ui::{FocusExt, Pal};
-use rune::{El, Tx, col, el, row, text};
+use rune::{El, Tx, col, row, text};
 
 use crate::Look;
 use crate::host::{SettingsHost, computer_noun};
@@ -33,6 +33,7 @@ pub mod copy {
     pub const HINT_TOPIC: &str = "approval modes";
     pub const HINT: &str = "Every Bot and workspace follows this, unless a workspace has its own in Workspace settings. Passwords and codes always come to you. Purchases and money do too, except in Never ask.";
     pub const MODE_GROUP: &str = "Approval mode";
+    pub const AUTO_DATA_NOTE: &str = "In Auto, each action it reviews is sent to the approval model, with typed text, passwords and card details left out.";
     pub const AUTO_NEEDS_MODEL: &str = "Auto appears once a model is connected in Providers.";
     pub const SECURITY_NOTE: &str = "Passwords and two-factor codes always come to you, in every mode. Purchases and money do too, except in Never ask. No rule can change that.";
     pub const ADVANCED: &str = "Advanced";
@@ -105,9 +106,13 @@ pub fn shows_changes(host: &dyn SettingsHost) -> bool {
 fn save(host: &mut dyn SettingsHost, key: &str, value: Value, failure: &str) {
     let mut patch = Object::new();
     patch.insert(key.to_owned(), value);
-    if host.save_settings(&Value::Object(patch)).is_err() {
-        host.toast_error(failure, None);
-    }
+    let _ = crate::save_banner::save_patch(
+        host,
+        "approvals",
+        Value::Object(patch),
+        failure,
+        crate::save_banner::SaveOptions::non_optimistic(),
+    );
 }
 
 /// `choose`: a no-op for the stored mode; otherwise saves `{ approvalMode }`.
@@ -129,7 +134,12 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let computer = computer_noun(host);
     let current = mode(host);
-    let mut page = col().key("approvals-page").w_full();
+    let mut page = col().key("approvals-page").w_full().children(crate::save_banner::save_banner::<H>(
+        host,
+        "approvals",
+        28.0,
+        look,
+    ));
     if shows_changes(host) {
         let mut list = col().gap(4.0).pl(20.0);
         for item in copy::changes(computer, current.label()) {
@@ -164,17 +174,18 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 ),
         );
     }
-    let mut rows = vec![mode_group(host, current, computer, look)];
+    let mut notes =
+        col().w_full().gap(6.0).px(16.0).pb(16.0).child(text(copy::AUTO_DATA_NOTE).font(t.small).color(p.text2).wrap());
     if host.usable_model() == Some(false) {
-        rows = vec![col().w_full().child(rows.remove(0)).child(
-            text(copy::AUTO_NEEDS_MODEL).key(AUTO_NOTE_KEY).font(t.small).color(p.text2).px(16.0).pb(16.0).wrap(),
-        )];
+        notes = notes.child(text(copy::AUTO_NEEDS_MODEL).key(AUTO_NOTE_KEY).font(t.small).color(p.text2).wrap());
     }
+    let rows = vec![col().w_full().child(mode_group(host, current, computer, look)).child(notes)];
     let head =
         FieldSetHead { hint: Some(info_hint_trigger("approvals-hint", copy::HINT_TOPIC, false, p)), action: None };
     page.child(crate::widgets::settings_group("approvals-when", copy::WHEN_AIDEN_ASKS, head.hint, rows, look))
-        .child(crate::approval_rules::section(host, look))
+        .child(crate::approval_rules::section_without_locked_note(host, look))
         .child(advanced_group(host, look))
+        .child(crate::approval_rules::approval_locked_callout(look))
 }
 
 /// The `Advanced` group (`approval-mode-settings.tsx`): Approval model, Bot messaging, Chats can
@@ -274,34 +285,7 @@ fn advanced_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     );
     let mut rows = vec![approval_model_row];
     let loading = host.app_settings().is_none();
-    let bot_messaging_on = bot_messaging_enabled(host);
-    let reduced = look.m.reduced;
-    let mut bot_messaging_toggle = switch(
-        BOT_MESSAGING_KEY,
-        copy::BOT_MESSAGING,
-        bot_messaging_on,
-        move |s: &mut H| set_bot_messaging(s, !bot_messaging_on),
-        p,
-    );
-    if loading {
-        bot_messaging_toggle = bot_messaging_toggle.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY);
-    }
-    rows.push(crate::widgets::field(
-        "approvals-bot-messaging-field",
-        copy::BOT_MESSAGING,
-        Some(copy::BOT_MESSAGING_DESCRIPTION),
-        row()
-            .key(BOT_MESSAGING_ROW_KEY)
-            // `glideIntoView(messagingRow)`: the marker mounts once per jump, when the page settles.
-            .children(bots_anchor_key(host).map(|key| {
-                el().key(key).size(0.0, 0.0).a11y_hidden().on_mount(move |_: &mut H, tx: &mut Tx| {
-                    aiden_ui::scroll_into_view::glide_into_view(tx, BOT_MESSAGING_ROW_KEY, reduced);
-                })
-            }))
-            .child(bot_messaging_toggle),
-        FieldLayout::Trailing,
-        look,
-    ));
+    // Note (#1140): Bot messaging moved to Devices & Bots → Bots (`bot_bubbles::page`).
     // Matches `childChats` in host-platform-capabilities: the Mac and Linux desktop.
     if host.platform() != Platform::Other {
         let on = child_chats_enabled(host);
@@ -318,7 +302,8 @@ fn advanced_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             look,
         ));
     }
-    if bot_routines_go_ahead(host) {
+    let legacy_routines = bot_routines_go_ahead(host);
+    if legacy_routines {
         let toggle =
             switch(LEGACY_ROUTINES_KEY, copy::LEGACY_ROUTINES_ARIA, true, |s: &mut H| disable_legacy_routines(s), p);
         rows.push(crate::widgets::field(
@@ -330,7 +315,50 @@ fn advanced_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             look,
         ));
     }
-    crate::widgets::settings_group(ADVANCED_GROUP_KEY, copy::ADVANCED, None, rows, look)
+    let model_summary = match &stored_model {
+        None => copy::CHAT_MODEL_LABEL.to_owned(),
+        Some((pid, m)) => {
+            if choices.iter().any(|(cp, _, cm)| cp == pid && cm == m) {
+                m.clone()
+            } else {
+                format!("{m} (unavailable)")
+            }
+        }
+    };
+    let summary = if loading {
+        "Loading…".to_owned()
+    } else {
+        let mut parts = vec![model_summary];
+        if host.platform() != Platform::Other {
+            parts.push(
+                if child_chats_enabled(host) {
+                    "Chats can start other chats on"
+                } else {
+                    "Chats can start other chats off"
+                }
+                .to_owned(),
+            );
+        }
+        if legacy_routines {
+            parts.push("Routines go ahead on".to_owned());
+        }
+        parts.join(" · ")
+    };
+    let open = host.settings_ui().approval_rules.advanced_fold.is_open(legacy_routines, false);
+    settings_disclosure(
+        ADVANCED_GROUP_KEY,
+        copy::ADVANCED,
+        Some(&summary),
+        None,
+        open,
+        col().w_full().children(rows),
+        move |s: &mut H| {
+            s.settings_ui_mut().approval_rules.advanced_fold.toggle(legacy_routines, false);
+        },
+        Chrome::Settings,
+        p,
+        t,
+    )
 }
 
 /// `"Bot messaging"`: on unless the person turned it off (`botMessagingEnabled`).
@@ -338,9 +366,18 @@ pub fn bot_messaging_enabled(host: &dyn SettingsHost) -> bool {
     settings_value(host).as_ref().and_then(|v| v.get("botMessaging")).and_then(Value::as_bool) != Some(false)
 }
 
-/// Saves `{ botMessaging: enabled }`.
+/// Saves `{ botMessaging: enabled }` (non-optimistic security setting, routed through the Bots
+/// save banner scope).
 pub fn set_bot_messaging(host: &mut dyn SettingsHost, enabled: bool) {
-    save(host, "botMessaging", Value::Bool(enabled), copy::BOT_MESSAGING_FAILED);
+    let mut patch = Object::new();
+    patch.insert("botMessaging".to_owned(), Value::Bool(enabled));
+    let _ = crate::save_banner::save_patch(
+        host,
+        "bots",
+        Value::Object(patch),
+        copy::BOT_MESSAGING_FAILED,
+        crate::save_banner::SaveOptions::non_optimistic(),
+    );
 }
 
 /// Legacy `"Routines go ahead without asking"`: true only when explicitly saved as `true`
@@ -353,23 +390,6 @@ pub fn bot_routines_go_ahead(host: &dyn SettingsHost) -> bool {
 /// back on.
 pub fn disable_legacy_routines(host: &mut dyn SettingsHost) {
     save(host, "botRoutinesGoAhead", Value::Bool(false), copy::LEGACY_ROUTINES_FAILED);
-}
-
-/// Whether everything above the Bot messaging row has its height: the What changed note
-/// (settings), Auto's row (providers) and the rules list, whose first read may also fail
-/// (`ApprovalsContentSettledContext`).
-fn approvals_settled(host: &dyn SettingsHost) -> bool {
-    host.app_settings().is_some()
-        && host.usable_model().is_some()
-        && (host.approval_rules_rows().is_some() || host.approval_rules_error().is_some())
-}
-
-/// The key of the marker that scrolls to Bot messaging, while Settings is open at the `bots`
-/// anchor and the page has settled. Each request has its own key, so a new jump scrolls again.
-pub(crate) fn bots_anchor_key(host: &dyn SettingsHost) -> Option<String> {
-    let ui = host.settings_ui();
-    let request = (ui.section == aiden_settings_core::SettingsSection::Bots).then_some(ui.anchor).flatten()?;
-    approvals_settled(host).then(|| format!("approvals-bots-anchor-{request}"))
 }
 
 /// `"Chats can start other chats"`: on unless the person turned it off (`childChatsEnabled`).
@@ -419,92 +439,68 @@ pub trait WorkspaceApprovalHost: aiden_kernel::AppEnv {
     fn set_approvals_choice_open(&mut self, _open: bool) {}
 }
 
-/// `WorkspaceApprovalFields` (`workspace-settings-dialog.tsx:305-368`): follows Settings →
-/// Approvals until customized, and lists active Mac grants with Remove buttons.
+/// `WorkspaceApprovalFields` (`workspace-settings-dialog.tsx`, `#1134`): vertical `RadioChoiceCard`
+/// group (`Use Settings (<globalMode>)` + offered modes) and active Mac grants with Remove buttons.
 pub fn workspace_approval_fields<H: WorkspaceApprovalHost + 'static>(host: &H, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let computer = computer_noun(host);
     let global_mode = effective_approval_mode(host.global_settings_value().as_ref(), host.usable_model());
     let ws = host.workspace_value();
     let policy = workspace_approval_policy(Some(&ws), global_mode);
-    let help = approval_mode_help(policy.mode, computer);
-    let description = if policy.customized { help } else { format!("Follows Settings → Approvals. {help}") };
-    let choice_label = if policy.customized {
-        policy.mode.label().to_owned()
-    } else {
-        format!("Use Settings ({})", global_mode.label())
+    let current_value = if policy.customized { policy.mode.as_str() } else { "global" };
+
+    let mut choices: Vec<(String, String, String)> = vec![(
+        "global".to_owned(),
+        format!("Use Settings ({})", global_mode.label()),
+        format!("Follows Settings → Approvals. {}", approval_mode_help(global_mode, computer)),
+    )];
+    for offered in APPROVAL_MODES {
+        if offered == ApprovalMode::Auto && !host.usable_model() && policy.mode != ApprovalMode::Auto {
+            continue;
+        }
+        choices.push((offered.as_str().to_owned(), offered.label().to_owned(), approval_mode_help(offered, computer)));
+    }
+
+    let values: Rc<[String]> = choices.iter().map(|(v, _, _)| v.clone()).collect();
+    let apply_choice = |s: &mut H, next: &str, current: &str| {
+        if next == current {
+            return;
+        }
+        let mut o = Object::new();
+        o.insert("approvalMode".to_owned(), if next == "global" { Value::Null } else { Value::from(next) });
+        s.patch_workspace(Value::Object(o));
     };
-    let trigger = Button::<H>::new(WORKSPACE_APPROVALS_KEY, choice_label)
-        .variant(Variant::Filled)
-        .size(Size::Small)
-        .build(p, t)
-        .role("combobox")
+    let current_owned = current_value.to_owned();
+    let select: SelectValue<H> = Rc::new(move |s: &mut H, v: &str, _tx: &mut Tx| {
+        apply_choice(s, v, &current_owned);
+    });
+
+    let mut group = col()
+        .key(WORKSPACE_APPROVALS_KEY)
+        .role("radiogroup")
         .label(copy::WORKSPACE_APPROVALS_LABEL)
-        .expanded(host.approvals_choice_open())
-        .on_press(|s: &mut H| {
-            let open = !s.approvals_choice_open();
-            s.set_approvals_choice_open(open);
-        });
+        .w_full()
+        .gap(4.0)
+        .focus_group();
+    for (i, (val, title, desc)) in choices.iter().enumerate() {
+        let checked = val == current_value;
+        let val_for_press = val.clone();
+        let current_for_press = current_value.to_owned();
+        group = group.child(
+            choice_card(option_key(WORKSPACE_APPROVALS_KEY, val), title, desc, checked, p, look)
+                .on_press(move |s: &mut H| apply_choice(s, &val_for_press, &current_for_press))
+                .on_key(roving(WORKSPACE_APPROVALS_KEY, values.clone(), i, select.clone())),
+        );
+    }
+
     let mut rows = vec![crate::widgets::field(
         "workspace-approvals-field",
         copy::WORKSPACE_APPROVALS,
-        Some(&description),
-        trigger,
-        FieldLayout::Split,
+        None,
+        group,
+        FieldLayout::Vertical,
         look,
     )];
-    if host.approvals_choice_open() {
-        // `SelectContent`: the global choice, then the mode the mode group offers. Auto only with
-        // a usable model (or while it is the workspace's stored choice).
-        let mut choices: Vec<(String, String)> =
-            vec![(String::new(), format!("Use Settings ({})", global_mode.label()))];
-        for offered in APPROVAL_MODES {
-            if offered == ApprovalMode::Auto && !host.usable_model() && policy.mode != ApprovalMode::Auto {
-                continue;
-            }
-            choices.push((offered.as_str().to_owned(), offered.label().to_owned()));
-        }
-        let mut options = col()
-            .key("workspace-approvals-options")
-            .role("listbox")
-            .label(copy::WORKSPACE_APPROVALS_LABEL)
-            .gap(2.0)
-            .padding(4.0)
-            .mt(6.0)
-            .radius(RADII.menu)
-            .fill(p.popover);
-        for (value, label) in choices {
-            let key = if value.is_empty() {
-                "workspace-approval-option-global".to_owned()
-            } else {
-                format!("workspace-approval-option-{value}")
-            };
-            let patch = Value::Object({
-                let mut o = aiden_json::Object::new();
-                o.insert(
-                    "approvalMode".to_owned(),
-                    if value.is_empty() { Value::Null } else { Value::from(value.as_str()) },
-                );
-                o
-            });
-            options = options.child(
-                row()
-                    .key(key)
-                    .role("option")
-                    .label(label.clone())
-                    .px(8.0)
-                    .py(6.0)
-                    .radius(RADII.control)
-                    .hover_fill(p.control)
-                    .on_press(move |s: &mut H| {
-                        s.set_approvals_choice_open(false);
-                        s.patch_workspace(patch.clone());
-                    })
-                    .child(text(label).font(t.small).color(p.text)),
-            );
-        }
-        rows.push(options);
-    }
     for kind in MAC_GRANT_CLASSES {
         if !policy.mac_grants.contains(&kind) {
             continue;

@@ -9,6 +9,8 @@ use aiden_remote_proto::tokens::{
     SIMULATOR_CAPABILITIES,
 };
 
+use super::newer::unserved_capabilities;
+use super::push::StoredPush;
 use crate::error::{HostError, HostResult};
 use crate::lan_ports::{DEVELOPMENT_LAN_PORT, PRODUCTION_LAN_PORT, is_reserved_lan_port};
 use crate::util::{b64url, bounded_str, bounded_value, integer, safe_timestamp};
@@ -171,6 +173,8 @@ pub struct StoredDevice {
     pub credential_digest: String,
     /// Granted capabilities in grant order.
     pub capabilities: Vec<Capability>,
+    /// Capabilities a newer Aiden granted that this build doesn't serve. Kept, never authorizing.
+    pub unserved_capabilities: Vec<String>,
     /// Bot vocabulary negotiated.
     pub accepts_bot_capabilities: bool,
     /// Progress vocabulary negotiated.
@@ -181,6 +185,8 @@ pub struct StoredDevice {
     pub last_seen_at: i64,
     /// Revocation time (ms).
     pub revoked_at: Option<i64>,
+    /// Where its push alerts go, while it asked for them.
+    pub push: Option<StoredPush>,
 }
 
 /// `AidenTailscaleOwnership`.
@@ -448,7 +454,8 @@ fn parse_capability_values(values: &[&Value]) -> Option<Vec<Capability>> {
     parse_capability_list(&typed)
 }
 
-/// `parsePersistedCapabilities`.
+/// `parsePersistedCapabilities`: the ones this build serves. [`unserved_capabilities`] checks and keeps the
+/// rest.
 pub fn parse_persisted_capabilities(
     value: Option<&Value>,
     accepts_bot: bool,
@@ -467,15 +474,14 @@ pub fn parse_persisted_capabilities(
     let mobile = device_type.is_some_and(DeviceType::is_mobile);
     let kept: Vec<&Value> = entries
         .iter()
-        .filter(|entry| match known(entry) {
-            None => true,
-            Some(c) => {
+        .filter(|entry| {
+            known(entry).is_some_and(|c| {
                 (accepts_bot || !is_bot(c))
                     && (accepts_progress || !is_progress(c))
                     && (desktop || !is_simulator(c))
                     && (!is_mobile_simulator(c) || mobile)
                     && (!is_host(c) || may_hold_host_capability(device_type, c))
-            }
+            })
         })
         .collect();
     parse_capability_values(&kept)
@@ -512,7 +518,7 @@ fn parse_device(value: &Value) -> Option<StoredDevice> {
             "createdAt",
             "lastSeenAt",
         ],
-        ["acceptsBotCapabilities", "acceptsProgressCapabilities", "revokedAt"],
+        ["acceptsBotCapabilities", "acceptsProgressCapabilities", "revokedAt", "push"],
     ) {
         return None;
     }
@@ -535,6 +541,16 @@ fn parse_device(value: &Value) -> Option<StoredDevice> {
         None => None,
         Some(value) => Some(safe_timestamp(Some(value))?),
     };
+    let push = match record.get("push") {
+        None => None,
+        Some(value) => Some(StoredPush::parse(value)?),
+    };
+    // An outside app's grant is a fixed ceiling: nothing beyond it is kept.
+    let unserved_capabilities = if device_type == DeviceType::Agent {
+        Vec::new()
+    } else {
+        unserved_capabilities(record.get("capabilities")?.as_array()?)?
+    };
     let text = |key: &str| record.get(key).and_then(Value::as_str).map(str::to_owned);
     Some(StoredDevice {
         id: text("id")?,
@@ -545,11 +561,13 @@ fn parse_device(value: &Value) -> Option<StoredDevice> {
         credential_salt: digest_value(record.get("credentialSalt"))?,
         credential_digest: digest_value(record.get("credentialDigest"))?,
         capabilities: capabilities?,
+        unserved_capabilities,
         accepts_bot_capabilities: device_type != DeviceType::Agent && accepts_bot,
         accepts_progress_capabilities: device_type != DeviceType::Agent && accepts_progress,
         created_at: safe_timestamp(record.get("createdAt"))?,
         last_seen_at: safe_timestamp(record.get("lastSeenAt"))?,
         revoked_at,
+        push,
     })
 }
 
@@ -781,14 +799,18 @@ impl StoredDevice {
         object.insert("lookupDigest", self.lookup_digest.as_str().into());
         object.insert("credentialSalt", self.credential_salt.as_str().into());
         object.insert("credentialDigest", self.credential_digest.as_str().into());
-        object
-            .insert("capabilities", Value::Array(self.capabilities.iter().map(|c| Value::from(c.as_str())).collect()));
+        let served = self.capabilities.iter().map(|c| c.as_str());
+        let capabilities = served.chain(self.unserved_capabilities.iter().map(String::as_str));
+        object.insert("capabilities", Value::Array(capabilities.map(Value::from).collect()));
         object.insert("acceptsBotCapabilities", self.accepts_bot_capabilities.into());
         object.insert("acceptsProgressCapabilities", self.accepts_progress_capabilities.into());
         object.insert("createdAt", self.created_at.into());
         object.insert("lastSeenAt", self.last_seen_at.into());
         if let Some(revoked) = self.revoked_at {
             object.insert("revokedAt", revoked.into());
+        }
+        if let Some(push) = &self.push {
+            object.insert("push", push.to_value());
         }
         Value::Object(object)
     }

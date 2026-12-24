@@ -224,6 +224,8 @@ fn core_surfaces_pass_the_wcag_a_aa_axe_gate_and_keep_their_accessible_structure
         s.sync();
     });
     app.wait_for_toasts_to_clear();
+    // TS: an empty draft shows Aiden Live in Send's place on macOS and Linux.
+    app.wait_until("Aiden Live in Send's place", |a| a.button("Set up Aiden Live").is_some());
     let mut problems = Vec::new();
 
     // main chat window with the composer
@@ -242,7 +244,7 @@ fn core_surfaces_pass_the_wcag_a_aa_axe_gate_and_keep_their_accessible_structure
             ("textbox", ""),
             ("button", "Attach files or images"),
             ("button", "Selected model: *"),
-            ("button", "Send message"),
+            ("button", "Set up Aiden Live"),
         ],
     );
     assert_golden(&app, "a11y-chat-window", &mut problems);
@@ -301,25 +303,23 @@ fn core_surfaces_pass_the_wcag_a_aa_axe_gate_and_keep_their_accessible_structure
     app.wait_until("the popover closes", |a| a.role("dialog", "Choose agent").is_none());
 
     // settings: Providers and Appearance
-    app.click_button("Settings");
-    app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
-    app.click_button("Providers");
+    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::Providers);
     app.wait_until("Your connections", |a| a.role("heading", "Your connections").is_some());
     problems.extend(audit(&app, "settings providers"));
     contains_in_order(
         &app,
         &[
             ("navigation", "Settings"),
-            ("button", "Providers"),
-            ("button", "Appearance"),
-            ("heading", "Providers"),
+            ("button", "Models & Providers"),
+            ("button", "Preferences"),
+            ("heading", "Models & Providers"),
             ("heading", "Your connections"),
             ("button", "Connect another AI"),
         ],
     );
     assert_golden(&app, "a11y-settings-providers", &mut problems);
 
-    app.click_button("Appearance");
+    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::Appearance);
     app.wait_until("Themes", |a| a.role("radiogroup", "Themes").is_some());
     problems.extend(audit(&app, "settings appearance"));
     contains_in_order(

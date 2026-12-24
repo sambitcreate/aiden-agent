@@ -97,6 +97,7 @@ impl HandlersHostPort for FakeHost {
     async fn status(&self) -> Result<BotComputersStatus, BotComputerError> {
         let state = self.state.lock().unwrap();
         Ok(BotComputersStatus {
+            set_up_off: false,
             setup: state.setup.clone(),
             settings: state.settings,
             disk_used_bytes: 0,

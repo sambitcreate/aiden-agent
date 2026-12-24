@@ -151,15 +151,7 @@ fn computer_use_settings_and_approval_surfaces_render_and_operate_end_to_end() {
     app.state().services.computer_use.set_form_fill_state_for_tests(Some("ready".to_owned()));
 
     // 1. Settings -> Computer Use (Off -> Enable dialog -> Enable -> Always allow -> Reset)
-    app.click_button("Settings");
-    app.wait_until("Settings nav", |a| a.role("navigation", "Settings").is_some());
-    let nav_label = if app.button("Computers & VMs").is_some() { "Computers & VMs" } else { "Computer Use" };
-    if app.button(nav_label).is_some_and(|n| !app.hittable(&n)) {
-        app.h.wheel(aiden_feature_settings::shell::SIDEBAR_SCROLL_KEY, -400.0);
-        app.pump();
-        app.h.settle();
-    }
-    app.click_button(nav_label);
+    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::ComputerUse);
     app.wait_until("Computer Use settings", |a| a.role("switch", "Enable Computer Use beta").is_some());
     snap(&mut app, &format!("cu-settings-off-{suffix}"));
 
@@ -337,4 +329,56 @@ fn reset_chat_permissions_stops_a_response_already_using_computer_use() {
     app.wait_until("the response stopped", |a| !a.state().open_chat_busy());
     app.wait_until("the card left", |a| a.role("region", "Use your Mac with Computer Use?").is_none());
     assert!(turn.state().results.is_empty(), "computer_use never ran after the reset");
+}
+
+/// rust-only: a driver refusal through the app (#946). The driver says the screen is locked, and
+/// the model is told to wait for the person instead of retrying in the foreground.
+#[test]
+fn a_click_on_a_locked_mac_tells_the_model_to_wait_for_the_person() {
+    let mut app = AppHarness::launch(
+        Options::default()
+            .with_platform(Platform::MacOs)
+            .with_workspace("Aiden E2E workspace")
+            .with_workspace_permission("ask"),
+    );
+    app.finish_lm_studio_onboarding();
+    let desktop = FakeCuaDriver::default_macos_desktop();
+    let driver = FakeCuaDriver::with_handler(move |name, args| {
+        Ok(if name == "click" {
+            json!({
+                "content": [{ "type": "text", "text": "refused" }],
+                "structuredContent": { "effect": "refused", "route": "accessibility", "error": { "code": "screen_locked" } }
+            })
+        } else {
+            desktop.call(name, args)
+        })
+    });
+    app.state().services.computer_use.set_driver_factory_for_tests(Some(driver.factory()));
+    app.state().services.computer_use.set_enabled(true).expect("enable computer use");
+
+    let call = |arguments: Value| ScriptedCall {
+        name: "computer_use".to_owned(),
+        arguments: arguments.as_object().expect("arguments").clone(),
+    };
+    let turn = app
+        .provider
+        .enqueue_tool_scenario(ToolScenario {
+            prompt: "Save the Finder window".to_owned(),
+            calls: vec![
+                call(json!({ "action": "capture", "mode": "ax", "app": "Finder" })),
+                call(json!({ "action": "click", "element": 0 })),
+            ],
+            final_text: "Your Mac is locked.".to_owned(),
+        })
+        .expect("enqueue computer_use scenario");
+    app.send("Save the Finder window");
+    app.wait_until("access card", |a| a.role("region", "Use your Mac with Computer Use?").is_some());
+    app.click_button("Allow in this chat");
+    app.wait_until("turn completed", |_| turn.state().completed);
+
+    let results = turn.state().results;
+    let refused = results.get(1).map(|(_, value)| aiden_json::to_string(value)).unwrap_or_default();
+    assert!(refused.contains("Wake and unlock the Mac"), "{refused}");
+    assert!(refused.contains("do not retry in the foreground"), "{refused}");
+    assert_eq!(driver.calls().iter().filter(|call| call.name == "click").count(), 1, "the click is not sent again");
 }

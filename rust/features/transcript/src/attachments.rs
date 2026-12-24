@@ -210,12 +210,31 @@ pub fn view<H: TranscriptHost + 'static>(
         return None;
     }
     let p = &theme.pal;
+    // Pre-collect deduplicated ready inline images for lightbox carousel navigation (`#1128`).
+    let mut gallery_items: Vec<crate::ui::ExpandedImageItem> = Vec::new();
+    let mut seen_gallery = std::collections::BTreeSet::new();
+    let resolved_pictures: Vec<Option<AttachmentImage>> = visible
+        .iter()
+        .map(|a| {
+            let pic = if shows_inline(a) { Some(host.attachment_image(a)) } else { None };
+            if let Some(AttachmentImage::Ready(img)) = &pic
+                && seen_gallery.insert(a.id.clone())
+            {
+                gallery_items.push(crate::ui::ExpandedImageItem {
+                    attachment_id: a.id.clone(),
+                    name: a.name.as_str().to_owned(),
+                    size: a.size,
+                    image: img.clone(),
+                });
+            }
+            pic
+        })
+        .collect();
     let mut images = col().gap(if user { 8.0 } else { 12.0 }).min_w(0.0);
     let mut files = row().flex_wrap().gap(8.0);
     let (mut any_image, mut any_file) = (false, false);
-    for a in visible {
+    for (a, picture) in visible.into_iter().zip(resolved_pictures) {
         let item_key = format!("{key}-attachment-{}", a.id);
-        let picture = if shows_inline(a) { Some(host.attachment_image(a)) } else { None };
         // The box is reserved from the header, so a long history never shifts as images decode.
         let reserved = || {
             let (w, h) = a.data.as_deref().and_then(|data| image_pixel_size(&a.mime_type, data))?;
@@ -234,13 +253,18 @@ pub fn view<H: TranscriptHost + 'static>(
                     e = e.w(w).h(h);
                 }
                 let preview_key = format!("{item_key}-preview");
-                let full_view = ExpandedImage {
-                    chat_id: image_chat.filter(|_| !user).map(str::to_owned),
+                let single_item = crate::ui::ExpandedImageItem {
                     attachment_id: a.id.clone(),
                     name: a.name.as_str().to_owned(),
                     size: a.size,
                     image: image.clone(),
                 };
+                let full_view = ExpandedImage::from_gallery(
+                    image_chat.filter(|_| !user).map(str::to_owned),
+                    gallery_items.clone(),
+                    &a.id,
+                )
+                .unwrap_or_else(|| ExpandedImage::single(image_chat.filter(|_| !user).map(str::to_owned), single_item));
                 let open_view = full_view.clone();
                 let menu_view = full_view.clone();
                 let anchor_key = format!("{preview_key}-menu-anchor");
@@ -472,8 +496,9 @@ pub fn image_context_menu_overlay<H: TranscriptHost + 'static>(host: &H, theme: 
 }
 
 /// The full view of an image (`MessageAttachmentPreviewProvider`'s `Dialog`): titled with the
-/// image's name, its size as the description, no confirm button, full size; the image keeps its
-/// natural size up to the dialog's body and is never upscaled.
+/// image's name, its size (and gallery position when multiple images are present) as the
+/// description, no confirm button, full size; the image keeps its natural size up to the
+/// dialog's body and is never upscaled.
 pub fn image_lightbox_overlay<H: TranscriptHost + 'static>(
     host: &H,
     theme: &MarkdownTheme,
@@ -483,7 +508,13 @@ pub fn image_lightbox_overlay<H: TranscriptHost + 'static>(
         return Some(diagram);
     }
     let exp = host.transcript_ui().expanded_image.as_ref()?;
-    let description = file_size(exp.size);
+    let total = exp.gallery.len();
+    let has_carousel = total > 1;
+    let description = if has_carousel {
+        format!("{} of {total} · {}", exp.active_index + 1, file_size(exp.size))
+    } else {
+        file_size(exp.size)
+    };
     let frame = DialogFrame {
         key: IMAGE_FULL_VIEW_KEY,
         title: &exp.name,
@@ -496,7 +527,7 @@ pub fn image_lightbox_overlay<H: TranscriptHost + 'static>(
     // its height less the title, description and their margins.
     let max_w =
         (DialogSize::Full.width(viewport.0) - 48.0 - 4.0 - aiden_ui::components::shell::SCROLLBAR_GUTTER).max(0.0);
-    let max_h = (viewport.1 * 0.94 - 40.0 - 120.0).max(0.0);
+    let max_h = (viewport.1 * 0.94 - 40.0 - 156.0).max(0.0);
     let mut img = el()
         .key(format!("{IMAGE_FULL_VIEW_KEY}-image"))
         .role("image")
@@ -508,7 +539,120 @@ pub fn image_lightbox_overlay<H: TranscriptHost + 'static>(
         let scale = (max_w / w).min(max_h / h).min(1.0);
         img = img.w(w * scale).h(h * scale);
     }
-    let body = col().w_full().h_full().min_h(0.0).items_center().justify_center().child(img);
+    let mut stage = row().w_full().grow(1.0).min_h(0.0).items_center().justify_center().gap(12.0);
+    if has_carousel {
+        stage = stage.child(
+            Button::<H>::new(format!("{IMAGE_FULL_VIEW_KEY}-prev"), "Previous image")
+                .variant(Variant::Filled)
+                .size(Size::Small)
+                .icon(&aiden_icons::lucide::CHEVRON_LEFT)
+                .icon_only()
+                .reduced(theme.reduced_motion)
+                .on_press(|h: &mut H, _| {
+                    if let Some(exp) = h.transcript_ui_mut().expanded_image.as_mut() {
+                        exp.step(-1);
+                    }
+                })
+                .build(&theme.pal, &theme.ty)
+                .help("Previous image (←)"),
+        );
+    }
+    stage = stage.child(img);
+    if has_carousel {
+        stage = stage.child(
+            Button::<H>::new(format!("{IMAGE_FULL_VIEW_KEY}-next"), "Next image")
+                .variant(Variant::Filled)
+                .size(Size::Small)
+                .icon(&aiden_icons::lucide::CHEVRON_RIGHT)
+                .icon_only()
+                .reduced(theme.reduced_motion)
+                .on_press(|h: &mut H, _| {
+                    if let Some(exp) = h.transcript_ui_mut().expanded_image.as_mut() {
+                        exp.step(1);
+                    }
+                })
+                .build(&theme.pal, &theme.ty)
+                .help("Next image (→)"),
+        );
+    }
+    let mut body = col().w_full().h_full().min_h(0.0).items_center().justify_center().gap(12.0).on_key_preview(
+        |h: &mut H, ev: &KeyEvent, _tx: &mut Tx| {
+            if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.shift {
+                return false;
+            }
+            let delta = match ev.key {
+                Key::Left => -1,
+                Key::Right => 1,
+                _ => return false,
+            };
+            if let Some(exp) = h.transcript_ui_mut().expanded_image.as_mut()
+                && exp.gallery.len() > 1
+            {
+                exp.step(delta);
+                return true;
+            }
+            false
+        },
+    );
+    if has_carousel {
+        body = body.child(
+            text(format!("{} of {total}: {}", exp.active_index + 1, exp.name))
+                .key(format!("{IMAGE_FULL_VIEW_KEY}-status"))
+                .role("status")
+                .live_region(rune::LiveRegion::Polite)
+                .w(0.0)
+                .h(0.0)
+                .clip_x(),
+        );
+    }
+    body = body.child(stage);
+    if let Some(chat_id) = &exp.chat_id {
+        let copy_chat = chat_id.clone();
+        let copy_att = exp.attachment_id.clone();
+        let save_chat = chat_id.clone();
+        let save_att = exp.attachment_id.clone();
+        body = body.child(
+            row()
+                .items_center()
+                .gap(8.0)
+                .child(
+                    Button::<H>::new(format!("{IMAGE_FULL_VIEW_KEY}-copy"), "Copy")
+                        .variant(Variant::Filled)
+                        .size(Size::Small)
+                        .icon(&aiden_icons::lucide::COPY)
+                        .reduced(theme.reduced_motion)
+                        .on_press(move |h: &mut H, tx| {
+                            h.transcript_effect(
+                                TranscriptEffect::Image {
+                                    chat_id: copy_chat.clone(),
+                                    attachment_id: copy_att.clone(),
+                                    action: ImageAction::Copy,
+                                },
+                                tx,
+                            );
+                        })
+                        .build(&theme.pal, &theme.ty),
+                )
+                .child(
+                    Button::<H>::new(format!("{IMAGE_FULL_VIEW_KEY}-save"), "Save to Downloads")
+                        .variant(Variant::Filled)
+                        .size(Size::Small)
+                        .icon(&aiden_icons::lucide::DOWNLOAD)
+                        .reduced(theme.reduced_motion)
+                        .on_press(move |h: &mut H, tx| {
+                            h.transcript_effect(
+                                TranscriptEffect::Image {
+                                    chat_id: save_chat.clone(),
+                                    attachment_id: save_att.clone(),
+                                    action: ImageAction::SaveToDownloads,
+                                },
+                                tx,
+                            );
+                        })
+                        .build(&theme.pal, &theme.ty),
+                ),
+        );
+    }
     Some(dialog::<H>(
         frame,
         &DialogState::new(),
@@ -605,6 +749,93 @@ mod tests {
                     if chat_id == "img-chat" && attachment_id == "att-1"
             )),
             "Save to Downloads dispatched"
+        );
+    }
+
+    #[test]
+    fn multi_image_lightbox_carousel_steps_with_buttons_and_arrows_and_deduplicates() {
+        let mut host = FakeHost::new(
+            "gallery-chat",
+            FakeHost::messages(json!([
+                {
+                    "id": "m1",
+                    "role": "assistant",
+                    "content": "Two charts.",
+                    "createdAt": 1,
+                    "attachments": [
+                        {
+                            "id": "img-1",
+                            "kind": "image",
+                            "name": "first.png",
+                            "mimeType": "image/png",
+                            "size": 1024,
+                            "url": "aiden-attachment://img-1"
+                        },
+                        {
+                            "id": "img-2",
+                            "kind": "image",
+                            "name": "second.png",
+                            "mimeType": "image/png",
+                            "size": 2048,
+                            "url": "aiden-attachment://img-2"
+                        },
+                        {
+                            "id": "img-1",
+                            "kind": "image",
+                            "name": "first.png",
+                            "mimeType": "image/png",
+                            "size": 1024,
+                            "url": "aiden-attachment://img-1"
+                        }
+                    ]
+                }
+            ])),
+        );
+        host.reduced = true;
+        host.images.insert("img-1".to_owned(), Some(solid_image(4, 4)));
+        host.images.insert("img-2".to_owned(), Some(solid_image(6, 6)));
+        crate::sync(&mut host);
+
+        let mut h = Harness::mount(host, |s, cx| crate::view(s, cx), (900.0, 600.0), false);
+        let first_preview = h.by_role("button", &crate::strings::open_preview("first.png")).expect("first preview");
+        h.click_node(&first_preview);
+        h.settle();
+
+        assert!(h.by_role("dialog", "first.png").is_some(), "opens on first image");
+        let exp = h.state().ui.expanded_image.as_ref().expect("expanded image");
+        assert_eq!(exp.gallery.len(), 2, "deduplicates repeated image id");
+        assert_eq!(exp.active_index, 0);
+
+        // Next button advances to second image.
+        let next = h.by_role("button", "Next image").expect("Next image button");
+        h.click_node(&next);
+        h.settle();
+        assert!(h.by_role("dialog", "second.png").is_some());
+        assert_eq!(h.state().ui.expanded_image.as_ref().expect("exp").active_index, 1);
+
+        // Next wraps around to first image.
+        let next = h.by_role("button", "Next image").expect("Next image button");
+        h.click_node(&next);
+        h.settle();
+        assert!(h.by_role("dialog", "first.png").is_some());
+
+        // Previous wraps backwards to second image.
+        let prev = h.by_role("button", "Previous image").expect("Previous image button");
+        h.click_node(&prev);
+        h.settle();
+        assert!(h.by_role("dialog", "second.png").is_some());
+
+        // Copy button inside lightbox dispatches ImageAction::Copy for the active image.
+        let copy = h.by_role("button", "Copy").expect("Copy button");
+        h.click_node(&copy);
+        h.settle();
+        assert!(
+            h.state().effects.iter().any(|e| matches!(
+                e,
+                TranscriptEffect::Image { chat_id, attachment_id, action: ImageAction::Copy }
+                    if chat_id == "gallery-chat" && attachment_id == "img-2"
+            )),
+            "lightbox Copy dispatches for active gallery image"
         );
     }
 }

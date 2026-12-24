@@ -16,6 +16,12 @@ use aiden_pi_ai::{
     AssistantMessage, Content, Message, MessageContent, Model, StopReason, SystemMessage, Usage, UserMessage,
 };
 
+use crate::context_reduction::{
+    ReductionHost, active_turn_boundary_index, compact_completed_tool_calls_pass, has_compaction_at_or_after_anchor,
+    strip_thinking_pass,
+};
+use crate::media::{MediaLimitsResolver, resolve_media_limits, trim_request_media};
+
 const TOOL_RESULT_TEXT_LIMIT_CHARS: usize = 32_000;
 const RECENT_TOOL_OUTPUT_BUDGET_TOKENS: f64 = 40_000.0;
 const MIN_RECENT_TOOL_RESULTS: usize = 2;
@@ -78,6 +84,8 @@ pub struct GenerationContextOptions {
     pub deferred_tools: Vec<Arc<dyn AgentTool>>,
     /// Prompt sections attributed to static breakdown categories (`skills`, `memory`, `bot-instructions`).
     pub context_prompt_sections: BTreeMap<String, String>,
+    /// The route's inline media limits, read for every request; the shared defaults without one.
+    pub media_limits: Option<MediaLimitsResolver>,
 }
 
 impl GenerationContextOptions {
@@ -94,6 +102,7 @@ impl GenerationContextOptions {
             retains_system_updates: model_retains_system_updates(model),
             deferred_tools: Vec::new(),
             context_prompt_sections: BTreeMap::new(),
+            media_limits: None,
         }
     }
 }
@@ -115,6 +124,8 @@ pub struct GenerationContextCompaction {
     pub truncated_tool_results: usize,
     /// Number of omitted earlier tool results.
     pub compacted_tool_results: usize,
+    /// Number of assistant messages whose reasoning or finished tool arguments were shortened.
+    pub reduced_assistant_payloads: usize,
     /// Number of removed historical messages.
     pub removed_history_messages: usize,
     /// Number of removed current-turn messages.
@@ -199,7 +210,7 @@ fn blocks_chars(blocks: &[Content]) -> f64 {
         .sum()
 }
 
-fn estimate_tokens(message: &AgentMessage) -> f64 {
+pub(crate) fn estimate_tokens(message: &AgentMessage) -> f64 {
     let chars = match message {
         AgentMessage::User(m) => content_chars(&m.content),
         AgentMessage::Assistant(a) => a
@@ -387,6 +398,14 @@ pub fn project_messages_for_model(messages: &[AgentMessage], supports_images: bo
         .collect()
 }
 
+/// `projectRequestMessages`: the request's messages for a model, with its images trimmed.
+fn project_request_messages(messages: &[AgentMessage], options: &GenerationContextOptions) -> Vec<AgentMessage> {
+    trim_request_media(
+        project_messages_for_model(messages, options.supports_images),
+        resolve_media_limits(options.media_limits.as_ref()),
+    )
+}
+
 fn last_user_index(messages: &[AgentMessage]) -> Option<usize> {
     messages.iter().rposition(|m| matches!(m, AgentMessage::User(_)))
 }
@@ -400,7 +419,7 @@ pub fn project_next_context_usage(
     messages: &[AgentMessage],
     options: &GenerationContextOptions,
 ) -> NextContextUsageProjection {
-    let projected = project_messages_for_model(messages, options.supports_images);
+    let projected = project_request_messages(messages, options);
     let static_tokens = estimate_static_context_tokens(options);
     let estimated_messages = transcript_message_tokens(&projected, options.retains_system_updates);
     let provider_estimate = estimate_context_tokens(&projected);
@@ -408,7 +427,8 @@ pub fn project_next_context_usage(
         matches!(
             projected.get(idx),
             Some(AgentMessage::Assistant(a))
-                if options.provider_id.as_deref() == Some(a.provider.as_str())
+                if !has_compaction_at_or_after_anchor(&projected, idx)
+                    && options.provider_id.as_deref() == Some(a.provider.as_str())
                     && options.model_id.as_deref() == Some(a.model.as_str())
         )
     });
@@ -448,7 +468,7 @@ pub fn project_next_context_usage(
     }
 }
 
-fn format_us_integer(mut n: usize) -> String {
+pub(crate) fn format_us_integer(n: usize) -> String {
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, ch) in s.chars().rev().enumerate() {
@@ -457,11 +477,10 @@ fn format_us_integer(mut n: usize) -> String {
         }
         out.push(ch);
     }
-    let _ = &mut n;
     out.chars().rev().collect()
 }
 
-fn truncate_text(text: &str, max_chars: usize) -> String {
+pub(crate) fn truncate_text(text: &str, max_chars: usize) -> String {
     let units: Vec<u16> = text.encode_utf16().collect();
     if units.len() <= max_chars {
         return text.to_owned();
@@ -522,12 +541,34 @@ fn system_message_from_agent_slice(messages: &[AgentMessage]) -> Option<SystemMe
     current_system_message(&sys)
 }
 
+fn current_turn_start(messages: &[AgentMessage]) -> usize {
+    active_turn_boundary_index(messages).map_or(0, |boundary| boundary + 1)
+}
+
+fn current_turn_tool_results(messages: &[AgentMessage]) -> Vec<usize> {
+    (current_turn_start(messages)..messages.len())
+        .filter(|&i| matches!(messages[i], AgentMessage::ToolResult(_)))
+        .collect()
+}
+
+/// The reduction passes measure each candidate in full here. The usage anchor is found by its
+/// timestamp, which a shortened message keeps.
+struct Fitting<'a, F>(&'a F);
+
+impl<F: Fn(&[AgentMessage]) -> bool> ReductionHost for Fitting<'_, F> {
+    fn over_budget(&self, messages: &[AgentMessage]) -> bool {
+        (self.0)(messages)
+    }
+
+    fn replaced(&mut self, _messages: &[AgentMessage], _index: usize, _old: &AgentMessage) {}
+}
+
 /// `compactGenerationContext(messages, options)`.
 pub fn compact_generation_context(
     messages: &[AgentMessage],
     options: &GenerationContextOptions,
 ) -> GenerationContextCompaction {
-    let retained = project_messages_for_model(messages, options.supports_images);
+    let retained = project_request_messages(messages, options);
     let limits = context_limits(options);
     let estimated_message_tokens_before = transcript_message_tokens(&retained, options.retains_system_updates);
     let provider_estimate = estimate_context_tokens(&retained);
@@ -535,7 +576,8 @@ pub fn compact_generation_context(
         matches!(
             retained.get(idx),
             Some(AgentMessage::Assistant(a))
-                if options.provider_id.as_deref() == Some(a.provider.as_str())
+                if !has_compaction_at_or_after_anchor(&retained, idx)
+                    && options.provider_id.as_deref() == Some(a.provider.as_str())
                     && options.model_id.as_deref() == Some(a.model.as_str())
         )
     });
@@ -592,6 +634,7 @@ pub fn compact_generation_context(
             input_budget_tokens: limits.input_budget_tokens,
             truncated_tool_results: 0,
             compacted_tool_results: 0,
+            reduced_assistant_payloads: 0,
             removed_history_messages: 0,
             removed_current_turn_messages: 0,
             used_context_fallback: false,
@@ -660,12 +703,7 @@ pub fn compact_generation_context(
 
     // Step 2: compact earlier tool results in current turn.
     if over_budget(&transformed) {
-        let tool_indexes: Vec<usize> = match last_user_index(&transformed) {
-            Some(cu) => {
-                (cu + 1..transformed.len()).filter(|&i| matches!(transformed[i], AgentMessage::ToolResult(_))).collect()
-            }
-            None => Vec::new(),
-        };
+        let tool_indexes = current_turn_tool_results(&transformed);
         let recent_budget =
             RECENT_TOOL_OUTPUT_BUDGET_TOKENS.min((message_budget_tokens * 0.45).floor().max(MIN_RESERVE_TOKENS));
         let mut protected = BTreeSet::new();
@@ -719,11 +757,14 @@ pub fn compact_generation_context(
         }
     }
 
-    // Step 4: remove oldest assistant batches in the current turn.
-    if over_budget(&transformed)
-        && let Some(current_user) = last_user_index(&transformed)
-    {
-        let assistant_indexes: Vec<usize> = (current_user + 1..transformed.len())
+    // Step 4: remove old reasoning, then shorten the arguments of finished tool calls.
+    let mut fitting = Fitting(&over_budget);
+    let mut reduced_assistant_payloads = strip_thinking_pass(&mut transformed, &mut fitting, false);
+    reduced_assistant_payloads += compact_completed_tool_calls_pass(&mut transformed, &mut fitting);
+
+    // Step 5: remove oldest assistant batches in the current turn.
+    if over_budget(&transformed) {
+        let assistant_indexes: Vec<usize> = (current_turn_start(&transformed)..transformed.len())
             .filter(|&i| matches!(transformed[i], AgentMessage::Assistant(_)))
             .collect();
         if assistant_indexes.len() > 1 {
@@ -748,14 +789,9 @@ pub fn compact_generation_context(
         }
     }
 
-    // Step 5: compact even the newest tool results in current turn.
-    if over_budget(&transformed)
-        && let Some(current_user) = last_user_index(&transformed)
-    {
-        let tool_indexes: Vec<usize> = (current_user + 1..transformed.len())
-            .filter(|&i| matches!(transformed[i], AgentMessage::ToolResult(_)))
-            .collect();
-        for idx in tool_indexes {
+    // Step 6: compact even the newest tool results in current turn.
+    if over_budget(&transformed) {
+        for idx in current_turn_tool_results(&transformed) {
             if !over_budget(&transformed) {
                 break;
             }
@@ -772,7 +808,10 @@ pub fn compact_generation_context(
         }
     }
 
-    // Step 6: active fallback notice.
+    // Step 7: signed reasoning in the running turn goes too, where no tool call needs it.
+    reduced_assistant_payloads += strip_thinking_pass(&mut transformed, &mut Fitting(&over_budget), true);
+
+    // Step 8: active fallback notice.
     if over_budget(&transformed) {
         let system_prefix_end = transformed.iter().take_while(|m| matches!(m, AgentMessage::System(_))).count();
         removed_current_turn_messages += transformed.len().saturating_sub(system_prefix_end);
@@ -788,10 +827,11 @@ pub fn compact_generation_context(
         }
     } else if removed_history_messages > 0 {
         GenerationEmergencyProjection::HistoryRemoved { removed_history_messages, requires_durable_checkpoint: true }
-    } else if truncated_tool_results > 0 || compacted_tool_results > 0 {
+    } else if truncated_tool_results + compacted_tool_results + reduced_assistant_payloads > 0 {
         GenerationEmergencyProjection::ActivePayloadReduced {
             truncated_tool_results,
             compacted_tool_results,
+            reduced_assistant_payloads,
             requires_durable_checkpoint: false,
         }
     } else {
@@ -807,6 +847,7 @@ pub fn compact_generation_context(
         input_budget_tokens: limits.input_budget_tokens,
         truncated_tool_results,
         compacted_tool_results,
+        reduced_assistant_payloads,
         removed_history_messages,
         removed_current_turn_messages,
         used_context_fallback,

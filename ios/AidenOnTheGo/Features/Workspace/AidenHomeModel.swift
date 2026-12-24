@@ -35,9 +35,12 @@ final class AidenHomeModel {
     private var contentContext: AidenRemoteRequestContext?
     private var loadingAttempt: LoadAttempt?
     private let chatCache: AidenChatCache
+    private let readSnapshotCache: AidenReadSnapshotCache
     private var summaryCacheGeneration: UInt64 = 0
     private var latestSummaryRequestToken: UInt64 = 0
     private var persistedLocalGeneration: UInt64 = 0
+    private var summariesETag: String?
+    private var modelCatalogETag: String?
     /// Rows changed here and not yet on a page. `readThrough` is set for a
     /// Mark read: the newest reply it covers. A page row with a newer reply
     /// is not covered by it, so that page row is shown instead.
@@ -51,8 +54,12 @@ final class AidenHomeModel {
     private var viewStamps: [String: UInt64] = [:]
     private var viewClock: UInt64 = 0
 
-    init(chatCache: AidenChatCache = .shared) {
+    init(
+        chatCache: AidenChatCache = .shared,
+        readSnapshotCache: AidenReadSnapshotCache = .shared
+    ) {
         self.chatCache = chatCache
+        self.readSnapshotCache = readSnapshotCache
     }
 
     /// Accepts a chat the user is viewing, so its row is read by definition.
@@ -155,6 +162,7 @@ final class AidenHomeModel {
             // authority from that page and lose its other rows, so the read
             // is only recorded here and `load` lays it over the page's row.
             localSummaryEdits[chatID] = (nextSummaryCacheGeneration(), localSummaryEdits[chatID]?.token ?? 0, chats[index], false, boundary, localSummaryEdits[chatID]?.triageOnly ?? false, localSummaryEdits[chatID]?.wholeGeneration ?? 0)
+            summariesETag = nil
         }
     }
 
@@ -371,6 +379,7 @@ final class AidenHomeModel {
         let pending = localSummaryEdits[changedID]
         let onlyActivity = activityOnly && !(pending.map { $0.generation > persistedLocalGeneration && !$0.activityOnly } ?? false)
         localSummaryEdits[changedID] = (generation, writeToken, chats.first(where: { $0.id == changedID }), onlyActivity, readThrough, triageOnly, !activityOnly && !triageOnly && readThrough == nil ? generation : pending?.wholeGeneration ?? 0)
+        summariesETag = nil
         let editTokens = localSummaryEdits.filter { $0.value.generation > persistedLocalGeneration }.mapValues(\.token)
         let changedIDs = Set(editTokens.keys)
         let activityOnlyIDs = Set(localSummaryEdits.filter { $0.value.activityOnly && changedIDs.contains($0.key) }.keys)
@@ -395,6 +404,7 @@ final class AidenHomeModel {
         chats = page.summaries
         nextChatCursor = page.nextCursor
         paginationState = .idle
+        summariesETag = nil
     }
 
     func acceptChatSummaryContinuation(
@@ -497,6 +507,7 @@ final class AidenHomeModel {
         do {
             let client = try host.homeClient(for: context)
             let advertisesChatSummaries = host.server?.supportsChatSummaries == true
+            let catalogIfNoneMatch = modelCatalog != nil ? modelCatalogETag : nil
             async let chatsRequest = aidenLoadHomeSegment(enabled: plan.loadsChats) {
                 try await client.preferredChatSummaries(
                     advertised: advertisesChatSummaries
@@ -506,7 +517,7 @@ final class AidenHomeModel {
                 try await client.scheduledTasks()
             }
             async let catalogRequest = aidenLoadHomeSegment(enabled: plan.loadsModelCatalog) {
-                try await client.modelCatalog()
+                try await client.modelCatalogConditional(ifNoneMatch: catalogIfNoneMatch)
             }
             async let usageRequest = aidenLoadHomeSegment(enabled: plan.loadsUsage) {
                 try await client.usage()
@@ -530,6 +541,7 @@ final class AidenHomeModel {
                             requestEditGeneration: requestEditGeneration,
                             isWanted: { self.loadingAttempt == attempt && host.holdsHomeContext(context) }
                         ) != .stale else { return }
+                        summariesETag = nil
                         chatListLoadState = .loaded
                         prefetchRecentTranscripts(client: client, context: context, host: host)
                     } catch {
@@ -551,8 +563,23 @@ final class AidenHomeModel {
             case .failure(let error): failures.append(error)
             }
             switch catalogResult {
-            case .success(let catalog):
-                if let catalog { modelCatalog = catalog }
+            case .success(let result):
+                if let result {
+                    switch result {
+                    case .notModified:
+                        break
+                    case .modified(let catalog, let etag):
+                        modelCatalog = catalog
+                        modelCatalogETag = etag
+                        readSnapshotCache.enqueueSave(
+                            catalog,
+                            key: AidenReadSnapshotKey.modelCatalog,
+                            instanceId: context.instanceId,
+                            deviceId: context.deviceId,
+                            etag: etag
+                        )
+                    }
+                }
             case .failure(let error): failures.append(error)
             }
             switch usageResult {
@@ -612,7 +639,24 @@ final class AidenHomeModel {
         }
         do {
             let client = try host.probeClient()
-            let first = try await client.preferredChatSummaries(advertised: host.server?.supportsChatSummaries == true)
+            let advertised = host.server?.supportsChatSummaries == true
+            let ifNoneMatch = (!walkingPages && chatListLoadState == .loaded && localSummaryEdits.isEmpty) ? summariesETag : nil
+            let conditionalFirst = try await client.preferredChatSummariesConditional(
+                advertised: advertised,
+                ifNoneMatch: ifNoneMatch
+            )
+            let first: AidenChatSummaryPage
+            let firstETag: String?
+            switch conditionalFirst {
+            case .notModified:
+                guard isWanted() else { return .abandoned }
+                // 304 Not Modified against this model's applied `summariesETag`:
+                // skip JSON decode, disk rewrites, and `@Observable` churn.
+                return .loaded
+            case .modified(let loadedPage, let etag):
+                first = loadedPage
+                firstETag = etag
+            }
             var page = AidenChatCache.SummarySnapshot(summaries: first.summaries, nextCursor: first.nextCursor)
             var walkFailure: Error?
             if walkingPages {
@@ -636,6 +680,7 @@ final class AidenHomeModel {
                 return walkFailure.map { .failed($0) } ?? .abandoned
             }
             guard admission != .stale else { return .abandoned }
+            summariesETag = firstETag
             chatListLoadState = .loaded
             if let walkFailure { return .failed(walkFailure) }
             return walkingPages && admission == .turnedAway ? .abandoned : .loaded
@@ -689,6 +734,8 @@ final class AidenHomeModel {
         nextChatCursor = nil
         paginationState = .idle
         modelCatalog = nil
+        summariesETag = nil
+        modelCatalogETag = nil
         chatListLoadState = .loaded
     }
 
@@ -703,6 +750,7 @@ final class AidenHomeModel {
         contentContext = context
         summaryCacheGeneration &+= 1
         localSummaryEdits = [:]
+        summariesETag = nil
         // A banner and its Undo belong to the Mac they came from.
         inboxNotice = nil
         persistedLocalGeneration = 0
@@ -715,12 +763,25 @@ final class AidenHomeModel {
         usage = nil
         usageLoadFailed = false
         modelCatalog = nil
+        modelCatalogETag = nil
         if loadsChats,
            let cached = await chatCache.loadChatSummaries(instanceId: context.instanceId),
            host.holdsHomeContext(context), contentContext == context,
            latestSummaryRequestToken == hydrationToken {
             chats = cached.summaries
             nextChatCursor = cached.nextCursor
+        }
+        if modelCatalog == nil,
+           let cachedCatalog = await readSnapshotCache.load(
+               AidenModelCatalog.self,
+               key: AidenReadSnapshotKey.modelCatalog,
+               instanceId: context.instanceId,
+               deviceId: context.deviceId
+           ),
+           modelCatalog == nil,
+           host.holdsHomeContext(context), contentContext == context {
+            modelCatalog = cachedCatalog.payload
+            modelCatalogETag = cachedCatalog.etag
         }
     }
 

@@ -228,8 +228,17 @@ impl AgentSliderLabels for Labels<'_> {
 pub fn slider_state<H: ModelsHost>(
     host: &H,
 ) -> Option<(AgentSliderSettings, Vec<AgentSliderStopView>, AgentSliderPosition)> {
+    // Checked first: with no slider there is nothing to look the entries up for.
+    host.agent_slider()?;
+    slider_state_with(host, &model_entries(host).0)
+}
+
+/// [`slider_state`] over entries the caller already has (`model_entries(host).0`).
+fn slider_state_with<H: ModelsHost>(
+    host: &H,
+    all: &[ModelEntry],
+) -> Option<(AgentSliderSettings, Vec<AgentSliderStopView>, AgentSliderPosition)> {
     let slider = host.agent_slider()?.clone();
-    let (all, _) = model_entries(host);
     let providers = host.model_providers();
     let inventory = AgentSliderInventory {
         providers: providers
@@ -243,7 +252,7 @@ pub fn slider_state<H: ModelsHost>(
             .collect(),
         hidden_models_by_provider: host.hidden_models().cloned(),
     };
-    let views = agent_slider_stop_views(&StandardRules, &slider, &inventory, &Labels { providers, entries: &all });
+    let views = agent_slider_stop_views(&StandardRules, &slider, &inventory, &Labels { providers, entries: all });
     let sel = host.model_selection();
     let selection =
         AgentSliderSelection { provider_id: sel.provider_id, model: sel.model, thinking_level: sel.thinking_level };
@@ -648,7 +657,7 @@ fn close_popover<H: ModelsHost>(s: &mut H, tx: &mut Tx) {
 pub fn agent_model_popover<H: ModelsHost + 'static>(host: &H, look: &Look) -> El {
     let (all, visible) = model_entries(host);
     let sel = host.model_selection();
-    let on_stop = slider_state(host).and_then(|(_, views, pos)| {
+    let on_stop = slider_state_with(host, &all).and_then(|(_, views, pos)| {
         if pos.custom { None } else { pos.stop_index.and_then(|i| views.get(i).map(|v| v.label.clone())) }
     });
     let info = trigger_info(&all, &visible, &sel.provider_id, &sel.model, on_stop.as_deref(), host.generation_busy());

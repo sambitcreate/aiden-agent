@@ -14,6 +14,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
 use aiden_json::{Object, Value};
+use aiden_shared::redaction::redact_credential_text;
 use fancy_regex::Regex;
 
 use crate::coordinator::{AbortSignal, canonical_json};
@@ -209,44 +210,7 @@ fn field_words(key: &str) -> Vec<String> {
 
 const WITHHELD: &str = "[withheld]";
 
-static CREDENTIAL_ASSIGNMENT: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(
-        r#"(?i)((?<![A-Za-z0-9_-])(?:access[._ -]?token|api[._ -]?key|authorization|aws[._ -]?(?:access[._ -]?key[._ -]?id|secret[._ -]?access[._ -]?key|session[._ -]?token)|client[._ -]?secret|connection[._ -]?string|cookie|credential(?:s)?|database[._ -]?url|db[._ -]?url|encryption[._ -]?key|github[._ -]?token|id[._ -]?token|passwd|password|private[._ -]?token|pwd|refresh[._ -]?token|secret(?:[._ -]?(?:key|token))?|session[._ -]?id|set[._ -]?cookie|signing[._ -]?key|token)\s*(?:["']?\s*:\s*|=\s*))(?:(?:Basic|Bearer)\s+[^\s,;]+|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)"#,
-    )
-    .ok()
-});
-
-static AUTHORIZATION_VALUE: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"(?i)(?<![A-Za-z0-9])(?:Basic|Bearer)\s+[A-Za-z0-9._~+/=-]+").ok());
-
-static BARE_CREDENTIAL_TOKEN: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(
-        r#"(?i)(?<![A-Za-z0-9])(?:(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|SG\.[0-9A-Za-z_-]{12,}\.[0-9A-Za-z_-]{12,}|eyJ[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{10,}|gh[pousr]_[0-9A-Za-z]{16,}|github_pat_[0-9A-Za-z_]{16,}|glpat-[0-9A-Za-z_-]{10,}|hf_[0-9A-Za-z]{10,}|npm_[0-9A-Za-z]{10,}|pypi-[0-9A-Za-z_-]{10,}|sk-[0-9A-Za-z_-]{8,}|(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{12,}|xox[baprs]-[0-9A-Za-z-]{8,}|ya29\.[0-9A-Za-z_-]{10,}|(?:r8_|gsk_|pplx-|csk-|nvapi-)[0-9A-Za-z_-]{16,}|tskey-(?:auth|api)-[0-9A-Za-z_-]{16,}|[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}:[0-9A-Za-z_-]{16,})(?![A-Za-z0-9])"#,
-    )
-    .ok()
-});
-
-static CREDENTIAL_URL: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"(?i)([a-z][a-z0-9+.-]*://)[^/@\s]+@").ok());
-
 static REPLY_PATTERN: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"(?i)^(PASS|ASK)\.?$").ok());
-
-/// `redactCredentialText`: credentials in free text, and nothing else.
-pub fn redact_credential_text(value: &str, replacement: &str) -> String {
-    // The patterns are constants; if one ever failed to compile, fail closed by withholding it all.
-    let (Some(assignment), Some(authorization_value), Some(token), Some(url)) = (
-        CREDENTIAL_ASSIGNMENT.as_ref(),
-        AUTHORIZATION_VALUE.as_ref(),
-        BARE_CREDENTIAL_TOKEN.as_ref(),
-        CREDENTIAL_URL.as_ref(),
-    ) else {
-        return replacement.to_owned();
-    };
-    let assignment = assignment.replace_all(value, format!("$1{replacement}").as_str()).into_owned();
-    let authorization = authorization_value.replace_all(&assignment, replacement).into_owned();
-    let token = token.replace_all(&authorization, replacement).into_owned();
-    url.replace_all(&token, format!("$1{replacement}@").as_str()).into_owned()
-}
 
 /// `redactJudgeArguments`.
 pub fn redact_judge_arguments(tool_name: &str, args: Option<&Value>) -> Value {

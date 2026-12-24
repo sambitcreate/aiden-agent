@@ -13,8 +13,6 @@
 //! and SHA-256 still match what was read, and the bytes are written in
 //! place through that descriptor. `run_command` hands what a command leaves
 //! running to a [`CommandLeftovers`] adopter when the host supplies one.
-//! Not here yet: the foreground read-worker pool (reads run bounded on the
-//! tool thread), subagent tool sets, `generate_image` and `load_tools`.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Read;
@@ -32,31 +30,35 @@ use regex::Regex;
 use sha2::{Digest, Sha256};
 
 use crate::bounded_shell::{
-    BoundedShellOptions, LeftoverOutput, process_group_still_runs, run_bounded_shell_command_releasing,
+    BoundedShellHooks, BoundedShellOptions, LeftoverOutput, ShellOutputStream, process_group_still_runs,
+    run_bounded_shell_command_with,
 };
 use crate::foreground::{
-    ForegroundReadOperations, ForegroundRun, SEARCH_STOPPED, SearchFailure, SearchSlots, foreground_reads,
+    ForegroundReadOperations, ForegroundRun, SEARCH_ABANDONED, SEARCH_BUDGET_MS, SEARCH_STOPPED, SearchFailure,
+    SearchSlots, foreground_reads,
 };
 use crate::image_save::{describe_image_save, is_image_aspect_ratio};
 use crate::seam::{ReplayPolicy, ToolCall, ToolContent, ToolError, ToolResult, ToolSpec};
 
-const MAX_READ_BYTES: usize = 200_000;
+mod app_tools;
+mod grep;
+pub(crate) mod line_range;
+pub mod literals;
+pub(crate) mod unsearched;
+
+use line_range::{LineRange, READ_FILE_DESCRIPTION, read_file_parameters, render_file_read};
+use unsearched::{GREP_PATH_DESCRIPTION, MAX_SEARCH_ENTRIES, no_matches};
+
 const MAX_OUTPUT_CHARS: usize = 20_000;
 const MAX_COMMAND_OUTPUT_BYTES: usize = 10 * 1024 * 1024;
 const COMMAND_TIMEOUT: Duration = Duration::from_millis(120_000);
 const BACKGROUND_STOPPED_NOTE: &str = "Note: background processes from this command that still held the output were stopped 1 s after the command exited. A job started with setsid or as a daemon leaves the command's process group and may still be running. Use background_job to keep something running, or redirect its output (`> file 2>&1 &`).";
 const MAX_LIST_ENTRIES: usize = 500;
 const MAX_GLOB_MATCHES: usize = 500;
-const MAX_SCAN_ENTRIES: usize = 10_000;
-const MAX_GREP_MATCHES: usize = 200;
-const MAX_GREP_BYTES: usize = 10 * 1024 * 1024;
-const MAX_GREP_FILE_BYTES: u64 = 512_000;
+/// When a search that has not stopped itself is answered from what it had: past its own budget, so a
+/// healthy search finishes first, and before the five-second backstop.
+const SEARCH_SALVAGE: Duration = Duration::from_millis(SEARCH_BUDGET_MS + 250);
 const MAX_SEARCH_PATTERN_CHARS: usize = 1_000;
-/// Backtracking work one regex attempt may spend before the matcher reports its budget spent and
-/// retries, so a pathological pattern is still cancellable between chunks. The TS worker is
-/// abandoned between operations instead; this is the same bound without a killable worker.
-const GREP_BACKTRACK_LIMIT: usize = 2_000_000;
-const GREP_READ_CHUNK_BYTES: usize = 64 * 1024;
 const MAX_EDIT_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_PARENT_EDIT_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_WRITE_PREIMAGE_TEXT_BYTES: u64 = 16 * 1024 * 1024;
@@ -140,7 +142,7 @@ pub fn summarize_tool_call(tool_name: &str, args: &Value) -> String {
             field("model")
         ),
         "share_image" => format!("Share image in chat: {}", field("path")),
-        _ => tool_name.to_owned(),
+        _ => app_tools::summarize(tool_name, args).unwrap_or_else(|| tool_name.to_owned()),
     }
 }
 
@@ -480,6 +482,10 @@ pub struct WorkspaceObserver {
     pub on_directory_entry: Option<PathObserver>,
     /// Test scheduling seam: runs before each root metadata pair, so a test can hold admission.
     pub before_root_check: Option<StepObserver>,
+    /// `maxSearchEntries`: a smaller entry limit, so a test can reach it without a huge fixture.
+    pub max_search_entries: Option<usize>,
+    /// `maxGrepBytes`: a smaller byte limit for the same reason.
+    pub max_grep_bytes: Option<usize>,
 }
 
 /// The workspace folder the tools are confined to.
@@ -677,20 +683,23 @@ fn read_parent_file(
     if let Some(hook) = &ws.observer.after_file_stat {
         hook(full);
     }
-    let mut buffer = Vec::with_capacity(max.saturating_add(1));
+    let expected = usize::try_from(meta.len()).unwrap_or(usize::MAX);
+    let mut buffer: Vec<u8> = Vec::new();
     let mut reader = file;
-    let mut chunk = vec![0_u8; GREP_READ_CHUNK_BYTES];
     while buffer.len() <= max {
         run.check("File read cancelled.")?;
-        let want = (max + 1 - buffer.len()).min(GREP_READ_CHUNK_BYTES);
-        let read = reader.read(&mut chunk[..want]).map_err(|e| io_err(&e))?;
+        let start = buffer.len();
+        // One byte more than the file reported, so its end shows without a second read.
+        let want = expected.saturating_sub(start).saturating_add(1).min(max + 1 - start).min(FILE_READ_CHUNK_BYTES);
+        buffer.resize(start + want, 0);
+        let read = reader.read(&mut buffer[start..]).map_err(|e| io_err(&e))?;
+        buffer.truncate(start + read);
         if let Some(hook) = &ws.observer.on_file_read {
             hook(read);
         }
-        if read == 0 {
+        if read == 0 || (read < want && buffer.len() == expected) {
             break;
         }
-        buffer.extend_from_slice(&chunk[..read]);
     }
     ws.real_root()?;
     let bytes_read = buffer.len();
@@ -700,7 +709,7 @@ fn read_parent_file(
 }
 
 /// Decodes like a `StringDecoder`: invalid bytes become U+FFFD; a held-back tail is dropped when cut.
-fn decode_utf8(bytes: &[u8], cut: bool) -> String {
+pub(crate) fn decode_utf8(bytes: &[u8], cut: bool) -> String {
     let mut end = bytes.len();
     if cut
         && let Err(error) = std::str::from_utf8(bytes)
@@ -1008,18 +1017,12 @@ fn optional_string_arg<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>
 
 fn read_file(ws: &Workspace, call: &ToolCall, run: &ForegroundRun) -> Result<ToolResult, ToolError> {
     let p = string_arg(&call.arguments, "path")?;
+    let range = LineRange::requested(&call.arguments).map_err(err)?;
     run.check("File read cancelled.")?;
     let (root, full) = ws.resolve_existing(p)?;
     reject_environment_secret(&root, &full)?;
-    let (buffer, truncated, _) = read_parent_file(ws, &root, &full, MAX_READ_BYTES, run)?;
-    let text = decode_utf8(&buffer, truncated);
-    Ok(ToolResult::text(if truncated {
-        format!("{text}\n… [truncated]")
-    } else if text.is_empty() {
-        "[empty file]".to_owned()
-    } else {
-        text
-    }))
+    let (buffer, truncated, _) = read_parent_file(ws, &root, &full, LineRange::max_bytes(range.as_ref()), run)?;
+    render_file_read(&buffer, truncated, range.as_ref()).map(ToolResult::text).map_err(err)
 }
 
 fn write_file(ws: &Workspace, call: &ToolCall, signal: Option<&AbortSignal>) -> Result<ToolResult, ToolError> {
@@ -1121,7 +1124,12 @@ fn edit_file(ws: &Workspace, call: &ToolCall, signal: Option<&AbortSignal>) -> R
     check_aborted(signal, "File edit cancelled.")?;
     let count = original.matches(old).count();
     if count == 0 {
-        return Err(err(format!("old_string not found in {p}.")));
+        let numbered = |line: &str| {
+            line.is_empty()
+                || line.split_once('\t').is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        };
+        let hint = if old.split('\n').all(numbered) { " Leave out the line numbers read_file adds." } else { "" };
+        return Err(err(format!("old_string not found in {p}.{hint}")));
     }
     if count > 1 {
         return Err(err(format!("old_string is not unique in {p} ({count} matches). Add more context.")));
@@ -1147,14 +1155,20 @@ fn edit_file(ws: &Workspace, call: &ToolCall, signal: Option<&AbortSignal>) -> R
 struct ParentScanBudget {
     entries: usize,
     bytes: usize,
-    deadline: Option<Duration>,
+    deadline: Duration,
     stopped: bool,
     warnings: Vec<String>,
 }
 
 impl ParentScanBudget {
     fn new(run: &ForegroundRun) -> Self {
-        Self { entries: 0, bytes: 0, deadline: run.deadline(), stopped: false, warnings: Vec::new() }
+        Self {
+            entries: 0,
+            bytes: 0,
+            deadline: run.clock().monotonic() + Duration::from_millis(SEARCH_BUDGET_MS),
+            stopped: false,
+            warnings: Vec::new(),
+        }
     }
 
     /// `budget.warnings.add` (a notice is said once).
@@ -1167,7 +1181,7 @@ impl ParentScanBudget {
     /// `parentScanStopped`: the caller cancelled, or the search deadline passed.
     fn stopped(&mut self, run: &ForegroundRun) -> Result<bool, ToolError> {
         run.check("File search cancelled.")?;
-        if self.deadline.is_some_and(|deadline| run.clock().monotonic() >= deadline) {
+        if run.clock().monotonic() >= self.deadline {
             self.stopped = true;
             self.warn(SEARCH_STOPPED);
         }
@@ -1230,14 +1244,15 @@ fn parent_directory_entries(
     if before_real != after_real || !after.is_dir() || before.dev() != after.dev() || before.ino() != after.ino() {
         return Err(err("Directory changed while opening."));
     }
+    let max_entries = ws.observer.max_search_entries.unwrap_or(MAX_SEARCH_ENTRIES);
     let mut entries = Vec::new();
     for entry in reader {
         if budget.stopped(run)? {
             break;
         }
-        if budget.entries >= MAX_SCAN_ENTRIES {
+        if budget.entries >= max_entries {
             budget.stopped = true;
-            budget.warn(&format!("… [scan stopped after {MAX_SCAN_ENTRIES} entries]"));
+            budget.warn(&format!("… [scan stopped after {max_entries} entries]"));
             break;
         }
         let entry = entry.map_err(|e| io_err(&e))?;
@@ -1730,12 +1745,13 @@ fn glob_body(ws: &Workspace, pattern: &str, run: &ForegroundRun) -> Result<GlobO
     // A cancellation seen while an unreadable directory was skipped still ends the search.
     run.check("File search cancelled.")?;
     walk.matches.sort();
-    Ok(GlobOutcome { matches: walk.matches, warnings: budget.warnings })
+    Ok(GlobOutcome { matches: walk.matches, stopped: budget.stopped, warnings: budget.warnings })
 }
 
 /// What one glob search produced before formatting.
 struct GlobOutcome {
     matches: Vec<String>,
+    stopped: bool,
     warnings: Vec<String>,
 }
 
@@ -1746,165 +1762,16 @@ fn glob(ws: &Workspace, call: &ToolCall, run: &ForegroundRun) -> Result<ToolResu
     let owned = pattern.to_owned();
     let search = Arc::new(ws.clone());
     let slots: Arc<SearchSlots> = Arc::clone(&ws.search_slots);
-    let inner_signal = run.signal().clone();
+    let salvage = slots.deadline_in(SEARCH_SALVAGE);
     let outcome =
-        slots.run(Some(&inner_signal), run.deadline(), move |search_run| glob_body(&search, &owned, search_run));
+        slots.run(Some(run.signal()), Some(salvage), move |search_run| glob_body(&search, &owned, search_run));
     match outcome {
-        Ok(outcome) => Ok(ToolResult::text(format_bounded(&outcome.matches, "[no matches]", &outcome.warnings))),
+        Ok(outcome) => {
+            let empty = no_matches(outcome.stopped);
+            Ok(ToolResult::text(format_bounded(&outcome.matches, empty, &outcome.warnings)))
+        }
         Err(SearchFailure::Timeout) => {
-            Ok(ToolResult::text(format_bounded(&[], "[no matches]", &[SEARCH_STOPPED.to_owned()])))
-        }
-        Err(SearchFailure::Busy) => Err(err(crate::foreground::SEARCH_BUSY)),
-        Err(SearchFailure::Tool(error)) => Err(error),
-    }
-}
-
-/// `lineMatches`: JS-style matching with a bounded work budget per attempt. A pattern that spends
-/// the whole budget keeps retrying until the search deadline or cancellation lands, which is the
-/// Rust form of the TS worker being abandoned on its deadline.
-fn line_matches(matcher: &fancy_regex::Regex, line: &str, run: &ForegroundRun) -> Result<Option<bool>, ToolError> {
-    loop {
-        run.check("File search cancelled.")?;
-        match matcher.is_match(line) {
-            Ok(matched) => return Ok(Some(matched)),
-            Err(fancy_regex::Error::RuntimeError(fancy_regex::RuntimeError::BacktrackLimitExceeded)) => {
-                if run.deadline_reached() {
-                    return Ok(None);
-                }
-            }
-            Err(error) => return Err(err(format!("Invalid regular expression: {error}"))),
-        }
-    }
-}
-
-struct GrepOutcome {
-    lines: Vec<String>,
-    warnings: Vec<String>,
-}
-
-fn grep_body(
-    ws: &Workspace,
-    root: &Path,
-    start: &Path,
-    pattern: &str,
-    run: &ForegroundRun,
-) -> Result<GrepOutcome, ToolError> {
-    let matcher = fancy_regex::RegexBuilder::new(pattern)
-        .backtrack_limit(GREP_BACKTRACK_LIMIT)
-        .build()
-        .map_err(|error| err(format!("Invalid regular expression: {error}")))?;
-    let mut budget = ParentScanBudget::new(run);
-    let mut out: Vec<String> = Vec::new();
-    let mut pending = vec![start.to_path_buf()];
-    'scan: while let Some(full) = pending.pop() {
-        if budget.stopped(run)? {
-            break;
-        }
-        let Ok(stat) = fs::symlink_metadata(&full) else {
-            budget.warn("… [search incomplete: unreadable paths skipped]");
-            continue;
-        };
-        if stat.is_dir() {
-            let entries = match parent_directory_entries(ws, &full, &mut budget, run) {
-                Ok(entries) => entries,
-                Err(error) if error.aborted => return Err(error),
-                Err(_) => {
-                    run.check("File search cancelled.")?;
-                    ws.real_root()?;
-                    budget.warn("… [search incomplete: unreadable or changed paths skipped]");
-                    continue;
-                }
-            };
-            // Reverse push preserves the original sorted depth-first order.
-            for entry in entries.iter().rev() {
-                if entry.name.starts_with('.') || entry.link {
-                    continue;
-                }
-                if entry.directory && SKIP_DIRS.contains(&entry.name.as_str()) {
-                    continue;
-                }
-                if entry.directory || entry.file {
-                    pending.push(full.join(&entry.name));
-                }
-            }
-            continue;
-        }
-        if !stat.is_file() {
-            continue;
-        }
-        if stat.len() > MAX_GREP_FILE_BYTES {
-            budget.warn("… [search incomplete: oversized files skipped]");
-            continue;
-        }
-        let remaining = MAX_GREP_BYTES.saturating_sub(budget.bytes);
-        if remaining <= 1 {
-            budget.warn(&format!("… [scan stopped after {MAX_GREP_BYTES} bytes]"));
-            break;
-        }
-        let read = match read_parent_file(ws, root, &full, (MAX_GREP_FILE_BYTES as usize).min(remaining - 1), run) {
-            Ok(read) => read,
-            Err(error) if error.aborted => return Err(error),
-            Err(_) => {
-                run.check("File search cancelled.")?;
-                ws.real_root()?;
-                budget.warn("… [search incomplete: unreadable or changed paths skipped]");
-                continue;
-            }
-        };
-        budget.bytes += read.2;
-        if read.1 {
-            if remaining <= MAX_GREP_FILE_BYTES as usize + 1 {
-                budget.warn(&format!("… [scan stopped after {MAX_GREP_BYTES} bytes]"));
-                break;
-            }
-            budget.warn("… [search incomplete: oversized files skipped]");
-            continue;
-        }
-        let text = String::from_utf8_lossy(&read.0).into_owned();
-        let lines: Vec<&str> = text.split('\n').collect();
-        for (index, line) in lines.iter().enumerate() {
-            if index % 128 == 0 && budget.stopped(run)? {
-                break 'scan;
-            }
-            match line_matches(&matcher, line, run)? {
-                Some(true) => {
-                    if out.len() == MAX_GREP_MATCHES {
-                        budget.warn(&format!("… [truncated at {MAX_GREP_MATCHES} matches]"));
-                        budget.stopped = true;
-                        break 'scan;
-                    }
-                    let relative = full.strip_prefix(root).unwrap_or(&full).to_string_lossy().replace('\\', "/");
-                    out.push(format!("{relative}:{}: {}", index + 1, slice_utf16(js_trim(line), 200)));
-                }
-                Some(false) => {}
-                None => {
-                    budget.warn(SEARCH_STOPPED);
-                    budget.stopped = true;
-                    break 'scan;
-                }
-            }
-        }
-    }
-    ws.real_root()?;
-    Ok(GrepOutcome { lines: out, warnings: budget.warnings })
-}
-
-fn grep(ws: &Workspace, call: &ToolCall, run: &ForegroundRun) -> Result<ToolResult, ToolError> {
-    let pattern = string_arg(&call.arguments, "pattern")?.to_owned();
-    let p = optional_string_arg(&call.arguments, "path")?.unwrap_or(".").to_owned();
-    run.check("File search cancelled.")?;
-    validate_pattern(&pattern)?;
-    let (root, start) = ws.resolve_existing(&p)?;
-    let search = Arc::new(ws.clone());
-    let slots: Arc<SearchSlots> = Arc::clone(&ws.search_slots);
-    let inner_signal = run.signal().clone();
-    let deadline = run.deadline();
-    let outcome = slots
-        .run(Some(&inner_signal), deadline, move |search_run| grep_body(&search, &root, &start, &pattern, search_run));
-    match outcome {
-        Ok(outcome) => Ok(ToolResult::text(format_bounded(&outcome.lines, "[no matches]", &outcome.warnings))),
-        Err(SearchFailure::Timeout) => {
-            Ok(ToolResult::text(format_bounded(&[], "[no matches]", &[SEARCH_STOPPED.to_owned()])))
+            Ok(ToolResult::text(format_bounded(&[], no_matches(true), &[SEARCH_STOPPED.to_owned()])))
         }
         Err(SearchFailure::Busy) => Err(err(crate::foreground::SEARCH_BUSY)),
         Err(SearchFailure::Tool(error)) => Err(error),
@@ -1957,7 +1824,12 @@ pub struct CodingToolsOptions {
     pub search_slots: Option<Arc<SearchSlots>>,
     /// Caller's canonical read fence (`CodingToolOptions.assertReadPath`).
     pub assert_read_path: Option<AssertReadPath>,
+    /// Live decoded stdout/stderr chunks from `run_command`: `(raw_tool_call_id, stream, text)`.
+    pub on_command_output: Option<CommandOutputObserver>,
 }
+
+/// Live decoded stdout/stderr observer for `run_command`.
+pub type CommandOutputObserver = Arc<dyn Fn(&str, ShellOutputStream, &str) + Send + Sync>;
 
 /// What a leftover handoff answered: a line for the tool result and whether a job now owns them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2019,6 +1891,7 @@ impl CodingToolsOptions {
             foreground_reads: None,
             search_slots: None,
             assert_read_path: None,
+            on_command_output: None,
         }
     }
 }
@@ -2047,7 +1920,7 @@ fn run_command(
     ws.real_root()?;
     let description = call.arguments.as_object().and_then(|o| o.get("description")).and_then(Value::as_str);
     let mut session = options.leftovers.as_ref().map(|leftovers| leftovers.begin());
-    let outcome = run_with_leftovers(ws, options, command, description, signal, session.as_deref_mut());
+    let outcome = run_with_leftovers(ws, options, &call.id, command, description, signal, session.as_deref_mut());
     if let Some(session) = session.as_mut() {
         session.release();
         // Noticing what the command did never fails the command.
@@ -2059,6 +1932,7 @@ fn run_command(
 fn run_with_leftovers(
     ws: &Workspace,
     options: &CodingToolsOptions,
+    tool_call_id: &str,
     command: &str,
     description: Option<&str>,
     signal: Option<&AbortSignal>,
@@ -2073,7 +1947,17 @@ fn run_with_leftovers(
             }
         }
     }
-    let (result, leftover_output) = run_bounded_shell_command_releasing(
+    let chunk_cb = |stream: ShellOutputStream, text: &str| {
+        if let Some(observer) = options.on_command_output.as_ref() {
+            observer(tool_call_id, stream, text);
+        }
+    };
+    let hooks = BoundedShellHooks {
+        release_after: session.is_some().then_some(LEFTOVER_RELEASE),
+        on_chunk: options.on_command_output.as_ref().map(|_| &chunk_cb as &dyn Fn(ShellOutputStream, &str)),
+        ..BoundedShellHooks::default()
+    };
+    let (result, leftover_output) = run_bounded_shell_command_with(
         &BoundedShellOptions {
             command: command.to_owned(),
             cwd: ws.lexical.clone(),
@@ -2084,7 +1968,7 @@ fn run_with_leftovers(
             input: None,
             clock: Arc::clone(&options.clock),
         },
-        session.is_some().then_some(LEFTOVER_RELEASE),
+        hooks,
     )
     .map_err(|e| err(e.to_string()))?;
     if result.aborted {
@@ -2213,7 +2097,7 @@ fn build_tools_at(workspace: Workspace, options: CodingToolsOptions) -> Vec<Tool
                 signal,
                 deadline,
                 move |run| f(&ws, &call, run).map_err(Into::into),
-                || ToolResult::text(SEARCH_STOPPED),
+                || ToolResult::text(SEARCH_ABANDONED),
             )
         })
     };
@@ -2225,8 +2109,8 @@ fn build_tools_at(workspace: Workspace, options: CodingToolsOptions) -> Vec<Tool
         spec(
             "read_file",
             "Read File",
-            "Read a UTF-8 text file from the workspace folder. Paths are relative to the folder root.",
-            json!({"type": "object", "required": ["path"], "properties": {"path": path_param()}}),
+            READ_FILE_DESCRIPTION,
+            read_file_parameters(),
             ReplayPolicy::Safe,
             scope("read_file", read_file),
         ),
@@ -2249,13 +2133,13 @@ fn build_tools_at(workspace: Workspace, options: CodingToolsOptions) -> Vec<Tool
         spec(
             "grep",
             "Search Files",
-            "Search the workspace folder for lines matching a JavaScript regular expression. Returns file:line: match, capped at 200 hits. Large searches return an incomplete-result notice.",
+            "Search the workspace folder for lines matching a JavaScript regular expression. Returns file:line: match, capped at 200 hits. Skips hidden, dependency and build folders unless path names one. A search that stops early says what it did not reach.",
             json!({"type": "object", "required": ["pattern"], "properties": {
                 "pattern": {"type": "string", "maxLength": 1000, "description": "JavaScript regular expression to search for."},
-                "path": {"type": "string", "description": "Subdirectory to limit the search to (default root)."},
+                "path": {"type": "string", "description": GREP_PATH_DESCRIPTION},
             }}),
             ReplayPolicy::Safe,
-            scope("grep", grep),
+            scope("grep", grep::grep),
         ),
         spec(
             "edit_file",

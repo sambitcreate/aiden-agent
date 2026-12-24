@@ -3,7 +3,7 @@
 
 use aiden_keymap::CommandId;
 
-use crate::{Dismissed, Kernel};
+use crate::{Dismissed, Kernel, TeardownEvent};
 
 /// An app state with its kernel in a field.
 pub trait KernelHost: Sized {
@@ -44,5 +44,11 @@ pub trait KernelHost: Sized {
             changed |= stage(self, tx);
         }
         changed
+    }
+
+    /// Quit: run every teardown step once, in order, telling `report` as each starts and ends.
+    /// False when the teardown had already begun; a second quit runs nothing.
+    fn run_teardown(&mut self, report: &mut dyn FnMut(TeardownEvent)) -> bool {
+        crate::teardown::run(self, report)
     }
 }

@@ -72,6 +72,8 @@ pub struct StoreHooks {
     pub before_portable_write_publish: Option<CacheFence<Value>>,
     /// `afterPortableWritePublish`.
     pub after_portable_write_publish: Option<CacheFence<Value>>,
+    /// After a published write of `<userData>/config.json`, which holds the workspaces.
+    pub after_local_write_publish: Option<CacheFence<Value>>,
     /// `beforeSettingsWritePublish`.
     pub before_settings_write_publish: Option<CacheFence<Value>>,
     /// `beforeLocalProtectedPublish`.
@@ -188,6 +190,7 @@ impl PortableConfigStores {
                 reject_unsafe_write: true,
                 reject_external_changes: true,
                 before_protected_publish: hooks.before_local_protected_publish.clone(),
+                after_write_publish: hooks.after_local_write_publish.clone(),
                 ..base()
             },
         );

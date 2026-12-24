@@ -269,13 +269,15 @@ fn valid_usage(value: Option<&Value>) -> bool {
     let Some(usage) = value.and_then(Value::as_object) else { return false };
     let counts = ["input", "output", "cacheRead", "cacheWrite", "totalTokens"];
     if !counts.iter().all(|key| finite_nonnegative(usage.get(key)))
-        || usage.get("cacheWrite1h").is_some_and(|v| !finite_nonnegative(Some(v)))
-        || usage.get("reasoning").is_some_and(|v| !finite_nonnegative(Some(v)))
+        || ["cacheWrite1h", "reasoning", "imageOutput"]
+            .iter()
+            .any(|key| usage.get(key).is_some_and(|v| !finite_nonnegative(Some(v))))
     {
         return false;
     }
     let Some(cost) = usage.get("cost").and_then(Value::as_object) else { return false };
     ["input", "output", "cacheRead", "cacheWrite", "total"].iter().all(|key| finite_nonnegative(cost.get(key)))
+        && cost.get("totalFromProvider").is_none_or(|v| v.as_bool().is_some())
 }
 
 /// `parseStoredPiAssistantMessage`: Pi provenance without diagnostics or provider-authored errors.
@@ -391,6 +393,9 @@ pub fn insert_stored_message_fields(full: &mut Object, source: &Object) {
         if let Some(panels) = crate::app_controls::parse_app_control_panels(source.get("appPanels")) {
             full.insert("appPanels", Value::Array(panels));
         }
+        if let Some(proposals) = app_proposal_refs(source) {
+            full.insert("appProposals", proposals);
+        }
         if let Some(reasoning) = source.get("reasoning").filter(|r| r.as_str().is_some_and(|s| !trim(s).is_empty())) {
             full.insert("reasoning", reasoning.clone());
         }
@@ -496,6 +501,12 @@ pub fn parse_hook_blocked_prompt(value: Option<&Value>) -> Option<Value> {
     Some(Value::Object(mark))
 }
 
+/// `parseAppProposalRefs(message.appProposals)`: the cards an assistant message shows.
+fn app_proposal_refs(message: &Object) -> Option<Value> {
+    let refs = aiden_app_proposals::parse_proposal_refs(message.get("appProposals")?)?;
+    Some(Value::Array(refs.iter().map(aiden_app_proposals::ProposalRef::to_value).collect()))
+}
+
 /// Message fields whose TS parsers belong to features after v0.2 (the in-app browser's grabbed
 /// elements; generative UI, artifacts and app panels). The read path keeps them, role-gated as
 /// TS gates them, but unparsed: dropping them would destroy what the Electron app wrote into a
@@ -569,6 +580,9 @@ pub fn rebuild_stored_message(source: &Object, provider_failure: Option<Value>) 
                 out.insert(key, value.clone());
             }
         }
+        if let Some(proposals) = app_proposal_refs(source) {
+            out.insert("appProposals", proposals);
+        }
     }
     if user {
         if let Some(skill) = source.get("skill").and_then(parse_skill_provenance_v1) {
@@ -641,6 +655,26 @@ mod tests {
         assert_eq!(hex(node_base64_decode("YW Jj\nZA")), "61626364");
         assert_eq!(hex(node_base64_decode("a-_b")), "6befdb");
         assert_eq!(hex(node_base64_decode("YWJjZA=x")), "61626364");
+    }
+
+    /// Pi 1.8 adds `usage.imageOutput` and `cost.totalFromProvider`; a stored reply keeps both.
+    #[test]
+    fn stored_usage_keeps_image_tokens_and_the_providers_own_total() {
+        let message = |usage_extra: &str, cost_extra: &str| {
+            aiden_json::parse(&format!(
+                r#"{{"role":"assistant","content":[],"api":"openai-completions","provider":"openrouter","model":"m",
+                "usage":{{"input":1,"output":2,"cacheRead":0,"cacheWrite":0,"totalTokens":3{usage_extra},
+                "cost":{{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0.5{cost_extra}}}}},
+                "stopReason":"stop","timestamp":1}}"#
+            ))
+            .unwrap()
+        };
+        let billed = message(r#","imageOutput":2"#, r#","totalFromProvider":true"#);
+        assert_eq!(parse_stored_pi_assistant_message(Some(&billed)), Some(billed.clone()));
+        assert!(parse_stored_pi_assistant_message(Some(&message("", ""))).is_some());
+        for (usage, cost) in [(r#","imageOutput":-1"#, ""), ("", r#","totalFromProvider":"yes""#)] {
+            assert_eq!(parse_stored_pi_assistant_message(Some(&message(usage, cost))), None, "{usage}{cost}");
+        }
     }
 
     #[test]

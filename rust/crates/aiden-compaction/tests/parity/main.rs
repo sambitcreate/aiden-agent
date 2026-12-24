@@ -3,7 +3,9 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests")]
 
+mod bounded_tail;
 mod chat_attach_workspace;
+mod media_recovery;
 mod pi_compaction_core;
 mod pi_compaction_core_journal;
 mod pi_journal_fork;
@@ -11,3 +13,4 @@ mod pi_legacy_session;
 mod pi_session_migration;
 mod pi_session_port_receipt;
 mod pi_session_v4_upgrade;
+mod support;

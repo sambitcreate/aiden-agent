@@ -4,100 +4,18 @@
 use std::collections::HashSet;
 
 use aiden_json::Value;
+use aiden_shared::private_wire_keys::{BASE_PRIVATE_WIRE_KEYS, normalize_private_wire_key};
 use indexmap::IndexMap;
 
 use crate::aiden_ui::types::{AIDEN_UI_CATALOG_VERSION, AIDEN_UI_LIMITS, AidenUiNodeV1, ChatUiVisualV1};
 use crate::generative_ui::is_html_artifact_title;
 
-const PRIVATE_KEYS: [&str; 71] = [
-    "credential",
-    "credentials",
-    "secret",
-    "secrets",
-    "apikey",
-    "token",
-    "accesstoken",
-    "refreshtoken",
-    "header",
-    "headers",
-    "endpoint",
-    "path",
-    "prompt",
-    "instructions",
-    "openinggreeting",
-    "argument",
-    "arguments",
-    "args",
-    "toolargument",
-    "toolarguments",
-    "toolargs",
-    "result",
-    "results",
-    "toolresult",
-    "toolresults",
-    "reasoning",
-    "reasoningcontent",
-    "authorization",
-    "credentialdigest",
-    "providerfingerprint",
-    "mcpserverbindings",
-    "folderpath",
-    "repositorypath",
-    "worktreepath",
-    "worktreegitdir",
-    "ownershiptoken",
-    "worktreedevice",
-    "worktreeinode",
-    "createdfromhead",
-    "canonicalpath",
-    "absolutepath",
-    "scriptpath",
-    "environment",
-    "stdout",
-    "stderr",
-    "managedhomepath",
-    "managedworkspacepath",
-    "workspacepath",
-    "bothomepath",
-    "systemprompt",
-    "skillcontent",
-    "skillcontents",
-    "skillpath",
-    "skillpaths",
-    "providercredential",
-    "mcpcredential",
-    "connectioncredential",
-    "authorizationheader",
-    "providerheaders",
-    "mcpheaders",
-    "connectionheaders",
-    "providerapikey",
-    "mcpapikey",
-    "connectionapikey",
-    "credentialmaterial",
-    "assetfilename",
-    "avatarassetfilename",
-    "temporaryasseturl",
-    "temporaryurl",
-    // Padding not needed; exact 69 keys above — keep exact set:
-    "credential",
-    "secret",
-];
-
 const PRIVATE_PREFIXES: [&str; 2] = ["child", "subagent"];
 
 /// `isWireSafeKey`.
 pub fn is_wire_safe_key(name: &str) -> bool {
-    let mut normalized = String::with_capacity(name.len());
-    for ch in name.chars() {
-        if matches!(ch, '-' | '_' | '.') || ch.is_whitespace() {
-            continue;
-        }
-        for lower in ch.to_lowercase() {
-            normalized.push(lower);
-        }
-    }
-    if PRIVATE_KEYS.contains(&normalized.as_str()) {
+    let normalized = normalize_private_wire_key(name);
+    if BASE_PRIVATE_WIRE_KEYS.contains(&normalized.as_str()) {
         return false;
     }
     !PRIVATE_PREFIXES.iter().any(|prefix| normalized.starts_with(prefix))

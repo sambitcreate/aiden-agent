@@ -721,6 +721,7 @@ mod tests {
                 attachments: Vec::new(),
                 skill: None,
                 question_prompts_unavailable: false,
+                approvals_unavailable: false,
                 inline_visuals: None,
                 lead_chat_turn: false,
                 exclude_tool_names: std::collections::BTreeSet::new(),

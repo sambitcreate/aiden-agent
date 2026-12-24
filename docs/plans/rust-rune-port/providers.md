@@ -16,6 +16,13 @@ Aiden does not implement providers itself. **Pi (`@earendil-works/pi-ai` 1.6.0) 
 
 So the Rust port of this area is, at its core, **a Rust port of the subset of pi-ai Aiden uses** (types, event stream, 5 wire protocols, auth/OAuth, catalog) plus Aiden's wrappers (registry, credential stores, discovery, usage-limit wait, spending meter) plus the Rune UI. opencode-rune has no equivalent of the protocol layer (its OpenCode server does provider I/O), so that part is new; its patterns (explicit state machines, ureq on worker threads, `net-trust`, Connect dialog machine) are reused.
 
+**Pi 1.8.0 (2026-12-23).** The port now follows `main`'s pin (`22a9da363a`, #1085); `1.6.0` below is what this branch's TypeScript still pins. What changed for `rust/`:
+
+- `aiden_pi_ai::PI_AI_VERSION`, the bundled catalog, the five new defaults and the provider goldens are 1.8.0. The generators take them from a `main` checkout until this branch's packages catch up: `node --import tsx rust/tools/ts-fixtures/providers/pi-catalog.mjs --pi-ai-root <checkout> --ts-commit <sha>`, and the same flags for `provider-protocol/{pi-golden,google-golden}.mjs`. They refuse a checkout whose pi-ai is not `PI_AI_VERSION`.
+- Google `xhigh` and `opencode-go`'s `openai-responses` are native, so `pi_provider_compatibility.rs` is a pass-through, as on `main`. Google's transport now feeds usage-limit waits; `bedrock-converse-stream` stays out.
+- OpenRouter image models split into `openrouter-chat-images` (`/chat/completions`, `image_config.aspect_ratio`) and `openrouter-images` (`/images`, top-level `aspect_ratio`), chosen by the bundled catalog.
+- `Usage.imageOutput`, `ModelCost.imageOutput` and `cost.totalFromProvider` (OpenRouter's billed total) are read, priced and stored.
+
 Note: this worktree's `node_modules/@earendil-works/pi-ai/package.json` reports `1.5.2` while `package.json:292` pins `1.6.0`. Port from a fresh `npm pack @earendil-works/pi-ai@1.6.0`, not from the stale `node_modules`.
 
 ---

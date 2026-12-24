@@ -148,7 +148,7 @@ async fn credential_aware_inventory_cache_avoids_repeat_connections_and_invalida
                     now: Some(Arc::new(move || clock_c.load(Ordering::SeqCst))),
                     discovery_deadline_ms: Some(1_000),
                     bypass_cache: false,
-                    disabled_mcp_server_ids: Vec::new(),
+                    workspace: aiden_mcp::assistant::McpWorkspace::default(),
                 },
             )
             .await
@@ -206,7 +206,7 @@ async fn discovery_returns_completed_servers_at_one_aggregate_deadline_and_skips
             now: Some(Arc::new(|| 10_000)),
             discovery_deadline_ms: Some(60),
             bypass_cache: false,
-            disabled_mcp_server_ids: Vec::new(),
+            workspace: aiden_mcp::assistant::McpWorkspace::default(),
         },
     )
     .await
@@ -240,7 +240,7 @@ async fn configuration_loading_shares_the_aggregate_deadline() {
             now: Some(Arc::new(|| 10_000)),
             discovery_deadline_ms: Some(40),
             bypass_cache: false,
-            disabled_mcp_server_ids: Vec::new(),
+            workspace: aiden_mcp::assistant::McpWorkspace::default(),
         },
     )
     .await
@@ -315,7 +315,7 @@ async fn child_inventories_omit_servers_switched_off_for_the_model_and_their_hid
             now: Some(Arc::new(|| 10_000)),
             discovery_deadline_ms: Some(1_000),
             bypass_cache: false,
-            disabled_mcp_server_ids: Vec::new(),
+            workspace: aiden_mcp::assistant::McpWorkspace::default(),
         },
     )
     .await

@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use aiden_core::{Clock as _, EnvSnapshot, SystemClock};
-use aiden_mcp::transport::{WatchHandle, list_observed_processes, watch_mcp_process_group_records};
+use aiden_mcp::transport::list_observed_processes;
 use regex::Regex;
 use rustix::fs::{FlockOperation, Mode, OFlags, fchmod, flock, fstat, open};
 use rustix::io::Errno;
@@ -24,6 +24,10 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::UnixStream;
 use tokio::sync::Notify;
 use tokio::time::{Instant, sleep, timeout};
+
+mod mcp_groups;
+
+pub use mcp_groups::{McpGroupRecording, record_serve_mcp_groups};
 
 /// Name of the serve lease directory under `<agentDir>`.
 pub const SERVE_LOCK: &str = "serve.lock";
@@ -1117,47 +1121,6 @@ pub enum RecordedMcpGroupInput {
     BarePgid(i32),
     /// Rich group record with optional leader start ID and survivor proofs.
     Record(RecordedMcpGroup),
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct McpGroupsFile {
-    pid: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    token: Option<String>,
-    #[serde(default)]
-    groups: Vec<i32>,
-    #[serde(default)]
-    group_records: Vec<RecordedMcpGroup>,
-}
-
-/// Publishes live stdio MCP process groups beside `owner.json` (`recordServeMcpGroups`).
-pub fn record_serve_mcp_groups(agent_dir: &Path) -> WatchHandle {
-    let agent_dir = agent_dir.to_path_buf();
-    let lock = agent_dir.join(SERVE_LOCK);
-    let my_pid = i64::from(std::process::id());
-    watch_mcp_process_group_records(move |records| {
-        if !lock.exists() {
-            return;
-        }
-        let owner = serve_owner(&agent_dir);
-        let token = owner.and_then(|o| if o.pid == Some(my_pid) { o.token } else { None });
-        let groups: Vec<i32> = records.iter().map(|r| r.pgid).collect();
-        let group_records: Vec<RecordedMcpGroup> = records
-            .iter()
-            .map(|r| RecordedMcpGroup {
-                pgid: r.pgid,
-                leader_start_id: r.leader_start_id.clone(),
-                survivors: r
-                    .survivors
-                    .iter()
-                    .map(|s| RecordedMcpGroupSurvivor { pid: s.pid, start_id: s.start_id.clone() })
-                    .collect(),
-            })
-            .collect();
-        let payload = McpGroupsFile { pid: my_pid, token, groups, group_records };
-        drop(atomic_json(&lock.join(MCP_GROUPS), &payload));
-    })
 }
 
 fn is_descendant_of_any(proc: &ObservedProcess, roots: &HashSet<i32>, by_pid: &HashMap<i32, &ObservedProcess>) -> bool {

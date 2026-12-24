@@ -232,6 +232,7 @@ final class AidenRemoteCoordinator {
     var presentedError: String?
     let workspaceArchiveStore: AidenWorkspaceArchiveStore
     let chatCache: AidenChatCache
+    let readSnapshotCache: AidenReadSnapshotCache
     private let chatDraftStore: AidenChatDraftStore
     private let scheduledTaskCache: AidenScheduledTaskCache
     private let workspaceEnvironmentCache: AidenWorkspaceEnvironmentCache
@@ -259,6 +260,7 @@ final class AidenRemoteCoordinator {
         self.haptics = haptics ?? AidenHapticCenter()
         workspaceArchiveStore = AidenWorkspaceArchiveStore()
         chatCache = .shared
+        readSnapshotCache = .shared
         chatDraftStore = .shared
         scheduledTaskCache = .shared
         workspaceEnvironmentCache = .shared
@@ -280,6 +282,7 @@ final class AidenRemoteCoordinator {
         installationStore: AidenInstallationStore,
         workspaceArchiveStore: AidenWorkspaceArchiveStore? = nil,
         chatCache: AidenChatCache = .shared,
+        readSnapshotCache: AidenReadSnapshotCache = .shared,
         chatDraftStore: AidenChatDraftStore = .shared,
         scheduledTaskCache: AidenScheduledTaskCache = .shared,
         workspaceEnvironmentCache: AidenWorkspaceEnvironmentCache = .shared,
@@ -293,6 +296,7 @@ final class AidenRemoteCoordinator {
         self.haptics = haptics ?? AidenHapticCenter()
         self.workspaceArchiveStore = workspaceArchiveStore ?? AidenWorkspaceArchiveStore()
         self.chatCache = chatCache
+        self.readSnapshotCache = readSnapshotCache
         self.chatDraftStore = chatDraftStore
         self.scheduledTaskCache = scheduledTaskCache
         self.workspaceEnvironmentCache = workspaceEnvironmentCache
@@ -1531,6 +1535,7 @@ final class AidenRemoteCoordinator {
         _ installationId: String,
         knownWorkspaceIds: Set<String> = []
     ) async {
+        readSnapshotCache.invalidateFence(for: installationId)
         cancelWorkspaceSaves(instanceId: installationId)
         workspaceArchiveStore.purge(instanceID: installationId)
         AidenProductNavigationStore.shared.purge(instanceID: installationId)
@@ -1555,6 +1560,7 @@ final class AidenRemoteCoordinator {
             machinePreferences.remove(installationId)
         }
         await chatCache.purge(instanceId: installationId)
+        await readSnapshotCache.purge(instanceId: installationId)
         await scheduledTaskCache.purge(instanceId: installationId)
         await workspaceEnvironmentCache.purge(
             instanceId: installationId,

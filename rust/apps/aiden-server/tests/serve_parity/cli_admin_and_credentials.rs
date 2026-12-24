@@ -8,9 +8,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use aiden_core::EnvSnapshot;
 use aiden_server::daemon_turns::daemon_approval_summary;
 use aiden_server::serve_parity::credentials::{CliProviderCredentials, InsightCredentials, clean_up_retired_insights};
+use aiden_server::serve_parity::mcp_and_oauth::start_mcp_extension;
 use aiden_server::serve_parity::providers_and_config::{
     CliAppControls, CliAuthCoordinator, CliSpeech, MODELS_DEV_URL, NativeSettingsManager,
     PI_DEFAULT_MODEL_PER_PROVIDER, catalog_command, import_providers, migrate_cli_azure_config, read_aiden_help,
@@ -118,13 +118,13 @@ async fn headless_command_output_survives_pipe_exceeding_kernel_buffer() {
 async fn stored_keys_use_authenticated_file_encryption_and_separate_names() {
     let dir = temp_dir();
     let credentials = InsightCredentials::new(dir.path());
-    credentials.write("telegram", "bot-secret").await.unwrap();
-    assert_eq!(credentials.read("telegram").await.unwrap().as_deref(), Some("bot-secret"));
+    credentials.write("one", "secret-one").await.unwrap();
+    assert_eq!(credentials.read("one").await.unwrap().as_deref(), Some("secret-one"));
     assert_eq!(credentials.read("other").await.unwrap(), None);
     let raw = fs::read_to_string(dir.path().join("credentials/insights.json")).unwrap();
-    assert!(!raw.contains("bot-secret"));
-    credentials.delete("telegram").await.unwrap();
-    assert_eq!(credentials.read("telegram").await.unwrap(), None);
+    assert!(!raw.contains("secret-one"));
+    credentials.delete("one").await.unwrap();
+    assert_eq!(credentials.read("one").await.unwrap(), None);
 
     // Byte-for-byte TS CLI wire compatibility: decrypt an entry sealed in exact TS
     // `credentials/wrapping-key` + `iv(12) || authTag(16) || ciphertext` format!
@@ -166,6 +166,7 @@ async fn retired_insights_keys_and_caches_deleted_other_keys_stay() {
     credentials.write("aa", "aa-secret").await.unwrap();
     credentials.write("openrouter", "benchmark-secret").await.unwrap();
     credentials.write("telegram", "bot-secret").await.unwrap();
+    credentials.write("mcp:other", "kept-secret").await.unwrap();
 
     // Corrupt aa ciphertext so it cannot decrypt; cleanup must still remove it.
     let file = dir.path().join("credentials/insights.json");
@@ -177,15 +178,22 @@ async fn retired_insights_keys_and_caches_deleted_other_keys_stay() {
 
     fs::write(dir.path().join("aa-insights.json"), "null\n").unwrap();
     fs::write(dir.path().join("openrouter-insights.json"), "{}\n").unwrap();
+    fs::write(dir.path().join("telegram.json"), "{}\n").unwrap();
+    fs::write(dir.path().join("telegram-runtime.json"), "{}\n").unwrap();
+    fs::create_dir_all(dir.path().join("telegram-owners")).unwrap();
+    fs::write(dir.path().join("telegram-owners/default.json"), "{}\n").unwrap();
     fs::write(dir.path().join("models-dev.json"), "{}\n").unwrap();
 
     clean_up_retired_insights(dir.path()).await;
     clean_up_retired_insights(dir.path()).await;
 
-    assert_eq!(credentials.list().await.unwrap(), vec!["telegram".to_owned()]);
-    assert_eq!(credentials.read("telegram").await.unwrap().as_deref(), Some("bot-secret"));
-    assert!(!dir.path().join("aa-insights.json").exists());
-    assert!(!dir.path().join("openrouter-insights.json").exists());
+    assert_eq!(credentials.list().await.unwrap(), vec!["mcp:other".to_owned()]);
+    assert_eq!(credentials.read("mcp:other").await.unwrap().as_deref(), Some("kept-secret"));
+    for retired in
+        ["aa-insights.json", "openrouter-insights.json", "telegram.json", "telegram-runtime.json", "telegram-owners"]
+    {
+        assert!(!dir.path().join(retired).exists(), "{retired} should be removed");
+    }
     assert!(dir.path().join("models-dev.json").exists());
 }
 
@@ -243,36 +251,18 @@ async fn provider_import_rejects_invalid_configuration_without_replacing_previou
     assert_eq!(after, original);
 }
 
-/// ts: Telegram is disabled without an explicit owner even when a token exists
+/// Rust-only (#1124): `aiden telegram` is refused as an unknown command.
 #[tokio::test]
-async fn telegram_disabled_without_explicit_owner_even_with_token() {
+async fn aiden_telegram_refused_as_unknown_command() {
     let dir = temp_dir();
     let agent_dir = dir.path().join("agent");
     fs::create_dir_all(&agent_dir).unwrap();
     fs::set_permissions(&agent_dir, fs::Permissions::from_mode(0o700)).unwrap();
-    atomic_json(&agent_dir.join("telegram.json"), &json!({ "telegramEnabled": true })).unwrap();
-    InsightCredentials::new(&agent_dir).write("telegram", "test-only").await.unwrap();
-
-    // Real binary `telegram status` confirms no explicit owner is paired even with a stored token:
-    let status_out = run_real_aiden_binary(&agent_dir, dir.path(), &["telegram", "status"]);
-    assert!(status_out.status.success(), "stderr={}", String::from_utf8_lossy(&status_out.stderr));
-    let status_json: Value = serde_json::from_slice(&status_out.stdout).unwrap();
-    assert_eq!(status_json["hasToken"], json!(true));
-    assert!(status_json.get("telegramAllowedUserId").is_none_or(Value::is_null));
-
-    // Real `serve_startup::serve` starts with Telegram enabled + token stored but NO explicit owner
-    // and never starts polling (clean shutdown without contacting Telegram API):
-    let home = dir.path().join("home");
-    fs::create_dir_all(&home).unwrap();
-    let env = EnvSnapshot::from_pairs([("HOME", home.to_string_lossy().as_ref()), ("PI_OFFLINE", "1")]);
-    let cancel = tokio_util::sync::CancellationToken::new();
-    let cancel_ready = cancel.clone();
-    let opts = aiden_server::serve_startup::ServeOptions {
-        remote: false,
-        on_ready: Some(Arc::new(move || cancel_ready.cancel())),
-        ..aiden_server::serve_startup::ServeOptions::default()
-    };
-    aiden_server::serve_startup::serve(&agent_dir, cancel, opts, &env).await.unwrap();
+    let out = run_real_aiden_binary(&agent_dir, dir.path(), &["telegram", "status"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("unknown command \"telegram\""), "{stderr}");
 }
 
 /// ts: CLI speech uses an isolated worker and rejects uninstalled models without downloading
@@ -640,4 +630,27 @@ fn aidens_copy_of_pi_per_provider_default_models_matches_pinned_pi_coding_agent(
     assert!(map.contains_key("anthropic"));
     assert!(map.contains_key("openai"));
     assert!(map.contains_key("google"));
+}
+
+// rust-only: a failing server's startup line carries what it printed, without the server's own secrets
+#[cfg(unix)]
+#[tokio::test]
+async fn mcp_startup_failure_reports_the_servers_stderr_without_its_configured_secrets() {
+    let _tmp = temp_dir();
+    let dir = _tmp.path().to_path_buf();
+    let secret = "zq7-startup-stderr-secret";
+    atomic_json(
+        &dir.join("aiden-mcp.json"),
+        &json!([{
+            "id": "stderr-leak", "name": "Leaky", "transport": "stdio", "command": "/bin/sh",
+            "args": ["-c", "printf 'cannot sign in with zq7-startup' >&2; sleep 0.1; printf '%s\\n' '-stderr-secret' >&2; exit 3"],
+            "env": { "SERVICE_TOKEN": secret }, "enabled": true
+        }]),
+    )
+    .unwrap();
+    let (pool, tools, stderr) = start_mcp_extension(&dir, 5_000).await;
+    assert!(tools.is_empty());
+    assert!(stderr.contains("cannot sign in with [redacted]"), "{stderr}");
+    assert!(!stderr.contains("stderr-secret"), "{stderr}");
+    pool.close().await;
 }

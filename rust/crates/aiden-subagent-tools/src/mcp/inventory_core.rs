@@ -1,13 +1,14 @@
 //! Bounded credential-aware MCP inventory discovery with LRU caching and exponential backoff
 //! (1:1 port of `main/services/subagents/subagent-mcp-inventory-core.ts`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use aiden_core::{Clock, SystemClock};
+use aiden_mcp::assistant::McpWorkspace;
 use aiden_mcp::exposure::{is_mcp_tool_hidden, mcp_server_offers_tools};
 use aiden_mcp::server::{McpServer, McpTransport};
 use aiden_subagents::authority_v2::{
@@ -127,7 +128,8 @@ pub struct SubagentMcpInventoryCoreDependencies {
     pub now: Option<InventoryClockFn>,
     pub discovery_deadline_ms: Option<u64>,
     pub bypass_cache: bool,
-    pub disabled_mcp_server_ids: Vec<String>,
+    /// The workspace the inventory is for: what it switched off, and which servers it alone may use.
+    pub workspace: McpWorkspace,
 }
 
 fn project_inventory(mut inspected: Vec<InspectedSubagentMcpServer>) -> Vec<SubagentMcpScopeV2> {
@@ -183,11 +185,10 @@ pub async fn resolve_bounded_subagent_mcp_inventory(
         }
     };
 
-    let disabled: HashSet<&str> = deps.disabled_mcp_server_ids.iter().map(String::as_str).collect();
     let servers: Vec<McpServer> = listed
         .into_iter()
         .filter(|s| {
-            !disabled.contains(s.id.as_str())
+            deps.workspace.offers(s)
                 && s.enabled
                 && s.transport != McpTransport::Stdio
                 && s.auth_provider.is_none()

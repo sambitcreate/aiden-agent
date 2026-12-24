@@ -17,8 +17,8 @@ use aiden_genui_core::aiden_ui::{
 };
 use aiden_genui_core::generative_ui::{
     HTML_ARTIFACT_MIME_TYPE, MAX_HTML_ARTIFACT_BYTES, MAX_HTML_ARTIFACT_BYTES_PER_CHAT, MAX_HTML_ARTIFACT_TITLE_CHARS,
-    MAX_HTML_ARTIFACTS_PER_CHAT, MAX_HTML_ARTIFACTS_PER_RESPONSE, RENDER_ARTIFACT_TOOL_NAME, RENDER_UI_TOOL_NAME,
-    VISUALIZE_GUIDE_TOOL_NAME,
+    MAX_HTML_ARTIFACTS_PER_CHAT, MAX_HTML_ARTIFACTS_PER_RESPONSE, PREVIEW_VISUAL_TOOL_NAME, RENDER_ARTIFACT_TOOL_NAME,
+    RENDER_UI_TOOL_NAME, VISUALIZE_GUIDE_TOOL_NAME,
 };
 use aiden_genui_core::guide::{GENERATIVE_UI_GUIDE_MODULES, generative_ui_guide, is_generative_ui_guide_module};
 use aiden_genui_core::html::{html_artifact_byte_length, require_generative_ui_title, validate_generative_ui_html};
@@ -29,6 +29,11 @@ use aiden_json::{Value, json};
 use aiden_tools::seam::ReplayPolicy;
 use async_trait::async_trait;
 use sha2::{Digest as _, Sha256};
+
+use crate::preview_visual::{
+    DrawnVisual, DrawnVisualLayout, DrawnVisuals, PreviewCaptureFn, PreviewVisualToolOptions,
+    create_preview_visual_tool,
+};
 
 /// `GENERATIVE_UI_EXTENSION_ID`.
 pub const GENERATIVE_UI_EXTENSION_ID: &str = "aiden.gui.generative-ui";
@@ -82,7 +87,10 @@ pub fn should_enable_generative_ui_extension(scope: &GenerativeUiExtensionScope)
 
 /// `generativeUiUnavailableReason`.
 pub fn generative_ui_unavailable_reason(name: &str, on_request: bool, visualize: bool) -> Option<String> {
-    if !on_request || visualize || !matches!(name, RENDER_ARTIFACT_TOOL_NAME | RENDER_UI_TOOL_NAME) {
+    if !on_request
+        || visualize
+        || !matches!(name, RENDER_ARTIFACT_TOOL_NAME | RENDER_UI_TOOL_NAME | PREVIEW_VISUAL_TOOL_NAME)
+    {
         return None;
     }
     Some(format!(
@@ -231,7 +239,17 @@ impl RuntimeExtension for GenerativeUiExtension {
     }
 }
 
-const ON_REQUEST_VISUALS_NOTE: &str = " Inline visuals are set to On request: draw one only in a turn where the person used /visualize. In other turns render_artifact and render_ui are refused, so answer in text.";
+const ON_REQUEST_VISUALS_NOTE: &str = " Inline visuals are set to On request: draw one only in a turn where the person used /visualize. In other turns render_artifact, render_ui and preview_visual are refused, so answer in text.";
+
+/// Optional `preview_visual` capture wiring for [`create_generative_ui_extension_runtime_with_preview`].
+#[derive(Default)]
+pub struct GenerativeUiPreviewOptions {
+    /// Off-screen capture callback; when `None`, `preview_visual` is still declared and explains
+    /// that previews are unavailable in this session.
+    pub capture: Option<PreviewCaptureFn>,
+    /// True when the active model reads images, so `preview_visual` returns the picture too.
+    pub supports_images: bool,
+}
 
 /// `generativeUiTurnNote`: `None` when neither /visualize nor a remote audience applies.
 pub fn generative_ui_turn_note(
@@ -314,11 +332,57 @@ fn render_artifact_parameters(design_canvas: DesignCanvasState) -> Value {
     })
 }
 
+struct RefusedOffRequestTool {
+    inner: Arc<dyn AgentTool>,
+    on_request: bool,
+    visualize: bool,
+}
+
+#[async_trait]
+impl AgentTool for RefusedOffRequestTool {
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+    fn label(&self) -> &str {
+        self.inner.label()
+    }
+    fn description(&self) -> &str {
+        self.inner.description()
+    }
+    fn parameters(&self) -> &Value {
+        self.inner.parameters()
+    }
+    fn replay(&self) -> Option<ReplayPolicy> {
+        self.inner.replay()
+    }
+    async fn execute(
+        &self,
+        tool_call_id: &str,
+        arguments: aiden_json::Object,
+        cancel: CancelSignal,
+        updates: ToolUpdates,
+    ) -> Result<AgentToolResult, ToolFailure> {
+        if let Some(reason) = generative_ui_unavailable_reason(self.inner.name(), self.on_request, self.visualize) {
+            return Err(ToolFailure(reason));
+        }
+        self.inner.execute(tool_call_id, arguments, cancel, updates).await
+    }
+}
+
 /// `createGenerativeUiExtensionRuntime`.
 pub fn create_generative_ui_extension_runtime(options: GenerativeUiExtensionOptions) -> GenerativeUiExtensionRuntime {
+    create_generative_ui_extension_runtime_with_preview(options, GenerativeUiPreviewOptions::default())
+}
+
+/// `createGenerativeUiExtensionRuntime` with off-screen `preview_visual` wiring.
+pub fn create_generative_ui_extension_runtime_with_preview(
+    options: GenerativeUiExtensionOptions,
+    preview: GenerativeUiPreviewOptions,
+) -> GenerativeUiExtensionRuntime {
     let mut tools: Vec<Arc<dyn AgentTool>> = Vec::new();
     let has_native = options.on_ui_visual.is_some();
     let design_canvas = options.design_canvas;
+    let drawn = DrawnVisuals::new();
 
     tools.push(Arc::new(RenderArtifactTool {
         workspace_root: options.workspace_root.clone(),
@@ -328,22 +392,52 @@ pub fn create_generative_ui_extension_runtime(options: GenerativeUiExtensionOpti
         on_request: options.on_request,
         visualize: options.prefer_artifact_this_turn,
         on_artifact: options.on_artifact,
+        drawn: Some(drawn.clone()),
         description: render_artifact_description(design_canvas),
         parameters: render_artifact_parameters(design_canvas),
         state: tokio::sync::Mutex::new(RenderArtifactState::default()),
     }));
 
     if let Some(on_ui_visual) = options.on_ui_visual {
+        let drawn_ui = drawn.clone();
+        let wrapped_ui: OnUiVisualFn = Arc::new(move |visual, call_id| {
+            let presented = on_ui_visual(visual.clone(), call_id)?;
+            if presented {
+                drawn_ui.record(DrawnVisual::Ui {
+                    title: visual.title.clone(),
+                    visual_id: visual.id.clone(),
+                    layout: if visual.layout.as_deref() == Some("wide") {
+                        DrawnVisualLayout::Wide
+                    } else {
+                        DrawnVisualLayout::Column
+                    },
+                    visual,
+                });
+            }
+            Ok(presented)
+        });
         tools.push(create_render_ui_tool_with_gate(
             RenderUiToolOptions {
                 namespace: options.artifact_namespace.clone(),
                 existing_chat_ui_count: options.existing_chat_ui_count,
-                on_ui_visual,
+                on_ui_visual: wrapped_ui,
             },
             options.on_request,
             options.prefer_artifact_this_turn,
+            Some(drawn.clone()),
         ));
     }
+
+    let preview_tool = create_preview_visual_tool(PreviewVisualToolOptions {
+        drawn,
+        capture: preview.capture,
+        supports_images: preview.supports_images,
+    });
+    tools.push(Arc::new(RefusedOffRequestTool {
+        inner: preview_tool,
+        on_request: options.on_request,
+        visualize: options.prefer_artifact_this_turn,
+    }));
 
     tools.push(create_visualize_guide_tool(true));
 
@@ -364,7 +458,7 @@ pub fn create_generative_ui_extension_runtime(options: GenerativeUiExtensionOpti
         DesignCanvasState::Offered => "a dashboard, multi-panel layout, or wide table",
         DesignCanvasState::Off => "a dashboard, UI mockup, multi-panel layout, or wide table",
     });
-    prompt.push_str(", and it will span the chat pane and follow the window size. Either way its width changes with the window, so build it fluid. Before your first visual in a conversation, call visualize_guide with the modules you need (catalog for render_ui; design, html, charts, interactive for render_artifact). Keep the reply complete without the visual: state the key takeaway in a sentence. Never load remote scripts or call network APIs from a visual, and do not claim inline visuals are unavailable while these tools are present.");
+    prompt.push_str(", and it will span the chat pane and follow the window size. Either way its width changes with the window, so build it fluid. Before your first visual in a conversation, call visualize_guide with the modules you need (catalog for render_ui; design, html, charts, interactive for render_artifact). Keep the reply complete without the visual: state the key takeaway in a sentence. After drawing a complex visual you may check it once with preview_visual (its picture and measured height); fix what it shows with one redraw, and do not loop. Never load remote scripts or call network APIs from a visual, and do not claim inline visuals are unavailable while these tools are present.");
     if !routing.is_empty() {
         prompt.push(' ');
         prompt.push_str(&routing);
@@ -396,13 +490,14 @@ pub struct RenderUiToolOptions {
 
 /// `createRenderUiTool(options)`.
 pub fn create_render_ui_tool(options: RenderUiToolOptions) -> Arc<dyn AgentTool> {
-    create_render_ui_tool_with_gate(options, false, false)
+    create_render_ui_tool_with_gate(options, false, false, None)
 }
 
 fn create_render_ui_tool_with_gate(
     options: RenderUiToolOptions,
     on_request: bool,
     visualize: bool,
+    drawn: Option<DrawnVisuals>,
 ) -> Arc<dyn AgentTool> {
     Arc::new(RenderUiTool {
         namespace: options.namespace,
@@ -410,6 +505,7 @@ fn create_render_ui_tool_with_gate(
         on_request,
         visualize,
         on_ui_visual: options.on_ui_visual,
+        drawn,
         parameters: json!({
             "type": "object",
             "properties": {
@@ -521,6 +617,7 @@ struct RenderUiTool {
     on_request: bool,
     visualize: bool,
     on_ui_visual: OnUiVisualFn,
+    drawn: Option<DrawnVisuals>,
     parameters: Value,
     state: tokio::sync::Mutex<RenderUiState>,
 }
@@ -554,6 +651,7 @@ impl AgentTool for RenderUiTool {
         cancel: CancelSignal,
         _updates: ToolUpdates,
     ) -> Result<AgentToolResult, ToolFailure> {
+        let _draw_guard = self.drawn.as_ref().map(DrawnVisuals::begin_draw);
         let mut st = self.state.lock().await;
         if let Some(reason) = generative_ui_unavailable_reason(RENDER_UI_TOOL_NAME, self.on_request, self.visualize) {
             return Err(ToolFailure(reason));
@@ -742,6 +840,7 @@ struct RenderArtifactTool {
     on_request: bool,
     visualize: bool,
     on_artifact: OnHtmlArtifactFn,
+    drawn: Option<DrawnVisuals>,
     description: String,
     parameters: Value,
     /// Held across a call, like the TS `serial` promise chain.
@@ -839,6 +938,7 @@ impl AgentTool for RenderArtifactTool {
         cancel: CancelSignal,
         _updates: ToolUpdates,
     ) -> Result<AgentToolResult, ToolFailure> {
+        let _draw_guard = self.drawn.as_ref().map(DrawnVisuals::begin_draw);
         if let Some(reason) =
             generative_ui_unavailable_reason(RENDER_ARTIFACT_TOOL_NAME, self.on_request, self.visualize)
         {
@@ -931,7 +1031,7 @@ impl AgentTool for RenderArtifactTool {
                 st.displayed_bytes = next_bytes;
                 st.titles.insert(
                     title.to_owned(),
-                    DisplayedArtifact { media_id, size, tool_call_id: tool_call_id.to_owned() },
+                    DisplayedArtifact { media_id: media_id.clone(), size, tool_call_id: tool_call_id.to_owned() },
                 );
             }
             (Some(previous), true) => {
@@ -939,6 +1039,16 @@ impl AgentTool for RenderArtifactTool {
                 st.titles.insert(title.to_owned(), DisplayedArtifact { size, ..previous.clone() });
             }
             _ => {}
+        }
+        if presented && let Some(drawn) = &self.drawn {
+            drawn.record(DrawnVisual::Html {
+                title: title.to_owned(),
+                visual_id: media_id,
+                layout: match layout {
+                    HtmlArtifactLayout::Wide => DrawnVisualLayout::Wide,
+                    HtmlArtifactLayout::Column => DrawnVisualLayout::Column,
+                },
+            });
         }
         let text = match (&replacing, presented) {
             (None, _) => {

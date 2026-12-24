@@ -116,17 +116,24 @@ pub struct MemoryChat {
 }
 
 /// `memoryProvenanceForGeneration`: an attended durable turn names the model proposal.
+///
+/// Callers that know the turn's own stored user message pass its id as `anchor_message_id`, so a
+/// generation without one cannot borrow an earlier turn's message as its anchor.
 pub fn memory_provenance_for_generation(
     chat_id: &str,
     messages: &[MemoryChatMessage],
     turn_id: Option<&str>,
     renderer_attended: bool,
+    anchor_message_id: Option<&str>,
 ) -> Option<MemoryProvenance> {
-    let anchor = messages.iter().rev().find(|message| message.role == "user")?;
     if !renderer_attended {
         return None;
     }
     let turn_id = turn_id?;
+    let anchor = messages
+        .iter()
+        .rev()
+        .find(|message| message.role == "user" && anchor_message_id.is_none_or(|id| message.id == id))?;
     Some(MemoryProvenance::ModelProposal {
         chat_id: chat_id.to_owned(),
         turn_id: turn_id.to_owned(),

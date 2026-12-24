@@ -956,8 +956,20 @@ pub async fn open_audience_stream(
     options: AudienceOptions,
     bot_id: &str,
 ) -> TestStream {
+    open_resumed_stream(service, DEVICE_ID, options, bot_id, None).await
+}
+
+/// `openResumableStream`: one device's stream, reopened with its `Last-Event-ID`.
+pub async fn open_resumed_stream(
+    service: &AidenRemoteBotSessionService,
+    device_id: &str,
+    options: AudienceOptions,
+    bot_id: &str,
+    last_event_id: Option<&str>,
+) -> TestStream {
     let admit = || Ok(());
-    let cursor = service.open_events_cursor(DEVICE_ID, bot_id, options, &admit).await.expect("open events");
+    let cursor =
+        service.open_events_cursor(device_id, bot_id, options, last_event_id, &admit).await.expect("open events");
     TestStream { cursor, frames: Vec::new(), raw: Vec::new(), blocks: Vec::new(), ended: false }
 }
 

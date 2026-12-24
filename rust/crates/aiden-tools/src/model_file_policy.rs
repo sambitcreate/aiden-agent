@@ -299,8 +299,16 @@ static PUTTY_PRIVATE_KEY_RE: LazyLock<Option<Regex>> =
 static SSH2_PRIVATE_KEY_RE: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"---- BEGIN SSH2 (?:ENCRYPTED )?PRIVATE KEY ----").ok());
 
+/// `PRIVATE_KEY_MARKERS`: every encoding below contains one of these, so testing the bytes avoids
+/// decoding ordinary files.
+static PRIVATE_KEY_MARKERS: LazyLock<Option<regex::bytes::Regex>> =
+    LazyLock::new(|| regex::bytes::Regex::new(r#"PRIVATE KEY|"private_key"|PuTTY-User-Key-File"#).ok());
+
 /// `containsPrivateKeyMaterial(buffer)`: unambiguous private key headers only.
 pub fn contains_private_key_material(bytes: &[u8]) -> bool {
+    if PRIVATE_KEY_MARKERS.as_ref().is_some_and(|markers| !markers.is_match(bytes)) {
+        return false;
+    }
     let sample = String::from_utf8_lossy(bytes);
     PEM_PRIVATE_KEY_RE.as_ref().is_none_or(|re| re.is_match(&sample))
         || JSON_PRIVATE_KEY_RE.as_ref().is_none_or(|re| re.is_match(&sample))

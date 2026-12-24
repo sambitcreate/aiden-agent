@@ -325,13 +325,13 @@ fn format_generation(st: &Stat) -> String {
     {
         format!(
             "{:x}-{:x}-{:x}-{:x}-{:x}-{:x}-{:x}",
-            st.st_dev as u64,
-            st.st_ino as u64,
+            { st.st_dev },
+            { st.st_ino },
             st.st_size as u64,
             st.st_mtime as u64,
-            st.st_mtime_nsec as u64,
+            { st.st_mtime_nsec },
             st.st_ctime as u64,
-            st.st_ctime_nsec as u64,
+            { st.st_ctime_nsec },
         )
     }
 }
@@ -597,7 +597,7 @@ fn write_target(
         #[cfg(not(target_os = "macos"))]
         {
             if let Err(err) = renameat(dir_fd, &staged_name, dir_fd, SUBAGENT_RUN_STORE_FILE_NAME) {
-                let _ = unlinkat(dir_fd, &staged_name, AtFlags::empty());
+                unlinkat(dir_fd, &staged_name, AtFlags::empty()).ok();
                 return Err(SubagentRunStoreStorageError::io(err));
             }
         }

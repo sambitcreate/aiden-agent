@@ -1,6 +1,10 @@
 //! Host traits and shared view models for `aiden-feature-scheduled`.
 
-use aiden_schedule::types::{ScheduledTask, ScheduledTaskMode, ScheduledTaskPermission, ScheduledTaskSettings};
+use aiden_schedule::mcp_push::McpPushEventDescriptor;
+use aiden_schedule::trigger::ScheduledTaskCodemodeTestResult;
+use aiden_schedule::types::{
+    ScheduledTask, ScheduledTaskMode, ScheduledTaskPermission, ScheduledTaskQuietHours, ScheduledTaskSettings,
+};
 use aiden_ui::{Motion, Pal, Type};
 
 /// Shared look tokens passed from the desktop host (same `Pal` + `Type` as `aiden-feature-settings`).
@@ -156,6 +160,10 @@ pub trait ScheduledSettingsHost: 'static {
     fn scheduled_settings_set_timezone(&mut self, tz: String);
     fn scheduled_settings_set_check_backs(&mut self, enabled: bool);
     fn scheduled_settings_set_keep_awake(&mut self, enabled: bool);
+    /// "Keep awake for upcoming Bot routines" (`keepAwakeForBotRoutines`, AC-only).
+    fn scheduled_settings_set_keep_awake_for_bot_routines(&mut self, enabled: bool) {
+        self.scheduled_settings_state_mut().settings.keep_awake_for_bot_routines = enabled;
+    }
     /// "Manage <task>": opens the Scheduled view (`navigate({ to: "/scheduled" })`).
     fn scheduled_settings_open_tasks_view(&mut self);
     fn scheduled_settings_retry(&mut self);
@@ -166,10 +174,58 @@ pub trait ScheduledSettingsHost: 'static {
     }
 }
 
+/// One Bot routine entry listed in Scheduled tasks → Bot routines (`UI-22`, PR #1130).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduledBotRoutineItem {
+    pub bot_id: String,
+    pub bot_name: String,
+    pub routine_id: String,
+    pub name: String,
+    pub label: String,
+    pub enabled: bool,
+    pub last_error: Option<String>,
+    pub pending_fire_count: usize,
+    pub overdue_since: Option<i64>,
+}
+
+/// Interactive popover state for Notification settings (quiet hours + daily cap, PR #1084).
+#[derive(Clone)]
+pub struct NotificationSettingsDraft {
+    pub open: bool,
+    pub quiet_enabled: bool,
+    pub quiet_start: rune::TextEdit,
+    pub quiet_end: rune::TextEdit,
+    pub daily_limit: rune::TextEdit,
+    pub focused: Option<&'static str>,
+    pub saving: bool,
+    pub error: Option<String>,
+}
+
+impl Default for NotificationSettingsDraft {
+    fn default() -> Self {
+        Self {
+            open: false,
+            quiet_enabled: false,
+            quiet_start: rune::TextEdit::new("22:00"),
+            quiet_end: rune::TextEdit::new("07:00"),
+            daily_limit: rune::TextEdit::new("20"),
+            focused: None,
+            saving: false,
+            error: None,
+        }
+    }
+}
+
 /// Interactive UI state for the main Scheduled tasks view & editor.
 #[derive(Clone, Default)]
 pub struct ScheduledViewState {
     pub tasks: Vec<ScheduledTask>,
+    /// All Bot routines shown in the "Bot routines" section (`useAllBotRoutines`, PR #1130).
+    pub bot_routines: Vec<ScheduledBotRoutineItem>,
+    /// The Bot routine whose Run now / Pause toggle is in flight (`busyRoutineId`).
+    pub busy_routine_id: Option<String>,
+    /// Quiet hours + daily notification cap popover state (`NotificationSettingsPopover`).
+    pub notification_popover: NotificationSettingsDraft,
     /// `tasks.isLoading`.
     pub loading: bool,
     /// `tasks.isError`: the authoritative task list failed to load.
@@ -428,6 +484,48 @@ pub trait ScheduledViewHost: 'static {
     fn scheduled_use_own_chat(&mut self) -> Result<(), String> {
         Err("Couldn’t change where this task posts.".to_owned())
     }
+    /// Dry-run a zero-token JS codemode check or pre-check (`schedule:testCodemode`, PR #1084).
+    fn scheduled_test_codemode(
+        &mut self,
+        _code: &str,
+        _args: Option<&serde_json::Value>,
+        _permission: ScheduledTaskPermission,
+        _workspace_id: Option<&str>,
+        _mcp_server_ids: Option<&[String]>,
+    ) -> Result<ScheduledTaskCodemodeTestResult, String> {
+        Err("Codemode check testing is not available here.".to_owned())
+    }
+    /// List push events advertised by an already-connected MCP server (`schedule:listMcpEvents`).
+    fn scheduled_list_mcp_events(&mut self, _server_id: &str) -> Result<Vec<McpPushEventDescriptor>, String> {
+        Ok(Vec::new())
+    }
+    /// Persist quiet hours and daily notification cap (`NotificationSettingsPopover`, PR #1084).
+    fn scheduled_save_notification_settings(
+        &mut self,
+        quiet_hours: Option<ScheduledTaskQuietHours>,
+        daily_limit: u32,
+    ) -> Result<(), String> {
+        if let Some(settings) = self.scheduled_view_state_mut().settings.as_mut() {
+            settings.quiet_hours = quiet_hours;
+            settings.daily_notification_limit = Some(daily_limit);
+        }
+        Ok(())
+    }
+    /// "Fix with Aiden" on a failed scheduled task: opens a chat prefilled with the repair prompt.
+    fn scheduled_fix_with_aiden(&mut self, prompt: String) {
+        self.scheduled_create_with_aiden(Some(prompt));
+    }
+    /// "Run now" on a Bot routine listed in Scheduled tasks → Bot routines (PR #1130).
+    fn scheduled_run_bot_routine(&mut self, _bot_id: String, _routine_id: String) {}
+    /// Pause/Resume toggle on a Bot routine listed in Scheduled tasks → Bot routines (PR #1130).
+    fn scheduled_toggle_bot_routine(&mut self, _bot_id: String, routine_id: String, enabled: bool) {
+        if let Some(item) = self.scheduled_view_state_mut().bot_routines.iter_mut().find(|r| r.routine_id == routine_id)
+        {
+            item.enabled = enabled;
+        }
+    }
+    /// Open the Bot that owns a routine listed in Scheduled tasks → Bot routines.
+    fn scheduled_open_bot(&mut self, _bot_id: String) {}
     /// The app clock's milliseconds (`aiden_core::Clock`), for relative next-run labels and previews.
     fn scheduled_now_ms(&self) -> i64;
 }

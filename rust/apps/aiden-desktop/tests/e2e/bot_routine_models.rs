@@ -4,6 +4,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::let_underscore_must_use)]
 
+mod stalled;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -267,6 +269,7 @@ fn a_routine_model_and_its_explicit_fallback_can_be_saved_from_the_routines_tab_
                     routine_id: routine_id.clone(),
                     run_id: "run_morning_fallback".to_owned(),
                     kind: "scheduled".to_owned(),
+                    model_authored_prompt: false,
                 }),
                 connector_server_id: None,
                 connector_restriction: None,

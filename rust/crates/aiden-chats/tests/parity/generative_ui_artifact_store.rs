@@ -311,3 +311,122 @@ fn unsupported_durable_html_storage_is_never_replaced_with_an_empty_database() {
     let err = store.html_for("chat-1", "media-1").unwrap_err();
     assert!(err.to_string().to_lowercase().contains("unsupported shape"), "{err}");
 }
+
+struct AtomicClock(std::sync::atomic::AtomicI64);
+impl Clock for AtomicClock {
+    fn now_ms(&self) -> i64 {
+        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    fn monotonic(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.now_ms().max(0) as u64)
+    }
+}
+
+fn store_with_visual(
+    dir: &std::path::Path,
+    chat_id: &str,
+    media_id: &str,
+    clock: Option<Arc<AtomicClock>>,
+) -> GenerativeUiArtifactStore {
+    let mut opts = GenerativeUiArtifactStoreOptions::at(dir);
+    if let Some(c) = clock {
+        opts.clock = c;
+    }
+    let store = GenerativeUiArtifactStore::new(opts);
+    store.initialize().unwrap();
+    store
+        .stage(StageHtmlInput {
+            chat_id,
+            generation_id: "gen-1",
+            model: None,
+            artifact: artifact(media_id, "Chart"),
+            html: HTML,
+        })
+        .unwrap();
+    store.commit(chat_id, &[media_id]).unwrap();
+    store
+}
+
+/// ts: a visual's settled height is kept beside it and survives a restart
+#[test]
+fn a_visual_s_settled_height_is_kept_beside_it_and_survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(AtomicClock(std::sync::atomic::AtomicI64::new(1_000)));
+    let store = store_with_visual(dir.path(), "chat-1", "media-1", Some(Arc::clone(&clock)));
+    assert_eq!(store.height_for("chat-1", "media-1"), None);
+    assert!(store.remember_height("chat-1", "media-1", 640).unwrap());
+    clock.0.fetch_add(60_000, std::sync::atomic::Ordering::Relaxed);
+    assert!(store.remember_height("chat-1", "media-1", 512).unwrap());
+
+    let reopened = make_store(dir.path(), None);
+    reopened.initialize().unwrap();
+    assert_eq!(reopened.height_for("chat-1", "media-1"), Some(512));
+}
+
+/// ts: only a height the frame could measure, for a visual the chat holds, is kept
+#[test]
+fn only_a_height_the_frame_could_measure_for_a_visual_the_chat_holds_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_with_visual(dir.path(), "chat-1", "media-1", None);
+    for height in [0, 63, 1601, 10_000] {
+        assert!(!store.remember_height("chat-1", "media-1", height).unwrap(), "height {height}");
+    }
+    assert!(!store.remember_height("chat-2", "media-1", 300).unwrap());
+    assert!(!store.remember_height("chat-1", "missing", 300).unwrap());
+    assert_eq!(store.height_for("chat-1", "media-1"), None);
+    assert_eq!(store.height_for("chat-2", "media-1"), None);
+}
+
+/// ts: heights from before this release, an unreadable file or a newer shape never block visuals
+#[test]
+fn heights_from_before_this_release_an_unreadable_file_or_a_newer_shape_never_block_visuals() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_with_visual(dir.path(), "chat-1", "media-1", None);
+    assert_eq!(store.height_for("chat-1", "media-1"), None);
+
+    let heights = dir.path().join("generative-ui-artifact-heights.json");
+    fs::write(&heights, "{").unwrap();
+    let torn = make_store(dir.path(), None);
+    torn.initialize().unwrap();
+    assert_eq!(torn.availability().unwrap(), StoreAvailability::Available);
+    assert_eq!(torn.height_for("chat-1", "media-1"), None);
+    assert!(torn.remember_height("chat-1", "media-1", 360).unwrap());
+    assert_eq!(torn.height_for("chat-1", "media-1"), Some(360));
+
+    fs::write(
+        &heights,
+        r#"{"version":2,"heights":[{"chatId":"chat-1","mediaId":"media-1","height":480,"extra":true},{"chatId":"chat-1","mediaId":"media-2","height":"tall"},"junk"]}"#,
+    )
+    .unwrap();
+    let newer = make_store(dir.path(), None);
+    newer.initialize().unwrap();
+    assert_eq!(newer.height_for("chat-1", "media-1"), Some(480));
+    assert_eq!(newer.height_for("chat-1", "media-2"), None);
+}
+
+/// ts: a visual whose height keeps changing rewrites the file at most once every 5 s
+#[test]
+fn a_visual_s_height_throttles_rewrites_to_five_seconds_and_follows_delete_and_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(AtomicClock(std::sync::atomic::AtomicI64::new(0)));
+    let store = store_with_visual(dir.path(), "chat-1", "media-1", Some(Arc::clone(&clock)));
+    assert!(store.remember_height("chat-1", "media-1", 300).unwrap());
+    clock.0.store(1_000, std::sync::atomic::Ordering::Relaxed);
+    assert!(!store.remember_height("chat-1", "media-1", 310).unwrap());
+    assert_eq!(store.height_for("chat-1", "media-1"), Some(300));
+    // Unchanged height always returns true without rewriting.
+    assert!(store.remember_height("chat-1", "media-1", 300).unwrap());
+    clock.0.store(5_000, std::sync::atomic::Ordering::Relaxed);
+    assert!(store.remember_height("chat-1", "media-1", 320).unwrap());
+    assert_eq!(store.height_for("chat-1", "media-1"), Some(320));
+
+    // Copy carries height to target chat's remapped mediaId.
+    let copied = store.duplicate_selected("chat-1", "chat-2", &["media-1"]).unwrap();
+    assert_eq!(copied.len(), 1);
+    assert_eq!(store.height_for("chat-2", &copied[0].media_id), Some(320));
+
+    // Delete chat removes its heights without touching other chats.
+    store.delete_chat("chat-1").unwrap();
+    assert_eq!(store.height_for("chat-1", "media-1"), None);
+    assert_eq!(store.height_for("chat-2", &copied[0].media_id), Some(320));
+}

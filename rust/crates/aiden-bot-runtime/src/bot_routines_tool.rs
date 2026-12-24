@@ -11,6 +11,7 @@ use std::sync::Arc;
 use aiden_agent_core::signal::CancelSignal;
 use aiden_agent_core::tool::{AgentTool, AgentToolResult, ToolFailure, ToolUpdates};
 use aiden_bot_routine_events::store::{BotEventRoutine, BotEventRoutineCreateInput, BotEventRoutineStore};
+use aiden_bots::proactive::{BotRoutineDirectCreateInput, BotRoutineDirectPatchInput};
 use aiden_bots::routine_proposals::{
     BOT_ROUTINE_PROPOSAL_REASON_LIMIT, BotRoutineProposalInput, BotRoutineProposalService, BotRoutineProposeResult,
     BotRoutineReviseResult, CreatedEventRoutineRef, CreatedRoutineRef, ProposalConversationEntry,
@@ -33,6 +34,29 @@ const INVALID_REQUEST: &str = "Invalid routine request.";
 /// `BOT_ROUTINE_MAX_MONTH_DAY`.
 const MAX_MONTH_DAY: u8 = 28;
 const PROPOSAL_FIELDS: [&str; 6] = ["name", "schedule", "trigger", "prompt", "reason", "requested"];
+const DIRECT_CREATE_FIELDS: [&str; 3] = ["name", "schedule", "prompt"];
+const DIRECT_ENABLE_FIELDS: [&str; 4] = ["id", "name", "schedule", "prompt"];
+const DIRECT_UPDATE_FIELDS: [&str; 5] = ["id", "name", "schedule", "prompt", "enabled"];
+
+/// Turn-provenance callbacks enabling direct `create` / `enable` / `update` actions on `routines`.
+#[derive(Clone)]
+pub struct BotRoutinesDirectPolicy {
+    pub owner_started: Arc<dyn Fn(&crate::tools::BotToolCall) -> bool + Send + Sync>,
+    pub read_outside: Arc<dyn Fn(&crate::tools::BotToolCall) -> bool + Send + Sync>,
+}
+
+impl BotRoutinesDirectPolicy {
+    /// Standard turn-provenance checks via [`crate::bot_proactive_tools`].
+    pub fn standard(bot_id: &str) -> Self {
+        let bot_owned = bot_id.to_owned();
+        Self {
+            owner_started: Arc::new(move |call| {
+                crate::bot_proactive_tools::call_turn_is_owner_started(&bot_owned, call)
+            }),
+            read_outside: Arc::new(crate::bot_proactive_tools::call_turn_read_outside),
+        }
+    }
+}
 
 /// The proposal service's view of a Bot's scheduled routines: the real routine service.
 pub struct BotRoutineServicePort(pub BotRoutineService);
@@ -173,6 +197,10 @@ struct RoutinesTool {
     deps: BotRoutinesToolDeps,
     /// The calling conversation. Without one, a suggestion has nowhere to show its card.
     conversation: Option<(BotCallAppend, BotCallEntries)>,
+    /// Optional direct-mutation policy (`create` / `enable` / `update` on person-started untainted turns).
+    direct: Option<BotRoutinesDirectPolicy>,
+    /// Bound call context used by `direct` provenance checks.
+    call: Option<crate::tools::BotToolCall>,
     description: String,
     parameters: aiden_json::Value,
 }
@@ -182,15 +210,45 @@ impl RoutinesTool {
         bot_id: &str,
         deps: &BotRoutinesToolDeps,
         conversation: Option<(BotCallAppend, BotCallEntries)>,
+        direct: Option<BotRoutinesDirectPolicy>,
+        call: Option<crate::tools::BotToolCall>,
     ) -> RoutinesTool {
         let triggers = deps.event_routines.is_some();
+        let can_direct = direct.is_some();
         Self {
             bot_id: bot_id.to_owned(),
             deps: deps.clone(),
             conversation,
-            description: description(triggers),
-            parameters: to_aiden(&parameters(triggers)),
+            direct,
+            call,
+            description: description(triggers, can_direct),
+            parameters: to_aiden(&parameters(triggers, can_direct)),
         }
+    }
+
+    fn check_direct_allowed(&self) -> Option<Value> {
+        let (Some(policy), Some(call)) = (&self.direct, &self.call) else {
+            return Some(json!({
+                "ok": false,
+                "code": "not_person_turn",
+                "error": "Only a turn the person started can create, enable, or update a routine directly."
+            }));
+        };
+        if !(policy.owner_started)(call) {
+            return Some(json!({
+                "ok": false,
+                "code": "not_person_turn",
+                "error": "Only a turn the person started can create, enable, or update a routine directly."
+            }));
+        }
+        if (policy.read_outside)(call) {
+            return Some(json!({
+                "ok": false,
+                "code": "outside_content_tainted",
+                "error": "This conversation has read outside content, so use routines with action propose so the person can confirm the routine on a card."
+            }));
+        }
+        None
     }
 
     async fn run(&self, request: Value) -> BotResult<Value> {
@@ -202,6 +260,64 @@ impl RoutinesTool {
             Some("list") => {
                 only(&fields, &[])?;
                 self.list().await
+            }
+            Some("create") if self.direct.is_some() => {
+                only(&fields, &DIRECT_CREATE_FIELDS)?;
+                if let Some(denied) = self.check_direct_allowed() {
+                    return Ok(denied);
+                }
+                let name = parse_direct_text(fields.get("name"), "name", 120)?;
+                let prompt = parse_direct_text(fields.get("prompt"), "prompt", 4000)?;
+                let schedule = aiden_schedule::bot_routine::parse_bot_routine_schedule(
+                    fields.get("schedule").unwrap_or(&Value::Null),
+                )
+                .map_err(BotError::new)?;
+                let (bot_id, routines) = (self.bot_id.clone(), self.deps.routines.clone());
+                let created = off_runtime(move || {
+                    routines.create_direct(&bot_id, BotRoutineDirectCreateInput { name, prompt, schedule })
+                })
+                .await?;
+                Ok(json!({
+                    "ok": true,
+                    "routine": routine_summary(&created),
+                    "message": "Routine created and active. The person can pause or edit it anytime in this Bot's Routines.",
+                }))
+            }
+            Some("enable") if self.direct.is_some() => {
+                only(&fields, &DIRECT_ENABLE_FIELDS)?;
+                let routine_id = required_text(&fields, "id")?;
+                if let Some(denied) = self.check_direct_allowed() {
+                    return Ok(denied);
+                }
+                let patch = parse_direct_patch(&fields, false)?;
+                let patch_opt =
+                    (patch.name.is_some() || patch.prompt.is_some() || patch.schedule.is_some()).then_some(patch);
+                let (bot_id, routines) = (self.bot_id.clone(), self.deps.routines.clone());
+                let enabled = off_runtime(move || routines.enable(&bot_id, &routine_id, patch_opt)).await?;
+                Ok(json!({
+                    "ok": true,
+                    "routine": routine_summary(&enabled),
+                    "message": "Routine enabled and active. The person can pause or edit it anytime in this Bot's Routines.",
+                }))
+            }
+            Some("update") if self.direct.is_some() => {
+                only(&fields, &DIRECT_UPDATE_FIELDS)?;
+                let routine_id = required_text(&fields, "id")?;
+                if let Some(denied) = self.check_direct_allowed() {
+                    return Ok(denied);
+                }
+                let patch = parse_direct_patch(&fields, true)?;
+                if patch.name.is_none() && patch.prompt.is_none() && patch.schedule.is_none() && patch.enabled.is_none()
+                {
+                    return Err(BotError::new(INVALID_REQUEST));
+                }
+                let (bot_id, routines) = (self.bot_id.clone(), self.deps.routines.clone());
+                let updated = off_runtime(move || routines.update_direct(&bot_id, &routine_id, patch)).await?;
+                Ok(json!({
+                    "ok": true,
+                    "routine": routine_summary(&updated),
+                    "message": "Routine updated.",
+                }))
             }
             Some("pause") => {
                 only(&fields, &["id"])?;
@@ -346,6 +462,38 @@ fn only(fields: &Map<String, Value>, allowed: &[&str]) -> BotResult<()> {
     if fields.keys().all(|key| allowed.contains(&key.as_str())) { Ok(()) } else { Err(BotError::new(INVALID_REQUEST)) }
 }
 
+fn parse_direct_text(value: Option<&Value>, field: &str, max_len: usize) -> BotResult<String> {
+    let Some(raw) = value.and_then(Value::as_str) else {
+        return Err(BotError::new(format!("Invalid routine {field}.")));
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > max_len {
+        return Err(BotError::new(format!("Invalid routine {field}.")));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn parse_direct_patch(fields: &Map<String, Value>, allow_enabled: bool) -> BotResult<BotRoutineDirectPatchInput> {
+    let mut patch = BotRoutineDirectPatchInput::default();
+    if let Some(name) = fields.get("name") {
+        patch.name = Some(parse_direct_text(Some(name), "name", 120)?);
+    }
+    if let Some(prompt) = fields.get("prompt") {
+        patch.prompt = Some(parse_direct_text(Some(prompt), "prompt", 4000)?);
+    }
+    if let Some(schedule) = fields.get("schedule") {
+        patch.schedule =
+            Some(aiden_schedule::bot_routine::parse_bot_routine_schedule(schedule).map_err(BotError::new)?);
+    }
+    if allow_enabled && let Some(enabled) = fields.get("enabled") {
+        let Some(flag) = enabled.as_bool() else {
+            return Err(BotError::new("Invalid routine enabled flag."));
+        };
+        patch.enabled = Some(flag);
+    }
+    Ok(patch)
+}
+
 fn required_text(fields: &Map<String, Value>, key: &str) -> BotResult<String> {
     match fields.get(key).and_then(Value::as_str) {
         Some(text) if !text.is_empty() => Ok(text.to_owned()),
@@ -386,21 +534,31 @@ impl AgentTool for RoutinesTool {
     }
 }
 
-fn description(triggers: bool) -> String {
+fn description(triggers: bool, can_direct: bool) -> String {
     let what = if triggers { "a schedule or a trigger" } else { "a schedule" };
+    let direct_actions = if can_direct {
+        "create (name, prompt, schedule) creates and immediately activates a scheduled routine when the person asks for one; \
+         enable (id from list, optional name/prompt/schedule) activates a paused routine directly without creating a duplicate; \
+         update (id from list, optional name/prompt/schedule/enabled) updates an existing routine when the person asks; "
+    } else {
+        ""
+    };
+    let guidance = if can_direct {
+        "When the person explicitly asks for a scheduled routine, check-in, or reminder, list first to see if a matching paused routine already exists (use enable or update), otherwise call create directly so it starts right away. Use propose for unsolicited suggestions or event triggers."
+    } else {
+        "When the person asks for a future wake-up, reminder, check-in, or recurring task, propose it directly. Suggest an unrequested routine only when it would clearly help and the person has not declined it."
+    };
     format!(
         "This Bot's routines: future turns in this same conversation, at a time or when something happens. \
-         Actions: list; propose (name, prompt, and {what}, optional reason) shows the person an Add routine card to approve or decline; \
+         Actions: list; {direct_actions}propose (name, prompt, and {what}, optional reason) shows the person an Add routine card to approve or decline; \
          revise (proposalId from list or propose, plus the same fields) replaces a card that still waits for an answer, without taking another slot; \
-         pause (id from list) turns a routine off. \
-         When the person asks for a future wake-up, reminder, check-in, or recurring task, propose it directly. Suggest an unrequested routine only when it would clearly help and the person has not declined it. \
-         list also returns pendingSuggestions (cards still waiting) and recentDecisions: what the person accepted or declined, with why when they said. Don't suggest something like a declined routine, and when a reason was wrong_time, a different time may fit. \
-         A proposal is not added until the person accepts its card. You cannot create, change or delete routines yourself: the person does that in the Bot's profile.\n{}",
+         pause (id from list) turns a routine off. {guidance} \
+         list also returns pendingSuggestions (cards still waiting) and recentDecisions: what the person accepted or declined, with why when they said. Don't suggest something like a declined routine, and when a reason was wrong_time, a different time may fit.\n{}",
         bot_wake_source_lines().join("\n")
     )
 }
 
-fn parameters(triggers: bool) -> Value {
+fn parameters(triggers: bool, can_direct: bool) -> Value {
     let time = json!({
         "type": "string",
         "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
@@ -437,10 +595,16 @@ fn parameters(triggers: bool) -> Value {
             ]),
         ],
     });
-    let actions = ["list", "propose", "pause", "revise"].map(|action| json!({ "const": action, "type": "string" }));
+    let mut action_names = vec!["list"];
+    if can_direct {
+        action_names.extend(["create", "enable", "update"]);
+    }
+    action_names.extend(["propose", "pause", "revise"]);
+    let actions: Vec<Value> =
+        action_names.into_iter().map(|action| json!({ "const": action, "type": "string" })).collect();
     let mut properties = json!({
         "action": { "anyOf": actions },
-        "id": { "type": "string", "description": "Exact routine id from list (pause)." },
+        "id": { "type": "string", "description": if can_direct { "Exact routine id from list (pause, enable, or update)." } else { "Exact routine id from list (pause)." } },
         "proposalId": { "type": "string", "description": "Exact id of the waiting card to replace (revise)." },
         "name": { "type": "string", "description": "Short routine name, for example \"Weekly meal prep\"." },
         "schedule": schedule,
@@ -455,6 +619,9 @@ fn parameters(triggers: bool) -> Value {
             "description": "true only when the person asked for this routine in this conversation.",
         },
     });
+    if can_direct {
+        properties["enabled"] = json!({ "type": "boolean", "description": "Whether the routine is active (update)." });
+    }
     if triggers {
         // The proposal service checks a trigger in full; the schema only tells the model the shapes.
         properties["trigger"] = json!({
@@ -493,9 +660,34 @@ fn parameters(triggers: bool) -> Value {
 /// The Bot's `routines` tool. A proposal's card is appended to the calling conversation, so it
 /// shows exactly where the Bot suggested it (`routinesCandidate`).
 pub fn bot_routines_candidate(bot_id: &str, deps: BotRoutinesToolDeps) -> BotToolCandidate {
-    let tool = Arc::new(RoutinesTool::new(bot_id, &deps, None));
+    let tool = Arc::new(RoutinesTool::new(bot_id, &deps, None, None, None));
     let bot_id = bot_id.to_owned();
     BotToolCandidate::bound(tool, Some(BotToolReplay::Unsafe), move |call| {
-        Arc::new(RoutinesTool::new(&bot_id, &deps, call.append_entry.zip(call.entries)))
+        Arc::new(RoutinesTool::new(
+            &bot_id,
+            &deps,
+            call.append_entry.clone().zip(call.entries.clone()),
+            None,
+            Some(call),
+        ))
+    })
+}
+
+/// [`bot_routines_candidate`] with direct `create` / `enable` / `update` actions gated by `direct`.
+pub fn bot_routines_candidate_with_direct(
+    bot_id: &str,
+    deps: BotRoutinesToolDeps,
+    direct: BotRoutinesDirectPolicy,
+) -> BotToolCandidate {
+    let tool = Arc::new(RoutinesTool::new(bot_id, &deps, None, Some(direct.clone()), None));
+    let bot_id = bot_id.to_owned();
+    BotToolCandidate::bound(tool, Some(BotToolReplay::Unsafe), move |call| {
+        Arc::new(RoutinesTool::new(
+            &bot_id,
+            &deps,
+            call.append_entry.clone().zip(call.entries.clone()),
+            Some(direct.clone()),
+            Some(call),
+        ))
     })
 }

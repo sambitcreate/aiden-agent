@@ -29,6 +29,8 @@ import { AidenRemoteAttachmentStore } from "./aiden-remote-attachments.js";
 import { AidenRemoteBotService } from "./aiden-remote-bots.js";
 import {
   AidenRemoteBotSessionService,
+  BOT_SESSION_REPLAY_MAX_BYTES,
+  BOT_SESSION_REPLAY_MAX_FRAMES,
   projectAidenRemoteBotMemory,
   projectAidenRemoteBotPlan,
   projectBotSessionActivity,
@@ -5237,6 +5239,483 @@ test("refreshConnectCards invalidates cached projections after pi.live streaming
     assert.deepEqual(seqs, seqs.map((_, idx) => seqs[0]! + idx));
   } finally {
     await stream.close();
+    await service.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Revision 73: Last-Event-ID durable session ring-journal resume
+// ---------------------------------------------------------------------------
+
+/** Serve one Bot's SSE stream for a given deviceId and audience/Last-Event-ID options. */
+async function openResumableStream(
+  service: AidenRemoteBotSessionService,
+  options: Parameters<AidenRemoteBotSessionService["openEvents"]>[4] = {},
+  deviceId = DEVICE_ID,
+  botId = BOT_ID,
+) {
+  const server = createServer((_request, response) => {
+    void service.openEvents(deviceId, botId, response, () => {}, options).catch(() => response.destroy());
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  const response = await fetch(`http://127.0.0.1:${port}/`);
+  const frames: Frame[] = [];
+  const blocks: string[] = [];
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const reading = (async () => {
+    for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+      buffer += decoder.decode(chunk, { stream: true });
+      let index: number;
+      while ((index = buffer.indexOf("\n\n")) >= 0) {
+        const block = buffer.slice(0, index);
+        buffer = buffer.slice(index + 2);
+        const data = block.split("\n").find((line) => line.startsWith("data: "));
+        if (!data) continue;
+        blocks.push(block);
+        frames.push(parseAidenRemoteBotSessionEvent(JSON.parse(data.slice(6))) as unknown as Frame);
+      }
+    }
+  })();
+  return {
+    frames,
+    blocks,
+    async until(predicate: () => boolean, what: string) {
+      const deadline = Date.now() + 10_000;
+      while (!predicate()) {
+        if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}`);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    },
+    async close() {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await reading.catch(() => undefined);
+    },
+  };
+}
+
+test("Last-Event-ID reconnect at head sends a single lightweight state frame (not snapshot) and continues gaplessly", async () => {
+  const history: RawEntry[] = [user(1, "Hello")];
+  const driven = drivenConversation(history);
+  const fake = fakeRuntime({ kind: "paused", since: 5_000, by: "phone" });
+  const { service } = handoffSession(fake.runtime, { conversation: driven });
+  try {
+    // Holder device (`handoffs: true`) sees paused; legacy device sees unavailable.
+    const holderFirst = await openResumableStream(service, { handoffs: true }, "device_holder");
+    await holderFirst.until(() => holderFirst.frames.length === 1, "holder initial snapshot");
+    const epoch = holderFirst.frames[0]!.epoch;
+    const seq = holderFirst.frames[0]!.seq;
+    assert.equal(holderFirst.frames[0]!.type, "snapshot");
+    await holderFirst.close();
+
+    const legacyFirst = await openResumableStream(service, {}, "device_legacy");
+    await legacyFirst.until(() => legacyFirst.frames.length === 1, "legacy initial snapshot");
+    await legacyFirst.close();
+
+    // Reconnect at exact head: both receive a single lightweight `state` frame projected for their audience.
+    const holderResumed = await openResumableStream(
+      service,
+      { handoffs: true, lastEventId: `${epoch}:${seq}` },
+      "device_holder",
+    );
+    const legacyResumed = await openResumableStream(
+      service,
+      { lastEventId: `${epoch}:${seq}` },
+      "device_legacy",
+    );
+    try {
+      await holderResumed.until(() => holderResumed.frames.length === 1, "holder head state frame");
+      await legacyResumed.until(() => legacyResumed.frames.length === 1, "legacy head state frame");
+
+      assert.equal(holderResumed.frames[0]!.type, "state");
+      assert.equal(holderResumed.frames[0]!.epoch, epoch);
+      assert.equal(holderResumed.frames[0]!.seq, seq);
+      assert.deepEqual(holderResumed.frames[0]!.payload, { state: "paused", interrupted: false });
+      assert.ok(holderResumed.blocks[0]!.startsWith(`id: ${epoch}:${seq}\nevent: state\n`));
+
+      assert.equal(legacyResumed.frames[0]!.type, "state");
+      assert.equal(legacyResumed.frames[0]!.seq, seq);
+      assert.deepEqual(legacyResumed.frames[0]!.payload, { state: "unavailable", interrupted: false });
+
+      // Subsequent live events continue from seq + 1 without gaps.
+      fake.setState({ kind: "running", submissionId: "sub_2" });
+      await driven.emit([...history, assistant(2, "Back!")]);
+      await holderResumed.until(() => holderResumed.frames.length === 3, "holder live frames after head resume");
+      assert.deepEqual(
+        holderResumed.frames.map((frame) => [frame.type, frame.seq]),
+        [["state", seq], ["entry", seq + 1], ["state", seq + 2]],
+      );
+    } finally {
+      await holderResumed.close();
+      await legacyResumed.close();
+    }
+  } finally {
+    await service.close();
+  }
+});
+
+test("Last-Event-ID reconnect behind by N frames replays only those N frames with audience filtering and immutable state/issues", async () => {
+  const initialHistory: RawEntry[] = [user(1, "Remember I like oat milk")];
+  const driven = drivenConversation(initialHistory);
+  const fake = fakeRuntime({ kind: "running", submissionId: "sub_1" });
+  const issue1: BotIssue = { ...ISSUE_CARD, id: "issue_replay_1", createdAt: Date.parse("2026-10-27T09:06:00.000Z") };
+  const issue2: BotIssue = { ...ISSUE_CARD, id: "issue_replay_2", title: "Second issue", createdAt: Date.parse("2026-10-27T09:08:00.000Z") };
+  const accessIssue: BotIssue = {
+    ...ISSUE_CARD,
+    id: "issue_access_1",
+    kind: "access_needed",
+    createdAt: Date.parse("2026-10-27T09:07:00.000Z"),
+    actions: [{ kind: "allow_folder" }],
+    access: {
+      label: "Taxes",
+      folderPath: "/private/Taxes",
+      authorization: {
+        policyRevision: "private-revision",
+        requestIds: ["routine:private:1"],
+        target: "folder",
+        root: "/private/Taxes",
+        identity: { device: "1", inode: "2" },
+        choices: ["not_now", "always", "once"],
+      },
+    },
+  };
+  let currentIssues: BotIssue[] = [];
+  const issueListeners = new Set<(botId: string) => void>();
+  const service = new AidenRemoteBotSessionService({
+    bots: botService({ name: "Scout" }),
+    runtime: async () => ({ ...fake.runtime, conversation: async () => driven.conversation as never }),
+    issues: {
+      list: async () => currentIssues,
+      act: async () => "done",
+      onChange: (listener) => {
+        issueListeners.add(listener);
+        return () => { issueListeners.delete(listener); };
+      },
+    },
+    accessRequests: createBotAccessRequests(),
+    answerAccessRequest: async () => ({ answered: true }),
+    notifyBotsChanged: () => {},
+    projectorIdleMs: 60_000,
+  });
+
+  try {
+    // Establish initial stream for both holder and legacy devices at seq 0.
+    const holderInit = await openResumableStream(
+      service,
+      { cards: true, memoryText: true, issues: true, accessRequests: true },
+      "device_holder",
+    );
+    const legacyInit = await openResumableStream(
+      service,
+      { cards: false, issues: true, accessRequests: false },
+      "device_legacy",
+    );
+    await holderInit.until(() => holderInit.frames.length === 1, "holder init");
+    await legacyInit.until(() => legacyInit.frames.length === 1, "legacy init");
+    const epoch = holderInit.frames[0]!.epoch;
+    const baseSeq = holderInit.frames[0]!.seq;
+    await holderInit.close();
+    await legacyInit.close();
+
+    // While both devices are offline, emit 5 frames:
+    // 1) memory_update card entry (while state is STILL "running")
+    // 2) partial text
+    // 3) issues update #1 (issue1 + accessIssue)
+    // 4) state change running -> idle (and partial cleared)
+    // 5) issues update #2 (issue1 + issue2 + accessIssue)
+    const withMemory: RawEntry[] = [
+      ...initialHistory,
+      assistant(2, "", "toolUse", [{
+        type: "toolCall",
+        id: "call_mem_replay",
+        name: "bot_memory",
+        arguments: { operations: [{ action: "add", target: "user", content: "Likes oat milk." }] },
+      }]),
+      {
+        id: 3,
+        kind: "pi.tool-result",
+        model: [{
+          role: "toolResult",
+          toolCallId: "call_mem_replay",
+          toolName: "bot_memory",
+          isError: false,
+          content: [{ type: "text", text: "Saved." }],
+          details: { changed: 1, targets: ["user"] },
+          timestamp: 1_700_000_002_000,
+        }],
+      },
+    ];
+    await driven.emit(withMemory, "Noting that…"); // seq+1: entry(memory_update), seq+2: partial
+
+    currentIssues = [accessIssue, issue1];
+    for (const listener of issueListeners) listener(BOT_ID);
+    await service.session(BOT_ID, { issues: true, accessRequests: true }); // waits for serial refresh -> seq+3: issues #1
+
+    fake.setState({ kind: "idle" });
+    await driven.emit(withMemory); // seq+4: partial(""), seq+5: state(idle)
+
+    currentIssues = [issue2, accessIssue, issue1];
+    for (const listener of issueListeners) listener(BOT_ID);
+    const current = await service.session(BOT_ID, { issues: true, accessRequests: true }); // seq+6: issues #2
+    const missedCount = current.seq - baseSeq;
+    assert.equal(missedCount, 6);
+
+    // Reconnect holder: receives exact 6 missed frames with full card text & holder issues per seq.
+    const holderReplay = await openResumableStream(
+      service,
+      { cards: true, memoryText: true, issues: true, accessRequests: true, lastEventId: `${epoch}:${baseSeq}` },
+      "device_holder",
+    );
+    // Reconnect legacy: receives exact 6 missed frames with filtered card->noOp(running!) and legacy issues per seq.
+    const legacyReplay = await openResumableStream(
+      service,
+      { cards: false, issues: true, accessRequests: false, lastEventId: `${epoch}:${baseSeq}` },
+      "device_legacy",
+    );
+    try {
+      await holderReplay.until(() => holderReplay.frames.length === missedCount, "holder replay frames");
+      await legacyReplay.until(() => legacyReplay.frames.length === missedCount, "legacy replay frames");
+
+      assert.equal(holderReplay.frames.some((frame) => frame.type === "snapshot"), false);
+      assert.equal(legacyReplay.frames.some((frame) => frame.type === "snapshot"), false);
+      assert.deepEqual(
+        holderReplay.frames.map((frame) => frame.seq),
+        [baseSeq + 1, baseSeq + 2, baseSeq + 3, baseSeq + 4, baseSeq + 5, baseSeq + 6],
+      );
+      assert.deepEqual(
+        legacyReplay.frames.map((frame) => frame.seq),
+        [baseSeq + 1, baseSeq + 2, baseSeq + 3, baseSeq + 4, baseSeq + 5, baseSeq + 6],
+      );
+
+      // Frame 1: holder gets memory_update with text; legacy gets noOp state with IMMUTABLE "running" (not later "idle").
+      assert.equal(holderReplay.frames[0]!.type, "entry");
+      assert.equal(holderReplay.frames[0]!.payload.entry.type, "memory_update");
+      assert.equal(holderReplay.frames[0]!.payload.entry.text, "Likes oat milk.");
+      assert.equal(legacyReplay.frames[0]!.type, "state");
+      assert.deepEqual(legacyReplay.frames[0]!.payload, { state: "running", interrupted: false });
+
+      // Frame 3 (issues #1): holder gets [issue1, accessIssue], legacy gets ONLY [issue1] (not later issue2, not accessIssue).
+      assert.equal(holderReplay.frames[2]!.type, "issues");
+      assert.deepEqual(holderReplay.frames[2]!.payload.issues.map((item: { id: string }) => item.id), ["issue_replay_1", "issue_access_1"]);
+      assert.equal(legacyReplay.frames[2]!.type, "issues");
+      assert.deepEqual(legacyReplay.frames[2]!.payload.issues.map((item: { id: string }) => item.id), ["issue_replay_1"]);
+
+      // Frame 6 (issues #2): holder gets all 3, legacy gets [issue1, issue2].
+      assert.deepEqual(holderReplay.frames[5]!.payload.issues.map((item: { id: string }) => item.id), ["issue_replay_1", "issue_access_1", "issue_replay_2"]);
+      assert.deepEqual(legacyReplay.frames[5]!.payload.issues.map((item: { id: string }) => item.id), ["issue_replay_1", "issue_replay_2"]);
+    } finally {
+      await holderReplay.close();
+      await legacyReplay.close();
+    }
+  } finally {
+    await service.close();
+  }
+});
+
+test("Last-Event-ID replay crosses a handoff settle cleanly for holders but falls back to snapshot for legacy devices", async () => {
+  const driven = drivenConversation([user(1, "Sign in")]);
+  const fake = fakeRuntime({ kind: "running", submissionId: "sub_1" });
+  const { service, handOff, handoffs } = handoffSession(fake.runtime, { conversation: driven });
+  try {
+    const holderInit = await openResumableStream(service, { handoffs: true }, "device_holder");
+    const legacyInit = await openResumableStream(service, { handoffs: false }, "device_legacy");
+    await holderInit.until(() => holderInit.frames.length === 1, "holder init");
+    await legacyInit.until(() => legacyInit.frames.length === 1, "legacy init");
+    const epoch = holderInit.frames[0]!.epoch;
+    const baseSeq = holderInit.frames[0]!.seq;
+    await holderInit.close();
+    await legacyInit.close();
+
+    // Open a handoff and then settle it (which marks the settle frame with a legacy snapshotBarrier).
+    const asked = handOff();
+    await service.session(BOT_ID, { handoffs: true });
+    assert.equal(handoffs.answer(BOT_ID, HANDOFF_WAIT_ID, { outcome: "skipped" }), "answered");
+    await asked;
+    await service.session(BOT_ID, { handoffs: true });
+
+    const holderReplay = await openResumableStream(
+      service,
+      { handoffs: true, lastEventId: `${epoch}:${baseSeq}` },
+      "device_holder",
+    );
+    const legacyFallback = await openResumableStream(
+      service,
+      { handoffs: false, lastEventId: `${epoch}:${baseSeq}` },
+      "device_legacy",
+    );
+    try {
+      await holderReplay.until(() => holderReplay.frames.length === 2, "holder replays open+clear handoff");
+      await legacyFallback.until(() => legacyFallback.frames.length === 1, "legacy falls back to snapshot");
+
+      assert.deepEqual(holderReplay.frames.map((frame) => frame.type), ["handoff", "handoff"]);
+      assert.equal(holderReplay.frames[0]!.payload.handoff?.waitId, HANDOFF_WAIT_ID);
+      assert.equal(holderReplay.frames[1]!.payload.handoff, null);
+
+      assert.equal(legacyFallback.frames[0]!.type, "snapshot");
+      assert.equal(legacyFallback.frames[0]!.seq, baseSeq + 2);
+    } finally {
+      await holderReplay.close();
+      await legacyFallback.close();
+    }
+  } finally {
+    await service.close();
+  }
+});
+
+test("Last-Event-ID falls back cleanly to snapshot on wrong epoch, malformed cursor, future seq, unknown device, audience change, ring eviction, and history rewrite", async () => {
+  const history: RawEntry[] = [user(1, "Start")];
+  const driven = drivenConversation(history);
+  const fake = fakeRuntime({ kind: "running", submissionId: "sub_1" });
+  const service = new AidenRemoteBotSessionService({
+    bots: botService(),
+    runtime: async () => ({ ...fake.runtime, conversation: async () => driven.conversation as never }),
+    notifyBotsChanged: () => {},
+    projectorIdleMs: 60_000,
+  });
+
+  const expectSnapshot = async (
+    label: string,
+    options: Parameters<AidenRemoteBotSessionService["openEvents"]>[4],
+    deviceId = DEVICE_ID,
+  ) => {
+    const stream = await openResumableStream(service, options, deviceId);
+    try {
+      await stream.until(() => stream.frames.length >= 1, label);
+      assert.equal(stream.frames[0]!.type, "snapshot", `${label}: expected snapshot fallback`);
+      return stream.frames[0]!;
+    } finally {
+      await stream.close();
+    }
+  };
+
+  try {
+    // Initial snapshot establishes device_1 with { cards: false }.
+    const initSnap = await expectSnapshot("initial", { cards: false }, DEVICE_ID);
+    const epoch = initSnap.epoch;
+    await driven.emit(history, "Token 1"); // seq 1
+
+    // 1. Wrong epoch -> snapshot
+    await expectSnapshot("wrong epoch", { cards: false, lastEventId: "epoch_wrong:1" });
+
+    // 2. Malformed headers -> snapshot (never throws)
+    for (const malformed of [
+      "",
+      "no-colon",
+      ":0",
+      `${epoch}:`,
+      `${epoch}:-1`,
+      `${epoch}:1.5`,
+      `${epoch}:1e2`,
+      `${epoch}:abc`,
+      `${epoch}:1:2`,
+      `${epoch}: 1`,
+      `${epoch}:9007199254740992`,
+    ]) {
+      await expectSnapshot(`malformed(${malformed})`, { cards: false, lastEventId: malformed });
+    }
+
+    // 3. clientSeq > projector.seq -> snapshot
+    await expectSnapshot("future seq", { cards: false, lastEventId: `${epoch}:99` });
+
+    // 4. First-ever openEvents for a brand-new deviceId with valid cursor -> snapshot
+    await expectSnapshot("unseen device", { cards: false, lastEventId: `${epoch}:1` }, "device_never_seen");
+
+    // 5. Changed device audience -> snapshot, then subsequent reconnect with new audience resumes!
+    await expectSnapshot("audience changed", { cards: true, lastEventId: `${epoch}:1` }, DEVICE_ID);
+    const afterAudienceChange = await openResumableStream(
+      service,
+      { cards: true, lastEventId: `${epoch}:1` },
+      DEVICE_ID,
+    );
+    try {
+      await afterAudienceChange.until(() => afterAudienceChange.frames.length === 1, "head resume after audience updated");
+      assert.equal(afterAudienceChange.frames[0]!.type, "state");
+      assert.equal(afterAudienceChange.frames[0]!.seq, 1);
+    } finally {
+      await afterAudienceChange.close();
+    }
+
+    // 6. Frame-count ring eviction (> BOT_SESSION_REPLAY_MAX_FRAMES = 128)
+    // Currently at seq 1. Emit BOT_SESSION_REPLAY_MAX_FRAMES + 1 (129) more frames -> seq 2..130.
+    // Ring keeps 128 entries: seq 3..130 (seq 2 is evicted, floor = 3).
+    for (let step = 2; step <= BOT_SESSION_REPLAY_MAX_FRAMES + 2; step += 1) {
+      await driven.emit(history, `Token ${step}`);
+    }
+    const evictedSeq = 1; // needs seq 2, which was evicted
+    const boundarySeq = 2; // needs seq 3..130, all 128 retained!
+    await expectSnapshot("frame-evicted cursor", { cards: true, lastEventId: `${epoch}:${evictedSeq}` }, DEVICE_ID);
+
+    const exactRingReplay = await openResumableStream(
+      service,
+      { cards: true, lastEventId: `${epoch}:${boundarySeq}` },
+      DEVICE_ID,
+    );
+    try {
+      await exactRingReplay.until(
+        () => exactRingReplay.frames.length === BOT_SESSION_REPLAY_MAX_FRAMES,
+        "full 128-frame replay",
+      );
+      assert.equal(exactRingReplay.frames.some((frame) => frame.type === "snapshot"), false);
+      assert.equal(exactRingReplay.frames[0]!.seq, boundarySeq + 1);
+      assert.equal(exactRingReplay.frames[exactRingReplay.frames.length - 1]!.seq, BOT_SESSION_REPLAY_MAX_FRAMES + 2);
+    } finally {
+      await exactRingReplay.close();
+    }
+
+    // 7. Byte-budget ring eviction (> BOT_SESSION_REPLAY_MAX_BYTES = 512 KiB)
+    const beforeLargeSeq = BOT_SESSION_REPLAY_MAX_FRAMES + 2;
+    const chunkText = "x".repeat(95_000); // ~95 KiB each (within 100k text bound); 7 frames = ~665 KiB > 512 KiB
+    for (let i = 1; i <= 7; i += 1) {
+      await driven.emit(history, `${i}:${chunkText}`);
+    }
+    assert.ok(7 * Buffer.byteLength(chunkText, "utf8") > BOT_SESSION_REPLAY_MAX_BYTES);
+    // Oldest large frame (beforeLargeSeq + 1) was evicted by byte budget -> snapshot fallback.
+    await expectSnapshot("byte-evicted cursor", { cards: true, lastEventId: `${epoch}:${beforeLargeSeq}` }, DEVICE_ID);
+    // Newest retained large frame boundary (latest - 1) still replays cleanly.
+    const latestAfterBytes = beforeLargeSeq + 7;
+    const byteBoundaryReplay = await openResumableStream(
+      service,
+      { cards: true, lastEventId: `${epoch}:${latestAfterBytes - 1}` },
+      DEVICE_ID,
+    );
+    try {
+      await byteBoundaryReplay.until(() => byteBoundaryReplay.frames.length === 1, "byte-retained tail replay");
+      assert.equal(byteBoundaryReplay.frames[0]!.type, "partial");
+      assert.equal(byteBoundaryReplay.frames[0]!.seq, latestAfterBytes);
+    } finally {
+      await byteBoundaryReplay.close();
+    }
+
+    // 8. History rewrite clears ring journal and advances journalFloor past the rewrite seq.
+    const beforeRewriteSeq = latestAfterBytes;
+    const rewrittenHistory: RawEntry[] = [
+      { id: 10, kind: "pi.reset", head: 11 } as unknown as RawEntry,
+      user(11, "After reset"),
+    ];
+    await driven.emit(rewrittenHistory); // triggers rewrite snapshot at seq = beforeRewriteSeq + 1
+    const rewriteSeq = beforeRewriteSeq + 1;
+    await driven.emit(rewrittenHistory, "Post-rewrite partial"); // seq = rewriteSeq + 1
+
+    // Cursor from BEFORE the rewrite MUST fall back to snapshot (cannot replay across rewrite).
+    await expectSnapshot("pre-rewrite cursor", { cards: true, lastEventId: `${epoch}:${beforeRewriteSeq}` }, DEVICE_ID);
+
+    // Cursor from AT the rewrite snapshot replays only the post-rewrite frame.
+    const postRewriteReplay = await openResumableStream(
+      service,
+      { cards: true, lastEventId: `${epoch}:${rewriteSeq}` },
+      DEVICE_ID,
+    );
+    try {
+      await postRewriteReplay.until(() => postRewriteReplay.frames.length === 1, "post-rewrite replay");
+      assert.equal(postRewriteReplay.frames[0]!.type, "partial");
+      assert.equal(postRewriteReplay.frames[0]!.seq, rewriteSeq + 1);
+      assert.equal(postRewriteReplay.frames[0]!.payload.text, "Post-rewrite partial");
+    } finally {
+      await postRewriteReplay.close();
+    }
+  } finally {
     await service.close();
   }
 });

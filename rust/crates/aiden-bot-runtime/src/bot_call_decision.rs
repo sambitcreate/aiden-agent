@@ -156,9 +156,9 @@ fn attendance(facts: &BotCallFacts<'_>) -> GateAttendance {
     let turns: Vec<_> = facts.request_ids.iter().map(|id| bot_turn_of_request(id.as_deref())).collect();
     if facts.peer_ingress || turns.iter().any(|turn| turn.peer) {
         GateAttendance::Peer
-    } else if !turns.is_empty() && turns.iter().all(|turn| turn.routine && !turn.telegram) {
+    } else if !turns.is_empty() && turns.iter().all(|turn| turn.routine && !turn.retired_ingress) {
         GateAttendance::Routine
-    } else if facts.unattended || turns.iter().any(|turn| turn.routine || turn.telegram) {
+    } else if facts.unattended || turns.iter().any(|turn| turn.routine || turn.retired_ingress || turn.chat_bridge) {
         GateAttendance::Unattended
     } else if turns.iter().any(|turn| turn.bot_message) {
         GateAttendance::BotMessage

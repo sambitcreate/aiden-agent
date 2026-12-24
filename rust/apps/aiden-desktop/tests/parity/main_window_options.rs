@@ -186,3 +186,23 @@ fn the_main_window_keeps_a_long_chats_rows_warm() {
         .headless_runtime((1280.0, 800.0), rune::Env::default());
     assert_eq!(window.virtual_row_cold_budget(), (4 << 20, 2_048));
 }
+
+#[test]
+fn linux_tiling_wm_system_chrome_auto_hides_menu_bar_and_enables_window_menu_button() {
+    use aiden_desktop::core::window_options::main_window_options_with_env;
+    use aiden_shared::window_chrome::window_menu_from_argv;
+
+    let hyprland = EnvSnapshot::from_pairs([("HYPRLAND_INSTANCE_SIGNATURE", "sig")]);
+    let options = main_window_options_with_env(Platform::Linux, true, Some(WindowChrome::System), false, &hyprland);
+    assert!(options.auto_hide_menu_bar);
+    assert_eq!(window_menu_from_argv(&options.additional_arguments), Some(true));
+
+    let gnome = EnvSnapshot::from_pairs([("XDG_CURRENT_DESKTOP", "GNOME")]);
+    let gnome_sys = main_window_options_with_env(Platform::Linux, false, Some(WindowChrome::System), false, &gnome);
+    assert!(!gnome_sys.auto_hide_menu_bar);
+    assert_eq!(window_menu_from_argv(&gnome_sys.additional_arguments), Some(false));
+
+    let gnome_aiden = main_window_options_with_env(Platform::Linux, false, Some(WindowChrome::Aiden), false, &gnome);
+    assert!(!gnome_aiden.auto_hide_menu_bar);
+    assert_eq!(window_menu_from_argv(&gnome_aiden.additional_arguments), Some(true));
+}

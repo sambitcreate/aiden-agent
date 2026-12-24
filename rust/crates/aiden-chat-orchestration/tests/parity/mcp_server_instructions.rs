@@ -11,6 +11,7 @@ use aiden_chat_orchestration::prompt::sections::{
 use aiden_json::{Value, json};
 use aiden_mcp::identity::{McpToolNamingServer, mcp_agent_tool_names, mcp_server_tool_prefix};
 use aiden_pi_ai::{MessageContent, SystemMessage, UserMessage};
+use aiden_shared::redaction::{clear_secret_group, replace_secret_group};
 
 #[derive(Clone)]
 struct FixtureServer {
@@ -420,4 +421,32 @@ fn a_turn_without_mcp_servers_appends_nothing() {
     let mut refresher = McpServersSectionRefresher::new(Box::new(String::new), Box::new(|| 0.0));
     let context = vec![head()];
     assert_eq!(refresher.apply(context.clone()), context);
+}
+
+// rust-only: main's "MCP server instructions redact static and registered opaque secrets while preserving JSON framing and tags"
+#[test]
+fn mcp_server_instructions_redact_static_and_registered_opaque_secrets_while_preserving_json_framing_and_tags() {
+    let opaque = "opaque-mcp-guidance-secret-4242";
+    replace_secret_group("test:mcp-instructions-redaction", [opaque]);
+    let static_key = "sk-proj-abcdefghijklmnopqrstuvwxyz1234";
+    let raw = format!(
+        "Call API with Bearer {static_key} or {opaque}.\nEndpoint: https://svc:pass99@api.example.com?token=qsec"
+    );
+    let snapshot = snapshot_mcp_server_instructions("crm", "CRM", &["search".to_owned()], Some(&raw)).unwrap();
+    for secret in [static_key, opaque, "pass99", "qsec"] {
+        assert!(!snapshot.instructions.contains(secret), "{secret} in {}", snapshot.instructions);
+    }
+    assert!(snapshot.instructions.contains("[REDACTED]"));
+
+    // Even direct un-snapshotted instructions passed to the section are redacted.
+    let crm = FixtureServer { instructions: Some(raw), ..server("crm", "CRM") };
+    let tools = server_tools(&crm, &["search"], std::slice::from_ref(&crm));
+    let section = render_mcp_servers_section(&tools, &options(declared(&["crm__search"]), false));
+    assert_eq!(section.matches("<mcp_servers>").count(), 1);
+    assert_eq!(section.matches("</mcp_servers>").count(), 1);
+    assert!(!section.contains(opaque) && !section.contains(static_key), "{section}");
+    let records = records(&section);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].0, "crm");
+    clear_secret_group("test:mcp-instructions-redaction");
 }

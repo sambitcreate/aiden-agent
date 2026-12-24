@@ -7,9 +7,7 @@ use aiden_e2e::{AppHarness, Options};
 use crate::environment_devices_support::{FakeDeviceBackend, TestPortsGuard, click_in_view, fill_in_view};
 
 fn open_simulator_settings(app: &mut AppHarness) {
-    app.click_button("Settings");
-    app.wait_until("the Settings navigation", |a| a.role("navigation", "Settings").is_some());
-    app.click_role("button", "Simulator");
+    crate::open_settings_section(app, aiden_settings_core::SettingsSection::Simulator);
     app.wait_until("the SSH hosts heading", |a| a.role("heading", "SSH hosts").is_some());
 }
 

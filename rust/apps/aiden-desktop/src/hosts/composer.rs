@@ -650,6 +650,83 @@ impl ComposerHost for App {
     fn toggle_voice_input(&mut self, _tx: &mut rune::Tx) {
         crate::dictation::toggle_composer(self);
     }
+    fn extra_banner_slots(&self, p: &Pal, t: &Type) -> Vec<aiden_ui::components::banner_stack::BannerSlot> {
+        use aiden_ui::components::banner_stack::{BannerGroup, BannerSlot};
+        let mut slots = Vec::new();
+        if let Some(notice) = crate::workspace_folder::missing_folder_notice(self) {
+            slots.push(BannerSlot::custom("missing-workspace-folder", BannerGroup::Environment, notice));
+        }
+        if let Some(pill) = crate::subagents_ui::subagent_composer_pill_slot(self) {
+            slots.push(BannerSlot::custom("subagent-pill", BannerGroup::Status, pill).keep_during_exclusive_prompt());
+        }
+        if let Some(goal_footer) = crate::turns::goals::goal_footer_view(self) {
+            slots.push(
+                BannerSlot::custom("chat-goal-bar", BannerGroup::Status, goal_footer).keep_during_exclusive_prompt(),
+            );
+        }
+        if let Some(chat_id) = self.open_chat_id()
+            && let Some(btw_view) = self.turns.btw.view_for(chat_id)
+        {
+            let card = aiden_feature_composer::btw_card::<App>(btw_view, self.turns.btw.draft_for(chat_id), p, t);
+            slots.push(BannerSlot::custom("btw-card", BannerGroup::Status, card).keep_during_exclusive_prompt());
+        }
+        if let Some(status) = crate::worktree_send::first_send_status(self) {
+            slots.push(BannerSlot::custom("worktree-send-status", BannerGroup::Status, status));
+        }
+        if let Some(chat_id) = self.open_chat_id() {
+            if let Some(req) = self.design_pane.mode_consent_store.waiting_for(Some(chat_id)) {
+                use aiden_feature_design_mode::app_chrome::mode_consent::{
+                    DesignModeConsentChoice, design_mode_consent_card_view,
+                };
+                let answering = self.design_pane.mode_consent_store.answering(&req.request_id);
+                let on_answer: aiden_feature_design_mode::app_chrome::mode_consent::ModeConsentAnswerHandler<App> =
+                    std::rc::Rc::new(|app: &mut App, req_id: &str, choice: DesignModeConsentChoice, _tx: &mut Tx| {
+                        if !app.design_pane.mode_consent_store.begin_answer(
+                            req_id,
+                            choice,
+                            &mut app.design_pane.mode_store,
+                        ) {
+                            return;
+                        }
+                        let enter = choice == DesignModeConsentChoice::Enter;
+                        if enter && let Some(chat_id) = app.open_chat_id().map(str::to_owned) {
+                            app.design_layout.note_entry(
+                                &chat_id,
+                                aiden_feature_design_mode::app_chrome::design_mode::DesignModeSource::Card,
+                            );
+                        }
+                        let on_enter = app.make_design_mode_consent_enter_fn();
+                        app.design_pane
+                            .ipc()
+                            .borrow()
+                            .answer_mode_consent_async(req_id, enter, move |cid| on_enter(&cid));
+                    });
+                let card = design_mode_consent_card_view::<App>(req, answering, on_answer, p, t);
+                slots.push(BannerSlot::custom("design-mode-consent", BannerGroup::Status, card));
+            }
+            if !self.design_pane.app_consent_store.waiting_for(Some(chat_id)).is_empty() {
+                use aiden_feature_design_mode::app_chrome::app_consent::design_app_consent_cards_view;
+                use aiden_feature_design_mode::app_chrome::types::DesignAppConsentAnswer;
+                let on_answer: aiden_feature_design_mode::app_chrome::app_consent::AppConsentAnswerHandler<App> =
+                    std::rc::Rc::new(|app: &mut App, req_id: &str, choice: DesignAppConsentAnswer, _tx: &mut Tx| {
+                        if !app.design_pane.app_consent_store.begin_answer(req_id, choice) {
+                            return;
+                        }
+                        let allow = choice == DesignAppConsentAnswer::Allow;
+                        let accepted = app.design_pane.ipc().borrow().answer_app_consent(req_id, allow);
+                        app.design_pane.app_consent_store.finish_answer(req_id, Ok(accepted));
+                    });
+                let cards =
+                    design_app_consent_cards_view::<App>(&self.design_pane.app_consent_store, chat_id, on_answer, p, t);
+                slots.push(BannerSlot::custom("design-app-consents", BannerGroup::Status, cards));
+            }
+        }
+        // NOTE Gate-sub-f: chat-pane `chatSubagentEscalations` (helper questions above the box).
+        if let Some(cards) = crate::subagents_ui::main_chat_escalation_cards(self) {
+            slots.push(BannerSlot::custom("subagent-escalations", BannerGroup::Status, cards));
+        }
+        slots
+    }
     fn slot(&self, slot: ComposerSlot, p: &Pal, t: &Type) -> Option<El> {
         // NOTE O-peers3: a remote chat picks its host's model and effort (`RemoteModelPicker`).
         if let Some(remote) = crate::remote_chat::composer_slot(self, slot, p, t) {
@@ -1108,11 +1185,14 @@ fn queue_draft(app: &mut App, draft: SubmittedDraft) -> Result<(), String> {
     // NOTE O-browser5a: a queued message keeps its grabbed browser elements.
     let grabbed_elements = (!draft.grabbed_elements.is_empty())
         .then(|| draft.grabbed_elements.iter().map(|e| e.to_aiden_value()).collect());
-    let options =
-        app.turns.next_input_source.take().map(|input_source| aiden_composer_core::queue::QueuedMessageOptions {
+    let alone = draft.attachments.is_empty() && draft.grabbed_elements.is_empty() && draft.skill.is_none();
+    let restored_source = app.take_restored_input_source(&chat_id, &draft.text, alone);
+    let options = app.turns.next_input_source.take().or(restored_source).map(|input_source| {
+        aiden_composer_core::queue::QueuedMessageOptions {
             input_source: Some(input_source),
             ..aiden_composer_core::queue::QueuedMessageOptions::default()
-        });
+        }
+    });
     let row = QueuedChatMessage {
         attachments: draft.attachments,
         grabbed_elements,
@@ -1129,7 +1209,7 @@ fn queue_error_message(error: QueueError) -> String {
 /// The approval fields of a workspace record, from the local `config.json` store.
 impl App {
     fn workspace_record(&self, id: &str) -> Option<aiden_json::Object> {
-        let config = self.services.stores.local.load().ok()?;
+        let config = self.services.stores.local.load_shared().ok()?;
         config
             .get("workspaces")
             .and_then(Value::as_array)?

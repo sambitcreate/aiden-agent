@@ -197,6 +197,7 @@ impl EnvironmentTab {
             TopBarToolTab::Files => Self::Files,
             TopBarToolTab::Review => Self::Review,
             TopBarToolTab::Browser => Self::Browser,
+            TopBarToolTab::Devices => Self::Devices,
             TopBarToolTab::Context => Self::Context,
             TopBarToolTab::Subagents => Self::Subagents,
         }
@@ -204,10 +205,11 @@ impl EnvironmentTab {
 
     pub const fn to_top_bar(self) -> Option<TopBarToolTab> {
         match self {
-            Self::NewTab | Self::Terminal | Self::Artifacts | Self::Devices => None,
+            Self::NewTab | Self::Terminal | Self::Artifacts => None,
             Self::Files => Some(TopBarToolTab::Files),
             Self::Review => Some(TopBarToolTab::Review),
             Self::Browser => Some(TopBarToolTab::Browser),
+            Self::Devices => Some(TopBarToolTab::Devices),
             Self::Context => Some(TopBarToolTab::Context),
             Self::Subagents => Some(TopBarToolTab::Subagents),
         }
@@ -950,7 +952,8 @@ impl App {
         let owner = draft_owner.or_else(|| chat.as_deref().map(|chat| self.environment_owner_of(chat)));
         let side =
             self.terminal.placement == aiden_feature_terminal::TerminalPlacement::Side && self.terminal.is_open();
-        let mut saved = ui_state::load(self);
+        let before = ui_state::load(self);
+        let mut saved = before.clone();
         self.environment_ui.save_navigation(&mut saved);
         let restored = restore_environment_chat_navigation(&mut SavedUi(&mut saved), owner.as_deref(), side);
         let ui = &mut self.environment_ui;
@@ -965,7 +968,7 @@ impl App {
         ui.saved_navigation = None;
         ui.workbench.dismiss_menu();
         ui.save_navigation(&mut saved);
-        ui_state::replace(self, saved);
+        ui_state::replace_if_changed(self, &before, saved);
     }
 
     fn environment_owner_of(&self, chat_id: &str) -> String {
@@ -1013,7 +1016,7 @@ impl App {
         self.services
             .stores
             .local
-            .load()
+            .load_shared()
             .ok()
             .and_then(|doc| {
                 doc.get("workspaces")?
@@ -1062,35 +1065,36 @@ impl App {
                     let str_of = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
                     let num = |v: &Value, k: &str| v.get(k).and_then(Value::as_f64).unwrap_or(0.0) as usize;
                     let bool_of = |v: &Value, k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
+                    let arr = |k: &str| branches.get(k).and_then(Value::as_array);
+                    let list_of = |k| {
+                        arr(k)
+                            .map_or_else(Vec::new, |l| l.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                    };
+                    let is_repo = bool_of(&info, "isRepo");
+                    let github_url = if is_repo && bool_of(&info, "hasRemote") {
+                        previous.github_url.clone().filter(|_| previous.folder.as_deref() == Some(folder)).or_else(
+                            || {
+                                run_git(Path::new(folder), &["remote", "get-url", "origin"])
+                                    .and_then(|u| github_url_from_remote(&u))
+                            },
+                        )
+                    } else {
+                        None
+                    };
                     WorkspaceGitProbe {
                         folder: Some(folder.to_owned()),
-                        is_repo: bool_of(&info, "isRepo"),
+                        is_repo,
                         branch: str_of(&info, "branch"),
                         detached: bool_of(&info, "detached"),
                         unborn: bool_of(&info, "unborn"),
-                        github_url: previous
-                            .github_url
-                            .clone()
-                            .filter(|_| previous.folder.as_deref() == Some(folder))
-                            .or_else(|| {
-                                run_git(Path::new(folder), &["remote", "get-url", "origin"])
-                                    .and_then(|url| github_url_from_remote(&url))
-                            }),
-                        branches: branches
-                            .get("branches")
-                            .and_then(Value::as_array)
-                            .map(|list| list.iter().filter_map(Value::as_str).map(str::to_owned).collect())
-                            .unwrap_or_default(),
+                        github_url,
+                        branches: list_of("branches"),
                         changed_files: num(&info, "uncommitted"),
                         ahead: num(&info, "ahead"),
                         behind: num(&info, "behind"),
                         upstream: str_of(&info, "upstream"),
                         default_branch: str_of(&branches, "defaultBranch").or_else(|| str_of(&info, "defaultBranch")),
-                        remote_branches: branches
-                            .get("remoteBranches")
-                            .and_then(Value::as_array)
-                            .map(|list| list.iter().filter_map(Value::as_str).map(str::to_owned).collect())
-                            .unwrap_or_default(),
+                        remote_branches: list_of("remoteBranches"),
                         additions: 0,
                         deletions: 0,
                     }
@@ -1233,6 +1237,7 @@ impl App {
             git_busy: self.environment_ui.git_busy,
             git_dimmed: self.environment_ui.git_busy,
             subagents_enabled: self.subagents_enabled(),
+            devices_enabled: self.devices.devices_enabled(),
         })
     }
 
@@ -1351,11 +1356,13 @@ impl App {
         opener: Option<String>,
         tx: &mut Tx,
     ) {
-        if self.environment_ui.git_busy {
+        let env_tab = EnvironmentTab::from_top_bar(tab);
+        if self.environment_ui.git_busy
+            || (env_tab == EnvironmentTab::Devices && !environment_tab_available(self, env_tab))
+        {
             return;
         }
         self.refresh_workspace_git_probe();
-        let env_tab = EnvironmentTab::from_top_bar(tab);
         self.bump_browser_nav_intent();
         if env_tab != EnvironmentTab::Browser {
             self.browser_hide_native_pages();
@@ -1383,7 +1390,9 @@ impl App {
         }
         self.shell.docked_right_panel = self.environment_ui.is_docked(self.environment_container_width());
         self.persist_environment_state();
-        if env_tab != EnvironmentTab::Browser {
+        if env_tab == EnvironmentTab::Devices {
+            tx.focus(selected_strip_key(self), true);
+        } else if env_tab != EnvironmentTab::Browser {
             tx.focus(env_tab.tab_key(), true);
         }
     }
@@ -1393,40 +1402,28 @@ impl App {
         if self.environment_ui.git_busy {
             return;
         }
-        if tab == EnvironmentTab::Devices && !environment_tab_available(self, tab) {
-            return;
-        }
         if tab == EnvironmentTab::Terminal {
             self.open_environment_terminal_tab(tx);
             crate::terminal::reveal_in_side_panel(self, tx);
             return;
         }
-        if matches!(tab, EnvironmentTab::Artifacts | EnvironmentTab::Devices) {
-            self.bump_browser_nav_intent();
-            self.browser_hide_native_pages();
-            self.environment_ui.tools_open = true;
-            self.environment_ui.select_tab(tab);
-            self.environment_ui.front_surface = FrontSurface::Tools;
-            self.shell.docked_right_panel = self.environment_ui.is_docked(self.environment_container_width());
-            self.persist_environment_state();
-            tx.focus(selected_strip_key(self), true);
-            return;
+        if let Some(top_bar_tab) = tab.to_top_bar() {
+            return self.show_environment_tools(top_bar_tab, None, None, tx);
         }
-        match tab.to_top_bar() {
-            Some(top_bar_tab) => self.show_environment_tools(top_bar_tab, None, None, tx),
-            None => {
-                self.bump_browser_nav_intent();
-                self.browser_hide_native_pages();
-                self.browser.launcher_url = TextEdit::new("");
-                self.browser.launcher_error = None;
-                self.environment_ui.tools_open = true;
-                self.environment_ui.select_tab(EnvironmentTab::NewTab);
-                self.environment_ui.front_surface = FrontSurface::Tools;
-                self.shell.docked_right_panel = self.environment_ui.is_docked(self.environment_container_width());
-                self.persist_environment_state();
-                tx.focus(EnvironmentTab::NewTab.tab_key(), true);
-            }
+        self.bump_browser_nav_intent();
+        self.browser_hide_native_pages();
+        let is_artifacts = tab == EnvironmentTab::Artifacts;
+        if !is_artifacts {
+            self.browser.launcher_url = TextEdit::new("");
+            self.browser.launcher_error = None;
         }
+        self.environment_ui.tools_open = true;
+        self.environment_ui.select_tab(if is_artifacts { tab } else { EnvironmentTab::NewTab });
+        self.environment_ui.front_surface = FrontSurface::Tools;
+        self.shell.docked_right_panel = self.environment_ui.is_docked(self.environment_container_width());
+        self.persist_environment_state();
+        let key = if is_artifacts { selected_strip_key(self) } else { EnvironmentTab::NewTab.tab_key().to_owned() };
+        tx.focus(key, true);
     }
 
     /// Opens and selects the Environment panel's Terminal tab (used when docking terminal to side).
@@ -3072,11 +3069,22 @@ impl App {
         })
     }
 
-    /// Opens the Workspace settings dialog for `workspace_id` if it has its own settings.
     pub fn open_workspace_settings_for(&mut self, workspace_id: &str, opener: Option<&str>) {
-        let Some(ws) = self.workspaces.iter().find(|w| w.id == workspace_id).cloned() else {
-            return;
-        };
+        self.open_workspace_settings_for_tab(
+            workspace_id,
+            aiden_feature_settings::workspace_settings::WorkspaceSettingsTab::General,
+            opener,
+        );
+    }
+
+    pub fn open_workspace_settings_for_tab(
+        &mut self,
+        workspace_id: &str,
+        tab: aiden_feature_settings::workspace_settings::WorkspaceSettingsTab,
+        opener: Option<&str>,
+    ) {
+        self.settings_ui.workspace_return = None;
+        let Some(ws) = self.workspaces.iter().find(|w| w.id == workspace_id).cloned() else { return };
         if !aiden_feature_settings::workspace_settings::workspace_has_own_settings(
             ws.folder_path.as_deref(),
             ws.no_workspace,
@@ -3087,11 +3095,30 @@ impl App {
         self.environment_ui.workspace_settings_workspace_id = Some(ws.id);
         self.environment_ui.workspace_settings_access_open = false;
         self.environment_ui.workspace_settings_approvals_open = false;
-        self.environment_ui
-            .workspace_settings_ui
-            .reset_for(&ws.name, aiden_feature_settings::workspace_settings::WorkspaceSettingsTab::General);
+        self.environment_ui.workspace_settings_ui.reset_for(&ws.name, tab);
         self.environment_ui.workspace_settings_dialog = DialogState::new();
         self.environment_ui.workspace_settings_dialog.open(&mut self.shell.layers, opener);
+    }
+
+    fn open_settings_from_workspace(
+        &mut self,
+        section: aiden_settings_core::SettingsSection,
+        tab: aiden_feature_settings::workspace_settings::WorkspaceSettingsTab,
+    ) {
+        let return_ctx = self.workspace_settings_target_id().map(|workspace_id| {
+            let workspace_name =
+                self.workspaces.iter().find(|w| w.id == workspace_id).map(|w| w.name.clone()).unwrap_or_default();
+            aiden_feature_settings::workspace_settings::WorkspaceSettingsReturnContext {
+                workspace_id,
+                workspace_name,
+                tab,
+            }
+        });
+        self.close_workspace_settings();
+        self.settings_ui.mcp.unmount();
+        self.settings_ui.section = section;
+        self.settings_ui.workspace_return = return_ctx;
+        App::navigate(self, aiden_shell_core::route::Route::Settings { section: Some(section.id().to_owned()) });
     }
 
     /// Closes the Workspace settings dialog.
@@ -3122,6 +3149,19 @@ impl App {
                 None
             }
         }
+    }
+    fn workspace_str_list(&self, key: &str) -> Vec<String> {
+        let Some(ws_id) = self.workspace_settings_target_id() else {
+            return Vec::new();
+        };
+        self.services
+            .stores
+            .get_workspace(&ws_id)
+            .ok()
+            .flatten()
+            .and_then(|v| v.get(key).and_then(Value::as_array).cloned())
+            .map(|arr| arr.into_iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default()
     }
 }
 
@@ -3186,9 +3226,8 @@ impl aiden_feature_settings::workspace_settings::WorkspaceMemoryHost for App {
         drop(aiden_feature_settings::SettingsHost::set_workspace_memory_enabled(self, &ws_id, enabled));
     }
     fn open_memory_settings(&mut self, _tx: &mut Tx) {
-        self.close_workspace_settings();
-        self.settings_ui.section = aiden_settings_core::SettingsSection::Memory;
-        App::navigate(self, aiden_shell_core::route::Route::Settings { section: Some("memory".to_owned()) });
+        use aiden_feature_settings::workspace_settings::WorkspaceSettingsTab;
+        self.open_settings_from_workspace(aiden_settings_core::SettingsSection::Memory, WorkspaceSettingsTab::General);
     }
 }
 
@@ -3200,9 +3239,7 @@ impl aiden_feature_settings::workspace_settings::WorkspaceSettingsHost for App {
         &mut self.environment_ui.workspace_settings_ui
     }
     fn ws_name(&self) -> String {
-        let Some(ws_id) = self.workspace_settings_target_id() else {
-            return String::new();
-        };
+        let Some(ws_id) = self.workspace_settings_target_id() else { return String::new() };
         self.workspaces.iter().find(|w| w.id == ws_id).map(|w| w.name.clone()).unwrap_or_default()
     }
     fn ws_folder_path(&self) -> Option<String> {
@@ -3213,17 +3250,14 @@ impl aiden_feature_settings::workspace_settings::WorkspaceSettingsHost for App {
         self.env.platform == aiden_core::Platform::MacOs
     }
     fn ws_permission(&self) -> String {
-        let Some(ws_id) = self.workspace_settings_target_id() else {
-            return "ask".to_owned();
-        };
+        let Some(ws_id) = self.workspace_settings_target_id() else { return "ask".to_owned() };
         self.workspace_permission_for(&ws_id)
     }
     fn ws_set_name(&mut self, name: String) {
         let trimmed = name.trim().to_owned();
-        if trimmed.is_empty() {
-            return;
+        if !trimmed.is_empty() {
+            self.save_workspace_field("name", Some(Value::from(trimmed.as_str())), "Couldn't rename this workspace.");
         }
-        self.save_workspace_field("name", Some(Value::from(trimmed.as_str())), "Couldn't rename this workspace.");
     }
     fn ws_open_folder(&mut self) {
         if let Some(folder) = self.ws_folder_path()
@@ -3233,9 +3267,7 @@ impl aiden_feature_settings::workspace_settings::WorkspaceSettingsHost for App {
         }
     }
     fn ws_set_permission(&mut self, permission: &str) {
-        let Some(ws_id) = self.workspace_settings_target_id() else {
-            return;
-        };
+        let Some(ws_id) = self.workspace_settings_target_id() else { return };
         self.set_workspace_permission(&ws_id, permission);
         if let Some(skills) = &self.services.skills {
             skills.invalidate(Some(&ws_id));
@@ -3246,34 +3278,20 @@ impl aiden_feature_settings::workspace_settings::WorkspaceSettingsHost for App {
         aiden_skills::skills_enabled_from_settings(doc.as_ref())
     }
     fn ws_skill_choices(&self) -> Vec<aiden_feature_settings::workspace_settings::WorkspaceSkillChoice> {
-        let Some(ws_id) = self.workspace_settings_target_id() else {
-            return Vec::new();
-        };
-        let Some(skills) = &self.services.skills else {
-            return Vec::new();
-        };
-        let Some(snapshot) = skills.snapshot(&ws_id) else {
-            return Vec::new();
-        };
+        use aiden_feature_settings::workspace_settings::{WorkspaceSkillChoice, WorkspaceSkillSource};
+        let Some(ws_id) = self.workspace_settings_target_id() else { return Vec::new() };
+        let Some(snapshot) = self.services.skills.as_ref().and_then(|s| s.snapshot(&ws_id)) else { return Vec::new() };
         aiden_skills::workspace_skill_choices(&snapshot)
             .into_iter()
-            .map(|c| aiden_feature_settings::workspace_settings::WorkspaceSkillChoice {
+            .map(|c| WorkspaceSkillChoice {
                 key: c.key,
                 name: c.name,
                 description: c.description,
                 source: match c.source {
-                    aiden_skills::SkillSource::Configured => {
-                        aiden_feature_settings::workspace_settings::WorkspaceSkillSource::Configured
-                    }
-                    aiden_skills::SkillSource::Workspace => {
-                        aiden_feature_settings::workspace_settings::WorkspaceSkillSource::Workspace
-                    }
-                    aiden_skills::SkillSource::Global => {
-                        aiden_feature_settings::workspace_settings::WorkspaceSkillSource::Global
-                    }
-                    aiden_skills::SkillSource::Builtin => {
-                        aiden_feature_settings::workspace_settings::WorkspaceSkillSource::Builtin
-                    }
+                    aiden_skills::SkillSource::Configured => WorkspaceSkillSource::Configured,
+                    aiden_skills::SkillSource::Workspace => WorkspaceSkillSource::Workspace,
+                    aiden_skills::SkillSource::Global => WorkspaceSkillSource::Global,
+                    aiden_skills::SkillSource::Builtin => WorkspaceSkillSource::Builtin,
                 },
                 available: c.available,
                 unavailable_reason: c.unavailable_reason,
@@ -3283,17 +3301,7 @@ impl aiden_feature_settings::workspace_settings::WorkspaceSettingsHost for App {
             .collect()
     }
     fn ws_disabled_skills(&self) -> Vec<String> {
-        let Some(ws_id) = self.workspace_settings_target_id() else {
-            return Vec::new();
-        };
-        self.services
-            .stores
-            .get_workspace(&ws_id)
-            .ok()
-            .flatten()
-            .and_then(|v| v.get("disabledSkills").and_then(Value::as_array).cloned())
-            .map(|arr| arr.into_iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
-            .unwrap_or_default()
+        self.workspace_str_list("disabledSkills")
     }
     fn ws_set_disabled_skills(&mut self, disabled: Vec<String>) {
         let list = (!disabled.is_empty()).then(|| Value::Array(disabled.into_iter().map(Value::from).collect()));
@@ -3330,31 +3338,19 @@ impl aiden_feature_settings::workspace_settings::WorkspaceSettingsHost for App {
             .collect()
     }
     fn ws_disabled_mcp_server_ids(&self) -> Vec<String> {
-        let Some(ws_id) = self.workspace_settings_target_id() else {
-            return Vec::new();
-        };
-        self.services
-            .stores
-            .get_workspace(&ws_id)
-            .ok()
-            .flatten()
-            .and_then(|v| v.get("disabledMcpServerIds").and_then(Value::as_array).cloned())
-            .map(|arr| arr.into_iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
-            .unwrap_or_default()
+        self.workspace_str_list("disabledMcpServerIds")
     }
     fn ws_set_disabled_mcp_server_ids(&mut self, disabled: Vec<String>) {
         let list = (!disabled.is_empty()).then(|| Value::Array(disabled.into_iter().map(Value::from).collect()));
         self.save_workspace_field("disabledMcpServerIds", list, "Couldn't save this connector choice.");
     }
     fn ws_open_skills_settings(&mut self, _tx: &mut Tx) {
-        self.close_workspace_settings();
-        self.settings_ui.section = aiden_settings_core::SettingsSection::Skills;
-        App::navigate(self, aiden_shell_core::route::Route::Settings { section: Some("skills".to_owned()) });
+        use aiden_feature_settings::workspace_settings::WorkspaceSettingsTab;
+        self.open_settings_from_workspace(aiden_settings_core::SettingsSection::Skills, WorkspaceSettingsTab::Skills);
     }
     fn ws_open_connectors_settings(&mut self, _tx: &mut Tx) {
-        self.close_workspace_settings();
-        self.settings_ui.section = aiden_settings_core::SettingsSection::Mcp;
-        App::navigate(self, aiden_shell_core::route::Route::Settings { section: Some("mcp".to_owned()) });
+        use aiden_feature_settings::workspace_settings::WorkspaceSettingsTab;
+        self.open_settings_from_workspace(aiden_settings_core::SettingsSection::Mcp, WorkspaceSettingsTab::Connectors);
     }
 }
 

@@ -131,8 +131,7 @@ fn pair(app: &mut AppHarness) -> (u32, String) {
 }
 
 fn open_scheduled_settings(app: &mut AppHarness) {
-    app.click_button("Settings");
-    app.click_button("Scheduled tasks");
+    crate::open_settings_section(app, aiden_settings_core::SettingsSection::ScheduledTasks);
     app.wait_until("the keep-awake switch", |app| app.role("switch", KEEP_AWAKE).is_some());
 }
 

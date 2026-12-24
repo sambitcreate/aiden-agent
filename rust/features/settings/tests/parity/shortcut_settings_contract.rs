@@ -41,7 +41,7 @@ fn unmounting_the_settings_page_asks_main_to_release_recorder_suspension() {
     h.settle();
     assert_eq!(h.state().shortcut_recording_calls, vec![true]);
 
-    assert!(h.click(&nav_key(SettingsPageId::Appearance)));
+    assert!(h.click(&nav_key(SettingsPageId::Approvals)));
     h.settle();
     assert_eq!(h.state().ui.shortcut_editor.recording, None);
     assert_eq!(h.state().shortcut_recording_calls.last(), Some(&false));

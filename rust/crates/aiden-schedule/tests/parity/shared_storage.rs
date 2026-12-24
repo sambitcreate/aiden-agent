@@ -1,0 +1,387 @@
+//! `schedules.json` and `schedule-runs-v1.sqlite` as shared with the Electron app: what either app
+//! wrote is read, and what this app does not know or cannot read is kept.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use aiden_schedule::run_ledger::{RunLedger, SCHEDULE_RUNS_DB_FILE, StoredRun, read_run_chat_ids, scheduled_chat_ids};
+use aiden_schedule::store::ScheduleStore;
+use aiden_schedule::task_file::TASK_NEEDS_NEWER_APP;
+use aiden_schedule::types::{ScheduledTaskInput, ScheduledTaskMode};
+use serde_json::{Value, json};
+
+const NOW: i64 = 1_800_000_000_000;
+
+fn open(dir: &Path) -> ScheduleStore {
+    ScheduleStore::open_with_now(dir, Arc::new(|| NOW))
+}
+
+fn ledger(dir: &Path) -> RunLedger {
+    RunLedger::at(dir, Arc::new(|| NOW))
+}
+
+fn stored(run: Value) -> StoredRun {
+    let text = run.to_string();
+    let aiden_json::Value::Object(record) = aiden_json::parse(&text).unwrap() else { panic!("not a run") };
+    StoredRun { run: serde_json::from_value(run).unwrap(), record }
+}
+
+fn run(task: &str, id: &str, at: i64) -> StoredRun {
+    stored(json!({
+        "id": id, "taskId": task, "startedAt": at, "finishedAt": at + 100, "result": "success",
+        "output": format!("output-{id}"),
+    }))
+}
+
+fn ids(ledger: &RunLedger, task: &str) -> Vec<String> {
+    ledger.list(task, usize::MAX).unwrap().into_iter().map(|stored| stored.run.id).collect()
+}
+
+fn task(id: &str, extra: Value) -> Value {
+    let mut task = json!({
+        "id": id, "name": id, "enabled": true, "mode": "llm", "cron": "0 9 * * *", "timezone": "UTC",
+        "prompt": "Report", "notify": true, "permission": "read-only", "createdAt": 1, "updatedAt": 1,
+    });
+    task.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    task
+}
+
+fn read_json(path: PathBuf) -> Value {
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+fn stored_task(dir: &Path, id: &str) -> Value {
+    let disk = read_json(dir.join("schedules.json"));
+    disk["tasks"].as_array().unwrap().iter().find(|task| task["id"] == id).cloned().unwrap()
+}
+
+fn files_starting(dir: &Path, prefix: &str) -> Vec<String> {
+    let names = std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    names.filter(|name| name.starts_with(prefix)).collect()
+}
+
+fn daily(name: &str) -> ScheduledTaskInput {
+    ScheduledTaskInput {
+        name: name.to_owned(),
+        mode: Some(ScheduledTaskMode::Llm),
+        cron: "0 9 * * *".to_owned(),
+        timezone: Some("UTC".to_owned()),
+        prompt: Some("Report".to_owned()),
+        ..Default::default()
+    }
+}
+
+fn renamed(id: &str, name: &str, prompt: &str) -> ScheduledTaskInput {
+    ScheduledTaskInput { id: Some(id.to_owned()), prompt: Some(prompt.to_owned()), ..daily(name) }
+}
+
+#[tokio::test]
+async fn an_unreadable_task_file_is_never_overwritten() {
+    for bytes in ["{ cut off", r#"{"tasks":[]}"#, "null"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("schedules.json");
+        std::fs::write(&path, bytes).unwrap();
+        let store = open(dir.path());
+        assert!(store.storage_problem().await.is_some(), "{bytes}");
+        assert!(store.save(&daily("New")).await.is_err(), "{bytes}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), bytes);
+    }
+}
+
+#[tokio::test]
+async fn the_electron_envelope_is_read_and_fields_this_app_does_not_know_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let from_newer = task("task-1", json!({ "modelAuthoredPrompt": true, "later": { "nested": [1, 2] } }));
+    let unreadable = json!({ "id": 7, "what": "is this" });
+    let document = json!({ "version": 1, "tasks": [from_newer, unreadable] });
+    std::fs::write(dir.path().join("schedules.json"), document.to_string()).unwrap();
+
+    let store = open(dir.path());
+    assert_eq!(store.list().await.len(), 1);
+    store.save(&renamed("task-1", "Renamed", "Report")).await.unwrap();
+
+    let disk = read_json(dir.path().join("schedules.json"));
+    assert_eq!(disk["version"], 1);
+    assert_eq!(disk["tasks"][1], unreadable);
+    let saved = stored_task(dir.path(), "task-1");
+    assert_eq!(saved["name"], "Renamed");
+    assert_eq!(saved["modelAuthoredPrompt"], true);
+    assert_eq!(saved["later"], json!({ "nested": [1, 2] }));
+}
+
+#[tokio::test]
+async fn a_bare_array_becomes_the_envelope_with_a_backup_on_the_first_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("schedules.json");
+    std::fs::write(&path, json!([task("task-1", json!({ "later": 1 }))]).to_string()).unwrap();
+    let store = open(dir.path());
+    assert_eq!(store.list().await.len(), 1);
+    assert!(read_json(path).is_array(), "reading does not rewrite the file");
+
+    store.set_enabled("task-1", false).await.unwrap();
+    let saved = stored_task(dir.path(), "task-1");
+    assert_eq!((&saved["enabled"], &saved["later"]), (&json!(false), &json!(1)));
+    let backup = read_json(dir.path().join("schedules.json.last-good"));
+    assert_eq!(backup, read_json(dir.path().join("schedules.json")));
+}
+
+#[tokio::test]
+async fn a_file_from_a_newer_schema_stays_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("schedules.json");
+    let newer = r#"{"version":2,"tasks":{"shape":"unknown"}}"#;
+    std::fs::write(&path, newer).unwrap();
+    open(dir.path()).save(&daily("Mine")).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), newer);
+    let names: Vec<String> = open(dir.path()).list().await.into_iter().map(|task| task.name).collect();
+    assert_eq!(names, ["Mine"]);
+}
+
+#[tokio::test]
+async fn a_task_only_a_newer_app_can_run_stays_off_here_and_unchanged_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = [
+        json!({ "precheck": { "code": "return null;" } }),
+        json!({ "precheck": { "script": "check.sh" } }),
+        json!({ "trigger": { "kind": "future_event", "server": "s" } }),
+        json!({
+            "cron": "",
+            "trigger": { "kind": "mcp_event", "serverId": "github", "event": "notifications/resources/updated" }
+        }),
+        json!({
+            "cron": "",
+            "trigger": {
+                "kind": "watch",
+                "source": { "type": "codemode", "code": "return null;" },
+                "everyMinutes": 15
+            }
+        }),
+        json!({ "trigger": { "kind": "watch", "source": { "type": "future_watch" }, "everyMinutes": 15 } }),
+    ];
+    let tasks: Vec<Value> =
+        options.iter().enumerate().map(|(index, option)| task(&format!("task-{index}"), option.clone())).collect();
+    std::fs::write(dir.path().join("schedules.json"), json!({ "version": 1, "tasks": tasks }).to_string()).unwrap();
+
+    let store = open(dir.path());
+    for (index, original) in tasks.iter().enumerate() {
+        let id = format!("task-{index}");
+        let listed = store.get(&id).await.unwrap();
+        assert!(!listed.enabled, "{id}");
+        assert_eq!(listed.last_error.as_deref(), Some(TASK_NEEDS_NEWER_APP), "{id}");
+        assert_eq!(store.set_enabled(&id, true).await.unwrap_err(), TASK_NEEDS_NEWER_APP);
+        assert!(store.save(&renamed(&id, "Changed", "Report")).await.is_err(), "{id}");
+        // Another task's write must not store "off" for it.
+        store.save(&daily(&format!("Other {index}"))).await.unwrap();
+        assert_eq!(&stored_task(dir.path(), &id), original);
+    }
+    assert!(store.remove("task-0").await.unwrap());
+}
+
+#[tokio::test]
+async fn supported_electron_v073_schedule_options_load_enabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = [json!({ "cron": "", "runAt": NOW + 60_000 }), json!({ "expiresAt": NOW + 60_000 })];
+    let tasks: Vec<Value> =
+        options.iter().enumerate().map(|(index, option)| task(&format!("task-{index}"), option.clone())).collect();
+    std::fs::write(dir.path().join("schedules.json"), json!({ "version": 1, "tasks": tasks }).to_string()).unwrap();
+
+    let store = open(dir.path());
+    for index in 0..tasks.len() {
+        let id = format!("task-{index}");
+        let listed = store.get(&id).await.unwrap();
+        assert!(listed.enabled, "{id} should load enabled, got last_error={:?}", listed.last_error);
+        assert_eq!(listed.last_error, None, "{id}");
+    }
+}
+
+#[tokio::test]
+async fn read_actions_approved_for_a_prompt_go_when_the_prompt_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let approved = json!({
+        "botId": "bot-1",
+        "routineSchedule": { "kind": "daily", "time": "09:00" },
+        "approvedReadActions": ["GMAIL_LIST_MESSAGES"],
+    });
+    let document = json!({ "version": 1, "tasks": [task("task-1", approved)] });
+    std::fs::write(dir.path().join("schedules.json"), document.to_string()).unwrap();
+    let store = open(dir.path());
+    let bot_edit = |name: &str, prompt: &str| ScheduledTaskInput {
+        bot_id: Some("bot-1".to_owned()),
+        routine_schedule: Some(aiden_schedule::types::BotRoutineSchedule::Daily { time: "09:00".to_owned() }),
+        ..renamed("task-1", name, prompt)
+    };
+    store.save(&bot_edit("Renamed", "Report")).await.unwrap();
+    assert_eq!(stored_task(dir.path(), "task-1")["approvedReadActions"], json!(["gmail_list_messages"]));
+    store.save(&bot_edit("Renamed", "Report on something else")).await.unwrap();
+    assert!(stored_task(dir.path(), "task-1").get("approvedReadActions").is_none());
+}
+
+#[tokio::test]
+async fn a_change_the_other_app_made_meanwhile_is_not_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let mine = store.save(&daily("Mine")).await.unwrap();
+    let mut disk = read_json(dir.path().join("schedules.json"));
+    disk["tasks"].as_array_mut().unwrap().push(task("theirs", json!({})));
+    std::fs::write(dir.path().join("schedules.json"), disk.to_string()).unwrap();
+    store.set_enabled(&mine.id, false).await.unwrap();
+    assert_eq!(stored_task(dir.path(), "theirs")["name"], "theirs");
+    assert_eq!(stored_task(dir.path(), &mine.id)["enabled"], false);
+}
+
+#[test]
+fn a_task_keeps_its_newest_runs_and_every_unsettled_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = ledger(dir.path());
+    let unsettled = HashSet::from(["run-0".to_owned()]);
+    ledger.record(&run("other", "run-other", 1), &unsettled).unwrap();
+    for index in 0..60 {
+        ledger.record(&run("task", &format!("run-{index}"), 1_000 + index), &unsettled).unwrap();
+    }
+    let kept = ids(&ledger, "task");
+    assert_eq!(kept.len(), 51);
+    assert_eq!((kept[0].as_str(), kept[49].as_str(), kept[50].as_str()), ("run-59", "run-10", "run-0"));
+    assert_eq!(ids(&ledger, "other"), ["run-other"]);
+}
+
+#[test]
+fn the_whole_history_is_bounded_without_dropping_an_unsettled_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = ledger(dir.path());
+    let unsettled = HashSet::from(["big-0".to_owned()]);
+    let output = "x".repeat(2 * 1024 * 1024);
+    for index in 0..10 {
+        let mut big = run(&format!("task-{index}"), &format!("big-{index}"), index);
+        big.record.insert("output", output.as_str().into());
+        ledger.record(&big, &unsettled).unwrap();
+    }
+    assert_eq!(ids(&ledger, "task-0"), ["big-0"], "the oldest, but unsettled");
+    assert!(ids(&ledger, "task-1").is_empty());
+    assert_eq!(ids(&ledger, "task-9"), ["big-9"]);
+}
+
+#[test]
+fn a_new_run_history_can_be_opened_from_several_places_at_once() {
+    for _ in 0..20 {
+        let dir = tempfile::tempdir().unwrap();
+        let start = std::sync::Barrier::new(6);
+        std::thread::scope(|scope| {
+            for _ in 0..6 {
+                scope.spawn(|| {
+                    start.wait();
+                    assert_eq!(ledger(dir.path()).list("task", 5).unwrap().len(), 0);
+                });
+            }
+        });
+        assert_eq!(files_starting(dir.path(), "schedule-runs-v1.sqlite.corrupt"), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn a_run_history_from_a_newer_app_is_refused_and_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(SCHEDULE_RUNS_DB_FILE);
+    let newer = rusqlite::Connection::open(&path).unwrap();
+    newer.execute_batch("CREATE TABLE later (x); PRAGMA user_version = 99;").unwrap();
+    drop(newer);
+    let before = std::fs::read(&path).unwrap();
+    let ledger = ledger(dir.path());
+    let error = ledger.record(&run("task", "run-1", 1), &HashSet::new()).unwrap_err();
+    assert!(error.to_string().contains("schema version 99"), "{error}");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn a_damaged_run_history_is_kept_aside_and_a_new_one_started() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(SCHEDULE_RUNS_DB_FILE), "not a database, but long enough to look at").unwrap();
+    let ledger = ledger(dir.path());
+    ledger.record(&run("task", "run-1", 1), &HashSet::new()).unwrap();
+    assert_eq!(ids(&ledger, "task"), ["run-1"]);
+    let kept = files_starting(dir.path(), "schedule-runs-v1.sqlite.corrupt-");
+    assert_eq!(kept.len(), 1);
+    assert!(std::fs::read_to_string(dir.path().join(&kept[0])).unwrap().starts_with("not a database"));
+}
+
+#[test]
+fn the_old_json_history_is_imported_once_and_kept_aside() {
+    for enveloped in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("schedule-runs.json");
+        let runs = json!([
+            { "id": "a", "taskId": "task", "startedAt": 1, "finishedAt": 2, "result": "error", "output": "",
+              "failure": { "kind": "tool_error", "code": "tool_error" } },
+            { "nonsense": true },
+        ]);
+        let document = if enveloped { json!({ "version": 1, "runs": runs }) } else { runs };
+        std::fs::write(&legacy, document.to_string()).unwrap();
+
+        let first = ledger(dir.path());
+        let imported = first.get("task", "a").unwrap().unwrap();
+        assert!(imported.record.get("failure").is_some(), "fields this app does not read survive");
+        assert!(!legacy.exists());
+        assert_eq!(files_starting(dir.path(), "schedule-runs.json.migrated-v1-").len(), 1);
+        drop(first);
+
+        // A file that appears later (an older app ran again) is not imported a second time.
+        std::fs::write(&legacy, json!([run("task", "b", 5).run]).to_string()).unwrap();
+        assert_eq!(ids(&ledger(dir.path()), "task"), ["a"]);
+        assert!(legacy.exists());
+    }
+}
+
+#[test]
+fn an_unreadable_old_json_history_does_not_stop_new_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("schedule-runs.json"), "[{ cut off").unwrap();
+    let ledger = ledger(dir.path());
+    ledger.record(&run("task", "run-1", 1), &HashSet::new()).unwrap();
+    assert_eq!(ids(&ledger, "task"), ["run-1"]);
+    let kept = files_starting(dir.path(), "schedule-runs.json.corrupt-");
+    assert_eq!(std::fs::read_to_string(dir.path().join(&kept[0])).unwrap(), "[{ cut off");
+}
+
+#[tokio::test]
+async fn a_deleted_task_takes_its_runs_along_even_when_they_cannot_be_removed_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let task = store.save(&daily("Daily")).await.unwrap();
+    let mut recorded = run(&task.id, "run-1", NOW).run;
+    recorded.chat_id = Some("chat-1".to_owned());
+    store.record_run(recorded).await.unwrap();
+    let known = HashSet::from([task.id.clone()]);
+    assert_eq!(read_run_chat_ids(dir.path(), &known).unwrap(), HashSet::from(["chat-1".to_owned()]));
+    assert!(read_run_chat_ids(dir.path(), &HashSet::new()).unwrap().is_empty(), "a deleted task has no chats");
+
+    // Another connection holds the write lock, so the runs cannot go yet; the task still does.
+    let other = rusqlite::Connection::open(dir.path().join(SCHEDULE_RUNS_DB_FILE)).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(store.remove(&task.id).await.unwrap());
+    other.execute_batch("ROLLBACK").unwrap();
+    let next = store.save(&daily("Next")).await.unwrap();
+    store.remove(&next.id).await.unwrap();
+    assert!(store.runs(&task.id, 10).await.is_empty());
+}
+
+#[tokio::test]
+async fn chats_a_schedule_refers_to_come_from_every_store_and_an_unreadable_one_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, value: Value| std::fs::write(dir.path().join(name), value.to_string()).unwrap();
+    assert!(scheduled_chat_ids(dir.path()).unwrap().is_empty());
+    write("schedules.json", json!({ "version": 1, "tasks": [task("live", json!({ "chatId": "from-task" }))] }));
+    let mut recorded = run("live", "run-1", 1);
+    recorded.run.chat_id = Some("from-run".to_owned());
+    ledger(dir.path()).record(&recorded, &HashSet::new()).unwrap();
+    write(
+        "schedule-runs.json",
+        json!([{ "taskId": "live", "chatId": "from-old-run" }, { "taskId": "deleted", "chatId": "nobody" }]),
+    );
+    let expected = ["from-task", "from-run", "from-old-run"].map(str::to_owned);
+    assert_eq!(scheduled_chat_ids(dir.path()).unwrap(), HashSet::from(expected));
+
+    for unreadable in [json!({ "version": 2, "tasks": [] }), json!([1])] {
+        write("schedules.json", unreadable);
+        assert!(scheduled_chat_ids(dir.path()).is_err());
+    }
+}

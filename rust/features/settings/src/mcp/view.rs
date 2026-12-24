@@ -8,19 +8,18 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use aiden_mcp::catalog::{ConnectorCatalogEntry, McpPresetAuth, connector_catalog, get_connector_catalog_entry};
 use aiden_mcp::dependents::McpServerDependents;
-use aiden_mcp::exposure::{McpExposure, mcp_server_exposure};
 use aiden_mcp::handlers::McpPresetStateRecord;
 use aiden_mcp::preset_state::{
-    McpCardStatusColor, McpLiveStatusView, McpLiveTone, McpPresetStateView, mcp_connection_changed,
-    mcp_dependents_summary, mcp_live_status_view, mcp_preset_card_status, mcp_preset_credential_ready,
-    mcp_server_draft_for_editor, mcp_server_editor_kind,
+    McpCardStatus, McpCardStatusColor, McpLiveStatusView, McpPresetStateView, mcp_connection_changed,
+    mcp_dependents_summary, mcp_preset_credential_ready, mcp_server_draft_for_editor, mcp_server_editor_kind,
+    mcp_server_tile_status,
 };
 use aiden_mcp::server::{McpServer, McpTransport};
-use aiden_mcp::status_events::{McpLiveState, McpLiveStatus, McpToolSummary};
+use aiden_mcp::status_events::McpLiveStatus;
 use aiden_theme::generated::{RADII, SETTINGS};
 use aiden_ui::FocusExt;
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::controls::{Choice, segmented, switch};
+use aiden_ui::components::controls::{ChoiceCard, radio_cards, switch};
 use aiden_ui::components::data::disclosure;
 use aiden_ui::components::field::{Density, Focus, ListSearch, SelectSize, input, select_trigger, textarea};
 use aiden_ui::components::overlay::{
@@ -32,14 +31,14 @@ use aiden_ui::components::text::{BadgeColor, badge};
 use aiden_ui::pal::Tone;
 use rune::{El, TextEdit, Tx, col, el, icon, row, text};
 
+use crate::mcp::detail;
 use crate::mcp::{
-    COMPOSIO_SERVICE_TOOL_NAME, McpAuthorizeResult, McpDisableState, McpEditorState, McpHostCall,
-    McpPendingLaunchApproval, McpProviderAuthHandlers, McpRemoveState, McpSaveOptions, McpSecretFieldDraft,
-    PresetSetupState, composio_service_requires_review, format_test_status_toast, is_composio_service_connection,
-    mcp_oauth_metadata_field, mcp_oauth_metadata_field_error, mcp_preset_icon, mcp_provider_auth_fields,
-    mcp_shareable_providers, new_secret_value, provider_connection,
+    McpAuthorizeResult, McpDisableState, McpEditorState, McpHostCall, McpPendingLaunchApproval,
+    McpProviderAuthHandlers, McpRemoveState, McpSaveOptions, McpSecretFieldDraft, PresetHostingMode, PresetSetupState,
+    format_test_status_toast, mcp_oauth_metadata_field, mcp_oauth_metadata_field_error, mcp_preset_icon,
+    mcp_provider_auth_fields, mcp_shareable_providers, new_secret_value, provider_connection,
 };
-use crate::widgets::{field, settings_group};
+use crate::widgets::field;
 use crate::{Look, SettingsHost};
 
 pub const MCP_PAGE_KEY: &str = "settings-mcp-page";
@@ -53,6 +52,10 @@ pub const MCP_DISABLE_DIALOG_KEY: &str = "mcp-disable-dialog";
 pub const MCP_EDITOR_CONNECTION_KEY: &str = "mcp-editor-transport";
 pub const MCP_HEADING_HINT_KEY: &str = "mcp-heading-hint";
 pub const MCP_DIRECTORY_HINT_KEY: &str = "mcp-directory-hint";
+pub const MCP_DIRECTORY_SHOW_ALL_KEY: &str = "mcp-directory-show-all";
+
+/// Catalog connectors listed before "Show all", when no search or category narrows the list.
+pub const DIRECTORY_SHOWN_FIRST: usize = 6;
 
 /// `STORED_SECRET_DESCRIPTION`: secret values typed into a custom connector never stay in
 /// config.json.
@@ -90,6 +93,11 @@ pub fn connector_card_key(id: &str) -> String {
     format!("connector-card-{id}")
 }
 
+/// DOM/Rune key for a saved connector's tile (`connector-tile-<id>`).
+pub fn connector_tile_key(id: &str) -> String {
+    format!("connector-tile-{id}")
+}
+
 fn live_to_view(status: &McpLiveStatus) -> McpLiveStatusView {
     McpLiveStatusView {
         state: status.state.map(|s| s.as_str().to_owned()),
@@ -110,21 +118,12 @@ fn preset_to_view(state: &McpPresetStateRecord) -> McpPresetStateView {
     }
 }
 
-fn badge_color(color: McpCardStatusColor) -> BadgeColor {
+pub(crate) fn badge_color(color: McpCardStatusColor) -> BadgeColor {
     match color {
         McpCardStatusColor::Green => BadgeColor::Green,
         McpCardStatusColor::Red => BadgeColor::Red,
         McpCardStatusColor::Warning => BadgeColor::Warning,
         McpCardStatusColor::Gray => BadgeColor::Gray,
-    }
-}
-
-fn dot_color(tone: McpLiveTone, p: &aiden_ui::Pal) -> rune::Color {
-    match tone {
-        McpLiveTone::Green => p.status(Tone::Green).ink,
-        McpLiveTone::Red => p.status(Tone::Red).ink,
-        McpLiveTone::Warning => p.status(Tone::Warning).ink,
-        McpLiveTone::Neutral => p.text3,
     }
 }
 
@@ -248,8 +247,40 @@ pub fn preset_setup_overlay<H: SettingsHost + 'static>(host: &H, look: &Look) ->
     Some(preset_setup_dialog(host, setup, look))
 }
 
-fn toggle_server(host: &mut dyn SettingsHost, server: McpServer, enabled: bool, confirmed: bool) {
-    if host.settings_ui().mcp.toggling.contains(&server.id) {
+pub(crate) fn open_server_editor(
+    host: &mut dyn SettingsHost,
+    server: &McpServer,
+    catalog_ready: bool,
+    presets: &[McpPresetStateRecord],
+    tx: &mut Tx,
+) {
+    let preset_pairs: Vec<(String, String)> =
+        presets.iter().map(|ps| (ps.server_id.clone(), ps.preset.id.clone())).collect();
+    let kind = mcp_server_editor_kind(server, catalog_ready, &preset_pairs);
+    if kind == "loading" {
+        host.toast("Connector details are still loading.", None);
+        return;
+    }
+    if kind == "preset"
+        && let Some(ps) = presets.iter().find(|ps| ps.server_id == server.id)
+    {
+        open_preset_setup(host, ps.clone(), Some(server.clone()), tx);
+        return;
+    }
+    let draft = mcp_server_draft_for_editor(server, kind);
+    open_custom_editor(host, draft, false, tx);
+}
+
+pub(crate) fn open_remove_dialog(host: &mut dyn SettingsHost, server: McpServer) {
+    let ui = host.settings_ui_mut();
+    let mut dialog_state = aiden_ui::components::overlay::DialogState::default();
+    dialog_state.open(&mut ui.layers, None);
+    ui.mcp.removing = Some(McpRemoveState { server, dialog: dialog_state, busy: false, error: None });
+}
+
+pub(crate) fn toggle_server(host: &mut dyn SettingsHost, server: McpServer, enabled: bool, confirmed: bool) {
+    if host.settings_ui().mcp.toggling.contains(&server.id) || host.settings_ui().mcp.saving_access.contains(&server.id)
+    {
         return;
     }
     if !enabled && !confirmed {
@@ -265,7 +296,11 @@ fn toggle_server(host: &mut dyn SettingsHost, server: McpServer, enabled: bool, 
         }
     }
     host.settings_ui_mut().mcp.toggling.insert(server.id.clone());
-    let mut next = server.clone();
+    let mut next = host
+        .mcp_servers()
+        .ok()
+        .and_then(|list| list.into_iter().find(|s| s.id == server.id))
+        .unwrap_or_else(|| server.clone());
     next.enabled = enabled;
     match host.mcp_save(&next, McpSaveOptions::default()) {
         McpHostCall::Ready(Ok(_)) => {
@@ -281,11 +316,62 @@ fn toggle_server(host: &mut dyn SettingsHost, server: McpServer, enabled: bool, 
     }
 }
 
-fn save_exposure(host: &mut dyn SettingsHost, server: McpServer) {
-    if let McpHostCall::Ready(Err(err)) = host.mcp_save(&server, McpSaveOptions::default()) {
-        let label = if server.name.is_empty() { "this connector" } else { &server.name };
-        host.toast_error(&format!("Couldn’t change model access for {label}: {err}"), None);
+/// Saves a model-access or tool visibility patch onto the latest stored server, holding the
+/// per-connector lock across page navigation (`saveAccess`).
+pub(crate) fn save_access(
+    host: &mut dyn SettingsHost,
+    server_id: &str,
+    fallback: &McpServer,
+    patch: impl FnOnce(&mut McpServer),
+) {
+    if host.settings_ui().mcp.saving_access.contains(server_id) || host.settings_ui().mcp.toggling.contains(server_id) {
+        return;
     }
+    let mut latest = host
+        .mcp_servers()
+        .ok()
+        .and_then(|list| list.into_iter().find(|s| s.id == server_id))
+        .unwrap_or_else(|| fallback.clone());
+    patch(&mut latest);
+    host.settings_ui_mut().mcp.saving_access.insert(server_id.to_owned());
+    match host.mcp_save(&latest, McpSaveOptions::default()) {
+        McpHostCall::Ready(Ok(_)) => {
+            host.settings_ui_mut().mcp.saving_access.remove(server_id);
+        }
+        McpHostCall::Ready(Err(err)) => {
+            host.settings_ui_mut().mcp.saving_access.remove(server_id);
+            let label = if latest.name.is_empty() { "this connector" } else { &latest.name };
+            host.toast_error(&format!("Couldn’t change model access for {label}: {err}"), None);
+        }
+        McpHostCall::Pending => {}
+    }
+}
+
+fn tile_status_for(
+    server: &McpServer,
+    live: &BTreeMap<String, McpLiveStatus>,
+    live_loaded: bool,
+    presets: &[McpPresetStateRecord],
+    catalog_ready: bool,
+    approvals: &BTreeMap<String, McpPendingLaunchApproval>,
+) -> Option<McpCardStatus> {
+    let preset_state = if catalog_ready {
+        server
+            .preset_id
+            .as_deref()
+            .and_then(|pid| presets.iter().find(|st| st.server_id == server.id && st.preset.id == pid))
+            .map(preset_to_view)
+    } else {
+        None
+    };
+    let live_view = live.get(&server.id).map(live_to_view);
+    mcp_server_tile_status(
+        server,
+        live_view.as_ref(),
+        live_loaded,
+        preset_state.as_ref(),
+        approvals.contains_key(&server.id),
+    )
 }
 
 /// Settings → Connectors page (`McpSettings`).
@@ -302,6 +388,27 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let live_loaded = true;
     let approvals: BTreeMap<String, McpPendingLaunchApproval> =
         host.mcp_launch_approvals().into_iter().map(|a| (a.server_id.clone(), a)).collect();
+
+    let stale_detail_id = ui
+        .detail_id
+        .as_deref()
+        .filter(|id| servers_res.is_ok() && !list.iter().any(|s| s.id == *id))
+        .map(str::to_owned);
+    if let Some(detail_id) = ui.detail_id.as_deref()
+        && let Some(server) = list.iter().find(|s| s.id == detail_id)
+    {
+        let status = tile_status_for(server, &live, live_loaded, &presets, catalog_ready, &approvals);
+        return col().key(MCP_PAGE_KEY).w_full().min_w(0.0).child(detail::connector_detail(
+            host,
+            server,
+            status.as_ref(),
+            live.get(&server.id),
+            approvals.get(&server.id),
+            catalog_ready,
+            &presets,
+            look,
+        ));
+    }
 
     // Header actions: Add custom connector + More connector actions overflow menu.
     let overflow_open = ui.overflow_open;
@@ -376,6 +483,13 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
 
     let heading = page_heading_with_hint(host, actions, look);
     let mut root = col().key(MCP_PAGE_KEY).w_full().min_w(0.0).gap(24.0).child(heading);
+    if let Some(stale) = stale_detail_id {
+        root = root.on_mount(move |h: &mut H, _tx: &mut Tx| {
+            if h.settings_ui().mcp.detail_id.as_deref() == Some(stale.as_str()) {
+                h.settings_ui_mut().mcp.close_detail();
+            }
+        });
+    }
 
     // Load errors callouts.
     if let Err(err) = &servers_res {
@@ -385,37 +499,56 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         root = root.child(load_error_callout::<H>("connector details", err, "presets", look));
     }
 
-    // Configured servers ("Your connectors · N").
+    // Saved connectors ("Yours" tile grid).
+    let content_w = crate::host::content_width(host);
     if !list.is_empty() {
-        let mut rows: Vec<El> = Vec::with_capacity(list.len());
+        let tile_cols = if content_w <= 420.0 {
+            2
+        } else if content_w <= 640.0 {
+            3
+        } else {
+            4
+        };
+        let mut tiles = el().key("mcp-yours-tiles").w_full().min_w(0.0).equal_columns(tile_cols).gap(12.0);
         for server in &list {
-            rows.push(configured_server_row(
-                host,
-                server,
-                live.get(&server.id),
-                approvals.get(&server.id),
-                catalog_ready,
-                &presets,
-                look,
-            ));
+            let status = tile_status_for(server, &live, live_loaded, &presets, catalog_ready, &approvals);
+            tiles = tiles.child(detail::connector_tile::<H>(server, status.as_ref(), look));
         }
-        root = root.child(settings_group(
-            "mcp-configured-group",
-            &format!("Your connectors · {}", list.len()),
-            None,
-            rows,
-            look,
-        ));
+        root = root.child(
+            col()
+                .key("mcp-yours-section")
+                .role("region")
+                .label("Yours")
+                .w_full()
+                .min_w(0.0)
+                .gap(12.0)
+                .child(text("Yours").role("heading").level(2).label("Yours").font(t.large_strong).color(p.text).mx(4.0))
+                .child(tiles),
+        );
     }
 
-    // Directory section.
+    // Directory section ("Add more" / "Add a connector").
+    let owned_server = |entry_id: &str| -> Option<&McpServer> {
+        list.iter().find(|server| {
+            server.preset_id.as_deref() == Some(entry_id)
+                && (presets_res.is_err()
+                    || presets.iter().any(|st| st.preset.id == entry_id && st.server_id == server.id && st.configured))
+        })
+    };
     let offered: Vec<ConnectorCatalogEntry> = connector_catalog()
         .into_iter()
         .filter(|entry| entry.is_offered(host.mcp_mac_app_connectors_supported()))
         .collect();
     let categories = connector_categories(&offered);
     let active_cat = ui.active_category();
-    let results = filter_connector_catalog(&offered, &ui.search.text, active_cat);
+    let narrowed = !ui.search.text.trim().is_empty() || active_cat != "all";
+    let results: Vec<ConnectorSearchResult> = filter_connector_catalog(&offered, &ui.search.text, active_cat)
+        .into_iter()
+        .filter(|item| narrowed || owned_server(&item.entry.id).is_none())
+        .collect();
+    let shown_count =
+        if narrowed || ui.show_all_directory { results.len() } else { results.len().min(DIRECTORY_SHOWN_FIRST) };
+    let shown_results = &results[..shown_count];
 
     let mut category_bar = row()
         .key("mcp-category-bar")
@@ -443,32 +576,38 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         category_bar = category_bar.child(chip);
     }
 
-    let count_text = format!("{} connector{}", results.len(), if results.len() == 1 { "" } else { "s" });
-
     // `.settings-plugin-grid`: two columns, one at a settings content width of 720 or less.
-    let cols_per_row = if crate::host::content_width(host) <= 720.0 { 1 } else { 2 };
+    let cols_per_row = if content_w <= 720.0 { 1 } else { 2 };
     let mut grid = el().key("mcp-directory-grid").w_full().min_w(0.0).equal_columns(cols_per_row).gap(12.0);
-    for item in &results {
+    for item in shown_results {
         let preset_state = presets.iter().find(|s| s.preset.id == item.entry.id);
-        let live_for_card = preset_state.and_then(|s| live.get(&s.server_id));
+        let saved = owned_server(&item.entry.id);
         let existing = preset_state.and_then(|s| {
             list.iter().find(|srv| srv.id == s.server_id && srv.preset_id.as_deref() == Some(s.preset.id.as_str()))
         });
+        let alt_owned_id = item
+            .entry
+            .availability
+            .as_ref()
+            .and_then(|a| a.alternative_id.as_deref())
+            .and_then(owned_server)
+            .map(|s| s.id.clone());
         grid = grid.child(connector_card::<H>(
             item,
             if catalog_ready { preset_state } else { None },
             existing,
-            live_for_card,
-            live_loaded,
+            saved.map(|s| s.id.as_str()),
+            alt_owned_id.as_deref(),
             catalog_ready,
             look,
         ));
     }
 
+    let dir_heading = if list.is_empty() { "Add a connector" } else { "Add more" };
     let mut directory_title = row()
         .items_center()
         .gap(6.0)
-        .child(text("Directory").role("heading").level(2).label("Directory").font(t.large_strong).color(p.text))
+        .child(text(dir_heading).role("heading").level(2).label(dir_heading).font(t.large_strong).color(p.text))
         .child(
             info_hint_trigger(MCP_DIRECTORY_HINT_KEY, "the connector directory", ui.directory_hint_open, p).on_press(
                 |h: &mut H| {
@@ -488,14 +627,14 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         ));
     }
 
-    let directory = col()
+    let mut directory = col()
         .key("mcp-directory-section")
         .role("region")
-        .label("Directory")
+        .label(dir_heading)
         .w_full()
         .min_w(0.0)
         .gap(12.0)
-        .child(directory_title.mx(4.0).mb(12.0))
+        .child(directory_title.mx(4.0))
         .child(
             ListSearch {
                 key: MCP_SEARCH_KEY,
@@ -511,9 +650,31 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             }
             .build(p, t),
         )
-        .child(category_bar)
-        .child(text(count_text).font(t.small).color(p.text3))
-        .child(grid);
+        .child(category_bar);
+
+    if narrowed {
+        let count_text = format!("{} connector{}", results.len(), if results.len() == 1 { "" } else { "s" });
+        directory = directory.child(text(count_text).font(t.small).color(p.text3));
+    }
+    directory = directory.child(grid);
+
+    if !narrowed && results.len() > DIRECTORY_SHOWN_FIRST {
+        let toggle_label =
+            if ui.show_all_directory { "Show fewer".to_owned() } else { format!("Show all {}", results.len()) };
+        directory = directory.child(
+            row().w_full().justify_center().child(
+                Button::new(MCP_DIRECTORY_SHOW_ALL_KEY, toggle_label)
+                    .variant(Variant::Transparent)
+                    .size(Size::Small)
+                    .tint(p.text2)
+                    .on_press(|h: &mut H, _tx| {
+                        let mcp = &mut h.settings_ui_mut().mcp;
+                        mcp.show_all_directory = !mcp.show_all_directory;
+                    })
+                    .build(p, t),
+            ),
+        );
+    }
 
     root = root.child(directory);
     root
@@ -528,7 +689,7 @@ fn page_heading_with_hint<H: SettingsHost + 'static>(host: &H, actions: El, look
     let mut title_row = row()
         .items_center()
         .gap(6.0)
-        .child(text("Connectors").role("heading").level(1).label("Connectors").font(t.settings_h1).color(p.text))
+        .child(text("Connectors").role("heading").level(2).label("Connectors").font(t.settings_group).color(p.text))
         .child(info_hint_trigger(MCP_HEADING_HINT_KEY, "connectors", open, p).on_press(|h: &mut H| {
             let mcp = &mut h.settings_ui_mut().mcp;
             mcp.heading_hint_open = !mcp.heading_hint_open;
@@ -598,523 +759,12 @@ fn load_error_callout<H: SettingsHost + 'static>(label: &str, err: &str, kind: &
         )
 }
 
-fn configured_server_row<H: SettingsHost + 'static>(
-    host: &H,
-    server: &McpServer,
-    live: Option<&McpLiveStatus>,
-    approval: Option<&McpPendingLaunchApproval>,
-    catalog_ready: bool,
-    presets: &[McpPresetStateRecord],
-    look: &Look,
-) -> El {
-    let (p, t) = (&look.p, &look.t);
-    let ui = &host.settings_ui().mcp;
-    let display_name = if server.name.is_empty() { "Untitled connector" } else { &server.name };
-    let subtitle = if server.transport == McpTransport::Stdio {
-        let mut parts = Vec::new();
-        if let Some(cmd) = &server.command
-            && !cmd.is_empty()
-        {
-            parts.push(cmd.clone());
-        }
-        parts.extend(server.args.iter().cloned());
-        if parts.is_empty() { "No command".to_owned() } else { parts.join(" ") }
-    } else {
-        server.url.clone().filter(|u| !u.is_empty()).unwrap_or_else(|| "No URL".to_owned())
-    };
-
-    // Live indicator row.
-    let mut status_row = row()
-        .key(format!("mcp-status-{}", server.id))
-        .label(format!("{} status", if server.name.is_empty() { "Connector" } else { &server.name }))
-        .gap(8.0)
-        .items_center()
-        .flex_wrap();
-    let live_view_in = live.map(live_to_view);
-    if let Some(view) = mcp_live_status_view(live_view_in.as_ref(), server.enabled) {
-        status_row = status_row.child(
-            row()
-                .gap(6.0)
-                .items_center()
-                .child(el().w(8.0).h(8.0).radius(4.0).fill(dot_color(view.tone, p)))
-                .child(text(view.label).font(t.small).color(p.text2)),
-        );
-        if let Some(count) = live.and_then(|l| l.tool_count) {
-            status_row = status_row.child(badge(format!("Tools {count}"), BadgeColor::Gray, true, p, t));
-        }
-        if live.is_some_and(|l| l.resources) {
-            status_row = status_row.child(badge("Resources", BadgeColor::Gray, true, p, t));
-        }
-    }
-
-    let mut body = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(2.0)
-        .child(text(display_name).font(t.strong).color(p.text).truncate())
-        .child(text(subtitle).font(t.small).color(p.text3).truncate())
-        .child(status_row);
-
-    if server.enabled
-        && approval.is_none()
-        && let Some(l) = live
-        && l.state == Some(McpLiveState::Failed)
-        && let Some(err) = &l.error
-    {
-        body = body.child(text(err).font(t.small).color(p.status(Tone::Red).ink).wrap());
-    }
-
-    let below = if let Some(pending) = approval {
-        launch_approval_callout::<H>(server, pending, look)
-    } else {
-        exposure_controls(host, server, live.and_then(|l| l.tools_revision.as_deref()), look)
-    };
-
-    // Action controls on the right: Edit/Manage, Enable switch, Remove button.
-    let action_verb = if server.preset_id.is_some() { "Manage" } else { "Edit" };
-    let action_name =
-        format!("{action_verb} {}", if server.name.is_empty() { "untitled connector" } else { &server.name });
-    let server_for_edit = server.clone();
-    let presets_for_edit = presets.to_vec();
-    let edit_btn = Button::new(format!("mcp-edit-{}", server.id), action_verb)
-        .aria_label(&action_name)
-        .variant(Variant::Filled)
-        .size(Size::Small)
-        .disabled(server.preset_id.is_some() && !catalog_ready)
-        .on_press(move |h: &mut H, tx| {
-            let preset_pairs: Vec<(String, String)> =
-                presets_for_edit.iter().map(|ps| (ps.server_id.clone(), ps.preset.id.clone())).collect();
-            let kind = mcp_server_editor_kind(&server_for_edit, catalog_ready, &preset_pairs);
-            if kind == "loading" {
-                h.toast("Connector details are still loading.", None);
-                return;
-            }
-            if kind == "preset"
-                && let Some(ps) = presets_for_edit.iter().find(|ps| ps.server_id == server_for_edit.id)
-            {
-                open_preset_setup(h, ps.clone(), Some(server_for_edit.clone()), tx);
-                return;
-            }
-            let draft = mcp_server_draft_for_editor(&server_for_edit, kind);
-            open_custom_editor(h, draft, false, tx);
-        })
-        .build(p, t);
-
-    let toggling = ui.toggling.contains(&server.id);
-    let server_for_toggle = server.clone();
-    let next_enabled = !server.enabled;
-    let mut toggle_switch = switch(
-        &format!("mcp-toggle-{}", server.id),
-        &format!("Enable {}", if server.name.is_empty() { "connector" } else { &server.name }),
-        server.enabled,
-        move |h: &mut H| {
-            if !toggling {
-                toggle_server(h, server_for_toggle.clone(), next_enabled, false);
-            }
-        },
-        p,
-    );
-    if toggling {
-        toggle_switch = toggle_switch.disabled(true);
-    }
-
-    let server_for_remove = server.clone();
-    let remove_btn = Button::new(format!("mcp-remove-{}", server.id), "")
-        .aria_label(format!("Remove {}", if server.name.is_empty() { "untitled connector" } else { &server.name }))
-        .variant(Variant::Transparent)
-        .size(Size::Small)
-        .icon(&aiden_icons::lucide::TRASH_2)
-        .on_press(move |h: &mut H, _tx| {
-            let ui = h.settings_ui_mut();
-            let mut dialog_state = aiden_ui::components::overlay::DialogState::default();
-            dialog_state.open(&mut ui.layers, None);
-            ui.mcp.removing = Some(McpRemoveState {
-                server: server_for_remove.clone(),
-                dialog: dialog_state,
-                busy: false,
-                error: None,
-            });
-        })
-        .build(p, t);
-
-    let mut top_row =
-        row().key(format!("mcp-row-{}", server.id)).w_full().min_w(0.0).px(16.0).py(12.0).gap(12.0).items_start();
-    if let Some(pid) = &server.preset_id {
-        top_row = top_row.child(
-            el().w(32.0)
-                .h(32.0)
-                .radius(RADII.control)
-                .fill(p.control)
-                .items_center()
-                .justify_center()
-                .child(mcp_preset_icon(pid, &server.name, 16.0, look)),
-        );
-    }
-    // Top-aligned: the model-access controls below the name can expand.
-    top_row.child(body.child(below)).child(edit_btn).child(toggle_switch).child(remove_btn)
-}
-
-fn launch_approval_callout<H: SettingsHost + 'static>(
-    server: &McpServer,
-    approval: &McpPendingLaunchApproval,
-    look: &Look,
-) -> El {
-    let (p, t) = (&look.p, &look.t);
-    let label = if server.name.is_empty() { "this connector" } else { &server.name };
-    let mut cmd_lines = vec![approval.command.clone()];
-    cmd_lines.extend(approval.args.iter().cloned());
-    let cmd_text = cmd_lines.join("\n");
-
-    let mut card = col()
-        .key(format!("mcp-launch-approval-{}", server.id))
-        .role("group")
-        .label(format!("{label} needs approval"))
-        .w_full()
-        .mt(8.0)
-        .padding(12.0)
-        .gap(8.0)
-        .radius(RADII.card)
-        .fill(p.status(Tone::Warning).surface)
-        .child(text("Added outside Aiden — Approve to run").font(t.small_strong).color(p.status(Tone::Warning).ink))
-        .child(
-            text("This command was added or changed outside Aiden. Review opens the exact launch and saved environment values before you approve it.")
-                .font(t.small)
-                .color(p.text2)
-                .wrap(),
-        )
-        .child(
-            el().w_full()
-                .px(8.0)
-                .py(4.0)
-                .radius(RADII.control)
-                .fill(p.well)
-                .child(text(cmd_text).font(t.code).color(p.text).wrap()),
-        );
-
-    if !approval.env.is_empty() {
-        let env_text = approval
-            .env
-            .iter()
-            .map(|entry| {
-                let val = match (&entry.value, entry.unavailable) {
-                    (Some(v), _) => v.as_str(),
-                    (None, true) => "(not available — enter it again in Edit)",
-                    (None, false) => "(saved value, not shown)",
-                };
-                format!("{}={val}", entry.name)
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        card = card.child(
-            col().w_full().gap(4.0).child(text("Environment").font(t.small).color(p.text2)).child(
-                el().key(format!("mcp-launch-env-{}", server.id))
-                    .label(format!("{label} environment"))
-                    .w_full()
-                    .px(8.0)
-                    .py(4.0)
-                    .radius(RADII.control)
-                    .fill(p.well)
-                    .child(text(env_text).font(t.code).color(p.text).wrap()),
-            ),
-        );
-    }
-
-    let server_id = approval.server_id.clone();
-    let fingerprint = approval.fingerprint.clone();
-    let label_owned = label.to_owned();
-    card.child(
-        Button::new(format!("mcp-approve-launch-{}", server.id), "Review and approve")
-            .aria_label(format!("Review and approve {label} to run"))
-            .variant(Variant::Filled)
-            .size(Size::Small)
-            .on_press(move |h: &mut H, _tx| match h.mcp_approve_launch(&server_id, &fingerprint) {
-                Ok(_) => h.toast_success(&format!("{label_owned} can run now."), None),
-                Err(err) => h.toast_error(&format!("Couldn’t approve {label_owned}: {err}"), None),
-            })
-            .build(p, t),
-    )
-}
-
-fn exposure_controls<H: SettingsHost + 'static>(
-    host: &H,
-    server: &McpServer,
-    _tools_revision: Option<&str>,
-    look: &Look,
-) -> El {
-    let (p, t) = (&look.p, &look.t);
-    let ui = &host.settings_ui().mcp;
-    let label = if server.name.is_empty() { "MCP server" } else { &server.name };
-    let exposure = mcp_server_exposure(Some(server.exposure));
-    let composio = is_composio_service_connection(server);
-    let hidden_count = if composio {
-        usize::from(
-            composio_service_requires_review(&server.hidden_tools)
-                || server.hidden_tools.iter().any(|n| n == COMPOSIO_SERVICE_TOOL_NAME),
-        )
-    } else {
-        server.hidden_tools.len()
-    };
-
-    let options = [
-        Choice::new(McpExposure::Auto.as_str(), "On demand"),
-        Choice::new(McpExposure::Direct.as_str(), "Always visible"),
-        Choice::new(McpExposure::Hidden.as_str(), "Off for the model"),
-    ];
-    let server_for_save = server.clone();
-    let radios = segmented(
-        &format!("mcp-exposure-{}", server.id),
-        &format!("Model access for {label}"),
-        &options,
-        exposure.as_str(),
-        move |h: &mut H, value: &str| {
-            let Some(next_exposure) =
-                [McpExposure::Auto, McpExposure::Direct, McpExposure::Hidden].into_iter().find(|e| e.as_str() == value)
-            else {
-                return;
-            };
-            let mut next = server_for_save.clone();
-            next.exposure = next_exposure;
-            save_exposure(h, next);
-        },
-        p,
-        t,
-    );
-
-    let help = match exposure {
-        McpExposure::Auto => {
-            "The model looks these tools up when it needs them, so they don’t take up room in every message."
-        }
-        McpExposure::Direct => {
-            "Every message lists these tools to the model up front. Handy for tools you use constantly; uses more context."
-        }
-        McpExposure::Hidden => {
-            "Chats, Bots, schedules and the Assistant can’t use this server. You can still test it and sign in here."
-        }
-    };
-
-    let mut container = col()
-        .w_full()
-        .min_w(0.0)
-        .mt(8.0)
-        .gap(6.0)
-        .child(
-            row()
-                .min_w(0.0)
-                .gap(8.0)
-                .items_center()
-                .flex_wrap()
-                .child(text("Model access").font(t.small).color(p.text2))
-                .child(radios),
-        )
-        .child(text(help).font(t.small).color(p.text3).wrap());
-
-    if exposure != McpExposure::Hidden {
-        let open = ui.expanded_tools.contains(&server.id);
-        let title = if hidden_count > 0 { format!("Tools · {hidden_count} hidden") } else { "Tools".to_owned() };
-        let server_id = server.id.clone();
-        let body = if open { tool_switches(host, server, look) } else { el() };
-        container = container.child(disclosure(
-            &format!("mcp-tools-disclosure-{}", server.id),
-            &title,
-            open,
-            body,
-            move |h: &mut H| {
-                let set = &mut h.settings_ui_mut().mcp.expanded_tools;
-                if !set.remove(&server_id) {
-                    set.insert(server_id.clone());
-                }
-            },
-            p,
-            t,
-        ));
-    }
-
-    container
-}
-
-fn tool_switches<H: SettingsHost + 'static>(host: &H, server: &McpServer, look: &Look) -> El {
-    let (p, t) = (&look.p, &look.t);
-    let ui = &host.settings_ui().mcp;
-    let composio = is_composio_service_connection(server);
-    let inventory = host.mcp_tool_list(&server.id).or_else(|| ui.loaded_tools.get(&server.id).cloned());
-    let requires_review = composio && composio_service_requires_review(&server.hidden_tools);
-
-    if inventory.is_none() && !composio {
-        let server_for_load = server.clone();
-        let mut box_el = col()
-            .w_full()
-            .gap(6.0)
-            .child(text("Tools appear here once Aiden connects to this server.").font(t.small).color(p.text3).wrap())
-            .child(
-                Button::new(format!("mcp-load-tools-{}", server.id), "Load tools")
-                    .variant(Variant::Filled)
-                    .size(Size::Small)
-                    .on_press(move |h: &mut H, _tx| match h.mcp_test_draft(&server_for_load, None) {
-                        Ok(status) if status.connected => {
-                            let summaries =
-                                status.tools.into_iter().map(|name| McpToolSummary { name, title: None }).collect();
-                            h.settings_ui_mut().mcp.tool_load_error.remove(&server_for_load.id);
-                            h.settings_ui_mut().mcp.loaded_tools.insert(server_for_load.id.clone(), summaries);
-                        }
-                        Ok(status) => {
-                            let err = status.error.unwrap_or_else(|| "Couldn’t connect to this server.".to_owned());
-                            h.settings_ui_mut().mcp.tool_load_error.insert(server_for_load.id.clone(), err);
-                        }
-                        Err(err) => {
-                            h.settings_ui_mut().mcp.tool_load_error.insert(server_for_load.id.clone(), err);
-                        }
-                    })
-                    .build(p, t),
-            );
-        if let Some(err) = ui.tool_load_error.get(&server.id) {
-            box_el = box_el.child(el().role("alert").child(
-                text(format!("Couldn’t load tools: {err}")).font(t.small).color(p.status(Tone::Red).ink).wrap(),
-            ));
-        }
-        return box_el;
-    }
-
-    let rows: Vec<McpToolSummary> = if composio {
-        vec![McpToolSummary { name: COMPOSIO_SERVICE_TOOL_NAME.to_owned(), title: Some("Composio".to_owned()) }]
-    } else {
-        let mut combined = inventory.unwrap_or_default();
-        let seen: BTreeSet<String> = combined.iter().map(|t| t.name.clone()).collect();
-        for hidden_name in &server.hidden_tools {
-            if !seen.contains(hidden_name) {
-                combined.push(McpToolSummary { name: hidden_name.clone(), title: None });
-            }
-        }
-        combined
-    };
-
-    if rows.is_empty() {
-        return text("This server has no tools.").font(t.small).color(p.text3);
-    }
-
-    let mut outer = col().w_full().gap(6.0);
-    if composio {
-        let intro = if requires_review {
-            "Your previous individual tool choices keep Composio off. Allow Composio to use the apps and tools you enable there."
-        } else {
-            "Manage enabled apps and tools in Composio. Aiden uses one Composio tool under its usual action rules."
-        };
-        outer = outer.child(text(intro).font(t.small).color(p.text3).wrap());
-    }
-
-    let list_label = format!("{} tools", if server.name.is_empty() { "MCP server" } else { &server.name });
-    let mut list_el =
-        col().key(format!("mcp-tools-list-{}", server.id)).role("list").label(list_label).w_full().min_w(0.0);
-    for tool in &rows {
-        let shown = !requires_review && !server.hidden_tools.contains(&tool.name);
-        let title = tool.title.as_deref().unwrap_or(&tool.name);
-        let server_for_save = server.clone();
-        let tool_name = tool.name.clone();
-        let next_shown = !shown;
-        let sw = switch(
-            &format!("mcp-tool-switch-{}-{}", server.id, tool.name),
-            &format!("Let the model use {title}"),
-            shown,
-            move |h: &mut H| {
-                let mut next = server_for_save.clone();
-                next.hidden_tools = if composio {
-                    if next_shown { Vec::new() } else { vec![COMPOSIO_SERVICE_TOOL_NAME.to_owned()] }
-                } else if next_shown {
-                    next.hidden_tools.into_iter().filter(|n| n != &tool_name).collect()
-                } else {
-                    let mut list = next.hidden_tools;
-                    if !list.contains(&tool_name) {
-                        list.push(tool_name.clone());
-                    }
-                    list
-                };
-                save_exposure(h, next);
-            },
-            p,
-        );
-        let mut names = col().grow(1.0).min_w(0.0).child(text(title).font(t.small).color(p.text).truncate());
-        if !composio && tool.title.as_deref().is_some_and(|tt| tt != tool.name) {
-            names = names.child(text(&tool.name).font(t.small).color(p.text3).truncate());
-        }
-        list_el = list_el
-            .child(row().role("listitem").w_full().min_w(0.0).items_center().py(4.0).gap(12.0).child(names).child(sw));
-    }
-    outer = outer.child(list_el);
-
-    if composio {
-        let service_off = requires_review || server.hidden_tools.iter().any(|n| n == COMPOSIO_SERVICE_TOOL_NAME);
-        let busy = ui.composio_watch_busy || ui.composio_calendar_busy;
-        let mut watch_box = col()
-            .w_full()
-            .gap(6.0)
-            .child(
-                text("Check whether this connection exposes the information connected-app watches need. This only inspects setup metadata.")
-                    .font(t.small)
-                    .color(p.text3)
-                    .wrap(),
-            )
-            .child(
-                row().child(
-                    Button::new(
-                        "mcp-composio-watch-check",
-                        if ui.composio_watch_busy { "Checking watch support…" } else { "Check watch support" },
-                    )
-                    .variant(Variant::Filled)
-                    .size(Size::Small)
-                    .disabled(busy || service_off)
-                    .on_press(|h: &mut H, _tx| {
-                        h.settings_ui_mut().mcp.composio_watch_busy = true;
-                        h.settings_ui_mut().mcp.composio_watch_status = None;
-                        if let McpHostCall::Ready(res) = h.mcp_inspect_composio_watch(false) {
-                            h.settings_ui_mut().mcp.finish_composio_watch(res);
-                        }
-                    })
-                    .build(p, t),
-                ),
-            );
-        if let Some(msg) = &ui.composio_watch_status {
-            watch_box = watch_box.child(el().role("status").child(text(msg).font(t.small).color(p.text2).wrap()));
-        }
-        watch_box = watch_box
-            .child(
-                text("Check account selection, read your Calendar list and preview up to one day of events. Uses your existing Composio access.")
-                    .font(t.small)
-                    .color(p.text3)
-                    .wrap(),
-            )
-            .child(
-                row().child(
-                    Button::new(
-                        "mcp-composio-calendar-check",
-                        if ui.composio_calendar_busy { "Checking Calendar reads…" } else { "Check Calendar reads" },
-                    )
-                    .variant(Variant::Filled)
-                    .size(Size::Small)
-                    .disabled(busy || service_off)
-                    .on_press(|h: &mut H, _tx| {
-                        h.settings_ui_mut().mcp.composio_calendar_busy = true;
-                        h.settings_ui_mut().mcp.composio_calendar_status = None;
-                        if let McpHostCall::Ready(res) = h.mcp_inspect_composio_watch(true) {
-                            h.settings_ui_mut().mcp.finish_composio_calendar(res);
-                        }
-                    })
-                    .build(p, t),
-                ),
-            );
-        if let Some(msg) = &ui.composio_calendar_status {
-            watch_box = watch_box.child(el().role("status").child(text(msg).font(t.small).color(p.text2).wrap()));
-        }
-        outer = outer.child(watch_box);
-    }
-
-    outer
-}
-
 fn connector_card<H: SettingsHost + 'static>(
     item: &ConnectorSearchResult,
     state: Option<&McpPresetStateRecord>,
     existing: Option<&McpServer>,
-    live: Option<&McpLiveStatus>,
-    live_loaded: bool,
+    owned_server_id: Option<&str>,
+    alt_owned_server_id: Option<&str>,
     catalog_ready: bool,
     look: &Look,
 ) -> El {
@@ -1123,60 +773,47 @@ fn connector_card<H: SettingsHost + 'static>(
     let available = entry.is_available();
     let alternative =
         entry.availability.as_ref().and_then(|a| a.alternative_id.as_deref()).and_then(get_connector_catalog_entry);
-    let card_status = state.and_then(|s| {
-        let pv = preset_to_view(s);
-        let lv = live.map(live_to_view);
-        mcp_preset_card_status(&pv, lv.as_ref(), live_loaded)
-    });
 
-    let mut card = col()
-        .key(connector_card_key(&entry.id))
-        .role("group")
-        .label(entry.name.clone())
-        .focusable(true)
+    let mut body = col()
+        .grow(1.0)
         .min_w(0.0)
-        .padding(16.0)
-        .gap(8.0)
-        .radius(SETTINGS.card_radius)
-        .fill(settings_card_fill(p))
-        .focus_default(p)
-        .child(
-            el().w(36.0)
-                .h(36.0)
-                .radius(RADII.control)
-                .fill(p.control)
-                .items_center()
-                .justify_center()
-                .child(mcp_preset_icon(&entry.id, &entry.name, 20.0, look)),
-        )
+        .gap(2.0)
         .child(text(&entry.name).font(t.strong).color(p.text).truncate())
         .child(text(&entry.tagline).font(t.small).color(p.text2).wrap());
 
     if item.matched_alias.is_some()
         && let Some(hint) = alias_hint(&entry.id)
     {
-        card = card.child(text(hint).font(t.small).color(p.accent).wrap());
+        body = body.child(text(hint).font(t.small).color(p.accent).wrap());
     }
 
     if !available && let Some(avail) = &entry.availability {
-        card = card.child(
+        body = body.child(
             col().role("note").w_full().min_w(0.0).child(text(&avail.reason).font(t.small).color(p.text2).wrap()),
         );
     }
 
-    let mut right = row().gap(8.0).items_center().shrink();
-    if let Some(status) = card_status {
-        right = right.child(badge(status.label, badge_color(status.color), true, p, t));
-    }
-    if available {
-        let configured = state.is_some_and(|s| s.configured);
-        let btn_text = if configured { "Manage" } else { "Set Up" };
-        let btn_label = format!("{btn_text} {}", entry.name);
+    body = body.child(text(&entry.vendor).font(t.small).color(p.text3).truncate().mt(2.0));
+
+    let action = if let Some(saved_id) = owned_server_id {
+        let target_id = saved_id.to_owned();
+        Some(
+            Button::new(format!("mcp-card-open-{}", entry.id), "Open")
+                .aria_label(format!("Open {}", entry.name))
+                .variant(Variant::Filled)
+                .size(Size::Small)
+                .on_press(move |h: &mut H, tx: &mut Tx| {
+                    h.settings_ui_mut().mcp.open_detail(&target_id);
+                    tx.focus(detail::MCP_DETAIL_BACK_KEY, true);
+                })
+                .build(p, t),
+        )
+    } else if available {
         let state_owned = state.cloned();
         let existing_owned = existing.cloned();
-        right = right.child(
-            Button::new(format!("mcp-card-action-{}", entry.id), btn_text)
-                .aria_label(&btn_label)
+        Some(
+            Button::new(format!("mcp-card-action-{}", entry.id), "Set Up")
+                .aria_label(format!("Set Up {}", entry.name))
                 .variant(Variant::Filled)
                 .size(Size::Small)
                 .disabled(!catalog_ready)
@@ -1188,38 +825,60 @@ fn connector_card<H: SettingsHost + 'static>(
                     }
                 })
                 .build(p, t),
-        );
+        )
     } else if let Some(alt) = alternative {
         let alt_id = alt.id.clone();
+        let alt_owned = alt_owned_server_id.map(str::to_owned);
         let alt_label = format!("Use {} instead of {}", alt.name, entry.name);
-        right = right.child(
+        Some(
             Button::new(format!("mcp-card-alt-{}", entry.id), format!("Use {}", alt.name))
                 .aria_label(&alt_label)
                 .variant(Variant::Filled)
                 .size(Size::Small)
                 .on_press(move |h: &mut H, tx| {
+                    if let Some(saved_id) = alt_owned.as_deref() {
+                        h.settings_ui_mut().mcp.open_detail(saved_id);
+                        tx.focus(detail::MCP_DETAIL_BACK_KEY, true);
+                        return;
+                    }
                     let mcp = &mut h.settings_ui_mut().mcp;
                     mcp.search = TextEdit::default();
                     mcp.category = "all".to_owned();
+                    mcp.show_all_directory = true;
                     tx.focus(connector_card_key(&alt_id), true);
                 })
                 .build(p, t),
-        );
-    }
+        )
+    } else {
+        None
+    };
 
-    let card = p.apply_shadows(card, p.elevation.control);
-    // `mt-auto pt-1`: the vendor row sits at the card's foot.
-    card.child(el().grow(1.0)).child(
-        row()
-            .w_full()
-            .min_w(0.0)
-            .pt(4.0)
-            .items_center()
-            .justify_between()
-            .gap(8.0)
-            .child(text(&entry.vendor).font(t.small).color(p.text3).truncate().grow(1.0).min_w(0.0))
-            .child(right),
-    )
+    let mut card = row()
+        .key(connector_card_key(&entry.id))
+        .role("group")
+        .label(entry.name.clone())
+        .focusable(true)
+        .min_w(0.0)
+        .padding(16.0)
+        .gap(16.0)
+        .items_center()
+        .radius(SETTINGS.card_radius)
+        .fill(settings_card_fill(p))
+        .focus_default(p)
+        .child(
+            el().w(48.0)
+                .h(48.0)
+                .radius(RADII.card)
+                .fill(p.control)
+                .items_center()
+                .justify_center()
+                .child(mcp_preset_icon(&entry.id, &entry.name, 24.0, look)),
+        )
+        .child(body);
+    if let Some(btn) = action {
+        card = card.child(btn);
+    }
+    p.apply_shadows(card, p.elevation.control)
 }
 
 #[allow(clippy::expect_used, reason = "dialog inputs only mount while editing state is Some")]
@@ -2372,14 +2031,25 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
                 if busy {
                     return;
                 }
-                let Some(mut record) = h.settings_ui().mcp.setup.as_ref().map(PresetSetupState::build) else {
+                let Some(mut record) =
+                    h.settings_ui().mcp.setup.as_ref().map(|st| st.existing.clone().unwrap_or_else(|| st.build()))
+                else {
                     return;
                 };
                 record.enabled = next_enabled;
-                if let McpHostCall::Ready(Ok(_)) = h.mcp_save(&record, McpSaveOptions::default())
-                    && let Some(st) = h.settings_ui_mut().mcp.setup.as_mut()
-                {
-                    st.enabled = next_enabled;
+                match h.mcp_save(&record, McpSaveOptions::default()) {
+                    McpHostCall::Ready(Ok(_)) => {
+                        if let Some(st) = h.settings_ui_mut().mcp.setup.as_mut() {
+                            st.enabled = next_enabled;
+                            st.connection_error = None;
+                        }
+                    }
+                    McpHostCall::Ready(Err(err)) => {
+                        if let Some(st) = h.settings_ui_mut().mcp.setup.as_mut() {
+                            st.connection_error = Some(err);
+                        }
+                    }
+                    McpHostCall::Pending => {}
                 }
             },
             p,
@@ -2401,6 +2071,9 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
         ));
     }
 
+    let is_self_hosted_mode = setup.is_self_hosted_mode();
+    let effective_url = setup.effective_url();
+    let has_key_for_draft = setup.has_key_for_draft();
     let confirm_disabled = if is_mac_app {
         let installed = setup.mac_app.as_ref().is_some_and(|m| m.installed && m.command.is_some());
         let open = setup.mac_app.as_ref().is_some_and(|m| m.open);
@@ -2408,14 +2081,14 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
         setup.saving || setup.testing || !available || !ready
     } else {
         let cred_ready =
-            mcp_preset_credential_ready(&preset.auth, setup.has_key, &setup.api_key.text, setup.authorized);
+            mcp_preset_credential_ready(&preset.auth, has_key_for_draft, &setup.api_key.text, setup.authorized);
         setup.saving
             || setup.testing
             || setup.authorizing
             || setup.toggling
             || !available
             || setup.name.text.trim().is_empty()
-            || setup.url.text.trim().is_empty()
+            || effective_url.is_empty()
             || !cred_ready
     };
 
@@ -2481,36 +2154,103 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
             );
         }
     } else {
-        let details = col()
-            .w_full()
-            .gap(12.0)
-            .child(field(
-                "mcp-preset-name-field",
-                "Name",
+        if let Some(sh) = &preset.self_hosted {
+            let cards = [
+                ChoiceCard {
+                    value: PresetHostingMode::Cloud.as_str().to_owned(),
+                    title: sh.cloud_label.clone(),
+                    description: sh.cloud_description.clone(),
+                    badge: None,
+                },
+                ChoiceCard {
+                    value: PresetHostingMode::SelfHosted.as_str().to_owned(),
+                    title: sh.self_hosted_label.clone(),
+                    description: sh.self_hosted_description.clone(),
+                    badge: None,
+                },
+            ];
+            body = body.child(field(
+                "mcp-preset-hosting-field",
+                "Hosting",
                 None,
-                input(
-                    "mcp-preset-name",
-                    "Name",
-                    &setup.name,
-                    |h: &mut H| &mut h.settings_ui_mut().mcp.setup.as_mut().expect("setup").name,
-                    &preset.name,
-                    (false, false),
-                    Focus {
-                        focused: setup.focused_field.as_deref() == Some("name"),
-                        set: |h: &mut H, on| {
-                            if let Some(st) = h.settings_ui_mut().mcp.setup.as_mut() {
-                                st.focused_field = on.then(|| "name".to_owned());
-                            }
-                        },
+                radio_cards(
+                    "mcp-preset-hosting",
+                    &format!("{} hosting", preset.name),
+                    &cards,
+                    setup.hosting.as_str(),
+                    |h: &mut H, value: &str| {
+                        if let Some(st) = h.settings_ui_mut().mcp.setup.as_mut() {
+                            st.hosting = if value == PresetHostingMode::SelfHosted.as_str() {
+                                PresetHostingMode::SelfHosted
+                            } else {
+                                PresetHostingMode::Cloud
+                            };
+                            st.connection_error = None;
+                        }
                     },
                     p,
                     t,
-                )
-                .w_full(),
-                FieldLayout::Split,
+                ),
+                FieldLayout::Vertical,
                 look,
-            ))
-            .child(field(
+            ));
+            if is_self_hosted_mode {
+                body = body.child(field(
+                    "mcp-preset-self-hosted-url-field",
+                    "Server address",
+                    Some(&sh.url_description),
+                    input(
+                        "mcp-preset-self-hosted-url",
+                        "Server address",
+                        &setup.self_hosted_url,
+                        |h: &mut H| &mut h.settings_ui_mut().mcp.setup.as_mut().expect("setup").self_hosted_url,
+                        &sh.url_placeholder,
+                        (false, false),
+                        Focus {
+                            focused: setup.focused_field.as_deref() == Some("self_hosted_url"),
+                            set: |h: &mut H, on| {
+                                if let Some(st) = h.settings_ui_mut().mcp.setup.as_mut() {
+                                    st.focused_field = on.then(|| "self_hosted_url".to_owned());
+                                }
+                            },
+                        },
+                        p,
+                        t,
+                    )
+                    .w_full(),
+                    FieldLayout::Vertical,
+                    look,
+                ));
+            }
+        }
+        let mut details = col().w_full().gap(12.0).child(field(
+            "mcp-preset-name-field",
+            "Name",
+            None,
+            input(
+                "mcp-preset-name",
+                "Name",
+                &setup.name,
+                |h: &mut H| &mut h.settings_ui_mut().mcp.setup.as_mut().expect("setup").name,
+                &preset.name,
+                (false, false),
+                Focus {
+                    focused: setup.focused_field.as_deref() == Some("name"),
+                    set: |h: &mut H, on| {
+                        if let Some(st) = h.settings_ui_mut().mcp.setup.as_mut() {
+                            st.focused_field = on.then(|| "name".to_owned());
+                        }
+                    },
+                },
+                p,
+                t,
+            )
+            .w_full(),
+            FieldLayout::Split,
+            look,
+        ));
+        if !is_self_hosted_mode {
+            details = details.child(field(
                 "mcp-preset-url-field",
                 "Server address",
                 Some(if preset.local { "Runs on this device." } else { "The URL where this MCP server is available." }),
@@ -2536,6 +2276,7 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
                 FieldLayout::Split,
                 look,
             ));
+        }
         body = body.child(disclosure(
             "mcp-preset-details",
             "Connection details",
@@ -2564,17 +2305,40 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
                     look,
                 ));
             }
-            McpPresetAuth::ApiKey { key_label, .. } => {
+            McpPresetAuth::ApiKey { key_label, key_help_url, .. } => {
+                let active_key_label = if is_self_hosted_mode {
+                    preset.self_hosted.as_ref().and_then(|sh| sh.self_hosted_key_label.as_deref()).unwrap_or(key_label)
+                } else {
+                    preset.self_hosted.as_ref().and_then(|sh| sh.cloud_key_label.as_deref()).unwrap_or(key_label)
+                };
+                let key_placeholder = if has_key_for_draft {
+                    "••••••••  (saved — paste to replace)"
+                } else if is_self_hosted_mode {
+                    preset
+                        .self_hosted
+                        .as_ref()
+                        .and_then(|sh| sh.self_hosted_key_placeholder.as_deref())
+                        .unwrap_or("Paste your API key")
+                } else {
+                    preset
+                        .self_hosted
+                        .as_ref()
+                        .and_then(|sh| sh.cloud_key_placeholder.as_deref())
+                        .unwrap_or("Paste your API key")
+                };
+                let key_desc = if has_key_for_draft {
+                    "Saved encrypted on this device. Paste a new key to replace it."
+                } else if setup.has_key {
+                    "Enter the API key for this server address. Saving replaces the key stored for the previous address."
+                } else {
+                    "Stored encrypted on this device, never in the app configuration."
+                };
                 let mut key_col = col().w_full().gap(6.0).child(input(
                     "mcp-preset-api-key",
-                    key_label,
+                    active_key_label,
                     &setup.api_key,
                     |h: &mut H| &mut h.settings_ui_mut().mcp.setup.as_mut().expect("setup").api_key,
-                    if setup.has_key {
-                        "••••••••  (saved — paste to replace)"
-                    } else {
-                        "Paste your API key"
-                    },
+                    key_placeholder,
                     (false, false),
                     Focus {
                         focused: setup.focused_field.as_deref() == Some("api_key"),
@@ -2587,7 +2351,36 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
                     p,
                     t,
                 ));
-                if setup.has_key {
+                let active_key_help: Option<(String, String)> = if is_self_hosted_mode
+                    && let Some(sh) = &preset.self_hosted
+                    && let Some(url) = &sh.self_hosted_key_help_url
+                {
+                    let label = sh
+                        .self_hosted_key_help_label
+                        .clone()
+                        .unwrap_or_else(|| format!("Get a key from {}", preset.name));
+                    Some((url.clone(), label))
+                } else {
+                    (!key_help_url.is_empty())
+                        .then(|| (key_help_url.clone(), format!("Get a key from {}", preset.name)))
+                };
+                if let Some((help_url, help_label)) = active_key_help {
+                    key_col = key_col.child(
+                        row().child(
+                            Button::new("mcp-preset-key-help", help_label)
+                                .variant(Variant::Transparent)
+                                .size(Size::Small)
+                                .tint(p.accent_text)
+                                .on_press(move |h: &mut H, _tx| {
+                                    if let Err(err) = h.open_external(&help_url) {
+                                        h.toast_error(&err, None);
+                                    }
+                                })
+                                .build(p, t),
+                        ),
+                    );
+                }
+                if has_key_for_draft {
                     key_col = key_col.child(
                         row().child(
                             Button::new("mcp-preset-remove-key", "Remove saved key")
@@ -2601,12 +2394,8 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
                 }
                 body = body.child(field(
                     "mcp-preset-api-key-field",
-                    key_label,
-                    Some(if setup.has_key {
-                        "Saved encrypted on this device. Paste a new key to replace it."
-                    } else {
-                        "Stored encrypted on this device, never in the app configuration."
-                    }),
+                    active_key_label,
+                    Some(key_desc),
                     key_col,
                     FieldLayout::Vertical,
                     look,
@@ -2632,11 +2421,7 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
                         setup.needs_sign_in,
                         setup.has_session,
                         setup.signing_out,
-                        setup.saving
-                            || setup.testing
-                            || setup.toggling
-                            || !available
-                            || setup.url.text.trim().is_empty(),
+                        setup.saving || setup.testing || setup.toggling || !available || effective_url.is_empty(),
                         |h: &mut H, _tx| preset_authorize(h),
                         |h: &mut H, _tx| {
                             if let Some(st) = h.settings_ui_mut().mcp.setup.as_mut() {
@@ -2678,7 +2463,7 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
     }
 
     let credential_ready =
-        mcp_preset_credential_ready(&preset.auth, setup.has_key, &setup.api_key.text, setup.authorized);
+        mcp_preset_credential_ready(&preset.auth, has_key_for_draft, &setup.api_key.text, setup.authorized);
     let mut test_row = row().gap(8.0).items_center().child(
         Button::new("mcp-preset-test", if setup.testing { "Connecting…" } else { "Test connection" })
             .variant(Variant::Filled)
@@ -2689,7 +2474,8 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
                     || setup.authorizing
                     || setup.toggling
                     || !available
-                    || (!is_mac_app && (setup.name.text.trim().is_empty() || !credential_ready)),
+                    || (!is_mac_app
+                        && (setup.name.text.trim().is_empty() || effective_url.is_empty() || !credential_ready)),
             )
             .on_press(|h: &mut H, _tx| {
                 let Some(st) = h.settings_ui().mcp.setup.clone() else { return };
@@ -2723,6 +2509,28 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
     if let Some(err) = &setup.connection_error {
         body = body.child(el().role("alert").child(text(err).font(t.small).color(p.status(Tone::Red).ink).wrap()));
     }
+    let active_docs_url = if is_self_hosted_mode {
+        preset.self_hosted.as_ref().and_then(|sh| sh.self_hosted_docs_url.as_deref()).or(Some(preset.docs_url.as_str()))
+    } else {
+        preset.self_hosted.as_ref().and_then(|sh| sh.cloud_docs_url.as_deref()).or(Some(preset.docs_url.as_str()))
+    };
+    if let Some(docs_url) = active_docs_url.filter(|u| !u.is_empty()) {
+        let docs_url = docs_url.to_owned();
+        body = body.child(
+            row().child(
+                Button::new("mcp-preset-docs-link", format!("Learn more in the {} docs", preset.name))
+                    .variant(Variant::Transparent)
+                    .size(Size::Small)
+                    .tint(p.text3)
+                    .on_press(move |h: &mut H, _tx| {
+                        if let Err(err) = h.open_external(&docs_url) {
+                            h.toast_error(&err, None);
+                        }
+                    })
+                    .build(p, t),
+            ),
+        );
+    }
 
     let footer = dialog_footer(
         DialogActions {
@@ -2739,8 +2547,9 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
             confirm_disabled,
             confirm_destructive: false,
             on_cancel: Box::new(|h: &mut H, _tx: &mut Tx| close_preset_setup(h)),
-            on_confirm: Box::new(|h: &mut H, _tx: &mut Tx| {
+            on_confirm: Box::new(|h: &mut H, tx: &mut Tx| {
                 let Some(st) = h.settings_ui().mcp.setup.clone() else { return };
+                let was_new = st.existing.is_none();
                 let record = st.build();
                 let opts =
                     McpSaveOptions { approve_launch: st.state.preset.transport() == "stdio", from_editor: false };
@@ -2781,6 +2590,9 @@ fn preset_setup_dialog<H: SettingsHost + 'static>(host: &H, setup: &PresetSetupS
                                     h.toast_success(&msg, None);
                                 }
                                 close_setup_dialog(h);
+                                if was_new {
+                                    tx.focus(connector_tile_key(&record.id), true);
+                                }
                             }
                             Err(msg) => {
                                 if let Some(s) = h.settings_ui_mut().mcp.setup.as_mut() {
@@ -2845,10 +2657,7 @@ fn preset_clear_key(host: &mut dyn SettingsHost) {
 
 fn preset_authorize(host: &mut dyn SettingsHost) {
     let Some(st) = host.settings_ui().mcp.setup.clone() else { return };
-    let address = {
-        let trimmed = st.url.text.trim();
-        if trimmed.is_empty() { st.state.preset.url.clone().unwrap_or_default() } else { trimmed.to_owned() }
-    };
+    let address = st.effective_url();
     let record = match (&st.existing, st.stored_for_sign_in) {
         (Some(existing), false) => McpServer { url: Some(address.clone()), ..existing.clone() },
         _ => st.build(),
@@ -2977,11 +2786,15 @@ fn remove_dialog<H: SettingsHost + 'static>(host: &H, removing: &McpRemoveState,
             on_cancel: Box::new(|h: &mut H, _tx: &mut Tx| {
                 drop(close_remove_dialog(h));
             }),
-            on_confirm: Box::new(|h: &mut H, _tx: &mut Tx| {
+            on_confirm: Box::new(|h: &mut H, tx: &mut Tx| {
                 let Some(id) = h.settings_ui().mcp.removing.as_ref().map(|r| r.server.id.clone()) else { return };
                 match h.mcp_remove(&id) {
                     Ok(()) => {
                         drop(close_remove_dialog(h));
+                        if h.settings_ui().mcp.detail_id.as_deref() == Some(id.as_str()) {
+                            h.settings_ui_mut().mcp.close_detail();
+                            tx.focus("settings-page-heading", false);
+                        }
                     }
                     Err(err) => {
                         if let Some(r) = h.settings_ui_mut().mcp.removing.as_mut() {

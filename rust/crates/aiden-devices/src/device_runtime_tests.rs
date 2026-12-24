@@ -172,10 +172,17 @@ fn recorder(dir: &Path) -> (ProductionDeviceRecorderPort, Arc<ScriptedHost>) {
 #[test]
 fn a_stopped_ios_recording_becomes_ready_without_another_call() {
     let dir = tempfile::tempdir().unwrap();
+    // Like the real tool, it sets its own SIGINT handler before it writes. A shell `trap` cannot when
+    // the tests run from a shell's background job, which starts every process with SIGINT ignored.
     script(
         dir.path(),
         "xcrun",
-        "for file; do :; done\nprintf started > \"$file\"\ntrap 'sleep 0.3; printf finished > \"$file\"; exit 0' INT\nwhile :; do sleep 0.05; done",
+        r#"exec perl -e '
+sub put { open my $out, ">", $ARGV[-1] or die; print $out $_[0]; close $out }
+$SIG{INT} = sub { select undef, undef, undef, 0.3; put("finished"); exit 0 };
+put("started");
+sleep 1 while 1;
+' -- "$@""#,
     );
     let (port, _) = recorder(dir.path());
     let info = port.start("chat", LOCAL_DEVICE_HOST_ID, "UDID-1", DevicePlatform::Ios).unwrap();

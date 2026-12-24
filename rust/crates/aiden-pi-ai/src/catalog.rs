@@ -1,4 +1,4 @@
-//! The bundled pi-ai 1.6.0 catalog for the providers Aiden ships natively (`providers/data/*.json`,
+//! The bundled pi-ai 1.8.0 catalog for the providers Aiden ships natively (`providers/data/*.json`,
 //! copied verbatim into `data/providers/`). Nothing here fetches; models.dev and other catalogs
 //! stay manual-only in the app.
 
@@ -41,7 +41,7 @@ pub fn builtin_model(provider: &str, id: &str) -> Option<Model> {
     builtin_models(provider).into_iter().find(|m| m.id == id)
 }
 
-/// Every pinned pi-ai 1.6.0 provider's chat models (`getBuiltinModels(provider)`), including the
+/// Every pinned pi-ai 1.8.0 provider's chat models (`getBuiltinModels(provider)`), including the
 /// providers Aiden reaches through Pi rather than bundling itself.
 pub fn pinned_models(provider: &str) -> Vec<Model> {
     provider_data(provider).map(flatten_chat).unwrap_or_default()
@@ -68,10 +68,10 @@ pub fn available_models(provider: &str, has_stored_auth: bool) -> Vec<Model> {
     if has_stored_auth { pinned_models(provider) } else { Vec::new() }
 }
 
-/// `PI_DEFAULT_MODEL_PER_PROVIDER`, copied from the pinned pi-coding-agent (Pi 1.6.0).
+/// `PI_DEFAULT_MODEL_PER_PROVIDER`, copied from the pinned pi-coding-agent (Pi 1.8.0).
 pub const PI_DEFAULT_MODEL_PER_PROVIDER: &[(&str, &str)] = &[
     ("amazon-bedrock", "us.anthropic.claude-opus-5-5"),
-    ("ant-ling", "Ring-2.6-1T"),
+    ("ant-ling", "Ling-3.1-flash"),
     ("anthropic", "claude-opus-5-5"),
     ("openai", "gpt-6.2-sol"),
     ("azure", "gpt-6.2-sol"),
@@ -89,7 +89,7 @@ pub const PI_DEFAULT_MODEL_PER_PROVIDER: &[(&str, &str)] = &[
     ("cerebras", "gpt-oss-120b"),
     ("zai", "glm-5.3"),
     ("zai-coding-cn", "glm-5.3"),
-    ("mistral", "devstral-medium-latest"),
+    ("mistral", "mistral-medium-latest"),
     ("minimax", "MiniMax-M3"),
     ("minimax-cn", "MiniMax-M3"),
     ("moonshotai", "kimi-k2.7-code"),
@@ -98,12 +98,12 @@ pub const PI_DEFAULT_MODEL_PER_PROVIDER: &[(&str, &str)] = &[
     ("fireworks", "accounts/fireworks/models/kimi-k3"),
     ("together", "moonshotai/Kimi-K3"),
     ("baseten", "zai-org/GLM-5.3"),
-    ("opencode", "kimi-k2.7-code"),
+    ("opencode", "kimi-k3.1-pro"),
     ("opencode-go", "kimi-k3.1-pro"),
     ("kimi-coding", "kimi-for-coding"),
     ("meta", "muse-spark-1.3"),
-    ("cloudflare-workers-ai", "@cf/moonshotai/kimi-k2.7-code"),
-    ("cloudflare-ai-gateway", "workers-ai/@cf/moonshotai/kimi-k2.7-code"),
+    ("cloudflare-workers-ai", "@cf/zai-org/glm-5.3"),
+    ("cloudflare-ai-gateway", "workers-ai/@cf/zai-org/glm-5.3"),
     ("qwen-token-plan", "qwen3.8-max"),
     ("qwen-token-plan-cn", "qwen3.8-max"),
     ("qwen-token-plan-individual", "qwen3.8-max"),

@@ -119,6 +119,17 @@ pub fn render_macos_info_plist(version: &str) -> String {
   <array>
     <string>_aiden-agent._tcp</string>
   </array>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>{AIDEN_APP_NAME}</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>aiden</string>
+      </array>
+    </dict>
+  </array>
 </dict>
 </plist>
 "#

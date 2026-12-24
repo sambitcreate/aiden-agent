@@ -1,0 +1,17 @@
+//! Which model a chat's turn runs on, and the limits the person set for it.
+
+use aiden_pi_ai::Model;
+
+use crate::projection::Deployment;
+
+/// Resolves a chat's provider and model.
+pub trait ModelCatalog: Send + Sync {
+    /// The model and where its provider runs, or `None` when it is not configured.
+    fn resolve(&self, provider_id: &str, model: &str) -> Option<(Model, Deployment)>;
+
+    /// `modelMetadata[model].overrides.maxImages`: the image limit the person set for the model.
+    fn max_images_override(&self, provider_id: &str, model: &str) -> Option<f64> {
+        let _ = (provider_id, model);
+        None
+    }
+}

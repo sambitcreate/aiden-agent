@@ -177,7 +177,18 @@
       "commit": "9e47da2a0",
       "sha256": "c717c6235017876c85c3005a585f28f65d6889a6d6599479d6aa80026bbcbdee"
     },
-    "reason": "all 44 cases ported and passing; GenerationService::start_turn builds the request-local context transform (assert_generation_context_capacity, create_generation_context_transform via AgentHooks::transform_context) for desktop and aiden serve"
+    "excludedCases": [
+      {
+        "title": "Computer Use screenshots stay until a ninth arrives, then the newest three stay and other results are untouched",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "coveredBy": [
+          "aiden_chat_orchestration::parity::generation_context::nine_inline_images_across_computer_use_and_other_tools_are_cut_to_the_newest_three"
+        ],
+        "reason": "main c4eed4f557 (#1147) replaced this rule: every tool's images and the person's attachments share one budget, so another tool's image is now counted. Main's replacement case is ported. Temporary: remove this exclusion when origin/main is merged and its replacement case is in the TypeScript."
+      }
+    ],
+    "reason": "43 of this checkout's 44 cases ported and passing, and the last one replaced by main's newer rule; main's #1242 and #1147 cases run in context/reduction.rs; GenerationService::start_turn builds the request-local context transform (assert_generation_context_capacity, create_generation_context_transform via AgentHooks::transform_context) for desktop and aiden serve"
   },
   {
     "ts": "main/services/generation-emergency-outcome.test.ts",

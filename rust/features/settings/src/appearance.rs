@@ -29,9 +29,7 @@ use rune::{Color, El, Tx, col, el, icon, row, text};
 use crate::Look;
 use crate::host::{OpenSelect, SettingsHost, SidebarView};
 use crate::widgets::SelectValue;
-use crate::widgets::{
-    choice_ink, hex_color, option_key, page_heading, roving, section_heading, srgb_mix, with_shadows,
-};
+use crate::widgets::{choice_ink, hex_color, option_key, roving, section_heading, with_shadows};
 
 /// `scheduleSave`'s quiet period.
 pub const SAVE_DEBOUNCE_MS: i64 = 220;
@@ -335,19 +333,15 @@ fn has_safety_issues(config: &AppearanceConfig) -> bool {
         || !aiden_theme::theme_variant_safety_issues(&config.dark, Scheme::Dark).is_empty()
 }
 
-/// The page body (it draws its own heading).
+/// The page body (heading is owned by `SettingsPage`, #1137).
 pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let hydrated = host.appearance_config().is_some();
     let config = host.appearance_config().cloned().unwrap_or_default();
-    let mut page = col().key(PAGE_KEY).w_full().pb(28.0).child(page_heading(
-        "appearance-heading",
-        copy::TITLE,
-        Some(copy::DESCRIPTION),
-        look,
-    ));
+    let mut page = col().key(PAGE_KEY).w_full().pb(28.0);
     if let Some(error) = &host.settings_ui().appearance.save_error {
         page = page.child(banner::<H>(error, look));
     }
+    page = page.children(crate::save_banner::save_banner::<H>(host, "appearance", 18.0, look));
     // `<QuickChatSettings />` sits between the chat group and the Linux Window group.
     page = page
         .child(theme_section(host, &config, look))
@@ -368,34 +362,64 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
 
 fn banner<H: SettingsHost + 'static>(error: &str, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
-    // `color-mix(in srgb, var(--support-red) 9%, var(--surface-popover))`.
-    let fill = srgb_mix(p.popover, p.support[0].fill, 0.09);
+    let status = p.status(aiden_ui::pal::Tone::Red);
     let line = t.small.lh(t.small.size * 1.4);
+    let (title, detail) = match aiden_settings_core::settings_effects_failure_detail(error) {
+        Some(d) => (
+            aiden_settings_core::PARTIAL_APPLY_TITLE,
+            format!("{} Aiden saved this change, but could not apply everything: {d}", copy::SAVE_FAILED),
+        ),
+        None => (copy::NOT_SAVED, error.to_owned()),
+    };
     row()
         .key(BANNER_KEY)
         .role("alert")
         .items_start()
         .justify_between()
         .gap(12.0)
-        .mx(4.0)
-        .mt(-12.0)
         .mb(18.0)
         .px(12.0)
         .py(10.0)
-        .radius(12.0)
-        .fill(fill)
+        .radius(RADII.card)
+        .fill(status.surface)
         .child(
-            col()
+            row()
                 .min_w(0.0)
-                .child(text(copy::NOT_SAVED).font(rune::TextStyle { weight: 700.0, ..line }).color(p.text))
-                .child(text(error.to_owned()).font(line).color(p.text).wrap()),
+                .grow(1.0)
+                .items_start()
+                .gap(10.0)
+                .child(icon(&aiden_icons::lucide::CIRCLE_ALERT, 16.0).color(status.ink).mt(2.0).a11y_hidden())
+                .child(
+                    col()
+                        .min_w(0.0)
+                        .grow(1.0)
+                        .gap(2.0)
+                        .child(text(title).font(t.small_strong).color(status.ink))
+                        .child(text(detail).font(line).color(status.ink).wrap()),
+                ),
         )
         .child(
-            Button::new(RETRY_KEY, copy::RETRY)
-                .variant(Variant::Transparent)
-                .size(Size::Small)
-                .on_press(|s: &mut H, _| retry(s))
-                .build(p, t),
+            row()
+                .items_center()
+                .gap(6.0)
+                .child(
+                    Button::new(RETRY_KEY, copy::RETRY)
+                        .variant(Variant::Filled)
+                        .size(Size::Small)
+                        .on_press(|s: &mut H, _| retry(s))
+                        .build(p, t),
+                )
+                .child(
+                    Button::new("appearance-banner-dismiss", "Dismiss")
+                        .variant(Variant::Transparent)
+                        .size(Size::Small)
+                        .icon(&aiden_icons::lucide::X)
+                        .icon_only()
+                        .on_press(|s: &mut H, _| {
+                            s.settings_ui_mut().appearance.save_error = None;
+                        })
+                        .build(p, t),
+                ),
         )
 }
 

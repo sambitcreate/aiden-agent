@@ -92,7 +92,7 @@
       "commit": "9e47da2a0",
       "sha256": "f60f5d698aed50f141f8fa2b45b09278d96a38fb0aa9838686943920f9e9fdd8"
     },
-    "reason": "All 5 cases pass and non-test code reaches the pinned pi-ai 1.6.0 catalog (aiden_pi_ai::catalog::{builtin_provider_ids,provider,pinned_models,builtin_model,pi_default_model_for}) through apps/aiden-desktop/src/providers/{mod.rs,services.rs} (builtin_provider_records, pi_registry) and apps/aiden-desktop/src/turns/generation.rs (build_model, PiRuntime)."
+    "reason": "All 5 cases pass and non-test code reaches the pinned pi-ai 1.8.0 catalog (aiden_pi_ai::catalog::{builtin_provider_ids,provider,pinned_models,builtin_model,pi_default_model_for}) through apps/aiden-desktop/src/providers/{mod.rs,services.rs} (builtin_provider_records, pi_registry) and apps/aiden-desktop/src/turns/generation.rs (build_model, PiRuntime)."
   },
   {
     "ts": "main/services/pi-remote-catalog.test.ts",

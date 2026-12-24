@@ -157,9 +157,8 @@ fn resolve(host: &dyn ComposerHost) -> Option<ApprovalsResolved> {
     })
 }
 
-fn close_approvals_menu(h: &mut dyn ComposerHost, suppress_hover: bool, tx: &mut Tx) {
+fn close_approvals_menu(h: &mut dyn ComposerHost, tx: &mut Tx) {
     let state = h.composer_mut();
-    state.approvals_hover_suppressed = suppress_hover;
     state.approvals_menu_open = false;
     state.approvals_highlighted = None;
     tx.focus(COMPOSER_INPUT_KEY, false);
@@ -178,13 +177,13 @@ fn apply_choice(h: &mut dyn ComposerHost, choice: ApprovalChoice, from_keyboard:
     }
     if choice == resolved.current_choice {
         if !from_keyboard {
-            close_approvals_menu(h, false, tx);
+            close_approvals_menu(h, tx);
         }
         return;
     }
     let hides_chip = choice == ApprovalChoice::Settings && !resolved.no_workspace;
     if !from_keyboard || hides_chip {
-        close_approvals_menu(h, false, tx);
+        close_approvals_menu(h, tx);
     }
     h.composer_mut().approvals_saving = true;
     let patch = approval_choice_patch(choice, resolved.chat_only);
@@ -243,38 +242,23 @@ pub fn approvals_chip<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, 
 
     let focus_key_on_key = selected_focus_key.clone();
     trigger = trigger
-        .on_pointer_move_local(|h: &mut H, ev, _tx| {
-            let state = h.composer_mut();
-            if state.approvals_hover_suppressed || state.approvals_menu_open {
-                return;
-            }
-            let pos = [ev.window_x, ev.window_y];
-            let moved = match state.approvals_last_pointer {
-                None => false,
-                Some(prev) => (prev[0] - pos[0]).abs() > 0.5 || (prev[1] - pos[1]).abs() > 0.5,
-            };
-            state.approvals_last_pointer = Some(pos);
-            if !moved {
-                return;
-            }
-            state.slash = SlashUi::default();
-            state.approvals_menu_open = true;
-        })
-        .on_focus_change(|h: &mut H, focused, _tx| {
-            if focused {
-                h.composer_mut().approvals_menu_open = true;
-            }
-        })
         .on_press(|h: &mut H, _tx: &mut Tx| {
             let state = h.composer_mut();
-            state.approvals_hover_suppressed = false;
-            state.approvals_menu_open = true;
+            let next = !state.approvals_menu_open;
+            if next {
+                state.slash = SlashUi::default();
+            } else {
+                state.approvals_highlighted = None;
+            }
+            state.approvals_menu_open = next;
         })
         .on_key(move |h: &mut H, ev: &KeyEvent, tx: &mut Tx| {
             let open_key =
                 matches!(ev.key, Key::Up | Key::Down | Key::Enter) || matches!(&ev.key, Key::Text(s) if s == " ");
             if open_key {
-                h.composer_mut().approvals_menu_open = true;
+                let state = h.composer_mut();
+                state.slash = SlashUi::default();
+                state.approvals_menu_open = true;
                 tx.focus(focus_key_on_key.clone(), true);
                 return true;
             }
@@ -287,19 +271,6 @@ pub fn approvals_chip<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, 
         .data(crate::ComposerLiveGuard("you"))
         .items_center()
         .min_h(32.0)
-        .on_hover_change(|h: &mut H, inside, _tx| {
-            let state = h.composer_mut();
-            state.approvals_pointer_inside = inside;
-            state.approvals_hover_suppressed = false;
-            if !inside {
-                // Sentinel position outside the control so re-entry opens immediately.
-                state.approvals_last_pointer = Some([-1.0, -1.0]);
-                if !state.approvals_focus_within && !state.approvals_menu_hovered {
-                    state.approvals_menu_open = false;
-                    state.approvals_highlighted = None;
-                }
-            }
-        })
         .on_focus_within_change(|h: &mut H, inside, _tx| {
             let state = h.composer_mut();
             state.approvals_focus_within = inside;
@@ -310,8 +281,7 @@ pub fn approvals_chip<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, 
         })
         .on_key(|h: &mut H, ev: &KeyEvent, tx: &mut Tx| {
             if ev.key == Key::Escape && h.composer().approvals_menu_open {
-                let inside = h.composer().approvals_pointer_inside || h.composer().approvals_menu_hovered;
-                close_approvals_menu(h, inside, tx);
+                close_approvals_menu(h, tx);
                 return true;
             }
             false
@@ -342,21 +312,7 @@ fn approvals_menu<H: ComposerHost + 'static>(
         .fill(p.popover)
         .padding(4.0)
         .min_w(136.0)
-        // `absolute bottom-full left-0`: flush on the control, so the pointer moves straight from
-        // the chip into the menu.
-        .anchored(APPROVALS_CONTROL_KEY.to_owned(), Side::Top, Align::Start, 0.0)
-        .on_hover_change(|h: &mut H, inside, _tx| {
-            let state = h.composer_mut();
-            state.approvals_menu_hovered = inside;
-            if inside {
-                // The React menu is inside the control, so entering it never "left" the control.
-                state.approvals_menu_open = true;
-            }
-            if !inside && !state.approvals_focus_within && !state.approvals_pointer_inside {
-                state.approvals_menu_open = false;
-                state.approvals_highlighted = None;
-            }
-        });
+        .anchored(APPROVALS_CONTROL_KEY.to_owned(), Side::Top, Align::Start, 0.0);
 
     if resolved.choices.is_empty() {
         let ws_id = resolved.workspace_id.clone();
@@ -366,7 +322,7 @@ fn approvals_menu<H: ComposerHost + 'static>(
                 .size(Size::Small)
                 .icon(&lucide::SLIDERS_HORIZONTAL)
                 .on_press(move |h: &mut H, tx| {
-                    close_approvals_menu(h, false, tx);
+                    close_approvals_menu(h, tx);
                     h.open_workspace_settings(&ws_id);
                 })
                 .build(p, t)
@@ -394,7 +350,10 @@ fn approvals_menu<H: ComposerHost + 'static>(
             let never_desc =
                 "Runs commands, changes files and uses Computer Use without asking. Your block rules and hooks apply.";
 
-            let mut body = col().min_w(0.0).child(text(label).font(t.regular).color(p.text).truncate());
+            // React's `<button className="... text-regular">` inherits body `line-height: 1.5`
+            // from unlayered `button { font: inherit; }` (`styles.css:853`), yielding 21 pt at 14 pt.
+            let row_font = t.regular.lh(t.ui_font_size * 1.5);
+            let mut body = col().min_w(0.0).child(text(label).font(row_font).color(p.text).truncate());
             if show_never_desc {
                 body = body.child(text(never_desc).font(t.small).color(p.text2).w(176.0).wrap());
             }
@@ -445,8 +404,7 @@ fn approvals_menu<H: ComposerHost + 'static>(
                 })
                 .on_key(move |h: &mut H, ev: &KeyEvent, tx: &mut Tx| {
                     if ev.key == Key::Escape {
-                        let inside = h.composer().approvals_pointer_inside || h.composer().approvals_menu_hovered;
-                        close_approvals_menu(h, inside, tx);
+                        close_approvals_menu(h, tx);
                         return true;
                     }
                     if disabled {

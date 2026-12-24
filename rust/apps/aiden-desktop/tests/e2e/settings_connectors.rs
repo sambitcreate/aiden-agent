@@ -49,9 +49,11 @@ fn fixture_bin() -> PathBuf {
 
 fn open_connectors(app: &mut AppHarness) {
     app.click_button("Settings");
-    app.wait_until("Settings nav", |a| a.h.by_key(&nav_key(SettingsPageId::Mcp)).is_some());
-    app.click_key(&nav_key(SettingsPageId::Mcp));
-    app.wait_until("Connectors heading", |a| a.role("heading", "Connectors").is_some());
+    app.wait_until("Settings nav", |a| a.h.by_key(&nav_key(SettingsPageId::SkillsConnectors)).is_some());
+    app.click_key(&nav_key(SettingsPageId::SkillsConnectors));
+    app.wait_until("Connectors tab", |a| a.role("tab", "Connectors").is_some());
+    app.click_role("tab", "Connectors");
+    app.wait_until("Connectors panel", |a| a.role("tabpanel", "Connectors").is_some());
     app.pump();
 }
 
@@ -98,9 +100,23 @@ fn adds_a_custom_local_connector_and_shows_its_live_status_and_tools() {
     add_fixture_connector(&mut app, &bin);
 
     // Approving that review approves the command it showed, and Aiden connects in the background.
-    app.wait_until("E2E Tools to connect", |a| text_within(a, "E2E Tools status").contains("Connected"));
-    assert!(text_within(&app, "E2E Tools status").contains("Tools 1"), "{}", text_within(&app, "E2E Tools status"));
+    app.wait_until("E2E Tools tile to connect", |a| {
+        a.starting_with("button", "E2E Tools")
+            .and_then(|n| n.name().map(str::to_owned))
+            .is_some_and(|n| n.contains("Connected"))
+    });
+    app.click_starting("button", "E2E Tools");
+    app.wait_until("E2E Tools status on detail page", |a| text_within(a, "E2E Tools status").contains("Connected"));
+    assert!(text_within(&app, "E2E Tools status").contains("1 tool"), "{}", text_within(&app, "E2E Tools status"));
     assert!(app.has_state("switch", "Enable E2E Tools", "checked"));
+
+    // Leaving Settings via Back to app resets the open connector detail page so reopening Connectors
+    // lands on the catalog overview rather than a stale detail view.
+    app.click_button("Back to app");
+    app.wait_until("left Settings", |a| a.role("tabpanel", "Connectors").is_none());
+    open_connectors(&mut app);
+    assert!(app.button("Add custom connector").is_some(), "reopening Connectors shows the overview");
+    assert!(app.role("button", "Back to Connectors").is_none(), "stale detail page was cleared");
 }
 
 /// ts: an open launch review does not hold up changes to other connectors
@@ -135,19 +151,30 @@ fn an_open_launch_review_does_not_hold_up_changes_to_other_connectors() {
 
     let mut app = app.relaunch();
     open_connectors(&mut app);
-    assert!(app.role("switch", "Enable Docs").is_some());
+    app.click_starting("button", "Docs");
+    app.wait_until("Enable Docs switch", |a| a.role("switch", "Enable Docs").is_some());
     assert!(!app.has_state("switch", "Enable Docs", "checked"));
+    app.click_role("button", "Back to Connectors");
+    app.wait_until("Connectors overview", |a| a.button("Add custom connector").is_some());
 
     add_fixture_connector(&mut app, &bin);
 
     // Saving another connector still finishes.
+    app.click_starting("button", "Docs");
+    app.wait_until("Enable Docs switch again", |a| a.role("switch", "Enable Docs").is_some());
     app.click_role("switch", "Enable Docs");
     app.wait_until("Docs to be enabled", |a| {
         a.state().services.mcp.configured_servers().iter().any(|s| s.id == "docs" && s.enabled)
     });
+    app.click_role("button", "Back to Connectors");
 
-    app.wait_until("E2E Tools to connect", |a| text_within(a, "E2E Tools status").contains("Connected"));
-    assert!(app.has_state("switch", "Enable Docs", "checked"));
+    app.wait_until("E2E Tools tile to connect", |a| {
+        a.starting_with("button", "E2E Tools")
+            .and_then(|n| n.name().map(str::to_owned))
+            .is_some_and(|n| n.contains("Connected"))
+    });
+    app.click_starting("button", "Docs");
+    app.wait_until("Enable Docs switch checked", |a| a.has_state("switch", "Enable Docs", "checked"));
 }
 
 /// ts: Composio metadata and Calendar read checks are separate explicit Settings actions with one allowance
@@ -207,8 +234,8 @@ fn composio_metadata_and_calendar_read_checks_are_separate_explicit_settings_act
     })));
 
     open_connectors(&mut app);
-    app.wait_until("Composio Tools button", |a| a.button("Tools").is_some());
-    app.click_role("button", "Tools");
+    app.wait_until("Composio tile", |a| a.starting_with("button", "Composio").is_some());
+    app.click_starting("button", "Composio");
 
     app.wait_until("Composio tools list", |a| a.role("list", "Composio tools").is_some());
     let tools_list = app.role("list", "Composio tools").expect("Composio tools list");

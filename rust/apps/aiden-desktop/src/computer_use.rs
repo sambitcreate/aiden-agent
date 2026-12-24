@@ -21,7 +21,8 @@ use aiden_chat_orchestration::service::{
 use aiden_chats::ChatStore;
 use aiden_computer_use::access_gate::{
     AccessGateStatus, AccessPromptOutcome, ComputerUseAccessDecision, ComputerUseAccessGate,
-    ComputerUseAccessGateDependencies, clear_all_computer_use_allowed,
+    ComputerUseAccessGateDependencies, ComputerUseGrantState, clear_all_computer_use_allowed,
+    reset_computer_use_grants_with_state,
 };
 use aiden_computer_use::contract::{COMPUTER_USE_TOOL_DESCRIPTION, COMPUTER_USE_TOOL_NAME, CuaDriverError};
 use aiden_computer_use::controller::{ComputerUseController, ToolContentBlock};
@@ -230,6 +231,7 @@ impl ComputerUseStatusDependencies for DesktopStatusDeps {
 struct DesktopSettingsDeps {
     platform: Platform,
     generation_gate: Arc<ComputerUseGenerationGate>,
+    grant_state: Arc<ComputerUseGrantState>,
     stores: Arc<PortableConfigStores>,
     runtime_enabled: Arc<AtomicBool>,
     controllers: Arc<Mutex<HashMap<String, Arc<ComputerUseController>>>>,
@@ -293,7 +295,7 @@ impl ComputerUseSettingsDependencies for DesktopSettingsDeps {
 
     /// `revokeComputerUseGrants(); llmClient.cancelComputerUseGenerations()`.
     fn cancel_computer_use_generations(&self) {
-        aiden_computer_use::access_gate::revoke_computer_use_grants();
+        self.grant_state.revoke();
         cancel_computer_use_generations(&self.generation_gate, &self.streams, &self.controllers, false);
     }
 }
@@ -393,6 +395,8 @@ pub struct DesktopComputerUse {
     form_fill_state_override: Mutex<Option<String>>,
     /// `computerUseGenerationGate`: closed when the beta turns off.
     generation_gate: Arc<ComputerUseGenerationGate>,
+    /// Per-app grant revision and reset fence (`ComputerUseGrantState`).
+    grant_state: Arc<ComputerUseGrantState>,
     /// Each chat's latest stream that was offered `computer_use`. The turn's tool owns it, so it
     /// ends (and its controller closes) when the turn lets go of its tools.
     streams: Arc<StreamRegistry>,
@@ -408,6 +412,27 @@ impl DesktopComputerUse {
         chats: Arc<ChatStore>,
         clock: Arc<dyn Clock>,
         ui: UiSender,
+    ) -> Self {
+        Self::new_with_grant_state(
+            platform,
+            user_data,
+            stores,
+            chats,
+            clock,
+            ui,
+            Arc::new(ComputerUseGrantState::new()),
+        )
+    }
+
+    /// Creates the service sharing `grant_state` with [`DesktopSettingsEffects`].
+    pub fn new_with_grant_state(
+        platform: Platform,
+        user_data: PathBuf,
+        stores: Arc<PortableConfigStores>,
+        chats: Arc<ChatStore>,
+        clock: Arc<dyn Clock>,
+        ui: UiSender,
+        grant_state: Arc<ComputerUseGrantState>,
     ) -> Self {
         let initial_enabled = stores
             .settings
@@ -435,6 +460,7 @@ impl DesktopComputerUse {
         let settings_coordinator = Arc::new(ComputerUseSettingsCoordinator::new(Arc::new(DesktopSettingsDeps {
             platform,
             generation_gate: Arc::clone(&generation_gate),
+            grant_state: Arc::clone(&grant_state),
             stores: Arc::clone(&stores),
             runtime_enabled: Arc::clone(&runtime_enabled),
             controllers: Arc::clone(&controllers),
@@ -467,6 +493,7 @@ impl DesktopComputerUse {
             form_fill_store,
             form_fill_state_override: Mutex::new(None),
             generation_gate,
+            grant_state,
             streams,
             ui,
         }
@@ -676,10 +703,10 @@ impl DesktopComputerUse {
         &self,
         clear_always_allow: &(dyn Fn() -> Result<(), String> + Sync),
     ) -> Result<usize, String> {
-        block_on_cu(aiden_computer_use::access_gate::reset_computer_use_grants(&GrantReset {
-            service: self,
-            clear_always_allow,
-        }))
+        block_on_cu(reset_computer_use_grants_with_state(
+            &GrantReset { service: self, clear_always_allow },
+            &self.grant_state,
+        ))
     }
 
     /// Writes `computerUseAlwaysAllow: false` straight to the settings store (for ports that hold
@@ -928,12 +955,15 @@ impl ToolAccessGate for DesktopComputerUseAccess {
             .unwrap_or_else(PoisonError::into_inner)
             .get_or_insert_with(|| call.stream_id.to_owned());
         let gate = Arc::clone(stream.access.get_or_init(|| {
-            Arc::new(ComputerUseAccessGate::new(Arc::new(DesktopAccessGateDeps {
-                service: Arc::clone(&self.service),
-                chat_id: call.chat_id.to_owned(),
-                cards: Arc::clone(&call.cards),
-                signal: call.signal.clone(),
-            })))
+            Arc::new(ComputerUseAccessGate::new_with_grant_state(
+                Arc::new(DesktopAccessGateDeps {
+                    service: Arc::clone(&self.service),
+                    chat_id: call.chat_id.to_owned(),
+                    cards: Arc::clone(&call.cards),
+                    signal: call.signal.clone(),
+                }),
+                Arc::clone(&self.service.grant_state),
+            ))
         }));
         // The run's abort reaches the card and the status probe.
         let token = CancellationToken::new();
@@ -1174,13 +1204,27 @@ impl Drop for AbortOnDrop {
 /// Real `SettingsEffects` hook for `SettingsService` so turning off `computerUseAlwaysAllow`
 /// revokes live grants as TS `revokeComputerUseGrants` does.
 #[derive(Default)]
-pub struct DesktopSettingsEffects;
+pub struct DesktopSettingsEffects {
+    grant_state: Option<Arc<ComputerUseGrantState>>,
+}
+
+impl DesktopSettingsEffects {
+    /// Creates an effects hook wired to one app's [`ComputerUseGrantState`].
+    #[must_use]
+    pub fn with_grant_state(grant_state: Arc<ComputerUseGrantState>) -> Self {
+        Self { grant_state: Some(grant_state) }
+    }
+}
 
 impl SettingsEffects for DesktopSettingsEffects {
     /// `revokeComputerUseGrants()`: Always allow turned off, so live streams drop the grants they
     /// hold and re-read the stored ones (each chat's own grant stays).
     fn revoke_computer_use_grants(&self) {
-        aiden_computer_use::access_gate::revoke_computer_use_grants();
+        if let Some(state) = &self.grant_state {
+            state.revoke();
+        } else {
+            aiden_computer_use::access_gate::revoke_computer_use_grants();
+        }
     }
 
     /// `stopAllPiCacheWarmers()`: cache warming was turned off, so nothing refreshes after this.

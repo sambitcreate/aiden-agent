@@ -4,7 +4,7 @@
 //! `aiden-remote-tls`, `aiden-remote-host`, `aiden-remote-crypto`, `aiden-remote-proto`,
 //! `aiden-tools`, `aiden-mcp`, `aiden-secrets`, `aiden-providers`, `aiden-pi-ai`,
 //! `aiden-settings-service`, `aiden-schedule`, `aiden-hooks`, `aiden-chats`, `aiden-limits`,
-//! `aiden-extensions`, `aiden-bots`, `aiden-bot-runtime`, `aiden-subagents`, `aiden-telegram`,
+//! `aiden-extensions`, `aiden-bots`, `aiden-bot-runtime`, `aiden-subagents`,
 //! `aiden-worktrees`, `aiden-git`) and `crate::serve_lifetime`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -808,19 +808,29 @@ pub mod credentials {
         }
     }
 
-    /// Delete-only cleanup of retired `aiden insights` keys (`aa`, `openrouter`) and caches
-    /// (`aa-insights.json`, `openrouter-insights.json`), never touching `models-dev.json` or the network.
+    /// Delete-only cleanup of retired `aiden insights` keys (`aa`, `openrouter`), caches
+    /// (`aa-insights.json`, `openrouter-insights.json`), and retired Telegram bridge token and
+    /// state files (`telegram`, `telegram.json`, `telegram-runtime.json`, `telegram-owners`, and
+    /// their lease locks), never touching `models-dev.json` or the network.
     pub async fn clean_up_retired_insights(agent_dir: &Path) {
         let credentials = InsightCredentials::new(agent_dir);
         if let Ok(names) = credentials.list().await {
-            for retired in ["aa", "openrouter"] {
+            for retired in aiden_providers::retired_model_scoring::RETIRED_SERVER_MODEL_SCORING
+                .credential_ids
+                .iter()
+                .chain(aiden_providers::retired_model_scoring::RETIRED_SERVER_TELEGRAM.credential_ids.iter())
+            {
                 if names.iter().any(|n| n == retired) {
                     let _ignored = credentials.delete(retired).await;
                 }
             }
         }
-        for cache in ["aa-insights.json", "openrouter-insights.json"] {
-            let _ignored = fs::remove_file(agent_dir.join(cache));
+        for path in aiden_providers::retired_model_scoring::RETIRED_SERVER_MODEL_SCORING
+            .files
+            .iter()
+            .chain(aiden_providers::retired_model_scoring::RETIRED_SERVER_TELEGRAM.files.iter())
+        {
+            let _ignored = aiden_providers::retired_model_scoring::remove_path_forcefully(&agent_dir.join(path));
         }
     }
 
@@ -1086,11 +1096,11 @@ pub mod credentials {
 
 // =================================================================================================
 // 4. PROVIDERS & CONFIG: Delegates to `aiden-providers`, `aiden-pi-ai`, `aiden-settings-service`,
-//    `aiden-telegram`, `aiden-worktrees`, `aiden-git`
+//    `aiden-worktrees`, `aiden-git`
 // =================================================================================================
 
 /// Catalog/models.dev, provider import, Azure migration, app controls, native settings,
-/// auth coordinator, Telegram, Speech, worktrees, and Pi default models.
+/// auth coordinator, Speech, worktrees, and Pi default models.
 pub mod providers_and_config {
     use super::state::{JsonStore, acquire_lease, atomic_json, http_request, read_json_value};
     use super::*;
@@ -1779,7 +1789,7 @@ pub mod providers_and_config {
 // =================================================================================================
 
 /// Portable chat export/import (`aiden-chats`), desktop usage ledger (`aiden-limits`),
-/// advisor attempt persistence, and Pi 1.6.0 prompt-cache telemetry.
+/// advisor attempt persistence, and Pi prompt-cache telemetry.
 pub mod sessions_usage_cache {
     use super::state::{acquire_lease, atomic_json, read_json_value};
     use super::*;
@@ -2635,7 +2645,7 @@ pub mod sessions_usage_cache {
         Ok(json!({ "attemptId": attempt_id, "state": state }))
     }
 
-    /// Token usage sample for prompt-cache miss detection (Pi 1.6.0 `detectCacheMiss`).
+    /// Token usage sample for prompt-cache miss detection (Pi `detectCacheMiss`).
     #[derive(Debug, Clone, PartialEq)]
     pub struct PromptCacheUsage {
         /// Uncached input tokens.
@@ -2724,7 +2734,7 @@ pub mod sessions_usage_cache {
         Some(PromptCacheMiss { missed_tokens, missed_cost, idle_ms, model_changed })
     }
 
-    /// Reference implementation of Pi 1.6.0's `detectCacheMiss(entries, message, models)`.
+    /// Reference implementation of Pi's `detectCacheMiss(entries, message, models)`.
     pub fn pi_detect_cache_miss<F>(
         entries: &[PromptCacheSessionEntry],
         message: &PromptCacheResponse,
@@ -2859,11 +2869,16 @@ pub mod mcp_and_oauth {
     use super::*;
     use aiden_mcp::rpc::{McpClient, McpRequester, Transport};
     use aiden_mcp::schema::normalize_mcp_tool_input_schema;
+    use aiden_mcp::secret_groups::McpServerSecretScope;
     use aiden_mcp::server::{
         McpServer, is_mcp_loopback_service_url, parse_mcp_oauth_metadata_url, parse_mcp_server,
         validate_mcp_server_metadata,
     };
     use aiden_mcp::transport::{McpStdioTransportOptions, StdioTransport};
+    use aiden_shared::redaction::redact_diagnostic_text;
+
+    mod presets;
+    pub use presets::{cli_mcp_presets, is_mac_app_connector};
 
     /// Prefix used for encrypted OAuth client-secret markers stored in `aiden-mcp.json`.
     pub const MCP_FIELD_SECRET_PREFIX: &str = "aiden-secret:v1:";
@@ -2875,38 +2890,6 @@ pub mod mcp_and_oauth {
     pub const MCP_INVENTORY_BYTE_BUDGET: usize = 1024 * 1024;
     /// Maximum tools admitted from one MCP server.
     pub const MCP_INVENTORY_MAX_TOOLS: usize = 512;
-
-    /// Returns whether `server` is a desktop-only Mac app connector (e.g. `imcp`).
-    pub fn is_mac_app_connector(server: &Value) -> bool {
-        let preset_id = server.get("presetId").and_then(Value::as_str).unwrap_or("");
-        let id = server.get("id").and_then(Value::as_str).unwrap_or("");
-        if preset_id == "imcp" || id == "imcp" || id == "preset-imcp" {
-            return true;
-        }
-        if let Some(preset) = aiden_mcp::presets::get_mcp_preset(preset_id)
-            && preset.mac_app.is_some()
-        {
-            return true;
-        }
-        false
-    }
-
-    /// Returns CLI-eligible MCP presets from `aiden_mcp::presets::mcp_presets()` (HTTP-only, no Mac app connectors).
-    pub fn cli_mcp_presets() -> Vec<Value> {
-        aiden_mcp::presets::mcp_presets()
-            .into_iter()
-            .filter(|p| p.mac_app.is_none() && p.transport() == "http")
-            .map(|p| {
-                json!({
-                    "id": p.id,
-                    "name": p.name,
-                    "transport": p.transport(),
-                    "url": p.url,
-                    "description": p.tagline,
-                })
-            })
-            .collect()
-    }
 
     /// Validates an MCP server record using `aiden_mcp::server::{parse_mcp_server, validate_mcp_server_metadata}`.
     ///
@@ -3861,6 +3844,8 @@ pub mod mcp_and_oauth {
         list_changed_version: Arc<AtomicU64>,
         list_changed_notify: Arc<tokio::sync::Notify>,
         cached_inventory: tokio::sync::Mutex<Option<Vec<Value>>>,
+        /// The server's runtime secrets, unregistered with the connection.
+        secrets: McpServerSecretScope,
     }
 
     impl McpLiveConnection {
@@ -3930,6 +3915,9 @@ pub mod mcp_and_oauth {
                                 )
                             })?;
                             let session: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+                            if let Some(tokens) = session.get("tokens") {
+                                self.secrets.replace_tokens(&sj_to_aj(tokens));
+                            }
                             if let Some(tok) = session
                                 .get("tokens")
                                 .and_then(|t| t.get("access_token"))
@@ -3965,13 +3953,13 @@ pub mod mcp_and_oauth {
                             return Err(format!(
                                 "MCP HTTP {method} failed with status {}: {}",
                                 resp.status,
-                                resp.text()
+                                redact_diagnostic_text(&resp.text())
                             ));
                         }
                         let parsed: Value =
                             serde_json::from_slice(&resp.body).map_err(|e| format!("Invalid MCP JSON-RPC: {e}"))?;
                         if let Some(err) = parsed.get("error") {
-                            return Err(format!("MCP protocol error: {err}"));
+                            return Err(redact_diagnostic_text(&format!("MCP protocol error: {err}")));
                         }
                         return Ok(parsed.get("result").cloned().unwrap_or(Value::Null));
                     }
@@ -4303,6 +4291,11 @@ pub mod mcp_and_oauth {
             grant_id: Option<String>,
         ) -> Result<Arc<McpLiveConnection>, String> {
             let transport_kind = server.get("transport").and_then(Value::as_str).unwrap_or("");
+            // Registered before anything the server prints or answers is read.
+            let secrets = McpServerSecretScope::open(id);
+            let mut registered = aiden_mcp::server::McpServer::from_value(&sj_to_aj(server));
+            registered.id = id.to_owned();
+            secrets.replace(&registered)?;
             let inc = self.next_inc.fetch_add(1, Ordering::SeqCst);
             let list_dirty = Arc::new(AtomicBool::new(false));
             let list_changed_version = Arc::new(AtomicU64::new(0));
@@ -4329,7 +4322,6 @@ pub mod mcp_and_oauth {
                         args,
                         env,
                         environment: EnvSnapshot::capture(["HOME", "PATH", "USER", "SHELL", "TMPDIR", "LANG"]),
-                        stderr_pipe: true,
                         close_grace_ms: Some(250),
                         ..McpStdioTransportOptions::default()
                     });
@@ -4359,6 +4351,7 @@ pub mod mcp_and_oauth {
                         list_changed_version,
                         list_changed_notify,
                         cached_inventory: tokio::sync::Mutex::new(None),
+                        secrets,
                     }))
                 }
                 "http" => {
@@ -4393,6 +4386,7 @@ pub mod mcp_and_oauth {
                         list_changed_version,
                         list_changed_notify,
                         cached_inventory: tokio::sync::Mutex::new(None),
+                        secrets,
                     });
                     let _init = conn
                         .rpc(

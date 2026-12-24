@@ -1014,8 +1014,6 @@ pub struct BotApplicationDeps {
     pub delete_bot_browser_profile: Option<Arc<dyn Fn(&str) -> Result<(), BotApplicationError> + Send + Sync>>,
     /// Optional legacy transcript wipe.
     pub legacy_transcript_wipe: Option<Arc<dyn AppLegacyTranscriptWipePort>>,
-    /// Optional chat deletion guard.
-    pub assert_chat_deletion_allowed: Option<Arc<dyn Fn(&str, &str) -> Result<(), BotApplicationError> + Send + Sync>>,
     /// Known shipped preset IDs (for analytics sanitization).
     pub known_preset_ids: HashSet<String>,
     /// Capture current analytics reporter closure (bound at action time, never replaced later).
@@ -1952,11 +1950,7 @@ impl BotApplicationService {
                     let chats = self.deps.chat_store.list_by_bot(&bot.id)?;
                     let canonical_id = select_canonical_bot_chat(&chats).map(|c| c.id);
                     for chat in chats {
-                        let mut removable = Some(&chat.id) != canonical_id.as_ref();
-                        if removable && let Some(ref guard) = self.deps.assert_chat_deletion_allowed {
-                            removable = guard(&bot.id, &chat.id).is_ok();
-                        }
-                        if removable {
+                        if Some(&chat.id) != canonical_id.as_ref() {
                             let op = self.begin_pending(BotLifecycleBeginInput {
                                 operation_id: self.mint_operation_id(),
                                 kind: BotLifecycleKind::DeleteChat,

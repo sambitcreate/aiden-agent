@@ -482,9 +482,47 @@ final class AidenBotRoutineFeedReader {
     /// can no longer read Bots forgets the window. A response that lands after
     /// the machine stopped being current (`isCurrent`), or after `forget`, is
     /// dropped, so a switch mid-fetch never writes the old machine's rows.
+    struct PersistedWindow: Codable, Equatable, Sendable {
+        var notifications: [AidenBotRoutineNotification]
+        var grants: [AidenRemoteCapability]
+        var cursor: String?
+    }
+
+    /// Hydrates a previously saved routine digest window from disk so Home's
+    /// "From your Bots" card renders immediately on cold launch instead of
+    /// flashing `home.digest.loading`. The hydrated window starts stale so
+    /// revalidation still runs quietly once the machine connects.
+    func hydrateFromDisk(
+        instanceId: String,
+        deviceId: String,
+        grants: Set<AidenRemoteCapability>,
+        cache: AidenReadSnapshotCache = .shared
+    ) async {
+        guard windows[instanceId] == nil, Self.readGrants.isSubset(of: grants) else { return }
+        let generation = generations[instanceId, default: 0]
+        guard let saved = await cache.load(
+            PersistedWindow.self,
+            key: AidenReadSnapshotKey.routineFeed,
+            instanceId: instanceId,
+            deviceId: deviceId
+        ) else { return }
+        guard windows[instanceId] == nil,
+              generations[instanceId, default: 0] == generation,
+              let cursor = saved.payload.cursor else { return }
+        let filtered = saved.payload.notifications.filter { Self.isVisible($0, grants: grants) }
+        windows[instanceId] = Window(
+            notifications: Array(filtered.prefix(Self.windowSize)),
+            recordedAt: clock.now.advanced(by: .zero - Self.freshness),
+            grants: grants,
+            cursor: cursor
+        )
+    }
+
     @discardableResult
     func refreshIfStale(
         instanceId: String,
+        deviceId: String? = nil,
+        cache: AidenReadSnapshotCache = .shared,
         transport: any AidenBotRoutineNotificationTransport,
         grants: Set<AidenRemoteCapability>,
         force: Bool = false,
@@ -493,6 +531,10 @@ final class AidenBotRoutineFeedReader {
         guard Self.readGrants.isSubset(of: grants) else {
             if windows[instanceId] != nil { forget(instanceId: instanceId) }
             return .skipped
+        }
+        if let deviceId, windows[instanceId] == nil {
+            await hydrateFromDisk(instanceId: instanceId, deviceId: deviceId, grants: grants, cache: cache)
+            guard !Task.isCancelled else { return .skipped }
         }
         if let window = windows[instanceId], !window.grants.isSubset(of: grants) { forget(instanceId: instanceId) }
         // Wait for any read on its way (the notifier's, or another screen's).
@@ -518,6 +560,19 @@ final class AidenBotRoutineFeedReader {
             grants: grants,
             cursor: feed.now.rawValue
         )
+        if let deviceId, let updated = windows[instanceId] {
+            let persisted = PersistedWindow(
+                notifications: updated.notifications,
+                grants: Array(updated.grants),
+                cursor: updated.cursor
+            )
+            cache.enqueueSave(
+                persisted,
+                key: AidenReadSnapshotKey.routineFeed,
+                instanceId: instanceId,
+                deviceId: deviceId
+            )
+        }
         return .read
     }
 

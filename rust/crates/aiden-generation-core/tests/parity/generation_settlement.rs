@@ -3,11 +3,16 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
+use aiden_generation_core::contracts::GenerationOwnerKind;
 use aiden_generation_core::settlement::{
-    FinishedTimeline, GenerationOwnershipEntry, GenerationOwnershipPorts, GenerationRuntimeOutcome,
-    GenerationTerminalDecision, GenerationTerminalInput, Step, StepError, StepResult, decide_generation_terminal,
-    run_admitted_generation, run_every_step, settle_generation_ownership,
+    EmptyCancelledReply, FinishedTimeline, GenerationOwnershipEntry, GenerationOwnershipPorts,
+    GenerationRuntimeOutcome, GenerationTerminalDecision, GenerationTerminalInput, Step, StepError, StepResult,
+    VisibleAssistantOutput, decide_generation_terminal, run_admitted_generation, run_every_step,
+    settle_generation_ownership,
 };
+use aiden_generation_core::timeline::GenerationTimelineProjector;
+use aiden_json::{Value, json};
+use aiden_protocol::GenerationCancellationOrigin;
 
 use crate::support::block_on;
 
@@ -352,4 +357,70 @@ fn a_stale_spending_refusal_does_not_fail_a_reply_the_provider_completed() {
         decide_generation_terminal(&input, || true),
         GenerationTerminalDecision::Finished { timeline: FinishedTimeline::Completed }
     );
+}
+
+/// rust-only: #1161: thinking-only reasoning streams do not count as visible output and allow opted-in early-stop take-back
+#[test]
+fn a_thinking_only_reply_is_not_visible_and_lets_an_opted_in_early_stop_take_the_prompt_back() {
+    let stopped = |record: &dyn Fn(&mut GenerationTimelineProjector)| {
+        let mut projector = GenerationTimelineProjector::new("stream", Box::new(|_| {}), Box::new(|| 1.0));
+        projector.thinking_started();
+        record(&mut projector);
+        projector.finish("cancelled", Some("user_stop"))
+    };
+    let steps = |timeline: &Value| timeline.get("steps").and_then(Value::as_array).cloned().unwrap();
+
+    let thinking_only = steps(&stopped(&|_| {}));
+    assert_eq!(thinking_only.len(), 1);
+    assert_eq!(thinking_only[0].get("kind").and_then(Value::as_str), Some("thinking"));
+    let thinking = VisibleAssistantOutput { content: "   ", timeline_steps: &thinking_only, ..Default::default() };
+    assert!(!thinking.is_visible());
+
+    // Any tool step, visible text, image, artifact, subagent or failure is visible.
+    let with_tool = steps(&stopped(&|p| p.tool_started("call-1", "read_file", Some(&json!({ "path": "README.md" })))));
+    let nothing = VisibleAssistantOutput::default();
+    for visible in [
+        VisibleAssistantOutput { timeline_steps: &with_tool, ..nothing },
+        VisibleAssistantOutput { content: "Hello", ..thinking },
+        VisibleAssistantOutput { has_subagents: true, ..nothing },
+        VisibleAssistantOutput { has_provider_failure: true, ..nothing },
+        VisibleAssistantOutput { attachment_count: 1, ..nothing },
+        VisibleAssistantOutput { html_artifact_count: 1, ..nothing },
+        VisibleAssistantOutput { ui_visual_count: 1, ..nothing },
+        VisibleAssistantOutput { app_panel_count: 1, ..nothing },
+    ] {
+        assert!(visible.is_visible(), "{visible:?}");
+    }
+
+    let eligible = EmptyCancelledReply {
+        has_visible_output: thinking.is_visible(),
+        timeline_status: "cancelled",
+        cancellation_origin: Some(GenerationCancellationOrigin::UserStop),
+        take_back_on_empty: true,
+        mid_flight_input_committed: false,
+        undelivered_guidance_count: 0,
+        owed_committed_count: 0,
+        owner_kind: GenerationOwnerKind::Renderer,
+        owner_gone: false,
+    };
+    assert!(eligible.is_skipped());
+    // Every other surface, origin and run with later input keeps its cancelled reply.
+    for kept in [
+        EmptyCancelledReply { has_visible_output: true, ..eligible },
+        EmptyCancelledReply { take_back_on_empty: false, ..eligible },
+        EmptyCancelledReply { owner_kind: GenerationOwnerKind::Remote, ..eligible },
+        EmptyCancelledReply { owner_kind: GenerationOwnerKind::Headless, ..eligible },
+        EmptyCancelledReply { owner_gone: true, ..eligible },
+        EmptyCancelledReply { mid_flight_input_committed: true, ..eligible },
+        EmptyCancelledReply { undelivered_guidance_count: 1, ..eligible },
+        EmptyCancelledReply { owed_committed_count: 1, ..eligible },
+        EmptyCancelledReply {
+            cancellation_origin: Some(GenerationCancellationOrigin::ApplicationShutdown),
+            ..eligible
+        },
+        EmptyCancelledReply { cancellation_origin: Some(GenerationCancellationOrigin::ChatDeletion), ..eligible },
+        EmptyCancelledReply { timeline_status: "completed", ..eligible },
+    ] {
+        assert!(!kept.is_skipped(), "{kept:?}");
+    }
 }

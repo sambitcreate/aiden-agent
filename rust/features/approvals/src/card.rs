@@ -411,6 +411,11 @@ fn sr_only(e: El) -> El {
     e.absolute(0.0, 0.0).w(1.0).h(1.0).clip_rounded(0.0)
 }
 
+/// `min-h-[min(7rem,12dvh)]`: the least of a scheduled task's review the card keeps on screen.
+fn schedule_review_floor<H: ApprovalsHost>(host: &H) -> f32 {
+    host.window_height().map_or(112.0, |h| (h * 0.12).min(112.0))
+}
+
 fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal, t: &Type) -> El {
     if crate::computer_use_access::is_computer_use_access_approval_details(pending.details.as_ref()) {
         return crate::computer_use_access::computer_use_access_card(host, pending, p, t);
@@ -543,7 +548,7 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
     } else if let Some(sched) = &schedule {
         // `min-h-[min(7rem,12dvh)]`: the review gives up room first but keeps a few lines; past
         // that, the card scrolls from its question.
-        let floor = host.window_height().map_or(112.0, |h| (h * 0.12).min(112.0));
+        let floor = schedule_review_floor(host);
         crate::schedule::schedule_approval_view(sched, host.platform(), host.now_ms(), p, t).shrink().min_h(floor)
     } else if let Some(ToolApprovalPreview::File { operation, path, lines, omitted_lines, .. }) = preview {
         file_change(*operation, path.as_str(), lines, *omitted_lines, p, t)
@@ -568,6 +573,9 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
             )
     };
 
+    // Something to decide on always shows above the actions, however little room the composer
+    // leaves. Both floors include the body's 12 pt top margin, and no body is shorter than 48 pt.
+    let body_floor = if schedule.is_some() { 12.0 + schedule_review_floor(host) } else { 48.0 };
     let live_voice = host.approval_live_voice();
     let disabled_reason = host.approval_disabled_reason();
     let mut card = col()
@@ -579,9 +587,11 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
         .focus_default(p)
         .w_full()
         // The chat's footer gives the card only the room the composer leaves; keep header and
-        // actions pinned inside the card padding and scroll only the review body when tall.
+        // actions pinned inside the card padding and scroll only the review body when tall. Once
+        // the body is down to its floor, the card itself scrolls.
         .shrink()
         .min_h(0.0)
+        .scroll(rune::ScrollSpec::default())
         .padding(16.0)
         // `overflow-y-auto` under the stylesheet's `scrollbar-gutter: stable` keeps the classic
         // scrollbar's width free at the end.
@@ -604,7 +614,7 @@ fn card<H: ApprovalsHost + 'static>(host: &H, pending: &PendingApproval, p: &Pal
             .key("approval-live-status"),
         )
         .child(head)
-        .child(col().w_full().min_h(0.0).shrink().scroll(rune::ScrollSpec::default()).child(body))
+        .child(col().w_full().min_h(body_floor).shrink().scroll(rune::ScrollSpec::default()).child(body))
         .child(
             text(if malformed_privileged {
                 MALFORMED_PRIVILEGED.to_owned()

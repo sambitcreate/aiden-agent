@@ -49,6 +49,9 @@ http-body-util.workspace = true
 tokio-rustls.workspace = true
 rustls.workspace = true
 flate2.workspace = true
+# `push`: the one outbound request, to Aiden's push relay.
+ureq.workspace = true
+aiden-net-trust.workspace = true
 thiserror.workspace = true
 aiden-shared.workspace = true
 # `turn_extensions`: a phone turn's `ask_user_question` and tool policy, shared by both hosts.
@@ -77,6 +80,7 @@ aiden-limits.workspace = true
 mdns-sd.workspace = true
 
 [dev-dependencies]
+aiden-app-proposals.workspace = true
 # The model message type a fake Bot model provider returns.
 aiden-pi-ai.workspace = true
 # `aiden_remote_bot_allowed`: the real Bot allow list, as the TypeScript suite runs it.

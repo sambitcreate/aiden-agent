@@ -179,6 +179,9 @@ pub struct Message {
     /// App-control cards (v1 topics).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_panels: Option<Vec<Value>>,
+    /// Revision 75: App Proposal card references (`app-proposals:read`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_proposals: Option<Vec<Value>>,
     /// HTML artifacts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub html_artifacts: Option<Vec<HtmlArtifact>>,

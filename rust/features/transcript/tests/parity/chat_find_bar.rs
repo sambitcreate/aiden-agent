@@ -610,3 +610,106 @@ fn find_fingerprint_avoids_full_rehash_and_slot_builds_when_revision_or_summary_
         "sync_with_tx passes precomputed fingerprint into refresh_find_matches instead of hashing twice"
     );
 }
+
+/// rust-only (`#1158` UI-27): Home and End jump to the oldest and newest edges of a long
+/// virtualized transcript when focused, while ignoring modified chords.
+#[test]
+fn home_and_end_jump_to_oldest_and_newest_edges_in_a_long_transcript() {
+    let messages: Vec<_> = (0..120)
+        .map(|i| {
+            json!({
+                "id": format!("long-{i}"),
+                "role": if i % 2 == 0 { "user" } else { "assistant" },
+                "content": format!("Turn {i} content with enough words to fill a tall virtualized list."),
+                "createdAt": i + 1
+            })
+        })
+        .collect();
+    let mut host = FakeHost::new("long-edge", FakeHost::messages(serde_json::Value::Array(messages)));
+    host.reduced = true;
+    sync(&mut host);
+    let mut h = Harness::mount(host, |s, cx| view(s, cx), (800.0, 600.0), true);
+    // Start pinned at the bottom of the long conversation.
+    h.update(|_, tx| tx.scroll_to_bottom_instant(aiden_feature_transcript::list::SCROLL_KEY));
+    h.settle();
+    let initial_pos = h.state().ui.scroll_pos.get().expect("scroll position recorded");
+    assert!(initial_pos.max[1] > 500.0, "transcript overflows viewport: {initial_pos:?}");
+    assert!(initial_pos.offset[1] > 200.0, "starts near bottom: {initial_pos:?}");
+
+    h.focus(aiden_feature_transcript::list::SCROLL_KEY);
+    assert_eq!(h.focused().as_deref(), Some(aiden_feature_transcript::list::SCROLL_KEY));
+    // Modified chords (e.g. Cmd+Home, Shift+Home) are ignored by handle_edge_key so platform
+    // shortcuts and text selection keep working.
+    h.update(|s, tx| {
+        let shift_home = rune::KeyEvent { key: Key::Home, mods: Mods { shift: true, ..Mods::default() } };
+        assert!(
+            !aiden_feature_transcript::list::handle_edge_key(s, &shift_home, tx),
+            "Shift+Home is not intercepted by handle_edge_key"
+        );
+    });
+    h.press("cmd+Home");
+    h.advance(50.0);
+    assert!(h.state().ui.scroll_pos.get().expect("pos").offset[1] > 200.0, "cmd+Home leaves scroll position untouched");
+
+    // Plain Home jumps to the oldest message (offset 0) and pauses tail following.
+    h.press("Home");
+    h.advance(50.0);
+    let top_pos = h.state().ui.scroll_pos.get().expect("top pos");
+    assert!(top_pos.offset[1] <= 1.0, "Home jumps to top: {top_pos:?}");
+    assert!(!h.state().ui.is_following(), "Home pauses tail follow");
+
+    // Plain End jumps back to the newest message and resumes tail following.
+    h.press("End");
+    h.advance(50.0);
+    let bot_pos = h.state().ui.scroll_pos.get().expect("bottom pos");
+    assert!((bot_pos.max[1] - bot_pos.offset[1]).abs() <= 2.0, "End jumps to bottom: {bot_pos:?}");
+    assert!(h.state().ui.is_following(), "End resumes tail follow");
+}
+
+/// rust-only (`#1158` UI-27): Find in chat scans the entire long virtualized transcript
+/// including off-screen oldest rows and steps cleanly between distant matches.
+#[test]
+fn chat_find_scans_full_virtualized_history_and_steps_across_distant_matches() {
+    let messages: Vec<_> = (0..140)
+        .map(|i| {
+            let body = if i == 0 {
+                "Earliest needle: zephyr-alpha at turn zero.".to_owned()
+            } else if i == 139 {
+                "Latest needle: zephyr-alpha at turn 139.".to_owned()
+            } else {
+                format!("Filler message {i} in the middle of a long thread.")
+            };
+            json!({
+                "id": format!("vh-{i}"),
+                "role": if i % 2 == 0 { "user" } else { "assistant" },
+                "content": body,
+                "createdAt": i + 1
+            })
+        })
+        .collect();
+    let mut host = FakeHost::new("long-find", FakeHost::messages(serde_json::Value::Array(messages)));
+    host.reduced = true;
+    sync(&mut host);
+    let mut h = mount(host);
+    h.update(|_, tx| tx.scroll_to_bottom_instant(aiden_feature_transcript::list::SCROLL_KEY));
+    h.settle();
+
+    set_query(&mut h, "zephyr-alpha");
+    assert_eq!(status_text(&h), "1 of 2", "finds both off-screen oldest and newest matches");
+    assert_eq!(h.state().ui.find.rows.len(), 2);
+    assert_eq!(h.state().ui.find.rows[0].row_key, "message:vh-0");
+    assert_eq!(h.state().ui.find.rows[1].row_key, "reply:vh-138");
+
+    // Next steps from earliest to latest and wraps cleanly.
+    let next = h.by_key(CHAT_FIND_NEXT_KEY).expect("next button");
+    h.click_node(&next);
+    h.settle();
+    assert_eq!(status_text(&h), "2 of 2");
+    assert_eq!(h.state().ui.find.current, 1);
+
+    let next = h.by_key(CHAT_FIND_NEXT_KEY).expect("next button");
+    h.click_node(&next);
+    h.settle();
+    assert_eq!(status_text(&h), "1 of 2");
+    assert_eq!(h.state().ui.find.current, 0);
+}

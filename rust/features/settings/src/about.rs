@@ -41,8 +41,7 @@ pub mod copy {
     pub const TRY_AGAIN: &str = "Try again";
     pub const UPDATE_AND_RESTART: &str = "Update and restart";
     pub const UP_TO_DATE: &str = "Aiden Agent is up to date.";
-    pub const UNAVAILABLE_LINUX: &str =
-        "Automatic updates need the Aiden .deb or .rpm package, or a writable Aiden AppImage.";
+    pub const UNAVAILABLE_LINUX: &str = "In-app updates are supported on Aiden .deb or .rpm packages and writable AppImages. For pacman, AUR, or other package-manager installs, update through your package manager.";
     pub const UNAVAILABLE: &str = "Automatic updates are available in signed production builds.";
     pub const CHECK_FAILED: &str = "Aiden could not start an update check.";
     pub const RESTART_FAILED: &str = "Aiden could not restart into the update.";

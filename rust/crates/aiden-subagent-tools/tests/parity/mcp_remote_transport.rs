@@ -180,6 +180,7 @@ fn oauth_server() -> McpServer {
         enabled: true,
         exposure: aiden_mcp::exposure::McpExposure::Auto,
         hidden_tools: Vec::new(),
+        allowed_workspace_ids: Vec::new(),
     }
 }
 

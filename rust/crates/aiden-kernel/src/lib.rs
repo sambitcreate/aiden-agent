@@ -1,6 +1,6 @@
 //! Shell kernel: [`Feature`], [`StateSlots`]/[`Slot`], [`CommandRegistry`] bound to
 //! `aiden-keymap` command ids, the [`OverlayDispatcher`] with layer ids as data, the
-//! [`LifecycleScheduler`] behind a poll, and the host traits [`AppEnv`], [`AppFeedback`] and
+//! [`LifecycleScheduler`] behind a poll, the [`TeardownRegistry`] a quit runs, and the host traits [`AppEnv`], [`AppFeedback`] and
 //! [`AppOverlays`].
 //!
 //! Adapted from opencode-rune's `opencode-kernel` (MIT, see `NOTICE`): registration conflicts
@@ -17,6 +17,7 @@ pub mod overlay;
 pub mod rune_input;
 pub mod scheduler;
 pub mod slots;
+pub mod teardown;
 
 use std::any::type_name;
 use std::fmt;
@@ -29,6 +30,7 @@ pub use kernel_host::KernelHost;
 pub use overlay::{Dismissed, LayerId, OverlayDismissFn, OverlayDispatcher, OverlayKeyFn, OverlayRegistration};
 pub use scheduler::{LifecycleScheduler, Phase, Stage, StageFn};
 pub use slots::{Slot, StateSlots};
+pub use teardown::{TeardownEvent, TeardownOutcome, TeardownRegistry, TeardownStep, TeardownWork};
 
 use aiden_keymap::CommandSurface;
 
@@ -42,6 +44,8 @@ pub struct Kernel<S> {
     pub overlays: OverlayDispatcher<S>,
     /// Poll stages.
     pub lifecycle: LifecycleScheduler<S>,
+    /// Quit steps.
+    pub teardown: TeardownRegistry<S>,
     features: Vec<&'static str>,
 }
 
@@ -53,6 +57,7 @@ impl<S> fmt::Debug for Kernel<S> {
             .field("commands", &self.commands)
             .field("overlays", &self.overlays)
             .field("lifecycle", &self.lifecycle)
+            .field("teardown", &self.teardown)
             .finish()
     }
 }
@@ -124,6 +129,7 @@ impl<S> KernelBuilder<S> {
                 commands: CommandRegistry::new(surface),
                 overlays: OverlayDispatcher::new(),
                 lifecycle: LifecycleScheduler::new(),
+                teardown: TeardownRegistry::new(),
                 features: Vec::new(),
             },
         }
@@ -197,6 +203,15 @@ impl<S> KernelBuilder<S> {
     /// [`KernelError::DuplicateStage`].
     pub fn add_stage(&mut self, stage: Stage<S>) -> Result<&mut Self, KernelError> {
         self.kernel.lifecycle.register(stage)?;
+        Ok(self)
+    }
+
+    /// Register a quit step.
+    ///
+    /// # Errors
+    /// [`KernelError::DuplicateTeardownStep`].
+    pub fn add_teardown_step(&mut self, step: TeardownStep<S>) -> Result<&mut Self, KernelError> {
+        self.kernel.teardown.register(step)?;
         Ok(self)
     }
 

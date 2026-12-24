@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use aiden_mcp::catalog::{
     ConnectorSearchResult, McpPresetAuth, alias_hint, connector_catalog, filter_connector_catalog,
-    get_connector_catalog_entry,
+    get_connector_catalog_entry, is_self_hosted_connector_url, normalize_connector_url,
 };
 use url::Url;
 
@@ -61,6 +61,19 @@ fn catalog_entries_are_unique_documented_and_reachable_only_over_https_loopback_
         if let McpPresetAuth::ApiKey { key_help_url, .. } = &entry.auth {
             assert_eq!(scheme(key_help_url), "https");
         }
+        if let Some(self_hosted) = &entry.self_hosted {
+            assert!(!self_hosted.cloud_label.is_empty() && !self_hosted.self_hosted_label.is_empty(), "{id}");
+            for link in [
+                self_hosted.cloud_docs_url.as_deref(),
+                self_hosted.self_hosted_docs_url.as_deref(),
+                self_hosted.self_hosted_key_help_url.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                assert_eq!(scheme(link), "https", "{id} self-hosted link is HTTPS");
+            }
+        }
     }
 }
 
@@ -116,6 +129,50 @@ fn a_connector_served_by_a_mac_app_is_offered_only_where_main_reports_mac_app_co
     for entry in connector_catalog().iter().filter(|entry| entry.id != "imcp") {
         assert!(entry.is_offered(false), "{}", entry.id);
     }
+}
+
+/// rust-only
+#[test]
+fn umami_analytics_is_cataloged_under_data_and_analytics_with_cloud_and_self_hosted_url_helpers() {
+    let umami = get_connector_catalog_entry("umami").expect("umami in catalog");
+    assert!(umami.mac_app.is_none());
+    assert_eq!(umami.name, "Umami Analytics");
+    assert_eq!(umami.category, "Data & Analytics");
+    assert_eq!(umami.url.as_deref(), Some("https://cloud.umami.is/mcp"));
+    match &umami.auth {
+        McpPresetAuth::ApiKey { header_name, header_value_prefix, .. } => {
+            assert_eq!(header_name, "Authorization");
+            assert_eq!(header_value_prefix.as_deref(), Some("Bearer "));
+        }
+        other => panic!("expected apiKey auth, got {other:?}"),
+    }
+    assert!(umami.self_hosted.is_some());
+    assert!(ids("umami").contains(&"umami".to_owned()));
+    assert!(ids_in("web analytics", "Data & Analytics").contains(&"umami".to_owned()));
+
+    assert!(!is_self_hosted_connector_url(&umami, Some("https://cloud.umami.is/mcp")));
+    assert!(!is_self_hosted_connector_url(&umami, None));
+    assert!(is_self_hosted_connector_url(&umami, Some("https://analytics.example.com/mcp")));
+    assert!(is_self_hosted_connector_url(&umami, Some("http://localhost:3000/mcp")));
+
+    assert_eq!(
+        normalize_connector_url("https://analytics.example.com", Some("/mcp")),
+        "https://analytics.example.com/mcp"
+    );
+    assert_eq!(
+        normalize_connector_url("  https://analytics.example.com/  ", Some("/mcp")),
+        "https://analytics.example.com/mcp"
+    );
+    assert_eq!(
+        normalize_connector_url("https://analytics.example.com/mcp", Some("/mcp")),
+        "https://analytics.example.com/mcp"
+    );
+    assert_eq!(
+        normalize_connector_url("https://analytics.example.com/umami/mcp", Some("/mcp")),
+        "https://analytics.example.com/umami/mcp"
+    );
+    assert_eq!(normalize_connector_url("http://localhost:3000", Some("/mcp")), "http://localhost:3000/mcp");
+    assert_eq!(normalize_connector_url("not a url", Some("/mcp")), "not a url");
 }
 
 /// ts: searching for a Mac app iMCP reaches finds the iMCP card with its hint

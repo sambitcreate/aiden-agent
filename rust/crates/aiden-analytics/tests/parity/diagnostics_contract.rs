@@ -10,6 +10,7 @@ use aiden_analytics::diagnostic_contract::{
     normalize_fields, project_error, renderer_classification, sanitize_diagnostic_text,
 };
 use aiden_json::{Object, Value, json};
+use aiden_shared::redaction::{clear_secret_group, redact_credential_text, replace_secret_group};
 
 fn session() -> &'static str {
     "session-test"
@@ -482,5 +483,57 @@ fn mcp_failure_fields_admit_only_hostnames_error_codes_and_fixed_vocabularies() 
         )
         .event,
         "mcp-recovered"
+    );
+}
+
+// rust-only: main's "redactCredentialText masks PEM keys, URL credentials, query secrets, JWTs, and registered opaque secrets"
+#[test]
+fn credential_text_masks_pem_keys_url_credentials_query_secrets_jwts_and_registered_opaque_secrets() {
+    let opaque = "diag-opaque-mcp-secret-9081";
+    replace_secret_group("test:diagnostics-contract-opaque", [opaque]);
+    let input = [
+        "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA1234\n-----END RSA PRIVATE KEY-----",
+        "https://user:pw123@api.example.com/v1?token=qtok99&page=2",
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36",
+        opaque,
+    ]
+    .join(" ");
+    let secrets = ["MIIEowIBAAKCAQEA1234", "pw123", "qtok99", "SflKxwRJSMeKKF2QT4fwpMeJf36", opaque];
+    let redacted = redact_credential_text(&input, "[withheld]");
+    let sanitized = sanitize_diagnostic_text(&input, 1_024);
+    for secret in secrets {
+        assert!(!redacted.contains(secret), "{secret} in {redacted}");
+        assert!(!sanitized.contains(secret), "{secret} in {sanitized}");
+    }
+    assert!(redacted.contains("[withheld]"));
+    assert!(redacted.contains("page=2"), "non-secret query parameters remain intact: {redacted}");
+    clear_secret_group("test:diagnostics-contract-opaque");
+}
+
+// rust-only: main's "peer-host connection failure diagnostics keep closed fields and reject untrusted values"
+#[test]
+fn peer_host_connection_failure_diagnostics_keep_closed_fields_and_reject_untrusted_values() {
+    let fields = json!({
+        "failurePhase": "peer-connect",
+        "peerFailure": "invalid_response",
+        "peerRoute": "tailscale",
+        "attempt": 1,
+        "errorType": "PeerTransportError",
+        "httpStatus": 502,
+    });
+    let input = EventInput::new(Level::Warn, Area::Remote, "peer-host-connection-failed")
+        .outcome(Outcome::Degraded)
+        .code("contract-rejected")
+        .fields(fields.as_object().unwrap().clone());
+    let event = create_event(input, session(), now() as i64);
+    assert_eq!(event.event, "peer-host-connection-failed");
+    assert_eq!(event.fields.map(Value::Object), Some(fields));
+    assert_eq!(
+        normalized(json!({
+            "peerFailure": "https://secret.example.ts.net",
+            "peerRoute": "192.0.2.101",
+            "failurePhase": "arbitrary-phase",
+        })),
+        None
     );
 }

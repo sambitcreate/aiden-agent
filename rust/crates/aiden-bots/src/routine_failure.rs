@@ -4,15 +4,11 @@
 //! Precedence is authority, then session reason, then the provider category recovered from Pi's
 //! detail text, then Pi's own reason code. Only redacted, bounded text is kept on the failure.
 
-use std::sync::OnceLock;
-
-use aiden_schedule::link_trigger;
 use aiden_shared::provider_failure::{ProviderFailureCategory, provider_failure_from_legacy_pi_message};
-use regex::Regex;
+use aiden_shared::redaction::redact_credential_tokens;
 use serde_json::Value;
 
 use crate::health::{BotRoutineFailure, BotRoutineFailureKind};
-use crate::js_regex::js_regex;
 
 /// `BOT_ROUTINE_FAILURE_DETAIL_CHARS`.
 pub const BOT_ROUTINE_FAILURE_DETAIL_CHARS: usize = 500;
@@ -30,25 +26,6 @@ pub struct BotRoutineFailureInput<'a> {
     pub authority: Option<&'a str>,
     /// A `BotSessionErrorReason`.
     pub session_reason: Option<&'a str>,
-}
-
-/// `redactCredentialTokens` (`main/shared/redaction.ts`): private keys, authorization headers,
-/// keyed assignments, then vendor tokens that identify themselves.
-pub fn redact_credential_tokens(text: &str, placeholder: &str) -> String {
-    static PATTERNS: OnceLock<[Regex; 3]> = OnceLock::new();
-    let patterns = PATTERNS.get_or_init(|| {
-        [
-            r"-----BEGIN [^-\n]+ PRIVATE KEY-----(?s:.)*?-----END [^-\n]+ PRIVATE KEY-----",
-            r"\bauthorization\s*:\s*bearer\s*[:=]?\s*[^\s,;]+",
-            r#"\b(?:api[_ -]?key|access[_ -]?token|password|secret)["']?\s*[:=]\s*[^\s,;]+"#,
-        ]
-        .map(|pattern| js_regex(pattern, true))
-    });
-    let mut current = text.to_owned();
-    for pattern in patterns {
-        current = pattern.replace_all(&current, regex::NoExpand(placeholder)).into_owned();
-    }
-    link_trigger::redact_credential_tokens(&current, placeholder)
 }
 
 fn bounded(text: &str, maximum: usize) -> String {
@@ -185,13 +162,14 @@ mod tests {
         let kept = detail(&format!("401 Unauthorized: the key {secret} was rejected. {}", "Padding ".repeat(300)));
         let text = kept.detail.unwrap();
         assert!(!text.contains("sk-") && text.chars().count() <= BOT_ROUTINE_FAILURE_DETAIL_CHARS);
-        for leak in [
-            "Authorization: Bearer abc.def",
-            "api_key=hunter2",
-            "password: hunter2",
-            "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----",
+        // Main's shared redactor keeps the label and hides the whole value.
+        for (leak, kept) in [
+            ("Authorization: Bearer abc.def", "Authorization: [redacted]"),
+            ("api_key=hunter2", "api_key=[redacted]"),
+            ("password: hunter2", "password: [redacted]"),
+            ("-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----", "[redacted]"),
         ] {
-            assert_eq!(redact_credential_tokens(leak, "[redacted]"), "[redacted]");
+            assert_eq!(redact_credential_tokens(leak, "[redacted]"), kept);
         }
     }
 

@@ -52,13 +52,77 @@ fn engines(app: &AppHarness) -> Vec<String> {
         .collect()
 }
 
-/// The fake's model has a 32 768-token window, so compaction starts above 24 576 tokens: the third
-/// ~9 000-token message crosses it.
+/// Saves a larger context length for the fake's model, as Settings → Providers does.
+fn save_context_length(app: &mut AppHarness, tokens: usize) {
+    app.h.update(move |s, _| {
+        let mut provider =
+            s.providers.list.iter().find(|p| p.id == LM_STUDIO_PROVIDER_ID).cloned().expect("the LM Studio provider");
+        let models = provider.model_metadata.as_mut().expect("discovered models");
+        models.get_mut(E2E_MODEL_ID).expect("the fake's model").overrides = Some(json!({ "contextLength": tokens }));
+        aiden_desktop::providers::save_provider(&s.services.stores, &provider).expect("save the context length");
+        s.reload_providers();
+    });
+    app.pump();
+}
+
+/// The chat's own requests: the ones with tools, unlike title and summary requests.
+fn chat_requests(app: &AppHarness) -> Vec<Value> {
+    let completions = app.provider.requests().into_iter().filter(|r| r.url.ends_with("/chat/completions"));
+    completions
+        .map(|r| r.body)
+        .filter(|body| body.get("tools").and_then(Value::as_array).is_some_and(|tools| !tools.is_empty()))
+        .collect()
+}
+
+/// About how many tokens the system prompt and tools take in a request the provider got.
+fn fixed_tokens(request: &Value) -> usize {
+    let messages = request.get("messages").and_then(Value::as_array).cloned().unwrap_or_default();
+    let is_system = |m: &&Value| matches!(m.get("role").and_then(Value::as_str), Some("system" | "developer"));
+    let system: usize = messages.iter().filter(is_system).map(|m| aiden_json::to_string(m).len()).sum();
+    (system + request.get("tools").map_or(0, |tools| aiden_json::to_string(tools).len())) / 4
+}
+
+/// On a 65 536-token window compaction starts above 49 152 tokens. One ~19 000-token message fits;
+/// two don't. The kept tail alone would hold both, so the older one moves into the summary and the
+/// newer one stays word for word.
+#[test]
+fn a_chat_filled_by_two_long_messages_compacts_and_keeps_the_newer_one() {
+    const THRESHOLD_TOKENS: usize = 49_152;
+    let mut app = launched();
+    save_context_length(&mut app, 65_536);
+    let (first, second) = (notes("First", 76_000), notes("Second", 76_000));
+    app.send(&first);
+    app.wait_until("the reply", |a| {
+        !chat_requests(a).is_empty() && a.has_text_containing(E2E_ASSISTANT_RESPONSE) && a.state().turns.live.is_empty()
+    });
+    let sent = chat_requests(&app).remove(0);
+    let (fixed, both) = (fixed_tokens(&sent), (first.len() + second.len()) / 4);
+    let in_full = aiden_json::to_string(&sent).contains(first.trim());
+    assert!(in_full, "one long message fits beside {fixed} fixed tokens");
+    assert_eq!(engines(&app), Vec::<String>::new());
+    assert!(fixed + both > THRESHOLD_TOKENS, "both would fit: {fixed} fixed + {both} message tokens");
+
+    app.send(&second);
+    app.wait_until("an automatic checkpoint", |a| !engines(a).is_empty() && a.state().turns.live.is_empty());
+    assert_eq!(engines(&app), ["llm"]);
+
+    app.send("Continue from there.");
+    let next = |a: &AppHarness| {
+        chat_requests(a).iter().map(aiden_json::to_string).find(|body| body.contains("Continue from there."))
+    };
+    app.wait_until("the next request", |a| next(a).is_some() && a.state().turns.live.is_empty());
+    let body = next(&app).expect("the next request");
+    assert!(body.contains(second.trim()), "the newer message is sent in full");
+    assert!(!body.contains("First note 300:"), "the older message is only summarized");
+}
+
+/// Two ~5 000-token messages fit in the kept tail, so there is nothing to summarize. The third,
+/// ~9 000 tokens, pushes the first one out.
 #[test]
 fn an_engine_saved_mid_chat_writes_the_next_automatic_checkpoint() {
     let mut app = launched();
     for topic in ["First", "Second"] {
-        app.send(&notes(topic, 36_000));
+        app.send(&notes(topic, 20_000));
         app.wait_until("the reply", |a| {
             a.has_text_containing(E2E_ASSISTANT_RESPONSE) && a.state().turns.live.is_empty()
         });

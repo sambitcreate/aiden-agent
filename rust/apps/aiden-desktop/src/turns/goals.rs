@@ -348,6 +348,10 @@ impl App {
             self.goals.pending_goal = None;
             self.toast_error_now(&err, None);
         }
+        // The goal was set with this message, so an early Stop cannot take it back.
+        if let Some(live) = self.turns.live.get_mut(chat_id) {
+            live.prompt = None;
+        }
     }
 
     /// `closeWorkspaceFollowThrough`: stops every check and background job running in
@@ -467,6 +471,7 @@ impl App {
             self.services.stores.add_folder_workspace(&id, &target, Some(branch), "full").map_err(|e| e.to_string())?;
         let mut ws = saved.as_object().cloned().unwrap_or_default();
         let mut mw = Object::new();
+        crate::worktree_delete::record_root_source(&self.services.stores, parent_workspace_id, &mut mw);
         mw.insert("repositoryPath", Value::String(parent_folder.into()));
         mw.insert("worktreePath", Value::String(target.to_string_lossy().into_owned().into()));
         mw.insert("branch", Value::String(branch.into()));
@@ -524,6 +529,7 @@ impl App {
         self.services.stores.remove_workspace(worktree_id).map_err(|e| e.to_string())?;
         // `removeWorkspace`: the workspace's saved artifacts go with its record.
         crate::artifacts_ui::remove_workspace_artifacts(&self.paths.user_data, worktree_id);
+        crate::worktree_delete::forget_worktree_rules(self, worktree_id);
         self.reload_workspaces();
         self.sync();
         Ok(())

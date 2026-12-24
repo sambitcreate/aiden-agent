@@ -36,7 +36,7 @@ Use **Remove access** beside a paired device to invalidate it immediately. Revoc
 
 ## Offline behavior
 
-Closing the Aiden window does not stop Remote Access. Quitting Aiden does. The mobile app may retain its bounded offline read cache, but it cannot start new work or mutate the Mac while Aiden is stopped or unreachable. Temporary connection loss does not grant broader access and does not make an invalid or revoked credential valid.
+Closing the Aiden window does not stop Remote Access. Quitting Aiden does. The mobile app may retain its bounded, file-protected, backup-excluded offline read caches (chats, durable Bot session windows, and `ReadSnapshots-v1` projections for models, routine digests, usage, Bot routines/memory, Git summaries, and Keep-Awake status, all scoped per installation and device and purged on unpair or revocation), revalidating conditionally via `ETag`/`304` when reachable, but it cannot start new work or mutate the Mac while Aiden is stopped or unreachable. Temporary connection loss does not grant broader access and does not make an invalid or revoked credential valid.
 
 ## Control another computer
 
@@ -78,7 +78,7 @@ On macOS, Aiden asks for Local Network access the first time it looks for other 
 
 When a paired computer is asleep or unreachable, its rows stay in the sidebar marked stale and read-only, and actions are disabled until it returns. Aiden reconnects on its own after sleep, unlock or a network change; choose **Reconnect** to try at once. Nothing is queued while a computer is offline.
 
-If a `.local` connection on the local network presents an unverified certificate (for example when another device answers the same Bonjour name or the host's key changed), Aiden rejects it without sending credentials, tries any saved Tailscale route, and otherwise backs off so **Reconnect**, wake or the scheduled retry can try again with the saved hostname, CA and key pin. When an authenticated `/server` check reports a different installation, or a non-`.local` route fails identity verification, Aiden blocks the host instead of retrying. If you expected the computer's key or installation to change, use **Re-pair** from its **···** menu in **Control other devices**. Under the same menu, **Rename locally** changes the name only on this Mac, and **Forget** removes it from this Mac.
+If a `.local` connection on the local network presents an unverified certificate (for example when another device answers the same Bonjour name or the host's key changed), Aiden rejects it without sending credentials. The connection retries the `.local` route locally on a bounded backoff, then retires the host connection so a saved Tailscale route can be tried on reconnect; otherwise the host stays offline so **Reconnect**, wake or the scheduled retry can try again with the saved hostname, CA and key pin. When an authenticated `/server` check reports a different installation, or a non-`.local` route fails identity verification, Aiden blocks the host instead of retrying. If you expected the computer's key or installation to change, use **Re-pair** from its **···** menu in **Control other devices**. Under the same menu, **Rename locally** changes the name only on this Mac, and **Forget** removes it from this Mac.
 
 ## Chat models
 
@@ -201,6 +201,22 @@ On iPhone, Home's composer shows a waveform **Live** button in Send's place, whi
 - **The Mac holds the call.** The call uses the Mac's own Google API key, Live model and voice. The phone never sees the key and can't choose a model. A Google sign-in isn't used for Live; the phone says when the Mac needs an API key instead.
 - **Only when you tap.** Nothing is recorded or sent until you start a call. A call ends when you end it, close the screen or leave the app, after 15 minutes, or after a minute without audio. A phone call or Siri pauses it. A muted or paused call keeps sending silence, so it isn't ended as idle.
 - **Turned off.** Turning off Aiden Live in the Mac's Settings, or a build without Live, hides the button. Turning it off, or removing the Mac's Google API key, also ends a call already running within a few seconds. A paired desktop can't start a call. `aiden serve` doesn't offer Live calls, and Android doesn't have the call screen yet.
+
+## Live sync, instant approval cards, and Bot stream resume (revision 74)
+
+When a paired desktop or `aiden serve` host offers contract revision 74, Aiden On The Go keeps chats, approval cards, and Bot conversations up to date with less traffic and faster opens:
+
+- **Live inbox hints (`inbox:events`).** While the app is in the foreground, it opens a lightweight `GET /inbox/events` stream per connected host instead of relying on frequent polling. Changes to regular chats, runs, workspaces, or Bots wake that host's conditional (`ETag`/`304`) refresh immediately, while background timer polling relaxes to a 120-second safety heartbeat. Hints are strictly filtered to the device's own grants, and Bot-only chat or run activity never leaks into regular chat/run hints. Older hosts (revision ≤ 72) keep standard polling automatically.
+- **Direct approval and question card snapshots (`runs:prompt-snapshot`).** Opening a waiting chat fetches its pending approval or question card in one JSON request (`GET /chats/{chatId}/runs/current/prompt`) without waiting on an SSE run stream to attach, using the same approval projection and permissions as live run streams (and falling back seamlessly to `/runs/current/events` on revision ≤ 72 hosts).
+- **Incremental Bot stream resume (`Last-Event-ID`).** Reconnecting to a durable Bot conversation (`GET /bots/{botId}/session/events`) sends the in-memory live `Last-Event-ID` header so the host replays only missed frames from its bounded ring journal (128 frames / 512 KiB)—or sends a single lightweight `state` frame when already caught up—and falls back transparently to a full `snapshot` on epoch, audience, rewrite, or overflow boundaries. Disk-cached transcripts always open with a full snapshot so transient cards and live state are never missed.
+
+## App Proposal cards (revision 75)
+
+When a chat's agent proposes a change to Aiden itself, such as a new MCP server, workspace or spending limit, the chat shows a card for you to approve or decline. A paired phone shows the same card once you allow **Paired-device chat controls** in Settings → Approvals → Controls in chat on the computer. Without that, or in an older app, the phone shows the card as a line of text.
+
+- **What a phone can approve.** Provider settings, spending limits and Web Search, if the phone may also write chats and manage workspaces. Everything else, and any Web Search change that uses a custom address, says to finish on the computer. A phone can decline any card.
+- **What a phone sees.** Folder paths, commands and file contents stay on the computer. A key you type on the phone goes to the computer's keychain and is never saved with the card.
+- **Once only.** A card applies its change once, whichever device answers first; the others show the result.
 
 ## Notifications
 

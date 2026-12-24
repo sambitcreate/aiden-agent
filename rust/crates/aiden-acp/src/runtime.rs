@@ -1009,11 +1009,10 @@ impl AcpHarnessRuntime {
                         rt_drop.drop_binding(&b).await;
                     });
                 } else if let Some(pl) = pl_obs.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-                    tokio::spawn(async move {
-                        pl.dispose().await;
-                    });
+                    tokio::spawn(async move { pl.dispose().await });
                 }
             })),
+            ..AcpLaunchObservers::default()
         };
 
         let launched = self.tracked_launch(AcpLaunchPurpose::Chat, host.cwd(), observers).await?;

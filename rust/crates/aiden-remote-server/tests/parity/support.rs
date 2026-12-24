@@ -18,7 +18,7 @@ use aiden_remote_host::state::{
 };
 use aiden_remote_host::streams::{StreamOptions, StreamOwner, StreamService};
 use aiden_remote_host::util::BoxFut;
-use aiden_remote_host::{HostError, HostResult};
+use aiden_remote_host::{HostError, HostResult, app_proposals::CardAuthority};
 use aiden_remote_proto::Capability;
 use aiden_remote_proto::dto::{ApprovalDecision, ApprovalScope};
 use aiden_remote_server::chats::{ChatService, ChatServiceDeps, TurnRefusal, TurnRunner, TurnStart};
@@ -625,14 +625,14 @@ impl aiden_remote_host::ports::AppControlsPort for FakeAppControls {
         Box::pin(async move { enabled })
     }
 
-    fn get(&self, _device_id: &str, _chat_id: &str, _panel_id: &str) -> HostResult<Value> {
+    fn get(&self, _authority: &CardAuthority, _chat_id: &str, _panel_id: &str) -> HostResult<Value> {
         self.reads.fetch_add(1, Ordering::SeqCst);
         Ok(json!({"version": 1, "title": "Memory", "target": "Paired computer", "policy": "safe", "rows": []}))
     }
 
     fn apply<'a>(
         &'a self,
-        _device_id: &'a str,
+        _authority: &'a CardAuthority,
         _chat_id: &'a str,
         _panel_id: &'a str,
         _body: &'a Value,

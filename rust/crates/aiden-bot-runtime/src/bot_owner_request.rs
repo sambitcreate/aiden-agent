@@ -1,6 +1,7 @@
 //! Owner request extraction for the Auto approval judge
 //! (`main/services/bot-runtime/bot-owner-request.ts`).
 
+use aiden_bots::proactive::BOT_OPEN_WAITS_HEADER;
 use aiden_bots::routine_notes::BOT_ROUTINE_NOTES_HEADER;
 use aiden_bots::scheduled_routines::bot_routine_prompt_of;
 use serde_json::Value;
@@ -24,19 +25,20 @@ pub struct BotRunInputForJudge {
     pub text: String,
 }
 
-/// Whether a request id can carry the owner's words: not another Bot, Telegram, a peer,
-/// a self-introduction, or a wake-up the Bot set.
+/// Whether a request id can carry the owner's words: not another Bot, a retired channel, a peer,
+/// a chat bridge, a self-introduction, or a wake-up the Bot set.
 fn owner_request_id(request_id: Option<&str>) -> bool {
     let turn = bot_turn_of_request(request_id);
     !(turn.bot_message
-        || turn.telegram
+        || turn.retired_ingress
         || turn.peer
         || turn.intro
+        || turn.chat_bridge
         || request_id.is_some_and(|id| id.starts_with("wake:")))
 }
 
 /// Whether a run was started only by the owner's own messages: every input is one the person sent,
-/// never a routine (even one they accepted), an event, another Bot, Telegram, a peer,
+/// never a routine (even one they accepted), an event, another Bot, a peer,
 /// a self-introduction, or a wake-up.
 pub fn bot_run_started_by_owner(request_ids: Option<&[Option<&str>]>) -> bool {
     let Some(ids) = request_ids else {
@@ -62,10 +64,14 @@ pub fn owner_words_of(input: &BotRunInputForJudge) -> Option<String> {
     if input.kind == BOT_ROUTINE_INPUT_KIND {
         let origin_val = input.data.as_ref().and_then(|d| d.get("routineOrigin"))?;
         let origin = parse_bot_routine_input_origin(origin_val)?;
-        if origin.kind == "event" {
+        if origin.kind == "event" || origin.model_authored_prompt {
             return None;
         }
-        if input.text.starts_with(BOT_ROUTINE_NOTES_HEADER) || input.text.contains(EVENT_TRIGGER_BLOCK_MARKER) {
+        if input.text.starts_with(BOT_ROUTINE_NOTES_HEADER)
+            || input.text.contains(BOT_OPEN_WAITS_HEADER)
+            || input.text.contains("<open_waits>")
+            || input.text.contains(EVENT_TRIGGER_BLOCK_MARKER)
+        {
             return None;
         }
         return Some(bot_routine_prompt_of(&input.text).to_owned());

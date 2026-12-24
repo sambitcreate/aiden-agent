@@ -89,6 +89,8 @@ pub enum LinuxKeyChord {
     CtrlShiftV,
     /// Shift+Insert.
     ShiftInsert,
+    /// Super+V (Omarchy universal paste).
+    SuperV,
 }
 
 impl LinuxKeyChord {
@@ -97,6 +99,7 @@ impl LinuxKeyChord {
             Self::CtrlV => "Ctrl+V",
             Self::CtrlShiftV => "Ctrl+Shift+V",
             Self::ShiftInsert => "Shift+Insert",
+            Self::SuperV => "Super+V",
         }
     }
 }
@@ -233,6 +236,7 @@ pub const fn chord_for_method(method: DictationLinuxPasteMethod) -> Option<Linux
         DictationLinuxPasteMethod::Auto => Some(LinuxKeyChord::CtrlV),
         DictationLinuxPasteMethod::CtrlShiftV => Some(LinuxKeyChord::CtrlShiftV),
         DictationLinuxPasteMethod::ShiftInsert => Some(LinuxKeyChord::ShiftInsert),
+        DictationLinuxPasteMethod::SuperV => Some(LinuxKeyChord::SuperV),
         DictationLinuxPasteMethod::Type | DictationLinuxPasteMethod::Copy => None,
     }
 }
@@ -266,6 +270,7 @@ pub fn paste_key_command(
                 LinuxKeyChord::CtrlV => "ctrl+v",
                 LinuxKeyChord::CtrlShiftV => "ctrl+shift+v",
                 LinuxKeyChord::ShiftInsert => "shift+Insert",
+                LinuxKeyChord::SuperV => "super+v",
             };
             (vec!["key".into(), "--clearmodifiers".into(), key.into()], None)
         }
@@ -274,6 +279,7 @@ pub fn paste_key_command(
                 LinuxKeyChord::CtrlV => &["-M", "ctrl", "-k", "v", "-m", "ctrl"],
                 LinuxKeyChord::CtrlShiftV => &["-M", "ctrl", "-M", "shift", "-k", "v", "-m", "shift", "-m", "ctrl"],
                 LinuxKeyChord::ShiftInsert => &["-M", "shift", "-k", "Insert", "-m", "shift"],
+                LinuxKeyChord::SuperV => &["-M", "logo", "-k", "v", "-m", "logo"],
             };
             (args.iter().map(|s| (*s).to_owned()).collect(), None)
         }
@@ -282,6 +288,7 @@ pub fn paste_key_command(
                 LinuxKeyChord::CtrlV => "ctrl+v",
                 LinuxKeyChord::CtrlShiftV => "ctrl+shift+v",
                 LinuxKeyChord::ShiftInsert => "shift+insert",
+                LinuxKeyChord::SuperV => "super+v",
             };
             (Vec::new(), Some(format!("key {key}\n")))
         }
@@ -291,20 +298,39 @@ pub fn paste_key_command(
                     LinuxKeyChord::CtrlV => "ctrl+v",
                     LinuxKeyChord::CtrlShiftV => "ctrl+shift+v",
                     LinuxKeyChord::ShiftInsert => "shift+insert",
+                    LinuxKeyChord::SuperV => "super+v",
                 };
                 (vec!["key".into(), key.into()], None)
             }
             YdotoolKeySyntax::Raw => {
+                // Linux input event codes: 29 LEFTCTRL, 42 LEFTSHIFT, 47 V, 110 INSERT, 125 LEFTMETA.
                 let codes: &[&str] = match chord {
                     LinuxKeyChord::CtrlV => &["29:1", "47:1", "47:0", "29:0"],
                     LinuxKeyChord::CtrlShiftV => &["29:1", "42:1", "47:1", "47:0", "42:0", "29:0"],
                     LinuxKeyChord::ShiftInsert => &["42:1", "110:1", "110:0", "42:0"],
+                    LinuxKeyChord::SuperV => &["125:1", "47:1", "47:0", "125:0"],
                 };
                 let mut args = vec!["key".into()];
                 args.extend(codes.iter().map(|s| (*s).to_owned()));
                 (args, None)
             }
         },
+    }
+}
+
+/// Build arguments (and optional stdin) for `wl-copy` (`wlCopyCommand`).
+/// Transcript text is always piped on stdin, never placed in argv.
+#[must_use]
+pub fn wl_copy_command(text: &str, primary_selection: bool) -> (Vec<String>, Option<String>) {
+    let mut args = Vec::new();
+    if primary_selection {
+        args.push("--primary".to_owned());
+    }
+    if text.is_empty() {
+        args.push("--clear".to_owned());
+        (args, None)
+    } else {
+        (args, Some(text.to_owned()))
     }
 }
 

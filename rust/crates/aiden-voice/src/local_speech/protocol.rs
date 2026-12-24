@@ -9,8 +9,6 @@ use crate::local_speech::catalog::SpeechModelFamily;
 pub const LOCAL_SPEECH_PROTOCOL_VERSION: u32 = 2;
 /// 30 minutes of 16 kHz mono audio.
 pub const MAX_PCM_SAMPLES: usize = 16_000 * 60 * 30;
-/// 64 MiB bound for Ogg/Opus payloads.
-pub const MAX_OGG_OPUS_BYTES: usize = 64 * 1024 * 1024;
 /// 30 s bound for a single stream feed frame.
 pub const MAX_STREAM_FEED_SAMPLES: usize = 16_000 * 30;
 /// Maximum vocabulary bias words per request.
@@ -19,8 +17,7 @@ pub const MAX_VOCABULARY_WORDS: usize = 100;
 pub const MAX_VOCABULARY_WORD_LENGTH: usize = 48;
 
 /// Failure codes emitted by the worker.
-pub const FAILURE_CODES: [&str; 5] =
-    ["model-missing", "engine-unavailable", "decode-failed", "unsupported-audio", "invalid-request"];
+pub const FAILURE_CODES: [&str; 4] = ["model-missing", "engine-unavailable", "decode-failed", "invalid-request"];
 
 /// Binary audio payload passed alongside a protocol frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,8 +26,6 @@ pub enum ProtocolAudioPayload {
     Pcm16(Vec<i16>),
     /// Raw native-endian bytes representing PCM16 (e.g. `Buffer` / `Uint8Array`).
     RawPcmBytes(Vec<u8>),
-    /// Raw Ogg/Opus container bytes.
-    OggOpus(Vec<u8>),
     /// Invalid non-binary payload (array, string, etc.).
     Invalid,
 }
@@ -81,7 +76,7 @@ pub fn normalize_pcm16(payload: &ProtocolAudioPayload) -> Option<Vec<i16>> {
             }
             Some(bytes.as_chunks::<2>().0.iter().map(|c| i16::from_ne_bytes(*c)).collect())
         }
-        ProtocolAudioPayload::OggOpus(_) | ProtocolAudioPayload::Invalid => None,
+        ProtocolAudioPayload::Invalid => None,
     }
 }
 
@@ -131,7 +126,6 @@ pub fn is_local_speech_parent_message(frame: &Object, audio: Option<&mut Protoco
                     *audio = ProtocolAudioPayload::Pcm16(samples);
                     true
                 }
-                ProtocolAudioPayload::OggOpus(bytes) => !bytes.is_empty() && bytes.len() <= MAX_OGG_OPUS_BYTES,
                 ProtocolAudioPayload::Invalid => false,
             }
         }

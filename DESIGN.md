@@ -149,7 +149,7 @@ radii:
   button: { value: "16px", cornerShape: "squircle" }
   dialog: "16px"
   sheet: "24px"
-  composer: { value: "40px", cornerShape: "squircle" }
+  composer: { value: "32px", cornerShape: "squircle" }
   pill: "9999px"
 motion:
   fast-duration: "120ms"
@@ -396,7 +396,7 @@ Aiden uses a restrained **9-step elevation ladder** (`renderer/styles.css:438-44
 | `--radius-button` | `rounded-button` | `16px` | **`squircle`** | Every `Button`, `[data-slot="button"]`, `.squircle-control` |
 | `--radius-dialog` | `rounded-dialog` | `16px` | round | `Dialog`, `AlertDialog`, `.settings-card` (`--settings-card-radius: 16px`) |
 | `--radius-sheet` | `rounded-sheet` | `24px` | round | Large sheets, floating device mini-player |
-| `--radius-composer` | `rounded-composer` | `40px` | **`squircle`** | `.composer-shell` (chat composer & approval card); nested `.approval-well` = `calc(40px - 16px) = 24px` squircle; `.approval-icon-tile` = `14px` squircle |
+| `--radius-composer` | `rounded-composer` | `32px` | **`squircle`** | `.composer-shell` (chat composer & approval card); nested `.approval-well` = `calc(32px - 16px) = 16px` squircle; `.approval-icon-tile` = `14px` squircle |
 | `--radius-pill` | `rounded-pill` | `9999px` | round | `Badge`, `Status`, `Switch` track/thumb, `Slider`/`Progress` tracks, Live ribbon pill |
 
 ### 6.2 Shared Squircle Action Rule & Opt-Outs
@@ -467,8 +467,10 @@ Reuse shared primitives from `renderer/components/ui.tsx`, `renderer/components/
 - **`Tooltip` (`ui-primitives.tsx:234-262`) & `TooltipProvider` (`ui.tsx:66-68`):** One root `TooltipProvider` (`delayDuration={300}`, `skipDelayDuration={400}`); content declares `data-slot="tooltip-content"` and `origin-[var(--radix-tooltip-content-transform-origin)]` (`rounded-menu bg-popover px-2.5 py-1.5 text-small text-primary shadow-popover`). Never nest extra `TooltipProvider`s or override `delayDuration`.
 - **Toasts (`Toaster`, `ui.tsx:59-61` & `styles.css:2039-2101`):** Sonner `position="top-center" offset={52}`, borderless `rounded-card bg-popover shadow-toast`. Action buttons (`Undo`, `Open`, `Retry`) are restyled to match `Button size="small" variant="filled"`.
 
-### 7.6 Domain Signatures: Approval Card, Composer & Inbox Rows
-- **Composer & Approval Card (`.composer-shell`):** Both share `--radius-composer: 40px` squircle + `bg-popover` + `shadow-composer` aligned to `.chat-content-column`. Focus deepens `.composer-shell` by 2% (`color-mix(in srgb, var(--surface-popover) 98%, var(--text-primary))`) with no outline. Approval wells use `.approval-well` (`calc(40px - 16px)` squircle, `bg-well`), `.approval-icon-tile` (`14px` squircle), `filled` Deny (initial focus) + `accent` Allow once (or `.squircle-action-group` split menu).
+### 7.6 Domain Signatures: Approval Card, Composer, Banner Stack & Inbox Rows
+- **Composer & Approval Card (`.composer-shell`):** Both share `--radius-composer: 32px` squircle + `bg-popover` + `shadow-composer` aligned to `.chat-content-column`. Workspace/branch/PR chips float in a borderless eyebrow strip directly above `.composer-shell` with no backdrop blur. Focus deepens `.composer-shell` by 2% (`color-mix(in srgb, var(--surface-popover) 98%, var(--text-primary))`) with no outline. Approvals open on explicit click or keyboard action (never pointer hover), and `ContextMeter` stays hidden while context pressure is healthy (`<80%`) in card-deck view. Approval wells use `.approval-well` (`calc(32px - 16px)` squircle, `bg-well`), `.approval-icon-tile` (`14px` squircle), `filled` Deny (initial focus) + `accent` Allow once (or `.squircle-action-group` split menu).
+- **Magnetic Turn-Card Chat View (`chatViewStyle: "cards" | "classic"`, default `"classic"`, opt-in via Settings → Experiments → Chat bubbles):** Renders one prompt+reply turn card at a time (`TurnDeck`) with a bounded left-edge dot rail (capped at 11 visible dots), calm bubbles (user prompt; assistant showing a single working bubble during execution and synthesized final prose once answering, preserving all attachments, visuals, recaps, notices, and failure/recovery actions), and an opt-in Work Trace popover (`Inspect work`). Docked beneath the assistant bubble, `OutcomeShelf` defaults to bare-minimum micro-pills (`N files`, `Checks`, subagent count, image filename pills) with a `Details`/`Hide details` toggle; clicking file outcomes opens the sidebar Review panel focused on that turn's first-touched file.
+- **Composer Banner Stack (`BannerStack` / `ComposerBanner` in `aiden-ui`):** Priority-ordered declarative stack (`Environment` → `Status` → `Attention`) above the composer across main chat, Bot chat, remote Bot chat, remote chat, remote new chat, and Quick Chat (`Attached` edge-joining vs `Detached` cards). Exclusive prompts suppress non-exempt banners without collapsing higher-priority environment/status notices that opt in.
 - **Inbox Rows (`data-chat-row-layout="inbox"`):** Two-line compact rows (meta + trailing status on line 1; title in medium weight when unread on line 2). "Needs you" uses a borderless soft `bg-status-warning-surface` or `bg-status-red-surface` pill — never a colored row border or stripe.
 
 ---

@@ -29,5 +29,4 @@ pub mod bot_rules;
 pub mod ipc;
 pub mod mount;
 
-pub use aiden_telegram::bot_telegram_handler::AsyncBotMutationGate;
-pub use mount::{BotHandlers, BotHandlersBuilder};
+pub use mount::{AsyncBotMutationGate, BotHandlers, BotHandlersBuilder};

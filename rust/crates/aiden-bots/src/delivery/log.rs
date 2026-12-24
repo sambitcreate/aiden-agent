@@ -81,15 +81,6 @@ impl BotDeliveryPublication for FnPublication {
     }
 }
 
-/// The two live channels a row has to clear (`BotDeliveryChannel`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum BotDeliveryChannel {
-    /// Mac notification banner.
-    Mac,
-    /// Telegram message.
-    Telegram,
-}
-
 /// `BotDeliveryClass`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -173,12 +164,6 @@ pub struct BotDeliveryRow {
     /// Kept for the record, never delivered.
     #[serde(default, skip_serializing_if = "is_false")]
     pub suppressed: bool,
-    /// Mac banner sent time.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mac_sent_at: Option<i64>,
-    /// Telegram sent time.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub telegram_sent_at: Option<i64>,
     /// Sent time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_at: Option<i64>,
@@ -205,11 +190,7 @@ pub fn delivery_visible_at(row: &BotDeliveryRow) -> Option<i64> {
     if let Some(released) = row.released_at {
         return Some(released);
     }
-    if row.deliver_after <= row.created_at
-        || row.mac_sent_at.is_some()
-        || row.telegram_sent_at.is_some()
-        || row.sent_at.is_some()
-    {
+    if row.deliver_after <= row.created_at || row.sent_at.is_some() {
         return Some(row.deliver_after);
     }
     None
@@ -259,7 +240,16 @@ fn parse_row(mut val: Value, expected_bot_id: &str) -> Option<BotDeliveryRow> {
     if fields.get("releasedAt").is_some_and(|value| !timestamp(value)) {
         fields.remove("releasedAt");
     }
-    for key in ["macSentAt", "telegramSentAt", "sentAt", "peerSettledAt"] {
+    // Older releases stamped the banner apart from `sentAt`; a shown banner is never owed again.
+    if !fields.contains_key("sentAt")
+        && let Some(mac_sent) = fields.remove("macSentAt")
+    {
+        fields.insert("sentAt".to_owned(), mac_sent);
+    } else {
+        fields.remove("macSentAt");
+    }
+    fields.remove("telegramSentAt");
+    for key in ["sentAt", "peerSettledAt"] {
         if fields.get(key).is_some_and(|value| !timestamp(value)) {
             return None;
         }
@@ -531,40 +521,7 @@ impl BotDeliveryLog {
         self.save_unlocked(bot_id, &rows, publication)
     }
 
-    /// Record one channel's success; first timestamp sticks.
-    pub fn mark_channel(
-        &self,
-        bot_id: &str,
-        id: &str,
-        channel: BotDeliveryChannel,
-        at: i64,
-        publication: Option<&dyn BotDeliveryPublication>,
-    ) -> Result<(), BotDeliveryLogError> {
-        let lock = self.bot_lock(bot_id);
-        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        if self.inner.forgotten.lock().unwrap_or_else(|e| e.into_inner()).contains(bot_id) {
-            return Ok(());
-        }
-        let mut rows = self.load_unlocked(bot_id)?;
-        let Some(row) = rows.iter_mut().find(|r| r.id == id) else { return Ok(()) };
-        match channel {
-            BotDeliveryChannel::Mac => {
-                if row.mac_sent_at.is_some() {
-                    return Ok(());
-                }
-                row.mac_sent_at = Some(at);
-            }
-            BotDeliveryChannel::Telegram => {
-                if row.telegram_sent_at.is_some() {
-                    return Ok(());
-                }
-                row.telegram_sent_at = Some(at);
-            }
-        }
-        self.save_unlocked(bot_id, &rows, publication)
-    }
-
-    /// Record that every channel went out; keeps first timestamp.
+    /// Record that the row went out; keeps first timestamp.
     pub fn mark_sent(
         &self,
         bot_id: &str,
@@ -579,7 +536,7 @@ impl BotDeliveryLog {
         }
         let mut rows = self.load_unlocked(bot_id)?;
         let Some(row) = rows.iter_mut().find(|r| r.id == id) else { return Ok(()) };
-        if row.sent_at.is_some() || row.mac_sent_at.is_none() || row.telegram_sent_at.is_none() {
+        if row.sent_at.is_some() {
             return Ok(());
         }
         row.sent_at = Some(at);
@@ -706,12 +663,6 @@ impl BotDeliveryLog {
         let mut rows = self.load_unlocked(bot_id)?;
         for row in &mut rows {
             if wanted.contains(row.id.as_str()) {
-                if row.mac_sent_at.is_none() {
-                    row.mac_sent_at = Some(at);
-                }
-                if row.telegram_sent_at.is_none() {
-                    row.telegram_sent_at = Some(at);
-                }
                 if row.sent_at.is_none() {
                     row.sent_at = Some(at);
                 }
@@ -771,10 +722,12 @@ mod tests {
 
     #[test]
     fn an_unusable_sent_time_refuses_the_row() {
-        for key in ["macSentAt", "telegramSentAt", "sentAt", "peerSettledAt"] {
+        for key in ["sentAt", "peerSettledAt"] {
             for value in [json!(-1), json!(null), json!("1")] {
                 assert!(parse_row(stored(json!({ key: value })), "bot-1").is_none(), "{key}");
             }
         }
+        let legacy = parse_row(stored(json!({ "macSentAt": 42, "telegramSentAt": 50 })), "bot-1").unwrap();
+        assert_eq!(legacy.sent_at, Some(42));
     }
 }

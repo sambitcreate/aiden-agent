@@ -7,6 +7,8 @@ struct AidenWorkspaceGitView: View {
     @Bindable var coordinator: AidenRemoteCoordinator
     let workspace: AidenWorkspace
     let target: AidenWorkspaceGitTarget
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var sceneRefreshGate = AidenSceneRefreshGate(refreshOnFirstActivation: false)
     @State private var model: AidenWorkspaceGitModel
     @State private var commitMessage = ""
     @State private var scope: AidenGitCommitScope = .all
@@ -95,8 +97,16 @@ struct AidenWorkspaceGitView: View {
             await refresh()
             if opensCommitWhenReady, model.canCommitReviewedChanges { focusesMessage = true }
         }
-        .onAppear { model.setHapticsActive(true) }
+        .onAppear {
+            model.setHapticsActive(true)
+            if scenePhase == .background { _ = sceneRefreshGate.transition(to: .background) }
+        }
         .onDisappear { model.setHapticsActive(false) }
+        .onChange(of: scenePhase) { _, phase in
+            if sceneRefreshGate.transition(to: phase) == .refresh {
+                Task { await refresh() }
+            }
+        }
         .onChange(of: files) { _, files in scope = AidenGitCommitScope.resolved(scope, for: files) }
         .toolbar {
             ToolbarItem(placement: .primaryAction) { moreMenu }

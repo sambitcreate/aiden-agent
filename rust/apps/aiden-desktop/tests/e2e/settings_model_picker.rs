@@ -5,16 +5,29 @@ use aiden_e2e::{AppHarness, E2E_MODEL_DISPLAY_NAME, Options};
 use aiden_feature_settings::appearance::MODE_GROUP_KEY;
 use aiden_feature_settings::shell::{NAV_KEY, SEARCH_KEY};
 use aiden_rune_test::Node;
+use aiden_settings_core::SettingsSection;
 
 const MODES: [&str; 3] = ["system", "light", "dark"];
 
-fn sections() -> Vec<&'static str> {
-    let mut sections =
-        vec!["Providers", "Agent Slider", "Skills", "Connectors", "Web Search", "Connections", "Scheduled tasks"];
+fn sections() -> Vec<SettingsSection> {
+    let mut sections = vec![
+        SettingsSection::Providers,
+        SettingsSection::AgentSlider,
+        SettingsSection::Skills,
+        SettingsSection::Mcp,
+        SettingsSection::Websearch,
+        SettingsSection::RemoteAccess,
+        SettingsSection::ScheduledTasks,
+    ];
     if cfg!(target_os = "macos") {
-        sections.push(if cfg!(target_arch = "aarch64") { "Computers & VMs" } else { "Computer Use" });
+        sections.push(SettingsSection::ComputerUse);
     }
-    sections.extend(["Voice & Speech", "Keyboard shortcuts", "Appearance", "About"]);
+    sections.extend([
+        SettingsSection::Voice,
+        SettingsSection::Shortcut,
+        SettingsSection::Appearance,
+        SettingsSection::About,
+    ]);
     sections
 }
 
@@ -24,16 +37,12 @@ fn nav_button(app: &AppHarness, name: &str) -> Option<Node> {
     app.all("button").into_iter().find(|node| node.name() == Some(name) && node.info.path.contains(&nav))
 }
 
-fn open_section(app: &mut AppHarness, name: &str) {
-    let key = nav_button(app, name).unwrap_or_else(|| panic!("{name} in the Settings navigation")).key().to_owned();
-    if !app.h.by_key(&key).is_some_and(|node| app.hittable(&node)) {
-        let target = key.clone();
-        app.h.update(move |_, tx| tx.scroll_into_view(target));
-        app.pump();
-    }
-    app.click_key(&key);
+fn open_section(app: &mut AppHarness, section: SettingsSection) {
+    crate::open_settings_section(app, section);
+    let page = aiden_settings_core::section::page_for(section);
+    let key = aiden_feature_settings::shell::nav_key(page.id);
     // `aria-current="page"`.
-    app.wait_until(&format!("{name} is the current page"), |a| {
+    app.wait_until(&format!("{} is the current page", page.title), |a| {
         any_node(&a.h.a11y(), &|node| node["key"] == key.as_str() && node["current"] == "page")
     });
 }
@@ -54,49 +63,55 @@ fn focused_heading(app: &AppHarness, name: &str) -> bool {
     app.role("heading", name).is_some_and(|node| node.info.focused)
 }
 
-fn assert_rendered(app: &mut AppHarness, section: &str) {
+fn assert_rendered(app: &mut AppHarness, section: SettingsSection) {
     match section {
-        "Providers" => app.wait_until("Connect another AI", |a| a.button("Connect another AI").is_some()),
-        "Agent Slider" => {
-            app.wait_until("the Agent Slider page", |a| heading(a, 1, "Agent Slider"));
+        SettingsSection::Providers => {
+            app.wait_until("Models & Providers heading", |a| heading(a, 1, "Models & Providers"));
+            app.wait_until("Connect another AI", |a| a.button("Connect another AI").is_some());
+        }
+        SettingsSection::AgentSlider => {
+            app.wait_until("Agent Slider tab", |a| a.has_state("tab", "Agent Slider", "selected"));
+            assert!(heading(app, 1, "Models & Providers"));
             // Onboarding seeded the slider, so the editor shows its preview.
             assert!(app.role("slider", "Agent Slider").is_some(), "the seeded slider's preview");
         }
-        "Skills" => app.wait_until("the Skills page", |a| {
-            a.has_text_containing("Reusable instruction sets the assistant can invoke")
+        SettingsSection::Skills => app.wait_until("the Skills page", |a| {
+            heading(a, 1, "Skills & Connectors")
+                && a.has_text_containing("Reusable instruction sets the assistant can invoke")
         }),
-        "Connectors" => {
-            app.wait_until("the Connectors page", |a| heading(a, 1, "Connectors"));
+        SettingsSection::Mcp => {
+            app.wait_until("the Connectors tab", |a| {
+                heading(a, 1, "Skills & Connectors") && a.has_state("tab", "Connectors", "selected")
+            });
             assert!(app.role("searchbox", "Search connectors").is_some());
         }
-        "Connections" => {
+        SettingsSection::RemoteAccess => {
             app.wait_until("the Connections page", |a| heading(a, 1, "Connections"));
             assert!(app.button("Connect a device").is_some());
-            let own = if cfg!(target_os = "macos") { "This Mac settings" } else { "This computer settings" };
-            assert!(app.has_text(own), "{own}");
-            app.click_starting("button", own);
+            // UI-14 (#1132): master Remote Access switch sits in the top computer FieldSet.
             app.wait_until("the Remote Access switch", |a| a.role("switch", "Enable Aiden Remote Access").is_some());
             assert!(!app.has_state("switch", "Enable Aiden Remote Access", "checked"), "Remote Access starts off");
             assert!(app.has_text("Off"));
         }
-        "Computer Use" => {
-            app.wait_until("the Computer Use page", |a| heading(a, 1, "Computer Use"));
-            assert!(app.role("tablist", "Computer Use").is_none(), "one tab draws no tab strip");
-        }
-        "Computers & VMs" => {
-            app.wait_until("the Computers page", |a| heading(a, 1, "Computers & VMs"));
+        SettingsSection::ComputerUse => {
+            app.wait_until("the Devices & Bots page", |a| heading(a, 1, "Devices & Bots"));
             assert!(app.has_state("tab", "Computer Use", "selected"));
-            app.click_role("tab", "Bot computers");
-            app.wait_until("the Bot computers tab", |a| a.has_state("tab", "Bot computers", "selected"));
-            assert!(heading(app, 1, "Computers & VMs"));
+            if app.role("tab", "Bot computers").is_some() {
+                app.click_role("tab", "Bot computers");
+                app.wait_until("the Bot computers tab", |a| a.has_state("tab", "Bot computers", "selected"));
+                assert!(heading(app, 1, "Devices & Bots"));
+            }
         }
-        "Voice & Speech" => {
+        SettingsSection::Voice => {
             app.wait_until("the voice rows", |a| heading(a, 2, "Use your voice"));
             app.click_role("tab", "Aiden Live");
             app.wait_until("the Beta badge", |a| a.has_text("Beta"));
             assert!(heading(app, 1, "Voice & Speech"));
         }
-        other => app.wait_until(other, |a| heading(a, 1, other)),
+        other => {
+            let title = aiden_settings_core::section::page_for(other).title;
+            app.wait_until(title, |a| heading(a, 1, title));
+        }
     }
 }
 
@@ -206,18 +221,18 @@ fn assert_web_search_flow(app: &mut AppHarness) {
 
 /// What Linux leaves out, and what it offers instead.
 fn assert_linux_pages(app: &mut AppHarness) {
-    open_section(app, "Providers");
+    open_section(app, SettingsSection::Providers);
     assert!(app.button("Refresh Apple Foundation Models status").is_none());
-    open_section(app, "Appearance");
+    open_section(app, SettingsSection::Appearance);
     assert!(!app.has_text("Dock icon"));
-    open_section(app, "Voice & Speech");
+    open_section(app, SettingsSection::Voice);
     assert!(!app.has_text("Accessibility access"));
     let source = app.all("combobox").into_iter().next().expect("the voice source").key().to_owned();
     app.click_key(&source);
     app.click_role("option", "On this computer · Private");
     app.wait_until("the paste method", |a| a.role("combobox", "Dictation paste method").is_some());
     assert!(app.has_text("Paste tool"));
-    open_section(app, "About");
+    open_section(app, SettingsSection::About);
     app.wait_until("Open releases", |a| a.role("link", "Open releases").is_some());
 }
 
@@ -253,7 +268,7 @@ fn every_settings_destination_renders_and_a_one_model_local_inventory_stays_usab
     app.fill(SEARCH_KEY, "not-a-real-settings-section");
     app.wait_until("no match", |a| a.has_text_containing("No settings match “not-a-real-settings-section”"));
     app.press("Escape");
-    app.wait_until("Escape clears the search", |a| nav_button(a, "Providers").is_some());
+    app.wait_until("Escape clears the search", |a| nav_button(a, "Models & Providers").is_some());
     assert!(app.state().settings_ui.search.text.is_empty());
     if linux {
         assert!(nav_button(&app, "Computers & VMs").is_none() && nav_button(&app, "Computer Use").is_none());
@@ -262,10 +277,10 @@ fn every_settings_destination_renders_and_a_one_model_local_inventory_stays_usab
     for section in sections() {
         open_section(&mut app, section);
         assert_rendered(&mut app, section);
-        assert_button_shapes(&app, section);
+        assert_button_shapes(&app, section.id());
         match section {
-            "Appearance" => assert_mode_previews(&mut app),
-            "Web Search" => assert_web_search_flow(&mut app),
+            SettingsSection::Appearance => assert_mode_previews(&mut app),
+            SettingsSection::Websearch => assert_web_search_flow(&mut app),
             _ => {}
         }
     }
@@ -274,7 +289,7 @@ fn every_settings_destination_renders_and_a_one_model_local_inventory_stays_usab
     }
 
     // The local connection's editor: its address, no key field, and focus back where it was.
-    open_section(&mut app, "Providers");
+    open_section(&mut app, SettingsSection::Providers);
     let manage = "provider-manage-custom:lmstudio";
     app.click_key(manage);
     let dialog = "Configure LM Studio (local)";
@@ -320,11 +335,11 @@ fn every_settings_destination_renders_and_a_one_model_local_inventory_stays_usab
 
     // A mode chosen in Appearance is still chosen after visiting another page.
     app.click_button("Settings");
-    app.wait_until("Settings", |a| nav_button(a, "Appearance").is_some());
-    open_section(&mut app, "Appearance");
+    app.wait_until("Settings", |a| nav_button(a, "Preferences").is_some());
+    open_section(&mut app, SettingsSection::Appearance);
     app.click_role("radio", "Dark");
     app.wait_until("Dark", |a| a.has_state("radio", "Dark", "checked"));
-    open_section(&mut app, "Providers");
-    open_section(&mut app, "Appearance");
+    open_section(&mut app, SettingsSection::Providers);
+    open_section(&mut app, SettingsSection::Appearance);
     assert!(app.has_state("radio", "Dark", "checked"));
 }

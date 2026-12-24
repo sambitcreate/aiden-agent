@@ -2006,7 +2006,7 @@ fn parse_run_input(body: &Value) -> HostResult<(RunInputMode, String)> {
     Ok((mode, text.to_owned()))
 }
 
-fn phone_may_allow(payload: &Object) -> bool {
+pub fn phone_may_allow(payload: &Object) -> bool {
     if payload.get("detailsOmitted").and_then(Value::as_bool) == Some(true) {
         return false;
     }

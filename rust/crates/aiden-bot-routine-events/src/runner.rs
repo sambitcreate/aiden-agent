@@ -61,6 +61,8 @@ pub fn event_routine_task(routine: &BotEventRoutine) -> ScheduledTask {
         routine_schedule: None,
         source_proposal_id: None,
         wake_up: None,
+        approved_read_actions: None,
+        model_authored_prompt: false,
         enabled: routine.enabled,
         next_run_at: None,
         last_run_at: None,

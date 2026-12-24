@@ -528,12 +528,13 @@
     "milestone": "v0.4",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-computer-use/tests/parity/computer_use_foundation.rs"
+      "rust/crates/aiden-computer-use/tests/parity/computer_use_foundation.rs",
+      "rust/crates/aiden-computer-use/tests/parity/computer_use_foundation/driver_installation.rs"
     ],
     "reason": "every TS case is its own Rust test against production code; the launcher (ProcessBridgePairLauncher) is reached from the real turn path exactly where TS reaches it, and like TS (computerUseCanEverRun = app.isPackaged, bridge codesign check fails closed) live use runs only in a packaged signed build; packaged acceptance is the later row scripts/computer-use-packaged-acceptance (v1.0)",
     "portedAgainst": {
       "commit": "bc5766395",
-      "sha256": "ef32920e920535a7fdc009d9a1fdaeab314274cb9019cdb50f07dd06a6f9109c"
+      "sha256": "6f56909413c15a16f38a897f74b8fda2ccf359cb196430b31c2bfea0bc3070cd"
     }
   },
   {
@@ -544,12 +545,13 @@
     "milestone": "v0.4",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-computer-use/tests/parity/computer_use_tool.rs"
+      "rust/crates/aiden-computer-use/tests/parity/computer_use_tool.rs",
+      "rust/crates/aiden-computer-use/tests/parity/computer_use_tool/refusals.rs"
     ],
     "reason": "every TS case is its own Rust test against production code; the launcher (ProcessBridgePairLauncher) is reached from the real turn path exactly where TS reaches it, and like TS (computerUseCanEverRun = app.isPackaged, bridge codesign check fails closed) live use runs only in a packaged signed build; packaged acceptance is the later row scripts/computer-use-packaged-acceptance (v1.0)",
     "portedAgainst": {
       "commit": "bc5766395",
-      "sha256": "b9fbffc4bbf3cbd67a68886b1442723fbeddbea5c539015c3900574da38c6df7"
+      "sha256": "9f2587e5e0a3b150fd001dc7a14222e9c413948d35df7bf40bbc3dbae27e67f7"
     }
   },
   {
@@ -645,7 +647,7 @@
     "reason": "Ported 1:1 in aiden-computer-use::status and wired into DesktopComputerUse status & permission requests.",
     "portedAgainst": {
       "commit": "bc5766395",
-      "sha256": "4cc42127ac778def9e918e11cd152d257b6819dfe2ea33f534ef76ccc24a8e3c"
+      "sha256": "f1cfb634ce35dbc3f86665cb52ca96dbc386da4ae5a74179f863620c4371191e"
     }
   },
   {
@@ -1373,16 +1375,10 @@
     "area": "computer-use",
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
-    "milestone": "v0.3",
-    "status": "ported",
-    "rust": [
-      "rust/crates/aiden-voice/tests/parity/local_speech_opus.rs"
-    ],
-    "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "e3e97bf6e22c96ad92349ab9a6b6258c01806c4a6c2607768ba2fd378d26a7b2"
-    },
-    "reason": "R-voice2: all 9 cases pass (aiden_voice::local_speech::opus). Reached: the desktop LocalVoice (apps/aiden-desktop/src/dictation.rs) supervises the app's own executable started with --aiden-local-speech-worker (aiden_voice_native::host::NativeSpeechHost over process_core + worker_host); the worker (aiden_voice_native::worker) serves worker_core frames over worker_wire with transcribe.cpp for GGUF models; the worker hands Ogg/Opus audio to decode_ogg_opus_to_pcm16k."
+    "milestone": "n/a",
+    "status": "not-applicable",
+    "naCategory": "removed-feature",
+    "reason": "Telegram-only Ogg/Opus voice-note decoding and its fixtures were removed per origin/main #1124 (B-31)."
   },
   {
     "ts": "main/services/local-speech-process-core.test.ts",
@@ -1394,11 +1390,19 @@
     "rust": [
       "rust/crates/aiden-voice/tests/parity/local_speech_process_core.rs"
     ],
+    "excludedCases": [
+      {
+        "title": "an Ogg/Opus deadline is capped at the 30-minute audio bound",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "Telegram-only Ogg/Opus voice-note path was removed per origin/main #1124 (B-31)."
+      }
+    ],
     "portedAgainst": {
       "commit": "c72afd766",
       "sha256": "43c7f046466ffb27af58bc4c075a32c092ccd1b96443f842bc6ea9ecbe51a4a0"
     },
-    "reason": "aiden_voice::local_speech::process_core is ported against a fake worker port; all 15 titles are 1:1. Reached: the desktop LocalVoice (apps/aiden-desktop/src/dictation.rs) supervises the app executable started with --aiden-local-speech-worker (aiden_voice_native::host::NativeSpeechHost over process_core + worker_host)."
+    "reason": "aiden_voice::local_speech::process_core is ported against a fake worker port; all surviving non-Opus titles are 1:1. Reached: the desktop LocalVoice (apps/aiden-desktop/src/dictation.rs) supervises the app executable started with --aiden-local-speech-worker (aiden_voice_native::host::NativeSpeechHost over process_core + worker_host)."
   },
   {
     "ts": "main/services/local-speech-protocol.test.ts",
@@ -1410,11 +1414,19 @@
     "rust": [
       "rust/crates/aiden-voice/tests/parity/local_speech_protocol.rs"
     ],
+    "excludedCases": [
+      {
+        "title": "ogg-opus audio needs non-empty bytes",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "Telegram-only Ogg/Opus voice-note path was removed per origin/main #1124 (B-31)."
+      }
+    ],
     "portedAgainst": {
       "commit": "c72afd766",
       "sha256": "22767f8fd7606cded8b94bccb21f53cd5321cfc2156fd6809f59f1ade67d504b"
     },
-    "reason": "R-voice2: all cases pass (aiden_voice::local_speech::protocol). Reached: the desktop LocalVoice (apps/aiden-desktop/src/dictation.rs) supervises the app's own executable started with --aiden-local-speech-worker (aiden_voice_native::host::NativeSpeechHost over process_core + worker_host); the worker (aiden_voice_native::worker) serves worker_core frames over worker_wire with transcribe.cpp for GGUF models; every frame is parsed and built by the protocol module."
+    "reason": "R-voice2: all surviving non-Opus cases pass (aiden_voice::local_speech::protocol). Reached: the desktop LocalVoice (apps/aiden-desktop/src/dictation.rs) supervises the app's own executable started with --aiden-local-speech-worker (aiden_voice_native::host::NativeSpeechHost over process_core + worker_host); the worker (aiden_voice_native::worker) serves worker_core frames over worker_wire with transcribe.cpp for GGUF models; every frame is parsed and built by the protocol module."
   },
   {
     "ts": "main/services/local-speech-transcribe-cpp.test.ts",
@@ -1458,11 +1470,55 @@
     "rust": [
       "rust/crates/aiden-voice/tests/parity/local_speech_worker_core.rs"
     ],
+    "excludedCases": [
+      {
+        "title": "without a decoder, ogg-opus audio is reported as unsupported",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "Telegram-only Ogg/Opus voice-note path was removed per origin/main #1124 (B-31)."
+      },
+      {
+        "title": "ogg-opus audio is decoded when a decoder is provided",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "Telegram-only Ogg/Opus voice-note path was removed per origin/main #1124 (B-31)."
+      },
+      {
+        "title": "the decoder is given the 30-minute cap and its too-long rejection maps to unsupported audio",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "Telegram-only Ogg/Opus voice-note path was removed per origin/main #1124 (B-31)."
+      },
+      {
+        "title": "an Ogg/Opus note that decodes past 30 minutes fails cleanly without reaching the engine",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "Telegram-only Ogg/Opus voice-note path was removed per origin/main #1124 (B-31)."
+      },
+      {
+        "title": "an Ogg/Opus note of exactly 30 minutes is still transcribed",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "Telegram-only Ogg/Opus voice-note path was removed per origin/main #1124 (B-31)."
+      },
+      {
+        "title": "a Telegram-style Ogg/Opus note reaches the engine as 16 kHz samples",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "Telegram-only Ogg/Opus voice-note path was removed per origin/main #1124 (B-31)."
+      },
+      {
+        "title": "corrupt Ogg/Opus fails the request as decode-failed",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "Telegram-only Ogg/Opus voice-note path was removed per origin/main #1124 (B-31)."
+      }
+    ],
     "portedAgainst": {
       "commit": "c72afd766",
       "sha256": "05235b6c9cb9e5b35e8c66a16a1ec57e61eae19e5e2c05f5b2d90f5a3e118417"
     },
-    "reason": "S-final3: all 21 titles 1:1. Reached: the desktop speech worker (aiden_voice_native::worker, the app executable with --aiden-local-speech-worker) serves these frames with sherpa-onnx (ONNX families) and transcribe.cpp (GGUF) behind RoutedSpeechEngine."
+    "reason": "S-final3: all 14 surviving non-Opus titles 1:1. Reached: the desktop speech worker (aiden_voice_native::worker, the app executable with --aiden-local-speech-worker) serves these frames with sherpa-onnx (ONNX families) and transcribe.cpp (GGUF) behind RoutedSpeechEngine."
   },
   {
     "ts": "main/services/local-speech-worker-host.test.ts",
@@ -2424,9 +2480,9 @@
     ],
     "portedAgainst": {
       "commit": "2e21b8587",
-      "sha256": "c475f244deb51bce35543563bf1cae81f77ec09dc9bf10fd6eb8299473371943"
+      "sha256": "f4caf834be35d136fb8dc18fce58f8e3adba192ef5506e1915fd3e9f5e0e854c"
     },
-    "reason": "1 of 17 cases: the checked-in provenance file agrees with the pins the Rust app checks before it runs the driver. The other 16 test the npm vendor script (Cargo build of the broker, archive download and unpacking, cosign, its command runner), which stays build tooling.",
+    "reason": "2 of 21 cases: the checked-in provenance files agree with the pins the Rust app checks before it runs or copies the driver. The other 19 test the npm vendor script (Cargo build of the broker, archive download and unpacking, cosign, its command runner), which stays build tooling.",
     "excludedCases": [
       {
         "title": "broker app gives a cold Cargo release build a dedicated bounded timeout",
@@ -2453,7 +2509,7 @@
         "reason": "asserts the JS validator the vendor script runs over the provenance file; the Rust app compiles its pins in and never parses that file"
       },
       {
-        "title": "cached cua-driver validation checks the binary hash before executing it",
+        "title": "cached cua-driver validation checks the binary size and hash before executing it",
         "milestone": "n/a",
         "naCategory": "build-tooling",
         "reason": "asserts the vendor script's check of an already downloaded driver; the Rust app's own check before use is ported in computer_use_foundation.rs"
@@ -2520,6 +2576,24 @@
       },
       {
         "title": "bounded vendor command guard retains its group lease after its owner crashes",
+        "milestone": "n/a",
+        "naCategory": "build-tooling",
+        "reason": "asserts how the npm vendor script builds, downloads, unpacks or verifies the driver, or the command runner it uses"
+      },
+      {
+        "title": "Linux arm64 artifact validation rejects missing, extra, and drifted fields",
+        "milestone": "n/a",
+        "naCategory": "build-tooling",
+        "reason": "asserts the JS validator the vendor script runs over the provenance file; the Rust app compiles its pins in and never parses that file"
+      },
+      {
+        "title": "Linux arm64 binary validation requires a regular ELF64 aarch64 file with the pinned hash",
+        "milestone": "n/a",
+        "naCategory": "build-tooling",
+        "reason": "asserts the vendor script's check of an already downloaded driver; the Rust app's own check before use is ported in computer_use_foundation/driver_installation.rs"
+      },
+      {
+        "title": "vendorLinuxArm64Driver verifies archive size/hash, stages non-executable binary, and reuses valid cache",
         "milestone": "n/a",
         "naCategory": "build-tooling",
         "reason": "asserts how the npm vendor script builds, downloads, unpacks or verifies the driver, or the command runner it uses"

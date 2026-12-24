@@ -503,7 +503,7 @@ fn oauth_server() -> McpServer {
         preset_id: None,
         enabled: true,
         exposure: aiden_mcp::exposure::McpExposure::Auto,
-        hidden_tools: Vec::new(),
+        ..McpServer::default()
     }
 }
 

@@ -237,6 +237,7 @@ final class AidenChatViewModel {
 
     private(set) var chat: AidenChat
     private(set) var catalog: AidenModelCatalog?
+    @ObservationIgnored private var catalogETag: String?
     /// A catalog read has finished, landed or failed. Home's Send waits for
     /// it so the Agent Slider stop the sheet showed is the one that sends.
     private(set) var hasSettledModelCatalog = false
@@ -370,6 +371,8 @@ final class AidenChatViewModel {
     /// Stop on the progress bar keeps the pictures that already reached the Mac.
     @ObservationIgnored private var stopKeepsStagedUploads = false
     let appControlsCache = AidenAppControlCache()
+    let appProposalsCache = AidenAppProposalCache()
+    @ObservationIgnored private var appControlsRefreshTask: Task<Void, Never>?
     private(set) var taskProgress: AidenRemoteChatTaskProgress?
     private(set) var agentRoster: AidenRemoteChatAgentRoster?
     private(set) var historicalAgentRosters: [AidenRemoteChatAgentRoster] = []
@@ -1146,17 +1149,62 @@ final class AidenChatViewModel {
         // Only this read, still current and not cancelled, may release it: a
         // superseded load unwinding must not send without the Agent Slider stop.
         hasSettledModelCatalog = false
-        do {
-            let remoteCatalog = try await coordinator.remoteClient(for: context).modelCatalog()
+        if catalog == nil,
+           let cached = await coordinator.readSnapshotCache.load(
+               AidenModelCatalog.self,
+               key: AidenReadSnapshotKey.modelCatalog,
+               instanceId: context.instanceId,
+               deviceId: context.deviceId
+           ) {
             guard !isRemoved, !Task.isCancelled, coordinator.isLive(context) else { return }
-            catalog = remoteCatalog
-            // Resolve against the live selection, never the values captured at load.
-            resolveModelSelection()
-            hasSettledModelCatalog = true
+            if catalog == nil {
+                catalog = cached.payload
+                catalogETag = cached.etag
+                resolveModelSelection()
+            }
+        }
+        do {
+            let client = try coordinator.remoteClient(for: context)
+            let result = try await client.modelCatalogConditional(ifNoneMatch: catalog != nil ? catalogETag : nil)
+            guard !isRemoved, !Task.isCancelled, coordinator.isLive(context) else {
+                if isRemoved || !coordinator.isLive(context) {
+                    catalog = nil
+                    catalogETag = nil
+                }
+                return
+            }
+            switch result {
+            case .notModified:
+                // Cached catalog already matches server; skip decode and state churn.
+                hasSettledModelCatalog = true
+            case .modified(let remoteCatalog, let etag):
+                catalog = remoteCatalog
+                catalogETag = etag
+                // Resolve against the live selection, never the values captured at load.
+                resolveModelSelection()
+                hasSettledModelCatalog = true
+                coordinator.readSnapshotCache.enqueueSave(
+                    remoteCatalog,
+                    key: AidenReadSnapshotKey.modelCatalog,
+                    instanceId: context.instanceId,
+                    deviceId: context.deviceId,
+                    etag: etag
+                )
+            }
         } catch {
             clearProgressStateIfCredentialRevoked(error)
-            if await coordinator.handleCredentialRevocation(error, context: context) { return }
-            guard !isRemoved, !Task.isCancelled, !(error is CancellationError), coordinator.isLive(context) else { return }
+            if await coordinator.handleCredentialRevocation(error, context: context) {
+                catalog = nil
+                catalogETag = nil
+                return
+            }
+            guard !isRemoved, !Task.isCancelled, !(error is CancellationError), coordinator.isLive(context) else {
+                if isRemoved || !coordinator.isLive(context) {
+                    catalog = nil
+                    catalogETag = nil
+                }
+                return
+            }
             // An optional catalog failure must not replace a readable transcript
             // with a load error or discard the last usable model choices.
             hasSettledModelCatalog = true
@@ -1251,6 +1299,10 @@ final class AidenChatViewModel {
         historicalAgentRosters = []
         isTaskProgressStale = false
         isAgentRosterStale = false
+        appControlsRefreshTask?.cancel()
+        appControlsRefreshTask = nil
+        appControlsCache.clearSnapshots()
+        appProposalsCache.clearViews()
     }
 
     private func clearProgressStateIfCredentialRevoked(_ error: Error) {
@@ -1456,6 +1508,7 @@ final class AidenChatViewModel {
                     // Owner consent can close this stream without an HTTP error.
                     // Until a fresh invalidation arrives, do not show live controls.
                     appControlsCache.clearSnapshots()
+                    appProposalsCache.clearViews()
                     isTaskProgressStale = taskProgress != nil
                     isAgentRosterStale = agentRoster != nil
                 }
@@ -1466,6 +1519,7 @@ final class AidenChatViewModel {
                 if await coordinator.handleCredentialRevocation(error, context: context) { return }
                 guard isCurrentProgressObservation(generation, context: context) else { return }
                 appControlsCache.clearSnapshots()
+                appProposalsCache.clearViews()
                 if isProgressAccessDenied(error) {
                     clearProgressState()
                     return
@@ -1537,7 +1591,13 @@ final class AidenChatViewModel {
                 isAgentRosterStale = false
             }
         case .appControlsChanged:
-            Task { await appControlsCache.refresh(read: readAppControls) }
+            appControlsRefreshTask?.cancel()
+            appControlsRefreshTask = Task { [weak self] in
+                guard let self else { return }
+                async let controls: Void = self.appControlsCache.refresh(read: self.readAppControls)
+                async let proposals: Void = self.appProposalsCache.refresh(read: self.readAppProposal)
+                _ = await (controls, proposals)
+            }
         case .heartbeat:
             break
         default:
@@ -3105,6 +3165,12 @@ final class AidenChatViewModel {
               installation.instanceId == instanceId else { return false }
         return installation.hasNegotiatedAccess(to: .appControlsRead)
     }
+    var canRespondAppControls: Bool {
+        canReadAppControls && ownerInstallation?.hasNegotiatedAccess(to: .appControlsRespond) == true
+    }
+    var canReadAppProposals: Bool {
+        canReadAppControls && ownerInstallation?.hasNegotiatedAccess(to: .appProposalsRead) == true
+    }
     func loadAppControls(_ panel: AidenAppControlPanel) async throws -> AidenAppControlSnapshot {
         try await appControlsCache.load(panel, read: readAppControls)
     }
@@ -3123,6 +3189,26 @@ final class AidenChatViewModel {
         let value = try await client.applyAppControl(chatId: chat.id, panelId: panel.id, operation: operation)
         guard coordinator.isLive(context), canReadAppControls else { throw CancellationError() }
         await appControlsCache.refresh(read: readAppControls)
+        return value
+    }
+    func loadAppProposal(_ proposal: AidenAppProposalRef) async throws -> AidenAppProposalView {
+        try await appProposalsCache.load(proposal, read: readAppProposal)
+    }
+    private func readAppProposal(_ proposal: AidenAppProposalRef) async throws -> AidenAppProposalView {
+        guard canReadAppProposals else { throw AidenRemoteClientError.invalidResponse }
+        let context = owner
+        let client = try coordinator.remoteClient(for: context)
+        let value = try await client.appProposal(chatId: chat.id, proposalId: proposal.id)
+        guard coordinator.isLive(context), canReadAppProposals else { throw CancellationError() }
+        return value
+    }
+    func respondAppProposal(_ proposal: AidenAppProposalRef, decision: AidenAppProposalDecision) async throws -> AidenAppProposalView {
+        guard canReadAppProposals, ownerInstallation?.hasNegotiatedAccess(to: .appControlsRespond) == true else { throw AidenRemoteClientError.invalidResponse }
+        let context = owner
+        let client = try coordinator.remoteClient(for: context)
+        let value = try await client.respondAppProposal(chatId: chat.id, proposalId: proposal.id, decision: decision)
+        guard coordinator.isLive(context), canReadAppProposals else { throw CancellationError() }
+        appProposalsCache.update(value)
         return value
     }
 

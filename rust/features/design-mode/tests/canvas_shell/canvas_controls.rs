@@ -103,3 +103,38 @@ fn home_end_and_the_page_keys_walk_a_presentation() {
         assert_eq!(h.state().presentation.as_ref().map(|p| p.index), Some(shown), "{key}");
     }
 }
+
+/// rust-only (`#1168` UI-33): a companion focus broadcast naming only newly placed frames keeps
+/// the full local selection intact.
+#[test]
+fn receive_focus_subset_broadcast_preserves_full_local_selection() {
+    use crate::design_canvas::{component_frame, running_app_backend, styles_frame};
+    use aiden_feature_design_mode::canvas_core::canvas_focus_requests::CanvasFocusRequest;
+    use aiden_feature_design_mode::canvas_shell::design_canvas_state::PlaceComponentsReply;
+    let doc = doc_with_frames(vec![
+        styles_frame("st1", ".", "page-1"),
+        component_frame("c1", ".", "src/Button.tsx", "Button"),
+        component_frame("c2", ".", "src/Button.tsx", "Badge"),
+    ]);
+    let mut backend = running_app_backend(&[(".", "App")]);
+    backend.place_components_reply =
+        PlaceComponentsReply::Ok { page_id: "page-1".into(), placed: vec!["c1".into()], already: vec!["c2".into()] };
+    let mut h = mount_canvas(doc, true, backend, BTreeMap::new());
+    h.update(|s, _| {
+        s.note_interaction();
+        s.activate_component_cards(".", "src/Button.tsx", None);
+        s.receive_focus(CanvasFocusRequest {
+            ids: vec!["c1".into()],
+            page_id: Some("page-1".into()),
+            focus_id: Some(9),
+            own: false,
+            select: false,
+            keep_focus: false,
+            at: 0,
+        });
+    });
+    assert!(h.state().selection.contains("c1"));
+    assert!(h.state().selection.contains("c2"));
+    assert!(h.state().fitted_ids.contains(&"c1".to_owned()));
+    assert!(h.state().fitted_ids.contains(&"c2".to_owned()));
+}

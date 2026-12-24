@@ -156,6 +156,44 @@ fn a_turn_carries_the_bearer_account_and_session_and_the_codex_body() {
     assert_eq!(tools[0].get("strict"), Some(&Value::Null), "Codex takes null, not false");
 }
 
+/// Pi 1.8: the transcript's first effort is the request's own, and only changes ride the input.
+#[test]
+fn the_first_effort_is_the_requests_own_and_later_changes_are_updates() {
+    let server = FakeHttp::start(|_| event_stream(reply("Ok.", completed("response.completed", "completed"))));
+    let high = SimpleStreamOptions { reasoning: Some("high".to_owned()), ..options() };
+    // GPT-6 takes a changed effort as an input item; GPT-5.6 only takes the request's own.
+    let pinned = pinned_model("openai-codex", "gpt-6.1-sol").expect("the pinned Codex model");
+    let changing = Model { base_url: server.url(), ..pinned };
+    let start = |context: &Context, options: &SimpleStreamOptions| {
+        let stream = stream_simple(&client(), &changing, context, options, AbortHandle::new()).expect("starts");
+        let events: Vec<_> = stream.collect();
+        final_message(&events).clone()
+    };
+    let sent = |context: &Context, options: &SimpleStreamOptions| {
+        start(context, options);
+        let body = aiden_json::parse(&server.requests().last().expect("a request").body_text()).expect("a JSON body");
+        let updates: Vec<Value> = body
+            .get("input")
+            .and_then(Value::as_array)
+            .expect("input")
+            .iter()
+            .filter(|item| item.get("type") == Some(&json!("configuration_update")))
+            .map(|item| item.get("reasoning").cloned().expect("a reasoning update"))
+            .collect();
+        (body.get("reasoning").and_then(|reasoning| reasoning.get("effort")).cloned(), updates)
+    };
+    assert_eq!(sent(&user("Hi"), &high), (Some(json!("high")), vec![]));
+
+    let mut first = start(&user("Hi"), &high);
+    first.provider_thinking_level = Some("low".to_owned());
+    let mut context = user("Hi");
+    context.messages.push(aiden_pi_ai::Message::Assistant(first));
+    context.messages.extend(user("Again").messages);
+    assert_eq!(sent(&context, &high), (Some(json!("low")), vec![json!({ "effort": "high" })]));
+    let low = SimpleStreamOptions { reasoning: Some("low".to_owned()), ..options() };
+    assert_eq!(sent(&context, &low), (Some(json!("low")), vec![]));
+}
+
 #[test]
 fn every_way_codex_ends_a_response_finishes_the_turn() {
     let max_tokens_incomplete = json!({

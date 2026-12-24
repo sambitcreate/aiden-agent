@@ -84,7 +84,7 @@ pub fn data_table(caption: &str, columns: &[Column], rows: &[Vec<String>], p: &P
     table
 }
 
-/// `Disclosure`: a button that shows or hides its body.
+/// `Disclosure`: a button that shows or hides its body (`ui-primitives.tsx`, `#1139`).
 pub fn disclosure<S: 'static>(
     key: &str,
     title: &str,
@@ -94,7 +94,6 @@ pub fn disclosure<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
-    let chevron = if open { &lucide::CHEVRON_DOWN } else { &lucide::CHEVRON_RIGHT };
     let trigger = row()
         .key(key.to_owned())
         .role("button")
@@ -108,7 +107,12 @@ pub fn disclosure<S: 'static>(
         .py(4.0)
         .hover_fill(p.list_hover)
         .focus_default(p)
-        .child(icon(chevron, 14.0).color(p.text))
+        .child(
+            icon(&lucide::CHEVRON_RIGHT, 14.0)
+                .color(p.text)
+                .icon_rotation(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 })
+                .a11y_hidden(),
+        )
         .child(styled(title, Step::Strong, Ink::Primary, p, t))
         .on_press(toggle);
     let mut c = col().items_start().gap(4.0).child(trigger);

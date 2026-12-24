@@ -9,14 +9,12 @@ use sha2::{Digest, Sha256};
 
 use crate::delivery::gate::{BOT_DELIVERY_COUNTED_CLASSES, BotDeliveryDecision};
 use crate::delivery::log::{
-    BotDeliveryAppendInput, BotDeliveryChannel, BotDeliveryClass, BotDeliveryLog, BotDeliveryLogError,
-    BotDeliveryPublication, BotDeliveryRow, FnPublication,
+    BotDeliveryAppendInput, BotDeliveryClass, BotDeliveryLog, BotDeliveryLogError, BotDeliveryPublication,
+    BotDeliveryRow, FnPublication,
 };
 
 /// Limit note body (`BOT_DELIVERY_LIMIT_NOTE`).
 pub const BOT_DELIVERY_LIMIT_NOTE: &str = "More updates are in the chat.";
-/// Request id prefix for non-routine deliveries (`BOT_DELIVERY_REQUEST_PREFIX`).
-pub const BOT_DELIVERY_REQUEST_PREFIX: &str = "bot-delivery:";
 
 /// Away digest body (`awayDigestBody`).
 pub fn away_digest_body(count: usize) -> String {
@@ -105,8 +103,6 @@ pub struct BotDeliveryFunnelDeps {
     pub gate: Arc<dyn BotDeliveryFunnelGate>,
     /// Send to Mac banner.
     pub mac: Arc<dyn Fn(&BotDeliveryInput) -> Result<(), String> + Send + Sync>,
-    /// Send to Telegram.
-    pub telegram: Arc<dyn Fn(&BotDeliveryInput) -> Result<(), String> + Send + Sync>,
     /// Clock (ms).
     pub now: Arc<dyn Fn() -> i64 + Send + Sync>,
     /// Optional peer final ownership check.
@@ -242,45 +238,15 @@ impl FunnelInner {
         if let Some(ref p) = input.publication {
             p.assert_current()?;
         }
-        let sending = if row.class == BotDeliveryClass::RoutineResult {
-            input.clone()
-        } else {
-            let mut s = input.clone();
-            s.request_id = Some(format!("{BOT_DELIVERY_REQUEST_PREFIX}{}", row.id));
-            s
-        };
         let pub_ref = input.publication.as_deref();
         if row.quiet {
-            self.deps.log.mark_sent(&row.bot_id, &row.id, at, pub_ref).map_err(|e| e.to_string())?;
             self.settled(row)?;
             return Ok(BotDeliveryOutcome::Suppressed);
         }
-        let mut delivered = false;
-        if row.mac_sent_at.is_none() {
-            if let Some(p) = pub_ref {
-                p.assert_current()?;
-            }
-            (self.deps.mac)(&sending)?;
-            self.deps
-                .log
-                .mark_channel(&row.bot_id, &row.id, BotDeliveryChannel::Mac, at, pub_ref)
-                .map_err(|e| e.to_string())?;
-            delivered = true;
-        }
-        if row.telegram_sent_at.is_none() {
-            if let Some(p) = pub_ref {
-                p.assert_current()?;
-            }
-            (self.deps.telegram)(&sending)?;
-            self.deps
-                .log
-                .mark_channel(&row.bot_id, &row.id, BotDeliveryChannel::Telegram, at, pub_ref)
-                .map_err(|e| e.to_string())?;
-            delivered = true;
-        }
+        (self.deps.mac)(&input)?;
         self.deps.log.mark_sent(&row.bot_id, &row.id, at, pub_ref).map_err(|e| e.to_string())?;
         self.settled(row)?;
-        Ok(if delivered { BotDeliveryOutcome::Sent } else { BotDeliveryOutcome::Duplicate })
+        Ok(BotDeliveryOutcome::Sent)
     }
 
     fn limit_note(
@@ -443,19 +409,13 @@ impl FunnelInner {
             }
             let _ = (self.send(row, input_of(row), at)).ok();
         }
-        for row in rows.iter().filter(|r| r.quiet && r.sent_at.is_none()) {
-            let p = self.roots_publication(bot_id, &row_roots(row));
-            self.deps.log.mark_sent(&row.bot_id, &row.id, at, p.as_deref()).map_err(|e| e.to_string())?;
-        }
         if let Some(qu) = quiet_until {
             let min_val = later.iter().copied().fold(qu, i64::min);
             return Ok(Some(min_val));
         }
 
-        let unreleased: Vec<&BotDeliveryRow> = due
-            .iter()
-            .filter(|r| r.released_at.is_none() && r.mac_sent_at.is_none() && r.telegram_sent_at.is_none())
-            .collect();
+        let unreleased: Vec<&BotDeliveryRow> =
+            due.iter().filter(|r| r.released_at.is_none() && r.sent_at.is_none()).collect();
         let counted: Vec<&BotDeliveryRow> = unreleased.iter().copied().filter(|r| is_counted_class(r.class)).collect();
         let decision =
             if let Some(first) = counted.first() { self.deps.gate.review_held(&input_of(first), at)? } else { None };

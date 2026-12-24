@@ -18,12 +18,13 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use aiden_computer_use::binary::{
-    CuaDriverInvocation, CuaDriverPathOptions, RunCommandOptions, resolve_cua_driver_installation,
-    resolve_vendored_cua_driver_executable, run_cua_driver_command, vendored_cua_driver_notice_path,
+    CUA_DRIVER_LINUX_ARM64_PIN, CuaDriverInvocation, CuaDriverPathOptions, RunCommandOptions,
+    resolve_cua_driver_installation, resolve_vendored_cua_driver_executable,
+    resolve_vendored_linux_cua_driver_executable, run_cua_driver_command, vendored_cua_driver_notice_path,
 };
 use aiden_computer_use::contract::{
-    CUA_DRIVER_ALLOWED_TOOLS, CuaDriverError, CuaDriverToolInfo, build_cua_driver_environment,
-    codesign_verify_arguments, cua_driver_tool_declares_session, parse_cua_driver_tools,
+    CUA_DRIVER_ALLOWED_TOOLS, CUA_DRIVER_BROKER_EXECUTABLE, CuaDriverError, CuaDriverToolInfo,
+    build_cua_driver_environment, codesign_verify_arguments, cua_driver_tool_declares_session, parse_cua_driver_tools,
 };
 use aiden_computer_use::driver::{
     CUA_DRIVER_MAX_CLIENT_MESSAGE_BYTES, CUA_DRIVER_MAX_SERVER_MESSAGE_BYTES, CuaDriverCallOptions,
@@ -444,7 +445,7 @@ impl BridgePairLauncher for InProcessLauncher {
                         "result": {
                             "protocolVersion": "2024-11-05",
                             "capabilities": { "tools": {} },
-                            "serverInfo": { "name": "fake-cua-driver", "version": "0.36.0" }
+                            "serverInfo": { "name": "fake-cua-driver", "version": "0.38.0" }
                         }
                     })),
                     "tools/list" => {
@@ -666,14 +667,15 @@ fn build_cua_driver_environment_strips_secrets_and_disables_telemetry_and_update
 /// ts: tool catalog parsing retains pinned versions, exact schemas, and capabilities
 #[test]
 fn tool_catalog_parsing_retains_pinned_versions_exact_schemas_and_capabilities() {
-    // The unfiltered 0.36.0 tools/list wire shape, including fields Aiden ignores
-    // (`enforcement_adapters`, per-tool `risk` and `outputSchema`) and the batch/script
-    // tools the broker would drop.
+    // The unfiltered 0.38.0 tools/list wire shape, including fields Aiden ignores
+    // (`enforcement_adapters`, per-tool `risk` and `outputSchema`) and the batch,
+    // script, guide and browser tools the broker would drop.
     let listing = tool_list_result(&ALL_FIXTURE_TOOLS);
     let tools = listing.as_object().unwrap().get("tools").unwrap().as_array().unwrap().clone();
     let tool_name = |tool: &Value| tool.as_object().unwrap().get("name").and_then(Value::as_str).unwrap().to_owned();
-    assert!(tools.iter().any(|tool| tool_name(tool) == "run_steps"));
-    assert!(tools.iter().any(|tool| tool_name(tool) == "run_script"));
+    for upstream_only in ["run_steps", "run_script", "get_guide", "browser_select"] {
+        assert!(tools.iter().any(|tool| tool_name(tool) == upstream_only), "{upstream_only}");
+    }
     let with_tools = |tools: Vec<Value>| {
         let mut value = listing.clone();
         value.as_object_mut().unwrap().insert("tools", Value::Array(tools));
@@ -699,7 +701,7 @@ fn tool_catalog_parsing_retains_pinned_versions_exact_schemas_and_capabilities()
     );
     assert_eq!(catalog.tools.get("get_window_state").unwrap().read_only, Some(true));
     assert_eq!(catalog.tools.get("click").unwrap().destructive, Some(true));
-    // 0.36 admits `session` on every closed schema, so every tool receives it.
+    // 0.38 admits `session` on every closed schema, so every tool receives it.
     for name in CUA_DRIVER_ALLOWED_TOOLS {
         assert!(cua_driver_tool_declares_session(catalog.tools.get(name).unwrap()).unwrap(), "{name}");
     }
@@ -773,114 +775,6 @@ fn tool_catalog_parsing_retains_pinned_versions_exact_schemas_and_capabilities()
         // Every invalid envelope still lists every required tool, so only the defect fails it.
         assert!(parse_cua_driver_tools(&invalid).is_err(), "{}", aiden_json::to_string(&invalid));
     }
-}
-
-/// ts: driver installation resolution rejects unsupported platforms and symlinked helper apps
-#[tokio::test]
-async fn driver_installation_resolution_rejects_unsupported_platforms_and_symlinked_helper_apps() {
-    let dir = TempDir::new().unwrap();
-    let cancelled = CancellationToken::new();
-    cancelled.cancel();
-    let err = resolve_cua_driver_installation(
-        &CuaDriverPathOptions {
-            app_path: dir.path().to_path_buf(),
-            is_packaged: false,
-            platform: "darwin".to_owned(),
-            resources_path: dir.path().to_path_buf(),
-        },
-        Some(cancelled),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(err.code, "cancelled");
-
-    let err_linux = resolve_cua_driver_installation(
-        &CuaDriverPathOptions {
-            app_path: dir.path().to_path_buf(),
-            is_packaged: false,
-            platform: "linux".to_owned(),
-            resources_path: dir.path().to_path_buf(),
-        },
-        None,
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(err_linux.code, "unsupported_platform");
-
-    let helper_parent = dir.path().join("build/computer-use");
-    fs::create_dir_all(&helper_parent).unwrap();
-    let actual = dir.path().join("actual.app");
-    fs::create_dir_all(&actual).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&actual, helper_parent.join("CuaDriver.app")).unwrap();
-    let err_sym = resolve_cua_driver_installation(
-        &CuaDriverPathOptions {
-            app_path: dir.path().to_path_buf(),
-            is_packaged: false,
-            platform: "darwin".to_owned(),
-            resources_path: dir.path().to_path_buf(),
-        },
-        None,
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(err_sym.code, "driver_missing");
-}
-
-/// ts: the driver a Bot computer's guest gets is only the vendored, pinned executable inside a real helper bundle
-#[tokio::test]
-async fn the_driver_a_bot_computers_guest_gets_is_only_the_vendored_pinned_executable() {
-    let dir = TempDir::new().unwrap();
-    let opts = CuaDriverPathOptions {
-        app_path: dir.path().to_path_buf(),
-        is_packaged: false,
-        platform: "darwin".to_owned(),
-        resources_path: dir.path().to_path_buf(),
-    };
-    let err = resolve_vendored_cua_driver_executable(&opts, None).await.unwrap_err();
-    assert_eq!(err.code, "driver_missing");
-    assert!(err.message.contains("computer-use:vendor"));
-
-    let mut linux_opts = opts.clone();
-    linux_opts.platform = "linux".to_owned();
-    assert_eq!(
-        resolve_vendored_cua_driver_executable(&linux_opts, None).await.unwrap_err().code,
-        "unsupported_platform"
-    );
-
-    let helper = dir.path().join("build/computer-use/CuaDriver.app");
-    let driver = helper.join("Contents/MacOS/cua-driver");
-    fs::create_dir_all(driver.parent().unwrap()).unwrap();
-    fs::write(&driver, "#!/bin/sh\necho not pinned\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&driver, fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let err_hash = resolve_vendored_cua_driver_executable(&opts, None).await.unwrap_err();
-    assert_eq!(err_hash.code, "driver_integrity_failed");
-    assert!(err_hash.message.contains("pinned 0.36.0 release"));
-
-    let elsewhere = dir.path().join("elsewhere.app");
-    fs::rename(&helper, &elsewhere).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&elsewhere, &helper).unwrap();
-    assert_eq!(resolve_vendored_cua_driver_executable(&opts, None).await.unwrap_err().code, "driver_missing");
-
-    let cancelled = CancellationToken::new();
-    cancelled.cancel();
-    assert_eq!(resolve_vendored_cua_driver_executable(&opts, Some(cancelled)).await.unwrap_err().code, "cancelled");
-    // The licence notice travels with the copy, from inside the same helper bundle.
-    assert_eq!(vendored_cua_driver_notice_path(&opts), helper.join("Contents/Resources/LICENSE.cua-driver.md"));
-    let mut packaged = opts.clone();
-    packaged.is_packaged = true;
-    packaged.resources_path = PathBuf::from("/Applications/Aiden Agent.app/Contents/Resources");
-    assert_eq!(
-        vendored_cua_driver_notice_path(&packaged),
-        PathBuf::from(
-            "/Applications/Aiden Agent.app/Contents/Helpers/CuaDriver.app/Contents/Resources/LICENSE.cua-driver.md"
-        )
-    );
 }
 
 /// ts: live codesign verification avoids unsupported strict process requirements
@@ -1273,7 +1167,7 @@ async fn session_rejects_non_allowlisted_tools_and_private_broker_arguments() {
     host.shutdown_host().await.unwrap();
 }
 
-/// ts: schema-driven session injection binds every 0.36.0 tool call to Aiden's session
+/// ts: schema-driven session injection binds every 0.38.0 tool call to Aiden's session
 #[tokio::test]
 async fn schema_driven_session_injection_binds_every_0_36_0_tool_call_to_aidens_session() {
     let dir = TempDir::new().unwrap();
@@ -1321,11 +1215,11 @@ async fn schema_driven_session_injection_binds_every_0_36_0_tool_call_to_aidens_
     }
     assert!(
         !launcher.events().iter().any(|e| e.kind == "driver-refused-arguments"),
-        "all calls must satisfy the strict 0.36.0 schemas"
+        "all calls must satisfy the strict 0.38.0 schemas"
     );
 }
 
-/// ts: the 0.36.0 fake refuses the removed element_index and unknown arguments as invalid_arguments
+/// ts: the 0.38.0 fake refuses the removed element_index and unknown arguments as invalid_arguments
 #[tokio::test]
 async fn the_0_36_0_fake_refuses_the_removed_element_index_and_unknown_arguments_as_invalid_arguments() {
     let dir = TempDir::new().unwrap();
@@ -1964,3 +1858,6 @@ async fn shutdown_retries_cleanup_that_failed_after_an_unexpected_bridge_exit() 
     host.shutdown_host().await.unwrap();
     assert!(attempts.load(Ordering::SeqCst) >= 2);
 }
+
+#[path = "computer_use_foundation/driver_installation.rs"]
+mod driver_installation;

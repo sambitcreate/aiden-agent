@@ -63,8 +63,42 @@ async fn a_redirected_request_reaches_the_loopback_fake_with_the_image_key_and_i
     assert_eq!(requests.len(), 1);
     assert_eq!((requests[0].method.as_str(), requests[0].path.as_str()), ("POST", "/api/v1/chat/completions"));
     assert_eq!(requests[0].header("authorization"), Some("Bearer sk-or-image-key"));
+    // Without a split, all output is billed as image tokens.
     let cost = result.usage.unwrap().cost.total;
-    assert!((cost - 0.003_876).abs() < 1e-9, "{cost}");
+    assert!((cost - 0.077_406).abs() < 1e-9, "{cost}");
+}
+
+/// A model the catalog puts on `/images`: its own body, its own reply shape, and the billed cost.
+#[tokio::test]
+async fn an_image_only_model_uses_the_images_endpoint_and_its_reported_cost() {
+    let root = TempRoot::new();
+    let server = FakeHttp::start(|_| {
+        let body = json!({
+            "created": 1,
+            "data": [{ "b64_json": png_content(4).data, "media_type": "image/png" }],
+            "usage": {
+                "prompt_tokens": 0, "completion_tokens": 4096, "total_tokens": 4096, "cost": 0.03,
+                "completion_tokens_details": { "image_tokens": 4096 }
+            }
+        });
+        Response::json(&aiden_json::to_string(&body))
+    });
+    let origin = server.url();
+    let runtime =
+        ImageGenerationRuntime::new(deps(&root, &[(OPENROUTER_REDIRECT_VAR, &origin), (KEY_VAR, "sk-or-image-key")]));
+    runtime.ready().await.unwrap();
+    let model = runtime.get_model("openrouter", "black-forest-labs/flux.2-pro").unwrap();
+    let options = ImagesOptions { aspect_ratio: Some("16:9".to_owned()), ..ImagesOptions::default() };
+    let result = runtime.generate_images(&model, &context("a fox", &[]), &options).await;
+
+    assert_stopped(&result);
+    assert!(matches!(result.output.as_slice(), [ImagesItem::Image(image)] if image.data == png_content(4).data));
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!((requests[0].method.as_str(), requests[0].path.as_str()), ("POST", "/api/v1/images"));
+    let usage = result.usage.unwrap();
+    assert_eq!(usage.image_output, Some(4096.0));
+    assert_eq!((usage.cost.total, usage.cost.total_from_provider), (0.03, Some(true)));
 }
 
 /// Only OpenRouter is redirected, and only to this computer.

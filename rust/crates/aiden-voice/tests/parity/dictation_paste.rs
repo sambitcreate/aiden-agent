@@ -6,9 +6,11 @@ use std::rc::Rc;
 
 use aiden_voice::paste::{
     ATOMIC_PASTE_SCRIPT, CHECK_FIELD_MESSAGE, DictationCopiedReason, KEYSTROKE_SENT_MARKER, OsascriptError,
-    PASTE_SCRIPT_HANDLERS, PasteDeliveryResult, PasteDeps, PasteOutcome, PasteTransactionError,
-    SECURE_INPUT_PROBE_SCRIPT, SecureInputPrefetch, detect_mac_secure_input, paste_transcript, run_atomic_mac_paste,
+    PasteDeliveryResult, PasteDeps, PasteOutcome, PasteTransactionError, SecureInputPrefetch, detect_mac_secure_input,
+    paste_transcript, run_atomic_mac_paste,
 };
+#[cfg(target_os = "macos")]
+use aiden_voice::paste::{PASTE_SCRIPT_HANDLERS, SECURE_INPUT_PROBE_SCRIPT};
 
 struct FakePasteDeps {
     clipboard: String,

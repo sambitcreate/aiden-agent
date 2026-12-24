@@ -3,14 +3,15 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use aiden_json::Value;
+use aiden_json::{Value, json};
 use aiden_profile::RuntimeProfileId;
 use aiden_remote_host::lan_ports::{DEVELOPMENT_LAN_PORT, PRODUCTION_LAN_PORT};
 use aiden_remote_host::state::{
     AgentAccess, BotsSupported, ConnectionMode, DataStoreStateStorage, DeviceType, IssueDeviceInput, McpServerSettings,
-    StateDocument, StateRegistry, TailscaleOwnership, create_default_state, default_display_name,
+    PushDevice, StateDocument, StateRegistry, TailscaleOwnership, create_default_state, default_display_name,
     normalize_for_runtime_profile, parse_state_document, should_restore_at_startup,
 };
+use aiden_remote_proto::push::PushRegistration;
 use aiden_remote_proto::{Capability, ErrorCode};
 
 use crate::support::{
@@ -1132,4 +1133,46 @@ async fn an_unreadable_state_document_is_never_overwritten() {
     assert_eq!(loaded, doc(9, Some("Studio Mac")).to_value());
     assert!(storage.save(doc(4, Some("Other")).to_value()).await.is_err());
     assert_eq!(std::fs::read_to_string(root.path().join(filename)).unwrap(), unreadable);
+}
+
+/// ts: device push registration persists across reload, skips desktops, and clears on revoke
+#[tokio::test]
+async fn device_push_registration_persists_across_reload_skips_desktops_and_clears_on_revoke() {
+    let push = |token: &str| {
+        PushRegistration::parse(&json!({
+            "platform": "ios",
+            "apnsEnvironment": "production",
+            "token": token.repeat(64),
+            "previewKey": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=",
+            "preferences": {
+                "needsAnswer": true, "responseReady": true, "runFailed": true, "botNeedsMe": true,
+                "scheduledTasks": true, "showMessageText": true
+            }
+        }))
+        .unwrap()
+    };
+    let tokens = |devices: Vec<PushDevice>| {
+        devices.into_iter().map(|device| (device.device_id, device.push.registration.token)).collect::<Vec<_>>()
+    };
+    let state = Fixture::new(None);
+    let phone = state.issue("iPhone", DeviceType::Iphone, "1.0").await.device.id;
+    let mac = state.issue("Mac", DeviceType::Mac, "1.0").await.device.id;
+    assert!(state.registry.set_device_push(&mac, push("c")).await.is_err());
+    assert_eq!(state.registry.set_device_push(&phone, push("c")).await.unwrap().registration, push("c"));
+
+    let restored = Fixture::new(Some(state.stored()));
+    restored.registry.initialize().await.unwrap();
+    let registry = &restored.registry;
+    assert_eq!(tokens(registry.list_push_devices().await.unwrap()), [(phone.clone(), "c".repeat(64))]);
+
+    // A stale token clears nothing.
+    registry.set_device_push(&phone, push("d")).await.unwrap();
+    assert!(!registry.clear_device_push(&phone, Some(&"c".repeat(64))).await.unwrap());
+    assert_eq!(tokens(registry.list_push_devices().await.unwrap()), [(phone.clone(), "d".repeat(64))]);
+    assert!(registry.clear_device_push(&phone, Some(&"d".repeat(64))).await.unwrap());
+    assert_eq!(registry.list_push_devices().await.unwrap(), []);
+
+    registry.set_device_push(&phone, push("c")).await.unwrap();
+    assert!(registry.revoke_device(&phone).await.unwrap());
+    assert_eq!(registry.list_push_devices().await.unwrap(), []);
 }

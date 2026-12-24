@@ -502,23 +502,9 @@ fn the_environment_panel_mounts_the_subagents_panel_when_the_capability_is_on() 
     );
 }
 
-/// Settings → Appearance from the Settings nav. Playwright's click scrolls the target into
-/// view first, so the button is scrolled into view before it is clicked.
+/// Settings → Preferences → Appearance (`#1140`).
 fn open_appearance(app: &mut AppHarness) {
-    fn appearance(app: &AppHarness) -> aiden_rune_test::Node {
-        let nav = app.role("navigation", "Settings").expect("Settings nav");
-        app.within(&nav.info.path, "button")
-            .into_iter()
-            .find(|n| n.name() == Some("Appearance"))
-            .expect("Appearance nav button")
-    }
-    if let Some(key) = appearance(app).info.key.clone() {
-        app.h.update(|_, tx| tx.scroll_into_view(key));
-        app.pump();
-    }
-    let node = appearance(app);
-    app.h.click_node(&node);
-    app.pump();
+    crate::open_settings_section(app, aiden_settings_core::SettingsSection::Appearance);
 }
 
 /// ts: context is available with the composer meter hidden and preference survives restart
@@ -1846,6 +1832,7 @@ fn chat_links_ask_where_to_open_and_fall_back_to_the_system_browser_without_a_br
     assert_eq!(saved.get("defaults").and_then(|d| d.get("linkOpening")).and_then(Value::as_str), Some("browser"));
 }
 
+#[cfg(target_os = "macos")]
 /// The bundled CEF engine (`cargo xtask build-browser-engine` puts it in `rust/target`).
 fn bundled_browser_engine() -> std::path::PathBuf {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1858,16 +1845,15 @@ fn bundled_browser_engine() -> std::path::PathBuf {
     path
 }
 
-fn frame_pixel(frame: &aiden_browser::engine::EngineFrame, x: u32, y: u32) -> [u8; 4] {
-    let at = ((y * frame.width + x) * 4) as usize;
-    [frame.bgra[at], frame.bgra[at + 1], frame.bgra[at + 2], frame.bgra[at + 3]]
-}
-
 // Rust-only: drives the real bundled CEF engine (no TS twin; Electron's guest is built in) with a
 // loopback page, through the launcher, the live panel surface, input, find, and history.
 #[cfg(target_os = "macos")]
 #[test]
 fn the_real_browser_engine_renders_a_loopback_page_in_the_panel_and_takes_input_find_and_history() {
+    fn frame_pixel(frame: &aiden_browser::engine::EngineFrame, x: u32, y: u32) -> [u8; 4] {
+        let at = ((y * frame.width + x) * 4) as usize;
+        [frame.bgra[at], frame.bgra[at + 1], frame.bgra[at + 2], frame.bgra[at + 3]]
+    }
     let (port, stop) = spawn_fixture_http_server(|path| {
         match path {
         "/next" => "<!doctype html><title>Next page</title><body style='margin:0;background:rgb(0,128,0)'><h1>Next</h1></body>".to_owned(),

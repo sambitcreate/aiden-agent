@@ -23,10 +23,12 @@ use crate::usage_limit_gate::{
 };
 use crate::zone::LocalZone;
 
-/// `FETCH_OBSERVABLE_APIS`: providers whose rejected responses' headers are read. The Google
-/// adapters report none, so their limits are read from the error text.
-const REJECTION_OBSERVABLE_APIS: [&str; 7] = [
+/// `FETCH_OBSERVABLE_APIS`: providers whose rejected responses' headers are read. Bedrock reports
+/// none, so its limits are read from the error text.
+const REJECTION_OBSERVABLE_APIS: [&str; 9] = [
     "anthropic-messages",
+    "google-generative-ai",
+    "google-vertex",
     "openai-completions",
     "openai-responses",
     "azure-openai-responses",

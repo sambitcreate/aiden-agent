@@ -605,6 +605,9 @@ pub struct ApprovalRuleSubject {
     pub host: Option<String>,
     /// Acting workspace.
     pub workspace_id: Option<String>,
+    /// Root project workspace when acting in a managed worktree: its Block and Ask rules also
+    /// answer. Its Allow rules stay with the source workspace.
+    pub source_workspace_id: Option<String>,
     /// Acting Bot.
     pub bot_id: Option<String>,
 }
@@ -618,11 +621,20 @@ pub struct ApprovalRuleResolution<'a> {
     pub rule: &'a ApprovalRule,
 }
 
-/// `approvalRuleOwnerAnswers`.
-pub fn approval_rule_owner_answers(owner: &ApprovalRuleOwner, subject: &ApprovalRuleSubject) -> bool {
+/// `approvalRuleOwnerAnswers`: whether a rule's owner answers for this subject. A worktree's source
+/// workspace answers with its Block and Ask rules only, never with an Allow.
+pub fn approval_rule_owner_answers(
+    owner: &ApprovalRuleOwner,
+    subject: &ApprovalRuleSubject,
+    decision: ApprovalRuleDecision,
+) -> bool {
     match owner {
         ApprovalRuleOwner::Mac => true,
-        ApprovalRuleOwner::Workspace { workspace_id } => subject.workspace_id.as_deref() == Some(workspace_id.as_str()),
+        ApprovalRuleOwner::Workspace { workspace_id } => {
+            let id = Some(workspace_id.as_str());
+            subject.workspace_id.as_deref() == id
+                || (decision != ApprovalRuleDecision::Allow && subject.source_workspace_id.as_deref() == id)
+        }
         ApprovalRuleOwner::Bot { bot_id } => subject.bot_id.as_deref() == Some(bot_id.as_str()),
     }
 }
@@ -653,16 +665,24 @@ fn rank(rule: &ApprovalRule) -> [u8; 3] {
     [rule.target.specificity(), u8::from(rule.owner != ApprovalRuleOwner::Mac), rule.decision.strictness()]
 }
 
-/// `resolveApprovalRule`.
+/// `resolveApprovalRule`: Block wins, else the most specific rule; at equal specificity a workspace's
+/// or Bot's own rule beats one for the whole Mac, then the stricter one. A worktree's own Allow never
+/// overrides its source workspace's Ask.
 pub fn resolve_approval_rule<'a>(
     rules: &'a [ApprovalRule],
     subject: &ApprovalRuleSubject,
 ) -> Option<ApprovalRuleResolution<'a>> {
     let mut best: Option<&ApprovalRule> = None;
     let mut block: Option<&ApprovalRule> = None;
+    let mut source_ask: Option<&ApprovalRule> = None;
+    let source = subject.source_workspace_id.as_deref().filter(|id| subject.workspace_id.as_deref() != Some(*id));
+    let owned_by = |rule: &ApprovalRule, id: Option<&str>| match &rule.owner {
+        ApprovalRuleOwner::Workspace { workspace_id } => id == Some(workspace_id.as_str()),
+        _ => false,
+    };
     for rule in rules {
         if matches!(rule.target, ApprovalRuleTarget::Text { .. })
-            || !approval_rule_owner_answers(&rule.owner, subject)
+            || !approval_rule_owner_answers(&rule.owner, subject, rule.decision)
             || !target_matches(&rule.target, subject)
         {
             continue;
@@ -670,12 +690,24 @@ pub fn resolve_approval_rule<'a>(
         if rule.decision == ApprovalRuleDecision::Block && block.is_none_or(|b| rank(rule) > rank(b)) {
             block = Some(rule);
         }
+        if rule.decision == ApprovalRuleDecision::Ask
+            && owned_by(rule, source)
+            && source_ask.is_none_or(|b| rank(rule) > rank(b))
+        {
+            source_ask = Some(rule);
+        }
         if best.is_none_or(|b| rank(rule) > rank(b)) {
             best = Some(rule);
         }
     }
     if let Some(rule) = block {
         return Some(ApprovalRuleResolution { decision: ApprovalRuleDecision::Block, rule });
+    }
+    if let (Some(rule), Some(own)) = (source_ask, best)
+        && own.decision == ApprovalRuleDecision::Allow
+        && owned_by(own, subject.workspace_id.as_deref())
+    {
+        return Some(ApprovalRuleResolution { decision: ApprovalRuleDecision::Ask, rule });
     }
     best.map(|rule| ApprovalRuleResolution { decision: rule.decision, rule })
 }
@@ -702,6 +734,7 @@ pub fn approval_text_rules_for<'a>(rules: &'a [ApprovalRule], bot_id: &str) -> V
             approval_rule_owner_answers(
                 &rule.owner,
                 &ApprovalRuleSubject { bot_id: Some(bot_id.to_owned()), ..Default::default() },
+                rule.decision,
             )
         })
         .collect()

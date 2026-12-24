@@ -62,6 +62,10 @@ fn managed_worktree(value: &Value) -> Option<Value> {
         return None;
     }
     let mut out = Object::new();
+    // The root project's id, whose Block and Ask rules also answer here.
+    if let Some(source) = m.get("sourceWorkspaceId").filter(|v| v.as_str().is_some_and(|id| !js::trim(id).is_empty())) {
+        out.insert("sourceWorkspaceId", source.clone());
+    }
     for key in ["repositoryPath", "worktreePath", "branch"] {
         out.insert(key, m.get(key)?.clone());
     }

@@ -72,9 +72,13 @@ fn current_remote(host: &dyn SettingsHost) -> bool {
 fn save_patch(host: &mut dyn SettingsHost, patch: aiden_json::Value) {
     host.settings_ui_mut().app_controls.busy = true;
     host.settings_ui_mut().app_controls.error = None;
-    if host.save_settings(&patch).is_err() {
-        host.settings_ui_mut().app_controls.error = Some("App-control settings could not be saved.".to_owned());
-    }
+    let _ = crate::save_banner::save_patch(
+        host,
+        "app_controls",
+        patch,
+        "App-control settings could not be saved.",
+        crate::save_banner::SaveOptions::non_optimistic(),
+    );
     host.settings_ui_mut().app_controls.busy = false;
 }
 
@@ -185,36 +189,11 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         look,
     );
 
-    let mut content = col().key("app-controls-settings-page").w_full().child(settings_group(
-        "app-controls-fieldset",
-        "",
-        None,
-        vec![policy_col, remote_row],
-        look,
-    ));
-
-    if let Some(err) = ui.error.as_deref() {
-        content = content.child(
-            row()
-                .key("app-controls-error")
-                .role("alert")
-                .items_center()
-                .gap(8.0)
-                .mb(28.0)
-                .child(text(err.to_owned()).font(t.small).color(p.status(aiden_ui::pal::Tone::Red).ink))
-                .child(
-                    Button::<H>::new("app-controls-retry", "Retry")
-                        .size(Size::Small)
-                        .variant(Variant::Transparent)
-                        .on_press(|s: &mut H, _| {
-                            s.settings_ui_mut().app_controls.error = None;
-                        })
-                        .build(p, t),
-                ),
-        );
-    }
-
-    content
+    col()
+        .key("app-controls-settings-page")
+        .w_full()
+        .children(crate::save_banner::save_banner::<H>(host, "app_controls", 28.0, look))
+        .child(settings_group("app-controls-fieldset", "", None, vec![policy_col, remote_row], look))
 }
 
 /// Modal confirmation dialog for enabling paired-device chat controls.

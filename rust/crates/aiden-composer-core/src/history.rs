@@ -137,7 +137,7 @@ fn non_text_assistant_preview(message: &ChatMessage) -> Option<&'static str> {
     if message.attachments.as_ref().is_some_and(|a| !a.is_empty()) {
         return Some("Attachment reply");
     }
-    if extra_len(message, "appPanels") > 0 {
+    if extra_len(message, "appPanels") > 0 || extra_len(message, "appProposals") > 0 {
         return Some("Interactive reply");
     }
     None

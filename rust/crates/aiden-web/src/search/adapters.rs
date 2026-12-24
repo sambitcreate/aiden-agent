@@ -314,7 +314,7 @@ impl HttpTransport for UreqTransport {
             }
             call.send(request.body.as_deref().unwrap_or_default().as_bytes())
         };
-        let response = result.map_err(|error| match error {
+        let mut response = result.map_err(|error| match error {
             ureq::Error::Timeout(_) => TransportError::Timeout,
             ureq::Error::RedirectFailed => TransportError::Redirect,
             _ => TransportError::Network,
@@ -327,24 +327,13 @@ impl HttpTransport for UreqTransport {
             drop(std::thread::Builder::new().name("aiden-web-discard".into()).spawn(move || drop(response)));
             return Ok(HttpResponse { status, body: Vec::new(), content_type });
         }
-        let declared_too_large = response
-            .headers()
-            .get("content-length")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .is_some_and(|len| len > JSON_RESPONSE_MAX_BYTES as u64);
-        if declared_too_large {
-            drop(std::thread::Builder::new().name("aiden-web-discard".into()).spawn(move || drop(response)));
-            return Ok(HttpResponse { status, body: vec![0; JSON_RESPONSE_MAX_BYTES + 1], content_type });
-        }
-        let mut body = Vec::new();
-        use std::io::Read as _;
-        response
-            .into_body()
-            .as_reader()
-            .take(JSON_RESPONSE_MAX_BYTES as u64 + 1)
-            .read_to_end(&mut body)
-            .map_err(|_| TransportError::Network)?;
+        let body = match aiden_net_trust::read_bounded_body(response.body_mut(), JSON_RESPONSE_MAX_BYTES) {
+            Err(aiden_net_trust::BoundedBodyError::TooLarge) => {
+                drop(std::thread::Builder::new().name("aiden-web-discard".into()).spawn(move || drop(response)));
+                vec![0; JSON_RESPONSE_MAX_BYTES + 1]
+            }
+            read => read.map_err(|_| TransportError::Network)?,
+        };
         Ok(HttpResponse { status, body, content_type })
     }
 }

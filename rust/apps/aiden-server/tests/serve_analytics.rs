@@ -2301,7 +2301,7 @@ fn aiden_telemetry_works_end_to_end_through_the_bundle() {
 /// Smoke/dispatch verification against the real compiled `aiden-server` binary across all v0.6
 /// subcommands (`help`, `--version`, `serve --daemon`/`status`/`stop`, `service status`,
 /// `remote check`, `workspace`, `schedule`, `hooks`, `apps`, `auth`, `provider`, `settings`,
-/// `telegram`, `extensions`, and unknown command rejection).
+/// `extensions`, and unknown command rejection).
 #[test]
 fn aiden_server_binary_dispatches_v06_commands_end_to_end() {
     let agent_dir = binary_agent_dir(None);
@@ -2356,7 +2356,6 @@ fn aiden_server_binary_dispatches_v06_commands_end_to_end() {
         &["auth", "list"][..],
         &["provider", "list"][..],
         &["settings", "show"][..],
-        &["telegram", "status"][..],
         &["extensions", "list"][..],
         &["app", "status"][..],
     ] {

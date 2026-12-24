@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 pub const BOT_MESSAGE_TOOL_NAME: &str = "message_bot";
 /// Request-id prefix for a Bot message turn.
 pub const BOT_MESSAGE_REQUEST_PREFIX: &str = "bot:";
+pub use aiden_shared::bots::messages::BOT_CHAT_BRIDGE_REQUEST_PREFIX;
 /// Request-id prefix for a Bot reply turn.
 pub const BOT_REPLY_REQUEST_PREFIX: &str = "botreply:";
 /// Transcript entry kind of a Bot message status row.
@@ -82,7 +83,7 @@ pub enum BotMessageTurnKind {
         /// The delivery.
         delivery_id: String,
     },
-    /// A turn that cannot carry Bot messages (routine, Telegram, introduction).
+    /// A turn that cannot carry Bot messages (routine, retired channel, introduction).
     Unattended,
 }
 
@@ -135,7 +136,8 @@ pub fn bot_message_turn_of(id: Option<&str>) -> BotMessageTurnKind {
             BotMessageTurnKind::Unattended
         };
     }
-    let unattended = ["routine:", "tg:", "intro:"].iter().any(|prefix| id.starts_with(prefix));
+    let unattended =
+        ["routine:", "tg:", "intro:", BOT_CHAT_BRIDGE_REQUEST_PREFIX].iter().any(|prefix| id.starts_with(prefix));
     if unattended { BotMessageTurnKind::Unattended } else { BotMessageTurnKind::Person }
 }
 

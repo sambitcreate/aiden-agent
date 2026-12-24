@@ -38,10 +38,47 @@ fn unknown_keys_survive_a_write() {
     assert_eq!(doc.get("otherTop"), Some(&json!(1)));
     let settings = doc.get("settings").unwrap();
     assert_eq!(settings.get("futureKey"), Some(&json!({"nested": [1, 2]})));
-    assert_eq!(settings.get("telegramEnabled"), Some(&json!(true)));
+    assert_eq!(
+        settings.get("telegramEnabled"),
+        None,
+        "retired Telegram keys are dropped on load and absent after save"
+    );
     assert_eq!(settings.get("lastModel"), Some(&json!("b")));
     let keys: Vec<&str> = settings.as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(keys, ["futureKey", "lastModel", "telegramEnabled", "exaEnabled"], "keys stay in place, new ones last");
+    assert_eq!(keys, ["futureKey", "lastModel", "exaEnabled"], "keys stay in place, new ones last");
+}
+
+#[test]
+fn leftover_telegram_settings_load_cleanly_never_reach_runtime_and_are_gone_after_save() {
+    let profile = Profile::new();
+    let telegram = json!({
+        "lastModel": "before",
+        "telegramEnabled": true,
+        "telegramAllowedUserId": 42,
+        "telegramProviderId": "openai",
+        "telegramModel": "gpt",
+        "telegramThinkingLevel": "high",
+        "telegramDraftPreviews": true,
+        "telegramActivity": "tools",
+        "telegramRendering": "rich",
+        "telegramVoiceMode": "mirror",
+        "telegramWorkspaceId": "workspace",
+        "telegramProfiles": { "work": { "enabled": true, "allowedUserId": 7 } },
+        "telegramActiveProfile": "work",
+        "telegramThreadedMode": true
+    });
+    profile.write_settings(json!({ "settings": telegram }));
+    let raw_obj = telegram.as_object().unwrap();
+    let projected = aiden_settings_service::runtime_settings::runtime_settings_from(raw_obj);
+    assert!(
+        projected.keys().all(|k| !k.to_ascii_lowercase().contains("telegram")),
+        "runtimeSettingsFrom leaked Telegram keys: {projected:?}"
+    );
+    let service = profile.settings_service(Arc::new(aiden_settings_service::NoEffects));
+    let loaded = profile.stores().settings.load().unwrap();
+    assert_eq!(loaded.get("settings"), Some(&json!({ "lastModel": "before" })));
+    service.set(&json!({ "lastModel": "after" })).unwrap();
+    assert_eq!(profile.read_settings().get("settings"), Some(&json!({ "lastModel": "after" })));
 }
 
 #[test]
@@ -176,4 +213,82 @@ fn onboarding_progresses_defers_and_completes_on_readiness() {
     assert_eq!(onboarding.state().unwrap().outcome, OnboardingOutcome::Incomplete);
     let doc = profile.read_settings();
     assert_eq!(doc.get("settings").unwrap().get("profileName"), Some(&Value::from("Ada Lovelace")));
+}
+
+#[test]
+fn saving_appearance_preserves_unknown_fields_like_chat_view_style() {
+    let profile = Profile::new();
+    let mut initial = AppearanceConfig::default().to_value();
+    initial.as_object_mut().unwrap().insert("chatViewStyle", json!("cards"));
+    initial.as_object_mut().unwrap().insert("futureAppearanceFlag", json!({"enabled": true}));
+    initial.as_object_mut().unwrap().insert("showToolActivity", json!(true));
+    initial
+        .as_object_mut()
+        .unwrap()
+        .get_mut("light")
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .insert("futureLightToken", json!(42));
+    initial
+        .as_object_mut()
+        .unwrap()
+        .get_mut("dark")
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .insert("futureDarkToken", json!("keep"));
+    profile.write_settings(json!({"settings": {"appearance": initial}}));
+
+    let service = profile.settings_service(Arc::new(aiden_settings_service::NoEffects));
+    let updated = AppearanceConfig {
+        mode: aiden_theme::AppearanceMode::Dark,
+        busy_send_behavior: BusySend::Steer,
+        chat_view_style: aiden_theme::ChatViewStyle::Cards,
+        show_tool_activity: None,
+        ..AppearanceConfig::default()
+    };
+    service.set_appearance(&updated).unwrap();
+
+    let saved = profile.read_settings();
+    let appearance = saved.get("settings").unwrap().get("appearance").unwrap();
+    assert_eq!(appearance.get("mode"), Some(&json!("dark")));
+    assert_eq!(appearance.get("busySendBehavior"), Some(&json!("steer")));
+    assert_eq!(appearance.get("chatViewStyle"), Some(&json!("cards")));
+    assert_eq!(appearance.get("futureAppearanceFlag"), Some(&json!({"enabled": true})));
+    assert_eq!(appearance.get("light").unwrap().get("futureLightToken"), Some(&json!(42)));
+    assert_eq!(appearance.get("dark").unwrap().get("futureDarkToken"), Some(&json!("keep")));
+    assert_eq!(appearance.get("showToolActivity"), None, "known optional keys unset by Rust must not resurrect");
+
+    // Switching back to Classic via settings:set clears chatViewStyle cleanly (never resurrects "cards").
+    let mut patched = updated.to_value();
+    patched.as_object_mut().unwrap().insert("chatViewStyle", json!("classic"));
+    service.set(&json!({"appearance": patched})).unwrap();
+    let saved2 = profile.read_settings();
+    let appearance2 = saved2.get("settings").unwrap().get("appearance").unwrap();
+    assert_eq!(appearance2.get("chatViewStyle"), None);
+    assert_eq!(appearance2.get("futureAppearanceFlag"), Some(&json!({"enabled": true})));
+}
+
+#[test]
+fn partial_apply_keeps_persisted_write_and_carries_marker() {
+    struct FailingEffects;
+    impl SettingsEffects for FailingEffects {
+        fn run_fallible_effects(
+            &self,
+            _effects: &[aiden_settings_core::SettingsEffect],
+            _saved: &aiden_settings_core::AppSettings,
+        ) -> Result<(), String> {
+            Err("background daemon unavailable".into())
+        }
+    }
+
+    let profile = Profile::new();
+    let service = profile.settings_service(Arc::new(FailingEffects));
+    let err = service.set(&json!({"approvalMode": "auto"})).unwrap_err();
+    assert!(matches!(err, SettingsServiceError::PartialApply(ref d) if d == "background daemon unavailable"));
+    let msg = err.to_string();
+    assert_eq!(aiden_settings_core::settings_effects_failure_detail(&msg), Some("background daemon unavailable"));
+    // Value is already persisted on disk despite the post-persist effect failure.
+    assert_eq!(service.get().unwrap().approval_mode.as_deref(), Some("auto"));
 }

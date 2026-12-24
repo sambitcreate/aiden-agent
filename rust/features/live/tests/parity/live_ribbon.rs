@@ -424,7 +424,7 @@ fn settings_shows_voice_speaking_speed_and_ribbon_colours_with_the_saved_choices
             &t,
         ))
     }
-    let h = Harness::mount(
+    let mut h = Harness::mount(
         SettingsApp {
             settings: LiveVoiceAndLookSettings {
                 voice: "Kore".to_owned(),
@@ -438,6 +438,7 @@ fn settings_shows_voice_speaking_speed_and_ribbon_colours_with_the_saved_choices
         true,
     );
     assert!(has_text(&h, "Voice and look"));
+    click_key(&mut h, "live-voice-and-look");
     let voice = h.by_role("combobox", "Live voice").expect("Live voice combobox");
     assert_eq!(subtree_text(&h, &voice), "Kore · Firm");
     let speed = h.by_role("combobox", "Live speaking speed").expect("Live speaking speed combobox");

@@ -675,7 +675,6 @@ mod full_delete_cases {
             forget_bot_approval_rules: None,
             delete_bot_browser_profile: Some(delete_bot_browser_profile),
             legacy_transcript_wipe,
-            assert_chat_deletion_allowed: None,
             known_preset_ids: HashSet::new(),
             capture_analytics_reporter: None,
             mint_bot_id: None,

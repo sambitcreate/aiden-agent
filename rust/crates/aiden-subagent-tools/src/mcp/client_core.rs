@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use aiden_json::{Object, Value};
 use aiden_mcp::inventory::{McpOutputSchemaMode, McpToolCallGuard, read_guarded_mcp_inventory};
@@ -20,6 +21,7 @@ use crate::mcp::credential_core::{SubagentMcpCredentialBoundary, SubagentMcpCred
 use crate::mcp::read::{FenceFn, SubagentMcpClientPort, SubagentMcpRemoteTool};
 
 pub const SUBAGENT_MCP_REQUEST_TIMEOUT_MS: u64 = 30_000;
+pub const SUBAGENT_MCP_CLIENT_CLOSE_GRACE_MS: u64 = 2_000;
 pub const MAX_SUBAGENT_MCP_CLIENT_REDACTORS: usize = 512;
 pub const MAX_CHILD_STRUCTURED_BYTES: usize = 256 * 1024;
 const MAX_STRUCTURED_NODES: usize = 4_096;
@@ -562,6 +564,12 @@ impl SubagentMcpClientPort for IsolatedClientPort {
     }
 }
 
+/// A client that never finishes closing holds its child up for at most the grace period.
+async fn close_bounded(client: &dyn IsolatedSubagentMcpClient) {
+    let grace = Duration::from_millis(SUBAGENT_MCP_CLIENT_CLOSE_GRACE_MS);
+    tokio::time::timeout(grace, client.close()).await.ok();
+}
+
 /// `withIsolatedSubagentMcpClientCore`.
 pub async fn with_isolated_subagent_mcp_client_core<T, F, Fut>(
     server: &McpServer,
@@ -604,7 +612,7 @@ where
                 let abort_tok = sig_op.clone();
                 let abort_guard = tokio::spawn(async move {
                     abort_tok.cancelled().await;
-                    client_abort.close().await.ok();
+                    close_bounded(client_abort.as_ref()).await;
                 });
 
                 let run_res: Result<Box<dyn std::any::Any + Send>, String> = async {
@@ -664,7 +672,7 @@ where
                 .await;
 
                 abort_guard.abort();
-                client.close().await.ok();
+                close_bounded(client.as_ref()).await;
                 run_res
             }),
         )

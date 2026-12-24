@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::future::Future;
-use std::io::{self, Read as _, Write};
+use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
@@ -21,7 +21,7 @@ use aiden_agent_core::{
     ToolUpdates, convert_to_llm, tool_declaration,
 };
 use aiden_agent_runtime::journal::JournalSession;
-use aiden_agent_runtime::session::{CompactionAppend, EntryKind, SessionPort};
+use aiden_agent_runtime::session::{EntryKind, SessionPort};
 use aiden_approvals::coordinator::{
     AbortSignal as ApprovalAbortSignal, ApprovalOutcome, ApprovalRequest, ToolApprovalCoordinator, ToolApprovalPrompt,
 };
@@ -32,10 +32,9 @@ use aiden_chat_orchestration::mcp::{McpManager, load_mcp_servers_from_value};
 use aiden_chat_orchestration::owner::remote_device_document_prefix;
 use aiden_chats::deletion::{ChatDeletionGate, OwnedChatDeletionRelease};
 use aiden_chats::store::{AppendMeta, ChatStore, ChatStoreOptions, NewChat};
-use aiden_compaction::engine::{CompactionSettings, compute_file_lists, prepare_compaction};
-use aiden_compaction::facts::{memory_fact_lines_in_branch, without_memory_facts, without_stated_memory_facts};
+use aiden_compaction::engine::DEFAULT_COMPACTION_SETTINGS;
 use aiden_core::{Clock, EnvSnapshot, IdSource, RandomIds, SystemClock};
-use aiden_extensions::agents_instructions::AGENTS_INSTRUCTION_READ_BYTES;
+use aiden_extensions::agents_instructions_notice::{AgentsInstructionNotice, AgentsInstructionScope};
 use aiden_extensions::rpiv_todo::{create_todo_extension_runtime, replay_todo_state_entries};
 use aiden_generation_core::prompt_cache::with_prompt_cache_breakpoints_payload;
 use aiden_generation_core::timeline::GenerationTimelineProjector;
@@ -62,8 +61,7 @@ use aiden_limits::usage_store::{
 };
 use aiden_limits::zone::UTC;
 use aiden_memory::shared::shared_workspace_scope_id;
-use aiden_memory::store::MemoryProvenance;
-use aiden_memory::writer::{MemoryFactInput, MemoryScope as WriterMemoryScope, MemoryStore};
+use aiden_memory::writer::MemoryScope as WriterMemoryScope;
 use aiden_pi_ai::catalog::{pi_default_model_for, pinned_models};
 use aiden_pi_ai::catalog_generated::BUILTIN_PROVIDERS;
 use aiden_pi_ai::env_api_keys::{api_key_env_vars, env_api_key};
@@ -98,7 +96,22 @@ use sha2::{Digest as _, Sha256};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
+use crate::daemon_memory::{MemoryWriteGate, TurnMemory, is_memory_write_tool, memory_store, stored_turn_message};
+pub use crate::generation_watchdog::{
+    GENERATION_WATCHDOG_INACTIVITY_MS, GENERATION_WATCHDOG_MAX_DURATION_MS, GenerationWatchdog, WatchdogExpiry,
+    WatchdogHold,
+};
 use crate::serve_lifetime::{ServeLease, acquire_lease as acquire_serve_lease};
+
+mod compaction;
+mod instructions;
+mod one_shot_turn;
+
+use compaction::TurnCompaction;
+pub use compaction::{CachedSessionPrefix, CompactionInput, compact_without_memory_facts};
+pub use instructions::read_cli_agents_instructions;
+use instructions::read_limited_agents_instructions;
+pub use one_shot_turn::{OneShotTurn, TurnEvent, TurnEventListener};
 
 /// Boxed async future helper.
 pub type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -242,7 +255,7 @@ pub fn load_cli_workspaces(agent_dir: &Path) -> Result<Vec<CliWorkspace>, String
     Ok(arr.iter().filter_map(CliWorkspace::from_value).collect())
 }
 
-fn save_cli_workspaces(agent_dir: &Path, items: &[CliWorkspace]) -> Result<(), String> {
+pub(crate) fn save_cli_workspaces(agent_dir: &Path, items: &[CliWorkspace]) -> Result<(), String> {
     let values: Vec<Value> = items.iter().map(CliWorkspace::to_value).collect();
     atomic_json(&workspaces_file(agent_dir), &Value::Array(values))
 }
@@ -549,6 +562,7 @@ pub fn memory_enabled_for(agent_dir: &Path, workspace_root: Option<&Path>) -> Re
 /// Every first word `dispatch_cli_command` accepts (`packages/cli/src/commands.ts`).
 pub const CLI_COMMANDS: &[&str] = &[
     "serve",
+    "run",
     "service",
     "remote",
     "apps",
@@ -559,7 +573,6 @@ pub const CLI_COMMANDS: &[&str] = &[
     "hooks",
     "schedule",
     "bots",
-    "telegram",
     "speech",
     "app",
     "catalog",
@@ -579,6 +592,8 @@ pub const CLI_COMMAND_HELP: &str = "\
 Aiden commands:
   serve [--no-remote] [--pair lan|tailscale|--no-pair] [--daemon] | stop | status
                                             Server for phones and other clients (Remote on by default)
+  run --provider <id> --model <id> [--thinking <level>] [--json] < task.md
+                                            Do one task in the current folder with Full access, then exit
   service install [--network local|tailscale|both] [--no-pair] | uninstall | status
                                             Run the server at login and boot (systemd or launchd)
   remote status|devices|pair lan|tailscale|pair-status|pair-cancel <id>|revoke <id>|roots|approve-root <path>
@@ -598,7 +613,6 @@ Aiden commands:
   bots list|get|catalog|notice|acknowledge|create|update|access|chat|chat-access|pause|unpause <id>
   bots enable-durable                       Back up legacy Bot history; restart daemon to switch
   bots session|send|resume|dismiss|stop|delete|approvals|approve
-  telegram status|connect|configure <file>|disable|disconnect
   speech status|download|select|delete <id>|transcribe <pcm16-file> <model-id>
   app help|status|get <topic>|set <control> <value> <revision> [operation-id]
   catalog refresh|models-dev fetch|models-dev status
@@ -1897,7 +1911,7 @@ impl CodexTransport {
 /// Options for [`daemon_settings_manager`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DaemonSessionWarming {
-    /// A person is waiting on this turn (`chat`, not `scheduled`/`telegram`/Bot).
+    /// A person is waiting on this turn (`chat`, not `scheduled`/Bot).
     pub attended: bool,
     /// Turn requests ask for 1h prompt cache retention.
     pub long_retention: bool,
@@ -2147,56 +2161,6 @@ pub fn assert_canonical_directory_identity(expected: &CanonicalDirectoryIdentity
         return Err(err());
     }
     Ok(())
-}
-
-/// Reads `<root>/AGENTS.md` strictly as a regular file with `nlink == 1` (no symlinks, no hard links).
-/// Returns `Ok(None)` when `AGENTS.md` does not exist.
-pub fn read_cli_agents_instructions(root: &CanonicalDirectoryIdentity) -> Result<Option<String>, String> {
-    assert_canonical_directory_identity(root)
-        .map_err(|_| "AGENTS instruction root changed. Start a new response.".to_owned())?;
-    let file_path = root.canonical_path.join("AGENTS.md");
-    let link_meta = match fs::symlink_metadata(&file_path) {
-        Ok(m) => m,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(err.to_string()),
-    };
-    if !link_meta.file_type().is_file() || link_meta.file_type().is_symlink() || link_meta.nlink() != 1 {
-        return Err("AGENTS.md must be a regular file with exactly one link, not a symbolic or hard link.".to_owned());
-    }
-    let mut file = OpenOptions::new().read(true).custom_flags(libc_o_nofollow()).open(&file_path).map_err(|_| {
-        "AGENTS.md must be a regular file with exactly one link, not a symbolic or hard link.".to_owned()
-    })?;
-    let fd_meta = file.metadata().map_err(|e| e.to_string())?;
-    if !fd_meta.is_file()
-        || fd_meta.nlink() != 1
-        || fd_meta.dev() != link_meta.dev()
-        || fd_meta.ino() != link_meta.ino()
-    {
-        return Err("AGENTS.md must be a regular file with exactly one link, not a symbolic or hard link.".to_owned());
-    }
-    let mut buf = Vec::new();
-    std::io::Read::by_ref(&mut file)
-        .take(AGENTS_INSTRUCTION_READ_BYTES)
-        .read_to_end(&mut buf)
-        .map_err(|e| e.to_string())?;
-    assert_canonical_directory_identity(root)
-        .map_err(|_| "AGENTS instruction root changed. Start a new response.".to_owned())?;
-    String::from_utf8(buf).map(Some).map_err(|e| format!("AGENTS.md is not valid UTF-8: {e}"))
-}
-
-fn libc_o_nofollow() -> i32 {
-    #[cfg(target_os = "macos")]
-    {
-        0x0100
-    }
-    #[cfg(target_os = "linux")]
-    {
-        0x20000
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        0
-    }
 }
 
 /// Authority check closure bound onto a [`CliModelRuntime`] or session.
@@ -2650,29 +2614,7 @@ impl ResolvedCliRuntime {
         }
         // 3. Build request + run onPayload + authority check right after onPayload
         let now = SystemClock::new().now_ms() as f64;
-        let gemini_xhigh = self.model.api == API_GOOGLE_GENERATIVE_AI
-            && opts.reasoning.as_deref() == Some("xhigh")
-            && self
-                .model
-                .thinking_map("xhigh")
-                .and_then(Value::as_str)
-                .is_some_and(|v| v.eq_ignore_ascii_case("xhigh"));
-        if gemini_xhigh {
-            opts.reasoning = Some("high".to_owned());
-        }
         let (mut http_req, mut parser) = prepare_with_payload(&self.model, context, &opts, now, on_payload)?;
-        if gemini_xhigh
-            && let Ok(mut parsed) = aiden_json::parse(&http_req.body)
-            && let Some(tc) = parsed
-                .as_object_mut()
-                .and_then(|root| root.get_mut("generationConfig"))
-                .and_then(Value::as_object_mut)
-                .and_then(|gc| gc.get_mut("thinkingConfig"))
-                .and_then(Value::as_object_mut)
-        {
-            tc.insert("thinkingLevel", Value::from("XHIGH"));
-            http_req.body = aiden_json::to_string(&parsed);
-        }
         if let Some(check) = &self.authority {
             check()?;
         }
@@ -2813,6 +2755,7 @@ impl CliModelRuntime {
                                 output: c.get("output").and_then(Value::as_f64).unwrap_or(0.0),
                                 cache_read: c.get("cacheRead").and_then(Value::as_f64).unwrap_or(0.0),
                                 cache_write: c.get("cacheWrite").and_then(Value::as_f64).unwrap_or(0.0),
+                                image_output: None,
                                 tiers: None,
                             })
                             .unwrap_or_default();
@@ -3260,7 +3203,7 @@ pub fn run_advisor_consultation(
     Ok(assistant_text(&msg))
 }
 
-fn assistant_text(msg: &AssistantMessage) -> String {
+pub(crate) fn assistant_text(msg: &AssistantMessage) -> String {
     msg.content
         .iter()
         .filter_map(|c| match c {
@@ -3499,204 +3442,8 @@ pub fn daemon_hook_tool_name(tool_name: &str) -> &str {
 // 9. Daemon compaction memory filter (daemon-compaction-memory.ts)
 // ===========================================================================
 
-/// Cached session prefix stored after a completed turn for cached-prefix compaction.
-#[derive(Debug, Clone)]
-pub struct CachedSessionPrefix {
-    /// Model id + api used on the turn.
-    pub provider: String,
-    /// Model id.
-    pub model_id: String,
-    /// System prompt sent on the turn.
-    pub system_prompt: String,
-    /// Tools sent on the turn.
-    pub tools: Vec<Tool>,
-    /// Transcript messages up to and including the turn's reply.
-    pub messages: Vec<Message>,
-    /// Stable head if present.
-    pub stable_head: Option<String>,
-}
-
-/// Inputs for [`compact_without_memory_facts`].
-pub struct CompactionInput<'a> {
-    /// Model runtime used to dispatch the summarization request.
-    pub runtime: &'a CliModelRuntime,
-    /// Model used for summarization.
-    pub model: &'a Model,
-    /// Optional explicit API key override (`None` resolves via `runtime`'s `ProviderAuthPort`).
-    pub api_key: Option<&'a str>,
-    /// Conversation messages to summarize.
-    pub messages_to_summarize: &'a [Message],
-    /// Memory facts previously injected into this chat's prompt.
-    pub told_facts: &'a HashSet<String>,
-    /// Currently approved memory facts for the workspace.
-    pub approved_facts: &'a [String],
-    /// Optional cached session prefix from the just-completed turn for cached-prefix continuation.
-    pub cached_prefix: Option<&'a CachedSessionPrefix>,
-    /// Current session branch entries (used to detect memory facts recorded in the branch).
-    pub branch_entries: &'a [aiden_agent_runtime::SessionEntry],
-    /// Optional authority revalidation hook checked before/during compaction dispatch.
-    pub assert_authority: Option<&'a CliAuthorityCheck>,
-    /// Abort handle tied to turn cancellation/shutdown.
-    pub abort: AbortHandle,
-}
-
-/// Runs compaction for a daemon chat, stripping memory facts from the summarizer input and
-/// discarding any summary that restates a told or removed fact (`compactWithoutMemoryFacts`).
-pub fn compact_without_memory_facts(input: CompactionInput<'_>) -> Result<Option<String>, String> {
-    let CompactionInput {
-        runtime,
-        model,
-        api_key,
-        messages_to_summarize,
-        told_facts,
-        approved_facts,
-        cached_prefix,
-        branch_entries,
-        assert_authority,
-        abort,
-    } = input;
-    if let Some(check) = assert_authority {
-        check()?;
-    }
-    let mut facts = memory_fact_lines_in_branch(branch_entries);
-    for f in told_facts {
-        facts.push(f.clone());
-    }
-    for f in approved_facts {
-        facts.push(f.clone());
-    }
-    let agent_msgs: Vec<AgentMessage> = messages_to_summarize.iter().map(message_to_agent).collect();
-    let filtered_msgs: Vec<Message> =
-        without_memory_facts(&agent_msgs).into_iter().filter_map(|m| m.to_llm()).collect();
-
-    if let Some(check) = assert_authority {
-        check()?;
-    }
-
-    let summary_text = if facts.is_empty()
-        && let Some(prefix) = cached_prefix
-        && prefix.provider == model.provider
-        && prefix.model_id == model.id
-    {
-        // Cached-prefix continuation: identical system, tools, and messages + summary instruction,
-        // at default cache lifetime (`CacheRetention::Short`, never `1h`).
-        let mut msgs = vec![Message::System(SystemMessage {
-            content: MessageContent::Text(prefix.system_prompt.clone()),
-            sections: None,
-            tools_added: if prefix.tools.is_empty() { None } else { Some(prefix.tools.clone()) },
-            tools_removed: None,
-            timestamp: 0.0,
-        })];
-        msgs.extend(prefix.messages.clone());
-        msgs.push(Message::User(UserMessage {
-            content: MessageContent::Text(aiden_compaction::cached_prefix::cached_prefix_summary_instruction(None)),
-            timestamp: 0.0,
-        }));
-        let context = Context { system_prompt: None, messages: msgs, tools: None };
-        let opts = SimpleStreamOptions {
-            api_key: api_key.map(str::to_owned),
-            cache_retention: Some(CacheRetention::Short),
-            ..SimpleStreamOptions::default()
-        };
-        let resolved = runtime.resolve_runtime_from_context(&model.provider, &model.id)?;
-        let stable_head = prefix.stable_head.clone();
-        let on_payload: Option<Box<PayloadFn>> = stable_head.map(|head| {
-            Box::new(move |payload: &Value, payload_model: &Model| {
-                with_prompt_cache_breakpoints_payload(
-                    payload,
-                    &payload_model.api,
-                    Some(head.as_str()),
-                    aiden_generation_core::prompt_cache::CacheModel {
-                        id: Some(&payload_model.id),
-                        name: Some(&payload_model.name),
-                    },
-                )
-            }) as Box<PayloadFn>
-        });
-        let resp = resolved.stream_simple(&context, &opts, abort, None, on_payload.as_deref())?;
-        if resp.stop_reason == StopReason::Aborted {
-            return Ok(None);
-        }
-        if resp.stop_reason == StopReason::Error {
-            return Err(resp.error_message.unwrap_or_else(|| "Compaction failed.".to_owned()));
-        }
-        assistant_text(&resp)
-    } else {
-        if let Some(check) = assert_authority {
-            check()?;
-        }
-        // Isolated compaction request: Pi's summarizer prompt + single user message containing filtered history.
-        let mut transcript = String::new();
-        for m in &filtered_msgs {
-            match m {
-                Message::User(u) => {
-                    transcript.push_str("User: ");
-                    transcript.push_str(&message_content_text(&u.content));
-                    transcript.push('\n');
-                }
-                Message::Assistant(a) => {
-                    transcript.push_str("Assistant: ");
-                    transcript.push_str(&assistant_text(a));
-                    transcript.push('\n');
-                }
-                _ => {}
-            }
-        }
-        let msgs = vec![
-            Message::System(SystemMessage {
-                content: MessageContent::Text(
-                    "You are a conversation summarizer. Produce a concise factual summary of the conversation."
-                        .to_owned(),
-                ),
-                sections: None,
-                tools_added: None,
-                tools_removed: None,
-                timestamp: 0.0,
-            }),
-            Message::User(UserMessage {
-                content: MessageContent::Text(format!("Summarize this conversation:\n\n{transcript}")),
-                timestamp: 0.0,
-            }),
-        ];
-        let context = Context { system_prompt: None, messages: msgs, tools: None };
-        let opts = SimpleStreamOptions {
-            api_key: api_key.map(str::to_owned),
-            cache_retention: Some(CacheRetention::Short),
-            ..SimpleStreamOptions::default()
-        };
-        let resolved = runtime.resolve_runtime_from_context(&model.provider, &model.id)?;
-        let resp = resolved.stream_simple(&context, &opts, abort, None, None)?;
-        if resp.stop_reason == StopReason::Aborted {
-            return Ok(None);
-        }
-        if resp.stop_reason == StopReason::Error {
-            return Err(resp.error_message.unwrap_or_else(|| "Compaction failed.".to_owned()));
-        }
-        assistant_text(&resp)
-    };
-
-    let kept = without_stated_memory_facts(&summary_text, &facts);
-    if kept.restated {
-        return Ok(None);
-    }
-    Ok(Some(kept.text))
-}
-
-fn message_to_agent(msg: &Message) -> AgentMessage {
-    match msg {
-        Message::System(s) => AgentMessage::System(s.clone()),
-        Message::User(u) => AgentMessage::User(u.clone()),
-        Message::Assistant(a) => AgentMessage::Assistant(a.clone()),
-        Message::ToolResult(t) => AgentMessage::ToolResult(t.clone().into()),
-    }
-}
-
 fn to_serde_json(val: &Value) -> serde_json::Value {
     serde_json::from_str(&aiden_json::to_string(val)).unwrap_or(serde_json::Value::Null)
-}
-
-fn message_content_text(content: &MessageContent) -> String {
-    content.text("")
 }
 
 // ===========================================================================
@@ -3746,7 +3493,7 @@ type InvalidatedListener = Box<dyn Fn() + Send + Sync>;
 pub struct DaemonTurnOwnerClient {
     /// Owner document id (e.g. `remote:<device>:<stream>` or `"owner"`).
     pub document_id: String,
-    /// Owner kind (`"remote"`, `"telegram"`, `"bot"`, etc.).
+    /// Owner kind (`"remote"`, `"bot"`, etc.).
     pub kind: String,
     destroyed: Arc<AtomicBool>,
     events: Arc<Mutex<Vec<(String, Value)>>>,
@@ -3761,7 +3508,7 @@ impl DaemonTurnOwnerClient {
         Self::with_kind(document_id, "remote")
     }
 
-    /// Creates an owner client with an explicit `kind` (e.g. `"remote"`, `"telegram"`, `"bot"`).
+    /// Creates an owner client with an explicit `kind` (e.g. `"remote"`, `"bot"`).
     pub fn with_kind(document_id: impl Into<String>, kind: impl Into<String>) -> Self {
         Self {
             document_id: document_id.into(),
@@ -3847,7 +3594,7 @@ impl DaemonTurnOwnerClient {
 }
 
 /// Parameters for starting a daemon chat turn (`ChatStartParams`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct DaemonTurnStartParams {
     /// Chat id.
     pub chat_id: String,
@@ -3859,116 +3606,23 @@ pub struct DaemonTurnStartParams {
     pub model: String,
     /// User message text.
     pub text: String,
-    /// Usage source (`"chat"`, `"scheduled"`, `"telegram"`).
+    /// Usage source (`"chat"`, `"scheduled"`).
     pub usage_source: String,
     /// Optional Bot audience id.
     pub bot_audience_id: Option<String>,
+    /// The durable turn id a memory proposal names; the stream id when absent.
+    pub turn_id: Option<String>,
+    /// The id the turn's user message was saved under, when the caller knows it.
+    pub message_id: Option<String>,
+    /// Nobody can answer an approval card on this turn (`approvalsUnavailable`).
+    pub approvals_unavailable: bool,
+    /// Set for the one turn of an `aiden run`.
+    pub one_shot: Option<OneShotTurn>,
 }
 
 // ===========================================================================
 // 10b. Real workspace coding tools, generation watchdog, and usage ledger
 // ===========================================================================
-
-/// Default provider/tool inactivity timeout for [`GenerationWatchdog`] (5 minutes).
-pub const GENERATION_WATCHDOG_INACTIVITY_MS: u64 = 5 * 60 * 1000;
-/// Default total generation lifetime ceiling for [`GenerationWatchdog`] (6 hours).
-pub const GENERATION_WATCHDOG_MAX_DURATION_MS: u64 = 6 * 60 * 60 * 1000;
-
-/// Reason a [`GenerationWatchdog`] expired.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WatchdogExpiry {
-    /// No provider or tool activity for the inactivity window.
-    Inactive,
-    /// Total generation duration exceeded the maximum deadline.
-    Deadline,
-}
-
-/// Bounds provider/tool silence independently from total generation lifetime
-/// (`packages/cli/src/generation-watchdog.ts`).
-pub struct GenerationWatchdog {
-    dispose_token: CancellationToken,
-    activity_notify: Arc<Notify>,
-}
-
-impl GenerationWatchdog {
-    /// Starts a watchdog using the default 5-minute inactivity and 6-hour lifetime limits.
-    pub fn start_default(on_expire: impl FnOnce(WatchdogExpiry) + Send + 'static) -> Self {
-        Self::start(
-            Duration::from_millis(GENERATION_WATCHDOG_INACTIVITY_MS),
-            Duration::from_millis(GENERATION_WATCHDOG_MAX_DURATION_MS),
-            on_expire,
-        )
-    }
-
-    /// Starts a watchdog with explicit `inactivity` and `max_duration` windows.
-    pub fn start(
-        inactivity: Duration,
-        max_duration: Duration,
-        on_expire: impl FnOnce(WatchdogExpiry) + Send + 'static,
-    ) -> Self {
-        let dispose_token = CancellationToken::new();
-        let activity_notify = Arc::new(Notify::new());
-        let dispose_bg = dispose_token.clone();
-        let notify_bg = Arc::clone(&activity_notify);
-        tokio::spawn(async move {
-            let mut on_expire = Some(on_expire);
-            let deadline_sleep = tokio::time::sleep(max_duration);
-            tokio::pin!(deadline_sleep);
-            let idle_sleep = tokio::time::sleep(inactivity);
-            tokio::pin!(idle_sleep);
-            loop {
-                tokio::select! {
-                    biased;
-                    () = dispose_bg.cancelled() => return,
-                    () = &mut deadline_sleep => {
-                        if let Some(cb) = on_expire.take() {
-                            cb(WatchdogExpiry::Deadline);
-                        }
-                        return;
-                    }
-                    () = &mut idle_sleep => {
-                        if let Some(cb) = on_expire.take() {
-                            cb(WatchdogExpiry::Inactive);
-                        }
-                        return;
-                    }
-                    () = notify_bg.notified() => {
-                        idle_sleep.as_mut().reset(tokio::time::Instant::now() + inactivity);
-                    }
-                }
-            }
-        });
-        Self { dispose_token, activity_notify }
-    }
-
-    /// Records provider/tool activity, resetting the inactivity timer.
-    pub fn activity(&self) {
-        if !self.dispose_token.is_cancelled() {
-            self.activity_notify.notify_one();
-        }
-    }
-
-    /// Records an agent event; only model deltas and tool execution events reset inactivity.
-    pub fn record_event(&self, event_type: &str) {
-        if matches!(
-            event_type,
-            "message_update" | "tool_execution_start" | "tool_execution_update" | "tool_execution_end"
-        ) {
-            self.activity();
-        }
-    }
-
-    /// Cancels both timers without firing the expiry callback.
-    pub fn dispose(&self) {
-        self.dispose_token.cancel();
-    }
-}
-
-impl Drop for GenerationWatchdog {
-    fn drop(&mut self) {
-        self.dispose();
-    }
-}
 
 /// Incremental byte meter for streamed scheduled replies (counts each block once, including
 /// tool call arguments, thinking text, and encrypted reasoning signatures).
@@ -4151,7 +3805,7 @@ fn is_provider_api_key_env(name: &str) -> bool {
     BUILTIN_PROVIDERS.iter().any(|p| api_key_env_vars(p.id).is_some_and(|vars| vars.contains(&name)))
 }
 
-fn raw_env_pairs(env: &EnvSnapshot) -> Vec<(String, String)> {
+pub(crate) fn raw_env_pairs(env: &EnvSnapshot) -> Vec<(String, String)> {
     env.iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect()
 }
 
@@ -4248,6 +3902,18 @@ pub fn cli_workspace_coding_tools_with_precheck(
     env: &EnvSnapshot,
     read_precheck: Option<CliReadPrecheckHook>,
 ) -> Result<Vec<ToolSpec>, String> {
+    workspace_coding_tools(cwd, pinned, read_only, env, read_precheck, None)
+}
+
+/// The same tools, with `run_command`'s own limit when the turn sets one.
+fn workspace_coding_tools(
+    cwd: &Path,
+    pinned: Option<&CanonicalDirectoryIdentity>,
+    read_only: bool,
+    env: &EnvSnapshot,
+    read_precheck: Option<CliReadPrecheckHook>,
+    command_timeout: Option<Duration>,
+) -> Result<Vec<ToolSpec>, String> {
     let lexical_root = std::path::absolute(cwd).map_err(|e| format!("Invalid workspace folder: {e}"))?;
     let canonical_root = fs::canonicalize(&lexical_root).map_err(|e| format!("Invalid workspace folder: {e}"))?;
     let canonical_for_fence = canonical_root.clone();
@@ -4255,6 +3921,9 @@ pub fn cli_workspace_coding_tools_with_precheck(
 
     let mut options = CodingToolsOptions::new(coding_tool_env(env), Arc::new(SystemClock::new()));
     options.assert_read_path = Some(fence);
+    if let Some(timeout) = command_timeout {
+        options.timeout = timeout;
+    }
 
     let raw_tools = if let Some(pin) = pinned {
         let expected = PinnedWorkspaceIdentity {
@@ -4477,12 +4146,18 @@ pub type DiagnosticLogger = Arc<dyn Fn(&str) + Send + Sync>;
 pub struct DaemonChatsOptions {
     /// Environment snapshot used for settings, tools, and transport resolution.
     pub env: EnvSnapshot,
+    /// Where turns keep what they write: chats, journals, workspace access, usage, artifacts and
+    /// deletions. `aiden serve` keeps it in the profile (`None`); `aiden run` gives each run its own.
+    /// Providers, credentials, connectors and settings always come from the profile.
+    pub state_dir: Option<PathBuf>,
     /// Persistence port for chat message appends and session file cleanup.
     pub storage: Arc<dyn DaemonStoragePort>,
     /// Provider/tool inactivity ceiling for the generation watchdog (default 5 minutes).
     pub watchdog_inactivity: Duration,
     /// Total turn duration ceiling for the generation watchdog (default 6 hours).
     pub watchdog_max_duration: Duration,
+    /// How long an approval card waits for an answer (default 5 minutes).
+    pub approval_expiry: Duration,
     /// Optional diagnostic logger for background failures (defaults to stderr).
     pub on_diagnostic: Option<DiagnosticLogger>,
     /// Optional explicit background cache-warmer sleep interval for deterministic testing.
@@ -4497,9 +4172,11 @@ impl Default for DaemonChatsOptions {
     fn default() -> Self {
         Self {
             env: EnvSnapshot::from_pairs(Vec::<(String, String)>::new()),
+            state_dir: None,
             storage: Arc::new(DiskDaemonStorage),
             watchdog_inactivity: Duration::from_millis(GENERATION_WATCHDOG_INACTIVITY_MS),
             watchdog_max_duration: Duration::from_millis(GENERATION_WATCHDOG_MAX_DURATION_MS),
+            approval_expiry: Duration::from_secs(300),
             on_diagnostic: None,
             warming_delay_override: None,
             max_retained_run_journals: MAX_RETAINED_RUN_JOURNALS,
@@ -4591,6 +4268,8 @@ struct ToolCallContext<'a, F> {
     surface_hooks: Option<&'a SurfaceHooks>,
     coding_tools: &'a [ToolSpec],
     extra_agent_tools: &'a [Arc<dyn AgentTool>],
+    memory_writes: Option<&'a MemoryWriteGate>,
+    watchdog: &'a GenerationWatchdog,
     tc: &'a ToolCall,
     args_val: &'a Value,
     has_workspace_access: bool,
@@ -4598,6 +4277,19 @@ struct ToolCallContext<'a, F> {
     messages: &'a [Message],
     ui_visuals: &'a mut Vec<(String, ChatUiVisualV1)>,
     send: &'a F,
+}
+
+/// One tool call waiting for a person's answer.
+struct ToolCard<'a> {
+    stream_id: &'a str,
+    chat_id: &'a str,
+    owner: &'a DaemonTurnOwnerClient,
+    run: &'a DaemonGenerationRun,
+    watchdog: &'a GenerationWatchdog,
+    workspace: &'a CliWorkspace,
+    pinned_workspace: Option<&'a CanonicalDirectoryIdentity>,
+    tc: &'a ToolCall,
+    summary: String,
 }
 
 /// RAII cleanup guard ensuring a mid-turn panic, error, or task abort ALWAYS releases chat custody,
@@ -4681,8 +4373,10 @@ pub fn delete_cli_bot_subagent_history(agent_dir: &Path, chat_id: &str) -> Resul
 /// Complete headless daemon chat orchestrator (`createDaemonChats`).
 pub struct DaemonChats {
     agent_dir: PathBuf,
+    /// The profile, or the run's own folder ([`DaemonChatsOptions::state_dir`]).
+    state_dir: PathBuf,
     root: PathBuf,
-    /// Durable chat store under `<agentDir>/daemon-chats`.
+    /// Durable chat store under `<stateDir>/daemon-chats`.
     pub chat_store: Arc<ChatStore>,
     /// Chat activity registry.
     pub activity: Arc<ChatActivityRegistry>,
@@ -4749,7 +4443,8 @@ impl DaemonChats {
 
     /// Creates a daemon chats instance with explicit [`DaemonChatsOptions`].
     pub fn with_options(agent_dir: &Path, options: DaemonChatsOptions) -> Arc<Self> {
-        let root = agent_dir.join("daemon-chats");
+        let state_dir = options.state_dir.unwrap_or_else(|| agent_dir.to_path_buf());
+        let root = state_dir.join("daemon-chats");
         fs::create_dir_all(&root).ok();
         crate::step_recaps::install();
         let chat_store = Arc::new(ChatStore::new(root.clone(), ChatStoreOptions::default()));
@@ -4760,7 +4455,7 @@ impl DaemonChats {
         let admission = ChatTurnAdmission::new(ChatTurnAdmissionOptions::default());
         let deletion = Arc::new(ChatDeletionGate::new());
 
-        let tombstones_path = agent_dir.join("daemon-chat-deletions.json");
+        let tombstones_path = state_dir.join("daemon-chat-deletions.json");
         let mut interrupted_map = HashMap::new();
         let mut deletion_record_failure = None;
         match read_json_optional(&tombstones_path) {
@@ -4815,11 +4510,12 @@ impl DaemonChats {
                     .resolve_attention(id, Some(HostRunPromptResolution::Approval { decision: decision.as_str() }));
                 activity_resolved.resolve_attention(id).ok();
             }),
-            expiry_ms: 300_000,
+            expiry_ms: options.approval_expiry.as_millis() as u64,
         }));
 
         Arc::new(Self {
             agent_dir: agent_dir.to_path_buf(),
+            state_dir,
             root,
             chat_store,
             activity,
@@ -5188,7 +4884,7 @@ impl DaemonChats {
             return false;
         }
         if !told_facts_in_request.is_empty() {
-            let mem_on = memory_enabled_for(&self.agent_dir, workspace_root).unwrap_or(false);
+            let mem_on = memory_enabled_for(&self.state_dir, workspace_root).unwrap_or(false);
             if !mem_on {
                 return false;
             }
@@ -5202,20 +4898,17 @@ impl DaemonChats {
         true
     }
 
-    fn memory_store(&self) -> MemoryStore {
-        MemoryStore::new(self.agent_dir.join("memory"), Arc::new(SystemClock::new()))
-    }
-
     fn approved_memory_facts(&self, workspace_root: Option<&Path>) -> Vec<String> {
         let Some(root) = workspace_root else {
             return Vec::new();
         };
-        if !memory_enabled_for(&self.agent_dir, Some(root)).unwrap_or(false) {
+        if !memory_enabled_for(&self.state_dir, Some(root)).unwrap_or(false) {
             return Vec::new();
         }
         let scope = WriterMemoryScope::workspace(workspace_scope_id(root));
-        let store = self.memory_store();
-        let facts = store.always_on(&scope, 6).unwrap_or_default();
+        let facts = memory_store(&self.state_dir, root, &self.env)
+            .and_then(|store| store.always_on(&scope, 6).map_err(|e| e.to_string()))
+            .unwrap_or_default();
         facts.into_iter().map(|f| format!("- [memory:{}] {}", f.id, f.text)).collect()
     }
 
@@ -5234,7 +4927,7 @@ impl DaemonChats {
     /// crashes leave a tombstone for [`Self::recover_chat_deletions`].
     pub fn record_chat_deletion_tombstone(&self, chat_id: &str) -> Result<(), String> {
         let _guard = lock(&self.deletion_tombstones_lock);
-        let tombstones_path = self.agent_dir.join("daemon-chat-deletions.json");
+        let tombstones_path = self.state_dir.join("daemon-chat-deletions.json");
         let mut ids: Vec<String> = read_json_optional(&tombstones_path)?
             .and_then(|v| v.as_array().cloned())
             .unwrap_or_default()
@@ -5251,7 +4944,7 @@ impl DaemonChats {
     /// Clears `chat_id` from `daemon-chat-deletions.json` once deletion cleanup has landed.
     pub fn clear_chat_deletion_tombstone(&self, chat_id: &str) -> Result<(), String> {
         let _guard = lock(&self.deletion_tombstones_lock);
-        let tombstones_path = self.agent_dir.join("daemon-chat-deletions.json");
+        let tombstones_path = self.state_dir.join("daemon-chat-deletions.json");
         let ids: Vec<String> = read_json_optional(&tombstones_path)?
             .and_then(|v| v.as_array().cloned())
             .unwrap_or_default()
@@ -5279,7 +4972,7 @@ impl DaemonChats {
         for id in ids {
             let session = self.session_path(&id);
             self.storage.remove_session_file(&session)?;
-            delete_cli_bot_subagent_history(&self.agent_dir, &id)?;
+            delete_cli_bot_subagent_history(&self.state_dir, &id)?;
             if let Some(ref bg) = bg {
                 bg.delete_chat(&id).await?;
             }
@@ -5571,10 +5264,10 @@ impl DaemonChats {
 
         // Always record usage for produced assistant messages, regardless of turn outcome.
         if !produced.is_empty() {
-            let agent_dir_u = self.agent_dir.clone();
+            let state_dir_u = self.state_dir.clone();
             let usage_src = params.usage_source.clone();
             let produced_u = produced.clone();
-            match tokio::task::spawn_blocking(move || record_usages(&agent_dir_u, &usage_src, &produced_u)).await {
+            match tokio::task::spawn_blocking(move || record_usages(&state_dir_u, &usage_src, &produced_u)).await {
                 Ok(Ok(())) => {}
                 Ok(Err(err)) => {
                     self.log_diagnostic(&format!("failed to record usage for chat {chat_id}: {err}"));
@@ -5770,13 +5463,14 @@ impl DaemonChats {
                 memory_enabled: Some(false),
             }
         } else {
-            load_cli_workspaces(&self.agent_dir)?
+            load_cli_workspaces(&self.state_dir)?
                 .into_iter()
                 .find(|w| w.id == params.workspace_id)
                 .ok_or_else(|| "The workspace is unavailable.".to_owned())?
         };
 
-        let unattended = bot_runtime.is_none() && matches!(params.usage_source.as_str(), "telegram" | "scheduled");
+        let one_shot = params.one_shot.as_ref().filter(|_| bot_runtime.is_none());
+        let unattended = bot_runtime.is_none() && (one_shot.is_some() || params.usage_source == "scheduled");
         let declared_access = if bot_runtime.is_some() { WorkspaceAccess::Full } else { workspace.access };
         let pinned_workspace = if bot_runtime.is_none() && declared_access != WorkspaceAccess::None {
             Some(capture_canonical_directory_identity(Path::new(&workspace.folder_path), true)?)
@@ -5786,7 +5480,7 @@ impl DaemonChats {
         let initial_access = if bot_runtime.is_some() {
             WorkspaceAccess::Full
         } else {
-            access_for_workspace(&self.agent_dir, &workspace.id)
+            access_for_workspace(&self.state_dir, &workspace.id)
         };
         let has_workspace_access = bot_runtime.is_some() || initial_access != WorkspaceAccess::None;
         let workspace_root_opt = has_workspace_access.then(|| PathBuf::from(&workspace.folder_path));
@@ -5797,7 +5491,7 @@ impl DaemonChats {
             let pinned = pinned_workspace.clone();
             let ws_id = workspace.id.clone();
             let ws_folder = workspace.folder_path.clone();
-            let agent_dir = self.agent_dir.clone();
+            let state_dir = self.state_dir.clone();
             let run_c = Arc::clone(run);
             let owner_c = owner.clone();
             Box::pin(async move {
@@ -5817,10 +5511,12 @@ impl DaemonChats {
                 if let Some(p) = &pinned {
                     assert_canonical_directory_identity(p)?;
                 }
-                let tier = access_for_workspace(&agent_dir, &ws_id);
-                if tier == WorkspaceAccess::None
-                    || access_for(&agent_dir, Path::new(&ws_folder)) == WorkspaceAccess::None
-                {
+                let tier = access_for_workspace(&state_dir, &ws_id);
+                let path_tier = access_for(&state_dir, Path::new(&ws_folder));
+                if unattended && (tier != WorkspaceAccess::Full || path_tier != WorkspaceAccess::Full) {
+                    return Err("Unattended generation requires explicitly granted full workspace access.".to_owned());
+                }
+                if tier == WorkspaceAccess::None || path_tier == WorkspaceAccess::None {
                     return Err("Workspace instruction access changed. Start a new response.".to_owned());
                 }
                 if run_c.stop_requested() || owner_c.is_destroyed() {
@@ -5835,19 +5531,24 @@ impl DaemonChats {
         // Build AGENTS.md instructions: global AGENTS.md always included; workspace AGENTS.md included
         // only when has_workspace_access, and fails closed if symlinked or hard-linked.
         let mut system_sections: Vec<String> = vec!["You are Aiden, a helpful assistant.".to_owned()];
-        if let Ok(global_root) = capture_canonical_directory_identity(&self.agent_dir, false)
-            && let Some(global_agents) = read_cli_agents_instructions(&global_root)?
-            && !global_agents.trim().is_empty()
-        {
-            system_sections.push(global_agents);
+        let global_root = capture_canonical_directory_identity(&self.agent_dir, false).ok();
+        let workspace_root = pinned_workspace.as_ref().filter(|_| bot_runtime.is_none() && has_workspace_access);
+        let mut limited: Vec<AgentsInstructionNotice> = Vec::new();
+        for (root, scope) in [
+            (global_root.as_ref(), AgentsInstructionScope::Global),
+            (workspace_root, AgentsInstructionScope::Workspace),
+        ] {
+            let Some(root) = root else { continue };
+            let (instructions, notice) = read_limited_agents_instructions(root, scope)?;
+            system_sections.extend(instructions.filter(|text| !text.trim().is_empty()));
+            limited.extend(notice);
         }
-        if bot_runtime.is_none()
-            && has_workspace_access
-            && let Some(pinned) = &pinned_workspace
-            && let Some(ws_agents) = read_cli_agents_instructions(pinned)?
-            && !ws_agents.trim().is_empty()
-        {
-            system_sections.push(ws_agents);
+        if !limited.is_empty() {
+            let notices = aiden_json::to_value(&limited).map_err(|e| e.to_string())?;
+            send(
+                "chat:status",
+                json!({ "streamId": stream_id, "phase": "agents_instructions_limited", "notices": notices }),
+            );
         }
         if let Some(bot) = &bot_runtime {
             assert_authority().await?;
@@ -5906,10 +5607,12 @@ impl DaemonChats {
             if let Some(mcp_mgr) = load_cli_mcp_manager(&self.agent_dir, &self.env) {
                 let guard = McpDisconnectGuard(Some(Arc::clone(&mcp_mgr)));
                 let mgr_for_discover = Arc::clone(&mcp_mgr);
-                if let Ok(discovered) =
-                    tokio::task::spawn_blocking(move || mgr_for_discover.turn_tools(None, None, false).tools).await
-                {
-                    eager_mcp_tools = discovered;
+                let discovery =
+                    tokio::task::spawn_blocking(move || mgr_for_discover.turn_tools(None, None, false).tools);
+                // A stop ends the wait for servers that do not answer.
+                tokio::select! {
+                    discovered = discovery => eager_mcp_tools = discovered.unwrap_or_default(),
+                    () = run.cancel.cancelled() => return Err("Generation cancelled.".to_owned()),
                 }
                 guard
             } else {
@@ -5921,6 +5624,13 @@ impl DaemonChats {
 
         // Open real Pi v4 JSONL session journal (surfaces open/parse/write errors).
         let session = self.open_or_create_session(&params.chat_id, &workspace.folder_path)?;
+        if let Some(one_shot) = one_shot {
+            (one_shot.on_event)(&TurnEvent::Session {
+                id: session.id().to_owned(),
+                cwd: session.cwd().to_owned(),
+                created_at: session.created_at(),
+            });
+        }
         let prior_branch = session.branch().await.map_err(|e| e.0)?;
         let prev_prompt_tokens = prior_branch.iter().rev().find_map(|entry| match &entry.kind {
             EntryKind::Message { message: AgentMessage::Assistant(a) } if a.usage.input > 0.0 => {
@@ -5933,6 +5643,7 @@ impl DaemonChats {
         let mut declared_tools: Vec<Tool> = Vec::new();
         let mut coding_tools: Vec<ToolSpec> = Vec::new();
         let mut extra_agent_tools: Vec<Arc<dyn AgentTool>> = Vec::new();
+        let mut memory_writes: Option<MemoryWriteGate> = None;
 
         if let Some(bot) = &bot_runtime {
             for t in &bot.tools {
@@ -5945,12 +5656,17 @@ impl DaemonChats {
             }
         } else if has_workspace_access {
             // Real workspace file/shell tools confined to the pinned workspace folder.
-            coding_tools = cli_workspace_coding_tools(
+            coding_tools = workspace_coding_tools(
                 Path::new(&workspace.folder_path),
                 pinned_workspace.as_ref(),
                 false,
                 &self.env,
+                None,
+                one_shot.map(|one_shot| one_shot.command_timeout),
             )?;
+            if let Some(one_shot) = one_shot {
+                one_shot.describe_limit(&mut coding_tools);
+            }
             for spec in &coding_tools {
                 declared_tools.push(tool_spec_to_declaration(spec));
             }
@@ -5975,25 +5691,27 @@ impl DaemonChats {
                 declared_tools.push(tool_declaration(tool.as_ref()));
                 extra_agent_tools.push(tool);
             }
-            // Built-in daemon extension tools (memory, native visuals, advisor).
-            declared_tools.push(Tool {
-                name: "remember_fact".to_owned(),
-                description: "Remember a fact in workspace memory.".to_owned(),
-                parameters: json!({"type": "object", "properties": {"fact": {"type": "string"}, "alwaysOn": {"type": "boolean"}}}),
-                constrained_sampling: None,
-            });
-            declared_tools.push(Tool {
-                name: "forget_fact".to_owned(),
-                description: "Forget a remembered fact by id.".to_owned(),
-                parameters: json!({"type": "object", "properties": {"factId": {"type": "string"}}}),
-                constrained_sampling: None,
-            });
-            declared_tools.push(Tool {
-                name: "render_ui".to_owned(),
-                description: "Render a native visual.".to_owned(),
-                parameters: json!({"type": "object", "properties": {"title": {"type": "string"}, "markup": {"type": "string"}}}),
-                constrained_sampling: None,
-            });
+            // Durable memory: recall whenever memory is on, writes only while someone can approve them.
+            let can_approve = attended && !params.approvals_unavailable && owner.kind == "remote";
+            let provenance = TurnMemory::provenance(&chat, params, stream_id, can_approve);
+            if let Some(memory) =
+                TurnMemory::open(&self.state_dir, Path::new(&workspace.folder_path), &self.env, provenance)
+            {
+                for tool in memory.tools {
+                    declared_tools.push(tool_declaration(tool.as_ref()));
+                    extra_agent_tools.push(tool);
+                }
+                memory_writes = memory.writes;
+            }
+            // Built-in daemon extension tools (native visuals, advisor).
+            if one_shot.is_none() {
+                declared_tools.push(Tool {
+                    name: "render_ui".to_owned(),
+                    description: "Render a native visual.".to_owned(),
+                    parameters: json!({"type": "object", "properties": {"title": {"type": "string"}, "markup": {"type": "string"}}}),
+                    constrained_sampling: None,
+                });
+            }
             declared_tools.push(Tool {
                 name: "advisor".to_owned(),
                 description: "Request one tool-free second opinion from another model.".to_owned(),
@@ -6034,20 +5752,11 @@ impl DaemonChats {
         // Ensure a stored user message exists in ChatStore so UserPromptSubmit block marks can be
         // attached on block and cleared on retry, and collect any hydrated image attachments.
         let (stored_user_msg_id, had_hook_blocked, current_stored_msg) = {
-            let existing = chat
-                .get("messages")
-                .and_then(Value::as_array)
-                .and_then(|arr| arr.last())
-                .and_then(Value::as_object)
-                .filter(|m| {
-                    m.get("role").and_then(Value::as_str) == Some("user")
-                        && m.get("content").and_then(Value::as_str) == Some(params.text.as_str())
-                })
-                .and_then(|m| {
-                    let id = m.get("id").and_then(Value::as_str)?.to_owned();
-                    let blocked = m.get("hookBlocked").is_some_and(|v| !v.is_null());
-                    Some((id, blocked, Some(m.clone())))
-                });
+            let existing = stored_turn_message(&chat, params).and_then(|m| {
+                let id = m.get("id").and_then(Value::as_str)?.to_owned();
+                let blocked = m.get("hookBlocked").is_some_and(|v| !v.is_null());
+                Some((id, blocked, Some(m.clone())))
+            });
             if let Some(found) = existing {
                 found
             } else {
@@ -6183,10 +5892,17 @@ impl DaemonChats {
             timestamp: now_ms,
         };
         messages.push(Message::User(user_msg.clone()));
-        session.append_message(&AgentMessage::User(user_msg)).await.map_err(|e| e.0)?;
+        session.append_message(&AgentMessage::User(user_msg.clone())).await.map_err(|e| e.0)?;
+        if let Some(one_shot) = one_shot {
+            one_shot.message(messages[0].clone());
+            one_shot.message(AgentMessage::User(user_msg));
+        }
         if let Some(ctx_text) = user_prompt_hook_context {
             let custom = hook_context_message(&ctx_text, now_ms);
             session.append_message(&custom).await.map_err(|e| e.0)?;
+            if let Some(one_shot) = one_shot {
+                one_shot.message(custom.clone());
+            }
             messages.extend(convert_to_llm(&[custom]));
         }
 
@@ -6199,6 +5915,23 @@ impl DaemonChats {
         let mut stop_continuations: u32 = 0;
         let mut separator = false;
 
+        let compaction = TurnCompaction {
+            stream_id,
+            chat_id: &params.chat_id,
+            run,
+            session: &session,
+            keep_recent_tokens: session_settings.keep_recent_tokens(),
+            runtime: &runtime,
+            model: &model,
+            api_key: api_key.as_deref(),
+            workspace: &workspace,
+            workspace_root: workspace_root_opt.as_deref(),
+            pinned_workspace: pinned_workspace.as_ref(),
+            has_workspace_access,
+            one_shot,
+            send,
+        };
+
         // Main model/tool loop
         loop {
             assert_authority().await?;
@@ -6208,6 +5941,7 @@ impl DaemonChats {
                 api_key: api_key.clone(),
                 cache_retention: Some(cache_retention),
                 session_id: Some(params.chat_id.clone()),
+                reasoning: one_shot.and_then(|one_shot| one_shot.thinking_level.clone()),
                 ..SimpleStreamOptions::default()
             };
 
@@ -6293,6 +6027,9 @@ impl DaemonChats {
             run.set_abort_handle(None);
             self.cancel_streaming_warmer(&params.chat_id);
 
+            if let (Some(one_shot), Some(reply)) = (one_shot, &final_assistant) {
+                one_shot.message(reply.clone());
+            }
             if run.stop_requested() {
                 if let Some(msg) = final_assistant {
                     produced.push(msg);
@@ -6344,6 +6081,9 @@ impl DaemonChats {
                     }
                     watchdog.activity();
                     send("chat:tool", json!({ "streamId": stream_id, "toolName": tc.name, "phase": "call" }));
+                    if let Some(one_shot) = one_shot {
+                        (one_shot.on_event)(&TurnEvent::ToolStart(tc.clone()));
+                    }
                     let args_val = Value::Object(tc.arguments.clone());
                     let tool_res = self
                         .execute_tool_call(ToolCallContext {
@@ -6358,6 +6098,8 @@ impl DaemonChats {
                             surface_hooks: surface_hooks.as_ref(),
                             coding_tools: &coding_tools,
                             extra_agent_tools: &extra_agent_tools,
+                            memory_writes: memory_writes.as_ref(),
+                            watchdog,
                             tc,
                             args_val: &args_val,
                             has_workspace_access,
@@ -6398,6 +6140,9 @@ impl DaemonChats {
                                     .append_message(&AgentMessage::ToolResult(tr.clone().into()))
                                     .await
                                     .map_err(|e| e.0)?;
+                                if let Some(one_shot) = one_shot {
+                                    one_shot.message(AgentMessage::ToolResult(tr.clone().into()));
+                                }
                                 messages.push(Message::ToolResult(tr));
                                 if stop_turn {
                                     hook_stopped_turn = true;
@@ -6419,6 +6164,11 @@ impl DaemonChats {
                 }
                 if hook_stopped_turn {
                     break;
+                }
+                // One large step can fill the window before the turn answers.
+                if bot_runtime.is_none() && self.compact_turn(&compaction, &messages, prompt_tokens).await? {
+                    messages.truncate(1);
+                    messages.extend(convert_to_llm(&session.build_context().await.map_err(|e| e.0)?.messages));
                 }
                 continue;
             }
@@ -6463,146 +6213,27 @@ impl DaemonChats {
                 if let Some(next_prompt) = hook_stop_continuation(stop_outcome.as_ref()) {
                     stop_continuations += 1;
                     assert_authority().await?;
+                    // The turn goes on, so a full window is summarized before its next request.
+                    if self.compact_turn(&compaction, &messages, prompt_tokens).await? {
+                        messages.truncate(1);
+                        messages.extend(convert_to_llm(&session.build_context().await.map_err(|e| e.0)?.messages));
+                    }
                     let cont = UserMessage {
                         content: MessageContent::Text(next_prompt.clone()),
                         timestamp: SystemClock::new().now_ms() as f64,
                     };
                     session.append_message(&AgentMessage::User(cont.clone())).await.map_err(|e| e.0)?;
+                    if let Some(one_shot) = one_shot {
+                        one_shot.message(AgentMessage::User(cont.clone()));
+                    }
                     messages.push(Message::User(cont));
                     continue;
                 }
             }
 
-            // Auto-compaction when prompt tokens exceed the threshold (contextWindow - reserve)
-            // and there is enough conversation history beyond `keepRecentTokens` to summarize.
-            let threshold = (model.context_window.max(0.0) as u64).saturating_sub(16_384).max(16_000);
-            let history_chars: usize = messages
-                .iter()
-                .filter(|m| !matches!(m, Message::System(_)))
-                .map(|m| match m {
-                    Message::User(u) => message_content_text(&u.content).len(),
-                    Message::Assistant(a) => assistant_text(a).len(),
-                    Message::ToolResult(t) => t
-                        .content
-                        .iter()
-                        .filter_map(|c| match c {
-                            Content::Text(txt) => Some(txt.text.len()),
-                            _ => None,
-                        })
-                        .sum(),
-                    Message::System(_) => 0,
-                })
-                .sum();
-            let est_history_tokens = ((history_chars / 4) as u64).max(1);
-            if bot_runtime.is_none()
-                && prompt_tokens >= threshold
-                && messages.len() >= 4
-                && est_history_tokens >= session_settings.keep_recent_tokens()
-            {
-                let told_set = lock(&self.memory_facts_told).get(&params.chat_id).cloned().unwrap_or_default();
-                let current_approved = self.approved_memory_facts(workspace_root_opt.as_deref());
-                let cached = lock(&self.session_prefixes).get(&params.chat_id).cloned();
-                let branch_entries = session.branch().await.map_err(|e| e.0)?;
-                let compaction_settings = CompactionSettings {
-                    enabled: true,
-                    reserve_tokens: 16_384.0,
-                    keep_recent_tokens: session_settings.keep_recent_tokens() as f64,
-                };
-                if let Some(preparation) = prepare_compaction(&branch_entries, compaction_settings)
-                    && (!preparation.messages_to_summarize.is_empty() || !preparation.turn_prefix_messages.is_empty())
-                {
-                    let check_pinned = pinned_workspace.clone();
-                    let ws_id = workspace.id.clone();
-                    let ws_folder = workspace.folder_path.clone();
-                    let agent_dir = self.agent_dir.clone();
-                    let run_for_compact = Arc::clone(run);
-                    let check_fn: CliAuthorityCheck = Arc::new(move || {
-                        if run_for_compact.stop_requested() {
-                            return Err("Compaction cancelled.".to_owned());
-                        }
-                        if let Some(p) = &check_pinned {
-                            assert_canonical_directory_identity(p)?;
-                        }
-                        if has_workspace_access
-                            && (access_for_workspace(&agent_dir, &ws_id) == WorkspaceAccess::None
-                                || access_for(&agent_dir, Path::new(&ws_folder)) == WorkspaceAccess::None)
-                        {
-                            return Err("Workspace instruction access changed.".to_owned());
-                        }
-                        Ok(())
-                    });
-                    let runtime_c = runtime.clone();
-                    runtime_c.bind_authority(Arc::clone(&check_fn));
-                    let model_c = model.clone();
-                    let api_key_c = api_key.clone();
-                    let mut summarize_agent_msgs = preparation.messages_to_summarize.clone();
-                    summarize_agent_msgs.extend(preparation.turn_prefix_messages.clone());
-                    let msgs_c = convert_to_llm(&summarize_agent_msgs);
-                    // Tie compaction's AbortHandle directly to `run` so stop/shutdown aborts it immediately!
-                    let compact_abort = AbortHandle::new();
-                    run.set_abort_handle(Some(compact_abort.clone()));
-                    let compact_outcome = tokio::task::spawn_blocking(move || {
-                        compact_without_memory_facts(CompactionInput {
-                            runtime: &runtime_c,
-                            model: &model_c,
-                            api_key: api_key_c.as_deref(),
-                            messages_to_summarize: &msgs_c,
-                            told_facts: &told_set,
-                            approved_facts: &current_approved,
-                            cached_prefix: cached.as_ref(),
-                            branch_entries: &branch_entries,
-                            assert_authority: Some(&check_fn),
-                            abort: compact_abort,
-                        })
-                    })
-                    .await;
-                    run.set_abort_handle(None);
-
-                    if run.stop_requested() {
-                        return Err("Generation cancelled.".to_owned());
-                    }
-                    match compact_outcome {
-                        Ok(Ok(Some(summary))) => {
-                            let compact_id = format!("compact_{}", uuid::Uuid::new_v4().simple());
-                            let (read_files, modified_files) = compute_file_lists(&preparation.file_ops);
-                            let details = if read_files.is_empty() && modified_files.is_empty() {
-                                None
-                            } else {
-                                Some(json!({ "readFiles": read_files, "modifiedFiles": modified_files }))
-                            };
-                            session
-                                .append_compaction(CompactionAppend {
-                                    id: compact_id,
-                                    summary,
-                                    retained_tail: preparation.retained_tail,
-                                    tokens_before: prompt_tokens as f64,
-                                    details,
-                                    usage: None,
-                                })
-                                .await
-                                .map_err(|e| e.0)?;
-                            lock(&self.session_prefixes).remove(&params.chat_id);
-                        }
-                        Ok(Ok(None)) => {
-                            // Summary restated a removed/told memory fact and was discarded by policy.
-                        }
-                        Ok(Err(err)) => {
-                            self.log_diagnostic(&format!("auto-compaction failed for {}: {err}", params.chat_id));
-                            send(
-                                "chat:status",
-                                json!({ "streamId": stream_id, "phase": "compaction_failed", "message": err }),
-                            );
-                        }
-                        Err(join_err) => {
-                            let msg = format!("Compaction task failed: {join_err}");
-                            self.log_diagnostic(&msg);
-                            send(
-                                "chat:status",
-                                json!({ "streamId": stream_id, "phase": "compaction_failed", "message": msg }),
-                            );
-                        }
-                    }
-                }
+            // Nobody goes on from the summary of a chat that ends with this turn.
+            if bot_runtime.is_none() && one_shot.is_none() {
+                self.compact_turn(&compaction, &messages, prompt_tokens).await?;
             }
 
             break;
@@ -6629,6 +6260,71 @@ impl DaemonChats {
         })
     }
 
+    /// Raises one tool card and waits for its answer, holding the inactivity deadline meanwhile (the
+    /// card has its own expiry), then rechecks that the turn and its workspace may still act.
+    async fn ask_person(&self, card: ToolCard<'_>) -> Result<ApprovalOutcome, String> {
+        let ToolCard { stream_id, chat_id, owner, run, watchdog, workspace, pinned_workspace, tc, summary } = card;
+        let stream_id_c = stream_id.to_owned();
+        let chat_id_c = chat_id.to_owned();
+        let owner_c = owner.clone();
+        let runs_c = Arc::clone(&self.runs);
+        let journals_c = Arc::clone(&self.run_journals);
+        let hold = watchdog.hold();
+        let outcome = self
+            .approvals
+            .request(
+                DaemonApprovalDescriptor {
+                    stream_id: stream_id.to_owned(),
+                    tool_call_id: tc.id.clone(),
+                    tool_name: tc.name.clone(),
+                    summary,
+                },
+                run.cancel.clone(),
+                &owner.document_id,
+                move |prompt| {
+                    let payload = json!({
+                        "streamId": stream_id_c,
+                        "approvalId": prompt.approval_id,
+                        "toolCallId": prompt.tool_call_id,
+                        "toolName": prompt.tool_name,
+                        "summary": prompt.summary,
+                    });
+                    lock(&journals_c)
+                        .entry(stream_id_c.clone())
+                        .or_insert_with(|| RunJournalEntry {
+                            chat_id: chat_id_c.clone(),
+                            events: Vec::new(),
+                            settled_at_ms: None,
+                            settled_seq: 0,
+                        })
+                        .events
+                        .push(json!({
+                            "type": "approval",
+                            "terminal": false,
+                            "payload": payload,
+                        }));
+                    runs_c.publish(&stream_id_c, "chat:approval", &payload);
+                    owner_c.send("chat:approval", payload);
+                    Ok(())
+                },
+            )
+            .await;
+        drop(hold);
+        if run.stop_requested() || owner.is_destroyed() {
+            return Err("Generation cancelled.".to_owned());
+        }
+        // Revalidate canonical workspace identity and access tier AFTER approval!
+        if let Some(pinned) = pinned_workspace {
+            assert_canonical_directory_identity(pinned)?;
+        }
+        if access_for_workspace(&self.state_dir, &workspace.id) == WorkspaceAccess::None
+            || access_for(&self.state_dir, Path::new(&workspace.folder_path)) == WorkspaceAccess::None
+        {
+            return Err("Workspace instruction access changed. Start a new response.".to_owned());
+        }
+        Ok(outcome)
+    }
+
     async fn execute_tool_call<F: Fn(&str, Value)>(
         self: &Arc<Self>,
         ctx: ToolCallContext<'_, F>,
@@ -6645,6 +6341,8 @@ impl DaemonChats {
             surface_hooks,
             coding_tools,
             extra_agent_tools,
+            memory_writes,
+            watchdog,
             tc,
             args_val,
             has_workspace_access,
@@ -6685,53 +6383,24 @@ impl DaemonChats {
         if let Some(pinned) = pinned_workspace {
             assert_canonical_directory_identity(pinned)?;
         }
-        let tier = access_for_workspace(&self.agent_dir, &workspace.id);
+        let tier = access_for_workspace(&self.state_dir, &workspace.id);
         if tier == WorkspaceAccess::None
-            || access_for(&self.agent_dir, Path::new(&workspace.folder_path)) == WorkspaceAccess::None
+            || access_for(&self.state_dir, Path::new(&workspace.folder_path)) == WorkspaceAccess::None
         {
             return Err("Workspace instruction access changed. Start a new response.".to_owned());
         }
 
-        // Built-in daemon extension tools (`remember_fact`, `forget_fact`, `render_ui`, `advisor`)
-        // run directly when workspace access is active; workspace file/shell/MCP/todo tools pass
-        // through PreToolUse hooks, approval policy, and PostToolUse hooks below.
-        if tc.name == "remember_fact" {
-            let fact = tc.arguments.get("fact").and_then(Value::as_str).unwrap_or("").trim();
-            let always_on = tc.arguments.get("alwaysOn").and_then(Value::as_bool).unwrap_or(false);
-            let scope = WriterMemoryScope::workspace(workspace_scope_id(Path::new(&workspace.folder_path)));
-            let store = self.memory_store();
-            let saved = store
-                .put(MemoryFactInput {
-                    id: None,
-                    scope,
-                    text: fact.to_owned(),
-                    always_on,
-                    provenance: MemoryProvenance::ChatMessage {
-                        chat_id: params.chat_id.clone(),
-                        message_id: tc.id.clone(),
-                    },
-                    confidence: None,
-                    expires_at: None,
-                    supersedes_id: None,
-                })
-                .map_err(|e| e.to_string())?;
-            return Ok(ToolCallExecution::ok(format!("Saved fact [memory:{}]: {}", saved.id, saved.text)));
-        }
-        if tc.name == "forget_fact" {
-            let fact_id = tc.arguments.get("factId").and_then(Value::as_str).unwrap_or("");
-            let scope = WriterMemoryScope::workspace(workspace_scope_id(Path::new(&workspace.folder_path)));
-            let store = self.memory_store();
-            store.remove(&scope, fact_id).ok();
-            return Ok(ToolCallExecution::ok(format!("Forgotten [memory:{fact_id}].")));
-        }
-        if tc.name == "render_artifact" {
+        // Built-in daemon extension tools (`render_ui`, `advisor`) run directly when workspace
+        // access is active; workspace file/shell/MCP/todo and memory tools pass through PreToolUse
+        // hooks, approval policy, and PostToolUse hooks below.
+        if tc.name == "render_artifact" && params.one_shot.is_none() {
             let title = tc.arguments.get("title").and_then(Value::as_str).unwrap_or("Artifact");
             let html = tc.arguments.get("html").and_then(Value::as_str).unwrap_or("");
             let layout = tc.arguments.get("layout").and_then(Value::as_str).map(str::to_owned);
             let artifacts = ServerArtifactsTools::new(
-                self.agent_dir.clone(),
+                self.state_dir.clone(),
                 ServerArtifactsOptions {
-                    library_dir: self.agent_dir.join("generative-ui"),
+                    library_dir: self.state_dir.join("generative-ui"),
                     visuals: None,
                     find_browser: None,
                     render: None,
@@ -6767,7 +6436,7 @@ impl DaemonChats {
                 Err(err) => Ok(ToolCallExecution::err(err)),
             };
         }
-        if tc.name == "render_ui" {
+        if tc.name == "render_ui" && params.one_shot.is_none() {
             let title = tc.arguments.get("title").and_then(Value::as_str).unwrap_or("Visual");
             let markup = tc.arguments.get("markup").and_then(Value::as_str).unwrap_or("");
             let compiled = compile_aum(
@@ -6805,7 +6474,7 @@ impl DaemonChats {
             let target_provider = tc.arguments.get("providerId").and_then(Value::as_str).unwrap_or("");
             let target_model = tc.arguments.get("modelId").and_then(Value::as_str).unwrap_or("");
             let runtime = CliModelRuntime::open_with_env(&self.agent_dir, self.env.clone())?;
-            let agent_dir = self.agent_dir.clone();
+            let state_dir = self.state_dir.clone();
             let ws_id = workspace.id.clone();
             let ws_folder = workspace.folder_path.clone();
             let pinned = pinned_workspace.cloned();
@@ -6813,8 +6482,8 @@ impl DaemonChats {
                 if let Some(p) = &pinned {
                     assert_canonical_directory_identity(p)?;
                 }
-                if access_for_workspace(&agent_dir, &ws_id) == WorkspaceAccess::None
-                    || access_for(&agent_dir, Path::new(&ws_folder)) == WorkspaceAccess::None
+                if access_for_workspace(&state_dir, &ws_id) == WorkspaceAccess::None
+                    || access_for(&state_dir, Path::new(&ws_folder)) == WorkspaceAccess::None
                 {
                     return Err("Workspace instruction access changed. Start a new response.".to_owned());
                 }
@@ -6889,7 +6558,42 @@ impl DaemonChats {
             }
         }
 
-        if tier == WorkspaceAccess::Ask || hook_asks {
+        let hook_note = hook_asks.then(|| hook_ask_reason.chars().take(HOOK_ASK_SUMMARY_CHARS).collect::<String>());
+        let with_hook_note = |summary: String| match &hook_note {
+            Some(note) => format!("{summary}\n\n{note}"),
+            None => summary,
+        };
+        let card = |summary: String| ToolCard {
+            stream_id,
+            chat_id: &params.chat_id,
+            owner,
+            run,
+            watchdog,
+            workspace,
+            pinned_workspace,
+            tc,
+            summary: with_hook_note(summary),
+        };
+        // A refused memory write reaches the model as its result, after the same PostToolUse hook.
+        let mut memory_refusal: Option<String> = None;
+        if is_memory_write_tool(&tc.name) {
+            // Before the Full access shortcut: a person approves every exact memory write.
+            let Some(gate) = memory_writes else {
+                return Ok(ToolCallExecution::err("Memory writes require a current attended source turn.".to_owned()));
+            };
+            match gate.review(&tc.name, args_val, None).await {
+                Err(reason) => memory_refusal = Some(reason),
+                Ok(summary) => {
+                    timeline.tool_awaiting_approval(&tc.id);
+                    let outcome = self.ask_person(card(summary.clone())).await?;
+                    memory_refusal = match gate.review(&tc.name, args_val, Some(outcome)).await {
+                        Ok(approved) if approved == summary => None,
+                        Ok(_) => Some("The tool request was denied, changed or expired.".to_owned()),
+                        Err(reason) => Some(reason),
+                    };
+                }
+            }
+        } else if tier == WorkspaceAccess::Ask || hook_asks {
             let original = aiden_json::to_string(args_val);
             if original.len() > REMOTE_APPROVAL_INPUT_BUDGET_BYTES {
                 return Ok(ToolCallExecution::err(
@@ -6897,121 +6601,63 @@ impl DaemonChats {
                 ));
             }
             timeline.tool_awaiting_approval(&tc.id);
-            let base_summary = match tc.name.as_str() {
+            let summary = match tc.name.as_str() {
                 "write_file" | "edit_file" => summarize_tool_call(&tc.name, args_val),
                 _ => daemon_approval_summary(&tc.name, args_val),
             };
-            let summary = if hook_asks {
-                let clipped: String = hook_ask_reason.chars().take(HOOK_ASK_SUMMARY_CHARS).collect();
-                format!("{base_summary}\n\n{clipped}")
-            } else {
-                base_summary
-            };
-            let stream_id_c = stream_id.to_owned();
-            let chat_id_c = params.chat_id.clone();
-            let owner_c = owner.clone();
-            let runs_c = Arc::clone(&self.runs);
-            let journals_c = Arc::clone(&self.run_journals);
-            let outcome = self
-                .approvals
-                .request(
-                    DaemonApprovalDescriptor {
-                        stream_id: stream_id.to_owned(),
-                        tool_call_id: tc.id.clone(),
-                        tool_name: tc.name.clone(),
-                        summary,
-                    },
-                    run.cancel.clone(),
-                    &owner.document_id,
-                    move |prompt| {
-                        let payload = json!({
-                            "streamId": stream_id_c,
-                            "approvalId": prompt.approval_id,
-                            "toolCallId": prompt.tool_call_id,
-                            "toolName": prompt.tool_name,
-                            "summary": prompt.summary,
-                        });
-                        lock(&journals_c)
-                            .entry(stream_id_c.clone())
-                            .or_insert_with(|| RunJournalEntry {
-                                chat_id: chat_id_c.clone(),
-                                events: Vec::new(),
-                                settled_at_ms: None,
-                                settled_seq: 0,
-                            })
-                            .events
-                            .push(json!({
-                                "type": "approval",
-                                "terminal": false,
-                                "payload": payload,
-                            }));
-                        runs_c.publish(&stream_id_c, "chat:approval", &payload);
-                        owner_c.send("chat:approval", payload);
-                        Ok(())
-                    },
-                )
-                .await;
-            if run.stop_requested() || owner.is_destroyed() {
-                return Err("Generation cancelled.".to_owned());
-            }
-            // Revalidate canonical workspace identity and access tier AFTER approval!
-            if let Some(pinned) = pinned_workspace {
-                assert_canonical_directory_identity(pinned)?;
-            }
-            if access_for_workspace(&self.agent_dir, &workspace.id) == WorkspaceAccess::None
-                || access_for(&self.agent_dir, Path::new(&workspace.folder_path)) == WorkspaceAccess::None
-            {
-                return Err("Workspace instruction access changed. Start a new response.".to_owned());
-            }
-            if outcome != ApprovalOutcome::Allowed {
+            if self.ask_person(card(summary)).await? != ApprovalOutcome::Allowed {
                 return Ok(ToolCallExecution::err("The tool request was denied, changed or expired.".to_owned()));
             }
         }
 
         // Execute real workspace coding tool (`read_file`, `list_dir`, `glob`, `grep`, `edit_file`, `write_file`, `run_command`)
-        let exec_outcome: Option<(String, Option<Value>, bool)> =
-            if let Some(spec) = coding_tools.iter().find(|s| s.name == tc.name) {
-                let spec_clone = spec.clone();
-                let call = SpecToolCall::new(tc.id.clone(), args_val.clone());
-                let (abort_sig, bridge_task) = bridge_cancel_to_abort(&run.cancel);
-                let res = tokio::task::spawn_blocking(move || spec_clone.call(&call, Some(&abort_sig)))
-                    .await
-                    .map_err(|e| e.to_string())?;
-                bridge_task.abort();
-                match res {
-                    Ok(tool_res) => Some((tool_res.first_text().unwrap_or("").to_owned(), None, false)),
-                    Err(tool_err) => {
-                        if tool_err.aborted || run.stop_requested() {
-                            return Err("Generation cancelled.".to_owned());
-                        }
-                        Some((tool_err.message, None, true))
+        let exec_outcome: Option<(String, Option<Value>, bool)> = if let Some(reason) = memory_refusal {
+            Some((reason, None, true))
+        } else if let Some(spec) = coding_tools.iter().find(|s| s.name == tc.name) {
+            let spec_clone = spec.clone();
+            let call = SpecToolCall::new(tc.id.clone(), args_val.clone());
+            let (abort_sig, bridge_task) = bridge_cancel_to_abort(&run.cancel);
+            // A command under this turn's own limit has a deadline, so silence is not a stall.
+            let hold = (params.one_shot.is_some() && tc.name == "run_command").then(|| watchdog.hold());
+            let res = tokio::task::spawn_blocking(move || spec_clone.call(&call, Some(&abort_sig)))
+                .await
+                .map_err(|e| e.to_string())?;
+            drop(hold);
+            bridge_task.abort();
+            match res {
+                Ok(tool_res) => Some((tool_res.first_text().unwrap_or("").to_owned(), None, false)),
+                Err(tool_err) => {
+                    if tool_err.aborted || run.stop_requested() {
+                        return Err("Generation cancelled.".to_owned());
                     }
+                    Some((tool_err.message, None, true))
                 }
-            } else if let Some(agent_tool) = extra_agent_tools.iter().find(|t| t.name() == tc.name) {
-                let cancel_sig = CancelSignal::new();
-                let cancel_sig_c = cancel_sig.clone();
-                let run_tok = run.cancel.clone();
-                let watch = tokio::spawn(async move {
-                    run_tok.cancelled().await;
-                    cancel_sig_c.cancel();
-                });
-                let res = agent_tool.execute(&tc.id, tc.arguments.clone(), cancel_sig, ToolUpdates::new()).await;
-                watch.abort();
-                match res {
-                    Ok(tool_res) => {
-                        let is_err = tool_res.is_error.unwrap_or(false);
-                        Some((tool_res.first_text().unwrap_or("").to_owned(), tool_res.details, is_err))
-                    }
-                    Err(tool_err) => {
-                        if run.stop_requested() {
-                            return Err("Generation cancelled.".to_owned());
-                        }
-                        Some((tool_err.0, None, true))
-                    }
+            }
+        } else if let Some(agent_tool) = extra_agent_tools.iter().find(|t| t.name() == tc.name) {
+            let cancel_sig = CancelSignal::new();
+            let cancel_sig_c = cancel_sig.clone();
+            let run_tok = run.cancel.clone();
+            let watch = tokio::spawn(async move {
+                run_tok.cancelled().await;
+                cancel_sig_c.cancel();
+            });
+            let res = agent_tool.execute(&tc.id, tc.arguments.clone(), cancel_sig, ToolUpdates::new()).await;
+            watch.abort();
+            match res {
+                Ok(tool_res) => {
+                    let is_err = tool_res.is_error.unwrap_or(false);
+                    Some((tool_res.first_text().unwrap_or("").to_owned(), tool_res.details, is_err))
                 }
-            } else {
-                None
-            };
+                Err(tool_err) => {
+                    if run.stop_requested() {
+                        return Err("Generation cancelled.".to_owned());
+                    }
+                    Some((tool_err.0, None, true))
+                }
+            }
+        } else {
+            None
+        };
 
         let Some((mut out, details, is_error)) = exec_outcome else {
             return Ok(ToolCallExecution::err(format!("Unknown tool: {}", tc.name)));
@@ -7202,6 +6848,7 @@ where
     F: Fn() -> Result<(), String> + Send + Sync,
 {
     assert_authority()?;
+    crate::serve_startup::protect_cli_hook_store(agent_dir);
     let permission = task.permission.as_deref().unwrap_or("read");
     let no_workspace_access = workspace_dir.is_none() || permission == "none";
     let read_only = permission != "full";
@@ -7256,12 +6903,9 @@ where
             let guard = McpDisconnectGuard(Some(Arc::clone(&mgr)));
             (mgr, guard)
         };
-        let available = mcp_mgr.configured_servers();
-        for id in &task.mcp_server_ids {
-            if !available.iter().any(|s| s.enabled && s.id == *id) {
-                return Err("An approved scheduled MCP connection is unavailable.".to_owned());
-            }
-        }
+        // Gone, off, hidden from the model or kept for some workspaces: the run stops here.
+        aiden_mcp::selection::selected_mcp_servers(&mcp_mgr.configured_servers(), Some(&task.mcp_server_ids), None)
+            .map_err(|_| "An approved scheduled MCP connection is unavailable.".to_owned())?;
         let ids_c = task.mcp_server_ids.clone();
         let mgr_c = Arc::clone(&mcp_mgr);
         let mcp_tools = tokio::task::spawn_blocking(move || mgr_c.turn_tools(Some(&ids_c), None, false).tools)
@@ -7818,6 +7462,9 @@ impl CliAgentSession {
                 told_facts: &HashSet::new(),
                 approved_facts: &[],
                 cached_prefix: None,
+                tail_shortened: false,
+                previous_summary: None,
+                reserve_tokens: DEFAULT_COMPACTION_SETTINGS.reserve_tokens,
                 branch_entries: &[],
                 assert_authority: None,
                 abort: AbortHandle::new(),

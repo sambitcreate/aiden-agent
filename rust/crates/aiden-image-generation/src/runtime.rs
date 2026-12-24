@@ -26,7 +26,7 @@ use crate::fal_images::{FAL_IMAGES_API, FAL_QUEUE_ORIGIN, FalImagesApi};
 use crate::http::{ImageFetch, OpenRouterRedirect};
 use crate::ids::is_auto_router;
 use crate::models::{AssistantImages, ImageModality, ImageModel, ImagesApi, ImagesContext, ImagesOptions};
-use crate::openrouter_images::{OPENROUTER_IMAGES_API, OpenRouterImagesApi};
+use crate::openrouter_images::{OPENROUTER_CHAT_IMAGES_API, OPENROUTER_IMAGES_API, OpenRouterImagesApi};
 use crate::replicate_images::{REPLICATE_API_BASE, REPLICATE_IMAGES_API, ReplicateImagesApi};
 use crate::settings_store::{
     FetchedImageCatalog, ImageGenerationSettings, ImageGenerationSettingsStore, SettingsMutation,
@@ -111,8 +111,8 @@ pub fn bundled_open_router_image_models() -> Vec<Arc<ImageModel>> {
     else {
         return Vec::new();
     };
-    let models = catalog.get(OPENROUTER_IMAGES_API).and_then(Value::as_object);
-    models.into_iter().flat_map(Object::values).filter_map(bundled_model).map(Arc::new).collect()
+    let groups = catalog.as_object().into_iter().flat_map(Object::values).filter_map(Value::as_object);
+    groups.flat_map(Object::values).filter_map(bundled_model).map(Arc::new).collect()
 }
 
 fn bundled_model(value: &Value) -> Option<ImageModel> {
@@ -274,7 +274,9 @@ fn registered_model(entry: &ImageCatalogEntry, bundled: Option<&Arc<ImageModel>>
         ImageModelAdapter::Replicate(_) => (REPLICATE_IMAGES_API, REPLICATE_API_BASE, false),
         ImageModelAdapter::Fal(_) => (FAL_IMAGES_API, FAL_QUEUE_ORIGIN, false),
         ImageModelAdapter::Openrouter(adapter) => {
-            (OPENROUTER_IMAGES_API, OPENROUTER_BASE_URL, adapter.text_output == Some(true))
+            let text_output = adapter.text_output == Some(true);
+            let api = if text_output { OPENROUTER_CHAT_IMAGES_API } else { OPENROUTER_IMAGES_API };
+            (api, OPENROUTER_BASE_URL, text_output)
         }
     };
     let with = |extra: bool, first: ImageModality, second: ImageModality| {
@@ -397,8 +399,8 @@ pub fn custom_entry(request: &ImageGenerationAddCustomModelRequest) -> Result<Im
         .ok_or_else(unexpected)
 }
 
-/// `explainAspectRatioRejection`. OpenRouter documents `image_config.aspect_ratio` as a
-/// request-level option and Aiden sends it for every model (accepted risk: there is no per-model
+/// `explainAspectRatioRejection`. OpenRouter documents the aspect ratio (`image_config.aspect_ratio`
+/// on chat completions, `aspect_ratio` on `/images`) as a request-level option and Aiden sends it for every model (accepted risk: there is no per-model
 /// gate). If an upstream model rejects it, say so plainly instead of passing on a raw 400, and
 /// suggest retrying without a ratio.
 pub fn explain_aspect_ratio_rejection(
@@ -426,29 +428,6 @@ pub fn explain_aspect_ratio_rejection(
         )),
         ..result
     }
-}
-
-/// `imageRequestOptions`: translate Aiden's provider-neutral aspect ratio for the provider.
-/// Replicate and fal adapters read it themselves (and send it only where the model supports it).
-/// For OpenRouter it is added to the outgoing body as `image_config.aspect_ratio`, which
-/// OpenRouter forwards to models that support it and ignores otherwise.
-fn image_request_options(provider: &str, options: &ImagesOptions) -> ImagesOptions {
-    let Some(ratio) = requested_aspect_ratio(options).filter(|_| provider == "openrouter") else {
-        return options.clone();
-    };
-    let caller = options.on_payload.clone();
-    let on_payload = move |payload: &Value, model: &ImageModel| {
-        let replaced = caller.as_ref().and_then(|hook| hook(payload, model));
-        let mut body = match replaced.as_ref().unwrap_or(payload) {
-            Value::Object(body) => body.clone(),
-            _ => return replaced,
-        };
-        let mut config = body.get("image_config").and_then(Value::as_object).cloned().unwrap_or_default();
-        config.insert("aspect_ratio", ratio.as_str().into());
-        body.insert("image_config", Value::Object(config));
-        Some(Value::Object(body))
-    };
-    ImagesOptions { on_payload: Some(Arc::new(on_payload)), ..options.clone() }
 }
 
 impl ImageGenerationRuntime {
@@ -1079,9 +1058,8 @@ impl ImageModels for ImageGenerationRuntime {
             let message = "This image model is turned off or unavailable in Settings → Image Generation.";
             return AssistantImages::failed(model, now, message, false);
         };
-        let request = image_request_options(&registered.provider, options);
         let result = self
-            .dispatch(&registered, context, request)
+            .dispatch(&registered, context, options.clone())
             .await
             .unwrap_or_else(|message| AssistantImages::failed(&registered, now, message, options.signal.aborted()));
         explain_aspect_ratio_rejection(&registered.provider, options, result)

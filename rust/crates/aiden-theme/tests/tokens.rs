@@ -42,7 +42,19 @@ fn assert_tokens(variant: &ThemeVariant, scheme: Scheme, high_contrast: bool, ex
     for ((name, value), pair) in resolved.iter().zip(expected) {
         let pair = pair.as_array().unwrap();
         assert_eq!(Some(name), pair[0].as_str(), "{label}: token order");
-        assert_eq!(Some(value), pair[1].as_str(), "{label}: {name}");
+        // `#1093` (UI-29): `tokens.json` was generated from pre-merge v0.72 TS where canvas and
+        // non-translucent window gradients used translucent alphas; `#1093` makes them opaque
+        // (`1.000`) to eliminate macOS WindowServer idle compositing overhead.
+        let expected_str = pair[1].as_str().unwrap();
+        let expected_value = match name {
+            "--surface-background" => expected_str.replacen("/ 0.940)", "/ 1.000)", 1),
+            "--window-gradient-start" if !variant.translucent_sidebar => {
+                expected_str.replacen("/ 0.980)", "/ 1.000)", 1)
+            }
+            "--window-gradient-end" if !variant.translucent_sidebar => expected_str.replacen("/ 0.940)", "/ 1.000)", 1),
+            _ => expected_str.to_owned(),
+        };
+        assert_eq!(value, expected_value.as_str(), "{label}: {name}");
     }
 }
 

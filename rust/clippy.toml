@@ -13,5 +13,7 @@ disallowed-methods = [
   { path = "std::time::SystemTime::now", reason = "use the injected aiden_core::Clock (aiden_core::FakeClock in tests)" },
   { path = "std::time::Instant::now", reason = "use the injected aiden_core::Clock (monotonic); Rune frames use the runtime's clock" },
   { path = "std::thread::sleep", reason = "wait through aiden_core::Clock; tests advance aiden_core::FakeClock" },
+  { path = "ureq::Body::as_reader", reason = "read a buffered body through aiden_net_trust::read_bounded_body", allow-invalid = true },
+  { path = "ureq::Body::into_reader", reason = "read a buffered body through aiden_net_trust::read_bounded_body", allow-invalid = true },
   { path = "rune::Tx::open_url", reason = "open links through the aiden_core::Opener seam so tests record instead of opening", allow-invalid = true },
 ]

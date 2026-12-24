@@ -77,6 +77,9 @@ impl OnboardingResetLifecycle for Reset<'_> {
         let complete = self.onboarding.as_ref().is_some_and(|state| state.outcome == OnboardingOutcome::Completed);
         if let Err(error) = onboarding.reopen() {
             self.failure = Some(error.to_string());
+        } else {
+            self.s.onboarding_ui.get_started_dismissed = false;
+            crate::ui_state::persist(self.s, crate::hosts::onboarding::GET_STARTED_DISMISSED_KEY, "");
         }
         complete
     }
@@ -136,9 +139,10 @@ impl OnboardingResetOperations for Stores<'_> {
 
     fn clear_retired_model_scoring(&self) {
         let providers = &self.0.services.provider_services;
-        crate::providers::services::ProviderServices::remove_retired_model_scoring(
+        crate::providers::services::ProviderServices::remove_retired_data(
             &self.0.paths.user_data,
             providers.pi_credentials.clone(),
+            providers.key_store.clone(),
         );
     }
 

@@ -260,10 +260,7 @@ pub fn process_alive(pid: u32) -> bool {
     }
     #[cfg(target_os = "linux")]
     {
-        if std::path::Path::new(&format!("/proc/{pid}")).exists() {
-            return true;
-        }
-        return false;
+        std::path::Path::new(&format!("/proc/{pid}")).exists()
     }
     #[cfg(all(unix, not(target_os = "linux")))]
     {

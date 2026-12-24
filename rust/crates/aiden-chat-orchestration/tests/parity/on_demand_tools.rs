@@ -718,7 +718,7 @@ async fn loading_a_visual_tool_answers_with_its_guide_in_the_same_step_and_a_gui
     };
 
     let ui = answer(vec!["render_ui"]).await;
-    assert!(ui.starts_with("Loaded render_ui."), "{ui}");
+    assert!(ui.starts_with("Loaded render_ui, preview_visual."), "{ui}");
     assert!(ui.contains("Aiden UI catalog (render_ui)"));
     assert!(ui.contains("do not call visualize_guide"));
     assert!(!ui.contains("## HTML structure"));
@@ -801,4 +801,75 @@ async fn a_load_answer_leaves_out_the_guide_parts_the_chat_has_already_read_and_
     assert!(!html.contains("## HTML structure"));
     assert!(html.contains("## Charts") && html.contains("## Interactivity"));
     assert_eq!(html.matches("do not call visualize_guide").count(), 1);
+}
+
+/// ts: loading or calling a drawing tool also declares preview_visual from the next step, and only when the chat has it
+#[tokio::test]
+async fn loading_or_calling_a_drawing_tool_also_declares_preview_visual_from_the_next_step() {
+    let mut tools = vec![FixtureTool::plain("read_file", "Read.")];
+    tools.extend(admitted_genui_tools());
+    let loading =
+        create_on_demand_tools(&tools, &aiden_chat_orchestration::prompt::on_demand::default_on_demand_tool_names())
+            .unwrap();
+    let res = loading
+        .loader
+        .execute(
+            "load",
+            json!({ "names": ["render_artifact"] }).as_object().unwrap().clone(),
+            CancelSignal::new(),
+            ToolUpdates::new(),
+        )
+        .await
+        .unwrap();
+    let text: String = res
+        .content
+        .into_iter()
+        .filter_map(|p| match p {
+            aiden_pi_ai::Content::Text(t) => Some(t.text),
+            _ => None,
+        })
+        .collect();
+    assert!(text.starts_with("Loaded render_artifact, preview_visual. Call them from your next step."), "{text}");
+
+    let messages_loaded = vec![
+        AgentMessage::user_text("chart it", 1.0),
+        AgentMessage::Assistant(faux_assistant_message(
+            vec![faux_tool_call(
+                "load-1",
+                "load_tools",
+                json!({ "names": ["render_artifact"] }).as_object().unwrap().clone(),
+            )],
+            StopReason::ToolUse,
+            2.0,
+        )),
+    ];
+    let loaded_names = names(&loading.initial_tools(&messages_loaded, &[], &[]));
+    assert_eq!(&loaded_names[loaded_names.len() - 2..], &["render_artifact", "preview_visual"]);
+
+    let messages_called = vec![
+        AgentMessage::user_text("chart it", 1.0),
+        AgentMessage::Assistant(faux_assistant_message(
+            vec![faux_tool_call("call-1", "render_ui", Object::new())],
+            StopReason::ToolUse,
+            2.0,
+        )),
+    ];
+    let called_names = names(&loading.initial_tools(&messages_called, &[], &[]));
+    assert_eq!(&called_names[called_names.len() - 2..], &["render_ui", "preview_visual"]);
+
+    // Loading preview_visual alone brings no drawing tool.
+    let messages_preview = vec![
+        AgentMessage::user_text("check", 1.0),
+        AgentMessage::Assistant(faux_assistant_message(
+            vec![faux_tool_call(
+                "load-2",
+                "load_tools",
+                json!({ "names": ["preview_visual"] }).as_object().unwrap().clone(),
+            )],
+            StopReason::ToolUse,
+            2.0,
+        )),
+    ];
+    let preview_names = names(&loading.initial_tools(&messages_preview, &[], &[]));
+    assert!(!preview_names.iter().any(|n| n == "render_artifact" || n == "render_ui"));
 }

@@ -146,6 +146,15 @@ mod unix_ops {
         (st.st_dev as u64, st.st_ino as u64)
     }
 
+    /// Permission bits. `st_mode` is already 32-bit on Linux and 16-bit on macOS.
+    pub fn stat_mode(st: &Stat) -> u32 {
+        #[cfg(target_os = "linux")]
+        let mode = st.st_mode;
+        #[cfg(not(target_os = "linux"))]
+        let mode = u32::from(st.st_mode);
+        mode & 0o7777
+    }
+
     pub fn open_ancestors(
         root_fd: &OwnedFd,
         components: &[&str],
@@ -377,7 +386,7 @@ mod unix_ops {
         Ok(FileMetadataSnapshot {
             dev,
             ino,
-            mode: (st.st_mode as u32) & 0o7777,
+            mode: stat_mode(&st),
             sha256: sha256_hex_bytes(&bytes),
             bytes: bytes.len(),
             xattrs,
@@ -674,7 +683,7 @@ impl SubagentFileMutatorServer {
                 let snap = FileMetadataSnapshot {
                     dev,
                     ino,
-                    mode: (st.st_mode as u32) & 0o7777,
+                    mode: unix_ops::stat_mode(&st),
                     sha256: sha.clone(),
                     bytes: content.len(),
                     xattrs,

@@ -37,7 +37,13 @@ pub fn collapsed_header_inset(host: Host) -> f32 {
 /// Collapsed header left inset for a resolved [`WindowChrome`], accounting for the Linux `Main menu`
 /// button when `chrome == WindowChrome::Aiden`.
 pub fn collapsed_header_inset_for(chrome: WindowChrome) -> f32 {
-    let extra = if chrome == WindowChrome::Aiden { MAIN_MENU_WIDTH } else { 0.0 };
+    collapsed_header_inset_with_menu(chrome, chrome == WindowChrome::Aiden)
+}
+
+/// Collapsed header left inset for `chrome` with an explicit `has_menu_button` flag (`#1079`,
+/// e.g. tiling window managers such as Hyprland with system chrome + in-bar ☰ menu button).
+pub fn collapsed_header_inset_with_menu(chrome: WindowChrome, has_menu_button: bool) -> f32 {
+    let extra = if has_menu_button { MAIN_MENU_WIDTH } else { 0.0 };
     leading_cluster_offset_for(chrome) + LEADING_CLUSTER_WIDTH + extra + 12.0
 }
 

@@ -17,13 +17,13 @@ use serde_json::{Value as SjValue, json as sjson};
 
 use crate::aiden_remote_bot_session_support::*;
 
-struct HandoffKit {
-    handoffs: BotHandoffs,
-    service: AidenRemoteBotSessionService,
+pub(crate) struct HandoffKit {
+    pub(crate) handoffs: BotHandoffs,
+    pub(crate) service: AidenRemoteBotSessionService,
     opened: Arc<Mutex<Vec<(String, String)>>>,
 }
 
-struct PromptOverrides {
+pub(crate) struct PromptOverrides {
     wait_id: Option<String>,
     kind: Option<BotHandoffKind>,
     action: Option<String>,
@@ -74,7 +74,7 @@ fn handoff_request(
     }
 }
 
-fn spawn_handoff(
+pub(crate) fn spawn_handoff(
     handoffs: &BotHandoffs,
     overrides: PromptOverrides,
     signal: Option<aiden_bot_runtime::error::BotSignal>,
@@ -90,7 +90,7 @@ fn prompt(
     handoff_request(overrides, signal).prompt()
 }
 
-fn handoff_kit(
+pub(crate) fn handoff_kit(
     fake: &Arc<TestRuntime>,
     conversation: Option<TestConversation>,
     wired: bool,

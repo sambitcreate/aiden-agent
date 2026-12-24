@@ -35,17 +35,14 @@ use aiden_remote_host::workspace_files::{
 };
 use aiden_remote_server::server::{BindMode, DRAIN_TIMEOUT};
 use aiden_remote_server::speech::{AIDEN_REMOTE_MAX_PCM16_BYTES, validate_aiden_remote_pcm16_base64};
-use aiden_telegram::bot_api::{HttpTelegramTransport, TelegramBotApi, TokenResolver};
-use aiden_telegram::types::TelegramAppSettings;
 use aiden_web::search::registry::normalize_web_search_settings;
 use base64::Engine as _;
 use tokio_util::sync::CancellationToken;
 
 use crate::daemon_turns::{
     CLI_APP_TOPICS, CLI_COMMAND_HELP, CLI_COMMANDS, CliModelRuntime, DELETED_WORKING_DIRECTORY_MESSAGE,
-    WorkspaceAccess, access_for, anthropic_oauth_login, load_cli_workspaces, migrate_aiden_mcp_config,
-    openai_chatgpt_oauth_login, provider_offers_oauth_login, read_aiden_settings, resolve_cli_agent_dir,
-    unknown_command_message, write_stdout_quiet_on_epipe,
+    anthropic_oauth_login, migrate_aiden_mcp_config, openai_chatgpt_oauth_login, provider_offers_oauth_login,
+    read_aiden_settings, resolve_cli_agent_dir, unknown_command_message, write_stdout_quiet_on_epipe,
 };
 use crate::guard::{ProfileSnapshot, SINGLETON_POLL, disallowed_writes, watch_singleton};
 use crate::host::{Host, HostOptions, log_line};
@@ -60,7 +57,7 @@ use crate::serve_hosts::{
 use crate::serve_lifetime::{
     SERVE_LOG, acquire_lease, atomic_json, bots_args_for_daemon, read_json, remote_daemon_command,
 };
-use crate::serve_parity::credentials::{CliProviderCredentials, InsightCredentials};
+use crate::serve_parity::credentials::CliProviderCredentials;
 use crate::serve_parity::mcp_and_oauth::mcp_command_with_warnings;
 use crate::serve_parity::providers_and_config::{
     CliAppControls, CliSpeech, catalog_command, import_providers, migrate_cli_azure_config, read_aiden_help,
@@ -831,133 +828,6 @@ fn run_settings_command(agent_dir: &Path, rest: &[String]) -> Result<serde_json:
     }
 }
 
-async fn resolve_telegram_token(agent_dir: &Path, env: &EnvSnapshot) -> Result<Option<String>, String> {
-    if let Some(env_token) = env.get("AIDEN_TELEGRAM_TOKEN").map(str::trim).filter(|s| !s.is_empty()) {
-        return Ok(Some(env_token.to_owned()));
-    }
-    InsightCredentials::new(agent_dir).read("telegram").await
-}
-
-async fn run_telegram_command(
-    agent_dir: &Path,
-    cwd: &Path,
-    rest: &[String],
-    env: &EnvSnapshot,
-) -> Result<serde_json::Value, String> {
-    const TELEGRAM_USAGE: &str = "Usage: telegram status|connect|configure <settings.json>|disable|disconnect (stop serve before changing configuration)";
-    let file = agent_dir.join("telegram.json");
-    let action = rest.first().map_or("status", String::as_str);
-    if action == "status" && rest.len() <= 1 {
-        let settings = read_json::<TelegramAppSettings>(&file)?.unwrap_or_default();
-        let has_token = resolve_telegram_token(agent_dir, env).await?.is_some();
-        let mut out = serde_json::to_value(&settings).map_err(|e| e.to_string())?;
-        if let Some(obj) = out.as_object_mut() {
-            obj.insert("hasToken".to_owned(), serde_json::Value::Bool(has_token));
-        }
-        return Ok(out);
-    }
-    let mut lease = acquire_lease(&agent_dir.join("serve"), false, None)?;
-    let outcome = async {
-        match action {
-            "disable" if rest.len() == 1 => {
-                let mut current = read_json::<TelegramAppSettings>(&file)?.unwrap_or_default();
-                current.telegram_enabled = Some(false);
-                atomic_json(&file, &current)?;
-                Ok(serde_json::json!({ "enabled": false }))
-            }
-            "disconnect" if rest.len() == 1 => {
-                let disabled = TelegramAppSettings { telegram_enabled: Some(false), ..TelegramAppSettings::default() };
-                atomic_json(&file, &disabled)?;
-                InsightCredentials::new(agent_dir).delete("telegram").await?;
-                Ok(serde_json::json!({ "disconnected": true }))
-            }
-            "connect" if rest.len() == 1 => {
-                let token = env
-                    .get("AIDEN_TELEGRAM_TOKEN")
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .ok_or_else(|| "Set AIDEN_TELEGRAM_TOKEN for this explicit connection check.".to_owned())?;
-                let tok_for_resolver = token.clone();
-                let resolver: TokenResolver = Arc::new(move || {
-                    let t = tok_for_resolver.clone();
-                    Box::pin(async move { Some(t) })
-                });
-                let mut transport = HttpTelegramTransport::new(resolver);
-                if let Some(base) = env.get("AIDEN_TELEGRAM_API_BASE").map(str::trim).filter(|s| !s.is_empty()) {
-                    transport = transport.with_base_url(base.to_owned());
-                }
-                let api = TelegramBotApi::new(Arc::new(transport), None, None);
-                let bot = api.get_me(None).await.map_err(|e| e.to_string())?;
-                InsightCredentials::new(agent_dir).write("telegram", &token).await?;
-                Ok(serde_json::json!({ "username": bot.username, "connected": true }))
-            }
-            "configure" if rest.len() == 2 => {
-                let full = if Path::new(&rest[1]).is_absolute() { PathBuf::from(&rest[1]) } else { cwd.join(&rest[1]) };
-                let raw = std::fs::read_to_string(&full).map_err(|e| format!("Cannot read {}: {e}", full.display()))?;
-                let parsed: TelegramAppSettings =
-                    serde_json::from_str(&raw).map_err(|e| format!("Invalid JSON: {e}"))?;
-                let Some(enabled) = parsed.telegram_enabled else {
-                    return Err(
-                        "Provide telegramEnabled, telegramAllowedUserId, telegramWorkspaceId, telegramProviderId and telegramModel."
-                            .to_owned(),
-                    );
-                };
-                let Some(allowed_user_id) = parsed.telegram_allowed_user_id.filter(|&id| id > 0) else {
-                    return Err(
-                        "Provide telegramEnabled, telegramAllowedUserId, telegramWorkspaceId, telegramProviderId and telegramModel."
-                            .to_owned(),
-                    );
-                };
-                let Some(workspace_id) = parsed.telegram_workspace_id.filter(|s| !s.trim().is_empty()) else {
-                    return Err(
-                        "Provide telegramEnabled, telegramAllowedUserId, telegramWorkspaceId, telegramProviderId and telegramModel."
-                            .to_owned(),
-                    );
-                };
-                let Some(provider_id) = parsed.telegram_provider_id.filter(|s| !s.trim().is_empty()) else {
-                    return Err(
-                        "Provide telegramEnabled, telegramAllowedUserId, telegramWorkspaceId, telegramProviderId and telegramModel."
-                            .to_owned(),
-                    );
-                };
-                let Some(model) = parsed.telegram_model.filter(|s| !s.trim().is_empty()) else {
-                    return Err(
-                        "Provide telegramEnabled, telegramAllowedUserId, telegramWorkspaceId, telegramProviderId and telegramModel."
-                            .to_owned(),
-                    );
-                };
-                let workspaces = load_cli_workspaces(agent_dir)?;
-                let ws = workspaces.into_iter().find(|w| w.id == workspace_id);
-                let Some(workspace) = ws else {
-                    return Err("Select a registered workspace with explicitly granted full access.".to_owned());
-                };
-                if access_for(agent_dir, Path::new(&workspace.folder_path)) != WorkspaceAccess::Full {
-                    return Err("Select a registered workspace with explicitly granted full access.".to_owned());
-                }
-                let runtime = CliModelRuntime::open_with_env(agent_dir, env.clone())?;
-                if runtime.get_model(&provider_id, &model).is_none() {
-                    return Err("The provider/model is unavailable.".to_owned());
-                }
-                let normalized = TelegramAppSettings {
-                    telegram_enabled: Some(enabled),
-                    telegram_allowed_user_id: Some(allowed_user_id),
-                    telegram_workspace_id: Some(workspace_id),
-                    telegram_provider_id: Some(provider_id),
-                    telegram_model: Some(model),
-                    ..TelegramAppSettings::default()
-                };
-                atomic_json(&file, &normalized)?;
-                serde_json::to_value(&normalized).map_err(|e| e.to_string())
-            }
-            _ => Err(TELEGRAM_USAGE.to_owned()),
-        }
-    }
-    .await;
-    lease.release();
-    outcome
-}
-
 fn run_extensions_command(agent_dir: &Path, rest: &[String]) -> Result<serde_json::Value, String> {
     let action = rest.first().map_or("list", String::as_str);
     if action != "list" || rest.len() > 1 {
@@ -1009,7 +879,7 @@ fn read_regular_file_capped(path: &Path, max_bytes: usize, label: &str) -> Resul
     let mut open_opts = OpenOptions::new();
     open_opts.read(true);
     #[cfg(unix)]
-    open_opts.custom_flags(if cfg!(target_os = "linux") { 0o400000 } else { 0x0100 }); // O_NOFOLLOW
+    open_opts.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
     let file = open_opts.open(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
     let meta = file.metadata().map_err(|e| format!("Cannot stat {}: {e}", path.display()))?;
     if !meta.is_file() {
@@ -1270,11 +1140,6 @@ async fn dispatch_v06(agent_dir: &Path, cwd: &Path, argv: &[String], env: &EnvSn
             write_pretty_serde(&val)?;
             Ok(0)
         }
-        "telegram" => {
-            let val = run_telegram_command(agent_dir, cwd, rest, env).await?;
-            write_pretty_serde(&val)?;
-            Ok(0)
-        }
         "extensions" => {
             let val = run_extensions_command(agent_dir, rest)?;
             write_pretty_serde(&val)?;
@@ -1295,6 +1160,7 @@ async fn dispatch_v06(agent_dir: &Path, cwd: &Path, argv: &[String], env: &EnvSn
             write_pretty_serde(&val)?;
             Ok(0)
         }
+        "run" => crate::run_command::run_command(agent_dir, cwd, rest, env).await,
         "search" => {
             let val = search_sessions(agent_dir, &rest.join(" "))?;
             write_pretty_serde(&val)?;

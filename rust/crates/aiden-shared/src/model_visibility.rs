@@ -31,6 +31,9 @@ pub enum ModelVisibilityError {
     /// `"Invalid provider identity."`
     #[error("Invalid provider identity.")]
     InvalidProvider,
+    /// `"Too many hidden models."`
+    #[error("Too many hidden models.")]
+    TooManyHidden,
 }
 
 /// `ProviderModelVisibilityRule["defaultVisibility"]`.
@@ -312,6 +315,23 @@ pub fn hide_all_provider_models(
     Ok(write_rule(normalized, provider_id, &next))
 }
 
+/// `replaceHiddenModels`: hide exactly the listed models of each given provider; other providers
+/// keep their rules.
+pub fn replace_hidden_models(current: Option<&Value>, hidden: &Object) -> Result<Option<Object>, ModelVisibilityError> {
+    let mut next = normalize_hidden_models_by_provider(current);
+    for (provider_id, models) in hidden {
+        if !valid_identity_str(provider_id) {
+            return Err(ModelVisibilityError::InvalidProvider);
+        }
+        let policy_hidden = normalized_rule(next.as_ref(), provider_id).policy_hidden;
+        let ids = models.as_array().into_iter().flatten().filter_map(Value::as_str);
+        let rule = hidden_list_rule(next.as_ref(), provider_id, ids, policy_hidden)
+            .ok_or(ModelVisibilityError::TooManyHidden)?;
+        next = write_rule(next, provider_id, &rule);
+    }
+    Ok(next)
+}
+
 /// `revealFutureProviderModels`: turn each hidden-by-default rule into the list of models it
 /// hides today. Providers missing from the map, with no models yet, or too large keep their
 /// rule. `None` when nothing changes.
@@ -456,6 +476,23 @@ mod tests {
         let revealed = reveal_future_provider_models(Some(&legacy), &by_provider);
         assert_eq!(text(revealed), r#"{"p":{"defaultVisibility":"shown","exceptions":["b","c"]}}"#);
         assert_eq!(reveal_future_provider_models(Some(&legacy), &HashMap::new()), None);
+    }
+
+    #[test]
+    fn replacing_hidden_models_keeps_other_providers_and_refuses_too_many() {
+        let current = doc(r#"{"a":["one"],"b":["two"]}"#);
+        let wanted = doc(r#"{"a":["three","*"]}"#);
+        let next = replace_hidden_models(Some(&current), wanted.as_object().expect("object")).expect("replaced");
+        let next = Value::Object(next.expect("rules"));
+        assert!(is_model_hidden(Some(&next), "a", "three"));
+        assert!(!is_model_hidden(Some(&next), "a", "one"));
+        assert!(!is_model_hidden(Some(&next), "a", "a-later-model"));
+        assert!(is_model_hidden(Some(&next), "b", "two"));
+
+        let many: Vec<Value> = (0..5_000).map(|n| Value::from(format!("m{n}"))).collect();
+        let mut wanted = Object::new();
+        wanted.insert("a", Value::from(many));
+        assert_eq!(replace_hidden_models(None, &wanted), Err(ModelVisibilityError::TooManyHidden));
     }
 
     #[test]

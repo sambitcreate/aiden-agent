@@ -311,7 +311,12 @@ fn watch_task(source: ScheduledTaskWatchSource, every: u32, full: bool) -> Sched
     ScheduledTaskInput {
         cron: String::new(),
         permission: Some(if full { ScheduledTaskPermission::Full } else { ScheduledTaskPermission::ReadOnly }),
-        trigger: Some(Some(ScheduledTaskTrigger::Watch { source, every_minutes: every, agent_proposed: None })),
+        trigger: Some(Some(ScheduledTaskTrigger::Watch {
+            source,
+            every_minutes: every,
+            every_seconds: None,
+            agent_proposed: None,
+        })),
         ..llm_task()
     }
 }

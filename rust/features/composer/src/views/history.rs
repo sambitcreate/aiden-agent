@@ -262,7 +262,6 @@ pub fn history_popover<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal,
         .clip_rounded(aiden_theme::generated::RADII.dialog)
         .radius(aiden_theme::generated::RADII.dialog)
         .fill(p.popover.alpha(p.popover.a * 0.98))
-        .backdrop_blur(24.0)
         .anchored_fit(COMPOSER_KEY.to_owned(), Side::Top, Align::Center, 8.0)
         // Keeps focus (and the caret) in the message box when pressing the list or reply footer.
         .preserve_focus_on_press(true)

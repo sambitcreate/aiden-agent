@@ -168,6 +168,9 @@ pub struct GenerationEnd {
     pub cancelled: bool,
     /// First-writer-wins cancellation provenance.
     pub cancellation_origin: Option<GenerationCancellationOrigin>,
+    /// The run was stopped before it showed anything and its window asked for the prompt back:
+    /// no empty reply is saved, and the window takes the prompt out of the chat.
+    pub empty_output: bool,
     /// Accepted Steer text Pi never read; the renderer restores it to the draft.
     pub undelivered_guidance: Option<Vec<JsString>>,
     /// The closed `providerFailure` metadata (`ProviderFailureV1` JSON) of a provider failure,
@@ -279,6 +282,9 @@ fn insert_end(out: &mut Object, end: &GenerationEnd) {
         && let Ok(origin) = aiden_json::to_value(&origin)
     {
         out.insert("cancellationOrigin", origin);
+    }
+    if end.empty_output {
+        out.insert("emptyOutput", Value::Bool(true));
     }
     if let Some(guidance) = &end.undelivered_guidance {
         out.insert("undeliveredGuidance", Value::Array(guidance.iter().cloned().map(Value::String).collect()));
@@ -411,8 +417,27 @@ pub type Reply<T> = Box<dyn FnOnce(T) + Send>;
 pub enum CancelOrigin {
     /// The person pressed Stop.
     UserStop,
+    /// The person pressed Stop in the composer that sent the prompt, and wants it back when
+    /// nothing visible was answered yet (`{ takeBackOnEmpty: true }`). Honored only for the
+    /// window that owns the run.
+    UserStopTakeBack,
     /// A lifecycle event (chat deleted, workspace authority changed, app quitting, ...).
     Lifecycle(GenerationCancellationOrigin),
+}
+
+impl CancelOrigin {
+    /// Whether a person pressed Stop, so the run's owner must be the one asking.
+    pub fn is_user_stop(self) -> bool {
+        matches!(self, Self::UserStop | Self::UserStopTakeBack)
+    }
+
+    /// The origin the run's timeline records.
+    pub fn recorded(self) -> GenerationCancellationOrigin {
+        match self {
+            Self::UserStop | Self::UserStopTakeBack => GenerationCancellationOrigin::UserStop,
+            Self::Lifecycle(origin) => origin,
+        }
+    }
 }
 
 /// How queued input joins a run.

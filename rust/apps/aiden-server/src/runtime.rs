@@ -152,6 +152,10 @@ impl ModelCatalog for ProviderBook {
             if provider.deployment.as_deref() == Some("local") { Deployment::Local } else { Deployment::Hosted };
         Some((build_model(&provider, model), deployment))
     }
+
+    fn max_images_override(&self, provider_id: &str, model: &str) -> Option<f64> {
+        aiden_provider_prefs::custom_model_options::stored_max_images(&self.get(provider_id)?, model)
+    }
 }
 
 /// The model runtime over `aiden_providers::runtime` (`resolve_model_runtime_with`,

@@ -22,7 +22,7 @@ use aiden_approvals::coordinator::{ApprovalOutcome as GateOutcome, tool_approval
 use aiden_approvals::rules::{SCOPED_APPROVAL_OFFER, ToolApprovalRuleTarget, WorkspaceApprovalIdentity};
 use aiden_chat_orchestration::mcp::McpTurnTools;
 use aiden_chat_orchestration::projection::Deployment;
-use aiden_chat_orchestration::service::TurnToolContext;
+use aiden_chat_orchestration::service::{QUITTING, TurnToolContext};
 use aiden_chat_orchestration::turn_compaction::TurnCompactionPreferences;
 use aiden_chat_orchestration::{
     ApprovalAsk, ApprovalNeed, ApprovalPolicy, ChatRunInputAdmissionRequest, ChatRunInputMode, CommandSender,
@@ -32,6 +32,7 @@ use aiden_chat_orchestration::{
 };
 use aiden_chats::store::{ChatStore, ChatStoreOptions, NewChat};
 use aiden_compaction::ProviderRetry;
+use aiden_core::QuitFence;
 use aiden_generation_core::contracts::{
     AgentCommand, AgentCommandError, ApprovalDecision, ApprovalOutcome, GenerationEnd, GenerationEvent,
     GenerationEventBody, GenerationOwner, GenerationOwnerKind, LimitNotice, MemoryFact, MemoryFactsPort, MemoryScope,
@@ -153,6 +154,7 @@ impl ApprovalPolicy for AskForCommands {
 
 struct Rig {
     model: FauxModel,
+    service: GenerationService,
     commands: CommandSender,
     events: mpsc::UnboundedReceiver<GenerationEvent>,
     limits: Arc<FakeLimits>,
@@ -181,7 +183,7 @@ fn rig(steps: Vec<FauxStep>, tools: Vec<Arc<dyn AgentTool>>) -> Rig {
         clock: clock(),
         ids: ids(),
     });
-    Rig { model, commands: service.start(), events, limits, _data: data }
+    Rig { model, commands: service.start(), service, events, limits, _data: data }
 }
 
 fn owner(id: &str) -> GenerationOwner {
@@ -455,6 +457,35 @@ async fn admission_refuses_a_busy_chat_and_a_reached_limit() {
     let (_, end) = rig.until_end().await;
     assert_eq!(content(&end), "Done.");
     assert_eq!(rig.model.call_count(), 1);
+}
+
+/// Main's quit fence (#1144): work asked for while the app quits is refused, and quitting twice is safe.
+#[tokio::test(start_paused = true)]
+async fn no_reply_starts_once_the_app_is_quitting() {
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let mut rig = rig(vec![FauxStep::Gated(gate, text_reply("Never sent.")), text("never")], Vec::new());
+    let quit = QuitFence::new();
+    rig.service = rig.service.clone().with_quit_fence(quit.clone());
+    rig.start("s1", "chat-1", "first").await.unwrap();
+
+    // Committed before the teardown reaches the replies.
+    quit.commit();
+    let refused = Err(AgentCommandError::Failed(QUITTING.to_owned()));
+    assert_eq!(rig.start("s2", "chat-2", "too late").await, refused);
+    let grace = std::time::Duration::from_secs(5);
+    assert!(rig.service.shutdown(grace).await, "the running reply was stopped and settled");
+    assert!(rig.service.live_turns().is_empty());
+    assert!(rig.service.shutdown(grace).await);
+    assert_eq!(rig.start("s3", "chat-1", "still too late").await, refused);
+}
+
+/// Shutting the service down closes it even when no app shares a fence with it.
+#[tokio::test(start_paused = true)]
+async fn a_service_that_was_shut_down_starts_nothing() {
+    let rig = rig(vec![text("never")], Vec::new());
+    assert!(rig.service.shutdown(std::time::Duration::from_secs(1)).await);
+    assert_eq!(rig.start("s1", "chat-1", "hello").await, Err(AgentCommandError::Failed(QUITTING.to_owned())));
+    assert_eq!(rig.model.call_count(), 0);
 }
 
 #[derive(Default)]
@@ -1250,7 +1281,7 @@ async fn a_threshold_compaction_records_its_summary_usage_and_shows_a_timeline_s
     assert!(snapshot.contains("\"completed\""), "{snapshot}");
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn effect_store_and_live_timeline_emit_during_tool_turn() {
     let model = FauxModel::new(vec![
         FauxStep::Reply(tool_reply(&[("tc-1", "read_file", json!({ "path": "notes.txt" }))])),
@@ -1303,16 +1334,16 @@ async fn effect_store_and_live_timeline_emit_during_tool_turn() {
 
     let mut timeline_events = 0usize;
     while let Some(ev) = events.recv().await {
-        if matches!(ev.body, GenerationEventBody::Timeline { .. }) {
-            timeline_events += 1;
-        }
+        timeline_events += usize::from(matches!(ev.body, GenerationEventBody::Timeline { .. }));
         if ev.is_terminal() {
             break;
         }
     }
     assert!(timeline_events >= 1, "expected live Timeline events during tool execution");
     assert_eq!(effects.operations_by_chat("chat-fx").unwrap().len(), 1);
-    assert_eq!(effects.effects_by_chat("chat-fx").unwrap().len(), 1);
+    let unsettled = || effects.effects_needing_recovery("chat-fx").unwrap().len();
+    assert_eq!(unsettled(), 1);
+    assert!(service.commit_visible_turn("s-fx", "visible-fx", false) && unsettled() == 0, "a saved reply settles them");
 }
 
 struct RecordingOwedHost {
@@ -1949,6 +1980,7 @@ async fn a_local_turn_reads_reasoning_visibility_when_it_starts() {
     let rig = Rig {
         model,
         commands: service.start(),
+        service,
         events: mpsc::unbounded_channel().1,
         limits: Arc::default(),
         _data: data,

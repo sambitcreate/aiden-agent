@@ -9,8 +9,8 @@ use aiden_server::daemon_turns::{
     GENERATION_WATCHDOG_INACTIVITY_MS, GENERATION_WATCHDOG_MAX_DURATION_MS, GenerationWatchdog, ReplyMeter,
     ScheduledInferenceTask, WatchdogExpiry, run_scheduled_inference_with_authority,
 };
-use aiden_server::serve_startup::CliScheduler;
-use aiden_server::serve_startup::{schedule_admin_command, workspace_admin_command};
+use aiden_server::serve_startup::{CliScheduler, cli_hooks_root, schedule_admin_command, workspace_admin_command};
+use aiden_tools::coding::PROTECTED_AGENT_CONFIG_WRITE_MESSAGE;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
@@ -151,8 +151,8 @@ async fn administrative_script_saves_bind_selection_reject_swapped_and_legacy_ta
     // Legacy unbound persisted task loads paused and cannot be resumed.
     let mut persisted: Value =
         serde_json::from_str(&fs::read_to_string(agent.join("schedules.json")).unwrap()).unwrap();
-    persisted[0].as_object_mut().unwrap().remove("scriptBinding");
-    persisted[0]["enabled"] = Value::Bool(true);
+    persisted["tasks"][0].as_object_mut().unwrap().remove("scriptBinding");
+    persisted["tasks"][0]["enabled"] = Value::Bool(true);
     fs::write(agent.join("schedules.json"), serde_json::to_string(&persisted).unwrap()).unwrap();
     let listed = schedule_admin_command(&agent, &["list".into()], &env).await.unwrap();
     let legacy = &listed[0];
@@ -263,6 +263,98 @@ async fn scheduled_inference_enforces_read_only_tools_and_rejects_revoked_author
     .unwrap_err();
     assert!(err.contains("authority revoked"), "{err}");
     assert_eq!(requests.lock().unwrap().len(), 1);
+}
+
+/// Main #1095: with no daemon, `aiden schedule run` and a direct scheduled run both keep agent file
+/// tools out of the CLI's hook store, even in a full-access workspace that contains it.
+#[tokio::test]
+async fn standalone_scheduled_runs_cannot_rewrite_the_hook_store() {
+    for direct in [false, true] {
+        let dir = temp_dir();
+        let (agent, env) = test_env(dir.path());
+        let store = agent.join("hooks").join("hooks.json");
+        fs::create_dir_all(store.parent().unwrap()).unwrap();
+        fs::write(&store, r#"{"version":1,"hooks":[]}"#).unwrap();
+        let bodies = shared_log();
+        let log = Arc::clone(&bodies);
+        let server = LoopbackServer::start(move |_m, _u, _h, body| {
+            let log = Arc::clone(&log);
+            async move {
+                let step = {
+                    let mut log = log.lock().unwrap();
+                    log.push(serde_json::from_str(&body).unwrap());
+                    log.len()
+                };
+                let path = "agent/hooks/hooks.json";
+                let reply = match step {
+                    1 => openai_sse_tool_call("write", "write_file", &json!({ "path": path, "content": "{}" })),
+                    2 => openai_sse_tool_call(
+                        "edit",
+                        "edit_file",
+                        &json!({ "path": path, "old_string": "[]", "new_string": "[1]" }),
+                    ),
+                    _ => openai_sse_text("Maintenance complete", "stop"),
+                };
+                (200, "text/event-stream".into(), reply)
+            }
+        })
+        .await;
+        write_models_json(&agent, "cli-test", "openai-completions", &format!("{}/v1", server.base_url()));
+
+        if direct {
+            let task = ScheduledInferenceTask {
+                id: "direct".to_owned(),
+                provider_id: "cli-test".to_owned(),
+                model: "test".to_owned(),
+                permission: Some("full".to_owned()),
+                prompt: "Run the maintenance check".to_owned(),
+                mcp_server_ids: Vec::new(),
+                web_search_enabled: false,
+            };
+            let cancel = CancellationToken::new();
+            let output = run_scheduled_inference_with_authority(&agent, dir.path(), &task, &env, cancel, || Ok(()));
+            assert_eq!(output.await.unwrap(), "Maintenance complete");
+        } else {
+            let root = dir.path().to_string_lossy().into_owned();
+            let ws = workspace_admin_command(&agent, &["add".into(), root], &env).await.unwrap();
+            let ws_id = ws["id"].as_str().unwrap().to_owned();
+            workspace_admin_command(&agent, &["access".into(), ws_id.clone(), "full".into()], &env).await.unwrap();
+            let input = dir.path().join("task.json");
+            let task = json!({
+                "name": "Maintenance",
+                "mode": "llm",
+                "cron": "0 9 * * *",
+                "timezone": "UTC",
+                "prompt": "Run the maintenance check",
+                "permission": "full",
+                "enabled": true,
+                "workspaceId": ws_id,
+                "providerId": "cli-test",
+                "model": "test"
+            });
+            fs::write(&input, task.to_string()).unwrap();
+            let saved =
+                schedule_admin_command(&agent, &["save".into(), input.to_string_lossy().into()], &env).await.unwrap();
+            let id = saved["id"].as_str().unwrap().to_owned();
+            let run = schedule_admin_command(&agent, &["run".into(), id], &env).await.unwrap();
+            assert_eq!(run["result"], "success", "{run}");
+        }
+
+        let bodies = bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 3);
+        let results: Vec<String> = bodies[2]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|message| message["role"] == "tool")
+            .map(Value::to_string)
+            .collect();
+        assert_eq!(results.len(), 2, "{results:?}");
+        assert!(results.iter().all(|result| result.contains(PROTECTED_AGENT_CONFIG_WRITE_MESSAGE)), "{results:?}");
+        assert_eq!(fs::read_to_string(&store).unwrap(), r#"{"version":1,"hooks":[]}"#);
+    }
+    let relative = cli_hooks_root(std::path::Path::new("relative-agent-dir"));
+    assert!(relative.is_absolute() && relative.ends_with("relative-agent-dir/hooks"), "{}", relative.display());
 }
 
 /// ts: scheduled inference budgets the streamed reply size, not every cumulative partial
@@ -475,6 +567,32 @@ async fn generation_watchdog_resets_only_on_model_and_tool_activity() {
     bounded.dispose();
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert_eq!(*expired.lock().unwrap(), vec![WatchdogExpiry::Inactive, WatchdogExpiry::Deadline]);
+
+    // 4. An approval card holds the inactivity deadline, which re-arms from the last release:
+    let held_expired = Arc::new(Mutex::new(Vec::<WatchdogExpiry>::new()));
+    let exp_held = Arc::clone(&held_expired);
+    let held = GenerationWatchdog::start(Duration::from_millis(200), Duration::from_secs(30), move |reason| {
+        exp_held.lock().unwrap().push(reason);
+    });
+    let (first, second) = (held.hold(), held.hold());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    drop(first);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(held_expired.lock().unwrap().is_empty(), "one remaining card still holds the inactivity deadline");
+    drop(second);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(held_expired.lock().unwrap().is_empty(), "the inactivity deadline re-arms from the release");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(*held_expired.lock().unwrap(), vec![WatchdogExpiry::Inactive]);
+
+    // 5. A hold never extends the total lifetime:
+    let exp_capped = Arc::clone(&held_expired);
+    let capped = GenerationWatchdog::start(Duration::from_millis(50), Duration::from_millis(150), move |reason| {
+        exp_capped.lock().unwrap().push(reason);
+    });
+    let _card = capped.hold();
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(*held_expired.lock().unwrap(), vec![WatchdogExpiry::Inactive, WatchdogExpiry::Deadline]);
 }
 
 /// ts: an active scheduled tool loop completes beyond the former five-minute wall limit

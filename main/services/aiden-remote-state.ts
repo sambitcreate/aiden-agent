@@ -7,7 +7,10 @@ import {
 import type { RuntimeProfileId } from "../runtime-profile-core.js";
 import { hasExactKeys, isRecord } from "../shared/guards.js";
 import path from "node:path";
-import type { AidenRemoteCapability } from "./aiden-remote-protocol.js";
+import type {
+  AidenRemoteCapability,
+  AidenRemotePushRegistration,
+} from "./aiden-remote-protocol.js";
 import {
   AIDEN_REMOTE_CAPABILITIES,
   AIDEN_REMOTE_LEGACY_CAPABILITIES,
@@ -18,6 +21,7 @@ import {
   AIDEN_REMOTE_PHONE_RUN_CAPABILITIES,
   AIDEN_REMOTE_MOBILE_SIMULATOR_CAPABILITIES,
   AIDEN_REMOTE_OPT_IN_CAPABILITIES,
+  parseAidenRemotePushRegistration,
 } from "./aiden-remote-protocol.js";
 import {
   AIDEN_REMOTE_DEVELOPMENT_LAN_PORT,
@@ -97,6 +101,10 @@ export function isAidenRemoteLivePairedDevice<T extends { type: AidenRemoteDevic
 }
 export type AidenRemoteConnectionMode = "lan" | "tailscale" | "both";
 
+export interface StoredAidenRemotePush extends AidenRemotePushRegistration {
+  updatedAt: string;
+}
+
 interface StoredAidenRemoteDevice {
   id: string;
   name: string;
@@ -111,6 +119,7 @@ interface StoredAidenRemoteDevice {
   createdAt: number;
   lastSeenAt: number;
   revokedAt?: number;
+  push?: StoredAidenRemotePush;
 }
 
 export interface AidenRemoteApprovedRoot {
@@ -341,6 +350,18 @@ function parsePersistedCapabilities(
   return parseCapabilities(negotiatedValue);
 }
 
+function parseStoredPush(value: unknown): StoredAidenRemotePush | null {
+  if (!isRecord(value)) return null;
+  const { updatedAt, ...rest } = value;
+  if (typeof updatedAt !== "string" || !Number.isFinite(Date.parse(updatedAt))) return null;
+  try {
+    const parsed = parseAidenRemotePushRegistration(rest);
+    return { ...parsed, updatedAt };
+  } catch {
+    return null;
+  }
+}
+
 function parseDevice(value: unknown): StoredAidenRemoteDevice | null {
   const record = isRecord(value) ? value : null;
   const required = [
@@ -361,8 +382,16 @@ function parseDevice(value: unknown): StoredAidenRemoteDevice | null {
       "acceptsBotCapabilities",
       "acceptsProgressCapabilities",
       "revokedAt",
+      "push",
     ])
-  ) return null;
+  )
+    return null;
+  let push: StoredAidenRemotePush | undefined;
+  if (record.push !== undefined) {
+    const parsedPush = parseStoredPush(record.push);
+    if (!parsedPush) return null;
+    push = parsedPush;
+  }
   const acceptsBotCapabilities = record.acceptsBotCapabilities === true;
   const acceptsProgressCapabilities =
     record.acceptsProgressCapabilities === true;
@@ -406,6 +435,7 @@ function parseDevice(value: unknown): StoredAidenRemoteDevice | null {
     createdAt: record.createdAt,
     lastSeenAt: record.lastSeenAt,
     ...(record.revokedAt === undefined ? {} : { revokedAt: record.revokedAt }),
+    ...(push === undefined ? {} : { push }),
   };
 }
 
@@ -990,6 +1020,77 @@ export class AidenRemoteStateRegistry {
     });
   }
 
+  async setDevicePush(
+    deviceId: string,
+    push: AidenRemotePushRegistration,
+  ): Promise<StoredAidenRemotePush> {
+    if (!boundedString(deviceId, 128)) {
+      throw new AidenRemoteServiceError("invalid_request", "Invalid device id.", 400);
+    }
+    const validated = parseAidenRemotePushRegistration(push);
+    const updatedAt = new Date(this.dependencies.now()).toISOString();
+    const stored: StoredAidenRemotePush = { ...validated, updatedAt };
+    const result = await this.mutate((draft) => {
+      const device = draft.devices.find((candidate) => candidate.id === deviceId);
+      if (
+        !device ||
+        device.revokedAt !== undefined ||
+        device.type === "agent" ||
+        device.type === "mac" ||
+        device.type === "linux"
+      ) {
+        return null;
+      }
+      device.push = stored;
+      return stored;
+    });
+    if (!result) {
+      throw new AidenRemoteServiceError(
+        "capability_denied",
+        "Push alerts are only available to active paired phones.",
+        403,
+      );
+    }
+    return structuredClone(result);
+  }
+
+  async clearDevicePush(deviceId: string, expectedToken?: string): Promise<boolean> {
+    if (!boundedString(deviceId, 128)) return false;
+    return this.mutateIfChanged((draft) => {
+      const device = draft.devices.find((candidate) => candidate.id === deviceId);
+      if (!device || device.push === undefined) return { changed: false, value: false };
+      if (expectedToken !== undefined && device.push.token !== expectedToken) {
+        return { changed: false, value: false };
+      }
+      delete device.push;
+      return { changed: true, value: true };
+    });
+  }
+
+  async listPushDevices(): Promise<
+    Array<{
+      deviceId: string;
+      capabilities: readonly AidenRemoteCapability[];
+      push: StoredAidenRemotePush;
+    }>
+  > {
+    const document = await this.current();
+    return document.devices
+      .filter(
+        (device): device is StoredAidenRemoteDevice & { push: StoredAidenRemotePush } =>
+          device.revokedAt === undefined &&
+          device.type !== "agent" &&
+          device.type !== "mac" &&
+          device.type !== "linux" &&
+          device.push !== undefined,
+      )
+      .map((device) => ({
+        deviceId: device.id,
+        capabilities: [...device.capabilities],
+        push: structuredClone(device.push),
+      }));
+  }
+
   async issueDevice(input: {
     name: string;
     type: AidenRemoteDeviceType;
@@ -1209,6 +1310,7 @@ export class AidenRemoteStateRegistry {
           if (!device) return "missing" as const;
           if (device.revokedAt !== undefined) return "already_revoked" as const;
           device.revokedAt = this.dependencies.now();
+          delete device.push;
           return "revoked" as const;
         });
       } catch (error) {

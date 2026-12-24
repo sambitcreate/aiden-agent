@@ -396,8 +396,7 @@ fn browser_user_and_automation_share_a_sandboxed_page_annotations_and_isolated_p
     app.wait_until("the page is visible again", |a| tab(a, &tab_id).and_then(|t| t.visible) == Some(true));
 
     // The app's dark theme keeps the page visible.
-    app.click_button("Settings");
-    app.click_button("Appearance");
+    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::Appearance);
     app.click_role("radio", "Dark");
     app.wait_until("Dark checked", |a| a.has_state("radio", "Dark", "checked"));
     app.click_button("Back to app");

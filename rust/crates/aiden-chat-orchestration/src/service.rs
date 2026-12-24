@@ -14,7 +14,7 @@ use aiden_agent_core::{
     BeforeToolCallResult, CancelSignal, ToolExecution, tool_declaration,
 };
 use aiden_agent_runtime::cut_off::MAX_CUT_OFF_CONTINUATIONS;
-use aiden_agent_runtime::effects::EffectStore;
+use aiden_agent_runtime::effects::{EffectOwner, EffectStore};
 use aiden_agent_runtime::tool_loop_guard::end_run_after_ignored_tool_recovery;
 use aiden_agent_runtime::{
     Accounting, AppendEach, BeforeQueuedUser, CompletionRequest, ContinueEvent, Durability, EffectBinding,
@@ -29,7 +29,7 @@ use aiden_compaction::{
     AccountedSummaryRuntime, CompactionEvent, CompactionListener, CompactionSettings, Coordinator, CoordinatorOptions,
     ProviderRetry, SummaryAccounting, SummaryRequestMeta, SummaryRuntimePort,
 };
-use aiden_core::{Clock, IdSource};
+use aiden_core::{Clock, IdSource, QuitFence};
 use aiden_generation_core::contracts::{
     AgentCommand, AgentCommandError, ApprovalDecision, ApprovalOutcome, ApprovalPrompt, CancelOrigin, GenerationEnd,
     GenerationEvent, GenerationEventBody, GenerationOwner, LimitsPort, MemoryFactsPort, ResponseSpend, RunInputMode,
@@ -70,18 +70,18 @@ use crate::turn_prompt_cache::{
 };
 use crate::usage::{NoopUsageRecorder, ResponseUsage, UsageRecorder};
 
+mod stop;
+
 /// The visible text when a turn cannot be built.
 pub const START_FAILED: &str = "The response could not start. Try again.";
+/// Why a reply asked for while the app quits does not start.
+pub const QUITTING: &str = "Aiden is quitting.";
 /// The visible text when queued input is refused.
 pub const INPUT_REFUSED: &str = "The response is not accepting input right now.";
 /// `decideGenerationTerminal` `{ kind: "empty" }`: a completed run with no visible output.
 pub const EMPTY_RESPONSE: &str = "The model returned an empty response. Try again.";
 
-/// Resolves a chat's provider and model.
-pub trait ModelCatalog: Send + Sync {
-    /// The model and where its provider runs, or `None` when it is not configured.
-    fn resolve(&self, provider_id: &str, model: &str) -> Option<(Model, Deployment)>;
-}
+pub use crate::model_catalog::ModelCatalog;
 
 /// The tools a chat's turn may call.
 pub trait ToolCatalog: Send + Sync {
@@ -182,8 +182,6 @@ impl TurnToolContext<'_> {
 pub struct AssistantModeTurn<'a> {
     /// `assistant`, `assistant-unattended` or `assistant-automation`.
     pub mode: &'a str,
-    /// A person talks to it through Telegram (`interactionSurface === "telegram"`).
-    pub telegram: bool,
     /// The turn's tools, connector tools included.
     pub tools: &'a [Arc<dyn AgentTool>],
 }
@@ -774,6 +772,8 @@ struct Live {
     owner: GenerationOwner,
     harness: RuntimeHarness,
     cancellation: Mutex<Option<GenerationCancellationOrigin>>,
+    /// Whether a Stop before any answer gives the prompt back.
+    take_back: stop::TakeBack,
     /// The turn's streams, warmer and background-summary gate (`stopCacheWarming`).
     cache: Arc<TurnPromptCache>,
     owed_turns: Option<Arc<ChatOwedTurns<OwedTurnContext, GenerationCancellationOrigin>>>,
@@ -980,6 +980,7 @@ impl ActiveGenerations for ServiceActiveGenerations {
 
 struct ChatStoreRunInputStore {
     store: Arc<ChatStore>,
+    service: Weak<Inner>,
 }
 
 #[async_trait]
@@ -1009,7 +1010,11 @@ impl RunInputStore for ChatStoreRunInputStore {
                 &Value::Object(obj),
                 AppendMeta { is_current: Some(meta.is_current), reject_feature_owned: false, ..AppendMeta::default() },
             )
-            .map(|_| ())
+            .map(|_| {
+                if let Some(inner) = self.service.upgrade() {
+                    inner.input_committed(chat_id);
+                }
+            })
             .map_err(|err| match err {
                 ChatStoreError::ReconciliationRequired { .. } => AppendUserMessageError::ReconciliationRequired,
                 other => AppendUserMessageError::Failed(other.to_string()),
@@ -1127,6 +1132,7 @@ struct Inner {
     retry_wait_on_clock: std::sync::atomic::AtomicBool,
     on_person_wrote: Mutex<Option<PersonWroteHook>>,
     turn_registered: Mutex<Option<TurnRegisteredHook>>,
+    quit: Mutex<QuitFence>,
     admission: Mutex<Option<Arc<ChatRunInputAdmission>>>,
     chat_hooks: Mutex<Option<ChatHooksFactory>>,
     turn_continuation: Mutex<Option<Arc<dyn TurnContinuationHook>>>,
@@ -1199,6 +1205,7 @@ impl GenerationService {
             retry_wait_on_clock: std::sync::atomic::AtomicBool::new(false),
             on_person_wrote: Mutex::new(None),
             turn_registered: Mutex::new(None),
+            quit: Mutex::default(),
             admission: Mutex::new(None),
             chat_hooks: Mutex::new(None),
             turn_continuation: Mutex::new(None),
@@ -1303,9 +1310,9 @@ impl GenerationService {
             let clock = self.0.deps.clock.clone();
             let ids = self.0.deps.ids.clone();
             let admission = ChatRunInputAdmission::new(ChatRunInputAdmissionDeps {
-                active: Arc::new(ServiceActiveGenerations(weak)),
+                active: Arc::new(ServiceActiveGenerations(weak.clone())),
                 is_chat_deleting,
-                store: Arc::new(ChatStoreRunInputStore { store }),
+                store: Arc::new(ChatStoreRunInputStore { store, service: weak }),
                 on_person_wrote: Some(on_person_wrote),
                 now: Arc::new(move || clock.now_ms() as f64),
                 new_message_id: Arc::new(move || format!("message_{}", ids.uuid())),
@@ -1357,6 +1364,16 @@ impl GenerationService {
         self
     }
 
+    /// Shares the app's [`QuitFence`]: no reply starts once it is committed.
+    pub fn with_quit_fence(self, quit: QuitFence) -> Self {
+        *lock(&self.0.quit) = quit;
+        self
+    }
+
+    fn is_quitting(&self) -> bool {
+        lock(&self.0.quit).is_committed()
+    }
+
     /// Registers an `onPersonWrote` callback fired once run-input admission commits user text.
     pub fn with_on_person_wrote(self, hook: PersonWroteHook) -> Self {
         *lock(&self.0.on_person_wrote) = Some(hook);
@@ -1378,8 +1395,10 @@ impl GenerationService {
 
     /// Marks every live foreground run as interrupted for a graceful app quit (`abortAll`).
     /// Shuts down owed turns before aborting live harnesses so no queued/owed turn starts during
-    /// teardown, stops idle cache warmers, and closes pending approval waits.
+    /// teardown, stops idle cache warmers, and closes pending approval waits. No reply starts
+    /// afterwards.
     pub fn abort_all_for_shutdown(&self) {
+        lock(&self.0.quit).commit();
         self.shut_down_owed_turns();
         let harnesses: Vec<_> = lock(&self.0.live).values().map(|entry| entry.harness.clone()).collect();
         for harness in harnesses {
@@ -1530,6 +1549,9 @@ impl GenerationService {
         mut params: StartTurnParams,
     ) -> Result<StartReceipt, AgentCommandError> {
         let deps = &self.0.deps;
+        if self.is_quitting() {
+            return Err(AgentCommandError::Failed(QUITTING.to_owned()));
+        }
         if self.is_busy(&params.chat_id) || lock(&self.0.live).contains_key(&stream_id) {
             return Err(AgentCommandError::Busy);
         }
@@ -1541,8 +1563,6 @@ impl GenerationService {
         let Some((model, deployment)) = deps.models.resolve(&params.provider_id, &params.model) else {
             return Err(AgentCommandError::Failed(START_FAILED.to_owned()));
         };
-        let session =
-            deps.sessions.open(&params.chat_id).map_err(|_| AgentCommandError::Failed(START_FAILED.to_owned()))?;
         // `syncChatMessagesToPiSession(promptJournal, priorVisibleMessages, …)`: the saved chat is
         // the authority, so the journal is re-healed from it before every prompt (the current
         // prompt is journaled by the harness append, with its own visible marker).
@@ -1556,14 +1576,17 @@ impl GenerationService {
                 )
             })
             .unwrap_or_default();
+        let max_images = deps.models.max_images_override(&params.provider_id, &params.model);
+        let media_limits = crate::generation::chat_media::admit_images(&params, &prior_visible, &model, max_images)?;
+        let session =
+            deps.sessions.open(&params.chat_id).map_err(|_| AgentCommandError::Failed(START_FAILED.to_owned()))?;
         let pi_model = crate::generation::pi_turn::model_ref(&model);
         let thinking_level = params
             .thinking_level
             .clone()
             .or_else(|| lock(&self.0.thinking).get(&params.chat_id).cloned().flatten())
             .unwrap_or_else(|| "off".to_owned());
-        // The projector exists only once the harness does; compaction events reach its timeline
-        // through this slot (`onCompactionEvent` -> `timeline.compactionStarted/Finished`).
+        // Compaction events reach the timeline through this slot: its projector needs the harness.
         let compaction_projector: Arc<Mutex<Option<Weak<Projector>>>> = Arc::default();
         let usage_recorder = lock(&self.0.usage_recorder).clone();
         let compaction_probe = lock(&self.0.compaction_preferences).clone();
@@ -1584,6 +1607,7 @@ impl GenerationService {
         .map_err(AgentCommandError::Failed)?
         .with_engine_checked(compaction.engine)
         .map_err(AgentCommandError::Failed)?
+        .with_shared_media_limits(&params.chat_id)
         .with_local_compiler(aiden_compaction::vcc::local_compiler(
             aiden_design_core::credential_redaction::sanitize_credential_text,
         ))
@@ -1732,14 +1756,7 @@ impl GenerationService {
         // host that states no chat head, keeps the live-state prompt.
         let turn_branch = session.branch_blocking();
         let mode_prompt = params.extra.get("mode").and_then(Value::as_str).and_then(|mode| {
-            deps.prompts.assistant_mode_prompt(
-                &params.chat_id,
-                &AssistantModeTurn {
-                    mode,
-                    telegram: unattended_turn.interaction_surface.as_deref() == Some("telegram"),
-                    tools: &tools,
-                },
-            )
+            deps.prompts.assistant_mode_prompt(&params.chat_id, &AssistantModeTurn { mode, tools: &tools })
         });
         let head_plan = turn_branch.as_ref().filter(|_| mode_prompt.is_none()).and_then(|branch| {
             deps.prompts.plan_chat_turn_head(&params.chat_id, &model, memory_facts.as_deref(), branch, true)
@@ -1821,15 +1838,14 @@ impl GenerationService {
             retains_system_updates: model_retains_system_updates(&model),
             prompt_sections,
             compaction_reserve_tokens: compaction_input_reserve_tokens,
+            media_limits: Some(media_limits),
             ..GenerationContextOptions::default()
         };
         // `prepareMessages: chatStateRequestMessages(head, current, goalReminder)`: every request of
         // the turn drops removed memory facts and, after a compaction inside the turn, states the
         // current state again.
         if let Some((head, current)) = &request_state {
-            let head = head.clone();
-            let current = current.clone();
-            let reminder_chat_id = params.chat_id.clone();
+            let (head, current, reminder_chat_id) = (head.clone(), current.clone(), params.chat_id.clone());
             context_options.prepare_messages = Some(Arc::new(move |messages: &[AgentMessage]| {
                 let reminder = aiden_goals::goal_turn_hooks().reminder(&reminder_chat_id);
                 crate::prompt::chat_state_request_messages(&head, &current, reminder.as_deref(), messages)
@@ -2069,6 +2085,7 @@ impl GenerationService {
             owner: owner.clone(),
             harness: harness.clone(),
             cancellation: Mutex::new(None),
+            take_back: stop::TakeBack::default(),
             cache,
             owed_turns: owed_turns.clone(),
             pi_turn: pi_turn.clone(),
@@ -2079,6 +2096,11 @@ impl GenerationService {
             approvals: self.0.deps.approvals.clone(),
         });
         lock(&self.0.live).insert(stream_id.clone(), live_entry);
+        // A quit that began while this reply was being set up may not have seen it to stop it.
+        if self.is_quitting() {
+            lock(&self.0.live).remove(&stream_id);
+            return Err(AgentCommandError::Failed(QUITTING.to_owned()));
+        }
         let turn_registered = lock(&self.0.turn_registered).clone();
         if let Some(hook) = turn_registered {
             hook(&stream_id, &owner, &params);
@@ -2265,14 +2287,8 @@ impl GenerationService {
                 .await
                 .is_ok()
                 {
-                    for effect in &effects {
-                        drop(store.mark_recovery_recorded(&aiden_agent_runtime::effects::EffectOwner {
-                            effect_id: effect.effect_id.clone(),
-                            operation_id: effect.operation_id.clone(),
-                            run_id: effect.run_id.clone(),
-                            chat_id: effect.chat_id.clone(),
-                        }));
-                    }
+                    let owners: Vec<_> = effects.iter().map(EffectOwner::from).collect();
+                    drop(store.mark_recovery_recorded(&owners));
                 }
             }
             let mut framed = None;
@@ -2418,6 +2434,15 @@ impl GenerationService {
             OutcomeKind::ProviderFailed(_) | OutcomeKind::HostFailed(_) => "failed",
         };
         let (timeline, snapshot, steps) = projector.finish_timeline(status, origin_wire.as_deref());
+        let empty_output = live.as_ref().is_some_and(|entry| {
+            let unread = undelivered_guidance.as_ref().map_or(0, Vec::len) + usize::from(late_guidance.is_some());
+            let owed = undelivered.as_ref().map_or(0, |u| u.committed.len());
+            let failed = outcome.provider_failure.is_some();
+            entry.gives_prompt_back(&accumulated.full, &snapshot, failed, (status, origin), (unread, owed))
+        });
+        if empty_output && let Some(turn) = lock(&self.0.pending_pi_turns).get_mut(stream_id) {
+            turn.offer_prompt_back();
+        }
         let public_tool_call_ids = projector.public_tool_call_ids();
         let end = GenerationEnd {
             content: Some(JsString::from(accumulated.full.as_str())),
@@ -2425,6 +2450,7 @@ impl GenerationService {
             timeline,
             cancelled,
             cancellation_origin: origin,
+            empty_output,
             undelivered_guidance,
             provider_failure: outcome.provider_failure.as_ref().map(|f| f.to_value()),
             timeline_snapshot: Some(snapshot),
@@ -2542,8 +2568,14 @@ impl GenerationService {
             cache.settle_saved();
         }
         let Some(pending) = lock(&self.0.pending_pi_turns).remove(stream_id) else { return false };
+        let chat_id = pending.chat_id().to_owned();
         let store = lock(&self.0.chat_store).clone();
-        crate::generation::pi_turn::commit_visible_turn(pending, visible_message_id, marker_already_persisted, store)
+        use crate::generation::pi_turn;
+        let durable = pi_turn::commit_visible_turn(pending, visible_message_id, marker_already_persisted, store);
+        if durable && let Some(effects) = lock(&self.0.effect_store).clone() {
+            pi_turn::acknowledge_effects(&effects, &chat_id, stream_id);
+        }
+        durable
     }
 
     /// `turnLease.rollback()`: the turn left no visible assistant, or the chat save failed.
@@ -2565,7 +2597,7 @@ impl GenerationService {
         mode: RunInputMode,
         text: JsString,
     ) -> Result<(), AgentCommandError> {
-        let harness = {
+        let entry = {
             let live = lock(&self.0.live);
             let Some(entry) = live.get(stream_id) else {
                 return Err(AgentCommandError::Failed(INPUT_REFUSED.to_owned()));
@@ -2573,51 +2605,20 @@ impl GenerationService {
             if &entry.owner != owner {
                 return Err(AgentCommandError::NotOwner);
             }
-            entry.harness.clone()
+            entry.clone()
         };
         let message = AgentMessage::user_text(String::from(text), self.0.deps.clock.now_ms() as f64);
         let receipt = match mode {
-            RunInputMode::Steer => harness.queue_steer(message),
-            RunInputMode::FollowUp => harness.queue_follow_up(message),
+            RunInputMode::Steer => entry.harness.queue_steer(message),
+            RunInputMode::FollowUp => entry.harness.queue_follow_up(message),
         };
         match receipt {
-            RuntimeQueueReceipt::Accepted(_) => Ok(()),
+            RuntimeQueueReceipt::Accepted(_) => {
+                entry.take_back.input_committed();
+                Ok(())
+            }
             RuntimeQueueReceipt::Rejected(_) => Err(AgentCommandError::Failed(INPUT_REFUSED.to_owned())),
         }
-    }
-
-    fn cancel(&self, stream_id: &str, owner: &GenerationOwner, origin: CancelOrigin) {
-        let resolved_origin = match origin {
-            CancelOrigin::UserStop => GenerationCancellationOrigin::UserStop,
-            CancelOrigin::Lifecycle(origin) => origin,
-        };
-        let harness = {
-            let live = lock(&self.0.live);
-            let Some(entry) = live.get(stream_id) else {
-                drop(live);
-                if let Some(owed) = lock(&self.0.owed_turns).clone() {
-                    let owner_filter = matches!(origin, CancelOrigin::UserStop).then_some(owner.id.as_str());
-                    owed.stop(stream_id, resolved_origin, owner_filter);
-                }
-                return;
-            };
-            // A lifecycle Stop is owner-independent; a person's Stop must come from the owner.
-            if matches!(origin, CancelOrigin::UserStop) && &entry.owner != owner {
-                return;
-            }
-            // First writer wins.
-            lock(&entry.cancellation).get_or_insert(resolved_origin);
-            // `stopCacheWarming()` and `chatPromptGenerationStopped(chatId)`: nothing keeps the
-            // stopped chat's cache warm or writes its next summary.
-            entry.cache.stop();
-            aiden_compaction::precompute::chat_prompt_generation_stopped(&entry.chat_id);
-            entry.harness.clone()
-        };
-        if let Some(owed) = lock(&self.0.owed_turns).clone() {
-            let owner_filter = matches!(origin, CancelOrigin::UserStop).then_some(owner.id.as_str());
-            owed.stop(stream_id, resolved_origin, owner_filter);
-        }
-        harness.abort();
     }
 
     fn approve(&self, approval_id: &str, owner: &GenerationOwner, decision: ApprovalDecision) -> bool {

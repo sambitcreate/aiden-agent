@@ -37,12 +37,14 @@ mod aiden_remote_state;
 mod aiden_remote_streams;
 mod aiden_remote_workspace_browser;
 mod aiden_remote_workspaces;
+mod app_proposals;
 mod assistant;
 mod chat_application_attachments;
 mod chat_attach_workspace;
 mod chat_input_source;
 mod host_run_registry;
 mod host_runs;
+mod newer_remote_state;
 mod peer_project_clone_host_limits;
 mod run_event_projection;
 mod scratch_workspace;
@@ -56,3 +58,9 @@ mod workspace_intake_handlers;
 mod workspace_intake_shared;
 mod workspace_record_removal;
 mod workspace_service_support;
+
+/// Contract revision 74.
+mod seamless_sync {
+    mod inbox_hints;
+    mod run_prompt;
+}

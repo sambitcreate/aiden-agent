@@ -83,17 +83,115 @@ final class AidenHostConnectionTests: XCTestCase {
 
         let attempt = Task { await connection.connect() }
         let deadline = Date().addingTimeInterval(30)
-        while connection.connectionState != .connecting, Date() < deadline {
+        while !connection.isRevalidating, Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
-        XCTAssertEqual(connection.connectionState, .connecting)
+        // Revalidating a connected machine never flaps `.connected → .connecting`.
+        XCTAssertEqual(connection.connectionState, .connected)
+        XCTAssertTrue(connection.isRevalidating)
+        XCTAssertTrue(connection.isConnectInFlight)
         XCTAssertTrue(connection.isKnownOnline)
 
         responder.fail(instanceId: "laptop", path: "/server", code: .notConnectedToInternet)
         release()
         await attempt.value
 
+        XCTAssertFalse(connection.isRevalidating)
         XCTAssertFalse(connection.isKnownOnline)
+        guard case .offline = connection.connectionState else {
+            return XCTFail("Expected offline after failed revalidation, got \(connection.connectionState)")
+        }
+    }
+
+    private final class SharedETagURLProtocol: URLProtocol {
+        nonisolated(unsafe) static var handler: ((URLRequest) -> (HTTPURLResponse, Data))?
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+        override func startLoading() {
+            guard let handler = Self.handler else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+                return
+            }
+            let (response, data) = handler(request)
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            if !data.isEmpty {
+                client?.urlProtocol(self, didLoad: data)
+            }
+            client?.urlProtocolDidFinishLoading(self)
+        }
+
+        override func stopLoading() {}
+    }
+
+    func testClientAndProbeClientShareConditionalETagCache() async throws {
+        let responder = AidenDemoResponder()
+        _ = AidenDemoHosts.coordinator(.one, responder: responder)
+        let captureLock = NSLock()
+        var capturedIfNoneMatch: [String?] = []
+        var capturedStatuses: [Int] = []
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SharedETagURLProtocol.self]
+        let session = URLSession(configuration: config)
+        let etag = #"W/"shared-bots-v1""#
+        let botsJSON = Data("""
+        {"bots":[],"maxBots":\(AidenBotWire.maxBots)}
+        """.utf8)
+        SharedETagURLProtocol.handler = { request in
+            let header = request.value(forHTTPHeaderField: "If-None-Match")
+            let status = header == etag ? 304 : 200
+            captureLock.withLock {
+                capturedIfNoneMatch.append(header)
+                capturedStatuses.append(status)
+            }
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: status,
+                httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "application/json", "ETag": etag]
+            )!
+            return (response, status == 304 ? Data() : botsJSON)
+        }
+        defer { SharedETagURLProtocol.handler = nil }
+
+        let connection = AidenHostConnection(
+            installation: AidenDemoHosts.installation(instanceId: "studio", name: "studio"),
+            credential: { "demo-test-credential" },
+            clientFactory: { installation, credential in
+                AidenRemoteClient(endpoint: installation.endpoint, credential: credential, session: session)
+            },
+            probeClientFactory: { installation, credential in
+                AidenRemoteClient(endpoint: installation.endpoint, credential: credential, session: session)
+            }
+        )
+
+        // (a) Probe client caches E1 and response bytes in the shared cache.
+        let first = try await connection.probeClient().botsConditional()
+        guard case .modified(let firstList, let returnedETag) = first else {
+            return XCTFail("Expected initial modified response")
+        }
+        XCTAssertEqual(returnedETag, etag)
+
+        // (b) Interactive client calling with `ifNoneMatch == nil` still sends E1
+        // from the shared cache and hits HTTP 304 on the wire, yet decodes cached
+        // bytes into `.modified` so a caller that has not applied E1 never gets stale UI.
+        let second = try await connection.client().botsConditional(ifNoneMatch: nil)
+        guard case .modified(let secondList, let secondETag) = second else {
+            return XCTFail("Expected decoded `.modified` on shared-cache 304 when ifNoneMatch is nil")
+        }
+        XCTAssertEqual(secondList, firstList)
+        XCTAssertEqual(secondETag, etag)
+
+        // (c) Passing explicit `ifNoneMatch: E1` short-circuits 304 to `.notModified`.
+        let third = try await connection.client().botsConditional(ifNoneMatch: etag)
+        XCTAssertEqual(third, .notModified)
+
+        let (recordedHeaders, recordedStatuses) = captureLock.withLock {
+            (capturedIfNoneMatch, capturedStatuses)
+        }
+        XCTAssertEqual(recordedHeaders, [nil, etag, etag])
+        XCTAssertEqual(recordedStatuses, [200, 304, 304])
     }
 
     func testDisconnectMovesGenerationSoOldContextsGoStale() async throws {
@@ -472,5 +570,86 @@ final class AidenHostConnectionLifecycleTests: XCTestCase {
         XCTAssertTrue(lifecycle.isRevoked)
         XCTAssertEqual(lifecycle.connectionState, .needsPairing)
         assertMonotonic()
+    }
+
+    func testRevalidatingFromConnectedNeverFlapsStateAndExpiresBeforeSettlement() {
+        var lifecycle = AidenHostConnectionLifecycle(connectionState: .connected)
+
+        let reval = lifecycle.beginConnect(over: .interactive)
+        XCTAssertEqual(reval, .init(attempt: 1, notifyWillConnect: true))
+        XCTAssertEqual(lifecycle.connectionState, .connected)
+        XCTAssertTrue(lifecycle.isRevalidating)
+        XCTAssertTrue(lifecycle.isConnectInFlight)
+        XCTAssertTrue(lifecycle.isKnownOnline)
+
+        // Expiring a stalled revalidation must succeed and move it offline on failure.
+        XCTAssertTrue(lifecycle.expireConnect(attempt: 1))
+        XCTAssertFalse(lifecycle.isRevalidating)
+        XCTAssertTrue(lifecycle.recordNonRevocationFailure(isServerError: false, issue: sampleIssue))
+        XCTAssertEqual(lifecycle.connectionState, .offline(message: sampleIssue.message))
+
+        // Reconnect from offline -> connected -> revalidating -> markConnected settles it.
+        let reconnect = lifecycle.beginConnect(over: .probe)
+        XCTAssertEqual(lifecycle.connectionState, .connecting)
+        XCTAssertFalse(lifecycle.isRevalidating)
+        XCTAssertTrue(lifecycle.markConnected(attempt: reconnect!.attempt))
+        XCTAssertFalse(lifecycle.expireConnect(attempt: reconnect!.attempt), "Settled attempt cannot expire")
+        lifecycle.finishConnect(attempt: reconnect!.attempt)
+
+        let secondReval = lifecycle.beginConnect(over: .probe)
+        XCTAssertEqual(lifecycle.connectionState, .connected)
+        XCTAssertTrue(lifecycle.isRevalidating)
+        XCTAssertTrue(lifecycle.markConnected(attempt: secondReval!.attempt))
+        XCTAssertFalse(lifecycle.isRevalidating, "markConnected clears revalidating while negotiation finishes")
+        XCTAssertTrue(lifecycle.isConnectInFlight)
+        XCTAssertFalse(lifecycle.expireConnect(attempt: secondReval!.attempt))
+    }
+
+    func testServerErrorDuringRevalidationKeepsInteractiveConnectedButTakesConnectAttemptOffline() {
+        var lifecycle = AidenHostConnectionLifecycle(connectionState: .connected)
+
+        let reval = lifecycle.beginConnect(over: .probe)
+        XCTAssertNotNil(reval)
+        XCTAssertEqual(lifecycle.connectionState, .connected)
+        XCTAssertTrue(lifecycle.isRevalidating)
+
+        // An interactive 4xx/5xx from another screen while silent revalidation is
+        // in flight must not drop the host offline.
+        XCTAssertTrue(
+            lifecycle.recordNonRevocationFailure(
+                isServerError: true,
+                fromConnectAttempt: false,
+                issue: sampleIssue
+            )
+        )
+        XCTAssertEqual(lifecycle.connectionState, .connected)
+        XCTAssertNil(lifecycle.connectionIssue)
+        XCTAssertTrue(lifecycle.isRevalidating)
+
+        // A server error from the revalidation connect attempt itself takes the
+        // host offline.
+        XCTAssertTrue(
+            lifecycle.recordNonRevocationFailure(
+                isServerError: true,
+                fromConnectAttempt: true,
+                issue: sampleIssue
+            )
+        )
+        XCTAssertEqual(lifecycle.connectionState, .offline(message: sampleIssue.message))
+        XCTAssertEqual(lifecycle.connectionIssue, sampleIssue)
+        XCTAssertFalse(lifecycle.isRevalidating)
+
+        // Even if an interactive transport error already took the host offline
+        // during revalidation (clearing `isRevalidating`), a subsequent server
+        // error from the unsettled connect attempt must stay offline and never
+        // falsely transition back to `.connected`.
+        var raceLifecycle = AidenHostConnectionLifecycle(connectionState: .connected)
+        XCTAssertNotNil(raceLifecycle.beginConnect(over: .probe))
+        XCTAssertTrue(raceLifecycle.isRevalidating)
+        XCTAssertTrue(raceLifecycle.recordNonRevocationFailure(isServerError: false, fromConnectAttempt: false, issue: sampleIssue))
+        XCTAssertEqual(raceLifecycle.connectionState, .offline(message: sampleIssue.message))
+        XCTAssertFalse(raceLifecycle.isRevalidating)
+        XCTAssertTrue(raceLifecycle.recordNonRevocationFailure(isServerError: true, fromConnectAttempt: true, issue: sampleIssue))
+        XCTAssertEqual(raceLifecycle.connectionState, .offline(message: sampleIssue.message))
     }
 }

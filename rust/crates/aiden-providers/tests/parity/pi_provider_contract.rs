@@ -1,6 +1,6 @@
 //! port-of: main/services/pi-provider-contract.test.ts
 //!
-//! The pinned release is the bundled `data/providers/*.json` copied from pi-ai 1.6.0 plus the
+//! The pinned release is the bundled `data/providers/*.json` copied from pi-ai 1.8.0 plus the
 //! generated provider table (`catalog_generated.rs`); both come from
 //! `rust/tools/ts-fixtures/providers/pi-catalog.mjs`. Streams are built, not sent: `build_request`
 //! is the exact byte seam the transport writes. `createInitialSystemMessage(prompt, tools)` is the

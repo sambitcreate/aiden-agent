@@ -232,7 +232,9 @@ pub fn parse_settings_patch(
             .map(Value::from)
     });
     x.present("appearance", |v| {
-        aiden_theme::parse_strict(v).map(|config| config.to_value()).map_err(|e| SettingsPatchError::new(e.to_string()))
+        aiden_theme::parse_strict(v)
+            .map(|config| aiden_theme::preserve_unknown_appearance_fields(Some(v), config.to_value()))
+            .map_err(|e| SettingsPatchError::new(e.to_string()))
     })?;
     let prefs = aiden_provider_prefs::model_preferences::parse_model_preferences_patch(p)
         .map_err(|e| SettingsPatchError::new(e.0))?;

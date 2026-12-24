@@ -218,7 +218,13 @@ pub trait ChatTitleStore: Send + Sync {
     /// `readImage(sha256, size)`.
     fn read_image(&self, sha256: &str, size: u64) -> Option<Vec<u8>>;
     /// `replaceAutoTitle(id, expectedSeed, title)`.
-    fn replace_auto_title(&self, id: &str, expected_seed: &str, title: &str) -> Result<Option<Object>, String>;
+    fn replace_auto_title(
+        &self,
+        id: &str,
+        expected_seed: &str,
+        title: &str,
+        first_user_message_id: Option<&str>,
+    ) -> Result<Option<Object>, String>;
     /// `replaceTitleIfUnchanged(id, expectedTitle, title)`.
     fn replace_title_if_unchanged(&self, id: &str, expected: &str, title: &str) -> Result<Option<Object>, String>;
 }
@@ -230,8 +236,15 @@ impl ChatTitleStore for aiden_chats::ChatStore {
     fn read_image(&self, sha256: &str, size: u64) -> Option<Vec<u8>> {
         aiden_chats::ChatStore::read_image(self, sha256, size).ok().flatten()
     }
-    fn replace_auto_title(&self, id: &str, expected_seed: &str, title: &str) -> Result<Option<Object>, String> {
-        aiden_chats::ChatStore::replace_auto_title(self, id, expected_seed, title).map_err(|e| e.to_string())
+    fn replace_auto_title(
+        &self,
+        id: &str,
+        expected_seed: &str,
+        title: &str,
+        first_user_message_id: Option<&str>,
+    ) -> Result<Option<Object>, String> {
+        aiden_chats::ChatStore::replace_auto_title(self, id, expected_seed, title, first_user_message_id)
+            .map_err(|e| e.to_string())
     }
     fn replace_title_if_unchanged(&self, id: &str, expected: &str, title: &str) -> Result<Option<Object>, String> {
         aiden_chats::ChatStore::replace_title_if_unchanged(self, id, expected, title).map_err(|e| e.to_string())
@@ -635,7 +648,13 @@ impl Inner {
             self.generate_with_chat_model(chat_id, first_message, provider_id, model, &abort)?
         };
         let Some(generated) = sanitize_generated_chat_title(&raw_title) else { return Ok(()) };
-        let Some(updated) = self.deps.chat_store.replace_auto_title(chat_id, &title_seed, &generated)? else {
+        let Some(updated) = self.deps.chat_store.replace_auto_title(
+            chat_id,
+            &title_seed,
+            &generated,
+            str_field(first_message, "id"),
+        )?
+        else {
             return Ok(());
         };
         self.publish_title_update(&updated);

@@ -2,7 +2,7 @@
 
 use aiden_core::Platform;
 use aiden_desktop::view::COMPOSER_INPUT_KEY;
-use aiden_e2e::{AppHarness, E2E_PROFILE_NAME, Options, read_json};
+use aiden_e2e::{AppHarness, Options, read_json};
 use aiden_feature_settings::appearance::SAVE_DEBOUNCE_MS;
 use aiden_json::Value;
 use aiden_shared::window_chrome::WindowChrome;
@@ -144,9 +144,7 @@ fn draws_the_window_controls_in_the_top_bar_instead_of_a_desktop_title_bar() {
 fn the_system_title_bar_switch_takes_effect_on_the_next_launch() {
     let mut app = AppHarness::launch(linux_options().with_workspace("Aiden E2E workspace"));
     app.finish_lm_studio_onboarding();
-    app.click_button("Settings");
-    app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
-    app.click_button("Appearance");
+    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::Appearance);
 
     assert!(app.role("switch", "Use system title bar").is_some());
     assert!(!app.has_state("switch", "Use system title bar", "checked"), "switch starts unchecked under Aiden chrome");
@@ -186,14 +184,7 @@ fn the_system_title_bar_switch_takes_effect_on_the_next_launch() {
 fn the_window_controls_stay_on_top_of_setups_own_dialogs() {
     let mut app = AppHarness::launch(linux_options().empty());
     app.wait_until("the setup dialog", |a| a.role("dialog", "Set up Aiden").is_some());
-    app.fill("onboarding-name", E2E_PROFILE_NAME);
-    app.click_starting("button", "Next");
-    app.wait_until("heading \"Connect your AI\"", |a| a.role("heading", "Connect your AI").is_some());
-    app.connect_onboarding_lm_studio();
-    app.wait_until("Finish setup step inside modal setup dialog", |a| {
-        a.role("dialog", "Set up Aiden").is_some() && a.role("heading", "Finish setup").is_some()
-    });
-    // The usage-data row's "What’s sent" sheet, as TS opens it over the setup dialog.
+    // The usage-data row's "What’s sent" sheet sits on Step 1 in `#1047`, over the setup dialog.
     app.click_button("What’s sent");
     app.wait_until("the What’s sent sheet", |a| a.role("dialog", "What’s sent").is_some());
 
@@ -231,4 +222,31 @@ fn tiling_window_managers_default_to_the_system_title_bar() {
     assert_eq!(app.state().window_chrome, WindowChrome::System);
     assert!(app.role("group", "Window").is_none());
     assert!(app.state().menu_bar_visible());
+}
+
+/// rust-only (`#1047` F2): Linux Aiden window controls never overlap "Skip provider" on Step 2.
+#[test]
+fn onboarding_step_two_skip_provider_clears_linux_window_controls() {
+    let mut app = AppHarness::launch(linux_options().empty());
+    app.resize((1280.0, 800.0));
+    app.wait_until("the setup dialog", |a| a.role("dialog", "Set up Aiden").is_some());
+    app.fill(aiden_feature_onboarding::view::NAME_KEY, aiden_e2e::E2E_PROFILE_NAME);
+    app.click_starting("button", "Continue");
+    app.wait_until("heading \"Connect your AI\"", |a| a.role("heading", "Connect your AI").is_some());
+
+    let skip_rect = rect_of(&app, aiden_feature_onboarding::view::SKIP_KEY);
+    let controls_rect = rect_of(&app, WINDOW_CONTROLS_KEY);
+    assert!(skip_rect[2] > 0.0 && skip_rect[3] > 0.0, "Skip provider has non-zero bounds: {skip_rect:?}");
+    assert!(
+        controls_rect[2] > 0.0 && controls_rect[3] > 0.0,
+        "Window controls have non-zero bounds: {controls_rect:?}"
+    );
+    assert!(
+        !overlaps(skip_rect, controls_rect),
+        "Skip provider ({skip_rect:?}) overlaps Linux window controls ({controls_rect:?})"
+    );
+    assert!(
+        skip_rect[0] + skip_rect[2] <= controls_rect[0],
+        "Skip provider right edge must sit clear of Linux window controls: skip={skip_rect:?}, controls={controls_rect:?}"
+    );
 }

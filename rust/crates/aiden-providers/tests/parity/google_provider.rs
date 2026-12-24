@@ -280,9 +280,30 @@ fn google_compatibility_wrapper_sends_xhigh_thinking_level_for_gemini_4_models()
     );
 }
 
+/// The `thinkingConfig` of the request a stream through the compatibility hook sends for `model`.
+fn sent_thinking_config(model: &Model) -> Value {
+    let server = Loopback::serve(
+        1,
+        "text/event-stream",
+        sse(
+            &json!({ "candidates": [{ "content": { "role": "model", "parts": [{ "text": "Hi" }] }, "finishReason": "STOP" }] }),
+        ),
+    );
+    let model = Model { base_url: format!("{}/v1beta", server.origin), ..model.clone() };
+    let stream = with_aiden_pi_compatibility(&model.provider, transport());
+    let result = stream(&model, &context("Hi"), &options("xhigh")).unwrap().result().unwrap();
+    assert_eq!(result.stop_reason, StopReason::Stop);
+    let body = aiden_json::parse(&server.request().body).unwrap();
+    body.get("generationConfig").and_then(|config| config.get("thinkingConfig")).cloned().unwrap()
+}
+
 /// ts: Google xhigh compatibility covers google-vertex, opencode, fallback levels, and caller onPayload overrides
+///
+/// Main's "Pi 1.8 natively handles Google xhigh on google-vertex, opencode, opencode-go, and budget
+/// models": the hook passes the request through and the wire module maps the level itself. The Rust
+/// port has no `google-vertex` transport, so Vertex is covered at the hook only.
 #[test]
-fn google_xhigh_compatibility_covers_vertex_opencode_fallbacks_and_caller_overrides() {
+fn google_xhigh_passes_through_and_is_native_on_opencode_and_budget_models() {
     let vertex = Model {
         id: "gemini-4-neon".to_owned(),
         name: "Gemini 4 Neon".to_owned(),
@@ -301,49 +322,18 @@ fn google_xhigh_compatibility_covers_vertex_opencode_fallbacks_and_caller_overri
         max_tokens: 65_536.0,
         ..Model::default()
     };
+    // The caller's options reach the provider's own stream unchanged, hook included.
     let tagged = RuntimeStreamOptions {
-        on_payload: Some(Arc::new(|payload: &Value, _model: &Model| {
-            let mut next = payload.clone();
-            next.as_object_mut()?.insert("extraTag", json!("kept"));
-            Some(next)
-        })),
+        on_payload: Some(Arc::new(|_payload: &Value, _model: &Model| Some(json!({ "extraTag": "kept" })))),
         ..options("xhigh")
     };
     let adapted = adapt_google_xhigh_stream_options(&vertex, &tagged);
-    assert_eq!(adapted.options.reasoning.as_deref(), Some("medium"));
-    let patch =
-        |options: &RuntimeStreamOptions, payload: Value| options.on_payload.as_ref().unwrap()(&payload, &vertex);
-    assert_eq!(
-        patch(
-            &adapted,
-            json!({
-                "model": "gemini-4-neon",
-                "config": { "thinkingConfig": { "includeThoughts": true, "thinkingLevel": "MEDIUM" } }
-            })
-        ),
-        Some(json!({
-            "model": "gemini-4-neon",
-            "config": { "thinkingConfig": { "includeThoughts": true, "thinkingLevel": "XHIGH" } },
-            "extraTag": "kept"
-        }))
-    );
-
-    // Budget-based payloads are left untouched rather than mixing thinkingBudget and thinkingLevel.
-    let budget = json!({
-        "model": "gemini-2.5-pro",
-        "config": { "thinkingConfig": { "includeThoughts": true, "thinkingBudget": 8192 } }
-    });
-    let plain = adapt_google_xhigh_stream_options(&vertex, &options("xhigh"));
-    assert_eq!(patch(&plain, budget.clone()), Some(budget));
+    assert_eq!(adapted.options.reasoning.as_deref(), Some("xhigh"));
+    let hook = adapted.on_payload.as_ref().unwrap();
+    assert_eq!(hook(&json!({ "untouched": true }), &vertex), Some(json!({ "extraTag": "kept" })));
 
     // opencode and opencode-go also serve google-generative-ai models.
-    for provider_id in ["opencode", "opencode-go"] {
-        let captured: Arc<Mutex<Option<String>>> = Arc::default();
-        let seen = Arc::clone(&captured);
-        let base: Arc<StreamSimple> = Arc::new(move |_model, _context, options| {
-            seen.lock().unwrap().clone_from(&options.options.reasoning);
-            Err("intercepted".to_owned())
-        });
+    for provider_id in ["google", "opencode", "opencode-go"] {
         let model = Model {
             api: "google-generative-ai".to_owned(),
             provider: provider_id.to_owned(),
@@ -352,10 +342,17 @@ fn google_xhigh_compatibility_covers_vertex_opencode_fallbacks_and_caller_overri
                 .cloned(),
             ..vertex.clone()
         };
-        let empty = Context { system_prompt: None, messages: Vec::new(), tools: None };
-        let wrapped = with_aiden_pi_compatibility(provider_id, base);
-        let error = wrapped(&model, &empty, &options("xhigh")).err().unwrap();
-        assert_eq!(error, "intercepted");
-        assert_eq!(captured.lock().unwrap().as_deref(), Some("high"));
+        assert_eq!(
+            sent_thinking_config(&model),
+            json!({ "includeThoughts": true, "thinkingLevel": "XHIGH" }),
+            "{provider_id}"
+        );
+        // Budget-based Gemini 2.5 models take the high budget rather than mixing in a level.
+        let budget = Model { id: "gemini-2.5-pro".to_owned(), ..model };
+        assert_eq!(
+            sent_thinking_config(&budget),
+            json!({ "includeThoughts": true, "thinkingBudget": 32_768 }),
+            "{provider_id}"
+        );
     }
 }

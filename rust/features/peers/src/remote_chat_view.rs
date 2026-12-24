@@ -363,35 +363,31 @@ pub fn remote_chat_header<S: 'static>(
     if frame.window_drag { header.window_drag() } else { header.border_sides([0.0, 0.0, 1.0, 0.0], p.separator) }
 }
 
-/// `ControlNotice`: a `Callout` row (`flex-row items-start gap-2.5`) with its icon, message and
-/// actions. Warning notices use the warning surface; info notices the gray well.
-fn control_notice(key: &str, warning: bool, role: &'static str, body: El, actions: Option<El>, p: &Pal) -> El {
-    let (fill, glyph, ink) = if warning {
-        (p.status(Tone::Warning).surface, &aiden_icons::lucide::TRIANGLE_ALERT, p.status(Tone::Warning).ink)
+/// `ControlNotice`: a [`aiden_ui::components::banner_stack::ComposerBanner`] row with its icon,
+/// message and actions. Warning notices use the warning tone (`alert`); info notices neutral (`status`).
+fn control_banner(
+    key: &str,
+    warning: bool,
+    role: &'static str,
+    body: El,
+    actions: Option<El>,
+) -> aiden_ui::components::banner_stack::ComposerBanner {
+    use aiden_ui::components::banner_stack::{BannerTone, ComposerBanner};
+    let (tone, glyph) = if warning {
+        (BannerTone::Warning, &aiden_icons::lucide::TRIANGLE_ALERT)
     } else {
-        (p.well, &aiden_icons::lucide::INFO, p.text2)
+        (BannerTone::Neutral, &aiden_icons::lucide::INFO)
     };
-    let mut notice = row()
-        .key(key.to_owned())
-        .role(role)
-        .w_full()
-        .items_start()
-        .gap(10.0)
-        .radius(RADII.card)
-        .fill(fill)
-        .padding(12.0)
-        .child(icon(glyph, 16.0).color(ink).mt(2.0).a11y_hidden())
-        .child(body.min_w(0.0).grow(1.0));
+    let mut banner = ComposerBanner::new(key).tone(tone).role(role).icon(glyph).body(body);
     if let Some(actions) = actions {
-        notice = notice.child(row().items_center().gap(6.0).child(actions));
+        banner = banner.actions(actions);
     }
-    notice
+    banner
 }
 
-/// The transcript column above the composer (`ScrollAreaFooterStack`): the open approval, the
-/// prompts waiting behind it, the elsewhere / unconfirmed-fork / recovery / unresolved notices,
-/// the host status row with the stale line, then `composer_slot` (the composer, the open
-/// question's composer, or the line that replaces it).
+/// The transcript column above the composer (`ScrollAreaFooterStack`): priority-ordered
+/// `ComposerBannerStack` (`environment` → `status` → `attention`), then `composer_slot` (the
+/// composer, the open question's composer, or the line that replaces it).
 pub fn remote_chat_dock<S: 'static>(
     snap: &RemoteChatViewSnapshot,
     composer_slot: Option<El>,
@@ -412,6 +408,8 @@ pub fn remote_chat_dock_with_cause<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
+    use aiden_ui::components::banner_stack::{BannerGroup, BannerSlot, BannerStack};
+
     let RemoteChatViewHandlers {
         on_reconnect,
         on_manage,
@@ -428,52 +426,34 @@ pub fn remote_chat_dock_with_cause<S: 'static>(
     let run_id = if live { snap.run.run_id.clone() } else { None };
     let approvals: &[RemoteRunApprovalPrompt] = if live { &snap.run.approvals } else { &[] };
     let questions: &[AskUserQuestionPrompt] = if live { &snap.run.questions } else { &[] };
-
-    let mut dock = col().key("remote-chat-dock").w_full().gap(8.0).pb(8.0);
-
-    // Decisions go out one at a time: only the first approval takes input.
-    let approve_rc = std::rc::Rc::new(on_approve);
-    for (idx, approval) in approvals.iter().enumerate() {
-        if idx == 0 && snap.can_respond_approval {
-            let disabled = snap.approval_refusal.is_some()
-                || run_id.is_none()
-                || snap.deciding_approval_id.as_deref() == Some(approval.approval_id.as_str());
-            dock = dock.child(interactive_approval_card(
-                approval,
-                approvals.len(),
-                disabled,
-                std::rc::Rc::clone(&approve_rc),
-                p,
-                t,
-            ));
-        } else {
-            let reason = if snap.can_respond_approval {
-                "Answer the approval above first.".to_owned()
-            } else {
-                format!("Approve or deny it on {label}.")
-            };
-            dock = dock.child(read_only_approval_card(approval, &reason, p, t));
-        }
-    }
-    // The open question replaces the composer (`AskUserQuestionComposer` in the slot); the rest
-    // wait read-only.
     let open_question =
         snap.can_answer_question && snap.question_refusal.is_none() && run_id.is_some() && !questions.is_empty();
-    for (idx, question) in questions.iter().enumerate() {
-        if idx == 0 && open_question {
-            if composer_slot.is_none() {
-                dock = dock.child(interactive_question_card::<S>(question, p, t));
-            }
-            continue;
-        }
-        let reason = if snap.can_answer_question {
-            snap.question_refusal.clone().unwrap_or_else(|| "Answer the question above first.".to_owned())
-        } else {
-            format!("Answer it on {label}.")
-        };
-        dock = dock.child(read_only_question_card(question, &reason, p, t));
+
+    let mut stack = BannerStack::new("remote-chat-dock");
+
+    // Environment group (top): host recovery notice.
+    let has_transcript = snap.transcript.revision.is_some() || !snap.transcript.messages.is_empty();
+    if let Some(notice) = host_recovery_notice(&snap.host, cause, has_transcript, snap.reconnecting) {
+        let host_id = snap.host.id.clone();
+        stack = stack.slot(
+            BannerSlot::custom(
+                "remote-host-recovery",
+                BannerGroup::Environment,
+                recovery_card::<S>(
+                    &notice,
+                    move |s, action, tx| match action {
+                        RecoveryAction::Reconnect | RecoveryAction::Retry => on_reconnect(s, &host_id, tx),
+                        _ => on_manage(s, tx),
+                    },
+                    p,
+                    t,
+                ),
+            )
+            .keep_during_exclusive_prompt(),
+        );
     }
 
+    // Status group (middle): elsewhere, unresolved fork, recovery error, unresolved send.
     if let Some(elsewhere) = &snap.elsewhere {
         let body = if elsewhere.kind == "approval" {
             match elsewhere.decision.as_deref() {
@@ -484,58 +464,64 @@ pub fn remote_chat_dock_with_cause<S: 'static>(
         } else {
             "Another device answered this question first. Your answer was not applied."
         };
-        dock = dock.child(control_notice(
-            "remote-elsewhere-notice",
-            false,
-            "status",
-            col()
-                .child(text("Already answered elsewhere").font(t.small_strong).color(p.text).wrap())
-                .child(text(body).font(t.small).color(p.text2).mt(2.0).wrap()),
-            Some(
-                Button::<S>::new("remote-elsewhere-dismiss", "Dismiss")
-                    .variant(Variant::Muted)
-                    .size(Size::Small)
-                    .on_press(on_dismiss_elsewhere)
-                    .build(p, t),
+        stack = stack.slot(BannerSlot::banner(
+            BannerGroup::Status,
+            control_banner(
+                "remote-elsewhere-notice",
+                false,
+                "status",
+                col()
+                    .child(text("Already answered elsewhere").font(t.small_strong).color(p.text).wrap())
+                    .child(text(body).font(t.small).color(p.text2).mt(2.0).wrap()),
+                Some(
+                    Button::<S>::new("remote-elsewhere-dismiss", "Dismiss")
+                        .variant(Variant::Muted)
+                        .size(Size::Small)
+                        .on_press(on_dismiss_elsewhere)
+                        .build(p, t),
+                ),
             ),
-            p,
         ));
     }
     if snap.unresolved_fork {
-        dock = dock.child(control_notice(
-            "remote-unresolved-fork",
-            true,
-            "alert",
-            col().child(
-                text(format!(
-                    "Couldn't confirm the earlier fork. Check the chat list on {label} before creating another. Repeating the same fork can recover it within the safe retry window."
-                ))
-                .font(t.small)
-                .color(p.text)
-                .wrap(),
+        stack = stack.slot(BannerSlot::banner(
+            BannerGroup::Status,
+            control_banner(
+                "remote-unresolved-fork",
+                true,
+                "alert",
+                col().child(
+                    text(format!(
+                        "Couldn't confirm the earlier fork. Check the chat list on {label} before creating another. Repeating the same fork can recover it within the safe retry window."
+                    ))
+                    .font(t.small)
+                    .color(p.text)
+                    .wrap(),
+                ),
+                Some(
+                    Button::<S>::new("remote-unresolved-fork-dismiss", format!("I checked {label}"))
+                        .size(Size::Small)
+                        .on_press(on_dismiss_fork)
+                        .build(p, t),
+                ),
             ),
-            Some(
-                Button::<S>::new("remote-unresolved-fork-dismiss", format!("I checked {label}"))
-                    .size(Size::Small)
-                    .on_press(on_dismiss_fork)
-                    .build(p, t),
-            ),
-            p,
         ));
     }
     if let Some(err) = &snap.recovery_error {
-        dock = dock.child(control_notice(
-            "remote-recovery-error",
-            true,
-            "alert",
-            col().child(text(err.clone()).font(t.small).color(p.text).wrap()),
-            Some(
-                Button::<S>::new("remote-recovery-retry", "Retry recovery")
-                    .size(Size::Small)
-                    .on_press(on_retry_recovery)
-                    .build(p, t),
+        stack = stack.slot(BannerSlot::banner(
+            BannerGroup::Status,
+            control_banner(
+                "remote-recovery-error",
+                true,
+                "alert",
+                col().child(text(err.clone()).font(t.small).color(p.text).wrap()),
+                Some(
+                    Button::<S>::new("remote-recovery-retry", "Retry recovery")
+                        .size(Size::Small)
+                        .on_press(on_retry_recovery)
+                        .build(p, t),
+                ),
             ),
-            p,
         ));
     }
     if let Some(unresolved) = &snap.unresolved {
@@ -568,22 +554,57 @@ pub fn remote_chat_dock_with_cause<S: 'static>(
                     .on_press(on_retry_unresolved)
                     .build(p, t),
             );
-        dock = dock.child(control_notice("remote-unresolved-banner", true, "alert", info, Some(actions), p));
-    }
-    let has_transcript = snap.transcript.revision.is_some() || !snap.transcript.messages.is_empty();
-    if let Some(notice) = host_recovery_notice(&snap.host, cause, has_transcript, snap.reconnecting) {
-        let host_id = snap.host.id.clone();
-        dock = dock.child(recovery_card::<S>(
-            &notice,
-            move |s, action, tx| match action {
-                RecoveryAction::Reconnect | RecoveryAction::Retry => on_reconnect(s, &host_id, tx),
-                _ => on_manage(s, tx),
-            },
-            p,
-            t,
+        stack = stack.slot(BannerSlot::banner(
+            BannerGroup::Status,
+            control_banner("remote-unresolved-banner", true, "alert", info, Some(actions)),
         ));
     }
-    let mut out = col().w_full().child(dock);
+
+    // Attention group (bottom, closest to composer): active approvals and queued questions.
+    let approve_rc = std::rc::Rc::new(on_approve);
+    for (idx, approval) in approvals.iter().enumerate() {
+        let card = if idx == 0 && snap.can_respond_approval {
+            let disabled = snap.approval_refusal.is_some()
+                || run_id.is_none()
+                || snap.deciding_approval_id.as_deref() == Some(approval.approval_id.as_str());
+            interactive_approval_card(approval, approvals.len(), disabled, std::rc::Rc::clone(&approve_rc), p, t)
+        } else {
+            let reason = if snap.can_respond_approval {
+                "Answer the approval above first.".to_owned()
+            } else {
+                format!("Approve or deny it on {label}.")
+            };
+            read_only_approval_card(approval, &reason, p, t)
+        };
+        stack = stack.slot(BannerSlot::custom(format!("remote-approval-{idx}"), BannerGroup::Attention, card));
+    }
+    for (idx, question) in questions.iter().enumerate() {
+        if idx == 0 && open_question {
+            if composer_slot.is_none() {
+                stack = stack.slot(BannerSlot::custom(
+                    format!("remote-question-{idx}"),
+                    BannerGroup::Attention,
+                    interactive_question_card::<S>(question, p, t),
+                ));
+            }
+            continue;
+        }
+        let reason = if snap.can_answer_question {
+            snap.question_refusal.clone().unwrap_or_else(|| "Answer the question above first.".to_owned())
+        } else {
+            format!("Answer it on {label}.")
+        };
+        stack = stack.slot(BannerSlot::custom(
+            format!("remote-question-{idx}"),
+            BannerGroup::Attention,
+            read_only_question_card(question, &reason, p, t),
+        ));
+    }
+
+    let mut out = col().w_full();
+    if let Some(dock) = stack.build(p, t) {
+        out = out.child(dock);
+    }
     if let Some(comp) = composer_slot {
         out = out.child(comp);
     }

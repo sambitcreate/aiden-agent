@@ -1,0 +1,137 @@
+//! App Proposals in the desktop app (main #1129): the tools that let a chat manage Aiden itself,
+//! the cards they make, and what approving one does.
+//!
+//! - [`tools`]: which tools a turn gets;
+//! - [`ports`]: what they read and run;
+//! - [`commit`]: applying an approved card;
+//! - [`card`]: the cards and their answers;
+//! - [`remote`]: the cards on paired phones;
+//! - [`window`]: how a worker reaches the window.
+
+mod card;
+mod commit;
+mod host;
+mod ports;
+mod remote;
+mod tools;
+mod window;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use aiden_app_proposals::{
+    AppProposalService, CommitContext, CommitResult, FileProposalStore, MAX_PROPOSALS_PER_MESSAGE, OWNER_GONE,
+    ProposalChanged, ProposalEvents, ProposalKind, ProposalRef,
+};
+use aiden_json::Value;
+use aiden_remote_host::progress_events::ChatProgressEvents;
+
+use crate::app::App;
+use commit::Approved;
+use host::Host;
+use ports::GitPins;
+
+pub use card::{AppProposalsUi, proposal_cards, sign_in_finished};
+pub use ports::git_approval;
+pub use remote::{RemoteCards, controls_enabled};
+pub use tools::{AppToolsTurn, DESKTOP_ONLY_TOOL_NAMES, build_app_tools};
+pub use window::{Window, WindowTask};
+
+/// The app's one proposal service and what its tools and commits run through.
+pub struct DesktopAppProposals {
+    pub service: Arc<AppProposalService>,
+    host: Arc<Host>,
+    pins: Arc<GitPins>,
+    /// The cards each chat's running reply has shown, until its message is saved.
+    shown: Mutex<HashMap<String, Vec<ProposalRef>>>,
+}
+
+impl std::fmt::Debug for DesktopAppProposals {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DesktopAppProposals").finish_non_exhaustive()
+    }
+}
+
+/// Has the window and paired phones read the cards again.
+struct RefreshCards {
+    window: Window,
+    phones: Arc<ChatProgressEvents>,
+}
+
+impl ProposalEvents for RefreshCards {
+    fn changed(&self, _event: &ProposalChanged) {
+        self.window.post(|s| s.app_controls.proposals.refresh());
+        self.phones.app_controls_changed();
+    }
+
+    fn save_failed(&self, error: &str) {
+        eprintln!("aiden: could not save an answered proposal card: {error}");
+    }
+}
+
+impl DesktopAppProposals {
+    fn open(s: &App) -> Self {
+        let host = Arc::new(Host::open(s));
+        let service = Arc::new(AppProposalService::new(
+            Arc::new(FileProposalStore::open(&s.paths.user_data)),
+            Arc::new(RefreshCards { window: host.window.clone(), phones: Arc::clone(&s.services.progress_events) }),
+            Arc::clone(&s.env.clock),
+            Arc::clone(&s.env.ids),
+        ));
+        for &kind in ProposalKind::ALL {
+            let window = host.window.clone();
+            service.register(kind, Arc::new(move |context| commit_on(&window, kind, context)));
+        }
+        let pins = GitPins::open(Arc::clone(&s.services.git), &s.services.chat_workspaces);
+        Self { service, host, pins, shown: Mutex::default() }
+    }
+
+    fn lock_shown(&self) -> std::sync::MutexGuard<'_, HashMap<String, Vec<ProposalRef>>> {
+        self.shown.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn note_shown(&self, chat_id: &str, refs: &[ProposalRef]) {
+        let mut shown = self.lock_shown();
+        let kept = shown.entry(chat_id.to_owned()).or_default();
+        for reference in refs {
+            if kept.len() < MAX_PROPOSALS_PER_MESSAGE && !kept.iter().any(|known| known.id == reference.id) {
+                kept.push(reference.clone());
+            }
+        }
+    }
+
+    /// `appProposals` for the reply just finished in `chat_id`, when it showed cards.
+    pub fn take_shown(&self, chat_id: &str) -> Option<Value> {
+        let refs = self.lock_shown().remove(chat_id).filter(|refs| !refs.is_empty())?;
+        Some(Value::Array(refs.iter().map(ProposalRef::to_value).collect()))
+    }
+}
+
+/// Runs one approved change on the window, where the person's own clicks run.
+fn commit_on(window: &Window, kind: ProposalKind, context: &CommitContext<'_>) -> Result<CommitResult, String> {
+    context.assert_current()?;
+    let change =
+        Approved { kind, payload: context.payload.clone(), secrets: context.secrets.clone(), remote: context.remote };
+    let is_current = Arc::clone(&context.is_current);
+    window.call(move |s| {
+        // The answer can wait for the window, and its device can be unpaired meanwhile.
+        if !is_current() {
+            return Err(OWNER_GONE.to_owned());
+        }
+        commit::apply(s, &change)
+    })
+}
+
+/// What happens once a card's answer is on disk.
+fn after_approval(s: &mut App, kind: ProposalKind) {
+    use aiden_feature_settings::SettingsHost as _;
+    if kind == ProposalKind::SystemUpdateRestart {
+        s.settings_ui.update_watch.restarting = true;
+        if let Some(result) = s.start_restart_to_update() {
+            crate::updates_ui::on_restart_finished(s, &result);
+        }
+    }
+}

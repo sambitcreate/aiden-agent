@@ -138,11 +138,25 @@ fn optimistic_skill_clearing_restores_only_the_rejected_send_it_still_owns() {
 
     state = selected_skill_composer_reducer(&state, Action::Select(replacement.clone()));
     assert_eq!(
-        selected_skill_composer_reducer(&state, Action::SendFailed { optimistic_revision: 5, submitted: Some(chosen) })
-            .selected,
-        Some(replacement),
+        selected_skill_composer_reducer(
+            &state,
+            Action::SendFailed { optimistic_revision: 5, submitted: Some(chosen.clone()) }
+        )
+        .selected,
+        Some(replacement.clone()),
         "a rejected send cannot overwrite a newer skill choice"
     );
+
+    // Restoring a taken-back prompt's skill fills an empty composer without overwriting a replacement.
+    assert_eq!(
+        selected_skill_composer_reducer(
+            &SelectedSkillComposerState { selected: None, revision: 10 },
+            Action::Restore(chosen.clone())
+        ),
+        SelectedSkillComposerState { selected: Some(chosen.clone()), revision: 11 }
+    );
+    let replaced = SelectedSkillComposerState { selected: Some(replacement), revision: 12 };
+    assert_eq!(selected_skill_composer_reducer(&replaced, Action::Restore(chosen)), replaced);
 }
 
 fn ids(items: &[&'static str]) -> Vec<&'static str> {

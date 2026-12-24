@@ -329,7 +329,7 @@ pub fn onboarding_features() -> Vec<GalleryFeature> {
             group: FeatureGroupId::Control,
             title: "Bot computers",
             description: t(
-                "Give a Bot its own Linux virtual machine, apart from your Mac. Watch it work in the Bot's Computer view and take over anytime. Set it up in Settings → Computers & VMs → Bot computers; nothing downloads until you choose Set up.",
+                "Give a Bot its own Linux virtual machine, apart from your Mac. Watch it work in the Bot's Computer view and take over anytime. Bot computers are moving to Linux, and this version of Aiden can't set them up yet.",
             ),
             size: FeatureArtSize::Standard,
             tint: "aqua",
@@ -441,16 +441,6 @@ pub fn onboarding_features() -> Vec<GalleryFeature> {
             tint: "plum",
         },
         GalleryFeature {
-            id: "telegram",
-            group: FeatureGroupId::Control,
-            title: "Aiden in Telegram",
-            description: t(
-                "Use models, skills, files, and voice from your paired account. Queue follow-ups, steer a running response, interrupt a turn, or stop pending work.",
-            ),
-            size: FeatureArtSize::Standard,
-            tint: "sky",
-        },
-        GalleryFeature {
             id: "aidenOnTheGo",
             group: FeatureGroupId::Control,
             title: "Aiden On The Go",
@@ -514,6 +504,33 @@ pub fn visible_gallery_features(caps: &FeatureCapabilities) -> Vec<GalleryFeatur
                 tint: orig.tint,
             })
         })
+        .collect()
+}
+
+/// Filters a list of gallery features by category group and search query
+/// (`filterOnboardingFeatures` in `onboarding-feature-gallery.tsx`).
+pub fn filter_gallery_features(
+    features: &[GalleryFeature],
+    group: Option<FeatureGroupId>,
+    query: &str,
+    platform: Platform,
+) -> Vec<GalleryFeature> {
+    let normalized = query.trim().to_lowercase();
+    features
+        .iter()
+        .filter(|feature| {
+            if let Some(active_group) = group
+                && feature.group != active_group
+            {
+                return false;
+            }
+            if normalized.is_empty() {
+                return true;
+            }
+            feature.title.to_lowercase().contains(&normalized)
+                || feature.description_for(platform).to_lowercase().contains(&normalized)
+        })
+        .cloned()
         .collect()
 }
 

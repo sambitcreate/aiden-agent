@@ -1046,11 +1046,11 @@ impl Router {
                 require_no_query(query)?;
                 ctx.route = RouteLabel::BotSessionEvents;
                 let device = self.bot_device(request, ctx, path, read, &chat).await?;
-                let devices = Arc::clone(&self.deps().devices);
                 // Registration crosses the revocation fence; a later revocation closes the stream.
-                let admit = || devices.acquire(&device.id, false).map(drop);
-                let audience = self.session_audience(&device);
-                let cursor = self.bot_sessions()?.open_events(&device.id, bot_id, audience, &admit).await?;
+                let admit = || self.deps().devices.acquire(&device.id, false).map(drop);
+                let (sessions, audience) = (self.bot_sessions()?, self.session_audience(&device));
+                let resume = header_value(request, "last-event-id").map(str::trim).filter(|cursor| !cursor.is_empty());
+                let cursor = sessions.open_events(&device.id, bot_id, audience, resume, &admit).await?;
                 Ok(Some(crate::sse::open_cursor_sse_boxed(
                     cursor,
                     self.deps().sse,

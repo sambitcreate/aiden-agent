@@ -33,6 +33,22 @@ pub const SUBAGENT_TOOL_NAME: &str = "subagent";
 pub const RENDER_ARTIFACT_TOOL_NAME: &str = "render_artifact";
 /// `render_ui`.
 pub const RENDER_UI_TOOL_NAME: &str = "render_ui";
+/// `preview_visual`.
+pub const PREVIEW_VISUAL_TOOL_NAME: &str = "preview_visual";
+
+/// `preloadedVisualToolNames`: the on-demand visual tools declared from the start on `/visualize`,
+/// design canvas, or ACP harness turns.
+pub fn preloaded_visual_tool_names(
+    visualize: bool,
+    design_canvas: bool,
+    agent_harness: bool,
+) -> &'static [&'static str] {
+    if visualize || design_canvas || agent_harness {
+        &aiden_genui_core::generative_ui::VISUAL_TOOL_NAMES_WITH_GUIDE
+    } else {
+        &[]
+    }
+}
 
 /// `InlineVisualsMode`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -318,7 +334,10 @@ pub fn hooks_tool_unavailable_reason(name: &str, unattended: bool, remote_audien
 
 /// `generativeUiUnavailableReason`.
 pub fn generative_ui_unavailable_reason(name: &str, on_request: bool, visualize: bool) -> Option<String> {
-    if !on_request || visualize || !matches!(name, RENDER_ARTIFACT_TOOL_NAME | RENDER_UI_TOOL_NAME) {
+    if !on_request
+        || visualize
+        || !matches!(name, RENDER_ARTIFACT_TOOL_NAME | RENDER_UI_TOOL_NAME | PREVIEW_VISUAL_TOOL_NAME)
+    {
         return None;
     }
     Some(format!(

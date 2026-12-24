@@ -62,14 +62,18 @@ struct Ports {
 
 /// The `settings` object of `settings.json`; empty when it is missing or unreadable.
 fn saved_settings(stores: &PortableConfigStores) -> Object {
-    let document = stores.settings.load().ok();
+    let document = stores.settings.load_shared().ok();
     let settings = document.as_ref().and_then(|document| document.get("settings"));
     settings.and_then(Value::as_object).cloned().unwrap_or_default()
 }
 
 /// The saved engine and model budgets every automatic compaction and context reading uses.
 pub(crate) fn turn_compaction_preferences(stores: &PortableConfigStores) -> TurnCompactionPreferences {
-    TurnCompactionPreferences::from_settings(&saved_settings(stores))
+    let document = stores.settings.load_shared().ok();
+    match document.as_ref().and_then(|d| d.get("settings")).and_then(Value::as_object) {
+        Some(settings) => TurnCompactionPreferences::from_settings(settings),
+        None => TurnCompactionPreferences::from_settings(&Object::new()),
+    }
 }
 
 /// The preferences manual compaction reads: matches TS `configStore.getSettings()`, where invalid
@@ -103,21 +107,8 @@ fn text<'a>(object: &'a Object, key: &str) -> Option<&'a str> {
     object.get(key).and_then(Value::as_str).filter(|value| !value.is_empty())
 }
 
-/// The level the audience asks for: a Telegram profile's own, else the one saved for the model.
-fn requested_thinking_level(
-    settings: &Object,
-    audience: &ContextLifecycleAudience,
-    provider_id: &str,
-    model_id: &str,
-) -> Option<String> {
-    if let ContextLifecycleAudience::Telegram { profile, .. } = audience {
-        let own = settings.get("telegramProfiles").and_then(|profiles| profiles.get(profile));
-        return own
-            .and_then(|profile| profile.get("thinkingLevel"))
-            .and_then(Value::as_str)
-            .or_else(|| text(settings, "telegramThinkingLevel"))
-            .map(str::to_owned);
-    }
+/// The level the audience asks for: the one saved for the model.
+fn requested_thinking_level(settings: &Object, provider_id: &str, model_id: &str) -> Option<String> {
     let settings = serde_json::from_str(&aiden_json::to_string(&Value::Object(settings.clone()))).ok()?;
     aiden_subagents::model_runtime::saved_thinking_level_for(&settings, provider_id, model_id)
 }
@@ -160,10 +151,10 @@ impl ContextLifecyclePorts for Ports {
     async fn resolve_thinking_level(
         &self,
         _: &Object,
-        audience: &ContextLifecycleAudience,
+        _audience: &ContextLifecycleAudience,
         runtime: &CompactionRuntime,
     ) -> Result<String, String> {
-        let requested = requested_thinking_level(&self.settings(), audience, &runtime.provider_id, &runtime.model.id);
+        let requested = requested_thinking_level(&self.settings(), &runtime.provider_id, &runtime.model.id);
         let model = ThinkingModel {
             reasoning: Some(runtime.model.reasoning),
             thinking_level_map: runtime.model.thinking_level_map.clone(),
@@ -178,12 +169,12 @@ impl ContextLifecyclePorts for Ports {
     fn pre_compact(
         &self,
         chat: &Object,
-        audience: &ContextLifecycleAudience,
+        _audience: &ContextLifecycleAudience,
         trigger: &'static str,
     ) -> Option<SummaryInstructionsHook> {
         let surface = HooksToolSurface {
             usage_source: Some("chat".to_owned()),
-            interaction_surface: (audience.kind() == "telegram").then(|| "telegram".to_owned()),
+            interaction_surface: None,
             bot: text(chat, "botId").is_some(),
             assistant: persisted_chat_workspace_id(chat) == ASSISTANT_WORKSPACE_ID,
             harness_provider: text(chat, "providerId").is_some_and(aiden_goals::core::is_acp_harness_provider),

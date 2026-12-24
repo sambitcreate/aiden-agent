@@ -137,7 +137,7 @@ pub fn thinking_control<S: 'static>(props: ThinkingProps<'_, S>, ui: &ThinkingUi
         let selected = value == level;
         let (aria, title, label) = radio_names(value, can_disable, provider_label, reason);
         let shown = selected || expanded;
-        let mut radio = el()
+        let mut radio = col()
             .key(radio_key(key, value))
             .role("radio")
             .label(aria)
@@ -152,12 +152,12 @@ pub fn thinking_control<S: 'static>(props: ThinkingProps<'_, S>, ui: &ThinkingUi
             .radius(RADII.pill)
             .focus_inset(p)
             .child(text(label).font(t.regular).color(if selected { p.text } else { p.text3 }).nowrap());
-        // `min-h-7` with `max-h-7` when shown, `max-h-0` when hidden: CSS lets `min-height` win
-        // over `max-height`, so a hidden level keeps its 28 px row and only turns transparent.
-        // The list therefore stands 28 px per level above the 72×32 box at rest, as in the app.
-        radio = radio.min_h(28.0).max_h(28.0);
-        if !shown {
-            radio = radio.opacity(0.0);
+        // `min-h-7 max-h-7` when shown, `min-h-0 max-h-0` when collapsed (`#1128` fix): hidden
+        // levels collapse to 0 px at rest so they never sit invisibly over the transcript.
+        if shown {
+            radio = radio.min_h(28.0).max_h(28.0);
+        } else {
+            radio = radio.min_h(0.0).max_h(0.0).h(0.0).clip_x().opacity(0.0);
         }
         if selected && expanded {
             radio = radio.fill(p.popover);

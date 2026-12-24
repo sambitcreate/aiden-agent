@@ -11,6 +11,8 @@ pub const BOT_MESSAGE_TOOL_NAME: &str = "message_bot";
 pub const BOT_MESSAGE_REQUEST_PREFIX: &str = "bot:";
 /// `BOT_REPLY_REQUEST_PREFIX`.
 pub const BOT_REPLY_REQUEST_PREFIX: &str = "botreply:";
+/// `BOT_CHAT_BRIDGE_REQUEST_PREFIX`: a message an ordinary chat sent a Bot with `aiden_bots`.
+pub const BOT_CHAT_BRIDGE_REQUEST_PREFIX: &str = "chat-bridge:";
 /// `BOT_MESSAGE_STATUS_ENTRY_KIND`.
 pub const BOT_MESSAGE_STATUS_ENTRY_KIND: &str = "aiden.bot-message-status";
 
@@ -60,6 +62,12 @@ pub fn bot_reply_request_id(delivery_id: &str) -> String {
     format!("{BOT_REPLY_REQUEST_PREFIX}{delivery_id}")
 }
 
+/// The request id of one message `chat_id` sends a Bot. Its prefix is what keeps the turn from
+/// running as the owner's.
+pub fn chat_bridge_request_id(chat_id: &str, message_id: &str) -> String {
+    format!("{BOT_CHAT_BRIDGE_REQUEST_PREFIX}{chat_id}:{message_id}")
+}
+
 /// `BotMessageTurnKind`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BotMessageTurnKind {
@@ -79,7 +87,7 @@ pub enum BotMessageTurnKind {
         /// The delivery.
         delivery_id: String,
     },
-    /// A turn that cannot carry Bot messages (routine, Telegram, introduction).
+    /// A turn that cannot carry Bot messages (routine, chat bridge, introduction).
     Unattended,
 }
 
@@ -121,7 +129,7 @@ pub fn bot_message_turn_of(id: Option<&str>) -> BotMessageTurnKind {
         }
         return BotMessageTurnKind::Unattended;
     }
-    if ["routine:", "tg:", "intro:"].iter().any(|prefix| id.starts_with(prefix)) {
+    if ["routine:", "tg:", "intro:", BOT_CHAT_BRIDGE_REQUEST_PREFIX].iter().any(|prefix| id.starts_with(prefix)) {
         BotMessageTurnKind::Unattended
     } else {
         BotMessageTurnKind::Person

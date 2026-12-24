@@ -214,7 +214,7 @@ pub fn continue_in_workspace_choices(
 
 /// Looks up a workspace record JSON value from the local config store.
 pub fn workspace_record_value(s: &App, id: &str) -> Option<Value> {
-    let local = s.services.stores.local.load().ok()?;
+    let local = s.services.stores.local.load_shared().ok()?;
     local.get("workspaces")?.as_array()?.iter().find(|w| w.get("id").and_then(Value::as_str) == Some(id)).cloned()
 }
 
@@ -372,8 +372,9 @@ pub fn check_missing_workspace_folder(s: &App, chat_id: &str, workspace_id: &str
     }
     let folder = record.get("folderPath").and_then(Value::as_str)?;
     let workspace_name = record.get("name").and_then(Value::as_str).unwrap_or("Workspace").to_owned();
-    let local = s.services.stores.local.load().unwrap_or(Value::Null);
-    let workspaces = local.get("workspaces").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+    let local = s.services.stores.local.load_shared().ok();
+    let workspaces =
+        local.as_deref().and_then(|doc| doc.get("workspaces")).and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
     let worktree = missing_worktree_options(&record, workspaces, shared_git_service(s).as_ref()).map(|options| {
         let restorable = options.restorable && inside_managed_worktree_root(s, &options.worktree_path);
         MissingWorktreeOptions { restorable, ..options }

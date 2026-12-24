@@ -305,6 +305,7 @@ fn work(
     if head.send(Ok(FetchResponse { status, headers, body: Some(body) })).is_err() {
         return;
     }
+    #[allow(clippy::disallowed_methods, reason = "streams chunks to the bounded consumer")]
     let mut reader = response.into_body().into_reader();
     let mut buffer = vec![0_u8; READ_CHUNK];
     loop {

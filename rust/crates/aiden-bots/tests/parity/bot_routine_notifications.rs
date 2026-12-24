@@ -166,7 +166,6 @@ fn lists_due_rows_newest_first_at_most_100_after_since() {
         log: h.log.clone(),
         gate: Arc::new(AlwaysNowGate),
         mac: Arc::new(|_| Ok(())),
-        telegram: Arc::new(|_| Ok(())),
         now: Arc::new(|| NOW + HOUR),
         owns_peer_final: None,
         peer_publication: None,
@@ -199,7 +198,6 @@ fn never_lists_silent_skipped_or_blocked_runs() {
         log: h.log.clone(),
         gate: Arc::new(AlwaysNowGate),
         mac: Arc::new(|_| Ok(())),
-        telegram: Arc::new(|_| Ok(())),
         now: Arc::new(|| NOW),
         owns_peer_final: None,
         peer_publication: None,
@@ -471,7 +469,6 @@ fn persisted_access_issue_audience_survives_restart_and_pruning_of_the_issue_rec
         log: h.log.clone(),
         gate: Arc::new(AlwaysNowGate),
         mac: Arc::new(|_| Ok(())),
-        telegram: Arc::new(|_| Ok(())),
         now: Arc::new(|| NOW),
         owns_peer_final: None,
         peer_publication: None,
@@ -596,6 +593,9 @@ fn previews_hide_every_path_and_token_shape() {
     assert_eq!(shown("Saved to file:///Users/ana/notes.md, done"), "Saved to [path] done");
     assert_eq!(shown("(/var/log/app.log) and /Volumes/Disk/x and /tmp/y"), "([path]) and [path] and [path]");
     assert_eq!(shown("See C:\\\\Users\\ana\\x.txt"), "See [path]");
-    assert_eq!(shown("密钥AIzaSyA1234567890abcdef and ghp_abcdefghijkl1234"), "密钥[redacted] and [redacted]");
+    assert_eq!(
+        shown("密钥AIzaSyA-1234567890abcdefghijklmnopqrstu and ghp_abcdefghijkl1234"),
+        "密钥[redacted] and [redacted]"
+    );
     assert_eq!(redact_remote_text("  one\ntwo three  ", 8), "one\ntwo");
 }

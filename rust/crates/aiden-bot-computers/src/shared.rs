@@ -67,7 +67,19 @@ pub enum BotComputerBuildStep {
 pub enum BotComputerUnsupportedReason {
     Platform,
     HostOs,
+    /// A newer Aiden moved Bot computers to Linux; this version can't run those yet.
+    LinuxComputers,
+    /// No base computer, and this version may not build one: it can only build the macOS kind that
+    /// Aiden has since replaced with Linux.
+    SetUpOff,
 }
+
+/// Shown wherever this version would otherwise touch Linux Bot computers.
+pub const BOT_COMPUTER_LINUX_UNSUPPORTED: &str = "A newer version of Aiden moved Bot computers to Linux. This version can't run them yet, so it leaves them as they are.";
+
+/// Shown wherever Set up or Update base would otherwise be offered.
+pub const BOT_COMPUTER_SET_UP_OFF: &str =
+    "Bot computers are moving to Linux. This version of Aiden can't set them up yet, so it downloads nothing.";
 
 /// Setup state machine (`BotComputerSetupState`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -186,6 +198,9 @@ pub struct BotComputersStatus {
     pub free_disk_bytes: Option<u64>,
     pub computers: Vec<BotComputerStatus>,
     pub requirements: BotComputersRequirements,
+    /// This version builds no base computer, so nothing may promise that Set up can bring one back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub set_up_off: bool,
 }
 
 /// Live loopback device stream grant (`DeviceStreamGrant`).
@@ -374,6 +389,8 @@ pub fn bot_computer_setup_summary(setup: &BotComputerSetupState) -> String {
         BotComputerSetupState::Unsupported { reason } => match reason {
             BotComputerUnsupportedReason::HostOs => "Bot computers need macOS 26 or later on this Mac.".to_owned(),
             BotComputerUnsupportedReason::Platform => "Bot computers need a Mac with Apple silicon.".to_owned(),
+            BotComputerUnsupportedReason::LinuxComputers => BOT_COMPUTER_LINUX_UNSUPPORTED.to_owned(),
+            BotComputerUnsupportedReason::SetUpOff => BOT_COMPUTER_SET_UP_OFF.to_owned(),
         },
         BotComputerSetupState::NotSetUp => "Not set up.".to_owned(),
         BotComputerSetupState::Downloading { received_bytes, total_bytes } => {

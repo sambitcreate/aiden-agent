@@ -105,6 +105,12 @@ impl ContractFixture {
         if let Some(value) = &self.sections.live_voice {
             out.insert("liveVoice", value.clone());
         }
+        if let Some(fixture) = &self.sections.seamless_sync {
+            out.insert("seamlessSync", fixture.to_value());
+        }
+        if let Some(fixture) = &self.sections.app_proposals {
+            out.insert("appProposals", Value::Object(fixture.clone()));
+        }
         Ok(Value::Object(out))
     }
 }

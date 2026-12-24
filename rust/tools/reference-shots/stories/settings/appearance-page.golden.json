@@ -1,7 +1,7 @@
 {
   "comment": "Consumed by rust/features/settings/tests/golden/main.rs (appearance_page).",
   "story": "appearance-page",
-  "viewport": "760x1994",
+  "viewport": "760x2072",
   "rune": {
     "story": "appearance-page",
     "test": "rust/features/settings/tests/golden/main.rs"

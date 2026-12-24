@@ -183,6 +183,14 @@ fn a_paired_mac_starts_a_chat_that_runs_on_the_other_mac_and_follows_its_reply()
     wait_both(&mut mac_a, &mut mac_b, "the outline lists Mac B's chat again", |a, _| {
         a.all("button").iter().any(|n| n.info.label.as_deref().is_some_and(|l| l.contains(&format!(" {marker}"))))
     });
+    // The outline first repaints the row it cached before Settings, which can still read "Working"; the next
+    // re-read brings the finished turn, so wait for that state and not only for the row.
+    let unread = format!("{marker} Unread");
+    wait_both(&mut mac_a, &mut mac_b, "the re-read row shows Mac B's finished turn as unread", |a, _| {
+        a.all("button")
+            .iter()
+            .any(|n| n.info.label.as_deref().is_some_and(|l| l.contains(&format!(" {marker}")) && l.ends_with(&unread)))
+    });
     let row = mac_a
         .all("button")
         .into_iter()

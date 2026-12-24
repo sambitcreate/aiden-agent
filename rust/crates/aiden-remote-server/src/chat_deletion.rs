@@ -25,17 +25,25 @@ pub struct GatedChats {
     gate: Arc<ChatDeletionGate>,
     on_deleted: OnChatDeleted,
     guard: Option<ChatDeleteGuard>,
+    before_delete: Option<OnChatDeleted>,
 }
 
 impl GatedChats {
     /// `store` whose deletes hold `gate` and run `on_deleted` before releasing it.
     pub fn new(store: Arc<ChatStore>, gate: Arc<ChatDeletionGate>, on_deleted: OnChatDeleted) -> Self {
-        Self { store, gate, on_deleted, guard: None }
+        Self { store, gate, on_deleted, guard: None, before_delete: None }
     }
 
     /// Asks `guard` before any delete starts.
     pub fn with_guard(mut self, guard: ChatDeleteGuard) -> Self {
         self.guard = Some(guard);
+        self
+    }
+
+    /// Runs `hook` after the deletion gate closes admission and before the chat is removed
+    /// (e.g., draining per-chat post-turn settlement writes).
+    pub fn with_before_delete(mut self, hook: OnChatDeleted) -> Self {
+        self.before_delete = Some(hook);
         self
     }
 }
@@ -89,6 +97,11 @@ impl ChatBackend for GatedChats {
             guard(chat_id).map_err(|message| HostError::service(ErrorCode::OperationInProgress, message, 409))?;
         }
         let deletion = self.gate.begin(chat_id).map_err(|_| deleting())?;
+        if let Some(before_delete) = &self.before_delete {
+            std::thread::scope(|scope| {
+                drop(scope.spawn(|| before_delete(chat_id)).join());
+            });
+        }
         let removed = ChatBackend::remove(&*self.store, chat_id, revision);
         if removed.is_ok() {
             // Journal stores may drive their own runtime, so the cleanup runs off the handler's.

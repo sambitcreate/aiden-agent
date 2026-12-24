@@ -53,6 +53,7 @@ pub mod safe_text;
 pub mod structured_output;
 pub mod subagent_tool;
 pub mod supervisor;
+mod transcript_sanitize_cache;
 pub mod transcript_store;
 pub mod wire;
 pub mod worktree_hybrid;

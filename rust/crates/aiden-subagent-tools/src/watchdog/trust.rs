@@ -113,12 +113,7 @@ pub fn read_contained_watchdog_file(workspace_root: &Path, relative_path: &str) 
     };
     let contained = real_parent.join(target.file_name().unwrap_or_default());
 
-    #[cfg(target_os = "macos")]
-    const O_NOFOLLOW: i32 = 0x0100;
-    #[cfg(target_os = "linux")]
-    const O_NOFOLLOW: i32 = 0x20000;
-
-    let mut file = match OpenOptions::new().read(true).custom_flags(O_NOFOLLOW).open(&contained) {
+    let mut file = match OpenOptions::new().read(true).custom_flags(aiden_fs::O_NOFOLLOW).open(&contained) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return ReadContainedWatchdogFileResult::Missing,
         Err(e) if e.raw_os_error() == Some(62) || e.raw_os_error() == Some(40) => {

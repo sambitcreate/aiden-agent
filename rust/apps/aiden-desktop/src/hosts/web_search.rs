@@ -80,7 +80,7 @@ pub fn web_search_credentials(app: &App) -> WebSearchCredentialAccess {
     web_search_credentials_for(Arc::clone(&app.services.provider_services.key_store), Arc::clone(&app.env.clock))
 }
 
-fn shared_tracker(app: &App) -> Arc<KeyPoolTracker> {
+pub(crate) fn shared_tracker(app: &App) -> Arc<KeyPoolTracker> {
     let clock = Arc::clone(&app.env.clock);
     KeyPoolTracker::shared(|| Arc::new(move || clock.now_ms()))
 }
@@ -115,12 +115,12 @@ const UNSUPPORTED_WEB_SEARCH_DOCUMENT: &str =
 
 /// `getWebSearchSettings`: a present but unsupported/future document reads closed (the raw value
 /// stays durable for a newer build).
-fn resolve_settings(app: &App) -> Result<WebSearchSettings, String> {
+pub(crate) fn resolve_settings(app: &App) -> Result<WebSearchSettings, String> {
     resolve_settings_inner(app, false)
 }
 
 /// The current settings for a mutation; an unsupported document is refused, never replaced.
-fn resolve_settings_for_write(app: &App) -> Result<WebSearchSettings, String> {
+pub(crate) fn resolve_settings_for_write(app: &App) -> Result<WebSearchSettings, String> {
     resolve_settings_inner(app, true)
 }
 
@@ -174,7 +174,7 @@ fn write_settings_field(app: &mut App, field: &str, value: Value) -> Result<(), 
     Ok(())
 }
 
-fn persist_web_search(app: &mut App, next: &WebSearchSettings) -> Result<WebSearchSnapshot, String> {
+pub(crate) fn persist_web_search(app: &mut App, next: &WebSearchSettings) -> Result<WebSearchSnapshot, String> {
     let normalized = normalize_web_search_settings(&next.to_value())?;
     write_settings_field(app, "webSearch", normalized.to_value())?;
     web_search_snapshot(app)
@@ -186,7 +186,7 @@ fn rollout(app: &App) -> WebSearchRolloutPolicy {
 }
 
 /// `assertWebSearchRolloutMutationAllowed(mutation, providerId, webSearchRollout)`.
-fn fence(app: &App, mutation: WebSearchRolloutMutation, provider_id: Option<&str>) -> Result<(), String> {
+pub(crate) fn fence(app: &App, mutation: WebSearchRolloutMutation, provider_id: Option<&str>) -> Result<(), String> {
     assert_web_search_rollout_mutation_allowed(mutation, provider_id, rollout(app))
 }
 

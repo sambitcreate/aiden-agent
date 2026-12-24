@@ -389,16 +389,7 @@ fn e2e_recording_a_shortcut_releases_the_quick_chat_global_shortcut_until_it_end
     let claimed = |app: &AppHarness| app.state().menu.shortcut_status().get(&CommandId::QuickChatToggle).copied();
     assert_eq!(claimed(&app), Some(true));
 
-    if app.role("navigation", "Settings").is_none() {
-        app.click_button("Settings");
-        app.h.settle();
-    }
-    if app.button("Keyboard shortcuts").is_some_and(|node| !app.hittable(&node)) {
-        app.h.wheel(aiden_feature_settings::shell::SIDEBAR_SCROLL_KEY, -400.0);
-        app.pump();
-        app.h.settle();
-    }
-    app.click_button("Keyboard shortcuts");
+    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::Shortcut);
     app.pump();
     let record = aiden_feature_settings::shortcuts::record_key(CommandId::QuickChatToggle);
     let key = record.clone();

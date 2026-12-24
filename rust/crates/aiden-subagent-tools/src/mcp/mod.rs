@@ -2,6 +2,7 @@
 
 pub mod bounded_fetch;
 pub mod client_core;
+mod concurrent;
 pub mod credential_core;
 pub mod inventory_core;
 pub mod mutation;

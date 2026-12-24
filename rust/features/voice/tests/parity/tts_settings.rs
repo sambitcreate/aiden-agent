@@ -64,7 +64,9 @@ fn the_preview_button_drives_the_player_controller_and_flips_to_stop_while_activ
 fn preview_is_unavailable_until_read_aloud_is_enabled_and_connected_but_stop_always_works() {
     let mut disabled = default_host();
     disabled.state.snapshot.as_mut().unwrap().settings.enabled = false;
-    let h_dis = mount(disabled);
+    let mut h_dis = mount(disabled);
+    // When Read aloud is off, preview sits inside the Voice and model options fold (#1136).
+    click_key(&mut h_dis, "tts-disabled-options-fold");
     assert!(is_disabled(&h_dis, "tts-preview-button"));
 
     let mut disconnected = default_host();
@@ -78,6 +80,7 @@ fn preview_is_unavailable_until_read_aloud_is_enabled_and_connected_but_stop_alw
     active_saving.state.saving = true;
     active_saving.state.preview_active = true;
     let h_act = mount(active_saving);
+    // Active preview keeps the options fold open so Stop preview stays immediately reachable.
     assert!(!is_disabled(&h_act, "tts-preview-button"));
     assert!(has_text(&h_act, "Stop preview"));
 }
@@ -110,6 +113,7 @@ fn settings_render_shared_accessible_controls_not_native_selects_or_page_heading
     let mut dedicated = default_host();
     dedicated.state.snapshot.as_mut().unwrap().settings.credential_source = TtsCredentialSource::Dedicated;
     let mut h = mount(dedicated);
+    click_key(&mut h, "tts-delivery-code-fold");
     for label in ["Speech model", "Google API key source", "Read aloud voice", "Delivery style"] {
         assert!(
             h.elements().iter().any(|e| e.role == "combobox" && e.label.as_deref() == Some(label)),
@@ -188,6 +192,7 @@ fn clearing_generated_audio_stops_preview_first_and_reports_failure() {
 #[test]
 fn each_setup_and_reading_switch_is_named_by_its_row_and_saves_its_own_setting() {
     let mut h = mount(default_host());
+    click_key(&mut h, "tts-delivery-code-fold");
     click_key(&mut h, "tts-enabled-switch");
     click_key(&mut h, "tts-inline-code-switch");
     click_key(&mut h, "tts-fenced-code-switch");
@@ -222,6 +227,7 @@ fn each_select_lists_its_options_and_saves_the_chosen_one() {
     host.state.voices = aiden_tts::tts_starter_prebuilt_voices();
     let voice = host.state.voices[1].provider_voice_id.clone();
     let mut h = mount(host);
+    click_key(&mut h, "tts-delivery-code-fold");
     assert!(!has_text(&h, "Calm"));
     for (trigger, option) in [
         ("tts-voice-select", voice.as_str()),

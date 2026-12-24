@@ -6,10 +6,13 @@ use aiden_icons::lucide;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::pal::Pal;
 use aiden_ui::typo::Type;
-use rune::{Cx, El, Icon, Tx, text};
+use rune::{Cx, El, Icon, Tx, col, text};
 
 use crate::Look;
 use crate::shared_cards::{NoticeCard, NoticeTone, notice_card};
+
+/// `BOT_DISMISSED_UNKNOWN_COST_HINT`: shown in chat when an unknown-cost issue's interrupted turn was dismissed.
+pub const BOT_DISMISSED_UNKNOWN_COST_HINT: &str = "The interrupted run was dismissed before its provider charge could be confirmed. Send a new message when you’re ready to review and confirm it.";
 
 /// `BOT_ISSUE_ENTRY_KIND`.
 pub const BOT_ISSUE_ENTRY_KIND: &str = "aiden.bot-issue";
@@ -157,6 +160,18 @@ pub trait BotIssueCardHost {
     fn set_issue_busy(&mut self, busy: Option<String>);
     /// Carries out one offered action. An error leaves the card answerable.
     fn issue_act(&mut self, action: &BotIssueAction) -> Result<(), String>;
+    /// True when shown inside the Bot's own chat, where "Open chat" would be a no-op.
+    fn issue_in_chat(&self) -> bool {
+        false
+    }
+    /// Whether an interrupted run can be resumed directly from this in-chat card.
+    fn issue_can_resume_run(&self) -> bool {
+        false
+    }
+    /// Offered in place of "Open chat" for an interrupted run's review card inside chat.
+    fn issue_resume_run(&mut self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 fn act<H: BotIssueCardHost + 'static>(h: &mut H, action: BotIssueAction) {
@@ -170,17 +185,40 @@ fn act<H: BotIssueCardHost + 'static>(h: &mut H, action: BotIssueAction) {
     h.set_issue_busy(None);
 }
 
+fn resume_run<H: BotIssueCardHost + 'static>(h: &mut H) {
+    if h.issue_busy().is_some() || !h.issue_can_resume_run() {
+        return;
+    }
+    h.set_issue_busy(Some("resume_run".to_owned()));
+    let _ignored = h.issue_resume_run();
+    h.set_issue_busy(None);
+}
+
 /// The `BotIssueCard` view: the shared notice card with its kind icon and actions.
 pub fn bot_issue_card_with<H: BotIssueCardHost + 'static>(h: &H, p: &Pal, t: &Type) -> El {
     let issue = h.issue();
     let busy = h.issue_busy();
+    let in_chat = h.issue_in_chat();
+    let can_resume = h.issue_can_resume_run();
+    let has_open_chat = issue.actions.iter().any(|action| matches!(action, BotIssueAction::OpenChat));
+    let visible_actions: Vec<&BotIssueAction> = if in_chat {
+        issue.actions.iter().filter(|action| !matches!(action, BotIssueAction::OpenChat)).collect()
+    } else {
+        issue.actions.iter().collect()
+    };
+    let is_execution_cost = issue.dedupe_key.starts_with("execution-cost:");
+    let is_execution_issue = is_execution_cost || issue.dedupe_key.starts_with("execution:");
+    let show_resume = in_chat && has_open_chat && is_execution_issue && can_resume;
+    let show_dismissed_cost_hint = in_chat && has_open_chat && is_execution_cost && !can_resume;
+
     let (glyph, tone) = kind_look(issue.kind);
     let mut actions = Vec::new();
-    for (index, action) in issue.actions.iter().enumerate() {
+    for (index, action) in visible_actions.iter().enumerate() {
         let key = bot_issue_action_key(action);
         let label = if busy == Some(key.as_str()) { "Working…".to_owned() } else { bot_issue_action_label(action) };
-        let variant = if index + 1 == issue.actions.len() { Variant::Accent } else { Variant::Transparent };
-        let item = action.clone();
+        let variant =
+            if !show_resume && index + 1 == visible_actions.len() { Variant::Accent } else { Variant::Transparent };
+        let item = (*action).clone();
         actions.push(
             Button::<H>::new(format!("bot-issue-action-{key}"), label)
                 .variant(variant)
@@ -190,9 +228,29 @@ pub fn bot_issue_card_with<H: BotIssueCardHost + 'static>(h: &H, p: &Pal, t: &Ty
                 .build(p, t),
         );
     }
+    if show_resume {
+        let label = if busy == Some("resume_run") { "Working…".to_owned() } else { "Resume".to_owned() };
+        actions.push(
+            Button::<H>::new("bot-issue-action-resume_run", label)
+                .variant(Variant::Accent)
+                .size(Size::Small)
+                .disabled(busy.is_some())
+                .on_press(|s: &mut H, _tx: &mut Tx| resume_run(s))
+                .build(p, t),
+        );
+    }
     let mut card = NoticeCard::new("bot-issue-card", issue.title.clone(), issue.title.clone()).icon(glyph, tone);
-    if !issue.body.is_empty() {
+    if !issue.body.is_empty() && show_dismissed_cost_hint {
+        card.body = Some(
+            col()
+                .gap(4.0)
+                .child(text(issue.body.clone()).font(t.small).color(p.text2).wrap())
+                .child(text(BOT_DISMISSED_UNKNOWN_COST_HINT).font(t.small).color(p.text3).wrap()),
+        );
+    } else if !issue.body.is_empty() {
         card.body = Some(text(issue.body.clone()).font(t.small).color(p.text2).wrap());
+    } else if show_dismissed_cost_hint {
+        card.body = Some(text(BOT_DISMISSED_UNKNOWN_COST_HINT).font(t.small).color(p.text3).wrap());
     }
     card.actions = actions;
     notice_card(card, p, t)

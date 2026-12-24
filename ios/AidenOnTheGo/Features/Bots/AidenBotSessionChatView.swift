@@ -49,14 +49,16 @@ final class AidenBotSessionScreenParts: AidenTranscriptPlace {
         feedsOpened += 1
         let opened = feedsOpened
         let feed = Task { @MainActor [weak self] in
-            async let firstLoad: Void = model.load()
+            // Hydrate local disk cache, draft, and outbox first, then let the
+            // SSE stream's opening snapshot reconcile state once (avoiding a
+            // duplicate concurrent `GET /bots/{id}/session` full snapshot).
+            await model.hydrateLocalState()
             await model.listen()
-            // Leaving stops the sending at once; the read still finishing doesn't hold it up.
+            // Leaving stops the sending at once.
             model.release()
             // The listener also returns by itself once its machine's pairing
             // is gone: a released model is no longer a running conversation.
             self?.ended(opened)
-            _ = await firstLoad
         }
         self.feed = feed
         return feed
@@ -91,6 +93,7 @@ struct AidenBotSessionChatView: View {
     @State private var isChatVisible = false
     @Environment(\.aidenPalette) private var palette
     @Environment(\.scenePhase) private var scenePhase
+    @State private var sceneRefreshGate = AidenSceneRefreshGate(refreshOnFirstActivation: false)
     @State private var model: AidenBotSessionModel?
     @State private var summary: AidenBotSummary?
     /// The Bot's own stored wording; revision 61 phones read Show tool activity instead.
@@ -403,6 +406,14 @@ struct AidenBotSessionChatView: View {
         .onChange(of: resumeVisitIsActive) { _, active in
             // The feed remains alive for background hand-offs (G24).
             model?.setResumeForegroundVisit(active: active)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if sceneRefreshGate.transition(to: phase) == .refresh {
+                // Wake any iOS-suspended SSE socket or backoff sleep immediately
+                // on foreground return with a short grace window before showing
+                // the reconnecting banner.
+                model?.wakeForForeground()
+            }
         }
     }
 

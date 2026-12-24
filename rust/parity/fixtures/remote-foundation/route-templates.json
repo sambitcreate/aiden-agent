@@ -1,7 +1,7 @@
 {
   "generated": {
     "by": "rust/tools/ts-fixtures/remote-foundation/routes.mjs",
-    "tsCommit": "bdb4b26c6",
+    "tsCommit": "29ecc21cd",
     "node": "v22.23.4",
     "note": "Generated; do not edit. Regenerate with `cargo xtask parity fixtures remote-foundation`."
   },
@@ -38,6 +38,15 @@
     ],
     "deviceCapabilities": [
       "/device/capabilities"
+    ],
+    "devicePush": [
+      "/device/push"
+    ],
+    "devicePushTest": [
+      "/device/push/test"
+    ],
+    "devicePushLiveActivity": [
+      "/device/push/live-activities/:runId"
     ],
     "bots": [
       "/bots",
@@ -237,6 +246,9 @@
     "appControls": [
       "/chats/:chatId/controls/:panelId"
     ],
+    "appProposals": [
+      "/chats/:chatId/proposals/:proposalId"
+    ],
     "providers": [
       "/providers"
     ],
@@ -386,6 +398,9 @@
     "hostEvents": [
       "/host/events"
     ],
+    "inboxEvents": [
+      "/inbox/events"
+    ],
     "chatMessages": [
       "/chats/:id/messages"
     ],
@@ -394,6 +409,9 @@
     ],
     "chatCurrentRunEvents": [
       "/chats/:id/runs/current/events"
+    ],
+    "chatCurrentRunPrompt": [
+      "/chats/:id/runs/current/prompt"
     ],
     "runCancel": [
       "/runs/:runId/cancel"

@@ -20,6 +20,19 @@ fn launch(permission: &str, platform: Platform) -> AppHarness {
     );
     app.resize((1280.0, 800.0));
     app.finish_lm_studio_onboarding();
+    if permission != "full" {
+        // `#1047` (`origin/main` `renderer/components/onboarding-flow.tsx:2022-2034`) writes
+        // `approvalMode: "auto"` onto an uncustomized starter workspace at finish; reset to
+        // follow Settings so these tests exercise the uncustomized ("Use Settings") state.
+        app.h.update(|s, _| {
+            aiden_feature_composer::ComposerHost::change_workspace_approvals(
+                s,
+                aiden_feature_composer::ComposerApprovalsPatch { approval_mode: Some(None), permission: None },
+            )
+            .expect("follow global mode");
+        });
+        app.pump();
+    }
     app.fill(COMPOSER_INPUT_KEY, "Approvals check");
     app.click_button("Send message");
     app.wait_until("chat title menu", |a| a.h.by_key(TITLE_KEY).is_some() && a.state().top.persisted);
@@ -38,19 +51,6 @@ fn open_workspace_settings(app: &mut AppHarness) {
 fn close_workspace_settings(app: &mut AppHarness) {
     app.h.click(WS_SETTINGS_DONE_KEY);
     app.wait_until("Workspace settings closed", |a| a.h.by_key(WS_SETTINGS_DIALOG_KEY).is_none());
-}
-
-/// The text under the element keyed `key` (its own and its descendants').
-fn text_within(app: &AppHarness, key: &str) -> String {
-    let Some(node) = app.h.by_key(key) else { return String::new() };
-    let prefix = node.info.path;
-    app.h
-        .elements()
-        .into_iter()
-        .filter(|e| e.path.starts_with(&prefix))
-        .filter_map(|e| e.text)
-        .collect::<Vec<_>>()
-        .join("")
 }
 
 /// The first seeded workspace record.
@@ -79,31 +79,26 @@ fn a_workspace_follows_the_global_mode_until_customized() {
         app.has_text_containing("Follows Settings → Approvals. Runs commands on your Mac, changes files"),
         "the field follows the global Never ask mode"
     );
-    assert_eq!(
-        text_within(&app, "workspace-approvals-mode"),
-        "Use Settings (Never ask)",
-        "the combobox names the global choice until customized"
+    assert!(
+        app.has_state("radio", "Use Settings (Never ask)", "checked"),
+        "the radio group selects the global choice until customized"
     );
 
-    // Choosing Ask stores it on this workspace only.
-    app.h.click("workspace-approvals-mode");
-    app.pump();
-    app.click_role("option", "Ask");
+    // Choosing Ask stores it on this workspace only (`#1134` RadioChoiceCard).
+    app.click_role("radio", "Ask");
     app.pump();
     let record = workspace_record(&app);
     assert_eq!(record.get("approvalMode").and_then(Value::as_str), Some("ask"), "{record:?}");
-    assert_eq!(text_within(&app, "workspace-approvals-mode"), "Ask", "the choice now reads as customized");
+    assert!(app.has_state("radio", "Ask", "checked"), "the choice now reads as customized");
 
     // Back to "Use Settings": the key is deleted (`applyWorkspaceApprovalChange`), never `null`.
-    app.h.click("workspace-approvals-mode");
-    app.pump();
-    app.click_role("option", "Use Settings (Never ask)");
+    app.click_role("radio", "Use Settings (Never ask)");
     app.pump();
     let record = workspace_record(&app);
     let object = record.as_object().expect("workspace record");
     assert!(!object.contains_key("approvalMode"), "following Settings deletes the key: {record:?}");
     assert!(!object.contains_key("macGrants"), "no grants, no key: {record:?}");
-    assert_eq!(text_within(&app, "workspace-approvals-mode"), "Use Settings (Never ask)");
+    assert!(app.has_state("radio", "Use Settings (Never ask)", "checked"));
     close_workspace_settings(&mut app);
 }
 
@@ -147,7 +142,7 @@ fn a_full_workspace_reads_as_never_ask_with_commands_and_file_changes_allowed_ea
     let mut app = launch("full", Platform::MacOs);
     set_global_mode(&mut app, Some("ask"));
 
-    assert_eq!(text_within(&app, "workspace-approvals-mode"), "Never ask", "a legacy Full workspace reads Never ask");
+    assert!(app.has_state("radio", "Never ask", "checked"), "a legacy Full workspace reads Never ask");
     assert!(app.has_text("Run commands"), "the shell grant is listed");
     assert!(app.has_text("Change files"), "the files grant is listed");
     assert!(app.role("button", "Remove: Change files").is_some());

@@ -240,6 +240,8 @@ pub enum PaletteAction {
 pub struct PaletteItem {
     pub id: String,
     pub label: String,
+    /// Workspace display label shown next to cross-workspace chat rows (`"Chats"` for hidden No workspace).
+    pub workspace_name: Option<String>,
     pub secondary: Option<String>,
     pub icon_tag: Option<String>,
     pub disabled: bool,
@@ -273,6 +275,7 @@ impl PaletteItem {
         Self {
             id: id.into(),
             label: label.into(),
+            workspace_name: None,
             secondary: None,
             icon_tag: None,
             disabled: false,
@@ -661,30 +664,88 @@ fn items_for_inner(
                 }
                 _ => {}
             }
+            let mut chat_status_message = None;
             if s.sidebar.load != aiden_shell::host::LoadState::Loading {
-                let mut saved: Vec<_> = s.sidebar.chats.iter().filter(|c| !c.draft).collect();
-                saved.sort_by(|a, b| b.last_activity_at.total_cmp(&a.last_activity_at));
-                // Chats match on their titles only: a date in the keywords would let "11" match
-                // every chat from November.
-                let rows: Vec<Candidate> = saved
-                    .into_iter()
+                let search_workspaces: Vec<aiden_chats::search::ChatSearchWorkspace> = s
+                    .workspaces
+                    .iter()
+                    .map(|w| aiden_chats::search::ChatSearchWorkspace {
+                        id: w.id.clone(),
+                        name: w.name.clone(),
+                        no_workspace: w.no_workspace,
+                    })
+                    .collect();
+                let workspace_names = aiden_chats::search::workspace_search_names(&search_workspaces);
+                let live_workspace_ids: HashSet<&str> = s.workspaces.iter().map(|w| w.id.as_str()).collect();
+                let active_ws = crate::workspaces::effective_composer_workspace_id(s);
+
+                // Cross-workspace search over ordinary saved chats in existing workspaces:
+                // matches title, workspace display name, exact or 4+ char ID prefix, and pasted
+                // `aiden://chat/<id>` links without making dates searchable.
+                let candidates: Vec<(PaletteItem, String, String, f64)> = s
+                    .sidebar
+                    .chats
+                    .iter()
+                    .filter(|c| {
+                        !c.draft
+                            && c.workspace_id != "assistant"
+                            && live_workspace_ids.contains(c.workspace_id.as_str())
+                    })
                     .map(|chat| {
                         let ts = format_timestamp(chat.last_activity_at);
                         let open = s.open_chat_id() == Some(chat.id.as_str());
                         let mut item = PaletteItem::chat(format!("chat:{}", chat.id), chat, open);
+                        item.workspace_name =
+                            workspace_names.get(&chat.workspace_id).filter(|n| !n.is_empty()).cloned();
                         item.secondary = (!ts.is_empty()).then_some(ts);
-                        Candidate::new(item, &[])
+                        (item, chat.id.clone(), chat.workspace_id.clone(), chat.last_activity_at)
                     })
                     .collect();
-                let matched = rank(rows, query, ranges);
+                let ranked = aiden_chats::search::rank_chat_search_results(
+                    &candidates,
+                    query,
+                    active_ws.as_deref(),
+                    |(item, chat_id, ws_id, updated_at)| aiden_chats::search::ChatSearchKey {
+                        id: chat_id,
+                        title: &item.label,
+                        workspace_id: ws_id,
+                        workspace_name: item.workspace_name.as_deref().unwrap_or(""),
+                        updated_at: *updated_at,
+                    },
+                );
+                let matched: Vec<PaletteItem> = ranked
+                    .into_iter()
+                    .map(|hit| {
+                        if !hit.ranges.is_empty() {
+                            ranges.insert(hit.item.0.id.clone(), hit.ranges);
+                        }
+                        hit.item.0
+                    })
+                    .collect();
+                if s.sidebar.load == aiden_shell::host::LoadState::Ready
+                    && matched.is_empty()
+                    && aiden_shared::deep_link::parse_chat_deep_link(query.trim()).is_some()
+                {
+                    chat_status_message = Some(
+                        "No saved chat matches that link. Check that the link points to a chat on this computer."
+                            .to_owned(),
+                    );
+                }
                 // Chats that match only in a message come after every title, shown once each.
                 let titled: HashSet<&str> = matched.iter().filter_map(|item| item.id.strip_prefix("chat:")).collect();
                 let messages: Vec<PaletteItem> = snippets::rows(state, &titled)
                     .into_iter()
                     .filter_map(|(chat_id, snippet)| {
-                        let chat = s.sidebar.chats.iter().find(|c| c.id == chat_id && !c.draft)?;
+                        let chat = s.sidebar.chats.iter().find(|c| {
+                            c.id == chat_id
+                                && !c.draft
+                                && c.workspace_id != "assistant"
+                                && live_workspace_ids.contains(c.workspace_id.as_str())
+                        })?;
                         let open = s.open_chat_id() == Some(chat_id);
                         let mut item = PaletteItem::chat(format!("chat-message:{chat_id}"), chat, open);
+                        item.workspace_name =
+                            workspace_names.get(&chat.workspace_id).filter(|n| !n.is_empty()).cloned();
                         item.glyph = Some(&lucide::MESSAGE_SQUARE);
                         item.detail = Some(snippet);
                         Some(item)
@@ -709,7 +770,7 @@ fn items_for_inner(
                 }
                 items.extend(messages);
             }
-            (items, None)
+            (items, chat_status_message)
         }
         PaletteMode::Models => {
             if !s.providers.loaded && s.providers.load_error.is_none() {

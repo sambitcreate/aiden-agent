@@ -36,6 +36,9 @@ mod context_lifecycle_surface_matrix;
 mod context_pressure_tools;
 mod fake_timers;
 mod generation_context;
+mod context {
+    mod reduction;
+}
 mod generation_emergency_outcome;
 mod generation_initialization_terminal;
 mod generation_messages_provenance;
@@ -52,6 +55,7 @@ mod vcc;
 mod web_fetch_codemode;
 
 mod app_controls_core;
+mod app_tools;
 mod attachment_contract;
 mod attachments;
 mod automation_runtime_contract;

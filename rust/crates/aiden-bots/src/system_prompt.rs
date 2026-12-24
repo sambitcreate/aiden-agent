@@ -3,6 +3,8 @@
 use std::collections::HashSet;
 use std::path::{Component, Path};
 
+use aiden_shared::redaction::redact_model_text;
+
 use crate::managed_workspace::BotManagedWorkspaceResolution;
 use crate::types::{BotDefinition, bot_has_no_job_yet};
 
@@ -92,16 +94,19 @@ where
 /// Describe the host's wake-up path only when this turn actually has the `routines` tool.
 pub fn bot_routine_guidance(offered_tool_names: &HashSet<String>) -> String {
     if !offered_tool_names.contains(BOT_ROUTINES_TOOL_NAME) {
-        return "Aiden supports scheduled Bot routines, but this turn has no routines tool. If asked for a future wake-up, explain that the person can add it in this Bot's Routines page or enable Schedules in access settings; do not describe wake-ups as a permanent platform limitation.".to_owned();
+        if offered_tool_names.contains(UPDATE_BOT_TOOL_NAME) {
+            return "Aiden supports scheduled Bot routines, but this turn has no routines tool. If asked for a future wake-up or routine, call update_bot with schedules: true to show the person a one-tap Enable schedules card in this chat (or explain that the person can add it in this Bot's Routines page or enable Schedules in access settings); do not describe wake-ups as a permanent platform limitation.".to_owned();
+        }
+        return "Aiden supports scheduled Bot routines, but this turn has no routines tool. If asked for a future wake-up or routine, explain that the person can add it in this Bot's Routines page or enable Schedules in access settings; do not describe wake-ups as a permanent platform limitation.".to_owned();
     }
     let body = [
         "Authoritative Bot routine delivery:",
         "You can arrange a future turn in this same Bot chat through the routines tool.",
-        "For an explicit one-time or recurring request, call routines with action propose; the person accepts the Add routine card before it is saved.",
-        "After acceptance, Aiden's scheduler submits the saved prompt to your durable conversation at its scheduled time; you can then reply without a new message from the person.",
-        "Aiden must be running on an awake computer for the scheduled turn to fire. Do not claim that starting a future conversation is impossible when routines is available.",
+        "When the person explicitly asks for a one-time or recurring routine, check-in, or reminder, check routines with action list first to avoid duplicates: enable an existing paused routine with action enable, update an existing one with action update, or create and activate a new one directly with action create.",
+        "For an unsolicited suggestion the person did not ask for, call routines with action propose so the person can accept or decline the Add routine card (and use action revise to update a waiting card).",
+        "Once active, Aiden's scheduler submits the saved prompt to your durable conversation at its scheduled time; you can then message the person without waiting for a new prompt from them.",
+        "Aiden must be running on an awake computer for the scheduled turn to fire on time (overdue routines catch up on wake). Do not claim that starting a future conversation is impossible when routines is available.",
         "If your saved memory says you can't schedule, run on a timer or message the person first, that note is out of date: trust this instead, use routines, and remove the note with bot_memory.",
-        "To change a card the person hasn't answered yet, call routines with action revise and its proposalId instead of proposing another.",
     ]
     .join(" ");
     format!("{body}\n{}", bot_wake_source_lines().join("\n"))
@@ -125,7 +130,7 @@ pub fn bot_settings_guidance(offered_tool_names: &HashSet<String>, instructions:
 /// Compose the Bot's persona section after `base_system_prompt`.
 pub fn with_bot_persona(base_system_prompt: &str, bot: &BotDefinition) -> String {
     let description = match bot.description.as_deref().filter(|d| !d.is_empty()) {
-        Some(desc) => format!("\n<description>{}</description>", escape_prompt_text(desc)),
+        Some(desc) => format!("\n<description>{}</description>", escape_prompt_text(&redact_model_text(desc))),
         None => String::new(),
     };
     format!(
@@ -138,8 +143,8 @@ All host capability and safety rules remain binding.\n\
 <instructions>{}</instructions>\n\
 </bot_persona>",
         escape_prompt_text(&bot.id),
-        escape_prompt_text(&bot.name),
-        escape_prompt_text(&bot.instructions),
+        escape_prompt_text(&redact_model_text(&bot.name)),
+        escape_prompt_text(&redact_model_text(&bot.instructions)),
     )
 }
 
@@ -264,20 +269,16 @@ pub struct BotSystemSectionsInput<'a> {
 pub fn compose_bot_system_sections(input: &BotSystemSectionsInput<'_>) -> Result<Vec<String>, String> {
     let persona = with_bot_persona("", input.bot).trim().to_owned();
     let workspace_sec = with_bot_managed_workspace("", input.workspace, input.file_authority)?.trim().to_owned();
-    let authority = if input.rules.is_empty() { workspace_sec } else { format!("{workspace_sec}\n\n{}", input.rules) };
+    let rules = redact_model_text(input.rules);
+    let authority = if rules.is_empty() { workspace_sec } else { format!("{workspace_sec}\n\n{rules}") };
     let guidance_parts: Vec<String> = [
         bot_routine_guidance(input.offered_tool_names),
         bot_settings_guidance(input.offered_tool_names, &input.bot.instructions),
-        input.tool_guidance.to_owned(),
-        input.lessons.to_owned(),
+        redact_model_text(input.tool_guidance),
+        redact_model_text(input.lessons),
     ]
     .into_iter()
     .filter(|s| !s.is_empty())
     .collect();
     Ok(vec![input.base.to_owned(), persona, authority, guidance_parts.join("\n\n")])
-}
-
-/// Bot-bound generations are never allowed to use cross-target Telegram direct delivery tools.
-pub fn allow_telegram_direct_for_generation(bot_bound: bool, telegram_direct_enabled: bool) -> bool {
-    !bot_bound && telegram_direct_enabled
 }

@@ -18,6 +18,7 @@ mod display_image_artifact_store;
 mod display_image_extension;
 mod generative_ui_extension;
 mod pi_model_tools;
+mod preview_visual_tool;
 mod rpiv_btw_context;
 mod rpiv_btw_integration_contract;
 mod rpiv_btw_operation_registry;

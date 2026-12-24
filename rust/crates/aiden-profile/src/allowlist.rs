@@ -29,6 +29,8 @@ pub enum ProfileFile {
     ChatImageSweepMarker,
     /// `chat-read-markers.json`.
     ChatReadMarkers,
+    /// `media-limits.json`: image limits learned per model route.
+    MediaLimits,
     /// `chat-triage.json` (archive, snooze and wake; triage writes are v0.2).
     ChatTriage,
     /// `interrupted-waits.json` (approvals and questions a reply was waiting on, offered again
@@ -77,6 +79,7 @@ pub enum ProfileFile {
     RustRuns,
     /// `logs/<name>.log` and its rotations `<name>.log.<n>` (diagnostics journal, v0.2).
     DiagnosticLog,
+    /// `tool-output-spills-v2.json`, its `tool-output-spills-blobs/` texts and the older
     /// `tool-output-spills.json` (retained oversized tool output, v0.2).
     ToolOutputSpills,
     /// `background-jobs/running.json` (follow-through process ledger, v0.2).
@@ -96,6 +99,9 @@ pub enum ProfileFile {
     /// `mcp-oauth.json` (encrypted MCP OAuth sessions, v0.2; `main/services/mcp-oauth-store.ts`).
     /// Only the desktop app signs in to connectors.
     McpOAuthSessions,
+    /// `mcp-tool-catalog-cache.json` (each connector's last complete tool listing for 30 days, no
+    /// secrets, 0600; main #1155). Only the desktop app keeps one.
+    McpToolCatalogCache,
     /// `web-search-existing-auth-bindings.json` (the Web Search existing-provider-auth binding,
     /// v0.2; `main/services/web-search-auth-reuse-main.ts`). Owner-only, holds no secret; only the
     /// desktop app's Settings → Web Search consents or revokes.
@@ -114,11 +120,12 @@ pub enum ProfileFile {
     /// temporary) and `analytics-run.marker`: the sanitized pending crash record and the
     /// clean-exit run marker (v0.3, `main/services/analytics/analytics-crash.ts`). Desktop only.
     AnalyticsCrashState,
-    /// `schedules.json` (scheduled tasks; `main/services/schedule-store.ts` `DataStore`, v0.3,
-    /// plan 4.7). NOTE R-sched-C: only the desktop app edits and runs schedules.
+    /// `schedules.json` and the copies beside it (`.last-good`, `.v<N>`, `.invalid-…`; scheduled
+    /// tasks; `main/services/schedule-store.ts`, v0.3, plan 4.7). NOTE R-sched-C: only the desktop app edits and runs schedules.
     ScheduledTasks,
-    /// `schedule-runs.json` (scheduled run history; `main/services/schedule-store.ts`, v0.3,
-    /// plan 4.7). Desktop only.
+    /// `schedule-runs-v1.sqlite` with its `-wal`/`-shm` files, the `schedule-runs.json` it is
+    /// imported from, and the copies kept of either (scheduled run history;
+    /// `main/services/schedule-run-ledger.ts`, v0.3, plan 4.7). Desktop only.
     ScheduledRuns,
     /// `aiden-mcp-chat-provenance.json` (which app using Aiden started a chat;
     /// `main/services/aiden-remote-service-main.ts` `MCP_PROVENANCE_FILE`, v0.3, plan 4.7).
@@ -155,9 +162,25 @@ pub enum ProfileFile {
     /// worktrees, deleted-worktree snapshots and the first-message worktree ledger;
     /// `main/services/storage-profile-inventory.ts` layout, v0.3). Desktop only.
     ManagedWorktrees,
-    /// `generative-ui-artifacts.json` (staged inline-visual artifacts;
+    /// `generative-ui-artifacts-v2.json`, `generative-ui-artifacts-blobs/`, the older
+    /// `generative-ui-artifacts.json` and `generative-ui-artifact-heights.json` (inline visuals;
     /// `main/services/generative-ui-artifact-store.ts`, v0.3). Desktop only.
     GenerativeUiArtifacts,
+    /// `mcp-apps/<sha256(chatId)>.json` (MCP Apps per-chat durable store;
+    /// `main/services/mcp-apps-store.ts`). Desktop only.
+    McpApps,
+    /// `display-image-artifacts-v2.json`, `display-image-artifacts-blobs/` and the older
+    /// `display-image-artifacts.json` (images a tool showed, kept until their reply is saved;
+    /// `main/services/display-image-artifact-store.ts`). Desktop only.
+    DisplayImageArtifacts,
+    /// `pi-runtime-effects-v1.sqlite` with its `-wal`/`-shm` files, its import staging file and the
+    /// `pi-runtime-effects.json` it is imported from (which tool calls started and finished, so an
+    /// interrupted one is reported and never repeated; `main/services/pi-runtime-effect-store.ts`).
+    ToolEffectJournal,
+    /// `pi-verification-receipts.json`, `pi-verification-evidence{,-v2}.json`,
+    /// `pi-verification-evidence-blobs/` and `workflow-evidence.json` (what checks a chat ran and
+    /// what they returned; `main/services/pi-verification-store.ts`, `workflow-evidence-store.ts`).
+    VerificationEvidence,
     /// `paired-hosts.json` (paired-computer registry, encrypted; `peer-host-service-main.ts`; v0.4),
     /// and the plaintext `peer-hosts.json` an earlier Rust build wrote, which is imported and deleted.
     /// Desktop only.
@@ -172,11 +195,9 @@ pub enum ProfileFile {
     SubagentRunsV2,
     /// Bots (v0.5): `bots.json`, `bots/**` (sessions, memory, rules, routines), `bot-service/**`
     /// (access policy, key, journal, managed folders, pauses; `BOT_SERVICE_DIRECTORY`),
-    /// `bot-avatar-store/**` and the per-feature `bot-*.json` files. Desktop only.
+    /// `bot-avatar-store/**`, `bot-computers/**` (`state.json`, VMs, keys and downloads) and the
+    /// per-feature `bot-*.json` files. Desktop only.
     BotState,
-    /// Telegram (v0.5): `telegram.json`, `telegram-runtime.json`, `telegram-threads.json`,
-    /// `telegram-bot-bindings.json` and `telegram-bot-outbox/**`. Desktop only.
-    TelegramState,
     /// Design Studio assets (v0.6): `studio-assets/**` (`assets-v1.sqlite` and its `-wal`/`-shm`
     /// sidecars plus stored asset files; `aiden-studio` store opened by the desktop design runtime).
     StudioAssets,
@@ -194,6 +215,9 @@ pub enum ProfileFile {
     ImageGenerationSettings,
     /// `app-control-operations.json`: the settings changes made from chat (v0.7). Desktop only.
     AppControlOperations,
+    /// `app-proposals.json`: the App Proposal cards agents made and how each was answered (main
+    /// #1129). Holds no typed secret. Desktop only.
+    AppProposals,
     /// A workspace file changed by an approved tool call.
     WorkspaceFile,
 }
@@ -272,6 +296,13 @@ impl WriteAllowlist {
             // The Remote host records read markers for paired devices (`POST /chats/{id}/read`);
             // the desktop keeps the same store.
             F::ChatReadMarkers => Allowed,
+            F::EmptyChatMigration | F::TerminalHistory | F::MediaLimits => {
+                if desktop {
+                    Allowed
+                } else {
+                    Denied
+                }
+            }
             F::Settings | F::LocalConfig | F::PortableConfig | F::MainWindowState => {
                 if desktop {
                     Allowed
@@ -295,18 +326,16 @@ impl WriteAllowlist {
             }
             F::Usage | F::Spending | F::ToolApprovalRules | F::RustLock | F::RustRuns => Allowed,
             // v0.2 writers shared with Electron's formats: both apps run turns and tools.
-            F::DiagnosticLog | F::ToolOutputSpills | F::BackgroundJobs | F::PromptSectionKey | F::MemoryDatabase => {
-                Allowed
-            }
-            F::EmptyChatMigration | F::TerminalHistory => {
-                if desktop {
-                    Allowed
-                } else {
-                    Denied
-                }
-            }
+            F::DiagnosticLog
+            | F::ToolOutputSpills
+            | F::ToolEffectJournal
+            | F::VerificationEvidence
+            | F::BackgroundJobs
+            | F::PromptSectionKey
+            | F::MemoryDatabase => Allowed,
             F::PendingMcpCredentialCleanup
             | F::McpOAuthSessions
+            | F::McpToolCatalogCache
             | F::ApprovalRulesPage
             | F::WebSearchExistingAuthBindings
             | F::DiagnosticHealth
@@ -329,22 +358,24 @@ impl WriteAllowlist {
             | F::VoiceModels
             | F::ManagedWorktrees
             | F::GenerativeUiArtifacts
+            | F::McpApps
+            | F::DisplayImageArtifacts
             // v0.4 desktop-only stores (plan 4.7): paired computers, durable peer intents,
             // pairing-request acceptance toggle, and subagent V2 runs.
             | F::PeerHosts
             | F::PeerIntents
             | F::RemotePairingRequestSettings
             | F::SubagentRunsV2
-            // v0.5 desktop-only stores: Bots and Telegram.
+            // v0.5 desktop-only stores: Bots.
             | F::BotState
-            | F::TelegramState
             // v0.6 desktop-only stores: Design Studio assets and the design canvas store.
             | F::StudioAssets
             | F::DesignCanvases
             // v0.7 desktop-only stores: Create Images and the image-generation settings.
             | F::CreateImages
             | F::ImageGenerationSettings
-            | F::AppControlOperations => {
+            | F::AppControlOperations
+            | F::AppProposals => {
                 if desktop {
                     Allowed
                 } else {
@@ -427,6 +458,7 @@ pub fn classify(path: &Path, user_data: &Path, config_dir: &Path) -> Classified 
         }
         ["chats", name] if name.ends_with(".json") && !name.starts_with('.') => F::ChatDocument,
         ["chat-read-markers.json"] => F::ChatReadMarkers,
+        ["media-limits.json"] => F::MediaLimits,
         ["chat-triage.json"] => F::ChatTriage,
         ["interrupted-waits.json"] => F::InterruptedWaits,
         ["settings.json"] => F::Settings,
@@ -458,7 +490,23 @@ pub fn classify(path: &Path, user_data: &Path, config_dir: &Path) -> Classified 
         ["Crashpad", .., name] if name.ends_with(".dmp") && !name.starts_with('.') => F::CrashDump,
         ["analytics-pending-crash.json" | "analytics-run.marker"] => F::AnalyticsCrashState,
         [name] if is_pending_crash_temporary(name) => F::AnalyticsCrashState,
-        ["tool-output-spills.json"] => F::ToolOutputSpills,
+        ["tool-output-spills.json" | "tool-output-spills-v2.json"] | ["tool-output-spills-blobs", _] => {
+            F::ToolOutputSpills
+        }
+        [
+            "pi-runtime-effects.json"
+            | "pi-runtime-effects-v1.sqlite"
+            | "pi-runtime-effects-v1.sqlite-wal"
+            | "pi-runtime-effects-v1.sqlite-shm",
+        ] => F::ToolEffectJournal,
+        [name] if is_effect_journal_staging(name) => F::ToolEffectJournal,
+        [
+            "pi-verification-receipts.json"
+            | "pi-verification-evidence.json"
+            | "pi-verification-evidence-v2.json"
+            | "workflow-evidence.json",
+        ]
+        | ["pi-verification-evidence-blobs", _] => F::VerificationEvidence,
         ["background-jobs", "running.json"] => F::BackgroundJobs,
         ["empty-workspace-chats-migration-v1.json"] => F::EmptyChatMigration,
         ["terminal-history", name] if name.len() == 68 && name.ends_with(".log") && is_lower_hex(&name[..64]) => {
@@ -466,10 +514,17 @@ pub fn classify(path: &Path, user_data: &Path, config_dir: &Path) -> Classified 
         }
         ["pending-mcp-credential-cleanup.json"] => F::PendingMcpCredentialCleanup,
         ["mcp-oauth.json"] => F::McpOAuthSessions,
+        ["mcp-tool-catalog-cache.json"] => F::McpToolCatalogCache,
         ["web-search-existing-auth-bindings.json"] => F::WebSearchExistingAuthBindings,
         // NOTE R-sched-C: v0.3 rows (plan 4.7).
-        ["schedules.json"] => F::ScheduledTasks,
-        ["schedule-runs.json"] => F::ScheduledRuns,
+        [name] if is_versioned_json(name, "schedules.json") => F::ScheduledTasks,
+        [
+            "schedule-runs.json"
+            | "schedule-runs-v1.sqlite"
+            | "schedule-runs-v1.sqlite-wal"
+            | "schedule-runs-v1.sqlite-shm",
+        ] => F::ScheduledRuns,
+        [name] if is_kept_run_history(name) => F::ScheduledRuns,
         ["aiden-mcp-chat-provenance.json"] => F::McpChatProvenance,
         ["follow-through", _, ..] => F::FollowThroughState,
         ["chat-pull-requests", _, ..] => F::ChatPullRequests,
@@ -480,12 +535,19 @@ pub fn classify(path: &Path, user_data: &Path, config_dir: &Path) -> Classified 
         ["dictation-captures", _, ..] => F::DictationCaptures,
         ["voice-models", _, ..] => F::VoiceModels,
         ["worktrees" | "worktree-snapshots", _, ..] | ["first-message-worktrees.json"] => F::ManagedWorktrees,
-        ["generative-ui-artifacts.json"] => F::GenerativeUiArtifacts,
+        [
+            "generative-ui-artifacts.json" | "generative-ui-artifacts-v2.json" | "generative-ui-artifact-heights.json",
+        ]
+        | ["generative-ui-artifacts-blobs", _] => F::GenerativeUiArtifacts,
+        ["mcp-apps", _, ..] => F::McpApps,
+        ["display-image-artifacts.json" | "display-image-artifacts-v2.json"] | ["display-image-artifacts-blobs", _] => {
+            F::DisplayImageArtifacts
+        }
         ["paired-hosts.json" | "peer-hosts.json"] => F::PeerHosts,
         ["peer-pending-requests.json" | "peer-intents.json"] => F::PeerIntents,
         ["aiden-remote-pairing-requests-v1.json"] => F::RemotePairingRequestSettings,
         ["subagent-runs-v2", _, ..] => F::SubagentRunsV2,
-        ["bots" | "bot-service" | "bot-avatar-store", _, ..]
+        ["bots" | "bot-service" | "bot-avatar-store" | "bot-computers", _, ..]
         | [
             "bots.json"
             | "bot-bubbles.json"
@@ -497,20 +559,43 @@ pub fn classify(path: &Path, user_data: &Path, config_dir: &Path) -> Classified 
             | "bot-resume-journal.json"
             | "bot-run-meta.json",
         ] => F::BotState,
-        ["telegram-bot-outbox", _, ..]
-        | ["telegram.json" | "telegram-runtime.json" | "telegram-threads.json" | "telegram-bot-bindings.json"] => {
-            F::TelegramState
-        }
         ["studio-assets", _, ..] => F::StudioAssets,
         ["design-canvases", _, ..] | ["design-canvases-v2-backup", _, ..] => F::DesignCanvases,
         ["create-images", _, ..] => F::CreateImages,
         ["image-generation-settings.json"] => F::ImageGenerationSettings,
         ["app-control-operations.json"] => F::AppControlOperations,
+        ["app-proposals.json"] => F::AppProposals,
         [name] if is_image_generation_settings_temporary(name) => F::ImageGenerationSettings,
         [name] if is_prompt_section_key_name(name) => F::PromptSectionKey,
         _ => return Classified::UnknownProfileFile,
     };
     Classified::Known(file)
+}
+
+/// `file` itself or a copy the versioned JSON store keeps beside it: `.last-good`, the `.v<N>` file
+/// written when a newer app owns the original (and its `.last-good`), and `.invalid-<time>-<id>`.
+fn is_versioned_json(name: &str, file: &str) -> bool {
+    let Some(rest) = name.strip_prefix(file) else {
+        return false;
+    };
+    if rest.strip_prefix(".invalid-").is_some_and(|stamp| !stamp.is_empty()) {
+        return true;
+    }
+    let rest = rest.strip_suffix(".last-good").unwrap_or(rest);
+    rest.is_empty() || rest.strip_prefix(".v").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Run history set aside by the ledger: `schedule-runs.json.migrated-v1-<time>`, and
+/// `.corrupt-<time>-<id>` after either file name.
+fn is_kept_run_history(name: &str) -> bool {
+    ["schedule-runs.json.migrated-v1-", "schedule-runs.json.corrupt-", "schedule-runs-v1.sqlite.corrupt-"]
+        .iter()
+        .any(|prefix| name.strip_prefix(prefix).is_some_and(|stamp| !stamp.is_empty()))
+}
+
+/// `.pi-runtime-effects-v1.sqlite.migrating-<id>`: the effect journal while it is being imported.
+fn is_effect_journal_staging(name: &str) -> bool {
+    name.strip_prefix(".pi-runtime-effects-v1.sqlite.migrating-").is_some_and(|id| !id.is_empty())
 }
 
 /// `analytics-pending-crash.json.<pid>.tmp` (the pending crash record's atomic-publish temporary).
@@ -578,6 +663,7 @@ mod tests {
         (F::ChatImage, Allowed, Allowed),
         (F::ChatImageSweepMarker, Allowed, Allowed),
         (F::ChatReadMarkers, Allowed, Allowed),
+        (F::MediaLimits, Allowed, Denied),
         (F::ChatTriage, Allowed, Allowed),
         (F::InterruptedWaits, Allowed, Denied),
         (F::Settings, Allowed, Denied),
@@ -601,6 +687,8 @@ mod tests {
         (F::RustRuns, Allowed, Allowed),
         (F::DiagnosticLog, Allowed, Allowed),
         (F::ToolOutputSpills, Allowed, Allowed),
+        (F::ToolEffectJournal, Allowed, Allowed),
+        (F::VerificationEvidence, Allowed, Allowed),
         (F::BackgroundJobs, Allowed, Allowed),
         (F::EmptyChatMigration, Allowed, Denied),
         (F::PromptSectionKey, Allowed, Allowed),
@@ -608,6 +696,7 @@ mod tests {
         (F::TerminalHistory, Allowed, Denied),
         (F::PendingMcpCredentialCleanup, Allowed, Denied),
         (F::McpOAuthSessions, Allowed, Denied),
+        (F::McpToolCatalogCache, Allowed, Denied),
         (F::ApprovalRulesPage, Allowed, Denied),
         (F::WebSearchExistingAuthBindings, Allowed, Denied),
         (F::DiagnosticHealth, Allowed, Denied),
@@ -629,9 +718,9 @@ mod tests {
         (F::VoiceModels, Allowed, Denied),
         (F::ManagedWorktrees, Allowed, Denied),
         (F::GenerativeUiArtifacts, Allowed, Denied),
+        (F::DisplayImageArtifacts, Allowed, Denied),
         // Plan 4.7 v0.5 desktop-only stores.
         (F::BotState, Allowed, Denied),
-        (F::TelegramState, Allowed, Denied),
         // Plan 4.7 v0.6 desktop-only stores: Design Studio assets and design canvases.
         (F::StudioAssets, Allowed, Denied),
         (F::DesignCanvases, Allowed, Denied),
@@ -639,6 +728,7 @@ mod tests {
         (F::CreateImages, Allowed, Denied),
         (F::ImageGenerationSettings, Allowed, Denied),
         (F::AppControlOperations, Allowed, Denied),
+        (F::AppProposals, Allowed, Denied),
         (F::WorkspaceFile, PerApproval, PerApproval),
     ];
 
@@ -663,6 +753,7 @@ mod tests {
             (ud.join("chats/images/.sweep-needed"), Classified::Known(F::ChatImageSweepMarker)),
             (ud.join("chats/images/ab/.sweep-needed"), Classified::UnknownProfileFile),
             (ud.join("chat-triage.json"), Classified::Known(F::ChatTriage)),
+            (ud.join("media-limits.json"), Classified::Known(F::MediaLimits)),
             (ud.join("interrupted-waits.json"), Classified::Known(F::InterruptedWaits)),
             (ud.join("interrupted-waits.json.bak"), Classified::UnknownProfileFile),
             (ud.join("settings.json"), Classified::Known(F::Settings)),
@@ -671,17 +762,28 @@ mod tests {
             (cfg.join("README.md"), Classified::UnknownProfileFile),
             // Plan 4.7 v0.3: the desktop writes the TS schedule store's and MCP provenance files.
             (ud.join("schedules.json"), Classified::Known(F::ScheduledTasks)),
+            (ud.join("schedules.json.last-good"), Classified::Known(F::ScheduledTasks)),
+            (ud.join("schedules.json.v1"), Classified::Known(F::ScheduledTasks)),
+            (ud.join("schedules.json.v1.last-good"), Classified::Known(F::ScheduledTasks)),
+            (ud.join("schedules.json.invalid-1765000000000-0b6f3c1e"), Classified::Known(F::ScheduledTasks)),
+            (ud.join("schedules.json.vx"), Classified::UnknownProfileFile),
             (ud.join("schedule-runs.json"), Classified::Known(F::ScheduledRuns)),
+            (ud.join("schedule-runs-v1.sqlite"), Classified::Known(F::ScheduledRuns)),
+            (ud.join("schedule-runs-v1.sqlite-wal"), Classified::Known(F::ScheduledRuns)),
+            (ud.join("schedule-runs.json.migrated-v1-1765000000000"), Classified::Known(F::ScheduledRuns)),
+            (ud.join("schedule-runs-v1.sqlite.corrupt-1765000000000-0b6f3c1e"), Classified::Known(F::ScheduledRuns)),
+            (ud.join("schedule-runs.json.bak"), Classified::UnknownProfileFile),
             (ud.join("aiden-mcp-chat-provenance.json"), Classified::Known(F::McpChatProvenance)),
             (ud.join("schedules.json.bak"), Classified::UnknownProfileFile),
             (ud.join("bots.json"), Classified::Known(F::BotState)),
             (ud.join("bots/runtime.lock"), Classified::Known(F::BotState)),
             (ud.join("bot-service/bot-capabilities.json"), Classified::Known(F::BotState)),
             (ud.join("bot-run-meta.json"), Classified::Known(F::BotState)),
+            (ud.join("bot-computers/state.json"), Classified::Known(F::BotState)),
             (ud.join("bot-unknown.json"), Classified::UnknownProfileFile),
             (cfg.join("bots.json"), Classified::UnknownProfileFile),
-            (ud.join("telegram.json"), Classified::Known(F::TelegramState)),
-            (ud.join("telegram-bot-outbox/o1.json"), Classified::Known(F::TelegramState)),
+            (ud.join("telegram.json"), Classified::UnknownProfileFile),
+            (ud.join("telegram-bot-outbox/o1.json"), Classified::UnknownProfileFile),
             (ud.join("studio-assets/assets-v1.sqlite"), Classified::Known(F::StudioAssets)),
             (ud.join("studio-assets/assets-v1.sqlite-wal"), Classified::Known(F::StudioAssets)),
             (ud.join("studio-assets"), Classified::UnknownProfileFile),
@@ -708,6 +810,7 @@ mod tests {
             (ud.join("image-generation-settings.json.bak"), Classified::UnknownProfileFile),
             (cfg.join("image-generation-settings.json"), Classified::UnknownProfileFile),
             (ud.join("app-control-operations.json"), Classified::Known(F::AppControlOperations)),
+            (ud.join("app-proposals.json"), Classified::Known(F::AppProposals)),
             (cfg.join("schedules.json"), Classified::UnknownProfileFile),
             (ud.join("SingletonLock"), Classified::UnknownProfileFile),
             (ud.join("rust-runs/r1/log.jsonl"), Classified::Known(F::RustRuns)),
@@ -716,6 +819,25 @@ mod tests {
             (ud.join("logs/aiden-dev.log.1"), Classified::Known(F::DiagnosticLog)),
             (ud.join("logs/aiden.log.x"), Classified::UnknownProfileFile),
             (ud.join("tool-output-spills.json"), Classified::Known(F::ToolOutputSpills)),
+            (ud.join("tool-output-spills-v2.json"), Classified::Known(F::ToolOutputSpills)),
+            (ud.join(format!("tool-output-spills-blobs/{digest}.txt")), Classified::Known(F::ToolOutputSpills)),
+            (ud.join("tool-output-spills-blobs"), Classified::UnknownProfileFile),
+            (ud.join("pi-runtime-effects-v1.sqlite"), Classified::Known(F::ToolEffectJournal)),
+            (ud.join("pi-runtime-effects-v1.sqlite-shm"), Classified::Known(F::ToolEffectJournal)),
+            (ud.join("pi-runtime-effects.json"), Classified::Known(F::ToolEffectJournal)),
+            (
+                ud.join(".pi-runtime-effects-v1.sqlite.migrating-0b6f3c1e-5d2a-4c8e-9f10-123456789abc"),
+                Classified::Known(F::ToolEffectJournal),
+            ),
+            (ud.join("pi-runtime-effects-v2.sqlite"), Classified::UnknownProfileFile),
+            (cfg.join("pi-runtime-effects-v1.sqlite"), Classified::UnknownProfileFile),
+            (ud.join("pi-verification-receipts.json"), Classified::Known(F::VerificationEvidence)),
+            (ud.join("pi-verification-evidence-v2.json"), Classified::Known(F::VerificationEvidence)),
+            (
+                ud.join(format!("pi-verification-evidence-blobs/{digest}.txt")),
+                Classified::Known(F::VerificationEvidence),
+            ),
+            (ud.join("workflow-evidence.json"), Classified::Known(F::VerificationEvidence)),
             (ud.join("background-jobs/running.json"), Classified::Known(F::BackgroundJobs)),
             (ud.join("empty-workspace-chats-migration-v1.json"), Classified::Known(F::EmptyChatMigration)),
             (ud.join("prompt-section-key"), Classified::Known(F::PromptSectionKey)),
@@ -732,6 +854,7 @@ mod tests {
             (ud.join("pending-mcp-credential-cleanup.json"), Classified::Known(F::PendingMcpCredentialCleanup)),
             (ud.join("pending-mcp-credential-cleanup.json.1"), Classified::UnknownProfileFile),
             (ud.join("mcp-oauth.json"), Classified::Known(F::McpOAuthSessions)),
+            (ud.join("mcp-tool-catalog-cache.json"), Classified::Known(F::McpToolCatalogCache)),
             (ud.join("approval-rules.json"), Classified::Known(F::ApprovalRulesPage)),
             (ud.join("approval-rules.json.unreadable-1765000000000"), Classified::Known(F::ApprovalRulesPage)),
             (ud.join("approval-rules.json.unreadable-"), Classified::UnknownProfileFile),
@@ -772,6 +895,17 @@ mod tests {
             (ud.join("first-message-worktrees.json"), Classified::Known(F::ManagedWorktrees)),
             (ud.join("first-message-worktrees.json.bak"), Classified::UnknownProfileFile),
             (ud.join("generative-ui-artifacts.json"), Classified::Known(F::GenerativeUiArtifacts)),
+            (ud.join("generative-ui-artifacts-v2.json"), Classified::Known(F::GenerativeUiArtifacts)),
+            (
+                ud.join(format!("generative-ui-artifacts-blobs/{digest}.html")),
+                Classified::Known(F::GenerativeUiArtifacts),
+            ),
+            (ud.join("generative-ui-artifact-heights.json"), Classified::Known(F::GenerativeUiArtifacts)),
+            (ud.join("display-image-artifacts-v2.json"), Classified::Known(F::DisplayImageArtifacts)),
+            (
+                ud.join(format!("display-image-artifacts-blobs/{digest}.png")),
+                Classified::Known(F::DisplayImageArtifacts),
+            ),
             (cfg.join("hooks/approvals.json"), Classified::UnknownProfileFile),
             (Path::new("/work/src/main.rs").to_path_buf(), Classified::Outside),
         ];

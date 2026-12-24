@@ -32,5 +32,6 @@ pub use runtime::{
 pub use runtime_mode::{is_packaged_build_for, is_packaged_runtime, is_packaged_runtime_for};
 pub use singleton::{
     ClaimOptions, HostProbe, LockOwner, RealHost, SecondInstance, SingletonClaim, SingletonError, SingletonLockWatch,
-    activate, claim, encode_start, parse_start, probe,
+    activate, can_take_over_live_pid, claim, claim_replacing_stale, encode_start, is_aiden_or_electron_executable,
+    is_dead_socket_error, parse_start, probe, read_lock_target,
 };

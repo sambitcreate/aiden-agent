@@ -83,7 +83,12 @@ fn a_failed_save_leaves_skills_on() {
     assert!(!disabled(&h, "Use skills globally"));
     assert!(checked(&h, "Use skills globally"));
     assert!(!has_text(&h, "Skills are off."));
-    assert_eq!(error_toasts(&h), ["disk full"]);
+    // UI-10 / M4: failed settings save surfaces an inline alert with Retry + Dismiss (no duplicate toast).
+    assert!(error_toasts(&h).is_empty());
+    assert!(!h.all_by_role("alert").is_empty());
+    assert!(has_text(&h, "disk full"));
+    assert!(h.by_role("button", "Retry").is_some());
+    assert!(h.by_role("button", "Dismiss").is_some());
 }
 
 /// ts: a skill switch that fails to save says why and stays as it was

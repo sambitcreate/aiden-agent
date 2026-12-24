@@ -327,7 +327,7 @@ pub struct ActiveRemoteBot {
 pub(super) enum RemoteBotIncoming {
     Subscribed {
         generation: u64,
-        result: Result<(String, RemoteBotStream), String>,
+        result: Result<(String, RemoteBotStream, Option<String>), String>,
     },
     StreamState {
         host_id: String,
@@ -342,6 +342,11 @@ pub(super) enum RemoteBotIncoming {
     StreamResync {
         host_id: String,
         bot_id: String,
+    },
+    StreamFailed {
+        host_id: String,
+        bot_id: String,
+        message: String,
     },
     Read {
         generation: u64,
@@ -1119,39 +1124,39 @@ fn bots_home_index_view(s: &App, look: &aiden_feature_bots::Look) -> El {
                 .child(text("Opening your Bot…").font(t.small).color(p.text2)),
         );
     }
-    if s.bots_ui.sidebar.list_error.is_some() {
-        return body.child(
-            row()
-                .key("bots-load-error")
-                .role("alert")
-                .items_center()
-                .gap(12.0)
-                .padding(12.0)
-                .radius(aiden_theme::generated::RADII.card)
-                .fill(p.status(aiden_ui::pal::Tone::Red).surface)
-                .child(
-                    col()
-                        .gap(2.0)
-                        .child(
-                            text("Your Bots couldn’t be loaded")
-                                .font(t.small_strong)
-                                .color(p.status(aiden_ui::pal::Tone::Red).ink),
-                        )
-                        .child(
-                            text("Check that Aiden finished starting, then try again.").font(t.small).color(p.text2),
-                        ),
-                )
-                .child(
-                    Button::new("bots-retry-load", "Try again")
-                        .size(Size::Small)
-                        .variant(Variant::Filled)
-                        .on_press(|app: &mut App, _| {
-                            app.bots_ui.sidebar.load_bots();
-                            app.sync();
-                        })
-                        .build(p, t),
-                ),
-        );
+    if let Some(raw) = s.bots_ui.sidebar.list_error.as_deref() {
+        let err = aiden_shared::bots::secret_service_errors::bots_load_error(Some(raw));
+        let mut alert = row()
+            .key("bots-load-error")
+            .role("alert")
+            .items_center()
+            .gap(12.0)
+            .padding(12.0)
+            .radius(aiden_theme::generated::RADII.card)
+            .fill(p.status(aiden_ui::pal::Tone::Red).surface)
+            .child(
+                col()
+                    .gap(2.0)
+                    .child(
+                        text("Your Bots couldn’t be loaded")
+                            .font(t.small_strong)
+                            .color(p.status(aiden_ui::pal::Tone::Red).ink),
+                    )
+                    .child(text(err.detail).font(t.small).color(p.text2)),
+            );
+        if err.retry {
+            alert = alert.child(
+                Button::new("bots-retry-load", "Try again")
+                    .size(Size::Small)
+                    .variant(Variant::Filled)
+                    .on_press(|app: &mut App, _| {
+                        app.bots_ui.sidebar.load_bots();
+                        app.sync();
+                    })
+                    .build(p, t),
+            );
+        }
+        return body.child(alert);
     }
     if s.bots_ui.sidebar.bots_data.is_none() {
         return body.child(
@@ -4994,8 +4999,8 @@ impl aiden_peer::PeerBotSessionConnection for RemoteBotStreamConnection {
             })
     }
 
-    fn fail(&self, _error: &aiden_peer::PeerTransportError) -> bool {
-        !self.current()
+    fn fail(&self, error: &aiden_peer::PeerTransportError) -> bool {
+        self.manager.report_bot_stream_failure(&self.host_id, self.generation, error)
     }
 }
 
@@ -5021,6 +5026,7 @@ fn ensure_remote_bot_streams(app: &mut App) -> Arc<aiden_peer::PeerBotSessionStr
         return Arc::clone(streams);
     }
     let manager = Arc::clone(&app.peers.manager);
+    let manager_unavail = Arc::clone(&app.peers.manager);
     let registry = Arc::clone(&app.peers.registry);
     let inbox = Arc::clone(&app.bots_ui.remote_bot_transport.inbox);
     let tokens = Arc::clone(&app.bots_ui.remote_bot_transport.stream_tokens);
@@ -5054,6 +5060,7 @@ fn ensure_remote_bot_streams(app: &mut App) -> Arc<aiden_peer::PeerBotSessionStr
                 token,
             }) as Arc<dyn aiden_peer::PeerBotSessionConnection>)
         }),
+        unavailable_reason: Some(Arc::new(move |host_id| manager_unavail.unavailable_reason(host_id))),
         request: Arc::new(move |host_id, req, on_frame, partition| {
             let reg = Arc::clone(&registry);
             Box::pin(async move {
@@ -5117,11 +5124,23 @@ fn ensure_remote_bot_streams(app: &mut App) -> Arc<aiden_peer::PeerBotSessionStr
                 Some("resync") => {
                     push_remote_bot_incoming(&inbox, &wake, RemoteBotIncoming::StreamResync { host_id, bot_id });
                 }
+                Some("failed") => {
+                    if let Some(message) = payload.get("message").and_then(aiden_json::Value::as_str).map(str::to_owned)
+                    {
+                        push_remote_bot_incoming(
+                            &inbox,
+                            &wake,
+                            RemoteBotIncoming::StreamFailed { host_id, bot_id, message },
+                        );
+                    }
+                }
                 _ => {}
             }
         }),
-        backoff: Arc::new(|failures| aiden_peer::peer_backoff_delay(failures as u32, || 0.5)),
+        backoff: Arc::new(|failures| aiden_peer::peer_backoff_delay(failures as u32, aiden_peer::peer_default_random)),
+        recycle_delay: Some(Arc::new(|| aiden_peer::peer_recycle_reconnect_delay(aiden_peer::peer_default_random))),
         timers: Arc::new(aiden_peer::TokioRunTimers::on_runtime(app.peers.runtime_slot())),
+        liveness: Some(app.peers.manager.liveness()),
     }));
     app.bots_ui.remote_bot_transport.streams = Some(Arc::clone(&streams));
     streams
@@ -5399,6 +5418,7 @@ pub(super) fn sync_remote_bot_route(app: &mut App) {
         return;
     }
     let (connected, host_generation, _) = remote_host_connection_status(app, &host_id);
+    let unavailable_reason = (!connected).then(|| app.peers.manager.unavailable_reason(&host_id)).flatten();
     let mut follow_up: Option<(u64, Vec<RemoteBotChatEffect>)> = None;
     let mut wake_host = false;
     let mut drop_host = false;
@@ -5430,6 +5450,13 @@ pub(super) fn sync_remote_bot_route(app: &mut App) {
                         follow_up = Some((active.generation, effects));
                     }
                 }
+            } else if !connected
+                && (host_generation != prev_generation
+                    || unavailable_reason
+                        .as_deref()
+                        .is_some_and(|r| active.state.follower.failed.as_deref() != Some(r)))
+            {
+                wake_host = true;
             }
         }
         app.bots_ui.remote_bot = Some(active);
@@ -5449,6 +5476,43 @@ pub(super) fn sync_remote_bot_route(app: &mut App) {
     }
 }
 
+fn apply_remote_bot_stream(
+    app: &mut App,
+    host_id: &str,
+    bot_id: &str,
+    queued_effects: &mut Vec<(u64, Vec<RemoteBotChatEffect>)>,
+    changed: &mut bool,
+    f: impl FnOnce(&mut RemoteBotChatViewState) -> Vec<RemoteBotChatEffect>,
+) {
+    if let Some(active) =
+        app.bots_ui.remote_bot.as_mut().filter(|a| a.state.host_id == host_id && a.state.bot_id == bot_id)
+    {
+        let effects = f(&mut active.state);
+        active.state.sync_edits(&mut active.edits);
+        if !effects.is_empty() {
+            queued_effects.push((active.generation, effects));
+        }
+        *changed = true;
+    }
+}
+
+fn apply_remote_bot_gen(
+    app: &mut App,
+    generation: u64,
+    queued_effects: &mut Vec<(u64, Vec<RemoteBotChatEffect>)>,
+    changed: &mut bool,
+    f: impl FnOnce(&mut RemoteBotChatViewState) -> Vec<RemoteBotChatEffect>,
+) {
+    if let Some(active) = app.bots_ui.remote_bot.as_mut().filter(|a| a.generation == generation) {
+        let effects = f(&mut active.state);
+        active.state.sync_edits(&mut active.edits);
+        if !effects.is_empty() {
+            queued_effects.push((generation, effects));
+        }
+        *changed = true;
+    }
+}
+
 /// Drains settled remote Bot peer responses and stream frames and ticks the open chat clock.
 pub(super) fn poll_remote_bot(app: &mut App, tx: &mut Tx) -> bool {
     sync_remote_bot_route(app);
@@ -5461,160 +5525,83 @@ pub(super) fn poll_remote_bot(app: &mut App, tx: &mut Tx) -> bool {
         match item {
             RemoteBotIncoming::Subscribed { generation, result } => {
                 if let Some(active) = app.bots_ui.remote_bot.as_mut().filter(|active| active.generation == generation) {
-                    let effects = active.state.on_subscribed(result);
+                    let effects = active.state.on_subscribed_with_failure(result);
                     active.state.sync_edits(&mut active.edits);
                     if !effects.is_empty() {
                         queued_effects.push((generation, effects));
                     }
                     changed = true;
-                } else if let Ok((subscription_id, _)) = result {
+                } else if let Ok((subscription_id, _, _)) = result {
                     stale_unsubscribes.push(subscription_id);
                 }
             }
             RemoteBotIncoming::StreamState { host_id, bot_id, stream } => {
-                if let Some(active) = app
-                    .bots_ui
-                    .remote_bot
-                    .as_mut()
-                    .filter(|active| active.state.host_id == host_id && active.state.bot_id == bot_id)
-                {
-                    let effects = active.state.on_stream(stream);
-                    active.state.sync_edits(&mut active.edits);
-                    if !effects.is_empty() {
-                        queued_effects.push((active.generation, effects));
-                    }
-                    changed = true;
-                }
+                apply_remote_bot_stream(app, &host_id, &bot_id, &mut queued_effects, &mut changed, |s| {
+                    s.on_stream(stream)
+                });
             }
             RemoteBotIncoming::StreamEvent { host_id, bot_id, event } => {
-                if let Some(active) = app
-                    .bots_ui
-                    .remote_bot
-                    .as_mut()
-                    .filter(|active| active.state.host_id == host_id && active.state.bot_id == bot_id)
-                {
-                    let effects = active.state.on_event(&event);
-                    active.state.sync_edits(&mut active.edits);
-                    if !effects.is_empty() {
-                        queued_effects.push((active.generation, effects));
-                    }
-                    changed = true;
-                }
+                apply_remote_bot_stream(app, &host_id, &bot_id, &mut queued_effects, &mut changed, |s| {
+                    s.on_event(&event)
+                });
             }
             RemoteBotIncoming::StreamResync { host_id, bot_id } => {
-                if let Some(active) = app
-                    .bots_ui
-                    .remote_bot
-                    .as_mut()
-                    .filter(|active| active.state.host_id == host_id && active.state.bot_id == bot_id)
-                {
-                    let effects = active.state.on_resync();
-                    active.state.sync_edits(&mut active.edits);
-                    if !effects.is_empty() {
-                        queued_effects.push((active.generation, effects));
-                    }
-                    changed = true;
-                }
+                apply_remote_bot_stream(app, &host_id, &bot_id, &mut queued_effects, &mut changed, |s| s.on_resync());
+            }
+            RemoteBotIncoming::StreamFailed { host_id, bot_id, message } => {
+                apply_remote_bot_stream(app, &host_id, &bot_id, &mut queued_effects, &mut changed, |s| {
+                    s.on_stream_failed(message)
+                });
             }
             RemoteBotIncoming::Read { generation, request, result } => {
-                if let Some(active) = app.bots_ui.remote_bot.as_mut().filter(|active| active.generation == generation) {
-                    let effects = active.state.on_read(request, result.map(|wire| *wire));
-                    active.state.sync_edits(&mut active.edits);
-                    if !effects.is_empty() {
-                        queued_effects.push((generation, effects));
-                    }
-                    changed = true;
-                }
+                apply_remote_bot_gen(app, generation, &mut queued_effects, &mut changed, |s| {
+                    s.on_read(request, result.map(|wire| *wire))
+                });
             }
             RemoteBotIncoming::Older { generation, request, result } => {
-                if let Some(active) = app.bots_ui.remote_bot.as_mut().filter(|active| active.generation == generation) {
-                    let effects = active.state.on_older(request, result);
-                    active.state.sync_edits(&mut active.edits);
-                    if !effects.is_empty() {
-                        queued_effects.push((generation, effects));
-                    }
-                    changed = true;
-                }
+                apply_remote_bot_gen(app, generation, &mut queued_effects, &mut changed, |s| {
+                    s.on_older(request, result)
+                });
             }
             RemoteBotIncoming::PhotoUploaded { generation, send_key, result } => {
-                if let Some(active) = app.bots_ui.remote_bot.as_mut().filter(|active| active.generation == generation) {
-                    let effects = active.state.on_photo_uploaded(&send_key, result);
-                    active.state.sync_edits(&mut active.edits);
-                    if !effects.is_empty() {
-                        queued_effects.push((generation, effects));
-                    }
-                    changed = true;
-                }
+                apply_remote_bot_gen(app, generation, &mut queued_effects, &mut changed, |s| {
+                    s.on_photo_uploaded(&send_key, result)
+                });
             }
             RemoteBotIncoming::SendResult { generation, key, result } => {
-                if let Some(active) = app.bots_ui.remote_bot.as_mut().filter(|active| active.generation == generation) {
-                    let effects = active.state.on_send_result(&key, result);
-                    active.state.sync_edits(&mut active.edits);
-                    if !effects.is_empty() {
-                        queued_effects.push((generation, effects));
-                    }
-                    changed = true;
-                }
+                apply_remote_bot_gen(app, generation, &mut queued_effects, &mut changed, |s| {
+                    s.on_send_result(&key, result)
+                });
             }
             RemoteBotIncoming::ApprovalAnswer { generation, wait_id, result } => {
-                if let Some(active) = app.bots_ui.remote_bot.as_mut().filter(|active| active.generation == generation) {
-                    let effects = active.state.on_approval_answer(&wait_id, result);
-                    active.state.sync_edits(&mut active.edits);
-                    if !effects.is_empty() {
-                        queued_effects.push((generation, effects));
-                    }
-                    changed = true;
-                }
+                apply_remote_bot_gen(app, generation, &mut queued_effects, &mut changed, |s| {
+                    s.on_approval_answer(&wait_id, result)
+                });
             }
             RemoteBotIncoming::QuestionAnswer { generation, wait_id, result } => {
-                if let Some(active) = app.bots_ui.remote_bot.as_mut().filter(|active| active.generation == generation) {
-                    let effects = active.state.on_question_answer(&wait_id, result);
-                    active.state.sync_edits(&mut active.edits);
-                    if !effects.is_empty() {
-                        queued_effects.push((generation, effects));
-                    }
-                    changed = true;
-                }
+                apply_remote_bot_gen(app, generation, &mut queued_effects, &mut changed, |s| {
+                    s.on_question_answer(&wait_id, result)
+                });
             }
             RemoteBotIncoming::HandoffAnswer { generation, wait_id, result } => {
-                if let Some(active) = app.bots_ui.remote_bot.as_mut().filter(|active| active.generation == generation) {
-                    let effects = active.state.on_handoff_answer(&wait_id, result);
-                    active.state.sync_edits(&mut active.edits);
-                    if !effects.is_empty() {
-                        queued_effects.push((generation, effects));
-                    }
-                    changed = true;
-                }
+                apply_remote_bot_gen(app, generation, &mut queued_effects, &mut changed, |s| {
+                    s.on_handoff_answer(&wait_id, result)
+                });
             }
             RemoteBotIncoming::HandoffOpen { generation, wait_id, result } => {
-                if let Some(active) = app.bots_ui.remote_bot.as_mut().filter(|active| active.generation == generation) {
-                    let effects = active.state.on_handoff_open(&wait_id, result);
-                    active.state.sync_edits(&mut active.edits);
-                    if !effects.is_empty() {
-                        queued_effects.push((generation, effects));
-                    }
-                    changed = true;
-                }
+                apply_remote_bot_gen(app, generation, &mut queued_effects, &mut changed, |s| {
+                    s.on_handoff_open(&wait_id, result)
+                });
             }
             RemoteBotIncoming::AccessAnswer { generation, wait_id, result } => {
-                if let Some(active) = app.bots_ui.remote_bot.as_mut().filter(|active| active.generation == generation) {
-                    let effects = active.state.on_access_answer(&wait_id, result);
-                    active.state.sync_edits(&mut active.edits);
-                    if !effects.is_empty() {
-                        queued_effects.push((generation, effects));
-                    }
-                    changed = true;
-                }
+                apply_remote_bot_gen(app, generation, &mut queued_effects, &mut changed, |s| {
+                    s.on_access_answer(&wait_id, result)
+                });
             }
             RemoteBotIncoming::PlanAnswer { generation, plan_id, decision, result } => {
-                if let Some(active) = app.bots_ui.remote_bot.as_mut().filter(|active| active.generation == generation) {
-                    let effects = active.state.on_plan_answer(&plan_id, &decision, result);
-                    active.state.sync_edits(&mut active.edits);
-                    if !effects.is_empty() {
-                        queued_effects.push((generation, effects));
-                    }
-                    changed = true;
-                }
+                apply_remote_bot_gen(app, generation, &mut queued_effects, &mut changed, |s| {
+                    s.on_plan_answer(&plan_id, &decision, result)
+                });
             }
             RemoteBotIncoming::WithdrawResult { generation, submission_id, result } => {
                 if let Some(active) = app.bots_ui.remote_bot.as_mut().filter(|active| active.generation == generation) {
@@ -5849,7 +5836,7 @@ fn run_remote_bot_effects(app: &mut App, generation: u64, effects: Vec<RemoteBot
                 spawn_remote_bot_task(app, async move {
                     let result = streams
                         .subscribe(&host_id, &bot_id, REMOTE_BOT_STREAM_OWNER)
-                        .map(|sub| (sub.subscription_id, remote_bot_stream_state_from_peer(sub.state)));
+                        .map(|sub| (sub.subscription_id, remote_bot_stream_state_from_peer(sub.state), sub.failed));
                     push_remote_bot_incoming(&inbox, &wake, RemoteBotIncoming::Subscribed { generation, result });
                 });
             }
@@ -7575,7 +7562,7 @@ mod tests {
             let inbox = &s.bots_ui.remote_bot_transport.inbox;
             remote_bot_lock(inbox).push(RemoteBotIncoming::Subscribed {
                 generation,
-                result: Ok(("bot_sub_1".to_owned(), RemoteBotStream::Streaming)),
+                result: Ok(("bot_sub_1".to_owned(), RemoteBotStream::Streaming, None)),
             });
             remote_bot_lock(inbox).push(RemoteBotIncoming::Read { generation, request: 1, result: Ok(Box::new(wire)) });
             assert!(poll_remote_bot(s, tx));
@@ -8226,6 +8213,7 @@ mod tests {
                     result: Ok((
                         "sub-1".to_owned(),
                         aiden_feature_bots_pages::remote_bot_session_follower::RemoteBotStream::Streaming,
+                        None,
                     )),
                 },
             );

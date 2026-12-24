@@ -573,6 +573,20 @@ fn chat_width_defaults_to_the_original_column_migrates_legacy_settings_and_rejec
     rejects(&with(legacy, "chatWidth", Value::Number(900.0)), "chat width");
 }
 
+/// rust-only
+#[test]
+fn chat_view_style_defaults_to_classic_round_trips_cards_and_rejects_unknown_values() {
+    assert_eq!(AppearanceConfig::default().chat_view_style, aiden_theme::ChatViewStyle::Classic);
+    assert_eq!(aiden_theme::ChatViewStyle::Cards.label(), "Magnetic cards");
+    assert_eq!(aiden_theme::ChatViewStyle::Classic.label(), "Classic scroll");
+    let legacy = defaults_without("chatViewStyle");
+    assert_eq!(parse_strict(&legacy).unwrap().chat_view_style, aiden_theme::ChatViewStyle::Classic);
+    let stored = with(AppearanceConfig::default().to_value(), "chatViewStyle", "cards".into());
+    assert_eq!(parse_strict(&round_trip(&stored)).unwrap().chat_view_style, aiden_theme::ChatViewStyle::Cards);
+    assert_eq!(normalize(&json!({ "chatViewStyle": "grid" })).chat_view_style, aiden_theme::ChatViewStyle::Classic);
+    rejects(&with(legacy, "chatViewStyle", "grid".into()), "chat layout style");
+}
+
 /// ts: strict appearance parsing rejects incomplete and unsafe IPC payloads
 #[test]
 fn strict_appearance_parsing_rejects_incomplete_and_unsafe_ipc_payloads() {
@@ -731,4 +745,34 @@ fn show_tool_activity_stays_unset_until_chosen() {
     assert_eq!(chosen.show_tool_activity, Some(false));
     assert_eq!(normalize(&with(chosen.to_value(), "showToolActivity", "yes".into())).show_tool_activity, None);
     rejects(&with(legacy.to_value(), "showToolActivity", "true".into()), "tool activity");
+}
+
+/// rust-only
+#[test]
+fn resolved_canvas_and_window_gradient_are_opaque_unless_translucent_sidebar_is_enabled() {
+    for scheme in SCHEMES {
+        let opaque = ThemeVariant { translucent_sidebar: false, ..preset_variant(PresetId::Aiden, scheme) };
+        let tokens = resolve_theme_tokens(&opaque, scheme, false);
+        assert!(
+            t(&tokens, "--surface-background").ends_with("/ 1.000)"),
+            "{} --surface-background stays opaque",
+            scheme.as_str()
+        );
+        assert!(
+            t(&tokens, "--window-gradient-start").ends_with("/ 1.000)"),
+            "{} --window-gradient-start stays opaque when translucent sidebar is off",
+            scheme.as_str()
+        );
+        assert!(
+            t(&tokens, "--window-gradient-end").ends_with("/ 1.000)"),
+            "{} --window-gradient-end stays opaque when translucent sidebar is off",
+            scheme.as_str()
+        );
+
+        let translucent = ThemeVariant { translucent_sidebar: true, ..preset_variant(PresetId::Aiden, scheme) };
+        let t_tokens = resolve_theme_tokens(&translucent, scheme, false);
+        assert!(t(&t_tokens, "--surface-background").ends_with("/ 1.000)"));
+        assert!(t(&t_tokens, "--window-gradient-start").ends_with("/ 0.980)"));
+        assert!(t(&t_tokens, "--window-gradient-end").ends_with("/ 0.940)"));
+    }
 }

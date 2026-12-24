@@ -209,6 +209,25 @@ pub fn response_too_large() -> HostError {
 
 /// `writeJson(response, status, value)`: refuses an oversized body before any header is chosen.
 pub fn write_json(negotiation: &Negotiation, status: u16, value: &Value) -> HostResult<Reply> {
+    write_json_tagged(negotiation, status, value, None)
+}
+
+/// `writeNotModified(response, etag)`.
+pub(crate) fn not_modified(etag: String) -> Reply {
+    let mut headers: Vec<(String, String)> =
+        response_headers(JSON_CONTENT_TYPE).into_iter().filter(|(name, _)| name != "content-type").collect();
+    headers.push(("etag".into(), etag));
+    headers.push(("vary".into(), "accept-encoding".into()));
+    Reply { status: 304, headers, body: ReplyBody::Empty }
+}
+
+/// [`write_json`] with the `ETag` computed before `value` was projected (`precomputedEtag`).
+pub(crate) fn write_json_tagged(
+    negotiation: &Negotiation,
+    status: u16,
+    value: &Value,
+    precomputed_etag: Option<String>,
+) -> HostResult<Reply> {
     let body = aiden_json::to_string(value).into_bytes();
     if body.len() > MAX_JSON_RESPONSE_BYTES {
         return Err(response_too_large());
@@ -218,13 +237,9 @@ pub fn write_json(negotiation: &Negotiation, status: u16, value: &Value) -> Host
         headers.push(("content-length".into(), body.len().to_string()));
         return Ok(Reply { status, headers, body: ReplyBody::Full(body) });
     }
-    let etag = weak_etag(&body);
+    let etag = precomputed_etag.unwrap_or_else(|| weak_etag(&body));
     if if_none_match_satisfied(negotiation.if_none_match.as_deref(), &etag) {
-        let mut headers: Vec<(String, String)> =
-            response_headers(JSON_CONTENT_TYPE).into_iter().filter(|(name, _)| name != "content-type").collect();
-        headers.push(("etag".into(), etag));
-        headers.push(("vary".into(), "accept-encoding".into()));
-        return Ok(Reply { status: 304, headers, body: ReplyBody::Empty });
+        return Ok(not_modified(etag));
     }
     let mut headers = response_headers(JSON_CONTENT_TYPE);
     headers.push(("etag".into(), etag));

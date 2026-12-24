@@ -17,7 +17,7 @@ use aiden_bot_computers::bounded_process::{BoundedProcessOptions, BoundedProcess
 use aiden_bot_computers::host::{
     BotComputerHostDependencies, BotComputerSecrets, HostSupport, LumeResolver, LumeRunner, VncExposureProbe,
 };
-use aiden_bot_computers::lume_cli::{LumeCommand, LumeInvocation, LumeRunResult, RunLumeOptions};
+use aiden_bot_computers::lume_cli::{LumeCommand, LumeInvocation, LumeRun, LumeRunResult, RunLumeOptions};
 use aiden_bot_computers::resources::BotComputerResourceProbe;
 use aiden_bot_computers::restore_image_download::{RestoreImageFetcher, RestoreImageSpec};
 use aiden_bot_computers::shared::{BotComputerController, BotComputerRunState, BotComputerViewerRequest};
@@ -127,7 +127,7 @@ impl LumeRunner for FakeLume {
                     stderr: String::new(),
                 })
             }
-            LumeCommand::Run { name, .. } => {
+            LumeCommand::Run(LumeRun { name, .. }) => {
                 self.counts.started.fetch_add(1, Ordering::SeqCst);
                 Ok(Self::fail(&format!("unexpected start of {name} under low memory")))
             }

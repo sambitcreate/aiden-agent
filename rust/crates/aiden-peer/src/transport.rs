@@ -21,6 +21,7 @@ use tokio_util::sync::CancellationToken;
 use x509_parser::prelude::FromDer as _;
 
 use crate::lan_addresses::{LookupError, LookupFn, LookupOptions, system_lookup};
+use crate::transport_codec::{PeerJsonResponse, parse_response_etag, read_bounded_gzip_body, validate_if_none_match};
 use crate::types::{PeerConnectionFailure, PeerOperationErrorDetails};
 
 /// Maximum JSON request/response body (1 MiB).
@@ -91,10 +92,14 @@ pub struct PeerRequest {
     pub raw_body: Option<PeerRawBody>,
     /// Optional `Last-Event-ID` header for SSE resume.
     pub last_event_id: Option<String>,
+    /// Optional `If-None-Match` header for conditional GET revalidation.
+    pub if_none_match: Option<String>,
     /// Sends `Aiden-Run-Checkpoint: 1` when true.
     pub run_checkpoint: bool,
     /// Invoked once an SSE stream is accepted (status 200), before any frame.
     pub on_open: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Streams only: invoked on every completed SSE frame and heartbeat comment.
+    pub on_activity: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl fmt::Debug for PeerRequest {
@@ -639,10 +644,14 @@ fn build_headers(input: &PeerRequest, mode: ReadMode) -> Result<Vec<(String, Str
         ReadMode::Binary => "image/png, image/jpeg",
         ReadMode::Json => "application/json",
     };
+    let accept_encoding = match mode {
+        ReadMode::Json => "gzip",
+        ReadMode::Events | ReadMode::Binary => "identity",
+    };
     let mut out = vec![
         ("Aiden-Protocol-Version".to_owned(), "1".to_owned()),
         ("Accept".to_owned(), accept.to_owned()),
-        ("Accept-Encoding".to_owned(), "identity".to_owned()),
+        ("Accept-Encoding".to_owned(), accept_encoding.to_owned()),
     ];
     if let Some(cred) = &input.credential {
         if !(32..=256).contains(&cred.len())
@@ -666,6 +675,10 @@ fn build_headers(input: &PeerRequest, mode: ReadMode) -> Result<Vec<(String, Str
             }
             out.push((name.to_owned(), v.to_owned()));
         }
+    }
+    if let Some(etag) = input.if_none_match.as_deref() {
+        validate_if_none_match(etag)?;
+        out.push(("If-None-Match".to_owned(), etag.to_owned()));
     }
     Ok(out)
 }
@@ -694,11 +707,19 @@ impl PeerTransport {
         &self.trust
     }
 
-    /// Performs a JSON request (returning `Value::Null` on 204 No Content).
-    pub async fn json(&self, input: PeerRequest) -> Result<Value, PeerTransportError> {
+    /// Performs a JSON request returning `ETag` and `304 Not Modified` metadata (`jsonResponse`).
+    pub async fn json_response(&self, input: PeerRequest) -> Result<PeerJsonResponse, PeerTransportError> {
         match self.execute(input, ReadMode::Json, None).await? {
-            TransportResponse::Json(value) => Ok(value),
+            TransportResponse::Json(response) => Ok(response),
             _ => Err(PeerTransportError::new(PeerTransportErrorCode::InvalidResponse, None, None, None, None, None)),
+        }
+    }
+
+    /// Performs a JSON request (returning `Value::Null` on 204 No Content, rejecting 304).
+    pub async fn json(&self, input: PeerRequest) -> Result<Value, PeerTransportError> {
+        match self.json_response(input).await? {
+            PeerJsonResponse::NotModified { .. } => Err(invalid_response_error(304)),
+            PeerJsonResponse::Modified { value, .. } => Ok(value),
         }
     }
 
@@ -892,29 +913,40 @@ impl PeerTransport {
         })
         .await?;
 
-        let content_encoding = header_lookup(&resp_headers, "content-encoding");
-        if content_encoding.is_some_and(|enc| !enc.eq_ignore_ascii_case("identity")) {
-            return Err(PeerTransportError::new(
-                PeerTransportErrorCode::InvalidResponse,
-                Some(status),
-                None,
-                None,
-                None,
-                None,
-            ));
+        let raw_encoding = header_lookup(&resp_headers, "content-encoding").map(|enc| enc.trim().to_ascii_lowercase());
+        let gzipped = matches!(raw_encoding.as_deref(), Some("gzip" | "x-gzip"));
+        if raw_encoding.as_deref().is_some_and(|enc| !enc.is_empty() && enc != "identity")
+            && !(gzipped && matches!(mode, ReadMode::Json))
+        {
+            return Err(invalid_response_error(status));
         }
+        let etag = if matches!(mode, ReadMode::Json) {
+            parse_response_etag(header_lookup(&resp_headers, "etag"))
+        } else {
+            None
+        };
         let mime =
             header_lookup(&resp_headers, "content-type").and_then(|v| v.split(';').next()).map(str::trim).unwrap_or("");
         let chunked = header_lookup(&resp_headers, "transfer-encoding")
             .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
         let content_length = header_lookup(&resp_headers, "content-length").and_then(|v| v.parse::<usize>().ok());
 
+        if matches!(mode, ReadMode::Json) && status == 304 {
+            if input.if_none_match.is_none() {
+                return Err(invalid_response_error(304));
+            }
+            return Ok(TransportResponse::Json(PeerJsonResponse::NotModified { etag }));
+        }
+
         if !(200..300).contains(&status) {
             if mime != "application/json" {
                 return Err(peer_status_error(status, None));
             }
-            let err_bytes =
-                read_bounded_body(&mut reader, chunked, content_length, MAX_ERROR_BYTES, deadline, &cancel).await;
+            let err_bytes = if gzipped {
+                read_bounded_gzip_body(&mut reader, chunked, content_length, MAX_ERROR_BYTES, deadline, &cancel).await
+            } else {
+                read_bounded_body(&mut reader, chunked, content_length, MAX_ERROR_BYTES, deadline, &cancel).await
+            };
             let remote = err_bytes
                 .ok()
                 .and_then(|b| String::from_utf8(b).ok())
@@ -930,29 +962,31 @@ impl PeerTransport {
                 ReadMode::Json => mime == "application/json",
             };
             if !expected_ok {
-                return Err(PeerTransportError::new(
-                    PeerTransportErrorCode::InvalidResponse,
-                    Some(status),
-                    None,
-                    None,
-                    None,
-                    None,
-                ));
+                return Err(invalid_response_error(status));
             }
         }
 
         match mode {
             ReadMode::Json => {
                 if status == 204 {
-                    return Ok(TransportResponse::Json(Value::Null));
+                    return Ok(TransportResponse::Json(PeerJsonResponse::Modified {
+                        value: Value::Null,
+                        etag,
+                        bytes: 0,
+                    }));
                 }
-                let raw = read_bounded_body(&mut reader, chunked, content_length, MAX_JSON_BYTES, deadline, &cancel)
-                    .await
-                    .map_err(|err| map_body_error(err, status))?;
+                let raw = if gzipped {
+                    read_bounded_gzip_body(&mut reader, chunked, content_length, MAX_JSON_BYTES, deadline, &cancel)
+                        .await
+                } else {
+                    read_bounded_body(&mut reader, chunked, content_length, MAX_JSON_BYTES, deadline, &cancel).await
+                }
+                .map_err(|err| map_body_error(err, status))?;
+                let bytes = raw.len();
                 let text = String::from_utf8(raw).map_err(|_| invalid_response_error(status))?;
                 let parsed = aiden_remote_proto::strict_json::parse_remote_json(&text, "peer response")
                     .map_err(|_| invalid_response_error(status))?;
-                Ok(TransportResponse::Json(parsed))
+                Ok(TransportResponse::Json(PeerJsonResponse::Modified { value: parsed, etag, bytes }))
             }
             ReadMode::Binary => {
                 if status == 204 || mime.is_empty() {
@@ -976,6 +1010,7 @@ impl PeerTransport {
                     content_length,
                     &mut frames,
                     &mut callback,
+                    input.on_activity.as_deref(),
                     &cancel,
                     &mut session_sleep,
                     status,
@@ -988,7 +1023,7 @@ impl PeerTransport {
 }
 
 enum TransportResponse {
-    Json(Value),
+    Json(PeerJsonResponse),
     Binary(PeerBinary),
     Events(PeerStreamEnd),
 }
@@ -1257,6 +1292,7 @@ async fn read_sse_stream<'a, R: AsyncBufReadExt + AsyncReadExt + Unpin>(
     content_length: Option<usize>,
     frames: &mut PeerEventFrames,
     on_frame: &mut Option<&'a mut (dyn FnMut(&str) + Send)>,
+    on_activity: Option<&(dyn Fn() + Send + Sync)>,
     cancel: &CancellationToken,
     session_sleep: &mut std::pin::Pin<&mut tokio::time::Sleep>,
     status: u16,
@@ -1340,6 +1376,9 @@ async fn read_sse_stream<'a, R: AsyncBufReadExt + AsyncReadExt + Unpin>(
         };
         let mut boundary = || {
             boundary_hit = true;
+            if let Some(cb) = on_activity {
+                let _ignored = std::panic::catch_unwind(std::panic::AssertUnwindSafe(cb));
+            }
         };
         frames.push(&buf[..n], &mut emit, &mut boundary).map_err(|_| invalid_response_error(status))?;
         if boundary_hit {

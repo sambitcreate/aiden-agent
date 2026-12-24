@@ -11,6 +11,7 @@ use aiden_json::{Object, Value};
 use aiden_remote_proto::ErrorCode;
 use aiden_remote_proto::dto::{ApprovalDecision, ApprovalScope};
 
+use crate::app_proposals::CardAuthority;
 use crate::error::{HostError, HostResult};
 use crate::streams::StreamService;
 use crate::util::BoxFut;
@@ -484,6 +485,48 @@ pub trait SchedulesPort: Send + Sync {
     fn update_keep_awake<'a>(&'a self, _revision: &'a str, _body: &'a Value) -> BoxFut<'a, HostResult<Value>> {
         Box::pin(async { Err(unavailable()) })
     }
+    /// `schedules.list(deviceId, { includeTriggers })` (`?includeTriggers=1`).
+    fn list_with_options<'a>(&'a self, device_id: &'a str, _include_triggers: bool) -> BoxFut<'a, HostResult<Value>> {
+        self.list_async(device_id)
+    }
+    /// `schedules.get(deviceId, taskId, { includeTriggers })`.
+    fn get_with_options<'a>(
+        &'a self,
+        device_id: &'a str,
+        task_id: &'a str,
+        _include_triggers: bool,
+    ) -> BoxFut<'a, HostResult<Value>> {
+        self.get(device_id, task_id)
+    }
+    /// `schedules.runs(taskId, { includeTriggers })`.
+    fn runs_with_options<'a>(&'a self, task_id: &'a str, _include_triggers: bool) -> BoxFut<'a, HostResult<Value>> {
+        self.runs_async(task_id)
+    }
+    /// `schedules.remove(taskId, revision, { includeTriggers })`.
+    fn remove_with_options<'a>(
+        &'a self,
+        task_id: &'a str,
+        revision: &'a str,
+        _include_triggers: bool,
+    ) -> BoxFut<'a, HostResult<()>> {
+        self.remove(task_id, revision)
+    }
+    /// `schedules.pause`/`resume`/`run` with `{ includeTriggers }`.
+    fn action_with_options<'a>(
+        &'a self,
+        device_id: &'a str,
+        task_id: &'a str,
+        action: &'a str,
+        revision: &'a str,
+        key: &'a str,
+        _include_triggers: bool,
+    ) -> BoxFut<'a, HostResult<ActionOutcome>> {
+        self.action(device_id, task_id, action, revision, key, None)
+    }
+    /// `POST /scheduled-tasks/{taskId}/test-check`.
+    fn test_check<'a>(&'a self, _device_id: &'a str, _task_id: &'a str) -> BoxFut<'a, HostResult<Value>> {
+        Box::pin(async { Err(unavailable()) })
+    }
 }
 
 /// A schedule action's outcome: an immediate body or an empty 204.
@@ -626,6 +669,18 @@ pub trait HostRunsPort: Send + Sync {
     fn current_run_id(&self, _chat_id: &str) -> HostResult<String> {
         Err(unavailable())
     }
+    /// `isRunActive(runId)`: whether the run exists and hasn't ended.
+    fn is_run_active(&self, _run_id: &str) -> bool {
+        true
+    }
+    /// `currentPendingPrompt(chatId, device)`.
+    fn current_pending_prompt(
+        &self,
+        _chat_id: &str,
+        _device: &crate::host_runs::RunDevice,
+    ) -> HostResult<aiden_remote_proto::seamless_sync::CurrentRunPromptProjection> {
+        Err(unavailable())
+    }
     /// `openRunEvents(device, runId, after, checkpoint)`.
     fn open_events(
         &self,
@@ -698,6 +753,18 @@ impl HostRunsPort for crate::host_runs::HostRunService {
 
     fn current_run_id(&self, chat_id: &str) -> HostResult<String> {
         crate::host_runs::HostRunService::current_run_id(self, chat_id)
+    }
+
+    fn is_run_active(&self, run_id: &str) -> bool {
+        self.registry().summary(run_id).is_some_and(|summary| !summary.state.is_terminal())
+    }
+
+    fn current_pending_prompt(
+        &self,
+        chat_id: &str,
+        device: &crate::host_runs::RunDevice,
+    ) -> HostResult<aiden_remote_proto::seamless_sync::CurrentRunPromptProjection> {
+        Ok(crate::host_runs::HostRunService::current_pending_prompt(self, chat_id, device))
     }
 
     fn open_events(
@@ -786,12 +853,17 @@ pub trait BackgroundJobsPort: Send + Sync {
 pub trait AppControlsPort: Send + Sync {
     /// `appControls.enabled()`: the person allows paired-device controls right now.
     fn enabled(&self) -> BoxFut<'_, bool>;
+    /// Whether the controls are offered right now. A host whose consent is fixed at start leaves
+    /// this alone.
+    fn offered(&self) -> bool {
+        true
+    }
     /// `appControls.get(authority, chatId, panelId)`.
-    fn get(&self, device_id: &str, chat_id: &str, panel_id: &str) -> HostResult<Value>;
+    fn get(&self, authority: &CardAuthority, chat_id: &str, panel_id: &str) -> HostResult<Value>;
     /// `appControls.apply(authority, chatId, panelId, body)`.
     fn apply<'a>(
         &'a self,
-        device_id: &'a str,
+        authority: &'a CardAuthority,
         chat_id: &'a str,
         panel_id: &'a str,
         body: &'a Value,

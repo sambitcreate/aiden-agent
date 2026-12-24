@@ -103,7 +103,7 @@ fn model() -> Model {
         input: vec!["text".to_owned()],
         context_window: 200_000.0,
         max_tokens: 8_192.0,
-        cost: ModelCost { input: 10.0, output: 30.0, cache_read: 1.0, cache_write: 12.5, tiers: None },
+        cost: ModelCost { input: 10.0, output: 30.0, cache_read: 1.0, cache_write: 12.5, ..ModelCost::default() },
         prompt_cache: Some(PromptCacheConfig { short: Some(300.0), long: None }),
         ..Model::default()
     }
@@ -123,7 +123,7 @@ fn claude() -> Model {
 }
 
 fn thin(input: f64, output: f64, cache_read: f64, cache_write: f64) -> Model {
-    Model { cost: ModelCost { input, output, cache_read, cache_write, tiers: None }, ..model() }
+    Model { cost: ModelCost { input, output, cache_read, cache_write, ..ModelCost::default() }, ..model() }
 }
 
 fn usage_message() -> AssistantMessage {

@@ -30,6 +30,8 @@ pub type StartCloneHandler = Box<dyn Fn(&WorkspaceCloneRequest) -> Option<Worksp
 
 /// Builds the approval dock element another feature supplies (tests mount the real card).
 pub type ApprovalSlotBuilder = Box<dyn Fn(&Pal, &Type) -> El>;
+/// Builds extra host-supplied banner slots returned by `extra_banner_slots`.
+pub type ExtraBannersBuilder = std::rc::Rc<dyn Fn(&Pal, &Type) -> Vec<aiden_ui::components::banner_stack::BannerSlot>>;
 
 /// Shared in-memory draft store wired into a mounted [`FakeComposerHost`].
 pub type SharedDraftStore = std::rc::Rc<
@@ -98,6 +100,8 @@ pub struct FakeComposerHost {
     /// An extra approval dock drawn in the approval slot: another feature's card (the desktop
     /// shell fills this from `aiden-feature-approvals`; the composer never depends on it).
     pub approval_slot: Option<ApprovalSlotBuilder>,
+    /// Extra host-supplied banner slots returned by `extra_banner_slots`.
+    pub extra_banners: Option<ExtraBannersBuilder>,
     /// Decoded attachment thumbnails by id (absent: still decoding).
     pub thumbnails: std::collections::BTreeMap<String, rune::Image>,
     /// Active workspace's approval fields (`None` hides the chip).
@@ -273,6 +277,7 @@ impl Default for FakeComposerHost {
             toasts: Vec::new(),
             fill_slots: false,
             approval_slot: None,
+            extra_banners: None,
             thumbnails: std::collections::BTreeMap::new(),
             workspace_approvals: None,
             global_approval_mode: ApprovalMode::Ask,
@@ -582,6 +587,9 @@ impl ComposerHost for FakeComposerHost {
                 .child(text("Medium").font(t.small).color(p.text2)),
             ComposerSlot::ApprovalCard => return self.approval_slot.as_ref().map(|build| build(p, t)),
         })
+    }
+    fn extra_banner_slots(&self, p: &Pal, t: &Type) -> Vec<aiden_ui::components::banner_stack::BannerSlot> {
+        self.extra_banners.as_ref().map_or_else(Vec::new, |build| build(p, t))
     }
     fn attachment_thumbnail(&self, attachment: &aiden_protocol::Attachment) -> Option<rune::Image> {
         self.thumbnails.get(&attachment.id).cloned()

@@ -94,15 +94,8 @@ fn browse_opened_tab(app: &mut AppHarness) -> String {
 }
 
 fn open_connectors(app: &mut AppHarness) {
-    app.click_button("Settings");
-    app.h.settle();
-    if app.button("Connectors").is_some_and(|node| !app.hittable(&node)) {
-        app.h.wheel(aiden_feature_settings::shell::SIDEBAR_SCROLL_KEY, -400.0);
-        app.pump();
-        app.h.settle();
-    }
-    app.click_button("Connectors");
-    app.wait_until("Connectors heading", |a| a.role("heading", "Connectors").is_some());
+    crate::open_settings_section(app, aiden_settings_core::SettingsSection::Mcp);
+    app.wait_until("Connectors tab", |a| a.has_state("tab", "Connectors", "selected"));
 }
 
 /// Scrolls the control with `key` into view (as a person scrolls the dialog), then clicks `name`.
@@ -138,6 +131,7 @@ fn settings_authorize_signs_a_remote_connector_in_and_sign_out_clears_it() {
     assert!(app.opener.requests().is_empty(), "nothing opened the browser before Authorize");
 
     open_connectors(&mut app);
+    crate::open_connector_advanced(&mut app, SERVER_ID);
     app.click_button("Edit Fake");
     app.wait_until("Authorize button", |a| a.button("Authorize").is_some());
 
@@ -195,6 +189,7 @@ fn cancel_sign_in_stops_the_waiting_browser_sign_in_and_stores_nothing() {
     bind_test_loopback(&app);
 
     open_connectors(&mut app);
+    crate::open_connector_advanced(&mut app, SERVER_ID);
     app.click_button("Edit Fake");
     app.wait_until("Authorize button", |a| a.button("Authorize").is_some());
     click_in_view(&mut app, "mcp-authorize-btn", "Authorize");
@@ -219,6 +214,7 @@ fn removing_a_signed_in_connector_clears_its_stored_sign_in() {
     bind_test_loopback(&app);
 
     open_connectors(&mut app);
+    crate::open_connector_advanced(&mut app, SERVER_ID);
     app.click_button("Edit Fake");
     app.wait_until("Authorize button", |a| a.button("Authorize").is_some());
     click_in_view(&mut app, "mcp-authorize-btn", "Authorize");

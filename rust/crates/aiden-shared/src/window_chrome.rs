@@ -61,6 +61,8 @@ impl LinuxTitleBarPreference {
 
 /// `WINDOW_CHROME_ARGUMENT`.
 pub const WINDOW_CHROME_ARGUMENT: &str = "--aiden-window-chrome=";
+/// `WINDOW_MENU_ARGUMENT` (`#1079`).
+pub const WINDOW_MENU_ARGUMENT: &str = "--aiden-window-menu=";
 
 const TILING_DESKTOPS: [&str; 10] =
     ["sway", "hyprland", "i3", "niri", "river", "qtile", "bspwm", "awesome", "dwm", "xmonad"];
@@ -105,6 +107,26 @@ pub fn window_chrome_from_argv<S: AsRef<str>>(argv: &[S]) -> Option<WindowChrome
     WindowChrome::parse(&entry[WINDOW_CHROME_ARGUMENT.len()..])
 }
 
+/// `windowMenuFromArgv` (`#1079`): whether the renderer should show the in-bar main menu button.
+pub fn window_menu_from_argv<S: AsRef<str>>(argv: &[S]) -> Option<bool> {
+    let entry = argv.iter().map(AsRef::as_ref).find(|value| value.starts_with(WINDOW_MENU_ARGUMENT))?;
+    match &entry[WINDOW_MENU_ARGUMENT.len()..] {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether Linux tiling WMs auto-hide the unthemed GTK menu strip (`#1079`).
+pub fn should_hide_tiling_menu_bar(platform: Platform, chrome: WindowChrome, env: &EnvSnapshot) -> bool {
+    platform == Platform::Linux && chrome == WindowChrome::System && is_tiling_window_manager(env)
+}
+
+/// Whether the main window shows the in-bar menu button (`#1079`).
+pub fn should_show_window_menu_button(platform: Platform, chrome: WindowChrome, env: &EnvSnapshot) -> bool {
+    chrome == WindowChrome::Aiden || should_hide_tiling_menu_bar(platform, chrome, env)
+}
+
 /// `WindowControlsState`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WindowControlsState {
@@ -121,4 +143,29 @@ pub fn parse_window_controls_state(value: &Value) -> Option<WindowControlsState>
         maximized: record.get("maximized")?.as_bool()?,
         full_screen: record.get("fullScreen")?.as_bool()?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_menu_from_argv_and_tiling_policy_match_hyprland_rules() {
+        assert_eq!(window_menu_from_argv(&["--aiden-window-menu=1"]), Some(true));
+        assert_eq!(window_menu_from_argv(&["--aiden-window-menu=0"]), Some(false));
+        assert_eq!(window_menu_from_argv(&["--aiden-window-menu=yes"]), None);
+        assert_eq!(window_menu_from_argv(&["--aiden-window-chrome=system"]), None);
+
+        let hyprland = EnvSnapshot::from_pairs([("HYPRLAND_INSTANCE_SIGNATURE", "sig")]);
+        assert!(should_hide_tiling_menu_bar(Platform::Linux, WindowChrome::System, &hyprland));
+        assert!(should_show_window_menu_button(Platform::Linux, WindowChrome::System, &hyprland));
+        assert!(!should_hide_tiling_menu_bar(Platform::Linux, WindowChrome::Aiden, &hyprland));
+        assert!(should_show_window_menu_button(Platform::Linux, WindowChrome::Aiden, &hyprland));
+
+        let gnome = EnvSnapshot::from_pairs([("XDG_CURRENT_DESKTOP", "GNOME")]);
+        assert!(!should_hide_tiling_menu_bar(Platform::Linux, WindowChrome::System, &gnome));
+        assert!(!should_show_window_menu_button(Platform::Linux, WindowChrome::System, &gnome));
+        assert!(should_show_window_menu_button(Platform::Linux, WindowChrome::Aiden, &gnome));
+        assert!(!should_show_window_menu_button(Platform::MacOs, WindowChrome::Mac, &hyprland));
+    }
 }

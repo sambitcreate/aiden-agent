@@ -34,6 +34,8 @@ pub struct FakeOAuthServerOptions {
     pub require_secret: bool,
     /// Offer dynamic registration.
     pub registration: bool,
+    /// Refuse to register a client that names one of these redirect hosts, with this status and body.
+    pub refuse_redirect_hosts: Option<(Vec<&'static str>, u16, &'static str)>,
     /// Advertise `client_id_metadata_document_supported` and accept this URL as a client id.
     pub cimd_client_id: Option<String>,
     /// A client registered by hand.
@@ -59,6 +61,7 @@ impl Default for FakeOAuthServerOptions {
             issue_secret: false,
             require_secret: false,
             registration: true,
+            refuse_redirect_hosts: None,
             cimd_client_id: None,
             pre_registered: None,
             scopes_supported: None,
@@ -459,6 +462,12 @@ impl FakeOAuthServer {
             registrations.push(metadata.clone());
             format!("client-{}", registrations.len())
         };
+        if let Some((hosts, status, refusal)) = &self.options.refuse_redirect_hosts
+            && let uris = metadata.get("redirect_uris").map(aiden_json::to_string).unwrap_or_default()
+            && hosts.iter().any(|host| uris.contains(host))
+        {
+            return Reply::text(*status, *refusal);
+        }
         let secret = self.options.issue_secret.then(|| format!("secret-{}", client_id.trim_start_matches("client-")));
         let redirect_uris = metadata
             .get("redirect_uris")

@@ -16,7 +16,7 @@ use aiden_bot_computers::bounded_process::{BoundedProcessOptions, BoundedProcess
 use aiden_bot_computers::host::{
     BotComputerHostDependencies, BotComputerSecrets, HostSupport, LumeResolver, LumeRunner, VncExposureProbe,
 };
-use aiden_bot_computers::lume_cli::{LumeCommand, LumeInvocation, LumeRunResult, RunLumeOptions};
+use aiden_bot_computers::lume_cli::{LumeCommand, LumeInvocation, LumeRun, LumeRunResult, RunLumeOptions};
 use aiden_bot_computers::resources::BotComputerResourceProbe;
 use aiden_bot_computers::restore_image_download::{RestoreImageFetcher, RestoreImageSpec};
 use aiden_bot_computers::shared::BotComputersStatus;
@@ -165,7 +165,7 @@ impl LumeRunner for FakeLume {
                 );
                 Ok(ok())
             }
-            LumeCommand::Run { name, vnc_password, shared_dir, .. } => {
+            LumeCommand::Run(LumeRun { name, vnc_password, shared_dir, .. }) => {
                 self.record("run", name);
                 self.counts.started.fetch_add(1, Ordering::SeqCst);
                 if !Path::new(shared_dir).is_absolute() || !Path::new(shared_dir).exists() {
@@ -180,7 +180,7 @@ impl LumeRunner for FakeLume {
                     return Ok(Self::fail(&format!("Virtual machine already running: {name}")));
                 }
                 vm.status = "running".to_owned();
-                vm.vnc_password = Some(vnc_password.clone());
+                vm.vnc_password = vnc_password.clone();
                 vm.port = Some(port);
                 Ok(LumeRunResult {
                     exit_code: Some(0),
@@ -254,6 +254,7 @@ impl LumeRunner for FakeLume {
                 };
                 Ok(LumeRunResult { exit_code: Some(0), stdout, stderr: String::new() })
             }
+            LumeCommand::CreateLinux(_) => Ok(Self::fail("linux VM not implemented in macOS fake")),
         }
     }
 }
@@ -437,12 +438,8 @@ fn settings_bot_computers_is_manual_only_and_sets_up_and_removes_base() {
     assert_eq!(normalize_bot_sign_in_origin("https://example.com/login").as_deref(), Some("https://example.com"));
     assert!(bot_credential_boundary_script("input[type=password]").contains("password"));
 
-    // Opening Settings → Computers & VMs → Bot computers must NOT resolve/download/start anything.
-    app.click_button("Settings");
-    app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
-    app.click_button("Computers & VMs");
-    app.wait_until("Bot computers tab", |a| a.role("tab", "Bot computers").is_some());
-    app.click_role("tab", "Bot computers");
+    // Opening Settings → Devices & Bots → Bot computers must NOT resolve/download/start anything.
+    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::BotComputers);
     app.wait_until("Set up disclosure", |a| a.has_text_containing("Nothing is downloaded until you choose Set up."));
 
     assert_eq!(world.counts.resolve.load(Ordering::SeqCst), 0, "listing never resolves Lume");
@@ -500,11 +497,7 @@ fn a_running_set_up_leaves_the_window_usable_and_cancel_ends_it() {
     let mut app = AppHarness::launch(Options::default().with_platform(aiden_core::Platform::MacOs));
     app.finish_lm_studio_onboarding();
     let world = World::install_with(&mut app, true, true);
-    app.click_button("Settings");
-    app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
-    app.click_button("Computers & VMs");
-    app.wait_until("Bot computers tab", |a| a.role("tab", "Bot computers").is_some());
-    app.click_role("tab", "Bot computers");
+    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::BotComputers);
     app.wait_until("Set up", |a| a.h.by_key(SET_UP_KEY).is_some());
 
     let pressed = std::time::Instant::now();
@@ -587,4 +580,37 @@ fn settings_host_wires_base_screen_retry_status_and_float_over_apps() {
 
     let linux_app = AppHarness::launch(Options::default().with_platform(aiden_core::Platform::Linux));
     assert!(!linux_app.state().bot_bubbles_float_over_apps_available());
+}
+
+/// The app as it ships, with nothing swapped in: no profile is offered a macOS computer, because this
+/// version can't build the Linux one that replaced it.
+#[test]
+fn the_shipped_app_offers_no_set_up_and_downloads_nothing() {
+    use aiden_bot_computers::shared::{BOT_COMPUTER_SET_UP_OFF, BotComputerSetupState, BotComputerUnsupportedReason};
+
+    let mut app = AppHarness::launch(Options::default().with_platform(aiden_core::Platform::MacOs));
+    app.finish_lm_studio_onboarding();
+    let service = Arc::clone(&app.state().services.bot_computers);
+    let status = service.status_snapshot().unwrap().unwrap();
+    assert!(status.set_up_off);
+    let BotComputerSetupState::Unsupported { reason } = status.setup else {
+        panic!("Set up is offered: {:?}", status.setup);
+    };
+
+    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::BotComputers);
+    // Other hosts are refused for their own reason; a new enough Mac gets this one.
+    if reason == BotComputerUnsupportedReason::SetUpOff {
+        app.wait_until("why Set up is off", |a| a.has_text_containing(BOT_COMPUTER_SET_UP_OFF));
+    }
+    app.pump();
+    assert!(app.h.by_key(SET_UP_KEY).is_none());
+
+    // A caller that skips the page is refused too, before the image or Lume is touched.
+    let host = service.host();
+    let refused = service.handle().unwrap().block_on(async move { (host.set_up().await, host.update_base().await) });
+    assert_eq!(refused.0.unwrap_err().message, BOT_COMPUTER_SET_UP_OFF);
+    assert_eq!(refused.1.unwrap_err().message, BOT_COMPUTER_SET_UP_OFF);
+    let root = app.paths().user_data.join("bot-computers");
+    assert!(!root.join("restore-images").exists() && !root.join("vms").exists(), "nothing was made in {root:?}");
+    service.shutdown();
 }

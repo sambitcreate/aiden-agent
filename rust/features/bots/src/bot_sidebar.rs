@@ -2664,16 +2664,13 @@ fn loading_skeleton(p: &Pal) -> El {
     root.child(text("Loading Bots…").font(Look::fallback(false).t.small).color(p.text3).a11y_hidden())
 }
 
-fn load_error_view<S: 'static>(m: BotSidebarMount<S>, p: &Pal, t: &Type) -> El {
-    col()
-        .key("bots-load-alert")
-        .role("alert")
-        .w_full()
-        .gap(4.0)
-        .padding(8.0)
+fn load_error_view<S: 'static>(raw: Option<&str>, m: BotSidebarMount<S>, p: &Pal, t: &Type) -> El {
+    let err = aiden_shared::bots::secret_service_errors::bots_load_error(raw);
+    let base = col().key("bots-load-alert").role("alert").w_full().gap(4.0).padding(8.0);
+    let root = base
         .child(text("Your Bots couldn’t be loaded").font(t.strong).color(p.text))
-        .child(text("Check that Aiden finished starting, then try again.").font(t.small).color(p.text2).wrap())
-        .child(retry_item(m, p, t))
+        .child(text(err.detail).font(t.small).color(p.text2).wrap());
+    if err.retry { root.child(retry_item(m, p, t)) } else { root }
 }
 
 fn refresh_error_view<S: 'static>(m: BotSidebarMount<S>, p: &Pal, t: &Type) -> El {
@@ -3032,7 +3029,7 @@ fn list_view<S: 'static>(m: BotSidebarMount<S>, s: &BotSidebarState, p: &Pal, t:
         return loading_skeleton(p);
     }
     if s.bots_data.is_none() && s.list_error.is_some() {
-        return load_error_view(m, p, t);
+        return load_error_view(s.list_error.as_deref(), m, p, t);
     }
     let rows = s.rows();
     if rows.is_empty() {

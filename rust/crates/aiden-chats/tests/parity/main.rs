@@ -4,6 +4,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test helpers fail loudly on malformed fixtures")]
 
 mod app_controls_core;
+mod app_proposal_refs;
+mod artifact_blobs;
 mod chat_append_commit;
 mod chat_application_service;
 mod chat_artifacts;
@@ -35,6 +37,7 @@ mod staged_artifact_startup_recovery;
 mod startup_chat_reconciliation;
 mod subagent_phase3_contract;
 mod support;
+mod take_back;
 mod use_mark_chat_read;
 mod visual_snapshot_store;
 mod workspace_operation_registry;

@@ -21,6 +21,10 @@ pub struct FileIdentity {
     pub inode: u64,
 }
 
+/// `O_NOFOLLOW` for `OpenOptionsExt::custom_flags`. The value depends on the Linux architecture
+/// (0x20000 on x86_64, 0x8000 on arm64), so callers take it from here instead of spelling it out.
+pub const O_NOFOLLOW: i32 = OFlags::NOFOLLOW.bits() as i32;
+
 /// Open `path` for a guarded read: no symlink following, no blocking on FIFOs.
 pub fn open_no_follow(path: &Path) -> std::io::Result<File> {
     let fd =
@@ -110,4 +114,24 @@ pub fn read_regular_utf8_file(path: &Path) -> Result<String, ReadError> {
     let bytes = read_regular_file(path, None, None)?;
     decode_utf8(&bytes)?;
     String::from_utf8(bytes).map_err(|_| ReadError::InvalidUtf8)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    use super::O_NOFOLLOW;
+
+    #[test]
+    fn the_no_follow_flag_opens_real_files_and_refuses_symlinks_on_this_architecture() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        let link = dir.path().join("link");
+        std::fs::write(&real, "bytes").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let open = |path| std::fs::OpenOptions::new().read(true).custom_flags(O_NOFOLLOW).open(path);
+
+        assert_eq!(std::io::read_to_string(open(&real).unwrap()).unwrap(), "bytes");
+        assert_eq!(open(&link).unwrap_err().raw_os_error(), Some(rustix::io::Errno::LOOP.raw_os_error()));
+    }
 }

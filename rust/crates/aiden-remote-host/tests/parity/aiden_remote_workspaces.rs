@@ -11,8 +11,9 @@ use aiden_remote_host::operations::contract::{IdempotencyLedger, LedgerOptions};
 use aiden_remote_host::operations::durable::PersistLedger;
 use aiden_remote_host::util::BoxFut;
 use aiden_remote_host::workspaces::{
-    ConsumedSelection, RemoteWorkspaceService, WorkspaceApplicationPort, WorkspaceGitSummaries, WorkspaceGitSummary,
-    WorkspaceSelectionPort, WorkspaceServiceOptions, project_workspace, workspace_revision,
+    CloneFile, ConsumedSelection, RemoteWorkspaceService, WorkspaceApplicationPort, WorkspaceClonePort,
+    WorkspaceGitSummaries, WorkspaceGitSummary, WorkspaceSelectionPort, WorkspaceServiceOptions, project_workspace,
+    workspace_revision,
 };
 use aiden_remote_host::{HostError, HostResult};
 use aiden_remote_proto::ErrorCode;
@@ -642,4 +643,79 @@ async fn a_phone_choosing_ask_on_a_customized_workspace_makes_it_ask_with_nothin
     let policy = workspace_approval_policy(Some(&Value::Object(stored)), ApprovalMode::Auto);
     assert_eq!(policy.mode, ApprovalMode::Ask);
     assert!(policy.mac_grants.is_empty());
+}
+
+/// A folder selection that works once, counting its uses, and a clone that must never start.
+#[derive(Default)]
+struct OneShotClone {
+    consumed: AtomicUsize,
+    clones: AtomicUsize,
+}
+
+impl WorkspaceSelectionPort for OneShotClone {
+    fn consume_selection(&self, _device_id: &str, _selection: &str) -> HostResult<ConsumedSelection> {
+        self.consumed.fetch_add(1, Ordering::SeqCst);
+        Ok(consumed_selection())
+    }
+
+    fn revalidate_consumed_selection(
+        &self,
+        _device_id: &str,
+        claims: &ConsumedSelection,
+    ) -> HostResult<ConsumedSelection> {
+        Ok(claims.clone())
+    }
+}
+
+impl WorkspaceClonePort for OneShotClone {
+    fn clone_project<'a>(
+        &'a self,
+        _device_id: &'a str,
+        _selection: &'a ConsumedSelection,
+        _url: &'a str,
+        _files: &'a [CloneFile],
+        _aborted: &'a (dyn Fn() -> bool + Send + Sync),
+    ) -> BoxFut<'a, HostResult<Value>> {
+        self.clones.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Err(HostError::msg("must not clone")) })
+    }
+}
+
+// rust-only: main's "an already-aborted project clone does not consume the one-shot folder selection"
+#[tokio::test]
+async fn an_already_aborted_project_clone_does_not_consume_the_one_shot_folder_selection() {
+    let port = Arc::new(OneShotClone::default());
+    let application: Arc<dyn WorkspaceApplicationPort> = FakeApplication::new(Vec::new());
+    let service = RemoteWorkspaceService::new(WorkspaceServiceOptions {
+        application,
+        selection: Some(port.clone()),
+        clone: Some(port.clone()),
+        idempotency: revision_ledger(),
+        persist_idempotency: None,
+        approval_mode: Arc::new(|| ApprovalMode::Ask),
+        notify_changed: None,
+        git_summaries: None,
+        is_workspace_hidden: None,
+        filter_visible_workspaces: None,
+        supports_clone: true,
+        lifecycle: None,
+    });
+    let error = service
+        .create(
+            "device-1",
+            "clone-aborted-selection-key",
+            &json!({
+                "mode": "clone",
+                "selection": format!("sel_{}", "a".repeat(43)),
+                "url": "https://example.invalid/widget.git",
+                "files": [],
+            }),
+            &|| true,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(code(&error), Some(ErrorCode::InvalidRequest));
+    assert!(error.to_string().contains("Project clone was stopped"), "{error}");
+    assert_eq!(port.consumed.load(Ordering::SeqCst), 0);
+    assert_eq!(port.clones.load(Ordering::SeqCst), 0);
 }

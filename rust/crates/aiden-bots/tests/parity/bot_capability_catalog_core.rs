@@ -1,5 +1,6 @@
 //! port-of: main/services/bot-capability-catalog-core.test.ts
 
+use aiden_shared::private_wire_keys::BASE_PRIVATE_WIRE_KEYS;
 use serde_json::{Value, json};
 
 use aiden_bots::capability::bindings::create_bot_capability_opaque_id_mint;
@@ -460,7 +461,14 @@ fn public_catalog_enforces_its_aggregate_utf8_byte_ceiling() {
 /// ts: projection guard rejects a private key before serialization
 #[test]
 fn projection_guard_rejects_a_private_key_before_serialization() {
-    let mut catalog = snapshot_with(&inventory());
+    let base = snapshot_with(&inventory());
+    for key in BASE_PRIVATE_WIRE_KEYS.into_iter().chain(["accessIdentity", "fingerprint"]) {
+        let mut catalog = base.clone();
+        catalog["catalog"]["skills"][0][key] = json!(digest("leak"));
+        let error = assert_safe_bot_capability_catalog_projection_value(&catalog["catalog"]).expect_err(key);
+        assert!(error.to_string().contains("private main-process data"), "{key}: {error}");
+    }
+    let mut catalog = base;
     catalog["catalog"]["skills"][0]["providerFingerprint"] = json!(digest("leak"));
     let error = assert_safe_bot_capability_catalog_projection_value(&catalog["catalog"]).unwrap_err();
     assert!(error.to_string().contains("private main-process data"), "{error}");

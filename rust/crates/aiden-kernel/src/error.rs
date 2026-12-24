@@ -61,6 +61,8 @@ pub enum KernelError {
     },
     /// `after` edges form a cycle (the stages involved, in registration order).
     StageCycle(Vec<&'static str>),
+    /// A teardown step label was registered twice.
+    DuplicateTeardownStep(&'static str),
 }
 
 impl fmt::Display for KernelError {
@@ -87,6 +89,7 @@ impl fmt::Display for KernelError {
             Self::BackwardStage { stage, after } => {
                 write!(f, "stage '{stage}' cannot run after '{after}', which is in a later phase")
             }
+            Self::DuplicateTeardownStep(label) => write!(f, "duplicate teardown step '{label}'"),
             Self::StageCycle(ids) => write!(f, "lifecycle stage cycle among {}", ids.join(", ")),
         }
     }

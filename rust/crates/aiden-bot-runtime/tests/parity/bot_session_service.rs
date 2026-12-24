@@ -91,6 +91,8 @@ use crate::support::{
     child_arguments, faux_call, faux_text, faux_tool_use, kill_child, print_tag, spawn_child, wait_for_child_tag,
 };
 
+mod stall_stop;
+
 pub(crate) type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 pub(crate) type Reply =
     Box<dyn FnOnce(DurableModelRequest, BotSignal) -> BoxFuture<Result<AssistantMessage, String>> + Send>;
@@ -572,6 +574,23 @@ async fn the_same_request_id_twice_admits_one_user_message_and_reports_the_repea
     service.shutdown().await.unwrap();
 }
 
+// rust-only: main's `bot-session-lifecycle-core.ts` closes with the app's quit fence, before the
+// session runtime's own shutdown.
+#[tokio::test]
+async fn a_committed_quit_refuses_new_messages_and_deletes_before_the_service_closes() {
+    let profile = tempfile::tempdir().unwrap();
+    let faux = Script::new(vec![say("never")]);
+    let service = Setup::new(&faux).open(profile.path());
+    let quit = aiden_core::QuitFence::new();
+    service.attach_quit_fence(quit.clone());
+    quit.commit();
+    let refused = service.send("bot:a", input("hello", "desk-1")).await.unwrap_err();
+    assert_eq!(refused, "The Bot runtime is shutting down.");
+    assert_eq!(service.delete_bot("bot:a").await.unwrap_err(), "The Bot runtime is shutting down.");
+    assert_eq!(faux.calls(), 0);
+    service.shutdown().await.unwrap();
+}
+
 /// ts: a requestId is still deduped after a restart
 #[tokio::test]
 async fn a_request_id_is_still_deduped_after_a_restart() {
@@ -766,13 +785,12 @@ async fn a_labelled_routine_turn_and_a_silent_reply_are_recorded_as_notices() {
     assert_eq!(reply(&service, "bot:a", &sent.submission_id).await, completed("[SILENT]"));
     assert!(entry_kinds(&service, "bot:a").await.contains(&BOT_ROUTINE_INPUT_KIND.to_owned()));
     service.mark_silent("bot:a", &sent.submission_id).await.unwrap();
-    assert_eq!(
-        notices(&service, "bot:a").await,
-        vec![
-            json!({ "notice": "routine", "label": "Inbox check", "requestId": "routine:t1:1" }),
-            json!({ "notice": "silent", "submissionId": sent.submission_id }),
-        ]
-    );
+    let recorded = notices(&service, "bot:a").await;
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[0], json!({ "notice": "routine", "label": "Inbox check", "requestId": "routine:t1:1" }));
+    assert_eq!(recorded[1]["notice"], "silent");
+    assert_eq!(recorded[1]["submissionId"], sent.submission_id);
+    assert!(recorded[1]["entryId"].as_str().is_some_and(|s| !s.is_empty()));
     service.shutdown().await.unwrap();
 }
 
@@ -1248,18 +1266,15 @@ async fn a_configured_model_that_fails_to_resolve_shows_its_real_error_not_needs
 }
 
 /// The real executor and schedule store over a real Bot session.
-struct Routines {
+pub(crate) struct Routines {
     executor: BotRoutineExecutor,
-    store: ScheduleStore,
+    pub(crate) store: ScheduleStore,
 }
 
 impl Routines {
-    fn new(service: &BotSessionService) -> Self {
-        let ports: Arc<dyn BotRoutineExecutorPorts> = Arc::new(BotSessionServiceRoutinePorts::new(
-            service.clone(),
-            tokio::runtime::Handle::current(),
-            BotRoutineSessionHooks::default(),
-        ));
+    pub(crate) fn new(service: &BotSessionService, hooks: BotRoutineSessionHooks) -> Self {
+        let ports: Arc<dyn BotRoutineExecutorPorts> =
+            Arc::new(BotSessionServiceRoutinePorts::new(service.clone(), tokio::runtime::Handle::current(), hooks));
         let store = ScheduleStore::memory(None);
         let executor = BotRoutineExecutor::new(BotRoutineExecutorDeps {
             store: store.clone(),
@@ -1274,7 +1289,7 @@ impl Routines {
         Self { executor, store }
     }
 
-    fn task(&self, name: &str, prompt: &str) -> ScheduledTask {
+    pub(crate) fn task(&self, name: &str, prompt: &str) -> ScheduledTask {
         let task = ScheduledTaskSaveInput {
             name: name.to_owned(),
             mode: "llm".to_owned(),
@@ -1288,18 +1303,15 @@ impl Routines {
         self.store.save(task, None).unwrap()
     }
 
-    async fn run(&self, task: &ScheduledTask, run_id: Option<&str>, trigger: ScheduledRunTrigger) -> ScheduledRun {
+    pub(crate) async fn run(&self, task: &ScheduledTask, id: Option<&str>, by: ScheduledRunTrigger) -> ScheduledRun {
         let (executor, task) = (self.executor.clone(), task.clone());
-        let options = BotRoutineRunOptions {
-            run_id: run_id.map(str::to_owned),
-            trigger: Some(trigger),
-            signal: BotAbortSignal::new(),
-        };
+        let options =
+            BotRoutineRunOptions { run_id: id.map(str::to_owned), trigger: Some(by), signal: BotAbortSignal::new() };
         tokio::task::spawn_blocking(move || executor.run(&task, options)).await.unwrap().unwrap()
     }
 }
 
-fn automatic() -> ScheduledRunTrigger {
+pub(crate) fn automatic() -> ScheduledRunTrigger {
     ScheduledRunTrigger::Automatic { fire_time: 42, routine_timing: None }
 }
 
@@ -1388,7 +1400,7 @@ async fn a_tool_free_failed_routine_can_retry_between_unrelated_chat_turns_that_
         say("Briefing ready."),
     ]);
     let service = Setup::new(&models).tools(vec![lookup.tool.clone()]).open(profile.path());
-    let routines = Routines::new(&service);
+    let routines = Routines::new(&service, BotRoutineSessionHooks::default());
     let task = routines.task("Briefing", "Brief me.");
     let earlier = service.send("bot:a", input("Check the calendar.", "desktop-calendar")).await.unwrap();
     assert_eq!(reply(&service, "bot:a", &earlier.submission_id).await, completed("No appointments."));
@@ -1418,7 +1430,7 @@ async fn a_delayed_routine_retry_cannot_repeat_a_tool_after_the_next_model_call_
         say("Sent."),
     ]);
     let service = Setup::new(&models).tools(vec![send.tool.clone()]).open(profile.path());
-    let routines = Routines::new(&service);
+    let routines = Routines::new(&service, BotRoutineSessionHooks::default());
     let task = routines.task("Email", "Email the briefing.");
     let greeting = service.send("bot:a", input("Hello.", "desktop-greeting")).await.unwrap();
     assert!(matches!(reply(&service, "bot:a", &greeting.submission_id).await, BotReplyOutcome::Failed { .. }));
@@ -1467,7 +1479,7 @@ async fn a_routine_whose_model_was_refused_by_runtime_authority_records_access_c
     let faux = Script::new(vec![say("hi")]);
     let setup = Setup::new(&faux).hooks(|hooks| hooks.resolve_model = Some(failing_model(&failure)));
     let service = setup.open(profile.path());
-    let routines = Routines::new(&service);
+    let routines = Routines::new(&service, BotRoutineSessionHooks::default());
     let task = routines.task("Briefing", "Brief me.");
     let run = routines.run(&task, None, ScheduledRunTrigger::Manual { key: "k1".to_owned() }).await;
     assert_eq!(run.result, "error");
@@ -1633,6 +1645,7 @@ async fn only_host_issued_routine_origins_reach_the_actual_durable_input() {
         routine_id: "routine-one".to_owned(),
         run_id: "routine:routine-one:manual-one".to_owned(),
         kind: "manual".to_owned(),
+        model_authored_prompt: false,
     };
     let forged = BotSendInput {
         routine_origin: Some(IssuedBotRoutineInputOrigin::unissued(origin.clone())),

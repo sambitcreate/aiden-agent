@@ -150,3 +150,18 @@ async fn two_sided_publication_invalidates_a_lease_acquired_while_commit_awaits(
     assert!(during_commit.assert_current().unwrap_err().contains("configuration changed"));
     registry.acquire("server-1").unwrap().assert_current().unwrap();
 }
+
+/// Main #1155: what is kept per configuration (the tool catalog) hears about every invalidation.
+#[test]
+fn invalidation_listeners_run_after_the_old_epoch_ends() {
+    let registry = McpConfigurationLeaseRegistry::new();
+    let lease = registry.acquire("server-1").unwrap();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    registry.on_invalidate(move |server_id| {
+        sink.lock().unwrap().push((server_id.to_owned(), lease.assert_current().is_err()));
+    });
+    registry.clone().invalidate("server-1").unwrap();
+    registry.invalidate("server-2").unwrap();
+    assert_eq!(*seen.lock().unwrap(), vec![("server-1".to_owned(), true), ("server-2".to_owned(), true)]);
+}

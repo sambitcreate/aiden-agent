@@ -10,7 +10,7 @@
 //! Bot runtime execution, session service, tool policy/assembly, approvals, handoffs, and harness host.
 //!
 //! Wave H2A: tool policy, approvals and tallies, access requests, allow-list, hand-offs, questions,
-//! plans, sign-in, browser/computer hand-off and tools, profile locks, and the inbox writer.
+//! plans, sign-in, browser/computer hand-off and tools, and profile locks.
 
 pub mod active_transcript_watch;
 pub mod bot_access_authorization;
@@ -74,10 +74,15 @@ pub mod connector_calendar_policy;
 pub mod contracts;
 pub mod durable_harness;
 pub mod durable_jobs;
-pub mod electron_session;
 pub mod error;
 pub mod harness_host;
 pub mod live_projection;
+mod pi_session;
+pub mod proactive;
 pub mod profile_lock;
 pub mod tool_adapter;
 pub mod tools;
+
+pub use proactive::session_compaction;
+pub use proactive::sqlite_preflight;
+pub use proactive::tools as bot_proactive_tools;

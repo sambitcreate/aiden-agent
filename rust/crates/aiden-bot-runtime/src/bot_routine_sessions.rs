@@ -13,6 +13,7 @@ use aiden_bots::scheduled_routines::{
 use tokio::runtime::Handle;
 
 use crate::bot_message_sessions::block_on_handle;
+use crate::bot_run_watchdog::BotRunStalls;
 use crate::bot_session_service::{BotReplyOutcome, BotSendInput, BotSessionService, BotSessionState};
 use crate::error::BotSignal;
 
@@ -28,8 +29,12 @@ pub struct BotRoutineSessionHooks {
     pub wake_up_allowed: Option<Arc<dyn Fn(&str, Option<&str>, &BotAbortSignal) -> Result<bool, String> + Send + Sync>>,
     /// The routine's saved notes.
     pub routine_notes: Option<Arc<dyn Fn(&str, &str) -> Result<String, String> + Send + Sync>>,
-    /// Take the watchdog's stall flag for this Bot.
-    pub consume_stall: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
+    /// Open async waits rendered for this routine run.
+    pub open_waits: Option<Arc<dyn Fn(&str, &str) -> Result<String, String> + Send + Sync>>,
+    /// In-memory `routine_no_update` tracker checked before falling back to durable session entries.
+    pub no_update_tracker: Option<aiden_bots::proactive::RoutineNoUpdateTracker>,
+    /// Which submissions the stuck-run watchdog stopped.
+    pub stalls: Option<BotRunStalls>,
     /// Why spending ended this request, if it did.
     pub spending_stop: Option<Arc<dyn Fn(&str, &str) -> Option<String> + Send + Sync>>,
 }
@@ -83,6 +88,7 @@ impl BotRoutineExecutorPorts for BotSessionServiceRoutinePorts {
                 routine_id: origin.routine_id,
                 run_id: origin.run_id,
                 kind: origin.kind,
+                model_authored_prompt: origin.model_authored_prompt,
             })
         });
         let (service, bot_id) = (self.service.clone(), bot_id.to_owned());
@@ -139,12 +145,27 @@ impl BotRoutineExecutorPorts for BotSessionServiceRoutinePorts {
         self.hooks.routine_notes.as_ref().map_or_else(|| Ok(String::new()), |notes| notes(bot_id, routine_id))
     }
 
+    fn open_waits(&self, bot_id: &str, routine_id: &str) -> Result<String, String> {
+        self.hooks.open_waits.as_ref().map_or_else(|| Ok(String::new()), |waits| waits(bot_id, routine_id))
+    }
+
+    fn consume_no_update(&self, bot_id: &str, request_id: &str) -> bool {
+        let in_memory = self.hooks.no_update_tracker.as_ref().is_some_and(|t| t.consume(bot_id, request_id));
+        let (service, bot_id, request_id) = (self.service.clone(), bot_id.to_owned(), request_id.to_owned());
+        let persisted =
+            block_on_handle(&self.handle, async move { service.consume_routine_no_update(&bot_id, &request_id).await })
+                .unwrap_or(false);
+        in_memory || persisted
+    }
+
     fn wake_up_allowed(&self, bot_id: &str, generation: Option<&str>, signal: &BotAbortSignal) -> Result<bool, String> {
         self.hooks.wake_up_allowed.as_ref().map_or(Ok(false), |allowed| allowed(bot_id, generation, signal))
     }
 
-    fn consume_stall(&self, bot_id: &str) -> bool {
-        self.hooks.consume_stall.as_ref().is_some_and(|consume| consume(bot_id))
+    fn consume_stall(&self, bot_id: &str, submission_id: &str) -> bool {
+        let Some(stalls) = self.hooks.stalls.clone() else { return false };
+        let (bot_id, submission_id) = (bot_id.to_owned(), submission_id.to_owned());
+        block_on_handle(&self.handle, async move { stalls.consume(&bot_id, &submission_id).await })
     }
 
     fn spending_stop(&self, bot_id: &str, request_id: &str) -> Option<String> {

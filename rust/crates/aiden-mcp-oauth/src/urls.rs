@@ -9,9 +9,58 @@ use url::Url;
 /// `MCP_OAUTH_LOOPBACK_PORT`: the fixed loopback port every sign-in redirects to (RFC 8252).
 pub const MCP_OAUTH_LOOPBACK_PORT: u16 = 41_390;
 
-/// `MCP_OAUTH_REDIRECT_URI`.
+/// The loopback names an MCP OAuth redirect may use (`McpOAuthLoopbackHost`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpOAuthLoopbackHost {
+    /// `127.0.0.1`: the default, and the only one a pre-registered client uses.
+    Ipv4,
+    /// `localhost`: for servers that refuse to register `127.0.0.1`.
+    Localhost,
+}
+
+impl McpOAuthLoopbackHost {
+    /// The host as it reads in a redirect URI.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ipv4 => "127.0.0.1",
+            Self::Localhost => "localhost",
+        }
+    }
+
+    /// The other loopback name.
+    #[must_use]
+    pub fn alternate(self) -> Self {
+        match self {
+            Self::Ipv4 => Self::Localhost,
+            Self::Localhost => Self::Ipv4,
+        }
+    }
+
+    /// The loopback name `redirect_uri` uses, when it is one of the two.
+    pub fn of(redirect_uri: &str) -> Option<Self> {
+        match Url::parse(redirect_uri).ok()?.host_str()? {
+            "127.0.0.1" => Some(Self::Ipv4),
+            "localhost" => Some(Self::Localhost),
+            _ => None,
+        }
+    }
+
+    /// `mcpOAuthRedirectUriWithHost`: `redirect_uri` with this name, keeping its port and path.
+    pub fn apply(self, redirect_uri: &str) -> Result<String, String> {
+        let mut url = Url::parse(redirect_uri).map_err(|error| error.to_string())?;
+        url.set_host(Some(self.as_str())).map_err(|error| error.to_string())?;
+        Ok(url.to_string())
+    }
+}
+
+/// `mcpOAuthLoopbackRedirectUri` on the fixed port.
+pub fn mcp_oauth_loopback_redirect_uri(host: McpOAuthLoopbackHost) -> String {
+    format!("http://{}:{MCP_OAUTH_LOOPBACK_PORT}/callback", host.as_str())
+}
+
+/// `MCP_OAUTH_REDIRECT_URI`: registered by default, and the one for a pre-registered client.
 pub fn mcp_oauth_redirect_uri() -> String {
-    format!("http://127.0.0.1:{MCP_OAUTH_LOOPBACK_PORT}/callback")
+    mcp_oauth_loopback_redirect_uri(McpOAuthLoopbackHost::Ipv4)
 }
 
 /// `parseMcpOAuthEndpointUrl`: validate an OAuth discovery, authorization, registration or token

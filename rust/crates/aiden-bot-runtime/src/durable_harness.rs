@@ -5,24 +5,25 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::path::Path;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use aiden_pi_ai::types::{AssistantMessage, StopReason, ToolCall};
-use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
+use rusqlite::ErrorCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::{Notify, broadcast, oneshot};
 
-pub use crate::electron_session::{
-    ElectronSessionMigration, is_electron_session_sqlite, migrate_electron_session_sqlite,
-};
-use crate::error::BotSignal;
+use crate::error::{BotSignal, HARNESS_CLOSING};
 use crate::harness_host::BOT_PARTIAL_ANSWER_DOC_KEY;
+use crate::pi_session::{CallPlace, Outcome, ResumePoint, ToolOutcome};
 
+mod identity;
 mod sqlite_memory;
+mod storage;
+
+pub use storage::SqliteDurableStorage;
 
 /// Maximum entries in a windowed `Conversation::watch()` frame (matching Pi Durable 1.5.0).
 pub const WATCH_WINDOW_SIZE: usize = 50;
@@ -60,8 +61,8 @@ pub enum DurableError {
     /// A `whenBusy: "reject"` input arrived while a turn was running.
     #[error("This Bot is busy.")]
     Busy,
-    /// The file is a Pi Durable session (the Electron app's format). It is never written to.
-    #[error("This Bot's conversation was saved by another version of Aiden and has not been moved over yet.")]
+    /// The file holds something this version cannot read whole. It is never written to.
+    #[error("This Bot's conversation was saved by a newer version of Aiden. Update Aiden to open it.")]
     ForeignSession,
     #[error("{0}")]
     Other(String),
@@ -74,38 +75,25 @@ impl DurableError {
     }
 }
 
-/// Tool calls one assistant message can hold before task ids of two messages could meet.
-const TOOL_TASK_STRIDE: u64 = 4096;
-
-/// Durable task identity of one tool call: the assistant entry that asked for it and its place in
-/// that message. Providers repeat call ids, so a call id alone would hand a later call the memos
-/// (and the approval) of an earlier one.
-fn tool_task_id(assistant_entry: u64, index: usize) -> Result<u64, DurableError> {
-    let index = u64::try_from(index).unwrap_or(u64::MAX);
-    if index >= TOOL_TASK_STRIDE {
-        return Err(DurableError::Other("The model asked for too many tool calls at once.".to_owned()));
-    }
-    assistant_entry
-        .checked_mul(TOOL_TASK_STRIDE)
-        .and_then(|base| base.checked_add(index + 1))
-        .ok_or_else(|| DurableError::Other("The tool call has no task identity.".to_owned()))
-}
-
-/// One tool call waiting for its result.
+/// One tool call waiting for its result: the assistant entry that asked for it and its place in that
+/// message. Providers repeat call ids, so an id alone would not tell a later call from an earlier one.
 #[derive(Debug, Clone)]
 pub(crate) struct PendingToolCall {
     pub(crate) call: ToolCall,
-    pub(crate) task_id: u64,
+    assistant: u64,
+    index: usize,
 }
 
-fn tool_calls_of(entry_id: u64, message: &Value) -> Result<Vec<PendingToolCall>, DurableError> {
+impl PendingToolCall {
+    fn place(&self) -> CallPlace<'_> {
+        CallPlace { assistant: self.assistant.cast_signed(), index: self.index, call_id: &self.call.id }
+    }
+}
+
+fn tool_calls_of(assistant: u64, message: &Value) -> Vec<PendingToolCall> {
     let blocks = message.get("content").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
-    blocks
-        .iter()
-        .filter_map(parse_tool_call_block)
-        .enumerate()
-        .map(|(index, call)| Ok(PendingToolCall { call, task_id: tool_task_id(entry_id, index)? }))
-        .collect()
+    let calls = blocks.iter().filter_map(parse_tool_call_block).enumerate();
+    calls.map(|(index, call)| PendingToolCall { call, assistant, index }).collect()
 }
 
 fn parse_tool_call_block(block: &Value) -> Option<ToolCall> {
@@ -127,12 +115,12 @@ fn parse_tool_call_block(block: &Value) -> Option<ToolCall> {
 
 /// Tool calls committed in the transcript that have no tool result yet. A result answers the first
 /// unanswered call with its id, since ids repeat.
-pub(crate) fn pending_tool_calls(entries: &[EntryRecord]) -> Result<Vec<PendingToolCall>, DurableError> {
+pub(crate) fn pending_tool_calls(entries: &[EntryRecord]) -> Vec<PendingToolCall> {
     let mut pending: Vec<PendingToolCall> = Vec::new();
     for entry in entries {
         if entry.kind == ASSISTANT_ENTRY_KIND {
             let Some(message) = entry.model.first() else { continue };
-            let calls = tool_calls_of(entry.id, message)?;
+            let calls = tool_calls_of(entry.id, message);
             if !calls.is_empty() {
                 pending = calls;
             }
@@ -146,11 +134,11 @@ pub(crate) fn pending_tool_calls(entries: &[EntryRecord]) -> Result<Vec<PendingT
             }
         }
     }
-    Ok(pending)
+    pending
 }
 
 /// A user message's content: plain text, or the parts of an input with attachments.
-fn user_message(content: &Value) -> Value {
+pub(crate) fn user_message(content: &Value) -> Value {
     let parts = match content {
         Value::String(text) => json!([{ "type": "text", "text": text }]),
         Value::Array(_) => content.clone(),
@@ -260,9 +248,6 @@ pub enum WithdrawOutcome {
     /// No such input here.
     NotFound,
 }
-
-const SUBMISSION_COLUMNS: &str = "id, conversation_id, request_id, sub_type, status, entry_id, content_json, reason, \
-                                  detail, answer_id, abort_requested, tools_started";
 
 /// One watch frame over a durable conversation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -413,12 +398,12 @@ impl ToolExecutionApi {
 
     /// Durable per-task memo: stores `candidate` if absent, otherwise returns the stored value.
     pub fn memo(&self, name: &str, candidate: Value) -> Result<Value, DurableError> {
-        self.storage.memo_get_or_set(&self.task_id.to_string(), name, &candidate)
+        self.storage.memo_get_or_set(self.task_id, name, &candidate)
     }
 
     /// Read a durable per-task memo without writing.
     pub fn read_memo(&self, name: &str) -> Result<Option<Value>, DurableError> {
-        self.storage.memo_get(&self.task_id.to_string(), name)
+        self.storage.memo_get(self.task_id, name)
     }
 
     /// Scan all committed entries of the calling conversation (newest first).
@@ -635,48 +620,36 @@ impl DurableRegistry {
     }
 }
 
-/// Project request messages through Bot screenshot trimming (`trimRequestScreenshots`).
-/// Stored transcript entries stay intact; only the model request sees skipped older screenshots
-/// replaced by their tool note once more than eight are carried or their bytes exceed the cap.
-pub(crate) fn trim_request_screenshot_messages(mut messages: Vec<Value>) -> Vec<Value> {
-    use aiden_chat_orchestration::generation::{
-        OLDER_BROWSER_SCREENSHOT_NOTE, OLDER_COMPUTER_SCREENSHOT_NOTE, SCREENSHOT_TRIM_LIMITS, screenshots_left_out,
-    };
-    let note_for = |tool_name: &str| match tool_name {
-        "computer_use" | "computer" => Some(OLDER_COMPUTER_SCREENSHOT_NOTE),
-        "browser_snapshot" => Some(OLDER_BROWSER_SCREENSHOT_NOTE),
+/// Project request messages through the shared image trimming (`trimScreenshots`): the person's
+/// images and every tool result's count together. Stored transcript entries stay intact; only the
+/// model request sees a note in place of each older image a batch cut leaves out.
+pub(crate) fn trim_request_images(mut messages: Vec<Value>) -> Vec<Value> {
+    use aiden_chat_orchestration::generation::{SCREENSHOT_TRIM_LIMITS, omitted_image_note, screenshots_left_out};
+    let is_image = |part: &Value| part.get("type").and_then(Value::as_str) == Some("image");
+    let note_for = |message: &Value| match message.get("role").and_then(Value::as_str) {
+        Some("user") => Some(omitted_image_note(None)),
+        Some("toolResult") => {
+            Some(omitted_image_note(Some(message.get("toolName").and_then(Value::as_str).unwrap_or_default())))
+        }
         _ => None,
     };
-    let mut positions: Vec<(usize, usize, &'static str)> = Vec::new();
-    let mut sizes = Vec::new();
-    for (message_index, message) in messages.iter().enumerate() {
-        if message.get("role").and_then(Value::as_str) != Some("toolResult") {
-            continue;
-        }
-        let tool_name = message.get("toolName").and_then(Value::as_str).unwrap_or("");
-        let Some(note) = note_for(tool_name) else { continue };
-        let Some(content) = message.get("content").and_then(Value::as_array) else { continue };
-        for (part_index, part) in content.iter().enumerate() {
-            if part.get("type").and_then(Value::as_str) != Some("image") {
-                continue;
+    let sizes: Vec<usize> = messages
+        .iter()
+        .filter(|message| note_for(message).is_some())
+        .filter_map(|message| message.get("content").and_then(Value::as_array))
+        .flatten()
+        .filter(|part| is_image(part))
+        .map(|part| part.get("data").and_then(Value::as_str).unwrap_or_default().len())
+        .collect();
+    let mut left_out = screenshots_left_out(&sizes, SCREENSHOT_TRIM_LIMITS);
+    for message in &mut messages {
+        let Some(note) = note_for(message) else { continue };
+        let parts = message.as_object_mut().and_then(|m| m.get_mut("content")).and_then(Value::as_array_mut);
+        for part in parts.into_iter().flatten().filter(|part| is_image(part)) {
+            if left_out == 0 {
+                return messages;
             }
-            let data = part.get("data").and_then(Value::as_str).unwrap_or("");
-            positions.push((message_index, part_index, note));
-            sizes.push(data.encode_utf16().count());
-        }
-    }
-    let left_out = screenshots_left_out(&sizes, SCREENSHOT_TRIM_LIMITS);
-    if left_out == 0 {
-        return messages;
-    }
-    for (message_index, part_index, note) in positions.into_iter().take(left_out) {
-        if let Some(parts) = messages
-            .get_mut(message_index)
-            .and_then(Value::as_object_mut)
-            .and_then(|message| message.get_mut("content"))
-            .and_then(Value::as_array_mut)
-            && let Some(part) = parts.get_mut(part_index)
-        {
+            left_out -= 1;
             *part = json!({ "type": "text", "text": note });
         }
     }
@@ -785,846 +758,6 @@ pub type DurablePartialSink = Arc<dyn Fn(&AssistantMessage) + Send + Sync>;
 
 /// How often a streaming answer is saved, so a crash keeps most of it without a write per token.
 const PARTIAL_SAVE_INTERVAL_MS: i64 = 250;
-
-/// SQLite-backed storage for [`DurableHarness`] (supports both on-disk files and `:memory:`).
-pub struct SqliteDurableStorage {
-    pub(crate) conn: Mutex<Connection>,
-    on_storage_error: Mutex<Option<Arc<dyn Fn(&str) + Send + Sync>>>,
-}
-
-impl SqliteDurableStorage {
-    /// Register a callback invoked whenever a SQLite storage error occurs on this database.
-    pub fn set_on_storage_error(&self, cb: Arc<dyn Fn(&str) + Send + Sync>) {
-        *lock(&self.on_storage_error) = Some(cb);
-    }
-
-    fn report_err(&self, err: rusqlite::Error) -> DurableError {
-        let mapped = map_sqlite_err(err);
-        if let Some(cb) = lock(&self.on_storage_error).clone() {
-            cb(&mapped.to_string());
-        }
-        mapped
-    }
-    /// Open or create an on-disk SQLite session database with WAL & incremental auto_vacuum.
-    pub fn open_file(path: &Path) -> Result<Arc<Self>, DurableError> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| DurableError::Storage(e.to_string()))?;
-        }
-        let conn = Connection::open(path).map_err(map_sqlite_err)?;
-        Self::init(conn)
-    }
-
-    /// Open an on-disk SQLite session database, automatically migrating an Electron Pi Durable
-    /// `session.sqlite` first (preserving a `.electron.bak` backup).
-    pub fn open_file_migrating(path: &Path) -> Result<Arc<Self>, DurableError> {
-        if is_electron_session_sqlite(path)? {
-            let _ = migrate_electron_session_sqlite(path)?;
-        }
-        Self::open_file(path)
-    }
-
-    /// Open an in-memory SQLite storage (`MemoryStorage`).
-    pub fn open_memory() -> Result<Arc<Self>, DurableError> {
-        let conn = Connection::open_in_memory().map_err(map_sqlite_err)?;
-        Self::init(conn)
-    }
-
-    fn init(conn: Connection) -> Result<Arc<Self>, DurableError> {
-        // Pi Durable's tables share names with these, so check before the first write: the Electron
-        // app's sessions must stay exactly as it left them until they are migrated.
-        let foreign: Option<i64> = conn
-            .query_row(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table'
-                 AND name IN ('durable_schema', 'durable_metadata') LIMIT 1",
-                [],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(map_sqlite_err)?;
-        if foreign.is_some() {
-            return Err(DurableError::ForeignSession);
-        }
-        aiden_fs::sqlite::apply_sqlite_memory_caps(&conn).map_err(map_sqlite_err)?;
-        conn.execute_batch(
-            "PRAGMA busy_timeout = 5000;
-             PRAGMA auto_vacuum = INCREMENTAL;
-             PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;
-             CREATE TABLE IF NOT EXISTS conversations (
-                 id TEXT PRIMARY KEY,
-                 agent_json TEXT NOT NULL,
-                 created_at INTEGER NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS entries (
-                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                 conversation_id TEXT NOT NULL,
-                 kind TEXT NOT NULL,
-                 head INTEGER,
-                 data_json TEXT,
-                 model_json TEXT NOT NULL,
-                 created_at INTEGER NOT NULL
-             );
-             CREATE INDEX IF NOT EXISTS idx_entries_conv_id ON entries(conversation_id, id);
-             CREATE TABLE IF NOT EXISTS submissions (
-                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                 conversation_id TEXT NOT NULL,
-                 request_id TEXT,
-                 sub_type TEXT NOT NULL,
-                 status TEXT NOT NULL,
-                 content_json TEXT,
-                 entry_id INTEGER,
-                 when_busy TEXT,
-                 created_at INTEGER NOT NULL,
-                 entry_kind TEXT,
-                 entry_data_json TEXT,
-                 reason TEXT,
-                 detail TEXT,
-                 answer_id INTEGER,
-                 abort_requested INTEGER NOT NULL DEFAULT 0,
-                 tools_started INTEGER NOT NULL DEFAULT 0
-             );
-             CREATE UNIQUE INDEX IF NOT EXISTS idx_submissions_req
-                 ON submissions(conversation_id, request_id)
-                 WHERE request_id IS NOT NULL;
-             CREATE TABLE IF NOT EXISTS memos (
-                 task_id TEXT NOT NULL,
-                 name TEXT NOT NULL,
-                 value_json TEXT NOT NULL,
-                 PRIMARY KEY (task_id, name)
-             );
-             CREATE TABLE IF NOT EXISTS docs (
-                 conversation_id TEXT NOT NULL,
-                 key TEXT NOT NULL,
-                 value_json TEXT NOT NULL,
-                 PRIMARY KEY (conversation_id, key)
-             );
-             CREATE TABLE IF NOT EXISTS compaction_tasks (
-                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                 conversation_id TEXT NOT NULL,
-                 status TEXT NOT NULL,
-                 abort_requested INTEGER NOT NULL DEFAULT 0,
-                 created_at INTEGER NOT NULL
-             );",
-        )
-        .map_err(map_sqlite_err)?;
-        add_missing_submission_columns(&conn)?;
-        Ok(Arc::new(Self { conn: Mutex::new(conn), on_storage_error: Mutex::new(None) }))
-    }
-
-    /// Ensure a conversation row exists.
-    pub fn ensure_conversation(&self, id: &str, agent: &DurableAgentConfig) -> Result<(), DurableError> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let json = serde_json::to_string(agent).unwrap_or_else(|_| "{}".to_owned());
-        let now = now_ms();
-        conn.execute(
-            "INSERT OR IGNORE INTO conversations (id, agent_json, created_at) VALUES (?1, ?2, ?3)",
-            params![id, json, now],
-        )
-        .map_err(map_sqlite_err)?;
-        Ok(())
-    }
-
-    /// Append one entry to `conversation_id`.
-    pub fn append_entry(
-        &self,
-        conversation_id: &str,
-        kind: &str,
-        head: Option<u64>,
-        data: Option<Value>,
-        model: Vec<Value>,
-    ) -> Result<EntryRecord, DurableError> {
-        insert_entry(&lock(&self.conn), conversation_id, kind, head, data, model)
-    }
-
-    /// Append several entries in one transaction.
-    pub fn append_entries(
-        &self,
-        conversation_id: &str,
-        batch: Vec<(String, Option<Value>, Vec<Value>)>,
-    ) -> Result<Vec<EntryRecord>, DurableError> {
-        let conn = lock(&self.conn);
-        let tx = conn.unchecked_transaction().map_err(map_sqlite_err)?;
-        let out = batch
-            .into_iter()
-            .map(|(kind, data, model)| insert_entry(&tx, conversation_id, &kind, None, data, model))
-            .collect::<Result<Vec<_>, _>>()?;
-        tx.commit().map_err(map_sqlite_err)?;
-        Ok(out)
-    }
-
-    /// Append a head marker that starts the active context at itself.
-    pub fn append_self_head(
-        &self,
-        conversation_id: &str,
-        kind: &str,
-        data: Option<Value>,
-        model: Vec<Value>,
-    ) -> Result<EntryRecord, DurableError> {
-        let conn = lock(&self.conn);
-        let tx = conn.unchecked_transaction().map_err(map_sqlite_err)?;
-        let mut entry = insert_entry(&tx, conversation_id, kind, None, data, model)?;
-        tx.execute("UPDATE entries SET head = ?1 WHERE id = ?1", params![entry.id as i64]).map_err(map_sqlite_err)?;
-        tx.commit().map_err(map_sqlite_err)?;
-        entry.head = Some(entry.id);
-        Ok(entry)
-    }
-
-    /// Append an entry unless one of this kind already carries the same `data.effectId`. The check and
-    /// the append share one transaction, so a failed append leaves nothing behind and a restart finds it.
-    pub fn append_entry_for_effect(
-        &self,
-        conversation_id: &str,
-        effect_id: &str,
-        kind: &str,
-        data: Option<Value>,
-    ) -> Result<bool, DurableError> {
-        let conn = lock(&self.conn);
-        let tx = conn.unchecked_transaction().map_err(map_sqlite_err)?;
-        let exists: Option<i64> = tx
-            .query_row(
-                "SELECT id FROM entries WHERE conversation_id = ?1 AND kind = ?2
-                 AND json_extract(data_json, '$.effectId') = ?3 LIMIT 1",
-                params![conversation_id, kind, effect_id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(map_sqlite_err)?;
-        if exists.is_some() {
-            return Ok(false);
-        }
-        insert_entry(&tx, conversation_id, kind, None, data, Vec::new())?;
-        tx.commit().map_err(map_sqlite_err)?;
-        Ok(true)
-    }
-
-    /// Place an input: append its transcript entry and bind the submission to it in one transaction.
-    pub fn place_submission(
-        &self,
-        conversation_id: &str,
-        submission_id: u64,
-        input: &SubmitInput,
-    ) -> Result<EntryRecord, DurableError> {
-        let conn = lock(&self.conn);
-        let tx = conn.unchecked_transaction().map_err(map_sqlite_err)?;
-        let entry = insert_entry(
-            &tx,
-            conversation_id,
-            input.entry_kind.as_deref().unwrap_or(USER_ENTRY_KIND),
-            None,
-            input.entry_data.clone(),
-            vec![user_message(&input.content)],
-        )?;
-        tx.execute(
-            "UPDATE submissions SET status = 'placed', entry_id = ?1 WHERE id = ?2",
-            params![entry.id as i64, submission_id as i64],
-        )
-        .map_err(map_sqlite_err)?;
-        tx.commit().map_err(map_sqlite_err)?;
-        Ok(entry)
-    }
-
-    /// Settle submissions with one outcome, all or none.
-    pub fn settle_submissions(
-        &self,
-        ids: &[u64],
-        status: &str,
-        reason: Option<&str>,
-        detail: Option<&str>,
-    ) -> Result<(), DurableError> {
-        let conn = lock(&self.conn);
-        let tx = conn.unchecked_transaction().map_err(map_sqlite_err)?;
-        for id in ids {
-            tx.execute(
-                "UPDATE submissions SET status = ?1, reason = ?2, detail = ?3 WHERE id = ?4",
-                params![status, reason, detail, *id as i64],
-            )
-            .map_err(map_sqlite_err)?;
-        }
-        tx.commit().map_err(map_sqlite_err)
-    }
-
-    /// Settle the inputs one turn answered with the entry that answers them.
-    pub fn settle_answered(&self, ids: &[u64], answer: u64) -> Result<(), DurableError> {
-        let conn = lock(&self.conn);
-        let tx = conn.unchecked_transaction().map_err(map_sqlite_err)?;
-        for id in ids {
-            tx.execute(
-                "UPDATE submissions SET status = 'done', reason = NULL, detail = NULL, answer_id = ?1 WHERE id = ?2",
-                params![answer as i64, *id as i64],
-            )
-            .map_err(map_sqlite_err)?;
-        }
-        tx.commit().map_err(map_sqlite_err)
-    }
-
-    /// Append an assistant message; when it asks for tools, note that on every input it serves in the
-    /// same transaction, before any of those tools can run.
-    fn append_answer(
-        &self,
-        conversation_id: &str,
-        message: Value,
-        served: &[u64],
-        asks_for_tools: bool,
-    ) -> Result<EntryRecord, DurableError> {
-        let conn = lock(&self.conn);
-        let tx = conn.unchecked_transaction().map_err(map_sqlite_err)?;
-        let entry = insert_entry(&tx, conversation_id, ASSISTANT_ENTRY_KIND, None, None, vec![message])?;
-        tx.execute(
-            "DELETE FROM docs WHERE conversation_id = ?1 AND key = ?2",
-            params![conversation_id, BOT_PARTIAL_ANSWER_DOC_KEY],
-        )
-        .map_err(map_sqlite_err)?;
-        if asks_for_tools {
-            for id in served {
-                tx.execute("UPDATE submissions SET tools_started = 1 WHERE id = ?1", params![*id as i64])
-                    .map_err(map_sqlite_err)?;
-            }
-        }
-        tx.commit().map_err(map_sqlite_err)?;
-        Ok(entry)
-    }
-
-    /// Remember that a placed input was stopped while nothing was running.
-    pub fn request_abort(&self, id: u64) -> Result<(), DurableError> {
-        lock(&self.conn)
-            .execute(
-                "UPDATE submissions SET abort_requested = 1 WHERE id = ?1 AND status = 'placed'",
-                params![id as i64],
-            )
-            .map_err(map_sqlite_err)?;
-        Ok(())
-    }
-
-    /// One entry by id, including history the active context no longer shows.
-    pub fn entry_by_id(&self, conversation_id: &str, id: u64) -> Result<Option<EntryRecord>, DurableError> {
-        lock(&self.conn)
-            .query_row(
-                "SELECT id, conversation_id, kind, head, data_json, model_json, created_at
-                 FROM entries WHERE conversation_id = ?1 AND id = ?2",
-                params![conversation_id, id as i64],
-                row_to_entry,
-            )
-            .optional()
-            .map_err(map_sqlite_err)
-    }
-
-    /// The input a submission was created with, for work resumed after a restart.
-    pub fn submission_input(&self, id: u64) -> Result<Option<SubmitInput>, DurableError> {
-        let conn = lock(&self.conn);
-        conn.query_row(
-            "SELECT sub_type, content_json, request_id, entry_kind, entry_data_json, when_busy
-             FROM submissions WHERE id = ?1",
-            params![id as i64],
-            |row| {
-                Ok(SubmitInput {
-                    sub_type: row.get(0)?,
-                    content: json_column(1, row.get(1)?)?.unwrap_or(Value::Null),
-                    request_id: row.get(2)?,
-                    entry_kind: row.get(3)?,
-                    entry_data: json_column(4, row.get(4)?)?,
-                    when_busy: row.get(5)?,
-                })
-            },
-        )
-        .optional()
-        .map_err(map_sqlite_err)
-    }
-
-    /// Inputs still waiting for their turn, oldest first.
-    fn queued_inputs(&self, conversation_id: &str) -> Result<Vec<(u64, SubmitInput)>, DurableError> {
-        let ids: Vec<u64> = self
-            .submissions_with_status(conversation_id, "queued")?
-            .into_iter()
-            .filter(|row| row.sub_type == "input")
-            .map(|row| row.id)
-            .collect();
-        let mut waiting = Vec::with_capacity(ids.len());
-        for id in ids {
-            if let Some(input) = self.submission_input(id)? {
-                waiting.push((id, input));
-            }
-        }
-        Ok(waiting)
-    }
-
-    /// Append a reset head marker whose `head` points to itself (hiding all prior entries).
-    pub fn append_reset(&self, conversation_id: &str, summary: &str) -> Result<EntryRecord, DurableError> {
-        let model = vec![user_message(&Value::String(summary.to_owned()))];
-        self.append_self_head(conversation_id, RESET_ENTRY_KIND, Some(json!({ "summary": summary })), model)
-    }
-
-    /// Paginated entry scan.
-    pub fn scan_entries(
-        &self,
-        conversation_id: &str,
-        order: EntryScanOrder,
-        limit: usize,
-        cursor: Option<u64>,
-    ) -> Result<EntryPage, DurableError> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let fetch = (limit as i64).saturating_add(1);
-        let mut items = Vec::new();
-        match (order, cursor) {
-            (EntryScanOrder::Ascending, None) => {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT id, conversation_id, kind, head, data_json, model_json, created_at
-                         FROM entries WHERE conversation_id = ?1 ORDER BY id ASC LIMIT ?2",
-                    )
-                    .map_err(map_sqlite_err)?;
-                let rows = stmt.query_map(params![conversation_id, fetch], row_to_entry).map_err(map_sqlite_err)?;
-                for row in rows {
-                    items.push(row.map_err(map_sqlite_err)?);
-                }
-            }
-            (EntryScanOrder::Ascending, Some(c)) => {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT id, conversation_id, kind, head, data_json, model_json, created_at
-                         FROM entries WHERE conversation_id = ?1 AND id > ?2 ORDER BY id ASC LIMIT ?3",
-                    )
-                    .map_err(map_sqlite_err)?;
-                let rows =
-                    stmt.query_map(params![conversation_id, c as i64, fetch], row_to_entry).map_err(map_sqlite_err)?;
-                for row in rows {
-                    items.push(row.map_err(map_sqlite_err)?);
-                }
-            }
-            (EntryScanOrder::Descending, None) => {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT id, conversation_id, kind, head, data_json, model_json, created_at
-                         FROM entries WHERE conversation_id = ?1 ORDER BY id DESC LIMIT ?2",
-                    )
-                    .map_err(map_sqlite_err)?;
-                let rows = stmt.query_map(params![conversation_id, fetch], row_to_entry).map_err(map_sqlite_err)?;
-                for row in rows {
-                    items.push(row.map_err(map_sqlite_err)?);
-                }
-            }
-            (EntryScanOrder::Descending, Some(c)) => {
-                let mut stmt = conn
-                    .prepare(
-                        "SELECT id, conversation_id, kind, head, data_json, model_json, created_at
-                         FROM entries WHERE conversation_id = ?1 AND id < ?2 ORDER BY id DESC LIMIT ?3",
-                    )
-                    .map_err(map_sqlite_err)?;
-                let rows =
-                    stmt.query_map(params![conversation_id, c as i64, fetch], row_to_entry).map_err(map_sqlite_err)?;
-                for row in rows {
-                    items.push(row.map_err(map_sqlite_err)?);
-                }
-            }
-        }
-        let has_more = items.len() > limit;
-        if has_more {
-            items.truncate(limit);
-        }
-        let next = if has_more { items.last().map(|e| e.id) } else { None };
-        Ok(EntryPage { items, next })
-    }
-
-    /// Active context up to optional entry id `at`: latest head marker (with `id <= at`) followed
-    /// by all entries with `id >= marker.head` and `id <= at`.
-    pub fn active_context(&self, conversation_id: &str, at: Option<u64>) -> Result<Vec<EntryRecord>, DurableError> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let cap = at.map(|v| v as i64).unwrap_or(i64::MAX);
-        let head_marker: Option<(i64, i64)> = conn
-            .query_row(
-                "SELECT id, head FROM entries
-                 WHERE conversation_id = ?1 AND id <= ?2 AND head IS NOT NULL
-                 ORDER BY id DESC LIMIT 1",
-                params![conversation_id, cap],
-                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
-            )
-            .optional()
-            .map_err(map_sqlite_err)?;
-
-        let mut entries = Vec::new();
-        if let Some((marker_id, min_id)) = head_marker {
-            let marker = conn
-                .query_row(
-                    "SELECT id, conversation_id, kind, head, data_json, model_json, created_at
-                     FROM entries WHERE id = ?1",
-                    params![marker_id],
-                    row_to_entry,
-                )
-                .map_err(map_sqlite_err)?;
-            entries.push(marker);
-            let mut stmt = conn
-                .prepare(
-                    "SELECT id, conversation_id, kind, head, data_json, model_json, created_at
-                     FROM entries
-                     WHERE conversation_id = ?1 AND id != ?2 AND head IS NULL AND id >= ?3 AND id <= ?4
-                     ORDER BY id ASC",
-                )
-                .map_err(map_sqlite_err)?;
-            let rows = stmt
-                .query_map(params![conversation_id, marker_id, min_id, cap], row_to_entry)
-                .map_err(map_sqlite_err)?;
-            for row in rows {
-                entries.push(row.map_err(map_sqlite_err)?);
-            }
-        } else {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT id, conversation_id, kind, head, data_json, model_json, created_at
-                     FROM entries WHERE conversation_id = ?1 AND id <= ?2 ORDER BY id ASC",
-                )
-                .map_err(map_sqlite_err)?;
-            let rows = stmt.query_map(params![conversation_id, cap], row_to_entry).map_err(map_sqlite_err)?;
-            for row in rows {
-                entries.push(row.map_err(map_sqlite_err)?);
-            }
-        }
-        Ok(entries)
-    }
-
-    /// Windowed view (newest [`WATCH_WINDOW_SIZE`] entries + `before` cursor).
-    pub fn windowed_entries(&self, conversation_id: &str) -> Result<(Vec<EntryRecord>, Option<u64>), DurableError> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let limit = (WATCH_WINDOW_SIZE as i64) + 1;
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, conversation_id, kind, head, data_json, model_json, created_at
-                 FROM entries WHERE conversation_id = ?1 ORDER BY id DESC LIMIT ?2",
-            )
-            .map_err(map_sqlite_err)?;
-        let rows = stmt.query_map(params![conversation_id, limit], row_to_entry).map_err(map_sqlite_err)?;
-        let mut rev = Vec::new();
-        for row in rows {
-            rev.push(row.map_err(map_sqlite_err)?);
-        }
-        let before = if rev.len() > WATCH_WINDOW_SIZE { rev.pop().map(|e| e.id) } else { None };
-        rev.reverse();
-        Ok((rev, before))
-    }
-
-    /// Create or deduplicate a submission. Returns `(record, deduped)`.
-    pub fn create_submission(
-        &self,
-        conversation_id: &str,
-        input: &SubmitInput,
-        status: &str,
-    ) -> Result<(SubmissionRecord, bool), DurableError> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(ref req_id) = input.request_id {
-            if let Some(existing) = conn
-                .query_row(
-                    &format!(
-                        "SELECT {SUBMISSION_COLUMNS} FROM submissions WHERE conversation_id = ?1 AND request_id = ?2"
-                    ),
-                    params![conversation_id, req_id],
-                    row_to_submission,
-                )
-                .optional()
-                .map_err(map_sqlite_err)?
-            {
-                return Ok((existing, true));
-            }
-        }
-        let content_json = to_json(&input.content)?;
-        let entry_data_json = input.entry_data.as_ref().map(to_json).transpose()?;
-        let created_at = now_ms();
-        conn.execute(
-            "INSERT INTO submissions (conversation_id, request_id, sub_type, status, content_json, entry_id, when_busy,
-                                      created_at, entry_kind, entry_data_json, tools_started)
-             VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8, ?9, 0)",
-            params![
-                conversation_id,
-                input.request_id,
-                input.sub_type,
-                status,
-                content_json,
-                input.when_busy,
-                created_at,
-                input.entry_kind,
-                entry_data_json
-            ],
-        )
-        .map_err(|e| self.report_err(e))?;
-        let id = conn.last_insert_rowid() as u64;
-        Ok((
-            SubmissionRecord {
-                id,
-                conversation_id: conversation_id.to_owned(),
-                request_id: input.request_id.clone(),
-                sub_type: input.sub_type.clone(),
-                status: status.to_owned(),
-                entry: None,
-                content: Some(input.content.clone()),
-                reason: None,
-                detail: None,
-                answer: None,
-                abort_requested: false,
-                tools_started: false,
-            },
-            false,
-        ))
-    }
-
-    /// Update a submission's status and optional placed entry id.
-    pub fn update_submission(&self, id: u64, status: &str, entry_id: Option<u64>) -> Result<(), DurableError> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(eid) = entry_id {
-            conn.execute(
-                "UPDATE submissions SET status = ?1, entry_id = ?2 WHERE id = ?3",
-                params![status, eid as i64, id as i64],
-            )
-            .map_err(map_sqlite_err)?;
-        } else {
-            conn.execute("UPDATE submissions SET status = ?1 WHERE id = ?2", params![status, id as i64])
-                .map_err(map_sqlite_err)?;
-        }
-        Ok(())
-    }
-
-    /// Lookup a submission by id.
-    pub fn submission_by_id(&self, id: u64) -> Result<Option<SubmissionRecord>, DurableError> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        conn.query_row(
-            &format!("SELECT {SUBMISSION_COLUMNS} FROM submissions WHERE id = ?1"),
-            params![id as i64],
-            row_to_submission,
-        )
-        .optional()
-        .map_err(map_sqlite_err)
-    }
-
-    /// Lookup a submission by `(conversation_id, request_id)`.
-    pub fn submission_by_request(
-        &self,
-        conversation_id: &str,
-        request_id: &str,
-    ) -> Result<Option<SubmissionRecord>, DurableError> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        conn.query_row(
-            &format!("SELECT {SUBMISSION_COLUMNS} FROM submissions WHERE conversation_id = ?1 AND request_id = ?2"),
-            params![conversation_id, request_id],
-            row_to_submission,
-        )
-        .optional()
-        .map_err(map_sqlite_err)
-    }
-
-    /// List submissions in `conversation_id` with a given status.
-    pub fn submissions_with_status(
-        &self,
-        conversation_id: &str,
-        status: &str,
-    ) -> Result<Vec<SubmissionRecord>, DurableError> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let mut stmt = conn
-            .prepare(
-                &format!("SELECT {SUBMISSION_COLUMNS} FROM submissions WHERE conversation_id = ?1 AND status = ?2 ORDER BY id ASC"),
-            )
-            .map_err(map_sqlite_err)?;
-        let rows = stmt.query_map(params![conversation_id, status], row_to_submission).map_err(map_sqlite_err)?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row.map_err(map_sqlite_err)?);
-        }
-        Ok(out)
-    }
-
-    /// Atomically append a bookkeeping entry once per `request_id`.
-    pub fn append_entry_once(
-        &self,
-        conversation_id: &str,
-        request_id: &str,
-        kind: &str,
-        data: Value,
-    ) -> Result<(), DurableError> {
-        let conn = lock(&self.conn);
-        let tx = conn.unchecked_transaction().map_err(map_sqlite_err)?;
-        let exists: Option<i64> = tx
-            .query_row(
-                "SELECT id FROM submissions WHERE conversation_id = ?1 AND request_id = ?2",
-                params![conversation_id, request_id],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(map_sqlite_err)?;
-        if exists.is_some() {
-            return Ok(());
-        }
-        let entry = insert_entry(&tx, conversation_id, kind, None, Some(data), Vec::new())?;
-        tx.execute(
-            "INSERT INTO submissions (conversation_id, request_id, sub_type, status, content_json, entry_id, when_busy, created_at)
-             VALUES (?1, ?2, 'write', 'placed', 'null', ?3, NULL, ?4)",
-            params![conversation_id, request_id, entry.id as i64, entry.created_at],
-        )
-        .map_err(map_sqlite_err)?;
-        tx.commit().map_err(map_sqlite_err)
-    }
-
-    /// Durable per-task memo: get existing or store `candidate`.
-    pub fn memo_get_or_set(&self, task_id: &str, name: &str, candidate: &Value) -> Result<Value, DurableError> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(raw) = conn
-            .query_row("SELECT value_json FROM memos WHERE task_id = ?1 AND name = ?2", params![task_id, name], |r| {
-                r.get::<_, String>(0)
-            })
-            .optional()
-            .map_err(map_sqlite_err)?
-        {
-            return serde_json::from_str(&raw).map_err(|e| DurableError::Storage(e.to_string()));
-        }
-        let raw = serde_json::to_string(candidate).map_err(|e| DurableError::Storage(e.to_string()))?;
-        conn.execute("INSERT INTO memos (task_id, name, value_json) VALUES (?1, ?2, ?3)", params![task_id, name, raw])
-            .map_err(map_sqlite_err)?;
-        Ok(candidate.clone())
-    }
-
-    /// Read a durable per-task memo without inserting.
-    pub fn memo_get(&self, task_id: &str, name: &str) -> Result<Option<Value>, DurableError> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let raw: Option<String> = conn
-            .query_row("SELECT value_json FROM memos WHERE task_id = ?1 AND name = ?2", params![task_id, name], |r| {
-                r.get(0)
-            })
-            .optional()
-            .map_err(map_sqlite_err)?;
-        match raw {
-            Some(s) => serde_json::from_str(&s).map(Some).map_err(|e| DurableError::Storage(e.to_string())),
-            None => Ok(None),
-        }
-    }
-
-    /// Read all persisted documents for `conversation_id`.
-    pub fn docs(&self, conversation_id: &str) -> Result<HashMap<String, Value>, DurableError> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let mut stmt =
-            conn.prepare("SELECT key, value_json FROM docs WHERE conversation_id = ?1").map_err(map_sqlite_err)?;
-        let rows = stmt
-            .query_map(params![conversation_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-            .map_err(map_sqlite_err)?;
-        let mut out = HashMap::new();
-        for row in rows {
-            let (k, v) = row.map_err(map_sqlite_err)?;
-            // An unreadable document is an error: reading it as absent would drop saved decisions.
-            let parsed = serde_json::from_str::<Value>(&v).map_err(|e| DurableError::Storage(e.to_string()))?;
-            out.insert(k, parsed);
-        }
-        Ok(out)
-    }
-
-    /// Write a persisted document for `conversation_id`.
-    pub fn set_doc(&self, conversation_id: &str, key: &str, value: &Value) -> Result<(), DurableError> {
-        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let raw = to_json(value)?;
-        conn.execute(
-            "INSERT INTO docs (conversation_id, key, value_json) VALUES (?1, ?2, ?3)
-             ON CONFLICT(conversation_id, key) DO UPDATE SET value_json = excluded.value_json",
-            params![conversation_id, key, raw],
-        )
-        .map_err(map_sqlite_err)?;
-        Ok(())
-    }
-}
-
-fn to_json<T: Serialize + ?Sized>(value: &T) -> Result<String, DurableError> {
-    serde_json::to_string(value).map_err(|error| DurableError::Storage(error.to_string()))
-}
-
-/// Parse a JSON column. A row that does not parse is an error, never an empty value.
-fn json_column(index: usize, raw: Option<String>) -> rusqlite::Result<Option<Value>> {
-    raw.map(|raw| serde_json::from_str(&raw))
-        .transpose()
-        .map_err(|error| rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Text, Box::new(error)))
-}
-
-fn insert_entry(
-    conn: &Connection,
-    conversation_id: &str,
-    kind: &str,
-    head: Option<u64>,
-    data: Option<Value>,
-    model: Vec<Value>,
-) -> Result<EntryRecord, DurableError> {
-    let data_json = data.as_ref().map(to_json).transpose()?;
-    let model_json = to_json(&model)?;
-    let created_at = now_ms();
-    conn.execute(
-        "INSERT INTO entries (conversation_id, kind, head, data_json, model_json, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![conversation_id, kind, head.map(|h| h as i64), data_json, model_json, created_at],
-    )
-    .map_err(map_sqlite_err)?;
-    Ok(EntryRecord {
-        id: conn.last_insert_rowid() as u64,
-        conversation_id: conversation_id.to_owned(),
-        kind: kind.to_owned(),
-        head,
-        data,
-        model,
-        created_at,
-    })
-}
-
-fn row_to_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<EntryRecord> {
-    let id: i64 = row.get(0)?;
-    let conversation_id: String = row.get(1)?;
-    let kind: String = row.get(2)?;
-    let head: Option<i64> = row.get(3)?;
-    let data_json: Option<String> = row.get(4)?;
-    let model_json: String = row.get(5)?;
-    let created_at: i64 = row.get(6)?;
-    let data = json_column(4, data_json)?;
-    let model = serde_json::from_str(&model_json)
-        .map_err(|error| rusqlite::Error::FromSqlConversionFailure(5, rusqlite::types::Type::Text, Box::new(error)))?;
-    Ok(EntryRecord { id: id as u64, conversation_id, kind, head: head.map(|h| h as u64), data, model, created_at })
-}
-
-/// Sessions written by an earlier build of this port lack the newer submission columns.
-fn add_missing_submission_columns(conn: &Connection) -> Result<(), DurableError> {
-    let mut statement = conn.prepare("SELECT name FROM pragma_table_info('submissions')").map_err(map_sqlite_err)?;
-    let known = statement
-        .query_map([], |row| row.get::<_, String>(0))
-        .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
-        .map_err(map_sqlite_err)?;
-    for (name, definition) in [
-        ("entry_kind", "TEXT"),
-        ("entry_data_json", "TEXT"),
-        ("reason", "TEXT"),
-        ("detail", "TEXT"),
-        ("answer_id", "INTEGER"),
-        ("abort_requested", "INTEGER NOT NULL DEFAULT 0"),
-        // An input whose history predates this column must not be retried on a guess.
-        ("tools_started", "INTEGER NOT NULL DEFAULT 1"),
-    ] {
-        if !known.iter().any(|column| column == name) {
-            conn.execute_batch(&format!("ALTER TABLE submissions ADD COLUMN {name} {definition}"))
-                .map_err(map_sqlite_err)?;
-        }
-    }
-    Ok(())
-}
-
-fn row_to_submission(row: &rusqlite::Row<'_>) -> rusqlite::Result<SubmissionRecord> {
-    let id: i64 = row.get(0)?;
-    let conversation_id: String = row.get(1)?;
-    let request_id: Option<String> = row.get(2)?;
-    let sub_type: String = row.get(3)?;
-    let status: String = row.get(4)?;
-    let entry_id: Option<i64> = row.get(5)?;
-    let content_json: Option<String> = row.get(6)?;
-    let content = json_column(6, content_json)?;
-    Ok(SubmissionRecord {
-        id: id as u64,
-        conversation_id,
-        request_id,
-        sub_type,
-        status,
-        entry: entry_id.map(|e| e as u64),
-        content,
-        reason: row.get(7)?,
-        detail: row.get(8)?,
-        answer: row.get::<_, Option<i64>>(9)?.map(|id| id as u64),
-        abort_requested: row.get(10)?,
-        tools_started: row.get(11)?,
-    })
-}
 
 pub(crate) fn now_ms() -> i64 {
     aiden_core::Clock::now_ms(&aiden_core::SystemClock::new())
@@ -1888,8 +1021,9 @@ pub struct DurableConversation {
 impl DurableConversation {
     /// Configure the conversation's agent settings (e.g. model ref).
     pub fn configure(&self, agent: DurableAgentConfig) -> Result<(), DurableError> {
-        *self.inner.agent.lock().unwrap_or_else(|e| e.into_inner()) = agent;
-        Ok(())
+        let saved = self.inner.storage.set_agent_model(&self.inner.id, agent.model.as_ref());
+        *lock(&self.inner.agent) = agent;
+        saved
     }
 
     /// Conversation id (e.g. `"root"`).
@@ -1899,8 +1033,7 @@ impl DurableConversation {
 
     /// Read a persisted document `(kind, scope)` for this conversation.
     pub fn read_doc(&self, kind: &str, scope: &str) -> Result<Option<Value>, DurableError> {
-        let key = format!("{kind}:{scope}");
-        Ok(self.inner.storage.docs(&self.inner.id)?.remove(&key))
+        self.inner.storage.doc(&self.inner.id, &format!("{kind}:{scope}"))
     }
 
     /// Write a persisted document `(kind, scope)` for this conversation.
@@ -1968,7 +1101,7 @@ impl DurableConversation {
         if lock(&self.inner.active).as_ref().is_some_and(|run| run.submission_id == submission_id) {
             return Ok(WithdrawOutcome::AlreadyPlaced);
         }
-        self.inner.storage.settle_submissions(&[submission_id], "unanswered", Some("aborted"), None)?;
+        self.inner.storage.settle_unanswered(&self.inner.id, &[submission_id], "aborted")?;
         schedule.queued.retain(|(id, _)| *id != submission_id);
         schedule.steers.retain(|(id, _)| *id != submission_id);
         self.release_waiters(&[submission_id]);
@@ -2010,7 +1143,7 @@ impl DurableConversation {
     /// Resume settles it; nothing else is started or withdrawn.
     pub fn request_abort(&self, submission_id: u64) -> Result<(), DurableError> {
         let _schedule = lock(&self.inner.schedule);
-        self.inner.storage.request_abort(submission_id)?;
+        self.inner.storage.request_abort(&self.inner.id, submission_id)?;
         let _ = self.inner.notifier.send(());
         Ok(())
     }
@@ -2051,8 +1184,7 @@ impl DurableConversation {
 
     /// Durable task ids of tool calls the active transcript still waits on.
     pub fn pending_tool_task_ids(&self) -> Result<Vec<u64>, DurableError> {
-        let entries = self.inner.storage.active_context(&self.inner.id, None)?;
-        Ok(pending_tool_calls(&entries)?.into_iter().map(|pending| pending.task_id).collect())
+        self.inner.storage.waiting_calls(&self.inner.id)
     }
 
     /// Whether the harness that owns this conversation has closed.
@@ -2135,7 +1267,7 @@ impl DurableConversation {
                 _ = async {
                     loop {
                         if conv.inner.closed.load(Ordering::SeqCst) {
-                            signal.abort("Harness closing");
+                            signal.abort(HARNESS_CLOSING);
                             break;
                         }
                         if changes.recv().await.is_err() {
@@ -2273,6 +1405,11 @@ impl DurableConversation {
         if busy && input.when_busy.as_deref() == Some("reject") {
             return Err(DurableError::Busy);
         }
+        if !busy {
+            // A new turn: calls an earlier turn left unanswered are over, never run for this input.
+            self.append_interrupted_results_for_pending()?;
+        }
+        // Placed here, not in the turn's own task, so a reader sees the message as soon as this returns.
         let status = if busy { "queued" } else { "placed" };
         let (record, _) = self.inner.storage.create_submission(&self.inner.id, &input, status)?;
         if busy {
@@ -2281,8 +1418,8 @@ impl DurableConversation {
             } else {
                 schedule.queued.push((record.id, input));
             }
-        } else if let Err(error) = self.start_run(&record, input) {
-            self.inner.storage.settle_submissions(&[record.id], "unanswered", Some("failed"), None)?;
+        } else if let Err(error) = self.start_run(&record, None) {
+            self.inner.storage.settle_unanswered(&self.inner.id, &[record.id], "failed")?;
             return Err(error);
         }
         let done_rx = Some(self.wait_for(record.id));
@@ -2301,41 +1438,30 @@ impl DurableConversation {
     /// Mark every unresolved assistant tool call as interrupted without running it.
     fn append_interrupted_results_for_pending(&self) -> Result<(), DurableError> {
         let entries = self.inner.storage.active_context(&self.inner.id, None)?;
-        let pending = pending_tool_calls(&entries)?;
-        if pending.is_empty() {
-            return Ok(());
-        }
-        for pending in &pending {
-            self.append_interrupted_result(&pending.call)?;
+        for pending in pending_tool_calls(&entries) {
+            self.append_interrupted_result(&pending)?;
         }
         Ok(())
     }
 
-    fn append_interrupted_result(&self, call: &ToolCall) -> Result<(), DurableError> {
-        self.append_tool_result(
-            call,
-            true,
-            vec![json!({ "type": "text", "text": TOOL_INTERRUPTED })],
-            Some(json!({ "diagnostics": [{ "code": "interrupted" }] })),
+    fn append_interrupted_result(&self, pending: &PendingToolCall) -> Result<(), DurableError> {
+        self.finish_tool(
+            pending,
+            ToolOutcome {
+                name: pending.call.name.clone(),
+                is_error: true,
+                content: vec![json!({ "type": "text", "text": TOOL_INTERRUPTED })],
+                details: None,
+                usage: None,
+                diagnostics: vec![diagnostic("interrupted", TOOL_INTERRUPTED)],
+                terminate: false,
+                interrupted: Some(TOOL_INTERRUPTED.to_owned()),
+            },
         )
     }
 
-    fn append_tool_result(
-        &self,
-        call: &ToolCall,
-        is_error: bool,
-        content: Vec<Value>,
-        data: Option<Value>,
-    ) -> Result<(), DurableError> {
-        let model = json!({
-            "role": "toolResult",
-            "toolCallId": call.id,
-            "toolName": call.name,
-            "isError": is_error,
-            "content": content,
-            "timestamp": now_ms(),
-        });
-        self.inner.storage.append_entry(&self.inner.id, TOOL_RESULT_ENTRY_KIND, None, data, vec![model])?;
+    fn finish_tool(&self, pending: &PendingToolCall, outcome: ToolOutcome) -> Result<(), DurableError> {
+        self.inner.storage.finish_tool(&self.inner.id, pending.place(), outcome)?;
         let _ = self.inner.notifier.send(());
         Ok(())
     }
@@ -2361,7 +1487,7 @@ impl DurableConversation {
                 }
             }
             if !ids.is_empty() {
-                self.inner.storage.settle_submissions(&ids, "unanswered", Some("aborted"), None)?;
+                self.inner.storage.settle_unanswered(&self.inner.id, &ids, "aborted")?;
             }
             schedule.queued.clear();
             schedule.steers.clear();
@@ -2384,7 +1510,7 @@ impl DurableConversation {
             return Err(DurableError::Other("This Bot is answering now. Stop it instead.".to_owned()));
         }
         self.append_interrupted_results_for_pending()?;
-        self.inner.storage.settle_submissions(&[submission_id], "unanswered", Some("aborted"), None)?;
+        self.inner.storage.settle_unanswered(&self.inner.id, &[submission_id], "aborted")?;
         self.release_waiters(&[submission_id]);
         let _ = self.inner.notifier.send(());
         Ok(())
@@ -2414,8 +1540,12 @@ impl DurableConversation {
                 waiting.push((row.id, self.saved_input(row.id)?));
             }
         }
-        let input = self.saved_input(submission_id)?;
-        self.start_run(&record, input)?;
+        if record.entry.is_some() {
+            let point = self.inner.storage.resume_run(&self.inner.id, submission_id)?;
+            self.start_run(&record, Some(point))?;
+        } else {
+            self.start_queued(&record)?;
+        }
         schedule.joined = joined;
         schedule.queued = waiting;
         let done_rx = Some(self.wait_for(record.id));
@@ -2445,26 +1575,28 @@ impl DurableConversation {
         *lock(&self.inner.active_input_ids) = input_ids;
     }
 
-    /// Start a run. Call with the schedule locked and no run active.
-    fn start_run(&self, record: &SubmissionRecord, input: SubmitInput) -> Result<(), DurableError> {
+    /// Place a waiting input in the transcript and start its run.
+    fn start_queued(&self, record: &SubmissionRecord) -> Result<(), DurableError> {
+        self.append_interrupted_results_for_pending()?;
+        self.inner.storage.start_queued(&self.inner.id, record.id)?;
+        let _ = self.inner.notifier.send(());
+        self.start_run(record, None)
+    }
+
+    /// Start a run for a placed input; `resumed` says where a cut-off one goes on. Call with the
+    /// schedule locked and no run active.
+    fn start_run(&self, record: &SubmissionRecord, resumed: Option<ResumePoint>) -> Result<(), DurableError> {
         let named = |row: &SubmissionRecord| -> Result<(Option<String>, String), DurableError> {
             Ok((row.request_id.clone(), self.run_input_id(row.id, row.request_id.as_deref())?))
         };
         let mut ids = vec![named(record)?];
-        if record.entry.is_some() {
-            // Resumed: the turn serves every input already placed in it, as it did before.
+        if resumed.is_some() {
+            // The turn serves every input already placed in it, as it did before.
             for row in self.unfinished_inputs("placed")? {
                 if row.id != record.id && row.entry.is_some() {
                     ids.push(named(&row)?);
                 }
             }
-        }
-        if record.entry.is_none() {
-            // A new turn: calls an earlier turn left unanswered are over, never run for this input. Placed
-            // here, not in the task, so a reader sees the message as soon as `submit` returns.
-            self.append_interrupted_results_for_pending()?;
-            self.inner.storage.place_submission(&self.inner.id, record.id, &input)?;
-            let _ = self.inner.notifier.send(());
         }
         let run = Arc::new(ActiveRun {
             submission_id: record.id,
@@ -2482,7 +1614,7 @@ impl DurableConversation {
             let worker = conversation.clone();
             let turn_run = Arc::clone(&run);
             // A turn of its own, so a tool that panics ends the turn instead of leaving the Bot busy.
-            let turn = tokio::spawn(async move { worker.execute_turn(&record, &turn_run).await });
+            let turn = tokio::spawn(async move { worker.execute_turn(&record, resumed, &turn_run).await });
             let end = match turn.await {
                 Ok(Ok(end)) => Some(end),
                 // A write that failed, or a panic: what was committed stays, and Resume continues it.
@@ -2507,12 +1639,11 @@ impl DurableConversation {
         served.append(&mut schedule.joined);
         let failed = end.is_none();
         let end = end.unwrap_or_else(TurnEnd::interrupted);
-        let settled = end.status == "placed"
-            || match end.answer {
-                Some(answer) => self.inner.storage.settle_answered(&served, answer),
-                None => self.inner.storage.settle_submissions(&served, end.status, end.reason, end.detail.as_deref()),
-            }
-            .is_ok();
+        let outcome = match end.answer {
+            Some(answer) => Outcome::Done(answer.cast_signed()),
+            None => Outcome::Unanswered { reason: end.reason.unwrap_or("failed"), detail: end.detail.as_deref() },
+        };
+        let settled = end.status == "placed" || self.inner.storage.settle(&self.inner.id, &served, outcome).is_ok();
         {
             let mut live = lock(&self.inner.live);
             live.active = false;
@@ -2529,9 +1660,9 @@ impl DurableConversation {
         let stopped = failed || !settled || run.closing.load(Ordering::SeqCst) || self.is_closed();
         if !stopped {
             while !schedule.queued.is_empty() {
-                let (id, input) = schedule.queued.remove(0);
+                let (id, _) = schedule.queued.remove(0);
                 let started = self.inner.storage.submission_by_id(id).and_then(|record| match record {
-                    Some(record) if record.status == "queued" => self.start_run(&record, input).map(|()| true),
+                    Some(record) if record.status == "queued" => self.start_queued(&record).map(|()| true),
                     _ => Ok(false),
                 });
                 match started {
@@ -2560,7 +1691,7 @@ impl DurableConversation {
         let mut schedule = lock(&self.inner.schedule);
         while let Some((id, input)) = schedule.steers.first().cloned() {
             let input_id = self.run_input_id(id, input.request_id.as_deref())?;
-            self.inner.storage.place_submission(&self.inner.id, id, &input)?;
+            self.inner.storage.join_run(&self.inner.id, id)?;
             schedule.steers.remove(0);
             schedule.joined.push(id);
             lock(&self.inner.active_request_ids).push(input.request_id.clone());
@@ -2570,7 +1701,12 @@ impl DurableConversation {
         Ok(())
     }
 
-    async fn execute_turn(&self, record: &SubmissionRecord, run: &ActiveRun) -> Result<TurnEnd, DurableError> {
+    async fn execute_turn(
+        &self,
+        record: &SubmissionRecord,
+        resumed: Option<ResumePoint>,
+        run: &ActiveRun,
+    ) -> Result<TurnEnd, DurableError> {
         {
             let mut live = lock(&self.inner.live);
             live.active = true;
@@ -2579,7 +1715,7 @@ impl DurableConversation {
             live.tools.clear();
             live.generation = None;
         }
-        let end = self.run_turn(record, run).await?;
+        let end = self.run_turn(record, resumed, run).await?;
         if end.status == "unanswered" {
             // No later turn may run a call this one left behind.
             self.append_interrupted_results_for_pending()?;
@@ -2591,7 +1727,12 @@ impl DurableConversation {
         Ok(end)
     }
 
-    async fn run_turn(&self, record: &SubmissionRecord, run: &ActiveRun) -> Result<TurnEnd, DurableError> {
+    async fn run_turn(
+        &self,
+        record: &SubmissionRecord,
+        resumed: Option<ResumePoint>,
+        run: &ActiveRun,
+    ) -> Result<TurnEnd, DurableError> {
         let signal = &run.signal;
         let stopped = || {
             if run.closing.load(Ordering::SeqCst) {
@@ -2600,25 +1741,27 @@ impl DurableConversation {
                 TurnEnd::unanswered("aborted", None)
             }
         };
-        if record.entry.is_none() {
-            // A new turn: `start_run` placed its input.
-        } else if record.abort_requested {
-            // Stopped while the Bot was paused: Resume only finishes that Stop.
-            return Ok(TurnEnd::unanswered("aborted", None));
-        } else {
-            // Resumed: finish the tool calls whose results were never committed.
+        if let Some(point) = resumed {
+            if let ResumePoint::Answered(answer) = point {
+                // Only settling it was left.
+                return Ok(TurnEnd::done(answer.unsigned_abs()));
+            }
+            if record.abort_requested {
+                // Stopped while the Bot was paused: Resume only finishes that Stop.
+                return Ok(TurnEnd::unanswered("aborted", None));
+            }
+            // Finish the tool calls whose results were never committed.
             let entries = self.inner.storage.active_context(&self.inner.id, None)?;
-            for pending in pending_tool_calls(&entries)? {
+            for pending in pending_tool_calls(&entries) {
                 if signal.aborted() {
                     return Ok(stopped());
                 }
-                let tool = self.inner.registry.tool(&pending.call.name);
-                let started = self.inner.storage.memo_get(&pending.task_id.to_string(), TOOL_STARTED_MEMO)?;
-                if started.is_some() && tool.is_some_and(|tool| tool.replay == ToolReplay::Unsafe) {
-                    self.append_interrupted_result(&pending.call)?;
-                } else if self.answer_tool_call(&pending, signal).await?.is_none() {
+                if self.answer_tool_call(&pending, signal).await?.is_none() {
                     return Ok(stopped());
                 }
+            }
+            if let Some(answer) = self.inner.storage.finished_round(&self.inner.id)? {
+                return Ok(TurnEnd::done(answer));
             }
         }
 
@@ -2663,7 +1806,7 @@ impl DurableConversation {
                     entries = self.inner.storage.active_context(&self.inner.id, None)?;
                 }
             }
-            let messages = trim_request_screenshot_messages(entries.iter().flat_map(|e| e.model.clone()).collect());
+            let messages = entries.iter().flat_map(|e| e.model.clone()).collect();
             let agent = lock(&self.inner.agent).clone();
             let explicit_system_prompt = agent.system_prompt.clone();
             let mut request = DurableModelRequest {
@@ -2687,38 +1830,45 @@ impl DurableConversation {
             if signal.aborted() {
                 return Ok(stopped());
             }
+            self.inner.storage.begin_request(&self.inner.id, request.model.as_ref())?;
             let response = tokio::select! {
                 biased;
-                () = signal.cancelled() => {
-                    let end = stopped();
-                    self.end_partial(record.id, end.status == "unanswered")?;
-                    return Ok(end);
-                }
+                () = signal.cancelled() => None,
                 response = self.inner.models.generate_streaming(request, signal.clone(), self.partial_sink(signal)) => {
-                    response
+                    // An abort since the check above ends the request with an error that is not the model's.
+                    let cut_off = |stop| matches!(stop, StopReason::Error | StopReason::Aborted);
+                    Some(response).filter(|r| !signal.aborted() || r.as_ref().is_ok_and(|m| !cut_off(m.stop_reason)))
                 }
             };
             let assistant = match response {
-                Ok(message) => message,
-                Err(error) => {
+                None => {
+                    let end = stopped();
+                    self.end_partial(end.status == "unanswered")?;
+                    return Ok(end);
+                }
+                Some(Ok(message)) => message,
+                Some(Err(error)) => {
                     let message = json!({
-                        "role": "assistant",
-                        "stopReason": "error",
-                        "errorMessage": error,
-                        "content": [],
-                        "timestamp": now_ms(),
+                        "role": "assistant", "stopReason": "error", "errorMessage": error,
+                        "content": [], "timestamp": now_ms(),
                     });
-                    self.append_assistant(record.id, message, false)?;
+                    self.append_assistant(message, &[], false)?;
                     return Ok(TurnEnd::unanswered("model_error", Some(error)));
                 }
             };
-            let asks_for_tools = assistant.stop_reason == StopReason::ToolUse;
-            let entry = self.append_assistant(record.id, assistant_to_model_json(&assistant)?, asks_for_tools)?;
-            if matches!(assistant.stop_reason, StopReason::Error | StopReason::Aborted) {
+            let failed = matches!(assistant.stop_reason, StopReason::Error | StopReason::Aborted);
+            let message = assistant_to_model_json(&assistant)?;
+            let asked: Vec<(String, String)> = if assistant.stop_reason == StopReason::ToolUse {
+                tool_calls_of(0, &message).into_iter().map(|pending| (pending.call.id, pending.call.name)).collect()
+            } else {
+                Vec::new()
+            };
+            let entry = self.append_assistant(message, &asked, !failed)?;
+            if failed {
                 return Ok(TurnEnd::unanswered("model_error", assistant.error_message));
             }
             let calls = match entry.model.first() {
-                Some(message) if assistant.stop_reason == StopReason::ToolUse => tool_calls_of(entry.id, message)?,
+                Some(message) if !asked.is_empty() => tool_calls_of(entry.id, message),
                 _ => Vec::new(),
             };
             if calls.is_empty() {
@@ -2773,28 +1923,27 @@ impl DurableConversation {
         })
     }
 
-    /// A streaming answer was cut off. Stopped, what it wrote stays in the transcript as `aborted`;
-    /// closing, it is saved for the next open to recover.
-    fn end_partial(&self, submission_id: u64, stopped: bool) -> Result<(), DurableError> {
-        let Some(mut message) = lock(&self.inner.live).generation.take() else { return Ok(()) };
-        if stopped {
+    /// A streaming answer was cut off. What it wrote stays in the transcript as `aborted`, whether it
+    /// was stopped or the harness is closing; closing, the turn goes back to before its request.
+    fn end_partial(&self, stopped: bool) -> Result<(), DurableError> {
+        let partial = lock(&self.inner.live).generation.take();
+        if !stopped {
+            return self.inner.storage.suspend_request(&self.inner.id, partial.as_ref());
+        }
+        if let Some(mut message) = partial {
             message["stopReason"] = json!("aborted");
-            self.append_assistant(submission_id, message, false)?;
-        } else {
-            self.inner.storage.set_doc(&self.inner.id, BOT_PARTIAL_ANSWER_DOC_KEY, &message)?;
+            self.append_assistant(message, &[], false)?;
         }
         Ok(())
     }
 
     fn append_assistant(
         &self,
-        submission_id: u64,
         message: Value,
-        asks_for_tools: bool,
+        calls: &[(String, String)],
+        answers: bool,
     ) -> Result<EntryRecord, DurableError> {
-        let mut served = vec![submission_id];
-        served.extend_from_slice(&lock(&self.inner.schedule).joined);
-        let entry = self.inner.storage.append_answer(&self.inner.id, message, &served, asks_for_tools)?;
+        let entry = self.inner.storage.append_answer(&self.inner.id, message, calls, answers)?;
         {
             let mut live = lock(&self.inner.live);
             live.generation = None;
@@ -2812,6 +1961,12 @@ impl DurableConversation {
         signal: &BotSignal,
     ) -> Result<Option<bool>, DurableError> {
         let call = &pending.call;
+        let replay = self.inner.registry.tool(&call.name).map(|tool| tool.replay);
+        let state = self.inner.storage.open_call(&self.inner.id, pending.place(), replay)?;
+        if state.spent {
+            self.append_interrupted_result(pending)?;
+            return Ok(Some(false));
+        }
         lock(&self.inner.live).tools.push(LiveToolSlot {
             call_id: call.id.clone(),
             tool_name: call.name.clone(),
@@ -2823,18 +1978,26 @@ impl DurableConversation {
         let args = Value::Object(
             call.arguments.iter().map(|(k, v)| (k.clone(), serde_json::to_value(v).unwrap_or(Value::Null))).collect(),
         );
-        let result = self.run_single_tool(call, pending.task_id, args, signal.clone()).await;
+        let result = if state.unoffered {
+            Err(format!("Tool {} is not available", call.name).into())
+        } else {
+            self.run_single_tool(call, state.task, args, signal.clone()).await
+        };
         if signal.aborted() {
             return Ok(None);
         }
         let blocked = matches!(result, Err(ToolCallError::Blocked(_)));
-        let (is_error, mut content, details, terminate) = match result {
-            Ok(result) => {
-                let terminate = result.control.as_ref().is_some_and(|control| control.terminate);
-                (result.is_error, result.output, result.details, terminate)
+        let mut diagnostics = Vec::new();
+        let result = result.unwrap_or_else(|error| {
+            let error = error.to_string();
+            if blocked {
+                diagnostics.push(diagnostic("blocked", &error));
             }
-            Err(error) => (true, vec![json!({ "type": "text", "text": error.to_string() })], None, false),
-        };
+            let output = vec![json!({ "type": "text", "text": error })];
+            ToolExecutionResult { output, is_error: true, ..ToolExecutionResult::default() }
+        });
+        let ToolExecutionResult { output: mut content, details, is_error, usage, control } = result;
+        let terminate = control.is_some_and(|control| control.terminate);
         if content.is_empty() {
             content.push(json!({ "type": "text", "text": "" }));
         }
@@ -2844,14 +2007,12 @@ impl DurableConversation {
                 slot.details.clone_from(&details);
             }
         }
-        let mut data = serde_json::Map::new();
-        if let Some(details) = details {
-            data.insert("details".to_owned(), details);
-        }
-        if blocked {
-            data.insert("diagnostics".to_owned(), json!([{ "severity": "error", "code": "blocked" }]));
-        }
-        self.append_tool_result(call, is_error, content, (!data.is_empty()).then_some(Value::Object(data)))?;
+        // The Electron app adds a tool's usage up field by field, so only a whole record is kept.
+        let usage = usage.filter(|usage| usage.get("cost").is_some_and(Value::is_object));
+        let name = call.name.clone();
+        let outcome =
+            ToolOutcome { name, is_error, content, details, usage, diagnostics, terminate, interrupted: None };
+        self.finish_tool(pending, outcome)?;
         Ok(Some(terminate))
     }
 
@@ -2894,9 +2055,16 @@ impl DurableConversation {
         // A hook can wait on the person for a long time; a turn stopped meanwhile runs nothing.
         signal.check().map_err(|error| error.to_string())?;
         // Until here a call only waited on the person. From here an unsafe one may have had its effect.
-        api.memo(TOOL_STARTED_MEMO, Value::Bool(true)).map_err(|error| error.to_string())?;
+        self.inner
+            .storage
+            .begin_tool(&self.inner.id, task_id, &prepared, tool.replay)
+            .map_err(|error| error.to_string())?;
         Ok((tool.execute)(prepared, api, signal).await?)
     }
+}
+
+fn diagnostic(code: &str, message: &str) -> Value {
+    json!({ "severity": "error", "code": code, "message": message })
 }
 
 /// Why a tool call has no result of its own.
@@ -2982,80 +2150,6 @@ pub struct DurableTaskRecord {
     pub conversation_id: String,
     pub status: String,
     pub abort_requested: bool,
-}
-
-impl SqliteDurableStorage {
-    /// Insert a new compaction task row (`status = "pending"`).
-    pub fn insert_compaction_task(&self, conversation_id: &str) -> Result<DurableTaskRecord, DurableError> {
-        let conn = lock(&self.conn);
-        let created_at = now_ms();
-        conn.execute(
-            "INSERT INTO compaction_tasks (conversation_id, status, abort_requested, created_at)
-             VALUES (?1, 'pending', 0, ?2)",
-            params![conversation_id, created_at],
-        )
-        .map_err(|e| self.report_err(e))?;
-        let id = conn.last_insert_rowid() as u64;
-        Ok(DurableTaskRecord {
-            id,
-            conversation_id: conversation_id.to_owned(),
-            status: "pending".to_owned(),
-            abort_requested: false,
-        })
-    }
-
-    /// Update a compaction task's status (`"pending"`, `"running"`, `"terminal"`).
-    pub fn update_compaction_task_status(&self, id: u64, status: &str) -> Result<(), DurableError> {
-        let conn = lock(&self.conn);
-        conn.execute("UPDATE compaction_tasks SET status = ?1 WHERE id = ?2", params![status, id as i64])
-            .map_err(|e| self.report_err(e))?;
-        Ok(())
-    }
-
-    /// Look up a compaction task by id.
-    pub fn compaction_task_by_id(&self, id: u64) -> Result<Option<DurableTaskRecord>, DurableError> {
-        let conn = lock(&self.conn);
-        conn.query_row(
-            "SELECT id, conversation_id, status, abort_requested FROM compaction_tasks WHERE id = ?1",
-            params![id as i64],
-            |row| {
-                Ok(DurableTaskRecord {
-                    id: row.get::<_, i64>(0)? as u64,
-                    conversation_id: row.get(1)?,
-                    status: row.get(2)?,
-                    abort_requested: row.get::<_, i64>(3)? != 0,
-                })
-            },
-        )
-        .optional()
-        .map_err(map_sqlite_err)
-    }
-
-    /// List pending/running compaction tasks for a conversation.
-    pub fn pending_compaction_tasks(&self, conversation_id: &str) -> Result<Vec<DurableTaskRecord>, DurableError> {
-        let conn = lock(&self.conn);
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, conversation_id, status, abort_requested
-                 FROM compaction_tasks WHERE conversation_id = ?1 AND status != 'terminal' ORDER BY id ASC",
-            )
-            .map_err(map_sqlite_err)?;
-        let rows = stmt
-            .query_map(params![conversation_id], |row| {
-                Ok(DurableTaskRecord {
-                    id: row.get::<_, i64>(0)? as u64,
-                    conversation_id: row.get(1)?,
-                    status: row.get(2)?,
-                    abort_requested: row.get::<_, i64>(3)? != 0,
-                })
-            })
-            .map_err(map_sqlite_err)?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row.map_err(map_sqlite_err)?);
-        }
-        Ok(out)
-    }
 }
 
 /// Top-level durable harness hosting one or more conversations over a [`SqliteDurableStorage`].
@@ -3222,17 +2316,11 @@ impl DurableHarness {
             };
             let _ = conv.inner.notifier.send(());
             if let Some(run) = active {
-                run.signal.abort("Harness closing");
+                run.signal.abort(HARNESS_CLOSING);
                 run.joined().await;
             }
-            // Any running compaction task reverts to pending on close.
-            if let Ok(tasks) = self.storage.pending_compaction_tasks(&conv.inner.id) {
-                for task in tasks {
-                    if task.status == "running" {
-                        let _ = self.storage.update_compaction_task_status(task.id, "pending");
-                    }
-                }
-            }
+            // A tool or compaction this close cut short is taken up again by the next open.
+            let _ = self.storage.park(&conv.inner.id);
             let waiting: Vec<u64> = lock(&conv.inner.waiters).keys().copied().collect();
             conv.release_waiters(&waiting);
             let _ = conv.inner.notifier.send(());

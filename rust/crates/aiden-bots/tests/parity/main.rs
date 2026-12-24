@@ -36,8 +36,6 @@ mod bot_file_tool_router;
 mod bot_generation_preparation;
 mod bot_health_checks;
 mod bot_health_preflight;
-mod bot_inbound_attachment_home;
-mod bot_inbound_attachment_inbox;
 mod bot_inbox_projection;
 mod bot_issues_service;
 mod bot_learning;

@@ -12,6 +12,43 @@ use crate::types::{ScheduledRun, ScheduledRunResult, ScheduledTask};
 
 use crate::types::{BotRoutineSchedule, BotRoutineTiming};
 use crate::tz::validate_timezone;
+use aiden_shared::bots::routine_read_scope::parse_bot_routine_approved_read_action_slice;
+
+/// Normalize `approvedReadActions` and `modelAuthoredPrompt` when saving a Bot routine (`normalizeInput`).
+pub(crate) fn normalize_bot_routine_read_scope(
+    is_bot_routine_non_wakeup: bool,
+    existing: Option<&ScheduledTask>,
+    next_prompt: Option<&str>,
+    input_reads: Option<&[String]>,
+    input_model_authored: Option<bool>,
+) -> Result<(Option<Vec<String>>, bool), String> {
+    if !is_bot_routine_non_wakeup {
+        return Ok((None, existing.is_some_and(|ex| ex.model_authored_prompt)));
+    }
+    let prompt_changed = existing.is_some_and(|ex| ex.prompt.as_deref() != next_prompt);
+    let next_reads = match input_reads {
+        Some(items) => parse_bot_routine_approved_read_action_slice(items)?,
+        None if prompt_changed => None,
+        None => match existing.and_then(|ex| ex.approved_read_actions.as_deref()) {
+            Some(items) => parse_bot_routine_approved_read_action_slice(items)?,
+            None => None,
+        },
+    };
+    let model_authored = input_model_authored.unwrap_or_else(|| existing.is_some_and(|ex| ex.model_authored_prompt));
+    Ok((next_reads, model_authored))
+}
+
+/// Sanitize `approvedReadActions` on a stored task loaded from disk (`normalizeStoredTask`).
+pub(crate) fn sanitize_stored_bot_routine_read_scope(task: &mut ScheduledTask) {
+    if task.bot_id.is_none() || task.wake_up.is_some() {
+        task.approved_read_actions = None;
+        return;
+    }
+    task.approved_read_actions = task
+        .approved_read_actions
+        .as_deref()
+        .and_then(|items| parse_bot_routine_approved_read_action_slice(items).ok().flatten());
+}
 
 /// The token a Bot replies with to stay silent.
 pub const BOT_ROUTINE_SILENT_TOKEN: &str = "[SILENT]";
@@ -350,7 +387,7 @@ impl RoutineOutcome {
 /// `message(error)`: this text becomes the run's error, the notification and the phone preview, so
 /// provider words are credential-redacted before they leave.
 fn message(error: &str) -> String {
-    crate::link_trigger::redact_credential_tokens(error, "[redacted]").chars().take(4_096).collect()
+    aiden_shared::redaction::redact_credential_tokens(error, "[redacted]").chars().take(4_096).collect()
 }
 
 /// "3:10 PM" in `zone`, for what a wake-up says when it fires.

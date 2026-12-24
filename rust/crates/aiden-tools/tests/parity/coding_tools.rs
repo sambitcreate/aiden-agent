@@ -7,9 +7,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use aiden_approvals::coordinator::AbortSignal;
@@ -23,6 +22,8 @@ use aiden_tools::coding::{
 use aiden_tools::seam::{ToolCall, ToolError, ToolResult, ToolSpec};
 use aiden_tools::share_image::{ShareImageOptions, SharedImage, share_image_tool};
 use rustix::process::{Pid, test_kill_process};
+
+use crate::search_reach::scan_limits;
 
 const PATH: &str = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 
@@ -1706,7 +1707,6 @@ fn foreground_reads_reject_non_regular_fifos_without_waiting_for_a_writer() {
 // boundary with the same invariant.
 
 use std::sync::Condvar;
-use std::sync::atomic::AtomicUsize;
 
 use aiden_tools::foreground::{
     ForegroundOperationError, ForegroundReadCleanupError, ForegroundReadOperations, SEARCH_STOPPED, SearchFailure,
@@ -1944,9 +1944,9 @@ fn foreground_grep_retains_js_patterns_and_stays_cancellable_during_catastrophic
     assert!(error.1, "{}", error.0);
     // A subsequent call must have both a live matcher and released capacity.
     assert_eq!(Tools::new(&root).text("grep", json!({"pattern": "not-present"})), "[no matches]");
-    // A pattern that spends its backlog runs to the five-second budget.
+    // A pattern that spends its backlog runs to the search's own budget.
     let text = Tools::new(&root).text("grep", json!({"pattern": "((a+)\\2)+$"}));
-    assert!(text.contains(SEARCH_STOPPED), "{text}");
+    assert!(text.starts_with(&format!("[no matches in the part searched]\n{SEARCH_STOPPED}")), "{text}");
     // TS's own catastrophic pattern over TS's input is bounded too: Rust's engine answers it
     // without backtracking, so it finishes (with the right answer) inside the same budget.
     fs::write(root.join("a.txt"), format!("{}!", "a".repeat(100_000))).unwrap();
@@ -2042,7 +2042,7 @@ fn foreground_scans_cap_work_on_wide_no_match_directories_and_bound_output() {
         [("list_dir", json!({})), ("glob", json!({"pattern": "**/*.absent"})), ("grep", json!({"pattern": "absent"}))]
     {
         let entries = Arc::new(AtomicUsize::new(0));
-        let observer = WorkspaceObserver { on_directory_entry: Some(counting_entries(&entries)), ..Default::default() };
+        let observer = WorkspaceObserver { on_directory_entry: Some(counting_entries(&entries)), ..scan_limits() };
         let text = foreground_text(&root, name, params, None, observer, None, None).unwrap();
         assert_eq!(entries.load(Ordering::SeqCst), 10_000, "{name}");
         assert!(text.contains("scan stopped after 10000 entries"), "{name}: {text}");
@@ -2062,7 +2062,7 @@ fn foreground_grep_caps_bytes_even_when_files_grow_and_skips_ignored_directories
         fs::write(root.join(format!("{index}.txt")), "x".repeat(500_000)).unwrap();
     }
     let bytes = Arc::new(AtomicUsize::new(0));
-    let observer = WorkspaceObserver { on_file_read: Some(counting_reads(&bytes)), ..Default::default() };
+    let observer = WorkspaceObserver { on_file_read: Some(counting_reads(&bytes)), ..scan_limits() };
     let result = foreground_text(&root, "grep", json!({"pattern": "needle"}), None, observer, None, None).unwrap();
     assert_eq!(bytes.load(Ordering::SeqCst), 10 * 1024 * 1024);
     assert!(result.contains("scan stopped after 10485760 bytes"), "{result}");
@@ -2080,7 +2080,7 @@ fn foreground_grep_caps_bytes_even_when_files_grow_and_skips_ignored_directories
                 }
             })),
             on_file_read: Some(counting_reads(&growth_bytes)),
-            ..Default::default()
+            ..scan_limits()
         }
     };
     let text = foreground_text(&root, "grep", json!({"pattern": "x"}), None, observer, None, None).unwrap();

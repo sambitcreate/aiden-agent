@@ -224,7 +224,8 @@ fn live_uses_the_real_controls_of_a_page_and_never_takes_its_own_keys_for_the_us
     .expect("admitting answers at once");
     assert_eq!(admitted.get("ok").and_then(Value::as_bool), Some(true), "{admitted:?}");
     use_control(&mut app, &provider, json!({ "action": "press" }), |line| line.contains("button “Settings”"));
-    use_control(&mut app, &provider, json!({ "action": "press" }), |line| line.contains("button “Appearance”"));
+    use_control(&mut app, &provider, json!({ "action": "press" }), |line| line.contains("button “Preferences”"));
+    use_control(&mut app, &provider, json!({ "action": "press" }), |line| line.contains("tab “Appearance”"));
 
     let look = screen_of(&run_tool(&mut app, &provider, "look_at_aiden", args(json!({}))));
     assert!(look.contains("radio “Dark” (not checked)"), "{look}");
@@ -316,7 +317,7 @@ fn live_can_read_but_not_touch_a_page_of_keys() {
     let provider = live_tools(&app);
     use_control(&mut app, &provider, json!({ "action": "press" }), |line| line.contains("button “Settings”"));
     let page = screen_of(&run_tool(&mut app, &provider, "look_at_aiden", args(json!({}))));
-    let nav = page.lines().position(|line| line.contains("button “About”")).expect("Settings' own list");
+    let nav = page.lines().position(|line| line.contains("button “Storage & About”")).expect("Settings' own list");
     let content: Vec<&str> = page
         .lines()
         .skip(nav + 1)

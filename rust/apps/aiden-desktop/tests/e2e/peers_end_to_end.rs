@@ -226,21 +226,21 @@ fn lan_discovery_finds_the_other_computer_and_a_connection_request_shows_its_mat
     app.click_key(PEER_ADD_DEVICE_BTN_KEY);
     app.wait_until("Add device", |a| a.has_text("Add device"));
 
-    // The browse finds Mac B on the local network and the probe lists it with Connect.
-    app.wait_until("Mac B listed with Connect", |a| a.button("Connect").is_some());
+    // The browse finds Mac B on the local network and the probe lists it with Connect. The button
+    // names the computer it connects to: Mac B's host name, which is this test machine's.
+    let this_device = aiden_desktop::peers::peer_device_name(&aiden_profile::singleton::HostProbe::hostname(
+        &aiden_profile::singleton::RealHost,
+    ));
+    let connect = format!("Connect to {this_device}");
+    app.wait_until("Mac B listed with Connect", |a| a.button(&connect).is_some());
     snap_both_themes(&mut app, "peers-add-device-found");
-    app.click_button("Connect");
+    app.click_button(&connect);
 
     // The click returned before Mac B answered: the sheet is waiting, then compares codes.
     app.wait_until("Mac B shows the request", |_| !host_b.pairing_request_prompts().is_empty());
     let prompt = host_b.pairing_request_prompts().remove(0);
     // The request names this computer by its host name, never a fixed "This Mac".
-    assert_eq!(
-        prompt.device_name,
-        aiden_desktop::peers::peer_device_name(&aiden_profile::singleton::HostProbe::hostname(
-            &aiden_profile::singleton::RealHost,
-        )),
-    );
+    assert_eq!(prompt.device_name, this_device);
     app.wait_until("Compare codes", |a| a.has_text("Compare codes"));
     let digits = prompt.match_code.chars().map(String::from).collect::<Vec<_>>().join(" ");
     assert!(

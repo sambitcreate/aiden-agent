@@ -14,9 +14,10 @@ pub mod kit;
 pub mod registry;
 pub mod rollout;
 
-use std::io::Read as _;
 use std::sync::Arc;
 use std::time::Duration;
+
+use aiden_net_trust::{BoundedBodyError, read_bounded_body};
 
 use self::adapters::ResolvedExistingAuth;
 use self::core::{
@@ -152,20 +153,18 @@ impl SearchAdapter for ExaAdapter {
         for (name, value) in &built.headers {
             call = call.header(*name, value);
         }
-        let response = call.send(built.body.as_bytes()).map_err(|e| match e {
+        let mut response = call.send(built.body.as_bytes()).map_err(|e| match e {
             ureq::Error::Timeout(_) => fail("timeout"),
             _ => fail("network"),
         })?;
         let status = f64::from(response.status().as_u16());
         let content_type =
             response.headers().get("content-type").and_then(|v| v.to_str().ok()).map(aiden_json::Value::from);
-        let mut bytes = Vec::new();
-        response
-            .into_body()
-            .as_reader()
-            .take(exa::MAX_EXA_MCP_RESPONSE_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| fail("network"))?;
+        // The status decides first, so an oversized body is reported by its length.
+        let bytes = match read_bounded_body(response.body_mut(), exa::MAX_EXA_MCP_RESPONSE_BYTES) {
+            Err(BoundedBodyError::TooLarge) => vec![0; exa::MAX_EXA_MCP_RESPONSE_BYTES + 1],
+            read => read.map_err(|_| fail("network"))?,
+        };
         exa_result(
             &ExaMcpResponse { status: Some(status), body: Body::Bytes(bytes), content_type },
             request.num_results,

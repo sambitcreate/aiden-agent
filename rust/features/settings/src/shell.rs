@@ -1,6 +1,8 @@
-//! The Settings shell (`settings-view.tsx:299-406`, settings.md 2.1): the split view's sidebar
-//! with Back to app, All settings, the search field and the grouped nav, and the content scroll
-//! area with the page heading, the tab strip of a merged page and the active page.
+//! The Settings shell (`settings-view.tsx`, `settings-sidebar.tsx`, `settings-page.tsx`):
+//! the split view's compact sidebar with Back to app, All settings, the search field (with nested
+//! matched tabs/anchors, `MatchText` highlights, listbox/option semantics, polite live count, and
+//! row-level hits), roving sidebar navigation, and the content scroll area with the single shared
+//! `<h1>` page heading, tab strip, and active page.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -9,16 +11,17 @@ use std::rc::Rc;
 use aiden_core::Platform;
 use aiden_settings_core::copy::{self, settings_description};
 use aiden_settings_core::section::{
-    SettingsLocation, available_settings_pages, declared_page_tabs, first_matching_settings_section, page_for,
-    settings_location, settings_tab_for, settings_tab_label,
+    SettingsLocation, available_settings_pages, declared_page_tabs, is_settings_anchor, matching_settings_sections,
+    page_for, settings_location, settings_tab_for, settings_tab_label,
 };
 use aiden_settings_core::{SETTINGS_GROUPS, SettingsPage, SettingsPageId, SettingsSection};
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::field::{Focus, ListSearch};
 use aiden_ui::components::shell::{SplitEffect, SplitEvent};
+use aiden_ui::typo::weight;
 use aiden_ui::{FocusExt, ShapeExt};
-use rune::{Cx, El, Key, ScrollSpec, Tx, col, el, icon, row, text};
+use rune::{Cx, El, Key, LiveRegion, ScrollSpec, Span, Tx, col, el, icon, row, text};
 
 use crate::Look;
 use crate::host::SettingsHost;
@@ -35,12 +38,16 @@ pub const HISTORY_BACK_KEY: &str = "settings-history-back";
 pub const HISTORY_FORWARD_KEY: &str = "settings-history-forward";
 pub const BACK_KEY: &str = "settings-back";
 pub const SEARCH_KEY: &str = "settings-search";
+pub const SEARCH_LISTBOX_KEY: &str = "settings-search-results";
+pub const SEARCH_LIVE_KEY: &str = "settings-search-live";
 pub const NAV_KEY: &str = "settings-nav";
 /// The sidebar's scroll viewport (back, search and the grouped nav).
 pub const SIDEBAR_SCROLL_KEY: &str = "settings-sidebar-scroll";
 pub const CONTENT_KEY: &str = "settings-content";
 pub const HEADER_KEY: &str = "settings-header";
 pub const PAGE_KEY: &str = "settings-page";
+pub const PAGE_HEADING_KEY: &str = "settings-page-heading";
+pub const PAGE_HEADING_TITLE_KEY: &str = "settings-page-heading-title";
 pub const TABS_KEY: &str = "settings-tabs";
 pub const PANEL_KEY: &str = "settings-tabpanel";
 pub const EMPTY_KEY: &str = "settings-no-match";
@@ -60,56 +67,196 @@ pub fn nav_key(page: SettingsPageId) -> String {
     format!("settings-nav-{}", page.id())
 }
 
-/// `NAV_ICONS` (`settings-view.tsx:96-118`): lucide at 20; Memory is the SD-card mark.
+/// A search listbox option's key (`{listboxId}-option-{pageId}-{target}`).
+pub fn search_option_key(page: SettingsPageId, target: SettingsSection) -> String {
+    format!("{SEARCH_LISTBOX_KEY}-option-{}-{}", page.id(), target.id())
+}
+
+/// `NAV_ICONS` (`settings-sidebar.tsx:43-56`): lucide at 18 (`size-4.5`); Memory is the SD-card mark.
 pub fn nav_icon(page: SettingsPageId) -> &'static rune::Icon {
     use aiden_icons::lucide as l;
     match page {
-        SettingsPageId::Providers => &l::SERVER,
-        SettingsPageId::AgentSlider => &l::SLIDERS_HORIZONTAL,
-        SettingsPageId::Limits => &l::HOURGLASS,
+        SettingsPageId::Models => &l::BOT,
         SettingsPageId::Subagents => &l::USERS,
-        SettingsPageId::Skills => &l::WAND_SPARKLES,
-        SettingsPageId::Mcp => &l::PLUG,
-        SettingsPageId::Hooks => &l::WEBHOOK,
-        SettingsPageId::Websearch => &l::GLOBE,
-        SettingsPageId::ImageGeneration => &l::IMAGE,
         SettingsPageId::Memory => &aiden_icons::MEMORY_CARD,
-        SettingsPageId::Approvals => &l::BOT,
-        SettingsPageId::ScheduledTasks => &l::CLOCK_3,
-        SettingsPageId::Computers => &l::MONITOR,
-        SettingsPageId::BotBubbles => &l::MESSAGE_CIRCLE,
-        SettingsPageId::Simulator => &l::TABLET_SMARTPHONE,
+        SettingsPageId::SkillsConnectors => &l::PUZZLE,
+        SettingsPageId::WebMedia => &l::GLOBE,
         SettingsPageId::VoiceSpeech => &l::MIC,
-        SettingsPageId::Connections => &l::SMARTPHONE,
-        SettingsPageId::Appearance => &l::PALETTE,
-        SettingsPageId::Shortcut => &l::KEYBOARD,
-        SettingsPageId::Storage => &l::HARD_DRIVE,
-        SettingsPageId::About => &l::INFO,
+        SettingsPageId::Approvals => &l::ZAP,
+        SettingsPageId::DevicesBots => &l::MONITOR_SMARTPHONE,
+        SettingsPageId::Connections => &l::LINK_2,
+        SettingsPageId::Preferences => &l::SETTINGS,
+        SettingsPageId::Experiments => &l::FLASK_CONICAL,
+        SettingsPageId::StorageAbout => &l::INFO,
     }
 }
 
-/// One sidebar row: a page and the section it opens.
+/// Quiet context cues shown in search mode so similar page titles read clearly at a glance
+/// (`SEARCH_SUBTITLES` in `settings-sidebar.tsx:59-62`).
+#[must_use]
+pub const fn search_subtitle(page: SettingsPageId) -> Option<&'static str> {
+    match page {
+        SettingsPageId::SkillsConnectors => Some("Skills, MCP connectors & hooks"),
+        SettingsPageId::Connections => Some("Paired devices & local apps"),
+        _ => None,
+    }
+}
+
+/// `searchTargetLabel` (`settings-sidebar.tsx:68-71`).
+#[must_use]
+pub fn search_target_label(page: &SettingsPage, target: SettingsSection) -> &'static str {
+    if page.tabs.len() > 1 || is_settings_anchor(target) {
+        return settings_tab_label(target);
+    }
+    target.destination().title
+}
+
+/// One sidebar row: a page, its primary section, and every matching tab/anchor for search mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NavRow {
     pub page: SettingsPage,
     pub target: SettingsSection,
+    pub targets: Vec<SettingsSection>,
 }
 
-/// The sidebar's rows for a search (`rows` in `settings-view.tsx`): every available page, or
-/// those a search matches with the section each opens.
+/// One keyboard-selectable option in the Settings sidebar search listbox.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SidebarSearchOption {
+    pub page_id: SettingsPageId,
+    pub target: SettingsSection,
+}
+
+impl SidebarSearchOption {
+    /// Element key / DOM id for this option.
+    #[must_use]
+    pub fn key(self) -> String {
+        search_option_key(self.page_id, self.target)
+    }
+}
+
+/// The sidebar's rows for a search (`rows` in `settings-view.tsx:244-247`): every available page,
+/// or those a search matches along with all matching tabs and anchors in priority order.
 pub fn nav_rows(pages: &[SettingsPage], search: &str, platform: Platform) -> Vec<NavRow> {
     let describe = |s: SettingsSection| settings_description(s, platform);
+    let query = search.trim();
     pages
         .iter()
         .filter_map(|page| {
-            let target = if search.trim().is_empty() {
-                *page.tabs.first()?
-            } else {
-                first_matching_settings_section(page, search, &describe)?
-            };
-            Some(NavRow { page: page.clone(), target })
+            let targets = matching_settings_sections(page, query, &describe);
+            let target = *targets.first()?;
+            Some(NavRow { page: page.clone(), target, targets })
         })
         .collect()
+}
+
+fn shows_sub_targets(page: &SettingsPage, targets: &[SettingsSection], is_searching: bool) -> bool {
+    is_searching
+        && targets.iter().any(|&target| is_settings_anchor(target) || search_target_label(page, target) != page.title)
+}
+
+/// Flattened `role="option"` sequence for sidebar search keyboard navigation (`searchOptions` in
+/// `settings-sidebar.tsx:142-160`), in grouped display order.
+#[must_use]
+pub fn sidebar_search_options(pages: &[SettingsPage], search: &str, platform: Platform) -> Vec<SidebarSearchOption> {
+    if search.trim().is_empty() {
+        return Vec::new();
+    }
+    let rows = nav_rows(pages, search, platform);
+    let mut options = Vec::new();
+    for group in SETTINGS_GROUPS {
+        for item in rows.iter().filter(|r| r.page.group == group) {
+            if shows_sub_targets(&item.page, &item.targets, true) {
+                for &target in &item.targets {
+                    options.push(SidebarSearchOption { page_id: item.page.id, target });
+                }
+            } else {
+                options.push(SidebarSearchOption { page_id: item.page.id, target: item.target });
+            }
+        }
+    }
+    options
+}
+
+/// Polite screen-reader live announcement for Settings search (`liveAnnouncement` in
+/// `settings-sidebar.tsx:183-189`), reporting the total visible matches across pages/tabs/anchors
+/// and deduplicated setting rows.
+#[must_use]
+pub fn search_live_announcement(is_searching: bool, option_count: usize, row_hit_count: usize) -> String {
+    if !is_searching {
+        return String::new();
+    }
+    let count = option_count + row_hit_count;
+    match count {
+        0 => "0 matching settings".to_owned(),
+        1 => "1 matching setting".to_owned(),
+        n => format!("{n} matching settings"),
+    }
+}
+
+/// Case-insensitive merged byte ranges in `haystack` for every whitespace-separated term of
+/// `query` (`titleRanges` in `renderer/lib/text-match.ts`).
+#[must_use]
+pub fn title_match_ranges(haystack: &str, query: &str) -> Vec<(usize, usize)> {
+    let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).filter(|t| !t.is_empty()).collect();
+    if terms.is_empty() || haystack.is_empty() {
+        return Vec::new();
+    }
+    let chars: Vec<(usize, char)> = haystack.char_indices().collect();
+    let lower_chars: Vec<String> = chars.iter().map(|&(_, ch)| ch.to_lowercase().collect()).collect();
+    let mut lowered = String::new();
+    let mut lower_to_orig_start = Vec::new();
+    let mut lower_to_orig_end = Vec::new();
+    for (idx, &(orig_start, ch)) in chars.iter().enumerate() {
+        let orig_end = orig_start + ch.len_utf8();
+        let piece = &lower_chars[idx];
+        for _ in 0..piece.len() {
+            lower_to_orig_start.push(orig_start);
+            lower_to_orig_end.push(orig_end);
+        }
+        lowered.push_str(piece);
+    }
+    let mut raw: Vec<(usize, usize)> = Vec::new();
+    for term in &terms {
+        let mut from = 0;
+        while let Some(rel) = lowered[from..].find(term.as_str()) {
+            let start_l = from + rel;
+            let end_l = start_l + term.len();
+            if let (Some(&s), Some(&e)) =
+                (lower_to_orig_start.get(start_l), end_l.checked_sub(1).and_then(|i| lower_to_orig_end.get(i)))
+                && s < e
+            {
+                raw.push((s, e));
+            }
+            from = start_l + term.len().max(1);
+        }
+    }
+    if raw.is_empty() {
+        return raw;
+    }
+    raw.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(raw.len());
+    for (start, end) in raw {
+        if let Some(last) = merged.last_mut()
+            && start <= last.1
+        {
+            last.1 = last.1.max(end);
+        } else {
+            merged.push((start, end));
+        }
+    }
+    merged
+}
+
+/// Renders `label` with `<MatchText>` bold/accented spans for matched query terms.
+fn match_text_el(label: &str, query: &str, look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let ranges = title_match_ranges(label, query);
+    if ranges.is_empty() {
+        return text(label.to_owned()).font(t.regular).color(p.text).truncate().min_w(0.0);
+    }
+    let spans: Vec<Span> =
+        ranges.into_iter().map(|(s, e)| Span::new(s, e).weight(weight::SEMIBOLD).color(p.match_text)).collect();
+    rune::rich(label.to_owned(), spans).font(t.regular).color(p.text).truncate().min_w(0.0)
 }
 
 /// The page that holds `section` on this host (or the first page).
@@ -122,11 +269,23 @@ pub fn active_page(pages: &[SettingsPage], section: SettingsSection) -> Option<&
 /// content back at the top.
 pub fn open_section(host: &mut dyn SettingsHost, section: SettingsSection, tx: &mut Tx) {
     enter_section(host, section);
-    // A page opens at its top. Anchored spots (Bot messaging on Approvals, Links on Appearance)
+    // A page opens at its top. Anchored spots (Bot bubbles on Bots, Links on Preferences)
     // scroll themselves into view instead once mounted, and in one commit Rune's explicit offset
     // would win over that jump.
-    if crate::approvals::bots_anchor_key(host).is_none() && crate::appearance::links_anchor_key(host).is_none() {
+    if crate::bot_bubbles::bubbles_anchor_key(host).is_none() && crate::appearance::links_anchor_key(host).is_none() {
         tx.scroll_to_instant(CONTENT_KEY, 0.0, 0.0);
+    }
+}
+
+/// Selects a destination from the sidebar: opens the section, and if the sidebar is currently a
+/// compact overlay drawer, collapses it and moves focus to the destination page's `<h1>` heading
+/// (`handleSelect` + `focusHeadingAfterCompactClose` in `settings-sidebar.tsx` / `settings-view.tsx`).
+pub fn select_from_sidebar(host: &mut dyn SettingsHost, section: SettingsSection, tx: &mut Tx) {
+    let was_compact_open = host.settings_ui().split.compact_open();
+    open_section(host, section, tx);
+    if was_compact_open {
+        split_event(host, SplitEvent::SetCollapsed(true), tx);
+        tx.focus(PAGE_HEADING_TITLE_KEY, false);
     }
 }
 
@@ -145,17 +304,22 @@ pub(crate) fn enter_section(host: &mut dyn SettingsHost, section: SettingsSectio
         // Unmounting / leaving Keyboard shortcuts releases recorder suspension.
         crate::shortcuts::release_recording(host);
     }
-    if host.settings_ui().section == SettingsSection::Telegram && section != SettingsSection::Telegram {
-        // Unmounting / leaving Telegram drops a typed bot token.
-        crate::telegram::leave(host);
-    }
     if host.settings_ui().section == SettingsSection::ImageGeneration && section != SettingsSection::ImageGeneration {
         // Unmounting / leaving Image Generation drops a typed provider key.
         crate::image_generation::leave(host);
     }
+    if host.settings_ui().section == SettingsSection::Mcp || section == SettingsSection::Mcp {
+        // Leaving or re-selecting Connectors returns to the Connectors overview (`#1073` M3).
+        host.settings_ui_mut().mcp.unmount();
+    }
+    let prev_section = host.settings_ui().section;
     let ui = host.settings_ui_mut();
     ui.section = section;
     ui.anchor = location.anchor;
+    ui.workspace_return = None;
+    if section != prev_section {
+        ui.saves.clear();
+    }
     ui.reveal.clear();
     ui.open_select = None;
     ui.memory_workspace_menu_open = false;
@@ -222,7 +386,6 @@ pub fn shell<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     root = root.children(crate::hooks::overlays(host, look));
     root = root.children(crate::mcp::view::overlays(host, look));
     root = root.children(crate::skills::overlays(host, look));
-    root = root.children(crate::telegram::overlays(host, look, viewport));
     root = root.children(crate::image_generation::overlays(host, look, viewport));
     if let Some(sheet) = crate::about::usage_sheet_overlay(host, look, viewport) {
         root = root.child(sheet);
@@ -272,7 +435,8 @@ fn hash_settings_look(h: &mut impl Hasher, look: &Look) {
         hash_look_color(h, c);
     }
     look.t.ui_font_size.to_bits().hash(h);
-    for s in [&look.t.regular, &look.t.large_strong, &look.t.small, &look.t.small_strong, &look.t.button] {
+    for s in [&look.t.regular, &look.t.large_strong, &look.t.small, &look.t.small_strong, &look.t.button, &look.t.mini]
+    {
         s.size.to_bits().hash(h);
         s.weight.to_bits().hash(h);
         s.line_height.to_bits().hash(h);
@@ -296,6 +460,9 @@ fn settings_sidebar_stamp<H: SettingsHost + 'static>(host: &H, look: &Look) -> u
     let ui = host.settings_ui();
     ui.search.hash(&mut h);
     ui.search_focused.hash(&mut h);
+    ui.search_active_index.hash(&mut h);
+    ui.workspace_return.hash(&mut h);
+    ui.split.compact_open().hash(&mut h);
     std::mem::discriminant(&ui.section).hash(&mut h);
     let caps = host.settings_capabilities();
     (caps.computer_use, caps.devices, caps.bot_computers, caps.hooks, caps.mcp_server, caps.gemini_live, caps.bots)
@@ -303,6 +470,7 @@ fn settings_sidebar_stamp<H: SettingsHost + 'static>(host: &H, look: &Look) -> u
     for page in available_settings_pages(&caps) {
         std::mem::discriminant(&page.id).hash(&mut h);
         page.tabs.len().hash(&mut h);
+        page.anchors.len().hash(&mut h);
     }
     std::mem::discriminant(&host.platform()).hash(&mut h);
     if !ui.search.text.trim().is_empty() {
@@ -360,7 +528,7 @@ fn leading_cluster_body<H: SettingsHost + 'static>(host: &H, look: &Look) -> El 
         .child(history(HISTORY_FORWARD_KEY, "Go forward", &aiden_icons::lucide::ARROW_RIGHT, forward, 1))
 }
 
-/// The sidebar column (`px-3 pb-4`).
+/// The sidebar column (`px-2.5 pb-3` compact layout per #1140/#1138).
 pub fn sidebar<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let stamp = settings_sidebar_stamp(host, look);
     rune::region_with("settings-sidebar", stamp, || sidebar_body(host, look))
@@ -371,44 +539,74 @@ fn sidebar_body<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let ui = host.settings_ui();
     let caps = host.settings_capabilities();
     let pages = available_settings_pages(&caps);
-    let rows = nav_rows(&pages, &ui.search.text, host.platform());
+    let query = ui.search.text.trim();
+    let is_searching = !query.is_empty();
+    let rows = nav_rows(&pages, query, host.platform());
     let active = active_page(&pages, ui.section).map(|p| p.id);
 
+    let search_options = sidebar_search_options(&pages, query, host.platform());
+    let index = is_searching.then(|| crate::search::search_index(host));
+    let row_results = index.as_ref().map(|idx| idx.search(query));
+    let dup_skip = crate::search::duplicate_row_keys(&search_options, &pages);
+    let deduped_rows = row_results
+        .as_ref()
+        .map(|res| crate::search::deduped_row_hits(res, &search_options, &pages))
+        .unwrap_or_default();
+    let unified_count = search_options.len() + deduped_rows.len();
+    let active_opt_idx = if is_searching && !search_options.is_empty() && unified_count > 0 {
+        let idx = if ui.search_active_query == query { ui.search_active_index } else { 0 };
+        Some(idx.min(unified_count - 1))
+    } else {
+        None
+    };
+    let active_opt_key = active_opt_idx.map(|idx| {
+        if idx < search_options.len() {
+            search_options[idx].key()
+        } else {
+            crate::search::hit_key(&deduped_rows[idx - search_options.len()])
+        }
+    });
+
+    let back_label =
+        ui.workspace_return.as_ref().map_or_else(|| copy::shell::BACK_TO_APP.to_owned(), |ctx| ctx.back_label());
     let back = row()
         .key(BACK_KEY)
         .role("button")
-        .label(copy::shell::BACK_TO_APP)
+        .label(back_label.clone())
         .focusable(true)
         .items_center()
-        .gap(12.0)
-        .min_h(40.0)
+        .gap(10.0)
+        .min_h(32.0)
         .px(8.0)
-        .mb(8.0)
+        .mb(4.0)
         .button_shape()
         .hover_fill(p.control_hover)
         .press_fill(p.control_active)
         .focus_default(p)
-        .child(icon(&aiden_icons::lucide::CHEVRON_LEFT, 20.0).color(p.text2))
-        .child(text(copy::shell::BACK_TO_APP).font(t.regular).color(p.text2))
+        .child(icon(&aiden_icons::lucide::CHEVRON_LEFT, 18.0).color(p.text2))
+        .child(text(back_label).font(t.regular).color(p.text2).truncate().min_w(0.0))
         .on_press(|s: &mut H, tx: &mut Tx| {
+            let return_ctx = s.settings_ui_mut().workspace_return.take();
+            s.settings_ui_mut().saves.clear();
             if s.settings_ui().section == SettingsSection::Shortcut {
                 crate::shortcuts::release_recording(s);
             }
-            if s.settings_ui().section == SettingsSection::Telegram {
-                crate::telegram::leave(s);
-            }
             s.leave_settings(tx);
+            if let Some(ctx) = return_ctx {
+                s.reopen_workspace_settings(ctx, tx);
+            }
         });
 
     let header = row()
         .items_center()
-        .gap(12.0)
-        .min_h(40.0)
+        .gap(10.0)
+        .min_h(32.0)
         .px(8.0)
-        .mb(16.0)
-        .child(icon(&aiden_icons::lucide::LIST_FILTER, 20.0).color(p.text))
+        .mb(10.0)
+        .child(icon(&aiden_icons::lucide::LIST_FILTER, 18.0).color(p.text))
         .child(text(copy::shell::ALL_SETTINGS).font(t.large_strong).color(p.text));
 
+    let listbox_binding = is_searching.then_some((SEARCH_LISTBOX_KEY, active_opt_key.as_deref()));
     let search = ListSearch {
         key: SEARCH_KEY,
         noun: copy::shell::SEARCH_NOUN,
@@ -421,97 +619,330 @@ fn sidebar_body<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         clear_label: None,
         focus: Focus { focused: ui.search_focused, set: |host: &mut H, value: bool| set_search_focus(host, value) },
     }
-    .build(p, t);
-    // Escape inside the field clears the query and blurs it (`settings-view.tsx:323-334`); ↓ and
-    // Enter reach the matching rows.
-    let search = col().mb(24.0).child(search).on_key_preview(|s: &mut H, ev: &rune::KeyEvent, tx: &mut Tx| {
+    .build_with_listbox(listbox_binding, p, t);
+    // Escape clears the query and blurs it; ArrowDown/ArrowUp/Home/End/Enter drive listbox search
+    // options (or row-level hits when only rows match).
+    let search = col().mb(14.0).child(search).on_key_preview(|s: &mut H, ev: &rune::KeyEvent, tx: &mut Tx| {
         if ev.key != Key::Escape {
             return crate::search::search_field_key(s, ev, tx);
         }
-        s.settings_ui_mut().search.clear();
+        let ui = s.settings_ui_mut();
+        ui.search.clear();
+        ui.search_active_index = 0;
+        ui.search_active_query.clear();
         tx.blur();
         true
     });
 
-    let mut nav = col().key(NAV_KEY).role("navigation").label(copy::shell::NAV_LABEL).w_full().gap(20.0);
-    for group in SETTINGS_GROUPS {
-        let items: Vec<&NavRow> = rows.iter().filter(|r| r.page.group == group).collect();
-        if items.is_empty() {
-            continue;
+    let unified_hits_binding = (!search_options.is_empty()).then_some((search_options.len(), active_opt_idx));
+    let hits =
+        row_results.as_ref().and_then(|res| crate::search::hits::<H>(res, &dup_skip, unified_hits_binding, look));
+    let hits_in_listbox = is_searching && !rows.is_empty();
+    let (listbox_hits, trailing_hits) = if hits_in_listbox { (hits, None) } else { (None, hits) };
+
+    let live_text = search_live_announcement(is_searching, search_options.len(), deduped_rows.len());
+    let live_region =
+        text(live_text).key(SEARCH_LIVE_KEY).role("status").live_region(LiveRegion::Polite).size(0.0, 0.0).opacity(0.0);
+
+    let mut nav = col().key(NAV_KEY).role("navigation").label(copy::shell::NAV_LABEL).w_full();
+    if is_searching {
+        let mut listbox =
+            col().key(SEARCH_LISTBOX_KEY).role("listbox").label("Settings search results").w_full().gap(14.0);
+        let mut opt_cursor = 0usize;
+        for group in SETTINGS_GROUPS {
+            let items: Vec<&NavRow> = rows.iter().filter(|r| r.page.group == group).collect();
+            if items.is_empty() {
+                continue;
+            }
+            let mut list = col().w_full().gap(2.0);
+            for item in items {
+                let sub = shows_sub_targets(&item.page, &item.targets, true);
+                if sub {
+                    list = list.child(search_parent_with_subtargets::<H>(
+                        item,
+                        query,
+                        ui.section,
+                        &mut opt_cursor,
+                        active_opt_idx,
+                        look,
+                    ));
+                } else {
+                    let my_idx = opt_cursor;
+                    let is_active = active_opt_idx == Some(my_idx);
+                    opt_cursor += 1;
+                    list = list.child(search_single_option::<H>(
+                        item,
+                        query,
+                        active == Some(item.page.id),
+                        my_idx,
+                        is_active,
+                        look,
+                    ));
+                }
+            }
+            listbox = listbox.child(
+                col()
+                    .role("group")
+                    .label(group.title())
+                    .w_full()
+                    .child(text(group.title()).font(t.small_strong).color(p.text3).px(10.0).mb(6.0))
+                    .child(list),
+            );
         }
-        let mut list = col().w_full().gap(2.0);
-        for item in items {
-            list = list.child(nav_row::<H>(item, active == Some(item.page.id), look));
+        if hits_in_listbox {
+            if let Some(row_hits) = listbox_hits {
+                listbox = listbox.child(row_hits);
+            }
+            nav = nav.child(listbox);
         }
-        nav = nav.child(
-            col().w_full().child(text(group.title()).font(t.small_strong).color(p.text3).px(12.0).mb(8.0)).child(list),
-        );
+    } else {
+        let nav_order: Rc<[SettingsPageId]> = SETTINGS_GROUPS
+            .iter()
+            .flat_map(|g| rows.iter().filter(move |r| r.page.group == *g).map(|r| r.page.id))
+            .collect();
+        let mut groups_col = col().w_full().gap(14.0).focus_group();
+        let mut flat_idx = 0usize;
+        for group in SETTINGS_GROUPS {
+            let items: Vec<&NavRow> = rows.iter().filter(|r| r.page.group == group).collect();
+            if items.is_empty() {
+                continue;
+            }
+            let mut list = col().w_full().gap(2.0);
+            for item in items {
+                let selected = active == Some(item.page.id);
+                list = list.child(nav_row::<H>(item, selected, flat_idx, nav_order.clone(), look));
+                flat_idx += 1;
+            }
+            groups_col = groups_col.child(
+                col()
+                    .w_full()
+                    .child(text(group.title()).font(t.small_strong).color(p.text3).px(10.0).mb(6.0))
+                    .child(list),
+            );
+        }
+        nav = nav.child(groups_col);
     }
-    let index = (!ui.search.text.trim().is_empty()).then(|| crate::search::search_index(host));
-    let hits = index.and_then(|index| crate::search::hits::<H>(&index.search(&ui.search.text), look));
-    // The nav's own space between groups, when pages matched too.
-    let hits = hits.map(|hits| if rows.is_empty() { hits } else { hits.mt(20.0) });
-    if rows.is_empty() && hits.is_none() {
-        // React's `<p role="status">`: the role node has no accessible name of its own (its text
-        // is a StaticText child), so the tree shows no named status.
-        nav = nav.child(
-            col().key(EMPTY_KEY).role("status").w_full().px(12.0).py(8.0).child(
-                text(copy::shell::no_match(ui.search.text.trim()))
-                    .font(t.small.lh(t.small.size * 1.625))
-                    .color(p.text3)
-                    .wrap(),
+
+    if rows.is_empty() && trailing_hits.is_none() {
+        nav =
+            nav.child(col().key(EMPTY_KEY).w_full().px(10.0).py(8.0).child(
+                text(copy::shell::no_match(query)).font(t.small.lh(t.small.size * 1.625)).color(p.text3).wrap(),
+            ));
+    }
+
+    col().key("settings-sidebar").w_full().h_full().child(row().h(HEADER_BAND).w_full()).child(
+        col()
+            .key(SIDEBAR_SCROLL_KEY)
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec { stick_bottom: false })
+            .pr(SCROLL_GUTTER)
+            .child(
+                col()
+                    .w_full()
+                    .px(10.0)
+                    .pb(12.0)
+                    .child(back)
+                    .child(header)
+                    .child(search)
+                    .child(live_region)
+                    .child(nav)
+                    .children(trailing_hits),
             ),
-        );
-    }
-    col()
-        .key("settings-sidebar")
-        .w_full()
-        .h_full()
-        // The empty `h-13` actions band: `SplitView.SidebarToggle` portals its buttons past the
-        // traffic lights, so the sidebar keeps the band's height and starts below it.
-        .child(row().h(HEADER_BAND).w_full())
-        // The sidebar's scroll viewport; `scrollbar-gutter: stable` reserves the thin bar.
-        .child(
-            col()
-                .key(SIDEBAR_SCROLL_KEY)
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec { stick_bottom: false })
-                .pr(SCROLL_GUTTER)
-                .child(
-                    col().w_full().px(12.0).pb(16.0).child(back).child(header).child(search).child(nav).children(hits),
-                ),
-        )
+    )
 }
 
-fn nav_row<H: SettingsHost + 'static>(item: &NavRow, selected: bool, look: &Look) -> El {
+fn nav_row<H: SettingsHost + 'static>(
+    item: &NavRow,
+    selected: bool,
+    index: usize,
+    nav_order: Rc<[SettingsPageId]>,
+    look: &Look,
+) -> El {
     let (p, t) = (&look.p, &look.t);
     let target = item.target;
     let mut r = row()
         .key(nav_key(item.page.id))
         .role("button")
         .label(item.page.title)
+        .focus_selected(selected)
         .focusable(true)
         .w_full()
-        .min_h(40.0)
+        .min_h(36.0)
         .items_center()
-        .gap(12.0)
-        .px(12.0)
-        .py(8.0)
+        .gap(10.0)
+        .px(10.0)
+        .py(6.0)
         .button_shape()
         .fill(if selected { p.list_selection } else { aiden_ui::pal::CLEAR })
         .hover_fill(if selected { p.list_selection } else { p.list_hover })
         .press_fill(p.list_selection)
         .focus_fill(p.list_selection)
         .no_focus_ring()
-        .child(icon(nav_icon(item.page.id), 20.0).color(p.text2))
+        .child(icon(nav_icon(item.page.id), 18.0).color(p.text2))
         .child(text(item.page.title).font(t.regular).color(p.text).truncate().min_w(0.0))
-        .on_press(move |s: &mut H, tx: &mut Tx| open_section(s, target, tx));
+        .on_press(move |s: &mut H, tx: &mut Tx| select_from_sidebar(s, target, tx))
+        .on_key(move |_s: &mut H, ev: &rune::KeyEvent, tx: &mut Tx| {
+            let n = nav_order.len();
+            if n == 0 || ev.mods.cmd || ev.mods.ctrl || ev.mods.alt {
+                return false;
+            }
+            let next = match ev.key {
+                Key::Down => (index + 1) % n,
+                Key::Up => (index + n - 1) % n,
+                Key::Home => 0,
+                Key::End => n - 1,
+                _ => return false,
+            };
+            tx.focus(nav_key(nav_order[next]), true);
+            true
+        });
     if selected {
         r = r.current(rune::Current::Page);
     }
     r
+}
+
+fn search_page_label_col(page: &SettingsPage, query: &str, look: &Look) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let mut col_el = col().min_w(0.0).grow(1.0).child(match_text_el(page.title, query, look));
+    if let Some(subtitle) = search_subtitle(page.id) {
+        col_el = col_el.child(text(subtitle).font(t.small).color(p.text2).truncate().min_w(0.0));
+    }
+    col_el
+}
+
+fn search_single_option<H: SettingsHost + 'static>(
+    item: &NavRow,
+    query: &str,
+    is_current_page: bool,
+    option_index: usize,
+    is_keyboard_active: bool,
+    look: &Look,
+) -> El {
+    let p = &look.p;
+    let target = item.target;
+    let mut btn = row()
+        .key(search_option_key(item.page.id, target))
+        .role("option")
+        .label(item.page.title)
+        .a11y_selected(is_keyboard_active)
+        .focusable(true)
+        .w_full()
+        .min_h(36.0)
+        .items_center()
+        .gap(10.0)
+        .px(10.0)
+        .py(6.0)
+        .button_shape()
+        .fill(if is_keyboard_active { p.list_selection } else { aiden_ui::pal::CLEAR })
+        .hover_fill(if is_keyboard_active { p.list_selection } else { p.list_hover })
+        .press_fill(p.list_selection)
+        .focus_fill(p.list_selection)
+        .no_focus_ring()
+        .child(icon(nav_icon(item.page.id), 18.0).color(p.text2))
+        .child(search_page_label_col(&item.page, query, look))
+        .on_hover(move |s: &mut H| {
+            let ui = s.settings_ui_mut();
+            ui.search_active_query = ui.search.text.trim().to_owned();
+            ui.search_active_index = option_index;
+        })
+        .on_press(move |s: &mut H, tx: &mut Tx| select_from_sidebar(s, target, tx));
+    if let Some(subtitle) = search_subtitle(item.page.id) {
+        btn = btn.description(subtitle);
+    }
+    if is_current_page {
+        btn = btn.current(rune::Current::Page);
+    }
+    btn
+}
+
+fn search_parent_with_subtargets<H: SettingsHost + 'static>(
+    item: &NavRow,
+    query: &str,
+    active_section: SettingsSection,
+    opt_cursor: &mut usize,
+    active_opt_idx: Option<usize>,
+    look: &Look,
+) -> El {
+    let (p, t) = (&look.p, &look.t);
+    let primary = item.target;
+    let mut parent_btn = row()
+        .key(nav_key(item.page.id))
+        .role("button")
+        .label(item.page.title)
+        .tab_index(-1)
+        .w_full()
+        .min_h(36.0)
+        .items_center()
+        .gap(10.0)
+        .px(10.0)
+        .py(6.0)
+        .button_shape()
+        .hover_fill(p.list_hover)
+        .press_fill(p.list_selection)
+        .no_focus_ring()
+        .child(icon(nav_icon(item.page.id), 18.0).color(p.text2))
+        .child(search_page_label_col(&item.page, query, look))
+        .on_press(move |s: &mut H, tx: &mut Tx| select_from_sidebar(s, primary, tx));
+    if let Some(subtitle) = search_subtitle(item.page.id) {
+        parent_btn = parent_btn.description(subtitle);
+    }
+
+    let mut sub_list = col().w_full().pl(20.0).gap(2.0);
+    for &target in &item.targets {
+        let my_idx = *opt_cursor;
+        let is_keyboard_active = active_opt_idx == Some(my_idx);
+        *opt_cursor += 1;
+        let is_current = active_section == target;
+        let label = search_target_label(&item.page, target);
+        let is_anchor = is_settings_anchor(target);
+        let is_tab = !is_anchor && item.page.tabs.len() > 1;
+        let badge_text = if is_tab { "Tab" } else { "Section" };
+        let glyph = if is_tab { &aiden_icons::lucide::PANEL_TOP } else { &aiden_icons::lucide::HASH };
+        let glyph_ink = if is_keyboard_active { p.accent_text } else { p.text3 };
+        let mut opt = row()
+            .key(search_option_key(item.page.id, target))
+            .role("option")
+            .label(format!("{label} {badge_text}"))
+            .a11y_selected(is_keyboard_active)
+            .focusable(true)
+            .w_full()
+            .min_h(32.0)
+            .items_center()
+            .justify_between()
+            .gap(8.0)
+            .px(10.0)
+            .py(6.0)
+            .button_shape()
+            .fill(if is_keyboard_active { p.list_selection } else { aiden_ui::pal::CLEAR })
+            .hover_fill(if is_keyboard_active { p.list_selection } else { p.list_hover })
+            .press_fill(p.list_selection)
+            .focus_fill(p.list_selection)
+            .no_focus_ring()
+            .child(
+                row()
+                    .min_w(0.0)
+                    .grow(1.0)
+                    .items_center()
+                    .gap(8.0)
+                    .child(icon(glyph, 14.0).color(glyph_ink).a11y_hidden())
+                    .child(match_text_el(label, query, look)),
+            )
+            .child(text(badge_text).font(t.mini).color(p.text3).nowrap())
+            .on_hover(move |s: &mut H| {
+                let ui = s.settings_ui_mut();
+                ui.search_active_query = ui.search.text.trim().to_owned();
+                ui.search_active_index = my_idx;
+            })
+            .on_press(move |s: &mut H, tx: &mut Tx| select_from_sidebar(s, target, tx));
+        if is_current {
+            opt = opt.current(rune::Current::Page);
+        }
+        sub_list = sub_list.child(opt);
+    }
+    col().w_full().gap(2.0).child(parent_btn).child(sub_list)
 }
 
 /// The content scroll area (`max-w-5xl px-5 py-6`, scroll title “Settings”): the `h-13` toolbar
@@ -525,8 +956,6 @@ pub fn content<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         Some(page) => settings_page(host, page, section, look),
         None => el(),
     };
-    // `px-4 gap-3` with the (empty) leading slot first, so the title starts 16 + 12 in; the
-    // `<h1 className="text-strong text-primary">` takes the strong size at the reset weight (400).
     let header = row().key(HEADER_KEY).h(HEADER_BAND).w_full().items_center().gap(12.0).px(16.0).child(row()).child(
         text(copy::shell::SCROLL_TITLE)
             .role("heading")
@@ -547,90 +976,90 @@ pub fn content<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     col().w_full().h_full().child(header).child(scroll)
 }
 
-/// `SettingsPage`: the shared heading (unless the page draws its own), the tab strip, the page.
+/// `SettingsPage`: owns the single shared `<h1>` heading and description catalog for every
+/// destination (#1137), followed by the tab strip and active section body.
 pub fn settings_page<H: SettingsHost + 'static>(
     host: &H,
     page: &SettingsPage,
     section: SettingsSection,
     look: &Look,
 ) -> El {
-    let mut column = col().key(PAGE_KEY).w_full().min_w(0.0).pb(28.0);
-    let built_in_own_heading = matches!(
-        page.id,
-        SettingsPageId::Appearance
-            | SettingsPageId::Shortcut
-            | SettingsPageId::Skills
-            | SettingsPageId::Mcp
-            | SettingsPageId::Websearch
-            // NOTE R-hooksgoals: Hooks draws `HooksHeading` (title, description, Add hook).
-            | SettingsPageId::Hooks
-    );
-    if !copy::draws_own_heading(page.id)
-        || (!built_in_own_heading && host.page_registry().and_then(|r| r.get(page.id)).is_none())
-    {
-        let description = settings_description(section, host.platform());
-        column = column.child(page_heading("settings-page-heading", page.title, Some(&description), look));
-    }
+    let active_tab = settings_tab_for(&page.tabs, section);
+    let description = settings_description(active_tab, host.platform());
     let select: SelectSection<H> = Rc::new(|s: &mut H, next, tx| open_section(s, next, tx));
-    column
+    col()
+        .key(PAGE_KEY)
+        .w_full()
+        .min_w(0.0)
+        .pb(28.0)
+        .child(page_heading(PAGE_HEADING_KEY, page.title, Some(&description), look))
         .child(page_tabs(page, section, section_body(host, page, section, look), select, look))
         .children(crate::reveal::light(host, look))
 }
 
-/// The active section's page.
+/// The active section's page (`origin/main` 12-page consolidated dispatch).
 pub fn section_body<H: SettingsHost + 'static>(
     host: &H,
     page: &SettingsPage,
     section: SettingsSection,
     look: &Look,
 ) -> El {
+    let from_registry =
+        |id: SettingsPageId| host.page_registry().and_then(|r| r.get(id)).map(|v| v(host, section, look));
     match page.id {
-        SettingsPageId::Appearance => crate::appearance::page(host, look),
-        SettingsPageId::Approvals => match section {
-            SettingsSection::AppControls => crate::app_controls::page(host, look),
-            _ => crate::approvals::page(host, look),
+        SettingsPageId::Models => match section {
+            SettingsSection::Limits => {
+                from_registry(SettingsPageId::Models).unwrap_or_else(|| crate::limits::page(host, look))
+            }
+            _ => from_registry(SettingsPageId::Models).unwrap_or_else(el),
         },
-        SettingsPageId::Limits => host
-            .page_registry()
-            .and_then(|r| r.get(SettingsPageId::Limits))
-            .map_or_else(|| crate::limits::page(host, look), |view| view(host, section, look)),
-        // NOTE G-sched: SettingsSection::OtherApps ("Apps using Aiden") dispatches via page_registry.
-        SettingsPageId::Connections => match section {
-            SettingsSection::PeerHosts => crate::remote_access::peer_hosts_page(host, look),
-            SettingsSection::Telegram => crate::telegram::page(host, look),
-            SettingsSection::OtherApps => host
-                .page_registry()
-                .and_then(|r| r.get(SettingsPageId::Connections))
-                .map_or_else(el, |view| view(host, section, look)),
-            _ => crate::remote_access::page(host, look),
-        },
-        SettingsPageId::Shortcut => crate::shortcuts::page(host, look),
         SettingsPageId::Subagents => match section {
             SettingsSection::SubagentModels => crate::subagents::models_page(host, look),
             SettingsSection::Subagents => crate::subagents::agents_page(host, look),
             SettingsSection::SubagentWatchdog => crate::subagents::watchdog_page(host, look),
             _ => crate::subagents::models_page(host, look),
         },
-        SettingsPageId::Skills => crate::skills::page(host, look),
-        SettingsPageId::Mcp => crate::mcp::page(host, look),
-        SettingsPageId::Hooks => crate::hooks::page(host, look),
-        SettingsPageId::Computers => match section {
-            SettingsSection::ComputerUse => crate::computer_use::page(host, look),
-            SettingsSection::BotComputers => crate::bot_computers::page(host, look),
-            _ => host
-                .page_registry()
-                .and_then(|r| r.get(SettingsPageId::Computers))
-                .map_or_else(el, |view| view(host, section, look)),
+        SettingsPageId::Memory => {
+            from_registry(SettingsPageId::Memory).unwrap_or_else(|| crate::memory::page(host, look))
+        }
+        SettingsPageId::SkillsConnectors => match section {
+            SettingsSection::Mcp => crate::mcp::page(host, look),
+            SettingsSection::Hooks => crate::hooks::page(host, look),
+            _ => crate::skills::page(host, look),
         },
-        SettingsPageId::BotBubbles => crate::bot_bubbles::page(host, look),
-        SettingsPageId::Websearch => crate::web_search::page(host, look),
-        SettingsPageId::ImageGeneration => crate::image_generation::page(host, look),
-        SettingsPageId::Simulator => host
-            .page_registry()
-            .and_then(|r| r.get(SettingsPageId::Simulator))
-            .map_or_else(el, |view| view(host, section, look)),
-        SettingsPageId::About => crate::about::page(host, look),
-        other => host.page_registry().and_then(|r| r.get(other)).map_or_else(el, |view| view(host, section, look)),
+        SettingsPageId::WebMedia => match section {
+            SettingsSection::ImageGeneration => crate::image_generation::page(host, look),
+            _ => crate::web_search::page(host, look),
+        },
+        SettingsPageId::VoiceSpeech => from_registry(SettingsPageId::VoiceSpeech).unwrap_or_else(el),
+        SettingsPageId::Approvals => match section {
+            SettingsSection::AppControls => crate::app_controls::page(host, look),
+            SettingsSection::ScheduledTasks => from_registry(SettingsPageId::Approvals).unwrap_or_else(el),
+            _ => crate::approvals::page(host, look),
+        },
+        SettingsPageId::DevicesBots => match section {
+            SettingsSection::ComputerUse => crate::computer_use::page(host, look),
+            SettingsSection::Bots | SettingsSection::BotBubbles => crate::bot_bubbles::page(host, look),
+            SettingsSection::BotComputers => crate::bot_computers::page(host, look),
+            SettingsSection::Simulator => from_registry(SettingsPageId::DevicesBots).unwrap_or_else(el),
+            _ => crate::computer_use::page(host, look),
+        },
+        SettingsPageId::Connections => match section {
+            SettingsSection::PeerHosts => crate::remote_access::peer_hosts_page(host, look),
+            SettingsSection::OtherApps => from_registry(SettingsPageId::Connections).unwrap_or_else(el),
+            _ => crate::remote_access::page(host, look),
+        },
+        SettingsPageId::Preferences => match section {
+            SettingsSection::Shortcut => crate::shortcuts::page(host, look),
+            _ => crate::appearance::page(host, look),
+        },
+        SettingsPageId::Experiments => {
+            from_registry(SettingsPageId::Experiments).unwrap_or_else(|| crate::experiments::page(host, look))
+        }
+        SettingsPageId::StorageAbout => match section {
+            SettingsSection::Storage => from_registry(SettingsPageId::StorageAbout).unwrap_or_else(el),
+            _ => crate::about::page(host, look),
+        },
     }
 }
 
@@ -645,8 +1074,6 @@ pub fn page_tabs<S: 'static>(
     look: &Look,
 ) -> El {
     if page.tabs.len() < 2 {
-        // A page `SETTINGS_PAGES` declares as merged still renders its `tabpanel` in React when
-        // the host can show only one tab: the tab strip is hidden but the panel stays.
         if declared_page_tabs(page.id).len() > 1 {
             return col().key(PANEL_KEY).role("tabpanel").label(settings_tab_label(page.tabs[0])).w_full().child(body);
         }
@@ -720,6 +1147,22 @@ mod tests {
         let mut h = DefaultHasher::new();
         hash_settings_look(&mut h, look);
         h.finish()
+    }
+
+    #[test]
+    fn title_match_ranges_merges_overlapping_terms() {
+        assert_eq!(title_match_ranges("Skills & Connectors", "connect skills"), vec![(0, 6), (9, 16)]);
+        assert_eq!(title_match_ranges("Bot bubbles", "bot bub"), vec![(0, 3), (4, 7)]);
+        assert!(title_match_ranges("Memory", "   ").is_empty());
+    }
+
+    #[test]
+    fn search_live_announcement_formats_singular_plural_and_zero() {
+        assert_eq!(search_live_announcement(false, 5, 5), "");
+        assert_eq!(search_live_announcement(true, 0, 0), "0 matching settings");
+        assert_eq!(search_live_announcement(true, 1, 0), "1 matching setting");
+        assert_eq!(search_live_announcement(true, 3, 1), "4 matching settings");
+        assert_eq!(search_live_announcement(true, 0, 2), "2 matching settings");
     }
 
     #[test]

@@ -167,6 +167,10 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
                     .rev()
                     .any(|m| m.role == aiden_protocol::ChatRole::Assistant && !m.content.trim().is_empty())
         }),
+        CommandHandler::new(CommandId::ChatCopyLink, |s: &mut App, tx| {
+            crate::chat_copy_export::copy_open_chat_link(s, tx);
+        })
+        .enabled_when(|s| crate::chat_copy_export::copyable_open_chat_link(s).is_some()),
         CommandHandler::new(CommandId::ChatFind, |s: &mut App, tx| {
             s.transcript_ui.find.open(tx);
         })

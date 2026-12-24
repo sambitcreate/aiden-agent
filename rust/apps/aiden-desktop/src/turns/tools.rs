@@ -10,10 +10,8 @@ use aiden_agent_core::{AgentTool, SpecTool};
 use aiden_approvals::approval_mode::{
     ApprovalMode, MacGrantClass, effective_approval_mode, parse_approval_mode, workspace_approval_policy,
 };
-use aiden_approvals::approval_rules::{ApprovalRuleSubject, approval_rule_host_of, resolve_approval_rule};
-use aiden_approvals::gate::{GateAccess, PageRule};
+use aiden_approvals::gate::GateAccess;
 use aiden_approvals::rules::{MAC_GRANT_OFFER, SCOPED_APPROVAL_OFFER};
-use aiden_approvals::rules_page::{ApprovalRuleBook, file_approval_rule_store};
 use aiden_approvals::workspace_tool_approval::{
     RunModeGrants, WorkspaceBlockReason, WorkspaceToolApproval, WorkspaceToolApprovalInput, workspace_tool_approval,
 };
@@ -22,6 +20,7 @@ use aiden_chats::ChatStore;
 use aiden_config::PortableConfigStores;
 use aiden_core::Clock;
 use aiden_json::{Object, Value};
+use aiden_mcp::assistant::McpWorkspace;
 use aiden_memory::{MemoryChatMessage, MemoryStore, memory_enabled_for_chat};
 use aiden_tools::coding::{CodingToolsOptions, build_coding_tools, summarize_tool_call};
 use aiden_tools::seam::ToolSpec;
@@ -38,6 +37,12 @@ use aiden_web::search::registry::{
 };
 use aiden_web::search::{AdapterFor, ExaAdapter, WebSearchService};
 use aiden_web::transport::{AllowAddress, Lookup, WebFetchOptions, fetch_public_page};
+
+/// Whether a window on this computer watches the turn. Nobody watches a scheduled run: main starts
+/// it with a background owner, so it gets no browser or simulator and proposes nothing to remember.
+fn window_attends(chat_id: &str, turn: Option<&TurnToolContext<'_>>) -> bool {
+    turn.is_none_or(TurnToolContext::renderer_attended) && crate::schedule_runtime::turn_policy(chat_id).is_none()
+}
 
 #[derive(Default)]
 struct WebToolsOverrides {
@@ -135,7 +140,7 @@ pub struct WorkspaceTools {
     pub web_runtime: Arc<WebToolsRuntime>,
     /// Optional UI event sender for interactive tools (`propose_goal`, `ask_user_question`).
     pub ui: Option<crate::app::UiSender>,
-    /// `<userData>/tool-output-spills.json` (`toolOutputStore`): oversized `run_command` output is
+    /// `<userData>/tool-output-spills-v2.json` (`toolOutputStore`): oversized `run_command` output is
     /// retained here and read back with `read_tool_output` (`attachWorkspaceToolOutputs`).
     pub tool_outputs: Option<Arc<ToolOutputStore>>,
     /// Agent Skills: the one `skill` tool for a workspace whose snapshot the registry published.
@@ -169,10 +174,10 @@ pub struct WorkspaceTools {
     pub browser_files: Option<Arc<aiden_browser::files::BrowserFileService>>,
     /// The app's Simulators & Devices runtime (agent device tools and the PATH shim).
     pub devices: Option<Arc<Mutex<aiden_devices::device_runtime::DeviceService>>>,
-    /// Direct Telegram delivery for a Telegram-run chat turn.
-    pub telegram: Option<Arc<crate::bots::telegram::DesktopTelegram>>,
     /// Aiden's own settings, for the five settings tools.
     pub app_controls: Option<Arc<crate::app_controls::DesktopAppControls>>,
+    /// The tools that manage Aiden itself, and their App Proposal cards.
+    pub app_proposals: Option<Arc<crate::app_proposals::DesktopAppProposals>>,
     /// Live Design Mode & Studio runtime (`canvas_*`, `design_system`, `design_app`, `design_mode`).
     pub design: Option<Arc<crate::design::DesktopDesignRuntime>>,
     /// Callback invoked when the `design_mode` agent tool toggles design mode on a chat.
@@ -213,8 +218,8 @@ pub fn workspace_tools(services: &crate::app::Services, env: &crate::app::Launch
         },
         browser_files: Some(Arc::clone(&services.browser_files)),
         devices: None,
-        telegram: None,
         app_controls: None,
+        app_proposals: None,
         design: Some(Arc::clone(&services.design)),
         design_on_mode_change: None,
     }
@@ -394,12 +399,7 @@ impl ToolCatalog for WorkspaceTools {
             && has_folder
             && self.chat_workspace_access(chat_id, local_doc.as_ref(), workspace_id.as_deref()).as_deref()
                 != Some("none");
-        let disabled: Option<Vec<String>> =
-            workspace_id.as_deref().and_then(|id| find_workspace_record(local_doc.as_ref(), id)).and_then(|ws| {
-                ws.get("disabledMcpServerIds")
-                    .and_then(Value::as_array)
-                    .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_owned).collect())
-            });
+        let workspace = mcp_workspace(local_doc.as_ref(), workspace_id.as_deref());
         let scope = scheduled_scope.clone().flatten().flatten();
         // `mcpDeferral`: only the workspace codemode lane defers servers behind codemode and
         // tool_search; every other chat declares its connectors' tools directly.
@@ -408,9 +408,9 @@ impl ToolCatalog for WorkspaceTools {
         if codemode {
             // `collectMcpAgentTools(..., { deferral })`: a slow server joins the turn late through
             // codemode / tool_search instead of holding its start.
-            return mcp.turn_tools_deferring(scope.as_deref(), disabled.as_deref(), allow_provider_auth);
+            return mcp.turn_tools_deferring(scope.as_deref(), Some(&workspace), allow_provider_auth);
         }
-        mcp.turn_tools_admitting(scope.as_deref(), disabled.as_deref(), codemode, allow_provider_auth)
+        mcp.turn_tools_admitting(scope.as_deref(), Some(&workspace), codemode, allow_provider_auth)
     }
 }
 
@@ -432,16 +432,6 @@ impl WorkspaceTools {
             return Some("none".to_owned());
         }
         permission
-    }
-
-    /// The connectors `workspace_id` switched off (`workspace.disabledMcpServerIds`).
-    fn workspace_disabled_mcp_server_ids(&self, workspace_id: Option<&str>) -> Option<Vec<String>> {
-        let local_doc = self.stores.local.load().ok();
-        workspace_id.and_then(|id| find_workspace_record(local_doc.as_ref(), id)).and_then(|ws| {
-            ws.get("disabledMcpServerIds")
-                .and_then(Value::as_array)
-                .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_owned).collect())
-        })
     }
 
     /// `webSearchService.toolForGeneration()`: the saved settings, and the tool when an attempt is
@@ -606,7 +596,7 @@ impl WorkspaceTools {
             state.host_status != aiden_devices::shared::DeviceHostStatus::Disabled,
             state.consent.agent_access,
             permission.unwrap_or("ask"),
-            turn.is_none_or(|t| t.renderer_attended()),
+            window_attends(chat_id, turn),
             false,
             bot,
         )
@@ -747,11 +737,24 @@ impl WorkspaceTools {
                 let turn = crate::app_controls::AppToolTurnContext {
                     chat_id: chat_id.to_owned(),
                     workspace_id: workspace_id.clone(),
-                    on_this_computer: turn.is_none_or(|t| t.renderer_attended()),
+                    on_this_computer: window_attends(chat_id, turn),
                     workspace_permission: permission.clone(),
                     available_tools: specs.iter().map(|spec| spec.name.clone()).collect(),
                 };
                 specs.extend(crate::app_controls::build_app_control_tools(controls, turn, ui));
+            }
+            if let Some(proposals) = &self.app_proposals {
+                specs.extend(crate::app_proposals::build_app_tools(
+                    proposals,
+                    crate::app_proposals::AppToolsTurn {
+                        chat_id: chat_id.to_owned(),
+                        workspace_id: workspace_id.clone(),
+                        permission: permission.clone(),
+                        folder: save_folder.clone(),
+                        on_this_computer: window_attends(chat_id, turn),
+                        audience: self.turn_audiences.of(chat_id),
+                    },
+                ));
             }
         }
 
@@ -783,16 +786,8 @@ impl WorkspaceTools {
             if let Some(mcp) = &self.mcp {
                 tools.push(Arc::new(SpecTool(list_mcp_servers_tool(
                     Arc::clone(mcp),
-                    self.workspace_disabled_mcp_server_ids(workspace_id.as_deref()),
+                    mcp_workspace(self.stores.local.load().ok().as_ref(), workspace_id.as_deref()),
                 ))));
-            }
-        }
-        if let Some(telegram) = &self.telegram {
-            let audience = self.turn_audiences.of(chat_id);
-            // `llm-client.ts`: `allowTelegramDirect: !botBound && (...)` — every non-Bot chat turn
-            // declares the direct Telegram tools, not only Telegram-origin surfaces.
-            if !audience.bot {
-                tools.extend(telegram.turn_tools());
             }
         }
         // Chats that run other chats (`child_chats` at depth 0; `submit_result` inside a started chat with schema).
@@ -835,7 +830,6 @@ impl WorkspaceTools {
                         && workspace_id.is_some()
                         && !matches!(permission.as_deref(), Some("none" | "read-only"))
                         && matches!(this_turn.usage_source.as_deref(), None | Some("chat"))
-                        && this_turn.interaction_surface.as_deref() != Some("telegram")
                         && !this_turn.bot
                         && !this_turn.assistant
                         && host_capabilities.background_jobs,
@@ -928,7 +922,7 @@ impl WorkspaceTools {
         {
             let meta = self.chats.get_meta(chat_id).ok().flatten();
             let bot = meta.as_ref().and_then(|m| m.get("botId")).and_then(Value::as_str).is_some();
-            let renderer_owner = turn.is_none_or(|t| t.renderer_attended());
+            let renderer_owner = window_attends(chat_id, turn);
             let browser_permission = permission.as_deref().unwrap_or("ask");
             let state = browser.get_state(ws_id);
             if aiden_browser::tools::can_use_browser_tools(browser_permission, renderer_owner, false, bot)
@@ -1381,16 +1375,22 @@ fn device_agent_tools(turn: &DeviceToolTurn) -> Vec<Arc<dyn AgentTool>> {
         .collect()
 }
 
+/// Which connectors a turn in `workspace_id` may use, from the settings document.
+fn mcp_workspace(local_doc: Option<&Value>, workspace_id: Option<&str>) -> McpWorkspace {
+    let record = workspace_id.and_then(|id| find_workspace_record(local_doc, id));
+    McpWorkspace::of_record(workspace_id, record.as_ref().and_then(Value::as_object))
+}
+
 /// `createAssistantMcpServerTool` (`list_mcp_servers`): the enabled MCP servers' names and exact
 /// ids, read when the agent calls it, for an automation that needs an external service.
 fn list_mcp_servers_tool(
     mcp: Arc<aiden_chat_orchestration::mcp::McpManager>,
-    disabled_ids: Option<Vec<String>>,
+    workspace: McpWorkspace,
 ) -> aiden_tools::seam::ToolSpec {
     let mut spec = aiden_tools::seam::ToolSpec::new(
         aiden_mcp::assistant::ASSISTANT_MCP_SERVERS_TOOL_NAME,
         Arc::new(move |_call, _signal| {
-            let inventory = mcp.assistant_list_servers(disabled_ids.as_deref());
+            let inventory = mcp.assistant_list_servers(Some(&workspace));
             Ok(aiden_tools::seam::ToolResult::text(aiden_json::to_string(&inventory)))
         }),
     );
@@ -1421,12 +1421,9 @@ pub(crate) fn ambient_base_tools(
     if let Some(spec) =
         crate::schedule_runtime::schedule_task_tool(&services.stores, &services.chats, chat_id, workspace_id)
     {
-        let disabled = workspace_id
-            .and_then(|id| find_workspace_record(local_doc.as_ref(), id))
-            .and_then(|ws| ws.get("disabledMcpServerIds").and_then(Value::as_array).cloned())
-            .map(|ids| ids.iter().filter_map(Value::as_str).map(str::to_owned).collect());
+        let workspace = mcp_workspace(local_doc.as_ref(), workspace_id);
         tools.push(Arc::new(SpecTool(crate::schedule_runtime::list_projects_tool(&services.stores))));
-        tools.push(Arc::new(SpecTool(list_mcp_servers_tool(Arc::clone(&services.mcp), disabled))));
+        tools.push(Arc::new(SpecTool(list_mcp_servers_tool(Arc::clone(&services.mcp), workspace))));
         tools.push(Arc::new(SpecTool(spec)));
     }
     // `buildCodingTools(workspaceRoot)`: withheld without a folder or under No Access.
@@ -1597,7 +1594,8 @@ impl WorkspaceTools {
                     })
                 })
                 .collect();
-            aiden_memory::memory_provenance_for_generation(chat_id, &messages, turn.turn_id, turn.renderer_attended())
+            let attended = window_attends(chat_id, Some(turn));
+            aiden_memory::memory_provenance_for_generation(chat_id, &messages, turn.turn_id, attended, None)
         });
         // `enabled: () => memoryEnabledForChat(configStore, chat)`: a tool kept by a running turn
         // re-reads the live memory policy before every call.
@@ -1627,6 +1625,7 @@ const AIDEN_APP_TOOL_NAMES: [&str; 5] =
 /// of Aiden's settings tools.
 fn window_only_tool_name(name: &str) -> bool {
     name == aiden_browser::discovery::BROWSER_DISCOVERY_TOOL_NAME
+        || crate::app_proposals::DESKTOP_ONLY_TOOL_NAMES.contains(&name)
         || name.starts_with("browser_")
         || AIDEN_APP_TOOL_NAMES.contains(&name)
 }
@@ -1881,7 +1880,11 @@ pub fn review_workspace_tool_call_in_run_with_ceiling(
             rule_target: None,
         })),
         WorkspaceToolApproval::Ask { rule_target, mac_grant } => {
-            let summary = if let Some(summary) = browser_file_summary {
+            let summary = match crate::app_proposals::git_approval(workspaces, chat_id, tool_call_id, tool_name, args) {
+                Ok(pinned) => browser_file_summary.or(pinned),
+                Err(reason) => return ApprovalNeed::Refuse(reason),
+            };
+            let summary = if let Some(summary) = summary {
                 summary
             } else if aiden_browser::tools::is_browser_mutation_tool(tool_name) {
                 // `prepareBrowserToolApproval`: pin the page the card names; a target that cannot
@@ -1981,7 +1984,8 @@ fn workspace_gate_input(
         input.connector = run.connector(tool_name);
         input.new_destination = run.is_new_destination(tool_name, args);
     }
-    input.page_rule = page_rule_for(stores, tool_name, &args_value, workspace.as_ref().map(|(id, _)| id.as_str()));
+    input.page_rule =
+        super::page_rule::page_rule_for(stores, tool_name, &args_value, workspace.as_ref().map(|(id, _)| id.as_str()));
     // NOTE R-hooksgoals: `hook: hookVerdict()`: a PreToolUse ask gets its own card; an allow
     // stands in for a remembered approval.
     input.hook = run.hook_verdict();
@@ -2048,37 +2052,6 @@ pub fn command_reading_for_call(
             home: home.map(|home| home.to_string_lossy()).as_deref(),
         },
     )
-}
-
-/// Settings → Approvals' rule for this call, read from `approval-rules.json` (plan §3.5).
-///
-/// An unreadable rules file asks once in every mode (`PageRule::Unreadable`): the Block it can't
-/// show may be the one that should refuse the call. A question to the person never reaches here.
-fn page_rule_for(
-    stores: &PortableConfigStores,
-    tool_name: &str,
-    args: &Value,
-    workspace_id: Option<&str>,
-) -> Option<PageRule> {
-    let root = stores.roots().user_data.clone();
-    let book = ApprovalRuleBook::new(Arc::new(file_approval_rule_store(move || root.clone(), || 0)));
-    // `pageRuleFor`: any failure to read the book is "unreadable" (asks in every mode).
-    let Ok(rules) = book.list() else { return Some(PageRule::Unreadable) };
-    let connector = tool_name.split_once("__").and_then(|(server_id, tool)| {
-        (!server_id.is_empty() && !tool.is_empty()).then(|| (server_id.to_owned(), tool.to_owned()))
-    });
-    let subject = ApprovalRuleSubject {
-        tool: Some(tool_name.to_owned()),
-        connector,
-        host: approval_rule_host_of(args),
-        workspace_id: workspace_id.map(str::to_owned),
-        bot_id: None,
-    };
-    resolve_approval_rule(&rules, &subject).map(|found| match found.decision {
-        aiden_approvals::approval_rules::ApprovalRuleDecision::Allow => PageRule::Allow,
-        aiden_approvals::approval_rules::ApprovalRuleDecision::Ask => PageRule::Ask,
-        aiden_approvals::approval_rules::ApprovalRuleDecision::Block => PageRule::Block,
-    })
 }
 
 /// The turn's Web Search key seam (`getCredential`/`getCredentialPool` in `web-search-main.ts`).
@@ -2178,7 +2151,7 @@ mod tests {
     }
 
     /// `attachWorkspaceToolOutputs`: an oversized `run_command` result in a workspace chat is
-    /// retained in `<userData>/tool-output-spills.json`, its preview stays bounded, and the
+    /// retained in `<userData>/tool-output-spills-v2.json`, its preview stays bounded, and the
     /// generation's `read_tool_output` reads the handle back for this chat only.
     #[test]
     fn workspace_run_command_output_is_retained_and_read_back_with_read_tool_output() {
@@ -2240,8 +2213,8 @@ mod tests {
             browser: None,
             browser_files: None,
             devices: None,
-            telegram: None,
             app_controls: None,
+            app_proposals: None,
             design: None,
             design_on_mode_change: None,
         };
@@ -2259,7 +2232,7 @@ mod tests {
         assert!(preview.contains("Retained 50000 of 50000 characters, for up to 7 days subject to storage limits.]"));
         let start = preview.find("handle=").unwrap() + "handle=".len();
         let handle = preview[start..start + 36].to_owned();
-        let spills = user_data.join("tool-output-spills.json");
+        let spills = user_data.join("tool-output-spills-v2.json");
         assert!(spills.is_file());
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -2283,7 +2256,7 @@ mod tests {
 
         // Deleting the chat drops its retained output.
         outputs.delete_by_chat("c1").unwrap();
-        assert!(outputs.rows().unwrap().as_array().is_some_and(Vec::is_empty));
+        assert!(outputs.rows().unwrap().is_empty());
     }
 
     /// `memoryProvenanceForGeneration(chat, options.turnId, owner.id !== 0)` +
@@ -2354,8 +2327,8 @@ mod tests {
             browser: None,
             browser_files: None,
             devices: None,
-            telegram: None,
             app_controls: None,
+            app_proposals: None,
             design: None,
             design_on_mode_change: None,
         };
@@ -2442,8 +2415,8 @@ mod tests {
             browser: None,
             browser_files: None,
             devices: None,
-            telegram: None,
             app_controls: None,
+            app_proposals: None,
             design: None,
             design_on_mode_change: None,
         };
@@ -2611,6 +2584,7 @@ mod tests {
             ApprovalRuleAddInput, ApprovalRuleDecision, ApprovalRuleOwner, ApprovalRuleTarget,
         };
         use aiden_approvals::gate::JudgeVerdict;
+        use aiden_approvals::rules_page::{ApprovalRuleBook, file_approval_rule_store};
         let temp = TempDir::new().unwrap();
         let workspace = temp.path().join("ws");
         std::fs::create_dir_all(&workspace).unwrap();
@@ -3032,8 +3006,8 @@ mod tests {
             browser: None,
             browser_files: None,
             devices: None,
-            telegram: None,
             app_controls: None,
+            app_proposals: None,
             design: None,
             design_on_mode_change: None,
         };
@@ -3076,38 +3050,5 @@ mod tests {
         ));
         // The chat of its own still reaches the gate (a read runs, a command asks).
         assert!(matches!(policy.review("own", "read_file", read.as_object().unwrap()), ApprovalNeed::Allow));
-    }
-
-    #[test]
-    fn telegram_agent_tools_are_offered_to_every_non_bot_chat_turn() {
-        use crate::launch::{bootstrap, launch_env, test_profile};
-        use aiden_chat_orchestration::unattended_turn::UnattendedTurn;
-        use aiden_core::{EnvSnapshot, Platform};
-
-        let temp = TempDir::new().unwrap();
-        let paths = test_profile(temp.path());
-        std::fs::create_dir_all(paths.user_data.join("chats")).unwrap();
-        bootstrap(&paths).unwrap();
-        let env = launch_env(&EnvSnapshot::default(), Platform::MacOs, (1280.0, 800.0));
-        let app = crate::app::App::new(paths, env);
-        let mut catalog = workspace_tools(&app.services, &app.env);
-        catalog.telegram = Some(Arc::clone(&app.services.bots.telegram));
-        let names =
-            |tools: Vec<Arc<dyn AgentTool>>| tools.into_iter().map(|tool| tool.name().to_owned()).collect::<Vec<_>>();
-        // An ordinary desktop chat turn (no Telegram interaction surface) still declares the
-        // direct Telegram tools (`llm-client.ts` `allowTelegramDirect`).
-        catalog.turn_audiences.record("c1", &UnattendedTurn::default());
-        let desktop = names(catalog.tools("c1"));
-        for tool in ["telegram_help", "telegram_message", "telegram_attach", "telegram_voice"] {
-            assert!(desktop.iter().any(|name| name == tool), "{tool} offered to a desktop chat turn: {desktop:?}");
-        }
-        // A Bot chat turn never receives them.
-        let bot_turn =
-            UnattendedTurn { bot: true, interaction_surface: Some("telegram".to_owned()), ..UnattendedTurn::default() };
-        catalog.turn_audiences.record("c1", &bot_turn);
-        let bot = names(catalog.tools("c1"));
-        for tool in ["telegram_help", "telegram_message", "telegram_attach", "telegram_voice"] {
-            assert!(!bot.iter().any(|name| name == tool), "{tool} withheld from a Bot chat turn: {bot:?}");
-        }
     }
 }

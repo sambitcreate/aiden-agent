@@ -4,29 +4,35 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use aiden_shared::bots::secret_service_errors::BotSecretServiceFailureReason;
+
 use crate::capability::authority_item::anchor_support_process::{BoundedProcessRequest, run_bounded_process};
 use crate::capability::authority_item::{
     AuthorityTransport, BOOTSTRAP_SERVICE, BotCapabilityAuthorityAccount, BotCapabilityAuthorityBootstrapMarker,
     BotCapabilityAuthorityCommand, BotCapabilityAuthorityItem, BotCapabilityAuthorityItemOptions,
-    BotCapabilityCommandResult, ROLLBACK_SERVICE, TELEGRAM_BINDING_BOOTSTRAP_SERVICE, TELEGRAM_BINDING_SERVICE,
-    create_authority_bootstrap_marker, create_authority_item, validate_account, validate_value,
+    BotCapabilityCommandResult, ROLLBACK_SERVICE, create_authority_bootstrap_marker, create_authority_item,
+    validate_account, validate_value,
 };
 use crate::capability::contracts::BotCapabilityRollbackAnchor;
 use crate::capability::errors::BotCapabilityUnavailableError;
 
-pub use crate::capability::linux_desktop_bus_environment::linux_desktop_bus_environment as secret_service_authority_environment;
+pub use crate::capability::linux_desktop_bus_environment::{
+    linux_desktop_bus_environment as secret_service_authority_environment,
+    linux_desktop_bus_environment_with_socket_check as secret_service_authority_environment_with_socket_check,
+};
 
 const MAX_HELPER_OUTPUT_BYTES: usize = 4_096;
 const DEFAULT_HELPER_TIMEOUT_MILLIS: u64 = 5_000;
+const EXIT_UNAVAILABLE: i32 = 2;
+const EXIT_LOCKED: i32 = 3;
+const EXIT_MISSING: i32 = 4;
+const EXIT_DYNAMIC_LINKER_OR_NOT_FOUND: i32 = 127;
 
 /// `SecretServiceAuthorityCommand`.
 pub type SecretServiceAuthorityCommand = BotCapabilityAuthorityCommand;
 
 fn is_supported_service(service: &str) -> bool {
-    service == ROLLBACK_SERVICE
-        || service == BOOTSTRAP_SERVICE
-        || service == TELEGRAM_BINDING_SERVICE
-        || service == TELEGRAM_BINDING_BOOTSTRAP_SERVICE
+    service == ROLLBACK_SERVICE || service == BOOTSTRAP_SERVICE
 }
 
 /// `AuthorityHelperRuntime`: inputs used to locate the native authority helper.
@@ -149,6 +155,12 @@ pub fn create_secret_service_authority_command_with_environment(
             max_output_bytes: MAX_HELPER_OUTPUT_BYTES,
             timeout: Duration::from_millis(timeout_ms),
             failure_message: "Secret Service helper is unavailable.",
+        })
+        .map_err(|err| {
+            BotCapabilityUnavailableError::with_reason(
+                err.message,
+                BotSecretServiceFailureReason::SecretServiceHelperUnavailable,
+            )
         })?;
         Ok(BotCapabilityCommandResult { exit_code: output.exit_code, stdout: output.stdout, stderr: output.stderr })
     })
@@ -199,15 +211,53 @@ struct SecretServiceTransport {
     service: String,
 }
 
+/// Maps native helper exit codes (and the dynamic linker's missing-libsecret failure) to a
+/// closed, safe classification without copying stderr or paths (`#1080`).
+fn classify_secret_service_failure(
+    exit_code: Option<i32>,
+    stderr: &str,
+    writing: bool,
+) -> BotCapabilityUnavailableError {
+    match exit_code {
+        Some(EXIT_LOCKED) => BotCapabilityUnavailableError::with_reason(
+            "Secret Service keyring is locked and unavailable.",
+            BotSecretServiceFailureReason::SecretServiceLocked,
+        ),
+        Some(EXIT_DYNAMIC_LINKER_OR_NOT_FOUND) if stderr.contains("libsecret-1.so.0") => {
+            BotCapabilityUnavailableError::with_reason(
+                "Secret Service helper is unavailable because libsecret is missing.",
+                BotSecretServiceFailureReason::SecretServiceMissingLibsecret,
+            )
+        }
+        Some(EXIT_DYNAMIC_LINKER_OR_NOT_FOUND) => BotCapabilityUnavailableError::with_reason(
+            "Secret Service helper is unavailable.",
+            BotSecretServiceFailureReason::SecretServiceHelperUnavailable,
+        ),
+        Some(EXIT_UNAVAILABLE) => BotCapabilityUnavailableError::with_reason(
+            if writing {
+                "Secret Service authority is unavailable and could not be updated."
+            } else {
+                "Secret Service authority is unavailable."
+            },
+            BotSecretServiceFailureReason::SecretServiceUnavailable,
+        ),
+        _ => BotCapabilityUnavailableError::with_message(if writing {
+            "Secret Service authority could not be updated."
+        } else {
+            "Secret Service authority is unavailable."
+        }),
+    }
+}
+
 impl AuthorityTransport for SecretServiceTransport {
     fn read(&self, account: &str) -> Result<Option<String>, BotCapabilityUnavailableError> {
         let args = vec!["lookup".to_owned(), self.service.clone(), account.to_owned()];
         let result = (self.command)(&args, None)?;
-        if result.exit_code == Some(4) && result.stdout.is_empty() {
+        if result.exit_code == Some(EXIT_MISSING) && result.stdout.is_empty() {
             return Ok(None);
         }
         if result.exit_code != Some(0) {
-            return Err(BotCapabilityUnavailableError::with_message("Secret Service authority is unavailable."));
+            return Err(classify_secret_service_failure(result.exit_code, &result.stderr, false));
         }
         Ok(Some(result.stdout))
     }
@@ -215,7 +265,10 @@ impl AuthorityTransport for SecretServiceTransport {
     fn write(&self, account: &str, value: &str) -> Result<(), BotCapabilityUnavailableError> {
         let args = vec!["store".to_owned(), self.service.clone(), account.to_owned()];
         let result = (self.command)(&args, Some(value))?;
-        if result.exit_code != Some(0) || !result.stdout.is_empty() {
+        if result.exit_code != Some(0) {
+            return Err(classify_secret_service_failure(result.exit_code, &result.stderr, true));
+        }
+        if !result.stdout.is_empty() {
             return Err(BotCapabilityUnavailableError::with_message("Secret Service authority could not be updated."));
         }
         Ok(())
@@ -248,18 +301,4 @@ pub fn create_bot_capability_secret_service_bootstrap_marker(
 ) -> BotCapabilityAuthorityBootstrapMarker {
     let anchor = item(options, BOOTSTRAP_SERVICE, "Bot bootstrap marker");
     create_authority_bootstrap_marker(Arc::new(anchor) as Arc<dyn BotCapabilityRollbackAnchor>)
-}
-
-/// `createTelegramBotBindingSecretServiceAnchor`.
-pub fn create_telegram_bot_binding_secret_service_anchor(
-    options: &BotCapabilitySecretServiceItemOptions,
-) -> BotCapabilityAuthorityItem {
-    item(options, TELEGRAM_BINDING_SERVICE, "Telegram Bot binding rollback authority")
-}
-
-/// `createTelegramBotBindingSecretServiceBootstrapMarker` (a raw authority item, not a typed marker).
-pub fn create_telegram_bot_binding_secret_service_bootstrap_marker(
-    options: &BotCapabilitySecretServiceItemOptions,
-) -> BotCapabilityAuthorityItem {
-    item(options, TELEGRAM_BINDING_BOOTSTRAP_SERVICE, "Telegram Bot binding bootstrap marker")
 }

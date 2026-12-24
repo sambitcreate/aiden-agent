@@ -187,7 +187,7 @@ async fn accepts_only_pinned_healthy_driver_with_both_macos_permissions() {
     let cached = service.status(StatusQueryOptions::default()).await.unwrap();
     assert_eq!(first.state, ComputerUseState::Ready);
     assert!(first.ready);
-    assert_eq!(first.driver_version.as_deref(), Some("0.36.0"));
+    assert_eq!(first.driver_version.as_deref(), Some("0.38.0"));
     assert_eq!(cached, first);
     assert_eq!(concurrent, first);
     assert_eq!(hosts.load(Ordering::SeqCst), 1);

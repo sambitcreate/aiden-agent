@@ -156,7 +156,7 @@ pub struct Host {
     pub host_runs: Arc<HostRunService>,
     /// Chat progress projections and streams.
     pub progress: Arc<ChatProgressService>,
-    /// Durable Pi runtime effect store (`rust-runs/pi-runtime-effects.json`).
+    /// Durable Pi runtime effect store (`pi-runtime-effects-v1.sqlite`).
     pub effects: Arc<aiden_agent_runtime::effects::EffectStore>,
     /// Lazy MCP client manager (connects only when a turn or explicit status check asks).
     pub mcp: Arc<aiden_chat_orchestration::mcp::McpManager>,
@@ -168,6 +168,12 @@ pub struct Host {
     pub tls: TlsIdentity,
     /// The live host feed (kept for the router's subscriptions and the workspace notifier).
     pub host_feed: Arc<aiden_remote_host::host_feed::HostFeedService>,
+    /// The phones' hint feed (`/inbox/events`).
+    inbox_hints: aiden_remote_host::inbox_hints::InboxHints,
+    /// Stops the run journal reporting to the hint feed.
+    run_hints: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Keeps the chat index reporting to both feeds while the host lives.
+    _chat_changes: aiden_chats::store::Subscription,
     /// The identity being served, refreshed by a running listener.
     current_tls: Arc<Mutex<TlsIdentity>>,
     /// Options it was opened with.
@@ -725,9 +731,27 @@ impl Host {
         ));
 
         let uuid_ids = ids.clone();
-        let read_markers =
-            Arc::new(aiden_chats::ChatReadMarkerStore::new(&options.user_data, Some(clock.clone()), None));
-        let triage = Arc::new(aiden_chats::ChatTriageStore::new(&options.user_data, Some(clock.clone()), None));
+        // A read marker or a triage change is not in the chat index; both feeds are built below.
+        let inbox_changed: Arc<std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>> = Arc::default();
+        let note_inbox = || {
+            let changed = Arc::clone(&inbox_changed);
+            move || {
+                if let Some(changed) = changed.get() {
+                    changed();
+                }
+            }
+        };
+        let (markers_changed, triage_changed) = (note_inbox(), note_inbox());
+        let read_markers = Arc::new(aiden_chats::ChatReadMarkerStore::new(
+            &options.user_data,
+            Some(clock.clone()),
+            Some(Arc::new(move |_| markers_changed())),
+        ));
+        let triage = Arc::new(aiden_chats::ChatTriageStore::new(
+            &options.user_data,
+            Some(clock.clone()),
+            Some(Arc::new(move |_| triage_changed())),
+        ));
         // Arm the snooze wake timer: a chat snoozed before the app closed clears on start, and
         // later snoozes wake on their own (main/services/chat-triage.ts start()).
         drop(triage.start());
@@ -816,20 +840,34 @@ impl Host {
         );
 
         let shutdown = CancellationToken::new();
-        let (mut extensions, host_feed) = crate::remote_extensions::build(crate::remote_extensions::ServerRemoteDeps {
-            stores: stores.clone(),
-            ids: ids.clone(),
-            clock: clock.clone(),
-            random: Arc::clone(&options.random),
-            home: options.home.clone(),
-            user_data: options.user_data.clone(),
-            instance_id: document.instance_id.clone(),
-            registry: Arc::clone(&registry),
-            chats: Arc::clone(&chats),
-            env: aiden_core::EnvSnapshot::from_pairs(options.child_env.clone()),
-            now: now.clone(),
-        })
-        .map_err(failed)?;
+        let (mut extensions, host_feed, inbox_hints) =
+            crate::remote_extensions::build(crate::remote_extensions::ServerRemoteDeps {
+                stores: stores.clone(),
+                ids: ids.clone(),
+                clock: clock.clone(),
+                random: Arc::clone(&options.random),
+                home: options.home.clone(),
+                user_data: options.user_data.clone(),
+                instance_id: document.instance_id.clone(),
+                registry: Arc::clone(&registry),
+                chats: Arc::clone(&chats),
+                env: aiden_core::EnvSnapshot::from_pairs(options.child_env.clone()),
+                now: now.clone(),
+            })
+            .map_err(failed)?;
+        let chats_changed = || {
+            let (feed, hints) = (Arc::clone(&host_feed), inbox_hints.clone());
+            move || {
+                feed.invalidate();
+                hints.note_chats_changed();
+            }
+        };
+        let chat_changes = store.on_index_changed(chats_changed());
+        inbox_changed.set(Box::new(chats_changed())).ok();
+        let run_hints = run_journal.on_change({
+            let hints = inbox_hints.clone();
+            Arc::new(move |summary, removed| hints.note_run_changed(&summary.chat_id, removed))
+        });
         // Host runs (`/runs/*`) and the progress channel are served by every `aiden serve` host.
         extensions.host_runs = Some(Arc::clone(&run_service) as Arc<dyn HostRunsPort>);
         extensions.progress = vec![aiden_remote_proto::Capability::TasksRead];
@@ -878,6 +916,9 @@ impl Host {
             credential_snapshot,
             tls,
             host_feed,
+            inbox_hints,
+            run_hints: Mutex::new(Some(run_hints)),
+            _chat_changes: chat_changes,
             current_tls,
             options,
             shutdown,
@@ -1031,8 +1072,13 @@ impl Host {
     /// pending approvals.
     pub async fn revoke_device(&self, device_id: &str) -> Result<bool, HostOpenError> {
         // Host-side subscriptions end with the device; no run is cancelled.
-        self.host_runs.revoke_device(device_id);
-        self.progress.revoke_device(device_id);
+        let end_subscriptions = || {
+            self.host_runs.revoke_device(device_id);
+            self.progress.revoke_device(device_id);
+            self.host_feed.revoke_device(device_id);
+            self.inbox_hints.service().revoke_device(device_id);
+        };
+        end_subscriptions();
         struct NoopResource;
         impl aiden_remote_host::revocation::DeviceResource for NoopResource {
             fn revoke_device(&self, _device_id: &str) {}
@@ -1045,9 +1091,12 @@ impl Host {
             chats: Some(&*self.chats),
             workspace_owners: &noop,
         };
-        aiden_remote_host::revocation::revoke_runtime_device(&resources, device_id)
+        let revoked = aiden_remote_host::revocation::revoke_runtime_device(&resources, device_id)
             .await
-            .map_err(|e| failed(e.to_string()))
+            .map_err(|e| failed(e.to_string()));
+        // A stream admitted while the revocation was being saved ends too.
+        end_subscriptions();
+        revoked
     }
 
     /// The desktop Remote Access manager over this open profile (TS `AidenRemoteService`): it
@@ -1060,13 +1109,17 @@ impl Host {
     ) -> aiden_remote_server::access::RemoteAccessService {
         use aiden_remote_server::access::{RemoteAccessOptions, RemoteAccessService, RemoteApi, ServedIdentity};
         let deps = self.router.deps();
+        let hints = self.inbox_hints.clone();
         let api = RemoteApi {
             chats: deps.chats.clone(),
             streams: deps.streams.clone(),
             workspaces: deps.workspaces.clone(),
             models: deps.models.clone(),
             usage: deps.usage.clone(),
-            settle: None,
+            settle: Some(Arc::new(move || {
+                hints.service().disconnect_all();
+                Box::pin(std::future::ready(()))
+            })),
         };
         let current = Arc::clone(&self.current_tls);
         let load_identity = Arc::new(move || {
@@ -1113,6 +1166,10 @@ impl Host {
     /// Stops admitting and drains.
     pub async fn stop(&self, running: RunningServer, drain: Duration) {
         self.shutdown.cancel();
+        self.inbox_hints.service().close();
+        if let Some(detach) = self.run_hints.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+            detach();
+        }
         self.turns.admission().release_all();
         running.stop(drain).await;
     }

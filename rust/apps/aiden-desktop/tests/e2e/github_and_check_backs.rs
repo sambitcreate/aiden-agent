@@ -42,8 +42,7 @@ fn count_text(app: &AppHarness, text: &str) -> usize {
 }
 
 fn open_scheduled_tasks_settings(app: &mut AppHarness) {
-    app.click_button("Settings");
-    app.click_button("Scheduled tasks");
+    crate::open_settings_section(app, aiden_settings_core::SettingsSection::ScheduledTasks);
     app.wait_until("the check-backs switch", |a| a.role("switch", CHECK_BACKS).is_some());
 }
 

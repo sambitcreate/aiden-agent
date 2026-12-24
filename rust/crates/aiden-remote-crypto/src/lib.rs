@@ -4,7 +4,8 @@
 //! Ports the pure sealing primitives of `main/services/aiden-remote-sealed-envelope.ts`, the
 //! manual pairing construction of `main/services/aiden-remote-pairing.ts` (setup code, HKDF key,
 //! sealed `aiden-manual-pairing-v1` bootstrap) and the credential digests of
-//! `main/services/aiden-remote-state.ts` (`fastLookupDigest`, scrypt N=32768 r=8 p=1, 32 bytes).
+//! `main/services/aiden-remote-state.ts` (`fastLookupDigest`, scrypt N=32768 r=8 p=1, 32 bytes),
+//! and the sealed push previews of `main/services/push/push-seal.ts`.
 //! Nothing here touches the network or the file system, so every derivation is pinned by the
 //! shared contract vectors (`protocol/aiden-remote/v1/fixtures`).
 //!
@@ -18,6 +19,7 @@ mod credentials;
 mod envelope;
 mod error;
 mod manual;
+mod push_seal;
 mod random;
 mod x25519;
 
@@ -39,6 +41,10 @@ pub use manual::{
     MANUAL_PAIRING_SALT_BYTES, MAX_MANUAL_PAIRING_PAYLOAD_BYTES, ManualPairingBootstrap, ManualPairingKey,
     derive_manual_pairing_key, encode_crockford_base32, format_manual_pairing_code, generate_manual_pairing_code,
     normalize_manual_pairing_code, open_manual_pairing_bootstrap, seal_manual_pairing_bootstrap,
+};
+pub use push_seal::{
+    PUSH_SEAL_KEY_BYTES, PUSH_SEAL_MAX_CHARS, PUSH_SEAL_MAX_PLAINTEXT_BYTES, PushPreview, PushUserInfo,
+    open_push_preview, push_pairing_tag, seal_push_preview,
 };
 pub use random::{OsRandom, RandomSource, SeededRandom};
 pub use x25519::{

@@ -651,6 +651,7 @@ fn book_kind(trigger: &Option<ScheduledTaskTrigger>) -> Option<&'static str> {
         Some(ScheduledTaskTrigger::Watch { .. }) => Some("watch"),
         Some(ScheduledTaskTrigger::Webhook { .. }) => Some("webhook"),
         Some(ScheduledTaskTrigger::Connector { .. }) => Some("connector"),
+        Some(ScheduledTaskTrigger::McpEvent { .. }) => Some("mcp_event"),
         None => None,
     }
 }
@@ -690,6 +691,7 @@ fn parse_fingerprint(value: &str) -> ParsedFingerprint {
                 match source {
                     ScheduledTaskWatchSource::Url { .. } => "url",
                     ScheduledTaskWatchSource::Script { .. } => "script",
+                    ScheduledTaskWatchSource::Codemode { .. } => "codemode",
                 }
                 .to_owned(),
             ),
@@ -699,6 +701,7 @@ fn parse_fingerprint(value: &str) -> ParsedFingerprint {
             (Some("webhook".to_owned()), None, signature_header.clone())
         }
         Some(ScheduledTaskTrigger::Connector { .. }) => (Some("connector".to_owned()), None, None),
+        Some(ScheduledTaskTrigger::McpEvent { .. }) => (Some("mcp_event".to_owned()), None, None),
         None => (None, None, None),
     };
     ParsedFingerprint {
@@ -718,6 +721,9 @@ fn source_key(trigger: Option<&ScheduledTaskTrigger>) -> String {
             serde_json::json!(["connector", condition, source]).to_string()
         }
         Some(ScheduledTaskTrigger::Webhook { .. }) => serde_json::json!(["webhook"]).to_string(),
+        Some(ScheduledTaskTrigger::McpEvent { server_id, event, resource_uri, args, code }) => {
+            serde_json::json!(["mcp_event", server_id, event, resource_uri, args, code]).to_string()
+        }
         None => serde_json::Value::Null.to_string(),
     }
 }

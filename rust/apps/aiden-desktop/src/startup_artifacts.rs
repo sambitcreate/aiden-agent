@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use aiden_chats::display_image_store::{
     DisplayImageArtifactStore, DisplayImageAvailability, DisplayImageRecoveryChat, DisplayImageStoreError,
-    DisplayImageStoreOptions, RecoveredDisplayImageMessage,
+    RecoveredDisplayImageMessage,
 };
 use aiden_chats::empty_chat_migration::{
     EmptyChatMigrationDeps, EmptyChatMigrationError, is_empty_chat_migration_state, is_legacy_empty_workspace_chat,
@@ -80,51 +80,13 @@ fn migration_datastore(app: &App) -> DataStore<Value> {
     )
 }
 
-/// Chat ids a schedule or a retained schedule run still references.
-fn scheduled_chat_ids(user_data: &std::path::Path) -> Result<HashSet<String>, String> {
-    let mut ids = HashSet::new();
-    for file in ["schedules.json", "schedule-runs.json"] {
-        // `readRegularFile(path, 16 MiB)`: no symlinks or special files, bounded.
-        let bytes = match aiden_fs::read::read_regular_file(&user_data.join(file), Some(16 * 1024 * 1024), None) {
-            Ok(bytes) => bytes,
-            Err(aiden_fs::ReadError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error.to_string()),
-        };
-        let text =
-            String::from_utf8(bytes).map_err(|_| "Scheduled chat references could not be read safely.".to_owned())?;
-        let records =
-            aiden_json::parse(&text).map_err(|_| "Scheduled chat references could not be read safely.".to_owned())?;
-        let Value::Array(records) = records else {
-            return Err("Scheduled chat references could not be read safely.".to_owned());
-        };
-        for record in records {
-            let Some(record) = record.as_object() else {
-                return Err("Scheduled chat references could not be read safely.".to_owned());
-            };
-            if let Some(chat_id) = record.get("chatId").and_then(Value::as_str) {
-                ids.insert(chat_id.to_owned());
-            }
-        }
-    }
-    Ok(ids)
-}
-
 /// Runs the launch recovery and legacy cleanup. Failures are logged, never fatal: a chat whose
 /// payload cannot be read is preserved, and an uncertain migration resumes on the next launch.
 pub fn recover_and_migrate_at_launch(app: &mut App) {
-    let display_store = Arc::new(DisplayImageArtifactStore::new(DisplayImageStoreOptions {
-        root: {
-            let root = app.paths.user_data.clone();
-            Arc::new(move || root.clone())
-        },
-        filename: aiden_chats::display_image_store::DISPLAY_IMAGE_ARTIFACT_FILE.to_owned(),
-        now: {
-            let clock = app.env.clock.clone();
-            Arc::new(move || clock.now_ms() as f64)
-        },
-        clock: app.env.clock.clone(),
-        ids: app.env.ids.clone(),
-    }));
+    // Image limits learned from earlier rejections, read before any chat can generate.
+    aiden_agent_runtime::media::persistence::attach_profile_media_limits(&app.paths.user_data);
+    // The app's own store: a second one would sweep payload files the first still lists.
+    let display_store = Arc::clone(&app.services.display_image_artifacts);
     let display_available = match display_store.initialize() {
         Ok(()) => match display_store.availability() {
             Ok(DisplayImageAvailability::Available) => true,
@@ -180,22 +142,22 @@ pub fn recover_and_migrate_at_launch(app: &mut App) {
 /// (`subagentRunStore.listByChat`) and Pi journal history are read through their own stores.
 fn electron_chat_state_present(user_data: &std::path::Path, chat_id: &str) -> Result<bool, EmptyChatMigrationError> {
     let preserve = |what: &str| EmptyChatMigrationError::Message(format!("{what} could not be checked safely."));
-    match aiden_fs::read::read_regular_file(
-        &user_data.join("generative-ui-artifacts.json"),
-        Some(32 * 1024 * 1024),
-        None,
-    ) {
-        Ok(bytes) => {
-            let text = String::from_utf8(bytes).map_err(|_| preserve("Generative UI artifacts"))?;
-            let database = aiden_json::parse(&text).map_err(|_| preserve("Generative UI artifacts"))?;
-            let records =
-                database.get("records").and_then(Value::as_array).ok_or_else(|| preserve("Generative UI artifacts"))?;
-            if records.iter().any(|record| record.get("chatId").and_then(Value::as_str) == Some(chat_id)) {
-                return Ok(true);
+    for list in ["generative-ui-artifacts.json", "generative-ui-artifacts-v2.json"] {
+        match aiden_fs::read::read_regular_file(&user_data.join(list), Some(32 * 1024 * 1024), None) {
+            Ok(bytes) => {
+                let text = String::from_utf8(bytes).map_err(|_| preserve("Generative UI artifacts"))?;
+                let database = aiden_json::parse(&text).map_err(|_| preserve("Generative UI artifacts"))?;
+                let records = database
+                    .get("records")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| preserve("Generative UI artifacts"))?;
+                if records.iter().any(|record| record.get("chatId").and_then(Value::as_str) == Some(chat_id)) {
+                    return Ok(true);
+                }
             }
+            Err(aiden_fs::ReadError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(preserve("Generative UI artifacts")),
         }
-        Err(aiden_fs::ReadError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return Err(preserve("Generative UI artifacts")),
     }
     Ok(false)
 }
@@ -227,7 +189,7 @@ fn migrate_empty_chats(app: &App, display_store: &Arc<DisplayImageArtifactStore>
                 if !display_available {
                     return Err("Empty-chat cleanup requires readable artifact recovery stores.".to_owned());
                 }
-                scheduled_chat_ids(&user_data)
+                aiden_schedule::run_ledger::scheduled_chat_ids(&user_data)
             })
             .as_ref()
             .map_err(|error| EmptyChatMigrationError::Message(error.clone()))

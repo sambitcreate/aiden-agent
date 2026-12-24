@@ -22,9 +22,8 @@ fn reveal(app: &mut AppHarness, key: &str) {
 
 fn open_web_search_settings(app: &mut AppHarness) {
     app.finish_lm_studio_onboarding();
-    app.click_button("Settings");
-    app.click_button("Web Search");
-    app.wait_until("Web Search heading", |a| a.role("heading", "Web Search").is_some());
+    crate::open_settings_section(app, aiden_settings_core::SettingsSection::Websearch);
+    app.wait_until("Web Search tab", |a| a.has_state("tab", "Web Search", "selected"));
 }
 
 #[test]

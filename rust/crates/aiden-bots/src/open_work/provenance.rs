@@ -34,6 +34,9 @@ pub struct BotRoutineInputOrigin {
     pub run_id: String,
     /// `"scheduled" | "manual" | "event" | "retry" | "catch_up"`.
     pub kind: String,
+    /// True when the routine prompt was authored or rewritten directly by the Bot without person review.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_authored_prompt: bool,
 }
 
 /// Branded token proving a routine origin was issued by the host sender, not forged by a plain caller.
@@ -201,6 +204,7 @@ pub fn resolve_bot_open_work_origin(
             || request_id.starts_with("routine:")
             || request_id.starts_with("wake:")
             || request_id.starts_with("peer:")
+            || request_id.starts_with(crate::messages::shared::BOT_CHAT_BRIDGE_REQUEST_PREFIX)
         {
             return Err("This input's host provenance is not a person request.".to_owned());
         }

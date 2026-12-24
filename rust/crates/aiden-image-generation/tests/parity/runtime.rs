@@ -56,9 +56,9 @@ fn open_router_models(models: Vec<ImageModel>) -> OpenRouterModels {
 
 fn bundled_open_router() -> OpenRouterModels {
     open_router_models(vec![
-        image_model("openrouter", GEMINI, "openrouter-images", &TEXT_AND_IMAGE),
+        image_model("openrouter", GEMINI, "openrouter-chat-images", &TEXT_AND_IMAGE),
         image_model("openrouter", "black-forest-labs/flux.2-pro", "openrouter-images", &TEXT),
-        image_model("openrouter", "openrouter/auto", "openrouter-images", &TEXT),
+        image_model("openrouter", "openrouter/auto", "openrouter-chat-images", &TEXT),
     ])
 }
 
@@ -366,7 +366,7 @@ async fn with_no_stored_default_nano_banana_2_is_preferred() {
     // Pi's bundled list puts FLUX before Nano Banana 2, as here.
     let models = open_router_models(vec![
         image_model("openrouter", "black-forest-labs/flux-3-image", "openrouter-images", &TEXT),
-        image_model("openrouter", GEMINI, "openrouter-images", &TEXT_AND_IMAGE),
+        image_model("openrouter", GEMINI, "openrouter-chat-images", &TEXT_AND_IMAGE),
     ]);
     let h = setup(Setup { env: vec![OPENROUTER_ENV], open_router_models: models, ..Setup::default() });
     assert_eq!(snapshot_default(&h.runtime).await.unwrap().id, GEMINI);
@@ -611,7 +611,7 @@ async fn the_auto_router_cant_be_added_as_a_custom_model() {
 async fn registered_models_carry_the_name_settings_shows() {
     let named = ImageModel {
         name: "Google: Nano Banana 2".to_owned(),
-        ..image_model("openrouter", GEMINI, "openrouter-images", &TEXT)
+        ..image_model("openrouter", GEMINI, "openrouter-chat-images", &TEXT)
     };
     let models = open_router_models(vec![named]);
     let h = setup(Setup { env: vec![OPENROUTER_ENV], open_router_models: models, ..Setup::default() });
@@ -748,6 +748,8 @@ async fn a_requested_aspect_ratio_uses_only_fields_the_model_understands() {
                 "response_url": QUEUE,
                 "cancel_url": format!("{QUEUE}/cancel"),
             })
+        } else if url.ends_with("/images") {
+            json!({ "data": [{ "b64_json": png_content(3).data, "media_type": "image/png" }] })
         } else {
             let images =
                 [aiden_json::__private::serde_json::json!({ "type": "image_url", "image_url": { "url": png_uri(3) } })];
@@ -790,10 +792,15 @@ async fn a_requested_aspect_ratio_uses_only_fields_the_model_understands() {
     assert_eq!(fal_fields(portrait).1, Some(json!({ "width": 1024, "height": 1536 })));
     let no_preset = generate("fal", "bytedance/seedream/v5/flash/text-to-image", Some("3:2")).await;
     assert_eq!(fal_fields(no_preset), (None, None));
-    // OpenRouter: `image_config.aspect_ratio` in the chat-completions body.
+    // OpenRouter chat images: `image_config.aspect_ratio` in the chat-completions body.
     let routed = generate("openrouter", GEMINI, Some("4:3")).await;
     assert_eq!(routed.get("image_config"), Some(&json!({ "aspect_ratio": "4:3" })));
     assert_eq!(generate("openrouter", GEMINI, None).await.get("image_config"), None);
+    // OpenRouter's dedicated `/images` endpoint: a top-level `aspect_ratio`, no `image_config`.
+    let flux_pro = "black-forest-labs/flux.2-pro";
+    let dedicated = generate("openrouter", flux_pro, Some("16:9")).await;
+    assert_eq!((dedicated.get("aspect_ratio"), dedicated.get("image_config")), (Some(&json!("16:9")), None));
+    assert_eq!(generate("openrouter", flux_pro, None).await.get("aspect_ratio"), None);
     // Anything other than a known ratio is never forwarded.
     assert_eq!(replicate_ratio(generate("replicate", flux, Some("21:9")).await), None);
 }

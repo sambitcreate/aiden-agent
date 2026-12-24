@@ -77,8 +77,8 @@ pub const LIVE_USER_ONLY_SECTIONS: &[SettingsSection] = &[
     S::RemoteAccess,
     S::PeerHosts,
     S::OtherApps,
-    S::Telegram,
     S::Bots,
+    S::BotBubbles,
     S::BotComputers,
     S::Simulator,
     S::Mcp,
@@ -88,6 +88,7 @@ pub const LIVE_USER_ONLY_SECTIONS: &[SettingsSection] = &[
     S::Subagents,
     S::SubagentWatchdog,
     S::Hooks,
+    S::Experiments,
     S::Storage,
 ];
 
@@ -1003,14 +1004,42 @@ mod tests {
         assert_eq!(looking.join().unwrap().unwrap().text, "Aiden");
     }
 
-    /// `LIVE_USER_ONLY_SECTIONS`: Live can never change its own settings, keys or approvals.
+    /// `LIVE_USER_ONLY_SECTIONS`: Live can never change its own settings, keys, approvals,
+    /// BotBubbles, or Experiments (matches `origin/main` `settings-view.tsx`).
     #[test]
     fn live_never_gets_its_own_settings_or_the_users_secrets() {
-        for section in [S::GeminiLive, S::Voice, S::Providers, S::Approvals, S::RemoteAccess, S::Hooks, S::ComputerUse]
-        {
+        for section in [
+            S::Providers,
+            S::AgentSlider,
+            S::Websearch,
+            S::ImageGeneration,
+            S::About,
+            S::Voice,
+            S::Tts,
+            S::GeminiLive,
+            S::ComputerUse,
+            S::Approvals,
+            S::AppControls,
+            S::RemoteAccess,
+            S::PeerHosts,
+            S::OtherApps,
+            S::Bots,
+            S::BotBubbles,
+            S::BotComputers,
+            S::Simulator,
+            S::Mcp,
+            S::ScheduledTasks,
+            S::Limits,
+            S::SubagentModels,
+            S::Subagents,
+            S::SubagentWatchdog,
+            S::Hooks,
+            S::Experiments,
+            S::Storage,
+        ] {
             assert_eq!(user_only(section), Some("you"), "{section:?}");
         }
-        for section in [S::Appearance, S::Links, S::Memory, S::Skills] {
+        for section in [S::Appearance, S::Links, S::Memory, S::Skills, S::Shortcut] {
             assert_eq!(user_only(section), None, "{section:?}");
         }
     }

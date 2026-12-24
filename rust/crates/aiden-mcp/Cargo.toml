@@ -11,6 +11,7 @@ aiden-core.workspace = true
 aiden-json.workspace = true
 aiden-fs.workspace = true
 aiden-analytics.workspace = true
+aiden-shared.workspace = true
 aiden-tools.workspace = true
 aiden-web.workspace = true
 aiden-net-trust.workspace = true

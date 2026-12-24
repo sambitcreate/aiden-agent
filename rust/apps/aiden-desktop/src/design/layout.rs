@@ -237,29 +237,44 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     if !same_chat || was_on != on {
         let source = app.design_layout.pending_entry.take_if(|(chat, _)| *chat == open).map(|(_, source)| source);
         let workspace_id = crate::workspaces::chat_workspace_id(app, &open).unwrap_or_default();
-        apply(app, tx, |state| {
+        if !was_on && !on {
+            // Switching between two non-design chats never changes sidebar collapse, window size,
+            // or persisted layout storage: record the chat directly without querying displays or
+            // triggering a redundant full `App::sync()` + redraw.
+            let state = &mut app.design_layout.state;
             state.design_mode_capability = true;
-            if !same_chat {
-                // A person's entry on the way here still makes room; anything else resizes nothing.
-                let entering = on && source.is_some();
-                let chat = LayoutChat { id: open.clone(), workspace_id, design_mode: on && !entering, bot_id: None };
-                state.chats.insert(open.clone(), chat);
-                state.switch_chat(&open);
-            }
-            if state.is_design_active() != on {
-                state.set_design_mode(&open, on, source.unwrap_or(DesignEntrySource::External));
-            }
-        });
-        if !on {
+            state
+                .chats
+                .insert(open.clone(), LayoutChat { id: open.clone(), workspace_id, design_mode: false, bot_id: None });
+            state.switch_chat(&open);
+            state.can_widen = false;
             app.design_layout.scope_cleared.remove(&open);
+        } else {
+            apply(app, tx, |state| {
+                state.design_mode_capability = true;
+                if !same_chat {
+                    // A person's entry on the way here still makes room; anything else resizes nothing.
+                    let entering = on && source.is_some();
+                    let chat =
+                        LayoutChat { id: open.clone(), workspace_id, design_mode: on && !entering, bot_id: None };
+                    state.chats.insert(open.clone(), chat);
+                    state.switch_chat(&open);
+                }
+                if state.is_design_active() != on {
+                    state.set_design_mode(&open, on, source.unwrap_or(DesignEntrySource::External));
+                }
+            });
+            if !on {
+                app.design_layout.scope_cleared.remove(&open);
+            }
+            if !on {
+                app.design_layout.state.can_widen = false;
+            } else if !was_on && !app.design_layout.state.recheck_sidebar_after_resize {
+                app.design_layout.state.can_widen = can_widen(app, tx);
+            }
+            app.sync();
+            changed = true;
         }
-        if !on {
-            app.design_layout.state.can_widen = false;
-        } else if !was_on && !app.design_layout.state.recheck_sidebar_after_resize {
-            app.design_layout.state.can_widen = can_widen(app, tx);
-        }
-        app.sync();
-        changed = true;
     } else if on {
         let collapsed = app.shell.split.state().collapsed;
         if app.design_layout.state.sidebar.collapsed != collapsed {

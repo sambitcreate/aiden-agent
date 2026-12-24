@@ -48,6 +48,12 @@ pub enum CryptoError {
     /// `"Aiden Remote credential derivation failed."`
     #[error("Aiden Remote credential derivation failed.")]
     CredentialDerivation,
+    /// `"Push preview key must be 32 bytes."`
+    #[error("Push preview key must be 32 bytes.")]
+    InvalidPushPreviewKey,
+    /// `"Push preview plaintext exceeds 2048 bytes."`
+    #[error("Push preview plaintext exceeds 2048 bytes.")]
+    PushPreviewSize,
     /// The operating system's random source failed.
     #[error("The system random source is unavailable.")]
     Random,

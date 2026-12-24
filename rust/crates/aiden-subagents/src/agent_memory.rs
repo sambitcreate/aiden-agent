@@ -52,6 +52,21 @@ pub enum MemoryThreat {
     CardNumber,
 }
 
+impl MemoryThreat {
+    /// The TS threat string.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::InvisibleUnicode => "invisible_unicode",
+            Self::InstructionOverride => "instruction_override",
+            Self::RoleHijack => "role_hijack",
+            Self::Exfiltration => "exfiltration",
+            Self::Persistence => "persistence",
+            Self::Secret => "secret",
+            Self::CardNumber => "card_number",
+        }
+    }
+}
+
 const INVISIBLE_RANGES: &[(u32, u32)] = &[
     (0x00ad, 0x00ad),
     (0x034f, 0x034f),

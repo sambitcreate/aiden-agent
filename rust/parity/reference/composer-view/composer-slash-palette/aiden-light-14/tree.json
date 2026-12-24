@@ -15,6 +15,44 @@
           "children": [
             {
               "role": "option",
+              "name": "Ask a side question Ask about this chat without adding a message to its history.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Ask a side question",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Ask about this chat without adding a message to its history.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Clone chat Copy this visible conversation into a new chat.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Clone chat",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Copy this visible conversation into a new chat.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
               "name": "Compact chat Compact this chat using the engine selected in Settings.",
               "states": [
                 "selected"
@@ -29,6 +67,44 @@
                 {
                   "role": "StaticText",
                   "name": "Compact this chat using the engine selected in Settings.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Compact with LLM Use your chat model to summarize context once. Takes time and uses model tokens.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Compact with LLM",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Use your chat model to summarize context once. Takes time and uses model tokens.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Compact with VCC Try experimental local pi-vcc compaction once. No summarization call.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Compact with VCC",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Try experimental local pi-vcc compaction once. No summarization call.",
                   "states": [],
                   "children": []
                 }
@@ -67,6 +143,82 @@
                 {
                   "role": "StaticText",
                   "name": "Delete this chat after you confirm.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Export chat Save a versioned Aiden chat file.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Export chat",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Save a versioned Aiden chat file.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Follow this pull request Tell this chat about failed checks, merge conflicts and reviewers' comments until it is merged.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Follow this pull request",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Tell this chat about failed checks, merge conflicts and reviewers' comments until it is merged.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Fork from a turn Start a new chat from a completed turn.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Fork from a turn",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Start a new chat from a completed turn.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Keep going until done Aiden keeps working in new rounds until the goal is done, up to 50. Type /goal pause, resume or clear to change it.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Keep going until done",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Aiden keeps working in new rounds until the goal is done, up to 50. Type /goal pause, resume or clear to change it.",
                   "states": [],
                   "children": []
                 }
@@ -164,6 +316,78 @@
                   "name": "Open Aiden settings.",
                   "states": [],
                   "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Until a check passes Keep going until a check, such as your tests, passes: Aiden runs it after each answer and keeps fixing, 5 checks at most.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Until a check passes",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Keep going until a check, such as your tests, passes: Aiden runs it after each answer and keeps fixing, 5 checks at most.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "Visualize Ask Aiden to draw an inline chart, diagram, or interactive explainer.",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Visualize",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "StaticText",
+                  "name": "Ask Aiden to draw an inline chart, diagram, or interactive explainer.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "option",
+              "name": "New isolated worktree Unavailable: This workspace is not an available Git worktree source.",
+              "states": [
+                "disabled"
+              ],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "New isolated worktree",
+                  "states": [],
+                  "children": []
+                },
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Unavailable: ",
+                      "states": [],
+                      "children": []
+                    },
+                    {
+                      "role": "StaticText",
+                      "name": "This workspace is not an available Git worktree source.",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
                 }
               ]
             }

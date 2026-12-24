@@ -24,8 +24,8 @@ fn every_settings_destination_uses_the_shared_page_and_grouped_row_system() {
     // Behavioural form of the source grep: every page the port draws sits in the shared
     // settings page with one page heading, and no page repeats its title as a group card.
     for (section, title) in [
-        (SettingsSection::Appearance, "Appearance"),
-        (SettingsSection::Shortcut, "Keyboard shortcuts"),
+        (SettingsSection::Appearance, "Preferences"),
+        (SettingsSection::Shortcut, "Preferences"),
         (SettingsSection::Approvals, "Approvals"),
         (SettingsSection::About, "About"),
     ] {
@@ -69,9 +69,9 @@ fn memory_uses_an_sd_card_silhouette_and_settings_onboarding_use_no_brain_icons(
 #[test]
 fn connectors_providers_and_skills_settings_render_their_title_inside_the_shared_settings_page_heading() {
     for (section, expected_title) in [
-        (SettingsSection::Mcp, "Connectors"),
+        (SettingsSection::Mcp, "Skills & Connectors"),
         (SettingsSection::Providers, "Providers"),
-        (SettingsSection::Skills, "Skills"),
+        (SettingsSection::Skills, "Skills & Connectors"),
     ] {
         let mut host = FakeSettingsHost::new(section);
         host.capabilities = SettingsCapabilities {

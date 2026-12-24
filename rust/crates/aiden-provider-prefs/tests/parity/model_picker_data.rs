@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, HashMap};
 use aiden_json::{Value, json};
 use aiden_provider_prefs::model_picker_data::{
     ExplicitModelSelection, InfoByProvider, ModelEntry, also_via_label, also_via_providers,
-    create_chat_model_providers, create_model_entries, decode_selection, encode_selection, model_identity_key,
-    model_info_by_value, model_siblings, order_model_entries, parse_model, recent_models_for_list,
+    create_chat_model_providers, create_model_entries, create_model_entries_from, decode_selection, encode_selection,
+    model_identity_key, model_info_by_value, model_siblings, order_model_entries, parse_model, recent_models_for_list,
     resolve_explicit_model_selection, visible_model_entries,
 };
 use aiden_provider_prefs::types::{ModelInfo, Provider, ProviderModelMetadata};
@@ -359,6 +359,7 @@ fn catalog_details_stay_with_the_provider_that_answered_for_a_shared_model_id() 
     let by_value = model_info_by_value(&providers, &info);
     assert!(!by_value.contains_key("hosted::retired-model"));
     let entries = create_model_entries(&providers, &by_value);
+    assert_eq!(create_model_entries_from(&providers, &info), entries, "reading the answers in place changes nothing");
     let rows: Vec<(&str, bool)> =
         entries.iter().map(|e| (e.value.as_str(), e.info.as_ref().is_some_and(|i| i.matched))).collect();
     assert_eq!(rows, [("hosted::shared-model", true), ("hosted::plain-model", false), ("local::shared-model", false)]);

@@ -11,6 +11,7 @@ use aiden_bots::ingress::{
 };
 use aiden_bots::mcp_inventory::{BotMcpRemoteTool, bot_composio_service_descriptor};
 use aiden_bots::open_work::BOT_OPEN_WORK_TOOL;
+use aiden_bots::proactive::{BOT_AWAIT_EVENT_TOOL_NAME, BOT_ROUTINE_NO_UPDATE_TOOL_NAME};
 use aiden_bots::runtime_authority::{BotRuntimeEffectiveAuthority, BotRuntimeMcpToolAuthority};
 use aiden_bots::suggest_connection::SUGGEST_CONNECTION_TOOL_NAME;
 use aiden_bots::types::{BOT_ROUTINES_TOOL_NAME, UPDATE_BOT_TOOL_NAME};
@@ -35,6 +36,10 @@ pub const SUBAGENT_TOOL: &str = "subagent";
 pub const ROUTINE_TOOL: &str = BOT_ROUTINES_TOOL_NAME;
 /// `ROUTINE_NOTES_TOOL`.
 pub const ROUTINE_NOTES_TOOL: &str = "routine_notes";
+/// `ROUTINE_NO_UPDATE_TOOL`.
+pub const ROUTINE_NO_UPDATE_TOOL: &str = BOT_ROUTINE_NO_UPDATE_TOOL_NAME;
+/// `AWAIT_EVENT_TOOL`.
+pub const AWAIT_EVENT_TOOL: &str = BOT_AWAIT_EVENT_TOOL_NAME;
 /// `WAKE_UP_TOOL`.
 pub const WAKE_UP_TOOL: &str = BOT_WAKE_UP_TOOL_NAME;
 /// `BOT_BROWSER_GATEWAY_TOOL`.
@@ -224,29 +229,47 @@ impl BotToolFacts {
 pub struct BotTurnFacts {
     /// Another Bot's message or reply.
     pub bot_message: bool,
-    /// Telegram.
-    pub telegram: bool,
+    /// An input kept from the removed `tg:` channel: never the owner's, never attended.
+    pub retired_ingress: bool,
     /// Routine.
     pub routine: bool,
     /// Self-introduction.
     pub intro: bool,
     /// Approved peer.
     pub peer: bool,
+    /// A message an ordinary chat sent: unattended, and never the owner's.
+    pub chat_bridge: bool,
 }
 
 /// The turn being prepared, for offer-time rules (`BotToolTurn`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BotToolTurn {
-    /// Telegram turns get no routine tool.
+    /// Another Bot's message or reply.
     pub bot_message: bool,
-    /// Telegram.
-    pub telegram: bool,
+    /// An input kept from the removed `tg:` channel: never the owner's, never attended.
+    pub retired_ingress: bool,
     /// Routine runs get no question or hand-off card.
     pub routine: bool,
     /// Host-owned peer provenance.
     pub peer: bool,
+    /// A message an ordinary chat sent: unattended, and never the owner's.
+    pub chat_bridge: bool,
     /// Deciding what the chat declares, not whether a call runs.
     pub offer: bool,
+}
+
+impl BotToolTurn {
+    /// A call that answers `turns`: whatever limits one of them limits the call.
+    pub fn of(turns: &[BotTurnFacts], peer_ingress: bool) -> Self {
+        Self {
+            bot_message: turns.iter().any(|turn| turn.bot_message),
+            retired_ingress: turns.iter().any(|turn| turn.retired_ingress),
+            routine: turns.iter().any(|turn| turn.routine),
+            peer: turns.iter().any(|turn| turn.peer) || peer_ingress,
+            chat_bridge: turns.iter().any(|turn| turn.chat_bridge),
+            offer: false,
+        }
+    }
 }
 
 /// `botTurnOf`: ingress rules of one input.
@@ -254,10 +277,11 @@ pub fn bot_turn_of_request(request_id: Option<&str>) -> BotTurnFacts {
     let facts = bot_turn_of(request_id);
     BotTurnFacts {
         bot_message: facts.bot_message,
-        telegram: facts.telegram,
+        retired_ingress: facts.retired_ingress,
         routine: facts.routine,
         intro: facts.intro,
         peer: facts.peer,
+        chat_bridge: facts.chat_bridge,
     }
 }
 
@@ -357,15 +381,22 @@ pub async fn bot_tool_verdict_with_peer(
     let authority = &facts.authority;
     let peer_turn = turn.peer || (!turn.offer && peer_ingress);
     if name == aiden_bots::ingress::BOT_PEER_TOOL_NAME {
-        return Ok(verdict(!turn.bot_message, "Approved-peer messaging is off for a Bot-message turn."));
+        return Ok(verdict(
+            !turn.bot_message && !turn.chat_bridge,
+            "Approved-peer messaging is off for a Bot-message or chat-bridged turn.",
+        ));
     }
     if name == BOT_WORKSPACE_CHATS_TOOL_NAME {
-        if turn.telegram || peer_turn {
-            return Ok(BotToolVerdict::deny("Chats in workspaces are off on Telegram and peer turns."));
+        if turn.retired_ingress || peer_turn {
+            return Ok(BotToolVerdict::deny("Chats in workspaces are off on peer turns."));
         }
         return Ok(verdict(
-            !(turn.bot_message && args_action_is(args, "start")),
-            "A Bot-message turn can't start chats.",
+            !((turn.bot_message || turn.chat_bridge) && args_action_is(args, "start")),
+            if turn.chat_bridge && !turn.bot_message {
+                "A chat-bridged turn can't start chats."
+            } else {
+                "A Bot-message turn can't start chats."
+            },
         ));
     }
     if peer_turn
@@ -377,6 +408,8 @@ pub async fn bot_tool_verdict_with_peer(
                 BOT_PLAN_STEP_TOOL_NAME,
                 WAKE_UP_TOOL,
                 ROUTINE_NOTES_TOOL,
+                ROUTINE_NO_UPDATE_TOOL,
+                AWAIT_EVENT_TOOL,
                 "bot_memory",
                 SUGGEST_CONNECTION_TOOL_NAME,
             ]
@@ -387,7 +420,10 @@ pub async fn bot_tool_verdict_with_peer(
         ));
     }
     if name == BOT_PROPOSE_PLAN_TOOL_NAME || name == BOT_PLAN_STEP_TOOL_NAME {
-        return Ok(verdict(!turn.telegram && !turn.routine, "Plans are off for this Bot turn."));
+        return Ok(verdict(
+            !turn.retired_ingress && !turn.routine && !turn.chat_bridge,
+            "Plans are off for this Bot turn.",
+        ));
     }
     if name == BOT_REQUEST_ACCESS_TOOL_NAME {
         if authority.access_mode != "custom" || authority.files_mode == "full_mac" {
@@ -396,10 +432,13 @@ pub async fn bot_tool_verdict_with_peer(
         return Ok(verdict(authority.files_mode == "scoped", "File access is off for this Bot."));
     }
     if name == BOT_MESSAGE_TOOL_NAME {
-        return Ok(verdict(!turn.telegram && !turn.routine, "Messaging other Bots is off for this turn."));
+        return Ok(verdict(
+            !turn.retired_ingress && !turn.routine && !turn.chat_bridge,
+            "Messaging other Bots is off for this turn.",
+        ));
     }
-    if turn.bot_message && (unattended_withheld(name) || name == WAKE_UP_TOOL) {
-        return Ok(BotToolVerdict::deny("This tool is not available on a Bot-message turn."));
+    if (turn.bot_message || turn.chat_bridge) && (unattended_withheld(name) || name == WAKE_UP_TOOL) {
+        return Ok(BotToolVerdict::deny("This tool is not available on an unattended bridged turn."));
     }
     if name == INSPECT_IMAGE_TOOL_NAME {
         return Ok(verdict(
@@ -446,7 +485,7 @@ pub async fn bot_tool_verdict_with_peer(
         return Ok(verdict(authority.bot_home, "Sharing images is off for this Bot."));
     }
     if name == ROUTINE_TOOL {
-        if !has_capability(facts, "schedules") || turn.telegram || turn.routine {
+        if !has_capability(facts, "schedules") || turn.retired_ingress || turn.routine {
             return Ok(BotToolVerdict::deny("Routines are off for this Bot turn."));
         }
         if proposes_url_watch(args) && !has_capability(facts, "web") && !has_capability(facts, "browser") {
@@ -457,15 +496,15 @@ pub async fn bot_tool_verdict_with_peer(
         return Ok(BotToolVerdict::allow());
     }
     if name == ASK_USER_QUESTION_TOOL_NAME {
-        return Ok(verdict(!turn.telegram && !turn.routine, "Questions are off for this Bot."));
+        return Ok(verdict(!turn.retired_ingress && !turn.routine, "Questions are off for this Bot."));
     }
     if name == BOT_HANDOFF_TOOL_NAME {
-        return Ok(verdict(!turn.telegram && !turn.routine, "Hand-offs are off for this Bot."));
+        return Ok(verdict(!turn.retired_ingress && !turn.routine, "Hand-offs are off for this Bot."));
     }
     if name == BOT_SIGN_IN_TOOL_NAME {
         let where_ = has_capability(facts, "browser") || (has_capability(facts, "computer") && facts.has_computer);
         return Ok(verdict(
-            where_ && !turn.telegram && !turn.routine,
+            where_ && !turn.retired_ingress && !turn.routine,
             "Sign-in needs the Browser or a computer in this Bot's access.",
         ));
     }
@@ -474,7 +513,7 @@ pub async fn bot_tool_verdict_with_peer(
             return Ok(BotToolVerdict::deny("A Bot's browser can't run page scripts or record."));
         }
         return Ok(verdict(
-            has_capability(facts, "browser") && !turn.telegram && !turn.routine,
+            has_capability(facts, "browser") && !turn.retired_ingress && !turn.routine,
             "The browser is off for this Bot.",
         ));
     }
@@ -482,10 +521,22 @@ pub async fn bot_tool_verdict_with_peer(
         return Ok(BotToolVerdict::allow());
     }
     if name == WAKE_UP_TOOL {
-        return Ok(verdict(!turn.routine, "Wake-ups are off for this Bot turn."));
+        return Ok(verdict(!turn.routine && !turn.retired_ingress, "Wake-ups are off for this Bot turn."));
     }
     if name == ROUTINE_NOTES_TOOL {
         return Ok(BotToolVerdict::allow());
+    }
+    if name == ROUTINE_NO_UPDATE_TOOL {
+        return Ok(verdict(
+            (turn.offer || turn.routine) && !turn.peer && !turn.retired_ingress,
+            "Quiet routine signals are only for routine runs.",
+        ));
+    }
+    if name == AWAIT_EVENT_TOOL {
+        return Ok(verdict(
+            !turn.retired_ingress && !turn.peer && !turn.bot_message,
+            "Waits are off for this Bot turn.",
+        ));
     }
     if name == SKILL_TOOL_NAME {
         let granted = (facts.skill_tool_names)()?;
@@ -558,7 +609,7 @@ pub async fn bot_tool_verdict_with_peer(
                 }
             }
         }
-        if (turn.routine || turn.telegram || turn.peer)
+        if (turn.routine || turn.retired_ingress || turn.peer || turn.chat_bridge)
             && let Some(args) = args
             && aiden_composio::service_tool::composio_service_call_requires_foreground(args)
         {

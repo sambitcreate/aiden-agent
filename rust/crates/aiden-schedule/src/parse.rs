@@ -5,8 +5,19 @@
 use serde_json::Value;
 
 use crate::guard::validate_scheduled_mcp_server_ids;
-use crate::trigger::parse_scheduled_task_trigger;
+use crate::trigger::{parse_scheduled_task_precheck, parse_scheduled_task_trigger};
 use crate::types::{ScheduledTaskInput, ScheduledTaskMode, ScheduledTaskPermission};
+
+fn parse_optional_timestamp(value: Option<&Value>, label: &str) -> Result<Option<Option<i64>>, String> {
+    match value {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(raw) => match raw.as_i64() {
+            Some(ts) if ts >= 0 => Ok(Some(Some(ts))),
+            _ => Err(format!("{label} must be a valid timestamp.")),
+        },
+    }
+}
 
 /// Require a non-empty string field.
 pub fn required_string(value: Option<&Value>, name: &str) -> Result<String, String> {
@@ -51,9 +62,17 @@ pub fn parse_scheduled_task_input(value: &Value) -> Result<ScheduledTaskInput, S
         Some(Value::Null) => Some(None),
         Some(raw_trigger) => Some(Some(parse_scheduled_task_trigger(raw_trigger)?)),
     };
+    let precheck = match input.get("precheck") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(raw_precheck) => Some(Some(parse_scheduled_task_precheck(raw_precheck)?)),
+    };
+    let run_at = parse_optional_timestamp(input.get("runAt"), "runAt")?;
+    let expires_at = parse_optional_timestamp(input.get("expiresAt"), "expiresAt")?;
 
     let has_active_trigger = matches!(trigger, Some(Some(_)));
-    let cron = if has_active_trigger {
+    let has_run_at = matches!(run_at, Some(Some(_)));
+    let cron = if has_active_trigger || has_run_at {
         input.get("cron").and_then(Value::as_str).unwrap_or("").to_owned()
     } else {
         required_string(input.get("cron"), "cron")?
@@ -82,6 +101,8 @@ pub fn parse_scheduled_task_input(value: &Value) -> Result<ScheduledTaskInput, S
         enabled: input.get("enabled").and_then(Value::as_bool),
         mode: Some(mode),
         cron,
+        run_at,
+        expires_at,
         timezone: optional_string(input.get("timezone")),
         workspace_id: optional_string(input.get("workspaceId")),
         provider_id: optional_string(input.get("providerId")),
@@ -99,10 +120,14 @@ pub fn parse_scheduled_task_input(value: &Value) -> Result<ScheduledTaskInput, S
         web_search_enabled: input.get("webSearchEnabled").and_then(Value::as_bool),
         origin_chat_id: None,
         trigger,
+        precheck,
+        codemode_binding: None,
+        precheck_binding: None,
         bot_id: None,
         routine_schedule: None,
         source_proposal_id: None,
         wake_up: None,
         notify: input.get("notify").and_then(Value::as_bool),
+        ..ScheduledTaskInput::default()
     })
 }

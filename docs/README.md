@@ -6,6 +6,7 @@
 - [Privacy and trust](privacy.md)
 - [Usage data and crash reports](analytics.md)
 - [Keyboard shortcuts and command palette](keyboard.md)
+- [Chat links and cross-workspace search](chat-links.md)
 - [Usage limits and spending limits](usage-limits-and-spending.md)
 - [Storage management](storage.md)
 
@@ -45,7 +46,9 @@
 ## Connectors, remote access, and mobile
 
 - [Aiden On The Go remote access](aiden-on-the-go-remote-access.md)
+- [Mobile push alerts](push.md)
 - [Headless server (`aiden serve`)](../packages/cli/README.md)
+- [One task from a script (`aiden run`)](../packages/cli/README.md#run-one-task)
 - [CLI durable Bots](cli-durable-bots.md)
 - [Aiden MCP server (Apps using Aiden)](aiden-mcp-server.md)
 - [Composio access](composio.md)

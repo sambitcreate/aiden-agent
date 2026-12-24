@@ -78,17 +78,15 @@ fn run_command_retains_an_oversized_result_and_read_tool_output_reads_it_back() 
     let handle = handle_of(&preview);
 
     // The full text is in the private spill file, bound to this chat and tool.
-    let spills = data.join("tool-output-spills.json");
+    let spills = data.join("tool-output-spills-v2.json");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
         assert_eq!(fs::metadata(&spills).unwrap().permissions().mode() & 0o777, 0o600);
     }
     let rows = store.rows().unwrap();
-    let rows = rows.as_array().unwrap();
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].get("tool").and_then(|v| v.as_str()), Some("run_command"));
-    assert_eq!(rows[0].get("text").and_then(|v| v.as_str()).map(str::len), Some(60_000));
+    assert_eq!((rows[0].tool.as_str(), rows[0].length), ("run_command", 60_000));
 
     let reader: ToolSpec = retention.read_tool_output_spec();
     assert_eq!(reader.name, READ_TOOL_OUTPUT);
@@ -143,5 +141,5 @@ fn a_failed_save_keeps_the_bounded_preview_without_a_handle() {
     let preview = result.first_text().unwrap();
     assert!(preview.contains("characters omitted from the middle; no retained output available.]"));
     assert!(!preview.contains("handle="));
-    assert!(store.rows().unwrap().as_array().is_none_or(Vec::is_empty));
+    assert!(store.rows().unwrap().is_empty());
 }

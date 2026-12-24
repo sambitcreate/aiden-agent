@@ -118,8 +118,7 @@ fn antigravity_chat_streams_asks_for_approval_and_stops_through_the_acp_harness(
     // Installed but not signed in: the dialog offers Google sign-in; nothing starts the agent yet.
     let token = antigravity_token_path(&app.state().paths.user_data.join("acp").join("antigravity").join("state"));
     assert!(!token.exists());
-    app.click_button("Settings");
-    app.click_button("Providers");
+    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::Providers);
     app.click_button("Connect another AI");
     app.click_key("chooser-advanced");
     app.click_button("Other setup methods");

@@ -365,14 +365,9 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "ported",
-    "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "2d0bad7b6b4ee43821dbcf13675fab4c75db006fdce747a1d0873737bcd087dd"
-    },
-    "rust": [
-      "rust/crates/aiden-telegram/tests/parity/bot_telegram.rs"
-    ]
+    "status": "not-applicable",
+    "naCategory": "removed-feature",
+    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
   },
   {
     "ts": "main/handlers/bots-platform-contract.test.ts",
@@ -733,7 +728,7 @@
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
-      "sha256": "fd00e299d0a87ae446d0ff709983c9ef871d3198397534a7a144806711ae915b"
+      "sha256": "64182d71bdb70fbae47802b1a6242db7f9640547b49b827236a9028d37f8893a"
     }
   },
   {
@@ -749,7 +744,7 @@
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
-      "sha256": "9b12b70aafd853bda9e769d4f7a82e7beb068d43efbe06e033a65f6a1d2eda94"
+      "sha256": "ee79146525f69fe5d1b48fb10035b5da44dd3132d4b691bb05971be8af50c78b"
     }
   },
   {
@@ -996,7 +991,7 @@
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
-      "sha256": "d65fc7e675a0016234aa955e7f8c39f9c8310b0605178d112b46a16509735b2b"
+      "sha256": "f5621c286801f018d6d665c13780af54989a1d5e1c884bedb0b761df5e3c4b70"
     }
   },
   {
@@ -1100,6 +1095,20 @@
     "rust": [
       "rust/crates/aiden-bots/tests/parity/bot_delivery_funnel.rs"
     ],
+    "excludedCases": [
+      {
+        "title": "a Telegram failure retries only Telegram, never the Mac banner again",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "Telegram Bot delivery channel was removed per origin/main #1124 (B-31); Mac banner retry and legacy macSentAt compatibility are covered by Rust-only tests in bot_delivery_funnel.rs."
+      },
+      {
+        "title": "an away digest whose Telegram keeps failing shows one Mac banner and keeps one Telegram identity",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "Telegram Bot delivery channel was removed per origin/main #1124 (B-31); away digest Mac banner retry is covered by Rust-only tests in bot_delivery_funnel.rs."
+      }
+    ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "b7f097f74b45a562fdcaa9f81e2ca15e3393a08da50d621fb771d2ff69d8add8"
@@ -1186,14 +1195,9 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "ported",
-    "rust": [
-      "rust/crates/aiden-bots/tests/parity/bot_inbound_attachment_home.rs"
-    ],
-    "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "121bb5824a005020fc169ca52be05dcb5cb01519cefc14c1977f990695417989"
-    }
+    "status": "not-applicable",
+    "naCategory": "removed-feature",
+    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
   },
   {
     "ts": "main/services/bot-inbound-attachment-inbox.test.ts",
@@ -1201,17 +1205,12 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
     "milestone": "v0.5",
-    "status": "ported",
+    "status": "not-applicable",
     "platforms": [
       "macos"
     ],
-    "rust": [
-      "rust/crates/aiden-bots/tests/parity/bot_inbound_attachment_inbox.rs"
-    ],
-    "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "82fa5e83c5d752b7d36f8cc2d75fb96c845f5a5c5737b53becbcc3a92d560024"
-    }
+    "naCategory": "removed-feature",
+    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
   },
   {
     "ts": "main/services/bot-inbox-projection.test.ts",
@@ -2966,6 +2965,14 @@
     "rust": [
       "rust/crates/aiden-bots/tests/parity/bot_system_prompt.rs"
     ],
+    "excludedCases": [
+      {
+        "title": "bot-bound generations cannot use cross-target Telegram delivery tools",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "Telegram direct delivery tools were removed per origin/main #1124 (B-31)."
+      }
+    ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "a73ba0b510c32586ba7b0a14b4114f81a5d8c326fe69267a3b4082e836f0f5c8"
@@ -3082,14 +3089,9 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
     "milestone": "v0.5",
-    "status": "ported",
-    "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "76081827b47307da72dca41e2360275fc32e2597add7564ae0cdb24349fa3c25"
-    },
-    "rust": [
-      "rust/crates/aiden-telegram/tests/parity/bot_reply_outbox.rs"
-    ]
+    "status": "not-applicable",
+    "naCategory": "removed-feature",
+    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
   },
   {
     "ts": "main/services/telegram/telegram-activity.test.ts",
@@ -3097,14 +3099,9 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "ported",
-    "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "bdf605a97fb5ff77c54a39fab6fdbb476e0993834a8f48be4264506010919ae7"
-    },
-    "rust": [
-      "rust/crates/aiden-telegram/tests/parity/telegram_activity.rs"
-    ]
+    "status": "not-applicable",
+    "naCategory": "removed-feature",
+    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
   },
   {
     "ts": "main/services/telegram/telegram-agent-tools.test.ts",
@@ -3112,14 +3109,9 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "ported",
-    "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "fb212cbf6aeba6468764914520b06813a5e7d2f770d8c6a769275913f1c06f2f"
-    },
-    "rust": [
-      "rust/crates/aiden-telegram/tests/parity/telegram_agent_tools.rs"
-    ]
+    "status": "not-applicable",
+    "naCategory": "removed-feature",
+    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
   },
   {
     "ts": "main/services/telegram/telegram-bot-api.test.ts",
@@ -3127,14 +3119,9 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "ported",
-    "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "b36917e8e5ca4f476aa9ac9677b40c1d1bd46bc91b3dd2443d276427b6df91d5"
-    },
-    "rust": [
-      "rust/crates/aiden-telegram/tests/parity/telegram_bot_api.rs"
-    ]
+    "status": "not-applicable",
+    "naCategory": "removed-feature",
+    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
   },
   {
     "ts": "main/services/telegram/telegram-bot-binding-authority.test.ts",
@@ -3142,14 +3129,9 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "ported",
-    "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "7bdda650be13686bde96a64a3af38f30974bfeed80f98fb14adc4a7e923072c9"
-    },
-    "rust": [
-      "rust/crates/aiden-telegram/tests/parity/telegram_bot_binding_authority.rs"
-    ]
+    "status": "not-applicable",
+    "naCategory": "removed-feature",
+    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
   },
   {
     "ts": "main/services/telegram/telegram-bot-binding-platform.test.ts",
@@ -3157,14 +3139,9 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "source-contract",
     "milestone": "v0.5",
-    "status": "ported",
-    "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "0f81803c5e6e9490e6b4c7f40acde1e47bd7ef02c2226cc7e906d1b3cbad4e87"
-    },
-    "rust": [
-      "rust/crates/aiden-telegram/tests/parity/telegram_bot_binding_platform.rs"
-    ]
+    "status": "not-applicable",
+    "naCategory": "removed-feature",
+    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
   },
   {
     "ts": "main/services/telegram/telegram-bot-binding-reconciliation.test.ts",
@@ -3172,14 +3149,9 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "ported",
-    "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "1fdcaf1dfa0ce1408e1dab4b1fdb0182b673d09b47e69f19d808cbef07a284af"
-    },
-    "rust": [
-      "rust/crates/aiden-telegram/tests/parity/telegram_bot_binding_reconciliation.rs"
-    ]
+    "status": "not-applicable",
+    "naCategory": "removed-feature",
+    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
   },
   {
     "ts": "main/services/telegram/telegram-bot-binding-store.test.ts",
@@ -3187,14 +3159,9 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
     "milestone": "v0.5",
-    "status": "ported",
-    "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "554b8c0b48e2b079148149a45794eb34d575283f44439ab05196e8a635f6c8d5"
-    },
-    "rust": [
-      "rust/crates/aiden-telegram/tests/parity/telegram_bot_binding_store.rs"
-    ]
+    "status": "not-applicable",
+    "naCategory": "removed-feature",
+    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
   },
   {
     "ts": "main/services/telegram/telegram-bot-binding-validation.test.ts",
@@ -3202,14 +3169,9 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "ported",
-    "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "4db762b7bd7bae2f964f099e9081aa7e4bff5b9afe811a4be77d074620d3f60a"
-    },
-    "rust": [
-      "rust/crates/aiden-telegram/tests/parity/telegram_bot_binding_validation.rs"
-    ]
+    "status": "not-applicable",
+    "naCategory": "removed-feature",
+    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
   },
   {
     "ts": "main/services/telegram/telegram-bot-chat-lifecycle.test.ts",
@@ -3217,14 +3179,9 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "ported",
-    "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "4c0c98ba466142379728927b99aaa12911542370581ea7eab03f6159a1e3efe1"
-    },
-    "rust": [
-      "rust/crates/aiden-telegram/tests/parity/telegram_bot_chat_lifecycle.rs"
-    ]
+    "status": "not-applicable",
+    "naCategory": "removed-feature",
+    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
   },
   {
     "ts": "main/services/telegram/telegram-controls.test.ts",
@@ -3232,14 +3189,9 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "ported",
-    "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "1fe8fa62191e34f9d8c95e0e8e18317199d3ef362ab2516078e6d201c101b6d2"
-    },
-    "rust": [
-      "rust/crates/aiden-telegram/tests/parity/telegram_controls.rs"
-    ]
+    "status": "not-applicable",
+    "naCategory": "removed-feature",
+    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
   },
   {
     "ts": "main/services/telegram/telegram-extension-registry.test.ts",
@@ -3247,14 +3199,9 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "ported",
-    "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "c6ae4a3471749be4fa0590d8251f40b7a9cfb3582d776e802aa7aaaeab8faf09"
-    },
-    "rust": [
-      "rust/crates/aiden-telegram/tests/parity/telegram_extension_registry.rs"
-    ]
+    "status": "not-applicable",
+    "naCategory": "removed-feature",
+    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
   },
   {
     "ts": "main/services/telegram/telegram-inbound.test.ts",
@@ -3262,14 +3209,9 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "ported",
-    "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "a94db3c679ea416ef14a11dcd4e715cfc94a513f8884ddeabfc7a1a7e1f05798"
-    },
-    "rust": [
-      "rust/crates/aiden-telegram/tests/parity/telegram_inbound.rs"
-    ]
+    "status": "not-applicable",
+    "naCategory": "removed-feature",
+    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
   },
   {
     "ts": "main/services/telegram/telegram-markdown.test.ts",
@@ -3277,14 +3219,9 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "ported",
-    "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "99247ab9c3776a4eb74c853dc2958140a066fecdef010e92ce7a2b1a4bb0e203"
-    },
-    "rust": [
-      "rust/crates/aiden-telegram/tests/parity/telegram_markdown.rs"
-    ]
+    "status": "not-applicable",
+    "naCategory": "removed-feature",
+    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
   },
   {
     "ts": "main/services/telegram/telegram-outbound.test.ts",
@@ -3292,14 +3229,9 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
     "milestone": "v0.5",
-    "status": "ported",
-    "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "49237f58d2f0218828a53bfc83de35b0529f2f50a10228c4abaddb3facdb9e5e"
-    },
-    "rust": [
-      "rust/crates/aiden-telegram/tests/parity/telegram_outbound.rs"
-    ]
+    "status": "not-applicable",
+    "naCategory": "removed-feature",
+    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
   },
   {
     "ts": "main/services/telegram/telegram-ownership.test.ts",
@@ -3307,14 +3239,9 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
     "milestone": "v0.5",
-    "status": "ported",
-    "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "de9da8896db4e4d59e5ebec9398a2106a2a4ec4ad7fc727c359b84acb017909b"
-    },
-    "rust": [
-      "rust/crates/aiden-telegram/tests/parity/telegram_ownership.rs"
-    ]
+    "status": "not-applicable",
+    "naCategory": "removed-feature",
+    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
   },
   {
     "ts": "main/services/telegram/telegram-profile-config.test.ts",
@@ -3322,14 +3249,9 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "ported",
-    "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "c7c1b8e4c129ee425b60a11f4e76639ddc2d8ebc0090c6e74e074c03a91aa37f"
-    },
-    "rust": [
-      "rust/crates/aiden-telegram/tests/parity/telegram_profile_config.rs"
-    ]
+    "status": "not-applicable",
+    "naCategory": "removed-feature",
+    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
   },
   {
     "ts": "main/services/telegram/telegram-profile-mutation-fence.test.ts",
@@ -3337,14 +3259,9 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "ported",
-    "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "cb965cb077cf63588b268b551c6b657f325346b09c89eb1c33085e4e822e86de"
-    },
-    "rust": [
-      "rust/crates/aiden-telegram/tests/parity/telegram_profile_mutation_fence.rs"
-    ]
+    "status": "not-applicable",
+    "naCategory": "removed-feature",
+    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
   },
   {
     "ts": "main/services/telegram/telegram-queue.test.ts",
@@ -3352,14 +3269,9 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "ported",
-    "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "e451669f24a4e6fe95793eb6c8a248fcc8a79bb8e7728cc29522d6c463516657"
-    },
-    "rust": [
-      "rust/crates/aiden-telegram/tests/parity/telegram_queue.rs"
-    ]
+    "status": "not-applicable",
+    "naCategory": "removed-feature",
+    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
   },
   {
     "ts": "main/services/telegram/telegram-service-core.test.ts",
@@ -3367,14 +3279,9 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
     "milestone": "v0.5",
-    "status": "ported",
-    "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "f371261fac85a27d8c685d1e43023b6efdbfc1afbde94e0818ae260aaca493e9"
-    },
-    "rust": [
-      "rust/crates/aiden-telegram/tests/parity/telegram_service_core.rs"
-    ]
+    "status": "not-applicable",
+    "naCategory": "removed-feature",
+    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
   },
   {
     "ts": "main/services/telegram/telegram-session.test.ts",
@@ -3382,14 +3289,9 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "source-contract",
     "milestone": "v0.5",
-    "status": "ported",
-    "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "f90f4478b15a10328e5477c40684cec2ec569442619f9023f4474e262fdbaf0b"
-    },
-    "rust": [
-      "rust/crates/aiden-telegram/tests/parity/telegram_session.rs"
-    ]
+    "status": "not-applicable",
+    "naCategory": "removed-feature",
+    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
   },
   {
     "ts": "main/services/telegram/telegram-thread-store.test.ts",
@@ -3397,14 +3299,9 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "integration",
     "milestone": "v0.5",
-    "status": "ported",
-    "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "12357b251027f723d1b6a4b70ef27ac1d9bdcf2e0a10faa2785dc3d441ea21f8"
-    },
-    "rust": [
-      "rust/crates/aiden-telegram/tests/parity/telegram_thread_store.rs"
-    ]
+    "status": "not-applicable",
+    "naCategory": "removed-feature",
+    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
   },
   {
     "ts": "main/services/telegram/telegram-turn.test.ts",
@@ -3412,14 +3309,9 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "ported",
-    "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "bd900f187234d3f61748d01164cf12987bb6c73ee4d52b139d3e49c426f42231"
-    },
-    "rust": [
-      "rust/crates/aiden-telegram/tests/parity/telegram_turn.rs"
-    ]
+    "status": "not-applicable",
+    "naCategory": "removed-feature",
+    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
   },
   {
     "ts": "main/services/telegram/telegram-workspace-core.test.ts",
@@ -3427,14 +3319,9 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "ported",
-    "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "14d738cd47f31392e73fd3b10effa9b99e379367b3deb87fddf5a509b9beb158"
-    },
-    "rust": [
-      "rust/crates/aiden-telegram/tests/parity/telegram_workspace_core.rs"
-    ]
+    "status": "not-applicable",
+    "naCategory": "removed-feature",
+    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
   },
   {
     "ts": "renderer/components/bot-avatar.test.tsx",
@@ -3622,14 +3509,9 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "ported",
-    "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "08323dcd44ba28f30205e9834d2613cf752c356c265d97e063d025ec0007c070"
-    },
-    "rust": [
-      "rust/crates/aiden-telegram/tests/parity/telegram_workspace_options.rs"
-    ]
+    "status": "not-applicable",
+    "naCategory": "removed-feature",
+    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
   },
   {
     "ts": "renderer/main/bots-view.test.tsx",
@@ -4462,17 +4344,12 @@
     "spec": "docs/plans/rust-rune-port/tests.md",
     "kind": "policy",
     "milestone": "v0.5",
-    "status": "ported",
+    "status": "not-applicable",
     "platforms": [
       "macos"
     ],
-    "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "ea25ebd73bb26c88f67a3d02efa4f1e4f7c79f441fcff016bdca72cc6105a705"
-    },
-    "rust": [
-      "rust/crates/aiden-bot-runtime/tests/parity/bot_inbox_writer.rs"
-    ]
+    "naCategory": "removed-feature",
+    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
   },
   {
     "ts": "tests/e2e/bot-access-requests.spec.ts",

@@ -159,7 +159,6 @@ fn open_disclosure<H: SettingsHost>(host: &mut H, key: &str) {
     match key {
         crate::limits::BUDGETS_KEY => ui.limits.budgets_open = Some(true),
         "subagent-models-advanced" => ui.subagents.advanced_open = true,
-        "telegram-advanced-toggle" => ui.telegram.advanced_open = true,
         "remote-computer-disclosure" => ui.remote.computer_disclosure_open = true,
         "remote-connection-disclosure" => ui.remote.connection_disclosure_open = true,
         "remote-workspace-disclosure" => ui.remote.workspace_disclosure_open = true,

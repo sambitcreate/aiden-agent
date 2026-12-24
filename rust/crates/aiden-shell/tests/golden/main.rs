@@ -6,10 +6,11 @@
 //! reads from. [`assert_story`] compares the accessibility tree with the React `tree.json`, the
 //! manifest rects and the pixels against `reference.png`.
 //!
-//! Every scene also checks the chrome rules: no Profile button and no window controls (D10,
-//! D23), and the chat title menu offers Rename…, Duplicate chat (v0.2) and Copy title. The host
-//! has the desktop's v0.3 sidebar (Scheduled, `NavCapabilities::V0_3`), as the React references
-//! captured with `--milestone v0.3` do.
+//! Every scene also checks the chrome rules: no window controls (D23), and the chat title menu
+//! offers Rename…, Duplicate chat (v0.2) and Copy title. The host has the desktop's sidebar with
+//! Scheduled and Profile, as the React references captured with `--milestone v1.0` do (the stub's
+//! capabilities leave Bots and Images off). The Device connections popover is aiden-feature-peers'
+//! and stays out of this shard on both sides (`lib/v01-hidden.mjs`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly on missing elements")]
 
@@ -75,7 +76,7 @@ fn fixture_host(story: &str, size: (f32, f32), dark: bool, active: Option<&str>)
     let mut s = FakeShell::new(host(), size);
     s.ui = ShellUi::new(host(), size, size.0 < 700.0, 272.0);
     s.ui.dark = dark;
-    s.data.caps = aiden_shell::host::NavCapabilities::V0_3;
+    s.data.caps = aiden_shell::host::NavCapabilities { profile: true, ..aiden_shell::host::NavCapabilities::V0_3 };
     s.duplicate = true;
     s.data.now = number(&fixture, "now");
     s.data.workspaces = list(&channels["workspaces:list"])
@@ -146,16 +147,13 @@ fn fixture_host(story: &str, size: (f32, f32), dark: bool, active: Option<&str>)
     s
 }
 
-/// The v0.1 chrome rules every render keeps.
+/// The chrome rules every render keeps.
 fn chrome_rules(h: &mut Harness<FakeShell>) {
     let keys: Vec<String> = h.elements().into_iter().filter_map(|e| e.key).collect();
-    for banned in [PROFILE_KEY, WINDOW_CONTROLS_KEY] {
-        assert!(
-            !keys.iter().any(|k| k == banned || k.ends_with(&format!("/{banned}"))),
-            "{banned} must not render in v0.1"
-        );
-    }
-    assert!(h.by_role("button", "Profile").is_none(), "no Profile button (D10)");
+    assert!(
+        !keys.iter().any(|k| k == WINDOW_CONTROLS_KEY || k.ends_with(&format!("/{WINDOW_CONTROLS_KEY}"))),
+        "{WINDOW_CONTROLS_KEY} must not render in the shell (D23)"
+    );
     for name in ["Minimize", "Maximize", "Close window"] {
         assert!(h.by_role("button", name).is_none(), "no {name} control (D23)");
     }
@@ -204,7 +202,8 @@ fn toggle_sidebar(h: &mut Harness<FakeShell>) {
 fn empty_first_launch() {
     golden_story("shell-empty", None, |h| {
         open_sheet(h);
-        assert!(h.by_key(SETTINGS_KEY).is_some(), "the footer holds Settings alone");
+        assert!(h.by_key(PROFILE_KEY).is_some(), "the footer holds Profile");
+        assert!(h.by_key(SETTINGS_KEY).is_some(), "the footer holds Settings");
         assert!(h.by_role("button", "New Agent").is_some());
     });
 }

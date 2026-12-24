@@ -116,6 +116,7 @@ use aiden_remote_host::host_runs::{
     AskOutcome, HostRunControls, HostRunOptions, HostRunOrigin, HostRunPromptResolution,
     HostRunRegistry as RemoteRunRegistry, HostRunService, HostRunServiceOptions, InputAdmission,
 };
+use aiden_remote_host::inbox_hints::InboxHints;
 use aiden_remote_host::lan_hostname::{LanPlatform, lan_hostnames};
 use aiden_remote_host::memory_settings::MemorySettingsPort;
 use aiden_remote_host::operations::{IdempotencyLedger, LedgerOptions};
@@ -135,6 +136,7 @@ use aiden_remote_host::workspaces::{
 use aiden_remote_host::{HostError, HostResult};
 use aiden_remote_proto::Capability;
 use aiden_remote_proto::dto::{ApprovalDecision, ApprovalScope};
+use aiden_remote_proto::seamless_sync::InboxHintDomain;
 use aiden_remote_server::access::{
     AccessStatus, BonjourFailure, BonjourInput, BonjourPublisher, RemoteAccessOptions, RemoteAccessService, RemoteApi,
     ServedIdentity, SystemBonjour, TailscalePort, memoize_workspace_api,
@@ -190,18 +192,6 @@ use aiden_subagents::contracts::{SubagentTaskResult, SubagentTaskStatus};
 use aiden_subagents::escalation_v2::SubagentEscalationBlockingKind;
 use aiden_subagents::supervisor::BOT_SUBAGENT_LIMIT_REACHED_RESULT;
 use aiden_subagents::wire::{SubagentContextModeV2, SubagentRole, SubagentRunSnapshotV2};
-use aiden_telegram::bot_api::{HttpTelegramTransport, TelegramBotApi, TokenResolver};
-use aiden_telegram::config::TelegramConfigSnapshot;
-use aiden_telegram::controls::TelegramWorkspaceChoice;
-use aiden_telegram::ownership::{OwnershipAcquireResult, TelegramOwnershipLease, TelegramOwnershipOptions};
-use aiden_telegram::queue::TelegramAttachment;
-use aiden_telegram::service_core::{TelegramServiceConfig, TelegramServiceCore, TelegramServiceHost};
-use aiden_telegram::telegram_turn::{
-    ChatTurnLease, CreateTelegramChatInput, ResolvedTelegramProvider, TelegramBackgroundOwner, TelegramChatRecord,
-    TelegramChatStore, TelegramLlmClient, TelegramLlmStartOptions, TelegramLlmStartParams, TelegramOwnerEvent,
-    TelegramStoredProviderRef, TelegramTurnDeps, TelegramWorkspaceResolution,
-};
-use aiden_telegram::types::{TelegramAppSettings, TelegramSettingsPatch};
 use aiden_tools::coding::{CodingToolsOptions, build_pinned_coding_tools};
 use aiden_tools::seam::{ToolCall as SpecToolCall, ToolContent as SpecToolContent, ToolSpec};
 use aiden_tools::web::serve_web_search_tool;
@@ -223,7 +213,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::daemon_turns::{
     BackgroundSubagentsPort, CliModelRuntime, CliModelStreamFn, DaemonApprovalDecision, DaemonBotRuntime, DaemonChats,
-    DaemonTurnLease, DaemonTurnOwnerClient, DaemonTurnStartParams, ResolvedCliRuntime, ScheduledInferenceOptions,
+    DaemonTurnOwnerClient, DaemonTurnStartParams, ResolvedCliRuntime, ScheduledInferenceOptions,
     ScheduledInferenceTask, delete_cli_bot_subagent_history, record_usages, run_scheduled_inference_with_options,
     shared_cli_mcp_manager, usage_summary_for_range,
 };
@@ -246,7 +236,6 @@ use crate::serve_lifetime::{
     start_daemon, stop_daemon,
 };
 use crate::serve_parity::bots_and_subagents::{CliBotAvatars, CliBotSpending};
-use crate::serve_parity::credentials::InsightCredentials;
 use crate::serve_parity::daemon_hooks_remote::daemon_approval_summary;
 use crate::serve_parity::mcp_and_oauth::{CliMcpPool, McpAgentToolHandle};
 
@@ -1142,7 +1131,7 @@ pub async fn show_startup_pairing(
 }
 
 /// Usage string for `aiden schedule` (`SCHEDULE_USAGE` in `schedules.ts`).
-pub const SCHEDULE_USAGE: &str = "Usage: schedule list|status | save <json-file> | preview <cron> [timezone] | runs|notifications [since-ms]|run|pause|resume|remove <id>";
+pub const SCHEDULE_USAGE: &str = "Usage: schedule list|status | save <json-file> | validate <json-file> | preview <cron> [timezone] | runs|notifications [since-ms]|test|run|pause|resume|remove <id>";
 
 /// Usage string for `aiden apps` (`CLI_APPS_USAGE` in `apps.ts`).
 pub const CLI_APPS_USAGE: &str =
@@ -1156,11 +1145,6 @@ pub const CLI_BOT_OWNER_AUDIENCE_ID: &str = "cli:local";
 
 /// Maximum characters printed for stdout/stderr of `aiden hooks test` (`TEST_OUTPUT_CHARS`).
 const HOOK_TEST_OUTPUT_CHARS: usize = 4_000;
-
-/// Retired model-scoring files removed by [`clean_up_retired_insights`].
-const RETIRED_INSIGHT_FILES: &[&str] = &["aa-insights.json", "openrouter-insights.json"];
-/// Retired model-scoring credential keys removed by [`clean_up_retired_insights`].
-const RETIRED_INSIGHT_CREDENTIAL_IDS: &[&str] = &["aa", "openrouter"];
 
 fn aiden_json_to_serde(value: &aiden_json::Value) -> Value {
     let text = aiden_json::to_string(value);
@@ -1222,17 +1206,16 @@ fn with_exclusive_file_lock<T>(path: &Path, work: impl FnOnce() -> Result<T, Str
     work()
 }
 
-/// Delete-only cleanup of what the retired `aiden insights` command stored: `aa-insights.json`,
-/// `openrouter-insights.json`, and the `aa` / `openrouter` keys in `credentials/insights.json`
-/// (`cleanUpRetiredInsights` in `packages/cli/src/credentials.ts`). Never fails or makes network calls.
+/// Delete-only cleanup of what retired features stored: the `aiden insights` caches and keys
+/// (`aa`, `openrouter`) and the retired Telegram bridge's token and state files (`telegram`,
+/// `telegram.json`, `telegram-runtime.json`, `telegram-owners`, and their lease locks)
+/// (`cleanUpRetiredData` in `packages/cli/src/credentials.ts`). Never fails or makes network calls.
 pub async fn clean_up_retired_insights(agent_dir: &Path) {
-    for file_name in RETIRED_INSIGHT_FILES {
-        let target = agent_dir.join(file_name);
-        if let Err(err) = fs::remove_file(&target)
-            && err.kind() != std::io::ErrorKind::NotFound
-        {
-            // Quiet by design: retried on next start.
-        }
+    use aiden_providers::retired_model_scoring::{
+        RETIRED_SERVER_MODEL_SCORING, RETIRED_SERVER_TELEGRAM, remove_path_forcefully,
+    };
+    for file_name in RETIRED_SERVER_MODEL_SCORING.files.iter().chain(RETIRED_SERVER_TELEGRAM.files.iter()) {
+        let _ignored = remove_path_forcefully(&agent_dir.join(file_name));
     }
     let insights_creds = agent_dir.join("credentials").join("insights.json");
     if !insights_creds.exists() {
@@ -1242,17 +1225,21 @@ pub async fn clean_up_retired_insights(agent_dir: &Path) {
         let Ok(Some(mut doc)) = read_json::<Value>(&insights_creds) else {
             return Ok(());
         };
+        let retired_ids =
+            RETIRED_SERVER_MODEL_SCORING.credential_ids.iter().chain(RETIRED_SERVER_TELEGRAM.credential_ids.iter());
         let mut changed = false;
         if let Some(obj) = doc.as_object_mut() {
-            for key in RETIRED_INSIGHT_CREDENTIAL_IDS {
+            for key in retired_ids.clone() {
                 if obj.remove(*key).is_some() {
                     changed = true;
                 }
             }
-            if let Some(nested) = obj.get_mut("credentials").and_then(Value::as_object_mut) {
-                for key in RETIRED_INSIGHT_CREDENTIAL_IDS {
-                    if nested.remove(*key).is_some() {
-                        changed = true;
+            for nested_key in ["credentials", "entries"] {
+                if let Some(nested) = obj.get_mut(nested_key).and_then(Value::as_object_mut) {
+                    for key in retired_ids.clone() {
+                        if nested.remove(*key).is_some() {
+                            changed = true;
+                        }
                     }
                 }
             }
@@ -1557,19 +1544,6 @@ impl CliWorkspaceRuntime {
 
     fn get_record(&self, id: &str) -> Result<Option<CliWorkspaceRecord>, String> {
         Ok(self.list_records()?.into_iter().find(|w| w.id == id))
-    }
-
-    fn effective_access_for_record(&self, record: &CliWorkspaceRecord) -> &'static str {
-        match validate_access_tier(&record.access) {
-            Ok("none") | Err(_) => "none",
-            Ok(tier) => {
-                if canonical_folder_matches(&record.folder_path) {
-                    tier
-                } else {
-                    "none"
-                }
-            }
-        }
     }
 
     fn create_from_folder_sync(
@@ -2087,6 +2061,40 @@ impl ScheduleExecutionPort for CliScheduleExecution {
 
             let mut output = String::new();
             let mut cancelled_run = false;
+            let mut precheck_event_text: Option<String> = None;
+            let mut pending_precheck: Option<crate::schedule_cli::CliPendingPrecheckCommit> = None;
+            if task.mode == ScheduledTaskMode::Llm && task.precheck.is_some() && task.trigger.is_none() {
+                let by_hand = matches!(trigger, ScheduledRunTrigger::Manual { .. });
+                let eff_run_id = run_id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                let shared_mcp_for_pre =
+                    task.mcp_server_ids.as_ref().is_some_and(|ids| !ids.is_empty()).then(|| self.shared_mcp_manager());
+                match crate::schedule_cli::run_cli_cron_precheck(crate::schedule_cli::CliPrecheckRequest {
+                    agent_dir: &self.agent_dir,
+                    store: &self.store,
+                    task: &task,
+                    by_hand,
+                    run_id: &eff_run_id,
+                    started_at,
+                    env: &self.env,
+                    shared_mcp: shared_mcp_for_pre,
+                })
+                .await
+                {
+                    Ok(crate::schedule_cli::CliPrecheckStep::Proceed) => {}
+                    Ok(crate::schedule_cli::CliPrecheckStep::Recorded(recorded)) => {
+                        self.active.lock().unwrap_or_else(PoisonError::into_inner).remove(&task.id);
+                        return Ok(recorded);
+                    }
+                    Ok(crate::schedule_cli::CliPrecheckStep::Wake { event_text, commit }) => {
+                        precheck_event_text = Some(event_text);
+                        pending_precheck = Some(commit);
+                    }
+                    Err(err) => {
+                        self.active.lock().unwrap_or_else(PoisonError::into_inner).remove(&task.id);
+                        return Err(err);
+                    }
+                }
+            }
             let exec_result: Result<(), String> = async {
                 let mcp_only_llm = task.mode == ScheduledTaskMode::Llm
                     && task.workspace_id.as_deref().is_none_or(str::is_empty)
@@ -2158,6 +2166,16 @@ impl ScheduleExecutionPort for CliScheduleExecution {
                         Ok(())
                     }
                     ScheduledTaskMode::Llm => {
+                        let mut effective_prompt = task.prompt.clone().unwrap_or_default();
+                        if let Some(ev) = precheck_event_text.take() {
+                            effective_prompt = if effective_prompt.is_empty() { ev } else { format!("{effective_prompt}\n\n{ev}") };
+                        }
+                        if let ScheduledRunTrigger::Event { ref payload, .. } = trigger
+                            && !payload.is_empty()
+                        {
+                            let fenced = aiden_schedule::precheck::fence_precheck_wake_data(payload);
+                            effective_prompt = if effective_prompt.is_empty() { fenced } else { format!("{effective_prompt}\n\n{fenced}") };
+                        }
                         let provider_id = task.provider_id.as_deref().unwrap_or("").trim();
                         let model = task.model.as_deref().unwrap_or("").trim();
                         if provider_id.is_empty() || model.is_empty() {
@@ -2187,7 +2205,7 @@ impl ScheduleExecutionPort for CliScheduleExecution {
                         };
                         let inference_task = ScheduledInferenceTask {
                             id: task.id.clone(),
-                            prompt: task.prompt.clone().unwrap_or_default(),
+                            prompt: effective_prompt,
                             provider_id: provider_id.to_owned(),
                             model: model.to_owned(),
                             permission: Some(permission.to_owned()),
@@ -2210,6 +2228,9 @@ impl ScheduleExecutionPort for CliScheduleExecution {
                         .await;
                         bridge.abort();
                         output = res?;
+                        if let Some(commit) = pending_precheck {
+                            commit.commit(SystemClock::new().now_ms()).await;
+                        }
                         Ok(())
                     }
                 }
@@ -2294,6 +2315,7 @@ pub struct CliScheduler {
     execution: Arc<CliScheduleExecution>,
     /// Core scheduling service.
     pub service: Arc<ScheduleServiceCore>,
+    rearm: Arc<tokio::sync::Notify>,
     ticker_cancel: CancellationToken,
     ticker_handle: Mutex<Option<tokio::task::JoinHandle<()>>>,
     env: EnvSnapshot,
@@ -2306,6 +2328,7 @@ impl CliScheduler {
     }
 
     fn new(agent_dir: PathBuf, stderr: OutputSink, env: EnvSnapshot) -> Arc<Self> {
+        protect_cli_hook_store(&agent_dir);
         let store = Arc::new(ScheduleStore::open(&agent_dir));
         let execution = Arc::new(CliScheduleExecution::new(agent_dir.clone(), Arc::clone(&store), env.clone()));
         let events = Arc::new(CliScheduleEvents { stderr });
@@ -2325,11 +2348,15 @@ impl CliScheduler {
             let expected = scheduled_task_script_name(task);
             assert_scheduled_script_binding(task.script_binding.as_ref(), Some(folder.as_deref()), expected)
         })));
+        let rearm = Arc::new(tokio::sync::Notify::new());
+        let wake_rearm = Arc::clone(&rearm);
+        service.set_wake_notifier(Some(Arc::new(move || wake_rearm.notify_one())));
         Arc::new(Self {
             agent_dir,
             store,
             execution,
             service,
+            rearm,
             ticker_cancel: CancellationToken::new(),
             ticker_handle: Mutex::new(None),
             env,
@@ -2375,22 +2402,18 @@ impl CliScheduler {
             .unwrap_or(true);
         self.service.start_with_settings(async move { Ok(enabled) }).await?;
         let now = SystemClock::new().now_ms();
-        let _ = self.service.fire_due_jobs(now);
+        let _ = self.service.process_due(false).await;
         let _ = self.service.pump_catch_up(now);
-        let cancel = self.ticker_cancel.clone();
-        let svc = Arc::clone(&self.service);
-        let handle = tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    () = cancel.cancelled() => break,
-                    () = sleep(Duration::from_secs(1)) => {
-                        let now = SystemClock::new().now_ms();
-                        let _ = svc.fire_due_jobs(now);
-                        let _ = svc.pump_catch_up(now);
-                    }
-                }
-            }
-        });
+        let handle = tokio::spawn(crate::schedule_cli::drive_cli_wall_clock(
+            crate::schedule_cli::CliWallClockContext {
+                service: Arc::clone(&self.service),
+                store: Arc::clone(&self.store),
+                agent_dir: self.agent_dir.clone(),
+                env: self.env.clone(),
+                rearm: Arc::clone(&self.rearm),
+                cancel: self.ticker_cancel.clone(),
+            },
+        ));
         *self.ticker_handle.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle);
         Ok(())
     }
@@ -2408,12 +2431,7 @@ impl CliScheduler {
     }
 
     async fn save_input(&self, mut input: ScheduledTaskInput, bind_from_disk: bool) -> Result<ScheduledTask, String> {
-        if input.trigger.is_some() {
-            return Err(
-                "Tasks that run when something changes, from a link or from a connected app run in the desktop app only."
-                    .to_owned(),
-            );
-        }
+        crate::schedule_cli::prepare_cli_save_input(&mut input)?;
         if input.bot_id.is_some() {
             return self.service.save(input, ServiceMutationOptions::default()).await;
         }
@@ -2586,36 +2604,41 @@ impl CliScheduler {
                 let mut input: ScheduledTaskInput =
                     require_json_file(value, "Provide a JSON file containing ScheduledTaskInput.")?;
                 input.script_binding = None;
+                input.codemode_binding = None;
+                input.precheck_binding = None;
                 let saved = self.save_input(input, true).await?;
                 serde_json::to_value(saved).map_err(|e| e.to_string())
             }
+            "validate" => Ok(crate::schedule_cli::validate_cli_task_file(
+                value.filter(|s| !s.is_empty()).ok_or("Provide a JSON file containing ScheduledTaskInput.")?,
+            )),
+            "test" => {
+                crate::schedule_cli::test_cli_task_codemode(
+                    &self.store,
+                    &self.agent_dir,
+                    value.filter(|s| !s.is_empty()).ok_or("Provide a task id.")?,
+                )
+                .await
+            }
             "remove" => {
-                let Some(id) = value.filter(|s| !s.is_empty()) else {
-                    return Err(SCHEDULE_USAGE.to_owned());
-                };
+                let id = value.filter(|s| !s.is_empty()).ok_or_else(|| SCHEDULE_USAGE.to_owned())?;
                 self.service.remove(id, ServiceMutationOptions::default()).await?;
                 Ok(json!({ "removed": id }))
             }
             "pause" => {
-                let Some(id) = value.filter(|s| !s.is_empty()) else {
-                    return Err(SCHEDULE_USAGE.to_owned());
-                };
-                let paused = self.service.pause(id, ServiceMutationOptions::default()).await?;
-                serde_json::to_value(paused).map_err(|e| e.to_string())
+                let id = value.filter(|s| !s.is_empty()).ok_or_else(|| SCHEDULE_USAGE.to_owned())?;
+                serde_json::to_value(self.service.pause(id, ServiceMutationOptions::default()).await?)
+                    .map_err(|e| e.to_string())
             }
             "resume" => {
-                let Some(id) = value.filter(|s| !s.is_empty()) else {
-                    return Err(SCHEDULE_USAGE.to_owned());
-                };
-                let resumed = self.service.resume(id, ServiceMutationOptions::default()).await?;
-                serde_json::to_value(resumed).map_err(|e| e.to_string())
+                let id = value.filter(|s| !s.is_empty()).ok_or_else(|| SCHEDULE_USAGE.to_owned())?;
+                serde_json::to_value(self.service.resume(id, ServiceMutationOptions::default()).await?)
+                    .map_err(|e| e.to_string())
             }
             "run" => {
-                let Some(id) = value.filter(|s| !s.is_empty()) else {
-                    return Err(SCHEDULE_USAGE.to_owned());
-                };
-                let run = self.service.run_now(id, ServiceMutationOptions::default()).await?;
-                serde_json::to_value(run).map_err(|e| e.to_string())
+                let id = value.filter(|s| !s.is_empty()).ok_or_else(|| SCHEDULE_USAGE.to_owned())?;
+                serde_json::to_value(self.service.run_now(id, ServiceMutationOptions::default()).await?)
+                    .map_err(|e| e.to_string())
             }
             _ => Err(SCHEDULE_USAGE.to_owned()),
         }
@@ -2638,604 +2661,6 @@ pub async fn schedule_admin_command(agent_dir: &Path, args: &[String], env: &Env
     scheduler.stop_and_settle().await;
     lease.release();
     res
-}
-
-// =================================================================================================
-// Real CLI Telegram bridge (`packages/cli/src/telegram.ts`)
-// =================================================================================================
-
-struct CliTelegramConfig {
-    agent_dir: PathBuf,
-    settings_path: PathBuf,
-    runtime_path: PathBuf,
-    token_env: Option<String>,
-}
-
-impl CliTelegramConfig {
-    fn read_settings(&self) -> Result<TelegramAppSettings, String> {
-        Ok(read_json::<TelegramAppSettings>(&self.settings_path)?.unwrap_or_default())
-    }
-
-    async fn resolve_token(&self) -> Option<String> {
-        if let Some(tok) = self.token_env.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            return Some(tok.to_owned());
-        }
-        InsightCredentials::new(&self.agent_dir).read("telegram").await.ok().flatten()
-    }
-
-    fn read_offset(&self) -> Result<Option<i64>, String> {
-        Ok(read_json::<Value>(&self.runtime_path)?.and_then(|v| v.get("lastUpdateId").and_then(Value::as_i64)))
-    }
-}
-
-impl TelegramServiceConfig for CliTelegramConfig {
-    fn snapshot<'life0, 'async_trait>(
-        &'life0 self,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<TelegramConfigSnapshot, String>> + Send + 'async_trait>,
-    >
-    where
-        'life0: 'async_trait,
-        Self: 'async_trait,
-    {
-        Box::pin(async move {
-            let settings = self.read_settings()?;
-            let has_token = self.resolve_token().await.is_some();
-            let allowed_user_id = settings.telegram_allowed_user_id;
-            let enabled = settings.telegram_enabled == Some(true) && allowed_user_id.is_some_and(|id| id > 0);
-            Ok(TelegramConfigSnapshot { enabled, has_token, allowed_user_id, last_update_id: self.read_offset()? })
-        })
-    }
-
-    fn get_offset<'life0, 'async_trait>(
-        &'life0 self,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Option<i64>, String>> + Send + 'async_trait>>
-    where
-        'life0: 'async_trait,
-        Self: 'async_trait,
-    {
-        Box::pin(async move { self.read_offset() })
-    }
-
-    fn persist_offset<'life0, 'async_trait>(
-        &'life0 self,
-        update_id: i64,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'async_trait>>
-    where
-        'life0: 'async_trait,
-        Self: 'async_trait,
-    {
-        Box::pin(async move {
-            let current = self.read_offset()?.unwrap_or(-1);
-            let next = current.max(update_id);
-            atomic_json(&self.runtime_path, &json!({ "lastUpdateId": next }))
-        })
-    }
-
-    fn clear_offset<'life0, 'async_trait>(
-        &'life0 self,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'async_trait>>
-    where
-        'life0: 'async_trait,
-        Self: 'async_trait,
-    {
-        Box::pin(async move { atomic_json(&self.runtime_path, &json!({})) })
-    }
-
-    fn get_settings<'life0, 'async_trait>(
-        &'life0 self,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<TelegramAppSettings, String>> + Send + 'async_trait>>
-    where
-        'life0: 'async_trait,
-        Self: 'async_trait,
-    {
-        Box::pin(async move { self.read_settings() })
-    }
-
-    fn set_settings<'life0, 'async_trait>(
-        &'life0 self,
-        patch: TelegramSettingsPatch,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<TelegramAppSettings, String>> + Send + 'async_trait>>
-    where
-        'life0: 'async_trait,
-        Self: 'async_trait,
-    {
-        Box::pin(async move {
-            let mut current = self.read_settings()?;
-            if let Some(enabled) = patch.telegram_enabled {
-                current.telegram_enabled = Some(enabled);
-            }
-            if let aiden_telegram::types::PatchField::Set(user_id) = patch.telegram_allowed_user_id {
-                current.telegram_allowed_user_id = user_id;
-            }
-            if let aiden_telegram::types::PatchField::Set(ws_id) = patch.telegram_workspace_id {
-                current.telegram_workspace_id = ws_id;
-            }
-            if let aiden_telegram::types::PatchField::Set(provider_id) = patch.telegram_provider_id {
-                current.telegram_provider_id = provider_id;
-            }
-            if let aiden_telegram::types::PatchField::Set(model) = patch.telegram_model {
-                current.telegram_model = model;
-            }
-            if let aiden_telegram::types::PatchField::Set(level) = patch.telegram_thinking_level {
-                current.telegram_thinking_level = level;
-            }
-            atomic_json(&self.settings_path, &current)?;
-            Ok(current)
-        })
-    }
-}
-
-struct DaemonTelegramTurnLease(DaemonTurnLease);
-
-impl ChatTurnLease for DaemonTelegramTurnLease {
-    fn release(&self) {
-        self.0.release();
-    }
-
-    fn settle_async_work(&self) {
-        self.0.settle_async_work();
-    }
-}
-
-struct CliTelegramLlm {
-    chats: Arc<DaemonChats>,
-}
-
-impl TelegramLlmClient for CliTelegramLlm {
-    fn begin_chat_turn(
-        &self,
-        chat_id: &str,
-        turn_id: &str,
-        owner_id: &str,
-    ) -> Option<Box<dyn aiden_telegram::telegram_turn::ChatTurnLease>> {
-        self.chats
-            .begin_chat_turn(chat_id, turn_id, owner_id)
-            .map(|lease| Box::new(DaemonTelegramTurnLease(lease)) as Box<dyn ChatTurnLease>)
-    }
-
-    fn start<'life0, 'life1, 'async_trait>(
-        &'life0 self,
-        stream_id: &'life1 str,
-        params: TelegramLlmStartParams,
-        owner: TelegramBackgroundOwner,
-        options: TelegramLlmStartOptions,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>> + Send + 'async_trait>>
-    where
-        'life0: 'async_trait,
-        'life1: 'async_trait,
-        Self: 'async_trait,
-    {
-        let stream_id = stream_id.to_owned();
-        Box::pin(async move {
-            let tg_owner = Arc::new(owner);
-            let stream_for_sink = stream_id.clone();
-            let tg_for_sink = Arc::clone(&tg_owner);
-            let daemon_owner = DaemonTurnOwnerClient::with_kind(tg_owner.document_id(), "telegram").with_event_sink(
-                Arc::new(move |channel: &str, payload: &aiden_json::Value| {
-                    let event = match channel {
-                        "chat:delta" => {
-                            let delta = payload
-                                .get("delta")
-                                .or_else(|| payload.get("text"))
-                                .and_then(aiden_json::Value::as_str)
-                                .unwrap_or("")
-                                .to_owned();
-                            TelegramOwnerEvent::Delta(delta)
-                        }
-                        "chat:done" => {
-                            let content =
-                                payload.get("content").and_then(aiden_json::Value::as_str).unwrap_or("").to_owned();
-                            TelegramOwnerEvent::Done { stream_id: stream_for_sink.clone(), content }
-                        }
-                        "chat:error" => {
-                            let message = payload
-                                .get("message")
-                                .and_then(aiden_json::Value::as_str)
-                                .unwrap_or("Telegram turn failed.")
-                                .to_owned();
-                            let content =
-                                payload.get("content").and_then(aiden_json::Value::as_str).unwrap_or("").to_owned();
-                            TelegramOwnerEvent::Error {
-                                stream_id: stream_for_sink.clone(),
-                                message,
-                                content: Some(content),
-                            }
-                        }
-                        other => TelegramOwnerEvent::Other {
-                            channel: other.to_owned(),
-                            payload: aiden_json_to_serde(payload),
-                        },
-                    };
-                    drop(tg_for_sink.send(event));
-                }),
-            );
-            let usage_source =
-                if options.usage_source.trim().is_empty() { "telegram".to_owned() } else { options.usage_source };
-            let start_params = DaemonTurnStartParams {
-                chat_id: params.chat_id,
-                workspace_id: params.workspace_id.unwrap_or_default(),
-                provider_id: params.provider_id,
-                model: params.model,
-                text: params.user_content,
-                usage_source,
-                bot_audience_id: None,
-            };
-            self.chats.start(&stream_id, start_params, daemon_owner).await
-        })
-    }
-
-    fn is_chat_busy(&self, chat_id: &str) -> bool {
-        self.chats.is_chat_busy(chat_id)
-    }
-
-    fn wait_for_chat_idle<'life0, 'life1, 'async_trait>(
-        &'life0 self,
-        chat_id: &'life1 str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'async_trait>>
-    where
-        'life0: 'async_trait,
-        'life1: 'async_trait,
-        Self: 'async_trait,
-    {
-        Box::pin(async move { self.chats.wait_for_chat_idle(chat_id).await })
-    }
-
-    fn cancel_chat<'life0, 'life1, 'async_trait>(
-        &'life0 self,
-        chat_id: &'life1 str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'async_trait>>
-    where
-        'life0: 'async_trait,
-        'life1: 'async_trait,
-        Self: 'async_trait,
-    {
-        Box::pin(async move { self.chats.cancel_chat(chat_id, "user_stop").await })
-    }
-}
-
-struct CliTelegramChatStore {
-    chat_store: Arc<ChatStore>,
-}
-
-impl CliTelegramChatStore {
-    fn project(obj: &aiden_json::Object) -> TelegramChatRecord {
-        TelegramChatRecord {
-            id: obj.get("id").and_then(aiden_json::Value::as_str).unwrap_or_default().to_owned(),
-            workspace_id: obj.get("workspaceId").and_then(aiden_json::Value::as_str).map(str::to_owned),
-            bot_id: obj.get("botId").and_then(aiden_json::Value::as_str).map(str::to_owned),
-            provider_id: obj.get("providerId").and_then(aiden_json::Value::as_str).map(str::to_owned),
-            model: obj.get("model").and_then(aiden_json::Value::as_str).map(str::to_owned),
-            title: obj.get("title").and_then(aiden_json::Value::as_str).unwrap_or("New Chat").to_owned(),
-            updated_at: obj.get("updatedAt").and_then(aiden_json::Value::as_i64).unwrap_or(0),
-        }
-    }
-}
-
-impl TelegramChatStore for CliTelegramChatStore {
-    fn create<'life0, 'async_trait>(
-        &'life0 self,
-        input: CreateTelegramChatInput,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<TelegramChatRecord, String>> + Send + 'async_trait>>
-    where
-        'life0: 'async_trait,
-        Self: 'async_trait,
-    {
-        Box::pin(async move {
-            let created = self
-                .chat_store
-                .create(aiden_chats::store::NewChat {
-                    id: Some(input.id),
-                    title: Some(input.title),
-                    workspace_id: input.workspace_id,
-                    bot_id: input.bot_id,
-                    provider_id: input.provider_id,
-                    model: input.model,
-                    ..Default::default()
-                })
-                .map_err(|e| e.to_string())?;
-            Ok(Self::project(&created))
-        })
-    }
-
-    fn get<'life0, 'life1, 'async_trait>(
-        &'life0 self,
-        id: &'life1 str,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<Option<TelegramChatRecord>, String>> + Send + 'async_trait>,
-    >
-    where
-        'life0: 'async_trait,
-        'life1: 'async_trait,
-        Self: 'async_trait,
-    {
-        Box::pin(async move {
-            let chat = self.chat_store.get(id).map_err(|e| e.to_string())?;
-            Ok(chat.as_ref().map(Self::project))
-        })
-    }
-
-    fn append_message<'life0, 'life1, 'life2, 'life3, 'life4, 'life5, 'life6, 'async_trait>(
-        &'life0 self,
-        id: &'life1 str,
-        role: &'life2 str,
-        content: &'life3 str,
-        _attachments: &'life4 [TelegramAttachment],
-        provider_id: Option<&'life5 str>,
-        model: Option<&'life6 str>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<TelegramChatRecord, String>> + Send + 'async_trait>>
-    where
-        'life0: 'async_trait,
-        'life1: 'async_trait,
-        'life2: 'async_trait,
-        'life3: 'async_trait,
-        'life4: 'async_trait,
-        'life5: 'async_trait,
-        'life6: 'async_trait,
-        Self: 'async_trait,
-    {
-        Box::pin(async move {
-            let msg = aiden_json::json!({
-                "id": uuid::Uuid::new_v4().to_string(),
-                "role": role,
-                "content": content,
-                "timestamp": SystemClock::new().now_ms(),
-            });
-            let updated = self
-                .chat_store
-                .append_message(
-                    id,
-                    &msg,
-                    aiden_chats::store::AppendMeta {
-                        provider_id: provider_id.map(str::to_owned),
-                        model: model.map(str::to_owned),
-                        auto_title: true,
-                        ..Default::default()
-                    },
-                )
-                .map_err(|e| e.to_string())?;
-            Ok(Self::project(&updated))
-        })
-    }
-}
-
-struct CliTelegramTurnDeps {
-    agent_dir: PathBuf,
-    settings_path: PathBuf,
-    env: EnvSnapshot,
-    llm: CliTelegramLlm,
-    store: CliTelegramChatStore,
-    workspaces: CliWorkspaceRuntime,
-}
-
-impl TelegramTurnDeps for CliTelegramTurnDeps {
-    fn llm_client(&self) -> &dyn TelegramLlmClient {
-        &self.llm
-    }
-
-    fn chat_store(&self) -> &dyn TelegramChatStore {
-        &self.store
-    }
-
-    fn resolve_provider<'life0, 'life1, 'life2, 'async_trait>(
-        &'life0 self,
-        provider_id: Option<&'life1 str>,
-        model: Option<&'life2 str>,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<Option<ResolvedTelegramProvider>, String>> + Send + 'async_trait>,
-    >
-    where
-        'life0: 'async_trait,
-        'life1: 'async_trait,
-        'life2: 'async_trait,
-        Self: 'async_trait,
-    {
-        let explicit_pid = provider_id.map(str::to_owned);
-        let explicit_model = model.map(str::to_owned);
-        Box::pin(async move {
-            let saved = read_json::<TelegramAppSettings>(&self.settings_path)?.unwrap_or_default();
-            let pid = explicit_pid.or(saved.telegram_provider_id).filter(|s| !s.trim().is_empty());
-            let mid = explicit_model.or(saved.telegram_model).filter(|s| !s.trim().is_empty());
-            let (Some(provider_id), Some(model_id)) = (pid, mid) else {
-                return Ok(None);
-            };
-            let runtime = CliModelRuntime::open_with_env(&self.agent_dir, self.env.clone())?;
-            let Some((selected, _)) = runtime.get_model(&provider_id, &model_id) else {
-                return Ok(None);
-            };
-            let kind = if selected.api == "anthropic-messages" {
-                "anthropic"
-            } else if selected.api == "google-generative-ai" {
-                "google"
-            } else {
-                "openai"
-            };
-            Ok(Some(ResolvedTelegramProvider {
-                provider_id: provider_id.clone(),
-                model: model_id,
-                provider: TelegramStoredProviderRef {
-                    id: provider_id.clone(),
-                    kind: kind.to_owned(),
-                    label: provider_id,
-                    base_url: (!selected.base_url.is_empty()).then_some(selected.base_url),
-                    needs_key: true,
-                    deployment: None,
-                    is_builtin: Some(true),
-                },
-            }))
-        })
-    }
-
-    fn broadcast_metadata(&self, _chat: &TelegramChatRecord) {}
-
-    fn resolve_workspace<'life0, 'life1, 'async_trait>(
-        &'life0 self,
-        workspace_id: Option<&'life1 str>,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<TelegramWorkspaceResolution, String>> + Send + 'async_trait>,
-    >
-    where
-        'life0: 'async_trait,
-        'life1: 'async_trait,
-        Self: 'async_trait,
-    {
-        Box::pin(async move {
-            let Some(id) = workspace_id else {
-                return Ok(TelegramWorkspaceResolution::Stale);
-            };
-            let record = self.workspaces.get_record(id)?;
-            match record {
-                Some(rec) if self.workspaces.effective_access_for_record(&rec) == "full" => {
-                    Ok(TelegramWorkspaceResolution::Project { workspace_id: rec.id })
-                }
-                _ => Ok(TelegramWorkspaceResolution::Stale),
-            }
-        })
-    }
-}
-
-struct CliTelegramHost {
-    api: TelegramBotApi,
-    config: CliTelegramConfig,
-    turn_deps: CliTelegramTurnDeps,
-    workspaces: CliWorkspaceRuntime,
-    chats: Arc<DaemonChats>,
-    ownership: TelegramOwnershipLease,
-    stderr: OutputSink,
-}
-
-impl TelegramServiceHost for CliTelegramHost {
-    fn api(&self) -> &TelegramBotApi {
-        &self.api
-    }
-
-    fn config(&self) -> &dyn TelegramServiceConfig {
-        &self.config
-    }
-
-    fn turn_deps(&self) -> &dyn TelegramTurnDeps {
-        &self.turn_deps
-    }
-
-    fn now(&self) -> i64 {
-        SystemClock::new().now_ms()
-    }
-
-    fn warn(&self, message: &str) {
-        (self.stderr)(&format!("aiden: {message}\n"));
-    }
-
-    fn error(&self, message: &str, cause: Option<&str>) {
-        match cause {
-            Some(c) if !c.is_empty() => (self.stderr)(&format!("aiden: {message}: {c}\n")),
-            _ => (self.stderr)(&format!("aiden: {message}\n")),
-        }
-    }
-
-    fn list_workspaces<'life0, 'async_trait>(
-        &'life0 self,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<Vec<TelegramWorkspaceChoice>, String>> + Send + 'async_trait>,
-    >
-    where
-        'life0: 'async_trait,
-        Self: 'async_trait,
-    {
-        Box::pin(async move {
-            let list = self.workspaces.list_records()?;
-            Ok(list
-                .into_iter()
-                .filter(|item| self.workspaces.effective_access_for_record(item) == "full")
-                .map(|item| TelegramWorkspaceChoice { id: item.id, name: item.name, folder_path: item.folder_path })
-                .collect())
-        })
-    }
-
-    fn can_abort_chat(&self) -> bool {
-        true
-    }
-
-    fn abort_chat<'life0, 'life1, 'async_trait>(
-        &'life0 self,
-        chat_id: &'life1 str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'async_trait>>
-    where
-        'life0: 'async_trait,
-        'life1: 'async_trait,
-        Self: 'async_trait,
-    {
-        Box::pin(async move {
-            self.chats.cancel_chat(chat_id, "user_stop").await;
-            Ok(())
-        })
-    }
-
-    fn acquire_ownership(&self) -> Result<OwnershipAcquireResult, String> {
-        self.ownership.acquire().map_err(|e| e.to_string())
-    }
-
-    fn release_ownership(&self) {
-        self.ownership.release();
-    }
-}
-
-struct CliTelegram {
-    core: TelegramServiceCore,
-}
-
-impl CliTelegram {
-    fn new(
-        agent_dir: &Path,
-        workspaces: CliWorkspaceRuntime,
-        chats: Arc<DaemonChats>,
-        stderr: OutputSink,
-        env: &EnvSnapshot,
-    ) -> Self {
-        let token = env.get("AIDEN_TELEGRAM_TOKEN").map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
-        let token_for_transport = token.clone();
-        let cred_dir_for_transport = agent_dir.to_path_buf();
-        let resolver: TokenResolver = Arc::new(move || {
-            let tok = token_for_transport.clone();
-            let dir = cred_dir_for_transport.clone();
-            Box::pin(async move {
-                if let Some(t) = tok {
-                    return Some(t);
-                }
-                InsightCredentials::new(&dir).read("telegram").await.ok().flatten()
-            })
-        });
-        let mut transport = HttpTelegramTransport::new(resolver);
-        if let Some(base) = env.get("AIDEN_TELEGRAM_API_BASE").map(str::trim).filter(|s| !s.is_empty()) {
-            transport = transport.with_base_url(base.to_owned());
-        }
-        let api = TelegramBotApi::new(Arc::new(transport), None, None);
-        let settings_path = agent_dir.join("telegram.json");
-        let config = CliTelegramConfig {
-            agent_dir: agent_dir.to_path_buf(),
-            settings_path: settings_path.clone(),
-            runtime_path: agent_dir.join("telegram-runtime.json"),
-            token_env: token,
-        };
-        let turn_deps = CliTelegramTurnDeps {
-            agent_dir: agent_dir.to_path_buf(),
-            settings_path,
-            env: env.clone(),
-            llm: CliTelegramLlm { chats: Arc::clone(&chats) },
-            store: CliTelegramChatStore { chat_store: Arc::clone(&chats.chat_store) },
-            workspaces: workspaces.clone(),
-        };
-        let ownership = TelegramOwnershipLease::new(TelegramOwnershipOptions::new(agent_dir.to_path_buf(), "default"));
-        let host = Arc::new(CliTelegramHost { api, config, turn_deps, workspaces, chats, ownership, stderr });
-        Self { core: TelegramServiceCore::new(host) }
-    }
-
-    async fn start(&self) -> Result<(), String> {
-        self.core.start().await
-    }
-
-    async fn stop_and_settle(&self) {
-        let _ = self.core.stop_and_settle().await;
-    }
 }
 
 // =================================================================================================
@@ -4708,6 +4133,7 @@ struct DurableBotToolExecutor {
     approval_required_all_writes: bool,
     approval_required_shell: bool,
     approval_tools: HashSet<String>,
+    routine_context: Option<crate::bot_routines_proactive::CliRoutineTurnContext>,
     admission: BotToolAdmissionPort,
 }
 
@@ -4847,6 +4273,9 @@ impl DurableBotToolExecutor {
         // Granted file / shell tools (wrapped via `protect_admitted_bot_tool`).
         if let Some(spec) = self.admitted_specs.iter().find(|s| s.name == name) {
             if self.requires_approval(name, false) {
+                if self.routine_context.is_some() {
+                    return Ok((crate::bot_routines_proactive::CLI_ROUTINE_STEP_APPROVAL_REFUSED.to_owned(), true));
+                }
                 let approved = self.request_approval(name, None, args, cancel).await?;
                 if !approved {
                     return Ok(("The person declined this action.".to_owned(), true));
@@ -4877,7 +4306,17 @@ impl DurableBotToolExecutor {
             {
                 return Ok(("Error: The connection tool changed before invocation.".to_owned(), true));
             }
-            if self.requires_approval(name, true) {
+            if let Some(ref routine_ctx) = self.routine_context {
+                let verified_desc = live_desc.as_ref().unwrap_or(&handle.remote_descriptor);
+                if let Err(reason) = crate::bot_routines_proactive::check_cli_routine_mcp_call(
+                    routine_ctx,
+                    &handle.server_id,
+                    verified_desc,
+                    args,
+                ) {
+                    return Ok((reason.to_owned(), true));
+                }
+            } else if self.requires_approval(name, true) {
                 let approved = self.request_approval(name, Some(&handle.label), args, cancel).await?;
                 if !approved {
                     return Ok(("The person declined this action.".to_owned(), true));
@@ -5579,7 +5018,6 @@ impl CliBots {
             forget_bot_approval_rules: None,
             delete_bot_browser_profile: None,
             legacy_transcript_wipe: None,
-            assert_chat_deletion_allowed: None,
             known_preset_ids: HashSet::new(),
             capture_analytics_reporter: None,
             mint_bot_id: None,
@@ -6242,6 +5680,7 @@ impl CliBots {
         let _ignored = self.managed_workspace.delete_home(bot_id);
         let _ignored = self.pauses.forget_bot(bot_id);
         let _ignored = self.avatars.delete_bot(bot_id);
+        crate::bot_routines_proactive::forget_cli_bot_waits(&self.agent_dir, bot_id);
         let _ignored = self.bump_anchor();
         let session_path = self.durable_session_path(bot_id);
         if session_path.exists() {
@@ -7531,6 +6970,11 @@ impl CliBots {
             approval_required_all_writes,
             approval_required_shell,
             approval_tools,
+            routine_context: crate::bot_routines_proactive::resolve_cli_routine_turn_context(
+                &self.agent_dir,
+                bot_id,
+                request_id,
+            ),
             admission: admission.clone(),
         });
 
@@ -7980,7 +7424,7 @@ impl CliBots {
         }
     }
 
-    fn bot_routine_executor(self: &Arc<Self>) -> CliBotRoutineExecutorFn {
+    pub fn bot_routine_executor(self: &Arc<Self>) -> CliBotRoutineExecutorFn {
         let bots = Arc::clone(self);
         Arc::new(
             move |task: ScheduledTask,
@@ -7989,120 +7433,29 @@ impl CliBots {
                   cancel: CancellationToken| {
                 let bots = Arc::clone(&bots);
                 Box::pin(async move {
-                    let started_at = SystemClock::new().now_ms();
-                    let by_hand = matches!(trigger, ScheduledRunTrigger::Manual { .. });
-                    let rid = run_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-                    let Some(bot_id) = task.bot_id.as_deref() else {
-                        return Err("Routine task is missing botId.".to_owned());
-                    };
-                    let prompt_text = task.prompt.as_deref().unwrap_or("");
-                    let outcome = if bots.is_durable_enabled() {
-                        bots.send_durable_turn(bot_id, prompt_text, Some(&rid), Some(cancel))
-                            .await
-                            .map(|val| val.get("reply").and_then(Value::as_str).unwrap_or("").to_owned())
-                    } else {
-                        bots.run_default_bot_routine_turn(bot_id, &task, prompt_text, cancel).await
-                    };
-                    let finished_at = SystemClock::new().now_ms();
-                    match outcome {
-                        Ok(reply) => Ok(ScheduledRun {
-                            id: rid,
-                            task_id: task.id,
-                            started_at,
-                            finished_at,
-                            result: ScheduledRunResult::Success,
-                            output: reply,
-                            error: None,
-                            chat_id: None,
-                            cancelled: None,
-                            skip_reason: None,
-                            by_hand: by_hand.then_some(true),
-                        }),
-                        Err(err) => Ok(ScheduledRun {
-                            id: rid,
-                            task_id: task.id,
-                            started_at,
-                            finished_at,
-                            result: ScheduledRunResult::Error,
-                            output: String::new(),
-                            error: Some(err),
-                            chat_id: None,
-                            cancelled: None,
-                            skip_reason: None,
-                            by_hand: by_hand.then_some(true),
-                        }),
+                    use crate::bot_routines_proactive as pro;
+                    if !bots.is_durable_enabled() {
+                        return Err(pro::CLI_ROUTINE_DURABLE_REQUIRED.to_owned());
                     }
+                    let started = SystemClock::new().now_ms();
+                    let by_hand = matches!(trigger, ScheduledRunTrigger::Manual { .. });
+                    let rid = pro::cli_bot_routine_request_id(&task.id, &trigger, started, run_id.as_deref());
+                    let bot_id = task.bot_id.as_deref().ok_or_else(|| "Routine task is missing botId.".to_owned())?;
+                    let prompt = pro::compose_cli_bot_routine_prompt(
+                        &bots.agent_dir,
+                        bot_id,
+                        &task.id,
+                        task.prompt.as_deref().unwrap_or(""),
+                    );
+                    let outcome = bots
+                        .send_durable_turn(bot_id, &prompt, Some(&rid), Some(cancel))
+                        .await
+                        .map(|val| val.get("reply").and_then(Value::as_str).unwrap_or("").to_owned());
+                    let finished = SystemClock::new().now_ms();
+                    Ok(pro::finalize_cli_bot_routine_outcome(task.id, rid, started, finished, by_hand, outcome))
                 })
             },
         )
-    }
-
-    async fn run_default_bot_routine_turn(
-        &self,
-        bot_id: &str,
-        task: &ScheduledTask,
-        prompt_text: &str,
-        cancel: CancellationToken,
-    ) -> Result<String, String> {
-        if self.is_paused(bot_id)? {
-            return Err(format!("Bot {bot_id} is paused."));
-        }
-        let bot = self.get_bot(bot_id)?.ok_or_else(|| format!("Bot {bot_id} not found."))?;
-        let bot_name = bot.get("name").and_then(Value::as_str).unwrap_or("Bot");
-        let bot_instructions = bot.get("instructions").and_then(Value::as_str).unwrap_or("");
-        let runtime = CliModelRuntime::open_with_env(&self.agent_dir, self.env.clone())?;
-        let (provider_id, model_id) = match (
-            task.provider_id
-                .as_deref()
-                .or_else(|| bot.get("providerId").and_then(Value::as_str))
-                .filter(|s| !s.trim().is_empty()),
-            task.model.as_deref().or_else(|| bot.get("model").and_then(Value::as_str)).filter(|s| !s.trim().is_empty()),
-        ) {
-            (Some(p), Some(m)) => (p.to_owned(), m.to_owned()),
-            _ => runtime
-                .list_available_providers()
-                .into_iter()
-                .find_map(|p| p.models.first().cloned().map(|m| (p.id, m)))
-                .ok_or_else(|| "No provider model is configured for Bot routine execution.".to_owned())?,
-        };
-        let resolved = runtime.resolve_runtime_from_context(&provider_id, &model_id)?;
-        let system_prompt = format!("You are {bot_name}.\n\n{bot_instructions}");
-        let context = aiden_pi_ai::types::Context {
-            system_prompt: Some(system_prompt),
-            messages: vec![aiden_pi_ai::types::Message::User(aiden_pi_ai::types::UserMessage {
-                content: aiden_pi_ai::types::MessageContent::Text(prompt_text.to_owned()),
-                timestamp: SystemClock::new().now_ms() as f64,
-            })],
-            tools: None,
-        };
-        let opts = aiden_pi_ai::types::SimpleStreamOptions {
-            api_key: resolved.resolved_api_key()?,
-            ..aiden_pi_ai::types::SimpleStreamOptions::default()
-        };
-        let abort = aiden_pi_ai::AbortHandle::new();
-        let abort_c = abort.clone();
-        let watch = tokio::spawn(async move {
-            cancel.cancelled().await;
-            abort_c.abort();
-        });
-        let msg = tokio::task::spawn_blocking(move || resolved.stream_simple(&context, &opts, abort, None, None))
-            .await
-            .map_err(|e| e.to_string())??;
-        watch.abort();
-        if msg.stop_reason == aiden_pi_ai::types::StopReason::Error
-            || msg.stop_reason == aiden_pi_ai::types::StopReason::Aborted
-        {
-            return Err(msg.error_message.unwrap_or_else(|| "Bot routine failed.".to_owned()));
-        }
-        let text: String = msg
-            .content
-            .iter()
-            .filter_map(|c| match c {
-                aiden_pi_ai::types::Content::Text(t) => Some(t.text.as_str()),
-                _ => None,
-            })
-            .collect();
-        Ok(text)
     }
 
     fn chat_bots_port(self: &Arc<Self>) -> ChatBots {
@@ -8688,6 +8041,7 @@ impl RemoteBotSessionHost for CliRemoteBotSessionHost {
         device_id: &'a str,
         bot_id: &'a str,
         _audience: BotSessionAudience,
+        _last_event_id: Option<&'a str>,
         admit: &'a (dyn Fn() -> HostResult<()> + Send + Sync),
     ) -> BoxFut<'a, HostResult<Box<dyn SseCursor>>> {
         Box::pin(async move {
@@ -9152,6 +8506,10 @@ impl TurnRunner for CliDaemonTurnRunner {
                 text: prompt_text,
                 usage_source: "chat".to_owned(),
                 bot_audience_id: None,
+                turn_id: Some(start.turn_id.clone()),
+                message_id: Some(start.message_id.clone()),
+                approvals_unavailable: start.approvals_unavailable,
+                one_shot: None,
             };
             self.remote_run_journal.begin(&start.stream_id, &start.chat_id, HostRunOrigin::Remote);
             self.attention_runs.lock().unwrap_or_else(PoisonError::into_inner).insert(
@@ -9203,6 +8561,7 @@ impl TurnRunner for CliDaemonTurnRunner {
                 text: prompt_text,
                 usage_source: "chat".to_owned(),
                 bot_audience_id: Some(bot_audience_id),
+                ..DaemonTurnStartParams::default()
             };
             lease.settle_async_work();
             match self.chats.start(&start.stream_id, params, daemon_owner).await {
@@ -9343,12 +8702,14 @@ fn build_cli_remote_schedule_port(
     agent_dir: PathBuf,
     env: EnvSnapshot,
     now: Arc<dyn Fn() -> i64 + Send + Sync>,
+    on_change: Arc<dyn Fn() + Send + Sync>,
 ) -> Arc<dyn SchedulesPort> {
     struct StartupScheduleAppDeps {
         scheduler: Arc<CliScheduler>,
         workspaces: Arc<CliWorkspaceRuntime>,
         agent_dir: PathBuf,
         env: EnvSnapshot,
+        on_change: Arc<dyn Fn() + Send + Sync>,
     }
 
     impl StartupScheduleAppDeps {
@@ -9389,6 +8750,10 @@ fn build_cli_remote_schedule_port(
     }
 
     impl ScheduledTaskAppDeps for StartupScheduleAppDeps {
+        fn notify_changed(&self) {
+            (self.on_change)();
+        }
+
         fn list_tasks<'life0, 'async_trait>(
             &'life0 self,
         ) -> std::pin::Pin<
@@ -9465,10 +8830,15 @@ fn build_cli_remote_schedule_port(
             Self: 'async_trait,
         {
             Box::pin(async move {
+                let bot_id = self.scheduler.store.get(id).await.and_then(|task| task.bot_id);
                 self.scheduler
                     .service
                     .remove(id, ServiceMutationOptions { expected_updated_at, ..Default::default() })
-                    .await
+                    .await?;
+                if let Some(bot_id) = bot_id {
+                    crate::bot_routines_proactive::clear_cli_bot_routine_state(&self.agent_dir, &bot_id, id);
+                }
+                Ok(())
             })
         }
 
@@ -9632,7 +9002,13 @@ fn build_cli_remote_schedule_port(
             Box::pin(async move {
                 load_cli_mcp_servers_for_pool(&self.agent_dir.join("aiden-mcp.json"))
                     .into_iter()
-                    .map(|s| AppMcpServer { id: s.id, name: s.name, enabled: s.enabled, hidden: false })
+                    .map(|s| AppMcpServer {
+                        id: s.id,
+                        name: s.name,
+                        enabled: s.enabled,
+                        hidden: s.exposure == aiden_mcp::exposure::McpExposure::Hidden,
+                        allowed_workspace_ids: s.allowed_workspace_ids,
+                    })
                     .collect()
             })
         }
@@ -9892,6 +9268,7 @@ fn build_cli_remote_schedule_port(
         workspaces,
         agent_dir: agent_dir.clone(),
         env: env.clone(),
+        on_change,
     })));
     let remote_port = Arc::new(StartupRemoteScheduleAppPort { app, scheduler, agent_dir, env, now: Arc::clone(&now) });
     let remote_svc = AidenRemoteScheduleService::new(remote_port, Some(now), None);
@@ -9967,6 +9344,7 @@ pub struct CliRemote {
     /// Turn runner enforcing workspace folder presence and `workspaces.json` integrity.
     pub turn_runner: Arc<dyn TurnRunner>,
     host_feed: Arc<HostFeedService>,
+    inbox_hints: InboxHints,
     host_runs: Arc<HostRunService>,
     progress: Arc<ChatProgressService>,
     daemon_chats: Arc<DaemonChats>,
@@ -10079,6 +9457,7 @@ struct RevokeDeviceDeps<'a> {
     remote_chats: &'a Arc<ChatService>,
     owners: &'a Arc<WorkspaceOwnerRegistry>,
     host_feed: &'a Arc<HostFeedService>,
+    inbox_hints: &'a InboxHints,
     host_runs: &'a Arc<HostRunService>,
     progress: &'a Arc<ChatProgressService>,
     daemon_chats: &'a Arc<DaemonChats>,
@@ -10092,6 +9471,7 @@ async fn revoke_device_runtime(
     notice_policy: BotNoticeRevokePolicy,
 ) -> Result<bool, String> {
     deps.host_feed.revoke_device(device_id);
+    deps.inbox_hints.service().revoke_device(device_id);
     deps.host_runs.revoke_device(device_id);
     deps.progress.revoke_device(device_id);
     deps.daemon_chats.release_device_attendance(device_id);
@@ -10109,6 +9489,7 @@ async fn revoke_device_runtime(
     .await
     .map_err(|e| e.to_string())?;
     deps.host_feed.revoke_device(device_id);
+    deps.inbox_hints.service().revoke_device(device_id);
     deps.host_runs.revoke_device(device_id);
     deps.progress.revoke_device(device_id);
     deps.daemon_chats.release_device_attendance(device_id);
@@ -10641,19 +10022,34 @@ impl CliRemote {
                 })
             }),
         }));
-        {
-            let feed = Arc::clone(&host_feed);
-            inbox_listeners.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::new(move || feed.invalidate()));
-        }
-        let chat_index_sub = {
-            let feed = Arc::clone(&host_feed);
-            daemon_chats.chat_store.on_index_changed(move || feed.invalidate())
+        // `/inbox/events`: phones hear which of their lists to read again.
+        let inbox_hints = InboxHints::start(Arc::clone(&remote_chats) as _, tokio::runtime::Handle::current());
+        let chats_changed: Arc<dyn Fn() + Send + Sync> = {
+            let (feed, hints) = (Arc::clone(&host_feed), inbox_hints.clone());
+            Arc::new(move || {
+                feed.invalidate();
+                hints.note_chats_changed();
+            })
         };
+        let workspaces_changed: Arc<dyn Fn() + Send + Sync> = {
+            let (feed, hints) = (Arc::clone(&host_feed), inbox_hints.clone());
+            Arc::new(move || {
+                feed.invalidate();
+                hints.notify(InboxHintDomain::Workspaces);
+            })
+        };
+        bots.signals().on_change({
+            let hints = inbox_hints.clone();
+            move || hints.notify_bots()
+        });
+        inbox_listeners.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::clone(&chats_changed));
+        let chat_index_sub = daemon_chats.chat_store.on_index_changed(move || chats_changed());
         let run_change_detach = remote_run_journal.on_change({
-            let feed = Arc::clone(&host_feed);
+            let (feed, hints) = (Arc::clone(&host_feed), inbox_hints.clone());
             Arc::new(move |summary, removed| {
                 feed.note_run(summary, removed);
                 feed.invalidate();
+                hints.note_run_changed(&summary.chat_id, removed);
             })
         });
 
@@ -10998,8 +10394,6 @@ impl CliRemote {
             now: Arc::new(move || browser_clock.now_ms()),
         }));
 
-        let feed_for_ws = Arc::clone(&host_feed);
-        let feed_for_lifecycle = Arc::clone(&host_feed);
         let workspace_service = Arc::new(RemoteWorkspaceService::new(WorkspaceServiceOptions {
             application: Arc::clone(&workspaces) as Arc<dyn WorkspaceApplicationPort>,
             selection: Some(Arc::clone(&browser) as Arc<dyn aiden_remote_host::workspaces::WorkspaceSelectionPort>),
@@ -11007,14 +10401,12 @@ impl CliRemote {
             idempotency: ledger,
             persist_idempotency: None,
             approval_mode: Arc::new(|| ApprovalMode::Ask),
-            notify_changed: Some(Arc::new(move || feed_for_ws.invalidate())),
+            notify_changed: Some(Arc::clone(&workspaces_changed)),
             git_summaries: None,
             is_workspace_hidden: None,
             filter_visible_workspaces: None,
             supports_clone: false,
-            lifecycle: Some(Arc::new(CliWorkspaceLifecycle {
-                on_change: Arc::new(move || feed_for_lifecycle.invalidate()),
-            })),
+            lifecycle: Some(Arc::new(CliWorkspaceLifecycle { on_change: workspaces_changed })),
         }));
 
         let schedule_port = build_cli_remote_schedule_port(
@@ -11023,6 +10415,10 @@ impl CliRemote {
             agent_dir.to_path_buf(),
             env.clone(),
             Arc::clone(&now_fn),
+            {
+                let hints = inbox_hints.clone();
+                Arc::new(move || hints.notify(InboxHintDomain::Schedules))
+            },
         );
         let memory_settings: Arc<dyn MemorySettingsPort> =
             Arc::new(aiden_remote_host::memory_settings::MemorySettingsService::new(
@@ -11036,12 +10432,14 @@ impl CliRemote {
         let api_streams = streams.clone();
         let api_models = Arc::clone(&models_port);
         let api_usage = Arc::clone(&usage_source);
+        let api_hints = inbox_hints.clone();
         let workspace_api = memoize_workspace_api(Arc::new(move |_instance_id: String| {
             let api_workspaces = Arc::clone(&api_workspaces);
             let api_chats = Arc::clone(&api_chats);
             let api_streams = api_streams.clone();
             let api_models = Arc::clone(&api_models);
             let api_usage = Arc::clone(&api_usage);
+            let api_hints = api_hints.clone();
             Box::pin(async move {
                 let settle_streams = api_streams.clone();
                 Ok(RemoteApi {
@@ -11051,6 +10449,7 @@ impl CliRemote {
                     models: Some(api_models),
                     usage: Some(api_usage),
                     settle: Some(Arc::new(move || {
+                        api_hints.service().disconnect_all();
                         let s = settle_streams.clone();
                         Box::pin(async move {
                             drop(s.settle_persistence().await);
@@ -11126,6 +10525,7 @@ impl CliRemote {
             workspace_browser: Some(browser),
             schedules: Some(schedule_port),
             host_feed_live: Some(Arc::clone(&host_feed)),
+            inbox_hints: Some(Arc::clone(inbox_hints.service())),
             host_runs: Some(Arc::clone(&host_runs) as Arc<dyn HostRunsPort>),
             progress_port: Some(Arc::new(CliChatProgressPort { service: Arc::clone(&progress) })),
             memory_settings: Some(memory_settings),
@@ -11210,6 +10610,7 @@ impl CliRemote {
                 let chats_c = Arc::clone(&remote_chats);
                 let owners_c = Arc::clone(&owners);
                 let host_feed_c = Arc::clone(&host_feed);
+                let inbox_hints_c = inbox_hints.clone();
                 let host_runs_c = Arc::clone(&host_runs);
                 let progress_c = Arc::clone(&progress);
                 let daemon_chats_c = Arc::clone(&daemon_chats);
@@ -11221,6 +10622,7 @@ impl CliRemote {
                     let chats_c = Arc::clone(&chats_c);
                     let owners_c = Arc::clone(&owners_c);
                     let host_feed_c = Arc::clone(&host_feed_c);
+                    let inbox_hints_c = inbox_hints_c.clone();
                     let host_runs_c = Arc::clone(&host_runs_c);
                     let progress_c = Arc::clone(&progress_c);
                     let daemon_chats_c = Arc::clone(&daemon_chats_c);
@@ -11234,6 +10636,7 @@ impl CliRemote {
                                 remote_chats: &chats_c,
                                 owners: &owners_c,
                                 host_feed: &host_feed_c,
+                                inbox_hints: &inbox_hints_c,
                                 host_runs: &host_runs_c,
                                 progress: &progress_c,
                                 daemon_chats: &daemon_chats_c,
@@ -11276,6 +10679,7 @@ impl CliRemote {
             runs: remote_run_journal,
             turn_runner,
             host_feed,
+            inbox_hints,
             host_runs,
             progress,
             daemon_chats,
@@ -11371,14 +10775,9 @@ impl CliRemote {
             if candidate_ports.len() >= 4 {
                 break;
             }
-            if let Ok(sock) = std::net::TcpListener::bind(("127.0.0.1", 0))
-                && let Ok(addr) = sock.local_addr()
-            {
-                let p = u32::from(addr.port());
-                if (1024..65_534).contains(&p) && p.is_multiple_of(2) {
-                    candidate_ports.push(p);
-                    held_listeners.push(sock);
-                }
+            if let Some((listener, port)) = aiden_remote_host::lan_ports::hold_even_loopback_port() {
+                candidate_ports.push(port);
+                held_listeners.push(listener);
             }
         }
         drop(held_listeners);
@@ -11430,6 +10829,7 @@ impl CliRemote {
                 remote_chats: &self.remote_chats,
                 owners: &self.owners,
                 host_feed: &self.host_feed,
+                inbox_hints: &self.inbox_hints,
                 host_runs: &self.host_runs,
                 progress: &self.progress,
                 daemon_chats: &self.daemon_chats,
@@ -11494,6 +10894,7 @@ impl CliRemote {
     pub async fn stop(&self) {
         // Close MCP listener first so no outside app starts a turn while the rest stops.
         self.mcp.stop().await;
+        self.inbox_hints.service().close();
         self.service.stop_and_settle().await;
     }
 
@@ -11565,6 +10966,7 @@ impl CliRemote {
                         remote_chats: &self.remote_chats,
                         owners: &self.owners,
                         host_feed: &self.host_feed,
+                        inbox_hints: &self.inbox_hints,
                         host_runs: &self.host_runs,
                         progress: &self.progress,
                         daemon_chats: &self.daemon_chats,
@@ -11807,10 +11209,22 @@ async fn every_hook(agent_dir: &Path, service: &HookService) -> Result<aiden_hoo
     })
 }
 
+/// The CLI's hook store (`cliHooksRoot`), absolute so protection holds for a relative agent dir.
+pub fn cli_hooks_root(agent_dir: &Path) -> PathBuf {
+    std::path::absolute(agent_dir).unwrap_or_else(|_| agent_dir.to_path_buf()).join("hooks")
+}
+
+/// Keeps agent file tools from writing the hook store: an approved hook must not be replaced by
+/// the run it guards. Every surface that runs tools calls this, also the ones that start no hook
+/// service, such as a standalone `aiden schedule run` (main #1095).
+pub fn protect_cli_hook_store(agent_dir: &Path) {
+    aiden_tools::coding::add_protected_agent_config_roots(&[cli_hooks_root(agent_dir)]);
+}
+
 pub async fn start_cli_hooks(agent_dir: &Path, env: &EnvSnapshot, stderr: &OutputSink) -> Option<Arc<HookService>> {
-    let hooks_root = agent_dir.join("hooks");
+    let hooks_root = cli_hooks_root(agent_dir);
     // Protect the hook store from agent file tools first, whether or not hooks run on this OS.
-    aiden_tools::coding::add_protected_agent_config_roots(std::slice::from_ref(&hooks_root));
+    protect_cli_hook_store(agent_dir);
     if !cfg!(unix) {
         return None;
     }
@@ -12292,7 +11706,7 @@ fn local_computer_noun() -> &'static str {
 }
 
 /// Runs the ordered `aiden serve` lifecycle with lease acquisition, stale-lease recovery,
-/// hooks -> scheduler -> chats -> workspace -> Telegram -> Bots -> Remote -> Unix control socket
+/// hooks -> scheduler -> chats -> workspace -> Bots -> Remote -> Unix control socket
 /// startup, and drain-then-settle teardown (`serve` in `packages/cli/src/serve.ts`).
 pub async fn serve(
     agent_dir: &Path,
@@ -12320,9 +11734,10 @@ async fn serve_with_handles(
 
     let outcome = serve_owned(agent_dir, shutdown, options, env, on_started).await;
 
-    mcp_watch.stop();
+    // Always flushed before the lease goes, and a failed flush never hides the server's own error.
+    let recorded = tokio::task::spawn_blocking(move || mcp_watch.stop()).await.map_err(|e| e.to_string());
     lease.release();
-    outcome
+    outcome.and(recorded.flatten())
 }
 
 async fn serve_owned(
@@ -12347,7 +11762,7 @@ async fn serve_owned(
     // 1. Hooks first, so every surface below sees approved hooks and the hook store is protected.
     let hooks = start_cli_hooks(agent_dir, env, &options.stderr).await;
 
-    // 2. Scheduler -> Chats -> deletion checks & recovery -> Workspace -> Telegram -> Bots.
+    // 2. Scheduler -> Chats -> deletion checks & recovery -> Workspace -> Bots.
     let scheduler = CliScheduler::new(agent_dir.to_path_buf(), Arc::clone(&options.stderr), env.clone());
     let chats = DaemonChats::with_env(agent_dir, env.clone());
     if let Some(ref hook_svc) = hooks {
@@ -12471,9 +11886,6 @@ async fn serve_owned(
             options.test_hooks.before_workspace_mutation.clone(),
         ))
     };
-
-    let telegram =
-        CliTelegram::new(agent_dir, (*workspaces).clone(), Arc::clone(&chats), Arc::clone(&options.stderr), env);
 
     let analytics_run: Option<ServerAnalyticsRun> = if options.start_analytics {
         let launch = resolve_server_launch(env, false);
@@ -12608,12 +12020,8 @@ async fn serve_owned(
             return Ok(());
         }
 
-        // 5. Start scheduler and Telegram after control socket binds (matching TS serve.ts:121-123).
+        // 5. Start scheduler after control socket binds (matching TS serve.ts:121-123).
         scheduler.start().await?;
-        if shutdown.is_cancelled() {
-            return Ok(());
-        }
-        telegram.start().await?;
         if shutdown.is_cancelled() {
             return Ok(());
         }
@@ -12676,7 +12084,7 @@ async fn serve_owned(
     accept_cancel.cancel();
     // 2. chats.stop() runs FIRST so turn admission closes before any ingress stops.
     chats.stop().await;
-    // 3. Settle all surfaces concurrently (Bots, Telegram, Remote+MCP, Scheduler).
+    // 3. Settle all surfaces concurrently (Bots, Remote+MCP, Scheduler).
     let remote_stop = async {
         if let Some(ref cli_remote) = remote {
             cli_remote.stop().await;
@@ -12687,7 +12095,6 @@ async fn serve_owned(
         async {
             drop(background_subagents.shutdown(5_000).await);
         },
-        telegram.stop_and_settle(),
         remote_stop,
         scheduler.stop_and_settle(),
     );

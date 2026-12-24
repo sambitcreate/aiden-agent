@@ -47,7 +47,7 @@ impl Clock for TokioClock {
 fn priced() -> Model {
     Model {
         context_window: 200_000.0,
-        cost: ModelCost { input: 10.0, output: 30.0, cache_read: 1.0, cache_write: 12.5, tiers: None },
+        cost: ModelCost { input: 10.0, output: 30.0, cache_read: 1.0, cache_write: 12.5, ..ModelCost::default() },
         prompt_cache: Some(PromptCacheConfig { short: Some(300.0), long: None }),
         ..faux_model()
     }

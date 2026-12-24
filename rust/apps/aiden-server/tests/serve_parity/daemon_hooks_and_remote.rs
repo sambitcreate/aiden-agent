@@ -89,7 +89,7 @@ async fn run_real_daemon_turn(
         model: model.to_owned(),
         text: text.to_owned(),
         usage_source: "chat".to_owned(),
-        bot_audience_id: None,
+        ..DaemonTurnStartParams::default()
     };
     let started = match daemon.start(&stream_id, params, owner.clone()).await {
         Ok(ok) => ok,
@@ -1058,7 +1058,7 @@ async fn daemon_releases_sessions_and_authority_when_extension_binding_fails_or_
             model: "test".to_owned(),
             text: "Must not reach inference".to_owned(),
             usage_source: "chat".to_owned(),
-            bot_audience_id: None,
+            ..DaemonTurnStartParams::default()
         };
         let started = daemon.start(&stream_id, params, owner.clone()).await.unwrap_or(false);
         if !started {

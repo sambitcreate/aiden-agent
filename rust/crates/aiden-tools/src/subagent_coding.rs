@@ -13,6 +13,7 @@ use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use aiden_approvals::coordinator::AbortSignal;
 use aiden_approvals::text::{slice_utf16, utf16_len};
@@ -20,21 +21,20 @@ use aiden_core::{Clock, SystemClock};
 use aiden_json::{Value, json};
 use regex::Regex;
 
+use crate::coding::line_range::{LineRange, READ_FILE_DESCRIPTION, read_file_parameters, render_file_read};
+use crate::coding::unsearched::{GREP_PATH_DESCRIPTION, MAX_SEARCH_ENTRIES, no_matches};
+use crate::foreground::SEARCH_BUDGET_MS;
 use crate::model_file_policy::{ProtectedPathFinalKind, contains_private_key_material, is_protected_credential_path};
 use crate::seam::{ReplayPolicy, ToolCall, ToolError, ToolResult, ToolSpec};
 
-const MAX_READ_BYTES: usize = 200_000;
+mod grep;
+
 const MAX_OUTPUT_CHARS: usize = 20_000;
 const MAX_LIST_ENTRIES: usize = 500;
 const MAX_LIST_SCAN_ENTRIES: usize = 10_000;
 const MAX_GLOB_MATCHES: usize = 500;
-const MAX_GLOB_ENTRIES: usize = 10_000;
-const MAX_GREP_MATCHES: usize = 200;
-const MAX_GREP_ENTRIES: usize = 10_000;
-const MAX_GREP_BYTES: usize = 10 * 1024 * 1024;
-const MAX_GREP_FILE_BYTES: usize = 512_000;
-const MAX_GREP_DURATION_MS: u64 = 5_000;
 const MAX_SEARCH_PATTERN_CHARS: usize = 1_000;
+const FILE_READ_CHUNK_BYTES: usize = 1024 * 1024;
 const SKIP_DIRS: [&str; 6] = [".git", "node_modules", "dist", "build", ".next", ".cache"];
 const SAFE_FAILURE_MESSAGE: &str = "The requested workspace operation could not be completed safely.";
 const CREDENTIAL_DISABLED_MESSAGE: &str =
@@ -62,6 +62,27 @@ pub struct SubagentCodingObserver {
     pub after_directory_open: Option<SubagentPathHook>,
     /// Fired before an individual entry is accessed during recursive search.
     pub before_entry_access: Option<SubagentPathHook>,
+    /// `maxSearchEntries`: a smaller entry limit, so a test can reach it without a huge fixture.
+    pub max_search_entries: Option<usize>,
+    /// `maxGrepBytes`: a smaller byte limit for the same reason.
+    pub max_grep_bytes: Option<usize>,
+}
+
+/// When a search stops itself and keeps what it found.
+struct SearchDeadline {
+    clock: SystemClock,
+    at: Duration,
+}
+
+impl SearchDeadline {
+    fn start() -> Self {
+        let clock = SystemClock::new();
+        Self { at: clock.monotonic() + Duration::from_millis(SEARCH_BUDGET_MS), clock }
+    }
+
+    fn reached(&self) -> bool {
+        self.clock.monotonic() >= self.at
+    }
 }
 
 #[derive(Clone)]
@@ -176,7 +197,7 @@ fn assert_real_path_in_root(real_root: &Path, real_path: &Path, supplied: &str) 
     Ok(real_path.to_path_buf())
 }
 
-fn relative_posix(root: &Path, full: &Path) -> String {
+pub(crate) fn relative_posix(root: &Path, full: &Path) -> String {
     full.strip_prefix(root)
         .unwrap_or(full)
         .components()
@@ -224,6 +245,7 @@ fn format_bounded_search_result(lines: &[String], empty: &str, warnings: &[Strin
     format!("{}{marker}{suffix}", slice_utf16(&body, limit))
 }
 
+/// The caller must pass what it shows the model to [`contains_private_key_material`].
 fn read_bounded_verified_file(
     ws: &PinnedSubagentRoot,
     real_root: &Path,
@@ -258,25 +280,26 @@ fn read_bounded_verified_file(
         return Err(SubagentOpError::Safe(format!("Path \"{supplied_path}\" changed while it was being opened.")));
     }
 
-    let mut buffer = Vec::with_capacity(max_bytes.saturating_add(1).min(256 * 1024));
-    let mut chunk = vec![0_u8; 64 * 1024];
+    let expected = usize::try_from(opened_meta.len()).unwrap_or(usize::MAX);
+    let mut buffer: Vec<u8> = Vec::new();
     while buffer.len() <= max_bytes {
         check_aborted(signal, "File read cancelled.")?;
-        let want = (max_bytes + 1 - buffer.len()).min(chunk.len());
-        let n = file.read(&mut chunk[..want]).map_err(|_| SubagentOpError::Io)?;
-        if n == 0 {
+        let start = buffer.len();
+        // One byte more than the file reported, so its end shows without a second read.
+        let want =
+            expected.saturating_sub(start).saturating_add(1).min(max_bytes + 1 - start).min(FILE_READ_CHUNK_BYTES);
+        buffer.resize(start + want, 0);
+        let read = file.read(&mut buffer[start..]).map_err(|_| SubagentOpError::Io)?;
+        buffer.truncate(start + read);
+        if read == 0 || (read < want && buffer.len() == expected) {
             break;
         }
-        buffer.extend_from_slice(&chunk[..n]);
     }
     check_aborted(signal, "File read cancelled.")?;
     verify_workspace_root(ws, signal)?;
     let truncated = buffer.len() > max_bytes;
     if truncated {
         buffer.truncate(max_bytes);
-    }
-    if contains_private_key_material(&buffer) {
-        return Err(SubagentOpError::Safe(CREDENTIAL_DISABLED_MESSAGE.to_owned()));
     }
     Ok((buffer, truncated))
 }
@@ -339,14 +362,19 @@ fn resolve_existing_in_root(
     Ok((real_root, verified))
 }
 
+/// Every entry, or `None` when the folder holds more than `limit`.
 fn read_dir_entries(
     reader: fs::ReadDir,
+    limit: usize,
     signal: Option<&AbortSignal>,
     cancel_msg: &str,
-) -> Result<Vec<VerifiedEntry>, SubagentOpError> {
+) -> Result<Option<Vec<VerifiedEntry>>, SubagentOpError> {
     let mut entries = Vec::new();
     for item in reader {
         check_aborted(signal, cancel_msg)?;
+        if entries.len() >= limit {
+            return Ok(None);
+        }
         let entry = item.map_err(|_| SubagentOpError::Io)?;
         let ft = entry.file_type().map_err(|_| SubagentOpError::Io)?;
         entries.push(VerifiedEntry {
@@ -356,7 +384,7 @@ fn read_dir_entries(
             is_symlink: ft.is_symlink(),
         });
     }
-    Ok(entries)
+    Ok(Some(entries))
 }
 
 /// Linear-time glob compiler (`compileSafeGlob`): translates glob syntax to a Rust `regex::Regex`
@@ -445,20 +473,18 @@ fn exec_subagent_read_file(
     signal: Option<&AbortSignal>,
 ) -> Result<ToolResult, SubagentOpError> {
     let p = require_string_arg(&call.arguments, "path")?;
+    let range = LineRange::requested(&call.arguments).map_err(SubagentOpError::Safe)?;
     check_aborted(signal, "File read cancelled.")?;
     let lexical = resolve_in_root(&ws.lexical, p)?;
     let real_root = verify_workspace_root(ws, signal)?;
     reject_protected_credential(&real_root, &lexical, p, ProtectedPathFinalKind::File)?;
-    let (buffer, truncated) = read_bounded_verified_file(ws, &real_root, &lexical, p, MAX_READ_BYTES, signal)?;
-    let text = String::from_utf8_lossy(&buffer).into_owned();
-    let out = if truncated {
-        format!("{text}\n… [truncated]")
-    } else if text.is_empty() {
-        "[empty file]".to_owned()
-    } else {
-        text
-    };
-    Ok(ToolResult::text(out))
+    let max_bytes = LineRange::max_bytes(range.as_ref());
+    let (buffer, truncated) = read_bounded_verified_file(ws, &real_root, &lexical, p, max_bytes, signal)?;
+    // Everything read is checked, so a line range cannot step around a key's header.
+    if contains_private_key_material(&buffer) {
+        return Err(SubagentOpError::Safe(CREDENTIAL_DISABLED_MESSAGE.to_owned()));
+    }
+    render_file_read(&buffer, truncated, range.as_ref()).map(ToolResult::text).map_err(SubagentOpError::Safe)
 }
 
 fn exec_subagent_list_dir(
@@ -593,6 +619,9 @@ fn exec_subagent_glob(
     let mut traversal_truncated = false;
     let mut skipped_inputs = false;
     let mut visited = 0usize;
+    let mut timed_out = false;
+    let max_entries = ws.observer.max_search_entries.unwrap_or(MAX_SEARCH_ENTRIES);
+    let deadline = SearchDeadline::start();
     check_aborted(signal, "File search cancelled.")?;
     let real_root = verify_workspace_root(ws, signal)?;
     check_aborted(signal, "File search cancelled.")?;
@@ -611,15 +640,11 @@ fn exec_subagent_glob(
                 continue;
             }
         };
-        let remaining_budget = MAX_GLOB_ENTRIES.saturating_sub(visited);
-        let mut entries = Vec::new();
-        match read_dir_entries(reader, signal, "File search cancelled.") {
-            Ok(raw) => {
-                if raw.len() > remaining_budget {
-                    traversal_truncated = true;
-                } else {
-                    entries = raw;
-                }
+        let mut entries = match read_dir_entries(reader, max_entries - visited, signal, "File search cancelled.") {
+            Ok(Some(entries)) => entries,
+            Ok(None) => {
+                traversal_truncated = true;
+                break;
             }
             Err(_) => {
                 check_aborted(signal, "File search cancelled.")?;
@@ -627,10 +652,14 @@ fn exec_subagent_glob(
                 skipped_inputs = true;
                 continue;
             }
-        }
+        };
         entries.sort_by(|a, b| a.name.cmp(&b.name));
         for entry in entries {
             check_aborted(signal, "File search cancelled.")?;
+            if deadline.reached() {
+                timed_out = true;
+                break 'traversal;
+            }
             visited += 1;
             if entry.is_symlink {
                 skipped_inputs = true;
@@ -698,9 +727,6 @@ fn exec_subagent_glob(
                 }
             }
         }
-        if traversal_truncated {
-            break;
-        }
     }
     check_aborted(signal, "File search cancelled.")?;
     matches.sort();
@@ -709,232 +735,18 @@ fn exec_subagent_glob(
         warnings.push(format!("… [truncated at {MAX_GLOB_MATCHES} matches]"));
     }
     if traversal_truncated {
-        warnings.push(format!("… [truncated after {MAX_GLOB_ENTRIES} entries]"));
+        warnings.push(format!("… [truncated after {max_entries} entries]"));
+    }
+    if timed_out {
+        warnings.push(format!("… [truncated after {SEARCH_BUDGET_MS} ms]"));
     }
     if skipped_inputs {
         warnings.push(
             "… [search incomplete: linked, protected, ignored, unreadable, or non-regular paths skipped]".to_owned(),
         );
     }
-    Ok(ToolResult::text(format_bounded_search_result(&matches, "[no matches]", &warnings)))
-}
-
-struct GrepBudget {
-    visited: usize,
-    bytes_read: usize,
-    clock: SystemClock,
-    deadline_ms: i64,
-    exhausted: bool,
-    match_truncated: bool,
-    bytes_exhausted: bool,
-    timed_out: bool,
-    skipped_inputs: bool,
-}
-
-impl GrepBudget {
-    fn deadline_reached(&mut self, signal: Option<&AbortSignal>) -> Result<bool, SubagentOpError> {
-        check_aborted(signal, "File search cancelled.")?;
-        if self.clock.now_ms() < self.deadline_ms {
-            return Ok(false);
-        }
-        self.timed_out = true;
-        Ok(true)
-    }
-}
-
-fn grep_subagent_dir(
-    dir: &Path,
-    ws: &PinnedSubagentRoot,
-    real_root: &Path,
-    re: &Regex,
-    out: &mut Vec<String>,
-    budget: &mut GrepBudget,
-    signal: Option<&AbortSignal>,
-) -> Result<(), SubagentOpError> {
-    if budget.match_truncated || budget.exhausted || budget.bytes_exhausted || budget.timed_out {
-        return Ok(());
-    }
-    check_aborted(signal, "File search cancelled.")?;
-    let reader = match open_verified_directory(ws, dir, signal) {
-        Ok(r) => r,
-        Err(_) => {
-            check_aborted(signal, "File search cancelled.")?;
-            verify_workspace_root(ws, signal)?;
-            budget.skipped_inputs = true;
-            return Ok(());
-        }
-    };
-    let remaining_budget = MAX_GREP_ENTRIES.saturating_sub(budget.visited);
-    let mut entries = Vec::new();
-    for item in reader {
-        if budget.deadline_reached(signal)? {
-            break;
-        }
-        let entry = match item {
-            Ok(e) => e,
-            Err(_) => {
-                check_aborted(signal, "File search cancelled.")?;
-                verify_workspace_root(ws, signal)?;
-                budget.skipped_inputs = true;
-                return Ok(());
-            }
-        };
-        let ft = match entry.file_type() {
-            Ok(ft) => ft,
-            Err(_) => {
-                check_aborted(signal, "File search cancelled.")?;
-                verify_workspace_root(ws, signal)?;
-                budget.skipped_inputs = true;
-                return Ok(());
-            }
-        };
-        entries.push(VerifiedEntry {
-            name: entry.file_name().to_string_lossy().into_owned(),
-            is_dir: ft.is_dir(),
-            is_file: ft.is_file(),
-            is_symlink: ft.is_symlink(),
-        });
-        if entries.len() > remaining_budget {
-            entries.clear();
-            budget.exhausted = true;
-            break;
-        }
-    }
-    entries.sort_by(|a, b| a.name.cmp(&b.name));
-    for entry in entries {
-        if budget.deadline_reached(signal)? {
-            return Ok(());
-        }
-        if budget.match_truncated || budget.bytes_exhausted {
-            return Ok(());
-        }
-        budget.visited += 1;
-        if entry.is_symlink {
-            budget.skipped_inputs = true;
-            continue;
-        }
-        let full = dir.join(&entry.name);
-        let rel = relative_posix(real_root, &full);
-        let entry_kind = if entry.is_dir {
-            ProtectedPathFinalKind::Directory
-        } else if entry.is_file {
-            ProtectedPathFinalKind::File
-        } else {
-            ProtectedPathFinalKind::Unknown
-        };
-        if is_protected_credential_path(&rel, entry_kind) {
-            budget.skipped_inputs = true;
-            continue;
-        }
-        if entry.is_dir {
-            if SKIP_DIRS.contains(&entry.name.as_str()) {
-                budget.skipped_inputs = true;
-                continue;
-            }
-            grep_subagent_dir(&full, ws, real_root, re, out, budget, signal)?;
-            continue;
-        }
-        if !entry.is_file {
-            budget.skipped_inputs = true;
-            continue;
-        }
-        let remaining_bytes = MAX_GREP_BYTES.saturating_sub(budget.bytes_read);
-        if remaining_bytes == 0 {
-            budget.bytes_exhausted = true;
-            return Ok(());
-        }
-        let per_file_limit = MAX_GREP_FILE_BYTES.min(remaining_bytes);
-        if let Some(hook) = &ws.observer.before_entry_access {
-            hook(&full);
-        }
-        let content = match read_bounded_verified_file(ws, real_root, &full, &rel, per_file_limit, signal) {
-            Ok((buf, truncated)) => {
-                budget.bytes_read += buf.len();
-                if truncated {
-                    if per_file_limit < MAX_GREP_FILE_BYTES {
-                        budget.bytes_exhausted = true;
-                    } else {
-                        budget.skipped_inputs = true;
-                    }
-                    continue;
-                }
-                String::from_utf8_lossy(&buf).into_owned()
-            }
-            Err(_) => {
-                check_aborted(signal, "File search cancelled.")?;
-                verify_workspace_root(ws, signal)?;
-                budget.skipped_inputs = true;
-                continue;
-            }
-        };
-        for (idx, line) in content.split('\n').enumerate() {
-            if idx % 128 == 0 && budget.deadline_reached(signal)? {
-                return Ok(());
-            }
-            if re.is_match(line) {
-                if out.len() >= MAX_GREP_MATCHES {
-                    budget.match_truncated = true;
-                    return Ok(());
-                }
-                let snippet: String = line.trim().chars().take(200).collect();
-                out.push(format!("{rel}:{}: {snippet}", idx + 1));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn exec_subagent_grep(
-    ws: &PinnedSubagentRoot,
-    call: &ToolCall,
-    signal: Option<&AbortSignal>,
-) -> Result<ToolResult, SubagentOpError> {
-    let pattern = require_string_arg(&call.arguments, "pattern")?;
-    let p = optional_string_arg(&call.arguments, "path").unwrap_or(".");
-    check_aborted(signal, "File search cancelled.")?;
-    if pattern.chars().count() > MAX_SEARCH_PATTERN_CHARS {
-        return Err(SubagentOpError::Safe(format!(
-            "Search pattern must be at most {MAX_SEARCH_PATTERN_CHARS} characters."
-        )));
-    }
-    let re = Regex::new(pattern).map_err(|e| SubagentOpError::Safe(format!("Invalid RE2 regular expression: {e}")))?;
-    let (real_root, start) = resolve_existing_in_root(ws, p, signal)?;
-    reject_protected_credential(&real_root, &start, p, ProtectedPathFinalKind::Directory)?;
-    let mut out = Vec::new();
-    let clock = SystemClock::new();
-    let deadline_ms = clock.now_ms().saturating_add(i64::try_from(MAX_GREP_DURATION_MS).unwrap_or(5_000));
-    let mut budget = GrepBudget {
-        visited: 0,
-        bytes_read: 0,
-        clock,
-        deadline_ms,
-        exhausted: false,
-        match_truncated: false,
-        bytes_exhausted: false,
-        timed_out: false,
-        skipped_inputs: false,
-    };
-    grep_subagent_dir(&start, ws, &real_root, &re, &mut out, &mut budget, signal)?;
-    check_aborted(signal, "File search cancelled.")?;
-    let mut warnings = Vec::new();
-    if budget.match_truncated {
-        warnings.push(format!("… [truncated at {MAX_GREP_MATCHES} matches]"));
-    }
-    if budget.exhausted {
-        warnings.push(format!("… [truncated after {MAX_GREP_ENTRIES} entries]"));
-    }
-    if budget.bytes_exhausted {
-        warnings.push(format!("… [truncated after {MAX_GREP_BYTES} bytes]"));
-    }
-    if budget.timed_out {
-        warnings.push(format!("… [truncated after {MAX_GREP_DURATION_MS} ms]"));
-    }
-    if budget.skipped_inputs {
-        warnings.push(
-            "… [search incomplete: hidden, linked, oversized, unreadable, or non-regular paths skipped]".to_owned(),
-        );
-    }
-    Ok(ToolResult::text(format_bounded_search_result(&out, "[no matches]", &warnings)))
+    let empty = no_matches(traversal_truncated || timed_out);
+    Ok(ToolResult::text(format_bounded_search_result(&matches, empty, &warnings)))
 }
 
 fn make_spec(
@@ -969,14 +781,8 @@ pub fn build_subagent_coding_tools(
         tools.push(make_spec(
             "read_file",
             "Read File",
-            "Read a UTF-8 text file from the workspace folder. Paths are relative to the folder root.",
-            json!({
-                "type": "object",
-                "required": ["path"],
-                "properties": {
-                    "path": { "type": "string", "description": "File path relative to the workspace folder." }
-                }
-            }),
+            READ_FILE_DESCRIPTION,
+            read_file_parameters(),
             Arc::clone(&ws),
             exec_subagent_read_file,
         ));
@@ -1016,17 +822,17 @@ pub fn build_subagent_coding_tools(
         tools.push(make_spec(
             "grep",
             "Search Files",
-            "Search the workspace folder for lines matching a regular expression. Returns file:line: match, capped at 200 hits.",
+            "Search the workspace folder for lines matching a regular expression. Returns file:line: match, capped at 200 hits. A search that stops early says what it did not reach.",
             json!({
                 "type": "object",
                 "required": ["pattern"],
                 "properties": {
                     "pattern": { "type": "string", "maxLength": MAX_SEARCH_PATTERN_CHARS, "description": "RE2 regular expression to search for." },
-                    "path": { "type": "string", "description": "Subdirectory to limit the search to (default root)." }
+                    "path": { "type": "string", "description": GREP_PATH_DESCRIPTION }
                 }
             }),
             Arc::clone(&ws),
-            exec_subagent_grep,
+            grep::exec_subagent_grep,
         ));
     }
     Ok(tools)

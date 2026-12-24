@@ -22,13 +22,20 @@ pub const MCP_TOKEN_REFRESH_SKEW_MS: f64 = 30_000.0;
 /// `MAX_CALLBACK_DESCRIPTION_CHARS`.
 pub const MAX_CALLBACK_DESCRIPTION_CHARS: usize = 300;
 
-/// `McpOAuthCancelledError`: the user cancelled sign-in; callers report it quietly.
+/// `McpOAuthCancelledError`: sign-in stopped; callers report it quietly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct McpOAuthCancelledError;
+pub struct McpOAuthCancelledError {
+    /// Another sign-in for the same server committed first, rather than the user cancelling.
+    pub completed_elsewhere: bool,
+}
 
 impl std::fmt::Display for McpOAuthCancelledError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Sign-in was cancelled.")
+        formatter.write_str(if self.completed_elsewhere {
+            "Sign-in completed in another window."
+        } else {
+            "Sign-in was cancelled."
+        })
     }
 }
 
@@ -685,6 +692,22 @@ pub fn mcp_oauth_grant_identity(session: &McpOAuthSession) -> Option<McpOAuthGra
         authorized: session.tokens.is_some(),
         refreshable: session.tokens.as_ref().is_some_and(|tokens| tokens.refresh_token.is_some()),
     })
+}
+
+/// `mcpToolCatalogOAuthMarker`: the grant identity (`JSON.stringify` of it) a persisted tool catalog
+/// is bound to. A routine token refresh keeps it; signing out, a new grant or scope changes it.
+/// `None` without a usable sign-in.
+pub fn mcp_tool_catalog_oauth_marker(session: &McpOAuthSession) -> Option<String> {
+    let grant = mcp_oauth_grant_identity(session).filter(|grant| grant.authorized)?;
+    let text = |value: Option<&String>| value.map_or(Value::Null, |value| Value::from(value.as_str()));
+    let mut object = Object::new();
+    object.insert("authorizationBinding", text(grant.authorization_binding.as_ref()));
+    object.insert("clientId", text(grant.client_id.as_ref()));
+    object.insert("grantId", text(grant.grant_id.as_ref()));
+    object.insert("scope", text(grant.scope.as_ref()));
+    object.insert("authorized", Value::Bool(true));
+    object.insert("refreshable", Value::Bool(grant.refreshable));
+    Some(aiden_json::to_string(&Value::Object(object)))
 }
 
 /// `sameMcpOAuthGrant`.

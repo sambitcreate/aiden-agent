@@ -6,7 +6,7 @@ use std::path::Path;
 
 use aiden_providers::retired_model_scoring::{
     RETIRED_DESKTOP_MODEL_SCORING, RETIRED_SERVER_MODEL_SCORING, RetiredCredentials, remove_file_forcefully,
-    remove_retired_model_scoring_data,
+    remove_retired_model_scoring_data, remove_retired_telegram_data,
 };
 use aiden_testkit::TempRoot;
 
@@ -138,4 +138,59 @@ fn a_second_run_after_a_full_cleanup_removes_nothing_and_fails_nothing() {
     assert_eq!(store.deletes.get(), after_first);
     assert!(names(&directory).is_empty());
     assert_eq!(store.ids(), ["telegram"]);
+}
+
+/// Rust-only (origin/main #1124): Telegram tokens and state go, and Telegram chats stay.
+#[test]
+fn telegram_tokens_and_state_go_and_telegram_chats_stay() {
+    let root = TempRoot::new();
+    let kept = ["aiden.json", "chats", "provider-keys.json", "telegram-42.json"];
+    let directory = directory(
+        &root,
+        &[
+            "telegram-runtime.json",
+            "telegram-runtime-work.json",
+            "telegram-threads-work.json",
+            "telegram-bot-bindings.json",
+            "telegram-bot-bindings.json.invalid-20261201-abcd1234",
+            ".telegram-runtime.json.absent.0f8fad5b-d9cb-469f-a165-70867728950e.held",
+            "aiden.json",
+            "provider-keys.json",
+            "telegram-42.json",
+        ],
+    );
+    for dir in ["telegram-owners", "telegram-bot-outbox/default", "telegram-inbox", "chats"] {
+        std::fs::create_dir_all(directory.join(dir)).unwrap();
+        std::fs::write(directory.join(dir).join("telegram-runtime.json"), "{}\n").unwrap();
+    }
+    let deletions = Cell::new(0usize);
+    let failed = remove_retired_telegram_data(
+        &directory,
+        &|| {
+            deletions.set(deletions.get() + 1);
+            Ok(())
+        },
+        &|_, _| {},
+    );
+
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(deletions.get(), 1);
+    assert_eq!(names(&directory), kept);
+    assert_eq!(names(&directory.join("chats")), ["telegram-runtime.json"]);
+}
+
+/// Rust-only (origin/main #1124): a Telegram token that cannot be deleted is reported and its
+/// state files still go.
+#[test]
+fn a_telegram_token_that_cannot_be_deleted_is_reported_and_its_state_files_still_go() {
+    let root = TempRoot::new();
+    let directory = directory(&root, &["telegram-runtime.json"]);
+    let reported = RefCell::new(Vec::new());
+    let failed = remove_retired_telegram_data(&directory, &|| Err("keychain locked".to_owned()), &|item, _| {
+        reported.borrow_mut().push(item.to_owned())
+    });
+
+    assert_eq!(failed, ["telegram"]);
+    assert_eq!(reported.into_inner(), ["telegram"]);
+    assert!(names(&directory).is_empty());
 }

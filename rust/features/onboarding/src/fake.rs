@@ -5,12 +5,13 @@ use aiden_core::Platform;
 use aiden_kernel::{AppEnv, AppFeedback, AppOverlays};
 use aiden_provider_prefs::types::Provider;
 use aiden_settings_core::onboarding::{OnboardingOutcome, OnboardingSnapshot, OnboardingState, SatisfiedStep};
+use aiden_theme::{AppearanceConfig, AppearanceMode, PresetId, Scheme, preset_variant};
 
 use crate::Look;
-use crate::host::{OnboardingHost, OnboardingUi, ProvidersState, UsageDataView};
+use crate::host::{OnboardingHost, OnboardingUi, OnboardingWorkspaceSummary, ProvidersState, UsageDataView};
 
 /// A call the fake recorded.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum FakeCall {
     SetName(String),
     Progress(SatisfiedStep, Option<String>),
@@ -26,6 +27,25 @@ pub enum FakeCall {
     AcceptFirstBotAccess(String),
     IntroduceBot(String),
     OpenBotChat(String),
+    SetAppearanceMode(AppearanceMode),
+    SetAppearancePreset(PresetId),
+    PickFolder,
+    ApplyStarterApprovals { workspace_id: String, permission: String, approval_mode: Option<String> },
+    OpenNewChatInWorkspace(String),
+    GetStartedOpenFolder,
+    GetStartedTryBot,
+    DismissGetStarted,
+    ReloadOnboarding,
+    SelectChatGpt,
+    ValidateHostedApiKey { provider_id: String, key: String },
+    CheckEndpoint(Provider),
+    SaveEndpoint(Provider),
+    SetBuiltinKey { provider_id: String, key: String },
+    StartBuiltinOAuth { provider_id: String, method_type: String },
+    RespondBuiltinAuth { provider_id: String, value: String },
+    CancelBuiltinAuth(String),
+    OpenCustomProvider,
+    RequestHarnessStatus(String),
 }
 
 /// An in-memory onboarding host.
@@ -55,6 +75,26 @@ pub struct FakeOnboardingHost {
     pub notice_decision: Option<String>,
     /// Failure for `first_bot_access_notice`.
     pub fail_access_notice: Option<String>,
+    /// Failure for `accept_first_bot_access_decision`.
+    pub fail_accept_access: Option<String>,
+    /// Appearance config shown and mutated by Step 1.
+    pub appearance: AppearanceConfig,
+    /// Trailing window-controls inset for Linux Aiden chrome layout tests.
+    pub window_controls_inset: f32,
+    /// Gemini usage scope (`"transcription_only"` / `"models_and_transcription"`).
+    pub gemini_usage_scope: Option<String>,
+    /// Active workspace reported to Step 3.
+    pub active_workspace: Option<OnboardingWorkspaceSummary>,
+    /// Workspace returned when `pick_onboarding_folder` is triggered.
+    pub pick_folder_result: Option<OnboardingWorkspaceSummary>,
+    /// Monotonic request id returned by async Step 2 host methods.
+    pub next_request_id: u64,
+    /// Whether an agent-backed provider runtime (Google Antigravity) reports installed.
+    pub harness_ready: bool,
+    /// Optional sign-in hint shown while the agent-backed runtime is not installed.
+    pub harness_hint: Option<String>,
+    /// Whether the fake renders a stub `harness-runtime-section` for agent-backed cards.
+    pub render_harness_section: bool,
 }
 
 impl FakeOnboardingHost {
@@ -78,6 +118,16 @@ impl FakeOnboardingHost {
             fail_create_first_bot: None,
             notice_decision: None,
             fail_access_notice: None,
+            fail_accept_access: None,
+            appearance: AppearanceConfig::default(),
+            window_controls_inset: 0.0,
+            gemini_usage_scope: None,
+            active_workspace: None,
+            pick_folder_result: None,
+            next_request_id: 1,
+            harness_ready: true,
+            harness_hint: None,
+            render_harness_section: true,
         };
         crate::machine::loaded(&mut host, Ok(snapshot(SatisfiedStep::None, None, false, false)));
         host
@@ -161,6 +211,14 @@ impl OnboardingHost for FakeOnboardingHost {
 
     fn viewport(&self) -> (f32, f32) {
         self.viewport
+    }
+
+    fn window_controls_inset(&self) -> f32 {
+        self.window_controls_inset
+    }
+
+    fn onboarding_gemini_usage_scope(&self) -> Option<String> {
+        self.gemini_usage_scope.clone()
     }
 
     fn save_profile_name(&mut self, name: &str) -> Result<(), String> {
@@ -270,6 +328,9 @@ impl OnboardingHost for FakeOnboardingHost {
 
     fn accept_first_bot_access_decision(&mut self, decision: &str) -> Result<crate::bots_step::FirstBotNotice, String> {
         self.calls.push(FakeCall::AcceptFirstBotAccess(decision.to_owned()));
+        if let Some(err) = &self.fail_accept_access {
+            return Err(err.clone());
+        }
         if self.notice_decision.as_deref() != Some("customize_first") {
             self.notice_decision = Some(decision.to_owned());
         }
@@ -286,5 +347,144 @@ impl OnboardingHost for FakeOnboardingHost {
 
     fn open_bot_chat(&mut self, bot_id: &str) {
         self.calls.push(FakeCall::OpenBotChat(bot_id.to_owned()));
+    }
+
+    fn onboarding_appearance(&self) -> AppearanceConfig {
+        self.appearance.clone()
+    }
+
+    fn set_onboarding_appearance_mode(&mut self, mode: AppearanceMode) {
+        self.appearance.mode = mode;
+        self.calls.push(FakeCall::SetAppearanceMode(mode));
+    }
+
+    fn set_onboarding_appearance_preset(&mut self, preset: PresetId) {
+        self.appearance.light = preset_variant(preset, Scheme::Light);
+        self.appearance.dark = preset_variant(preset, Scheme::Dark);
+        self.calls.push(FakeCall::SetAppearancePreset(preset));
+    }
+
+    fn active_onboarding_workspace(&self) -> Option<OnboardingWorkspaceSummary> {
+        self.active_workspace.clone()
+    }
+
+    fn pick_onboarding_folder(&mut self, _tx: &mut rune::Tx) {
+        self.calls.push(FakeCall::PickFolder);
+        if let Some(ws) = self.pick_folder_result.clone() {
+            self.ui.picked_workspace = Some(ws);
+        }
+    }
+
+    fn apply_starter_workspace_approvals(
+        &mut self,
+        workspace_id: &str,
+        permission: &str,
+        approval_mode: Option<&str>,
+    ) -> Result<(), String> {
+        self.calls.push(FakeCall::ApplyStarterApprovals {
+            workspace_id: workspace_id.to_owned(),
+            permission: permission.to_owned(),
+            approval_mode: approval_mode.map(str::to_owned),
+        });
+        Ok(())
+    }
+
+    fn open_new_chat_in_workspace(&mut self, workspace_id: &str) {
+        self.calls.push(FakeCall::OpenNewChatInWorkspace(workspace_id.to_owned()));
+    }
+
+    fn open_folder_from_get_started(&mut self, _tx: &mut rune::Tx) {
+        self.calls.push(FakeCall::GetStartedOpenFolder);
+    }
+
+    fn open_bot_templates_from_get_started(&mut self, _tx: &mut rune::Tx) {
+        self.calls.push(FakeCall::GetStartedTryBot);
+    }
+
+    fn dismiss_get_started(&mut self) {
+        self.ui.get_started_dismissed = true;
+        self.calls.push(FakeCall::DismissGetStarted);
+    }
+
+    fn reload_onboarding(&mut self) {
+        self.calls.push(FakeCall::ReloadOnboarding);
+    }
+
+    fn select_onboarding_chatgpt(&mut self) {
+        self.calls.push(FakeCall::SelectChatGpt);
+    }
+
+    fn validate_onboarding_api_key(&mut self, provider_id: &str, key: &str) -> u64 {
+        self.calls.push(FakeCall::ValidateHostedApiKey { provider_id: provider_id.to_owned(), key: key.to_owned() });
+        let id = self.next_request_id;
+        self.next_request_id += 1;
+        id
+    }
+
+    fn check_onboarding_endpoint(&mut self, draft: Provider) -> u64 {
+        self.calls.push(FakeCall::CheckEndpoint(draft));
+        let id = self.next_request_id;
+        self.next_request_id += 1;
+        id
+    }
+
+    fn save_onboarding_endpoint(&mut self, provider: Provider) -> u64 {
+        self.calls.push(FakeCall::SaveEndpoint(provider));
+        let id = self.next_request_id;
+        self.next_request_id += 1;
+        id
+    }
+
+    fn set_onboarding_builtin_key(&mut self, provider_id: &str, key: &str) -> u64 {
+        self.calls.push(FakeCall::SetBuiltinKey { provider_id: provider_id.to_owned(), key: key.to_owned() });
+        let id = self.next_request_id;
+        self.next_request_id += 1;
+        id
+    }
+
+    fn start_onboarding_builtin_oauth(&mut self, provider_id: &str, method_type: &str, _tx: &mut rune::Tx) -> u64 {
+        self.calls.push(FakeCall::StartBuiltinOAuth {
+            provider_id: provider_id.to_owned(),
+            method_type: method_type.to_owned(),
+        });
+        let id = self.next_request_id;
+        self.next_request_id += 1;
+        id
+    }
+
+    fn request_onboarding_harness_status(&mut self, provider_id: &str) {
+        self.calls.push(FakeCall::RequestHarnessStatus(provider_id.to_owned()));
+    }
+
+    fn onboarding_harness_runtime_section(&self, _provider_id: &str, label: &str, look: &Look) -> Option<rune::El> {
+        if !self.render_harness_section {
+            return None;
+        }
+        let status_label = if self.harness_ready { "Installed" } else { "Not installed" };
+        Some(
+            rune::col()
+                .key("harness-runtime-section")
+                .child(rune::text(format!("{label} runtime — {status_label}")).font(look.t.small).color(look.p.text2)),
+        )
+    }
+
+    fn onboarding_harness_ready(&self, _provider_id: &str) -> bool {
+        self.harness_ready
+    }
+
+    fn onboarding_harness_sign_in_hint(&self, _provider_id: &str) -> Option<String> {
+        self.harness_hint.clone()
+    }
+
+    fn respond_onboarding_builtin_auth(&mut self, provider_id: &str, value: &str) {
+        self.calls.push(FakeCall::RespondBuiltinAuth { provider_id: provider_id.to_owned(), value: value.to_owned() });
+    }
+
+    fn cancel_onboarding_builtin_auth(&mut self, provider_id: &str) {
+        self.calls.push(FakeCall::CancelBuiltinAuth(provider_id.to_owned()));
+    }
+
+    fn open_onboarding_custom_provider(&mut self, _existing: Option<Provider>, _tx: &mut rune::Tx) {
+        self.calls.push(FakeCall::OpenCustomProvider);
     }
 }

@@ -18,6 +18,7 @@ pub const MAX_CONFIG_ID_LENGTH: usize = 256;
 const MAX_OAUTH_CLIENT_ID_CHARS: usize = 256;
 /// `MAX_OAUTH_CLIENT_SECRET_CHARS`.
 const MAX_OAUTH_CLIENT_SECRET_CHARS: usize = 4096;
+const MAX_ALLOWED_WORKSPACES: usize = 500;
 
 /// `McpTransport`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -78,6 +79,9 @@ pub struct McpServer {
     pub exposure: McpExposure,
     /// Raw remote tool names withheld.
     pub hidden_tools: Vec<String>,
+    /// When not empty, the only workspaces that may use this server: never another workspace, a chat
+    /// without one, a Bot or an automation (`allowedWorkspaceIds`).
+    pub allowed_workspace_ids: Vec<String>,
 }
 
 fn string_map(value: Option<&Value>) -> BTreeMap<String, String> {
@@ -99,7 +103,38 @@ fn string_list(value: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// `allowedWorkspaceIds` as stored. A value that names no workspace still restricts the server (to
+/// none), so a damaged record never opens it to every workspace.
+fn stored_workspace_ids(value: Option<&Value>) -> Vec<String> {
+    match value {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(entries)) => {
+            entries.iter().map(|entry| entry.as_str().unwrap_or_default().to_owned()).collect()
+        }
+        Some(_) => vec![String::new()],
+    }
+}
+
+/// `allowedWorkspaceIds` of a record being saved: trimmed, unique and sorted.
+fn parsed_workspace_ids(value: Option<&Value>) -> Vec<String> {
+    let entries = value.and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let named = entries.iter().filter_map(Value::as_str).map(str::trim).filter(|entry| !entry.is_empty());
+    let unique: std::collections::BTreeSet<String> = named.take(MAX_ALLOWED_WORKSPACES).map(str::to_owned).collect();
+    unique.into_iter().collect()
+}
+
 impl McpServer {
+    /// Whether only some workspaces may use this server.
+    pub fn is_workspace_only(&self) -> bool {
+        !self.allowed_workspace_ids.is_empty()
+    }
+
+    /// Whether `workspace_id` may use this server; a chat without a workspace never uses a restricted one.
+    pub fn allows_workspace(&self, workspace_id: Option<&str>) -> bool {
+        !self.is_workspace_only()
+            || workspace_id.is_some_and(|id| self.allowed_workspace_ids.iter().any(|allowed| allowed == id))
+    }
+
     /// A lenient read of the persisted record (`mcpServerFromValue`-like, no validation).
     pub fn from_value(value: &Value) -> Self {
         let transport = match value.get("transport").and_then(Value::as_str) {
@@ -129,6 +164,7 @@ impl McpServer {
                 .and_then(|text| MCP_EXPOSURES.iter().copied().find(|exposure| exposure.as_str() == text))
                 .unwrap_or(McpExposure::Auto),
             hidden_tools: string_list(value.get("hiddenTools")),
+            allowed_workspace_ids: stored_workspace_ids(value.get("allowedWorkspaceIds")),
         }
     }
 
@@ -193,12 +229,21 @@ impl McpServer {
                 Value::Array(self.hidden_tools.iter().map(|t| Value::from(t.as_str())).collect()),
             );
         }
+        if self.is_workspace_only() {
+            let ids = self.allowed_workspace_ids.iter().map(|id| Value::from(id.as_str())).collect();
+            object.insert("allowedWorkspaceIds".to_owned(), Value::Array(ids));
+        }
         Value::Object(object)
     }
 }
 
 fn is_loopback_host(host: &str) -> bool {
     matches!(host, "localhost" | "127.0.0.1" | "[::1]" | "::1")
+}
+
+/// `isMcpLoopbackHost`.
+pub fn is_mcp_loopback_host(host: &str) -> bool {
+    is_loopback_host(host)
 }
 
 /// `isMcpLoopbackServiceUrl`.
@@ -556,6 +601,7 @@ pub fn parse_mcp_server(value: &Value) -> Result<McpServer, String> {
         enabled: value.get("enabled").and_then(Value::as_bool).unwrap_or(true),
         exposure,
         hidden_tools,
+        allowed_workspace_ids: parsed_workspace_ids(value.get("allowedWorkspaceIds")),
     };
     validate_mcp_server_metadata(&server)?;
     // Saved in its normalized form, as `URL.href` gives it.

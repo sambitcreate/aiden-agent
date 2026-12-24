@@ -10,7 +10,8 @@ use aiden_feature_settings::fake::FakeSettingsHost;
 use aiden_feature_settings::host::SettingsUi;
 use aiden_feature_settings::registry::PageRegistry;
 use aiden_feature_settings::shell::{
-    BACK_KEY, CONTENT_KEY, EMPTY_KEY, PANEL_KEY, SEARCH_KEY, TABS_KEY, nav_key, set_viewport,
+    BACK_KEY, CONTENT_KEY, EMPTY_KEY, PAGE_HEADING_TITLE_KEY, PANEL_KEY, SEARCH_KEY, SEARCH_LISTBOX_KEY,
+    SEARCH_LIVE_KEY, TABS_KEY, nav_key, search_option_key, set_viewport,
 };
 use aiden_feature_settings::{Look, SettingsHost, UsageDataStatus, appearance as app_page, shortcuts};
 use aiden_rune_test::Harness;
@@ -348,10 +349,10 @@ fn settings_page_or_tab_opens_at_the_top() {
     assert!((tts_top - unscrolled_voice_top).abs() < 2.0, "Text to Speech opened at {tts_top}");
     assert!(h.focused().is_some_and(|k| k.ends_with(&tab_key(SettingsSection::Tts))), "focus {:?}", h.focused());
 
-    // Back to Appearance from a scrolled page: the page itself starts at the top.
+    // Back to Preferences (Appearance) from a scrolled page: the page itself starts at the top.
     assert!(h.wheel(CONTENT_KEY, -400.0));
     h.settle();
-    h.focus(&nav_key(SettingsPageId::Appearance));
+    h.focus(&nav_key(SettingsPageId::Preferences));
     h.press(" ");
     h.settle();
     assert_eq!(h.state().settings_ui().section, SettingsSection::Appearance);
@@ -370,7 +371,7 @@ fn settings_search_opens_matched_tab() {
     h.type_text("read aloud");
     h.settle();
     assert!(h.by_key(&nav_key(SettingsPageId::VoiceSpeech)).is_some());
-    assert!(h.by_key(&nav_key(SettingsPageId::About)).is_none());
+    assert!(h.by_key(&nav_key(SettingsPageId::StorageAbout)).is_none());
     assert!(h.click(&nav_key(SettingsPageId::VoiceSpeech)));
     h.settle();
     assert_eq!(h.state().settings_ui().section, SettingsSection::Tts);
@@ -379,7 +380,7 @@ fn settings_search_opens_matched_tab() {
     h.focus(&format!("{SEARCH_KEY}-input"));
     h.press("Escape");
     h.settle();
-    assert!(h.by_key(&nav_key(SettingsPageId::About)).is_some());
+    assert!(h.by_key(&nav_key(SettingsPageId::StorageAbout)).is_some());
 
     h.focus(&format!("{SEARCH_KEY}-input"));
     h.type_text("approval");
@@ -514,11 +515,11 @@ fn links_search_anchor_scrolls_to_links_row_and_plain_appearance_resets_to_top()
     let mut h = mount_shell(host);
     h.settle();
 
-    // Searching "open links" targets `SettingsSection::Links` under Appearance and scrolls the
+    // Searching "open links" targets `SettingsSection::Links` under Preferences and scrolls the
     // "Open chat links in" row into the viewport.
     h.update(|s, _| s.ui.search.text = "open links".to_owned());
     h.settle();
-    assert!(h.click(&aiden_feature_settings::shell::nav_key(aiden_settings_core::SettingsPageId::Appearance)));
+    assert!(h.click(&aiden_feature_settings::shell::nav_key(aiden_settings_core::SettingsPageId::Preferences)));
     h.settle();
     assert_eq!(h.state().ui.section, SettingsSection::Links);
     assert!(h.state().ui.anchor.is_some());
@@ -534,14 +535,145 @@ fn links_search_anchor_scrolls_to_links_row_and_plain_appearance_resets_to_top()
     let scrolled_y = info(&h, "settings-page").rect[1];
     assert!(scrolled_y < content.info.rect[1], "content scrolled past top: page_y={scrolled_y}");
 
-    // Clearing search and clicking Appearance resets back to the top.
+    // Clearing search and clicking Preferences resets back to the top.
     h.update(|s, _| s.ui.search.clear());
     h.settle();
     h.wheel(aiden_feature_settings::shell::SIDEBAR_SCROLL_KEY, -600.0);
     h.settle();
-    assert!(h.click(&aiden_feature_settings::shell::nav_key(aiden_settings_core::SettingsPageId::Appearance)));
+    assert!(h.click(&aiden_feature_settings::shell::nav_key(aiden_settings_core::SettingsPageId::Preferences)));
     h.settle();
     assert_eq!(h.state().ui.section, SettingsSection::Appearance);
     let top_y = info(&h, "settings-page").rect[1];
     assert!(top_y > scrolled_y, "clearing anchor returns page to top: top_y={top_y}, scrolled_y={scrolled_y}");
+}
+
+#[test]
+fn settings_search_shows_nested_tabs_and_anchors_with_keyboard_listbox_and_live_count() {
+    let mut h = mount_shell(merged_host(SettingsSection::Providers));
+    h.settle();
+
+    // Searching "bot" matches Devices & Bots with nested Bots tab, Bot computers tab, and Bot bubbles anchor.
+    h.focus(&format!("{SEARCH_KEY}-input"));
+    h.type_text("bot");
+    h.settle();
+
+    assert!(h.by_key(SEARCH_LISTBOX_KEY).is_some(), "search results render inside a listbox");
+    let bots_opt = search_option_key(SettingsPageId::DevicesBots, SettingsSection::Bots);
+    let bubbles_opt = search_option_key(SettingsPageId::DevicesBots, SettingsSection::BotBubbles);
+    assert!(h.by_key(&bots_opt).is_some(), "nested Bots tab option renders");
+    assert!(h.by_key(&bubbles_opt).is_some(), "nested Bot bubbles section option renders");
+    assert!(has_text(&h, "Tab"));
+    assert!(has_text(&h, "Section"));
+
+    // Live region announces the matching option count.
+    let live = h.by_key(SEARCH_LIVE_KEY).expect("live status region");
+    assert!(
+        live.info.text.as_deref().is_some_and(|t| t.ends_with("matching settings")),
+        "live status={:?}",
+        live.info.text
+    );
+
+    // ArrowDown / Home / End walk options while keeping search focus, and Enter opens the active option.
+    let initial_idx = h.state().settings_ui().search_active_index;
+    h.press("ArrowDown");
+    h.settle();
+    assert_eq!(h.state().settings_ui().search_active_index, initial_idx + 1);
+    h.press("Home");
+    h.settle();
+    assert_eq!(h.state().settings_ui().search_active_index, 0);
+    h.press("Enter");
+    h.settle();
+    assert_ne!(h.state().settings_ui().section, SettingsSection::Providers);
+
+    // Quiet search subtitles disambiguate Skills & Connectors and Connections.
+    h.focus(&format!("{SEARCH_KEY}-input"));
+    h.press("Escape");
+    h.focus(&format!("{SEARCH_KEY}-input"));
+    h.type_text("connect");
+    h.settle();
+    assert!(has_text(&h, "Skills, MCP connectors & hooks"));
+    assert!(has_text(&h, "Paired devices & local apps"));
+}
+
+#[test]
+fn compact_sidebar_selection_closes_drawer_and_focuses_page_heading() {
+    let mut host = merged_host(SettingsSection::Providers);
+    host.ui = SettingsUi::with_sidebar(SettingsSection::Providers, 600.0, false, 272.0);
+    let mut h = Harness::mount(host, shell_view, (600.0, 900.0), false);
+    h.settle();
+    h.update(|s, tx| {
+        aiden_feature_settings::shell::split_event(s, aiden_ui::components::shell::SplitEvent::SetCollapsed(false), tx);
+    });
+    h.settle();
+    assert!(h.state().settings_ui().split.compact_open(), "compact sidebar opens as overlay");
+
+    assert!(h.click(&nav_key(SettingsPageId::Approvals)));
+    h.settle();
+    assert_eq!(h.state().settings_ui().section, SettingsSection::Approvals);
+    assert!(!h.state().settings_ui().split.compact_open(), "compact drawer closes on selection");
+    assert!(
+        h.focused().is_some_and(|k| k.ends_with(PAGE_HEADING_TITLE_KEY)),
+        "focus moves to page heading, got {:?}",
+        h.focused()
+    );
+}
+
+#[test]
+fn unified_search_reaches_row_hits_when_pages_also_match_and_sets_autocomplete() {
+    let mut h = mount_shell(merged_host(SettingsSection::Providers));
+    h.settle();
+
+    h.focus(&format!("{SEARCH_KEY}-input"));
+    h.type_text("bot");
+    h.settle();
+
+    // m2: searchbox declares aria-autocomplete="list" while searching.
+    assert_eq!(field(&h, &format!("{SEARCH_KEY}-input"), "autoComplete").as_deref(), Some("list"));
+
+    // M5: End jumps past page/tab/anchor options to the final deduplicated row hit, and Enter reveals it.
+    let pages = available_settings_pages(&h.state().settings_capabilities());
+    let page_opts = aiden_feature_settings::shell::sidebar_search_options(&pages, "bot", h.state().platform);
+    assert!(!page_opts.is_empty());
+    h.press("End");
+    h.settle();
+    let end_idx = h.state().settings_ui().search_active_index;
+    assert!(
+        end_idx >= page_opts.len(),
+        "End must reach row hits beyond page options ({end_idx} vs {})",
+        page_opts.len()
+    );
+    h.press("Enter");
+    h.settle();
+    assert!(
+        !h.state().settings_ui().reveal.is_idle(),
+        "Enter on an active row hit reveals it (section={:?}, active_idx={}, focused={:?}, search_focused={}, query={:?})",
+        h.state().settings_ui().section,
+        h.state().settings_ui().search_active_index,
+        h.focused(),
+        h.state().settings_ui().search_focused,
+        h.state().settings_ui().search.text
+    );
+}
+
+#[test]
+fn workspace_return_bridge_labels_back_button_and_clears_on_section_change() {
+    use aiden_feature_settings::workspace_settings::{WorkspaceSettingsReturnContext, WorkspaceSettingsTab};
+
+    let mut host = merged_host(SettingsSection::Skills);
+    host.ui.workspace_return = Some(WorkspaceSettingsReturnContext {
+        workspace_id: "ws-1".to_owned(),
+        workspace_name: "Demo Repo".to_owned(),
+        tab: WorkspaceSettingsTab::Skills,
+    });
+    let mut h = mount_shell(host);
+    h.settle();
+
+    let back = h.by_key(BACK_KEY).expect("back button");
+    assert_eq!(back.name(), Some("Back to Demo Repo"));
+
+    // Navigating to another Settings page clears the workspace return bridge back to "Back to app".
+    assert!(h.click(&nav_key(SettingsPageId::Approvals)));
+    h.settle();
+    assert!(h.state().settings_ui().workspace_return.is_none());
+    assert_eq!(h.by_key(BACK_KEY).expect("back button").name(), Some("Back to app"));
 }

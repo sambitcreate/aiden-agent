@@ -213,8 +213,12 @@ pub fn start(app: &App) -> DesktopKeepAwake {
     };
     drop(controller.add_input(Arc::new(goal_look_keep_awake_input(looking))));
 
-    // Check-backs due within the hour, on AC power only. Bots (and so Bot wake-ups) are v0.5.
+    // Check-backs, Bot wake-ups, and (when opted in) scheduled Bot routines due within the hour,
+    // on AC power only (`main/services/keep-awake/keep-awake-main.ts`).
     let check_backs = app.services.github.check_backs.clone();
+    let schedule_store = Arc::clone(&app.scheduled.schedule_store);
+    let stores = Arc::clone(&app.services.stores);
+    let runtime_handle = app.scheduled.runtime_handle.clone();
     drop(controller.add_input(Arc::new(due_soon_keep_awake_input(
         Arc::new(move || {
             check_backs
@@ -223,7 +227,26 @@ pub fn start(app: &App) -> DesktopKeepAwake {
                 .map(|check_back| aiden_keep_awake::KeepAwakeDue { id: check_back.id, fire_at: check_back.fire_at })
                 .collect()
         }),
-        Arc::new(Vec::new),
+        Arc::new(move || {
+            let doc = stores.settings.load().ok();
+            let settings = doc.as_ref().and_then(|d| d.get("settings"));
+            if settings.and_then(|s| s.get("scheduledTasksEnabled")).and_then(aiden_json::Value::as_bool) == Some(false)
+            {
+                return Vec::new();
+            }
+            let include_bot_routines =
+                settings.and_then(|s| s.get("keepAwakeForBotRoutines")).and_then(aiden_json::Value::as_bool)
+                    == Some(true);
+            let tasks = match (tokio::runtime::Handle::try_current(), runtime_handle.as_ref()) {
+                (Ok(handle), _) => tokio::task::block_in_place(|| handle.block_on(schedule_store.list())),
+                (Err(_), Some(handle)) => handle.block_on(schedule_store.list()),
+                (Err(_), None) => tokio::runtime::Builder::new_current_thread()
+                    .build()
+                    .map(|rt| rt.block_on(schedule_store.list()))
+                    .unwrap_or_default(),
+            };
+            eligible_bot_due_items(tasks, include_bot_routines)
+        }),
         on_battery,
     ))));
 
@@ -300,4 +323,61 @@ impl DesktopKeepAwake {
 pub fn refresh_view(app: &mut App) {
     app.scheduled.settings_state.keep_awake =
         aiden_feature_scheduled::KeepAwakeStatusView::from_status(&app.keep_awake.status());
+}
+
+fn eligible_bot_due_items(
+    tasks: Vec<aiden_schedule::types::ScheduledTask>,
+    include_bot_routines: bool,
+) -> Vec<aiden_keep_awake::KeepAwakeDue> {
+    tasks
+        .into_iter()
+        .filter_map(|task| {
+            let fire_at = task.next_run_at?;
+            let eligible = task.enabled
+                && task.trigger.is_none()
+                && (task.wake_up.is_some() || (include_bot_routines && task.bot_id.is_some()));
+            eligible.then_some(aiden_keep_awake::KeepAwakeDue { id: task.id, fire_at })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use aiden_keep_awake::{KeepAwakeInput, due_soon_keep_awake_input};
+    use aiden_schedule::types::{ScheduledTask, ScheduledTaskWakeUp};
+
+    use super::eligible_bot_due_items;
+
+    #[test]
+    fn bot_routines_only_hold_keep_awake_when_opted_in_and_on_ac_power() {
+        let now = 1_000_000_i64;
+        let routine = ScheduledTask {
+            id: "r1".to_owned(),
+            bot_id: Some("bot:1".to_owned()),
+            enabled: true,
+            next_run_at: Some(now + 60_000),
+            ..ScheduledTask::default()
+        };
+        let wake_up = ScheduledTask {
+            id: "w1".to_owned(),
+            bot_id: Some("bot:1".to_owned()),
+            enabled: true,
+            next_run_at: Some(now + 60_000),
+            wake_up: Some(ScheduledTaskWakeUp { fire_at: now + 60_000, reason: Some("check".to_owned()) }),
+            ..ScheduledTask::default()
+        };
+        assert_eq!(eligible_bot_due_items(vec![routine.clone()], false).len(), 0);
+        assert_eq!(eligible_bot_due_items(vec![routine.clone()], true).len(), 1);
+        assert_eq!(eligible_bot_due_items(vec![wake_up.clone()], false).len(), 1);
+
+        let due = eligible_bot_due_items(vec![routine], true);
+        let ac_input = due_soon_keep_awake_input(Arc::new(Vec::new), Arc::new(move || due.clone()), Arc::new(|| false));
+        assert!(ac_input.need(now).is_some(), "AC power holds keep-awake for opted-in Bot routine");
+        let bat_due = eligible_bot_due_items(vec![wake_up], false);
+        let bat_input =
+            due_soon_keep_awake_input(Arc::new(Vec::new), Arc::new(move || bat_due.clone()), Arc::new(|| true));
+        assert!(bat_input.need(now).is_none(), "battery power never holds due-soon keep-awake");
+    }
 }

@@ -3068,3 +3068,182 @@ async fn durable_bot_refuses_approved_location_when_policy_revision_changes() {
     bots.stop().await;
     llm_srv.close();
 }
+
+/// ts: serve Bot routines require durable mode (M5), use routine:<task>:<fireTime> run ids for
+/// per-run spending rules (M4), and on unattended runs allow approved reads while refusing other
+/// connector calls at once without waiting for approval (B2).
+#[tokio::test]
+async fn serve_bot_routines_enforce_durable_mode_routine_run_id_spending_and_unattended_approvals() {
+    use aiden_schedule::service::ScheduledRunTrigger;
+    use aiden_schedule::types::{ScheduledRunResult, ScheduledTask, ScheduledTaskMode};
+
+    let _tmp = temp_dir();
+    let dir = _tmp.path().to_path_buf();
+
+    let tools_state = Arc::new(Mutex::new(vec![
+        json!({
+            "name": "list_events",
+            "description": "List calendar events",
+            "inputSchema": { "type": "object", "properties": {} }
+        }),
+        json!({
+            "name": "delete_event",
+            "description": "Delete a calendar event",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "id": { "type": "string" } },
+                "required": ["id"]
+            }
+        }),
+    ]));
+    let (mcp_srv, mcp_calls) = mutable_http_mcp_server(Arc::clone(&tools_state)).await;
+    atomic_json(
+        &dir.join("aiden-mcp.json"),
+        &json!([{
+            "id": "srv-cal",
+            "name": "Calendar",
+            "transport": "http",
+            "url": mcp_srv.base_url(),
+            "enabled": true
+        }]),
+    )
+    .unwrap();
+
+    let requests: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let reqs_c = Arc::clone(&requests);
+    let llm_srv = LoopbackServer::start_sync(move |_m, _p, _h, body| {
+        let parsed: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+        let round = {
+            let mut g = reqs_c.lock().unwrap();
+            g.push(parsed);
+            g.len()
+        };
+        match round {
+            1 => (
+                200,
+                "text/event-stream".into(),
+                openai_sse_tool_call("call_read_1", "srv-cal__list_events", &json!({})),
+            ),
+            2 => (
+                200,
+                "text/event-stream".into(),
+                openai_sse_tool_call("call_mut_1", "srv-cal__delete_event", &json!({ "id": "ev-1" })),
+            ),
+            _ => (200, "text/event-stream".into(), openai_sse_text("Checked calendar.", "stop")),
+        }
+    })
+    .await;
+    write_models_json_for(&dir, "cli-test", "openai-completions", &llm_srv.base_url(), "test");
+
+    let daemon = DaemonChats::new(&dir);
+    let legacy_bots = open_live_bots(&dir, daemon.clone()).await;
+    legacy_bots.acknowledge_notice(true).unwrap();
+    let bot = legacy_bots
+        .create_bot(&json!({
+            "name": "RoutineCalBot",
+            "instructions": "Check calendar on schedule.",
+            "providerId": "cli-test",
+            "model": "test"
+        }))
+        .await
+        .unwrap();
+    let bot_id = bot["id"].as_str().unwrap().to_owned();
+
+    let mut routine_task = ScheduledTask::default();
+    routine_task.id = "r-serve-1".to_owned();
+    routine_task.name = "Calendar check".to_owned();
+    routine_task.mode = ScheduledTaskMode::Llm;
+    routine_task.cron = "0 9 * * *".to_owned();
+    routine_task.timezone = "UTC".to_owned();
+    routine_task.bot_id = Some(bot_id.clone());
+    routine_task.prompt = Some("Check upcoming events.".to_owned());
+    routine_task.approved_read_actions = Some(vec!["srv-cal:list_events".to_owned()]);
+    atomic_json(&dir.join("schedules.json"), &json!({ "tasks": [&routine_task] })).unwrap();
+
+    // M5: Without durable mode enabled, `aiden serve` refuses to run the Bot routine.
+    let legacy_exec = legacy_bots.bot_routine_executor();
+    let non_durable_err = legacy_exec(
+        routine_task.clone(),
+        None,
+        ScheduledRunTrigger::Automatic { fire_time: 1_700_000_000_000 },
+        tokio_util::sync::CancellationToken::new(),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        non_durable_err.contains("Durable Bot routines are not available"),
+        "expected durable-mode refusal, got: {non_durable_err}"
+    );
+    assert!(requests.lock().unwrap().is_empty(), "refused non-durable routine must never call the LLM");
+    legacy_bots.stop().await;
+
+    // Enable durable mode and grant `srv-cal` MCP access to the Bot.
+    let fence = LegacyBotChatFence::new();
+    let _ = enable_cli_durable_bots(&dir, &daemon, &fence, 500).await.unwrap();
+    let bots = open_live_bots(&dir, daemon.clone()).await;
+    bots.acknowledge_notice(true).unwrap();
+    let _ = bots.update_access(&bot_id, &json!({ "mcpServers": ["srv-cal"] })).await.unwrap();
+
+    // B2: Unattended routine allows approved read (`srv-cal:list_events`) immediately and refuses
+    // unapproved (`srv-cal:delete_event`) immediately without waiting for approval.
+    let exec = bots.bot_routine_executor();
+    let run = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        exec(
+            routine_task.clone(),
+            None,
+            ScheduledRunTrigger::Automatic { fire_time: 1_700_000_000_000 },
+            tokio_util::sync::CancellationToken::new(),
+        ),
+    )
+    .await
+    .expect("unattended routine must never hang waiting for approval")
+    .unwrap();
+    assert_eq!(run.id, "routine:r-serve-1:1700000000000");
+    assert_eq!(run.result, ScheduledRunResult::Success);
+    assert_eq!(run.output, "Checked calendar.");
+
+    // MCP server saw ONLY `list_events`, NEVER `delete_event`.
+    let called_names: Vec<String> = mcp_calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|call| call.get("params").and_then(|p| p.get("name")).and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    assert_eq!(called_names, vec!["list_events".to_owned()]);
+    assert_eq!(bots.command(&["approvals".into(), bot_id.clone()]).await.unwrap()["pending"], json!([]));
+
+    // Round 3 request to the LLM carries the immediate refusal message for `delete_event`.
+    let round3_body = requests.lock().unwrap()[2].to_string();
+    assert!(
+        round3_body.contains("nobody is watching a routine run"),
+        "expected unattended refusal in round 3 tool result, got: {round3_body}"
+    );
+
+    // M4: Canonical `routine:<task>:<fireTime>` run id causes per-run `routineRunUsd` spending rule to apply.
+    let calls_before_spend = requests.lock().unwrap().len();
+    atomic_json(&dir.join("aiden.json"), &json!({ "spendingLimits": { "routineRunUsd": 0.50 } })).unwrap();
+    bots.spending()
+        .record_request(&bot_id, Some("routine:r-serve-1:1700000060000"), 0.75, false, Some("api_key"))
+        .unwrap();
+    let blocked_run = exec(
+        routine_task,
+        None,
+        ScheduledRunTrigger::Automatic { fire_time: 1_700_000_060_000 },
+        tokio_util::sync::CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(blocked_run.id, "routine:r-serve-1:1700000060000");
+    assert_eq!(blocked_run.result, ScheduledRunResult::Error);
+    assert!(
+        blocked_run.error.as_deref().unwrap_or("").contains("spending_limit"),
+        "expected routineRunUsd spending_limit refusal, got: {:?}",
+        blocked_run.error
+    );
+    assert_eq!(requests.lock().unwrap().len(), calls_before_spend, "per-run spending limit must block before LLM");
+
+    bots.stop().await;
+    llm_srv.close();
+    mcp_srv.close();
+}

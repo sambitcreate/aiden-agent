@@ -17,11 +17,11 @@ use aiden_hooks::types::{HookScope, fence_as_data};
 use aiden_hooks::workspace_chat::{hook_context_message, hook_turn_context_text};
 use aiden_json::{Value, json};
 use aiden_server::daemon_turns::{
-    CLI_APP_TOPICS, CLI_COMMANDS, CliModelRuntime, CliWorkspace, DELETED_WORKING_DIRECTORY_MESSAGE, DaemonChats,
-    DaemonChatsOptions, DaemonStoragePort, DaemonTurnLease, DaemonTurnOwnerClient, DaemonTurnStartParams,
-    DiagnosticLogger, DiskDaemonStorage, SERVE_USAGE, WorkspaceAccess, acquire_lease, atomic_json,
-    cli_app_topic_snapshot, create_daemon_chat, migrate_aiden_mcp_config, read_json_optional, resolve_cli_agent_dir,
-    static_cli_answer, unknown_command_message, workspace_command, write_stdout_quiet_on_epipe,
+    CLI_APP_TOPICS, CLI_COMMANDS, CliModelRuntime, CliWorkspace, DELETED_WORKING_DIRECTORY_MESSAGE,
+    DaemonApprovalDecision, DaemonChats, DaemonChatsOptions, DaemonStoragePort, DaemonTurnLease, DaemonTurnOwnerClient,
+    DaemonTurnStartParams, DiagnosticLogger, DiskDaemonStorage, SERVE_USAGE, WorkspaceAccess, acquire_lease,
+    atomic_json, cli_app_topic_snapshot, create_daemon_chat, migrate_aiden_mcp_config, read_json_optional,
+    resolve_cli_agent_dir, static_cli_answer, unknown_command_message, workspace_command, write_stdout_quiet_on_epipe,
 };
 use aiden_server::serve_lifetime::DaemonLaunchSpec;
 use aiden_server::serve_startup::{ServeCommandContext, serve_command};
@@ -252,6 +252,10 @@ pub fn call_tool(name: &str, args: Value) -> StepFn {
 }
 
 pub fn call_tools(calls: Vec<(String, Value)>) -> StepFn {
+    call_tools_at_context(calls, 10)
+}
+
+pub fn call_tools_at_context(calls: Vec<(String, Value)>, prompt_tokens: u64) -> StepFn {
     Box::new(move |stream, _, _| {
         write_sse_headers(stream);
         let arr: Vec<Value> = calls
@@ -270,7 +274,7 @@ pub fn call_tools(calls: Vec<(String, Value)>) -> StepFn {
             .write_all(openai_chunk(json!({"role": "assistant", "tool_calls": Value::Array(arr)}), None).as_bytes())
             .ok();
         stream.write_all(openai_chunk(json!({}), Some("tool_calls")).as_bytes()).ok();
-        stream.write_all(openai_usage(10).as_bytes()).ok();
+        stream.write_all(openai_usage(prompt_tokens).as_bytes()).ok();
         stream.write_all(b"data: [DONE]\n\n").ok();
         stream.flush().ok();
     })
@@ -443,6 +447,7 @@ pub struct FixtureOptions {
     pub storage: Option<Arc<dyn DaemonStoragePort>>,
     pub watchdog_inactivity: Option<Duration>,
     pub watchdog_max_duration: Option<Duration>,
+    pub approval_expiry: Option<Duration>,
     pub warming_delay_override: Option<Duration>,
     pub env: Option<EnvSnapshot>,
     pub max_retained_run_journals: Option<usize>,
@@ -504,6 +509,9 @@ impl DaemonFixture {
         }
         if let Some(max_dur) = opts.watchdog_max_duration {
             daemon_opts.watchdog_max_duration = max_dur;
+        }
+        if let Some(expiry) = opts.approval_expiry {
+            daemon_opts.approval_expiry = expiry;
         }
         if let Some(delay) = opts.warming_delay_override {
             daemon_opts.warming_delay_override = Some(delay);
@@ -824,6 +832,10 @@ pub struct BeginTurnOpts {
     pub create: bool,
     pub bot_audience_id: Option<String>,
     pub model: Option<String>,
+    pub turn_id: Option<String>,
+    pub approvals_unavailable: bool,
+    /// The owner allows every memory card as it arrives (`approvingOwnerFor`).
+    pub approve_memory: bool,
 }
 
 impl Default for BeginTurnOpts {
@@ -836,6 +848,9 @@ impl Default for BeginTurnOpts {
             create: true,
             bot_audience_id: None,
             model: None,
+            turn_id: None,
+            approvals_unavailable: false,
+            approve_memory: false,
         }
     }
 }
@@ -849,6 +864,18 @@ pub async fn begin_turn(
 ) -> Result<StartedTurn, String> {
     let stream_id = opts.stream_id.unwrap_or_else(|| format!("stream-{chat_id}"));
     let owner = opts.owner.unwrap_or_else(|| DaemonTurnOwnerClient::new("owner"));
+    if opts.approve_memory {
+        let (daemon, document_id) = (Arc::downgrade(daemon), owner.document_id.clone());
+        owner.on_event(Arc::new(move |channel: &str, payload: &Value| {
+            let field = |key: &str| payload.get(key).and_then(Value::as_str).unwrap_or_default();
+            if channel == "chat:approval"
+                && matches!(field("toolName"), "remember_fact" | "forget_fact")
+                && let Some(daemon) = daemon.upgrade()
+            {
+                daemon.approve(field("approvalId"), DaemonApprovalDecision::Allow, &document_id);
+            }
+        }));
+    }
     if opts.create {
         create_daemon_chat(daemon, chat_id, chat_id, &workspace.id, opts.bot_audience_id.as_deref().map(|_| "bot"))?;
     }
@@ -872,6 +899,10 @@ pub async fn begin_turn(
                 text: opts.text,
                 usage_source: opts.usage_source,
                 bot_audience_id: opts.bot_audience_id,
+                turn_id: opts.turn_id,
+                message_id: None,
+                approvals_unavailable: opts.approvals_unavailable,
+                one_shot: None,
             },
             owner.clone(),
         )

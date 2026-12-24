@@ -58,9 +58,9 @@ use aiden_github::follow_through::{
 use aiden_github::local_repository::{LocalRepositoryResolver, LocalRepositoryResolverOptions};
 use aiden_github::pause::format_github_paused_until;
 use aiden_github::pr_reader::{BatchedPullRequestReader, BatchedPullRequestReaderOptions};
-use aiden_github::pr_service::{GitHubPullRequestService, GitHubPullRequestServiceOptions};
 use aiden_github::request_gate::GitHubRateLimitGate;
 use aiden_github::store::ChatPullRequestStore;
+use aiden_github::workspace_pull_request::GitHubServices;
 use aiden_icons::lucide;
 use aiden_json::Value;
 use aiden_shell_core::sidebar::{PullRequestChecksState, PullRequestState, SidebarRowPullRequest};
@@ -362,6 +362,8 @@ pub fn update_follow_through_state(
 
 /// Desktop-owned GitHub pull request and follow-through services.
 pub struct DesktopGitHubState {
+    /// What the `pull_request` tool reads and changes pull requests through.
+    pub services: Arc<GitHubServices>,
     pub pr_service: Arc<ChatPullRequestService>,
     pub pr_follows: PullRequestFollows,
     pub check_backs: CheckBacks,
@@ -450,14 +452,8 @@ impl DesktopGitHubState {
             ssh_hostname: None,
             clock: Some(Arc::clone(&clock)),
         }));
-        let github = Arc::new(GitHubPullRequestService::new(GitHubPullRequestServiceOptions {
-            reader: Arc::new(reader),
-            repositories,
-            runner: None,
-            resolve_binary: None,
-            create_timeout_ms: None,
-            max_buffer_bytes: None,
-        }));
+        let services = Arc::new(GitHubServices::new(Arc::clone(&api), Arc::new(reader), repositories));
+        let github = Arc::clone(&services.pull_requests);
         let pr_root = user_data.join("chat-pull-requests");
         let for_workspace = Arc::clone(&shared);
         let for_folder = Arc::clone(&shared);
@@ -520,6 +516,7 @@ impl DesktopGitHubState {
         });
 
         Self {
+            services,
             pr_service,
             pr_follows,
             check_backs,
@@ -1016,9 +1013,8 @@ pub fn chat_links_changed(app: &mut App) {
 
 /// Asks GitHub for the chat's current pull request off the UI thread.
 fn request_current(app: &App, chat_id: &str) {
-    let service = Arc::clone(&app.services.github.pr_service);
-    let ui = app.services.ui.clone();
-    let chat_id = chat_id.to_owned();
+    let (service, ui, chat_id) =
+        (Arc::clone(&app.services.github.pr_service), app.services.ui.clone(), chat_id.to_owned());
     drop(std::thread::Builder::new().name("aiden-pr-current".into()).spawn(move || {
         let result = service.current(&chat_id);
         ui.send(UiEvent::App(AppEvent::GitHub(GitHubEvent::Current { chat_id, result })));
@@ -1027,11 +1023,9 @@ fn request_current(app: &App, chat_id: &str) {
 
 /// Opening the popover refreshes linked snapshots from GitHub (off the UI thread).
 fn request_refresh(app: &mut App, chat_id: &str) {
-    app.github_pr.refreshing = true;
-    app.github_pr.refresh_failed = false;
-    let service = Arc::clone(&app.services.github.pr_service);
-    let ui = app.services.ui.clone();
-    let chat_id = chat_id.to_owned();
+    (app.github_pr.refreshing, app.github_pr.refresh_failed) = (true, false);
+    let (service, ui, chat_id) =
+        (Arc::clone(&app.services.github.pr_service), app.services.ui.clone(), chat_id.to_owned());
     drop(std::thread::Builder::new().name("aiden-pr-refresh".into()).spawn(move || {
         let result = service.refresh(&chat_id, None);
         ui.send(UiEvent::App(AppEvent::GitHub(GitHubEvent::Refreshed { chat_id, result })));
@@ -1040,8 +1034,8 @@ fn request_refresh(app: &mut App, chat_id: &str) {
 
 /// Per-sync hook (`App::sync`): sidebar badges, the open chat's chip inputs, answering windows.
 pub fn sync_sidebar_pull_requests(app: &mut App) {
-    let ids: Vec<String> = app.sidebar.chats.iter().map(|c| c.id.clone()).collect();
-    if ids != app.github_pr.sidebar_loaded_for {
+    let loaded = &app.github_pr.sidebar_loaded_for;
+    if app.sidebar.chats.len() != loaded.len() || !app.sidebar.chats.iter().zip(loaded).all(|(c, id)| c.id == *id) {
         reload_sidebar_badges(app);
     }
     for chat in &mut app.sidebar.chats {
@@ -1054,6 +1048,8 @@ pub fn sync_sidebar_pull_requests(app: &mut App) {
         app.github_pr = GitHubPrUiState {
             sidebar: std::mem::take(&mut app.github_pr.sidebar),
             sidebar_loaded_for: std::mem::take(&mut app.github_pr.sidebar_loaded_for),
+            remote_can_host: app.github_pr.remote_can_host,
+            remote_read: std::mem::take(&mut app.github_pr.remote_read),
             chat_check_backs: app.github_pr.chat_check_backs,
             keep_awake_while_working: app.github_pr.keep_awake_while_working,
             chat_id: open.clone(),
@@ -1081,16 +1077,13 @@ pub fn sync_sidebar_pull_requests(app: &mut App) {
                 .github_pr
                 .remote_read
                 .as_ref()
-                .is_some_and(|(read, at)| *read == folder && now.saturating_sub(*at) < REMOTE_STALE_MS);
+                .is_some_and(|(r, at)| *r == folder && now.saturating_sub(*at) < REMOTE_STALE_MS);
             if !fresh {
                 app.github_pr.remote_can_host = remote_serves_pull_requests(Path::new(&folder));
                 app.github_pr.remote_read = Some((folder, now));
             }
         }
-        None => {
-            app.github_pr.remote_can_host = false;
-            app.github_pr.remote_read = None;
-        }
+        None => (app.github_pr.remote_can_host, app.github_pr.remote_read) = (false, None),
     }
     note_chip(app);
 }
@@ -1107,12 +1100,12 @@ impl GitHubPrUiState {
 const REMOTE_STALE_MS: i64 = 5_000;
 
 /// Announces the chip when it appears mid-chat, not when a chat that has one opens.
-fn note_chip(app: &mut App) {
+fn note_chip(app: &mut App) -> bool {
     let visible = chip_visible(app);
     let ui = &mut app.github_pr;
     let settled = !ui.remote_can_host || ((ui.links_loaded || ui.links_failed) && ui.current_loaded);
     if ui.chip_seen == visible && ui.chip_settled == settled {
-        return;
+        return false;
     }
     if !visible {
         ui.chip_announcement.clear();
@@ -1125,6 +1118,7 @@ fn note_chip(app: &mut App) {
     }
     ui.chip_seen = visible;
     ui.chip_settled = settled;
+    true
 }
 
 fn chip_labels(ui: &GitHubPrUiState) -> ChatPullRequestChipLabels {
@@ -1135,20 +1129,19 @@ fn chip_labels(ui: &GitHubPrUiState) -> ChatPullRequestChipLabels {
     })
 }
 
-/// Applies a background GitHub / follow-through event.
-pub fn apply_event(app: &mut App, event: GitHubEvent) {
+/// Applies a background GitHub / follow-through event; returns `false` on a visual no-op.
+pub fn apply_event(app: &mut App, event: GitHubEvent) -> bool {
     match event {
         GitHubEvent::Notice { chat_id, notice, text, wake, reply } => {
-            // NOTE Gate-rest: TS `noticeDelivery.post` — the real `NoticeDelivery`.
             let notice = aiden_json::parse(&serde_json::to_string(&notice).unwrap_or_default()).unwrap_or(Value::Null);
             let post = aiden_chat_orchestration::notice_delivery::AgentNoticePost { chat_id, notice, text, wake };
             crate::notice_delivery::post(app, post, move |outcome| {
-                use aiden_chat_orchestration::notice_delivery::AgentNoticeOutcome as Delivered;
+                use aiden_chat_orchestration::notice_delivery::AgentNoticeOutcome as D;
                 drop(reply.send(match outcome {
-                    Delivered::Woke { .. } => AgentNoticeOutcome::Delivered,
-                    Delivered::Queued { .. } => AgentNoticeOutcome::Queued,
-                    Delivered::Recorded { .. } => AgentNoticeOutcome::Recorded,
-                    Delivered::Dropped { reason, gone } => AgentNoticeOutcome::Dropped { reason, gone },
+                    D::Woke { .. } => AgentNoticeOutcome::Delivered,
+                    D::Queued { .. } => AgentNoticeOutcome::Queued,
+                    D::Recorded { .. } => AgentNoticeOutcome::Recorded,
+                    D::Dropped { reason, gone } => AgentNoticeOutcome::Dropped { reason, gone },
                 }));
             });
         }
@@ -1158,27 +1151,30 @@ pub fn apply_event(app: &mut App, event: GitHubEvent) {
             if app.github_pr.chat_id.as_deref() == Some(chat_id.as_str()) {
                 reload_open_chat(app, &chat_id);
             }
-            app.sync();
         }
         GitHubEvent::Current { chat_id, result } => {
-            if app.github_pr.chat_id.as_deref() == Some(chat_id.as_str()) {
-                app.github_pr.current_loaded = true;
-                if let Ok(result) = result {
-                    app.github_pr.current = result.pull_request;
-                    app.github_pr.current_rate_limited_until = result.rate_limited_until;
-                }
-                note_chip(app);
+            if app.github_pr.chat_id.as_deref() != Some(chat_id.as_str()) {
+                return false;
             }
+            app.github_pr.current_loaded = true;
+            let moved = result.ok().is_some_and(|r| {
+                let d = app.github_pr.current != r.pull_request
+                    || app.github_pr.current_rate_limited_until != r.rate_limited_until;
+                (app.github_pr.current, app.github_pr.current_rate_limited_until) =
+                    (r.pull_request, r.rate_limited_until);
+                d
+            });
+            return note_chip(app) || moved;
         }
         GitHubEvent::Refreshed { chat_id, result } => {
             if app.github_pr.chat_id.as_deref() != Some(chat_id.as_str()) {
-                return;
+                return false;
             }
             app.github_pr.refreshing = false;
             match result {
-                Ok(result) => {
-                    app.github_pr.refresh_rate_limited_until = result.rate_limited_until;
-                    app.github_pr.links = result.links;
+                Ok(r) => {
+                    app.github_pr.refresh_rate_limited_until = r.rate_limited_until;
+                    app.github_pr.links = r.links;
                     app.github_pr.links_loaded = true;
                     reload_sidebar_badges(app);
                     request_current(app, &chat_id);
@@ -1188,6 +1184,7 @@ pub fn apply_event(app: &mut App, event: GitHubEvent) {
             }
         }
     }
+    true
 }
 
 /// Settings → Scheduled tasks → "Let chats check back later" changed (TS `chatCheckBacksSwitched`).

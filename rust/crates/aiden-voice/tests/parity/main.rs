@@ -11,6 +11,7 @@
     reason = "parity test harness helpers"
 )]
 
+mod cloud_transcription_routing;
 mod dictation_cleanup_core;
 mod dictation_coordinator;
 mod dictation_dictionary;
@@ -40,7 +41,6 @@ mod local_speech_idle_unload;
 mod local_speech_lane;
 mod local_speech_live_core;
 mod local_speech_model_state;
-mod local_speech_opus;
 mod local_speech_process_core;
 mod local_speech_protocol;
 mod local_speech_transcribe_cpp;

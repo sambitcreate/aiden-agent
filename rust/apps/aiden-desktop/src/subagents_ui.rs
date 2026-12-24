@@ -12,6 +12,7 @@ use aiden_chats::ChatStore;
 use aiden_core::IdSource;
 use aiden_feature_composer::{SubagentComposerPillHost, SubagentPillUiState, subagent_composer_pill};
 use aiden_json::{Object, Value};
+use aiden_mcp::assistant::McpWorkspace;
 use aiden_pi_ai::{
     AssistantMessage, AssistantMessageEvent, Content, Message, MessageContent, Tool, ToolResultMessage, UserMessage,
 };
@@ -906,9 +907,11 @@ impl DesktopSubagentRuntime {
         Ok(())
     }
 
+    pub(crate) fn chat_supervisors(&self, chat_id: &str) -> Vec<Arc<aiden_subagents::supervisor::SubagentSupervisor>> {
+        supervisor_bridge::chat_supervisors(self, chat_id)
+    }
     /// TS `preparedRun.recordAcceptanceProgress(update)`: accumulates the gate's `verifying`
-    /// milestone and acceptance / watchdog status; the acceptance status also lands on the run's
-    /// manifest (never its immutable `acceptancePolicyDigest`).
+    /// milestone and acceptance / watchdog status on the run's manifest (never its policy digest).
     pub fn record_acceptance_progress(
         &self,
         run_id: &str,
@@ -1205,12 +1208,8 @@ impl DesktopSubagentRuntime {
         let mcp_inventory = if audience.unattended || audience.bot {
             Vec::new()
         } else {
-            let disabled: Vec<String> = tools
-                .workspace_object(&workspace_id)
-                .and_then(|ws| ws.get("disabledMcpServerIds").and_then(Value::as_array).cloned())
-                .map(|ids| ids.iter().filter_map(Value::as_str).map(str::to_owned).collect())
-                .unwrap_or_default();
-            tools.discover_subagent_mcp_inventory(disabled)
+            let record = tools.workspace_object(&workspace_id);
+            tools.discover_subagent_mcp_inventory(McpWorkspace::of_record(Some(&workspace_id), record.as_ref()))
         };
         let mcp_mutations_rollout = aiden_subagents::feature_flag::subagent_child_mcp_mutations_enabled(env);
         let requestable_mcp =

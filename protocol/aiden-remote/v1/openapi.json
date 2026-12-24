@@ -376,6 +376,206 @@
         }
       }
     },
+    "/device/push": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "put": {
+        "operationId": "registerDevicePush",
+        "x-aiden-capability": "push:alerts",
+        "description": "Contract revision 76. Register or update encrypted mobile push alerts for this paired phone. Requires push:alerts and Idempotency-Key.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["platform", "token", "previewKey", "preferences"],
+                "properties": {
+                  "platform": { "type": "string", "enum": ["ios", "android"] },
+                  "apnsEnvironment": { "type": "string", "enum": ["production", "development"] },
+                  "token": { "type": "string", "minLength": 16, "maxLength": 4096 },
+                  "previewKey": { "type": "string", "minLength": 44, "maxLength": 44 },
+                  "preferences": {
+                    "type": "object",
+                    "required": [
+                      "needsAnswer",
+                      "responseReady",
+                      "runFailed",
+                      "botNeedsMe",
+                      "scheduledTasks",
+                      "showMessageText"
+                    ],
+                    "properties": {
+                      "needsAnswer": { "type": "boolean" },
+                      "responseReady": { "type": "boolean" },
+                      "runFailed": { "type": "boolean" },
+                      "botNeedsMe": { "type": "boolean" },
+                      "scheduledTasks": { "type": "boolean" },
+                      "showMessageText": { "type": "boolean" }
+                    },
+                    "additionalProperties": false
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Push registration saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["enabled", "pairing", "updatedAt"],
+                  "properties": {
+                    "enabled": { "type": "boolean" },
+                    "pairing": { "type": "string" },
+                    "updatedAt": { "type": "string", "format": "date-time" }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "unregisterDevicePush",
+        "x-aiden-capability": "push:alerts",
+        "description": "Contract revision 76. Remove push registration for this paired phone. Requires push:alerts and Idempotency-Key.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Push registration removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["enabled"],
+                  "properties": {
+                    "enabled": { "type": "boolean" }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/device/push/test": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "post": {
+        "operationId": "sendDeviceTestPush",
+        "x-aiden-capability": "push:alerts",
+        "description": "Contract revision 76. Queue a test push notification to this paired phone. Requires push:alerts and Idempotency-Key; returns 409 push_not_enabled when no registration exists.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Test push queued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["queued"],
+                  "properties": {
+                    "queued": { "type": "boolean" }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/device/push/live-activities/{runId}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        },
+        {
+          "name": "runId",
+          "in": "path",
+          "required": true,
+          "schema": { "type": "string", "minLength": 1, "maxLength": 128 }
+        }
+      ],
+      "put": {
+        "operationId": "registerLiveActivityPushToken",
+        "x-aiden-capability": "push:alerts",
+        "description": "Contract revision 76. Register an iOS Live Activity push token for an active run. Requires push:alerts, an active iOS push registration (409 push_not_enabled if unregistered; 400 invalid_request if non-iOS), chat:read, runs:observe, authorized access to the run's chat, and Idempotency-Key.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["token"],
+                "properties": {
+                  "token": { "type": "string", "minLength": 32, "maxLength": 512 }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": { "description": "Live Activity token recorded" },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      },
+      "delete": {
+        "operationId": "removeLiveActivityPushToken",
+        "x-aiden-capability": "push:alerts",
+        "description": "Contract revision 76. Remove an iOS Live Activity push token for a run. Requires push:alerts and Idempotency-Key.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "204": { "description": "Live Activity token removed" },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
     "/workspaces": {
       "parameters": [
         {
@@ -2679,7 +2879,20 @@
           "bot:read",
           "chat:read"
         ],
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "required": false,
+            "description": "Revision 73. Optional <epoch>:<seq> cursor from an in-memory live snapshot for bounded ring-journal resume; malformed, foreign-epoch, overflowed, or audience-changed cursors fall back transparently to a full snapshot.",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[\\x21-\\x7e]{1,128}$"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Server-sent events: snapshot first, then partial, entry, state and closed frames",
@@ -6928,6 +7141,36 @@
         }
       }
     },
+    "/inbox/events": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "get": {
+        "operationId": "inboxEvents",
+        "description": "Contract revision 74. Phone-only lightweight invalidation hint stream behind the negotiable inbox:events opt-in (refused with capability_denied to paired desktops, not_found when unwired). Immediately emits a ready frame, sends a heartbeat comment every 25 seconds, and coalesces (~150 ms) domain invalidation hint events filtered strictly by the device's own grants. Bot-only chat and run changes never emit chats or runs hints.",
+        "x-aiden-capability": "inbox:events",
+        "x-aiden-sse-event": {
+          "$ref": "#/components/schemas/InboxHintEvent"
+        },
+        "responses": {
+          "200": {
+            "description": "Lightweight invalidation hint event stream",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/chats/{chatId}/messages": {
       "parameters": [
         {
@@ -6973,6 +7216,44 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ChatMessagesWindow"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/chats/{chatId}/runs/current/prompt": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        }
+      ],
+      "get": {
+        "operationId": "chatCurrentRunPrompt",
+        "description": "Contract revision 74. Phone-only direct pending approval and question snapshot for a chat's current run behind the negotiable runs:prompt-snapshot opt-in (refused with capability_denied to paired desktops). Requires runs:observe, chat:read, and per-chat read access. Projects approvals with the exact same device projection as run SSE frames and returns HTTP 200 with null runId/state and empty arrays when no run is currently held for the chat (a recently finished done, failed, or cancelled run may be returned with empty approvals and questions arrays).",
+        "x-aiden-archived-access": "readable",
+        "x-aiden-capability": "runs:prompt-snapshot",
+        "x-aiden-capabilities": [
+          "runs:prompt-snapshot",
+          "runs:observe",
+          "chat:read"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ChatId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current run pending approvals and questions snapshot",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurrentRunPromptResponse"
                 }
               }
             }
@@ -7526,6 +7807,7 @@
             }
           },
           "default": {
+            "description": "Error response",
             "$ref": "#/components/responses/Error"
           }
         }
@@ -7561,6 +7843,88 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/AppControlOperation"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chats/{chatId}/proposals/{proposalId}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProtocolVersion"
+        },
+        {
+          "$ref": "#/components/parameters/ChatId"
+        },
+        {
+          "name": "proposalId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getAppProposal",
+        "description": "Contract revision 75: read a sanitized host-owned 1-click App Proposal card bound to this chat and workspace. Requires desktop paired-device chat controls enabled, appControlPolicy !== disabled, app-controls:read, app-proposals:read, and canonical chat access. Raw host paths, commands, file contents, and secret fields on host-only cards are redacted.",
+        "x-aiden-capability": "app-proposals:read",
+        "x-aiden-capabilities": [
+          "chat:read",
+          "app-controls:read",
+          "app-proposals:read"
+        ],
+        "x-aiden-archived-access": "readable",
+        "responses": {
+          "200": {
+            "description": "Current sanitized host proposal view",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppProposalView"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "operationId": "respondAppProposal",
+        "description": "Contract revision 75: approve or decline a host-owned 1-click App Proposal pinned by SHA-256 digest. Approving is restricted server-side to low-risk allowlisted remote proposal kinds (provider.settings, system.spending, system.web_search without custom endpoint) and additionally requires chat:write and workspace:manage; high-privilege/local proposals (workspaces, MCPs, custom providers, hooks, skills, custom agents, bots, shortcuts, updates) can only be approved on the desktop computer.",
+        "x-aiden-capability": "app-controls:respond",
+        "x-aiden-capabilities": [
+          "chat:read",
+          "app-controls:read",
+          "app-proposals:read",
+          "app-controls:respond"
+        ],
+        "x-aiden-archived-access": "denied",
+        "responses": {
+          "200": {
+            "description": "Updated proposal view after settlement",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppProposalView"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppProposalDecision"
               }
             }
           }
@@ -11030,7 +11394,11 @@
                 "agents:usage-v1",
                 "agents:watchdog-v1",
                 "agents:workflows-v1",
-                "agents:workflow-resume-v1"
+                "agents:workflow-resume-v1",
+                "inbox:events",
+                "runs:prompt-snapshot",
+                "app-proposals:read",
+                "push:alerts"
               ]
             },
             "uniqueItems": true
@@ -11107,7 +11475,11 @@
                 "agents:usage-v1",
                 "agents:watchdog-v1",
                 "agents:workflows-v1",
-                "agents:workflow-resume-v1"
+                "agents:workflow-resume-v1",
+                "inbox:events",
+                "runs:prompt-snapshot",
+                "app-proposals:read",
+                "push:alerts"
               ]
             },
             "uniqueItems": true
@@ -11290,7 +11662,11 @@
                 "agents:usage-v1",
                 "agents:watchdog-v1",
                 "agents:workflows-v1",
-                "agents:workflow-resume-v1"
+                "agents:workflow-resume-v1",
+                "inbox:events",
+                "runs:prompt-snapshot",
+                "app-proposals:read",
+                "push:alerts"
               ]
             },
             "uniqueItems": true
@@ -11376,7 +11752,11 @@
                 "agents:usage-v1",
                 "agents:watchdog-v1",
                 "agents:workflows-v1",
-                "agents:workflow-resume-v1"
+                "agents:workflow-resume-v1",
+                "inbox:events",
+                "runs:prompt-snapshot",
+                "app-proposals:read",
+                "push:alerts"
               ]
             },
             "uniqueItems": true
@@ -13414,6 +13794,13 @@
             "maxItems": 4,
             "items": {
               "$ref": "#/components/schemas/AppControlPanel"
+            }
+          },
+          "appProposals": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "$ref": "#/components/schemas/AppProposalRef"
             }
           },
           "outcome": {
@@ -18544,6 +18931,7 @@
           "bot_paused",
           "handoff_expired",
           "access_request_expired",
+          "push_not_enabled",
           "plan_expired"
         ]
       },
@@ -22636,6 +23024,294 @@
           "warning": {
             "type": "string",
             "maxLength": 500
+          }
+        }
+      },
+      "AppProposalRef": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "version",
+          "id",
+          "kind",
+          "title",
+          "summary",
+          "fallback"
+        ],
+        "properties": {
+          "version": {
+            "const": 1
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$"
+          },
+          "kind": {
+            "enum": [
+              "mcp.save",
+              "mcp.remove",
+              "mcp.enable",
+              "provider.save",
+              "provider.remove",
+              "provider.settings",
+              "workspace.add",
+              "workspace.remove",
+              "workspace.worktree_create",
+              "workspace.worktree_remove",
+              "workspace.toggle_mcp",
+              "bot.create",
+              "bot.mcp_grant",
+              "skill.propose",
+              "agent.propose",
+              "hook.propose",
+              "system.spending",
+              "system.shortcut",
+              "system.web_search",
+              "system.update_restart"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "summary": {
+            "type": "string",
+            "maxLength": 600
+          },
+          "fallback": {
+            "type": "string",
+            "maxLength": 600
+          }
+        }
+      },
+      "AppProposalDetailRow": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "label",
+          "value"
+        ],
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "value": {
+            "type": "string",
+            "maxLength": 36000
+          },
+          "monospace": {
+            "type": "boolean"
+          },
+          "multiline": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AppProposalScopeOption": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "label",
+          "digest"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        }
+      },
+      "AppProposalSecretField": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "label"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._:-]{1,64}$"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "placeholder": {
+            "type": "string",
+            "maxLength": 160
+          }
+        }
+      },
+      "AppProposalView": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "version",
+          "id",
+          "chatId",
+          "kind",
+          "status",
+          "title",
+          "summary",
+          "details",
+          "digest",
+          "createdAt"
+        ],
+        "properties": {
+          "version": {
+            "const": 1
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$"
+          },
+          "chatId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "workspaceId": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AppProposalRef/properties/kind"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "approved",
+              "declined",
+              "cancelled",
+              "failed"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "summary": {
+            "type": "string",
+            "maxLength": 600
+          },
+          "details": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "$ref": "#/components/schemas/AppProposalDetailRow"
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "string",
+              "maxLength": 500
+            }
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "scopeOptions": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "$ref": "#/components/schemas/AppProposalScopeOption"
+            }
+          },
+          "defaultScopeId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "secretFields": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "$ref": "#/components/schemas/AppProposalSecretField"
+            }
+          },
+          "oauthServerId": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "approveLabel": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "createdAt": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "settledAt": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "outcomeMessage": {
+            "type": "string",
+            "maxLength": 1000
+          },
+          "remoteSupported": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AppProposalDecision": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "decision",
+          "digest"
+        ],
+        "properties": {
+          "decision": {
+            "enum": [
+              "approve",
+              "decline"
+            ]
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "scopeId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+          },
+          "secrets": {
+            "type": "object",
+            "maxProperties": 8,
+            "additionalProperties": {
+              "type": "string",
+              "maxLength": 16384
+            }
           }
         }
       },
@@ -27238,6 +27914,119 @@
             }
           }
         ]
+      },
+      "InboxHintDomain": {
+        "type": "string",
+        "enum": [
+          "chats",
+          "bots",
+          "workspaces",
+          "runs",
+          "models",
+          "schedules",
+          "keep_awake",
+          "routine_feed"
+        ]
+      },
+      "InboxHintEvent": {
+        "description": "Contract revision 74. One JSON payload on GET /inbox/events.",
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "protocolVersion",
+              "type"
+            ],
+            "properties": {
+              "protocolVersion": {
+                "const": 1
+              },
+              "type": {
+                "const": "ready"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "protocolVersion",
+              "type",
+              "domains"
+            ],
+            "properties": {
+              "protocolVersion": {
+                "const": 1
+              },
+              "type": {
+                "const": "hint"
+              },
+              "domains": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 8,
+                "uniqueItems": true,
+                "items": {
+                  "$ref": "#/components/schemas/InboxHintDomain"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "CurrentRunPromptResponse": {
+        "type": "object",
+        "description": "Contract revision 74. Direct snapshot of pending approvals and questions on a chat's current run.",
+        "additionalProperties": false,
+        "required": [
+          "protocolVersion",
+          "chatId",
+          "runId",
+          "state",
+          "approvals",
+          "questions"
+        ],
+        "properties": {
+          "protocolVersion": {
+            "const": 1
+          },
+          "chatId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "runId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "state": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RunState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "approvals": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "questions": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
       }
     }
   }

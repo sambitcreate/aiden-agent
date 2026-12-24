@@ -274,24 +274,17 @@ impl ChatApplicationStore for ChatStore {
 
 /// The generation-side calls (`Pick<typeof llmClient, ...>`).
 pub trait ChatGenerationControl: Send + Sync {
-    /// `isChatOwnedByInactiveRenderer(chatId)`.
     fn is_chat_owned_by_inactive_renderer(&self, chat_id: &str) -> bool;
-    /// `isChatBusy(chatId)`.
     fn is_chat_busy(&self, chat_id: &str) -> bool;
-    /// `waitForChatIdle(chatId)`.
     fn wait_for_chat_idle(&self, chat_id: &str) -> bool;
-    /// `requiresAppendReconciliation(documentId)`.
     fn requires_append_reconciliation(&self, document_id: &str) -> bool;
-    /// `markAppendReconciliationRequired(documentId)`.
     fn mark_append_reconciliation_required(&self, document_id: &str);
-    /// `clearAppendReconciliationRequired(documentId)`.
     fn clear_append_reconciliation_required(&self, document_id: &str);
-    /// `beginChatWorkspaceChange(chatId)`; `None` while a reply runs.
     fn begin_chat_workspace_change(&self, chat_id: &str) -> Option<Release>;
-    /// `beginChatDeletion(chatId)`: closes generation admission until the release runs.
     fn begin_chat_deletion(&self, chat_id: &str) -> Release;
-    /// `cancelChat(chatId)`.
     fn cancel_chat(&self, chat_id: &str) -> AppResult<()>;
+    /// Drains queued post-turn side effects for `chat_id` before moving, attaching, or deleting it (`#1165`).
+    fn drain_post_turn_settlement(&self, _chat_id: &str) {}
 }
 
 /// A staged artifact store (`displayImageArtifactStore`, `generativeUiArtifactStore`).
@@ -1010,6 +1003,7 @@ impl<D: ChatApplicationDeps + 'static> ChatApplicationService<D> {
             .generation()
             .begin_chat_workspace_change(chat_id)
             .ok_or_else(|| "Finish or stop the current response before changing workspaces.".to_owned())?;
+        self.deps.generation().drain_post_turn_settlement(chat_id);
         let mut finish_follow_through: Option<Release> = None;
         let result = (|| {
             if let Some(follow_through) = self.deps.follow_through() {
@@ -1127,6 +1121,7 @@ impl<D: ChatApplicationDeps + 'static> ChatApplicationService<D> {
             .generation()
             .begin_chat_workspace_change(chat_id)
             .ok_or_else(|| "Finish or stop the current response before moving this chat.".to_owned())?;
+        self.deps.generation().drain_post_turn_settlement(chat_id);
         let mut state = AttachState::default();
         let result = self.attach_steps(chat_id, target, options, &mut state);
         if result.is_err()
@@ -1431,6 +1426,7 @@ impl<D: ChatApplicationDeps + 'static> ChatApplicationService<D> {
             assert_rename_allowed_from_chat(&target, true)?;
         }
         let finish_deletion = self.deps.generation().begin_chat_deletion(chat_id);
+        self.deps.generation().drain_post_turn_settlement(chat_id);
         let mut progress = DeletionProgress::default();
         let result = self.remove_steps(chat_id, options, &mut progress);
 

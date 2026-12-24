@@ -16,6 +16,15 @@ pub enum LumeVmState {
     Unknown,
 }
 
+/// The guest's own OS, as Lume names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LumeVmOs {
+    #[serde(rename = "macOS")]
+    MacOs,
+    #[serde(rename = "linux")]
+    Linux,
+}
+
 /// VNC host + port parsed from Lume's `vncUrl` (password deliberately stripped).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LumeVncEndpoint {
@@ -28,6 +37,8 @@ pub struct LumeVncEndpoint {
 #[serde(rename_all = "camelCase")]
 pub struct LumeVmInfo {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os: Option<LumeVmOs>,
     pub state: LumeVmState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ip: Option<String>,
@@ -45,6 +56,7 @@ pub struct LumeVmInfo {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LumeErrorKind {
     VmLimit,
+    LowDisk,
     NotFound,
     Stale,
     NotRunning,
@@ -57,8 +69,11 @@ static LOG_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
 static NO_VMS_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^No virtual machines found").expect("no vms regex"));
 static VM_LIMIT_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)VZErrorDomain\W+Code=6\b|virtual machines? exceeds? the limit|maximum supported number of active virtual machines|virtualMachineLimitExceeded")
+    Regex::new(r"(?i)VZErrorDomain\W+Code=6\b|virtual machines? exceeds? the limit|maximum supported number of active virtual machines|virtualMachineLimitExceeded|host limit of \d+ running macOS guests reached")
         .expect("vm limit regex")
+});
+static LOW_DISK_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)Not enough free space on host volume\b|Not enough host free space\b").expect("low disk regex")
 });
 static NOT_FOUND_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"Virtual machine not found\b|\bVM '[^'\n]*' not found\b").expect("not found regex"));
@@ -104,11 +119,16 @@ fn parse_entry(value: &Value) -> Result<LumeVmInfo, String> {
         "provisioning (stale)" => (LumeVmState::Provisioning, Some(true)),
         _ => (LumeVmState::Unknown, None),
     };
+    let os = match obj.get("os").and_then(Value::as_str).map(|os| os.trim().to_ascii_lowercase()).as_deref() {
+        Some("macos") => Some(LumeVmOs::MacOs),
+        Some("linux") => Some(LumeVmOs::Linux),
+        _ => None,
+    };
     let ip = obj.get("ipAddress").and_then(Value::as_str).filter(|s| s.parse::<IpAddr>().is_ok()).map(str::to_owned);
     let ssh_available = obj.get("sshAvailable").and_then(Value::as_bool);
     let vnc = parse_vnc(obj.get("vncUrl"));
     let disk_allocated_bytes = value.pointer("/diskSize/allocated").and_then(Value::as_u64);
-    Ok(LumeVmInfo { name: name.to_owned(), state, ip, vnc, stale, ssh_available, disk_allocated_bytes })
+    Ok(LumeVmInfo { name: name.to_owned(), os, state, ip, vnc, stale, ssh_available, disk_allocated_bytes })
 }
 
 /// Parse `lume ls --format json` output (`parseLumeVmList`).
@@ -150,6 +170,9 @@ pub fn classify_lume_error(stderr: &str, exit_code: Option<i32>) -> LumeErrorKin
     };
     if VM_LIMIT_RE.is_match(tail) {
         return LumeErrorKind::VmLimit;
+    }
+    if LOW_DISK_RE.is_match(tail) {
+        return LumeErrorKind::LowDisk;
     }
     if NOT_FOUND_RE.is_match(tail) {
         return LumeErrorKind::NotFound;

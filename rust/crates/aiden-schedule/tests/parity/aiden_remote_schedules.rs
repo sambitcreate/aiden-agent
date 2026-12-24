@@ -39,6 +39,7 @@ impl FakeRemoteApp {
                 default_timezone: "UTC".to_owned(),
                 keep_awake_while_working: false,
                 chat_check_backs: true,
+                ..ScheduledTaskSettings::default()
             }),
             scripts: StdMutex::new(vec!["safe.sh".to_owned()]),
             fail_script: StdMutex::new(None),
@@ -107,6 +108,7 @@ impl RemoteScheduleAppPort for FakeRemoteApp {
             failure_paused_at: None,
             created_at: existing.as_ref().map_or(updated_at, |e| e.created_at),
             updated_at,
+            ..ScheduledTask::default()
         };
         tasks.insert(id, task.clone());
         Ok(task)
@@ -499,6 +501,7 @@ async fn phones_never_see_trigger_tasks() {
     app.tasks.lock().unwrap().get_mut(&created.id).unwrap().trigger = Some(ScheduledTaskTrigger::Watch {
         source: ScheduledTaskWatchSource::Url { url: "https://example.com/status".to_owned() },
         every_minutes: 15,
+        every_seconds: None,
         agent_proposed: None,
     });
     assert!(svc.list("device-1").await.unwrap().is_empty());

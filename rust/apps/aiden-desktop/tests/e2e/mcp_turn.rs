@@ -278,3 +278,80 @@ fn mcp_turn_names_resources_and_server_guidance_follow_the_configuration() {
 
     mcp.disconnect("mcp-primary");
 }
+
+/// `main/index.ts` `hydrateToolCatalogs()` at launch: Settings → Connectors shows the tools a
+/// connector last listed without starting its command, and the first chat call starts it once.
+/// rust-only: main covers this in the manager, not through the app
+#[test]
+fn a_relaunched_app_shows_kept_tools_without_starting_the_connector_and_a_chat_can_call_them() {
+    let bin = fixture_bin();
+    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+    app.resize((1280.0, 900.0));
+    app.finish_lm_studio_onboarding();
+
+    // The command notes each start in a file, then becomes the fixture.
+    let starts = app.paths().user_data.join("fixture-starts.txt");
+    let started = |path: &Path| std::fs::read_to_string(path).map_or(0, |text| text.lines().count());
+    let server = McpServer {
+        id: "mcp-kept".to_owned(),
+        name: "Fixture".to_owned(),
+        transport: McpTransport::Stdio,
+        command: Some("/bin/sh".to_owned()),
+        args: vec![
+            "-c".to_owned(),
+            r#"echo start >> "$1"; exec "$2""#.to_owned(),
+            "sh".to_owned(),
+            starts.to_string_lossy().into_owned(),
+            bin.to_string_lossy().into_owned(),
+        ],
+        enabled: true,
+        exposure: aiden_mcp::exposure::McpExposure::Direct,
+        ..McpServer::default()
+    };
+    let approvals_path = app.paths().user_data.join("mcp-stdio-approvals.json");
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
+    rt.block_on(async {
+        McpStdioApprovalStore::new(move || approvals_path.clone()).approve(&server).await.expect("approve");
+    });
+    save_servers(&app, std::slice::from_ref(&server));
+    let status = app.state().services.mcp.status(&server.id);
+    assert!(status.connected, "{:?}", status.error);
+    assert_eq!(started(&starts), 1);
+
+    let mut app = app.relaunch();
+    app.resize((1280.0, 900.0));
+    app.wait_until("the kept tools", |a| a.state().services.mcp.tool_list("mcp-kept").is_some());
+    app.click_button("Settings");
+    let page = aiden_feature_settings::shell::nav_key(aiden_settings_core::SettingsPageId::SkillsConnectors);
+    app.wait_until("Settings nav", |a| a.h.by_key(&page).is_some());
+    app.click_key(&page);
+    app.wait_until("Connectors tab", |a| a.role("tab", "Connectors").is_some());
+    app.click_role("tab", "Connectors");
+    let tile = aiden_feature_settings::mcp::view::connector_tile_key(&server.id);
+    app.wait_until("the connector", |a| a.h.by_key(&tile).is_some());
+    app.click_key(&tile);
+    app.wait_until("the kept tool in Settings", |a| a.h.by_key("mcp-tool-switch-mcp-kept-echo").is_some());
+    assert_eq!(started(&starts), 1, "showing kept tools starts nothing");
+    app.click_button("Back to app");
+
+    let mut arguments = Object::new();
+    arguments.insert("text", Value::from("hello after relaunch"));
+    app.provider
+        .enqueue_tool_scenario(ToolScenario {
+            prompt: "Echo through the kept connector".to_owned(),
+            calls: vec![ScriptedCall { name: "fixture__echo".to_owned(), arguments }],
+            final_text: format!("{E2E_ASSISTANT_RESPONSE} [kept tool ok]"),
+        })
+        .expect("enqueue_tool_scenario");
+    app.fill(COMPOSER_INPUT_KEY, "Echo through the kept connector");
+    app.click_button("Send message");
+    app.wait_until("the kept tool's reply", |a| a.has_text_containing("[kept tool ok]"));
+    assert!(
+        app.provider.requests().iter().any(|request| {
+            let body = aiden_json::to_string(&request.body);
+            body.contains("hello after relaunch") && body.contains("fixture__echo")
+        }),
+        "the tool's answer went back to the model"
+    );
+    assert_eq!(started(&starts), 2, "the refresh and the call share one start");
+}

@@ -1,8 +1,8 @@
 //! Rust-only: arch-check rules (master plan 2.1) on synthetic members and on this workspace.
 
 use aiden_xtask::arch::{
-    Dep, Member, check_feature_allowlist_entries, check_layers, check_metadata, check_rune_rev, check_sources,
-    check_transitive_layers, run,
+    Dep, Member, RESPONSE_READER_ALLOWLIST, check_feature_allowlist_entries, check_layers, check_metadata,
+    check_rune_rev, check_sources, check_transitive_layers, run,
 };
 use aiden_xtask::paths::Repo;
 
@@ -250,4 +250,26 @@ fn feature_forbid_unsafe_code_is_enforced_with_down_only_allowlist() {
     let stale = check_feature_allowlist_entries(&members);
     assert!(stale.iter().any(|e| e.contains("features/subagents")), "{stale:?}");
     assert!(stale.iter().any(|e| e.contains("features/terminal")), "{stale:?}");
+}
+
+/// The clippy rule on raw response readers has no exception outside the reviewed list, and the list
+/// names no file that stopped needing it.
+#[test]
+fn response_reader_exceptions_are_listed_and_still_needed() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let repo = Repo::at(tmp.path());
+    let dir = repo.rust().join("crates/aiden-web/src");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let marker = ["#[allow(clippy::", "disallowed_methods, reason = \"x\")]\nfn read() {}\n"].concat();
+    std::fs::write(dir.join("transport.rs"), &marker).expect("listed file");
+    std::fs::write(dir.join("other.rs"), &marker).expect("unlisted file");
+    let errs = check_sources(&repo, &[member("aiden-web", "crates/aiden-web", &[])]);
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert!(errs[0].contains("crates/aiden-web/src/other.rs"), "{errs:?}");
+
+    let real = Repo::from_build();
+    for file in RESPONSE_READER_ALLOWLIST {
+        let text = std::fs::read_to_string(real.root.join(file)).unwrap_or_default();
+        assert!(text.contains(&["allow(clippy::", "disallowed_methods"].concat()), "stale entry {file}");
+    }
 }

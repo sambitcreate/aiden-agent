@@ -36,8 +36,7 @@ Run the existing repo scripts on macOS to populate `build/native/`, `build/compu
 - `npm run computer-use:vendor` → `build/computer-use/CuaDriver.app` (pinned upstream Developer ID signature; **never re-signed**)
 - `npm run bot-computers:vendor` → `build/bot-computers/lume.app` (pinned upstream Developer ID signature + `vm.networking` provisioning profile; **never re-signed**)
 - `npm run generative-ui:vendor` → `resources/generative-ui/`
-- `npm run build:native` → `build/native/` containing all 8 minimal-entitlement helpers + 2 Swift helper apps:
-  - `aiden-bot-inbox-writer`
+- `npm run build:native` → `build/native/` containing all 7 minimal-entitlement helpers + 2 Swift helper apps:
   - `aiden-imcp-launcher` (installed to both `Contents/Helpers/aiden-imcp-launcher` and `Contents/MacOS/aiden-imcp-launcher` for Rust sibling lookup)
   - `aiden-lease-flock`
   - `aiden-subagent-run-store`
@@ -50,11 +49,10 @@ Run the existing repo scripts on macOS to populate `build/native/`, `build/compu
 - Browser sidecar: `cd rust && cargo xtask build-browser-engine --release` → `rust/target/Aiden Browser Engine.app` (bundled into `Contents/Frameworks/Aiden Browser Engine.app`; required by default when `--distribution` is set unless `--allow-missing-browser-engine` is explicitly passed, or when `--require-browser-engine` is set). Because `bundle-macos.sh` defaults to ad-hoc signing without hardened runtime, `cargo xtask package macos` re-signs all nested CEF libraries, `Chromium Embedded Framework.framework`, all five `aiden-browser-engine Helper*.app` bundles, and outer `Aiden Browser Engine.app` strictly inside-out with Developer ID + `--options runtime --timestamp`.
 
 ### Linux helper prerequisites
-Build the 8 native Linux ELF helpers for the target architecture (`x64` or `arm64`) under `build/native/`:
+Build the 7 native Linux ELF helpers for the target architecture (`x64` or `arm64`) under `build/native/`:
 - `aiden-global-shortcuts-portal` (installed to both `Helpers/aiden-global-shortcuts-portal` and `<install_root>/aiden-global-shortcuts-portal` for Rust `dictation.rs` sibling lookup)
 - `aiden-secret-service-authority`
 - `aiden-worktree-remover`
-- `aiden-bot-inbox-writer`
 - `aiden-lease-flock`
 - `aiden-subagent-run-store`
 - `aiden-subagent-file-mutator`
@@ -76,7 +74,6 @@ Aiden Agent.app/
     Frameworks/
       Aiden Browser Engine.app/                  # optional CEF sidecar
     Helpers/
-      aiden-bot-inbox-writer                     # 0755, hardened runtime + minimal entitlements
       aiden-imcp-launcher                        # 0755, hardened runtime + minimal entitlements
       aiden-lease-flock                          # 0755, hardened runtime + minimal entitlements
       aiden-subagent-file-mutator                # 0755, hardened runtime + minimal entitlements
@@ -110,7 +107,6 @@ Aiden Agent.app/
   aiden-agent                                    # 0755 (aiden-desktop binary)
   aiden-global-shortcuts-portal                  # 0755 (sibling lookup for dictation)
   Helpers/
-    aiden-bot-inbox-writer                       # 0755
     aiden-global-shortcuts-portal                # 0755
     aiden-lease-flock                            # 0755
     aiden-package-install                        # 0755 (scripts/aiden-package-install.sh)
@@ -166,7 +162,7 @@ Signing & notarization sequence (fixed absolute paths, no shell; `--distribution
 2. Audit the staged `.app` tree for forbidden files (`.env`, `.p12`, `.pfx`, `.pem`, `.key`, `.p8`, `id_rsa`, `id_ed25519`, `*-test`, `*-fixture`, `*.stamp`, shared-writable modes), private key PEM headers, and `phc_` PostHog project keys outside the main `--distribution` binary.
 3. Verify pinned `CuaDriver.app/Contents/MacOS/cua-driver` (exact SHA-256 + upstream designated requirement) and `lume.app` (exact byte size + SHA-256 + upstream requirement + `com.apple.security.virtualization` & `com.apple.vm.networking` entitlements) **before** signing.
 4. When `Contents/Frameworks/Aiden Browser Engine.app` is bundled, sign its nested code strictly inside-out with `--options runtime --timestamp`: nested `.dylib`/`.so` and `.app`/`.xpc` inside `Chromium Embedded Framework.framework` → `Chromium Embedded Framework.framework` → all five `aiden-browser-engine Helper*.app` bundles (`entitlements.mac.inherit.plist`) → outer `Aiden Browser Engine.app` (`entitlements.mac.inherit.plist`). Then sign bundled speech `.dylib` files (`--options runtime --timestamp`) and both first-party Swift helper `.app` bundles (`Aiden Foundation Models Helper.app`, `Aiden CUA-S1 Forms Helper.app`) with `--options runtime --timestamp --entitlements resources/entitlements.mac.inherit.plist`.
-5. Sign all 8 minimal-entitlement CLI helpers (including `Contents/MacOS/aiden-imcp-launcher`), `CuaDriver.app/Contents/MacOS/aiden-cua-broker`, and `CuaDriver.app` itself with `--options runtime --timestamp --entitlements resources/entitlements.computer-use.plist` (never touching pinned `cua-driver` or `lume.app`).
+5. Sign all 7 minimal-entitlement CLI helpers (including `Contents/MacOS/aiden-imcp-launcher`), `CuaDriver.app/Contents/MacOS/aiden-cua-broker`, and `CuaDriver.app` itself with `--options runtime --timestamp --entitlements resources/entitlements.computer-use.plist` (never touching pinned `cua-driver` or `lume.app`).
 6. Sign `Aiden Agent.app` with `--options runtime --timestamp --entitlements resources/entitlements.mac.plist`.
 7. Re-verify pinned `cua-driver` and `lume.app` (untouched) and run `/usr/bin/codesign --verify --deep --strict --verbose=2` on `Chromium Embedded Framework.framework`, all five `aiden-browser-engine Helper*.app` bundles, `Aiden Browser Engine.app`, `aiden-cua-broker`, `CuaDriver.app`, and `Aiden Agent.app`.
 8. Build a temporary `.notarize-submission.zip` (`/usr/bin/ditto -c -k --norsrc --noextattr --keepParent`, emitting zero `__MACOSX` AppleDouble entries), submit to `/usr/bin/xcrun notarytool submit --wait`, staple `Aiden Agent.app` (`/usr/bin/xcrun stapler staple` + `stapler validate`), run `/usr/sbin/spctl --assess --type execute --verbose=4`, and delete the temporary ZIP.

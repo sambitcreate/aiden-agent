@@ -177,7 +177,7 @@ async fn runtime_ownership_is_rechecked_at_disk_publication_and_preserves_later_
     assert!(err.to_ascii_lowercase().contains("no longer active"), "{err}");
     assert_eq!(store.get(&task.id).await.unwrap(), newer);
     let disk: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&tasks_file).unwrap()).unwrap();
-    let disk_task = &disk[0];
+    let disk_task = &disk["tasks"][0];
     assert_eq!(disk_task["enabled"], true);
     assert_eq!(disk_task["lastResult"], "success");
     assert_eq!(disk_task["chatId"], "newer-chat-claim");
@@ -732,7 +732,9 @@ async fn persists_protected_custom_aliases() {
         })
     }));
     let persisted = || -> Vec<ScheduledTask> {
-        serde_json::from_str(&std::fs::read_to_string(dir.path().join("schedules.json")).unwrap()).unwrap()
+        let disk: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.path().join("schedules.json")).unwrap()).unwrap();
+        serde_json::from_value(disk["tasks"].clone()).unwrap()
     };
 
     // A historical task is migrated on the first read and persisted as a real revision.
@@ -957,6 +959,7 @@ async fn trigger_task_has_no_cron_and_survives_reload() {
             trigger: Some(Some(ScheduledTaskTrigger::Watch {
                 source: ScheduledTaskWatchSource::Url { url: "https://example.com/status".to_owned() },
                 every_minutes: 15,
+                every_seconds: None,
                 agent_proposed: None,
             })),
             ..Default::default()
@@ -1053,6 +1056,7 @@ async fn task_trigger_only_asks_aiden() {
             trigger: Some(Some(ScheduledTaskTrigger::Watch {
                 source: ScheduledTaskWatchSource::Url { url: "https://example.com".to_owned() },
                 every_minutes: 15,
+                every_seconds: None,
                 agent_proposed: None,
             })),
             ..Default::default()

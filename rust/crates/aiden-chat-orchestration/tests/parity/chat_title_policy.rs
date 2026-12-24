@@ -186,8 +186,14 @@ impl ChatTitleStore for ReadRecordingStore {
         self.read_hashes.lock().unwrap().push(sha256.to_owned());
         ChatTitleStore::read_image(&*self.inner, sha256, size)
     }
-    fn replace_auto_title(&self, id: &str, expected_seed: &str, title: &str) -> Result<Option<Object>, String> {
-        ChatTitleStore::replace_auto_title(&*self.inner, id, expected_seed, title)
+    fn replace_auto_title(
+        &self,
+        id: &str,
+        expected_seed: &str,
+        title: &str,
+        first_user_message_id: Option<&str>,
+    ) -> Result<Option<Object>, String> {
+        ChatTitleStore::replace_auto_title(&*self.inner, id, expected_seed, title, first_user_message_id)
     }
     fn replace_title_if_unchanged(&self, id: &str, expected: &str, title: &str) -> Result<Option<Object>, String> {
         ChatTitleStore::replace_title_if_unchanged(&*self.inner, id, expected, title)

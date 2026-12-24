@@ -853,6 +853,7 @@ async fn main() {
             cwd,
             env,
             on_stderr_line: None,
+            on_raw_stderr_line: None,
             on_stdout_noise: None,
             on_spawn: None,
             on_exit: None,

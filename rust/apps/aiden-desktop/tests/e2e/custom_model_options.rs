@@ -26,8 +26,7 @@ fn last_user_text(request: &CapturedRequest) -> Option<String> {
 
 fn open_providers(app: &mut AppHarness) {
     app.finish_lm_studio_onboarding();
-    app.click_button("Settings");
-    app.click_button("Providers");
+    crate::open_settings_section(app, aiden_settings_core::SettingsSection::Providers);
 }
 
 fn scroll_dialog_to(app: &mut AppHarness, key: &str) {
@@ -402,8 +401,7 @@ fn custom_glm_effort_selector_persists_and_sends_every_supported_thinking_mode()
     let mut app = app.relaunch();
     app.wait_until("max effort after relaunch", |a| a.has_state("radio", "Thinking: max effort", "checked"));
 
-    app.click_button("Settings");
-    app.click_button("Providers");
+    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::Providers);
     open_options(&mut app);
     click_in_dialog(&mut app, &format!("provider-model-reset-{E2E_MODEL_ID}"));
     assert_eq!(

@@ -9,7 +9,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use aiden_agent_core::signal::CancelSignal;
 use aiden_agent_core::tool::{AgentTool, AgentToolResult, SpecTool, ToolFailure, ToolUpdates};
@@ -18,12 +18,13 @@ use aiden_bots::file_tool_router::{
     set_bot_file_tool_temporary_private_roots,
 };
 use aiden_bots::messages::shared::{BotMessageTurnKind, bot_message_turn_of, is_bot_message_request_id};
-use aiden_bots::open_work::stop::{BotLinkedWorkEvidence, BotLinkedWorkInspection, BotLinkedWorkStopOutcome};
+use aiden_bots::open_work::stop::{BotLinkedWorkEvidence, BotLinkedWorkInspection};
 use aiden_bots::pause_store::{BotPauseOrigin, BotPauseRecord, BotPauseStore, BotPauseStoreOptions};
 use aiden_bots::suggest_connection::{
     BotCallLogEntry, CONNECT_CARD_ENTRY_KIND, ConnectCardEntry, SuggestConnectionDeps, has_pending_connect_card,
     suggest_connection_tool,
 };
+use aiden_core::QuitFence;
 use aiden_fs::durable::{WriteAtomic, write_file_atomic};
 use aiden_json::Object;
 use serde::{Deserialize, Serialize};
@@ -37,8 +38,7 @@ use crate::bot_input_entry::{
 };
 use crate::bot_intro::BOT_INTRO_REQUEST_PREFIX;
 use crate::bot_linked_work::{
-    LINKED_STOP_DEADLINE, LinkedWorkEvidenceKind, inspect_linked_bot_work, parse_submission_id,
-    read_linked_bot_work_evidence, stop_linked_bot_work,
+    LinkedWorkEvidenceKind, inspect_linked_bot_work, parse_submission_id, read_linked_bot_work_evidence,
 };
 use crate::bot_pause_steps::{BotPauseStep, run_bot_pause_steps};
 use crate::bot_resume_operations::{
@@ -57,6 +57,10 @@ use crate::harness_host::{
     create_deferred_bot_harness_host,
 };
 use crate::tools::{BotToolCall, BotToolCandidate, BotToolReplay};
+
+mod stop;
+
+pub use stop::{BotStopOutcome, BotStopTarget};
 
 /// Durable transcript entry kind for Bot lifecycle notices (`BOT_NOTICE_ENTRY_KIND`).
 pub const BOT_NOTICE_ENTRY_KIND: &str = "aiden.bot-notice";
@@ -430,6 +434,12 @@ pub struct BotSessionServiceHooks {
     /// Take the profile lock when a Bot is first used instead of now, so another window that holds
     /// it makes Bot commands fail rather than this service's creation.
     pub defer_profile_lock: bool,
+    /// Optional `PRAGMA max_page_count` override for Bot SQLite sessions.
+    pub sqlite_max_page_count: Option<u32>,
+    /// Off-thread SQLite startup preflight configuration.
+    pub sqlite_preflight: Option<crate::sqlite_preflight::SqlitePreflightOptions>,
+    /// Opt-in throttled idle compaction configuration.
+    pub idle_compaction: Option<crate::session_compaction::SessionCompactionRunOptions>,
     /// Execution integration installed by `create_bot_execution_service`.
     pub execution: Option<Arc<dyn BotSessionExecution>>,
 }
@@ -460,6 +470,8 @@ struct ServiceInner {
     /// Dismiss outcomes by request id.
     answered: Mutex<Vec<(String, BotSessionState)>>,
     shut_down: AtomicBool,
+    /// The app's fence: a committed quit refuses new Bot work before the service itself closes.
+    quit: OnceLock<QuitFence>,
 }
 
 /// Production Bot session runtime coordinating harnesses, pause state, security roots, and lifecycle.
@@ -647,6 +659,15 @@ pub fn create_bot_session_service_with_hooks(
             BotHarnessHostCreateResult::Unavailable { .. } => return Err(BOTS_HELD_ELSEWHERE_MESSAGE.to_owned()),
         }
     };
+    if let Some(max_pages) = hooks.sqlite_max_page_count {
+        host.set_sqlite_max_page_count(max_pages);
+    }
+    if let Some(preflight) = hooks.sqlite_preflight.clone() {
+        host.set_sqlite_preflight(preflight);
+    }
+    if hooks.idle_compaction.is_some() {
+        host.set_idle_compaction(hooks.idle_compaction);
+    }
     let session_open = hooks.on_session_open.clone();
     if hooks.defer_profile_lock {
         // Read once the profile is ours: another window may have deleted a Bot since this one started.
@@ -701,6 +722,7 @@ pub fn create_bot_session_service_with_hooks(
             suspending: Mutex::new(HashSet::new()),
             answered: Mutex::new(Vec::new()),
             shut_down: AtomicBool::new(false),
+            quit: OnceLock::new(),
         }),
     })
 }
@@ -716,10 +738,9 @@ fn unfinished(inspection: &HarnessInspection) -> Option<BotSessionState> {
 
 /// A message this process or an earlier one marked as not the person's own, from its durable id.
 fn is_quiet_request(request_id: &str) -> bool {
-    request_id.starts_with("peer:")
-        || request_id.starts_with("routine:")
-        || request_id.starts_with(BOT_INTRO_REQUEST_PREFIX)
-        || is_bot_message_request_id(Some(request_id))
+    use aiden_bots::messages::shared::BOT_CHAT_BRIDGE_REQUEST_PREFIX;
+    let quiet = ["peer:", "routine:", BOT_INTRO_REQUEST_PREFIX, BOT_CHAT_BRIDGE_REQUEST_PREFIX];
+    quiet.iter().any(|prefix| request_id.starts_with(prefix)) || is_bot_message_request_id(Some(request_id))
 }
 
 fn assistant_text(message: Option<&Value>) -> String {
@@ -889,7 +910,7 @@ impl ServiceInner {
     }
 
     fn is_shut_down(&self) -> bool {
-        self.shut_down.load(Ordering::SeqCst)
+        self.shut_down.load(Ordering::SeqCst) || self.quit.get().is_some_and(QuitFence::is_committed)
     }
 
     fn assert_open(&self, bot_id: &str) -> Outcome<()> {
@@ -1228,8 +1249,10 @@ impl BotSessionService {
             report.swept_orphans = self.inner.host.sweep_orphans(&known).await.map_err(|e| e.to_string())?;
         }
         for interrupted in self.inner.host.interrupted_bots().await.map_err(|e| e.to_string())? {
-            self.inner.publish_current(&interrupted.bot_id).await.map_err(|error| error.message)?;
-            report.interrupted_bots.push(interrupted.bot_id);
+            match self.inner.publish_current(&interrupted.bot_id).await {
+                Ok(_) => report.interrupted_bots.push(interrupted.bot_id),
+                Err(error) => self.inner.report(&interrupted.bot_id, &error.message),
+            }
         }
         Ok(report)
     }
@@ -1305,8 +1328,24 @@ impl BotSessionService {
 
     /// Keep a submission's answer for audit but hide it from the chat, preview and unread.
     pub async fn mark_silent(&self, bot_id: &str, submission_id: &str) -> Result<(), String> {
-        let notice = json!({ "notice": "silent", "submissionId": submission_id });
+        let mut notice = json!({ "notice": "silent", "submissionId": submission_id });
+        if let Some(id) = parse_submission_id(submission_id)
+            && let Ok(conv) = self.inner.host.peek(bot_id).await
+            && let Ok(Some(record)) = conv.submission_by_id(id)
+            && let Some(entry_id) = record.entry
+        {
+            notice["entryId"] = json!(entry_id.to_string());
+        }
         self.append_entry(bot_id, BOT_NOTICE_ENTRY_KIND, Some(notice), None).await.map(|_| ())
+    }
+
+    /// Atomically consume a durable `routine_no_update` marker for `request_id` (one-shot across restarts).
+    pub async fn consume_routine_no_update(&self, bot_id: &str, request_id: &str) -> Result<bool, String> {
+        if self.inner.is_deleted(bot_id) || request_id.is_empty() {
+            return Ok(false);
+        }
+        let conversation = self.conversation(bot_id).await?;
+        crate::bot_proactive_tools::consume_routine_no_update_in_conversation(&conversation, request_id)
     }
 
     /// Submit an input message to `bot_id`.
@@ -1576,58 +1615,6 @@ impl BotSessionService {
         }
     }
 
-    /// Stop `bot_id`'s current run and withdraw what waits behind it. With `expected_submission_id` a
-    /// different running reply is spared. `on_stopped` runs after the run ended and before the settled
-    /// state is published. An interrupted turn is left for Resume or Dismiss.
-    pub async fn stop_with_options<F>(
-        &self,
-        bot_id: &str,
-        expected_submission_id: Option<&str>,
-        on_stopped: Option<F>,
-    ) -> Result<bool, String>
-    where
-        F: FnOnce(),
-    {
-        self.try_stop_with_options(bot_id, expected_submission_id, on_stopped).await.map_err(|error| error.message)
-    }
-
-    /// [`Self::stop_with_options`] with the reason a refusal carries.
-    pub async fn try_stop_with_options<F>(
-        &self,
-        bot_id: &str,
-        expected_submission_id: Option<&str>,
-        on_stopped: Option<F>,
-    ) -> Result<bool, BotSessionFailure>
-    where
-        F: FnOnce(),
-    {
-        let _lane = self.inner.lane(bot_id).await;
-        let unfinished = self.inner.unfinished(bot_id).await?;
-        let Some(BotSessionState::Running { submission_id }) = unfinished else { return Ok(false) };
-        if expected_submission_id.is_some_and(|expected| expected != submission_id) {
-            return Ok(false);
-        }
-        let conversation = self.try_conversation(bot_id).await?;
-        conversation.abort().await.map_err(BotSessionFailure::plain)?;
-        if let Some(execution) = &self.inner.hooks.execution {
-            execution.dismissed(bot_id, &conversation, Some(&submission_id)).await;
-        }
-        if let Some(on_stopped) = on_stopped {
-            on_stopped();
-        }
-        if let Some(on_stopped) = &self.inner.hooks.on_stopped {
-            on_stopped(bot_id);
-        }
-        self.inner.publish_current(bot_id).await?;
-        Ok(true)
-    }
-
-    /// Stop `bot_id`'s current run.
-    pub async fn stop(&self, bot_id: &str) -> Result<(), String> {
-        let _ = self.stop_with_options::<fn()>(bot_id, None, None).await?;
-        Ok(())
-    }
-
     /// Where one accepted input stands. Never resumes anything.
     pub async fn inspect_linked_work(
         &self,
@@ -1647,17 +1634,6 @@ impl BotSessionService {
     ) -> Result<Option<BotLinkedWorkEvidence>, String> {
         let conversation = self.conversation(bot_id).await?;
         read_linked_bot_work_evidence(&conversation, submission_id, kind).map_err(|e| e.to_string())
-    }
-
-    /// Stop one accepted input and nothing else.
-    pub async fn stop_linked_work(
-        &self,
-        bot_id: &str,
-        submission_id: &str,
-    ) -> Result<BotLinkedWorkStopOutcome, String> {
-        let _lane = self.inner.lane(bot_id).await;
-        let conversation = self.conversation(bot_id).await?;
-        Ok(stop_linked_bot_work(&conversation, submission_id, LINKED_STOP_DEADLINE).await)
     }
 
     /// Withdraw one waiting message before its turn starts. With `person_only`, a routine's input, the
@@ -2103,6 +2079,11 @@ impl BotSessionService {
             }
         }
         Ok(())
+    }
+
+    /// Shares the app's [`QuitFence`]. The first one stays.
+    pub fn attach_quit_fence(&self, quit: QuitFence) {
+        self.inner.quit.set(quit).ok();
     }
 
     /// Shut down all harnesses and release the profile lock.

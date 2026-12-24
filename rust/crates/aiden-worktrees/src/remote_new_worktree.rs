@@ -14,8 +14,9 @@
 //! error.code.as_str()), error.message, error.status)`. This crate does not depend on the Remote
 //! crates, so that adapter lives in the host.
 
+use aiden_approvals::source_workspace::{WorktreeSource, resolve_worktree_source};
 use aiden_git::GitBranches;
-use aiden_json::Value;
+use aiden_json::{Object, Value};
 use thiserror::Error;
 
 use crate::capacity::{InsufficientDiskSpaceError, WorktreeCapacityUnavailableError};
@@ -34,6 +35,10 @@ pub struct RemoteWorktreeManaged {
     pub branch: String,
     /// The ownership token written into its Git registration, when saved.
     pub ownership_token: Option<String>,
+    /// The worktree's checkout root.
+    pub worktree_path: String,
+    /// The root project workspace it was made from, when saved.
+    pub source_workspace_id: Option<String>,
 }
 
 /// The fields of a saved `Workspace` this service reads.
@@ -47,6 +52,8 @@ pub struct RemoteWorktreeWorkspace {
     pub permission: String,
     /// A scratch workspace.
     pub scratch: bool,
+    /// The place for chats without a workspace.
+    pub no_workspace: bool,
     /// Set when the workspace is itself a managed worktree.
     pub managed_worktree: Option<RemoteWorktreeManaged>,
 }
@@ -60,6 +67,8 @@ impl RemoteWorktreeWorkspace {
                 repository_path: text(managed, "repositoryPath")?,
                 branch: text(managed, "branch")?,
                 ownership_token: text(managed, "ownershipToken"),
+                worktree_path: text(managed, "worktreePath").unwrap_or_default(),
+                source_workspace_id: text(managed, "sourceWorkspaceId"),
             })
         });
         Some(Self {
@@ -67,8 +76,30 @@ impl RemoteWorktreeWorkspace {
             folder_path: text(value, "folderPath"),
             permission: text(value, "permission").unwrap_or_default(),
             scratch: value.get("scratch").and_then(Value::as_bool).unwrap_or(false),
+            no_workspace: value.get("noWorkspace").and_then(Value::as_bool).unwrap_or(false),
             managed_worktree,
         })
+    }
+
+    /// The fields [`resolve_worktree_source`] reads, in the stored spelling.
+    fn source_record(&self) -> Value {
+        let mut record = Object::new();
+        record.insert("id", Value::from(self.id.as_str()));
+        if let Some(folder) = &self.folder_path {
+            record.insert("folderPath", Value::from(folder.as_str()));
+        }
+        record.insert("scratch", Value::Bool(self.scratch));
+        record.insert("noWorkspace", Value::Bool(self.no_workspace));
+        if let Some(managed) = &self.managed_worktree {
+            let mut fields = Object::new();
+            if let Some(source) = &managed.source_workspace_id {
+                fields.insert("sourceWorkspaceId", Value::from(source.as_str()));
+            }
+            fields.insert("repositoryPath", Value::from(managed.repository_path.as_str()));
+            fields.insert("worktreePath", Value::from(managed.worktree_path.as_str()));
+            record.insert("managedWorktree", Value::Object(fields));
+        }
+        Value::Object(record)
     }
 }
 
@@ -303,13 +334,13 @@ impl<D: RemoteNewWorktreeDependencies> RemoteNewWorktrees<D> {
             && let Some(managed) = &current.managed_worktree
             && options.stack_on_worktree
         {
-            // A worktree stacks from the workspace it came from, starting at its own branch.
-            let source = self.dependencies.list_workspaces().and_then(|workspaces| {
-                workspaces.into_iter().find(|candidate| {
-                    candidate.managed_worktree.is_none()
-                        && candidate.folder_path.as_deref() == Some(managed.repository_path.as_str())
-                })
-            });
+            // A worktree stacks from its root source workspace, starting at its own branch.
+            let workspaces = self.dependencies.list_workspaces().unwrap_or_default();
+            let records: Vec<Value> = workspaces.iter().map(RemoteWorktreeWorkspace::source_record).collect();
+            let source = match resolve_worktree_source(&current.id, &records) {
+                WorktreeSource::Resolved(root) => workspaces.into_iter().find(|candidate| candidate.id == root),
+                WorktreeSource::NotWorktree | WorktreeSource::Unresolved => None,
+            };
             let Some(source) = source else {
                 return Err(refusal_with(
                     "Aiden couldn't find the workspace this worktree came from, so it can't make another worktree \

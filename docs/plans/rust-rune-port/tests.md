@@ -202,6 +202,8 @@ disallowed-methods = [
   { path = "std::time::Instant::now",    reason = "use the injected Clock; Rune frames use the runtime's virtual clock" },
   { path = "std::thread::sleep",     reason = "tests advance FakeClock; production waits on the Clock" },
   { path = "rune::Tx::open_url",     reason = "route through the harness-recorded opener (opencode-rune harness-log pattern)" },
+  { path = "ureq::Body::as_reader",  reason = "read a buffered body through aiden_net_trust::read_bounded_body" },
+  { path = "ureq::Body::into_reader", reason = "same" },
 ]
 ```
 
@@ -556,8 +558,8 @@ Other xtask commands: `aiden-rules [--staged]` (the AGENTS.md/DESIGN.md source r
 #### 3.6.1 Reference-shot milestones
 
 The React references show surfaces the Rust app does not ship yet. `rust/tools/reference-shots/run.mjs
---milestone v0.1|v0.2|v0.3` (default `v0.3`, `DEFAULT_MILESTONE`; `rust/tools/linux/run.sh capture`
-takes `AIDEN_CAPTURE_MILESTONE`) picks the hide list in `lib/v01-hidden.mjs`
+--milestone v0.1|v0.2|v0.3|v0.4|v1.0` (default `v1.0`, `DEFAULT_MILESTONE`; `rust/tools/linux/run.sh
+capture` takes `AIDEN_CAPTURE_MILESTONE`, same default) picks the hide list in `lib/v01-hidden.mjs`
 (`hiddenOptionsForMilestone`): before each non-design capture it sets `display: none` on exactly
 the surfaces the Rust side never builds at that milestone (Settings pages outside
 `V01_SETTINGS_PAGES`/`V02_SETTINGS_PAGES`/`V03_SETTINGS_PAGES`, which follow
@@ -566,7 +568,11 @@ connections popover; the Browser tool, v0.4; Read aloud, v0.5; the v0.1-only top
 `Duplicate chat` and branch chip). Before v0.3 it also hides Scheduled, voice input, the Inline
 visuals row and the Hooks/Scheduled tasks/Voice/Storage pages; at v0.3 it hides only the later
 Settings tabs (`V03_LATER_SETTINGS_TABS`: Control other devices, Telegram, Text to Speech, Aiden
-Live) and a tab strip left with one tab. Each rule names where Rust drops the surface. Never use
+Live) and a tab strip left with one tab, and at v0.4 the v0.5 tabs. At v1.0 it hides only what the
+Rust app does not have: the Image Generation and Bots (bubbles) Settings pages
+(`V10_SETTINGS_PAGES` follows `PORTED_SETTINGS_SECTIONS`), slash commands outside
+`V10_SLASH_COMMANDS`, Connect Tailscale server, and in the `shell-view` shard the Device connections
+popover (the `aiden-shell` golden host has no `aiden-feature-peers`). Each rule names where Rust drops the surface. Never use
 the list to hide a surface the milestone is meant to ship; the design shard never runs it.
 Recapture the affected stories whenever the list or a milestone's page set changes. The v0.3
 default was recaptured on 2026-12-09 for the stories whose trees or pixels changed (composer,
@@ -574,6 +580,15 @@ desktop a11y and window stories, settings About/Appearance/Approvals/Shortcuts, 
 stories, Providers editor) on macOS and Linux; the feature golden hosts mirror it (`aiden-shell`
 `NavCapabilities::V0_3` and `FakeShell.duplicate`, `FakeComposerHost.voice`, the settings golden's
 desktop capabilities).
+
+Every story was recaptured at v1.0 on 2026-12-21, on macOS and in the Linux container, and the
+golden hosts follow: `aiden-shell` shows Profile, the settings golden uses the desktop's section list
+and an empty diagnostics status, the composer golden offers the argument slash commands, and the
+providers golden has a chat title provider. The `desktop` shard answers `app:getInfo` with
+`DESKTOP_APP_INFO` (`lib/ipc-defaults.mjs`), the capabilities of Aiden on an Apple silicon Mac,
+because its Rust side is the whole app; the feature shards keep the shared stub. The previous macOS
+PNGs held slightly shifted colours (the `#f6f7f9` contract background was stored as `#f7f7f9`); the
+new ones hold the exact token.
 Captures pin the page timezone to UTC (the Rust goldens use a fixed UTC clock) and launch
 Chromium through `lib/chromium-classic-scrollbars.sh` (`-AppleShowScrollBars Always`; Playwright
 rejects non-flag `args`), so scrollbar gutters do not depend on the host's settings.
@@ -626,21 +641,56 @@ the way Chromium computes them rather than hard-coded from macOS:
 - the `scrollbar-width: thin` gutter is 11 px on macOS and 10 px on Linux
   (`aiden_ui::components::shell::SCROLLBAR_GUTTER`).
 
-Status at v0.2 (2026-12-07): every macOS reference directory has a Linux twin (7 shards, 463
-`linux-<variant>` directories, 30 MB: `design` 279, `shell-view` 44, `composer-view` 34,
-`models-ui` 34, `settings` 26, `transcript-view` 24, `desktop` 22). Per golden test, Linux now
-fails at the same stage as macOS (tree, then rects, then pixels) in every crate except two:
-`transcript-view/streaming-mid-reveal` fails pixels on Linux only (max ΔE2000 3.3 on 14 pixels,
-SSIM 0.993). The `aiden-desktop` scenes match the macOS baseline (pixels 6, tree 1:
-`settings-appearance`).
-The golden profile itself is not green on macOS either (most stories still differ in pixels, plus
-the transcript `long-chat`/`long-markdown` table tree gaps and the `composer-approvals-menu` and
-providers dialog rects; settings now pass tree and rects for all 8 stories on macOS after
-`appearance` (`G-quickchat2`) and `approvals`, `approvals-what-changed`, `appearance-page`
-(`R-S-sweep`) were recaptured there, and their `linux-*` twins plus `desktop/settings-appearance`
-and `desktop/a11y-settings-appearance` were recaptured in the container on 2026-12-07), so `rust-goldens-linux` and `rust-macos` stay **report-only**: they print
-the exact diffs without gating **CI required**. No threshold or mask was changed, and stories
-without a Linux reference print one skip line on Linux.
+Status at v1.0 (2026-12-22, Rune `4742921e`): every macOS reference directory has a Linux twin (7
+shards, 463 `linux-<variant>` directories), and all of them, on both platforms, were recaptured with
+`--milestone v1.0`. After golden-harness triage (fixing `providers-advanced-catalogs` container
+scroll via `overflow: clip`, bumping `appearance-page.golden.json` viewport to `760x2072` and
+matching `.settings-page`'s `28 px` bottom padding in the settings host, opening `Advanced` via state
+in the providers host to avoid retained hover fill, applying standard `rune_masks` text and
+rounded-corner masks in `aiden-desktop` matching `assert_story`, and checking the measured Linux
+Liberation Sans `18 pt` initial-tile offset in `aiden-feature-models`) and real UI parity fixes
+(always rendering `Device connections` in the sidebar + invalidating its stamp when Remote is off,
+wiring `Show Device` into the chat top bar and overflow menu behind `devices_enabled()`, restoring
+the accessible-only `"Unavailable: "` slash prefix and slash palette `-4 px` anchor offset,
+dropping `.pt(1.0)` on closed `settings_disclosure` panels, matching React `button` line-height in
+composer approvals, workspace picker row heights, `Chat title provider` `w-48` select width,
+workspace chip squircle/12 pt typography, Quick View icon + divider, inverted composer Live button
+fill, `AidenActivityMark` in transcript callouts, and onboarding `Name` label line height), all 7
+desktop scenes pass tree checks, all 6 macOS rect failures are resolved, and the `accessibility`
+e2e gate passes. Residual v0.72 golden failures are Rune-vs-Chromium AA/font-rasterization pixel
+diffs, intentional Wave 3 W3-1 settings search rows, upstream `rune-kit-core` markdown roles, and
+virtualized row count; the golden baseline will move to `main`'s screens rather than chasing old
+v0.72 AA pixel perfection.
+
+So `rust-goldens-linux` and `rust-macos` stay **report-only**: they print the exact diffs without
+gating **CI required**. No ΔE/SSIM/rect threshold was loosened (the 7 `aiden-desktop` scenes now
+apply the same standard `rune_masks` text/corner masks that `assert_story` uses on every other
+shard), and stories without a Linux reference print one skip line on Linux. When both are green
+against the `main` baseline, promote them in one change: add both jobs to `jobs.required.needs` in
+`.github/workflows/ci.yml`, add `Object.freeze({ areas: Object.freeze(["rust"]) })` for each to
+`REQUIRED_JOB_RULES` in `scripts/ci-required.mjs`, flip the "stays report-only" assertion in
+`scripts/check-ci-policy.test.mjs`, and update `docs/ci.md`.
+
+Always run Linux goldens through `rust/tools/linux/run.sh goldens`. It pins the Liberation test font;
+a plain `cargo test --test golden` in the same image uses another font and fails on text widths.
+
+#### 3.6.3 Linux test pass (2026-12-22, arm64 container, offline)
+
+Everything except `aiden-browser-engine` compiles, and clippy with `-D warnings` is clean. The suites
+are **not green**, and no earlier Linux baseline exists to separate old failures from new:
+
+- **Unit and integration.** 119 tests in the last large package group failed on Linux and not on macOS; 58
+  of them fail both as root and unprivileged. Among them: folder watcher tests with a fake clock that
+  give up before blocking file work finishes (the set changes from run to run), and the
+  `aiden-remote-files` tests, whose workspace listing needs the Mac directory helper.
+- **`aiden-desktop` e2e.** 837 passed, 94 failed, 2 skipped. 16 of the 94 pass as root, where nested
+  `cargo` builds can write. 54 are live-design tests: the container has no Linux browser engine and not
+  the full repo `node_modules`. The other 24 include tests that expect macOS shortcut names, and
+  `navigation_queue::held_key_history…`, whose Linux branch presses Alt+Left although "Go back" has no
+  such binding.
+
+A usable Linux gate needs an image with the engine, the repo's `node_modules`, ffmpeg, a secret
+service, and a writable target for an unprivileged user.
 
 ### 3.7 Running tests
 
@@ -714,8 +764,8 @@ Ubuntu.
     skills, wake-ups, health, delivery, settings changes, workspace chats, scheduled routines,
     shared `BotMutationGate`), `aiden-bot-computers` (Linux VM provisioning on Apple silicon Macs,
     control, RFB/VNC screen frames, SSH guest driver, bounded process/resource probes),
-    `aiden-bot-runtime` (durable harness, Electron session SQLite migration via
-    `open_file_migrating`, streaming partials, tool assembly & effect-time revalidation,
+    `aiden-bot-runtime` (durable harness on Pi Durable's SQLite format, with both
+    of Electron's session fixtures and an ignored test that runs the real library, streaming partials, tool assembly & effect-time revalidation,
     crash-recovery SIGKILL memo tests, live projection, `LegacyChatWorkHost`),
     `aiden-bot-routine-events` (event sources, Composio calendar/watch inspection, iMCP mail host),
     `aiden-bot-handlers` (desktop Bot command/IPC handlers), `aiden-telegram` (Bot API, bindings,

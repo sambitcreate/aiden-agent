@@ -3,7 +3,6 @@
 use std::rc::Rc;
 
 use aiden_theme::generated::RADII;
-use aiden_ui::FocusExt;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::{ChoiceCard, radio_cards, switch};
 use aiden_ui::components::field::{Focus, SelectSize, input, select_trigger};
@@ -11,7 +10,10 @@ use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, MenuEntry, MenuHandlers, MenuItem, alert_dialog,
     dialog, dialog_footer, info_hint_content, info_hint_trigger, menu,
 };
-use aiden_ui::components::settings::{Chrome, FieldLayout, settings_disclosure};
+use aiden_ui::components::settings::{
+    Chrome, DisclosureVariant, FieldLayout, FieldSetHead, SettingsDisclosureExtras, field_set_with,
+    settings_disclosure, settings_disclosure_with,
+};
 use aiden_ui::components::text::{BadgeColor, badge};
 use aiden_ui::pal::Tone;
 use rune::{El, TextEdit, Tx, col, el, icon, row, text};
@@ -824,205 +826,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             }
         })
         .build(p, t);
-    let mut computer_rows = col().w_full().child(enable_row);
-    if let Some(accept) = status.accept_pairing_requests {
-        computer_rows = computer_rows.child(accept_connection_requests_field(
-            accept,
-            host_label,
-            busy == Some("pairingRequests"),
-            busy.is_some(),
-            |s: &mut H, next: bool| {
-                if let Err(err) = s.remote_set_accept_pairing_requests(next) {
-                    s.toast_error(&err, None);
-                }
-            },
-            look,
-        ));
-    }
-    let name_desc = format!("Shown on paired devices. Identity remains {identity_suffix}.");
-    computer_rows = computer_rows.child(field(
-        "remote-computer-name-row",
-        "Computer name",
-        Some(&name_desc),
-        row().w_full().max_w(384.0).items_center().justify_end().gap(8.0).child(name_input).child(save_name_btn),
-        FieldLayout::Trailing,
-        look,
-    ));
-    if let Some(ref err) = status.error {
-        computer_rows = computer_rows.child(
-            row()
-                .key("remote-status-error")
-                .role("alert")
-                .w_full()
-                .items_start()
-                .gap(8.0)
-                .px(16.0)
-                .py(12.0)
-                .child(icon(&aiden_icons::lucide::TRIANGLE_ALERT, 16.0).color(p.status(Tone::Red).ink))
-                .child(text(err.clone()).font(t.small).color(p.status(Tone::Red).ink).wrap()),
-        );
-    }
-    let computer_disclosure = settings_disclosure(
-        COMPUTER_DISCLOSURE_KEY,
-        &format!("{} settings", this_computer_label(platform)),
-        Some(&format!("{} · {summary}", snapshot.display_name)),
-        None,
-        ui.computer_disclosure_open,
-        computer_rows,
-        |s: &mut H| {
-            let ui = &mut s.settings_ui_mut().remote;
-            ui.computer_disclosure_open = !ui.computer_disclosure_open;
-        },
-        Chrome::Settings,
-        p,
-        t,
-    );
-
-    // 3. Mobile devices card
-    let mut device_rows: Vec<El> = Vec::new();
-    if has_saved_connection {
-        let add_control = if available_transports.len() <= 1 {
-            let single = available_transports.first().copied();
-            Button::new(ADD_DEVICE_BUTTON_KEY, "Add device")
-                .size(Size::Small)
-                .variant(Variant::Accent)
-                .icon(&aiden_icons::lucide::PLUS)
-                .disabled(single.is_none() || busy.is_some())
-                .on_press(move |s: &mut H, _tx: &mut Tx| {
-                    if let Some(tr) = single {
-                        let _ = begin_pairing(s, tr, None);
-                    }
-                })
-                .build(p, t)
-        } else {
-            let trigger = Button::new(ADD_DEVICE_BUTTON_KEY, "Add device")
-                .size(Size::Small)
-                .variant(Variant::Accent)
-                .icon(&aiden_icons::lucide::PLUS)
-                .disabled(busy.is_some())
-                .on_press(|s: &mut H, _tx: &mut Tx| {
-                    let ui = &mut s.settings_ui_mut().remote;
-                    ui.add_device_menu_open = !ui.add_device_menu_open;
-                })
-                .build(p, t);
-            if ui.add_device_menu_open {
-                let entries = vec![
-                    MenuEntry::item(MenuItem::new("lan", "Local Network").icon(&aiden_icons::lucide::NETWORK)),
-                    MenuEntry::item(MenuItem::new("tailscale", "Tailscale").icon(&aiden_icons::lucide::NETWORK)),
-                ];
-                let popup = menu(
-                    "remote-add-device-menu",
-                    ADD_DEVICE_BUTTON_KEY,
-                    &entries,
-                    None,
-                    MenuHandlers {
-                        select: Rc::new(|s: &mut H, id: &str, _tx: &mut Tx| {
-                            s.settings_ui_mut().remote.add_device_menu_open = false;
-                            let tr = if id == "tailscale" {
-                                RemotePairingTransport::Tailscale
-                            } else {
-                                RemotePairingTransport::Lan
-                            };
-                            let _ = begin_pairing(s, tr, None);
-                        }),
-                        highlight: Rc::new(|_s: &mut H, _idx: Option<usize>| {}),
-                        dismiss: Box::new(|s: &mut H, _tx: &mut Tx| {
-                            s.settings_ui_mut().remote.add_device_menu_open = false;
-                        }),
-                    },
-                    m,
-                    p,
-                    t,
-                );
-                row().child(trigger).child(popup)
-            } else {
-                trigger
-            }
-        };
-        device_rows.push(field(
-            "remote-add-device-row",
-            "Add a device",
-            Some("Scan a one-time code in Aiden On The Go. Pairing expires after five minutes."),
-            row().justify_end().child(add_control),
-            FieldLayout::Trailing,
-            look,
-        ));
-    }
-    if groups.active.is_empty() && groups.pending.is_empty() && groups.inactive.is_empty() {
-        device_rows.push(
-            col()
-                .key("remote-devices-empty")
-                .w_full()
-                .padding(16.0)
-                .child(text(format!("No devices are paired with this {host_label}.")).font(t.small).color(p.text2)),
-        );
-    } else {
-        for dev in &groups.active {
-            device_rows.push(device_row::<H>(
-                dev,
-                "active",
-                ui.highlighted_device_id.as_deref() == Some(dev.id.as_str()),
-                true,
-                look,
-            ));
-        }
-        for dev in &groups.pending {
-            device_rows.push(device_row::<H>(
-                dev,
-                "pending",
-                ui.highlighted_device_id.as_deref() == Some(dev.id.as_str()),
-                true,
-                look,
-            ));
-        }
-        for dev in &groups.inactive {
-            device_rows.push(device_row::<H>(
-                dev,
-                "inactive",
-                ui.highlighted_device_id.as_deref() == Some(dev.id.as_str()),
-                true,
-                look,
-            ));
-        }
-    }
-    if !groups.previous.is_empty() {
-        let mut prev_col = col().w_full().child(
-            row()
-                .key(PREVIOUS_DEVICES_KEY)
-                .role("button")
-                .label(format!("Previous connections {}", groups.previous.len()))
-                .expanded(ui.previous_devices_open)
-                .focusable(true)
-                .w_full()
-                .items_center()
-                .justify_between()
-                .px(16.0)
-                .py(12.0)
-                .hover_fill(p.list_hover)
-                .focus_inset(p)
-                .child(text("Previous connections").font(t.small_strong).color(p.text2))
-                .child(
-                    row()
-                        .items_center()
-                        .gap(8.0)
-                        .child(text(groups.previous.len().to_string()).font(t.small).color(p.text3))
-                        .child(icon(&aiden_icons::lucide::CHEVRON_DOWN, 16.0).color(p.text3)),
-                )
-                .on_press(|s: &mut H| {
-                    let ui = &mut s.settings_ui_mut().remote;
-                    ui.previous_devices_open = !ui.previous_devices_open;
-                }),
-        );
-        if ui.previous_devices_open {
-            for dev in &groups.previous {
-                prev_col = prev_col.child(device_row::<H>(dev, "previous", false, false, look));
-            }
-        }
-        device_rows.push(prev_col);
-    }
-    let mobile_devices = settings_group(MOBILE_DEVICES_GROUP_KEY, "Mobile devices", None, device_rows, look);
-
-    // 4. Connection disclosure
+    // 1. Top master switch + Connection method card (`#1132`)
     let mode_trigger = select_trigger(
         CONNECTION_MODE_SELECT_KEY,
         "Remote Access connection mode",
@@ -1072,6 +876,214 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         mode_trigger
     };
 
+    let mut master_rows: Vec<El> = vec![
+        enable_row,
+        field(
+            "remote-connection-mode-row",
+            "Connection method",
+            Some("Choose Local Network, Tailscale, or both."),
+            mode_control,
+            FieldLayout::Trailing,
+            look,
+        ),
+    ];
+    if let Some(accept) = status.accept_pairing_requests {
+        master_rows.push(accept_connection_requests_field(
+            accept,
+            host_label,
+            busy == Some("pairingRequests"),
+            busy.is_some(),
+            |s: &mut H, next: bool| {
+                if let Err(err) = s.remote_set_accept_pairing_requests(next) {
+                    s.toast_error(&err, None);
+                }
+            },
+            look,
+        ));
+    }
+    if let Some(ref err) = status.error {
+        master_rows.push(
+            row()
+                .key("remote-status-error")
+                .role("alert")
+                .w_full()
+                .items_start()
+                .gap(8.0)
+                .px(16.0)
+                .py(12.0)
+                .child(icon(&aiden_icons::lucide::TRIANGLE_ALERT, 16.0).color(p.status(Tone::Red).ink))
+                .child(text(err.clone()).font(t.small).color(p.status(Tone::Red).ink).wrap()),
+        );
+    }
+    let master_group =
+        settings_group("remote-this-computer-group", &this_computer_label(platform), None, master_rows, look);
+
+    // 2. Computer identity disclosure (`#1132`)
+    let name_desc = format!("Shown on paired devices. Identity remains {identity_suffix}.");
+    let identity_disclosure = settings_disclosure(
+        COMPUTER_DISCLOSURE_KEY,
+        "Computer identity",
+        Some(&snapshot.display_name),
+        None,
+        ui.computer_disclosure_open,
+        field(
+            "remote-computer-name-row",
+            "Computer name",
+            Some(&name_desc),
+            row().w_full().max_w(384.0).items_center().justify_end().gap(8.0).child(name_input).child(save_name_btn),
+            FieldLayout::Trailing,
+            look,
+        ),
+        |s: &mut H| {
+            let ui = &mut s.settings_ui_mut().remote;
+            ui.computer_disclosure_open = !ui.computer_disclosure_open;
+        },
+        Chrome::Settings,
+        p,
+        t,
+    );
+
+    // 3. Mobile devices card (header `Add a device` action after first pairing, `#1132`)
+    let mut device_rows: Vec<El> = Vec::new();
+    let add_device_header_action = if has_saved_connection {
+        let add_control = if available_transports.len() <= 1 {
+            let single = available_transports.first().copied();
+            Button::new(ADD_DEVICE_BUTTON_KEY, "Add a device")
+                .size(Size::Small)
+                .variant(Variant::Accent)
+                .icon(&aiden_icons::lucide::PLUS)
+                .disabled(single.is_none() || busy.is_some())
+                .on_press(move |s: &mut H, _tx: &mut Tx| {
+                    if let Some(tr) = single {
+                        let _ = begin_pairing(s, tr, None);
+                    }
+                })
+                .build(p, t)
+        } else {
+            let trigger = Button::new(ADD_DEVICE_BUTTON_KEY, "Add a device")
+                .size(Size::Small)
+                .variant(Variant::Accent)
+                .icon(&aiden_icons::lucide::PLUS)
+                .disabled(busy.is_some())
+                .on_press(|s: &mut H, _tx: &mut Tx| {
+                    let ui = &mut s.settings_ui_mut().remote;
+                    ui.add_device_menu_open = !ui.add_device_menu_open;
+                })
+                .build(p, t);
+            if ui.add_device_menu_open {
+                let entries = vec![
+                    MenuEntry::item(MenuItem::new("lan", "Local Network").icon(&aiden_icons::lucide::NETWORK)),
+                    MenuEntry::item(MenuItem::new("tailscale", "Tailscale").icon(&aiden_icons::lucide::NETWORK)),
+                ];
+                let popup = menu(
+                    "remote-add-device-menu",
+                    ADD_DEVICE_BUTTON_KEY,
+                    &entries,
+                    None,
+                    MenuHandlers {
+                        select: Rc::new(|s: &mut H, id: &str, _tx: &mut Tx| {
+                            s.settings_ui_mut().remote.add_device_menu_open = false;
+                            let tr = if id == "tailscale" {
+                                RemotePairingTransport::Tailscale
+                            } else {
+                                RemotePairingTransport::Lan
+                            };
+                            let _ = begin_pairing(s, tr, None);
+                        }),
+                        highlight: Rc::new(|_s: &mut H, _idx: Option<usize>| {}),
+                        dismiss: Box::new(|s: &mut H, _tx: &mut Tx| {
+                            s.settings_ui_mut().remote.add_device_menu_open = false;
+                        }),
+                    },
+                    m,
+                    p,
+                    t,
+                );
+                row().child(trigger).child(popup)
+            } else {
+                trigger
+            }
+        };
+        Some(add_control)
+    } else {
+        None
+    };
+    if groups.active.is_empty() && groups.pending.is_empty() && groups.inactive.is_empty() {
+        device_rows.push(
+            col()
+                .key("remote-devices-empty")
+                .w_full()
+                .padding(16.0)
+                .child(text(format!("No devices are paired with this {host_label}.")).font(t.small).color(p.text2)),
+        );
+    } else {
+        for dev in &groups.active {
+            device_rows.push(device_row::<H>(
+                dev,
+                "active",
+                ui.highlighted_device_id.as_deref() == Some(dev.id.as_str()),
+                true,
+                look,
+            ));
+        }
+        for dev in &groups.pending {
+            device_rows.push(device_row::<H>(
+                dev,
+                "pending",
+                ui.highlighted_device_id.as_deref() == Some(dev.id.as_str()),
+                true,
+                look,
+            ));
+        }
+        for dev in &groups.inactive {
+            device_rows.push(device_row::<H>(
+                dev,
+                "inactive",
+                ui.highlighted_device_id.as_deref() == Some(dev.id.as_str()),
+                true,
+                look,
+            ));
+        }
+    }
+    if !groups.previous.is_empty() {
+        let count_str = groups.previous.len().to_string();
+        let prev_body = col()
+            .w_full()
+            .children(groups.previous.iter().map(|dev| device_row::<H>(dev, "previous", false, false, look)));
+        device_rows.push(settings_disclosure_with(
+            PREVIOUS_DEVICES_KEY,
+            "Previous connections",
+            None,
+            None,
+            SettingsDisclosureExtras {
+                trailing: Some(badge(&count_str, BadgeColor::Gray, false, p, t)),
+                trailing_label: Some(count_str),
+                variant: DisclosureVariant::Inset,
+                ..Default::default()
+            },
+            ui.previous_devices_open,
+            prev_body,
+            |s: &mut H| {
+                let ui = &mut s.settings_ui_mut().remote;
+                ui.previous_devices_open = !ui.previous_devices_open;
+            },
+            Chrome::Settings,
+            p,
+            t,
+        ));
+    }
+    let mobile_devices = field_set_with(
+        MOBILE_DEVICES_GROUP_KEY,
+        "Mobile devices",
+        FieldSetHead { hint: None, action: add_device_header_action },
+        None,
+        device_rows,
+        Chrome::Settings,
+        p,
+        t,
+    );
+
+    // 4. Technical details disclosure (`#1132`)
     let mut tech_callout = col()
         .key("remote-technical-callout")
         .w_full()
@@ -1131,27 +1143,14 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         tech_callout = tech_callout.child(text(err.clone()).font(t.small).color(p.text2).wrap());
     }
 
-    let mut connection_rows = col()
-        .w_full()
-        .child(field(
-            "remote-connection-mode-row",
-            "Connection method",
-            Some("Choose local Wi-Fi, Tailscale, or both."),
-            mode_control,
-            FieldLayout::Trailing,
-            look,
-        ))
-        .child(field(
-            "remote-technical-details-row",
-            "Technical details",
-            Some(&format!(
-                "Private API port {}. Aiden keeps this port stable after a successful start.",
-                status.lan_port
-            )),
-            tech_callout,
-            FieldLayout::Vertical,
-            look,
-        ));
+    let mut technical_rows = col().w_full().child(field(
+        "remote-technical-details-row",
+        "Technical details",
+        Some(&format!("Private API port {}. Aiden keeps this port stable after a successful start.", status.lan_port)),
+        tech_callout,
+        FieldLayout::Vertical,
+        look,
+    ));
 
     if transport_allows_tailscale {
         let preview = status.tailscale_route_preview.as_deref().unwrap_or("Preparing the loopback route…");
@@ -1245,7 +1244,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             .padding(12.0)
             .child(text(preview).font(t.code).color(p.text2).wrap())
             .child(ts_footer);
-        connection_rows = connection_rows.child(field(
+        technical_rows = technical_rows.child(field(
             "remote-tailscale-serve-row",
             "Tailscale Serve",
             Some("Aiden inspects the existing Serve configuration first, never enables Funnel, and never resets unrelated routes."),
@@ -1255,13 +1254,13 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         ));
     }
 
-    let connection_disclosure = settings_disclosure(
+    let technical_disclosure = settings_disclosure(
         CONNECTION_DISCLOSURE_KEY,
-        "Connection",
+        "Technical details",
         Some(&format!("{} · {connection_summary}", connection_mode_label(status.connection_mode))),
         None,
         ui.connection_disclosure_open,
-        connection_rows,
+        technical_rows,
         |s: &mut H| {
             let ui = &mut s.settings_ui_mut().remote;
             ui.connection_disclosure_open = !ui.connection_disclosure_open;
@@ -1358,14 +1357,12 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         t,
     );
 
-    let mut root = col()
-        .key(REMOTE_PAGE_KEY)
-        .w_full()
-        .child(phone_setup)
-        .child(computer_disclosure)
-        .child(mobile_devices)
-        .child(connection_disclosure)
-        .child(workspace_disclosure);
+    let mut root = col().key(REMOTE_PAGE_KEY).w_full().child(master_group);
+    if !has_saved_connection {
+        root = root.child(phone_setup);
+    }
+    root =
+        root.child(mobile_devices).child(identity_disclosure).child(technical_disclosure).child(workspace_disclosure);
 
     let viewport = (host.viewport_width().max(600.0), host.settings_viewport_height());
 

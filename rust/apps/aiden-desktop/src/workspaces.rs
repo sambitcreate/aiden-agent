@@ -389,10 +389,34 @@ pub fn rehome_stranded_drafts(s: &mut App) {
 
 /// Keeps `composer_snap.active_workspace_id` aligned with the opened chat's workspace (and when
 /// returning to Home, restores the active draft's workspace if known).
+///
+/// Never switches `active_workspace_id` to an ID missing from `s.workspaces` (removed workspace or
+/// the reserved `"assistant"` workspace). When an open ordinary saved chat belongs to a removed
+/// workspace, shows [`crate::singleton::deep_link::MISSING_WORKSPACE_TOAST`] once for that chat.
 pub fn sync_active_workspace_for_open_chat(s: &mut App) {
-    if let Some(ws_id) = open_chat_workspace_id(s) {
+    if s.open_chat_id() != s.navigation.reported_missing_workspace_chat.as_deref() {
+        s.navigation.reported_missing_workspace_chat = None;
+    }
+    if let Some(chat_id) = s.open_chat_id().map(str::to_owned)
+        && !s.is_draft(&chat_id)
+        && let Some(ws_id) = chat_workspace_id(s, &chat_id)
+    {
         if s.workspaces.iter().any(|w| w.id == ws_id) {
             s.composer_snap.active_workspace_id = Some(ws_id);
+            return;
+        }
+        if ws_id != "assistant" && s.navigation.reported_missing_workspace_chat.as_deref() != Some(chat_id.as_str()) {
+            let is_ordinary = s
+                .services
+                .chats
+                .get_meta(&chat_id)
+                .ok()
+                .flatten()
+                .is_none_or(|meta| !meta.contains_key("botId") && !meta.contains_key("owner"));
+            if is_ordinary {
+                s.navigation.reported_missing_workspace_chat = Some(chat_id);
+                s.toast_error_now(crate::singleton::deep_link::MISSING_WORKSPACE_TOAST, None);
+            }
         }
         return;
     }
@@ -559,5 +583,29 @@ mod tests {
             Some(DEFAULT_WORKSPACE_ID),
             "subsequent navigation sync does not revert a tracked draft back to the old workspace"
         );
+    }
+    #[test]
+    fn reading_every_workspace_permission_at_once_matches_reading_each() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let app = test_app(dir.path());
+        app.services
+            .stores
+            .local
+            .mutate(|config| {
+                let saved = aiden_json::json!([
+                    {"id": "full", "name": "Full", "permission": "full", "createdAt": 1, "updatedAt": 1},
+                    {"id": "none", "name": "None", "permission": "none", "createdAt": 1, "updatedAt": 1},
+                    {"id": "ask", "name": "Ask", "permission": "ask", "createdAt": 1, "updatedAt": 1},
+                ]);
+                config.as_object_mut().expect("config").insert("workspaces", saved);
+                Ok(())
+            })
+            .expect("save workspaces");
+        let local = app.services.stores.local.load_shared().expect("config");
+        let permissions = crate::app::saved_workspace_permissions(Some(&local));
+        for id in ["full", "none", "ask", "missing"] {
+            let saved = permissions.get(id).copied().flatten().unwrap_or("ask");
+            assert_eq!(saved, app.workspace_permission_for(id), "{id}");
+        }
     }
 }

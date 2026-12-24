@@ -77,23 +77,29 @@ pub fn persistence_options() -> Vec<(&'static str, &'static str)> {
     QUICK_CHAT_DEFAULT_PERSISTENCE_VALUES.iter().map(|&v| (v, persistence_label(v))).collect()
 }
 
-/// Persist a `quickChatDefaultPersistence` change.
+/// Persist a `quickChatDefaultPersistence` change through the shared inline save banner.
 pub fn save_default_persistence<H: SettingsHost>(host: &mut H, value: &str) {
     if !QUICK_CHAT_DEFAULT_PERSISTENCE_VALUES.contains(&value) || value == current_default_persistence(host) {
         return;
     }
-    if let Err(err) = host.save_settings(&json!({ "quickChatDefaultPersistence": value })) {
-        let msg = if err.trim().is_empty() { copy::SAVE_ERROR } else { &err };
-        host.toast_error(msg, None);
-    }
+    let _ = crate::save_banner::save_patch(
+        host,
+        "appearance",
+        json!({ "quickChatDefaultPersistence": value }),
+        copy::SAVE_ERROR,
+        crate::save_banner::SaveOptions::default(),
+    );
 }
 
-/// Persist a `quickChatKeepOpenOnBlur` toggle.
+/// Persist a `quickChatKeepOpenOnBlur` toggle through the shared inline save banner.
 pub fn save_keep_open_on_blur(host: &mut dyn SettingsHost, checked: bool) {
-    if let Err(err) = host.save_settings(&json!({ "quickChatKeepOpenOnBlur": checked })) {
-        let msg = if err.trim().is_empty() { copy::SAVE_ERROR } else { &err };
-        host.toast_error(msg, None);
-    }
+    let _ = crate::save_banner::save_patch(
+        host,
+        "appearance",
+        json!({ "quickChatKeepOpenOnBlur": checked }),
+        copy::SAVE_ERROR,
+        crate::save_banner::SaveOptions::default(),
+    );
 }
 
 /// Renders the `Quick Chat` FieldSet card (`<QuickChatSettings />`).

@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -742,6 +742,8 @@ pub struct SidecarBrowserEngine {
     binary_path: Option<PathBuf>,
     next_id: AtomicU64,
     process: Mutex<Option<SidecarProcess>>,
+    /// Set by [`BrowserEngine::shutdown`]: no page starts the engine again while Aiden quits.
+    closed: AtomicBool,
     frames: Arc<Mutex<HashMap<String, EngineFrame>>>,
     find_states: Arc<Mutex<HashMap<String, EngineFindState>>>,
     page_updates: Arc<Mutex<HashMap<String, EnginePageUpdate>>>,
@@ -785,6 +787,7 @@ impl SidecarBrowserEngine {
             binary_path,
             next_id: AtomicU64::new(1),
             process: Mutex::new(None),
+            closed: AtomicBool::new(false),
             frames: Arc::new(Mutex::new(HashMap::new())),
             find_states: Arc::new(Mutex::new(HashMap::new())),
             page_updates: Arc::new(Mutex::new(HashMap::new())),
@@ -809,6 +812,7 @@ impl SidecarBrowserEngine {
             binary_path: Some(std::fs::canonicalize(&path).unwrap_or(path)),
             next_id: AtomicU64::new(1),
             process: Mutex::new(None),
+            closed: AtomicBool::new(false),
             frames: Arc::new(Mutex::new(HashMap::new())),
             find_states: Arc::new(Mutex::new(HashMap::new())),
             page_updates: Arc::new(Mutex::new(HashMap::new())),
@@ -918,6 +922,9 @@ impl SidecarBrowserEngine {
             return Err(BrowserEngineError::ProcessCrashed(format!("exited with {status}")));
         }
         if guard.is_none() {
+            if self.closed.load(Ordering::SeqCst) {
+                return Err(BrowserEngineError::SidecarUnavailable("Aiden is quitting.".to_owned()));
+            }
             let Some(bin) = &self.binary_path else {
                 return Err(BrowserEngineError::SidecarUnavailable(
                     "Aiden Browser Engine (CEF) is not present beside the executable".to_owned(),
@@ -1176,7 +1183,7 @@ impl SidecarBrowserEngine {
         match rx.recv_timeout(self.rpc_timeout) {
             Ok(Ok(val)) => Ok(val),
             Ok(Err(BrowserEngineError::ProcessCrashed(msg))) => {
-                self.shutdown();
+                self.stop_process();
                 Err(BrowserEngineError::ProcessCrashed(msg))
             }
             Ok(Err(other)) => Err(other),
@@ -1185,6 +1192,33 @@ impl SidecarBrowserEngine {
                 waiters.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
                 Err(BrowserEngineError::Timeout(u64::try_from(self.rpc_timeout.as_millis()).unwrap_or(u64::MAX)))
             }
+        }
+    }
+
+    /// Ends the running process, if any. The next request may start a new one, unless
+    /// [`BrowserEngine::shutdown`] closed the engine.
+    fn stop_process(&self) {
+        if let Ok(mut guard) = self.process.lock()
+            && let Some(mut proc) = guard.take()
+        {
+            // Ask for a clean exit first: the engine closes its tabs, flushes the cookie stores of
+            // its on-disk partitions and shuts CEF down. A stuck or crashed engine is killed.
+            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+            let request = SidecarRequest { id, method: "shutdown".to_owned(), params: serde_json::json!({}) };
+            if let Ok(line) = serde_json::to_string(&request)
+                && writeln!(proc.stdin, "{line}").and_then(|()| proc.stdin.flush()).is_ok()
+            {
+                use aiden_core::Clock as _;
+                let clock = aiden_core::SystemClock::new();
+                while clock.monotonic() < Duration::from_secs(3) {
+                    if matches!(proc.child.try_wait(), Ok(Some(_))) {
+                        return;
+                    }
+                    std::thread::park_timeout(Duration::from_millis(20));
+                }
+            }
+            drop(proc.child.kill());
+            drop(proc.child.wait());
         }
     }
 
@@ -1765,28 +1799,9 @@ impl BrowserEngine for SidecarBrowserEngine {
     }
 
     fn shutdown(&self) {
-        if let Ok(mut guard) = self.process.lock()
-            && let Some(mut proc) = guard.take()
-        {
-            // Ask for a clean exit first: the engine closes its tabs, flushes the cookie stores of
-            // its on-disk partitions and shuts CEF down. A stuck or crashed engine is killed.
-            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-            let request = SidecarRequest { id, method: "shutdown".to_owned(), params: serde_json::json!({}) };
-            if let Ok(line) = serde_json::to_string(&request)
-                && writeln!(proc.stdin, "{line}").and_then(|()| proc.stdin.flush()).is_ok()
-            {
-                use aiden_core::Clock as _;
-                let clock = aiden_core::SystemClock::new();
-                while clock.monotonic() < Duration::from_secs(3) {
-                    if matches!(proc.child.try_wait(), Ok(Some(_))) {
-                        return;
-                    }
-                    std::thread::park_timeout(Duration::from_millis(20));
-                }
-            }
-            drop(proc.child.kill());
-            drop(proc.child.wait());
-        }
+        // Before the lock: a page waiting for it must find the engine closed.
+        self.closed.store(true, Ordering::SeqCst);
+        self.stop_process();
     }
 
     fn set_tab_scheduling(

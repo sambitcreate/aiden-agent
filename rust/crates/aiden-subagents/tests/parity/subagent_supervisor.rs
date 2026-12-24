@@ -4954,7 +4954,7 @@ async fn chat_turn_capped_wait_for_conversations_still_waits_for_run_store() {
     let f2 = flushed.clone();
     let sup_f = sup.clone();
     let turn_end = tokio::spawn(async move {
-        sup_f.flush(Some(SupervisorFlushOptions { transcript_wait_ms: Some(1) })).await;
+        sup_f.flush(Some(SupervisorFlushOptions { transcript_wait_ms: Some(1), ..Default::default() })).await;
         f2.store(true, Ordering::Release);
     });
     tokio::time::sleep(std::time::Duration::from_millis(30)).await;
@@ -5386,7 +5386,7 @@ async fn timed_out_helper_result_does_not_wait_for_slow_final_save() {
         }
         assert_eq!(saves.finals().len(), 0, "result did not wait for final save");
 
-        sup.flush(Some(SupervisorFlushOptions { transcript_wait_ms: Some(20) })).await;
+        sup.flush(Some(SupervisorFlushOptions { transcript_wait_ms: Some(20), ..Default::default() })).await;
         assert_eq!(saves.finals().len(), 0, "capped wait returns before slow save");
 
         let flushed = Arc::new(AtomicBool::new(false));

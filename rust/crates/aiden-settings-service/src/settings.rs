@@ -30,6 +30,9 @@ pub enum SettingsServiceError {
     /// Reading the store failed.
     #[error(transparent)]
     Store(#[from] aiden_fs::StoreError),
+    /// Settings were persisted to disk, but a post-persistence side effect failed (#1141).
+    #[error("{}", aiden_settings_core::settings_effects_failure_error(.0))]
+    PartialApply(String),
 }
 
 /// The main-process side effects a saved patch triggers (`SettingsEffects` in
@@ -47,6 +50,14 @@ pub trait SettingsEffects: Send + Sync {
     fn stop_live_sessions(&self) {}
     fn publish_appearance(&self, _saved: &AppSettings) {}
     fn publish_controls(&self) {}
+    /// Optional fallible hook run after the persisted write so a host can surface post-persist
+    /// effect errors as [`SettingsServiceError::PartialApply`] (`AIDEN_SETTINGS_EFFECTS_FAILED:`).
+    ///
+    /// # Errors
+    /// A human-readable detail message describing which post-persist effect failed.
+    fn run_fallible_effects(&self, _effects: &[SettingsEffect], _saved: &AppSettings) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Effects that do nothing (tests, the server's settings calls).
@@ -187,7 +198,12 @@ impl SettingsService {
                 let sets_level =
                     patch.get("lastThinkingLevel").is_some() || parsed.removed.contains(&"lastThinkingLevel");
                 for (key, value) in patch.iter() {
-                    settings.insert(key.clone(), value.clone());
+                    let merged = if key == "appearance" {
+                        aiden_theme::preserve_unknown_appearance_fields(settings.get("appearance"), value.clone())
+                    } else {
+                        value.clone()
+                    };
+                    settings.insert(key.clone(), merged);
                 }
                 for key in &parsed.removed {
                     settings.remove(key);
@@ -204,8 +220,12 @@ impl SettingsService {
             let effective = self.preview.lock().unwrap_or_else(PoisonError::into_inner).persisted(persisted);
             self.controls.publish(ControlsSnapshot::from_appearance(&effective));
         }
-        for effect in settings_application_effects(&parsed) {
+        let effects = settings_application_effects(&parsed);
+        for &effect in &effects {
             run_effect(self.effects.as_ref(), effect, &settings);
+        }
+        if let Err(detail) = self.effects.run_fallible_effects(&effects, &settings) {
+            return Err(SettingsServiceError::PartialApply(detail));
         }
         Ok(SetOutcome { settings, approval_mode_changed })
     }

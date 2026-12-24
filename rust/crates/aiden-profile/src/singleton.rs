@@ -123,6 +123,41 @@ pub trait HostProbe: Send + Sync {
     fn pid(&self) -> u32;
     /// Whether `pid` names a running process on this host.
     fn is_alive(&self, pid: u32) -> bool;
+    /// Whether `user_data` sits on a filesystem private to this machine (not a network or FUSE
+    /// mount such as NFS/SMB/SSHFS). Defaults to `false` (fail-closed for `OtherHost` locks);
+    /// [`RealHost`] queries the OS via `statfs`.
+    fn is_local_filesystem(&self, _user_data: &Path) -> bool {
+        false
+    }
+    /// The executable path of running process `pid`, if it can be determined.
+    ///
+    /// Defaults to `None` (fail-closed: a live process whose executable cannot be inspected is
+    /// never assumed to be an unrelated reused PID). [`RealHost`] inspects `/proc/<pid>/exe` on
+    /// Linux and `/bin/ps` on macOS.
+    fn process_executable(&self, _pid: u32) -> Option<PathBuf> {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn is_linux_local_fs_type(fs_type: impl TryInto<u64>) -> bool {
+    let Ok(magic) = fs_type.try_into() else {
+        return false;
+    };
+    matches!(
+        magic,
+        0xEF53            // EXT2 / EXT3 / EXT4
+        | 0x9123_683E     // BTRFS
+        | 0x5846_5342     // XFS
+        | 0x0102_1994     // TMPFS
+        | 0x794C_7630     // OVERLAYFS
+        | 0x2FC1_2FC1     // ZFS
+        | 0xF2F5_2010     // F2FS
+        | 0xCA45_1A4E     // BCACHEFS
+        | 0x5265_4973     // REISERFS
+        | 0x3153_464A     // JFS
+        | 0x8584_58F6 // RAMFS
+    )
 }
 
 /// The real host.
@@ -144,6 +179,120 @@ impl HostProbe for RealHost {
             Ok(()) => true,
             Err(e) => e != rustix::io::Errno::SRCH,
         }
+    }
+    fn is_local_filesystem(&self, user_data: &Path) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            // `<sys/mount.h>` `MNT_LOCAL`.
+            const MNT_LOCAL: u32 = 0x0000_1000;
+            rustix::fs::statfs(user_data).is_ok_and(|s| (s.f_flags & MNT_LOCAL) != 0)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            rustix::fs::statfs(user_data).is_ok_and(|s| is_linux_local_fs_type(s.f_type))
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = user_data;
+            false
+        }
+    }
+    fn process_executable(&self, pid: u32) -> Option<PathBuf> {
+        #[cfg(target_os = "linux")]
+        {
+            fs::read_link(format!("/proc/{pid}/exe")).ok()
+        }
+        #[cfg(target_os = "macos")]
+        {
+            // `/bin/ps -p <pid> -o comm=` reports argv[0] without unsafe FFI (`aiden-profile`
+            // forbids unsafe code). Because a caller can launch a binary with a relative/spoofed
+            // argv[0], fail closed (`None`) unless the reported value is an absolute path.
+            let output =
+                std::process::Command::new("/bin/ps").args(["-p", &pid.to_string(), "-o", "comm="]).output().ok()?;
+            if !output.status.success() {
+                return None;
+            }
+            let text = std::str::from_utf8(&output.stdout).ok()?.trim();
+            let path = Path::new(text);
+            (!text.is_empty() && path.is_absolute()).then(|| path.to_path_buf())
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = pid;
+            None
+        }
+    }
+}
+
+/// Whether `exe` may be an Aiden or Electron process (packaged or development).
+///
+/// Empty or unrecognizable paths return `true` (fail closed) so a live holder whose executable
+/// path cannot be positively identified as unrelated is never stolen.
+pub fn is_aiden_or_electron_executable(exe: &Path) -> bool {
+    let raw = exe.to_string_lossy();
+    let trimmed = raw.trim().strip_suffix(" (deleted)").unwrap_or(raw.trim()).trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let cleaned = Path::new(trimmed);
+    if !cleaned.is_absolute() {
+        return true;
+    }
+    let Some(file_name) = cleaned.file_name().and_then(|n| n.to_str()) else {
+        return true;
+    };
+    let lower_name = file_name.to_ascii_lowercase();
+    if lower_name.contains("aiden") || lower_name.contains("electron") {
+        return true;
+    }
+    cleaned.components().any(|component| {
+        let part = component.as_os_str().to_string_lossy().to_ascii_lowercase();
+        (part.ends_with(".app") && (part.contains("aiden") || part.contains("electron")))
+            || part == "electron"
+            || part == "aiden-agent"
+            || part == "aiden agent"
+    })
+}
+
+/// Whether it is safe to replace a dead-socket lock naming `pid` on this host: only when `pid` is
+/// dead or its executable is positively identified as an unrelated program (not Aiden or Electron).
+/// If the process is alive and its executable cannot be read, returns `false` (fail closed).
+pub fn can_take_over_live_pid(host: &dyn HostProbe, pid: u32) -> bool {
+    if !host.is_alive(pid) {
+        return true;
+    }
+    let Some(exe) = host.process_executable(pid) else {
+        return false;
+    };
+    !is_aiden_or_electron_executable(&exe)
+}
+
+/// Read the raw symlink target of `SingletonLock`, or `None` if absent/not a symlink.
+pub fn read_lock_target(user_data: &Path) -> io::Result<Option<String>> {
+    match fs::read_link(user_data.join(LOCK_NAME)) {
+        Ok(target) => Ok(Some(target.to_string_lossy().into_owned())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) if e.raw_os_error() == Some(rustix::io::Errno::INVAL.raw_os_error()) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether an [`activate`] failure proves no live ProcessSingleton listener is reachable on the
+/// lock's socket (as opposed to a live listener that accepted the connection and timed out before
+/// `ACK`, or an unexpected permission/I/O error).
+pub fn is_dead_socket_error(error: &SingletonError) -> bool {
+    match error {
+        SingletonError::StaleSocket => true,
+        SingletonError::Io(io) => {
+            matches!(
+                io.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused | io::ErrorKind::InvalidInput
+            )
+        }
+        SingletonError::OtherHost { .. }
+        | SingletonError::Held { .. }
+        | SingletonError::NoAck
+        | SingletonError::Malformed => false,
     }
 }
 
@@ -300,6 +449,7 @@ pub struct SingletonClaim {
     socket_dir: PathBuf,
     socket_path: PathBuf,
     stop: Arc<AtomicBool>,
+    wake_tx: Option<UnixStream>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -348,6 +498,9 @@ pub fn claim(user_data: &Path, options: ClaimOptions<'_>) -> Result<SingletonCla
     let socket_path = socket_dir.join(SOCKET_NAME);
     std::os::unix::fs::symlink(&cookie, socket_dir.join(COOKIE_NAME)).map_err(|e| cleanup_dir(e.into()))?;
     let listener = UnixListener::bind(&socket_path).map_err(|e| cleanup_dir(e.into()))?;
+    listener.set_nonblocking(true).map_err(|e| cleanup_dir(e.into()))?;
+    let (wake_rx, wake_tx) = UnixStream::pair().map_err(|e| cleanup_dir(e.into()))?;
+    wake_rx.set_nonblocking(true).ok();
     let lock_content = format!("{}-{}", options.host.hostname(), options.host.pid());
     if let Err(e) = std::os::unix::fs::symlink(&lock_content, user_data.join(LOCK_NAME)) {
         drop(listener);
@@ -369,35 +522,116 @@ pub fn claim(user_data: &Path, options: ClaimOptions<'_>) -> Result<SingletonCla
     let stop = Arc::new(AtomicBool::new(false));
     let thread_stop = stop.clone();
     let callback = options.on_second_instance;
-    let thread = std::thread::Builder::new()
+    let thread = match std::thread::Builder::new()
         .name("aiden-process-singleton".into())
-        .spawn(move || serve(&listener, &thread_stop, &callback))?;
+        .spawn(move || serve(&listener, &wake_rx, &thread_stop, &callback))
+    {
+        Ok(thread) => thread,
+        Err(e) => {
+            for name in [LOCK_NAME, COOKIE_NAME, SOCKET_NAME] {
+                fs::remove_file(user_data.join(name)).ok();
+            }
+            return Err(cleanup_dir(e.into()));
+        }
+    };
     Ok(SingletonClaim {
         user_data: user_data.to_path_buf(),
         lock_content,
         socket_dir,
         socket_path,
         stop,
+        wake_tx: Some(wake_tx),
         thread: Some(thread),
     })
 }
 
-fn serve(listener: &UnixListener, stop: &AtomicBool, callback: &OnSecondInstance) {
-    for stream in listener.incoming() {
+/// Claim the profile after the caller verified that an existing lock targeting
+/// `expected_stale_lock` (for example, a reused PID after a crash or a prior hostname on a local
+/// filesystem) has no live ProcessSingleton listener.
+///
+/// Removes `SingletonLock`/`SingletonCookie`/`SingletonSocket` **only** if `SingletonLock` still
+/// points to `expected_stale_lock`, then delegates to [`claim`]. If another process replaced the
+/// lock concurrently, its links are left untouched and [`claim`] observes the new owner.
+pub fn claim_replacing_stale(
+    user_data: &Path,
+    expected_stale_lock: &str,
+    options: ClaimOptions<'_>,
+) -> Result<SingletonClaim, SingletonError> {
+    let still_same =
+        fs::read_link(user_data.join(LOCK_NAME)).is_ok_and(|target| target.to_string_lossy() == expected_stale_lock);
+    if still_same {
+        for name in [LOCK_NAME, COOKIE_NAME, SOCKET_NAME] {
+            fs::remove_file(user_data.join(name)).ok();
+        }
+    }
+    claim(user_data, options)
+}
+
+fn serve(listener: &UnixListener, wake_rx: &UnixStream, stop: &AtomicBool, callback: &OnSecondInstance) {
+    use rustix::event::{PollFd, PollFlags, poll};
+    loop {
         if stop.load(Ordering::SeqCst) {
             return;
         }
-        let Ok(mut stream) = stream else { continue };
-        stream.set_read_timeout(Some(READ_TIMEOUT)).ok();
-        stream.set_write_timeout(Some(READ_TIMEOUT)).ok();
-        let mut message = Vec::new();
-        if (&mut stream).take(MAX_MESSAGE_BYTES as u64).read_to_end(&mut message).is_err() {
-            continue;
+        let mut fds = [PollFd::new(listener, PollFlags::IN), PollFd::new(wake_rx, PollFlags::IN)];
+        match poll(&mut fds, None) {
+            Ok(_) => {}
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(_) => return,
         }
-        let Ok(parsed) = parse_start(&message) else { continue };
-        stream.write_all(ACK).ok();
-        stream.shutdown(Shutdown::Both).ok();
-        callback(parsed);
+        if stop.load(Ordering::SeqCst) || !fds[1].revents().is_empty() {
+            return;
+        }
+        if fds[0].revents().intersects(PollFlags::ERR | PollFlags::NVAL) {
+            return;
+        }
+        loop {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    if stop.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    // Accepted streams on macOS can inherit O_NONBLOCK from the listener.
+                    stream.set_nonblocking(false).ok();
+                    stream.set_read_timeout(Some(READ_TIMEOUT)).ok();
+                    stream.set_write_timeout(Some(READ_TIMEOUT)).ok();
+                    let mut message = Vec::new();
+                    if (&mut stream).take(MAX_MESSAGE_BYTES as u64).read_to_end(&mut message).is_err() {
+                        continue;
+                    }
+                    let Ok(parsed) = parse_start(&message) else { continue };
+                    stream.write_all(ACK).ok();
+                    stream.shutdown(Shutdown::Both).ok();
+                    callback(parsed);
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e)
+                    if matches!(
+                        rustix::io::Errno::from_io_error(&e),
+                        Some(
+                            rustix::io::Errno::MFILE
+                                | rustix::io::Errno::NFILE
+                                | rustix::io::Errno::CONNABORTED
+                                | rustix::io::Errno::CONNRESET
+                                | rustix::io::Errno::NOBUFS
+                                | rustix::io::Errno::NOMEM
+                        )
+                    ) =>
+                {
+                    // Transient resource/connection error (e.g. EMFILE): back off briefly while
+                    // still waking immediately on shutdown so subsequent launches and `aiden://`
+                    // links are not lost.
+                    if !stop.load(Ordering::SeqCst) {
+                        let mut wake_only = [PollFd::new(wake_rx, PollFlags::IN)];
+                        let backoff = rustix::event::Timespec { tv_sec: 0, tv_nsec: 50_000_000 };
+                        poll(&mut wake_only, Some(&backoff)).ok();
+                    }
+                    break;
+                }
+                Err(_) => return,
+            }
+        }
     }
 }
 
@@ -420,8 +654,12 @@ impl SingletonClaim {
     fn shutdown(&mut self) -> io::Result<()> {
         let Some(thread) = self.thread.take() else { return Ok(()) };
         self.stop.store(true, Ordering::SeqCst);
-        // Wake the blocking accept.
-        UnixStream::connect(&self.socket_path).ok();
+        // Wake the poll loop independently of the socket path on disk so quit never hangs if a
+        // temp cleaner already removed `socket_dir`.
+        if let Some(mut wake) = self.wake_tx.take() {
+            wake.write_all(&[1]).ok();
+            wake.shutdown(Shutdown::Both).ok();
+        }
         thread.join().ok();
         let ours = fs::read_link(self.user_data.join(LOCK_NAME))
             .is_ok_and(|target| target.to_string_lossy() == self.lock_content);
@@ -430,7 +668,11 @@ impl SingletonClaim {
                 fs::remove_file(self.user_data.join(name)).ok();
             }
         }
-        fs::remove_dir_all(&self.socket_dir)
+        match fs::remove_dir_all(&self.socket_dir) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 }
 
@@ -610,5 +852,121 @@ mod tests {
     fn real_host_reports_this_process_alive() {
         assert!(RealHost.is_alive(RealHost.pid()));
         assert!(!RealHost.hostname().is_empty());
+        let dir = tempfile::tempdir().unwrap();
+        assert!(RealHost.is_local_filesystem(dir.path()));
+    }
+
+    #[test]
+    fn is_dead_socket_error_classifies_dead_sockets_vs_live_timeouts() {
+        assert!(is_dead_socket_error(&SingletonError::StaleSocket));
+        assert!(is_dead_socket_error(&SingletonError::Io(io::Error::new(io::ErrorKind::NotFound, "missing"))));
+        assert!(is_dead_socket_error(&SingletonError::Io(io::Error::new(io::ErrorKind::ConnectionRefused, "refused"))));
+        assert!(is_dead_socket_error(&SingletonError::Io(io::Error::new(io::ErrorKind::InvalidInput, "not link"))));
+        assert!(!is_dead_socket_error(&SingletonError::NoAck));
+        assert!(!is_dead_socket_error(&SingletonError::Held { pid: 42 }));
+        assert!(!is_dead_socket_error(&SingletonError::OtherHost { host: "other".into() }));
+        assert!(!is_dead_socket_error(&SingletonError::Io(io::Error::new(io::ErrorKind::PermissionDenied, "denied"))));
+    }
+
+    #[test]
+    fn claim_replacing_stale_recovers_reused_pid_and_leaves_concurrent_winner_untouched() {
+        let user_data = tempfile::tempdir().unwrap();
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        // Simulate a crashed owner whose PID (100) was reused by another live program.
+        std::os::unix::fs::symlink("Studio-2.local-100", user_data.path().join(LOCK_NAME)).unwrap();
+        std::os::unix::fs::symlink("999", user_data.path().join(COOKIE_NAME)).unwrap();
+        let me = host(200, &[100, 200]);
+        let ids = SequentialIds::new(11, 1);
+        assert_eq!(read_lock_target(user_data.path()).unwrap().as_deref(), Some("Studio-2.local-100"));
+        // Plain claim() refuses because PID 100 is alive.
+        assert!(matches!(
+            claim(
+                user_data.path(),
+                ClaimOptions { temp_dir: temp.path(), host: &me, ids: &ids, on_second_instance: Arc::new(|_| {}) },
+            ),
+            Err(SingletonError::Held { pid: 100 })
+        ));
+        // If a concurrent winner already replaced the lock with PID 300, claim_replacing_stale
+        // must NOT disturb PID 300's links.
+        fs::remove_file(user_data.path().join(LOCK_NAME)).unwrap();
+        std::os::unix::fs::symlink("Studio-2.local-300", user_data.path().join(LOCK_NAME)).unwrap();
+        let with_winner = host(200, &[100, 200, 300]);
+        let refused = claim_replacing_stale(
+            user_data.path(),
+            "Studio-2.local-100",
+            ClaimOptions { temp_dir: temp.path(), host: &with_winner, ids: &ids, on_second_instance: Arc::new(|_| {}) },
+        );
+        assert!(matches!(refused, Err(SingletonError::Held { pid: 300 })));
+        assert_eq!(read_lock_target(user_data.path()).unwrap().as_deref(), Some("Studio-2.local-300"));
+        // When the expected stale target still matches, claim_replacing_stale takes over cleanly.
+        let claimed = claim_replacing_stale(
+            user_data.path(),
+            "Studio-2.local-300",
+            ClaimOptions { temp_dir: temp.path(), host: &with_winner, ids: &ids, on_second_instance: Arc::new(|_| {}) },
+        )
+        .unwrap();
+        assert_eq!(claimed.lock_content(), "Studio-2.local-200");
+        claimed.release().unwrap();
+    }
+
+    #[test]
+    fn release_completes_promptly_after_socket_folder_is_deleted() {
+        let user_data = tempfile::tempdir().unwrap();
+        let temp = tempfile::tempdir_in("/tmp").unwrap();
+        let holder = host(400, &[400]);
+        let ids = SequentialIds::new(12, 1);
+        let claim = claim(
+            user_data.path(),
+            ClaimOptions { temp_dir: temp.path(), host: &holder, ids: &ids, on_second_instance: Arc::new(|_| {}) },
+        )
+        .unwrap();
+        let socket_dir = claim.socket_path().parent().unwrap().to_path_buf();
+        fs::remove_dir_all(&socket_dir).unwrap();
+        assert!(!socket_dir.exists());
+
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            done_tx.send(claim.release()).ok();
+        });
+        let result = done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("release must wake listener even after socket directory deletion");
+        assert!(result.is_ok(), "release after missing socket_dir should succeed: {result:?}");
+        assert_eq!(probe(user_data.path(), &holder).unwrap(), LockOwner::Free);
+    }
+
+    #[test]
+    fn executable_classifier_protects_aiden_and_electron_and_fails_closed_on_unknown() {
+        for protected in [
+            "/Applications/Aiden Agent.app/Contents/MacOS/Aiden Agent",
+            "/Applications/Aiden Agent.app/Contents/MacOS/aiden-desktop",
+            "/Users/dev/Aiden Agent Dev.app/Contents/MacOS/Electron",
+            "/opt/Aiden Agent/aiden-agent",
+            "/opt/Aiden Agent/aiden-agent (deleted)",
+            "/tmp/node_modules/electron/dist/electron",
+            "/usr/local/bin/aiden-desktop",
+            "Electron",
+            "helper",
+            "zsh",
+            "",
+        ] {
+            assert!(is_aiden_or_electron_executable(Path::new(protected)), "must protect {protected:?}");
+        }
+        for unrelated in [
+            "/usr/bin/ssh-agent",
+            "/bin/sleep",
+            "/Applications/Safari.app/Contents/MacOS/Safari",
+            "/usr/sbin/syslogd",
+            "/bin/zsh",
+        ] {
+            assert!(!is_aiden_or_electron_executable(Path::new(unrelated)), "should recognize unrelated {unrelated:?}");
+        }
+
+        // Default HostProbe::process_executable returns None -> fail closed on live pid, allow dead pid.
+        let live_unknown = host(500, &[100, 500]);
+        assert!(!can_take_over_live_pid(&live_unknown, 100));
+        assert!(can_take_over_live_pid(&live_unknown, 999));
+        // RealHost can inspect its own running test executable.
+        assert!(RealHost.process_executable(RealHost.pid()).is_some());
     }
 }

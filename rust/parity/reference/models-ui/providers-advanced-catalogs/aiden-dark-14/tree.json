@@ -210,6 +210,59 @@
         },
         {
           "role": "group",
+          "name": "Chat title provider",
+          "states": [],
+          "children": [
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Chat title provider",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "generic",
+              "name": "",
+              "states": [],
+              "children": [
+                {
+                  "role": "StaticText",
+                  "name": "Automatic uses your selected chat model. Choose Selected chat model to make that preference explicit.",
+                  "states": [],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "role": "combobox",
+              "name": "Chat title provider",
+              "states": [],
+              "children": [
+                {
+                  "role": "generic",
+                  "name": "",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Automatic",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "group",
           "name": "Model catalog",
           "states": [],
           "children": [

@@ -40,7 +40,7 @@ impl SettingsCapability {
             SettingsSection::Hooks => Some(Self::Hooks),
             SettingsSection::OtherApps => Some(Self::McpServer),
             SettingsSection::GeminiLive => Some(Self::GeminiLive),
-            SettingsSection::BotBubbles => Some(Self::Bots),
+            SettingsSection::Bots | SettingsSection::BotBubbles => Some(Self::Bots),
             _ => None,
         }
     }
@@ -278,8 +278,11 @@ mod tests {
                 assert_ne!(entry.collapsible_parent, Some(entry.row_key.as_ref()));
             }
             // Every page a person can open has at least one row; shortcuts come from the registry.
-            for page in pages.iter().filter(|page| page.id != SettingsPageId::Shortcut) {
+            for page in pages.iter() {
                 for tab in &page.tabs {
+                    if *tab == SettingsSection::Shortcut {
+                        continue;
+                    }
                     assert!(index.entries().any(|entry| entry.section == *tab), "{tab:?} has no rows");
                 }
             }
@@ -305,22 +308,21 @@ mod tests {
         for capability in [C::ComputerUse, C::Devices, C::BotComputers, C::Hooks, C::McpServer, C::GeminiLive, C::Bots]
         {
             let caps = off(capability);
+            let hidden_by = |section: SettingsSection| {
+                SettingsCapability::for_section(section) == Some(capability)
+                    || (capability == C::Bots && section == SettingsSection::BotComputers)
+            };
             for section in SETTINGS_SECTIONS {
                 assert_eq!(
                     !is_settings_section_available(section, &caps),
-                    SettingsCapability::for_section(section) == Some(capability),
+                    hidden_by(section),
                     "{section:?} without {capability:?}"
                 );
             }
             let shown: HashSet<_> =
                 SettingsSearchIndex::new(&caps, Platform::MacOs).entries().map(|entry| entry.id.clone()).collect();
             for entry in index().entries() {
-                assert_eq!(
-                    shown.contains(&entry.id),
-                    entry.required_capability != Some(capability),
-                    "{} without {capability:?}",
-                    entry.id
-                );
+                assert_eq!(shown.contains(&entry.id), !hidden_by(entry.section), "{} without {capability:?}", entry.id);
             }
         }
     }
@@ -330,7 +332,7 @@ mod tests {
         let title_bar = "appearance-system-title-bar-row";
         assert!(index().get(title_bar).is_none());
         let linux = SettingsSearchIndex::new(&full(), Platform::Linux);
-        assert_eq!(linux.get(title_bar).unwrap().breadcrumb, "Appearance / Window");
+        assert_eq!(linux.get(title_bar).unwrap().breadcrumb, "Preferences / Appearance");
         assert!(linux.get("providers-foundation-models").is_none());
     }
 
@@ -391,12 +393,12 @@ mod tests {
 
     #[test]
     fn a_page_left_with_one_tab_names_its_rows_by_heading() {
-        let caps = SettingsCapabilities { bot_computers: false, ..full() };
+        let caps = SettingsCapabilities { bots: Some(false), bot_computers: false, devices: false, ..full() };
         let index = SettingsSearchIndex::new(&caps, Platform::MacOs);
-        // `Computers & VMs` with only Computer Use left is titled by that tab.
+        // `Devices & Bots` with only Computer Use left is titled by that tab.
         assert_eq!(index.get("computer-use-enable-field").unwrap().breadcrumb, "Computer Use");
         let both = self::index();
-        assert_eq!(both.get("computer-use-enable-field").unwrap().breadcrumb, "Computers & VMs / Computer Use");
-        assert_eq!(both.get("approval-mode").unwrap().breadcrumb, "Approvals / When Aiden asks");
+        assert_eq!(both.get("computer-use-enable-field").unwrap().breadcrumb, "Devices & Bots / Computer Use");
+        assert_eq!(both.get("approval-mode").unwrap().breadcrumb, "Approvals & Automation / Approvals");
     }
 }

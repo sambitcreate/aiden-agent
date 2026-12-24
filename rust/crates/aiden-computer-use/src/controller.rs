@@ -11,7 +11,6 @@ use regex::Regex;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 
-use crate::access_gate::COMPUTER_USE_SETUP_REASON;
 use crate::contract::{
     CUA_DRIVER_ELEMENT_TOKEN_PATTERN, CUA_DRIVER_TYPED_TARGET_TOOLS, CuaDriverError, CuaDriverToolInfo,
     FORM_FILL_UNAVAILABLE_MESSAGE,
@@ -22,6 +21,10 @@ use crate::safety::{
     computer_use_needs_approval, normalize_computer_use_args, parse_computer_use_key_chord,
     summarize_computer_use_approval,
 };
+
+mod refusals;
+
+use refusals::{refusal_code, refusal_hint, rejected_action_message};
 
 /// Timeout for action driver calls (30s).
 pub const ACTION_TIMEOUT_MS: u64 = 30_000;
@@ -43,8 +46,9 @@ static IDENT_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[a-z][a-z0-9_]{0,63}$").unwrap_or_else(|e| panic!("valid regex: {e}")));
 static BASE64_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z0-9+/]*={0,2}$").unwrap_or_else(|e| panic!("valid regex: {e}")));
-static SECURE_TEXT_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)secure\s*text\s*field").unwrap_or_else(|e| panic!("valid regex: {e}")));
+static SECURE_TEXT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)secure\s*text\s*field|password[\s_-]*text").unwrap_or_else(|e| panic!("valid regex: {e}"))
+});
 static TOGGLE_ROLE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)checkbox|radiobutton").unwrap_or_else(|e| panic!("valid regex: {e}")));
 
@@ -56,18 +60,6 @@ const EVIDENCE_KINDS: [&str; 2] = ["value_readback", "window_change"];
 const ESCALATION_TARGETS: [&str; 4] = ["pixel", "foreground", "page", "session"];
 const ESCALATION_REASONS: [&str; 5] =
     ["route_unavailable", "delivery_failed", "effect_unconfirmed", "suspected_noop", "permission_required"];
-const WINDOW_TARGET_REFUSALS: [&str; 6] = [
-    "ambiguous_window_target",
-    "window_target_not_found",
-    "window_id_not_found",
-    "window_owner_pid_mismatch",
-    "desktop_coordinate_scope_required",
-    "element_bounds_unavailable",
-];
-const FOCUS_REFUSALS: [&str; 2] = ["window_not_key", "target_focus_unconfirmed"];
-const READINESS_REFUSALS: [&str; 3] =
-    ["windowserver_connection_invalid", "permission_required", "direct_capture_consent_required"];
-const FOREGROUND_REFUSALS: [&str; 2] = ["background_unavailable", "electron_main_process_unavailable"];
 const VERIFY_STATUSES: [&str; 3] = ["satisfied", "unsatisfied", "unknown"];
 const UNKNOWN_REASONS: [&str; 7] = [
     "invalid_predicate",
@@ -829,112 +821,6 @@ impl ComputerUseController {
                 Err(self.refusal_error(err))
             }
         }
-    }
-
-    fn refusal_error(&self, error: InternalDriverActionError) -> ControllerError {
-        let detail: String = error.message.chars().take(1_000).collect();
-        let code = error.code.as_deref();
-        if error.execution_unknown || code == Some("foreground_partial_unknown") {
-            self.invalidate_active_target_snapshot();
-            let suffix = code.map(|c| format!(" ({c})")).unwrap_or_default();
-            return ComputerUseSafetyError::new(
-                "execution_unknown",
-                format!(
-                    "cua-driver could not report whether this action ran{suffix}; it may already have taken effect. Capture the window again and check before any retry, and never repeat it blindly. ({detail})"
-                ),
-            )
-            .into();
-        }
-        if code == Some("stale_element_token") {
-            self.invalidate_active_target_snapshot();
-            return ComputerUseSafetyError::new(
-                "stale_element",
-                format!("The element token from the latest capture is no longer valid. Capture the window again before acting. ({detail})"),
-            )
-            .into();
-        }
-        if code == Some("screenshot_context_missing") {
-            self.invalidate_active_target_snapshot();
-            return ComputerUseSafetyError::new(
-                "snapshot_required",
-                format!("cua-driver holds no screenshot of this window from this session. Capture it again with a screenshot before using pixel coordinates. ({detail})"),
-            )
-            .into();
-        }
-        if let Some(c) = code
-            && WINDOW_TARGET_REFUSALS.contains(&c)
-        {
-            self.clear_target();
-            return ComputerUseSafetyError::new(
-                "target_unavailable",
-                format!("The captured window no longer resolves to one exact target ({c}). Call list_windows, then capture the intended pid and window_id again. ({detail})"),
-            )
-            .into();
-        }
-        if code == Some("write_not_applied") {
-            self.invalidate_active_target_snapshot();
-            return ComputerUseSafetyError::new(
-                "write_not_applied",
-                format!("cua-driver read the control back and the value did not change. Capture the window again and choose another route (an element click or the key action) instead of repeating set_value. ({detail})"),
-            )
-            .into();
-        }
-        if let Some(c) = code
-            && FOCUS_REFUSALS.contains(&c)
-        {
-            return ComputerUseSafetyError::new(
-                "focus_unconfirmed",
-                format!("The target did not have keyboard focus, so nothing was sent. Click the element first or capture again. ({detail})"),
-            )
-            .into();
-        }
-        let readiness = if let Some(c) = code
-            && READINESS_REFUSALS.contains(&c)
-        {
-            Some(c)
-        } else if code == Some("background_unavailable")
-            && error.reason.as_deref() == Some("windowserver_connection_invalid")
-        {
-            Some("windowserver_connection_invalid")
-        } else {
-            None
-        };
-        if let Some(r) = readiness {
-            return ComputerUseSafetyError::new(
-                "permission_required",
-                format!("macOS has not granted Aiden Computer Use what this action needs ({r}). {COMPUTER_USE_SETUP_REASON} ({detail})"),
-            )
-            .into();
-        }
-        if code == Some("background_unavailable")
-            && (error.reason.as_deref() == Some("drag_and_drop_session")
-                || error.effect.as_deref().is_some_and(|e| e != "refused"))
-        {
-            self.invalidate_active_target_snapshot();
-            if error.reason.as_deref() == Some("drag_and_drop_session") {
-                return ComputerUseSafetyError::new(
-                    "drag_released",
-                    format!("The background drag started a macOS drag-and-drop session and was released at once, so the drop did not land at the requested point but the window may have changed. Capture the window again and check what changed. Prefer a route that is not a drag (a button, menu, or key action); only if nothing changed and the drag is the only route, retry it with delivery_mode \"foreground\", which visibly fronts the window and needs its own approval. ({detail})"),
-                )
-                .into();
-            }
-            let eff = error.effect.as_deref().map(|e| format!(" (effect {e})")).unwrap_or_default();
-            return ComputerUseSafetyError::new(
-                "execution_unknown",
-                format!("cua-driver stopped this background action after some input was already sent{eff}, so it may already have taken effect. Capture the window again and check before any retry, and never repeat it blindly. ({detail})"),
-            )
-            .into();
-        }
-        if let Some(c) = code
-            && FOREGROUND_REFUSALS.contains(&c)
-        {
-            return ComputerUseSafetyError::new(
-                "foreground_required",
-                format!("cua-driver cannot deliver this action in the background. Retry it with delivery_mode \"foreground\", which visibly fronts the window and needs its own approval. ({detail})"),
-            )
-            .into();
-        }
-        ControllerError::DriverAction { message: error.message, code: error.code }
     }
 
     fn poison(&self) {
@@ -1886,15 +1772,6 @@ fn identifier(value: Option<&Value>) -> Option<String> {
     IDENT_RE.is_match(s).then(|| s.to_owned())
 }
 
-fn refusal_code(structured: Option<&Object>) -> Option<String> {
-    let s = structured?;
-    identifier(
-        s.get("code")
-            .or_else(|| s.get("refusal").and_then(Value::as_object).and_then(|r| r.get("code")))
-            .or_else(|| s.get("error").and_then(Value::as_object).and_then(|e| e.get("code"))),
-    )
-}
-
 fn parse_driver_result(raw: &Value) -> Result<ParsedDriverResult, InternalDriverActionError> {
     let malformed = || InternalDriverActionError {
         message: "Computer Use returned a malformed tool result.".to_owned(),
@@ -1948,13 +1825,7 @@ fn parse_driver_result(raw: &Value) -> Result<ParsedDriverResult, InternalDriver
     let text: String = stripped_blob.chars().take(MAX_DRIVER_TEXT_CHARS).collect();
     let structured = obj.get("structuredContent").and_then(Value::as_object).cloned();
     if obj.get("isError") == Some(&Value::Bool(true)) {
-        let trimmed = text.trim();
-        let message = if trimmed.is_empty() {
-            "cua-driver rejected the action.".to_owned()
-        } else {
-            let short: String = trimmed.chars().take(2_000).collect();
-            format!("cua-driver rejected the action: {short}")
-        };
+        let message = rejected_action_message(&text, refusal_hint(structured.as_ref()).as_deref());
         let effect = structured.as_ref().and_then(|s| identifier(s.get("effect")));
         let reason = structured.as_ref().and_then(|s| identifier(s.get("reason")));
         let exec_unknown =
@@ -2000,10 +1871,9 @@ fn parse_action_result(structured: Option<&Object>) -> Result<DriverActionOutcom
         });
     };
     if effect == "refused" {
-        let hint = s.get("error").and_then(Value::as_object).and_then(|e| safe_string(e.get("hint"), 1_000));
-        let msg = match hint {
-            Some(h) if !h.is_empty() => format!("cua-driver refused the action: {h}"),
-            _ => "cua-driver refused the action.".to_owned(),
+        let msg = match refusal_hint(Some(s)) {
+            Some(h) => format!("cua-driver refused the action: {h}"),
+            None => "cua-driver refused the action.".to_owned(),
         };
         return Err(InternalDriverActionError {
             message: msg,
@@ -2102,6 +1972,7 @@ fn normalize_apps(result: &ParsedDriverResult) -> Vec<AppRecord> {
     apps
 }
 
+/// `AXSecureTextField` (macOS) or AT-SPI `password text` (Linux), as a role or subrole.
 fn is_secure_text_role(role: Option<&str>) -> bool {
     let Some(r) = role else {
         return false;

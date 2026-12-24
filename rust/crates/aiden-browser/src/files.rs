@@ -1022,7 +1022,7 @@ impl BrowserFileService {
             check()?;
             let mut handle = OpenOptions::new()
                 .read(true)
-                .custom_flags(libc_o_nofollow())
+                .custom_flags(aiden_fs::O_NOFOLLOW)
                 .open(&file.canonical)
                 .map_err(|_| "The preview source changed during asset discovery. Open it again.".to_owned())?;
             let before = handle.metadata().map_err(|e| e.to_string())?;
@@ -1865,7 +1865,7 @@ impl BrowserFileService {
         let (canon, expected_meta, mime, source_fp) =
             Self::inspect_lease_file(lease, &relative).map_err(|e| (e, None))?;
         let mut file =
-            OpenOptions::new().read(true).custom_flags(libc_o_nofollow()).open(&canon).map_err(|_| changed())?;
+            OpenOptions::new().read(true).custom_flags(aiden_fs::O_NOFOLLOW).open(&canon).map_err(|_| changed())?;
         let before = file.metadata().map_err(|_| changed())?;
         if !before.is_file()
             || before.dev() != expected_meta.dev()
@@ -1952,7 +1952,7 @@ impl BrowserFileService {
 
 fn verify_source_fingerprint(file: &ExactFileIdentity, fp: &SourceFingerprint) -> Result<(), FilePreviewError> {
     let mut handle =
-        OpenOptions::new().read(true).custom_flags(libc_o_nofollow()).open(&file.canonical).map_err(|_| {
+        OpenOptions::new().read(true).custom_flags(aiden_fs::O_NOFOLLOW).open(&file.canonical).map_err(|_| {
             FilePreviewError::new(StatusCode::CONFLICT, "The discovered preview source changed. Open it again.")
         })?;
     let before = handle.metadata().map_err(|_| {
@@ -1983,19 +1983,4 @@ fn verify_source_fingerprint(file: &ExactFileIdentity, fp: &SourceFingerprint) -
         ));
     }
     Ok(())
-}
-
-#[cfg(target_os = "macos")]
-fn libc_o_nofollow() -> i32 {
-    0x0100
-}
-
-#[cfg(target_os = "linux")]
-fn libc_o_nofollow() -> i32 {
-    0x20000
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn libc_o_nofollow() -> i32 {
-    0
 }

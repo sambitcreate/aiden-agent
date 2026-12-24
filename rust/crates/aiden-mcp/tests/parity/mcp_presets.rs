@@ -44,7 +44,10 @@ fn preset_server_id_and_preset_secret_id_are_deterministic() {
 /// ts: hosted presets keep credentials on their exact catalog origin
 #[test]
 fn hosted_presets_keep_credentials_on_their_exact_catalog_origin() {
-    for preset in available().into_iter().filter(|preset| preset.transport() == "http" && !preset.local) {
+    for preset in available()
+        .into_iter()
+        .filter(|preset| preset.transport() == "http" && !preset.local && preset.self_hosted.is_none())
+    {
         let origin = url::Url::parse(preset.url.as_deref().unwrap()).unwrap().origin().ascii_serialization();
         // Provider-owned paths on the same origin are allowed.
         let session = format!("{origin}/mcp/session/abc");
@@ -240,4 +243,119 @@ fn every_server_registers_as_aiden_agent_and_presets_cannot_carry_a_pre_register
     let error = assert_mcp_preset_server(&McpServer { oauth_client_id: Some("manual".to_owned()), ..notion }, &host())
         .unwrap_err();
     assert!(error.contains("OAuth"), "{error}");
+}
+
+/// rust-only
+#[tokio::test]
+async fn umami_analytics_supports_umami_cloud_and_self_hosted_https_or_loopback_endpoints() {
+    use aiden_mcp::catalog::ConnectorCatalogEntry;
+    use aiden_mcp::credentials::{
+        McpConnectionCredentialDependencies, mcp_preset_key_binding, resolve_mcp_connection_credentials,
+    };
+
+    struct UmamiCredDeps {
+        expected_binding: String,
+        secret: String,
+    }
+
+    #[async_trait::async_trait]
+    impl McpConnectionCredentialDependencies for UmamiCredDeps {
+        async fn is_launch_approved(&self, _server: &McpServer) -> bool {
+            true
+        }
+        async fn is_mac_app_open(&self, _preset: &ConnectorCatalogEntry) -> bool {
+            true
+        }
+        async fn resolve_field_secrets(&self, server: &McpServer) -> Result<McpServer, String> {
+            Ok(server.clone())
+        }
+        async fn preset_key(&self, _server: &McpServer, binding: &str) -> Option<String> {
+            (binding == self.expected_binding).then(|| self.secret.clone())
+        }
+        fn is_current(&self) -> bool {
+            true
+        }
+        fn missing_key(&self, preset_name: &str) -> String {
+            format!("{preset_name} missing key")
+        }
+        fn host(&self) -> McpPresetHost {
+            host()
+        }
+    }
+
+    let umami = get_mcp_preset("umami").expect("umami preset");
+    assert_eq!(umami.transport(), "http");
+    assert!(umami.self_hosted.is_some());
+
+    let cloud = server_from_preset(&umami, None, &host()).unwrap();
+    assert_eq!(cloud.id, "preset-umami");
+    assert_eq!(cloud.name, "Umami Analytics");
+    assert_eq!(cloud.transport, McpTransport::Http);
+    assert_eq!(cloud.url.as_deref(), Some("https://cloud.umami.is/mcp"));
+    assert!(!cloud.oauth);
+    assert_eq!(cloud.preset_id.as_deref(), Some("umami"));
+    assert!(cloud.enabled);
+
+    // Bare self-hosted origin appends /mcp; explicit paths and base paths stay intact.
+    assert_eq!(
+        server_from_preset(&umami, Some("https://analytics.example.com"), &host()).unwrap().url.as_deref(),
+        Some("https://analytics.example.com/mcp")
+    );
+    assert_eq!(
+        server_from_preset(&umami, Some("https://analytics.example.com/"), &host()).unwrap().url.as_deref(),
+        Some("https://analytics.example.com/mcp")
+    );
+    assert_eq!(
+        server_from_preset(&umami, Some("https://analytics.example.com/umami/mcp"), &host()).unwrap().url.as_deref(),
+        Some("https://analytics.example.com/umami/mcp")
+    );
+    assert_eq!(
+        server_from_preset(&umami, Some("http://localhost:3000"), &host()).unwrap().url.as_deref(),
+        Some("http://localhost:3000/mcp")
+    );
+    assert_eq!(
+        server_from_preset(&umami, Some("http://127.0.0.1:3000/mcp"), &host()).unwrap().url.as_deref(),
+        Some("http://127.0.0.1:3000/mcp")
+    );
+    assert_eq!(
+        server_from_preset(&umami, Some("http://[::1]:3000/mcp"), &host()).unwrap().url.as_deref(),
+        Some("http://[::1]:3000/mcp")
+    );
+
+    for rejected in [
+        "http://analytics.example.com/mcp",
+        "http://192.168.1.50:3000/mcp",
+        "https://user:pass@analytics.example.com/mcp",
+        "https://user:pass@analytics.example.com",
+        "https://analytics.example.com/mcp#frag",
+        "file:///etc/passwd",
+    ] {
+        let error = server_from_preset(&umami, Some(rejected), &host()).unwrap_err();
+        assert!(error.contains("HTTPS server address"), "{rejected}: {error}");
+    }
+    assert!(
+        assert_mcp_preset_server(&McpServer { oauth: true, ..cloud.clone() }, &host())
+            .unwrap_err()
+            .contains("invalid authentication mode")
+    );
+
+    // Stored keys inject `Authorization: Bearer ...` and stay bound to the exact URL.
+    let self_hosted = server_from_preset(&umami, Some("https://analytics.example.com/mcp"), &host()).unwrap();
+    let cloud_binding = mcp_preset_key_binding(&cloud);
+    let self_hosted_binding = mcp_preset_key_binding(&self_hosted);
+    assert_ne!(cloud_binding, self_hosted_binding);
+
+    let cloud_deps = UmamiCredDeps { expected_binding: cloud_binding.clone(), secret: "api_cloud_secret".to_owned() };
+    let resolved_cloud = resolve_mcp_connection_credentials(&cloud, &cloud_deps).await.unwrap();
+    assert_eq!(resolved_cloud.headers.get("Authorization").map(String::as_str), Some("Bearer api_cloud_secret"));
+
+    // Switching the URL without re-binding never lends the Cloud key to a self-hosted endpoint.
+    let err = resolve_mcp_connection_credentials(&self_hosted, &cloud_deps).await.unwrap_err();
+    assert!(err.contains("Umami Analytics missing key"), "{err}");
+
+    // Pasting a self-hosted key with or without the Bearer prefix resolves cleanly.
+    let self_deps =
+        UmamiCredDeps { expected_binding: self_hosted_binding, secret: "Bearer umami_self_secret".to_owned() };
+    let resolved_self_hosted = resolve_mcp_connection_credentials(&self_hosted, &self_deps).await.unwrap();
+    assert_eq!(resolved_self_hosted.headers.get("Authorization").map(String::as_str), Some("Bearer umami_self_secret"));
 }

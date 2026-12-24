@@ -8,49 +8,21 @@
 // No network: every request is answered by the in-process fetch.
 //
 // Usage:
-//   node rust/tools/ts-fixtures/provider-protocol/pi-golden.mjs
-//   node rust/tools/ts-fixtures/provider-protocol/pi-golden.mjs --pi-ai-root <checkout>
+//   node rust/tools/ts-fixtures/provider-protocol/pi-golden.mjs [--pi-ai-root <checkout> --ts-commit <sha>]
 //
-// The default runs the repo preflight (node_modules must match package-lock.json). With
-// `--pi-ai-root`, the packages are imported from <checkout>/node_modules instead, and the same
-// preflight runs against that checkout's own lockfile, which must pin the same pi-ai, openai,
-// and @anthropic-ai/sdk versions as this repository's lockfile.
+// `pinnedPiRoot` picks the checkout whose node_modules the packages come from; it must have the
+// pi-ai release the Rust port is pinned to.
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { writeFixture } from "../lib/fixture.mjs";
-import { preflight, preflightProblems, repoRoot } from "../lib/preflight.mjs";
+import { pinnedPiRoot } from "../lib/preflight.mjs";
 
 const SDKS = ["openai", "@anthropic-ai/sdk", "partial-json"];
 const NOW = 1_767_225_600_000;
 
-function resolveRoot() {
-  const flag = process.argv.indexOf("--pi-ai-root");
-  if (flag === -1) {
-    preflight(SDKS);
-    return repoRoot;
-  }
-  const root = process.argv[flag + 1];
-  const problems = preflightProblems(SDKS, root);
-  const lock = (dir) => JSON.parse(readFileSync(join(dir, "package-lock.json"), "utf8")).packages;
-  const ours = lock(repoRoot);
-  const theirs = lock(root);
-  for (const name of ["@earendil-works/pi-ai", ...SDKS]) {
-    const key = `node_modules/${name}`;
-    if (ours[key]?.version !== theirs[key]?.version) {
-      problems.push(`${name}: ${root} pins ${theirs[key]?.version}, this repo pins ${ours[key]?.version}`);
-    }
-  }
-  if (problems.length > 0) {
-    console.error(`pi-golden: ${root} cannot stand in for this repo's node_modules:`);
-    for (const problem of problems) console.error(`  ${problem}`);
-    process.exit(1);
-  }
-  return root;
-}
-
-const root = resolveRoot();
+const root = pinnedPiRoot(SDKS);
 const dist = join(root, "node_modules", "@earendil-works", "pi-ai", "dist");
 const load = (rel) => import(pathToFileURL(join(dist, rel)).href);
 for (const key of Object.keys(process.env)) {
@@ -325,6 +297,104 @@ const completionsCases = [
     },
   },
   {
+    // `reasoning_details` streams into the thinking signature and replays from it; OpenRouter
+    // reports the billed cost and the upstream finish reason.
+    name: "completions-openrouter-reasoning-details",
+    model: completionsModel({ id: "openai/gpt-5.6", provider: "openrouter", baseUrl: "https://openrouter.ai/api/v1", reasoning: true }),
+    context: {
+      tools: [readTool],
+      messages: [
+        { role: "user", content: "Read x.", timestamp: 1 },
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "thinking",
+              thinking: "Open it.",
+              thinkingSignature: JSON.stringify([
+                { type: "reasoning.summary", summary: "Open it.", format: "openai-responses-v1", index: 0 },
+                { type: "reasoning.encrypted", data: "ENC==", id: "rs_1", format: "openai-responses-v1", index: 0 },
+              ]),
+            },
+            { type: "toolCall", id: "t1", name: "read_file", arguments: { path: "x" } },
+          ],
+          api: "openai-completions",
+          provider: "openrouter",
+          model: "openai/gpt-5.6",
+          usage: usageZero,
+          stopReason: "toolUse",
+          timestamp: 2,
+        },
+        { role: "toolResult", toolCallId: "t1", toolName: "read_file", content: [{ type: "text", text: "y" }], isError: false, timestamp: 3 },
+      ],
+    },
+    options: { apiKey: "or-key", reasoning: "high" },
+    response: {
+      body: completionsChunks([
+        cc({ reasoning: "It ", reasoning_details: [{ type: "reasoning.summary", summary: "It ", format: "openai-responses-v1", index: 0 }] }),
+        cc({ reasoning: "says y.", reasoning_details: [{ type: "reasoning.summary", summary: "says y.", format: "openai-responses-v1", index: 0 }] }),
+        cc({ reasoning_details: [{ type: "reasoning.encrypted", data: "NEW==", id: "rs_2", format: "openai-responses-v1", index: 0 }] }),
+        cc({ content: "y" }),
+        cc({}, { finish_reason: "stop", native_finish_reason: "completed" }),
+        {
+          ...cc({}),
+          choices: [],
+          usage: {
+            prompt_tokens: 100,
+            completion_tokens: 20,
+            total_tokens: 120,
+            cost: 0.0123,
+            is_byok: false,
+            cost_details: { upstream_inference_cost: 0.0123, upstream_inference_prompt_cost: 0.01, upstream_inference_completions_cost: 0.0023 },
+          },
+        },
+      ]),
+    },
+  },
+  {
+    // Copilot's `reasoning_opaque`, replayed with the field its text arrived in.
+    name: "completions-reasoning-opaque",
+    model: completionsModel({ id: "gemini-3.5-flash", provider: "github-copilot", baseUrl: "https://api.githubcopilot.com", reasoning: true }),
+    context: {
+      messages: [
+        { role: "user", content: "2+2?", timestamp: 1 },
+        {
+          role: "assistant",
+          content: [
+            { type: "thinking", thinking: "Add.", thinkingSignature: JSON.stringify({ field: "reasoning_text", reasoning_opaque: "OPQ1" }) },
+            { type: "text", text: "4" },
+          ],
+          api: "openai-completions",
+          provider: "github-copilot",
+          model: "gemini-3.5-flash",
+          usage: usageZero,
+          stopReason: "stop",
+          timestamp: 2,
+        },
+        { role: "user", content: "And 3+3?", timestamp: 3 },
+      ],
+    },
+    options: { apiKey: "copilot-token" },
+    response: {
+      body: completionsChunks([
+        cc({ reasoning_text: "Add again." }),
+        cc({ reasoning_opaque: "OPQ2" }),
+        cc({ content: "6" }),
+        cc({}, { finish_reason: "stop" }),
+      ]),
+    },
+  },
+  {
+    // Gemini's transient failure reaches OpenRouter clients as an empty `stop`.
+    name: "completions-openrouter-empty-stop",
+    model: completionsModel({ id: "google/gemini-3.5-flash", provider: "openrouter", baseUrl: "https://openrouter.ai/api/v1", reasoning: true }),
+    context: { messages: [{ role: "user", content: "x", timestamp: 1 }] },
+    options: { apiKey: "or-key" },
+    response: {
+      body: completionsChunks([cc({ reasoning: "Hm." }), cc({}, { finish_reason: "stop", native_finish_reason: "MALFORMED_RESPONSE" })]),
+    },
+  },
+  {
     name: "completions-cut-off",
     model: completionsModel(),
     context: { messages: [{ role: "user", content: "Write a story.", timestamp: 1 }] },
@@ -516,6 +586,30 @@ const anthropicCases = [
     },
     options: { apiKey: "sk-ant-oat01-golden", cacheRetention: "none" },
     response: { body: anthropicBody([toolBlock("toolu_x", "Bash", '{"command":"ls -la"}')], "tool_use") },
+  },
+  {
+    // `$schema` stays on the tool's input schema.
+    name: "anthropic-tool-schema-dialect",
+    model: anthropicModel({ reasoning: false }),
+    context: {
+      tools: [
+        {
+          name: "lookup",
+          description: "Look a term up.",
+          parameters: {
+            $schema: "http://json-schema.org/draft-07/schema#",
+            type: "object",
+            properties: { term: { $ref: "#/definitions/term" } },
+            required: ["term"],
+            additionalProperties: false,
+            definitions: { term: { type: "string" } },
+          },
+        },
+      ],
+      messages: [{ role: "user", content: "Look up y", timestamp: 1 }],
+    },
+    options: { apiKey: "k" },
+    response: { body: anthropicBody([textBlock("Looking.")]) },
   },
   {
     name: "anthropic-refusal",

@@ -339,6 +339,19 @@
               "children": [
                 {
                   "role": "button",
+                  "name": "Profile",
+                  "states": [],
+                  "children": [
+                    {
+                      "role": "StaticText",
+                      "name": "Profile",
+                      "states": [],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "role": "button",
                   "name": "Settings",
                   "states": [],
                   "children": [

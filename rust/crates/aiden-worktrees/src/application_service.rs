@@ -16,6 +16,8 @@ use thiserror::Error;
 use crate::creation::{CreationDependencies, commit_managed_worktree_creation};
 use crate::file_io::ManagedWorktreeRootIdentity;
 use crate::first_message::FirstMessageWorktreeBaseSource;
+pub use crate::managed_record::ManagedWorktreeRecord;
+use crate::managed_record::path_value;
 use crate::provisioner::MAX_PROVISIONED_BYTES;
 use crate::removal::{RemovalDependencies, RemoveError, remove_managed_workspace};
 use crate::snapshot::{ManagedWorktreeSnapshot, capture_provisioned_file, persist_managed_worktree_snapshot};
@@ -266,86 +268,6 @@ impl InterruptedWorktreeOutcome {
     }
 }
 
-/// A persisted `managedWorktree` record.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ManagedWorktreeRecord {
-    /// Source repository.
-    pub repository_path: PathBuf,
-    /// Checkout root.
-    pub worktree_path: PathBuf,
-    /// Branch.
-    pub branch: String,
-    /// Admin dir.
-    pub worktree_git_dir: Option<PathBuf>,
-    /// Ownership token.
-    pub ownership_token: Option<String>,
-    /// Device.
-    pub worktree_device: Option<u64>,
-    /// Inode.
-    pub worktree_inode: Option<u64>,
-    /// The commit it started at.
-    pub created_from_head: Option<String>,
-    /// Provisioned ignored files.
-    pub provisioned_files: Option<Vec<String>>,
-}
-
-impl ManagedWorktreeRecord {
-    /// Read `workspace.managedWorktree`.
-    pub fn from_workspace(workspace: &Workspace) -> Option<Self> {
-        let managed = workspace.get("managedWorktree")?.as_object()?;
-        let text = |key: &str| managed.get(key).and_then(Value::as_str).map(str::to_owned);
-        let number = |key: &str| managed.get(key).and_then(Value::as_f64).filter(|n| *n >= 0.0).map(|n| n as u64);
-        Some(Self {
-            repository_path: PathBuf::from(text("repositoryPath")?),
-            worktree_path: PathBuf::from(text("worktreePath")?),
-            branch: text("branch")?,
-            worktree_git_dir: text("worktreeGitDir").map(PathBuf::from),
-            ownership_token: text("ownershipToken"),
-            worktree_device: number("worktreeDevice"),
-            worktree_inode: number("worktreeInode"),
-            created_from_head: text("createdFromHead"),
-            provisioned_files: managed
-                .get("provisionedFiles")
-                .and_then(Value::as_array)
-                .map(|list| list.iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>()),
-        })
-    }
-
-    /// The record as stored.
-    pub fn to_value(&self) -> Value {
-        let mut managed = Object::new();
-        managed.insert("repositoryPath", path_value(&self.repository_path));
-        managed.insert("worktreePath", path_value(&self.worktree_path));
-        managed.insert("branch", Value::from(self.branch.as_str()));
-        if let Some(dir) = &self.worktree_git_dir {
-            managed.insert("worktreeGitDir", path_value(dir));
-        }
-        if let Some(token) = &self.ownership_token {
-            managed.insert("ownershipToken", Value::from(token.as_str()));
-        }
-        if let Some(device) = self.worktree_device {
-            managed.insert("worktreeDevice", Value::Number(device as f64));
-        }
-        if let Some(inode) = self.worktree_inode {
-            managed.insert("worktreeInode", Value::Number(inode as f64));
-        }
-        if let Some(head) = &self.created_from_head {
-            managed.insert("createdFromHead", Value::from(head.as_str()));
-        }
-        if let Some(files) = &self.provisioned_files {
-            managed.insert(
-                "provisionedFiles",
-                Value::Array(files.iter().map(|file| Value::from(file.as_str())).collect()),
-            );
-        }
-        Value::Object(managed)
-    }
-}
-
-fn path_value(path: &Path) -> Value {
-    Value::from(path.to_string_lossy().into_owned())
-}
-
 /// `ManagedWorktreeCreatedEvent`: a managed worktree Aiden just created and saved.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ManagedWorktreeCreatedEvent {
@@ -450,6 +372,12 @@ pub trait WorkspaceWorktreeDependencies {
     fn environment_run(&mut self, owner: &str, workspace_id: &str) -> ServiceResult<(ResolvedWorkspace, CancelToken)>;
     /// `environment.runRecord`: admit an operation on a workspace record.
     fn environment_run_record(&mut self, owner: &str, workspace_id: &str) -> ServiceResult<(Workspace, CancelToken)>;
+    /// `resolveRootSourceWorkspaceId`: the root project of `workspace`, itself a managed worktree.
+    /// Hosts that can list workspaces validate it; without that, only its saved id is known.
+    fn root_source_workspace_id(&mut self, workspace_id: &str, workspace: &Workspace) -> Option<String> {
+        let saved = ManagedWorktreeRecord::from_workspace(workspace)?.source_workspace_id?;
+        (saved.trim() != workspace_id).then(|| saved.trim().to_owned())
+    }
     /// The admitted operation settled.
     fn environment_settled(&mut self, _workspace_id: &str) {}
     /// `<userData>/worktrees`.
@@ -881,6 +809,11 @@ impl<D: WorkspaceWorktreeDependencies> WorkspaceWorktreeApplicationService<D> {
         start: Option<(&str, &str)>,
         identity: Option<(&str, &str)>,
     ) -> ServiceResult<Workspace> {
+        // A worktree made from a worktree still belongs to the root project.
+        let root_source = match resolved.workspace.get("managedWorktree") {
+            None => Some(source_workspace_id.to_owned()),
+            Some(_) => self.dependencies.root_source_workspace_id(source_workspace_id, &resolved.workspace),
+        };
         let worktree_root = self.dependencies.ensure_worktree_root()?;
         // Reserve room for `.worktreeinclude` copies too; `createWorktree` enforces the combined
         // checkout + reserve allocation before creating directories or Git refs.
@@ -939,6 +872,7 @@ impl<D: WorkspaceWorktreeDependencies> WorkspaceWorktreeApplicationService<D> {
             record.insert(key.clone(), value.clone());
         }
         let managed = ManagedWorktreeRecord {
+            source_workspace_id: root_source,
             repository_path: worktree.repository_path.clone(),
             worktree_path: worktree.path.clone(),
             branch: branch.to_owned(),

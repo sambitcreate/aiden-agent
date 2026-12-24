@@ -414,7 +414,7 @@ fn push_snapshot(h: &mut Harness<RemoteTestHost>, change: impl FnOnce(&mut Remot
 #[test]
 fn the_security_hint_says_what_a_phone_can_reach_and_that_keys_stay_on_this_computer() {
     let mut h = mount_remote(RemoteTestHost::new(default_snapshot()));
-    h.click(view::COMPUTER_DISCLOSURE_KEY);
+    // #1132: master switch and security hint live on the top computer FieldSet.
     h.click(view::SECURITY_HINT_KEY);
     assert!(has_text(&h, "capabilities and folders approved on this Mac"));
     assert!(has_text(&h, "Provider keys never leave Aiden."));
@@ -775,10 +775,12 @@ fn a_saved_endpoint_collision_is_never_moved_silently() {
 #[test]
 fn the_enable_switch_and_computer_name_write_through_to_main() {
     let mut h = mount_remote(RemoteTestHost::new(default_snapshot()));
-    h.click(view::COMPUTER_DISCLOSURE_KEY);
+    // #1132: Enable switch lives on the top FieldSet; Computer display name lives inside Computer identity.
     h.click(view::ENABLE_SWITCH_KEY);
     assert_eq!(h.state().set_enabled_calls, vec![false]);
 
+    h.click(view::COMPUTER_DISCLOSURE_KEY);
+    h.settle();
     assert!(has_text(&h, "Identity remains 4a1b2c."));
     assert!(states(&h, view::DISPLAY_NAME_SAVE_KEY).iter().any(|s| s == "disabled"));
 
@@ -793,7 +795,7 @@ fn the_enable_switch_and_computer_name_write_through_to_main() {
     h.type_text("Desk Mac");
     assert_eq!(h.state().settings_ui().remote.display_name_draft.text, "Desk Mac");
     assert!(!states(&h, view::DISPLAY_NAME_SAVE_KEY).iter().any(|s| s == "disabled"));
-    h.click(view::DISPLAY_NAME_SAVE_KEY);
+    assert!(h.click(view::DISPLAY_NAME_SAVE_KEY));
     assert_eq!(h.state().set_display_name_calls, vec!["Desk Mac"]);
 }
 
@@ -812,8 +814,11 @@ fn removing_a_device_asks_first_and_moves_it_to_previous_connections() {
     assert!(h.by_key("remote-device-device-1").is_some());
     assert!(has_text(&h, "Active"));
     assert!(has_text(&h, "Previous connections"));
-    let add_buttons: Vec<_> = h.all_by_role("button").into_iter().filter(|n| n.name() == Some("Add device")).collect();
-    assert_eq!(add_buttons.len(), 2);
+    // #1132: once paired, Phone setup hides and Mobile devices offers one header "Add a device" button.
+    let add_buttons: Vec<_> =
+        h.all_by_role("button").into_iter().filter(|n| n.name() == Some("Add a device")).collect();
+    assert_eq!(add_buttons.len(), 1);
+    assert!(h.by_key(view::CONNECT_BUTTON_KEY).is_none());
     assert!(!has_text(&h, "Connect a device"));
 
     h.click("remote-revoke-device-1");
@@ -862,14 +867,17 @@ fn tailscale_pairing_requires_the_local_service_to_be_running_even_when_serve_st
     snap.status.tailscale_connected = true;
     snap.status.tailscale_route_state = "owned".to_owned();
     snap.devices = vec![default_device()];
-    let mut h = mount_remote(RemoteTestHost::new(snap));
+    let h = mount_remote(RemoteTestHost::new(snap.clone()));
 
-    let add_buttons: Vec<_> = h.all_by_role("button").into_iter().filter(|n| n.name() == Some("Add device")).collect();
-    assert_eq!(add_buttons.len(), 2);
-    // The Mobile devices shortcut stays disabled until a transport listener is actually running.
+    // #1132: paired hosts hide Phone setup and keep Mobile devices' header "Add a device" disabled until running.
+    let add_buttons: Vec<_> =
+        h.all_by_role("button").into_iter().filter(|n| n.name() == Some("Add a device")).collect();
+    assert_eq!(add_buttons.len(), 1);
     assert!(states(&h, view::ADD_DEVICE_BUTTON_KEY).iter().any(|s| s == "disabled"));
 
-    // Phone setup goes through guided setup (which starts the service) instead of calling beginPairing directly.
+    // On a host without paired devices yet, Phone setup goes through guided setup (starting the service).
+    snap.devices.clear();
+    let mut h = mount_remote(RemoteTestHost::new(snap));
     h.click(view::CONNECT_BUTTON_KEY);
     assert!(h.by_key(view::SETUP_REVIEW_DIALOG_KEY).is_some());
     assert!(has_text(&h, "Connect your phone to this Mac?"));

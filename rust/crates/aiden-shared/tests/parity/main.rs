@@ -29,6 +29,7 @@ mod gemini_usage_scope;
 mod provider_failure;
 mod redaction;
 mod remote_bot_seen;
+mod stderr_diagnostics;
 mod text_match;
 mod tool_approval_preview;
 mod window_chrome;

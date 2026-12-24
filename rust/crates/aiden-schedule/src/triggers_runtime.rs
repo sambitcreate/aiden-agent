@@ -14,14 +14,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
-use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 
+use crate::codemode_triggers::{base36, combine_held, day_key, watch_hash};
 use crate::connector_trigger::{ConnectorCheckOutcome, ConnectorWatchBaseline, TaskConnectorSource};
-use crate::link_trigger::{
-    LinkAdmission, LinkEmitOutcome, LinkLogOptions, TaskLinkWebhook, TaskLinkWebhookDeps, merge_link_batches,
-    signature_matches,
-};
+use crate::link_trigger::{LinkAdmission, LinkEmitOutcome, LinkLogOptions, TaskLinkWebhook, TaskLinkWebhookDeps, signature_matches};
 use crate::script::{BoundScriptRunOptions, run_bound_scheduled_script, run_scheduled_script};
 use crate::trigger::{
     ScheduledTaskLinkFilter, ScheduledTaskTrigger, ScheduledTaskWatchSource, TRIGGER_MIN_GAP_MS, TRIGGER_PER_DAY_LIMIT,
@@ -164,6 +161,27 @@ pub trait TriggerRuntimeDeps: Send + Sync {
     fn on_error(&self, message: &str) {
         let _ = message;
     }
+    /// Run a zero-token JS codemode watch check (`ScheduledTaskWatchSource::Codemode`).
+    async fn run_codemode_watch(
+        &self,
+        task: &ScheduledTask,
+        state: Option<serde_json::Value>,
+        runs: u64,
+        now_ms: i64,
+    ) -> crate::codemode::ScheduledCodemodeOutcome {
+        let _ = (task, state, runs, now_ms);
+        crate::codemode::ScheduledCodemodeOutcome::Err {
+            error: "Codemode watch runner is unavailable.".to_owned(),
+            unavailable: true,
+            logs: Vec::new(),
+            tool_calls: Vec::new(),
+            duration_ms: 0,
+        }
+    }
+    /// Mark a task completed & disabled when a codemode watch returns `{ done: true }`.
+    async fn complete_codemode_task(&self, task_id: &str, now_ms: i64) {
+        let _ = (task_id, now_ms);
+    }
     /// `setTimer(fn, ms)`: runs `run` once after `ms`.
     fn set_timer(&self, run: Box<dyn FnOnce() + Send>, ms: u64) {
         tokio::spawn(async move {
@@ -171,46 +189,6 @@ pub trait TriggerRuntimeDeps: Send + Sync {
             run();
         });
     }
-}
-
-/// `dayKey(at, timeZone)`: the calendar day in the app's zone.
-fn day_key(now_ms: u64, time_zone: &str) -> String {
-    let secs = (now_ms / 1_000) as i64;
-    crate::tz::to_local_datetime(time_zone, secs)
-        .or_else(|| crate::tz::to_local_datetime("UTC", secs))
-        .map(|local| format!("{:04}-{:02}-{:02}", local.year(), u8::from(local.month()), local.day()))
-        .unwrap_or_default()
-}
-
-fn base36(mut value: u64) -> String {
-    const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    if value == 0 {
-        return "0".to_owned();
-    }
-    let mut out = Vec::new();
-    while value > 0 {
-        out.push(DIGITS[(value % 36) as usize]);
-        value /= 36;
-    }
-    out.reverse();
-    String::from_utf8(out).unwrap_or_default()
-}
-
-/// `combineHeld`: two undelivered payloads as one. A link's calls join one batch (20 at most,
-/// saying how many were dropped); a watch's newest change comes first, then the earlier one, and
-/// the end is cut at the payload bound.
-fn combine_held(link: bool, older: &str, newer: Option<&str>) -> String {
-    let combined = match newer {
-        Some(newer) if link => merge_link_batches(older, newer, TASK_TRIGGER_PAYLOAD_CHARS),
-        Some(newer) => format!("{newer}\n\nAn earlier change that wasn't delivered yet:\n{older}"),
-        None => older.to_owned(),
-    };
-    combined.chars().take(TASK_TRIGGER_PAYLOAD_CHARS).collect()
-}
-
-/// `botWatchHash`.
-fn watch_hash(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// `lineOps`: a longest-common-subsequence diff over the changed middle only (`(kind, line)`).
@@ -348,9 +326,9 @@ struct Lifecycle {
     pending: AtomicUsize,
 }
 
-struct Inner {
-    deps: Arc<dyn TriggerRuntimeDeps>,
-    store: Arc<ScheduledTaskTriggerStore>,
+pub(crate) struct Inner {
+    pub(crate) deps: Arc<dyn TriggerRuntimeDeps>,
+    pub(crate) store: Arc<ScheduledTaskTriggerStore>,
     concurrency: Arc<Semaphore>,
     life: Arc<Lifecycle>,
     /// Receipts whose run is under way in this process (`dispatcher.ts` `active`): a replay or a
@@ -1113,10 +1091,10 @@ impl Inner {
             };
         }
         let revision = routine.revision;
-        let every = match &routine.task.trigger {
+        let every = routine.task.trigger.as_ref().and_then(crate::codemode_triggers::codemode_watch_interval_ms).unwrap_or_else(|| match &routine.task.trigger {
             Some(ScheduledTaskTrigger::Watch { every_minutes, .. }) => u64::from(*every_minutes) * 60_000,
             _ => 5 * 60_000,
-        };
+        });
         let checked_at = self.deps.now_ms();
         match &source {
             ScheduledTaskWatchSource::Url { url } => {
@@ -1190,15 +1168,15 @@ impl Inner {
                     }
                 }
             }
+            ScheduledTaskWatchSource::Codemode { .. } => self.check_codemode_watch(&routine, revision, checked_at, every).await,
             ScheduledTaskWatchSource::Script { script } => {
                 let resolved = match self.deps.resolve_script(&routine.task, script).await {
                     Ok(resolved) => resolved,
                     Err(error) => {
+                        let bounded: String = error.chars().take(200).collect();
                         if error == crate::store::SCRIPT_REVIEW_REQUIRED {
-                            let bounded: String = error.chars().take(200).collect();
                             return self.pause_now(&routine, &bounded, false, checked_at, every).await;
                         }
-                        let bounded: String = error.chars().take(200).collect();
                         return self.record_error(&routine, revision, &bounded, false, checked_at, every).await;
                     }
                 };
@@ -1294,7 +1272,7 @@ impl Inner {
         }
     }
 
-    async fn record_error(
+    pub(crate) async fn record_error(
         &self,
         routine: &crate::trigger_book::TaskTriggerRoutine,
         revision: u64,
@@ -1366,7 +1344,7 @@ impl Inner {
     }
 
     /// Hand the saved transition to the dispatcher; a rejected hand-off is retried next check.
-    async fn deliver_pending(
+    pub(crate) async fn deliver_pending(
         &self,
         routine: &crate::trigger_book::TaskTriggerRoutine,
         pending: crate::trigger_book::PendingChange,

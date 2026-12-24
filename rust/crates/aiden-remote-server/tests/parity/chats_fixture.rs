@@ -75,6 +75,8 @@ pub struct FakeTurns {
     pub lead_chat_turns: Mutex<Vec<bool>>,
     /// Each started turn's `excludeToolNames`.
     pub excluded_tools: Mutex<Vec<std::collections::BTreeSet<String>>>,
+    /// Each started turn's `approvalsUnavailable`.
+    pub approvals_unavailable: Mutex<Vec<bool>>,
     /// Each started Bot turn's capability audience (`botAudienceId`).
     pub bot_audiences: Mutex<Vec<String>>,
 }
@@ -92,6 +94,7 @@ impl TurnRunner for FakeTurns {
             self.inline_visuals.lock().unwrap().push(start.inline_visuals.clone());
             self.lead_chat_turns.lock().unwrap().push(start.lead_chat_turn);
             self.excluded_tools.lock().unwrap().push(start.exclude_tool_names.clone());
+            self.approvals_unavailable.lock().unwrap().push(start.approvals_unavailable);
             if let Some(prepared) = start.skill.clone() {
                 self.prepared.lock().unwrap().push(prepared);
             }

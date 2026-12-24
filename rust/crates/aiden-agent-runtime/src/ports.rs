@@ -140,6 +140,8 @@ pub struct CompactionCheck {
     pub compacted: bool,
     /// Retry the request.
     pub should_retry: bool,
+    /// The retry sends fewer inline images, after the provider refused them.
+    pub media_recovery: bool,
     /// The attempt the retry starts.
     pub retry_attempt: Option<u32>,
     /// Attempt limit.
@@ -161,6 +163,11 @@ pub struct CompactionCheck {
 pub trait CompactionPort: Send + Sync {
     /// `beginPrompt()`: a new prompt resets overflow and retry state.
     fn begin_prompt(&self);
+    /// `mediaLimits`: the limits this coordinator tightens after a media rejection, for the
+    /// projection of the requests it recovers.
+    fn media_limits(&self) -> Option<crate::media::MediaLimitsResolver> {
+        None
+    }
     /// `prepareForPrompt(live)`: repair before a new prompt.
     async fn prepare_for_prompt(&self, live: &[AgentMessage]) -> Result<CompactionCheck, AgentError>;
     /// `check(assistant, { liveMessages })`.

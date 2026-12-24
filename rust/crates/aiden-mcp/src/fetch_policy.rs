@@ -1009,6 +1009,7 @@ fn send_blocking(request: FetchSend) -> Result<FetchResponse, McpError> {
     }
     // The body streams: the policy's bound (aggregate, or per SSE frame) and deadline apply while
     // it is read, never after the whole response sits in memory.
+    #[allow(clippy::disallowed_methods, reason = "streams to the policy's own bound")]
     let reader: Box<dyn std::io::Read + Send + Sync> = Box::new(response.into_body().into_reader());
     Ok(FetchResponse { status, status_text, headers, body: Some(ReaderBody::new(reader)) })
 }

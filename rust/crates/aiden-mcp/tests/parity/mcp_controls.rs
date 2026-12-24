@@ -664,17 +664,21 @@ async fn the_tool_list_comes_from_the_last_discovery_bounded_and_is_null_before_
     let (_, controls) = setup_with(vec![linear()], registry.clone(), Approvals::None);
     assert_eq!(controls.tool_list("settings", Some(&Value::from("custom-linear"))).expect("tool list"), None);
     let tools = vec![
-        McpToolSummary { name: "create_issue".to_owned(), title: Some("  Create\n issue  ".to_owned()) },
-        McpToolSummary { name: "search".to_owned(), title: None },
-        McpToolSummary { name: "x".repeat(300), title: Some("Too long a name".to_owned()) },
+        McpToolSummary {
+            name: "create_issue".to_owned(),
+            title: Some("  Create\n issue  ".to_owned()),
+            read_only: None,
+        },
+        McpToolSummary { name: "search".to_owned(), title: None, read_only: None },
+        McpToolSummary { name: "x".repeat(300), title: Some("Too long a name".to_owned()), read_only: None },
     ];
     registry.inventory("custom-linear", 3, false, Some(&tools));
     let listed = controls.tool_list("settings", Some(&Value::from("custom-linear"))).expect("tool list");
     assert_eq!(
         listed,
         Some(vec![
-            McpToolSummary { name: "create_issue".to_owned(), title: Some("Create issue".to_owned()) },
-            McpToolSummary { name: "search".to_owned(), title: None },
+            McpToolSummary { name: "create_issue".to_owned(), title: Some("Create issue".to_owned()), read_only: None },
+            McpToolSummary { name: "search".to_owned(), title: None, read_only: None },
         ])
     );
     // Pushes stay small: `McpLiveStatus` has no tool-name field, so names never ride on live

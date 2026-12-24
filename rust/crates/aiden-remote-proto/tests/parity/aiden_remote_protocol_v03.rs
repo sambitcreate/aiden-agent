@@ -505,6 +505,8 @@ fn new_worktree_fixtures_need_their_own_revision_and_a_moved_chat_has_no_message
         "agentWatchdog",
         "agentWorkflows",
         "agentWorkflowResume",
+        "seamlessSync",
+        "appProposals",
     ] {
         older.as_object_mut().unwrap().remove(key);
     }
@@ -588,6 +590,8 @@ fn background_job_fixtures_need_their_own_revision_and_the_parser_and_schema_ref
         "agentWatchdog",
         "agentWorkflows",
         "agentWorkflowResume",
+        "seamlessSync",
+        "appProposals",
     ] {
         older.as_object_mut().unwrap().remove(key);
     }
@@ -733,6 +737,8 @@ fn revision_63_lets_a_stopped_job_say_it_stopped_after_the_chat_went_quiet_and_e
         "agentWatchdog",
         "agentWorkflows",
         "agentWorkflowResume",
+        "seamlessSync",
+        "appProposals",
     ] {
         older.as_object_mut().unwrap().remove(key);
     }
@@ -852,7 +858,7 @@ fn schedule_card_schemas_accept_the_shared_fixture_and_turn_away_every_structura
 
 use aiden_remote_proto::pairing_requests_fixture::parse_pairing_requests_fixture;
 
-fn later_section_keys() -> [&'static str; 23] {
+fn later_section_keys() -> [&'static str; 25] {
     [
         "rawUploads",
         "browserRecordings",
@@ -877,6 +883,8 @@ fn later_section_keys() -> [&'static str; 23] {
         "agentWatchdog",
         "agentWorkflows",
         "agentWorkflowResume",
+        "seamlessSync",
+        "appProposals",
     ]
 }
 

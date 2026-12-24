@@ -26,7 +26,11 @@ pub const PROJECT_AUTOMATION_TOOL_NAMES: &[&str] =
 
 /// Tools no scheduled run is offered, whatever its task: the project and connector listings belong
 /// to `schedule_task` (`allowScheduling`), and nobody is there to watch Computer Use or a helper
-/// (`scheduledGenerationSurface`: `allowComputerUse: false`, `allowSubagents: false`).
+/// (`scheduledGenerationSurface`: `allowComputerUse: false`, `allowSubagents: false`). The tools that
+/// operate Aiden, git and pull requests included, need a chat turn that may schedule
+/// (`declaresAppTools`), so a read-only task never reaches one that changes something. The last group
+/// belongs to ordinary chats (`usageSource === "chat"` in `llm-client.ts`): it runs commands, starts
+/// chats, reads the web or makes promises for later, past what the task was granted.
 const SCHEDULED_RUN_WITHHELD_TOOL_NAMES: &[&str] = &[
     SCHEDULE_TOOL_NAME,
     crate::project_tool::LIST_PROJECTS_TOOL_NAME,
@@ -34,6 +38,28 @@ const SCHEDULED_RUN_WITHHELD_TOOL_NAMES: &[&str] = &[
     "computer_use",
     "form_fill",
     "subagent",
+    "aiden_help",
+    "aiden_get_state",
+    "aiden_show_controls",
+    "aiden_open",
+    "aiden_set_preference",
+    "aiden_manage_mcp",
+    "aiden_manage_providers",
+    "aiden_manage_chats",
+    "aiden_manage_workspaces",
+    "aiden_bots",
+    "aiden_propose_skill",
+    "aiden_propose_automation",
+    "aiden_system_proposals",
+    "aiden_git",
+    "pull_request",
+    "background_job",
+    "follow_pull_request",
+    "check_back",
+    "child_chats",
+    "propose_goal",
+    "web_fetch",
+    "workspace_artifact",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

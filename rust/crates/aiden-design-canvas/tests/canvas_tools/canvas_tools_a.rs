@@ -760,7 +760,6 @@ fn only_attended_desktop_design_mode_folder_chat_gets_canvas_tools() {
         local_renderer: true,
         bot_id: None,
         assistant: false,
-        telegram: false,
         has_workspace_folder: true,
     };
     assert!(design_canvas_tools_allowed(&base, Some(true)));
@@ -769,7 +768,6 @@ fn only_attended_desktop_design_mode_folder_chat_gets_canvas_tools() {
     assert!(!design_canvas_tools_allowed(&DesignTurn { local_renderer: false, ..base.clone() }, Some(true)));
     assert!(!design_canvas_tools_allowed(&DesignTurn { bot_id: Some("bot-1".to_owned()), ..base.clone() }, Some(true)));
     assert!(!design_canvas_tools_allowed(&DesignTurn { assistant: true, ..base.clone() }, Some(true)));
-    assert!(!design_canvas_tools_allowed(&DesignTurn { telegram: true, ..base.clone() }, Some(true)));
     assert!(!design_canvas_tools_allowed(&DesignTurn { has_workspace_folder: false, ..base }, Some(true)));
 }
 

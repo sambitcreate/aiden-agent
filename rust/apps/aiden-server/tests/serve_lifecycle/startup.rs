@@ -134,15 +134,14 @@ async fn aiden_serve_in_terminal_shows_lan_pairing_code_server_waits_on() {
     let mut server = box_env.start_foreground_in_pty(&["serve"], 120, &[], "Setup code:").await;
 
     let setup_re = Regex::new(r"Setup code:\s+\S+").unwrap();
+    let nearby_re = Regex::new(r"Nearby address:\r?\nhttps://[^/\s]+:\d+/api/aiden/v1\r?\n").unwrap();
+    let expiry_re = Regex::new(r"expires in [45]m").unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let text = format!("{}{}", server.stdout(), server.stderr());
         if setup_re.is_match(&text) && text.contains("expires in") {
-            assert!(
-                Regex::new(r"Nearby address:\r?\nhttps://[^/\s]+:\d+/api/aiden/v1\r?\n").unwrap().is_match(&text),
-                "missing nearby address in:\n{text}"
-            );
-            assert!(Regex::new(r"expires in [45]m").unwrap().is_match(&text), "missing expiry in:\n{text}");
+            assert!(nearby_re.is_match(&text), "missing nearby address in:\n{text}");
+            assert!(expiry_re.is_match(&text), "missing expiry in:\n{text}");
             break;
         }
         assert!(Instant::now() < deadline, "did not print full pairing output:\n{text}");
@@ -406,16 +405,15 @@ async fn aiden_serve_pair_tailscale_without_tailscale_explains_setup_and_keeps_l
         )
         .await;
 
+    let setup_help_re = Regex::new(
+        r"(?s)Tailscale is not installed on this server\. Install it .*sudo tailscale up.*aiden remote pair tailscale",
+    )
+    .unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let text = format!("{}{}", server.stdout(), server.stderr());
         if text.contains("aiden remote pair tailscale") {
-            assert!(
-                Regex::new(r"(?s)Tailscale is not installed on this server\. Install it .*sudo tailscale up.*aiden remote pair tailscale")
-                    .unwrap()
-                    .is_match(&text),
-                "unexpected output:\n{text}"
-            );
+            assert!(setup_help_re.is_match(&text), "unexpected output:\n{text}");
             assert!(!text.contains("Setup code"));
             break;
         }
@@ -975,6 +973,10 @@ async fn retired_insights_cleanup_and_serve_command_analytics_lifecycle() {
     let box_env = Sandbox::new("aiden-serve-analytics-");
     fs::write(box_env.agent_dir.join("aa-insights.json"), "{}").unwrap();
     fs::write(box_env.agent_dir.join("openrouter-insights.json"), "{}").unwrap();
+    fs::write(box_env.agent_dir.join("telegram.json"), "{}").unwrap();
+    fs::write(box_env.agent_dir.join("telegram-runtime.json"), "{}").unwrap();
+    fs::create_dir_all(box_env.agent_dir.join("telegram-owners")).unwrap();
+    fs::write(box_env.agent_dir.join("telegram-owners/default.json"), "{}").unwrap();
     let creds_dir = box_env.agent_dir.join("credentials");
     fs::create_dir_all(&creds_dir).unwrap();
     let insights_creds = creds_dir.join("insights.json");
@@ -983,7 +985,8 @@ async fn retired_insights_cleanup_and_serve_command_analytics_lifecycle() {
         serde_json::to_string(&json!({
             "aa": "old-aa-key",
             "openrouter": "old-or-key",
-            "telegram": "keep-me"
+            "telegram": "old-tg-key",
+            "mcp:other": "keep-me"
         }))
         .unwrap(),
     )
@@ -992,10 +995,14 @@ async fn retired_insights_cleanup_and_serve_command_analytics_lifecycle() {
     clean_up_retired_insights(&box_env.agent_dir).await;
     assert!(!box_env.agent_dir.join("aa-insights.json").exists());
     assert!(!box_env.agent_dir.join("openrouter-insights.json").exists());
+    assert!(!box_env.agent_dir.join("telegram.json").exists());
+    assert!(!box_env.agent_dir.join("telegram-runtime.json").exists());
+    assert!(!box_env.agent_dir.join("telegram-owners").exists());
     let remaining: Value = serde_json::from_str(&fs::read_to_string(&insights_creds).unwrap()).unwrap();
     assert!(remaining.get("aa").is_none());
     assert!(remaining.get("openrouter").is_none());
-    assert_eq!(remaining["telegram"], json!("keep-me"));
+    assert!(remaining.get("telegram").is_none());
+    assert_eq!(remaining["mcp:other"], json!("keep-me"));
 
     // Foreground serve_command shows the one-time notice, emits `server_started` on ready, and flushes on exit.
     fs::write(box_env.root_path.join("package.json"), r#"{"version":"0.1.0"}"#).unwrap();

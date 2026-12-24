@@ -105,24 +105,21 @@ use aiden_bots::scheduled_routines::{
     ScheduleServiceCoreDeps, ScheduleStore as BotScheduleStore, ScheduledRun, ScheduledRunTrigger, ScheduledTask,
 };
 use aiden_bots::wake_ups::{BotWakeUpDependencies, BotWakeUps, WakeUpToolOutput, execute_wake_up_tool};
-use aiden_chat_orchestration::mcp::controls::{McpSecretStore, resolve_stored_field_secrets};
+use aiden_chat_orchestration::mcp::controls::McpSecretStore;
 use aiden_core::{Clock, EnvSnapshot};
 use aiden_feature_settings::mcp::McpWatchInspectResult;
 use aiden_json::Value as JsonValue;
 use aiden_mcp::config_lease::McpConfigurationLeaseRegistry;
 use aiden_mcp::connection::GenerationBoundConnectionAttempts;
-use aiden_mcp::credentials::{McpConnectionCredentialDependencies, resolve_mcp_connection_credentials};
+use aiden_mcp::credentials::resolve_mcp_connection_credentials;
 use aiden_mcp::exposure::{is_mcp_tool_hidden, mcp_server_offers_tools};
-use aiden_mcp::fetch_policy::{McpFetchPolicy, McpFetchPolicyOptions, SystemFetch};
-use aiden_mcp::http_transport::McpHttpTransport;
 use aiden_mcp::inventory::{
     McpToolCallParams, McpToolInventoryLimits, call_mcp_tool, list_mcp_tool_inventory, list_mcp_tool_page,
 };
-use aiden_mcp::mac_apps::{McpMacAppProbe, SystemMacAppProbe, desktop_stdio_launch};
-use aiden_mcp::presets::{McpPresetHost, assert_mcp_preset_server, preset_secret_id};
+use aiden_mcp::presets::{McpPresetHost, assert_mcp_preset_server};
 use aiden_mcp::rpc::{CallOptions, McpClient, McpError};
-use aiden_mcp::server::{McpServer, McpTransport};
-use aiden_mcp::transport::{McpStdioTransportOptions, StdioTransport};
+use aiden_mcp::secret_groups::McpServerSecretScope;
+use aiden_mcp::server::McpServer;
 use aiden_remote_host::HostError;
 use aiden_remote_host::util::BoxFut;
 use aiden_remote_server::bots::session::{NotificationOptions, RoutineNotificationsPort};
@@ -133,6 +130,7 @@ use aiden_schedule::triggers_runtime::ScheduledTaskTriggers;
 use async_trait::async_trait;
 
 use crate::app::{App, UiSender};
+use crate::bots::connector_transport::{DesktopCredentialDeps, build_mcp_transport};
 use crate::bots::execution_port::DESKTOP_AUDIENCE_ID;
 use crate::bots::runtime::DesktopBotRuntime;
 
@@ -177,92 +175,6 @@ where
 // Real MCP clients for the foreground Composio probe and connector watch hosts
 // ---------------------------------------------------------------------------
 
-fn launcher_path() -> String {
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("aiden-imcp-launcher")))
-        .map(|path| path.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "aiden-imcp-launcher".to_owned())
-}
-
-/// Real credential dependencies for a Bot connector or the foreground Composio probe.
-struct DesktopCredentialDeps {
-    secrets: Option<Arc<dyn McpSecretStore>>,
-    approvals: Option<Arc<aiden_mcp::approvals::McpStdioApprovalStore>>,
-    is_current: Arc<dyn Fn() -> bool + Send + Sync>,
-}
-
-#[async_trait]
-impl McpConnectionCredentialDependencies for DesktopCredentialDeps {
-    async fn is_launch_approved(&self, server: &McpServer) -> bool {
-        match &self.approvals {
-            Some(approvals) => approvals.is_approved(server).await,
-            None => false,
-        }
-    }
-
-    async fn is_mac_app_open(&self, preset: &aiden_mcp::catalog::ConnectorCatalogEntry) -> bool {
-        match &preset.mac_app {
-            Some(app) => SystemMacAppProbe::new().is_running(&app.process_name).await,
-            None => true,
-        }
-    }
-
-    async fn resolve_field_secrets(&self, server: &McpServer) -> Result<McpServer, String> {
-        match &self.secrets {
-            Some(store) => resolve_stored_field_secrets(store.as_ref(), server),
-            None if aiden_mcp::secrets::mcp_field_secret_markers(server).is_empty() => Ok(server.clone()),
-            None => Err("This connector’s saved values are in secure storage, which isn’t available here.".to_owned()),
-        }
-    }
-
-    async fn preset_key(&self, server: &McpServer, binding: &str) -> Option<String> {
-        self.secrets.as_ref()?.legacy_provider_key(&preset_secret_id(&server.id), binding)
-    }
-
-    fn is_current(&self) -> bool {
-        (self.is_current)()
-    }
-
-    fn missing_key(&self, preset_name: &str) -> String {
-        format!("{preset_name} needs an API key — add one in Settings → Connectors.")
-    }
-
-    fn host(&self) -> McpPresetHost {
-        McpPresetHost::current()
-    }
-}
-
-/// Builds the real transport for a resolved MCP server record.
-fn build_mcp_transport(
-    server: &McpServer,
-    environment: &EnvSnapshot,
-    is_current: Arc<dyn Fn() -> bool + Send + Sync>,
-) -> Result<Arc<dyn aiden_mcp::rpc::Transport>, String> {
-    if server.transport == McpTransport::Stdio {
-        let launch = desktop_stdio_launch(server, launcher_path)?;
-        return Ok(StdioTransport::new(McpStdioTransportOptions {
-            command: launch.command,
-            args: launch.args,
-            env: launch.env,
-            environment: environment.clone(),
-            stderr_pipe: true,
-            ..McpStdioTransportOptions::default()
-        }));
-    }
-    let Some(url) = server.url.as_deref().filter(|url| !url.trim().is_empty()) else {
-        return Err("This MCP server needs a URL.".to_owned());
-    };
-    assert_mcp_preset_server(server, &McpPresetHost::current()).map_err(|error| error.to_string())?;
-    let mut options = McpFetchPolicyOptions::new(url, SystemFetch::new());
-    for (name, value) in &server.headers {
-        options.service_headers.set(name.clone(), value.clone());
-    }
-    options.is_current = Some(is_current);
-    let policy = McpFetchPolicy::new(options).map_err(|error| error.message().to_owned())?;
-    Ok(McpHttpTransport::new(url, policy))
-}
-
 /// Opens one disposable real MCP client to `server` (never the network except the configured
 /// endpoint; tests drive it against a loopback MCP server).
 async fn open_mcp_client(
@@ -271,6 +183,7 @@ async fn open_mcp_client(
     secrets: &Option<Arc<dyn McpSecretStore>>,
     approvals: &Option<Arc<aiden_mcp::approvals::McpStdioApprovalStore>>,
     environment: &EnvSnapshot,
+    scope: &McpServerSecretScope,
 ) -> Result<(Arc<McpClient>, String), String> {
     let signal = signal.clone();
     let deps = DesktopCredentialDeps {
@@ -282,6 +195,7 @@ async fn open_mcp_client(
         },
     };
     let resolved = resolve_mcp_connection_credentials(server, &deps).await?;
+    scope.replace(&resolved)?;
     let abort = signal.for_mcp();
     let current = {
         let signal = signal.clone();
@@ -509,6 +423,8 @@ fn build_composio_with_client(deps: &ComposioProbeDeps) -> DesktopSettingsClient
             let approvals_for_resolve = approvals.clone();
             let environment_for_connect = environment.clone();
             let connect_override_for_core = connect_override.clone();
+            // This probe's runtime secrets, removed when it ends.
+            let scope = Arc::new(McpServerSecretScope::open(&server.id));
             with_foreground_composio_settings_client_core(ForegroundComposioSettingsClientInput {
                 server,
                 signal,
@@ -528,10 +444,12 @@ fn build_composio_with_client(deps: &ComposioProbeDeps) -> DesktopSettingsClient
                 connect: Arc::new(move |client, resolved, _signal, is_current| {
                     let environment = environment_for_connect.clone();
                     let override_connect = connect_override_for_core.clone();
+                    let scope = Arc::clone(&scope);
                     Box::pin(async move {
                         if let Some(connect) = override_connect {
                             return connect(client, resolved, _signal, is_current).await;
                         }
+                        scope.replace(&resolved)?;
                         let transport = build_mcp_transport(&resolved, &environment, is_current)?;
                         client.connect(transport).await.map_err(|error| error.message().to_owned())
                     })
@@ -656,6 +574,9 @@ pub trait DesktopRoutineSessionPort: Send + Sync {
     async fn mark_silent(&self, bot_id: &str, submission_id: &str) -> Result<(), String>;
     async fn submission_for_request(&self, bot_id: &str, request_id: &str) -> Result<Option<String>, String>;
     async fn can_retry_routine_request(&self, bot_id: &str, request_id: &str) -> bool;
+    async fn consume_routine_no_update(&self, _bot_id: &str, _request_id: &str) -> Result<bool, String> {
+        Ok(false)
+    }
 }
 
 /// Real desktop session adapter over [`BotSessionService`].
@@ -692,6 +613,10 @@ impl DesktopRoutineSessionPort for DesktopBotSessionPort {
 
     async fn can_retry_routine_request(&self, bot_id: &str, request_id: &str) -> bool {
         self.sessions.can_retry_routine_request(bot_id, request_id).await
+    }
+
+    async fn consume_routine_no_update(&self, bot_id: &str, request_id: &str) -> Result<bool, String> {
+        self.sessions.consume_routine_no_update(bot_id, request_id).await
     }
 }
 
@@ -813,6 +738,7 @@ impl BotRoutineExecutorPorts for DesktopRoutineExecutorPorts {
                 routine_id: origin.routine_id,
                 run_id: origin.run_id,
                 kind: origin.kind,
+                model_authored_prompt: origin.model_authored_prompt,
             })
         });
         let result = run_on_handle(&self.handle, async move { sessions.try_send(&bot_id_owned, input).await });
@@ -902,8 +828,26 @@ impl BotRoutineExecutorPorts for DesktopRoutineExecutorPorts {
         Ok([notes, lessons].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n"))
     }
 
-    fn consume_stall(&self, bot_id: &str) -> bool {
-        self.bots.as_ref().is_some_and(|bots| bots.services.run_stalls.consume(bot_id))
+    fn open_waits(&self, bot_id: &str, routine_id: &str) -> Result<String, String> {
+        let Some(bots) = &self.bots else { return Ok(String::new()) };
+        let matching = bots.services.waits.matching_for_routine(bot_id, routine_id)?;
+        Ok(aiden_bots::proactive::render_active_bot_waits(&matching))
+    }
+
+    fn consume_no_update(&self, bot_id: &str, request_id: &str) -> bool {
+        let in_memory = self.bots.as_ref().is_some_and(|b| b.services.no_update_tracker.consume(bot_id, request_id));
+        let sessions = Arc::clone(&self.sessions);
+        let (bot_id, request_id) = (bot_id.to_owned(), request_id.to_owned());
+        let persisted =
+            run_on_handle(&self.handle, async move { sessions.consume_routine_no_update(&bot_id, &request_id).await })
+                .unwrap_or(false);
+        in_memory || persisted
+    }
+
+    fn consume_stall(&self, bot_id: &str, submission_id: &str) -> bool {
+        let Some(stalls) = self.bots.as_ref().map(|bots| bots.services.run_stalls.clone()) else { return false };
+        let (bot_id, submission_id) = (bot_id.to_owned(), submission_id.to_owned());
+        run_on_handle(&self.handle, async move { stalls.consume(&bot_id, &submission_id).await })
     }
 
     fn check_claims(&self, bot_id: &str) -> Option<RoutineClaimCheck> {
@@ -979,7 +923,9 @@ pub fn production_with_connector_client(
                     _ => Err("This connector's saved configuration changed.".to_owned()),
                 }
             });
-            let (client, fingerprint) = open_mcp_client(&server, &signal, &secrets, &approvals, &environment)
+            // This connection's runtime secrets, removed when the operation ends.
+            let scope = McpServerSecretScope::open(&server.id);
+            let (client, fingerprint) = open_mcp_client(&server, &signal, &secrets, &approvals, &environment, &scope)
                 .await
                 .map_err(BotConnectorWatchError::unavailable)?;
             if let Err(error) = check_configured() {
@@ -2223,6 +2169,9 @@ impl DesktopBotEventRoutinesHost {
                 Arc::new(move |bot_id: &str, routine_id: &str| {
                     drop(notes.clear(bot_id, routine_id));
                     if let Some(bots) = &bots {
+                        if let Err(error) = bots.services.waits.clear_for_routine(bot_id, routine_id) {
+                            eprintln!("bots: A deleted routine's waits were not removed: {error}");
+                        }
                         if let Err(error) = bots.services.lessons.forget_routine(bot_id, routine_id) {
                             eprintln!("bots: A deleted routine's lessons were not removed: {error}");
                         }
@@ -2943,7 +2892,7 @@ impl DesktopBotEventRoutinesHost {
             }) as Arc<dyn Fn(&str) -> BoxFuture<'static, Result<BotWatchScriptGrant, String>> + Send + Sync>
         };
 
-        // The one Bot delivery funnel: quiet hours, the daily limit, the banner and Telegram.
+        // The one Bot delivery funnel: quiet hours, the daily limit, and the desktop banner.
         let deliver_closure: Arc<dyn Fn(BotDeliveryInput) -> Result<BotDeliveryOutcome, String> + Send + Sync> = {
             let funnel = Arc::clone(&runtime.services.delivery_funnel);
             Arc::new(move |input| funnel.deliver(&input))
@@ -3508,6 +3457,10 @@ mod tests {
     use aiden_bots::routine_notifications::BotRoutineNotificationList;
     use aiden_bots::scheduled_routines::BotRoutineCreateInput;
     use aiden_bots::types::BotCreateInput;
+    use aiden_mcp::fetch_policy::{McpFetchPolicy, McpFetchPolicyOptions, SystemFetch};
+    use aiden_mcp::http_transport::McpHttpTransport;
+    use aiden_mcp::presets::preset_secret_id;
+    use aiden_mcp::server::McpTransport;
     use tempfile::TempDir;
 
     type MockOnCall = Arc<dyn Fn(&str, &serde_json::Value) -> serde_json::Value + Send + Sync>;

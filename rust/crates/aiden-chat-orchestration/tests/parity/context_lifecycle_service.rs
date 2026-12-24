@@ -252,7 +252,7 @@ async fn a_chat_without_a_journal_closes_benignly() {
 #[tokio::test]
 async fn manual_compaction_resolves_the_saved_provider_and_model() {
     let ports = Arc::new(Ports::default());
-    let audience = ContextLifecycleAudience::Telegram { profile: "work".into(), owner_id: "telegram:work".into() };
+    let audience = ContextLifecycleAudience::Remote { owner_id: "remote:work".into() };
     let result = run(&ports, &audience, ContextLifecycleSource::Operator, None).await;
     assert_eq!(*ports.resolved.lock().unwrap(), [("saved-provider".to_owned(), "saved-model".to_owned())]);
     closed(result, CompactChatClosedReason::CompactionFailed);
@@ -274,7 +274,7 @@ async fn legacy_bot_duplicates_never_resolve_provider_state() {
 async fn a_design_projects_hidden_chat_is_never_compacted() {
     let chat = with(base_chat(), json!({ "owner": { "kind": "design-project", "projectId": "project-1" } }));
     let ports = Arc::new(Ports { chat, ..Ports::default() });
-    let phone = ContextLifecycleAudience::Telegram { profile: "phone".into(), owner_id: "telegram:phone".into() };
+    let phone = ContextLifecycleAudience::Remote { owner_id: "remote:phone".into() };
     for audience in [desktop(), phone] {
         let result = run(&ports, &audience, ContextLifecycleSource::Operator, None).await;
         closed(result, CompactChatClosedReason::Archived);

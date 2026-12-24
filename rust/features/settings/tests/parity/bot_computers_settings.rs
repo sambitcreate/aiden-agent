@@ -1,8 +1,9 @@
 //! port-of: renderer/components/settings/bot-computers-settings.test.tsx
 
 use aiden_bot_computers::shared::{
-    BotComputerBuildStep, BotComputerGuestPermissions, BotComputerSetupState, BotComputerUnsupportedReason,
-    BotComputersRequirements, BotComputersSettings, BotComputersSettingsPatch, BotComputersStatus,
+    BOT_COMPUTER_SET_UP_OFF, BotComputerBuildStep, BotComputerGuestPermissions, BotComputerSetupState,
+    BotComputerUnsupportedReason, BotComputersRequirements, BotComputersSettings, BotComputersSettingsPatch,
+    BotComputersStatus,
 };
 use aiden_feature_settings::bot_computers::{
     ANNOUNCEMENT_KEY, BASE_SCREEN_KEY, BASE_SCREEN_RETRY_KEY, CANCEL_KEY, CHECK_PERMISSIONS_KEY, ELEMENT_CONTROL_KEY,
@@ -17,6 +18,7 @@ use crate::{has_text, mount_shell};
 
 fn sample_status(setup: BotComputerSetupState) -> BotComputersStatus {
     BotComputersStatus {
+        set_up_off: false,
         setup,
         settings: BotComputersSettings { max_running: 2, idle_stop_minutes: 30 },
         disk_used_bytes: 0,
@@ -34,6 +36,7 @@ fn sample_status(setup: BotComputerSetupState) -> BotComputersStatus {
 
 fn mount_bc(supported: bool, status: Option<BotComputersStatus>) -> Harness<FakeSettingsHost> {
     let mut host = FakeSettingsHost::new(SettingsSection::BotComputers);
+    host.capabilities.bots = Some(true);
     host.capabilities.bot_computers = supported;
     host.capabilities.ported = SectionSet::ALL;
     host.bot_computers_status = status.map(Ok);
@@ -197,6 +200,7 @@ fn without_capability_asks_host_for_nothing() {
 #[test]
 fn waiting_for_grants_shows_base_screen_permissions_check_and_skip() {
     let mut host = FakeSettingsHost::new(SettingsSection::BotComputers);
+    host.capabilities.bots = Some(true);
     host.capabilities.bot_computers = true;
     host.capabilities.ported = SectionSet::ALL;
     host.bot_computers_status = Some(Ok(sample_status(BotComputerSetupState::BuildingBase {
@@ -241,6 +245,7 @@ fn waiting_for_grants_shows_base_screen_permissions_check_and_skip() {
 #[test]
 fn unreachable_base_screen_says_so_and_offers_try_again() {
     let mut host = FakeSettingsHost::new(SettingsSection::BotComputers);
+    host.capabilities.bots = Some(true);
     host.capabilities.bot_computers = true;
     host.capabilities.ported = SectionSet::ALL;
     host.bot_computers_status = Some(Ok(sample_status(BotComputerSetupState::BuildingBase {
@@ -262,6 +267,7 @@ fn unreachable_base_screen_says_so_and_offers_try_again() {
 #[test]
 fn connected_base_screen_wins_over_an_earlier_retry_failure() {
     let mut host = FakeSettingsHost::new(SettingsSection::BotComputers);
+    host.capabilities.bots = Some(true);
     host.capabilities.bot_computers = true;
     host.capabilities.ported = SectionSet::ALL;
     host.bot_computers_status = Some(Ok(sample_status(BotComputerSetupState::BuildingBase {
@@ -296,6 +302,7 @@ fn setup_announces_the_download_without_its_percentage() {
 #[test]
 fn failed_status_read_offers_try_again() {
     let mut host = FakeSettingsHost::new(SettingsSection::BotComputers);
+    host.capabilities.bots = Some(true);
     host.capabilities.bot_computers = true;
     host.capabilities.ported = SectionSet::ALL;
     host.bot_computers_status = Some(Err("Could not inspect local VMs.".to_owned()));
@@ -325,4 +332,25 @@ fn ready_base_without_element_control_says_why_and_offers_setup() {
     assert!(h.by_key(ELEMENT_CONTROL_KEY).is_some());
     h.click(ELEMENT_CONTROL_KEY);
     assert_eq!(h.state().bot_computers_calls, vec!["set_up_element_control"]);
+}
+
+/// rust-only: with Set up off the page says why and offers no Set up, but leftovers can be removed
+#[test]
+fn set_up_off_says_why_and_still_removes_leftovers() {
+    let off = || BotComputersStatus {
+        set_up_off: true,
+        ..sample_status(BotComputerSetupState::Unsupported { reason: BotComputerUnsupportedReason::SetUpOff })
+    };
+    let h = mount_bc(true, Some(off()));
+    assert!(has_text(&h, BOT_COMPUTER_SET_UP_OFF));
+    for key in [SET_UP_KEY, UPDATE_BASE_KEY, MAX_RUNNING_SELECT_KEY, REMOVE_EVERYTHING_KEY] {
+        assert!(h.by_key(key).is_none(), "{key}");
+    }
+
+    let mut h = mount_bc(true, Some(BotComputersStatus { disk_used_bytes: 9_000_000_000, ..off() }));
+    assert!(h.by_key(SET_UP_KEY).is_none());
+    assert!(h.by_key(MAX_RUNNING_SELECT_KEY).is_none());
+    h.click(REMOVE_EVERYTHING_KEY);
+    assert!(has_text(&h, "This version of Aiden can't set Bot computers up again."));
+    assert!(!has_text(&h, "choose Set up and download macOS again"));
 }

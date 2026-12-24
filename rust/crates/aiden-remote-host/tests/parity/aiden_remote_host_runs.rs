@@ -13,12 +13,12 @@ use aiden_remote_host::util::BoxFut;
 use aiden_remote_proto::{Capability, ErrorCode};
 
 #[derive(Debug, Clone)]
-struct Frame {
+pub(crate) struct Frame {
     id: String,
-    event: String,
+    pub(crate) event: String,
     sequence: f64,
     terminal: bool,
-    payload: Object,
+    pub(crate) payload: Object,
 }
 
 fn controller(id: &str) -> RunDevice {
@@ -33,7 +33,7 @@ fn observer(id: &str) -> RunDevice {
     RunDevice { id: id.to_owned(), capabilities: vec![Capability::RunsObserve], device_type: None }
 }
 
-fn phone(id: &str) -> RunDevice {
+pub(crate) fn phone(id: &str) -> RunDevice {
     RunDevice {
         id: id.to_owned(),
         capabilities: vec![Capability::RunsObserve, Capability::RunsControl],
@@ -70,7 +70,7 @@ fn parse_frames(frames: &[String]) -> Vec<Frame> {
 }
 
 /// `drain`: every frame the cursor has ready, without waiting.
-fn drain(cursor: &mut HostRunCursor) -> Vec<Frame> {
+pub(crate) fn drain(cursor: &mut HostRunCursor) -> Vec<Frame> {
     let mut frames = Vec::new();
     loop {
         match cursor.pull() {
@@ -111,7 +111,7 @@ fn schedule_details() -> Value {
     })
 }
 
-fn approval(id: &str, extra: &[(&str, Value)]) -> Value {
+pub(crate) fn approval(id: &str, extra: &[(&str, Value)]) -> Value {
     let mut object = Object::new();
     object.insert("approvalId", id.into());
     object.insert("summary", "Run npm test".into());
@@ -125,7 +125,7 @@ fn approval(id: &str, extra: &[(&str, Value)]) -> Value {
     Value::Object(object)
 }
 
-fn questionnaire(prompt_id: &str, _run_id: &str) -> Value {
+pub(crate) fn questionnaire(prompt_id: &str, _run_id: &str) -> Value {
     aiden_json::json!({
         "version": 1,
         "promptId": prompt_id,
@@ -150,9 +150,9 @@ struct Effects {
     inputs: Mutex<Vec<String>>,
 }
 
-struct Harness {
-    registry: Arc<HostRunRegistry>,
-    service: Arc<HostRunService>,
+pub(crate) struct Harness {
+    pub(crate) registry: Arc<HostRunRegistry>,
+    pub(crate) service: Arc<HostRunService>,
     effects: Arc<Effects>,
     accessed: Arc<Mutex<Vec<String>>>,
     access: RunChatAccess,
@@ -169,7 +169,7 @@ fn access(accessed: Arc<Mutex<Vec<String>>>) -> RunChatAccess {
     })
 }
 
-fn harness(options: impl FnOnce(&mut HostRunOptions)) -> Harness {
+pub(crate) fn harness(options: impl FnOnce(&mut HostRunOptions)) -> Harness {
     let clock = Arc::new(AtomicI64::new(10_000));
     let mut options_value = HostRunOptions::new({
         let clock = Arc::clone(&clock);
@@ -268,7 +268,13 @@ fn harness(options: impl FnOnce(&mut HostRunOptions)) -> Harness {
     Harness { registry, service, effects, accessed, access }
 }
 
-fn open(service: &HostRunService, device: &RunDevice, run_id: &str, after: f64, checkpoint: bool) -> HostRunCursor {
+pub(crate) fn open(
+    service: &HostRunService,
+    device: &RunDevice,
+    run_id: &str,
+    after: f64,
+    checkpoint: bool,
+) -> HostRunCursor {
     service.open_run_events(device, run_id, after, None, checkpoint).unwrap()
 }
 
@@ -698,7 +704,7 @@ async fn chat_access_is_checked_inside_the_control_and_a_refusal_causes_no_effec
     );
 }
 
-fn carded(id: &str, caps: &[Capability]) -> RunDevice {
+pub(crate) fn carded(id: &str, caps: &[Capability]) -> RunDevice {
     RunDevice { id: id.to_owned(), capabilities: caps.to_vec(), device_type: Some("iphone".to_owned()) }
 }
 

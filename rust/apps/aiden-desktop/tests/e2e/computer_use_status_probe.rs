@@ -54,15 +54,7 @@ fn the_first_computer_use_status_read_shows_checking_while_the_driver_answers() 
     let gated = Arc::new(GatedFactory { inner: driver.factory(), open: Mutex::new(false), wake: Condvar::new() });
     computer_use.set_driver_factory_for_tests(Some(Arc::clone(&gated) as Arc<dyn CuaDriverHostFactory>));
 
-    app.click_button("Settings");
-    app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
-    let nav_label = if app.button("Computers & VMs").is_some() { "Computers & VMs" } else { "Computer Use" };
-    if app.button(nav_label).is_some_and(|n| !app.hittable(&n)) {
-        app.h.wheel(aiden_feature_settings::shell::SIDEBAR_SCROLL_KEY, -400.0);
-        app.pump();
-        app.h.settle();
-    }
-    app.click_button(nav_label);
+    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::ComputerUse);
     app.wait_until("the Computer Use page says Checking… while the driver answers", |a| {
         a.has_text_containing("Checking…")
     });

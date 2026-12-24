@@ -7,7 +7,7 @@ use aiden_json::{Object, Value};
 use aiden_shared::generation_thinking::{GENERATION_THINKING_LEVELS, is_generation_thinking_level};
 
 use crate::PrefsError;
-use crate::types::ProviderModelMetadata;
+use crate::types::{Provider, ProviderModelMetadata};
 
 /// `SamplingParamsByThinkingLevel`.
 pub type SamplingParamsByThinkingLevel = Object;
@@ -236,13 +236,20 @@ pub struct ImageLimitMessage {
     pub attachment_kinds: Vec<String>,
 }
 
+/// `modelMetadata[model].overrides.maxImages`; `None` when it is not set or the options are invalid.
+pub fn stored_max_images(provider: &Provider, model_id: &str) -> Option<f64> {
+    let overrides = provider.metadata(model_id)?.overrides.as_ref()?;
+    parse_custom_model_options(Some(overrides)).ok()??.max_images
+}
+
 /// `assertCustomModelImageLimit`: enforced in the shared generation path, including
-/// native-client requests.
+/// native-client requests. `fallback_max_images` applies when the options set no limit.
 pub fn assert_custom_model_image_limit(
     options: Option<&CustomModelOptions>,
     messages: &[ImageLimitMessage],
+    fallback_max_images: Option<f64>,
 ) -> Result<(), PrefsError> {
-    let Some(max_images) = options.and_then(|o| o.max_images) else { return Ok(()) };
+    let Some(max_images) = options.and_then(|o| o.max_images).or(fallback_max_images) else { return Ok(()) };
     let exceeded = messages.iter().any(|message| {
         message.role == "user"
             && message.attachment_kinds.iter().filter(|kind| *kind == "image").count() as f64 > max_images

@@ -70,6 +70,20 @@
     "rust": [
       "rust/crates/aiden-bot-handlers/tests/parity/bots_contract.rs"
     ],
+    "excludedCases": [
+      {
+        "title": "Telegram authority reduction stays independent from Bot mutation health",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "Telegram integration was removed per origin/main #1124 (B-31)."
+      },
+      {
+        "title": "Telegram profile reset and deletion share the binding incarnation fence",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "Telegram integration was removed per origin/main #1124 (B-31)."
+      }
+    ],
     "portedAgainst": {
       "commit": "7aaa78340",
       "sha256": "6dd2b062c6c726bbf17365cb5730b9f8c18245a265462493db87b87aec2cb641"
@@ -959,7 +973,18 @@
     "rust": [
       "rust/crates/aiden-chat-orchestration/tests/parity/screenshot_trimming.rs"
     ],
-    "reason": "4 of 4 cases run against the Rust code.",
+    "excludedCases": [
+      {
+        "title": "the screenshot tools share one count, and other images are neither counted nor cut",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "coveredBy": [
+          "aiden_chat_orchestration::parity::screenshot_trimming::all_inline_images_share_one_rolling_budget_with_distinct_notes"
+        ],
+        "reason": "main c4eed4f557 (#1147) replaced this rule: the person's images and every tool result's images now share one budget. The replacement case runs as all_inline_images_share_one_rolling_budget_with_distinct_notes. Temporary: remove this exclusion when origin/main is merged and its replacement case is in the TypeScript."
+      }
+    ],
+    "reason": "3 of this checkout's 4 cases run against the Rust code; main's replacement for the fourth and its two learned-limit cases run beside them.",
     "portedAgainst": {
       "commit": "2e21b8587",
       "sha256": "ca52239c58408a61fc7a3942fc41bf5dca0eca46e8f276b19aa41b063f3b675e"

@@ -13,6 +13,15 @@ fn the_third_allow_of_the_same_action_in_a_workspace_offers_auto_and_choosing_it
     let mut app = AppHarness::launch(Options::default().with_workspace("Website").with_workspace_permission("ask"));
     app.finish_lm_studio_onboarding();
     app.h.update(|s, _| {
+        // `#1047` (`origin/main` `renderer/components/onboarding-flow.tsx:2022-2034`) writes
+        // `approvalMode: "auto"` onto an uncustomized starter workspace at finish; reset the
+        // workspace to follow Settings → Approvals (`Ask`) so this test exercises the repeat nudge
+        // (`renderer/lib/switch-to-auto.test.tsx:31-33`).
+        aiden_feature_composer::ComposerHost::change_workspace_approvals(
+            s,
+            aiden_feature_composer::ComposerApprovalsPatch { approval_mode: Some(None), permission: None },
+        )
+        .expect("follow global mode");
         s.services.settings.set(&aiden_json::json!({ "approvalMode": "ask" })).expect("save Ask");
         s.reload_settings();
         let pending =

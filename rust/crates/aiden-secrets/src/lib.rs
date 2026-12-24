@@ -25,6 +25,7 @@
 mod durable;
 mod error;
 pub mod keyring;
+pub mod linux_password_store;
 pub mod migration;
 pub mod node_base64;
 pub mod pi_store;

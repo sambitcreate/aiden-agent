@@ -31,7 +31,6 @@ aiden-settings-core.workspace = true
 aiden-computer-use.workspace = true
 aiden-peer.workspace = true
 aiden-bot-computers.workspace = true
-aiden-telegram.workspace = true
 qrcode.workspace = true
 
 [dev-dependencies]

@@ -1,6 +1,6 @@
 //! `runtimeSettingsFrom` (`portable-config-core.ts`): the settings every runtime consumer reads,
 //! projected from the stored object so a hand edit can only reach a consumer in a supported
-//! shape. Fields of features after v0.2 (voice and dictation, Telegram Bots, Text to Speech)
+//! shape. Fields of features after v0.2 (voice and dictation, Text to Speech)
 //! pass through as stored until their milestone ports their parsers.
 
 use aiden_json::{Object, Value};
@@ -9,8 +9,7 @@ use aiden_json::{Object, Value};
 pub const WEB_FETCH_SETTINGS_VERSION: f64 = 1.0;
 const WEB_EXTRACT_MODEL_IDS: [&str; 1] = ["cloudflare-clairic"];
 const QUICK_CHAT_DEFAULT_PERSISTENCE_VALUES: [&str; 3] = ["ephemeral", "noWorkspace", "lastWorkspace"];
-/// Settings keys of retired features, dropped whenever settings are read.
-const RETIRED_SETTINGS_KEYS: [&str; 2] = ["modelPadPlacements", "modelPadMetric"];
+use aiden_config::normalize::RETIRED_SETTINGS_KEYS;
 
 /// `defaultWebFetchSettings()`.
 #[must_use]

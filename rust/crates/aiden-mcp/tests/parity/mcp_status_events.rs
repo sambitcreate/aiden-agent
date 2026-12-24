@@ -199,19 +199,104 @@ fn a_same_count_rediscovery_with_different_tools_is_pushed_with_a_new_inventory_
     let events: Arc<Mutex<Vec<McpLiveStatus>>> = Arc::new(Mutex::new(Vec::new()));
     let sink = events.clone();
     registry.subscribe(move |status| sink.lock().unwrap().push(status.clone()));
-    registry.inventory("docs", 1, false, Some(&[McpToolSummary { name: "old_tool".to_owned(), title: None }]));
+    registry.inventory(
+        "docs",
+        1,
+        false,
+        Some(&[McpToolSummary { name: "old_tool".to_owned(), title: None, read_only: None }]),
+    );
     let first = events.lock().unwrap().last().unwrap().tools_revision.clone();
-    registry.inventory("docs", 1, false, Some(&[McpToolSummary { name: "new_tool".to_owned(), title: None }]));
+    registry.inventory(
+        "docs",
+        1,
+        false,
+        Some(&[McpToolSummary { name: "new_tool".to_owned(), title: None, read_only: None }]),
+    );
     assert_eq!(events.lock().unwrap().len(), 2, "the replacement is pushed although the count is unchanged");
     let second = events.lock().unwrap().last().unwrap().tools_revision.clone();
     assert!(first.is_some() && second.is_some() && first != second);
-    assert_eq!(registry.tools("docs"), Some(vec![McpToolSummary { name: "new_tool".to_owned(), title: None }]));
+    assert_eq!(
+        registry.tools("docs"),
+        Some(vec![McpToolSummary { name: "new_tool".to_owned(), title: None, read_only: None }])
+    );
 
     // Reconnecting keeps the revision; an identical rediscovery is not re-sent.
     registry.connecting("docs");
     assert_eq!(events.lock().unwrap().last().unwrap().tools_revision, second);
-    registry.inventory("docs", 1, false, Some(&[McpToolSummary { name: "new_tool".to_owned(), title: None }]));
+    registry.inventory(
+        "docs",
+        1,
+        false,
+        Some(&[McpToolSummary { name: "new_tool".to_owned(), title: None, read_only: None }]),
+    );
     let pushes = events.lock().unwrap().len();
-    registry.inventory("docs", 1, false, Some(&[McpToolSummary { name: "new_tool".to_owned(), title: None }]));
+    registry.inventory(
+        "docs",
+        1,
+        false,
+        Some(&[McpToolSummary { name: "new_tool".to_owned(), title: None, read_only: None }]),
+    );
     assert_eq!(events.lock().unwrap().len(), pushes);
+}
+
+/// rust-only
+#[test]
+fn read_only_tool_grouping_survives_inventory_and_changes_tools_revision() {
+    let registry = McpLiveStatusRegistry::new();
+    let events: Arc<Mutex<Vec<McpLiveStatus>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink = events.clone();
+    registry.subscribe(move |status| sink.lock().unwrap().push(status.clone()));
+    registry.inventory(
+        "docs",
+        1,
+        false,
+        Some(&[McpToolSummary { name: "search".to_owned(), title: Some("Search".to_owned()), read_only: Some(true) }]),
+    );
+    let rev_read = events.lock().unwrap().last().unwrap().tools_revision.clone();
+    assert_eq!(
+        registry.tools("docs"),
+        Some(vec![McpToolSummary {
+            name: "search".to_owned(),
+            title: Some("Search".to_owned()),
+            read_only: Some(true),
+        }])
+    );
+    registry.inventory(
+        "docs",
+        1,
+        false,
+        Some(&[McpToolSummary { name: "search".to_owned(), title: Some("Search".to_owned()), read_only: Some(false) }]),
+    );
+    let rev_write = events.lock().unwrap().last().unwrap().tools_revision.clone();
+    assert_ne!(rev_read, rev_write, "changing readOnly updates toolsRevision");
+}
+
+/// Main #1155: last-known tools never claim a connection or replace a live list.
+#[test]
+fn hydrated_tools_keep_the_state_and_never_replace_a_live_list() {
+    let (registry, events, _cache) = observed();
+    let tool = |name: &str, title: Option<&str>| McpToolSummary {
+        name: name.to_owned(),
+        title: title.map(str::to_owned),
+        read_only: None,
+    };
+    registry.hydrate("docs", 2, true, &[tool("search", Some("Search")), tool("read", None)]);
+    let docs = registry.get("docs").unwrap();
+    assert_eq!((docs.state, docs.tool_count, docs.resources), (Some(McpLiveState::Closed), Some(2), true));
+    assert_eq!(registry.tools("docs").unwrap(), vec![tool("search", Some("Search")), tool("read", None)]);
+    registry.connecting("docs");
+    let docs = registry.get("docs").unwrap();
+    assert_eq!((docs.state, docs.tool_count), (Some(McpLiveState::Connecting), Some(2)));
+
+    registry.failed("github", "unreachable");
+    registry.hydrate("github", 1, false, &[tool("list_prs", None)]);
+    let github = registry.get("github").unwrap();
+    assert_eq!((github.state, github.tool_count), (Some(McpLiveState::Failed), Some(1)));
+    assert_eq!(github.error.as_deref(), Some("unreachable"));
+
+    registry.inventory("docs", 1, false, Some(&[tool("live", None)]));
+    let pushed = events.lock().unwrap().len();
+    registry.hydrate("docs", 5, true, &[tool("stale", None)]);
+    assert_eq!(events.lock().unwrap().len(), pushed);
+    assert_eq!(registry.tools("docs").unwrap(), vec![tool("live", None)]);
 }

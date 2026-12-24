@@ -1,7 +1,8 @@
 //! port-of: renderer/components/bots/bot-issue-card.test.tsx
 
 use aiden_feature_bots::bot_issue_card::{
-    BotIssue, BotIssueAction, BotIssueCardHost, BotIssueKind, BotIssueSettingsSection, bot_issue_card,
+    BOT_DISMISSED_UNKNOWN_COST_HINT, BotIssue, BotIssueAction, BotIssueCardHost, BotIssueKind, BotIssueSettingsSection,
+    bot_issue_card,
 };
 use aiden_rune_test::Harness;
 use rune::{Cx, El};
@@ -10,11 +11,14 @@ struct IssueHost {
     issue: BotIssue,
     busy: Option<String>,
     actions: Vec<BotIssueAction>,
+    in_chat: bool,
+    can_resume: bool,
+    resumed: usize,
 }
 
 impl IssueHost {
     fn new(issue: BotIssue) -> Self {
-        Self { issue, busy: None, actions: Vec::new() }
+        Self { issue, busy: None, actions: Vec::new(), in_chat: false, can_resume: false, resumed: 0 }
     }
 }
 
@@ -30,6 +34,16 @@ impl BotIssueCardHost for IssueHost {
     }
     fn issue_act(&mut self, action: &BotIssueAction) -> Result<(), String> {
         self.actions.push(action.clone());
+        Ok(())
+    }
+    fn issue_in_chat(&self) -> bool {
+        self.in_chat
+    }
+    fn issue_can_resume_run(&self) -> bool {
+        self.can_resume
+    }
+    fn issue_resume_run(&mut self) -> Result<(), String> {
+        self.resumed += 1;
         Ok(())
     }
 }
@@ -128,4 +142,31 @@ fn an_access_issue_has_a_not_now_exit_that_sends_only_dismissal() {
     assert!(h.click(&key));
     h.settle();
     assert_eq!(h.state().actions, vec![BotIssueAction::DismissAccess]);
+}
+
+#[test]
+fn in_chat_execution_cost_cards_replace_open_chat_with_resume_or_dismissed_hint() {
+    let mut cost_issue = sample_issue();
+    cost_issue.kind = BotIssueKind::PreflightFailed;
+    cost_issue.dedupe_key = "execution-cost:dispatch-1".to_owned();
+    cost_issue.title = "Review this run before resuming".to_owned();
+    cost_issue.body =
+        "500: Connection error — The prior provider request may have incurred charges, but its cost is unknown."
+            .to_owned();
+    cost_issue.actions = vec![BotIssueAction::OpenChat];
+
+    let mut host = IssueHost::new(cost_issue.clone());
+    host.in_chat = true;
+    host.can_resume = true;
+    let mut h = Harness::mount(host, view, (720.0, 480.0), false);
+    assert!(h.by_role("button", "Open chat").is_none());
+    click_button(&mut h, "Resume");
+    assert_eq!(h.state().resumed, 1);
+
+    // After the interrupted turn is dismissed, no dead button remains and the hint explains how to confirm.
+    h.update(|s, _| s.can_resume = false);
+    h.settle();
+    assert!(h.by_role("button", "Open chat").is_none());
+    assert!(h.by_role("button", "Resume").is_none());
+    assert!(h.elements().iter().any(|e| e.text.as_deref() == Some(BOT_DISMISSED_UNKNOWN_COST_HINT)));
 }

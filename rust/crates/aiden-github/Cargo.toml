@@ -10,6 +10,7 @@ description = "GitHub API client, credentials, PR reader, request gate, replay, 
 aiden-core.workspace = true
 aiden-fs.workspace = true
 aiden-json.workspace = true
+aiden-net-trust.workspace = true
 aiden-shared.workspace = true
 serde.workspace = true
 serde_json.workspace = true

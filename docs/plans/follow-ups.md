@@ -69,3 +69,12 @@ Remaining narrow deltas from mostly-shipped plans that were retired so `docs/pla
 ## 11. Voice Dictation — Pill silence stop, dictionary biasing & Dictation UX
 - **Shipped:** On-device Parakeet / `transcribe-cpp` Metal GPU dictation with live preview (`#579`, `#581`), plus the full dictation upgrade (`#1032`: `transcribe-cpp` 0.5 streaming GGUF models, Linux Vulkan/CPU dictation and paste, device-local Dictation History with retention, starred entries, audio policy, and pill/History Retry, **Custom Words** + dictionary recognizer biasing for `transcribe-cpp`, OpenAI, and Gemini, and 30-minute chunked cloud transcription).
 - **Remaining (later):** Silero-based silence auto-stop in the dictation pill, Remote dictionary/warm-up, dedicated onboarding voice setup step, and the rest of STT Sub-project 3 ("Dictation UX": mic picker, Esc cancel while recording, mute-while-recording, dedicated LLM cleanup model).
+
+## 12. One-shot `aiden run` — Harness Leaderboard entry
+
+- **Shipped:** `aiden run` does one task from standard input and exits, with its own state, no memory writes and no usage data ([guide](../../packages/cli/README.md#run-one-task)).
+- **Remaining, in order:**
+  - An ATIF writer (`--atif <file>`) on the same session events. The board's `prime-agent` converter reads Aiden's journal but labels it "prime-agent".
+  - A pinned Linux x64 release with a sha256, holding Node and the three runtime dependencies `npm pack` leaves out. The native helpers need glibc 2.34, so file edits fail on older images such as Ubuntu 20.04.
+  - The board's manifest and logo. Its profile must turn web search off in `web-search.json`, because an answer found online counts as a fail.
+  - A local Harbor baseline, then the submission.

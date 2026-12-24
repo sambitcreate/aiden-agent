@@ -66,9 +66,10 @@ Aiden Agent and `aiden-server` must never write the same profile at once:
 The server writes only what `WriteAllowlist::server()` allows (master plan 4.7): the chat store
 (including `chat-read-markers.json`, `chat-triage.json` and the image-sweep marker), the Remote
 state, operations and stream journals, the TLS identity, usage and spending, tool approval rules,
-`rust-runs/` (run journals, effect store, Pi compaction sessions), and the v0.2 shared files
-(`logs/`, `tool-output-spills.json`, `background-jobs/running.json`, `prompt-section-key`, the
-memory database). Debug builds assert this on exit.
+the tool-effect journal and verification evidence it shares with Aiden Agent
+(`pi-runtime-effects-v1.sqlite`, `pi-verification-*`, `workflow-evidence.json`), `rust-runs/` (run
+journals, Pi compaction sessions), and the v0.2 shared files (`logs/`, `tool-output-spills*`,
+`background-jobs/running.json`, `prompt-section-key`, the memory database). Debug builds assert this on exit.
 
 ## Routes
 

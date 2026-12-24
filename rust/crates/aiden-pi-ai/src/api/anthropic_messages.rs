@@ -211,7 +211,7 @@ fn convert_tools(tools: &[Tool], oauth: bool, compat: &Compat, cache_control: Op
             input.insert("type", Value::from("object"));
             input.insert("properties", schema.get("properties").cloned().unwrap_or(Value::Object(Object::new())));
             input.insert("required", schema.get("required").cloned().unwrap_or(Value::Array(Vec::new())));
-            for key in ["additionalProperties", "$defs", "definitions"] {
+            for key in ["additionalProperties", "$schema", "$defs", "definitions"] {
                 if let Some(v) = schema.get(key) {
                     input.insert(key, v.clone());
                 }

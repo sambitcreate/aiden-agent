@@ -2,6 +2,7 @@
 //! `mcp-preset-setup.tsx`, `mcp-mac-app-setup.tsx`, `mcp-exposure-controls.tsx`,
 //! `mcp-preset-icons.tsx`).
 
+pub mod detail;
 pub mod fields;
 pub mod icons;
 pub mod view;
@@ -44,7 +45,7 @@ pub use fields::{
 };
 pub use icons::{
     COMPOSIO_ICON_PATH, IMCP_ICON_PATH, PLUGIN_ICON_CATALOG_IDS, PLUGIN_ICON_SLUGS, PresetIconMark, SIMPLE_ICON_PATHS,
-    mcp_preset_icon, plugin_icon_initial, preset_icon_mark,
+    UMAMI_ICON_PATH, mcp_preset_icon, plugin_icon_initial, preset_icon_mark,
 };
 pub use view::page;
 
@@ -282,6 +283,8 @@ impl McpEditorState {
             enabled: self.original.enabled,
             exposure: self.original.exposure,
             hidden_tools: self.original.hidden_tools.clone(),
+            // Editing a server kept for some workspaces never opens it to the others.
+            allowed_workspace_ids: self.original.allowed_workspace_ids.clone(),
         }
     }
 }
@@ -291,6 +294,23 @@ pub fn provider_connection(provider: &str, url: &str, transport: McpTransport) -
     format!("{provider}\u{1f}{}\u{1f}{}", url.trim(), transport.as_str())
 }
 
+/// Hosting mode for a connector that offers both Cloud and Self-hosted endpoints (e.g. Umami).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PresetHostingMode {
+    #[default]
+    Cloud,
+    SelfHosted,
+}
+
+impl PresetHostingMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Cloud => "cloud",
+            Self::SelfHosted => "self-hosted",
+        }
+    }
+}
+
 /// Catalog preset setup dialog state (`PresetSetupDialog` / `MacAppSetupDialog`).
 #[derive(Debug, Clone)]
 pub struct PresetSetupState {
@@ -298,7 +318,11 @@ pub struct PresetSetupState {
     pub existing: Option<McpServer>,
     pub dialog: DialogState,
     pub name: TextEdit,
+    pub hosting: PresetHostingMode,
+    /// Hosted / Cloud server address.
     pub url: TextEdit,
+    /// Self-hosted server address (used when `hosting == PresetHostingMode::SelfHosted`).
+    pub self_hosted_url: TextEdit,
     pub api_key: TextEdit,
     pub has_key: bool,
     pub authorized: bool,
@@ -329,16 +353,29 @@ impl PresetSetupState {
         existing: Option<McpServer>,
         mac_app: Option<McpMacAppStatusView>,
     ) -> Self {
-        let initial_url = if state.invalid_record {
+        let initial_self_hosted = state.preset.self_hosted.is_some()
+            && !state.invalid_record
+            && aiden_mcp::catalog::is_self_hosted_connector_url(
+                &state.preset,
+                existing.as_ref().and_then(|s| s.url.as_deref()),
+            );
+        let initial_cloud_url = if state.invalid_record || initial_self_hosted {
             state.preset.url.clone().unwrap_or_default()
         } else {
             existing.as_ref().and_then(|s| s.url.clone()).or_else(|| state.preset.url.clone()).unwrap_or_default()
+        };
+        let initial_self_hosted_url = if initial_self_hosted {
+            existing.as_ref().and_then(|s| s.url.clone()).unwrap_or_default()
+        } else {
+            String::new()
         };
         let name = existing.as_ref().map_or_else(|| state.preset.name.clone(), |s| s.name.clone());
         let enabled = existing.as_ref().is_none_or(|s| s.enabled);
         Self {
             name: TextEdit::new(name),
-            url: TextEdit::new(initial_url),
+            hosting: if initial_self_hosted { PresetHostingMode::SelfHosted } else { PresetHostingMode::Cloud },
+            url: TextEdit::new(initial_cloud_url),
+            self_hosted_url: TextEdit::new(initial_self_hosted_url),
             api_key: TextEdit::default().secure(),
             has_key: state.ready,
             authorized: state.ready,
@@ -366,9 +403,36 @@ impl PresetSetupState {
         }
     }
 
+    pub fn is_self_hosted_mode(&self) -> bool {
+        self.state.preset.self_hosted.is_some() && self.hosting == PresetHostingMode::SelfHosted
+    }
+
+    pub fn effective_url(&self) -> String {
+        if self.is_self_hosted_mode() {
+            let default_path = self.state.preset.self_hosted.as_ref().and_then(|sh| sh.default_path.as_deref());
+            aiden_mcp::catalog::normalize_connector_url(&self.self_hosted_url.text, default_path)
+        } else {
+            let trimmed = self.url.text.trim();
+            if trimmed.is_empty() { self.state.preset.url.clone().unwrap_or_default() } else { trimmed.to_owned() }
+        }
+    }
+
+    /// Stored API keys are bound in main to the exact saved URL; changing the endpoint requires
+    /// entering a key for the new address (`hasKeyForDraft`).
+    pub fn has_key_for_draft(&self) -> bool {
+        if !self.has_key {
+            return false;
+        }
+        match &self.existing {
+            None => true,
+            Some(saved) => saved.url.as_deref() == Some(self.effective_url().as_str()),
+        }
+    }
+
     pub fn build(&self) -> McpServer {
         let exposure = self.existing.as_ref().map_or_default(|s| s.exposure);
         let hidden_tools = self.existing.as_ref().map_or_default(|s| s.hidden_tools.clone());
+        let allowed_workspace_ids = self.existing.as_ref().map_or_default(|s| s.allowed_workspace_ids.clone());
         if self.state.preset.transport() == "stdio" {
             let cmd = self
                 .mac_app
@@ -385,13 +449,12 @@ impl PresetSetupState {
                 enabled: self.enabled,
                 exposure,
                 hidden_tools,
+                allowed_workspace_ids,
                 ..McpServer::default()
             };
         }
-        let url = {
-            let trimmed = self.url.text.trim();
-            if trimmed.is_empty() { self.state.preset.url.clone() } else { Some(trimmed.to_owned()) }
-        };
+        let effective = self.effective_url();
+        let url = (!effective.is_empty()).then_some(effective);
         McpServer {
             id: self.state.server_id.clone(),
             name: self.name.text.trim().to_owned(),
@@ -402,6 +465,7 @@ impl PresetSetupState {
             enabled: self.enabled,
             exposure,
             hidden_tools,
+            allowed_workspace_ids,
             ..McpServer::default()
         }
     }
@@ -433,6 +497,16 @@ pub struct McpSettingsUi {
     pub overflow_open: bool,
     pub resetting: bool,
     pub toggling: BTreeSet<String>,
+    /// Connectors whose model-access or tool save is in flight (survives leaving their page).
+    pub saving_access: BTreeSet<String>,
+    /// The saved connector whose detail page is open, or `None` for the overview.
+    pub detail_id: Option<String>,
+    /// Whether the `Advanced` disclosure on the open connector detail page is expanded.
+    pub detail_advanced_open: bool,
+    /// Whether the overview directory shows every connector beyond `DIRECTORY_SHOWN_FIRST`.
+    pub show_all_directory: bool,
+    /// Tool groups expanded beyond `TOOLS_SHOWN_FIRST` (`"{server_id}:{group_key}"`).
+    pub expanded_tool_groups: BTreeSet<String>,
     pub expanded_tools: BTreeSet<String>,
     pub loaded_tools: BTreeMap<String, Vec<McpToolSummary>>,
     pub loaded_revisions: BTreeMap<String, String>,
@@ -485,15 +559,38 @@ impl McpSettingsUi {
         }
     }
 
-    /// Marks the page unmounted so returning to Connectors refreshes `mcp:liveStatus`.
+    /// Opens a saved connector's detail page.
+    pub fn open_detail(&mut self, server_id: &str) {
+        if self.detail_id.as_deref() != Some(server_id) {
+            self.detail_id = Some(server_id.to_owned());
+            self.detail_advanced_open = false;
+            self.expanded_tool_groups.clear();
+        }
+    }
+
+    /// Returns from a connector's detail page to the overview.
+    pub fn close_detail(&mut self) {
+        self.detail_id = None;
+        self.detail_advanced_open = false;
+        self.expanded_tool_groups.clear();
+    }
+
+    /// Marks the page unmounted so returning to Connectors refreshes `mcp:liveStatus` and resets to
+    /// the overview.
     pub fn unmount(&mut self) {
         self.mounted = false;
         self.live_override.clear();
+        self.close_detail();
     }
 
     /// Completes an async toggle initiated for `server_id`.
     pub fn finish_toggle(&mut self, server_id: &str) {
         self.toggling.remove(server_id);
+    }
+
+    /// Completes an async model-access or tool save initiated for `server_id`.
+    pub fn finish_save_access(&mut self, server_id: &str) {
+        self.saving_access.remove(server_id);
     }
 
     /// Completes an async Composio watch inspection.

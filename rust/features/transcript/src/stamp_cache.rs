@@ -42,7 +42,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::ops::Bound;
 use std::rc::Rc;
@@ -234,8 +234,9 @@ fn hash_shared_ui(ui: &TranscriptUi, h: &mut DefaultHasher) {
 /// `TimelineRowCtx`: what every settled row's stamp shares, computed once per view build.
 pub(crate) struct TimelineRowCtx {
     shared: u64,
-    /// `forkSummaryRows`, when the chat offers a fork with a summary.
-    summary_rows: Option<HashSet<String>>,
+    /// `Some(first_user_index)` when the chat offers fork-with-summary (O(1) equivalent of
+    /// `forkSummaryRows`, without allocating a per-message `HashSet<String>` every pass).
+    summary_first_user: Option<Option<usize>>,
     /// The host fingerprints its fork-summary cards (it is in `shared`).
     fork_summary_fingerprinted: bool,
     /// The math engine's state could not be read (it is borrowed): rows build.
@@ -269,16 +270,16 @@ impl TimelineRowCtx {
         hash_shared_ui(ui, &mut h);
         Self {
             shared: h.finish(),
-            summary_rows: snap
+            summary_first_user: snap
                 .can_fork_with_summary
-                .then(|| aiden_transcript_core::chat_copy_view::fork_summary_rows(&snap.messages)),
+                .then(|| snap.messages.iter().position(|m| m.role == ChatRole::User)),
             fork_summary_fingerprinted: fork_summary_fp.is_some(),
             math_unknown: matches!(math, Some(None)),
         }
     }
 
-    pub(crate) fn summary_rows(&self) -> Option<&HashSet<String>> {
-        self.summary_rows.as_ref()
+    pub(crate) fn summary_first_user(&self) -> Option<Option<usize>> {
+        self.summary_first_user
     }
 }
 
@@ -314,7 +315,7 @@ pub(crate) fn settled_row_stamp(
         return None;
     }
     (snap.retain_latest_work_details && index >= plan.latest_exchange_start).hash(&mut h);
-    let offer = crate::list::fork_offer(snap, message, ctx.summary_rows());
+    let offer = crate::list::fork_offer(snap, index, message, ctx.summary_first_user());
     offer.as_ref().map(|o| (&o.message_id, o.position, &o.busy_reason, o.can_summarize)).hash(&mut h);
     hash_prefixed(&ui.reasoning, &prefix, &mut h, hash_debug);
     hash_prefixed(&ui.activity_choice, &prefix, &mut h, |c, h| c.hash(h));
@@ -383,15 +384,19 @@ struct PlanEntry {
     version: u64,
 }
 
+/// Recent chats' row plans kept for warm A <-> B switching.
+const KEPT_PLANS: usize = 4;
+
 thread_local! {
-    static PLAN_CACHE: RefCell<Option<PlanEntry>> = const { RefCell::new(None) };
+    static PLAN_CACHE: RefCell<VecDeque<PlanEntry>> = const { RefCell::new(VecDeque::new()) };
+    static PLAN_HOOK_REGISTERED: Cell<bool> = const { Cell::new(false) };
     /// The last `virtual_rows_version` handed out; a new one never repeats an old one.
     static PLAN_EPOCH: Cell<u64> = const { Cell::new(0) };
 }
 
 /// The rest hook: an idle window keeps no plan (the next frame plans again).
 fn rest_plan_cache() {
-    PLAN_CACHE.with_borrow_mut(|c| *c = None);
+    PLAN_CACHE.with_borrow_mut(VecDeque::clear);
 }
 
 /// Whether `new`'s keys start with all of `old`'s, in order (rows only appended).
@@ -413,25 +418,28 @@ pub(crate) fn plan_rows_cached(
     ui: &TranscriptUi,
 ) -> (Rc<RowPlan>, u64) {
     let visible = crate::list::live_visible_with_timeline(snap, timeline);
-    let hit = PLAN_CACHE
-        .with_borrow(|c| c.as_ref().filter(|e| e.inputs.holds(snap, visible, ui)).map(|e| (e.plan.clone(), e.version)));
+    let hit = PLAN_CACHE.with_borrow_mut(|c| {
+        let pos = c.iter().position(|e| e.inputs.holds(snap, visible, ui))?;
+        let entry = c.remove(pos)?;
+        let out = (entry.plan.clone(), entry.version);
+        c.push_front(entry);
+        Some(out)
+    });
     if let Some(hit) = hit {
         return hit;
     }
     let plan = Rc::new(crate::list::plan_rows_with_timeline(snap, timeline, ui));
     let version = PLAN_CACHE.with_borrow_mut(|c| {
-        let kept = c
-            .as_ref()
-            .filter(|e| e.inputs.chat_id == snap.chat_id && extends(&e.plan.rows, &plan.rows))
-            .map(|e| e.version);
+        let prev = c.iter().position(|e| e.inputs.chat_id == snap.chat_id).and_then(|pos| c.remove(pos));
+        let kept = prev.as_ref().filter(|e| extends(&e.plan.rows, &plan.rows)).map(|e| e.version);
         let version = kept.unwrap_or_else(|| {
             let next = PLAN_EPOCH.get().wrapping_add(1);
             PLAN_EPOCH.set(next);
             next
         });
-        let first = c.is_none();
-        *c = Some(PlanEntry { inputs: PlanInputs::of(snap, visible, ui), plan: plan.clone(), version });
-        if first {
+        c.push_front(PlanEntry { inputs: PlanInputs::of(snap, visible, ui), plan: plan.clone(), version });
+        c.truncate(KEPT_PLANS);
+        if !PLAN_HOOK_REGISTERED.replace(true) {
             rune::register_thread_rest_hook(rest_plan_cache);
         }
         version
@@ -566,6 +574,138 @@ pub(crate) fn hash_find_ui_state(ui: &TranscriptUi, hasher: &mut DefaultHasher) 
     ui.fork_summary_open.hash(hasher);
     ui.fork_summary_busy.hash(hasher);
     ui.code_previews.hash(hasher);
+}
+
+/// Sentinel fingerprint when the find query is blank (matches are always empty).
+const EMPTY_FIND_FINGERPRINT: u64 = 0x454d_5054_595f_4650;
+
+/// Cheap content fingerprint of everything that affects Find-in-chat matches, so [`crate::list::sync_with_tx`]
+/// rescans only when the transcript or query actually changed (mirroring React's `MutationObserver`).
+pub(crate) fn find_fingerprint<H: TranscriptHost + 'static>(
+    host: &H,
+    snap: &TranscriptSnapshot,
+    live_tl: Option<&GenerationTimeline>,
+    plan: &RowPlan,
+) -> (u64, bool) {
+    let ui = host.transcript_ui();
+    if ui.find.query.text.trim().is_empty() {
+        return (EMPTY_FIND_FINGERPRINT, false);
+    }
+    let mut h = DefaultHasher::new();
+    ui.find.query.text.hash(&mut h);
+    if let Some(rev) = host.transcript_find_revision() {
+        1u8.hash(&mut h);
+        rev.hash(&mut h);
+        snap.chat_id.hash(&mut h);
+        if let Some(fp) = host.fork_summary_fingerprint() {
+            1u8.hash(&mut h);
+            fp.hash(&mut h);
+        } else {
+            0u8.hash(&mut h);
+        }
+        hash_find_ui_state(ui, &mut h);
+        if plan.rows.is_empty() {
+            if let Some(empty_fp) = host.empty_state_fingerprint() {
+                2u8.hash(&mut h);
+                empty_fp.hash(&mut h);
+            } else if let Some(empty) = host.empty_state_slot() {
+                1u8.hash(&mut h);
+                hash_el_text(empty, &mut h);
+            }
+        }
+        return (h.finish(), false);
+    }
+    2u8.hash(&mut h);
+    snap.chat_id.hash(&mut h);
+    std::mem::discriminant(&snap.work_details).hash(&mut h);
+    snap.retain_latest_work_details.hash(&mut h);
+    snap.can_fork.hash(&mut h);
+    snap.can_fork_with_summary.hash(&mut h);
+    snap.fork_busy_reason.hash(&mut h);
+    snap.lead_chat_label.hash(&mut h);
+    snap.stream_complete.hash(&mut h);
+    snap.persisted_handoff_message_id.hash(&mut h);
+    snap.streaming_text.hash(&mut h);
+    snap.streaming_reasoning.hash(&mut h);
+    hash_attachments(host, &snap.streaming_artifacts, &mut h);
+    snap.error.hash(&mut h);
+    if let Some(int) = &snap.interrupted {
+        1u8.hash(&mut h);
+        int.busy.hash(&mut h);
+        int.approval_summaries.hash(&mut h);
+    } else {
+        0u8.hash(&mut h);
+    }
+    if let Some(act) = &snap.agent_activity {
+        1u8.hash(&mut h);
+        std::mem::discriminant(&act.phase).hash(&mut h);
+        act.label.hash(&mut h);
+        act.can_retry_now.hash(&mut h);
+    } else {
+        0u8.hash(&mut h);
+    }
+    if let Some(fa) = &snap.failure_actions {
+        1u8.hash(&mut h);
+        fa.message_id.hash(&mut h);
+        fa.busy.hash(&mut h);
+        fa.switch_model.hash(&mut h);
+    } else {
+        0u8.hash(&mut h);
+    }
+    let fork_summary_fp = host.fork_summary_fingerprint();
+    if let Some(fp) = fork_summary_fp {
+        1u8.hash(&mut h);
+        fp.hash(&mut h);
+    } else {
+        0u8.hash(&mut h);
+    }
+    snap.messages.len().hash(&mut h);
+    for m in &snap.messages {
+        m.id.hash(&mut h);
+        role_tag(&m.role).hash(&mut h);
+        m.content.hash(&mut h);
+        m.reasoning.hash(&mut h);
+        m.model.hash(&mut h);
+        hash_json(m.turn_stats.as_ref(), &mut h);
+        hash_json(m.provider_failure.as_ref(), &mut h);
+        hash_json(m.skill.as_ref(), &mut h);
+        m.hook_blocked.as_ref().map(|b| b.reason.as_str()).hash(&mut h);
+        hash_attachments(host, m.attachments.as_deref().unwrap_or_default(), &mut h);
+        for key in ["visualSnapshots", "uiVisuals", "htmlArtifacts"] {
+            hash_json(m.extra.get(key), &mut h);
+        }
+        if let Some(tl) = &m.timeline {
+            1u8.hash(&mut h);
+            hash_timeline(tl, &mut h);
+        } else {
+            0u8.hash(&mut h);
+        }
+        m.extra.get("inputSource").and_then(|v| v.as_str()).hash(&mut h);
+        m.extra.get("fromLeadChat").and_then(|v| v.as_bool()).hash(&mut h);
+        if fork_summary_fp.is_none()
+            && let Some(card) = host.fork_summary_slot(&m.id)
+        {
+            1u8.hash(&mut h);
+            hash_el_text(card, &mut h);
+        }
+    }
+    if let Some(tl) = live_tl {
+        1u8.hash(&mut h);
+        hash_timeline(tl, &mut h);
+    } else {
+        0u8.hash(&mut h);
+    }
+    hash_find_ui_state(ui, &mut h);
+    if plan.rows.is_empty() {
+        if let Some(empty_fp) = host.empty_state_fingerprint() {
+            2u8.hash(&mut h);
+            empty_fp.hash(&mut h);
+        } else if let Some(empty) = host.empty_state_slot() {
+            1u8.hash(&mut h);
+            hash_el_text(empty, &mut h);
+        }
+    }
+    (h.finish(), true)
 }
 
 #[cfg(test)]

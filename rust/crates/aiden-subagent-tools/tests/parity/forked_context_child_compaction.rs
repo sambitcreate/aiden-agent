@@ -238,3 +238,60 @@ async fn a_vcc_childs_compaction_sends_no_summary_request() {
         "{checkpoints:?}"
     );
 }
+
+/// rust-only: a subagent child stages media recovery after an image-count rejection
+/// (main c4eed4f557, #1147)
+#[tokio::test]
+async fn a_child_retries_an_image_count_refusal_with_fewer_images() {
+    use aiden_pi_ai::{ImageContent, MessageContent, UserMessage};
+    let mut refusal = faux_assistant_message(Vec::new(), StopReason::Error, 0.0);
+    refusal.error_message = Some("Request may contain at most 2 images.".to_owned());
+    let model = Model { id: "child-vision".to_owned(), provider: "aiden-child-media".to_owned(), ..faux_model() };
+    let core = Core {
+        model: model.clone(),
+        requests: Arc::default(),
+        responses: Arc::new(Mutex::new(VecDeque::from([refusal, text("Recovered child answer.")]))),
+    };
+    let mockups = (0..4).map(|index| {
+        Content::Image(ImageContent { data: format!("child-img-{index}"), mime_type: "image/png".to_owned() })
+    });
+    let child = SubagentChildHarness::create(SubagentChildHarnessSpec {
+        session_id: "subagent:child-media:child".to_owned(),
+        run_id: "child-media-child".to_owned(),
+        parent_run_id: "child-media-generation".to_owned(),
+        model,
+        thinking_level: "off".to_owned(),
+        system_prompt: "Complete one bounded child task.".to_owned(),
+        tools: Vec::new(),
+        initial_messages: vec![aiden_agent_core::AgentMessage::User(UserMessage {
+            content: MessageContent::Blocks([faux_text("Four mockups")].into_iter().chain(mockups).collect()),
+            timestamp: 1.0,
+        })],
+        before_tool_call: None,
+        prepare_next_turn: None,
+        stream: Arc::new(core.clone()),
+        runtime: Arc::new(core.clone()),
+        compaction_overrides: None,
+        compaction_engine: CompactionEngine::Llm,
+        summary_accounting: None,
+        summary_refusal: None,
+        append_messages: None,
+        on_journal_error: None,
+        provider_retry: ProviderRetry { enabled: false, max_retries: 0, base_delay_ms: 0.0 },
+        clock: aiden_agent_testkit::clock(),
+        ids: aiden_agent_testkit::ids(),
+        keeps_prefix: false,
+        cached_fork_prefix: None,
+    })
+    .expect("child harness");
+    let outcome = child.run("Continue with the review.".to_owned()).await.expect("child run");
+    assert_eq!(outcome.kind, OutcomeKind::Completed);
+    let images: Vec<usize> = core
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|request| request.messages.iter().map(|message| message.matches("child-img-").count()).sum())
+        .collect();
+    assert_eq!(images, [4, 2]);
+}

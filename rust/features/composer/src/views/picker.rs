@@ -457,6 +457,9 @@ fn option_row<H: ComposerHost + 'static>(
     content: El,
     p: &Pal,
 ) -> El {
+    // Workspace rows use `min-h-11` (44 pt), action rows use `ROW_CLASS` (`min-h-9`, 36 pt),
+    // and both use `py-1.5` (6 pt) (`workspace-picker.tsx:252,340`).
+    let min_h = if matches!(choice, Choice::Workspace(_)) { 44.0 } else { 36.0 };
     let mut r = row()
         .key(key)
         .role("option")
@@ -464,9 +467,9 @@ fn option_row<H: ComposerHost + 'static>(
         .focus_selected(highlighted)
         .items_center()
         .gap(10.0)
-        .min_h(36.0)
+        .min_h(min_h)
         .px(10.0)
-        .py(4.0)
+        .py(6.0)
         .radius(aiden_theme::generated::RADII.menu)
         .fill(if highlighted { p.list_selection } else { aiden_ui::pal::CLEAR })
         .hover_fill(p.control)

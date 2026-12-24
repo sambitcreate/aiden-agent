@@ -324,6 +324,16 @@ internal suspend fun aidenRequestAgentsWorkflowsV1(
     client, stillCurrent
 )
 
+/**
+ * Revision 75: `app-proposals:read`, asked for alone when the host offers it so paired phones can
+ * show host-owned App Proposal cards instead of their plain-text fallback.
+ */
+internal suspend fun aidenRequestAppProposals(
+    client: AidenRemoteClient, server: AidenServer, installation: AidenInstallation,
+    stillCurrent: () -> Boolean = { true }
+): AidenSoloCapabilityNegotiation? =
+    aidenRequestSoloCapability(AidenRemoteCapability.APP_PROPOSALS_READ, client, server, installation, stillCurrent)
+
 internal fun aidenShouldRequestBotAccessRequests(server: AidenServer, installation: AidenInstallation): Boolean =
     aidenShouldRequestSoloCapability(AidenRemoteCapability.BOT_ACCESS_REQUESTS, server, installation)
 
@@ -1032,6 +1042,7 @@ class AidenRemoteCoordinator(
                 negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsUsageV1)
                 negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsWatchdogV1)
                 negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAgentsWorkflowsV1)
+                negotiatedServer = negotiateSoloCapability(generation, installation, newClient, negotiatedServer, ::aidenRequestAppProposals)
                 if (!isCurrent(generation, installation.id, newClient)) return@launch
                 installationStore.updateServerCapabilities(
                     instanceId = installation.instanceId,

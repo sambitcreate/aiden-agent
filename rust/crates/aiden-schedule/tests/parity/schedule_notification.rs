@@ -4,7 +4,7 @@ use std::sync::atomic::AtomicI64;
 use std::sync::{Arc, Mutex};
 
 use aiden_schedule::bot_delivery::{
-    BotDeliveryDeps, BotDeliveryFunnel, BotDeliveryInput, BotDeliveryOutcome, bot_chat_path, telegram_routine_delivery,
+    BotDeliveryDeps, BotDeliveryFunnel, BotDeliveryInput, BotDeliveryOutcome, bot_chat_path,
 };
 use aiden_schedule::bot_routine::{BotRoutineHost, BotRoutineReply, BotRoutineSendInput, BotRoutineSubmission};
 use aiden_schedule::{
@@ -51,11 +51,11 @@ fn sample_task(notify: bool) -> ScheduledTask {
         failure_paused_at: None,
         created_at: 1,
         updated_at: 1,
+        ..ScheduledTask::default()
     }
 }
 
 type ClickList = Arc<Mutex<Vec<Box<dyn Fn() + Send + Sync>>>>;
-type TelegramDelivery = (String, String, String, String);
 
 type CallLog = Arc<Mutex<Vec<&'static str>>>;
 
@@ -586,7 +586,6 @@ struct BotExecutionHarness {
     clicks: ClickList,
     navigations: Arc<Mutex<Vec<String>>>,
     broadcasts: Arc<Mutex<Vec<(String, Value)>>>,
-    telegram_deliveries: Arc<Mutex<Vec<TelegramDelivery>>>,
     peer_ownership_checks: Arc<Mutex<Vec<(String, String)>>>,
     profile: Arc<Mutex<Option<std::path::PathBuf>>>,
 }
@@ -634,7 +633,6 @@ impl ScheduledNotificationDependencies for NotificationDeps {
 struct FunnelDeps {
     clicks: ClickList,
     navigations: Arc<Mutex<Vec<String>>>,
-    telegram_deliveries: Arc<Mutex<Vec<TelegramDelivery>>>,
     peer_ownership_checks: Arc<Mutex<Vec<(String, String)>>>,
     profile: Arc<Mutex<Option<std::path::PathBuf>>>,
     peer_owns_final: bool,
@@ -666,10 +664,6 @@ impl BotDeliveryDeps for FunnelDeps {
         let deps =
             Arc::new(NotificationDeps { clicks: Arc::clone(&self.clicks), navigations: Arc::clone(&self.navigations) });
         let _ = show_scheduled_notification_with_navigation(task, &input.body, Some(input.bot_id.as_str()), deps);
-        Ok(())
-    }
-    async fn telegram(&self, input: &BotDeliveryInput) -> Result<(), String> {
-        self.telegram_deliveries.lock().unwrap().push(telegram_routine_delivery(input));
         Ok(())
     }
     fn now_ms(&self) -> i64 {
@@ -742,13 +736,11 @@ fn execution_harness(peer_owns_final: bool) -> BotExecutionHarness {
     let navigations = Arc::new(Mutex::new(Vec::new()));
     let broadcasts = Arc::new(Mutex::new(Vec::new()));
     let warnings = Arc::new(Mutex::new(Vec::new()));
-    let telegram_deliveries = Arc::new(Mutex::new(Vec::new()));
     let peer_ownership_checks = Arc::new(Mutex::new(Vec::new()));
     let profile = Arc::new(Mutex::new(None));
     let funnel_deps = Arc::new(FunnelDeps {
         clicks: Arc::clone(&clicks),
         navigations: Arc::clone(&navigations),
-        telegram_deliveries: Arc::clone(&telegram_deliveries),
         peer_ownership_checks: Arc::clone(&peer_ownership_checks),
         profile: Arc::clone(&profile),
         peer_owns_final,
@@ -772,16 +764,7 @@ fn execution_harness(peer_owns_final: bool) -> BotExecutionHarness {
         }),
     );
     execution.set_bot_routine_host(host);
-    BotExecutionHarness {
-        execution,
-        records,
-        clicks,
-        navigations,
-        broadcasts,
-        telegram_deliveries,
-        peer_ownership_checks,
-        profile,
-    }
+    BotExecutionHarness { execution, records, clicks, navigations, broadcasts, peer_ownership_checks, profile }
 }
 
 fn bot_task() -> ScheduledTask {
@@ -809,13 +792,10 @@ async fn clicking_a_bot_routines_notification_opens_that_bots_chat() {
     let run = h.execution.run(bot_task(), ScheduledExecutionOptions::default()).await.unwrap();
     assert_eq!(run.result, ScheduledRunResult::Success, "{:?}", run.error);
     assert_eq!(h.clicks.lock().unwrap().len(), 1, "the notification opens something when clicked");
-    let telegram = h.telegram_deliveries.lock().unwrap().clone();
-    let telegram = telegram.first().expect("one Telegram delivery");
-    assert_eq!(telegram.0, "bot:planner");
-    assert_eq!(telegram.2, "Daily brief");
-    assert!(telegram.1.starts_with("routine:task-1:manual-"), "Telegram dedupes by the routine fire: {}", telegram.1);
-    assert_eq!(telegram.3, "Your week looks calm.");
-    assert_eq!(*h.peer_ownership_checks.lock().unwrap(), vec![("bot:planner".to_owned(), telegram.1.clone())]);
+    let checks = h.peer_ownership_checks.lock().unwrap().clone();
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0].0, "bot:planner");
+    assert!(checks[0].1.starts_with("routine:task-1:manual-"), "{}", checks[0].1);
     let click = h.clicks.lock().unwrap().remove(0);
     click();
     for _ in 0..8 {
@@ -851,7 +831,6 @@ async fn a_peer_owned_routine_final_preserves_run_completion_without_notificatio
     assert_eq!(checks.len(), 1);
     assert_eq!(checks[0].0, "bot:planner");
     assert!(checks[0].1.starts_with("routine:task-1:manual-"), "{}", checks[0].1);
-    assert!(h.telegram_deliveries.lock().unwrap().is_empty());
     assert!(h.clicks.lock().unwrap().is_empty());
     assert!(h.profile.lock().unwrap().is_none(), "the reserved peer final suppresses delivery before reading its log");
     h.cleanup();

@@ -1,4 +1,4 @@
-//! pi-ai 1.6.0 `utils/overflow.js` and `utils/retry.js`: which provider errors are a context
+//! pi-ai 1.8.0 `utils/overflow.js` and `utils/retry.js`: which provider errors are a context
 //! overflow and which are worth retrying.
 
 use std::sync::LazyLock;
@@ -15,7 +15,8 @@ static OVERFLOW_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     compile(&[
         r"prompt (?:is )?too long",
         r"prompt exceeds max length",
-        r"request_too_large",
+        r"(?<![a-z0-9_])request_too_large(?![a-z0-9_])",
+        r"decoded body exceeds \d+ bytes",
         r"input is too long for requested model",
         r"exceeds the context window",
         r"exceeds (?:the )?(?:model'?s )?maximum context length(?: of [\d,]+ tokens?|\s*\([\d,]+\))",
@@ -73,19 +74,25 @@ static RETRYABLE: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         "servers are currently busy",
         "currently experiencing high demand",
         "model is at capacity",
+        "admission ceiling",
         "rate.?limit",
         "too many requests",
-        "(?<![a-z0-9])(?:429|500|502|503|504|520|524)(?![a-z0-9])",
+        "^throttling error:",
+        "rate increased too quickly",
+        "(?<![a-z0-9])(?:429|500|502|503|504|520|524|525)(?![a-z0-9])",
         "service.?(?:is.?)?(?:temporarily.?)?unavailable",
+        "provider.?(?:is.?)?temporarily.?unavailable",
         "server.?error",
         "internal.?error",
         "provider.?returned.?(?:an.?)?error",
+        "\"type\"\\s*:\\s*\"api_error\"",
         "exceeded request buffer limit while retrying upstream",
         "unable to forward upstream",
         "upstream.?request.?failed",
         "upstream_stream_read_error",
         "stream was interrupted",
         "http/?2 stream failed",
+        "upstream.?sse.?stream.?failed",
         "network.?error",
         "connection.?error",
         "connection.?refused",
@@ -113,13 +120,22 @@ static RETRYABLE: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         "stream ended before message_stop",
         "stream ended before a terminal response event",
         "http2 request did not get a response",
+        "provider finish_reason: error",
+        "provider stopped with: error",
+        "provider stopped with: malformed_response",
+        "returned an empty response",
+        "stopped before completing the response",
         "stream disconnected before completion",
         "cut short after the reply had begun",
+        "ended the response before it was complete",
+        "connection to the provider was reset",
+        "reported a failure while generating the response",
         "pending stream has been canceled",
         "retry delay",
         "you can retry your request",
         "try your request again",
         "please retry your request",
+        "repeat the request later",
         "ResourceExhausted",
         "subscription_sharing_usage_unavailable",
         "subscription_sharing_user_unavailable",
@@ -179,4 +195,40 @@ pub fn is_retryable_assistant_error(message: &AssistantMessage) -> bool {
     }
     let Some(error) = message.error_message.as_deref().filter(|e| !e.is_empty()) else { return false };
     !any(&NON_RETRYABLE_LIMIT, error) && any(&RETRYABLE, error)
+}
+
+#[cfg(test)]
+mod tests {
+    use aiden_pi_ai::Model;
+
+    use super::*;
+
+    fn failed(text: &str) -> AssistantMessage {
+        AssistantMessage {
+            stop_reason: StopReason::Error,
+            error_message: Some(text.to_owned()),
+            ..AssistantMessage::pending(&Model::default(), 1.0)
+        }
+    }
+
+    /// The provider errors Pi 1.7 and 1.8 learned to classify.
+    #[test]
+    fn pi_1_8_error_texts_are_classified() {
+        for text in [r#"413 {"error":{"type":"request_too_large"}}"#, "Decoded body exceeds 33554432 bytes"] {
+            assert!(is_context_overflow(&failed(text), None), "{text}");
+        }
+        // Only the whole word is an overflow.
+        assert!(!is_context_overflow(&failed("image_request_too_large_for_plan"), None));
+        for text in [
+            "Throttling error: Too many tokens",
+            "525 SSL handshake failed",
+            r#"{"type":"error","error":{"type": "api_error","message":"Something broke"}}"#,
+            "OpenRouter returned an empty response (native_finish_reason: MALFORMED_RESPONSE)",
+            "Provider finish_reason: error (native_finish_reason: X)",
+            "Google stream ended the response before it was complete",
+        ] {
+            assert!(is_retryable_assistant_error(&failed(text)), "{text}");
+        }
+        assert!(!is_retryable_assistant_error(&failed("400 invalid tool schema")));
+    }
 }

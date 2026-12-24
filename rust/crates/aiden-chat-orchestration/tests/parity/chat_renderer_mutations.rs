@@ -17,6 +17,8 @@ use aiden_core::RandomIds;
 use aiden_json::{Object, Value, json};
 use base64::Engine as _;
 
+mod take_back;
+
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL2aQAAAABJRU5ErkJggg==";
 
 /// ts: renderer sends, model changes, renames, opens, read markers and deletes read zero stored image files
@@ -81,6 +83,39 @@ fn sends_model_changes_renames_opens_read_markers_and_deletes_read_zero_stored_i
         assert_eq!(image.get("url").and_then(Value::as_str), Some(expected.as_str()));
         assert_eq!((image.get("width"), image.get("height")), (Some(&json!(1)), Some(&json!(1))));
     }
+}
+
+/// rust-only: #1161: chats:takeBackUserMessage rolls back a trailing user message and ignores non-trailing ones
+#[test]
+fn a_trailing_prompt_is_taken_back_once_and_only_by_the_live_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(ChatStore::new(dir.path(), ChatStoreOptions::default()));
+    store.create(NewChat { id: Some("regular-chat".to_owned()), ..NewChat::default() }).unwrap();
+    let mutations = RendererChatMutations::new(RendererChatMutationDeps {
+        store: store.clone(),
+        admission: ChatTurnAdmission::new(ChatTurnAdmissionOptions::default()),
+        ids: Arc::new(RandomIds),
+        unresolved_gui_artifact_message: Arc::new(|_| None),
+        artifact_recovery_message: Arc::new(|message, _| message.to_owned()),
+        chat_generating: Arc::new(|_| false),
+        workspace_exists: Arc::new(|_| true),
+    });
+    let owner = RendererDocumentOwner::new("renderer:document-1");
+    let message = json!({ "role": "user", "content": "Taken back" });
+    let meta = json!({ "providerId": "openrouter", "model": "model-a", "turnId": "turn-takeback-1" });
+    let pending = mutations.begin_append(&owner, Some(&json!("regular-chat")), Some(&message), Some(&meta));
+    let sent = pending.unwrap().commit_leased().unwrap();
+    drop(sent.lease.release());
+
+    let gone = RendererDocumentOwner::new("renderer:document-0");
+    gone.invalidate();
+    let refused = mutations.take_back_user_message(&gone, "regular-chat", &sent.message_id).unwrap_err();
+    assert_eq!(refused.0, "Chat messages require the active application document.");
+
+    let taken = mutations.take_back_user_message(&owner, "regular-chat", &sent.message_id).unwrap().unwrap();
+    assert_eq!(taken.get("messages").and_then(Value::as_array).map(Vec::len), Some(0));
+    // The message is already gone.
+    assert_eq!(mutations.take_back_user_message(&owner, "regular-chat", &sent.message_id).unwrap(), None);
 }
 
 fn first_image(chat: &Object) -> Object {

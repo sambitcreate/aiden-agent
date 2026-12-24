@@ -595,6 +595,7 @@ impl SpeechModelManager {
             return Err(format!("Download failed with HTTP {status}. Please try again."));
         }
 
+        #[allow(clippy::disallowed_methods, reason = "streams a download to disk")]
         let mut reader = resp.into_body().into_reader();
         let (chunk_tx, chunk_rx) = std::sync::mpsc::sync_channel::<io::Result<Vec<u8>>>(4);
         std::thread::spawn(move || {

@@ -82,17 +82,6 @@ fn pcm_delivered_as_buffer_is_normalized_to_int16() {
     assert!(!is_local_speech_parent_message(&transcribe(&[]), Some(&mut odd)));
 }
 
-/// ts: ogg-opus audio needs non-empty bytes
-#[test]
-fn ogg_opus_audio_needs_non_empty_bytes() {
-    let mut ok_opus = ProtocolAudioPayload::OggOpus(vec![0; 8]);
-    assert!(is_local_speech_parent_message(&transcribe(&[]), Some(&mut ok_opus)));
-    let mut empty = ProtocolAudioPayload::OggOpus(vec![]);
-    assert!(!is_local_speech_parent_message(&transcribe(&[]), Some(&mut empty)));
-    let mut invalid = ProtocolAudioPayload::Invalid;
-    assert!(!is_local_speech_parent_message(&transcribe(&[]), Some(&mut invalid)));
-}
-
 /// ts: language must be a short lowercase code or null
 #[test]
 fn language_must_be_short_lowercase_code_or_null() {

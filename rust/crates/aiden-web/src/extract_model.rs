@@ -5,11 +5,11 @@
 //! Cloudflare account at a fixed origin (`api.cloudflare.com`); keys rotate through the
 //! main-owned key pool and never reach the request log, an error or the tool result.
 
-use std::io::Read as _;
 use std::sync::Arc;
 use std::time::Duration;
 
 use aiden_json::{Object, Value};
+use aiden_net_trust::{BoundedBodyError, read_bounded_body};
 
 use crate::search::key_pool::{CooldownReason, KeyPool, KeyPoolError, KeyPoolTracker, run_with_key_pool};
 
@@ -165,7 +165,7 @@ pub fn https_extract_fetch() -> ExtractFetch {
             .timeout_global(Some(WEB_EXTRACT_TIMEOUT))
             .build();
         let agent = ureq::Agent::new_with_config(config);
-        let response = agent
+        let mut response = agent
             .post(&request.url)
             .header("Authorization", &request.authorization)
             .header("Content-Type", "application/json")
@@ -175,13 +175,11 @@ pub fn https_extract_fetch() -> ExtractFetch {
                 _ => ExtractTransportError::Network,
             })?;
         let status = response.status().as_u16();
-        let mut body = Vec::new();
-        response
-            .into_body()
-            .as_reader()
-            .take(CLAIRIC_MAX_RESPONSE_BYTES as u64 + 1)
-            .read_to_end(&mut body)
-            .map_err(|_| ExtractTransportError::Network)?;
+        // The status decides first, so an oversized body is reported by its length.
+        let body = match read_bounded_body(response.body_mut(), CLAIRIC_MAX_RESPONSE_BYTES) {
+            Err(BoundedBodyError::TooLarge) => vec![0; CLAIRIC_MAX_RESPONSE_BYTES + 1],
+            read => read.map_err(|_| ExtractTransportError::Network)?,
+        };
         Ok(ExtractHttpResponse { status, body })
     })
 }

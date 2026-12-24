@@ -15,6 +15,19 @@ pub(crate) fn with_shadows(mut e: rune::El, layers: &[aiden_theme::ShadowSpec]) 
     e
 }
 
+/// Wraps a Bot chat pane's Needs-you attention slot in a priority-ordered `BannerStack` (`#1153`).
+pub(crate) fn needs_you_banner_stack(
+    key: &str,
+    attention: Option<rune::El>,
+    p: &aiden_ui::Pal,
+    t: &aiden_ui::Type,
+) -> Option<rune::El> {
+    use aiden_ui::components::banner_stack::{BannerGroup, BannerSlot, BannerStack};
+    BannerStack::new(key)
+        .maybe_slot(attention.map(|el| BannerSlot::custom("needs-you", BannerGroup::Attention, el)))
+        .build(p, t)
+}
+
 pub mod activity_log;
 pub mod activity_recap;
 pub mod activity_steps;

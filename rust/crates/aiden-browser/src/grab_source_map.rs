@@ -509,13 +509,8 @@ impl SourceMapTransport for DefaultSourceMapTransport {
         if !resp.status().is_success() {
             return None;
         }
-        let mut buf = Vec::new();
-        use std::io::Read as _;
-        resp.body_mut().as_reader().take((MAX_SOURCE_MAP_BYTES + 1) as u64).read_to_end(&mut buf).ok()?;
-        if buf.len() > MAX_SOURCE_MAP_BYTES {
-            return None;
-        }
-        String::from_utf8(buf).ok()
+        let bytes = aiden_net_trust::read_bounded_body(resp.body_mut(), MAX_SOURCE_MAP_BYTES).ok()?;
+        String::from_utf8(bytes).ok()
     }
 }
 

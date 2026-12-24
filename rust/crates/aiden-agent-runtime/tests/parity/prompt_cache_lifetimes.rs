@@ -76,7 +76,12 @@ fn openais_thirty_minute_cache_starts_at_gpt_5_6() {
 /// ts: GitHub Copilot publishes its own idle lifetimes per model family
 #[test]
 fn github_copilot_publishes_its_own_idle_lifetimes() {
-    assert_eq!(ttl(&catalog_model("github-copilot", "claude-sonnet-5")), 60.0 * MINUTE);
+    // Pi 1.7 and later declare Anthropic's own lifetimes on Copilot's Claude models.
+    let claude = catalog_model("github-copilot", "claude-sonnet-5");
+    assert_eq!(ttl(&claude), 5.0 * MINUTE);
+    assert_eq!(long_ttl(&claude), 60.0 * MINUTE);
+    // Without a declaration Copilot's documented idle hour stands.
+    assert_eq!(ttl(&Model { prompt_cache: None, ..claude }), 60.0 * MINUTE);
     assert_eq!(ttl(&catalog_model("github-copilot", "gpt-5.6-sol")), 24.0 * 60.0 * MINUTE);
     assert_eq!(ttl(&catalog_model("github-copilot", "gemini-3.8-flash")), 0.0);
 }
@@ -125,7 +130,6 @@ fn an_hour_long_retention_is_timed_only_where_the_provider_keeps_an_hour() {
         ("amazon-bedrock", "global.anthropic.claude-fable-5-1", 60.0 * MINUTE),
         // Bedrock keeps an hour only for the Claude models its table lists.
         ("amazon-bedrock", "us.anthropic.claude-sonnet-4-5-20250929-v1:0", 0.0),
-        ("amazon-bedrock", "us.anthropic.claude-sonnet-4-20250514-v1:0", 0.0),
         ("amazon-bedrock", "us.anthropic.claude-opus-4-1-20250805-v1:0", 0.0),
         // Gateways and other providers are not on the allowlist, even for Claude.
         ("cloudflare-ai-gateway", "claude-haiku-4-5", 0.0),
@@ -297,7 +301,11 @@ async fn every_other_turn_keeps_the_default_cache_lifetime() {
         ("a paired device's turn", ChatTurnCacheScope { remote_owner: true, ..source("chat") }, opus()),
         ("OpenRouter routing to Anthropic", attended(), catalog_model("openrouter", "anthropic/claude-opus-4.5")),
         ("a custom endpoint", attended(), custom()),
-        ("Bedrock Sonnet 4", attended(), bedrock("us.anthropic.claude-sonnet-4-20250514-v1:0")),
+        (
+            "Bedrock Opus 4.1, which its table gives no hour",
+            attended(),
+            bedrock("us.anthropic.claude-opus-4-1-20250805-v1:0"),
+        ),
         (
             "Bedrock Sonnet 4.5, which its table gives no hour",
             attended(),

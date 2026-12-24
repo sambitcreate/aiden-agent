@@ -119,6 +119,11 @@ pub fn field(
     field_with(key, label, None, description, control, layout, chrome, p, t)
 }
 
+/// Deterministic key for a [`field`] / [`field_with`] description node (`aria-describedby`).
+pub fn field_description_key(field_key: &str) -> String {
+    format!("{field_key}-description")
+}
+
 /// `Field` with an `InfoHint` trigger beside the label (kept out of the row's accessible name).
 #[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
 pub fn field_with(
@@ -133,14 +138,18 @@ pub fn field_with(
     t: &Type,
 ) -> El {
     // `text-strong` alone: the utility sets no weight, so the label draws at 400.
-    let mut label_row =
-        row().items_center().gap(6.0).child(text(label.to_owned()).font(t.strong_plain).color(p.text).min_w(0.0));
+    let mut label_row = row()
+        .items_center()
+        .gap(6.0)
+        .child(text(label.to_owned()).key(format!("{key}-label")).font(t.strong_plain).color(p.text).min_w(0.0));
     if let Some(hint) = hint {
         label_row = label_row.child(hint);
     }
     let mut copy = col().min_w(0.0).child(label_row);
+    let desc_key = description.map(|_| field_description_key(key));
     if let Some(d) = description {
-        copy = copy.child(text(d.to_owned()).font(t.small).color(p.text2).mt(2.0).wrap());
+        copy =
+            copy.child(text(d.to_owned()).key(field_description_key(key)).font(t.small).color(p.text2).mt(2.0).wrap());
     }
     let base = match (chrome, layout) {
         (_, FieldLayout::Trailing) => {
@@ -159,7 +168,10 @@ pub fn field_with(
             .child(row().grow(1.0).w(0.0).min_w(0.0).justify_end().child(control.w_full())),
         (_, FieldLayout::Vertical) => col().child(copy).child(control.w_full()),
     };
-    let base = base.key(key.to_owned()).role("group").label(label.to_owned()).w_full();
+    let mut base = base.key(key.to_owned()).role("group").label(label.to_owned()).w_full();
+    if let Some(dk) = desc_key {
+        base = base.described_by(dk);
+    }
     match (chrome, layout) {
         // `.settings-page .settings-field` applies to vertical fields too.
         (Chrome::Settings, _) => base.px(SETTINGS.row_inset).py(12.0).min_h(64.0).gap(SETTINGS.row_gap),
@@ -254,6 +266,96 @@ pub fn field_row_button_tx<S: 'static>(
 /// `FieldRowButton`'s `data-shape`.
 pub const FIELD_ROW_SHAPE: &str = "flush";
 
+/// Visual surface for [`settings_disclosure_with`] (`variant?: "card" | "inset"` in `#1139`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DisclosureVariant {
+    /// Standalone settings card (`mb(28.0)`, `min_h(56.0)`, `t.large_plain`).
+    #[default]
+    Card,
+    /// Nested disclosure inside a card, dialog, or sheet (`min_h(44.0)`, `t.small_strong`, hairline).
+    Inset,
+}
+
+/// Uncontrolled disclosure state supporting `defaultOpen` and `followDefaultOpen` (`#1139`/`#1131`).
+///
+/// Until the person clicks (`!touched`), the fold opens automatically when `default_open` becomes
+/// `true`; if `follow_default_open` is also `true`, it closes again when `default_open` clears.
+/// Once toggled manually, the person's explicit choice is preserved.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DisclosureOpenState {
+    open: Option<bool>,
+    touched: bool,
+}
+
+impl DisclosureOpenState {
+    /// Resolves whether the disclosure is open for this frame.
+    #[must_use]
+    pub const fn is_open(self, default_open: bool, follow_default_open: bool) -> bool {
+        if self.touched {
+            return match self.open {
+                Some(v) => v,
+                None => default_open,
+            };
+        }
+        if default_open {
+            true
+        } else if follow_default_open {
+            false
+        } else {
+            match self.open {
+                Some(v) => v,
+                None => false,
+            }
+        }
+    }
+
+    /// Records the effective state from a `default_open` observation (e.g. when async data loads).
+    pub fn sync_default(&mut self, default_open: bool, follow_default_open: bool) {
+        if !self.touched {
+            if default_open {
+                self.open = Some(true);
+            } else if follow_default_open {
+                self.open = Some(false);
+            }
+        }
+    }
+
+    /// Toggles the disclosure as a user interaction (marks `touched = true`).
+    pub fn toggle(&mut self, default_open: bool, follow_default_open: bool) -> bool {
+        let next = !self.is_open(default_open, follow_default_open);
+        self.touched = true;
+        self.open = Some(next);
+        next
+    }
+
+    /// Explicitly sets open state (marks `touched = true`).
+    pub fn set_open(&mut self, open: bool) {
+        self.touched = true;
+        self.open = Some(open);
+    }
+
+    /// Resets back to untouched default-following behavior.
+    pub fn reset(&mut self) {
+        self.touched = false;
+        self.open = None;
+    }
+}
+
+/// Optional slots and variant for [`settings_disclosure_with`] (`#1139` / `#1134`).
+#[derive(Default)]
+pub struct SettingsDisclosureExtras {
+    /// Intro copy rendered inside the expanded body above `body` (`px 16 pt 12`, secondary ink).
+    pub description: Option<El>,
+    /// Trailing metadata or badge shown before `action` and the chevron.
+    pub trailing: Option<El>,
+    /// Interactive action placed before the chevron in the summary row without toggling the fold.
+    pub action: Option<El>,
+    /// Card (standalone) or Inset (inside a card/dialog).
+    pub variant: DisclosureVariant,
+    /// Optional extra accessible text appended to the summary trigger name (e.g. trailing badge label).
+    pub trailing_label: Option<String>,
+}
+
 /// `SettingsDisclosure`: a card (`settings-card rounded-card bg-well mb-7`, the settings chrome on
 /// settings pages) whose summary row is `min-h 56 px 16 py 12 gap 12` with a list-hover fill,
 /// title large-strong at the inherited weight, summary small secondary, chevron 16 turning 180°,
@@ -273,7 +375,40 @@ pub fn settings_disclosure<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
-    let mut title_row = row().items_center().gap(8.0).child(text(title.to_owned()).font(t.large_plain).color(p.text));
+    settings_disclosure_with(
+        key,
+        title,
+        summary,
+        badge,
+        SettingsDisclosureExtras::default(),
+        open,
+        body,
+        toggle,
+        chrome,
+        p,
+        t,
+    )
+}
+
+/// Extended [`settings_disclosure`] supporting `description`, `trailing`, `action`, and
+/// [`DisclosureVariant::Inset`] (`#1139`, `#1134`).
+#[allow(clippy::too_many_arguments, reason = "mirrors the React SettingsDisclosure props")]
+pub fn settings_disclosure_with<S: 'static>(
+    key: &str,
+    title: &str,
+    summary: Option<&str>,
+    badge: Option<(&str, crate::components::text::BadgeColor)>,
+    extras: SettingsDisclosureExtras,
+    open: bool,
+    body: El,
+    toggle: impl Fn(&mut S) + 'static,
+    chrome: Chrome,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let inset = extras.variant == DisclosureVariant::Inset;
+    let title_font = if inset { t.small_strong } else { t.large_plain };
+    let mut title_row = row().items_center().gap(8.0).child(text(title.to_owned()).font(title_font).color(p.text));
     let mut name = title.to_owned();
     if let Some((b, color)) = badge {
         title_row = title_row.child(crate::components::text::badge(b, color, false, p, t));
@@ -284,44 +419,127 @@ pub fn settings_disclosure<S: 'static>(
         copy = copy.child(text(s.to_owned()).font(t.small).color(p.text2).truncate());
         name = format!("{name} {s}");
     }
+    if let Some(tr_label) = extras.trailing_label.as_deref()
+        && !tr_label.is_empty()
+    {
+        name = format!("{name} {tr_label}");
+    }
     let r = match chrome {
         Chrome::Default => RADII.card,
         Chrome::Settings => SETTINGS.card_radius,
     };
-    let head = row()
-        .key(key.to_owned())
-        .role("button")
-        .label(name)
-        .expanded(open)
-        .focusable(true)
-        .items_center()
-        .min_h(56.0)
-        .px(16.0)
-        .py(12.0)
-        .gap(12.0)
-        // `group-open:rounded-b-none`.
-        .corners(if open { [r, r, 0.0, 0.0] } else { [r; 4] })
-        .hover_fill(p.list_hover)
-        .focus_inset(p)
-        .child(copy)
-        .child(icon(&aiden_icons::lucide::CHEVRON_DOWN, 16.0).color(p.text3).icon_rotation(if open {
-            std::f32::consts::PI
-        } else {
-            0.0
-        }))
-        .on_press(toggle);
-    // `<div className="border-t border-separator">`: CSS's 1 pt top border takes layout space
-    // (`El::border_sides` does not), so reserve it as padding.
-    let mut panel = col()
-        .key(format!("{key}-body-{}", if open { "open" } else { "closed" }))
-        .w_full()
-        .pt(1.0)
-        .border_sides([1.0, 0.0, 0.0, 0.0], p.separator)
-        .child(body);
-    if !open {
-        panel = panel.h(0.0).clip_rounded(0.0).opacity(0.0).inert().a11y_hidden();
+    let min_h = if inset { 44.0 } else { 56.0 };
+    let py = if inset { 10.0 } else { 12.0 };
+    let chevron = icon(&aiden_icons::lucide::CHEVRON_DOWN, 16.0)
+        .color(p.text3)
+        .icon_rotation(if open { std::f32::consts::PI } else { 0.0 })
+        .a11y_hidden();
+
+    let head = if let Some(action) = extras.action {
+        let mut trigger = row()
+            .key(key.to_owned())
+            .role("button")
+            .label(name)
+            .expanded(open)
+            .focusable(true)
+            .grow(1.0)
+            .min_w(0.0)
+            .items_center()
+            .min_h(min_h)
+            .pl(16.0)
+            .pr(8.0)
+            .py(py)
+            .gap(12.0)
+            .corners(if inset {
+                [0.0; 4]
+            } else if open {
+                [r, 0.0, 0.0, 0.0]
+            } else {
+                [r, 0.0, 0.0, r]
+            })
+            .hover_fill(p.list_hover)
+            .focus_inset(p)
+            .child(copy);
+        if let Some(trailing) = extras.trailing {
+            trigger = trigger.child(row().items_center().child(trailing));
+        }
+        let trigger = trigger.on_press(toggle);
+        row()
+            .w_full()
+            .items_center()
+            .gap(8.0)
+            .pr(16.0)
+            .corners(if inset {
+                [0.0; 4]
+            } else if open {
+                [r, r, 0.0, 0.0]
+            } else {
+                [r; 4]
+            })
+            .child(trigger)
+            .child(row().items_center().child(action))
+            .child(chevron)
+    } else {
+        let mut trigger = row()
+            .key(key.to_owned())
+            .role("button")
+            .label(name)
+            .expanded(open)
+            .focusable(true)
+            .items_center()
+            .min_h(min_h)
+            .px(16.0)
+            .py(py)
+            .gap(12.0)
+            .corners(if inset {
+                [0.0; 4]
+            } else if open {
+                [r, r, 0.0, 0.0]
+            } else {
+                [r; 4]
+            })
+            .hover_fill(p.list_hover)
+            .focus_inset(p)
+            .child(copy);
+        if let Some(trailing) = extras.trailing {
+            trigger = trigger.child(row().items_center().child(trailing));
+        }
+        trigger.child(chevron).on_press(toggle)
+    };
+
+    let mut content = col().w_full();
+    if let Some(desc) = extras.description {
+        content = content.child(row().items_center().gap(6.0).px(16.0).pt(12.0).child(desc));
     }
-    card_chrome(col().key(format!("{key}-card")).mb(28.0), chrome, p).child(head).child(panel)
+    content = content.child(body);
+
+    // `<div className="border-t border-separator">`: CSS's 1 pt top border takes layout space
+    // (`El::border_sides` does not), so reserve it as padding while open; closed panels keep 0
+    // padding so Taffy border-box layout resolves `.h(0.0)` to exact 0 pt instead of 1 pt.
+    let panel = if open {
+        let panel = col().key(format!("{key}-body-open")).w_full().pt(1.0);
+        if inset {
+            panel.child(el().pin(Some(16.0), Some(0.0), Some(16.0), None).h(1.0).fill(p.separator)).child(content)
+        } else {
+            panel.border_sides([1.0, 0.0, 0.0, 0.0], p.separator).child(content)
+        }
+    } else {
+        col()
+            .key(format!("{key}-body-closed"))
+            .w_full()
+            .h(0.0)
+            .clip_rounded(0.0)
+            .opacity(0.0)
+            .inert()
+            .a11y_hidden()
+            .child(content)
+    };
+
+    if inset {
+        col().key(format!("{key}-card")).w_full().child(head).child(panel)
+    } else {
+        card_chrome(col().key(format!("{key}-card")).mb(28.0), chrome, p).child(head).child(panel)
+    }
 }
 
 #[cfg(test)]
@@ -329,7 +547,11 @@ mod tests {
     use aiden_theme::Scheme;
     use rune::{Env, Runtime};
 
-    use super::{Chrome, settings_disclosure};
+    use super::{
+        Chrome, DisclosureOpenState, DisclosureVariant, SettingsDisclosureExtras, settings_disclosure,
+        settings_disclosure_with,
+    };
+    use crate::components::button::{Button, Size, Variant};
     use crate::pal::Pal;
     use crate::typo::Type;
 
@@ -367,5 +589,122 @@ mod tests {
         // `.icon_rotation` rotates only the glyph without altering the disclosure header geometry.
         assert_eq!(closed_head.rect[2], open_head.rect[2]);
         assert_eq!(closed_head.rect[3], open_head.rect[3]);
+    }
+
+    #[test]
+    fn disclosure_open_state_follows_default_until_toggled() {
+        let mut state = DisclosureOpenState::default();
+        assert!(!state.is_open(false, false));
+        assert!(state.is_open(true, false));
+        state.sync_default(true, false);
+        // Without follow_default_open, clearing default_open stays open.
+        assert!(state.is_open(false, false));
+        // With follow_default_open, clearing default_open closes while untouched.
+        assert!(!state.is_open(false, true));
+        // User toggle locks the state regardless of default_open.
+        assert!(!state.toggle(true, true));
+        assert!(!state.is_open(true, true));
+    }
+
+    #[test]
+    fn settings_disclosure_action_button_fires_without_toggling_fold() {
+        #[derive(Default)]
+        struct State {
+            open: bool,
+            actions: usize,
+        }
+        let mut h = aiden_rune_test::Harness::mount(
+            State::default(),
+            |s: &State, _| {
+                let p = Pal::fallback(Scheme::Dark);
+                let t = Type::at(14.0, 12.0);
+                let action = Button::new("add-rule", "Add rule")
+                    .variant(Variant::Transparent)
+                    .size(Size::Small)
+                    .on_press(|s: &mut State, _| s.actions += 1)
+                    .build(&p, &t);
+                settings_disclosure_with(
+                    "rules-fold",
+                    "Rules",
+                    Some("No saved rules"),
+                    None,
+                    SettingsDisclosureExtras {
+                        action: Some(action),
+                        description: Some(rune::text("Rules run in order.").font(t.small).color(p.text2)),
+                        variant: DisclosureVariant::Card,
+                        ..Default::default()
+                    },
+                    s.open,
+                    rune::text("Body"),
+                    |s: &mut State| s.open = !s.open,
+                    Chrome::Settings,
+                    &p,
+                    &t,
+                )
+            },
+            (500.0, 240.0),
+            true,
+        );
+        assert_eq!(h.by_key("rules-fold").expect("trigger").info.expanded, Some(false));
+        h.click("add-rule");
+        assert_eq!(h.state().actions, 1);
+        assert!(!h.state().open, "clicking header action must not toggle the fold");
+        h.click("rules-fold");
+        assert!(h.state().open);
+        assert_eq!(h.by_key("rules-fold").expect("trigger").info.expanded, Some(true));
+    }
+
+    #[test]
+    fn opening_settings_disclosure_pushes_following_sibling_down_without_overlap() {
+        let mut h = aiden_rune_test::Harness::mount(
+            false,
+            |open: &bool, _| {
+                let p = Pal::fallback(Scheme::Dark);
+                let t = Type::at(14.0, 12.0);
+                rune::col()
+                    .w_full()
+                    .child(settings_disclosure(
+                        "first",
+                        "First",
+                        Some("Summary"),
+                        None,
+                        *open,
+                        rune::col().w_full().min_h(64.0).child(rune::text("First body").key("first-body")),
+                        |s: &mut bool| *s = !*s,
+                        Chrome::Settings,
+                        &p,
+                        &t,
+                    ))
+                    .child(settings_disclosure(
+                        "second",
+                        "Second",
+                        Some("Summary"),
+                        None,
+                        false,
+                        rune::text("Second body"),
+                        |_s: &mut bool| {},
+                        Chrome::Settings,
+                        &p,
+                        &t,
+                    ))
+            },
+            (500.0, 400.0),
+            false,
+        );
+        let second_closed_y = h.by_key("second-card").expect("second card").info.rect[1];
+        h.click("first");
+        h.settle();
+        assert!(*h.state());
+        let first_card = h.by_key("first-card").expect("first card").info.rect;
+        let first_body = h.by_key("first-body-open").expect("first body panel").info.rect;
+        let second_open_y = h.by_key("second-card").expect("second card").info.rect[1];
+        assert!(
+            second_open_y > second_closed_y + 50.0,
+            "second card must move down when first opens: closed_y={second_closed_y}, open_y={second_open_y}, card={first_card:?}"
+        );
+        assert!(
+            second_open_y >= first_body[1] + first_body[3],
+            "second card must not overlap first body: second_y={second_open_y}, body={first_body:?}, card={first_card:?}"
+        );
     }
 }

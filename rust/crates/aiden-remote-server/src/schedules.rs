@@ -8,8 +8,32 @@ use aiden_remote_host::error::{HostError, HostResult, ServiceError};
 use aiden_remote_host::ports::{ActionOutcome, SchedulesPort, unavailable};
 use aiden_remote_host::util::BoxFut;
 use aiden_remote_proto::ErrorCode;
-use aiden_schedule::remote_schedules::{AidenRemoteScheduleService, RemoteScheduleError};
+use aiden_schedule::remote_schedules::{
+    AidenRemoteScheduleQueryOptions, AidenRemoteScheduleService, RemoteScheduleError,
+};
 use serde_json::Value;
+
+/// Parse optional `?includeTriggers=1|true|0|false` query parameter (`scheduledTriggersQuery`).
+pub(crate) fn scheduled_triggers_query(query: &str) -> HostResult<bool> {
+    let raw = crate::http::single_raw_query_value(query, "includeTriggers", "The scheduled-task query is invalid.")?;
+    match raw.as_deref() {
+        None | Some("0" | "false") => Ok(false),
+        Some("1" | "true") => Ok(true),
+        Some(_) => Err(HostError::service(ErrorCode::InvalidRequest, "The scheduled-task query is invalid.", 400)),
+    }
+}
+
+/// Match `POST /scheduled-tasks/{taskId}/test-check` (not in rev-75 OpenAPI table).
+pub(crate) fn match_test_check_task_id<'a>(method: &str, path: &'a str) -> Option<&'a str> {
+    if method != "POST" {
+        return None;
+    }
+    let rest = path.strip_prefix("/scheduled-tasks/")?;
+    let id = rest.strip_suffix("/test-check")?;
+    let ok = (1..=160).contains(&id.len())
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'));
+    ok.then_some(id)
+}
 
 /// The router's `SchedulesPort` over [`AidenRemoteScheduleService`], with TS's response shapes.
 pub struct ScheduleServicePort {
@@ -190,5 +214,90 @@ impl SchedulesPort for ScheduleServicePort {
         Box::pin(
             async move { wire(&self.service.update_keep_awake(revision, &to_serde(body)).await.map_err(host_error)?) },
         )
+    }
+
+    fn list_with_options<'a>(
+        &'a self,
+        device_id: &'a str,
+        include_triggers: bool,
+    ) -> BoxFut<'a, HostResult<JsonValue>> {
+        Box::pin(async move {
+            let opts = AidenRemoteScheduleQueryOptions { include_triggers };
+            Ok(keyed("tasks", wire(&self.service.list_with_options(device_id, opts).await.map_err(host_error)?)?))
+        })
+    }
+
+    fn get_with_options<'a>(
+        &'a self,
+        device_id: &'a str,
+        task_id: &'a str,
+        include_triggers: bool,
+    ) -> BoxFut<'a, HostResult<JsonValue>> {
+        Box::pin(async move {
+            let opts = AidenRemoteScheduleQueryOptions { include_triggers };
+            wire(&self.service.get_with_options(device_id, task_id, opts).await.map_err(host_error)?)
+        })
+    }
+
+    fn runs_with_options<'a>(&'a self, task_id: &'a str, include_triggers: bool) -> BoxFut<'a, HostResult<JsonValue>> {
+        Box::pin(async move {
+            let opts = AidenRemoteScheduleQueryOptions { include_triggers };
+            Ok(keyed("runs", wire(&self.service.runs_with_options(task_id, opts).await.map_err(host_error)?)?))
+        })
+    }
+
+    fn remove_with_options<'a>(
+        &'a self,
+        task_id: &'a str,
+        revision: &'a str,
+        include_triggers: bool,
+    ) -> BoxFut<'a, HostResult<()>> {
+        Box::pin(async move {
+            let opts = AidenRemoteScheduleQueryOptions { include_triggers };
+            self.service.remove_with_options(task_id, revision, opts).await.map_err(host_error)
+        })
+    }
+
+    fn action_with_options<'a>(
+        &'a self,
+        device_id: &'a str,
+        task_id: &'a str,
+        action: &'a str,
+        revision: &'a str,
+        key: &'a str,
+        include_triggers: bool,
+    ) -> BoxFut<'a, HostResult<ActionOutcome>> {
+        Box::pin(async move {
+            let opts = AidenRemoteScheduleQueryOptions { include_triggers };
+            let body = match action {
+                "run" => wire(
+                    &self
+                        .service
+                        .run_with_options(device_id, task_id, revision, key, opts)
+                        .await
+                        .map_err(host_error)?,
+                )?,
+                "pause" => wire(
+                    &self
+                        .service
+                        .pause_with_options(device_id, task_id, revision, key, opts)
+                        .await
+                        .map_err(host_error)?,
+                )?,
+                "resume" => wire(
+                    &self
+                        .service
+                        .resume_with_options(device_id, task_id, revision, key, opts)
+                        .await
+                        .map_err(host_error)?,
+                )?,
+                _ => return Err(unavailable()),
+            };
+            Ok(ActionOutcome::Body(body))
+        })
+    }
+
+    fn test_check<'a>(&'a self, device_id: &'a str, task_id: &'a str) -> BoxFut<'a, HostResult<JsonValue>> {
+        Box::pin(async move { wire(&self.service.test_check(device_id, task_id).await.map_err(host_error)?) })
     }
 }

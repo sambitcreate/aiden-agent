@@ -27,3 +27,4 @@ mod pull_request_follow;
 mod pull_request_follow_github;
 mod pull_request_follows;
 mod support;
+mod workspace_pull_request;

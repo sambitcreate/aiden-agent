@@ -1,11 +1,11 @@
 {
   "generated": {
     "by": "rust/tools/ts-fixtures/provider-protocol/google-golden.mjs",
-    "tsCommit": "fef272760",
+    "tsCommit": "f50cd3847",
     "node": "v22.23.4",
     "note": "Generated; do not edit. Regenerate with `cargo xtask parity fixtures provider-protocol`."
   },
-  "piAi": "1.6.0",
+  "piAi": "1.8.0",
   "now": 1767225600000,
   "cases": [
     {
@@ -49,7 +49,7 @@
         "method": "POST",
         "headers": {
           "content-type": "application/json",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-goog-api-key": "google-key"
         },
         "body": "{\"contents\":[{\"parts\":[{\"text\":\"Say hello.\"}],\"role\":\"user\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"You are Aiden.\"}],\"role\":\"user\"},\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"thinkingBudget\":0}}}"
@@ -287,7 +287,7 @@
         "method": "POST",
         "headers": {
           "content-type": "application/json",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-goog-api-key": "google-key"
         },
         "body": "{\"contents\":[{\"parts\":[{\"text\":\"List the readme.\"}],\"role\":\"user\"},{\"parts\":[{\"text\":\"Reading it now.\"},{\"functionCall\":{\"args\":{\"path\":\"README.md\"},\"name\":\"read_file\"}}],\"role\":\"model\"},{\"parts\":[{\"functionResponse\":{\"name\":\"read_file\",\"response\":{\"output\":\"# Aiden\\nA desktop agent.\"}}}],\"role\":\"user\"},{\"parts\":[{\"text\":\"Tool result image:\"},{\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==\"}}],\"role\":\"user\"},{\"parts\":[{\"text\":\"Summarize it in one line. Ünïcödé ✓ 😀\"}],\"role\":\"user\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"Use tools.\"}],\"role\":\"user\"},\"tools\":[{\"functionDeclarations\":[{\"name\":\"read_file\",\"description\":\"Read a file from the workspace.\",\"parametersJsonSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Workspace-relative path\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"],\"additionalProperties\":false}},{\"name\":\"bash\",\"description\":\"Run a shell command.\",\"parametersJsonSchema\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"],\"additionalProperties\":false}}]}],\"toolConfig\":{\"functionCallingConfig\":{\"mode\":\"AUTO\"}},\"generationConfig\":{\"temperature\":0.2,\"maxOutputTokens\":4096,\"thinkingConfig\":{\"thinkingBudget\":0}}}"
@@ -446,7 +446,7 @@
               "totalTokens": 330,
               "cost": {
                 "input": 0.00008999999999999999,
-                "output": 0.00007500000000000001,
+                "output": 0.000075,
                 "cacheRead": 0,
                 "cacheWrite": 0,
                 "total": 0.000165,
@@ -533,7 +533,7 @@
         "method": "POST",
         "headers": {
           "content-type": "application/json",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-goog-api-key": "google-key"
         },
         "body": "{\"contents\":[{\"parts\":[{\"text\":\"2+2?\"}],\"role\":\"user\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"Think first.\"}],\"role\":\"user\"},\"tools\":[{\"functionDeclarations\":[{\"name\":\"read_file\",\"description\":\"Read a file from the workspace.\",\"parametersJsonSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Workspace-relative path\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"],\"additionalProperties\":false}}]}],\"toolConfig\":{\"functionCallingConfig\":{\"mode\":\"AUTO\"}},\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"includeThoughts\":true,\"thinkingLevel\":\"HIGH\"}}}"
@@ -682,7 +682,7 @@
         "method": "POST",
         "headers": {
           "content-type": "application/json",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-goog-api-key": "google-key"
         },
         "body": "{\"contents\":[{\"parts\":[{\"text\":\"Explain it.\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"includeThoughts\":true,\"thinkingBudget\":128}}}"
@@ -922,7 +922,7 @@
         "method": "POST",
         "headers": {
           "content-type": "application/json",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-goog-api-key": "google-key"
         },
         "body": "{\"contents\":[{\"parts\":[{\"text\":\"Look at the screenshot.\"}],\"role\":\"user\"},{\"parts\":[{\"text\":\"Need the file.\",\"thought\":true,\"thoughtSignature\":\"dGhpbms=\"},{\"text\":\"\",\"thoughtSignature\":\"dGV4dA==\"},{\"functionCall\":{\"args\":{\"path\":\"shot.png\"},\"id\":\"call_ab|fc_01\",\"name\":\"read_file\"},\"thoughtSignature\":\"Y2FsbA==\"},{\"functionCall\":{\"args\":{\"command\":\"ls\"},\"id\":\"call_cd\",\"name\":\"bash\"}}],\"role\":\"model\"},{\"parts\":[{\"functionResponse\":{\"name\":\"read_file\",\"response\":{\"output\":\"(see attached image)\"},\"parts\":[{\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==\"}}],\"id\":\"call_ab|fc_01\"}},{\"functionResponse\":{\"name\":\"bash\",\"response\":{\"error\":\"permission denied\"},\"id\":\"call_cd\"}}],\"role\":\"user\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"Use tools.\"}],\"role\":\"user\"},\"tools\":[{\"functionDeclarations\":[{\"name\":\"read_file\",\"description\":\"Read a file from the workspace.\",\"parametersJsonSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Workspace-relative path\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"],\"additionalProperties\":false}},{\"name\":\"bash\",\"description\":\"Run a shell command.\",\"parametersJsonSchema\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"],\"additionalProperties\":false}}]}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"includeThoughts\":true,\"thinkingLevel\":\"LOW\"}}}"
@@ -1043,7 +1043,7 @@
         "method": "POST",
         "headers": {
           "content-type": "application/json",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-goog-api-key": "google-key"
         },
         "body": "{\"contents\":[{\"parts\":[{\"text\":\"Hi.\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"includeThoughts\":true,\"thinkingLevel\":\"MEDIUM\"}}}"
@@ -1158,7 +1158,7 @@
         "method": "POST",
         "headers": {
           "content-type": "application/json",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-goog-api-key": "google-key"
         },
         "body": "{\"contents\":[{\"parts\":[{\"text\":\"Hi.\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"thinkingLevel\":\"MINIMAL\"}}}"
@@ -1226,6 +1226,321 @@
       ]
     },
     {
+      "name": "google-gemini4-xhigh",
+      "model": {
+        "id": "gemini-4-argon",
+        "name": "Gemini 4 Argon",
+        "api": "google-generative-ai",
+        "provider": "google",
+        "baseUrl": "https://offline.invalid/v1beta",
+        "reasoning": true,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 0.3,
+          "output": 2.5,
+          "cacheRead": 0.03,
+          "cacheWrite": 0
+        },
+        "contextWindow": 1048576,
+        "maxTokens": 65536,
+        "thinkingLevelMap": {
+          "off": null,
+          "minimal": null,
+          "low": "low",
+          "medium": "medium",
+          "high": "high",
+          "xhigh": "xhigh",
+          "max": null
+        }
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Hi.",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "google-key",
+        "reasoning": "xhigh"
+      },
+      "request": {
+        "url": "https://offline.invalid/v1beta/models/gemini-4-argon:streamGenerateContent?alt=sse",
+        "method": "POST",
+        "headers": {
+          "content-type": "application/json",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
+          "x-goog-api-key": "google-key"
+        },
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"Hi.\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"includeThoughts\":true,\"thinkingLevel\":\"XHIGH\"}}}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZGF0YTogeyJjYW5kaWRhdGVzIjpbeyJjb250ZW50Ig==",
+          "OnsicGFydHMiOlt7InRleHQiOiJIZWxsby4ifV0sIg==",
+          "cm9sZSI6Im1vZGVsIn0sImZpbmlzaFJlYXNvbiI6Ig==",
+          "U1RPUCIsImluZGV4IjowfV19Cgo="
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "Hello."
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "Hello."
+        },
+        {
+          "type": "done",
+          "reason": "stop",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Hello."
+              }
+            ],
+            "api": "google-generative-ai",
+            "provider": "google",
+            "model": "gemini-4-argon",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "stop",
+            "timestamp": 1767225600000,
+            "rawStopReason": "STOP"
+          }
+        }
+      ]
+    },
+    {
+      "name": "google-budget-xhigh",
+      "model": {
+        "id": "gemini-2.5-pro",
+        "name": "Gemini 2.5 Pro",
+        "api": "google-generative-ai",
+        "provider": "google",
+        "baseUrl": "https://offline.invalid/v1beta",
+        "reasoning": true,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 0.3,
+          "output": 2.5,
+          "cacheRead": 0.03,
+          "cacheWrite": 0
+        },
+        "contextWindow": 1048576,
+        "maxTokens": 65536,
+        "thinkingLevelMap": {
+          "xhigh": "xhigh"
+        }
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Hi.",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "google-key",
+        "reasoning": "xhigh"
+      },
+      "request": {
+        "url": "https://offline.invalid/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
+        "method": "POST",
+        "headers": {
+          "content-type": "application/json",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
+          "x-goog-api-key": "google-key"
+        },
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"Hi.\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"includeThoughts\":true,\"thinkingBudget\":32768}}}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZGF0YTogeyJjYW5kaWRhdGVzIjpbeyJjb250ZW50Ig==",
+          "OnsicGFydHMiOlt7InRleHQiOiJIZWxsby4ifV0sIg==",
+          "cm9sZSI6Im1vZGVsIn0sImZpbmlzaFJlYXNvbiI6Ig==",
+          "U1RPUCIsImluZGV4IjowfV19Cgo="
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "Hello."
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "Hello."
+        },
+        {
+          "type": "done",
+          "reason": "stop",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Hello."
+              }
+            ],
+            "api": "google-generative-ai",
+            "provider": "google",
+            "model": "gemini-2.5-pro",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "stop",
+            "timestamp": 1767225600000,
+            "rawStopReason": "STOP"
+          }
+        }
+      ]
+    },
+    {
+      "name": "google-prompt-blocked",
+      "model": {
+        "id": "gemini-2.5-flash",
+        "name": "Gemini 2.5 Flash",
+        "api": "google-generative-ai",
+        "provider": "google",
+        "baseUrl": "https://offline.invalid/v1beta",
+        "reasoning": true,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 0.3,
+          "output": 2.5,
+          "cacheRead": 0.03,
+          "cacheWrite": 0
+        },
+        "contextWindow": 1048576,
+        "maxTokens": 65536
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "x",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "google-key"
+      },
+      "request": {
+        "url": "https://offline.invalid/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+        "method": "POST",
+        "headers": {
+          "content-type": "application/json",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
+          "x-goog-api-key": "google-key"
+        },
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"x\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"thinkingBudget\":0}}}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZGF0YTogeyJwcm9tcHRGZWVkYmFjayI6eyJibG9jaw==",
+          "UmVhc29uIjoiUFJPSElCSVRFRF9DT05URU5UIn0sIg==",
+          "dXNhZ2VNZXRhZGF0YSI6eyJwcm9tcHRUb2tlbkNvdQ==",
+          "bnQiOjQsInRvdGFsVG9rZW5Db3VudCI6NH19Cgo="
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "error",
+          "reason": "error",
+          "error": {
+            "role": "assistant",
+            "content": [],
+            "api": "google-generative-ai",
+            "provider": "google",
+            "model": "gemini-2.5-flash",
+            "usage": {
+              "input": 4,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "reasoning": 0,
+              "totalTokens": 4,
+              "cost": {
+                "input": 0.0000012,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0.0000012,
+                "totalFromProvider": false
+              }
+            },
+            "stopReason": "error",
+            "timestamp": 1767225600000,
+            "errorMessage": "Google prompt blocked: PROHIBITED_CONTENT"
+          }
+        }
+      ]
+    },
+    {
       "name": "google-http-400",
       "model": {
         "id": "gemini-2.5-flash",
@@ -1264,7 +1579,7 @@
         "method": "POST",
         "headers": {
           "content-type": "application/json",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-goog-api-key": "google-key"
         },
         "body": "{\"contents\":[{\"parts\":[{\"text\":\"x\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"thinkingBudget\":0}}}"
@@ -1348,7 +1663,7 @@
         "method": "POST",
         "headers": {
           "content-type": "application/json",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-goog-api-key": "google-key"
         },
         "body": "{\"contents\":[{\"parts\":[{\"text\":\"x\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"thinkingBudget\":0}}}"
@@ -1455,7 +1770,7 @@
         "method": "POST",
         "headers": {
           "content-type": "application/json",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-goog-api-key": "google-key"
         },
         "body": "{\"contents\":[{\"parts\":[{\"text\":\"x\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"thinkingBudget\":0}}}"
@@ -1517,7 +1832,7 @@
             },
             "stopReason": "error",
             "timestamp": 1767225600000,
-            "errorMessage": "Google stream ended without a finish reason"
+            "errorMessage": "Google stream ended without a finish reason after receiving 1 chunk"
           }
         }
       ]
@@ -1561,7 +1876,7 @@
         "method": "POST",
         "headers": {
           "content-type": "application/json",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-goog-api-key": "google-key"
         },
         "body": "{\"contents\":[{\"parts\":[{\"text\":\"x\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"thinkingBudget\":0}}}"

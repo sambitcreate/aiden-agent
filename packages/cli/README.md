@@ -1,8 +1,10 @@
 # Aiden server (`aiden`)
 
-A headless Aiden server for macOS and Linux. Run `aiden serve` on a box you reach over SSH (a home server, a spare Mac, a cloud VM) and use it from the Aiden On The Go apps on iPhone, iPad and Android, or from a paired Mac. The server runs chats, Bots, scheduled tasks and Telegram; your devices are the interface.
+A headless Aiden server for macOS and Linux, and a one-task command for scripts. Run `aiden serve` on a box you reach over SSH (a home server, a spare Mac, a cloud VM) and use it from the Aiden On The Go apps on iPhone, iPad and Android, or from a paired Mac. The server runs chats, Bots, scheduled tasks and Telegram; your devices are the interface.
 
-There is no interactive terminal app. Since 2026-10-30, `aiden` has only `serve` and short admin commands for setting the server up. Pi's terminal UI, `aiden -p` print mode, `--mode json|rpc`, `--list-models`, slash commands, themes and the first-run tour are gone. Bare `aiden` prints the command list. The old flags (`-p`, `--mode`, `--tui-mode`, `--theme`, `--list-models`, any word starting with `-`), the removed `chat`, `theme`, `reset` and `selfcheck` commands and a bare prompt (`aiden "fix the test"`) exit with an error that points to `aiden serve` and `aiden help`. Any other unknown word exits with `aiden: unknown command "…"`, suggesting the command it most likely meant (`aiden bot` → `aiden bots`).
+For a script or a benchmark, [`aiden run`](#run-one-task) does one task in the current folder and exits, with no server.
+
+There is no interactive terminal app. `aiden` has only `serve`, `run` and short admin commands for setting the server up. Pi's terminal UI, `aiden -p` print mode, `--mode json|rpc`, `--list-models`, slash commands, themes and the first-run tour are gone. Bare `aiden` prints the command list. The old flags (`-p`, `--mode`, `--tui-mode`, `--theme`, `--list-models`, any word starting with `-`), the removed `chat`, `theme`, `reset` and `selfcheck` commands and a bare prompt (`aiden "fix the test"`) exit with an error that points to `aiden serve` and `aiden help`. Any other unknown word exits with `aiden: unknown command "…"`, suggesting the command it most likely meant (`aiden bot` → `aiden bots`).
 
 Built on [pi](https://github.com/earendil-works/pi) (`@earendil-works/pi-coding-agent`, MIT, pinned `1.6.0`, the same line the Aiden desktop app uses). The server uses Pi's SDK for its chat sessions and bundles the desktop's own `main/services` cores for Bots, scheduling, Remote, MCP, memory and web search.
 
@@ -99,6 +101,52 @@ When `aiden serve` runs in the foreground in an interactive terminal, it prints 
 
 Each lease holds an OS lock on a permanent `*.lease.lock` guard. Process death releases the lock; owner JSON is diagnostic and stale metadata is cleaned only under the guard. Never delete or replace guard files. Stop old `aiden` processes and daemons before upgrading a shared agent directory, because old binaries do not use this guard. Each server needs its own owned private agent directory (`0700` on macOS/Linux). Server start, status, stop, stale-lease recovery and control connections reject symlinked, shared/permissive or foreign-owned existing roots before reading or removing their contents. Repair the dedicated directory deliberately before retrying; do not use home itself as the agent directory. Newly created roots are private, and normal macOS ancestor aliases remain supported. Socket chmod is additional protection; no Windows ACL equivalence is claimed.
 
+## Run one task
+
+```bash
+aiden run --provider <id> --model <id> --thinking high < task.md
+```
+
+`aiden run` reads a task from standard input, does it in the current folder, prints the answer and exits. It runs the same turn as a chat on `aiden serve`: same tools, instructions, hooks, MCP servers and compaction. Only the tools that draw a visual for a person are left out. It needs no running server and works beside one.
+
+- **It has Full access.** It edits files and runs commands without asking, and a command can reach anything your user can. Run it in a container or a throwaway checkout when the task isn't yours. The access is for that run only and is never added to your workspaces.
+- **It leaves your profile alone.** Providers, credentials, MCP servers, web search and settings are read from the profile, and a refreshed sign-in is saved there. The chat, its journal and its usage go to a temporary folder that is deleted at the end, so `usage.json` doesn't count the run.
+- **Your hooks still guard it.** Hooks you approved run as they do on the server. Nobody can answer, so an ask is a refusal, and if approved hooks can't be loaded the run fails before the model is asked.
+- **Memory is off.** Nothing is recalled or saved, and the memory store is never opened.
+- **No usage or crash data is sent**, even by a build that could.
+
+| Option                        | Effect                                                                                                                                                                                                                                       |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--provider`, `--model`       | Required. See `aiden provider list`.                                                                                                                                                                                                         |
+| `--thinking <level>`          | A level the model supports. Another level is an error that lists the supported ones. Without it, your profile's default level applies, so pass it when the result has to be comparable.                                                      |
+| `--json`                      | Print JSON lines instead of the answer.                                                                                                                                                                                                      |
+| `--command-timeout <seconds>` | How long one shell command may run, from 1 to 21600 (default 120). The model is told the limit, and a quiet command may use all of it.                                                                                                       |
+| `--state-dir <folder>`        | Keep the run's files in this new or empty folder. The session journal in `daemon-chats/journals/` is written as the run goes, so a killed run still leaves one. The agent can reach the folder, so keep it out of the task's own if you can. |
+
+Only the finished answer goes to standard output; errors and hook messages go to standard error. With `--json`, the lines are the session header, each whole message (`message_end`), tool starts and compactions. The last line is always the result:
+
+```json
+{
+  "type": "aiden_result",
+  "status": "completed",
+  "exitCode": 0,
+  "text": "…",
+  "usage": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "cost": 0 }
+}
+```
+
+`status` is `completed`, `failed` (with an `error`) or `cancelled`. `usage` adds up the session's own replies, not an advisor's or a compaction's. Options that can't be used are reported as plain text on standard error, with no result line.
+
+| Exit code       | Meaning                                                                                                                                                      |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 0               | The model finished with an answer                                                                                                                            |
+| 1               | Anything else: bad options, a provider error, no answer, an answer cut off at the output limit, a refusing hook, a time limit, or a reader that closed early |
+| 129 / 130 / 143 | Stopped by SIGHUP, SIGINT or SIGTERM                                                                                                                         |
+
+A signal stops the model and the running command, and cleans up before exiting. A second signal, or 10 seconds, kills the command and exits at once. A server the task started in the background with its output redirected always outlives it.
+
+To keep a key out of `models.json` and out of the agent's shell, set `"apiKey": "$AIDEN_RUN_API_KEY"` and pass that variable: commands never see `AIDEN_*` variables that name a key.
+
 ## Running the server as a service
 
 ```bash
@@ -167,7 +215,7 @@ Workspace chats hosted by `aiden serve` use the desktop's file and search tools:
 
 `run_command` starts a bounded shell in the workspace with Aiden's filtered environment. It is not a filesystem sandbox: an approved shell command retains the server user's OS access, including paths outside the workspace. Use workspace and Bot permissions with that distinction in mind.
 
-Daemon chat and scheduled inference runs stop after five minutes without a model message update or tool execution event. Streaming text, thinking, tool arguments and tool start, update or completion events refresh this inactivity deadline. An absolute six-hour limit still stops a run that keeps producing events. A tool approval expires after five minutes; activity never extends that approval's own expiry. Existing scheduled turn, tool-call and response-size budgets also remain in force.
+Daemon chat and scheduled inference runs stop after five minutes of awake time without a model message update or tool execution event; time the computer spends asleep or suspended does not count against those five minutes. Late timers under CPU load still consume awake time. Streaming text, thinking, tool arguments and tool start, update or completion events refresh this inactivity deadline. An independent absolute six-hour wall-clock limit still stops a run that keeps producing events. A tool approval expires after five minutes; activity never extends that approval's own expiry. Existing scheduled turn, tool-call and response-size budgets also remain in force.
 
 ## Bots
 
@@ -214,7 +262,7 @@ The desktop's per-workspace skill and connector switches (Workspace settings) ar
 `mcp login` prints the sign-in URL to stderr; sign-ins are stored in the encrypted `credentials/insights.json`. An OAuth server without a stored sign-in is never contacted (no MCP request, discovery or registration) until `mcp login`; background connections refresh stored tokens but never register or open a browser. A token within 30 seconds of its stored expiry (half its life, for lifetimes under a minute) is refreshed before it is sent; a sign-in saved before expiries were recorded is refreshed after the server's 401. One refresh of a server's sign-in runs at a time across `aiden` processes, under a per-server lease in `credentials/`: `aiden serve` and an `aiden mcp` command that need a refresh together make one token request, and the one that waited uses the tokens the other saved. A refresh that fails for a passing reason (network, timeout, 5xx) keeps the sign-in and sends the current token; `invalid_grant`, `invalid_client` and `unauthorized_client` need `mcp login` again. Refreshes contact only the server's own token endpoint.
 
 - **Client identity:** dynamic registration as "Aiden Agent", registered afresh on every `mcp login`; or, for custom servers, a pre-registered client with `oauthClientId` and optional `oauthClientSecret` in the server JSON. `mcp add` moves the secret into the encrypted credential store and keeps only an opaque marker in `aiden-mcp.json`; `mcp list` never prints it, and a plaintext secret written into `aiden-mcp.json` by hand is refused until the server is added again. Client ID Metadata Documents follow the desktop (off until Aiden hosts the document).
-- **Redirect URI:** a dynamically registered client listens on a random free loopback port (`http://127.0.0.1:<port>/callback`), because each sign-in registers its own redirect URI. A pre-registered client (or a metadata document) uses the desktop's fixed `http://127.0.0.1:41390/callback`; register exactly that URI with the provider. On a remote box, open the sign-in URL in a browser that can reach that loopback port (for example through an SSH port forward). MCP sign-ins saved by earlier CLI builds (before the shared provider) are not migrated: run `aiden mcp login <id>` again.
+- **Redirect URI:** a dynamically registered client listens on a random free loopback port (`http://127.0.0.1:<port>/callback`), because each sign-in registers its own redirect URI. The listener answers on both `127.0.0.1` and `::1`, and a server that rejects the redirect URI (HTTP 400 or `invalid_redirect_uri`, never 403) is asked once more with `http://localhost:<port>/callback`. A pre-registered client (or a metadata document) uses the desktop's fixed `http://127.0.0.1:41390/callback`; register exactly that URI with the provider. On a remote box, open the sign-in URL in a browser that can reach that loopback port (for example through an SSH port forward). MCP sign-ins saved by earlier CLI builds (before the shared provider) are not migrated: run `aiden mcp login <id>` again.
 
 ## Command reference
 
@@ -223,6 +271,7 @@ The desktop's per-workspace skill and connector switches (Workspace settings) ar
 | Command | Purpose |
 | --- | --- |
 | `serve [--no-remote] [--daemon] [--pair lan\|tailscale] [--no-pair]`, `serve stop\|status`, `serve --help` | Run, background, inspect or stop the server |
+| `run --provider <id> --model <id> [--thinking <level>] [--json] [--command-timeout <seconds>] [--state-dir <folder>]`                                            | [Do one task from standard input](#run-one-task), then exit                                                                        |
 | `service install [--network local\|tailscale\|both] [--no-pair]\|uninstall\|status` | Run the server at login and boot (systemd or launchd) |
 | `remote status\|devices\|pair lan\|tailscale\|pair-status\|pair-cancel <id>\|revoke <id>\|roots\|approve-root <path>` | Pairing and paired-device administration (server must be running) |
 | `remote network local\|tailscale\|both` | Who can reach the server; Tailscale is set up for you (server must be running) |
@@ -270,7 +319,7 @@ New Memory databases support bounded incremental space reclamation on open and c
 ## Privacy and network
 
 - **No telemetry.** The server ships without Pi telemetry, enforced three ways: the entry forces `PI_TELEMETRY=0` (which gates both the pi.dev `report-install` ping and Pi's attribution headers, and overrides settings), the settings default is off, and the build patches the ping's call sites and endpoint out of the bundle, asserted by `tests/bundle.test.mjs`. The shared desktop runtime and durable Bots, which don't read that switch, set their own request identity with no attribution (`main/services/pi-client-identity.ts`). The entry also turns off pi.dev's version feed (`PI_SKIP_VERSION_CHECK=1`, overridable), because this package versions independently.
-- **Aiden usage data.** A server built from a clone or the Docker image has no project key and sends nothing. Only the `aiden serve` process of a distribution build (`npm run cli:dist`) can send the anonymous usage and crash data in [`docs/analytics.md`](../../docs/analytics.md); admin commands send nothing, apart from the one final event of `aiden telemetry off`. It sends only after its one-time notice, shown at `aiden service install` or the first `aiden serve` on a terminal; a server that never showed the notice stays silent. `aiden telemetry status|on|off` is the switch (`off` also stops a running server; a server picks up `on` at its next start). `DO_NOT_TRACK=1` and `AIDEN_ANALYTICS=0` turn it off for that process, and a service does not inherit them from your shell, so use `aiden telemetry off` there. With `CI` set nothing is ever sent. State lives in `<agentDir>/aiden-analytics.json`, not Pi's `settings.json`.
+- **Aiden usage data.** A server built from a clone or the Docker image has no project key and sends nothing. Only the `aiden serve` process of a distribution build (`npm run cli:dist`) can send the anonymous usage and crash data in [`docs/analytics.md`](../../docs/analytics.md); admin commands and `aiden run` send nothing, apart from the one final event of `aiden telemetry off`. It sends only after its one-time notice, shown at `aiden service install` or the first `aiden serve` on a terminal; a server that never showed the notice stays silent. `aiden telemetry status|on|off` is the switch (`off` also stops a running server; a server picks up `on` at its next start). `DO_NOT_TRACK=1` and `AIDEN_ANALYTICS=0` turn it off for that process, and a service does not inherit them from your shell, so use `aiden telemetry off` there. With `CI` set nothing is ever sent. State lives in `<agentDir>/aiden-analytics.json`, not Pi's `settings.json`.
 - **Manual-only catalogs.** models.dev data is fetched only by the explicit `aiden catalog models-dev fetch` command, never on startup or in the background, and the fetched data is display-only. The server fetches no benchmark scores. Speech models download only with `aiden speech download`.
 - **Prompt-cache diagnostics.** With `AIDEN_PROMPT_CACHE_DEBUG=1`, `aiden serve` writes one stderr line for each request that read less from the provider's prompt cache than expected. The line names the section that changed (`tools`, `system:<section>`, `messages`, `model` or `retention`), `ttl` when the cache outlived its documented lifetime, or `unknown` when nothing hashed changed and the cache should still have been alive. It gives short salted hashes and token counts, never prompt or message content. Cache-warming reads that Pi records in the session restart the lifetime, as in Pi's own miss scan.
 - **Cache warming.** Off by default. With `"cacheWarmingEnabled": true` in `aiden.json` (the server's counterpart of the desktop's Settings → Context & Limits → Prompt cache switch), a chat turn someone is waiting on keeps its prompt cache warm while a long reply streams: Pi re-sends the request for one output token shortly before the cache would expire, which is billed. Once a reply from a paired phone or Mac settles, the server keeps that chat's cache warm while it sits idle, with the desktop's limits: at most three one-token refreshes, only within 30 minutes of the reply, and only while a refresh is expected to cost less than a cache miss. Idle warming stops when the chat gets a new message or turn, is deleted, or its model changes, when the device whose turn it was is revoked, or when the server stops. Bot, Telegram and scheduled runs never warm, and a `cacheWarming` value in Pi's `settings.json` is ignored. A session reads the switch when its turn starts.
@@ -315,8 +364,10 @@ packages/cli/
 
 From this directory, after the root install: `npm install && npm run type-check && npm run build`. `npm test` builds nothing; run `npm run build` first, because the tests exercise the built bundle. From the repository root, `npm run test:cli` installs, type-checks, builds and tests in one step.
 
-History: the CLI started as a rebranded Pi terminal app and became serve-only on 2026-10-30 (git history retains the earlier plans).
+History: the CLI started as a rebranded Pi terminal app and became a headless server on 2026-10-30 (git history retains the earlier plans). `aiden run` was added in December 2026.
 
 The optional Open work management API is currently wired by the Electron desktop host, not `aiden serve`. The CLI does not advertise `bot:open-work`; paired clients keep that management surface unavailable for this host. The shared runtime’s request-scoped Stop and evidence helpers remain portable. See [Open work](../../docs/bot-open-work.md).
 
 Routine-model management (`bot:routine-models`, including its protected execution grants and unconfirmed-cost Resume controls) and Bot peers (`bot:peers`) also require the Electron host. `aiden serve` retains its current routine model defaults and does not install pair authority, the peer delivery actor, or `message_peer`. See [CLI durable Bots](../../docs/cli-durable-bots.md) and [routine models](../../docs/bot-routine-models.md).
+
+Bot routines on `aiden serve` compose saved `routine_notes` and matching `waits.json` entries into scheduled turns, honor `[SILENT]` / `routine_no_update` quiet turns (`result: "silent"`), validate per-routine `approvedReadActions`, and clean up routine waits/notes when routines or Bots are removed.

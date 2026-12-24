@@ -28,12 +28,15 @@ pub const MCP_TOOL_SUMMARY_LIMITS: McpToolSummaryLimits =
     McpToolSummaryLimits { count: 512, name_chars: 256, title_chars: 128 };
 
 /// `McpToolSummary`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct McpToolSummary {
     /// Raw remote tool name.
     pub name: String,
     /// Display title, if the server sent one.
     pub title: Option<String>,
+    /// True for a tool that only looks things up: the server's `readOnlyHint` and Aiden's own name
+    /// check agree. False when it can make changes; absent when the server sends no hint.
+    pub read_only: Option<bool>,
 }
 
 /// `McpLiveState`.
@@ -124,7 +127,7 @@ fn tool_summaries(tools: &[McpToolSummary]) -> Vec<McpToolSummary> {
                 .map(|title| title.split_whitespace().collect::<Vec<_>>().join(" "))
                 .map(|title| title.chars().take(MCP_TOOL_SUMMARY_LIMITS.title_chars).collect::<String>())
                 .filter(|title| !title.is_empty());
-            Some(McpToolSummary { name: tool.name.clone(), title: shown })
+            Some(McpToolSummary { name: tool.name.clone(), title: shown, read_only: tool.read_only })
         })
         .collect()
 }
@@ -138,6 +141,9 @@ fn tools_revision(tools: &[McpToolSummary]) -> String {
                 object.insert("name".to_owned(), Value::from(tool.name.as_str()));
                 if let Some(title) = &tool.title {
                     object.insert("title".to_owned(), Value::from(title.as_str()));
+                }
+                if let Some(read_only) = tool.read_only {
+                    object.insert("readOnly".to_owned(), Value::Bool(read_only));
                 }
                 Value::Object(object)
             })
@@ -235,6 +241,31 @@ impl McpLiveStatusRegistry {
         if let Some(summaries) = &summaries {
             status.tools_revision = Some(tools_revision(summaries));
         }
+        status.resources = resources;
+        self.publish(status);
+    }
+
+    /// Last-known tools from the persisted catalog, before any live connection. Keeps the current
+    /// state (`closed` when there is none) and never claims `connected` or replaces a live list.
+    pub fn hydrate(&self, server_id: &str, tool_count: usize, resources: bool, tools: &[McpToolSummary]) {
+        let previous = self.get(server_id);
+        if previous.as_ref().is_some_and(|previous| previous.state == Some(McpLiveState::Connected)) {
+            return;
+        }
+        let summaries = {
+            let mut lists = self.tool_lists.lock().unwrap_or_else(PoisonError::into_inner);
+            if lists.contains_key(server_id) {
+                return;
+            }
+            let summaries = tool_summaries(tools);
+            lists.insert(server_id.to_owned(), summaries.clone());
+            summaries
+        };
+        let state = previous.as_ref().and_then(|previous| previous.state).unwrap_or(McpLiveState::Closed);
+        let mut status = McpLiveStatus::of(server_id, state);
+        status.error = previous.and_then(|previous| previous.error);
+        status.tool_count = Some(tool_count);
+        status.tools_revision = Some(tools_revision(&summaries));
         status.resources = resources;
         self.publish(status);
     }

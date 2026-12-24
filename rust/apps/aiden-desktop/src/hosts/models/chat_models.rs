@@ -61,7 +61,7 @@ impl ChatModels {
             return Some(entry.saved.clone());
         }
         entries.retain(|e| e.chat_id != chat_id);
-        let saved = SavedChatModel::of(&chats.get_with_image_references(chat_id).ok().flatten()?);
+        let saved = SavedChatModel::of(&*chats.get_shared(chat_id).ok().flatten()?);
         if let Some(stamp) = stamp {
             if entries.len() >= KEPT {
                 entries.remove(0);

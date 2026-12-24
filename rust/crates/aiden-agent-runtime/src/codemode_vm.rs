@@ -51,6 +51,8 @@ pub(crate) struct VmStart {
     pub globals: Vec<VmGlobal>,
     /// `serializeStore(store)`: key -> JSON text.
     pub store: Vec<(String, String)>,
+    /// Optional heap memory limit override (defaults to `MEMORY_LIMIT_BYTES`).
+    pub memory_limit_bytes: Option<usize>,
 }
 
 /// Messages the VM posts to the host (`WorkerToHostMessage`).
@@ -111,7 +113,7 @@ fn run_vm(
         Ok(runtime) => runtime,
         Err(error) => return crash(events, format!("Error: {error}")),
     };
-    runtime.set_memory_limit(MEMORY_LIMIT_BYTES);
+    runtime.set_memory_limit(start.memory_limit_bytes.unwrap_or(MEMORY_LIMIT_BYTES));
     runtime.set_max_stack_size(MAX_STACK_SIZE);
     let interrupt = Arc::clone(stop);
     runtime.set_interrupt_handler(Some(Box::new(move || interrupt.load(Ordering::SeqCst))));

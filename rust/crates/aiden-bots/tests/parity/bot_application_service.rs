@@ -1230,7 +1230,6 @@ impl AppFixture {
             forget_bot_approval_rules: forget_rules,
             delete_bot_browser_profile: delete_browser,
             legacy_transcript_wipe: legacy_wipe,
-            assert_chat_deletion_allowed: None,
             known_preset_ids: ["chief-of-staff".into()].into_iter().collect(),
             capture_analytics_reporter: capture_analytics,
             mint_bot_id: Some(Arc::new(|| "bot:new".into())),
@@ -3231,9 +3230,6 @@ fn legacy_bot_transcripts_are_wiped_once_keeping_only_an_empty_canonical_chat() 
         forget_bot_approval_rules: None,
         delete_bot_browser_profile: None,
         legacy_transcript_wipe: Some(wipe.clone()),
-        assert_chat_deletion_allowed: Some(Arc::new(|_, cid| {
-            if cid == "chat:telegram-backed" { Err("backs a Telegram binding".into()) } else { Ok(()) }
-        })),
         known_preset_ids: HashSet::new(),
         capture_analytics_reporter: None,
         mint_bot_id: None,
@@ -3242,11 +3238,9 @@ fn legacy_bot_transcripts_are_wiped_once_keeping_only_an_empty_canonical_chat() 
     });
     let canonical = app.seed_chat("chat:canonical", &owner.id, 9, 4);
     let historical = app.seed_chat("chat:historical", &owner.id, 5, 3);
-    let backed = app.seed_chat("chat:telegram-backed", &owner.id, 4, 2);
     svc.initialize().unwrap();
     assert!(app.st.lock().unwrap().chats.get(&canonical.id).unwrap().messages.is_empty());
     assert!(!app.st.lock().unwrap().chats.contains_key(&historical.id));
-    assert!(app.st.lock().unwrap().chats.get(&backed.id).unwrap().messages.is_empty());
     assert!(*wipe.done.lock().unwrap());
     // Second start does not repeat wipe
     app.st.lock().unwrap().chats.get_mut(&canonical.id).unwrap().messages.push(AppChatMessage {
@@ -4755,7 +4749,6 @@ fn uncertain_folder_publication_keeps_its_root_and_recovery_fence_until_the_real
             forget_bot_approval_rules: None,
             delete_bot_browser_profile: None,
             legacy_transcript_wipe: None,
-            assert_chat_deletion_allowed: None,
             known_preset_ids: ["chief-of-staff".into()].into_iter().collect(),
             capture_analytics_reporter: None,
             mint_bot_id: Some(Arc::new(|| "bot:new".into())),

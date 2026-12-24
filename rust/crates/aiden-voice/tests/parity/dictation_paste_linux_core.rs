@@ -576,3 +576,32 @@ fn status_reports_session_every_tool_found_and_one_tried_first() {
         }
     );
 }
+
+#[test]
+fn super_v_paste_method_drives_wtype_logo_ydotool_raw_and_wl_copy_command() {
+    use aiden_voice::paste_linux::wl_copy_command;
+
+    let deps = FakeLinuxDeps::new(wlroots(), &["wtype"]);
+    let mut paster = LinuxPaster::new(deps);
+    let outcome = paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::SuperV);
+    assert_eq!(outcome.outcome, PasteOutcome::Pasted);
+    assert_eq!(paster.deps().key_calls()[0].args, vec!["-M", "logo", "-k", "v", "-m", "logo"]);
+
+    let mut ydotool_deps = FakeLinuxDeps::new(kde_wayland(), &["ydotool"]);
+    ydotool_deps.responders.insert(
+        "ydotool".into(),
+        Box::new(
+            |args, _| {
+                if args.get(1).map(String::as_str) == Some("--help") { ok(RAW_HELP, "") } else { ok("", "") }
+            },
+        ),
+    );
+    let mut yd_paster = LinuxPaster::new(ydotool_deps);
+    let yd_outcome = yd_paster.deliver(TRANSCRIPT, DictationLinuxPasteMethod::SuperV);
+    assert_eq!(yd_outcome.outcome, PasteOutcome::Pasted);
+    assert_eq!(yd_paster.deps().key_calls()[0].args, vec!["key", "125:1", "47:1", "47:0", "125:0"]);
+
+    assert_eq!(wl_copy_command("hello", false), (vec![], Some("hello".to_owned())));
+    assert_eq!(wl_copy_command("hello", true), (vec!["--primary".to_owned()], Some("hello".to_owned())));
+    assert_eq!(wl_copy_command("", false), (vec!["--clear".to_owned()], None));
+}

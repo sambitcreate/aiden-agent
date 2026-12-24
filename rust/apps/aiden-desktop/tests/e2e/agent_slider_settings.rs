@@ -46,16 +46,8 @@ fn a_stop_added_in_settings_agent_slider_shows_in_the_composer_s_slider_and_runs
     let mut app = AppHarness::launch(opts);
     app.finish_lm_studio_onboarding();
 
-    app.click_button("Settings");
-    let nav = app.role("navigation", "Settings").expect("the Settings nav");
-    let entry = app
-        .within(&nav.info.path, "button")
-        .into_iter()
-        .find(|b| b.name() == Some("Agent Slider"))
-        .expect("Agent Slider in the Settings nav");
-    app.h.click_node(&entry);
-    app.pump();
-    app.wait_until("the Agent Slider page", |a| a.role("heading", "Agent Slider").is_some());
+    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::AgentSlider);
+    app.wait_until("the Agent Slider tab", |a| a.has_state("tab", "Agent Slider", "selected"));
     // Onboarding seeded Fast / Balanced / Smart around the connected model.
     app.wait_until("three stops", |a| name_fields(a).len() == 3);
 
@@ -130,15 +122,7 @@ fn a_stop_added_in_settings_agent_slider_shows_in_the_composer_s_slider_and_runs
 fn the_agent_slider_toast_s_undo_puts_the_old_home_back() {
     let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
     app.finish_lm_studio_onboarding();
-    app.click_button("Settings");
-    let nav = app.role("navigation", "Settings").expect("the Settings nav");
-    let entry = app
-        .within(&nav.info.path, "button")
-        .into_iter()
-        .find(|b| b.name() == Some("Agent Slider"))
-        .expect("Agent Slider in the Settings nav");
-    app.h.click_node(&entry);
-    app.pump();
+    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::AgentSlider);
     app.wait_until("three stops", |a| name_fields(a).len() == 3);
     let before = app.state().agent_slider.clone().expect("onboarding seeded a slider");
     let other = before.stops.iter().find(|s| s.id != before.home_stop_id).expect("a stop that is not home").clone();

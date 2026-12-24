@@ -502,7 +502,7 @@ fn onboarding_makes_the_first_bot_by_itself_and_its_chat_opens_on_its_first_mess
     let mut app = AppHarness::launch(Options::default());
     app.wait_until("the setup dialog", |a| a.role("dialog", "Set up Aiden").is_some());
     app.fill("onboarding-name", E2E_PROFILE_NAME);
-    app.click_starting("button", "Next");
+    app.click_starting("button", "Continue");
     app.wait_until("heading \"Connect your AI\"", |a| a.role("heading", "Connect your AI").is_some());
     app.connect_onboarding_lm_studio();
 

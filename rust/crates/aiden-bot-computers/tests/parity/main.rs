@@ -13,6 +13,7 @@ mod handlers;
 mod host;
 mod integration;
 mod keysyms;
+mod linux;
 mod lume_binary;
 mod lume_cli;
 mod lume_output;

@@ -9,14 +9,12 @@ use std::sync::{Arc, Mutex};
 use aiden_json::{Object, Value};
 use aiden_mcp::credentials::mcp_preset_key_binding;
 use aiden_mcp::presets::assert_mcp_preset_server;
+use aiden_mcp::secret_groups::{extract_endpoint_secrets, extract_header_secrets, oauth_token_entries};
 use aiden_mcp::server::{McpServer, McpTransport};
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD as BASE64;
+use aiden_shared::redaction::SecretForms;
 use hmac::{Hmac, KeyInit, Mac};
-use regex::Regex;
 use sha2::Sha256;
 use tokio_util::sync::CancellationToken;
-use url::Url;
 use uuid::Uuid;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -81,89 +79,11 @@ pub struct CreateSubagentMcpCredentialBoundaryInput {
     pub oauth_generation: Option<u64>,
 }
 
-fn is_public_query_param(name: &str) -> bool {
-    matches!(name.to_ascii_lowercase().as_str(), "api-version" | "format" | "lang" | "locale" | "version")
-}
-
-fn is_public_protocol_header(name: &str) -> bool {
-    matches!(name.to_ascii_lowercase().as_str(), "accept" | "accept-language" | "content-type" | "user-agent")
-}
-
-fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(h), Some(l)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
-        {
-            out.push((h << 4) | l);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8(out).unwrap_or_else(|_| input.to_owned())
-}
-
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
-/// JS `encodeURIComponent` equivalent (UTF-8 percent-encoding leaving `A-Za-z0-9-_.!~*'()`).
-fn encode_uri_component(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for &b in s.as_bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{:02X}", b));
-        }
-    }
-    out
-}
-
-/// WHATWG `URLSearchParams` `application/x-www-form-urlencoded` serializer.
-fn encode_query_value(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for &b in s.as_bytes() {
-        if b == b' ' {
-            out.push('+');
-        } else if b.is_ascii_alphanumeric() || matches!(b, b'*' | b'-' | b'.' | b'_') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{:02X}", b));
-        }
-    }
-    out
-}
-
 /// `subagentMcpEndpointCredentials`.
 pub fn subagent_mcp_endpoint_credentials(url: Option<&str>) -> Result<Vec<String>, String> {
-    let Some(raw_url) = url.filter(|s| !s.is_empty()) else {
-        return Ok(Vec::new());
-    };
-    let parsed = Url::parse(raw_url).map_err(|e| format!("Invalid MCP endpoint URL: {e}"))?;
-    let mut values = Vec::new();
-    if !parsed.username().is_empty() {
-        values.push(percent_decode(parsed.username()));
-    }
-    if let Some(pw) = parsed.password().filter(|s| !s.is_empty()) {
-        values.push(percent_decode(pw));
-    }
-    for (name, value) in parsed.query_pairs() {
-        if !is_public_query_param(&name) && !value.is_empty() {
-            values.push(value.into_owned());
-        }
-    }
-    Ok(values)
+    url.filter(|url| !url.is_empty())
+        .map_or(Ok(Vec::new()), extract_endpoint_secrets)
+        .map_err(|error| format!("Invalid MCP endpoint URL: {error}"))
 }
 
 fn frame(mac: &mut HmacSha256, label: &str, value: Option<&str>) {
@@ -196,35 +116,6 @@ fn oauth_revision_fields(session: Option<&McpOAuthSessionSnapshot>) -> Vec<(&'st
     fields
 }
 
-fn is_token_or_secret_key(key: &str) -> bool {
-    let lower = key.to_ascii_lowercase();
-    lower.ends_with("token") || lower.ends_with("secret")
-}
-
-fn oauth_token_entries(tokens: &Object) -> Vec<(String, String)> {
-    let mut entries: Vec<(String, String)> = tokens
-        .iter()
-        .filter_map(
-            |(k, v)| {
-                if is_token_or_secret_key(k) { v.as_str().map(|s| (k.clone(), s.to_owned())) } else { None }
-            },
-        )
-        .collect();
-    entries.sort_by(|(a, _), (b, _)| a.cmp(b));
-    entries
-}
-
-fn extract_auth_scheme_credential(value: &str) -> Option<String> {
-    let trimmed = value;
-    let space_idx = trimmed.find(char::is_whitespace)?;
-    let scheme = &trimmed[..space_idx];
-    if !matches!(scheme.to_ascii_lowercase().as_str(), "basic" | "bearer" | "token") {
-        return None;
-    }
-    let rest = trimmed[space_idx..].trim_start();
-    if rest.is_empty() { None } else { Some(rest.to_owned()) }
-}
-
 fn unique_raw_secrets(values: Vec<String>) -> Result<Vec<String>, String> {
     let mut seen = HashSet::new();
     let mut raw = Vec::new();
@@ -243,14 +134,7 @@ fn unique_raw_secrets(values: Vec<String>) -> Result<Vec<String>, String> {
 }
 
 fn raw_secret_values(input: &CreateSubagentMcpCredentialBoundaryInput) -> Result<Vec<String>, String> {
-    let mut values = Vec::new();
-    let mut header_values = Vec::new();
-    for (name, val) in &input.configured_headers {
-        if !is_public_protocol_header(name) {
-            header_values.push(val.clone());
-            values.push(val.clone());
-        }
-    }
+    let mut values = extract_header_secrets(&input.configured_headers);
     values.extend(input.endpoint_credentials.iter().cloned());
     if let Some(ref k) = input.preset_api_key {
         values.push(k.clone());
@@ -271,90 +155,12 @@ fn raw_secret_values(input: &CreateSubagentMcpCredentialBoundaryInput) -> Result
             }
         }
     }
-    for hv in header_values {
-        if let Some(cred) = extract_auth_scheme_credential(&hv) {
-            values.push(cred);
-        }
-    }
     unique_raw_secrets(values)
 }
 
-fn secret_forms(raw: &[String]) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let mut forms = Vec::new();
-    for value in raw {
-        let uri_enc = encode_uri_component(value);
-        let query_enc = encode_query_value(value);
-        let json_str = serde_json::to_string(value).unwrap_or_default();
-        let json_inner = json_str.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or("");
-        let b64 = BASE64.encode(value.as_bytes());
-        let b64_url = b64.replace('+', "-").replace('/', "_").trim_end_matches('=').to_owned();
-        for candidate in [value.clone(), uri_enc, query_enc, json_inner.to_owned(), b64, b64_url] {
-            if !candidate.is_empty() && seen.insert(candidate.clone()) {
-                forms.push(candidate);
-            }
-        }
-    }
-    forms.sort_by(|a, b| b.encode_utf16().count().cmp(&a.encode_utf16().count()).then_with(|| a.cmp(b)));
-    forms
-}
-
-fn percent_encoded_pattern(value: &str) -> Option<Regex> {
-    let chars: Vec<char> = value.chars().collect();
-    let mut source = String::new();
-    let mut contains_escape = false;
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '%'
-            && i + 2 < chars.len()
-            && chars[i + 1].is_ascii_hexdigit()
-            && chars[i + 2].is_ascii_hexdigit()
-        {
-            contains_escape = true;
-            source.push('%');
-            for &c in &[chars[i + 1], chars[i + 2]] {
-                if c.is_ascii_alphabetic() {
-                    source.push('[');
-                    source.push(c.to_ascii_lowercase());
-                    source.push(c.to_ascii_uppercase());
-                    source.push(']');
-                } else {
-                    source.push(c);
-                }
-            }
-            i += 3;
-        } else {
-            source.push_str(&regex::escape(&chars[i].to_string()));
-            i += 1;
-        }
-    }
-    if contains_escape { Regex::new(&source).ok() } else { None }
-}
-
 fn redactor_for_raw_secrets(raw: &[String]) -> SubagentMcpCredentialRedactor {
-    let secrets = secret_forms(raw);
-    let mut seen_pct = HashSet::new();
-    let mut pct_patterns = Vec::new();
-    for s in &secrets {
-        if s.contains('%')
-            && seen_pct.insert(s.clone())
-            && let Some(re) = percent_encoded_pattern(s)
-        {
-            pct_patterns.push(re);
-        }
-    }
-    Arc::new(move |text: &str| {
-        let mut redacted = text.to_owned();
-        for secret in &secrets {
-            if redacted.contains(secret.as_str()) {
-                redacted = redacted.replace(secret.as_str(), REDACTION);
-            }
-        }
-        for pat in &pct_patterns {
-            redacted = pat.replace_all(&redacted, REDACTION).into_owned();
-        }
-        redacted
-    })
+    let secrets = SecretForms::new(raw.iter().map(String::as_str), 1);
+    Arc::new(move |text: &str| secrets.redact(text, REDACTION))
 }
 
 /// `createSubagentMcpOAuthTokenRedactor`.

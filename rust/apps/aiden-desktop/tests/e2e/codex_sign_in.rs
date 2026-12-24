@@ -13,8 +13,7 @@ fn providers() -> AppHarness {
     install_memory_keyring_for_test();
     let mut app = AppHarness::launch(Options::default());
     app.finish_lm_studio_onboarding();
-    app.click_button("Settings");
-    app.click_button("Providers");
+    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::Providers);
     app
 }
 
@@ -46,8 +45,8 @@ fn leaving_the_page_ends_the_sign_in() {
     choose_codex(&mut app);
     app.click_key(aiden_feature_providers::codex::SIGN_IN_KEY);
     app.wait_until("the methods", |a| a.h.by_key(&aiden_feature_providers::codex::option_key(0)).is_some());
-    app.click_button("Appearance");
-    app.click_button("Providers");
+    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::Appearance);
+    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::Providers);
     assert!(app.h.by_key(&aiden_feature_providers::codex::option_key(0)).is_none());
     // The earlier flow is over: another can start.
     choose_codex(&mut app);
@@ -86,24 +85,24 @@ fn setup_shows_the_card_and_going_back_ends_the_sign_in() {
     let mut app = AppHarness::launch(Options::default().empty());
     app.wait_until("onboarding panel", |a| a.h.by_key("onboarding-panel").is_some());
     app.fill(aiden_feature_onboarding::view::NAME_KEY, aiden_e2e::E2E_PROFILE_NAME);
-    app.click_starting("button", "Next");
+    app.click_starting("button", "Continue");
     app.wait_until("the connection methods", |a| a.role("heading", "Connect your AI").is_some());
-    app.click_key("chooser-method-oauth");
-    choose_codex(&mut app);
+    app.click_key("onboarding-choice-chatgpt");
+    app.wait_until("the ChatGPT card", |a| a.role("group", CARD).is_some() && a.has_text("Sign in needed"));
     app.click_key(aiden_feature_providers::codex::SIGN_IN_KEY);
     app.wait_until("the methods", |a| a.h.by_key(&aiden_feature_providers::codex::option_key(0)).is_some());
 
-    app.click_key("chooser-back");
+    // Collapsing ChatGPT ends the active sign-in.
+    app.click_key("onboarding-choice-chatgpt");
     app.wait_until("the card to close", |a| a.role("group", CARD).is_none());
-    app.click_key("chooser-method-oauth");
-    assert!(app.role("group", CARD).is_none(), "the route starts over");
     assert!(app.state().providers_ui.codex.auth.step.is_none(), "the sign-in ended");
 
-    // Re-entering Codex sign-in and clicking Set up later also cancels and clears the route.
-    choose_codex(&mut app);
+    // Re-entering Codex sign-in and clicking Skip provider also cancels and clears the route.
+    app.click_key("onboarding-choice-chatgpt");
+    app.wait_until("the ChatGPT card again", |a| a.role("group", CARD).is_some());
     app.click_key(aiden_feature_providers::codex::SIGN_IN_KEY);
     app.wait_until("the methods again", |a| a.h.by_key(&aiden_feature_providers::codex::option_key(0)).is_some());
-    app.click_button("Set up later");
+    app.click_button("Skip provider");
     app.wait_until("tour step", |a| a.role("group", CARD).is_none());
     assert!(!app.state().providers_ui.codex.chosen);
     assert!(app.state().providers_ui.codex.auth.step.is_none());

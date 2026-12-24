@@ -1,4 +1,4 @@
-//! Settings → Computers & VMs → Computer Use (`renderer/components/settings/computer-use-settings.tsx`).
+//! Settings → Devices & Bots → Computer Use (`renderer/components/settings/computer-use-settings.tsx`).
 
 use aiden_computer_use::accessibility::{
     ComputerUseRefreshEvent, ComputerUseRefreshState, reduce_computer_use_refresh_state,
@@ -20,7 +20,10 @@ use rune::{El, LiveRegion, Tx, col, icon, row, text};
 
 use crate::Look;
 use crate::host::SettingsHost;
+use crate::save_banner::{SaveOptions, save_banner, save_patch};
 use crate::widgets::{field, settings_group};
+
+const SAVE_SCOPE: &str = "computer-use";
 
 /// Element keys for the Computer Use settings page.
 pub const PAGE_KEY: &str = "computer-use-settings-page";
@@ -144,10 +147,7 @@ fn request_mac_permissions(host: &mut dyn SettingsHost) {
 
 fn set_always_allow(host: &mut dyn SettingsHost, next: bool) {
     let patch = json!({ "computerUseAlwaysAllow": next });
-    if let Err(err) = host.save_settings(&patch) {
-        let message = if err.trim().is_empty() { "Couldn’t change Always allow.".to_owned() } else { err };
-        host.toast_error(&message, None);
-    }
+    let _ = save_patch(host, SAVE_SCOPE, patch, "Couldn’t change Always allow.", SaveOptions::non_optimistic());
 }
 
 fn reset_chat_grants(host: &mut dyn SettingsHost) {
@@ -237,7 +237,7 @@ fn status_presentation(status: Option<&ComputerUseStatus>, failed: bool, refresh
     }
 }
 
-/// Settings → Computers & VMs → Computer Use page.
+/// Settings → Devices & Bots → Computer Use page.
 pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let cu_ui = &host.settings_ui().computer_use;
@@ -459,11 +459,18 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 .color(p.text2)
                 .max_w(736.0)
                 .wrap()
-                .min_w(0.0),
+                .min_w(0.0)
+                .shrink(),
         )
         .child(hint_trigger);
 
-    let mut page = col().key(PAGE_KEY).w_full().gap(16.0).child(group).child(footer);
+    let mut page = col()
+        .key(PAGE_KEY)
+        .w_full()
+        .gap(16.0)
+        .children(save_banner::<H>(host, SAVE_SCOPE, 0.0, look))
+        .child(group)
+        .child(footer);
     if cu_ui.privacy_hint_open {
         page = page.child(info_hint_content(
             "computer-use-privacy-hint-tip",

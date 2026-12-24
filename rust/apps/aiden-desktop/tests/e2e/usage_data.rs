@@ -22,10 +22,12 @@ fn stored_usage_data_enabled(path: &Path) -> Result<Option<bool>, String> {
     }
 }
 
-/// `openDiagnosticsSettings`: Settings → About.
+/// `openDiagnosticsSettings`: Settings → Storage & About → About.
 fn open_diagnostics_settings(app: &mut AppHarness) {
     app.click_button("Settings");
-    click_settings_nav(app, "About");
+    click_settings_nav(app, "Storage & About");
+    app.wait_until("About tab", |a| a.role("tab", "About").is_some());
+    app.click_role("tab", "About");
     app.wait_until("the Usage data group", |a| a.role("switch", USAGE_SWITCH).is_some());
 }
 
@@ -71,11 +73,6 @@ fn fresh_consent_file_polling_treats_only_a_missing_file_as_pending() {
 fn is_on_in_onboarding_and_turning_it_off_in_settings_survives_relaunch() {
     let mut app = AppHarness::launch(Options::default().empty());
     app.wait_until("the setup dialog", |a| a.role("dialog", "Set up Aiden").is_some());
-    app.fill("onboarding-name", aiden_e2e::E2E_PROFILE_NAME);
-    app.click_starting("button", "Next");
-    app.wait_until("heading \"Connect your AI\"", |a| a.role("heading", "Connect your AI").is_some());
-    app.connect_onboarding_lm_studio();
-
     app.wait_until("the usage-data switch", |a| a.role("switch", USAGE_SWITCH).is_some());
     assert!(app.has_state("switch", USAGE_SWITCH, "checked"), "usage data starts on in onboarding");
     // The row's "What’s sent" link opens the live registry sheet over setup.
@@ -84,6 +81,11 @@ fn is_on_in_onboarding_and_turning_it_off_in_settings_survives_relaunch() {
     assert!(app.has_text("app_opened"), "the sheet lists the registry's events");
     app.click_button("Close");
     app.wait_until("the What’s sent sheet to close", |a| a.role("dialog", "What’s sent").is_none());
+
+    app.fill("onboarding-name", aiden_e2e::E2E_PROFILE_NAME);
+    app.click_starting("button", "Continue");
+    app.wait_until("heading \"Connect your AI\"", |a| a.role("heading", "Connect your AI").is_some());
+    app.connect_onboarding_lm_studio();
 
     app.click_button("Start using Aiden");
     app.wait_until("the setup dialog to close", |a| a.role("dialog", "Set up Aiden").is_none());

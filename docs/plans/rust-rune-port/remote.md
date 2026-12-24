@@ -108,6 +108,9 @@ Route families (OpenAPI owns shapes; each op carries `x-aiden-capability(ies)`):
 - Wake-then-read cursor pump: source journal is the only queue, one bounded batch per pull, stop pulling while the socket is blocked, disconnect after 30 s drain timeout, heartbeat comment every 15 s (`aiden-remote-sse.ts:1-202`, `aiden-remote-protocol.ts:1302`).
 - Stream service limits: 256 streams, 4,096 events/stream, 8 MiB/stream, terminal retention 24 h, persist coalescing 1 s except prompt/structural events, approval and question lifetime 5 min (30 min for a chat audience) (`aiden-remote-streams.ts:65-91`).
 - Host feed: `<epoch>:<sequence>` ids, 1,000 events / 8 MiB replay window, snapshots chunked at 256 KiB with `partial: true` (`aiden-remote-protocol.ts:1294-1302`).
+- Inbox hints (contract revision 74, `aiden-remote-inbox-hints.ts` → `aiden-remote-host/src/inbox_hints.rs`): phone-only `GET /inbox/events` frames name the domains a phone should read again and nothing else, coalesced for 150 ms per subscriber, dropped at 32 unread frames, keep-alive comment every 25 s. The desktop has no broadcast bus, so its stores and window events report through `remote_api::inbox_hints::RemoteChanges`; `aiden serve` reports from its chat index, workspace registry, Bot signals, run journal and schedule port.
+- Bot session streams (revision 74) carry `<epoch>:<seq>` ids and replay after `Last-Event-ID`; an unknown epoch or a gap opens with a snapshot.
+- App Proposal cards (revision 75, `aiden-remote-app-proposals-core.ts` → `aiden-remote-host/src/app_proposals.rs`, routes in `aiden-remote-server/src/app_cards.rs`): phone-only `app-proposals:read`; the desktop mounts the cards and its settings panels through `app_proposals/remote.rs`, and `aiden serve` serves neither.
 - Progress channels: ≤8 per device, ≤64 total, oldest of the device's own closed on the ninth.
 
 ### 1.6 Capability negotiation and audiences

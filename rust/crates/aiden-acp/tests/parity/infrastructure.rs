@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use aiden_acp::connection::{AcpClientCapabilityOptions, AcpConnection};
+use aiden_acp::connection::{AcpClientCapabilityOptions, AcpClientHandlers, AcpConnection};
 use aiden_acp::environment::{ChildEnvironmentOptions, build_child_environment};
 use aiden_acp::errors::redact_secrets;
 use aiden_acp::harness::AcpLaunchPurpose;
@@ -12,7 +12,10 @@ use aiden_acp::launcher::{AcpLaunchObservers, AcpProcessLauncher};
 use aiden_acp::mcp_bridge::{AcpMcpBridge, BridgeInvocation, McpBridgeHandler, McpCallToolResult, sanitize_schema};
 use aiden_acp::pid_ledger::{AcpPidLedger, PidLedgerDependencies};
 use aiden_acp::process::{AcpProcess, AcpProcessExit, AcpProcessOptions, LineEvent};
-use aiden_acp::protocol::McpServer;
+use aiden_acp::protocol::{
+    ContentBlock, McpServer, PromptRequest, ReadTextFileRequest, ReadTextFileResponse, RequestPermissionOutcome,
+    RequestPermissionRequest, RequestPermissionResponse, SessionNotification, WriteTextFileRequest,
+};
 use aiden_acp::session_store::{AcpSessionRecordInput, AcpSessionStore};
 use aiden_core::{EnvSnapshot, FakeClock};
 use aiden_extensions::rpiv_todo::{TodoState, create_todo_extension_runtime};
@@ -20,6 +23,7 @@ use aiden_git::executable::ExecPlatform;
 use aiden_json::{Value, json};
 use aiden_pi_ai::Tool;
 use aiden_remote_server::loopback_ports::aiden_loopback_ports;
+use aiden_shared::redaction::{clear_secret_group, replace_secret_group};
 use async_trait::async_trait;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
@@ -58,12 +62,68 @@ fn child_environment_keeps_path_but_strips_credentials_electron_switches_and_aid
 /// ts: redaction removes tokens, keys and OAuth parameters
 #[test]
 fn redaction_removes_tokens_keys_and_oauth_parameters() {
-    let redacted = redact_secrets(
-        r#"Bearer abcdefghijklmnop ya29.a0AbC AIzaSyD-abcdefghijklmnopqrstu https://x/?code=4/abc&state=xyz refresh_token":"1//0gAbCdEfGhIjKlMnOpQrStUv"#,
-    );
-    for forbidden in ["abcdefghijklmnop", "ya29.a0", "AIzaSyD", "4/abc", "state=xyz", "1//0gAb"] {
+    let group = "test:acp-errors-opaque";
+    let opaque = "acp-opaque-runtime-secret-5519";
+    replace_secret_group(group, [opaque]);
+    let redacted = redact_secrets(&format!(
+        "Bearer abcdefghijklmnop ya29.a0AbC AIzaSyD-abcdefghijklmnopqrstu https://u:pw@x/?code=4/abc&state=xyz refresh_token\":\"1//0gAbCdEfGhIjKlMnOpQrStUv eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36 -----BEGIN PRIVATE KEY-----\nSECRETKEYBODY\n-----END PRIVATE KEY----- {opaque}"
+    ));
+    clear_secret_group(group);
+    for forbidden in [
+        "abcdefghijklmnop",
+        "ya29.a0",
+        "AIzaSyD",
+        "u:pw",
+        "4/abc",
+        "state=xyz",
+        "1//0gAb",
+        "SflKxwRJSMeKKF2QT4fwpMeJf36",
+        "SECRETKEYBODY",
+        opaque,
+    ] {
         assert!(!redacted.contains(forbidden), "leaked {forbidden} in {redacted}");
     }
+}
+
+// rust-only: main's "AcpProcess frames multiline ANSI stderr and redacts onStderrLine/stderrTail while preserving onRawStderrLine" (#1149)
+#[cfg(unix)]
+#[tokio::test]
+async fn agent_stderr_is_framed_and_redacted_and_only_the_raw_observer_sees_the_sign_in_url() {
+    let group = "test:acp-process-stderr-framing";
+    let opaque = "acp-stderr-opaque-clé-9921";
+    replace_secret_group(group, [opaque]);
+    let dir = tempfile::tempdir().unwrap();
+    let auth_line = "__AIDEN_ANTIGRAVITY_AUTH_URL__https://accounts.google.com/o/oauth2/v2/auth?response_type=code&state=raw-state-123&redirect_uri=http%3A%2F%2F127.0.0.1%3A45678%2Fcb";
+    // The secret arrives in two writes that split its `é`.
+    let script = format!(
+        r#"printf '\033[31m{{\033[0m\n  "err": "acp-stderr-opaque-cl\303' >&2; sleep 0.1; printf '\251-9921"\n}}\n%s\nlast' '{auth_line}' >&2"#
+    );
+    let framed = Arc::new(Mutex::new(Vec::<String>::new()));
+    let raw = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (framed_c, raw_c) = (Arc::clone(&framed), Arc::clone(&raw));
+    let child = AcpProcess::spawn(AcpProcessOptions {
+        command: "/bin/sh".into(),
+        args: vec!["-c".into(), script],
+        cwd: dir.path().to_path_buf(),
+        env: BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]),
+        on_stderr_line: Some(Arc::new(move |l| framed_c.lock().unwrap().push(l.to_owned()))),
+        on_raw_stderr_line: Some(Arc::new(move |l| raw_c.lock().unwrap().push(l.to_owned()))),
+        on_stdout_noise: None,
+        on_spawn: None,
+        on_exit: None,
+    })
+    .unwrap();
+    let exit = child.exited().await;
+    clear_secret_group(group);
+
+    assert_eq!(exit.code, Some(0));
+    let framed = framed.lock().unwrap().clone();
+    assert_eq!(framed.len(), 3, "{framed:?}");
+    assert_eq!(framed[0], "{\n  \"err\": \"[redacted]\"\n}");
+    assert!(!framed[1].contains("raw-state-123"), "{framed:?}");
+    assert_eq!(framed[2], "last");
+    assert_eq!(exit.stderr_tail, framed.join("\n"));
+    assert!(raw.lock().unwrap().iter().any(|line| line == auth_line), "the raw observer gets the whole URL");
 }
 
 /// ts: the process wrapper keeps protocol lines, drops stdout noise, and reports stderr lines
@@ -87,6 +147,7 @@ async fn the_process_wrapper_keeps_protocol_lines_drops_stdout_noise_and_reports
         cwd: dir.path().to_path_buf(),
         env,
         on_stderr_line: Some(Arc::new(move |l| lines_c.lock().unwrap().push(l.to_owned()))),
+        on_raw_stderr_line: None,
         on_stdout_noise: Some(Arc::new(move |l| noise_c.lock().unwrap().push(l.to_owned()))),
         on_spawn: None,
         on_exit: None,
@@ -236,6 +297,7 @@ async fn closing_a_process_stops_its_whole_group_including_children_that_ignore_
         cwd: dir.path().to_path_buf(),
         env,
         on_stderr_line: None,
+        on_raw_stderr_line: None,
         on_stdout_noise: None,
         on_spawn: None,
         on_exit: None,
@@ -815,4 +877,185 @@ async fn the_tool_bridge_requires_its_bearer_token_and_validates_arguments_again
     bridge.set_tools(&[]);
     assert!(call(json!({ "value": "x" })).await.contains("not available"));
     bridge.close().await;
+}
+
+/// A `/bin/sh` agent: answers the client's requests, records every line it receives in `lines`, and
+/// sends the client requests of `calls` once it sees `session/set_mode`.
+#[cfg(unix)]
+struct ScriptedAgent {
+    dir: tempfile::TempDir,
+    process: Arc<AcpProcess>,
+}
+
+#[cfg(unix)]
+impl ScriptedAgent {
+    fn spawn(calls: &[(&str, serde_json::Value)]) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let requests: String = calls
+            .iter()
+            .enumerate()
+            .map(|(index, (method, params))| {
+                let id = format!("agent-{index}");
+                format!("{}\n", serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))
+            })
+            .collect();
+        std::fs::write(dir.path().join("requests"), requests).unwrap();
+        let script = r#"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> lines
+  id=${line#*\"id\":}; id=${id%%[,\}]*}
+  case "$line" in
+    *'"initialize"'*) body='"result":{"protocolVersion":1,"agentCapabilities":{},"authMethods":[]}' ;;
+    *'"session/resume"'*) body='"error":{"code":-32602,"message":"Unknown session"}' ;;
+    *'"session/prompt"'*) body='"error":{"code":-32603,"message":"Prompt failed"}' ;;
+    *'"logout"'*) body='"unused":true' ;;
+    *'"method"'*) body='"result":null' ;;
+    *) continue ;;
+  esac
+  printf '{"jsonrpc":"2.0","id":%s,%s}\n' "$id" "$body"
+  case "$line" in *'"session/set_mode"'*) cat requests ;; esac
+done
+"#;
+        let process = AcpProcess::spawn(AcpProcessOptions {
+            command: "/bin/sh".into(),
+            args: vec!["-c".into(), script.into()],
+            cwd: dir.path().to_path_buf(),
+            env: BTreeMap::from([("PATH".into(), "/usr/bin:/bin".into())]),
+            on_stderr_line: None,
+            on_raw_stderr_line: None,
+            on_stdout_noise: None,
+            on_spawn: None,
+            on_exit: None,
+        })
+        .unwrap();
+        Self { dir, process }
+    }
+
+    fn received(&self) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(self.dir.path().join("lines"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect()
+    }
+
+    /// The client's answer to call `index` of `calls`.
+    async fn answer(&self, index: usize) -> serde_json::Value {
+        let id = format!("agent-{index}");
+        for _ in 0..500 {
+            if let Some(answer) = self.received().into_iter().find(|line| line["id"] == serde_json::json!(id)) {
+                return answer;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the client never answered {id}");
+    }
+
+    fn advertised(&self) -> serde_json::Value {
+        let lines = self.received();
+        lines.iter().find(|line| line["method"] == serde_json::json!("initialize")).unwrap()["params"]["clientCapabilities"].clone()
+    }
+}
+
+// rust-only: main's "AcpConnection normalizes empty responses, preserves agentErrorCode, and gates capabilities"
+#[cfg(unix)]
+#[tokio::test]
+async fn connection_normalizes_empty_responses_preserves_error_codes_and_gates_capabilities() {
+    let terminal = serde_json::json!({ "sessionId": "s-1", "terminalId": "term-1" });
+    let calls = [
+        ("terminal/create", serde_json::json!({ "sessionId": "s-1", "command": "echo" })),
+        ("terminal/output", terminal.clone()),
+        ("terminal/release", terminal.clone()),
+        ("terminal/wait_for_exit", terminal.clone()),
+        ("terminal/kill", terminal),
+        ("fs/read_text_file", serde_json::json!({ "sessionId": "s-1", "path": "/tmp/x" })),
+        ("fs/write_text_file", serde_json::json!({ "sessionId": "s-1", "path": "/tmp/x", "content": "new" })),
+    ];
+    let agent = ScriptedAgent::spawn(&calls);
+    // The handlers could serve files; only the advertised capability decides.
+    let handlers = Arc::new(FileHandlers::default());
+    let conn = AcpConnection::new(
+        Arc::clone(&agent.process),
+        Some(handlers.clone()),
+        AcpClientCapabilityOptions { file_system: false },
+    );
+
+    assert_eq!(conn.initialize(None).await.unwrap().protocol_version, 1);
+    assert_eq!(
+        agent.advertised(),
+        serde_json::json!({ "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false })
+    );
+
+    assert_eq!(conn.authenticate("oauth-personal", None, None).await.unwrap(), json!({}));
+    assert_eq!(conn.load_session("s-1", "/tmp", &[], None).await.unwrap(), Default::default());
+    assert_eq!(conn.logout(None).await.unwrap(), json!({}));
+    let resumed = conn.resume_session("missing", "/tmp", &[], None).await.unwrap_err();
+    assert_eq!(resumed.rpc_code, Some(-32602));
+    let request = PromptRequest { session_id: "s-1".into(), prompt: vec![ContentBlock::Text { text: "hi".into() }] };
+    assert_eq!(conn.prompt(&request).await.unwrap_err().rpc_code, Some(-32603));
+
+    assert_eq!(conn.set_mode("s-1", "yolo", None).await.unwrap(), json!({}));
+    for (index, (method, _)) in calls.iter().enumerate() {
+        assert_eq!(agent.answer(index).await["error"]["code"], serde_json::json!(-32601), "{method}");
+    }
+    assert!(handlers.calls.lock().unwrap().is_empty());
+    conn.close().await;
+}
+
+#[derive(Default)]
+struct FileHandlers {
+    calls: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl AcpClientHandlers for FileHandlers {
+    fn on_update(&self, _notification: SessionNotification) {}
+    async fn on_permission(&self, _request: RequestPermissionRequest) -> RequestPermissionResponse {
+        RequestPermissionResponse { outcome: RequestPermissionOutcome::Cancelled }
+    }
+    async fn read_text_file(
+        &self,
+        request: ReadTextFileRequest,
+    ) -> Result<ReadTextFileResponse, aiden_acp::errors::AcpHarnessError> {
+        self.calls.lock().unwrap().push(format!("read:{}", request.path));
+        Ok(ReadTextFileResponse { content: "hello".into() })
+    }
+    async fn write_text_file(&self, request: WriteTextFileRequest) -> Result<(), aiden_acp::errors::AcpHarnessError> {
+        self.calls.lock().unwrap().push(format!("write:{}", request.path));
+        Ok(())
+    }
+}
+
+// rust-only: main's "AcpConnection registers fs/* only when file access is advertised and handled"
+#[cfg(unix)]
+#[tokio::test]
+async fn connection_serves_file_requests_only_when_file_access_is_advertised_and_handled() {
+    let calls = [
+        ("fs/read_text_file", serde_json::json!({ "sessionId": "s-1", "path": "/tmp/x" })),
+        ("fs/write_text_file", serde_json::json!({ "sessionId": "s-1", "path": "/tmp/x", "content": "new" })),
+    ];
+    let capabilities = AcpClientCapabilityOptions { file_system: true };
+    let agent = ScriptedAgent::spawn(&calls);
+    let handlers = Arc::new(FileHandlers::default());
+    let conn = AcpConnection::new(Arc::clone(&agent.process), Some(handlers.clone()), capabilities);
+    conn.initialize(None).await.unwrap();
+    assert_eq!(
+        agent.advertised(),
+        serde_json::json!({ "fs": { "readTextFile": true, "writeTextFile": true }, "terminal": false })
+    );
+    conn.set_mode("s-1", "yolo", None).await.unwrap();
+    assert_eq!(agent.answer(0).await["result"], serde_json::json!({ "content": "hello" }));
+    assert_eq!(agent.answer(1).await["result"], serde_json::json!({}));
+    let mut served = handlers.calls.lock().unwrap().clone();
+    served.sort();
+    assert_eq!(served, ["read:/tmp/x", "write:/tmp/x"]);
+    conn.close().await;
+
+    let unhandled = ScriptedAgent::spawn(&calls);
+    let conn = AcpConnection::new(Arc::clone(&unhandled.process), None, capabilities);
+    conn.set_mode("s-1", "yolo", None).await.unwrap();
+    for index in 0..calls.len() {
+        assert_eq!(unhandled.answer(index).await["error"]["code"], serde_json::json!(-32601));
+    }
+    conn.close().await;
 }

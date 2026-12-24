@@ -196,7 +196,7 @@ async fn only_the_reservations_own_settled_turn_may_start_a_generation() {
         model: "test".to_owned(),
         text: "Hello".to_owned(),
         usage_source: "chat".to_owned(),
-        bot_audience_id: None,
+        ..DaemonTurnStartParams::default()
     };
     let lease = f.daemon.begin_chat_turn("owned", "stream", &owner.document_id).unwrap();
     assert!(!f.daemon.start("stream", params.clone(), owner.clone()).await.unwrap());
@@ -457,7 +457,7 @@ async fn a_reservation_that_shutdown_revoked_cannot_start_afterwards() {
                 model: "test".to_owned(),
                 text: "Hello".to_owned(),
                 usage_source: "chat".to_owned(),
-                bot_audience_id: None,
+                ..DaemonTurnStartParams::default()
             },
             owner.clone(),
         )
@@ -499,7 +499,7 @@ async fn idle_waiters_see_work_through_a_reservation_handing_off_to_its_generati
                     model: "test".to_owned(),
                     text: "Hello".to_owned(),
                     usage_source: "chat".to_owned(),
-                    bot_audience_id: None,
+                    ..DaemonTurnStartParams::default()
                 },
                 owner.clone(),
             )

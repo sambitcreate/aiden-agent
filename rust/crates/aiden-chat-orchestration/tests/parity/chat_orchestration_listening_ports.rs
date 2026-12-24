@@ -1085,6 +1085,7 @@ fn an_attach_root_whose_pid_is_gone_answers_with_no_sockets_and_no_rows() {
 const INHERITED_SOCKET_CHILD_ENV: &str = "AIDEN_TEST_INHERITED_SOCKET_CHILD";
 
 #[cfg(target_os = "linux")]
+#[expect(clippy::disallowed_methods, reason = "a child-process helper: the parent test marks it with this variable")]
 #[test]
 fn linux_inherited_socket_child_helper() {
     if std::env::var_os(INHERITED_SOCKET_CHILD_ENV).is_none() {

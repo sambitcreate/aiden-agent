@@ -201,8 +201,10 @@ struct AidenBotRoutinesSection: View {
                 case let .saved(routine):
                     routines.removeAll { $0.id == routine.id }
                     routines.append(routine)
+                    persistRoutines(routines)
                 case let .deleted(id):
                     routines.removeAll { $0.id == id }
+                    persistRoutines(routines)
                 case let .stale(message):
                     Task {
                         await load()
@@ -258,12 +260,34 @@ struct AidenBotRoutinesSection: View {
     }
 
     @MainActor
+    private func persistRoutines(_ value: [AidenBotRoutine]) {
+        guard let context = try? coordinator.botContext(on: machine) else { return }
+        coordinator.readSnapshotCache.enqueueSave(
+            value,
+            key: AidenReadSnapshotKey.botRoutines(botId: botID),
+            instanceId: context.instanceId,
+            deviceId: context.deviceId
+        )
+    }
+
+    @MainActor
     private func load() async {
         // Saved routines stay on screen while a read runs; only a cold one shimmers.
         if phase == .failed, routines.isEmpty { phase = .loading }
+        if let context = try? coordinator.botContext(on: machine), routines.isEmpty,
+           let cached = await coordinator.readSnapshotCache.load(
+               [AidenBotRoutine].self,
+               key: AidenReadSnapshotKey.botRoutines(botId: botID),
+               instanceId: context.instanceId,
+               deviceId: context.deviceId
+           ),
+           coordinator.holds(context), !Task.isCancelled, routines.isEmpty {
+            routines = cached.payload
+            phase = .loaded
+        }
         guard let context = try? coordinator.botContext(on: machine),
               let client = try? coordinator.remoteClient(for: context) else {
-            phase = .failed
+            if phase != .loaded { phase = .failed }
             errorMessage = "Connect to your computer to see routines."
             return
         }
@@ -273,6 +297,7 @@ struct AidenBotRoutinesSection: View {
             routines = loaded
             phase = .loaded
             errorMessage = nil
+            persistRoutines(loaded)
             suggestion = await aidenBotRoutineSuggestion(
                 routines: loaded,
                 hostFeatures: coordinator.botServer(on: machine)?.features,
@@ -307,6 +332,7 @@ struct AidenBotRoutinesSection: View {
             )
             guard coordinator.holds(context), let index = routines.firstIndex(where: { $0.id == updated.id }) else { return }
             routines[index] = updated
+            persistRoutines(routines)
         } catch is CancellationError {
             return
         } catch {

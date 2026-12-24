@@ -23,7 +23,7 @@ use aiden_remote_proto::ErrorCode;
 use aiden_remote_server::bots::session::{
     AidenRemoteBotSessionOptions, AidenRemoteBotSessionRuntime, AidenRemoteBotSessionService, AudienceOptions,
     BotSessionError, BotSessionServiceRuntime, BotSessionState, BotTurnIntents, PlansPort, RuntimeResumeOptions,
-    Subscription, project_bot_transcript, redact_remote_text,
+    Subscription, project_bot_transcript, redact_remote_error, redact_remote_text,
 };
 use aiden_remote_server::sse::SseCursor;
 use serde_json::{Value as SjValue, json as sjson};
@@ -158,7 +158,7 @@ async fn a_revoked_device_gets_nothing_more_not_even_frames_already_waiting() {
     let driven = TestConversation::from_entries(vec![user(1, "Hi")]);
     let service = session_service(fake_runtime_with_conversation(BotSessionState::Idle, driven.clone()));
     let mut cursor =
-        service.open_events_cursor(DEVICE_ID, BOT_ID, AudienceOptions::default(), &|| Ok(())).await.unwrap();
+        service.open_events_cursor(DEVICE_ID, BOT_ID, AudienceOptions::default(), None, &|| Ok(())).await.unwrap();
     driven.emit(vec![user(1, "Hi"), assistant(2, "Private answer")]).await;
     service.revoke_device(DEVICE_ID);
     assert!(matches!(cursor.pull(), Pull::End));
@@ -177,7 +177,7 @@ async fn a_device_revoked_while_its_stream_registers_is_refused() {
             Err(service_error(ErrorCode::CredentialRevoked, "This device was removed.", 401))
         }
     };
-    let opened = service.open_events_cursor(DEVICE_ID, BOT_ID, AudienceOptions::default(), &admit).await;
+    let opened = service.open_events_cursor(DEVICE_ID, BOT_ID, AudienceOptions::default(), None, &admit).await;
     assert_eq!(opened.map(|_| ()).unwrap_err().code(), Some(ErrorCode::CredentialRevoked));
     service.close().await;
 }
@@ -297,4 +297,15 @@ fn phone_text_hides_paths_and_keys_where_the_typescript_patterns_do() {
     for (text, shown) in cases {
         assert_eq!(redact_remote_text(text, 500), shown, "{text}");
     }
+}
+
+// rust-only: main's "routine errors consult the shared runtime secret registry"
+#[test]
+fn routine_errors_consult_the_shared_runtime_secret_registry() {
+    let opaque = "remote-opaque-runtime-secret-5214";
+    aiden_shared::redaction::replace_secret_group("test:remote-routine-registry", [opaque]);
+    let redacted = redact_remote_error(&format!("failed with {opaque}"));
+    assert!(!redacted.contains(opaque), "{redacted}");
+    assert!(redacted.contains("[redacted]"), "{redacted}");
+    aiden_shared::redaction::clear_secret_group("test:remote-routine-registry");
 }

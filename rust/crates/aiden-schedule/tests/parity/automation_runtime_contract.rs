@@ -242,3 +242,45 @@ fn assistant_reaches_connector_tools_only_for_an_explicit_exact_mcp_grant() {
     assert_eq!(offered(&ungranted, workspace_turn()), Vec::<&str>::new());
     assert!(!ungranted.allow_mcp_tools);
 }
+
+/// rust-only (`declaresAppTools` and the `usageSource === "chat"` gates in `llm-client.ts`): no
+/// scheduled run operates Aiden, its git or its pull requests, nor gets the tools of an ordinary
+/// chat. A read-only task would otherwise get the changes its workspace allows a chat.
+#[test]
+fn no_scheduled_run_is_offered_the_tools_that_operate_aiden_or_belong_to_a_chat() {
+    let read_only = ScheduledTask {
+        permission: ScheduledTaskPermission::ReadOnly,
+        workspace_id: Some("workspace-1".into()),
+        mcp_server_ids: Some(Vec::new()),
+        ..task()
+    };
+    for task in [read_only, task(), project_automation(), assistant()] {
+        let policy = policy(&task);
+        for withheld in [
+            "aiden_git",
+            "pull_request",
+            "aiden_help",
+            "aiden_get_state",
+            "aiden_show_controls",
+            "aiden_open",
+            "aiden_set_preference",
+            "aiden_manage_mcp",
+            "aiden_manage_providers",
+            "aiden_manage_chats",
+            "aiden_manage_workspaces",
+            "aiden_bots",
+            "aiden_propose_skill",
+            "aiden_propose_automation",
+            "aiden_system_proposals",
+            "background_job",
+            "follow_pull_request",
+            "check_back",
+            "child_chats",
+            "propose_goal",
+            "web_fetch",
+            "workspace_artifact",
+        ] {
+            assert!(!policy.offers_tool(withheld), "{withheld}: {:?}", task.permission);
+        }
+    }
+}

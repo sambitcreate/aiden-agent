@@ -764,6 +764,14 @@ impl RemoteWorkspaceService {
                         404,
                     )));
                 };
+                // A folder selection works once: a phone that already left must not use it up.
+                if aborted() {
+                    return Err(ActionError::NotExecuted(invalid(
+                        ErrorCode::InvalidRequest,
+                        "Project clone was stopped. Check the computer's project list before trying again.",
+                        400,
+                    )));
+                }
                 let consumed = browser.consume_selection(device_id, selection).map_err(failed)?;
                 let parsed_url = parse_clone_url(url).ok_or_else(|| {
                     failed(invalid(ErrorCode::InvalidRequest, "The repository remote is invalid.", 400))

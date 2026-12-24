@@ -1,15 +1,11 @@
 //! Parity tests for `main/services/local-speech-worker-core.test.ts`.
 //! port-of: main/services/local-speech-worker-core.test.ts
 
-use std::fs;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use aiden_json::json;
 use aiden_voice::local_speech::catalog::{SpeechModelFamily, SpeechModelSpec, speech_model};
 use aiden_voice::local_speech::engine::{EngineTranscribeRequest, EngineTranscribeResult, SpeechTask};
-use aiden_voice::local_speech::opus::{OggOpusError, decode_ogg_opus_to_pcm16k};
-use aiden_voice::local_speech::protocol::MAX_PCM_SAMPLES;
 use aiden_voice::local_speech::transcribe_cpp::{StreamFeedText, StreamStartRequest};
 use aiden_voice::local_speech::worker_core::{
     LocalSpeechMessageHandler, LocalSpeechWorkerEngine, RoutedSpeechEngine, WorkerAudioPayload, WorkerEngineError,
@@ -127,7 +123,7 @@ fn transcribe_audio(spec: SpeechModelSpec, audio: WorkerAudioPayload) -> WorkerR
 fn pcm16_audio_reaches_engine_as_normalized_float_samples() {
     let parakeet = *speech_model("parakeet-v3").unwrap();
     let (engine, st) = FakeWorkerEngine::new();
-    let mut handler = LocalSpeechMessageHandler::new(engine, None);
+    let mut handler = LocalSpeechMessageHandler::new(engine);
     let reply = handler.handle(transcribe_req(parakeet));
     assert_eq!(
         reply,
@@ -155,7 +151,7 @@ fn translate_turns_into_translate_task_only_for_capable_non_english() {
     let parakeet = *speech_model("parakeet-v3").unwrap();
     let canary = *speech_model("canary-180m-flash").unwrap();
     let (engine, st) = FakeWorkerEngine::new();
-    let mut handler = LocalSpeechMessageHandler::new(engine, None);
+    let mut handler = LocalSpeechMessageHandler::new(engine);
 
     let cases = [
         (canary, Some("de"), true, SpeechTask::Translate),
@@ -199,10 +195,6 @@ fn parakeet() -> SpeechModelSpec {
     *speech_model("parakeet-v3").unwrap()
 }
 
-fn ogg(bytes: Vec<u8>) -> WorkerRequest {
-    transcribe_audio(parakeet(), WorkerAudioPayload::OggOpus(bytes))
-}
-
 fn failure_code(reply: &WorkerReply) -> Option<&str> {
     match reply {
         WorkerReply::Failure { code, .. } => Some(code.as_str()),
@@ -234,7 +226,7 @@ fn missing_model_files_reply_with_a_model_missing_failure() {
         "model-missing",
         "The selected voice model isn't downloaded. Download it in Settings → Voice & Speech.",
     ));
-    let reply = LocalSpeechMessageHandler::new(engine, None).handle(transcribe_req(parakeet()));
+    let reply = LocalSpeechMessageHandler::new(engine).handle(transcribe_req(parakeet()));
     assert_eq!(failure_code(&reply), Some("model-missing"));
     assert!(failure_message(&reply).unwrap().contains("isn't downloaded"));
 }
@@ -243,7 +235,7 @@ fn missing_model_files_reply_with_a_model_missing_failure() {
 #[test]
 fn a_load_carries_the_requested_language_into_the_engine() {
     let (engine, st) = FakeWorkerEngine::new();
-    let reply = LocalSpeechMessageHandler::new(engine, None).handle(load("l-de", parakeet(), "/models/x", Some("de")));
+    let reply = LocalSpeechMessageHandler::new(engine).handle(load("l-de", parakeet(), "/models/x", Some("de")));
     assert!(matches!(reply, WorkerReply::Load { .. }));
     assert_eq!(st.lock().unwrap().loads[0].2.as_deref(), Some("de"));
 }
@@ -252,7 +244,7 @@ fn a_load_carries_the_requested_language_into_the_engine() {
 #[test]
 fn a_load_without_a_language_builds_the_recognizer_with_no_language() {
     let (engine, st) = FakeWorkerEngine::new();
-    LocalSpeechMessageHandler::new(engine, None).handle(load("l-none", parakeet(), "/models/x", None));
+    LocalSpeechMessageHandler::new(engine).handle(load("l-none", parakeet(), "/models/x", None));
     assert_eq!(st.lock().unwrap().loads[0].2, None);
 }
 
@@ -261,7 +253,7 @@ fn a_load_without_a_language_builds_the_recognizer_with_no_language() {
 fn a_load_with_a_malformed_language_is_refused_before_reaching_the_engine() {
     let parakeet = parakeet();
     let (engine, st) = FakeWorkerEngine::new();
-    let mut handler = LocalSpeechMessageHandler::new(engine, None);
+    let mut handler = LocalSpeechMessageHandler::new(engine);
     let bad_load = json!({
         "version": 2,
         "kind": "load",
@@ -286,75 +278,15 @@ fn an_engine_that_cannot_load_replies_engine_unavailable() {
         st.status_error = Some("On-device engine failed to load: dlopen".to_string());
         st.load_error = Some(WorkerEngineError::new("engine-unavailable", "On-device engine failed to load: dlopen"));
     }
-    let reply = LocalSpeechMessageHandler::new(engine, None).handle(load("l1", parakeet(), "/models/x", None));
+    let reply = LocalSpeechMessageHandler::new(engine).handle(load("l1", parakeet(), "/models/x", None));
     assert_eq!(failure_code(&reply), Some("engine-unavailable"));
-}
-
-/// ts: without a decoder, ogg-opus audio is reported as unsupported
-#[test]
-fn without_a_decoder_ogg_opus_audio_is_reported_as_unsupported() {
-    let (engine, st) = FakeWorkerEngine::new();
-    let reply = LocalSpeechMessageHandler::new(engine, None).handle(ogg(vec![79, 103, 103, 83]));
-    assert_eq!(failure_code(&reply), Some("unsupported-audio"));
-    assert_eq!(st.lock().unwrap().requests.len(), 0);
-}
-
-/// ts: ogg-opus audio is decoded when a decoder is provided
-#[test]
-fn ogg_opus_audio_is_decoded_when_a_decoder_is_provided() {
-    let (engine, st) = FakeWorkerEngine::new();
-    let mut handler = LocalSpeechMessageHandler::new(engine, Some(Box::new(|_, _| Ok(vec![0.25, -0.25]))));
-    let reply = handler.handle(ogg(vec![1]));
-    assert!(matches!(reply, WorkerReply::Transcribe { .. }));
-    assert_eq!(st.lock().unwrap().requests[0].samples, vec![0.25, -0.25]);
-}
-
-/// ts: the decoder is given the 30-minute cap and its too-long rejection maps to unsupported audio
-#[test]
-fn the_decoder_is_given_the_30_minute_cap_and_its_too_long_rejection_maps_to_unsupported_audio() {
-    let (engine, st) = FakeWorkerEngine::new();
-    let caps = Arc::new(Mutex::new(Vec::new()));
-    let caps_cb = Arc::clone(&caps);
-    let mut handler = LocalSpeechMessageHandler::new(
-        engine,
-        Some(Box::new(move |_, cap| {
-            caps_cb.lock().unwrap().push(cap);
-            Err(OggOpusError::TooLong)
-        })),
-    );
-    let reply = handler.handle(ogg(vec![1]));
-    assert_eq!(*caps.lock().unwrap(), vec![MAX_PCM_SAMPLES]);
-    assert_eq!(failure_code(&reply), Some("unsupported-audio"));
-    assert_eq!(failure_message(&reply), Some("This voice note is too long for on-device transcription."));
-    assert_eq!(st.lock().unwrap().requests.len(), 0);
-}
-
-/// ts: an Ogg/Opus note that decodes past 30 minutes fails cleanly without reaching the engine
-#[test]
-fn an_ogg_opus_note_that_decodes_past_30_minutes_fails_cleanly_without_reaching_the_engine() {
-    let (engine, st) = FakeWorkerEngine::new();
-    let mut handler =
-        LocalSpeechMessageHandler::new(engine, Some(Box::new(|_, _| Ok(vec![0.0; 16_000 * 60 * 30 + 1]))));
-    let reply = handler.handle(ogg(vec![1]));
-    assert!(matches!(reply, WorkerReply::Failure { .. }));
-    assert_eq!(failure_message(&reply), Some("This voice note is too long for on-device transcription."));
-    assert_eq!(failure_code(&reply), Some("unsupported-audio"));
-    assert_eq!(st.lock().unwrap().requests.len(), 0);
-}
-
-/// ts: an Ogg/Opus note of exactly 30 minutes is still transcribed
-#[test]
-fn an_ogg_opus_note_of_exactly_30_minutes_is_still_transcribed() {
-    let (engine, _) = FakeWorkerEngine::new();
-    let mut handler = LocalSpeechMessageHandler::new(engine, Some(Box::new(|_, _| Ok(vec![0.0; 16_000 * 60 * 30]))));
-    assert!(matches!(handler.handle(ogg(vec![1])), WorkerReply::Transcribe { .. }));
 }
 
 /// ts: status, load and release answer with engine results
 #[test]
 fn status_load_and_release_answer_with_engine_results() {
     let (engine, st) = FakeWorkerEngine::new();
-    let mut handler = LocalSpeechMessageHandler::new(engine, None);
+    let mut handler = LocalSpeechMessageHandler::new(engine);
     assert_eq!(
         handler.handle(WorkerRequest::Status { request_id: "s1".to_string(), family: None }),
         WorkerReply::Status { version: 2, request_id: "s1".to_string(), ready: true, error: None }
@@ -371,38 +303,12 @@ fn status_load_and_release_answer_with_engine_results() {
     assert_eq!(st.lock().unwrap().releases, 1);
 }
 
-/// ts: a Telegram-style Ogg/Opus note reaches the engine as 16 kHz samples
-#[test]
-fn a_telegram_style_ogg_opus_note_reaches_the_engine_as_16_khz_samples() {
-    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../..")
-        .join("main/services/fixtures/voice-note-440hz-left.ogg");
-    let bytes = fs::read(fixture).unwrap();
-    let (engine, st) = FakeWorkerEngine::new();
-    let mut handler =
-        LocalSpeechMessageHandler::new(engine, Some(Box::new(|b, cap| decode_ogg_opus_to_pcm16k(b, Some(cap)))));
-    let reply = handler.handle(ogg(bytes));
-    assert!(matches!(reply, WorkerReply::Transcribe { .. }));
-    assert_eq!(st.lock().unwrap().requests[0].samples.len(), 16_000);
-}
-
-/// ts: corrupt Ogg/Opus fails the request as decode-failed
-#[test]
-fn corrupt_ogg_opus_fails_the_request_as_decode_failed() {
-    let (engine, st) = FakeWorkerEngine::new();
-    let mut handler =
-        LocalSpeechMessageHandler::new(engine, Some(Box::new(|b, cap| decode_ogg_opus_to_pcm16k(b, Some(cap)))));
-    let reply = handler.handle(ogg(vec![3u8; 512]));
-    assert_eq!(failure_code(&reply), Some("decode-failed"));
-    assert_eq!(st.lock().unwrap().requests.len(), 0);
-}
-
 /// ts: an invalid frame that names a request fails at once instead of timing out
 #[test]
 fn an_invalid_frame_that_names_a_request_fails_at_once_instead_of_timing_out() {
     let parakeet = parakeet();
     let (engine, st) = FakeWorkerEngine::new();
-    let mut handler = LocalSpeechMessageHandler::new(engine, None);
+    let mut handler = LocalSpeechMessageHandler::new(engine);
     let invalid = json!({
         "version": 2,
         "kind": "transcribe",
@@ -441,7 +347,7 @@ fn gguf_models_run_on_transcribe_cpp_and_every_other_model_on_sherpa_onnx() {
     let (sherpa, sherpa_st) = FakeWorkerEngine::new();
     let (gguf, gguf_st) = FakeWorkerEngine::new();
     gguf_st.lock().unwrap().transcribe_text = Some("from metal".to_string());
-    let mut handler = LocalSpeechMessageHandler::new(Box::new(RoutedSpeechEngine::new(sherpa, Some(gguf))), None);
+    let mut handler = LocalSpeechMessageHandler::new(Box::new(RoutedSpeechEngine::new(sherpa, Some(gguf))));
 
     let r_metal = handler.handle(transcribe_req(metal));
     assert!(matches!(r_metal, WorkerReply::Transcribe { ref text, .. } if text == "from metal"));
@@ -459,7 +365,7 @@ fn gguf_models_run_on_transcribe_cpp_and_every_other_model_on_sherpa_onnx() {
 fn a_gguf_model_on_a_worker_without_transcribe_cpp_fails_as_engine_unavailable() {
     let metal = *speech_model("parakeet-v3-metal").unwrap();
     let (sherpa, sherpa_st) = FakeWorkerEngine::new();
-    let mut handler = LocalSpeechMessageHandler::new(Box::new(RoutedSpeechEngine::new(sherpa, None)), None);
+    let mut handler = LocalSpeechMessageHandler::new(Box::new(RoutedSpeechEngine::new(sherpa, None)));
     let reply = handler.handle(transcribe_req(metal));
     assert_eq!(failure_code(&reply), Some("engine-unavailable"));
     assert_eq!(sherpa_st.lock().unwrap().requests.len(), 0);
@@ -481,7 +387,7 @@ fn a_transcribe_cpp_engine_that_fails_to_load_reports_unavailable_while_sherpa_s
         st.load_error =
             Some(WorkerEngineError::new("engine-unavailable", "The Metal voice engine failed to load: dlopen"));
     }
-    let mut handler = LocalSpeechMessageHandler::new(Box::new(RoutedSpeechEngine::new(sherpa, Some(gguf))), None);
+    let mut handler = LocalSpeechMessageHandler::new(Box::new(RoutedSpeechEngine::new(sherpa, Some(gguf))));
     let reply = handler.handle(load("l2", metal, "/models/metal", None));
     assert_eq!(failure_code(&reply), Some("engine-unavailable"));
 
@@ -508,7 +414,7 @@ fn stream_frames_reach_the_transcribe_cpp_engine_as_float_samples_and_only_strea
     let unified = *speech_model("parakeet-unified-en-0.6b").unwrap();
     let (sherpa, sherpa_st) = FakeWorkerEngine::new();
     let (gguf, gguf_st) = FakeWorkerEngine::new();
-    let mut handler = LocalSpeechMessageHandler::new(Box::new(RoutedSpeechEngine::new(sherpa, Some(gguf))), None);
+    let mut handler = LocalSpeechMessageHandler::new(Box::new(RoutedSpeechEngine::new(sherpa, Some(gguf))));
 
     let start = handler.handle(WorkerRequest::StreamStart {
         request_id: "q".to_string(),
@@ -554,7 +460,7 @@ fn a_stream_that_fails_in_the_worker_is_a_decode_failure() {
     let (sherpa, _) = FakeWorkerEngine::new();
     let (gguf, gguf_st) = FakeWorkerEngine::new();
     gguf_st.lock().unwrap().stream_feed_error = Some(WorkerEngineError::new("decode-failed", "vk::DeviceLostError"));
-    let mut handler = LocalSpeechMessageHandler::new(Box::new(RoutedSpeechEngine::new(sherpa, Some(gguf))), None);
+    let mut handler = LocalSpeechMessageHandler::new(Box::new(RoutedSpeechEngine::new(sherpa, Some(gguf))));
     handler.handle(WorkerRequest::StreamStart {
         request_id: "q".to_string(),
         stream_id: "s1".to_string(),

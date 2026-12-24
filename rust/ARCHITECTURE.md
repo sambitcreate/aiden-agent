@@ -142,6 +142,7 @@ exists from the scaffold on with its final dependency list; until its owner land
 | `aiden-transcript-core` | crates/aiden-transcript-core | headless | w1-transcript-core |
 | `aiden-composer-core` | crates/aiden-composer-core | headless | w1-transcript-core |
 | `aiden-slash` | crates/aiden-slash | headless | w1-transcript-core |
+| `aiden-app-proposals` | crates/aiden-app-proposals | headless | P1-APP-PROPOSALS-B18 |
 | `aiden-approvals` | crates/aiden-approvals | headless | w1-approvals-tools |
 | `aiden-tools` | crates/aiden-tools | headless | w1-approvals-tools |
 | `aiden-web` | crates/aiden-web | headless | w1-approvals-tools |

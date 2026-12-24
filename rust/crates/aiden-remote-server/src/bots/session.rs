@@ -84,7 +84,11 @@ use super::handoffs::{BotHandoffAudience, legacy_handoff_notice, state_view_for_
 use super::issues::{StoredBotIssue, to_remote_bot_issues};
 use super::ux::{bot_approval_card_for_audience, bot_template_fields, project_bot_ux_entry};
 use super::{BotImageContent, BotNotificationAudience, BotSessionAudience, RemoteBotSessionHost};
+use replay::{LegacyFrame, SessionReplay};
+
+mod replay;
 use crate::sse::SseCursor;
+pub use replay::{BOT_SESSION_REPLAY_MAX_BYTES, BOT_SESSION_REPLAY_MAX_FRAMES};
 
 // ---------------------------------------------------------------------------
 // Wire and JS helpers
@@ -3547,12 +3551,6 @@ impl Subscriber {
     }
 }
 
-#[derive(Clone)]
-enum LegacyFrame {
-    Entry(Value),
-    Snapshot,
-}
-
 struct ClassifierState {
     kinds: HashMap<String, bool>,
     failing: bool,
@@ -3577,6 +3575,7 @@ struct ProjectorInner {
     activity: Option<Value>,
     queued: Vec<Value>,
     subscribers: Vec<Arc<Subscriber>>,
+    replay: SessionReplay,
     view: Option<ConversationView>,
     idle_generation: u64,
     closed: bool,
@@ -3643,6 +3642,7 @@ impl BotLiveProjector {
                 activity: None,
                 queued: Vec::new(),
                 subscribers: Vec::new(),
+                replay: SessionReplay::default(),
                 view: None,
                 idle_generation: 0,
                 closed: false,
@@ -4247,11 +4247,13 @@ impl BotLiveProjector {
                     inner.issues = issues.clone();
                     inner.legacy_issues = legacy_issues.clone();
                     inner.seq += 1;
+                    // Nothing before a rewrite can be replayed: that cursor needs the snapshot.
+                    let floor = inner.seq + 1;
+                    inner.replay.clear(floor);
                 }
             }
             if rewritten_now {
-                let projector = Arc::clone(self);
-                self.broadcast(&mut |audience| projector.snapshot_frame(&audience));
+                self.broadcast(|audience| self.snapshot_frame(audience));
                 return Ok(());
             }
             for entry in &next {
@@ -4353,217 +4355,6 @@ impl BotLiveProjector {
             }
         }
         Ok(())
-    }
-
-    fn frame(&self, event_type: &str, payload: Value, legacy: Option<LegacyFrame>) {
-        let (epoch, seq, bot_id, state) = {
-            let mut inner = self.lock();
-            inner.seq += 1;
-            (inner.epoch.clone(), inner.seq, self.deps.bot_id.clone(), inner.state.clone())
-        };
-        let mut data = Object::new();
-        data.insert("protocolVersion", Value::from(PROTOCOL_VERSION));
-        data.insert("botId", bot_id.into());
-        data.insert("epoch", epoch.as_str().into());
-        data.insert("seq", Value::from(seq as f64));
-        data.insert("type", event_type.into());
-        data.insert("payload", payload.clone());
-        let data = Value::Object(data);
-        let id = format!("{epoch}:{seq}");
-        let text = sse_frame(Some(&id), event_type, &data);
-        let payload_obj = payload.as_object();
-        let entry = if event_type == "entry" { payload_obj.and_then(|p| p.get("entry")).cloned() } else { None };
-        let card = event_type == "entry"
-            && entry
-                .as_ref()
-                .and_then(|e| e.get("type"))
-                .and_then(Value::as_str)
-                .is_some_and(|t| matches!(t, "memory_update" | "routine_proposal"));
-        let activity_only = matches!(event_type, "activity" | "queued");
-        let handoff_only = event_type == "handoff";
-        let access_only = event_type == "access_request";
-        let issues_only = event_type == "issues";
-        let bare = entry.as_ref().map(without_submission_id);
-        let untagged = match (&entry, &bare) {
-            (Some(entry), Some(bare)) if bare != entry => {
-                let mut d = data.clone();
-                if let Some(obj) = d.as_object_mut() {
-                    obj.insert("type", "entry".into());
-                    obj.insert("payload", json!({ "entry": bare.clone() }));
-                }
-                sse_frame(Some(&id), "entry", &d)
-            }
-            _ => text.clone(),
-        };
-        let image_line = entry.as_ref().and_then(|entry| {
-            (entry.get("type").and_then(Value::as_str) == Some("shared_image")).then(|| {
-                let mut d = data.clone();
-                if let Some(obj) = d.as_object_mut() {
-                    obj.insert("type", "entry".into());
-                    obj.insert("payload", json!({ "entry": without_shared_image(entry) }));
-                }
-                sse_frame(Some(&id), "entry", &d)
-            })
-        });
-        let memory_line = entry.as_ref().and_then(|entry| {
-            (entry.get("type").and_then(Value::as_str) == Some("memory_update") && entry.get("text").is_some()).then(
-                || {
-                    let mut d = data.clone();
-                    if let Some(obj) = d.as_object_mut() {
-                        obj.insert("type", "entry".into());
-                        obj.insert("payload", json!({ "entry": without_memory_text(entry) }));
-                    }
-                    sse_frame(Some(&id), "entry", &d)
-                },
-            )
-        });
-        let projector = self;
-        let subscribers: Vec<Arc<Subscriber>> = {
-            let inner = self.lock();
-            inner.subscribers.clone()
-        };
-        for subscriber in subscribers {
-            let audience = &subscriber.audience;
-            let no_op = |audience: &Audience| {
-                let view = state_view_for_audience(&state, BotHandoffAudience { handoffs: audience.handoffs });
-                let mut d = data.clone();
-                if let Some(obj) = d.as_object_mut() {
-                    obj.insert("type", "state".into());
-                    obj.insert("payload", view);
-                }
-                sse_frame(Some(&id), "state", &d)
-            };
-            let entry_ref = entry.as_ref();
-            let frame_text = if (card && !audience.cards) || (activity_only && !audience.activity) {
-                no_op(audience)
-            } else if entry_ref.and_then(|e| e.get("type")).and_then(Value::as_str) == Some("peer") && !audience.peers {
-                no_op(audience)
-            } else if !bot_ux_entry_visible(entry_ref, audience) {
-                no_op(audience)
-            } else if event_type == "approval" {
-                let approval = payload_obj.and_then(|p| p.get("approval")).cloned().unwrap_or(Value::Null);
-                let shown = approval_for_audience(
-                    &approval,
-                    audience.allowed,
-                    audience.approval_cards,
-                    audience.approval_plain_words,
-                );
-                let mut d = data.clone();
-                if let Some(obj) = d.as_object_mut() {
-                    obj.insert("type", "approval".into());
-                    obj.insert("payload", json!({ "approval": shown }));
-                }
-                sse_frame(Some(&id), "approval", &d)
-            } else if event_type == "access_request" && audience.access_requests {
-                let card = payload_obj.and_then(|p| p.get("accessRequest")).cloned().unwrap_or(Value::Null);
-                let shown = access_for_audience(&card, audience.allowed);
-                let mut d = data.clone();
-                if let Some(obj) = d.as_object_mut() {
-                    obj.insert("type", "access_request".into());
-                    obj.insert("payload", json!({ "accessRequest": shown }));
-                }
-                sse_frame(Some(&id), "access_request", &d)
-            } else if event_type == "plan" && !audience.plans {
-                no_op(audience)
-            } else if issues_only && !audience.issues {
-                no_op(audience)
-            } else if issues_only && !audience.access_requests {
-                let inner = self.lock();
-                let issues = if audience.access_requests { &inner.issues } else { &inner.legacy_issues };
-                let mut d = data.clone();
-                if let Some(obj) = d.as_object_mut() {
-                    obj.insert("type", "issues".into());
-                    obj.insert("payload", json!({ "issues": issues.clone() }));
-                }
-                sse_frame(Some(&id), "issues", &d)
-            } else if access_only && !audience.access_requests {
-                match &legacy {
-                    Some(LegacyFrame::Snapshot) => projector.snapshot_frame(audience),
-                    Some(LegacyFrame::Entry(entry)) => {
-                        let mut d = data.clone();
-                        if let Some(obj) = d.as_object_mut() {
-                            obj.insert("type", "entry".into());
-                            obj.insert("payload", json!({ "entry": entry.clone() }));
-                        }
-                        sse_frame(Some(&id), "entry", &d)
-                    }
-                    None => no_op(audience),
-                }
-            } else if let Some(line) = &image_line
-                && !audience.images
-            {
-                line.clone()
-            } else if let Some(line) = &memory_line
-                && !audience.memory_text
-            {
-                line.clone()
-            } else if handoff_only && !audience.handoffs {
-                match &legacy {
-                    Some(LegacyFrame::Snapshot) => projector.snapshot_frame(audience),
-                    Some(LegacyFrame::Entry(entry)) => {
-                        let mut d = data.clone();
-                        if let Some(obj) = d.as_object_mut() {
-                            obj.insert("type", "entry".into());
-                            obj.insert("payload", json!({ "entry": entry.clone() }));
-                        }
-                        sse_frame(Some(&id), "entry", &d)
-                    }
-                    None => no_op(audience),
-                }
-            } else if handoff_only {
-                let handoff = payload_obj.and_then(|p| p.get("handoff")).cloned().unwrap_or(Value::Null);
-                let shown = handoff_for_audience(&handoff, audience);
-                if shown == handoff {
-                    text.clone()
-                } else {
-                    let mut d = data.clone();
-                    if let Some(obj) = d.as_object_mut() {
-                        obj.insert("type", "handoff".into());
-                        obj.insert("payload", json!({ "handoff": shown }));
-                    }
-                    sse_frame(Some(&id), "handoff", &d)
-                }
-            } else if event_type == "state" && !audience.handoffs {
-                let payload_state = payload.clone();
-                let shown = state_view_for_audience(&payload_state, BotHandoffAudience { handoffs: audience.handoffs });
-                if shown == payload_state {
-                    text.clone()
-                } else {
-                    let mut d = data.clone();
-                    if let Some(obj) = d.as_object_mut() {
-                        obj.insert("type", "state".into());
-                        obj.insert("payload", shown);
-                    }
-                    sse_frame(Some(&id), "state", &d)
-                }
-            } else if audience.activity {
-                text.clone()
-            } else {
-                untagged.clone()
-            };
-            {
-                let mut frames = subscriber.frames.lock().unwrap_or_else(|e| e.into_inner());
-                if frames.len() >= MAX_PENDING_FRAMES {
-                    subscriber.overflowed.store(true, Ordering::SeqCst);
-                } else {
-                    frames.push_back(frame_text);
-                }
-            }
-            subscriber.wake();
-        }
-    }
-
-    fn broadcast(&self, render: &mut dyn FnMut(Audience) -> String) {
-        let subscribers = self.lock().subscribers.clone();
-        for subscriber in subscribers {
-            if subscriber.frames.lock().unwrap_or_else(|e| e.into_inner()).len() >= MAX_PENDING_FRAMES {
-                subscriber.overflowed.store(true, Ordering::SeqCst);
-            } else {
-                let text = render(subscriber.audience);
-                subscriber.frames.lock().unwrap_or_else(|e| e.into_inner()).push_back(text);
-            }
-            subscriber.wake();
-        }
     }
 
     fn issues_for<'a>(&'a self, inner: &'a ProjectorInner, audience: &Audience) -> &'a Vec<Value> {
@@ -4712,19 +4503,6 @@ impl BotLiveProjector {
         sse_frame(Some(&id), "snapshot", &data)
     }
 
-    /// Register a subscriber whose first frame is the current snapshot. `None` once closed.
-    fn open_subscriber(self: &Arc<Self>, audience: Audience) -> Option<(Arc<Subscriber>, Subscription)> {
-        let _emit = self.emit();
-        if self.is_closed() {
-            return None;
-        }
-        let subscriber = Subscriber::new(audience);
-        let snapshot = self.snapshot_frame(&audience);
-        subscriber.frames.lock().unwrap_or_else(|e| e.into_inner()).push_back(snapshot);
-        let subscription = self.subscribe(Arc::clone(&subscriber));
-        Some((subscriber, subscription))
-    }
-
     fn subscribe(self: &Arc<Self>, subscriber: Arc<Subscriber>) -> Subscription {
         {
             let mut inner = self.lock();
@@ -4794,6 +4572,7 @@ impl BotLiveProjector {
                 inner.idle_generation += 1;
             }
             self.frame("closed", json!({}), None);
+            self.lock().replay = SessionReplay::default();
         }
         (self.deps.on_closed)();
         let watch = self.watch_stop.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -7330,6 +7109,7 @@ impl AidenRemoteBotSessionService {
         device_id: &str,
         bot_id: &str,
         options: AudienceOptions,
+        last_event_id: Option<&str>,
         admit: &(dyn Fn() -> HostResult<()> + Send + Sync),
     ) -> HostResult<Box<dyn SseCursor>> {
         let bot = self.options().bots.bot(bot_id.to_owned()).await?;
@@ -7339,7 +7119,7 @@ impl AidenRemoteBotSessionService {
         if !projector.is_closed() {
             admit()?;
         }
-        let Some((subscriber, unsubscribe)) = projector.open_subscriber(audience) else {
+        let Some((subscriber, unsubscribe)) = projector.open_subscriber(device_id, audience, last_event_id) else {
             // Deleted while attaching: a 404 tells the client to leave the chat.
             self.options().bots.bot(bot.id.clone()).await?;
             return Err(ServiceError::new(ErrorCode::OperationStale, "This Bot's chat closed. Try again.", 409)
@@ -7374,6 +7154,7 @@ impl AidenRemoteBotSessionService {
             control.close();
             return Err(refused);
         }
+        projector.lock().replay.record_audience(device_id, audience);
         subscriber.wake();
         let cursor_wake = Arc::clone(&subscriber.wake);
         Ok(Box::new(BotSessionCursor {
@@ -7445,9 +7226,10 @@ impl RemoteBotSessionHost for AidenRemoteBotSessionService {
         device_id: &'a str,
         bot_id: &'a str,
         audience: BotSessionAudience,
+        last_event_id: Option<&'a str>,
         admit: &'a (dyn Fn() -> HostResult<()> + Send + Sync),
     ) -> BoxFut<'a, HostResult<Box<dyn SseCursor>>> {
-        Box::pin(async move { self.open_events_cursor(device_id, bot_id, audience.into(), admit).await })
+        Box::pin(self.open_events_cursor(device_id, bot_id, audience.into(), last_event_id, admit))
     }
 
     fn send<'a>(

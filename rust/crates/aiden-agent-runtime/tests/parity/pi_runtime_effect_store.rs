@@ -7,15 +7,14 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use aiden_agent_core::AgentMessage;
 use aiden_agent_runtime::effects::{
-    EFFECTS_FILE, Effect, EffectDatabase, EffectError, EffectState, EffectStore, Lane, MAX_STORE_BYTES, Operation,
-    OperationState, PrepareEffect, Replay, StartOperation, digest_arguments, effect_data_store, parse_database,
-    parse_effect, parse_owner, serialized_database_bytes, snapshot_arguments, terminal_digest,
+    CommitHook, EFFECTS_DB_FILE, Effect, EffectDatabase, EffectError, EffectOwner, EffectState, EffectStore,
+    EffectStoreOptions, LEGACY_EFFECTS_FILE, Lane, MAX_STORE_BYTES, Operation, OperationState, PrepareEffect, Replay,
+    StartOperation, StartupHook, digest_arguments, parse_database, parse_effect, parse_owner, snapshot_arguments,
+    terminal_digest,
 };
 use aiden_agent_runtime::session::{SessionPort, record_effect_recovery_boundary};
 use aiden_agent_testkit::{memory_session, message_text};
 use aiden_core::FakeClock;
-use aiden_fs::StoreError;
-use aiden_fs::store::{AccessHook, CacheFence};
 use aiden_json::{Value, json};
 use aiden_pi_ai::{AssistantMessage, Content, StopReason, Usage};
 
@@ -42,8 +41,8 @@ fn effect(owner: &StartOperation, effect_id: &str) -> PrepareEffect {
     }
 }
 
-fn effect_owner(input: &PrepareEffect) -> aiden_agent_runtime::effects::EffectOwner {
-    aiden_agent_runtime::effects::EffectOwner {
+fn effect_owner(input: &PrepareEffect) -> EffectOwner {
+    EffectOwner {
         effect_id: input.effect_id.clone(),
         operation_id: input.operation.operation_id.clone(),
         run_id: input.operation.run_id.clone(),
@@ -51,7 +50,7 @@ fn effect_owner(input: &PrepareEffect) -> aiden_agent_runtime::effects::EffectOw
     }
 }
 
-fn record(owner: &PrepareEffect) -> aiden_agent_runtime::effects::EffectOwner {
+fn record(owner: &PrepareEffect) -> EffectOwner {
     effect_owner(owner)
 }
 
@@ -61,6 +60,25 @@ fn make_store(directory: &Path) -> EffectStore {
 
 fn make_store_at(directory: &Path, start_at: i64) -> EffectStore {
     EffectStore::new(directory, Arc::new(FakeClock::new(start_at)))
+}
+
+fn store_failing_commits(directory: &Path, start_at: i64, before_commit: CommitHook) -> EffectStore {
+    let options = EffectStoreOptions { before_commit: Some(before_commit), ..EffectStoreOptions::default() };
+    EffectStore::with_options(directory, Arc::new(FakeClock::new(start_at)), options)
+}
+
+/// A commit hook that fails with `text` while the returned flag is set.
+fn failing_while_set(text: &'static str) -> (Arc<AtomicBool>, CommitHook) {
+    let fail = Arc::new(AtomicBool::new(false));
+    let armed = fail.clone();
+    let hook: CommitHook =
+        Arc::new(move |_| if armed.load(Ordering::SeqCst) { Err(EffectError::Store(text.to_owned())) } else { Ok(()) });
+    (fail, hook)
+}
+
+/// The document the older JSON journal holds.
+fn document(database: &EffectDatabase) -> String {
+    format!("{}\n", aiden_json::to_string_pretty(&aiden_json::to_value(database).unwrap()))
 }
 
 fn message(error: EffectError) -> String {
@@ -215,15 +233,8 @@ async fn restart_recovery_installs_one_durable_no_repeat_boundary_before_releasi
     session.append_message(&AgentMessage::user_text("older request", 1.0)).await.unwrap();
     session.append_message(&assistant("older answer", 2.0)).await.unwrap();
     record_effect_recovery_boundary(session.as_ref(), &pending, None, 3.0).await.unwrap();
-    for recovered in &pending {
-        let owner = aiden_agent_runtime::effects::EffectOwner {
-            effect_id: recovered.effect_id.clone(),
-            operation_id: recovered.operation_id.clone(),
-            run_id: recovered.run_id.clone(),
-            chat_id: recovered.chat_id.clone(),
-        };
-        restarted.mark_recovery_recorded(&owner).unwrap();
-    }
+    let owners: Vec<EffectOwner> = pending.iter().map(EffectOwner::from).collect();
+    restarted.mark_recovery_recorded(&owners).unwrap();
     record_effect_recovery_boundary(session.as_ref(), &pending, None, 4.0).await.unwrap();
     session.append_message(&AgentMessage::user_text("current request", 3.0)).await.unwrap();
 
@@ -254,7 +265,7 @@ async fn restart_recovery_installs_one_durable_no_repeat_boundary_before_releasi
         .finish_effect(&record(&committed_effect), EffectState::Completed, &terminal_digest("write complete"))
         .unwrap();
     restarted.finish_operation(&committed_operation.operation_id, OperationState::Completed).unwrap();
-    restarted.acknowledge_chat_effects_durable("chat-recovery").unwrap();
+    restarted.acknowledge_chat_effects_durable("chat-recovery", None).unwrap();
     assert_eq!(restarted.effects_needing_recovery("chat-recovery").unwrap().len(), 0);
 
     let child_operation = StartOperation { lane: Lane::Child, ..operation("operation-child", "chat-recovery") };
@@ -270,7 +281,7 @@ async fn restart_recovery_installs_one_durable_no_repeat_boundary_before_releasi
         .finish_effect(&record(&child_effect), EffectState::Completed, &terminal_digest("child write complete"))
         .unwrap();
     restarted.finish_operation(&child_operation.operation_id, OperationState::Completed).unwrap();
-    restarted.acknowledge_chat_effects_durable("chat-recovery").unwrap();
+    restarted.acknowledge_chat_effects_durable("chat-recovery", None).unwrap();
     let child_pending: Vec<String> = restarted
         .effects_needing_recovery("chat-recovery")
         .unwrap()
@@ -284,15 +295,8 @@ async fn restart_recovery_installs_one_durable_no_repeat_boundary_before_releasi
     let child_pending = child_restart.effects_needing_recovery("chat-recovery").unwrap();
     assert_eq!(child_pending.iter().map(|effect| effect.effect_id.as_str()).collect::<Vec<_>>(), ["effect-child"]);
     record_effect_recovery_boundary(session.as_ref(), &child_pending, None, 5.0).await.unwrap();
-    for recovered in &child_pending {
-        let owner = aiden_agent_runtime::effects::EffectOwner {
-            effect_id: recovered.effect_id.clone(),
-            operation_id: recovered.operation_id.clone(),
-            run_id: recovered.run_id.clone(),
-            chat_id: recovered.chat_id.clone(),
-        };
-        child_restart.mark_recovery_recorded(&owner).unwrap();
-    }
+    let owners: Vec<EffectOwner> = child_pending.iter().map(EffectOwner::from).collect();
+    child_restart.mark_recovery_recorded(&owners).unwrap();
     let recovered_context = session.build_context().await.unwrap();
     let child_boundary = recovered_context.messages.last().unwrap();
     assert_eq!(child_boundary.role(), "assistant");
@@ -348,18 +352,19 @@ fn prepare_dispatch_and_terminal_writes_are_durable_minimal_and_idempotent() {
     // Verification receipts (`store.verification`) are a later milestone; the lifecycle is not.
     assert_eq!(store.finish_operation(&operation_input.operation_id, OperationState::Completed).unwrap(), finished);
 
-    let path = directory.path().join(EFFECTS_FILE);
-    let disk: Value = aiden_json::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    let first = disk.get("effects").and_then(Value::as_array).and_then(|effects| effects.first()).unwrap();
-    assert!(first.get("arguments").is_none());
-    assert!(parse_database(&disk).is_some());
+    let path = directory.path().join(EFFECTS_DB_FILE);
+    let disk = rusqlite::Connection::open(&path).unwrap();
+    let kept: Option<String> = disk
+        .query_row("SELECT arguments_json FROM effects WHERE effect_id = 'effect-1'", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(kept, None);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
     }
 
-    // D11 profile compatibility: the TS store's own document is read and rewritten byte for byte.
+    // Profile compatibility: every record of the TS store's own older document is taken over.
     let fixture_path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../parity/fixtures/agent/runtime/effects/store.json");
     let fixture: Value = aiden_json::parse(&std::fs::read_to_string(&fixture_path).unwrap()).unwrap();
@@ -367,11 +372,10 @@ fn prepare_dispatch_and_terminal_writes_are_durable_minimal_and_idempotent() {
     let ts_document: Value = aiden_json::parse(store_file).unwrap();
     let expected = parse_database(&ts_document).expect("the TS document parses");
     let ts_directory = tempfile::tempdir().unwrap();
-    std::fs::write(ts_directory.path().join(EFFECTS_FILE), store_file).unwrap();
+    std::fs::write(ts_directory.path().join(LEGACY_EFFECTS_FILE), store_file).unwrap();
     let ts_store = make_store(ts_directory.path());
     ts_store.initialize().unwrap();
     assert_eq!(ts_store.database().unwrap(), expected);
-    assert_eq!(std::fs::read_to_string(ts_directory.path().join(EFFECTS_FILE)).unwrap(), store_file);
 }
 
 /// ts: never-replay effects accept large arguments without retaining them
@@ -416,8 +420,7 @@ fn identity_reuse_ownership_mismatch_and_invalid_transitions_fail_closed() {
         .unwrap();
     let same_turn = PrepareEffect { effect_id: "same-turn-effect".to_owned(), ..input.clone() };
     assert!(message(store.prepare_effect(&same_turn).unwrap_err()).contains("tool-call identity was reused"));
-    let wrong_run =
-        aiden_agent_runtime::effects::EffectOwner { run_id: "wrong-run".to_owned(), ..effect_owner(&input) };
+    let wrong_run = EffectOwner { run_id: "wrong-run".to_owned(), ..effect_owner(&input) };
     assert!(message(store.mark_dispatch_started(&wrong_run).unwrap_err()).contains("ownership mismatch"));
     assert!(
         message(store.finish_operation(&operation_input.operation_id, OperationState::Completed).unwrap_err())
@@ -477,7 +480,7 @@ fn byte_pressure_prunes_terminal_history_before_it_can_block_a_new_run() {
         });
         let candidate =
             EffectDatabase { version: 1, revision: 1, operations: operations.clone(), effects: effects.clone() };
-        if serialized_database_bytes(&candidate) > MAX_STORE_BYTES as usize - 32 * 1024 {
+        if document(&candidate).len() > MAX_STORE_BYTES as usize - 32 * 1024 {
             operations.pop();
             effects.pop();
             break;
@@ -486,8 +489,7 @@ fn byte_pressure_prunes_terminal_history_before_it_can_block_a_new_run() {
     }
     let seeded = EffectDatabase { version: 1, revision: 1, operations, effects };
     assert!(parse_database(&aiden_json::to_value(&seeded).unwrap()).is_some());
-    let text = format!("{}\n", aiden_json::to_string_pretty(&aiden_json::to_value(&seeded).unwrap()));
-    std::fs::write(directory.path().join(EFFECTS_FILE), text).unwrap();
+    std::fs::write(directory.path().join(LEGACY_EFFECTS_FILE), document(&seeded)).unwrap();
     let first_chat = seeded.operations[0].chat_id.clone();
 
     let store = make_store_at(directory.path(), 10_000);
@@ -539,20 +541,8 @@ fn startup_reconciliation_distinguishes_prepared_never_replay_and_safe_effects()
 #[test]
 fn a_terminal_persistence_failure_exposes_local_unknown_evidence_and_restart_preserves_uncertainty() {
     let directory = tempfile::tempdir().unwrap();
-    let fail_writes = Arc::new(AtomicBool::new(false));
-    let clock = Arc::new(FakeClock::new(1));
-    let hook: CacheFence<EffectDatabase> = {
-        let fail_writes = fail_writes.clone();
-        Arc::new(move |_previous, _next| {
-            if fail_writes.load(Ordering::SeqCst) {
-                Err(StoreError::other("simulated terminal write failure"))
-            } else {
-                Ok(())
-            }
-        })
-    };
-    let data = effect_data_store(directory.path(), clock.clone(), None, Some(hook));
-    let store = EffectStore::from_data_store(data, clock);
+    let (fail_writes, hook) = failing_while_set("simulated terminal write failure");
+    let store = store_failing_commits(directory.path(), 1, hook);
     store.initialize().unwrap();
     let operation_input = operation("operation-1", "chat-1");
     store.start_operation(&operation_input).unwrap();
@@ -569,7 +559,7 @@ fn a_terminal_persistence_failure_exposes_local_unknown_evidence_and_restart_pre
     assert_eq!(states, [EffectState::Unknown]);
 
     fail_writes.store(false, Ordering::SeqCst);
-    let recovered = store.mark_recovery_recorded(&effect_owner(&input)).unwrap();
+    let recovered = store.mark_recovery_recorded(&[effect_owner(&input)]).unwrap().remove(0);
     assert_eq!(recovered.state, EffectState::Unknown);
     assert!(recovered.recovery_recorded_at.is_some());
 
@@ -584,20 +574,8 @@ fn a_terminal_persistence_failure_exposes_local_unknown_evidence_and_restart_pre
 #[test]
 fn same_process_local_unknown_evidence_does_not_block_explicit_chat_deletion() {
     let directory = tempfile::tempdir().unwrap();
-    let fail_writes = Arc::new(AtomicBool::new(false));
-    let clock = Arc::new(FakeClock::new(1_000));
-    let hook: CacheFence<EffectDatabase> = {
-        let fail_writes = fail_writes.clone();
-        Arc::new(move |_previous, _next| {
-            if fail_writes.load(Ordering::SeqCst) {
-                Err(StoreError::other("simulated terminal write failure"))
-            } else {
-                Ok(())
-            }
-        })
-    };
-    let data = effect_data_store(directory.path(), clock.clone(), None, Some(hook));
-    let store = EffectStore::from_data_store(data, clock);
+    let (fail_writes, hook) = failing_while_set("simulated terminal write failure");
+    let store = store_failing_commits(directory.path(), 1_000, hook);
     store.initialize().unwrap();
     let operation_input = operation("operation-1", "chat-1");
     let input = effect(&operation_input, "effect-1");
@@ -661,7 +639,7 @@ fn unknown_effects_are_never_evicted_under_pressure_but_explicit_chat_deletion_r
     let database = EffectDatabase { version: 1, revision: 1, operations, effects };
     assert!(parse_database(&aiden_json::to_value(&database).unwrap()).is_some());
     std::fs::write(
-        directory.path().join(EFFECTS_FILE),
+        directory.path().join(LEGACY_EFFECTS_FILE),
         aiden_json::to_string(&aiden_json::to_value(&database).unwrap()),
     )
     .unwrap();
@@ -719,7 +697,7 @@ fn startup_reconciliation_removes_orphan_effect_history_but_retains_visible_chat
 #[test]
 fn corrupt_and_unsupported_stores_are_rejected_without_overwriting_their_bytes() {
     let directory = tempfile::tempdir().unwrap();
-    let filename = directory.path().join(EFFECTS_FILE);
+    let filename = directory.path().join(LEGACY_EFFECTS_FILE);
     let corrupt = "{not-json";
     std::fs::write(&filename, corrupt).unwrap();
     let error = make_store(directory.path()).initialize().unwrap_err();
@@ -796,21 +774,18 @@ fn concurrent_startup_callers_share_recovery_and_cannot_interrupt_newly_admitted
     first.prepare_effect(&sent).unwrap();
     first.mark_dispatch_started(&effect_owner(&sent)).unwrap();
 
-    let clock = Arc::new(FakeClock::new(1_000));
     let gate = Arc::new(Gate::new());
-    let first_write = Arc::new(AtomicBool::new(true));
-    let hook: CacheFence<EffectDatabase> = {
+    let hook: CommitHook = {
         let gate = gate.clone();
-        let first_write = first_write.clone();
-        Arc::new(move |_previous, _next| {
+        let first_write = AtomicBool::new(true);
+        Arc::new(move |_| {
             if first_write.swap(false, Ordering::SeqCst) {
                 gate.enter();
             }
             Ok(())
         })
     };
-    let data = effect_data_store(directory.path(), clock.clone(), None, Some(hook));
-    let restarted = Arc::new(EffectStore::from_data_store(data, clock));
+    let restarted = Arc::new(store_failing_commits(directory.path(), 1_000, hook));
     let initial = {
         let restarted = restarted.clone();
         std::thread::spawn(move || restarted.initialize())
@@ -855,23 +830,21 @@ fn concurrent_startup_callers_share_recovery_and_cannot_interrupt_newly_admitted
 #[test]
 fn failed_shared_startup_stays_closed_and_can_retry_recovery() {
     let directory = tempfile::tempdir().unwrap();
-    let clock = Arc::new(FakeClock::new(1_000));
     let gate = Arc::new(Gate::new());
-    let first_access = Arc::new(AtomicBool::new(true));
-    let access: AccessHook = {
+    let before_initialize: StartupHook = {
         let gate = gate.clone();
-        let first_access = first_access.clone();
-        Arc::new(move |_owned| {
+        let first_access = AtomicBool::new(true);
+        Arc::new(move || {
             if first_access.swap(false, Ordering::SeqCst) {
                 gate.enter();
-                Err(StoreError::other("startup unavailable"))
+                Err(EffectError::Store("startup unavailable".to_owned()))
             } else {
                 Ok(())
             }
         })
     };
-    let data = effect_data_store(directory.path(), clock.clone(), Some(access), None);
-    let store = Arc::new(EffectStore::from_data_store(data, clock));
+    let options = EffectStoreOptions { before_initialize: Some(before_initialize), ..EffectStoreOptions::default() };
+    let store = Arc::new(EffectStore::with_options(directory.path(), Arc::new(FakeClock::new(1_000)), options));
     let initial = {
         let store = store.clone();
         std::thread::spawn(move || store.initialize())
@@ -900,13 +873,12 @@ fn failed_shared_startup_stays_closed_and_can_retry_recovery() {
 fn startup_quarantine_requires_a_fresh_store_after_repairing_the_snapshot() {
     for invalid_snapshot in ["{not-json", "{\"version\":999}"] {
         let directory = tempfile::tempdir().unwrap();
-        let filename = directory.path().join(EFFECTS_FILE);
+        let filename = directory.path().join(LEGACY_EFFECTS_FILE);
         std::fs::write(&filename, invalid_snapshot).unwrap();
         let store = make_store(directory.path());
         let text = message(store.initialize().unwrap_err());
         assert!(text.contains("unreadable") || text.contains("unsupported"));
-        let repaired =
-            format!("{}\n", aiden_json::to_string_pretty(&aiden_json::to_value(&EffectDatabase::default()).unwrap()));
+        let repaired = document(&EffectDatabase::default());
         std::fs::write(&filename, &repaired).unwrap();
         // A cached unsafe read is never converted to authority by resetting only the
         // single-flight promise. An explicit new owner must reread the file.
@@ -935,22 +907,9 @@ fn a_failed_durable_recovery_write_can_retry_without_repeating_external_effects(
     let sent = PrepareEffect { replay: Replay::Never, tool_name: "write_file".to_owned(), ..effect(&owner, "sent") };
     first.prepare_effect(&sent).unwrap();
     first.mark_dispatch_started(&effect_owner(&sent)).unwrap();
-    let filename = directory.path().join(EFFECTS_FILE);
-    let before = std::fs::read_to_string(&filename).unwrap();
-    let fail_recovery = Arc::new(AtomicBool::new(true));
-    let clock = Arc::new(FakeClock::new(1_000));
-    let hook: CacheFence<EffectDatabase> = {
-        let fail_recovery = fail_recovery.clone();
-        Arc::new(move |_previous, _next| {
-            if fail_recovery.load(Ordering::SeqCst) {
-                Err(StoreError::other("recovery write unavailable"))
-            } else {
-                Ok(())
-            }
-        })
-    };
-    let data = effect_data_store(directory.path(), clock.clone(), None, Some(hook));
-    let restarted = Arc::new(EffectStore::from_data_store(data, clock));
+    let (fail_recovery, hook) = failing_while_set("recovery write unavailable");
+    fail_recovery.store(true, Ordering::SeqCst);
+    let restarted = Arc::new(store_failing_commits(directory.path(), 1_000, hook));
     let one = {
         let restarted = restarted.clone();
         std::thread::spawn(move || restarted.initialize())
@@ -961,7 +920,11 @@ fn a_failed_durable_recovery_write_can_retry_without_repeating_external_effects(
     };
     assert!(one.join().unwrap().is_err());
     assert!(two.join().unwrap().is_err());
-    assert_eq!(std::fs::read_to_string(&filename).unwrap(), before);
+    let stored: String = rusqlite::Connection::open(directory.path().join(EFFECTS_DB_FILE))
+        .unwrap()
+        .query_row("SELECT state FROM effects WHERE effect_id = 'sent'", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(stored, "dispatch_started");
     assert!(message(restarted.start_operation(&operation("new", "chat-new")).unwrap_err()).contains("not initialized"));
     fail_recovery.store(false, Ordering::SeqCst);
     restarted.initialize().unwrap();

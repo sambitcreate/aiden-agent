@@ -68,6 +68,7 @@ fn make_assistant(model: &ReviewModelInfo, content: Vec<Content>, stop_reason: S
             cache_write: 0.0,
             cache_write_1h: None,
             reasoning: None,
+            image_output: None,
             total_tokens: 105.0,
             cost: UsageCost {
                 input: 0.01,

@@ -143,7 +143,7 @@ pub const COVERS: &[(&str, &[&str])] = &[
     ("switch", &["controls::switch"]),
     ("checkbox", &["controls::checkbox"]),
     ("radio", &["controls::radio_dot"]),
-    ("radio-choice-card", &["controls::radio_cards"]),
+    ("radio-choice-card", &["controls::radio_cards", "controls::radio_cards_with_disabled"]),
     ("segmented-tabs", &["controls::segmented", "controls::tabs"]),
     ("slider-progress", &["controls::slider", "controls::progress"]),
     ("badge", &["text::badge"]),

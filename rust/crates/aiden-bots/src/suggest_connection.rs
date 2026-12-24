@@ -131,7 +131,7 @@ pub fn is_bot_connection_ready(plugin_id: &str, deps: &BotConnectionReadinessDep
         return false;
     };
     // Switched off for the model: the Bot cannot use it, so it is not connected for the Bot.
-    if !server.enabled || !mcp_server_offers_tools(Some(server.exposure)) {
+    if !server.enabled || !mcp_server_offers_tools(Some(server.exposure)) || server.is_workspace_only() {
         return false;
     }
     if assert_mcp_preset_server(server, &deps.host).is_err() {

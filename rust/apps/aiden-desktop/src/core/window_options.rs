@@ -1,8 +1,11 @@
 //! Port of `main/windows/main-window-options.ts`: the main window's options per platform and the
 //! macOS sidebar vibrancy that follows the active appearance (D24).
 
-use aiden_core::Platform;
-use aiden_shared::window_chrome::{WINDOW_CHROME_ARGUMENT, WindowChrome};
+use aiden_core::{EnvSnapshot, Platform};
+use aiden_shared::window_chrome::{
+    WINDOW_CHROME_ARGUMENT, WINDOW_MENU_ARGUMENT, WindowChrome, should_hide_tiling_menu_bar,
+    should_show_window_menu_button,
+};
 use aiden_theme::{AppearanceConfig, AppearanceMode};
 
 /// `MainWindowVibrancy`: `Some(Sidebar)` or `None` (`null`).
@@ -41,7 +44,9 @@ pub struct MainWindowOptions {
     pub visual_effect_follows_window: bool,
     /// `titleBarOverlay` (never set: Aiden draws its own controls).
     pub title_bar_overlay: Option<()>,
-    /// What the content is told about the window controls (`--aiden-window-chrome=`).
+    /// Auto-hide unthemed GTK menu strip on Linux tiling WMs with system chrome (`#1079`).
+    pub auto_hide_menu_bar: bool,
+    /// What the content is told about the window controls (`--aiden-window-chrome=`, `--aiden-window-menu=`).
     pub additional_arguments: Vec<String>,
 }
 
@@ -94,15 +99,18 @@ pub fn sync_main_window_vibrancy(
 pub const LINUX_LIGHT_BACKGROUND: &str = "#f6f7f9";
 pub const LINUX_DARK_BACKGROUND: &str = "#181b21";
 
-/// `mainWindowOptions(preload, platform, dark, chrome, translucentSidebar)`.
-pub fn main_window_options(
+/// `mainWindowOptions(preload, platform, dark, chrome, translucentSidebar, env)` (`#1079`).
+pub fn main_window_options_with_env(
     platform: Platform,
     dark: bool,
     chrome: Option<WindowChrome>,
     translucent_sidebar: bool,
+    env: &EnvSnapshot,
 ) -> MainWindowOptions {
     let mac = platform == Platform::MacOs;
     let chrome = chrome.unwrap_or(if mac { WindowChrome::Mac } else { WindowChrome::System });
+    let hide_tiling_menu_bar = should_hide_tiling_menu_bar(platform, chrome, env);
+    let show_window_menu = should_show_window_menu_button(platform, chrome, env);
     let shared = MainWindowOptions {
         width: 1000.0,
         height: 700.0,
@@ -116,12 +124,17 @@ pub fn main_window_options(
         vibrancy: None,
         visual_effect_follows_window: false,
         title_bar_overlay: None,
-        additional_arguments: vec![format!("{WINDOW_CHROME_ARGUMENT}{}", chrome.as_str())],
+        auto_hide_menu_bar: false,
+        additional_arguments: vec![
+            format!("{WINDOW_CHROME_ARGUMENT}{}", chrome.as_str()),
+            format!("{WINDOW_MENU_ARGUMENT}{}", if show_window_menu { "1" } else { "0" }),
+        ],
     };
     if !mac {
         return MainWindowOptions {
             background_color: if dark { LINUX_DARK_BACKGROUND } else { LINUX_LIGHT_BACKGROUND },
             title_bar_style: if chrome == WindowChrome::Aiden { TitleBarStyle::Hidden } else { TitleBarStyle::Default },
+            auto_hide_menu_bar: hide_tiling_menu_bar,
             transparent: false,
             ..shared
         };
@@ -135,4 +148,14 @@ pub fn main_window_options(
         visual_effect_follows_window: translucent_sidebar,
         ..shared
     }
+}
+
+/// `mainWindowOptions(preload, platform, dark, chrome, translucentSidebar)`.
+pub fn main_window_options(
+    platform: Platform,
+    dark: bool,
+    chrome: Option<WindowChrome>,
+    translucent_sidebar: bool,
+) -> MainWindowOptions {
+    main_window_options_with_env(platform, dark, chrome, translucent_sidebar, &EnvSnapshot::default())
 }

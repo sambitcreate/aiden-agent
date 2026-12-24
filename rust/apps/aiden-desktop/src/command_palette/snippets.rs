@@ -33,7 +33,13 @@ pub struct ChatSnippets {
 
 fn wanted(state: &PaletteState) -> Option<&str> {
     let query = state.query.text.trim();
-    (state.mode == PaletteMode::Chats && query.chars().count() >= MIN_QUERY_CHARS).then_some(query)
+    if state.mode != PaletteMode::Chats || query.chars().count() < MIN_QUERY_CHARS {
+        return None;
+    }
+    if aiden_shared::deep_link::parse_chat_deep_link(query).is_some() {
+        return None;
+    }
+    Some(query)
 }
 
 /// Whether the current query's messages are still being searched.
@@ -74,8 +80,14 @@ pub(super) fn poll(s: &mut App) -> bool {
 fn start(s: &mut App) {
     let Some(state) = &s.command_palette else { return };
     let Some(query) = wanted(state).map(str::to_owned) else { return };
-    let chats: HashMap<String, String> =
-        s.sidebar.chats.iter().filter(|c| !c.draft).map(|c| (c.id.clone(), c.workspace_id.clone())).collect();
+    let live_workspaces: HashSet<&str> = s.workspaces.iter().map(|w| w.id.as_str()).collect();
+    let chats: HashMap<String, String> = s
+        .sidebar
+        .chats
+        .iter()
+        .filter(|c| !c.draft && c.workspace_id != "assistant" && live_workspaces.contains(c.workspace_id.as_str()))
+        .map(|c| (c.id.clone(), c.workspace_id.clone()))
+        .collect();
     let reader =
         MemoryReader::new(&s.paths.config_dir.join("memory"), MAIN_MEMORY_BUSY_TIMEOUT_MS, s.env.clock.clone());
     let stores = s.services.stores.clone();

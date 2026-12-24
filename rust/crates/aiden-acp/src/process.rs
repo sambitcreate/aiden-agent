@@ -10,6 +10,9 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch};
+use tokio::task::JoinHandle;
+
+use aiden_shared::stderr_diagnostics::{StderrDiagnosticFramer, StderrTail, Utf8Decoder};
 
 use crate::errors::{AcpHarnessError, AcpHarnessErrorCode, redact_secrets};
 
@@ -17,6 +20,11 @@ const STDERR_TAIL_BYTES: usize = 16 * 1024;
 const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
 const TERM_GRACE_MS: u64 = 1_000;
 const KILL_GRACE_MS: u64 = 1_500;
+/// How long an exit waits for the last stderr bytes. A helper that left the group can hold the
+/// pipe open for longer.
+const STDERR_DRAIN_MS: u64 = 250;
+/// The raw line the sign-in observer may accumulate.
+const MAX_RAW_STDERR_LINE_BYTES: usize = 64 * 1024;
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 /// Process groups of agents that are still running (`liveGroups`) and the exit hook that kills
@@ -97,7 +105,10 @@ pub struct AcpProcessOptions {
     pub args: Vec<String>,
     pub cwd: PathBuf,
     pub env: BTreeMap<String, String>,
+    /// Sees each ANSI-stripped, redacted, multiline-framed stderr record.
     pub on_stderr_line: Option<LineCallback>,
+    /// Raw stderr lines, only for interactive sign-in (reading an OAuth URL).
+    pub on_raw_stderr_line: Option<LineCallback>,
     pub on_stdout_noise: Option<LineCallback>,
     pub on_spawn: Option<Arc<dyn Fn(u32) + Send + Sync>>,
     pub on_exit: Option<Arc<dyn Fn(Option<u32>) + Send + Sync>>,
@@ -111,12 +122,77 @@ pub enum LineEvent {
 
 type SignalFn = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// One agent's stderr. Only redacted records are kept; raw text reaches the sign-in observer alone.
+struct AgentStderr {
+    framer: Mutex<StderrDiagnosticFramer>,
+    tail: Arc<Mutex<StderrTail>>,
+}
+
+impl AgentStderr {
+    fn new(on_line: Option<LineCallback>) -> Arc<Self> {
+        let tail = Arc::new(Mutex::new(StderrTail::new(STDERR_TAIL_BYTES * 2)));
+        let records = Arc::clone(&tail);
+        let framer = Mutex::new(StderrDiagnosticFramer::new(move |record| {
+            records.lock().unwrap_or_else(|e| e.into_inner()).push(&record);
+            if let Some(cb) = &on_line {
+                cb(&record);
+            }
+        }));
+        Arc::new(Self { framer, tail })
+    }
+
+    fn push(&self, chunk: &[u8]) {
+        self.framer.lock().unwrap_or_else(|e| e.into_inner()).push_bytes(chunk);
+    }
+
+    fn flush(&self) {
+        self.framer.lock().unwrap_or_else(|e| e.into_inner()).flush();
+    }
+
+    /// Redacted again on reading: a secret may have been registered after its record.
+    fn tail(&self, note: Option<&str>) -> String {
+        let mut tail = self.tail.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(note) = note {
+            tail.push(note);
+        }
+        tail_bytes(&redact_secrets(tail.last(usize::MAX)), STDERR_TAIL_BYTES)
+    }
+}
+
+/// Splits raw stderr into lines for the sign-in observer.
+struct RawLines {
+    decoder: Utf8Decoder,
+    partial: String,
+    on_line: LineCallback,
+}
+
+impl RawLines {
+    fn push(&mut self, chunk: &[u8]) {
+        self.partial.push_str(&self.decoder.decode(chunk));
+        while let Some(end) = self.partial.find('\n') {
+            let line: String = self.partial.drain(..=end).collect();
+            (self.on_line)(line.trim_end_matches(['\r', '\n']));
+        }
+        if self.partial.len() > MAX_RAW_STDERR_LINE_BYTES {
+            let keep = self.partial.ceil_char_boundary(self.partial.len() - MAX_RAW_STDERR_LINE_BYTES);
+            self.partial.drain(..keep);
+        }
+    }
+
+    fn flush(&mut self) {
+        self.partial.push_str(&self.decoder.finish());
+        if !self.partial.is_empty() {
+            (self.on_line)(&std::mem::take(&mut self.partial));
+        }
+    }
+}
+
 pub struct AcpProcess {
     pub generation: u64,
     pid: Option<u32>,
     kill_group_on_drop: bool,
     alive: Arc<AtomicBool>,
-    stderr: Arc<Mutex<String>>,
+    stderr: Arc<AgentStderr>,
     noise_lines: Arc<AtomicUsize>,
     stdin_tx: mpsc::UnboundedSender<Vec<u8>>,
     stdout_rx: Mutex<Option<mpsc::UnboundedReceiver<LineEvent>>>,
@@ -183,21 +259,21 @@ impl AcpProcess {
 
         let (exit_tx, exit_rx) = watch::channel(None);
         let alive = Arc::new(AtomicBool::new(true));
-        let stderr_buf = Arc::new(Mutex::new(String::new()));
+        let stderr = AgentStderr::new(options.on_stderr_line.clone());
         let noise_lines = Arc::new(AtomicUsize::new(0));
-        let (stdin_tx, stdout_rx) = Self::start_io_tasks(
+        let (stdin_tx, stdout_rx, stderr_reader) = Self::start_io_tasks(
             stdin,
             stdout,
             stderr_pipe,
-            Arc::clone(&stderr_buf),
+            Arc::clone(&stderr),
             Arc::clone(&noise_lines),
-            options.on_stderr_line.clone(),
+            options.on_raw_stderr_line.clone(),
             options.on_stdout_noise.clone(),
             Arc::clone(&signal_fn),
         );
 
         let alive_wait = Arc::clone(&alive);
-        let stderr_wait = Arc::clone(&stderr_buf);
+        let stderr_wait = Arc::clone(&stderr);
         let on_exit = options.on_exit.clone();
         tokio::spawn(async move {
             let status = child.wait().await;
@@ -211,10 +287,8 @@ impl AcpProcess {
             if let Some(cb) = on_exit {
                 cb(pid);
             }
-            // Brief yield so stderr reader drains final bytes.
-            tokio::time::sleep(Duration::from_millis(15)).await;
-            let raw_tail = stderr_wait.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            let tail = tail_bytes(&redact_secrets(&raw_tail), STDERR_TAIL_BYTES);
+            drop(tokio::time::timeout(Duration::from_millis(STDERR_DRAIN_MS), stderr_reader).await);
+            stderr_wait.flush();
             let exit = match status {
                 Ok(st) => {
                     #[cfg(unix)]
@@ -224,15 +298,12 @@ impl AcpProcess {
                     };
                     #[cfg(not(unix))]
                     let sig = None;
-                    AcpProcessExit { code: st.code(), signal: sig, stderr_tail: tail }
+                    AcpProcessExit { code: st.code(), signal: sig, stderr_tail: stderr_wait.tail(None) }
                 }
                 Err(err) => AcpProcessExit {
                     code: None,
                     signal: None,
-                    stderr_tail: tail_bytes(
-                        &redact_secrets(&format!("{raw_tail}\nspawn failed: {err}")),
-                        STDERR_TAIL_BYTES,
-                    ),
+                    stderr_tail: stderr_wait.tail(Some(&format!("spawn failed: {err}"))),
                 },
             };
             drop(exit_tx.send(Some(exit)));
@@ -243,7 +314,7 @@ impl AcpProcess {
             pid,
             kill_group_on_drop: true,
             alive,
-            stderr: stderr_buf,
+            stderr,
             noise_lines,
             stdin_tx,
             stdout_rx: Mutex::new(Some(stdout_rx)),
@@ -269,15 +340,15 @@ impl AcpProcess {
         E: AsyncRead + Unpin + Send + 'static,
     {
         let alive = Arc::new(AtomicBool::new(true));
-        let stderr_buf = Arc::new(Mutex::new(String::new()));
+        let stderr = AgentStderr::new(on_stderr_line);
         let noise_lines = Arc::new(AtomicUsize::new(0));
-        let (stdin_tx, stdout_rx) = Self::start_io_tasks(
+        let (stdin_tx, stdout_rx, _) = Self::start_io_tasks(
             stdin,
             stdout,
             stderr_pipe,
-            Arc::clone(&stderr_buf),
+            Arc::clone(&stderr),
             Arc::clone(&noise_lines),
-            on_stderr_line,
+            None,
             on_stdout_noise,
             Arc::clone(&signal_fn),
         );
@@ -292,7 +363,7 @@ impl AcpProcess {
             pid: None,
             kill_group_on_drop: false,
             alive,
-            stderr: stderr_buf,
+            stderr,
             noise_lines,
             stdin_tx,
             stdout_rx: Mutex::new(Some(stdout_rx)),
@@ -307,12 +378,12 @@ impl AcpProcess {
         mut stdin: W,
         mut stdout: R,
         mut stderr_pipe: E,
-        stderr_buf: Arc<Mutex<String>>,
+        stderr: Arc<AgentStderr>,
         noise_lines: Arc<AtomicUsize>,
-        on_stderr_line: Option<LineCallback>,
+        on_raw_stderr_line: Option<LineCallback>,
         on_stdout_noise: Option<LineCallback>,
         signal_fn: SignalFn,
-    ) -> (mpsc::UnboundedSender<Vec<u8>>, mpsc::UnboundedReceiver<LineEvent>)
+    ) -> (mpsc::UnboundedSender<Vec<u8>>, mpsc::UnboundedReceiver<LineEvent>, JoinHandle<()>)
     where
         W: AsyncWrite + Unpin + Send + 'static,
         R: AsyncRead + Unpin + Send + 'static,
@@ -380,46 +451,29 @@ impl AcpProcess {
             }
         });
 
-        tokio::spawn(async move {
-            let mut partial = String::new();
+        let stderr_reader = tokio::spawn(async move {
+            let mut raw = on_raw_stderr_line.map(|on_line| RawLines {
+                decoder: Utf8Decoder::default(),
+                partial: String::new(),
+                on_line,
+            });
             let mut buf = vec![0u8; 8192];
-            loop {
-                let n = match stderr_pipe.read(&mut buf).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => n,
-                };
-                let text = String::from_utf8_lossy(&buf[..n]);
-                {
-                    let mut guard = stderr_buf.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.push_str(&text);
-                    if guard.len() > STDERR_TAIL_BYTES * 2 {
-                        let keep_from = guard.len() - STDERR_TAIL_BYTES * 2;
-                        let boundary = guard.ceil_char_boundary(keep_from);
-                        guard.drain(..boundary);
-                    }
+            while let Ok(n) = stderr_pipe.read(&mut buf).await {
+                if n == 0 {
+                    break;
                 }
-                if let Some(cb) = &on_stderr_line {
-                    partial.push_str(&text);
-                    while let Some(idx) = partial.find('\n') {
-                        let line = partial[..idx].trim_end_matches('\r').to_owned();
-                        partial.drain(..=idx);
-                        cb(&line);
-                    }
-                    if partial.len() > 64 * 1024 {
-                        let keep_from = partial.len() - 64 * 1024;
-                        let boundary = partial.ceil_char_boundary(keep_from);
-                        partial.drain(..boundary);
-                    }
+                stderr.push(&buf[..n]);
+                if let Some(raw) = &mut raw {
+                    raw.push(&buf[..n]);
                 }
             }
-            if let Some(cb) = &on_stderr_line
-                && !partial.is_empty()
-            {
-                cb(&partial);
+            stderr.flush();
+            if let Some(raw) = &mut raw {
+                raw.flush();
             }
         });
 
-        (stdin_tx, stdout_rx)
+        (stdin_tx, stdout_rx, stderr_reader)
     }
 
     pub fn pid(&self) -> Option<u32> {
@@ -431,8 +485,7 @@ impl AcpProcess {
     }
 
     pub fn stderr_tail(&self) -> String {
-        let raw = self.stderr.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        tail_bytes(&redact_secrets(&raw), STDERR_TAIL_BYTES)
+        self.stderr.tail(None)
     }
 
     pub fn ignored_stdout_lines(&self) -> usize {

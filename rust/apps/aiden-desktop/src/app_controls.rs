@@ -75,6 +75,8 @@ pub struct AppControlsUi {
     /// Raised when a card should read its settings again.
     pub generation: u64,
     snapshots: RefCell<HashMap<String, ReadSnapshot>>,
+    /// The App Proposal cards beside them.
+    pub proposals: crate::app_proposals::AppProposalsUi,
 }
 
 /// The [`AppControlsUi::generation`] a card read its settings at, and what it read.
@@ -84,6 +86,14 @@ impl AppControlsUi {
     /// The panels saved under `user_data`, with nothing open or waiting.
     pub fn with_saved_panels(user_data: &std::path::Path) -> Self {
         Self { panels_by_chat: load_panels(user_data), ..Self::default() }
+    }
+
+    /// Adds a card a tool showed, one per topic.
+    pub fn show(&mut self, chat_id: String, panel: AppControlPanel) {
+        let panels = self.panels_by_chat.entry(chat_id).or_default();
+        if !panels.iter().any(|shown| shown.topic == panel.topic) {
+            panels.push(panel);
+        }
     }
 }
 
@@ -179,6 +189,8 @@ pub struct DesktopAppControlHost {
     appearance_pending: AtomicBool,
     clock: Arc<dyn Clock>,
     ui: UiSender,
+    /// Tells paired phones to read their settings cards again.
+    phones: Arc<aiden_remote_host::progress_events::ChatProgressEvents>,
 }
 
 impl DesktopAppControlHost {
@@ -313,7 +325,8 @@ impl AppControlHost for DesktopAppControlHost {
     }
 
     fn changed(&self) {
-        // Open cards read the change with the window's own copy of the settings (`commit`).
+        // The window's own cards read the change with its copy of the settings (`commit`).
+        self.phones.app_controls_changed();
     }
 
     // Settings → Appearance saves its whole edited look shortly after each change, so a change made
@@ -335,7 +348,7 @@ impl AppControlHost for DesktopAppControlHost {
 
 /// `appControlsService`: one for the app, shared by its cards and every chat's tools.
 pub struct DesktopAppControls {
-    service: AppControlsService<DesktopAppControlHost>,
+    pub(crate) service: AppControlsService<DesktopAppControlHost>,
     ids: Arc<dyn aiden_core::IdSource>,
     target: String,
     user_data: PathBuf,
@@ -382,6 +395,7 @@ impl DesktopAppControls {
             appearance_pending: AtomicBool::new(false),
             clock: Arc::clone(&app.env.clock),
             ui: app.services.ui.clone(),
+            phones: Arc::clone(&app.services.progress_events),
         };
         let platform = if app.env.platform == Platform::MacOs { "darwin" } else { "linux" };
         Self {
@@ -547,6 +561,12 @@ impl App {
             _ => {}
         }
         self.sync();
+    }
+
+    /// The settings changed: open cards read them again, here and on paired phones.
+    pub fn app_controls_changed(&mut self) {
+        self.app_controls.generation += 1;
+        self.services.progress_events.app_controls_changed();
     }
 
     /// The app's one settings-in-chat service.
@@ -850,12 +870,19 @@ pub fn app_controls_overlay(s: &App) -> Option<El> {
         return None;
     }
     let chat_id = s.composer_chat_id();
-    let panels = s.app_controls.panels_by_chat.get(&chat_id).filter(|panels| !panels.is_empty())?;
+    let panels = s.app_controls.panels_by_chat.get(&chat_id).map(Vec::as_slice).unwrap_or_default();
     let (p, t, m) = kit(s);
+    let proposals = crate::app_proposals::proposal_cards(s, &chat_id, &p, &t);
+    if panels.is_empty() && proposals.is_empty() {
+        return None;
+    }
     let mut stack =
         col().key("app-controls-cards").pin(Some(64.0), None, Some(24.0), None).w(360.0).gap(8.0).paint_order(45);
     for panel in panels {
         stack = stack.child(app_control_card(s, panel, &p, &t));
+    }
+    for card in proposals {
+        stack = stack.child(card);
     }
 
     if let Some(change) = &s.app_controls.confirmation {

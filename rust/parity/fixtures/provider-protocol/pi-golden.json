@@ -1,11 +1,11 @@
 {
   "generated": {
     "by": "rust/tools/ts-fixtures/provider-protocol/pi-golden.mjs",
-    "tsCommit": "bdb4b26c6",
+    "tsCommit": "f50cd3847",
     "node": "v22.23.4",
     "note": "Generated; do not edit. Regenerate with `cargo xtask parity fixtures provider-protocol`."
   },
-  "piAi": "1.6.0",
+  "piAi": "1.8.0",
   "now": 1767225600000,
   "cases": [
     {
@@ -50,7 +50,7 @@
           "accept": "application/json",
           "authorization": "Bearer lm-studio",
           "content-type": "application/json",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-stainless-arch": "arm64",
           "x-stainless-lang": "js",
           "x-stainless-os": "MacOS",
@@ -315,7 +315,7 @@
           "accept": "application/json",
           "authorization": "Bearer lm-studio",
           "content-type": "application/json",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-stainless-arch": "arm64",
           "x-stainless-lang": "js",
           "x-stainless-os": "MacOS",
@@ -617,7 +617,7 @@
           "accept": "application/json",
           "authorization": "Bearer sk-test",
           "content-type": "application/json",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-stainless-arch": "arm64",
           "x-stainless-lang": "js",
           "x-stainless-os": "MacOS",
@@ -813,7 +813,7 @@
           "accept": "application/json",
           "authorization": "Bearer or-key",
           "content-type": "application/json",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-session-id": "or-session",
           "x-stainless-arch": "arm64",
           "x-stainless-lang": "js",
@@ -1007,7 +1007,7 @@
           "accept": "application/json",
           "authorization": "Bearer ds-key",
           "content-type": "application/json",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-stainless-arch": "arm64",
           "x-stainless-lang": "js",
           "x-stainless-os": "MacOS",
@@ -1117,6 +1117,595 @@
       ]
     },
     {
+      "name": "completions-openrouter-reasoning-details",
+      "model": {
+        "id": "openai/gpt-5.6",
+        "name": "Qwen3 Coder",
+        "api": "openai-completions",
+        "provider": "openrouter",
+        "baseUrl": "https://openrouter.ai/api/v1",
+        "reasoning": true,
+        "input": [
+          "text"
+        ],
+        "cost": {
+          "input": 0.5,
+          "output": 1.5,
+          "cacheRead": 0.05,
+          "cacheWrite": 0
+        },
+        "contextWindow": 131072,
+        "maxTokens": 16384
+      },
+      "context": {
+        "tools": [
+          {
+            "name": "read_file",
+            "description": "Read a file from the workspace.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "Workspace-relative path"
+                },
+                "limit": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "additionalProperties": false
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "content": "Read x.",
+            "timestamp": 1
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Open it.",
+                "thinkingSignature": "[{\"type\":\"reasoning.summary\",\"summary\":\"Open it.\",\"format\":\"openai-responses-v1\",\"index\":0},{\"type\":\"reasoning.encrypted\",\"data\":\"ENC==\",\"id\":\"rs_1\",\"format\":\"openai-responses-v1\",\"index\":0}]"
+              },
+              {
+                "type": "toolCall",
+                "id": "t1",
+                "name": "read_file",
+                "arguments": {
+                  "path": "x"
+                }
+              }
+            ],
+            "api": "openai-completions",
+            "provider": "openrouter",
+            "model": "openai/gpt-5.6",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "toolUse",
+            "timestamp": 2
+          },
+          {
+            "role": "toolResult",
+            "toolCallId": "t1",
+            "toolName": "read_file",
+            "content": [
+              {
+                "type": "text",
+                "text": "y"
+              }
+            ],
+            "isError": false,
+            "timestamp": 3
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "or-key",
+        "reasoning": "high"
+      },
+      "request": {
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "method": "POST",
+        "headers": {
+          "accept": "application/json",
+          "authorization": "Bearer or-key",
+          "content-type": "application/json",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
+          "x-stainless-arch": "arm64",
+          "x-stainless-lang": "js",
+          "x-stainless-os": "MacOS",
+          "x-stainless-package-version": "7.59.0",
+          "x-stainless-retry-count": "0",
+          "x-stainless-runtime": "node",
+          "x-stainless-runtime-version": "v22.23.4"
+        },
+        "body": "{\"model\":\"openai/gpt-5.6\",\"messages\":[{\"role\":\"user\",\"content\":\"Read x.\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"t1\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"x\\\"}\"}}],\"reasoning_details\":[{\"type\":\"reasoning.summary\",\"summary\":\"Open it.\",\"format\":\"openai-responses-v1\",\"index\":0},{\"type\":\"reasoning.encrypted\",\"data\":\"ENC==\",\"id\":\"rs_1\",\"format\":\"openai-responses-v1\",\"index\":0}]},{\"role\":\"tool\",\"content\":\"y\",\"tool_call_id\":\"t1\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":16384,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"description\":\"Read a file from the workspace.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Workspace-relative path\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"],\"additionalProperties\":false}}}],\"reasoning\":{\"effort\":\"high\"}}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZGF0YTogeyJpZCI6ImNoYXRjbXBsLWdvbGRlbiI=",
+          "LCJvYmplY3QiOiJjaGF0LmNvbXBsZXRpb24uY2g=",
+          "dW5rIiwiY3JlYXRlZCI6MTc2NzIyNTYwMCwibW8=",
+          "ZGVsIjoicXdlbjMtY29kZXIiLCJjaG9pY2VzIjo=",
+          "W3siaW5kZXgiOjAsImRlbHRhIjp7InJlYXNvbmk=",
+          "bmciOiJJdCAiLCJyZWFzb25pbmdfZGV0YWlscyI=",
+          "Olt7InR5cGUiOiJyZWFzb25pbmcuc3VtbWFyeSI=",
+          "LCJzdW1tYXJ5IjoiSXQgIiwiZm9ybWF0Ijoib3A=",
+          "ZW5haS1yZXNwb25zZXMtdjEiLCJpbmRleCI6MH0=",
+          "XX0sImZpbmlzaF9yZWFzb24iOm51bGx9XX0KCmQ=",
+          "YXRhOiB7ImlkIjoiY2hhdGNtcGwtZ29sZGVuIiw=",
+          "Im9iamVjdCI6ImNoYXQuY29tcGxldGlvbi5jaHU=",
+          "bmsiLCJjcmVhdGVkIjoxNzY3MjI1NjAwLCJtb2Q=",
+          "ZWwiOiJxd2VuMy1jb2RlciIsImNob2ljZXMiOls=",
+          "eyJpbmRleCI6MCwiZGVsdGEiOnsicmVhc29uaW4=",
+          "ZyI6InNheXMgeS4iLCJyZWFzb25pbmdfZGV0YWk=",
+          "bHMiOlt7InR5cGUiOiJyZWFzb25pbmcuc3VtbWE=",
+          "cnkiLCJzdW1tYXJ5Ijoic2F5cyB5LiIsImZvcm0=",
+          "YXQiOiJvcGVuYWktcmVzcG9uc2VzLXYxIiwiaW4=",
+          "ZGV4IjowfV19LCJmaW5pc2hfcmVhc29uIjpudWw=",
+          "bH1dfQoKZGF0YTogeyJpZCI6ImNoYXRjbXBsLWc=",
+          "b2xkZW4iLCJvYmplY3QiOiJjaGF0LmNvbXBsZXQ=",
+          "aW9uLmNodW5rIiwiY3JlYXRlZCI6MTc2NzIyNTY=",
+          "MDAsIm1vZGVsIjoicXdlbjMtY29kZXIiLCJjaG8=",
+          "aWNlcyI6W3siaW5kZXgiOjAsImRlbHRhIjp7InI=",
+          "ZWFzb25pbmdfZGV0YWlscyI6W3sidHlwZSI6InI=",
+          "ZWFzb25pbmcuZW5jcnlwdGVkIiwiZGF0YSI6Ik4=",
+          "RVc9PSIsImlkIjoicnNfMiIsImZvcm1hdCI6Im8=",
+          "cGVuYWktcmVzcG9uc2VzLXYxIiwiaW5kZXgiOjA=",
+          "fV19LCJmaW5pc2hfcmVhc29uIjpudWxsfV19Cgo=",
+          "ZGF0YTogeyJpZCI6ImNoYXRjbXBsLWdvbGRlbiI=",
+          "LCJvYmplY3QiOiJjaGF0LmNvbXBsZXRpb24uY2g=",
+          "dW5rIiwiY3JlYXRlZCI6MTc2NzIyNTYwMCwibW8=",
+          "ZGVsIjoicXdlbjMtY29kZXIiLCJjaG9pY2VzIjo=",
+          "W3siaW5kZXgiOjAsImRlbHRhIjp7ImNvbnRlbnQ=",
+          "IjoieSJ9LCJmaW5pc2hfcmVhc29uIjpudWxsfV0=",
+          "fQoKZGF0YTogeyJpZCI6ImNoYXRjbXBsLWdvbGQ=",
+          "ZW4iLCJvYmplY3QiOiJjaGF0LmNvbXBsZXRpb24=",
+          "LmNodW5rIiwiY3JlYXRlZCI6MTc2NzIyNTYwMCw=",
+          "Im1vZGVsIjoicXdlbjMtY29kZXIiLCJjaG9pY2U=",
+          "cyI6W3siaW5kZXgiOjAsImRlbHRhIjp7fSwiZmk=",
+          "bmlzaF9yZWFzb24iOiJzdG9wIiwibmF0aXZlX2Y=",
+          "aW5pc2hfcmVhc29uIjoiY29tcGxldGVkIn1dfQo=",
+          "CmRhdGE6IHsiaWQiOiJjaGF0Y21wbC1nb2xkZW4=",
+          "Iiwib2JqZWN0IjoiY2hhdC5jb21wbGV0aW9uLmM=",
+          "aHVuayIsImNyZWF0ZWQiOjE3NjcyMjU2MDAsIm0=",
+          "b2RlbCI6InF3ZW4zLWNvZGVyIiwiY2hvaWNlcyI=",
+          "OltdLCJ1c2FnZSI6eyJwcm9tcHRfdG9rZW5zIjo=",
+          "MTAwLCJjb21wbGV0aW9uX3Rva2VucyI6MjAsInQ=",
+          "b3RhbF90b2tlbnMiOjEyMCwiY29zdCI6MC4wMTI=",
+          "MywiaXNfYnlvayI6ZmFsc2UsImNvc3RfZGV0YWk=",
+          "bHMiOnsidXBzdHJlYW1faW5mZXJlbmNlX2Nvc3Q=",
+          "IjowLjAxMjMsInVwc3RyZWFtX2luZmVyZW5jZV8=",
+          "cHJvbXB0X2Nvc3QiOjAuMDEsInVwc3RyZWFtX2k=",
+          "bmZlcmVuY2VfY29tcGxldGlvbnNfY29zdCI6MC4=",
+          "MDAyM319fQoKZGF0YTogW0RPTkVdCgo="
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "thinking_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 0,
+          "delta": "It "
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 0,
+          "delta": "says y."
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 1
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 1,
+          "delta": "y"
+        },
+        {
+          "type": "thinking_end",
+          "contentIndex": 0,
+          "content": "It says y."
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 1,
+          "content": "y"
+        },
+        {
+          "type": "done",
+          "reason": "stop",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "It says y.",
+                "thinkingSignature": "[{\"type\":\"reasoning.summary\",\"summary\":\"It says y.\",\"format\":\"openai-responses-v1\",\"index\":0},{\"type\":\"reasoning.encrypted\",\"data\":\"NEW==\",\"id\":\"rs_2\",\"format\":\"openai-responses-v1\",\"index\":0}]"
+              },
+              {
+                "type": "text",
+                "text": "y"
+              }
+            ],
+            "api": "openai-completions",
+            "provider": "openrouter",
+            "model": "openai/gpt-5.6",
+            "usage": {
+              "input": 100,
+              "output": 20,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "reasoning": 0,
+              "totalTokens": 120,
+              "cost": {
+                "input": 0.000049999999999999996,
+                "output": 0.00003,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0.0123,
+                "totalFromProvider": true
+              }
+            },
+            "stopReason": "stop",
+            "timestamp": 1767225600000,
+            "responseId": "chatcmpl-golden",
+            "responseModel": "qwen3-coder",
+            "rawStopReason": "stop.completed"
+          }
+        }
+      ]
+    },
+    {
+      "name": "completions-reasoning-opaque",
+      "model": {
+        "id": "gemini-3.5-flash",
+        "name": "Qwen3 Coder",
+        "api": "openai-completions",
+        "provider": "github-copilot",
+        "baseUrl": "https://api.githubcopilot.com",
+        "reasoning": true,
+        "input": [
+          "text"
+        ],
+        "cost": {
+          "input": 0.5,
+          "output": 1.5,
+          "cacheRead": 0.05,
+          "cacheWrite": 0
+        },
+        "contextWindow": 131072,
+        "maxTokens": 16384
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "2+2?",
+            "timestamp": 1
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Add.",
+                "thinkingSignature": "{\"field\":\"reasoning_text\",\"reasoning_opaque\":\"OPQ1\"}"
+              },
+              {
+                "type": "text",
+                "text": "4"
+              }
+            ],
+            "api": "openai-completions",
+            "provider": "github-copilot",
+            "model": "gemini-3.5-flash",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "stop",
+            "timestamp": 2
+          },
+          {
+            "role": "user",
+            "content": "And 3+3?",
+            "timestamp": 3
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "copilot-token"
+      },
+      "request": {
+        "url": "https://api.githubcopilot.com/chat/completions",
+        "method": "POST",
+        "headers": {
+          "accept": "application/json",
+          "authorization": "Bearer copilot-token",
+          "content-type": "application/json",
+          "openai-intent": "conversation-edits",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
+          "x-initiator": "user",
+          "x-stainless-arch": "arm64",
+          "x-stainless-lang": "js",
+          "x-stainless-os": "MacOS",
+          "x-stainless-package-version": "7.59.0",
+          "x-stainless-retry-count": "0",
+          "x-stainless-runtime": "node",
+          "x-stainless-runtime-version": "v22.23.4"
+        },
+        "body": "{\"model\":\"gemini-3.5-flash\",\"messages\":[{\"role\":\"user\",\"content\":\"2+2?\"},{\"role\":\"assistant\",\"content\":\"4\",\"reasoning_text\":\"Add.\",\"reasoning_opaque\":\"OPQ1\"},{\"role\":\"user\",\"content\":\"And 3+3?\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":16384}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZGF0YTogeyJpZCI6ImNoYXRjbXBsLWdvbGRlbiI=",
+          "LCJvYmplY3QiOiJjaGF0LmNvbXBsZXRpb24uY2g=",
+          "dW5rIiwiY3JlYXRlZCI6MTc2NzIyNTYwMCwibW8=",
+          "ZGVsIjoicXdlbjMtY29kZXIiLCJjaG9pY2VzIjo=",
+          "W3siaW5kZXgiOjAsImRlbHRhIjp7InJlYXNvbmk=",
+          "bmdfdGV4dCI6IkFkZCBhZ2Fpbi4ifSwiZmluaXM=",
+          "aF9yZWFzb24iOm51bGx9XX0KCmRhdGE6IHsiaWQ=",
+          "IjoiY2hhdGNtcGwtZ29sZGVuIiwib2JqZWN0Ijo=",
+          "ImNoYXQuY29tcGxldGlvbi5jaHVuayIsImNyZWE=",
+          "dGVkIjoxNzY3MjI1NjAwLCJtb2RlbCI6InF3ZW4=",
+          "My1jb2RlciIsImNob2ljZXMiOlt7ImluZGV4Ijo=",
+          "MCwiZGVsdGEiOnsicmVhc29uaW5nX29wYXF1ZSI=",
+          "OiJPUFEyIn0sImZpbmlzaF9yZWFzb24iOm51bGw=",
+          "fV19CgpkYXRhOiB7ImlkIjoiY2hhdGNtcGwtZ28=",
+          "bGRlbiIsIm9iamVjdCI6ImNoYXQuY29tcGxldGk=",
+          "b24uY2h1bmsiLCJjcmVhdGVkIjoxNzY3MjI1NjA=",
+          "MCwibW9kZWwiOiJxd2VuMy1jb2RlciIsImNob2k=",
+          "Y2VzIjpbeyJpbmRleCI6MCwiZGVsdGEiOnsiY28=",
+          "bnRlbnQiOiI2In0sImZpbmlzaF9yZWFzb24iOm4=",
+          "dWxsfV19CgpkYXRhOiB7ImlkIjoiY2hhdGNtcGw=",
+          "LWdvbGRlbiIsIm9iamVjdCI6ImNoYXQuY29tcGw=",
+          "ZXRpb24uY2h1bmsiLCJjcmVhdGVkIjoxNzY3MjI=",
+          "NTYwMCwibW9kZWwiOiJxd2VuMy1jb2RlciIsImM=",
+          "aG9pY2VzIjpbeyJpbmRleCI6MCwiZGVsdGEiOns=",
+          "fSwiZmluaXNoX3JlYXNvbiI6InN0b3AifV19Cgo=",
+          "ZGF0YTogW0RPTkVdCgo="
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "thinking_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 0,
+          "delta": "Add again."
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 1
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 1,
+          "delta": "6"
+        },
+        {
+          "type": "thinking_end",
+          "contentIndex": 0,
+          "content": "Add again."
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 1,
+          "content": "6"
+        },
+        {
+          "type": "done",
+          "reason": "stop",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Add again.",
+                "thinkingSignature": "{\"field\":\"reasoning_text\",\"reasoning_opaque\":\"OPQ2\"}"
+              },
+              {
+                "type": "text",
+                "text": "6"
+              }
+            ],
+            "api": "openai-completions",
+            "provider": "github-copilot",
+            "model": "gemini-3.5-flash",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "stop",
+            "timestamp": 1767225600000,
+            "responseId": "chatcmpl-golden",
+            "responseModel": "qwen3-coder",
+            "rawStopReason": "stop"
+          }
+        }
+      ]
+    },
+    {
+      "name": "completions-openrouter-empty-stop",
+      "model": {
+        "id": "google/gemini-3.5-flash",
+        "name": "Qwen3 Coder",
+        "api": "openai-completions",
+        "provider": "openrouter",
+        "baseUrl": "https://openrouter.ai/api/v1",
+        "reasoning": true,
+        "input": [
+          "text"
+        ],
+        "cost": {
+          "input": 0.5,
+          "output": 1.5,
+          "cacheRead": 0.05,
+          "cacheWrite": 0
+        },
+        "contextWindow": 131072,
+        "maxTokens": 16384
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "x",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "or-key"
+      },
+      "request": {
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "method": "POST",
+        "headers": {
+          "accept": "application/json",
+          "authorization": "Bearer or-key",
+          "content-type": "application/json",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
+          "x-stainless-arch": "arm64",
+          "x-stainless-lang": "js",
+          "x-stainless-os": "MacOS",
+          "x-stainless-package-version": "7.59.0",
+          "x-stainless-retry-count": "0",
+          "x-stainless-runtime": "node",
+          "x-stainless-runtime-version": "v22.23.4"
+        },
+        "body": "{\"model\":\"google/gemini-3.5-flash\",\"messages\":[{\"role\":\"user\",\"content\":\"x\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":16384,\"reasoning\":{\"effort\":\"none\"}}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZGF0YTogeyJpZCI6ImNoYXRjbXBsLWdvbGRlbiI=",
+          "LCJvYmplY3QiOiJjaGF0LmNvbXBsZXRpb24uY2g=",
+          "dW5rIiwiY3JlYXRlZCI6MTc2NzIyNTYwMCwibW8=",
+          "ZGVsIjoicXdlbjMtY29kZXIiLCJjaG9pY2VzIjo=",
+          "W3siaW5kZXgiOjAsImRlbHRhIjp7InJlYXNvbmk=",
+          "bmciOiJIbS4ifSwiZmluaXNoX3JlYXNvbiI6bnU=",
+          "bGx9XX0KCmRhdGE6IHsiaWQiOiJjaGF0Y21wbC0=",
+          "Z29sZGVuIiwib2JqZWN0IjoiY2hhdC5jb21wbGU=",
+          "dGlvbi5jaHVuayIsImNyZWF0ZWQiOjE3NjcyMjU=",
+          "NjAwLCJtb2RlbCI6InF3ZW4zLWNvZGVyIiwiY2g=",
+          "b2ljZXMiOlt7ImluZGV4IjowLCJkZWx0YSI6e30=",
+          "LCJmaW5pc2hfcmVhc29uIjoic3RvcCIsIm5hdGk=",
+          "dmVfZmluaXNoX3JlYXNvbiI6Ik1BTEZPUk1FRF8=",
+          "UkVTUE9OU0UifV19CgpkYXRhOiBbRE9ORV0KCg=="
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "thinking_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 0,
+          "delta": "Hm."
+        },
+        {
+          "type": "thinking_end",
+          "contentIndex": 0,
+          "content": "Hm."
+        },
+        {
+          "type": "error",
+          "reason": "error",
+          "error": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Hm.",
+                "thinkingSignature": "reasoning"
+              }
+            ],
+            "api": "openai-completions",
+            "provider": "openrouter",
+            "model": "google/gemini-3.5-flash",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "error",
+            "timestamp": 1767225600000,
+            "responseId": "chatcmpl-golden",
+            "responseModel": "qwen3-coder",
+            "rawStopReason": "stop.MALFORMED_RESPONSE",
+            "errorMessage": "OpenRouter returned an empty response (native_finish_reason: MALFORMED_RESPONSE)"
+          }
+        }
+      ]
+    },
+    {
       "name": "completions-cut-off",
       "model": {
         "id": "qwen3-coder",
@@ -1156,7 +1745,7 @@
           "accept": "application/json",
           "authorization": "Bearer k",
           "content-type": "application/json",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-stainless-arch": "arm64",
           "x-stainless-lang": "js",
           "x-stainless-os": "MacOS",
@@ -1273,7 +1862,7 @@
           "accept": "application/json",
           "authorization": "Bearer k",
           "content-type": "application/json",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-stainless-arch": "arm64",
           "x-stainless-lang": "js",
           "x-stainless-os": "MacOS",
@@ -1364,7 +1953,7 @@
           "accept": "application/json",
           "authorization": "Bearer k",
           "content-type": "application/json",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-stainless-arch": "arm64",
           "x-stainless-lang": "js",
           "x-stainless-os": "MacOS",
@@ -1452,7 +2041,7 @@
           "accept": "application/json",
           "authorization": "Bearer k",
           "content-type": "application/json",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-stainless-arch": "arm64",
           "x-stainless-lang": "js",
           "x-stainless-os": "MacOS",
@@ -1538,7 +2127,7 @@
           "accept": "application/json",
           "authorization": "Bearer k",
           "content-type": "application/json",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-stainless-arch": "arm64",
           "x-stainless-lang": "js",
           "x-stainless-os": "MacOS",
@@ -1820,7 +2409,7 @@
           "anthropic-dangerous-direct-browser-access": "true",
           "anthropic-version": "2023-06-01",
           "content-type": "application/json",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-api-key": "sk-ant-api-test",
           "x-stainless-arch": "arm64",
           "x-stainless-lang": "js",
@@ -2041,7 +2630,7 @@
           "anthropic-dangerous-direct-browser-access": "true",
           "anthropic-version": "2023-06-01",
           "content-type": "application/json",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-api-key": "sk-ant-api-test",
           "x-stainless-arch": "arm64",
           "x-stainless-lang": "js",
@@ -2189,10 +2778,10 @@
               "totalTokens": 10064,
               "cost": {
                 "input": 0.0036,
-                "output": 0.12000000000000001,
+                "output": 0.12,
                 "cacheRead": 0.00023999999999999998,
                 "cacheWrite": 0.00024,
-                "total": 0.12408000000000002,
+                "total": 0.12408000000000001,
                 "totalFromProvider": false
               },
               "cacheWrite1h": 0,
@@ -2355,7 +2944,7 @@
           "anthropic-dangerous-direct-browser-access": "true",
           "anthropic-version": "2023-06-01",
           "content-type": "application/json",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-api-key": "sk-ant-api-test",
           "x-stainless-arch": "arm64",
           "x-stainless-lang": "js",
@@ -2690,6 +3279,185 @@
       ]
     },
     {
+      "name": "anthropic-tool-schema-dialect",
+      "model": {
+        "id": "claude-sonnet-4-5",
+        "name": "Claude Sonnet 4.5",
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "baseUrl": "http://127.0.0.1:8765",
+        "reasoning": false,
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 3,
+          "output": 15,
+          "cacheRead": 0.3,
+          "cacheWrite": 3.75
+        },
+        "contextWindow": 200000,
+        "maxTokens": 64000
+      },
+      "context": {
+        "tools": [
+          {
+            "name": "lookup",
+            "description": "Look a term up.",
+            "parameters": {
+              "$schema": "http://json-schema.org/draft-07/schema#",
+              "type": "object",
+              "properties": {
+                "term": {
+                  "$ref": "#/definitions/term"
+                }
+              },
+              "required": [
+                "term"
+              ],
+              "additionalProperties": false,
+              "definitions": {
+                "term": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        ],
+        "messages": [
+          {
+            "role": "user",
+            "content": "Look up y",
+            "timestamp": 1
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "k"
+      },
+      "request": {
+        "url": "http://127.0.0.1:8765/v1/messages?beta=true",
+        "method": "POST",
+        "headers": {
+          "accept": "application/json",
+          "anthropic-dangerous-direct-browser-access": "true",
+          "anthropic-version": "2023-06-01",
+          "content-type": "application/json",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
+          "x-api-key": "k",
+          "x-stainless-arch": "arm64",
+          "x-stainless-lang": "js",
+          "x-stainless-os": "MacOS",
+          "x-stainless-package-version": "0.129.0",
+          "x-stainless-retry-count": "0",
+          "x-stainless-runtime": "node",
+          "x-stainless-runtime-version": "v22.23.4",
+          "x-stainless-timeout": "600"
+        },
+        "body": "{\"model\":\"claude-sonnet-4-5\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Look up y\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":64000,\"stream\":true,\"tools\":[{\"name\":\"lookup\",\"description\":\"Look a term up.\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"term\":{\"$ref\":\"#/definitions/term\"}},\"required\":[\"term\"],\"additionalProperties\":false,\"$schema\":\"http://json-schema.org/draft-07/schema#\",\"definitions\":{\"term\":{\"type\":\"string\"}}},\"cache_control\":{\"type\":\"ephemeral\"}}]}"
+      },
+      "response": {
+        "status": 200,
+        "chunksBase64": [
+          "ZXZlbnQ6IG1lc3NhZ2Vfc3RhcnQKZGF0YTogeyI=",
+          "dHlwZSI6Im1lc3NhZ2Vfc3RhcnQiLCJtZXNzYWc=",
+          "ZSI6eyJpZCI6Im1zZ19nb2xkZW4iLCJ0eXBlIjo=",
+          "Im1lc3NhZ2UiLCJyb2xlIjoiYXNzaXN0YW50Iiw=",
+          "Im1vZGVsIjoiY2xhdWRlLXNvbm5ldC00LTUiLCI=",
+          "Y29udGVudCI6W10sInVzYWdlIjp7ImlucHV0X3Q=",
+          "b2tlbnMiOjEyMDAsIm91dHB1dF90b2tlbnMiOjE=",
+          "LCJjYWNoZV9yZWFkX2lucHV0X3Rva2VucyI6ODA=",
+          "MCwiY2FjaGVfY3JlYXRpb25faW5wdXRfdG9rZW4=",
+          "cyI6NjQsImNhY2hlX2NyZWF0aW9uIjp7ImVwaGU=",
+          "bWVyYWxfMWhfaW5wdXRfdG9rZW5zIjowfX19fQo=",
+          "CmV2ZW50OiBwaW5nCmRhdGE6IHsidHlwZSI6InA=",
+          "aW5nIn0KCmV2ZW50OiBjb250ZW50X2Jsb2NrX3M=",
+          "dGFydApkYXRhOiB7InR5cGUiOiJjb250ZW50X2I=",
+          "bG9ja19zdGFydCIsImluZGV4IjowLCJjb250ZW4=",
+          "dF9ibG9jayI6eyJ0eXBlIjoidGV4dCIsInRleHQ=",
+          "IjoiIn19CgpldmVudDogY29udGVudF9ibG9ja18=",
+          "ZGVsdGEKZGF0YTogeyJ0eXBlIjoiY29udGVudF8=",
+          "YmxvY2tfZGVsdGEiLCJpbmRleCI6MCwiZGVsdGE=",
+          "Ijp7InR5cGUiOiJ0ZXh0X2RlbHRhIiwidGV4dCI=",
+          "OiJMb29raSJ9fQoKZXZlbnQ6IGNvbnRlbnRfYmw=",
+          "b2NrX2RlbHRhCmRhdGE6IHsidHlwZSI6ImNvbnQ=",
+          "ZW50X2Jsb2NrX2RlbHRhIiwiaW5kZXgiOjAsImQ=",
+          "ZWx0YSI6eyJ0eXBlIjoidGV4dF9kZWx0YSIsInQ=",
+          "ZXh0IjoibmcuIn19CgpldmVudDogY29udGVudF8=",
+          "YmxvY2tfc3RvcApkYXRhOiB7InR5cGUiOiJjb24=",
+          "dGVudF9ibG9ja19zdG9wIiwiaW5kZXgiOjB9Cgo=",
+          "ZXZlbnQ6IG1lc3NhZ2VfZGVsdGEKZGF0YTogeyI=",
+          "dHlwZSI6Im1lc3NhZ2VfZGVsdGEiLCJkZWx0YSI=",
+          "Onsic3RvcF9yZWFzb24iOiJlbmRfdHVybiIsInM=",
+          "dG9wX3NlcXVlbmNlIjpudWxsfSwidXNhZ2UiOns=",
+          "Im91dHB1dF90b2tlbnMiOjQyfX0KCmV2ZW50OiA=",
+          "bWVzc2FnZV9zdG9wCmRhdGE6IHsidHlwZSI6Im0=",
+          "ZXNzYWdlX3N0b3AifQoK"
+        ]
+      },
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "Looki"
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "ng."
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "Looking."
+        },
+        {
+          "type": "done",
+          "reason": "stop",
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Looking."
+              }
+            ],
+            "api": "anthropic-messages",
+            "provider": "anthropic",
+            "model": "claude-sonnet-4-5",
+            "usage": {
+              "input": 1200,
+              "output": 42,
+              "cacheRead": 800,
+              "cacheWrite": 64,
+              "totalTokens": 2106,
+              "cost": {
+                "input": 0.0036,
+                "output": 0.00063,
+                "cacheRead": 0.00023999999999999998,
+                "cacheWrite": 0.00024,
+                "total": 0.00471,
+                "totalFromProvider": false
+              },
+              "cacheWrite1h": 0
+            },
+            "stopReason": "stop",
+            "timestamp": 1767225600000,
+            "responseId": "msg_golden",
+            "rawStopReason": "end_turn"
+          }
+        }
+      ]
+    },
+    {
       "name": "anthropic-refusal",
       "model": {
         "id": "claude-sonnet-4-5",
@@ -2731,7 +3499,7 @@
           "anthropic-dangerous-direct-browser-access": "true",
           "anthropic-version": "2023-06-01",
           "content-type": "application/json",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-api-key": "k",
           "x-stainless-arch": "arm64",
           "x-stainless-lang": "js",
@@ -2887,7 +3655,7 @@
           "anthropic-dangerous-direct-browser-access": "true",
           "anthropic-version": "2023-06-01",
           "content-type": "application/json",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-api-key": "k",
           "x-stainless-arch": "arm64",
           "x-stainless-lang": "js",
@@ -3041,7 +3809,7 @@
           "anthropic-dangerous-direct-browser-access": "true",
           "anthropic-version": "2023-06-01",
           "content-type": "application/json",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-api-key": "k",
           "x-stainless-arch": "arm64",
           "x-stainless-lang": "js",
@@ -3136,7 +3904,7 @@
           "anthropic-dangerous-direct-browser-access": "true",
           "anthropic-version": "2023-06-01",
           "content-type": "application/json",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-api-key": "k",
           "x-stainless-arch": "arm64",
           "x-stainless-lang": "js",
@@ -3228,7 +3996,7 @@
           "anthropic-dangerous-direct-browser-access": "true",
           "anthropic-version": "2023-06-01",
           "content-type": "application/json",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-api-key": "k",
           "x-stainless-arch": "arm64",
           "x-stainless-lang": "js",
@@ -3413,7 +4181,7 @@
           "authorization": "Bearer sk-test",
           "content-type": "application/json",
           "session-id": "resp-session",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-client-request-id": "resp-session",
           "x-stainless-arch": "arm64",
           "x-stainless-lang": "js",
@@ -3423,7 +4191,7 @@
           "x-stainless-runtime": "node",
           "x-stainless-runtime-version": "v22.23.4"
         },
-        "body": "{\"model\":\"gpt-5.2\",\"input\":[{\"role\":\"developer\",\"content\":\"You are Aiden.\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Look around.\"}]},{\"id\":\"rs_0\",\"type\":\"reasoning\",\"summary\":[],\"encrypted_content\":\"OLD\"},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Sure.\",\"annotations\":[]}],\"status\":\"completed\",\"id\":\"msg_0\",\"phase\":\"final_answer\"},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_1\",\"output\":\"contents\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Next.\"}]}],\"stream\":true,\"prompt_cache_key\":\"resp-session\",\"store\":false,\"max_output_tokens\":16,\"tools\":[{\"type\":\"function\",\"name\":\"read_file\",\"description\":\"Read a file from the workspace.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Workspace-relative path\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"],\"additionalProperties\":false}}],\"tool_choice\":\"auto\",\"reasoning\":{\"effort\":\"high\",\"summary\":\"auto\"},\"include\":[\"reasoning.encrypted_content\"]}"
+        "body": "{\"model\":\"gpt-5.2\",\"input\":[{\"role\":\"developer\",\"content\":\"You are Aiden.\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Look around.\"}]},{\"id\":\"rs_0\",\"type\":\"reasoning\",\"summary\":[],\"encrypted_content\":\"OLD\"},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Sure.\",\"annotations\":[]}],\"status\":\"completed\",\"id\":\"msg_0\",\"phase\":\"final_answer\"},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"read_file\",\"status\":\"completed\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_1\",\"output\":\"contents\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Next.\"}]}],\"stream\":true,\"prompt_cache_key\":\"resp-session\",\"store\":false,\"max_output_tokens\":16,\"tools\":[{\"type\":\"function\",\"name\":\"read_file\",\"description\":\"Read a file from the workspace.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Workspace-relative path\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"],\"additionalProperties\":false}}],\"tool_choice\":\"auto\",\"reasoning\":{\"effort\":\"high\",\"summary\":\"auto\"},\"include\":[\"reasoning.encrypted_content\"]}"
       },
       "response": {
         "status": 200,
@@ -3640,10 +4408,10 @@
               "totalTokens": 560,
               "cost": {
                 "input": 0.0005,
-                "output": 0.0006000000000000001,
+                "output": 0.0006,
                 "cacheRead": 0.000012499999999999999,
                 "cacheWrite": 0,
-                "total": 0.0011125,
+                "total": 0.0011124999999999998,
                 "totalFromProvider": false
               }
             },
@@ -3818,7 +4586,7 @@
           "authorization": "Bearer sk-test",
           "content-type": "application/json",
           "session-id": "s2",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-client-request-id": "s2",
           "x-stainless-arch": "arm64",
           "x-stainless-lang": "js",
@@ -3828,7 +4596,7 @@
           "x-stainless-runtime": "node",
           "x-stainless-runtime-version": "v22.23.4"
         },
-        "body": "{\"model\":\"gpt-5.2\",\"input\":[{\"type\":\"additional_tools\",\"role\":\"developer\",\"tools\":[{\"type\":\"function\",\"name\":\"read_file\",\"description\":\"Read a file from the workspace.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Workspace-relative path\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"],\"additionalProperties\":false},\"strict\":false}]},{\"role\":\"developer\",\"content\":\"You are Aiden.\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Look around.\"}]},{\"id\":\"rs_0\",\"type\":\"reasoning\",\"summary\":[],\"encrypted_content\":\"OLD\"},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Sure.\",\"annotations\":[]}],\"status\":\"completed\",\"id\":\"msg_0\",\"phase\":\"final_answer\"},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_1\",\"output\":\"contents\"},{\"role\":\"developer\",\"content\":\"This is an incremental tools update. Previously declared tools remain available unless explicitly marked unavailable. A tool declared again here is available again, and its latest definition replaces the earlier one.\"},{\"type\":\"additional_tools\",\"role\":\"developer\",\"tools\":[{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a shell command.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"]},\"strict\":false}]},{\"role\":\"developer\",\"content\":\"The following tools are no longer available. Do not call them:\\n- read_file\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Next.\"}]},{\"type\":\"configuration_update\",\"reasoning\":{\"effort\":\"medium\"}}],\"stream\":true,\"prompt_cache_key\":\"s2\",\"prompt_cache_options\":{\"ttl\":\"30m\"},\"store\":false,\"max_output_tokens\":128000,\"reasoning\":{\"effort\":\"medium\",\"summary\":\"auto\"},\"include\":[\"reasoning.encrypted_content\"]}"
+        "body": "{\"model\":\"gpt-5.2\",\"input\":[{\"type\":\"additional_tools\",\"role\":\"developer\",\"tools\":[{\"type\":\"function\",\"name\":\"read_file\",\"description\":\"Read a file from the workspace.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Workspace-relative path\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"],\"additionalProperties\":false},\"strict\":false}]},{\"role\":\"developer\",\"content\":\"You are Aiden.\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Look around.\"}]},{\"id\":\"rs_0\",\"type\":\"reasoning\",\"summary\":[],\"encrypted_content\":\"OLD\"},{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Sure.\",\"annotations\":[]}],\"status\":\"completed\",\"id\":\"msg_0\",\"phase\":\"final_answer\"},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"read_file\",\"status\":\"completed\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_1\",\"output\":\"contents\"},{\"role\":\"developer\",\"content\":\"This is an incremental tools update. Previously declared tools remain available unless explicitly marked unavailable. A tool declared again here is available again, and its latest definition replaces the earlier one.\"},{\"type\":\"additional_tools\",\"role\":\"developer\",\"tools\":[{\"type\":\"function\",\"name\":\"bash\",\"description\":\"Run a shell command.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\"}},\"required\":[\"command\"]},\"strict\":false}]},{\"role\":\"developer\",\"content\":\"The following tools are no longer available. Do not call them:\\n- read_file\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Next.\"}]},{\"type\":\"configuration_update\",\"reasoning\":{\"effort\":\"medium\"}}],\"stream\":true,\"prompt_cache_key\":\"s2\",\"prompt_cache_options\":{\"ttl\":\"30m\"},\"store\":false,\"max_output_tokens\":128000,\"reasoning\":{\"effort\":\"medium\",\"summary\":\"auto\"},\"include\":[\"reasoning.encrypted_content\"]}"
       },
       "response": {
         "status": 200,
@@ -3966,10 +4734,10 @@
               "totalTokens": 560,
               "cost": {
                 "input": 0.0005,
-                "output": 0.0006000000000000001,
+                "output": 0.0006,
                 "cacheRead": 0.000012499999999999999,
                 "cacheWrite": 0,
-                "total": 0.0011125,
+                "total": 0.0011124999999999998,
                 "totalFromProvider": false
               }
             },
@@ -4022,7 +4790,7 @@
           "accept": "application/json",
           "authorization": "Bearer k",
           "content-type": "application/json",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-stainless-arch": "arm64",
           "x-stainless-lang": "js",
           "x-stainless-os": "MacOS",
@@ -4170,10 +4938,10 @@
               "totalTokens": 560,
               "cost": {
                 "input": 0.0005,
-                "output": 0.0006000000000000001,
+                "output": 0.0006,
                 "cacheRead": 0.000012499999999999999,
                 "cacheWrite": 0,
-                "total": 0.0011125,
+                "total": 0.0011124999999999998,
                 "totalFromProvider": false
               }
             },
@@ -4226,7 +4994,7 @@
           "accept": "application/json",
           "authorization": "Bearer k",
           "content-type": "application/json",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-stainless-arch": "arm64",
           "x-stainless-lang": "js",
           "x-stainless-os": "MacOS",
@@ -4328,7 +5096,7 @@
           "accept": "application/json",
           "authorization": "Bearer k",
           "content-type": "application/json",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-stainless-arch": "arm64",
           "x-stainless-lang": "js",
           "x-stainless-os": "MacOS",
@@ -4420,7 +5188,7 @@
           "accept": "application/json",
           "authorization": "Bearer k",
           "content-type": "application/json",
-          "user-agent": "pi/1.6.0 (darwin; node/v22.23.4; arm64)",
+          "user-agent": "pi/1.8.0 (darwin; node/v22.23.4; arm64)",
           "x-stainless-arch": "arm64",
           "x-stainless-lang": "js",
           "x-stainless-os": "MacOS",

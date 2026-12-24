@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod app_tool_classes;
 pub mod approval_analytics;
 pub mod approval_judge;
 pub mod approval_mode;
@@ -20,6 +21,7 @@ pub mod rules_host;
 pub mod rules_page;
 pub mod run_approval;
 pub mod run_taint;
+pub mod source_workspace;
 pub mod subagent_run_grant;
 pub mod text;
 pub mod tool_classes;

@@ -2,7 +2,7 @@
 # Format: dir <path> <max_rs_files> | family <path> <prefix> <max_members>
 dir rust/apps/aiden-desktop/src 112
 dir rust/apps/aiden-desktop/tests/e2e 249
-dir rust/crates/aiden-bot-runtime/src 69
+dir rust/crates/aiden-bot-runtime/src 68
 dir rust/crates/aiden-bot-runtime/tests/parity 64
 dir rust/crates/aiden-bots/tests/parity 91
 dir rust/crates/aiden-chat-orchestration/tests/parity 72
@@ -200,9 +200,6 @@ family rust/crates/aiden-subagents/tests/parity background 4
 family rust/crates/aiden-subagents/tests/parity forked 4
 family rust/crates/aiden-subagents/tests/parity forked_context 4
 family rust/crates/aiden-subagents/tests/parity subagent 34
-family rust/crates/aiden-telegram/src binding 5
-family rust/crates/aiden-telegram/src bot 4
-family rust/crates/aiden-telegram/tests/parity telegram 24
 family rust/crates/aiden-terminal/tests/parity ghostty 3
 family rust/crates/aiden-terminal/tests/parity terminal 3
 family rust/crates/aiden-tools/tests/parity web 3

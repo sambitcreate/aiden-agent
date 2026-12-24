@@ -1,8 +1,9 @@
-//! Scheduled task & run history store (`schedules.json` and `schedule-runs.json`).
+//! Scheduled tasks and their run history.
 //!
-//! Ports `main/services/schedule-store-core.ts`.
+//! Ports `main/services/schedule-store-core.ts`. Tasks live in `schedules.json`
+//! ([`crate::task_file`]) and runs in `schedule-runs-v1.sqlite` ([`crate::run_ledger`]).
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
@@ -15,11 +16,17 @@ use crate::bot_routine::{
     bot_routine_cron, bot_routine_retry_request_id, is_path_safe_bot_capability_id, parse_bot_routine_date,
     validate_bot_routine_schedule,
 };
-use crate::cron::{assert_chat_task_cadence, next_scheduled_run};
+use crate::cron::assert_chat_task_cadence;
 use crate::guard::{
     ASSISTANT_SCHEDULE_EXECUTION_PROFILE, ScheduledTaskExecutionBoundary, assert_assistant_schedule_execution_boundary,
     assert_safe_scheduled_prompt, validate_scheduled_mcp_server_ids,
 };
+use crate::run_ledger::{RUNS_PER_TASK, RunLedger, StoredRun};
+use crate::store_validation::{
+    assert_trigger_shape, compute_next_run_for_fields, resolve_codemode_bindings, resolve_precheck,
+    resolve_run_and_expiry,
+};
+use crate::task_file::{TASK_NEEDS_NEWER_APP, TaskFile};
 use crate::trigger::{
     ScheduledTaskTrigger, ScheduledTaskWatchSource, TASK_CONNECTOR_NEEDS_SOURCE, validate_script_name,
 };
@@ -29,7 +36,6 @@ use crate::types::{
 };
 use crate::tz::{system_timezone, validate_timezone, year_in_timezone};
 
-const RUNS_PER_TASK: usize = 50;
 const STORED_OUTPUT_LIMIT: usize = 64 * 1024;
 const STORED_ERROR_LIMIT: usize = 4 * 1024;
 
@@ -60,28 +66,6 @@ fn stored_trigger(trigger: ScheduledTaskTrigger) -> ScheduledTaskTrigger {
         }
         other => other,
     }
-}
-
-fn assert_trigger_shape(
-    trigger: &ScheduledTaskTrigger,
-    bot_id: Option<&str>,
-    mode: ScheduledTaskMode,
-    permission: ScheduledTaskPermission,
-) -> Result<(), String> {
-    if bot_id.is_some() {
-        return Err("A Bot routine can't have a task trigger.".to_owned());
-    }
-    if mode != ScheduledTaskMode::Llm {
-        return Err(
-            "A task that runs when something changes asks Aiden. Use a script watch to check with a script.".to_owned()
-        );
-    }
-    if matches!(trigger, ScheduledTaskTrigger::Watch { source: ScheduledTaskWatchSource::Script { .. }, .. })
-        && permission != ScheduledTaskPermission::Full
-    {
-        return Err("A script watch runs a script unattended, so the task needs Full permission.".to_owned());
-    }
-    Ok(())
 }
 
 fn assert_bot_routine_shape(task: &ScheduledTask, schedule: &BotRoutineSchedule) -> Result<(), String> {
@@ -161,14 +145,17 @@ fn normalize_input(
         Some(Some(t)) => Some(stored_trigger(t.clone())),
         None => existing.and_then(|e| e.trigger.clone()),
     };
-    let cron = if trigger.is_some() {
+    let enabled = input.enabled.or_else(|| existing.map(|e| e.enabled)).unwrap_or(true);
+    let (run_at, expires_at) =
+        resolve_run_and_expiry(input, existing, trigger.as_ref(), bot_id.as_deref(), enabled, now_ms)?;
+    let precheck = resolve_precheck(input, existing, mode, trigger.as_ref())?;
+    let cron = if trigger.is_some() || run_at.is_some() {
         String::new()
     } else if let Some(schedule) = &routine_schedule {
         bot_routine_cron(schedule)?
     } else {
         input.cron.trim().to_owned()
     };
-    let enabled = input.enabled.or_else(|| existing.map(|e| e.enabled)).unwrap_or(true);
     let prompt = if mode == ScheduledTaskMode::Llm { clean_optional(input.prompt.as_deref(), 32 * 1024) } else { None };
     let script = if mode == ScheduledTaskMode::Script {
         Some(validate_script_name(input.script.as_deref().unwrap_or(""))?)
@@ -271,8 +258,10 @@ fn normalize_input(
         }
     }
 
+    let (codemode_binding, precheck_binding) =
+        resolve_codemode_bindings(input, existing, trigger.as_ref(), precheck.as_ref())?;
     let next_run_at =
-        if enabled && trigger.is_none() { Some(next_scheduled_run(&cron, &timezone, now_ms)?) } else { None };
+        compute_next_run_for_fields(enabled, trigger.is_some(), run_at, expires_at, &cron, &timezone, now_ms)?;
     if let Some(BotRoutineSchedule::Once { date, .. }) = &routine_schedule
         && let Some(next_run_at) = next_run_at
     {
@@ -289,9 +278,10 @@ fn normalize_input(
     } else {
         clean_optional(input.origin_chat_id.as_deref(), 200)
     };
-    if origin_chat_id.is_some() && trigger.is_none() {
+    if origin_chat_id.is_some() && trigger.is_none() && run_at.is_none() {
         assert_chat_task_cadence(&cron, &timezone, now_ms)?;
     }
+    let completed_at = if !enabled { existing.and_then(|e| e.completed_at) } else { None };
 
     let chat_id = existing.filter(|ex| workspace_id == ex.workspace_id).and_then(|ex| ex.chat_id.clone());
     let retired_retries = existing
@@ -328,6 +318,13 @@ fn normalize_input(
     } else {
         None
     };
+    let (approved_read_actions, model_authored_prompt) = crate::bot_routine::normalize_bot_routine_read_scope(
+        bot_id.is_some() && wake_up.is_none(),
+        existing,
+        prompt.as_deref(),
+        input.approved_read_actions.as_deref(),
+        input.model_authored_prompt,
+    )?;
     let last_error = existing.and_then(|ex| {
         if (ex.last_error.as_deref() == Some(TASK_CONNECTOR_NEEDS_SOURCE)
             && !matches!(trigger, Some(ScheduledTaskTrigger::Connector { .. })))
@@ -350,6 +347,9 @@ fn normalize_input(
         cron,
         timezone,
         next_run_at,
+        run_at,
+        expires_at,
+        completed_at,
         last_run_at: existing.and_then(|e| e.last_run_at),
         workspace_id,
         provider_id,
@@ -366,12 +366,17 @@ fn normalize_input(
         chat_id,
         origin_chat_id,
         trigger,
+        precheck,
+        codemode_binding,
+        precheck_binding,
         bot_id: bot_id.clone(),
         routine_schedule: routine_schedule.clone(),
         pending_routine_fires,
         enabled_at,
         source_proposal_id,
         wake_up,
+        approved_read_actions,
+        model_authored_prompt,
         notify: input.notify.or_else(|| existing.map(|e| e.notify)).unwrap_or(true),
         last_result: existing.and_then(|e| e.last_result),
         last_error,
@@ -407,6 +412,8 @@ pub struct RuntimePatch {
     pub chat_id: Option<Option<String>>,
     /// TS `failurePausedAt`.
     pub failure_paused_at: Option<Option<i64>>,
+    /// TS `completedAt`.
+    pub completed_at: Option<Option<i64>>,
 }
 
 /// Runs right before a task-file write is published, with the whole draft (TS persistence
@@ -442,7 +449,7 @@ pub trait ScheduleStoreGate: Send + Sync {
     }
     /// A task-file write was published.
     async fn after_tasks_commit(&self, _tasks: &[ScheduledTask]) {}
-    /// The run-file draft about to be published (TS run persistence `beforeCommit`).
+    /// The run about to be recorded (TS run persistence `beforeCommit`).
     async fn before_runs_commit(&self, _draft: &[ScheduledRun]) -> Result<(), String> {
         Ok(())
     }
@@ -519,8 +526,9 @@ pub fn migrate_legacy_pi_provider_id(provider_id: Option<&str>) -> Option<String
 #[derive(Clone)]
 pub struct ScheduleStore {
     inner: Arc<Mutex<StoreData>>,
-    tasks_path: Option<std::path::PathBuf>,
-    runs_path: Option<std::path::PathBuf>,
+    runs: Arc<RunLedger>,
+    /// TS `pendingOrphanRunDeletes`: deleted tasks whose runs could not be removed yet.
+    orphaned_runs: Arc<std::sync::Mutex<HashSet<String>>>,
     now: Arc<dyn Fn() -> i64 + Send + Sync>,
     before_commit: Arc<std::sync::Mutex<Option<TasksBeforeCommit>>>,
     after_commit: Arc<std::sync::Mutex<Option<TasksAfterCommit>>>,
@@ -530,12 +538,20 @@ pub struct ScheduleStore {
 
 struct StoreData {
     tasks: Vec<ScheduledTask>,
-    runs: Vec<ScheduledRun>,
+    /// The stored records behind `tasks`.
+    file: TaskFile,
     /// Bumped by every published write, so a write that waited on a gate re-reads newer state.
     version: u64,
-    /// Stored entries no task could be read from. TS writes mutate the raw stored array, so an
-    /// unreadable entry survives every write; they are written back after the tasks.
-    unreadable: Vec<serde_json::Value>,
+}
+
+impl StoreData {
+    /// Take over another program's change to the task file before changing the tasks.
+    fn reload_if_changed(&mut self, now_ms: i64) {
+        if let Some(tasks) = self.file.reload_if_changed(now_ms) {
+            self.tasks = tasks;
+            self.version += 1;
+        }
+    }
 }
 
 fn always_current() -> bool {
@@ -544,16 +560,14 @@ fn always_current() -> bool {
 
 impl ScheduleStore {
     fn with_data(
-        tasks: Vec<ScheduledTask>,
-        runs: Vec<ScheduledRun>,
-        tasks_path: Option<std::path::PathBuf>,
-        runs_path: Option<std::path::PathBuf>,
+        (file, tasks): (TaskFile, Vec<ScheduledTask>),
+        runs: RunLedger,
         now: Arc<dyn Fn() -> i64 + Send + Sync>,
     ) -> Self {
         Self {
-            inner: Arc::new(Mutex::new(StoreData { tasks, runs, version: 0, unreadable: Vec::new() })),
-            tasks_path,
-            runs_path,
+            inner: Arc::new(Mutex::new(StoreData { tasks, file, version: 0 })),
+            runs: Arc::new(runs),
+            orphaned_runs: Arc::default(),
             now,
             before_commit: Arc::default(),
             after_commit: Arc::default(),
@@ -566,42 +580,26 @@ impl ScheduleStore {
 
     /// Create an in-memory store (for tests).
     pub fn in_memory(now: Option<Arc<dyn Fn() -> i64 + Send + Sync>>) -> Self {
-        let now = now.unwrap_or_else(|| {
-            let clock = SystemClock::new();
-            Arc::new(move || clock.now_ms())
-        });
-        Self::with_data(Vec::new(), Vec::new(), None, None, now)
+        let now = now.unwrap_or_else(system_now);
+        Self::with_data((TaskFile::default(), Vec::new()), RunLedger::in_memory(Arc::clone(&now)), now)
     }
 
-    /// Open a disk-backed store under `profile_dir` (`schedules.json` & `schedule-runs.json`).
+    /// Open the tasks and run history under `profile_dir`.
     pub fn open(profile_dir: &Path) -> Self {
-        let tasks_path = profile_dir.join("schedules.json");
-        let runs_path = profile_dir.join("schedule-runs.json");
-        let clock = SystemClock::new();
-        // NOTE(R-sched-D1): stored tasks go through the same quarantine as TS reads.
-        let tasks = std::fs::read_to_string(&tasks_path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Vec<serde_json::Value>>(&s).ok())
-            .map(|raw| load_stored_tasks(&raw, clock.now_ms()))
-            .unwrap_or_default();
-        let (tasks, unreadable) = tasks;
-        let runs = std::fs::read_to_string(&runs_path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Vec<ScheduledRun>>(&s).ok())
-            .unwrap_or_default();
-        let store = Self::with_data(tasks, runs, Some(tasks_path), Some(runs_path), Arc::new(move || clock.now_ms()));
-        if let Ok(mut guard) = store.inner.try_lock() {
-            guard.unreadable = unreadable;
-        }
-        store
+        Self::open_with_now(profile_dir, system_now())
     }
 
     /// [`ScheduleStore::open`] reading time from `now` (the desktop's launch clock), so task
     /// revisions and `nextRunAt` follow the same clock the scheduler fires on.
     pub fn open_with_now(profile_dir: &Path, now: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
-        let mut store = Self::open(profile_dir);
-        store.now = now;
-        store
+        let runs = RunLedger::at(profile_dir, Arc::clone(&now));
+        Self::with_data(TaskFile::open(profile_dir, now()), runs, now)
+    }
+
+    /// Why the task file could not be read, in which case the store lists no tasks and refuses
+    /// every change.
+    pub async fn storage_problem(&self) -> Option<String> {
+        self.inner.lock().await.file.refusal().map(|refusal| refusal.to_string())
     }
 
     /// The store's current time (epoch ms).
@@ -661,7 +659,7 @@ impl ScheduleStore {
         if !is_current() {
             return Err(RUNTIME_OWNER_INACTIVE.to_owned());
         }
-        Self::persist_tasks(&self.tasks_path, &draft, &data.unreadable)?;
+        data.file.write(&draft)?;
         data.tasks = draft;
         data.version += 1;
         let after = self.after_commit.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
@@ -683,6 +681,7 @@ impl ScheduleStore {
         loop {
             let gate = self.current_gate();
             let mut guard = self.inner.lock().await;
+            guard.reload_if_changed((self.now)());
             let version = guard.version;
             let mut draft = guard.tasks.clone();
             let result = match mutation(&mut draft, (self.now)())? {
@@ -710,37 +709,12 @@ impl ScheduleStore {
         }
     }
 
-    /// TS `runs.update(mutation, isCurrent)` (see [`ScheduleStore::update_tasks`]).
-    async fn update_runs(
-        &self,
-        mutation: impl Fn(&mut Vec<ScheduledRun>),
-        is_current: &(dyn Fn() -> bool + Sync),
-    ) -> Result<(), String> {
-        loop {
-            let gate = self.current_gate();
-            let mut guard = self.inner.lock().await;
-            let version = guard.version;
-            let mut draft = guard.runs.clone();
-            mutation(&mut draft);
-            if !is_current() {
-                return Err(RUNTIME_OWNER_INACTIVE.to_owned());
-            }
-            if let Some(gate) = gate {
-                drop(guard);
-                gate.before_runs_commit(&draft).await?;
-                guard = self.inner.lock().await;
-                if guard.version != version {
-                    continue;
-                }
-                if !is_current() {
-                    return Err(RUNTIME_OWNER_INACTIVE.to_owned());
-                }
-            }
-            Self::persist_runs(&self.runs_path, &draft)?;
-            guard.runs = draft;
-            guard.version += 1;
-            return Ok(());
+    /// Refuse a change to when a task runs, or to what it runs, that only a newer app can honor.
+    async fn refuse_if_needs_newer_app(&self, id: &str) -> Result<(), String> {
+        if self.inner.lock().await.file.needs_newer_app(id) {
+            return Err(TASK_NEEDS_NEWER_APP.to_owned());
         }
+        Ok(())
     }
 
     /// TS `store.updateRuntime(id, patch)`: scheduler-owned fields only (`nextRunAt`, `enabled`,
@@ -759,6 +733,9 @@ impl ScheduleStore {
     ) -> Result<ScheduledTask, String> {
         if let Some(gate) = self.current_gate() {
             gate.before_update_runtime(id).await?;
+        }
+        if patch.enabled == Some(true) {
+            self.refuse_if_needs_newer_app(id).await?;
         }
         self.update_tasks(
             |draft, now_ms| {
@@ -789,43 +766,15 @@ impl ScheduleStore {
                 if let Some(at) = patch.failure_paused_at {
                     task.failure_paused_at = at;
                 }
+                if let Some(at) = patch.completed_at {
+                    task.completed_at = at;
+                }
                 task.updated_at = next_task_revision(now_ms, Some(task.updated_at));
                 Ok(Mutation::Commit(task.clone()))
             },
             is_current,
         )
         .await
-    }
-
-    fn persist_tasks(
-        path: &Option<std::path::PathBuf>,
-        tasks: &[ScheduledTask],
-        unreadable: &[serde_json::Value],
-    ) -> Result<(), String> {
-        let Some(p) = path else {
-            return Ok(());
-        };
-        if let Some(parent) = p.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let mut stored = Vec::with_capacity(tasks.len() + unreadable.len());
-        for task in tasks {
-            stored.push(serde_json::to_value(task).map_err(|e| e.to_string())?);
-        }
-        stored.extend(unreadable.iter().cloned());
-        let json = serde_json::to_string_pretty(&stored).map_err(|e| e.to_string())?;
-        aiden_fs::write_file_atomic(p, json.as_bytes(), aiden_fs::WriteAtomic::default()).map_err(|e| e.to_string())
-    }
-
-    fn persist_runs(path: &Option<std::path::PathBuf>, runs: &[ScheduledRun]) -> Result<(), String> {
-        let Some(p) = path else {
-            return Ok(());
-        };
-        if let Some(parent) = p.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let json = serde_json::to_string_pretty(runs).map_err(|e| e.to_string())?;
-        aiden_fs::write_file_atomic(p, json.as_bytes(), aiden_fs::WriteAtomic::default()).map_err(|e| e.to_string())
     }
 
     /// TS `list()`: normalize, migrate each task's provider identity (persisting the safe alias on
@@ -920,6 +869,9 @@ impl ScheduleStore {
         if !is_current() {
             return Err("Scheduled task save was cancelled.".to_owned());
         }
+        if let Some(id) = input.id.as_deref() {
+            self.refuse_if_needs_newer_app(id).await?;
+        }
         // TS `resolveProviderId(input.providerId)` before the write: the stored task keeps the
         // protected alias, never the id the renderer sent.
         let resolved_input = {
@@ -1002,13 +954,33 @@ impl ScheduleStore {
             )
             .await?;
         if removed {
-            self.update_runs(|runs| runs.retain(|r| r.task_id != id), &always_current).await?;
+            // The task is already gone, so a run history that cannot be changed now must not make
+            // the delete look failed.
+            self.orphaned_runs().insert(id.to_owned());
+            self.remove_orphaned_runs();
         }
         Ok(removed)
     }
 
+    fn orphaned_runs(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+        self.orphaned_runs.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// TS `drainPendingOrphanRunDeletes`.
+    fn remove_orphaned_runs(&self) {
+        let waiting: Vec<String> = self.orphaned_runs().iter().cloned().collect();
+        for id in waiting {
+            if let Err(error) = self.runs.remove(&id) {
+                eprintln!("aiden: the run history of a deleted scheduled task could not be removed yet: {error}");
+                return;
+            }
+            self.orphaned_runs().remove(&id);
+        }
+    }
+
     /// TS `changeEnabled`: returns the changed task and the task before the change.
     async fn change_enabled(&self, id: &str, enabled: bool) -> Result<(ScheduledTask, ScheduledTask), String> {
+        self.refuse_if_needs_newer_app(id).await?;
         self.update_tasks(
             |draft, now_ms| {
                 let Some(task) = draft.iter_mut().find(|t| t.id == id) else {
@@ -1017,13 +989,19 @@ impl ScheduleStore {
                 let previous = task.clone();
                 if enabled {
                     assert_can_enable(task)?;
+                    crate::store_validation::assert_can_enable_times(task, now_ms)?;
+                    task.completed_at = None;
                 }
                 task.enabled = enabled;
-                task.next_run_at = if enabled && task.trigger.is_none() {
-                    Some(next_scheduled_run(&task.cron, &task.timezone, now_ms)?)
-                } else {
-                    None
-                };
+                task.next_run_at = compute_next_run_for_fields(
+                    enabled,
+                    task.trigger.is_some(),
+                    task.run_at,
+                    task.expires_at,
+                    &task.cron,
+                    &task.timezone,
+                    now_ms,
+                )?;
                 // Turning a chat task back on starts a new count of failed runs.
                 if task.bot_id.is_none() && enabled && !previous.enabled {
                     task.failure_paused_at = Some(now_ms);
@@ -1270,8 +1248,15 @@ impl ScheduleStore {
 
     /// `runById`: one recorded run by task and run id.
     pub async fn run_by_id(&self, task_id: &str, run_id: &str) -> Option<ScheduledRun> {
-        let guard = self.inner.lock().await;
-        guard.runs.iter().rev().find(|run| run.task_id == task_id && run.id == run_id).cloned()
+        self.stored_run(task_id, run_id).await.map(|stored| stored.run)
+    }
+
+    /// [`ScheduleStore::run_by_id`] with every stored field.
+    pub async fn stored_run(&self, task_id: &str, run_id: &str) -> Option<StoredRun> {
+        self.runs.get(task_id, run_id).unwrap_or_else(|error| {
+            eprintln!("aiden: the scheduled run history could not be read: {error}");
+            None
+        })
     }
 
     /// Record a finished run (replacing an earlier record with the same id), trim history to 50
@@ -1284,7 +1269,19 @@ impl ScheduleStore {
     /// refused once `is_current` stops holding.
     pub async fn record_run_if(
         &self,
+        run: ScheduledRun,
+        is_current: &(dyn Fn() -> bool + Sync),
+    ) -> Result<ScheduledRun, String> {
+        self.record_run_with_details(run, aiden_json::Object::new(), is_current).await
+    }
+
+    /// [`ScheduleStore::record_run_if`] storing `details` in the same record: fields of a Bot
+    /// routine run (`failure`, `claimCheck`, `fingerprint`, `routineTiming`) that
+    /// [`ScheduledRun`] does not carry.
+    pub async fn record_run_with_details(
+        &self,
         mut run: ScheduledRun,
+        details: aiden_json::Object,
         is_current: &(dyn Fn() -> bool + Sync),
     ) -> Result<ScheduledRun, String> {
         run.output = run.output.chars().take(STORED_OUTPUT_LIMIT).collect();
@@ -1295,7 +1292,14 @@ impl ScheduleStore {
             && run.skip_reason.as_deref().is_some_and(|reason| {
                 matches!(
                     reason,
-                    "bot_paused" | "duplicate" | "paused_by_person" | "chat_busy" | "chat_budget" | "too_late"
+                    "bot_paused"
+                        | "duplicate"
+                        | "paused_by_person"
+                        | "chat_busy"
+                        | "chat_budget"
+                        | "too_late"
+                        | "precheck_silent"
+                        | "expired"
                 )
             });
         if !valid_reason {
@@ -1304,26 +1308,29 @@ impl ScheduleStore {
         if run.result != ScheduledRunResult::Blocked {
             run.cancelled = None;
         }
-        let stored = run.clone();
-        self.update_runs(
-            |runs| {
-                runs.retain(|r| !(r.task_id == stored.task_id && r.id == stored.id));
-                runs.push(stored.clone());
-                let mut per_task: HashMap<String, usize> = HashMap::new();
-                let mut kept = Vec::with_capacity(runs.len());
-                for entry in runs.iter().rev() {
-                    let count = per_task.entry(entry.task_id.clone()).or_insert(0);
-                    if *count < RUNS_PER_TASK {
-                        *count += 1;
-                        kept.push(entry.clone());
-                    }
-                }
-                kept.reverse();
-                *runs = kept;
-            },
-            is_current,
-        )
-        .await?;
+        let aiden_json::Value::Object(mut record) = aiden_json::to_value(&run).map_err(|error| error.to_string())?
+        else {
+            return Err("The scheduled run could not be saved.".to_owned());
+        };
+        for (key, value) in details {
+            record.insert(key, value);
+        }
+        if !is_current() {
+            return Err(RUNTIME_OWNER_INACTIVE.to_owned());
+        }
+        if let Some(gate) = self.current_gate() {
+            gate.before_runs_commit(std::slice::from_ref(&run)).await?;
+            if !is_current() {
+                return Err(RUNTIME_OWNER_INACTIVE.to_owned());
+            }
+        }
+        let unsettled: HashSet<String> = {
+            let data = self.inner.lock().await;
+            let fires = data.tasks.iter().filter_map(|task| task.pending_routine_fires.as_ref());
+            fires.flatten().map(|fire| fire.request_id.clone()).collect()
+        };
+        self.runs.record(&StoredRun { run: run.clone(), record }, &unsettled).map_err(|error| error.to_string())?;
+        self.remove_orphaned_runs();
         self.update_tasks(
             |draft, now_ms| {
                 let Some(task) = draft.iter_mut().find(|t| t.id == run.task_id) else {
@@ -1348,8 +1355,15 @@ impl ScheduleStore {
 
     /// Return recent runs for `task_id` (newest first).
     pub async fn runs(&self, task_id: &str, limit: usize) -> Vec<ScheduledRun> {
-        let guard = self.inner.lock().await;
-        guard.runs.iter().rev().filter(|r| r.task_id == task_id).take(limit).cloned().collect()
+        self.stored_runs(task_id, limit).await.into_iter().map(|stored| stored.run).collect()
+    }
+
+    /// [`ScheduleStore::runs`] with every stored field.
+    pub async fn stored_runs(&self, task_id: &str, limit: usize) -> Vec<StoredRun> {
+        self.runs.list(task_id, limit).unwrap_or_else(|error| {
+            eprintln!("aiden: the scheduled run history could not be read: {error}");
+            Vec::new()
+        })
     }
 
     /// Clear `origin_chat_id` ("Use its own chat" or deleted origin chat).
@@ -1469,63 +1483,16 @@ impl ScheduleStore {
         .await
     }
 
-    /// Load tasks from raw JSON array, quarantining invalid/unsafe definitions instead of failing startup,
-    /// and migrating legacy provider IDs (`gemini` -> `google`, `azure` -> `azure-openai`).
+    /// Load tasks from raw JSON records, pausing invalid or unsafe ones instead of failing startup.
     pub fn from_raw_json(raw_tasks: &[serde_json::Value], now: Option<Arc<dyn Fn() -> i64 + Send + Sync>>) -> Self {
-        let store = Self::in_memory(now);
-        let (valid_tasks, unreadable) = load_stored_tasks(raw_tasks, (store.now)());
-        if let Ok(mut guard) = store.inner.try_lock() {
-            guard.tasks = valid_tasks;
-            guard.unreadable = unreadable;
-        }
-        store
+        let now = now.unwrap_or_else(system_now);
+        let mut file = TaskFile::default();
+        let tasks = file.adopt(aiden_json::to_value(raw_tasks).ok(), now());
+        Self::with_data((file, tasks), RunLedger::in_memory(Arc::clone(&now)), now)
     }
 }
 
-/// TS `normalizeStoredTask` on every read: parse each stored task, migrate legacy provider IDs and
-/// quarantine (pause with a reason) an invalid cron, an out-of-boundary task, or a script task
-/// with no reviewed script, instead of failing startup.
-/// Also returns the stored entries no task could be read from, which writes keep (TS mutates the
-/// raw stored array, so they are never lost).
-fn load_stored_tasks(raw_tasks: &[serde_json::Value], now_ms: i64) -> (Vec<ScheduledTask>, Vec<serde_json::Value>) {
-    let mut valid_tasks = Vec::new();
-    let mut unreadable = Vec::new();
-    for item in raw_tasks {
-        let Ok(mut task) = serde_json::from_value::<ScheduledTask>(item.clone()) else {
-            unreadable.push(item.clone());
-            continue;
-        };
-        // TS `normalizeStoredTask` does not migrate provider identities: `list()` does that on
-        // every read through `resolveProviderId`.
-        // Quarantine invalid cron (unless trigger task), project+MCP overlap, or unpinned assistant.
-        let mut quarantine_reason: Option<String> = None;
-        if task.trigger.is_none() && next_scheduled_run(&task.cron, &task.timezone, now_ms).is_err() {
-            quarantine_reason = Some("Invalid cron schedule.".to_owned());
-        }
-        if let Err(err) = assert_assistant_schedule_execution_boundary(&ScheduledTaskExecutionBoundary {
-            execution_profile: task.execution_profile.as_deref(),
-            mode: task.mode,
-            permission: task.permission,
-            script: task.script.as_deref(),
-            workspace_id: task.workspace_id.as_deref(),
-            mcp_server_ids: task.mcp_server_ids.as_deref(),
-            mcp_server_bindings: task.mcp_server_bindings.as_deref(),
-            provider_id: task.provider_id.as_deref(),
-            model: task.model.as_deref(),
-            provider_fingerprint: task.provider_fingerprint.as_deref(),
-            web_search_enabled: task.web_search_enabled,
-        }) {
-            quarantine_reason = Some(err);
-        }
-        if scheduled_task_script_name(&task).is_some() && task.script_binding.is_none() {
-            quarantine_reason = Some(SCRIPT_REVIEW_REQUIRED.to_owned());
-        }
-        if let Some(reason) = quarantine_reason {
-            task.enabled = false;
-            task.next_run_at = None;
-            task.last_error = Some(reason);
-        }
-        valid_tasks.push(task);
-    }
-    (valid_tasks, unreadable)
+fn system_now() -> Arc<dyn Fn() -> i64 + Send + Sync> {
+    let clock = SystemClock::new();
+    Arc::new(move || clock.now_ms())
 }

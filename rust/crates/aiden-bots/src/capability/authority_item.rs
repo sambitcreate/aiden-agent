@@ -17,10 +17,6 @@ pub(crate) mod anchor_support_process;
 pub const ROLLBACK_SERVICE: &str = "com.aiden.bot-capability.rollback-authority.v1";
 /// Service for the one-way bootstrap-consumed marker.
 pub const BOOTSTRAP_SERVICE: &str = "com.aiden.bot-capability.bootstrap-consumed.v1";
-/// Service for the Telegram Bot binding rollback authority.
-pub const TELEGRAM_BINDING_SERVICE: &str = "com.aiden.telegram-bot-binding.rollback-authority.v1";
-/// Service for the one-way Telegram Bot binding bootstrap marker.
-pub const TELEGRAM_BINDING_BOOTSTRAP_SERVICE: &str = "com.aiden.telegram-bot-binding.bootstrap-consumed.v1";
 /// Maximum UTF-8 byte length of a stored authority value.
 pub const MAX_VALUE_BYTES: usize = 1_024;
 const ACCOUNT_PREFIX: &str = "user-data:";
@@ -188,14 +184,15 @@ impl BotCapabilityAuthorityItem {
 
     fn read(&self) -> Result<Option<String>, BotCapabilityUnavailableError> {
         let account = self.account()?;
-        let unavailable = || BotCapabilityUnavailableError::with_message(format!("{} is unavailable.", self.label));
+        let unavailable =
+            |reason| BotCapabilityUnavailableError { message: format!("{} is unavailable.", self.label), reason };
         match self.transport.read(&account) {
             Ok(None) => Ok(None),
             Ok(Some(value)) => match validate_value(&value) {
                 Ok(value) => Ok(Some(value.to_owned())),
-                Err(_) => Err(unavailable()),
+                Err(err) => Err(unavailable(err.reason)),
             },
-            Err(_) => Err(unavailable()),
+            Err(err) => Err(unavailable(err.reason)),
         }
     }
 }
@@ -214,8 +211,11 @@ impl BotCapabilityRollbackAnchor for BotCapabilityAuthorityItem {
                 self.label
             )));
         }
-        if self.transport.write(&account, &safe_value).is_err() {
-            return Err(BotCapabilityUnavailableError::with_message(format!("{} could not be updated.", self.label)));
+        if let Err(err) = self.transport.write(&account, &safe_value) {
+            return Err(BotCapabilityUnavailableError {
+                message: format!("{} could not be updated.", self.label),
+                reason: err.reason,
+            });
         }
         if self.read()?.as_deref() != Some(safe_value.as_str()) {
             return Err(BotCapabilityUnavailableError::with_message(format!("{} could not be verified.", self.label)));

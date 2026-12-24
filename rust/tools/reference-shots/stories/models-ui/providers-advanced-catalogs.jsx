@@ -5,7 +5,7 @@ import { SettingsPage } from "../../../../../renderer/components/settings/settin
 
 export default function Story() {
   return (
-    <div data-reference-story className="settings-responsive bg-background" style={{ width: 900, height: 720, padding: 32, overflow: "hidden" }}>
+    <div data-reference-story className="settings-responsive bg-background" style={{ width: 900, height: 720, padding: 32, overflow: "clip" }}>
       <SettingsPage heading={false} title="Providers" description="">
         <ProvidersSettings />
       </SettingsPage>

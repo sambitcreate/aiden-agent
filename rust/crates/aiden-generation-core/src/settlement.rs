@@ -7,6 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use aiden_json::{Object, Value};
+use aiden_protocol::GenerationCancellationOrigin;
+
+use crate::contracts::GenerationOwnerKind;
 
 /// A teardown step's failure.
 pub type StepError = Box<dyn std::error::Error + Send + Sync>;
@@ -318,5 +321,77 @@ pub fn decide_generation_terminal(
     }
     GenerationTerminalDecision::Finished {
         timeline: if input.was_cancelled { FinishedTimeline::Cancelled } else { FinishedTimeline::Completed },
+    }
+}
+
+/// `VisibleAssistantOutputInput`: what a settled run left to show.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct VisibleAssistantOutput<'a> {
+    /// The reply's text.
+    pub content: &'a str,
+    /// The run's timeline steps.
+    pub timeline_steps: &'a [Value],
+    /// Whether the reply names subagents.
+    pub has_subagents: bool,
+    /// Whether a provider failure is saved with it.
+    pub has_provider_failure: bool,
+    /// Its images.
+    pub attachment_count: usize,
+    /// Its HTML artifacts.
+    pub html_artifact_count: usize,
+    /// Its interface visuals.
+    pub ui_visual_count: usize,
+    /// Its app panels.
+    pub app_panel_count: usize,
+}
+
+impl VisibleAssistantOutput<'_> {
+    /// `hasVisibleAssistantOutput`: whether any of it should survive an early Stop. Reasoning and
+    /// thinking-only steps don't count.
+    pub fn is_visible(&self) -> bool {
+        !aiden_shared::js::trim(self.content).is_empty()
+            || self.timeline_steps.iter().any(|step| step.get("kind").and_then(Value::as_str) != Some("thinking"))
+            || self.has_subagents
+            || self.has_provider_failure
+            || self.attachment_count + self.html_artifact_count + self.ui_visual_count + self.app_panel_count > 0
+    }
+}
+
+/// `EmptyCancelledReplySkipInput`: the facts that decide whether a stopped run saves nothing.
+#[derive(Debug, Clone, Copy)]
+pub struct EmptyCancelledReply<'a> {
+    /// [`VisibleAssistantOutput::is_visible`].
+    pub has_visible_output: bool,
+    /// The timeline's final status.
+    pub timeline_status: &'a str,
+    /// What stopped the run.
+    pub cancellation_origin: Option<GenerationCancellationOrigin>,
+    /// The Stop asked for the prompt back.
+    pub take_back_on_empty: bool,
+    /// Input sent during the run is in the chat.
+    pub mid_flight_input_committed: bool,
+    /// Guidance the run never read.
+    pub undelivered_guidance_count: usize,
+    /// Saved input owed a turn of its own.
+    pub owed_committed_count: usize,
+    /// Who owns the run.
+    pub owner_kind: GenerationOwnerKind,
+    /// The owning window closed or left the chat (`ownerDestroyed`, `rendererDetached`).
+    pub owner_gone: bool,
+}
+
+impl EmptyCancelledReply<'_> {
+    /// `shouldSkipEmptyCancelledReply`: only a live window that asked for its prompt back, before
+    /// anything showed and with nothing sent after the prompt, leaves no cancelled reply behind.
+    pub fn is_skipped(&self) -> bool {
+        !self.has_visible_output
+            && self.timeline_status == "cancelled"
+            && self.cancellation_origin == Some(GenerationCancellationOrigin::UserStop)
+            && self.take_back_on_empty
+            && !self.mid_flight_input_committed
+            && self.undelivered_guidance_count == 0
+            && self.owed_committed_count == 0
+            && self.owner_kind == GenerationOwnerKind::Renderer
+            && !self.owner_gone
     }
 }

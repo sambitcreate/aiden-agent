@@ -7,11 +7,9 @@ use aiden_peer::hosts::host_resources::{HostModelCatalog, HostModelChoice};
 use aiden_peer::hosts::new_chat_targets::{NewChatMachine, RemoteProjectChoice};
 use aiden_peer::hosts::remote_new_chat::RemoteNewChatSnapshot;
 use aiden_peer::hosts::sidebar_remote_groups::local_computer_noun;
-use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::pal::Tone;
 use aiden_ui::{Pal, Type};
-use rune::{El, Tx, col, icon, row, text};
+use rune::{El, Tx, col, row, text};
 
 use crate::sidebar_remote::{remote_host_chip, remote_host_status_row};
 
@@ -153,72 +151,62 @@ pub fn remote_new_chat_view_in_frame<S: 'static>(
         on_project_menu,
     } = handlers;
 
-    // `aiden-dock-inset chat-content-column … empty:hidden`: the callout and status row; the
-    // composer carries its own column inset, as in a local chat.
-    let mut footer = col().w_full().gap(8.0).px(24.0);
+    // Priority-ordered `ComposerBannerStack` (`environment` → `status`); the composer carries its
+    // own column inset, as in a local chat.
+    use aiden_ui::components::banner_stack::{BannerGroup, BannerSlot, BannerStack, BannerTone, ComposerBanner};
+    let mut stack = BannerStack::new("remote-new-chat-banner-stack");
+    if snap.host.host.availability != HostAvailability::Online {
+        stack = stack.slot(BannerSlot::custom(
+            "remote-new-host-status",
+            BannerGroup::Environment,
+            remote_host_status_row(&snap.host.host, snap.reconnecting, on_reconnect, on_manage, p, t),
+        ));
+    }
     if let Some(unresolved) = snap.snapshot.as_ref().and_then(|s| s.unresolved.as_ref()) {
         let chat_id = unresolved.chat_id.clone();
-        footer = footer.child(
-            row()
-                .key("remote-new-chat-unresolved")
+        let body = col()
+            .gap(2.0)
+            .child(text(unresolved.text.clone()).font(t.small).color(p.text2).wrap())
+            .child(text("Retry checks with that computer and never sends it twice.").font(t.mini).color(p.text3));
+        let actions = row()
+            .gap(6.0)
+            .child(
+                Button::<S>::new("remote-new-dismiss", "Dismiss")
+                    .variant(Variant::Muted)
+                    .size(Size::Small)
+                    .disabled(unresolved.retrying)
+                    .on_press(on_dismiss)
+                    .build(p, t),
+            )
+            .child(
+                Button::<S>::new("remote-new-open", "Open chat")
+                    .variant(Variant::Muted)
+                    .size(Size::Small)
+                    .on_press(move |s: &mut S, tx: &mut Tx| on_open_chat(s, &chat_id, tx))
+                    .build(p, t),
+            )
+            .child(
+                Button::<S>::new("remote-new-retry", "Retry")
+                    .variant(Variant::Accent)
+                    .size(Size::Small)
+                    .disabled(unresolved.retrying || snap.host.host.availability != HostAvailability::Online)
+                    .on_press(on_retry)
+                    .build(p, t),
+            );
+        stack = stack.slot(BannerSlot::banner(
+            BannerGroup::Status,
+            ComposerBanner::new("remote-new-chat-unresolved")
+                .tone(BannerTone::Warning)
                 .role("alert")
-                .w_full()
-                .items_center()
-                .gap(10.0)
-                .radius(RADII.card)
-                .fill(p.status(Tone::Warning).surface)
-                .padding(12.0)
-                .child(icon(&aiden_icons::lucide::TRIANGLE_ALERT, 16.0).color(p.status(Tone::Warning).ink))
-                .child(
-                    col()
-                        .min_w(0.0)
-                        .grow(1.0)
-                        .gap(2.0)
-                        .child(text(unresolved.message.clone()).font(t.small_strong).color(p.text))
-                        .child(text(unresolved.text.clone()).font(t.small).color(p.text2).wrap())
-                        .child(
-                            text("Retry checks with that computer and never sends it twice.")
-                                .font(t.mini)
-                                .color(p.text3),
-                        ),
-                )
-                .child(
-                    // Dismiss, Open chat, then Retry (accent); Retry keeps its name while it checks.
-                    row()
-                        .gap(6.0)
-                        .child(
-                            Button::<S>::new("remote-new-dismiss", "Dismiss")
-                                .variant(Variant::Muted)
-                                .size(Size::Small)
-                                .disabled(unresolved.retrying)
-                                .on_press(on_dismiss)
-                                .build(p, t),
-                        )
-                        .child(
-                            Button::<S>::new("remote-new-open", "Open chat")
-                                .variant(Variant::Muted)
-                                .size(Size::Small)
-                                .on_press(move |s: &mut S, tx: &mut Tx| on_open_chat(s, &chat_id, tx))
-                                .build(p, t),
-                        )
-                        .child(
-                            Button::<S>::new("remote-new-retry", "Retry")
-                                .variant(Variant::Accent)
-                                .size(Size::Small)
-                                .disabled(
-                                    unresolved.retrying || snap.host.host.availability != HostAvailability::Online,
-                                )
-                                .on_press(on_retry)
-                                .build(p, t),
-                        ),
-                ),
-        );
+                .icon(&aiden_icons::lucide::TRIANGLE_ALERT)
+                .title(unresolved.message.clone())
+                .body(body)
+                .actions(actions),
+        ));
     }
-
-    // `unavailable ? <RemoteHostStatusRow …/>`: anything but online offers its status actions.
-    if snap.host.host.availability != HostAvailability::Online {
-        footer =
-            footer.child(remote_host_status_row(&snap.host.host, snap.reconnecting, on_reconnect, on_manage, p, t));
+    let mut footer = col().w_full().px(24.0);
+    if let Some(banners) = stack.build(p, t) {
+        footer = footer.child(banners);
     }
     let composer = match composer_slot {
         // The app's composer carries the pickers in its context bar and action row

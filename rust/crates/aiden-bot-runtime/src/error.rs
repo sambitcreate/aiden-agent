@@ -105,6 +105,9 @@ struct SignalInner {
     notify: tokio::sync::Notify,
 }
 
+/// The abort reason of a turn its closing harness leaves for the next open, unlike a stopped one.
+pub(crate) const HARNESS_CLOSING: &str = "Harness closing";
+
 /// A cloneable `AbortController` + `AbortSignal` pair carrying an abort reason.
 #[derive(Clone, Default)]
 pub struct BotSignal(Arc<SignalInner>);

@@ -8,7 +8,7 @@
 //! so a long history builds only what is on screen.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use aiden_icons::lucide;
@@ -16,8 +16,8 @@ use aiden_shell_core::sidebar::{
     COLLAPSED_WORKSPACE_CHAT_LIMIT, ChatMenuItem, DropPlacement, GroupMenuInput, GroupMenuItem,
     NO_WORKSPACE_GROUP_LABEL, SidebarChatSummary, SidebarDisplayOptions, SidebarOrganizeInput, SidebarProjectSort,
     SidebarView, SidebarWorkspace, can_move_project_key, group_menu_items, group_new_chat_label, latest_project_chat,
-    local_sidebar_project_key, local_sidebar_projects, move_project_key, move_project_key_to, organize_sidebar,
-    show_more_label, sidebar_group_workspace_id, visible_project_chats,
+    local_sidebar_project_key, local_sidebar_projects, move_project_key, move_project_key_to, no_workspace_home,
+    organize_sidebar, show_more_label, sidebar_group_workspace_id, visible_project_chats,
 };
 use aiden_theme::WorkspacePathFormat;
 use aiden_theme::generated::RADII;
@@ -41,6 +41,11 @@ use crate::parts::{GroupDrag, inline_state, section_header, section_header_with_
 use crate::primary_nav::PrimaryNav;
 use crate::roving::{Arrival, RovingAction, RovingItem};
 use crate::row_menus::{TriageMenu, inbox_action_entry, inbox_triage_entries, remote_chat_row_menu};
+
+mod blocks;
+mod scope_names;
+use blocks::{SidebarBlock, machine_badges, resolve_drop_target};
+use scope_names::{ScopeNames, scope_name};
 
 /// The sidebar's key (`data-focus-region="sidebar"`).
 pub const SIDEBAR_KEY: &str = "sidebar";
@@ -186,17 +191,6 @@ fn scoped_workspace(data: &crate::host::SidebarData, scope: Option<String>) -> O
                 && sidebar_group_workspace_id(&c.workspace_id, &data.workspaces) == group
         })
         .then_some((group, workspace))
-}
-
-fn scope_name(workspace: &SidebarWorkspace, all: &[SidebarWorkspace]) -> String {
-    if workspace.no_workspace {
-        return NO_WORKSPACE_GROUP_LABEL.to_owned();
-    }
-    aiden_shared::workspace_name::workspace_display_name(
-        &workspace.id,
-        &workspace.name,
-        all.iter().map(|w| (w.id.as_str(), w.name.as_str())),
-    )
 }
 
 /// Convert `SidebarData`'s local chats and Bot summaries into `InboxEntry` items for `aiden_shell::inbox_view`.
@@ -474,10 +468,15 @@ impl SidebarModel {
         } else {
             (Vec::new(), Vec::new())
         };
+        let no_ws_home = no_workspace_home(&data.workspaces).map(|w| w.id.as_str());
+        let no_ws_ids: HashSet<&str> = if no_ws_home.is_some() {
+            data.workspaces.iter().filter(|w| w.no_workspace).map(|w| w.id.as_str()).collect()
+        } else {
+            HashSet::new()
+        };
         let in_scope = |c: &SidebarChat| {
-            scope
-                .as_ref()
-                .is_none_or(|(group, _)| sidebar_group_workspace_id(&c.workspace_id, &data.workspaces) == *group)
+            let id = no_ws_home.filter(|_| no_ws_ids.contains(c.workspace_id.as_str())).unwrap_or(&c.workspace_id);
+            scope.as_ref().is_none_or(|(group, _)| id == *group)
         };
         if let Some((group, _)) = &scope {
             projects.retain(|p| p.data.id == *group);
@@ -485,13 +484,16 @@ impl SidebarModel {
         let mut summaries: Vec<SidebarChatSummary<SidebarChat>> = saved
             .iter()
             .filter(|c| in_scope(c))
-            .map(|c| SidebarChatSummary {
-                key: c.id.clone(),
-                project_key: local_sidebar_project_key(&sidebar_group_workspace_id(&c.workspace_id, &data.workspaces)),
-                title: c.title.clone(),
-                created_at: Some(c.created_at),
-                last_activity_at: Some(c.last_activity_at),
-                data: (*c).clone(),
+            .map(|c| {
+                let id = no_ws_home.filter(|_| no_ws_ids.contains(c.workspace_id.as_str())).unwrap_or(&c.workspace_id);
+                SidebarChatSummary {
+                    key: c.id.clone(),
+                    project_key: local_sidebar_project_key(id),
+                    title: c.title.clone(),
+                    created_at: Some(c.created_at),
+                    last_activity_at: Some(c.last_activity_at),
+                    data: (*c).clone(),
+                }
             })
             .collect();
         if let Some(r) = remote {
@@ -586,11 +588,12 @@ impl SidebarModel {
             groups.push(scoped.clone());
             scope_group = Some(scoped);
         } else if view == SidebarView::Projects {
+            let names = ScopeNames::of(&data.workspaces);
             for g in &organized.project_groups {
                 let ws = g.project.data.clone();
                 let remote_project = remote_projects.get(g.project.key.as_str()).map(|p| (*p).clone());
                 let chats_group = ws.no_workspace;
-                let name = if remote_project.is_some() { ws.name.clone() } else { scope_name(&ws, &data.workspaces) };
+                let name = if remote_project.is_some() { ws.name.clone() } else { names.name(&ws) };
                 let is_expanded = searching
                     || if remote_project.is_some() {
                         ui.expanded_remote.contains(&g.project.key)
@@ -1309,33 +1312,6 @@ fn remote_group_el<H: SidebarHost>(
     )
 }
 
-/// TS `MachineBadges`: small pills naming each machine of a cross-machine group, none for one.
-fn machine_badges(key: &str, labels: &[String], look: &Look) -> Option<El> {
-    if labels.len() < 2 {
-        return None;
-    }
-    // `flex min-w-0 flex-wrap items-center gap-1`, named "On a, b"; each pill `h-4 px-1.5
-    // rounded-pill bg-control text-mini font-medium text-tertiary`, hidden from assistive tech.
-    let mut badges = row()
-        .key(format!("{key}-machines"))
-        .min_w(0.0)
-        .wrap()
-        .items_center()
-        .gap(4.0)
-        .label(format!("On {}", labels.join(", ")));
-    for label in labels {
-        badges = badges.child(
-            el().a11y_hidden().h(16.0).px(6.0).items_center().radius(RADII.pill).fill(look.p.control).child(
-                text(label.clone())
-                    .font(rune::TextStyle { weight: aiden_ui::typo::weight::MEDIUM, ..look.t.mini })
-                    .color(look.p.text3)
-                    .truncate(),
-            ),
-        );
-    }
-    Some(badges)
-}
-
 /// Tracks the hovered or focused chat row in `slot`: set while `on`, cleared only when this row
 /// still holds it (a leave can arrive after the next row's enter).
 fn row_hot<H: SidebarHost>(key: &str, slot: fn(&mut ShellUi) -> &mut Option<String>) -> RowFocus<H> {
@@ -1356,33 +1332,15 @@ struct Shared {
     keys: Rc<Vec<String>>,
     group_rects: Rc<Vec<(String, [f32; 4])>>,
     project_order: Rc<Vec<String>>,
+    path_widths: Rc<HashMap<String, f32>>,
 }
 
-fn resolve_drop_target(
-    rects: &[(String, [f32; 4])],
-    dragged_key: &str,
-    pointer_y: f32,
-) -> Option<(String, DropPlacement)> {
-    if rects.is_empty() {
-        return None;
-    }
-    let hit = rects.iter().find(|(_, r)| pointer_y >= r[1] && pointer_y <= r[1] + r[3]).or_else(|| {
-        rects.iter().min_by(|(_, a), (_, b)| {
-            let da = (pointer_y - (a[1] + a[3] / 2.0)).abs();
-            let db = (pointer_y - (b[1] + b[3] / 2.0)).abs();
-            da.total_cmp(&db)
-        })
-    })?;
-    if hit.0 == dragged_key {
-        return None;
-    }
-    let placement = if pointer_y < hit.1[1] + hit.1[3] / 2.0 { DropPlacement::Before } else { DropPlacement::After };
-    Some((hit.0.clone(), placement))
+fn manual_drag_enabled(ui: &ShellUi, model: &SidebarModel) -> bool {
+    ui.project_sort == SidebarProjectSort::Manual && !model.searching
 }
 
 fn group_el<H: SidebarHost>(
     h: &H,
-    cx: &Cx<H>,
     model: &SidebarModel,
     g: &GroupModel,
     tab_stop: Option<&str>,
@@ -1390,7 +1348,6 @@ fn group_el<H: SidebarHost>(
     look: &Look,
 ) -> El {
     if let Some(remote) = &g.remote {
-        let _ = cx;
         return remote_group_el(h, model, g, remote, tab_stop, shared, look);
     }
     let data = h.sidebar();
@@ -1486,10 +1443,13 @@ fn group_el<H: SidebarHost>(
         let ws = ws.clone();
         Rc::new(move |s: &mut H, _tx: &mut Tx| toggle_group(s, &ws))
     };
-    let manual_drag = ui.project_sort == SidebarProjectSort::Manual && !model.searching;
+    let manual_drag = manual_drag_enabled(ui, model);
     let drop_indicator =
         ui.project_drop_target.as_ref().filter(|(k, _)| *k == g.project_key).map(|(_, placement)| *placement);
-    let self_y = cx.window_layout(&head_key).map_or(0.0, |r| r[1]);
+    let self_y = manual_drag
+        .then(|| shared.group_rects.iter().find(|(k, _)| *k == g.project_key).map(|(_, r)| r[1]))
+        .flatten()
+        .unwrap_or(0.0);
     let on_drag: Option<GroupDrag<H>> = manual_drag.then(|| {
         let project_key = g.project_key.clone();
         let rects = shared.group_rects.clone();
@@ -1529,9 +1489,10 @@ fn group_el<H: SidebarHost>(
         (Some(format), Some(folder)) => {
             let path_key = format!("{key}-path");
             let char_width = (look.t.small.size * 0.45).max(1.0);
-            let budget = cx
-                .window_layout(&path_key)
-                .map_or(24, |r| ((r[2].max(0.0) / char_width).floor() as usize).clamp(24, 512));
+            let budget = shared
+                .path_widths
+                .get(&path_key)
+                .map_or(24, |&w| ((w.max(0.0) / char_width).floor() as usize).clamp(24, 512));
             let branch = g.workspace.worktree_branch.as_deref().map(|b| format!("{b} · ")).unwrap_or_default();
             let budget = budget.saturating_sub(branch.chars().count()).max(16);
             let visual_path = format!("{branch}{}", format_workspace_path(folder, format, budget));
@@ -1804,20 +1765,42 @@ fn sidebar_body<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
     let data = h.sidebar();
     let ui = h.ui();
     let p = &look.p;
-    let model = SidebarModel::of(h);
-    let tab_stop = ui.roving.stop(&model.rows).map(str::to_owned);
+    let cached = blocks::sidebar_model_cached(h);
+    let model = cached.model;
+    let rows = cached.rows;
+    let tab_stop = ui.roving.stop(&rows).map(str::to_owned);
     let group_rects: Vec<(String, [f32; 4])> = model
         .groups
         .iter()
+        // Only a drag in Manual order asks where the other groups are.
+        .filter(|_| manual_drag_enabled(ui, &model))
         .filter_map(|g| {
             cx.window_layout(&format!("{}-head", group_key(&g.workspace.id))).map(|r| (g.project_key.clone(), r))
         })
         .collect();
+    let path_widths: HashMap<String, f32> = if h.workspace_path_format().is_some() {
+        model
+            .groups
+            .iter()
+            .filter(|g| {
+                !g.chats_group
+                    && g.remote.is_none()
+                    && g.workspace.folder_path.as_deref().is_some_and(|p| !p.is_empty())
+            })
+            .filter_map(|g| {
+                let k = format!("{}-path", group_key(&g.workspace.id));
+                cx.window_layout(&k).map(|r| (k, r[2]))
+            })
+            .collect()
+    } else {
+        HashMap::new()
+    };
     let shared = Shared {
-        selectable: Rc::new(model.selectable.clone()),
-        keys: Rc::new(model.row_keys()),
+        selectable: cached.selectable,
+        keys: cached.keys,
         group_rects: Rc::new(group_rects),
-        project_order: Rc::new(model.project_order.clone()),
+        project_order: cached.project_order,
+        path_widths: Rc::new(path_widths),
     };
     let open_bot_id = open_bot_id_from_pathname(&data.pathname);
     let open_bot_shown_below = model.inbox.as_ref().is_some_and(|computed| {
@@ -1844,11 +1827,10 @@ fn sidebar_body<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
     }
     .build(look);
 
-    // Blocks: the list's virtual rows. Each group or section is one row, so a sticky header
-    // shows while any of its section does.
-    let mut blocks: Vec<(String, El)> = vec![("nav".to_owned(), nav)];
+    // Blocks: the list's virtual rows. Project groups build lazily for mounted rows only.
+    let mut blocks: Vec<SidebarBlock> = vec![SidebarBlock::Eager("nav".to_owned(), nav)];
     if let Some(peers_section) = h.peer_hosts_section() {
-        blocks.push(("peer-hosts".to_owned(), peers_section));
+        blocks.push(SidebarBlock::Eager("peer-hosts".to_owned(), peers_section));
     }
     let header_actions = |with_add: bool| -> El {
         let mut a = row().items_center().gap(2.0).child(organize_trigger(h, look));
@@ -1904,7 +1886,7 @@ fn sidebar_body<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
     let mut inbox_working_shelf: Option<El> = None;
     if let Some(name) = &model.restore_scope {
         // Padding, not margin: a virtual row is placed by its own box.
-        blocks.push((
+        blocks.push(SidebarBlock::Eager(
             SCOPE_RESTORE_KEY.to_owned(),
             col().w_full().px(10.0).pb(12.0).child(scope_row(
                 SCOPE_RESTORE_KEY,
@@ -1918,7 +1900,10 @@ fn sidebar_body<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
         ));
     }
     if let Some(scope) = &model.scope {
-        blocks.push((SCOPE_LIST_KEY.to_owned(), scoped_list(h, cx, &model, scope, tab_stop.as_deref(), &shared, look)));
+        blocks.push(SidebarBlock::Eager(
+            SCOPE_LIST_KEY.to_owned(),
+            scoped_list(h, cx, &model, scope, tab_stop.as_deref(), &shared, look),
+        ));
     } else if model.view == SidebarView::Projects {
         let head = list_title(section_header::<H>(
             "workspaces-header",
@@ -1929,27 +1914,15 @@ fn sidebar_body<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
             look,
         ));
         match model.state {
-            Some(state) => blocks.push((
+            Some(state) => blocks.push(SidebarBlock::Eager(
                 "workspaces".to_owned(),
                 // `SidebarList > SidebarListGroup` is the list's first child: `first:mt-0`.
                 col().w_full().px(10.0).child(head).child(state_block(state, true)),
             )),
             None => {
-                blocks.push(("workspaces".to_owned(), col().w_full().px(10.0).child(head)));
+                blocks.push(SidebarBlock::Eager("workspaces".to_owned(), col().w_full().px(10.0).child(head)));
                 for (i, g) in model.groups.iter().enumerate() {
-                    // The web's `flex flex-col gap-0.5` between a workspace's RowGroups.
-                    blocks.push((
-                        group_key(&g.workspace.id) + "-block",
-                        col().w_full().px(10.0).pt(if i == 0 { 0.0 } else { 2.0 }).child(group_el(
-                            h,
-                            cx,
-                            &model,
-                            g,
-                            tab_stop.as_deref(),
-                            &shared,
-                            look,
-                        )),
-                    ));
+                    blocks.push(SidebarBlock::ProjectGroup(group_key(&g.workspace.id) + "-block", i));
                 }
             }
         }
@@ -1965,7 +1938,7 @@ fn sidebar_body<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
                     Some(header_actions(false)),
                     look,
                 ));
-                blocks.push((
+                blocks.push(SidebarBlock::Eager(
                     "inbox-state".to_owned(),
                     col().key(INBOX_VIEW_KEY).w_full().px(10.0).child(head).child(state_block(state, false)),
                 ));
@@ -2096,7 +2069,7 @@ fn sidebar_body<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
                         &render_row,
                         look,
                     );
-                    blocks.push(("inbox-view".to_owned(), col().w_full().px(10.0).child(main_el)));
+                    blocks.push(SidebarBlock::Eager("inbox-view".to_owned(), col().w_full().px(10.0).child(main_el)));
                     inbox_working_shelf = shelf.map(|s| col().w_full().min_h(0.0).px(10.0).pb(6.0).child(s));
                 }
             }
@@ -2112,8 +2085,10 @@ fn sidebar_body<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
                     Some(header_actions(false)),
                     look,
                 ));
-                blocks
-                    .push(("recent".to_owned(), col().w_full().px(10.0).child(head).child(state_block(state, false))));
+                blocks.push(SidebarBlock::Eager(
+                    "recent".to_owned(),
+                    col().w_full().px(10.0).child(head).child(state_block(state, false)),
+                ));
             }
             None => {
                 for (i, s) in model.sections.iter().enumerate() {
@@ -2141,7 +2116,7 @@ fn sidebar_body<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
                             rows_col.child(chat_row_el(h, &model, chat, false, tab_stop.as_deref(), &shared, look));
                     }
                     c = c.child(rows_col);
-                    blocks.push((format!("section-{}", s.id), c));
+                    blocks.push(SidebarBlock::Eager(format!("section-{}", s.id), c));
                 }
             }
         }
@@ -2150,7 +2125,11 @@ fn sidebar_body<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
     let count = blocks.len();
     let key_blocks = blocks.clone();
     let build_blocks = blocks.clone();
-    let rows = Rc::new(model.rows.clone());
+    let view = model.view;
+    let build_model = model;
+    let build_shared = Rc::new(shared);
+    let build_tab = Rc::new(tab_stop);
+    let build_look = *look;
     let mut list = col()
         .key(LIST_KEY)
         .grow(1.0)
@@ -2159,7 +2138,7 @@ fn sidebar_body<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
         .focusable(ui.recovery.container_focusable())
         .tab_index(-1)
         .no_focus_ring();
-    if model.view == SidebarView::Inbox {
+    if view == SidebarView::Inbox {
         list = list.on_hover_change(move |s: &mut H, entered: bool, _tx: &mut Tx| {
             if entered && s.ui().inbox_state.held.is_none() {
                 sync_inbox_view(s);
@@ -2171,9 +2150,9 @@ fn sidebar_body<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
         });
     }
     list = list
-        .on_key(list_keys::<H>(rows, shared.selectable.clone()))
+        .on_key(list_keys::<H>(rows, build_shared.selectable.clone()))
         .on_focus_within_change({
-            let keys = shared.keys.clone();
+            let keys = build_shared.keys.clone();
             move |s: &mut H, inside: bool, _tx: &mut Tx| {
                 if !inside {
                     let searching = !s.ui().search.text.trim().is_empty();
@@ -2206,8 +2185,25 @@ fn sidebar_body<H: SidebarHost>(h: &H, cx: &Cx<H>, look: &Look) -> El {
                         .virtual_rows(
                             count,
                             40.0,
-                            move |_s: &H, i| Cow::Owned(key_blocks.get(i).map(|b| b.0.clone()).unwrap_or_default()),
-                            move |_s: &H, i| build_blocks.get(i).map(|b| b.1.clone()).unwrap_or_else(el),
+                            move |_s: &H, i| {
+                                Cow::Owned(key_blocks.get(i).map(|b| b.key().to_owned()).unwrap_or_default())
+                            },
+                            move |s: &H, i| match build_blocks.get(i) {
+                                Some(SidebarBlock::Eager(_, el)) => el.clone(),
+                                Some(SidebarBlock::ProjectGroup(_, idx)) => {
+                                    build_model.groups.get(*idx).map_or_else(el, |g| {
+                                        col().w_full().px(10.0).pt(if *idx == 0 { 0.0 } else { 2.0 }).child(group_el(
+                                            s,
+                                            &build_model,
+                                            g,
+                                            build_tab.as_deref(),
+                                            &build_shared,
+                                            &build_look,
+                                        ))
+                                    })
+                                }
+                                None => el(),
+                            },
                         ),
                 ),
         );

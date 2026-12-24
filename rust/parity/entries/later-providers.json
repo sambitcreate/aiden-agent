@@ -958,11 +958,10 @@
     "milestone": "v0.7",
     "status": "not-applicable",
     "naCategory": "replaced",
-    "reason": "Runs the C helper aiden-secret-service-authority against a private gnome-keyring (persistence, duplicates, stray collections, locked and missing default collections). The Rust app still starts that same helper on Linux (it is not in process), so the real-keyring behaviour stays tested here and no Rust test reaches a real Secret Service. The coveredBy tests cover the Rust side's four namespaces and its fail-closed handling of the helper's answers.",
+    "reason": "Runs the C helper aiden-secret-service-authority against a private gnome-keyring (persistence, duplicates, stray collections, locked and missing default collections). The Rust app still starts that same helper on Linux (it is not in process), so the real-keyring behaviour stays tested here and no Rust test reaches a real Secret Service. The coveredBy tests cover the Rust side's two namespaces and its fail-closed handling of the helper's answers.",
     "coveredBy": [
       "aiden_bots::linux_authority_preserves_independent_namespaces_stdin_only_values_and_marker_transitions",
-      "aiden_bots::linux_authority_rejects_locked_duplicate_unavailable_and_invalid_responses_without_diagnostics",
-      "aiden_bots::macos_and_linux_bot_authorities_keep_the_telegram_binding_namespaces_separate_from_bot_policy"
+      "aiden_bots::linux_authority_rejects_locked_duplicate_unavailable_and_invalid_responses_without_diagnostics"
     ]
   },
   {

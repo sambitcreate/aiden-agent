@@ -25,6 +25,16 @@ pub const PI_COMPACTION_SESSIONS_DIR: &str = "pi-compaction-sessions";
 /// Suffix a migrated v0.1 `rust-runs/` journal is kept under (a `<id>.json.` sidecar, so chat
 /// deletion still removes it).
 pub const RUST_RUNS_MIGRATED_SUFFIX: &str = ".migrated-to-pi";
+/// Files other stores keep, or kept, in `rust-runs/`. They hold many chats and are never one
+/// chat's journal, whatever chats the profile lists.
+const NOT_JOURNALS: [&str; 6] = [
+    aiden_agent_runtime::effects::LEGACY_EFFECTS_FILE,
+    "pi-verification-receipts.json",
+    "pi-verification-evidence.json",
+    "pi-verification-evidence-v2.json",
+    "workflow-evidence.json",
+    "advisor-attempts.json",
+];
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -187,7 +197,7 @@ impl PersistentSessions {
         for entry in entries.flatten() {
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if name.starts_with('.') || name == aiden_agent_runtime::effects::EFFECTS_FILE {
+            if name.starts_with('.') || NOT_JOURNALS.contains(&name.as_ref()) {
                 continue;
             }
             let stem = name

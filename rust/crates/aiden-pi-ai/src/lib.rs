@@ -1,4 +1,4 @@
-//! Port of the pi-ai 1.6.0 subset Aiden uses: messages, `Model`, usage and cost, the
+//! Port of the pi-ai 1.8.0 subset Aiden uses: messages, `Model`, usage and cost, the
 //! `AssistantMessageEvent` stream, the anthropic-messages, openai-responses,
 //! openai-completions and google-generative-ai protocols, the faux provider, Anthropic OAuth
 //! refresh and the bundled Anthropic and OpenAI catalog.
@@ -32,7 +32,7 @@ pub mod transport;
 pub mod types;
 
 /// `PI_AI_VERSION`.
-pub const PI_AI_VERSION: &str = "1.6.0";
+pub const PI_AI_VERSION: &str = "1.8.0";
 
 pub use event::{AbortHandle, AssistantMessageEvent, EventStream, WeakAbortHandle};
 pub use types::*;

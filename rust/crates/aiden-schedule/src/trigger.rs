@@ -8,9 +8,25 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::tz::validate_timezone;
+
+/// Codemode zero-token check bounds (`SCHEDULED_TASK_CODEMODE_LIMITS`).
+pub const CODEMODE_MAX_CODE_CHARS: usize = 32_000;
+pub const CODEMODE_MAX_ARGS_BYTES: usize = 16 * 1024;
+pub const CODEMODE_MAX_STATE_BYTES: usize = 32 * 1024;
+pub const CODEMODE_MAX_OUTPUT_BYTES: usize = 32 * 1024;
+pub const CODEMODE_MAX_WAKE_PROMPT_CHARS: usize = 24_000;
+pub const CODEMODE_MAX_TOOL_CALLS: usize = 32;
+pub const CODEMODE_TIMEOUT_MS: u64 = 30_000;
+pub const CODEMODE_MEMORY_LIMIT_BYTES: usize = 32 * 1024 * 1024;
+pub const CODEMODE_MIN_EVERY_SECONDS: u32 = 15;
+pub const CODEMODE_MAX_EVERY_SECONDS: u32 = 3_600;
+pub const CODEMODE_MIN_EVERY_MINUTES: u32 = 1;
+
+/// One-shot and expiry horizon limits (`SCHEDULED_TASK_TIME_LIMITS.maxHorizonMs`, up to 1 year ahead).
+pub const SCHEDULED_TASK_MAX_HORIZON_MS: i64 = 366 * 24 * 60 * 60_000;
 
 /// What a connected-app task without a bound source shows.
 pub const TASK_CONNECTOR_NEEDS_SOURCE: &str = "Needs its source: open the task, choose Find sources and save it.";
@@ -43,8 +59,50 @@ pub const TRIGGER_EVENT_TEXT_CHARS: usize = 24_000;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum ScheduledTaskWatchSource {
-    Url { url: String },
-    Script { script: String },
+    Url {
+        url: String,
+    },
+    Script {
+        script: String,
+    },
+    Codemode {
+        code: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        args: Option<Value>,
+    },
+}
+
+/// Optional zero-token JS codemode pre-check gate attached to a cron LLM task or Bot cron routine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduledTaskCodemodePrecheck {
+    pub code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<Value>,
+}
+
+/// Result of a dry-run test of a codemode watch check, MCP event filter, or pre-check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduledTaskCodemodeTestResult {
+    pub ok: bool,
+    pub would_wake: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_state: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done: Option<bool>,
+    pub logs: Vec<String>,
+    pub tool_calls: Vec<String>,
+    pub approved_tools: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
+    pub duration_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Filter on a webhook/link trigger.
@@ -88,6 +146,8 @@ pub enum ScheduledTaskTrigger {
     Watch {
         source: ScheduledTaskWatchSource,
         every_minutes: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        every_seconds: Option<u32>,
         #[serde(skip_serializing_if = "Option::is_none")]
         agent_proposed: Option<bool>,
     },
@@ -110,6 +170,17 @@ pub enum ScheduledTaskTrigger {
         source: ScheduledTaskConnectorSourceLabels,
         #[serde(skip_serializing_if = "Option::is_none")]
         source_choice_id: Option<String>,
+    },
+    #[serde(rename = "mcp_event", rename_all = "camelCase")]
+    McpEvent {
+        server_id: String,
+        event: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resource_uri: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        args: Option<Map<String, Value>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
     },
 }
 
@@ -213,9 +284,86 @@ pub fn parse_scheduled_task_trigger(value: &Value) -> Result<ScheduledTaskTrigge
     match record.get("kind").and_then(Value::as_str) {
         Some("webhook") => parse_link_trigger(record),
         Some("connector") => parse_connector_trigger(record),
+        Some("mcp_event") => parse_mcp_event_trigger(record),
         Some("watch") => parse_watch_trigger(record),
         _ => Err("Invalid task trigger.".to_owned()),
     }
+}
+
+fn bounded_json_args(value: Option<&Value>, limit_bytes: usize, error_message: &str) -> Result<Option<Value>, String> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let encoded = serde_json::to_string(value).map_err(|_| error_message.to_owned())?;
+    if encoded.len() > limit_bytes {
+        return Err(error_message.to_owned());
+    }
+    let cloned: Value = serde_json::from_str(&encoded).map_err(|_| error_message.to_owned())?;
+    Ok(Some(cloned))
+}
+
+fn validate_codemode_code(value: Option<&Value>) -> Result<String, String> {
+    let Some(code) = value.and_then(Value::as_str) else {
+        return Err("Provide JavaScript code for the check.".to_owned());
+    };
+    if code.trim().is_empty() || code.chars().count() > CODEMODE_MAX_CODE_CHARS {
+        return Err(format!("Check code must be between 1 and {CODEMODE_MAX_CODE_CHARS} characters."));
+    }
+    if code.contains('\0') {
+        return Err("Check code cannot contain null bytes.".to_owned());
+    }
+    Ok(code.to_owned())
+}
+
+/// Strict parser for an optional zero-token codemode pre-check attached to a cron task.
+pub fn parse_scheduled_task_precheck(value: &Value) -> Result<ScheduledTaskCodemodePrecheck, String> {
+    let Some(record) = value.as_object() else {
+        return Err("Invalid task trigger.".to_owned());
+    };
+    if !record.keys().all(|k| matches!(k.as_str(), "code" | "args")) {
+        return Err("Invalid task trigger.".to_owned());
+    }
+    let code = validate_codemode_code(record.get("code"))?;
+    let args =
+        bounded_json_args(record.get("args"), CODEMODE_MAX_ARGS_BYTES, "Check arguments must be JSON under 16 KB.")?;
+    Ok(ScheduledTaskCodemodePrecheck { code, args })
+}
+
+fn parse_mcp_event_trigger(record: &serde_json::Map<String, Value>) -> Result<ScheduledTaskTrigger, String> {
+    const ALLOWED: &[&str] = &["kind", "serverId", "event", "resourceUri", "args", "code"];
+    if !record.keys().all(|k| ALLOWED.contains(&k.as_str())) {
+        return Err("Invalid task trigger.".to_owned());
+    }
+    let server_id = valid_label(record.get("serverId"), 160)
+        .ok_or_else(|| "Choose a connected MCP server for this event trigger.".to_owned())?;
+    let event = valid_label(record.get("event"), 200)
+        .ok_or_else(|| "Name the MCP event or notification to listen for.".to_owned())?;
+    let resource_uri = match record.get("resourceUri") {
+        None => None,
+        Some(v) => Some(
+            valid_label(Some(v), 2_000)
+                .ok_or_else(|| "Resource URI must be a non-empty string under 2,000 characters.".to_owned())?,
+        ),
+    };
+    let args = match record.get("args") {
+        None => None,
+        Some(v) => {
+            let parsed = bounded_json_args(
+                Some(v),
+                CODEMODE_MAX_ARGS_BYTES,
+                "Event trigger arguments must be a JSON object under 16 KB.",
+            )?;
+            match parsed {
+                Some(Value::Object(map)) => Some(map),
+                _ => return Err("Event trigger arguments must be a JSON object.".to_owned()),
+            }
+        }
+    };
+    let code = match record.get("code") {
+        None => None,
+        Some(v) => Some(validate_codemode_code(Some(v))?),
+    };
+    Ok(ScheduledTaskTrigger::McpEvent { server_id, event, resource_uri, args, code })
 }
 
 fn parse_link_trigger(record: &serde_json::Map<String, Value>) -> Result<ScheduledTaskTrigger, String> {
@@ -406,7 +554,10 @@ fn parse_connector_trigger(record: &serde_json::Map<String, Value>) -> Result<Sc
 }
 
 fn parse_watch_trigger(record: &serde_json::Map<String, Value>) -> Result<ScheduledTaskTrigger, String> {
-    if !record.keys().all(|k| matches!(k.as_str(), "kind" | "source" | "everyMinutes" | "agentProposed")) {
+    if !record
+        .keys()
+        .all(|k| matches!(k.as_str(), "kind" | "source" | "everyMinutes" | "everySeconds" | "agentProposed"))
+    {
         return Err("Invalid task trigger.".to_owned());
     }
     let agent_proposed = match record.get("agentProposed") {
@@ -414,13 +565,53 @@ fn parse_watch_trigger(record: &serde_json::Map<String, Value>) -> Result<Schedu
         Some(Value::Bool(true)) => Some(true),
         _ => return Err("Invalid task trigger.".to_owned()),
     };
+    let src = record.get("source").and_then(Value::as_object).ok_or_else(|| "Invalid task trigger.".to_owned())?;
+    if src.get("type").and_then(Value::as_str) == Some("codemode") {
+        if !src.keys().all(|k| matches!(k.as_str(), "type" | "code" | "args")) {
+            return Err("Invalid task trigger.".to_owned());
+        }
+        let code = validate_codemode_code(src.get("code"))?;
+        let args =
+            bounded_json_args(src.get("args"), CODEMODE_MAX_ARGS_BYTES, "Check arguments must be JSON under 16 KB.")?;
+        let every_seconds = match record.get("everySeconds") {
+            None => None,
+            Some(v) => {
+                let secs = v
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .filter(|&s| (CODEMODE_MIN_EVERY_SECONDS..=CODEMODE_MAX_EVERY_SECONDS).contains(&s))
+                    .ok_or_else(|| {
+                        format!(
+                            "A codemode watch interval in seconds must be between {CODEMODE_MIN_EVERY_SECONDS} and {CODEMODE_MAX_EVERY_SECONDS}."
+                        )
+                    })?;
+                Some(secs)
+            }
+        };
+        let every_minutes = record
+            .get("everyMinutes")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|&m| (CODEMODE_MIN_EVERY_MINUTES..=WATCH_MAX_MINUTES).contains(&m))
+            .ok_or_else(|| {
+                format!("A codemode watch checks every {CODEMODE_MIN_EVERY_MINUTES} to {WATCH_MAX_MINUTES} minutes.")
+            })?;
+        return Ok(ScheduledTaskTrigger::Watch {
+            source: ScheduledTaskWatchSource::Codemode { code, args },
+            every_minutes,
+            every_seconds,
+            agent_proposed: None,
+        });
+    }
+    if record.contains_key("everySeconds") {
+        return Err("Sub-minute intervals are only supported for zero-token codemode watches.".to_owned());
+    }
     let every_minutes = record
         .get("everyMinutes")
         .and_then(Value::as_u64)
         .and_then(|v| u32::try_from(v).ok())
         .filter(|&m| (WATCH_MIN_MINUTES..=WATCH_MAX_MINUTES).contains(&m))
         .ok_or_else(|| format!("A watch checks every {WATCH_MIN_MINUTES} to {WATCH_MAX_MINUTES} minutes."))?;
-    let src = record.get("source").and_then(Value::as_object).ok_or_else(|| "Invalid task trigger.".to_owned())?;
     if src.len() != 2 {
         return Err("Invalid task trigger.".to_owned());
     }
@@ -434,6 +625,7 @@ fn parse_watch_trigger(record: &serde_json::Map<String, Value>) -> Result<Schedu
             Ok(ScheduledTaskTrigger::Watch {
                 source: ScheduledTaskWatchSource::Url { url },
                 every_minutes,
+                every_seconds: None,
                 agent_proposed,
             })
         }
@@ -447,6 +639,7 @@ fn parse_watch_trigger(record: &serde_json::Map<String, Value>) -> Result<Schedu
             Ok(ScheduledTaskTrigger::Watch {
                 source: ScheduledTaskWatchSource::Script { script },
                 every_minutes,
+                every_seconds: None,
                 agent_proposed: None,
             })
         }
@@ -517,7 +710,24 @@ pub fn format_scheduled_task_trigger_label(trigger: &ScheduledTaskTrigger) -> St
                 }
             }
         }
-        ScheduledTaskTrigger::Watch { source, every_minutes, .. } => {
+        ScheduledTaskTrigger::McpEvent { server_id, event, code, .. } => {
+            let target = shortened(&format!("{server_id} ({event})"), 60);
+            if code.is_some() {
+                format!("On MCP event {target} (JS filtered)")
+            } else {
+                format!("On MCP event {target}")
+            }
+        }
+        ScheduledTaskTrigger::Watch { source, every_minutes, every_seconds, .. } => {
+            if matches!(source, ScheduledTaskWatchSource::Codemode { .. }) {
+                let every = match *every_seconds {
+                    Some(secs) if secs < 60 => format!("{secs}s"),
+                    Some(secs) if secs.is_multiple_of(60) => format_watch_interval(secs / 60),
+                    Some(secs) => format!("{secs}s"),
+                    None => format_watch_interval(*every_minutes),
+                };
+                return format!("Every {every}, via JS codemode check");
+            }
             let every = format_watch_interval(*every_minutes);
             match source {
                 ScheduledTaskWatchSource::Url { url } => {
@@ -526,6 +736,7 @@ pub fn format_scheduled_task_trigger_label(trigger: &ScheduledTaskTrigger) -> St
                 ScheduledTaskWatchSource::Script { script } => {
                     format!("Every {every}, when {} prints something", shortened(script, 60))
                 }
+                ScheduledTaskWatchSource::Codemode { .. } => unreachable!(),
             }
         }
     }

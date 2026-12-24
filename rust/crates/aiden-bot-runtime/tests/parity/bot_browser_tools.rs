@@ -760,7 +760,7 @@ async fn the_browser_needs_the_browser_access_and_a_person_there_to_answer_never
             !bot_tool_verdict(
                 name,
                 &facts(&["browser"]),
-                BotToolTurn { telegram: true, ..BotToolTurn::default() },
+                BotToolTurn { retired_ingress: true, ..BotToolTurn::default() },
                 None
             )
             .await
@@ -781,7 +781,7 @@ async fn the_browser_needs_the_browser_access_and_a_person_there_to_answer_never
 #[tokio::test]
 async fn a_bots_request_carries_its_screenshots_until_a_ninth_cuts_them_to_the_newest_three_and_its_transcript_keeps_every_one()
  {
-    use crate::support::{FauxModels, faux_call, faux_text, faux_tool_use, open_memory_harness, registry_with};
+    use crate::support::{FauxModels, faux_call, faux_text, faux_tool_use, open_extension_harness};
     use aiden_bot_runtime::durable_harness::SubmitInput;
 
     let fake = fake_browser(BOT, WORKSPACE);
@@ -792,7 +792,7 @@ async fn a_bots_request_carries_its_screenshots_until_a_ninth_cuts_them_to_the_n
     }
     responses.push(faux_text("read it"));
     let models = FauxModels::new(responses);
-    let (harness, root) = open_memory_harness(models.clone(), registry_with(candidates));
+    let (harness, root) = open_extension_harness(models.clone(), candidates, None).await;
     root.submit(SubmitInput::input("read my inbox").with_request_id("desk-1")).await.unwrap().wait().await.unwrap();
     let requests = models.messages.lock().unwrap().clone();
     let mut seen = Vec::new();

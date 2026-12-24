@@ -103,6 +103,7 @@ fn script_watch_review_prepares_and_saves_the_main_owned_script_selection() {
         trigger: Some(Some(ScheduledTaskTrigger::Watch {
             source: ScheduledTaskWatchSource::Script { script: "check.sh".to_owned() },
             every_minutes: 15,
+            every_seconds: None,
             agent_proposed: None,
         })),
         ..base_task()
@@ -341,6 +342,7 @@ fn scheduled_settings() -> ScheduledTaskSettings {
         default_timezone: "UTC".to_owned(),
         keep_awake_while_working: true,
         chat_check_backs: true,
+        ..ScheduledTaskSettings::default()
     }
 }
 

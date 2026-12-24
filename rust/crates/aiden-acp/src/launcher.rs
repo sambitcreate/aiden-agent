@@ -19,7 +19,10 @@ use crate::process::{AcpProcess, AcpProcessOptions, LineCallback};
 
 #[derive(Clone, Default)]
 pub struct AcpLaunchObservers {
+    /// Each redacted, ANSI-free stderr record.
     pub on_stderr_line: Option<LineCallback>,
+    /// Raw stderr lines, only for an interactive sign-in that must read an authorization URL.
+    pub on_raw_stderr_line: Option<LineCallback>,
 }
 
 #[async_trait]
@@ -212,6 +215,7 @@ impl AcpRuntimeLauncher {
                 cwd: PathBuf::from(cwd),
                 env: spec.env,
                 on_stderr_line: observers.on_stderr_line,
+                on_raw_stderr_line: observers.on_raw_stderr_line,
                 on_stdout_noise: Some(Arc::new(move |line| def_noise.observe_stdout_noise(line))),
                 on_spawn: Some(Arc::new(move |pid| {
                     ledger_spawn.record(pid, &cmd_for_ledger, Some(&marker_for_ledger));

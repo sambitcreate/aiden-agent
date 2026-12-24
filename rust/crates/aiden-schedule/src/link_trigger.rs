@@ -14,7 +14,6 @@ use std::sync::OnceLock;
 use std::sync::{Mutex, PoisonError};
 
 use async_trait::async_trait;
-use fancy_regex::Regex as FancyRegex;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -329,59 +328,9 @@ pub fn link_call_text(trigger: &ScheduledTaskTrigger, json: Option<&Value>, text
     cut(&pretty.replace('\0', ""), crate::trigger::LINK_PAYLOAD_CHARS)
 }
 
-static CREDENTIAL_ASSIGNMENT: OnceLock<FancyRegex> = OnceLock::new();
-static AUTHORIZATION_VALUE: OnceLock<FancyRegex> = OnceLock::new();
-static BARE_CREDENTIAL_TOKEN: OnceLock<FancyRegex> = OnceLock::new();
-static CREDENTIAL_URL: OnceLock<FancyRegex> = OnceLock::new();
-
-fn compile(pattern: &str) -> FancyRegex {
-    #[allow(clippy::expect_used, reason = "compile-time constant regex")]
-    FancyRegex::new(pattern).expect("valid credential regex")
-}
-
-fn bare_credential_token() -> &'static FancyRegex {
-    BARE_CREDENTIAL_TOKEN.get_or_init(|| {
-        compile(
-            r"(?<![A-Za-z0-9])(?:(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|SG\.[0-9A-Za-z_-]{12,}\.[0-9A-Za-z_-]{12,}|eyJ[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{10,}|gh[pousr]_[0-9A-Za-z]{16,}|github_pat_[0-9A-Za-z_]{16,}|glpat-[0-9A-Za-z_-]{10,}|hf_[0-9A-Za-z]{10,}|npm_[0-9A-Za-z]{10,}|pypi-[0-9A-Za-z_-]{10,}|sk-[0-9A-Za-z_-]{8,}|(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{12,}|xox[baprs]-[0-9A-Za-z-]{8,}|ya29\.[0-9A-Za-z_-]{10,}|(?:r8_|gsk_|pplx-|csk-|nvapi-)[0-9A-Za-z_-]{16,}|tskey-(?:auth|api)-[0-9A-Za-z_-]{16,}|[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}:[0-9A-Za-z_-]{16,})(?![A-Za-z0-9])",
-        )
-    })
-}
-
 /// `redactCredentialText(value, replacement = "[withheld]")` (`diagnostics-contract.ts`).
 pub fn redact_credential_text(value: &str) -> String {
-    redact_credential_text_with(value, "[withheld]")
-}
-
-/// `redactCredentialTokens(value, replacement)`: only the tokens that identify themselves.
-pub fn redact_credential_tokens(value: &str, replacement: &str) -> String {
-    bare_credential_token()
-        .try_replacen(value, 0, replacement)
-        .map_or_else(|_| replacement.to_owned(), std::borrow::Cow::into_owned)
-}
-
-/// `redactCredentialText(value, replacement)`.
-pub fn redact_credential_text_with(value: &str, replacement: &str) -> String {
-    let assignment = CREDENTIAL_ASSIGNMENT.get_or_init(|| {
-        compile(
-            r#"(?i)((?<![A-Za-z0-9_-])(?:access[._ -]?token|api[._ -]?key|authorization|aws[._ -]?(?:access[._ -]?key[._ -]?id|secret[._ -]?access[._ -]?key|session[._ -]?token)|client[._ -]?secret|connection[._ -]?string|cookie|credential(?:s)?|database[._ -]?url|db[._ -]?url|encryption[._ -]?key|github[._ -]?token|id[._ -]?token|passwd|password|private[._ -]?token|pwd|refresh[._ -]?token|secret(?:[._ -]?(?:key|token))?|session[._ -]?id|set[._ -]?cookie|signing[._ -]?key|token)\s*(?:["']?\s*:\s*|=\s*))(?:(?:Basic|Bearer)\s+[^\s,;]+|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)"#,
-        )
-    });
-    let authorization =
-        AUTHORIZATION_VALUE.get_or_init(|| compile(r"(?i)(?<![A-Za-z0-9])(?:Basic|Bearer)\s+[A-Za-z0-9._~+/=-]+"));
-    let url = CREDENTIAL_URL.get_or_init(|| compile(r"(?i)([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@"));
-
-    let assignment_replaced = assignment
-        .try_replacen(value, 0, format!("${{1}}{replacement}"))
-        .unwrap_or_else(|_| std::borrow::Cow::Owned(replacement.to_owned()))
-        .into_owned();
-    let authorization_replaced = authorization
-        .try_replacen(&assignment_replaced, 0, replacement)
-        .unwrap_or_else(|_| std::borrow::Cow::Owned(replacement.to_owned()))
-        .into_owned();
-    let bare_replaced = redact_credential_tokens(&authorization_replaced, replacement);
-    url.try_replacen(&bare_replaced, 0, format!("${{1}}{replacement}@"))
-        .unwrap_or_else(|_| std::borrow::Cow::Owned(replacement.to_owned()))
-        .into_owned()
+    aiden_shared::redaction::redact_credential_text(value, "[withheld]")
 }
 
 fn hex(bytes: &[u8]) -> String {

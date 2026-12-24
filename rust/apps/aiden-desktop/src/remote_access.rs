@@ -206,6 +206,8 @@ pub struct DesktopRemoteHost {
     read_aloud: Arc<Mutex<Option<Arc<aiden_tts::remote_tts::AidenRemoteTtsService>>>>,
     /// NOTE H2H-desktop-bots-mount: Remote Access Bot routes (`RouterExtensions.bots.*`).
     bots: Arc<Mutex<Option<aiden_remote_server::bots::RemoteBotsExtensions>>>,
+    /// Settings panels and App Proposal cards for paired phones.
+    app_cards: Mutex<Option<crate::app_proposals::RemoteCards>>,
     /// Shared one-use Remote attachment store used across workspace chats and Bot sessions so
     /// capacity caps and device revocation apply uniformly.
     attachments: Arc<aiden_remote_host::attachments::AttachmentStore>,
@@ -251,6 +253,7 @@ impl DesktopRemoteHost {
             speech: Mutex::new(None),
             read_aloud: Arc::default(),
             bots: Arc::default(),
+            app_cards: Mutex::default(),
             attachments,
         }
     }
@@ -291,6 +294,11 @@ impl DesktopRemoteHost {
         *self.bots.lock().unwrap_or_else(PoisonError::into_inner) = Some(bots);
     }
 
+    /// Supplies the settings panels and App Proposal cards mounted when the Remote server starts.
+    pub fn configure_app_cards(&self, cards: crate::app_proposals::RemoteCards) {
+        *self.app_cards.lock().unwrap_or_else(PoisonError::into_inner) = Some(cards);
+    }
+
     /// The Bots service paired devices use, where Bots are available.
     pub fn bots_host(&self) -> Option<Arc<dyn aiden_remote_server::bots::RemoteBotsHost>> {
         self.bots.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|bots| bots.bots.clone())
@@ -323,6 +331,11 @@ impl DesktopRemoteHost {
     /// `stopAidenRemoteServiceAndSettle` stops `runtime.mcp` first).
     pub fn set_mcp_host(&self, host: Arc<aiden_mcp_server::AidenMcpHost>) {
         *self.mcp_host.lock().unwrap_or_else(PoisonError::into_inner) = Some(host);
+    }
+
+    /// Where this host's request outcomes are journalled, when diagnostics are on.
+    pub fn diagnostics(&self) -> Option<&RemoteDiagnostics> {
+        self.config.diagnostics.as_ref()
     }
 
     /// NOTE R-peers: loopback-only builds (tests) bind 127.0.0.1 and never browse or read Tailscale.
@@ -548,6 +561,9 @@ impl DesktopRemoteHost {
         if let Some(read_aloud) = self.read_aloud.lock().unwrap_or_else(PoisonError::into_inner).take() {
             read_aloud.close();
         }
+        if let Some(api) = self.runtime.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+            api.close_inbox_hints();
+        }
         if let Some(service) = service {
             runtime.block_on(service.stop_and_settle());
         }
@@ -606,6 +622,9 @@ impl DesktopRemoteHost {
             }
             if let Some(relay) = self.live_voice.lock().unwrap_or_else(PoisonError::into_inner).clone() {
                 relay.end_all();
+            }
+            if let Some(api) = self.runtime.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+                api.disconnect_inbox_hints();
             }
         }
         let applied = runtime.block_on(init.service.set_enabled(enabled)).map_err(|e| e.to_string());
@@ -987,6 +1006,8 @@ impl DesktopRemoteHost {
             extensions.host_runs = Some(runtime.host_run_service());
             // `GET /host/events`: the live host feed, as `aiden serve` serves it.
             extensions.host_feed_live = Some(runtime.host_feed());
+            // `GET /inbox/events`: what changed, for paired phones (contract revision 74).
+            extensions.inbox_hints = Some(runtime.inbox_hints(runtime_handle.clone()));
             extensions.progress = vec![aiden_remote_proto::Capability::TasksRead];
             let progress = runtime.chat_progress_service(Arc::clone(&registry), remote_instance_id.clone());
             extensions.progress_port =
@@ -1025,6 +1046,9 @@ impl DesktopRemoteHost {
         extensions.speech = self.speech.lock().unwrap_or_else(PoisonError::into_inner).clone();
         if let Some(bots) = self.bots.lock().unwrap_or_else(PoisonError::into_inner).clone() {
             extensions.bots = bots;
+        }
+        if let Some(cards) = self.app_cards.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+            cards.mount(&mut extensions);
         }
         let read_aloud = self.read_aloud.lock().unwrap_or_else(PoisonError::into_inner).clone();
         if let Some(read_aloud) = &read_aloud {

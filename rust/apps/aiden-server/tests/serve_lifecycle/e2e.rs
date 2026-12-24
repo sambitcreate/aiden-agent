@@ -3,13 +3,13 @@
 //! 1. A paired-phone HTTPS chat turn (receiving streamed assistant text from a local fake provider).
 //! 2. An `/mcp` `aiden_chat_start` turn.
 //! 3. An unattended LLM `schedule run`.
-//! 4. `telegram disable` persisting `"telegramEnabled": false`, plus `auth login` stdin / argv
+//! 4. `telegram` refused as an unknown command, plus `auth login` stdin / argv
 //!    rejection and `provider list` not creating an empty `auth.json`.
 
 use std::fs;
 use std::io::Write as _;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use aiden_server::serve_lifetime::atomic_json;
@@ -25,6 +25,7 @@ const FAKE_REPLY: &str = "Hello from real aiden-server binary!";
 
 struct FakeOpenAiServer {
     port: u16,
+    requests: Arc<Mutex<Vec<String>>>,
     cancel: CancellationToken,
 }
 
@@ -34,12 +35,15 @@ impl FakeOpenAiServer {
         let port = listener.local_addr().unwrap().port();
         let cancel = CancellationToken::new();
         let cancel_bg = cancel.clone();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let requests_bg = Arc::clone(&requests);
         tokio::spawn(async move {
             loop {
                 tokio::select! {
                     () = cancel_bg.cancelled() => break,
                     accepted = listener.accept() => {
                         let Ok((mut stream, _)) = accepted else { break; };
+                        let requests = Arc::clone(&requests_bg);
                         tokio::spawn(async move {
                             let mut buf = Vec::new();
                             let mut tmp = [0u8; 4096];
@@ -57,11 +61,7 @@ impl FakeOpenAiServer {
                                         .lines()
                                         .find_map(|line| {
                                             let (k, v) = line.split_once(':')?;
-                                            if k.eq_ignore_ascii_case("content-length") {
-                                                v.trim().parse::<usize>().ok()
-                                            } else {
-                                                None
-                                            }
+                                            k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse().ok())?
                                         })
                                         .unwrap_or(0);
                                     expected_total = Some(pos + 4 + content_len);
@@ -76,6 +76,7 @@ impl FakeOpenAiServer {
                                 return;
                             }
                             let req = String::from_utf8_lossy(&buf);
+                            requests.lock().unwrap().push(req.clone().into_owned());
                             let is_stream = req.contains("\"stream\":true") || req.contains("\"stream\": true");
                             if is_stream {
                                 let chunk1 = json!({
@@ -83,27 +84,15 @@ impl FakeOpenAiServer {
                                     "object": "chat.completion.chunk",
                                     "created": 1_700_000_000,
                                     "model": "e2e-model",
-                                    "choices": [{
-                                        "index": 0,
-                                        "delta": { "role": "assistant", "content": reply_text },
-                                        "finish_reason": null
-                                    }]
+                                    "choices": [{ "index": 0, "delta": { "role": "assistant", "content": reply_text } }]
                                 });
                                 let chunk2 = json!({
                                     "id": "chatcmpl-e2e-1",
                                     "object": "chat.completion.chunk",
                                     "created": 1_700_000_000,
                                     "model": "e2e-model",
-                                    "choices": [{
-                                        "index": 0,
-                                        "delta": {},
-                                        "finish_reason": "stop"
-                                    }],
-                                    "usage": {
-                                        "prompt_tokens": 12,
-                                        "completion_tokens": 7,
-                                        "total_tokens": 19
-                                    }
+                                    "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }],
+                                    "usage": { "prompt_tokens": 12, "completion_tokens": 7, "total_tokens": 19 }
                                 });
                                 let body = format!("data: {chunk1}\n\ndata: {chunk2}\n\ndata: [DONE]\n\n");
                                 let resp = format!(
@@ -140,7 +129,7 @@ impl FakeOpenAiServer {
                 }
             }
         });
-        Self { port, cancel }
+        Self { port, requests, cancel }
     }
 }
 
@@ -505,6 +494,14 @@ async fn real_binary_completes_phone_chat_mcp_chat_and_llm_schedule() {
         mcp_call(&box_env.agent_dir, &mcp_url, &mcp_token, "aiden_chat_read", json!({ "chatId": mcp_chat_id })).await;
     assert!(transcript.to_string().contains(FAKE_REPLY), "MCP transcript missing reply: {transcript}");
 
+    // Both turns recall memory; only the phone's has a person who can approve a write.
+    for (text, writes) in [("Say hello to the phone", true), ("Say hello over MCP", false)] {
+        let sent = fake_provider.requests.lock().unwrap();
+        let offers = |tool: &str| sent.iter().any(|r| r.contains(text) && r.contains(&format!("\"name\":\"{tool}\"")));
+        assert!(offers("recall_memory"), "{text}");
+        assert_eq!((offers("remember_fact"), offers("forget_fact")), (writes, writes), "{text}");
+    }
+
     // -------------------------------------------------------------------------
     // 3. Unattended LLM `schedule run` through the real binary
     // -------------------------------------------------------------------------
@@ -536,16 +533,14 @@ async fn real_binary_completes_phone_chat_mcp_chat_and_llm_schedule() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn real_binary_telegram_disable_persists_telegram_enabled_false_and_cli_hygiene() {
+async fn real_binary_telegram_rejected_and_cli_hygiene() {
     let box_env = Sandbox::new("aiden-e2e-cli-hygiene-");
 
-    // 4. `telegram disable` persists `"telegramEnabled": false` in `<agentDir>/telegram.json`.
-    let tg_path = box_env.agent_dir.join("telegram.json");
-    atomic_json(&tg_path, &json!({ "telegramEnabled": true })).unwrap();
-    let disabled = parse_cli_json(&box_env.run_cli(&["telegram", "disable"], None));
-    assert_eq!(disabled["enabled"], json!(false), "telegram disable output: {disabled}");
-    let persisted: Value = serde_json::from_str(&fs::read_to_string(&tg_path).unwrap()).unwrap();
-    assert_eq!(persisted["telegramEnabled"], json!(false), "telegram.json on disk: {persisted}");
+    // 4. `telegram` is retired and rejected as an unknown command.
+    let tg_rejected = box_env.run_cli(&["telegram", "status"], None);
+    assert!(!tg_rejected.status.success(), "telegram command must be rejected");
+    let tg_err = String::from_utf8_lossy(&tg_rejected.stderr);
+    assert!(tg_err.contains("unknown command \"telegram\""), "expected unknown command error, got: {tg_err}");
 
     // `provider list` must NOT create an empty `auth.json`.
     let providers = parse_cli_json(&box_env.run_cli(&["provider", "list"], None));
@@ -931,218 +926,7 @@ async fn real_binary_delete_chat_stops_running_turn_and_purges_journal_and_subag
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn real_binary_telegram_update_turn_sends_reply_via_fake_telegram_api() {
-    use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    const TG_REPLY: &str = "Hello from Telegram real binary!";
-    let fake_provider = FakeOpenAiServer::start(TG_REPLY).await;
-
-    // Local fake Telegram Bot API (`AIDEN_TELEGRAM_API_BASE`).
-    let tg_listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind fake Telegram API");
-    let tg_port = tg_listener.local_addr().unwrap().port();
-    let tg_cancel = CancellationToken::new();
-    let tg_cancel_bg = tg_cancel.clone();
-    let delivered_update = Arc::new(AtomicBool::new(false));
-    let delivered_update_bg = Arc::clone(&delivered_update);
-    let sent_messages: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
-    let sent_messages_bg = Arc::clone(&sent_messages);
-
-    tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                () = tg_cancel_bg.cancelled() => break,
-                accepted = tg_listener.accept() => {
-                    let Ok((mut stream, _)) = accepted else { break; };
-                    let delivered = Arc::clone(&delivered_update_bg);
-                    let sent = Arc::clone(&sent_messages_bg);
-                    let cancel_conn = tg_cancel_bg.clone();
-                    tokio::spawn(async move {
-                        let mut buf = Vec::new();
-                        let mut tmp = [0u8; 4096];
-                        let mut expected_total: Option<usize> = None;
-                        while let Ok(n) = stream.read(&mut tmp).await {
-                            if n == 0 {
-                                break;
-                            }
-                            buf.extend_from_slice(&tmp[..n]);
-                            if expected_total.is_none()
-                                && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
-                            {
-                                let head = String::from_utf8_lossy(&buf[..pos]);
-                                let content_len = head
-                                    .lines()
-                                    .find_map(|line| {
-                                        let (k, v) = line.split_once(':')?;
-                                        if k.eq_ignore_ascii_case("content-length") {
-                                            v.trim().parse::<usize>().ok()
-                                        } else {
-                                            None
-                                        }
-                                    })
-                                    .unwrap_or(0);
-                                expected_total = Some(pos + 4 + content_len);
-                            }
-                            if let Some(total) = expected_total
-                                && buf.len() >= total
-                            {
-                                break;
-                            }
-                        }
-                        if buf.is_empty() {
-                            return;
-                        }
-                        let raw = String::from_utf8_lossy(&buf);
-                        let (head, body_str) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
-                        let path = head.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("");
-                        let method = path.rsplit('/').next().unwrap_or("").split('?').next().unwrap_or("");
-                        let parsed_body: Value = serde_json::from_str(body_str).unwrap_or_else(|_| json!({}));
-
-                        let resp_json = match method {
-                            "getMe" => json!({
-                                "ok": true,
-                                "result": {
-                                    "id": 999_001,
-                                    "is_bot": true,
-                                    "first_name": "AidenTestBot",
-                                    "username": "aiden_e2e_bot"
-                                }
-                            }),
-                            "getUpdates" => {
-                                if !delivered.swap(true, Ordering::SeqCst) {
-                                    json!({
-                                        "ok": true,
-                                        "result": [{
-                                            "update_id": 1001,
-                                            "message": {
-                                                "message_id": 1,
-                                                "date": 1_700_000_000,
-                                                "chat": { "id": 4242, "type": "private" },
-                                                "from": { "id": 4242, "is_bot": false, "first_name": "Alice" },
-                                                "text": "Hello Aiden from Telegram"
-                                            }
-                                        }]
-                                    })
-                                } else {
-                                    tokio::select! {
-                                        () = cancel_conn.cancelled() => return,
-                                        () = sleep(Duration::from_millis(80)) => {}
-                                    }
-                                    json!({ "ok": true, "result": [] })
-                                }
-                            }
-                            "sendMessage" | "sendRichMessage" | "editMessageText" => {
-                                sent.lock().unwrap().push(parsed_body.clone());
-                                let text = parsed_body
-                                    .get("text")
-                                    .or_else(|| parsed_body.get("rich_message").and_then(|r| r.get("markdown")))
-                                    .cloned()
-                                    .unwrap_or(json!(""));
-                                json!({
-                                    "ok": true,
-                                    "result": {
-                                        "message_id": 2,
-                                        "date": 1_700_000_001,
-                                        "chat": { "id": 4242, "type": "private" },
-                                        "text": text
-                                    }
-                                })
-                            }
-                            _ => json!({ "ok": true, "result": true }),
-                        };
-                        let resp_body = resp_json.to_string();
-                        let http = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
-                            resp_body.len()
-                        );
-                        drop(stream.write_all(http.as_bytes()).await);
-                    });
-                }
-            }
-        }
-    });
-
-    let mut box_env = Sandbox::new("aiden-e2e-telegram-");
-    box_env.stop_server_on_drop();
-    box_env.env = box_env
-        .env
-        .clone()
-        .with("AIDEN_TELEGRAM_TOKEN", "123456:E2E-TEST-TOKEN")
-        .with("AIDEN_TELEGRAM_API_BASE", format!("http://127.0.0.1:{tg_port}"));
-
-    atomic_json(
-        &box_env.agent_dir.join("models.json"),
-        &json!({
-            "providers": {
-                "custom-e2e": {
-                    "api": "openai-completions",
-                    "baseUrl": format!("http://127.0.0.1:{}/v1", fake_provider.port),
-                    "apiKey": "test-e2e-key",
-                    "models": [{
-                        "id": "e2e-model",
-                        "name": "E2E Model",
-                        "api": "openai-completions",
-                        "contextWindow": 32000,
-                        "maxTokens": 4096
-                    }]
-                }
-            }
-        }),
-    )
-    .unwrap();
-
-    let project = box_env.root_path.join("project");
-    fs::create_dir_all(&project).unwrap();
-    let ws = parse_cli_json(&box_env.run_cli(&["workspace", "add", project.to_str().unwrap()], None));
-    let ws_id = ws["id"].as_str().unwrap().to_owned();
-    let ws_full = parse_cli_json(&box_env.run_cli(&["workspace", "access", &ws_id, "full"], None));
-    assert_eq!(ws_full["access"], json!("full"));
-
-    atomic_json(
-        &box_env.agent_dir.join("telegram.json"),
-        &json!({
-            "telegramEnabled": true,
-            "telegramAllowedUserId": 4242,
-            "telegramProviderId": "custom-e2e",
-            "telegramModel": "e2e-model",
-            "telegramWorkspaceId": ws_id
-        }),
-    )
-    .unwrap();
-
-    let mut server =
-        box_env.start_foreground(&["serve", "--no-remote", "--no-pair", "--no-bonjour"], None, "listening at").await;
-
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut got_reply = false;
-    while Instant::now() < deadline {
-        if sent_messages.lock().unwrap().iter().any(|m| {
-            m["chat_id"] == json!(4242)
-                && (m["text"].as_str().unwrap_or("").contains(TG_REPLY)
-                    || m["rich_message"]["markdown"].as_str().unwrap_or("").contains(TG_REPLY))
-        }) {
-            got_reply = true;
-            break;
-        }
-        sleep(Duration::from_millis(50)).await;
-    }
-    assert!(
-        got_reply,
-        "Telegram real-binary turn never sent provider reply via fake Telegram API; sent={:?}; stderr={}",
-        *sent_messages.lock().unwrap(),
-        server.stderr()
-    );
-
-    server.send_sigterm();
-    let _ = server.wait_exit().await;
-    tg_cancel.cancel();
-    drop(fake_provider);
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn real_binary_durable_bot_commands_preserve_history_refuse_unbound_model_and_pause() {
-    use std::sync::Mutex;
-
     // Recording fake OpenAI server that captures every incoming request body and replies with
     // distinct text per turn.
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind recording fake provider");
@@ -1393,8 +1177,6 @@ async fn read_http_request(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn real_binary_durable_bot_without_shell_grant_cannot_call_run_command() {
-    use std::sync::Mutex;
-
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind fake openai");
     let port = listener.local_addr().unwrap().port();
     let cancel = CancellationToken::new();
@@ -1561,8 +1343,6 @@ async fn real_binary_durable_bot_without_shell_grant_cannot_call_run_command() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn real_binary_durable_bot_spending_limit_stops_bot_after_cap() {
-    use std::sync::Mutex;
-
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind fake openai");
     let port = listener.local_addr().unwrap().port();
     let cancel = CancellationToken::new();
@@ -1688,8 +1468,6 @@ async fn real_binary_durable_bot_spending_limit_stops_bot_after_cap() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn real_binary_durable_bot_approval_gated_write_surfaces_in_bots_approvals() {
-    use std::sync::Mutex;
-
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind fake openai");
     let port = listener.local_addr().unwrap().port();
     let cancel = CancellationToken::new();
@@ -1890,8 +1668,6 @@ async fn real_binary_durable_bot_approval_gated_write_surfaces_in_bots_approvals
 
 #[tokio::test(flavor = "multi_thread")]
 async fn real_binary_durable_bot_on_anthropic_messages_completes_live_turn() {
-    use std::sync::Mutex;
-
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind fake anthropic");
     let port = listener.local_addr().unwrap().port();
     let cancel = CancellationToken::new();

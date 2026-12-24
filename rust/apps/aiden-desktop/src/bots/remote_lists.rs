@@ -219,6 +219,21 @@ impl RemoteBotFeed {
         drop(runtime.tool_ctx.state_changes.subscribe(Arc::new(follow(&feed))));
         drop(runtime.services.subscribe_settings_changes(follow(&feed)));
         drop(runtime.app_service.on_access_change(Arc::new(follow(&feed))));
+        // A Bot's memory and computer are no part of its row, so its signals stay as they are.
+        let touched = |feed: &Arc<Self>| {
+            let feed: Weak<Self> = Arc::downgrade(feed);
+            move || {
+                if let Some(feed) = feed.upgrade() {
+                    feed.wake();
+                }
+            }
+        };
+        let memory = touched(&feed);
+        runtime.memory.on_changed(Arc::new(move |_| memory()));
+        if runtime.bot_computers.supported() {
+            let computers = touched(&feed);
+            drop(runtime.bot_computers.host().on_change(Arc::new(move |_| computers())));
+        }
         let attention = follow(&feed);
         drop(runtime.services.subscribe_attention(move |_, payload| attention(&payload.bot_id)));
         feed
@@ -232,6 +247,10 @@ impl RemoteBotFeed {
     /// One Bot changed; with no Bot, any of them may have.
     pub fn changed(&self, bot_id: Option<&str>) {
         self.signals.invalidate(bot_id);
+        self.wake();
+    }
+
+    fn wake(&self) {
         let wake = self.wake.lock().unwrap_or_else(PoisonError::into_inner).clone();
         if let Some(wake) = wake {
             wake();

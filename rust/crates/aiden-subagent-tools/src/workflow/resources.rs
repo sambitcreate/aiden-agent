@@ -500,12 +500,7 @@ pub fn read_contained_project_workflow_file(
         return Err("Workflow resource path escapes .aiden/workflows/.".to_owned());
     }
 
-    #[cfg(target_os = "macos")]
-    const O_NOFOLLOW: i32 = 0x0100;
-    #[cfg(target_os = "linux")]
-    const O_NOFOLLOW: i32 = 0x20000;
-
-    let mut file = OpenOptions::new().read(true).custom_flags(O_NOFOLLOW).open(&target).map_err(|e| {
+    let mut file = OpenOptions::new().read(true).custom_flags(aiden_fs::O_NOFOLLOW).open(&target).map_err(|e| {
         if e.raw_os_error() == Some(62) || e.raw_os_error() == Some(40) {
             format!("Project workflow \"{filename}\" cannot be a symlink (ELOOP).")
         } else {

@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 
 use aiden_json::Value;
 
+use crate::app_tool_classes::{AIDEN_GIT_TOOL_NAME, AppToolApproval, app_tool_approval};
 use crate::approval_mode::{ApprovalMode, MacGrantClass};
 use crate::approval_rules::approval_rule_host_of;
 use crate::gate::{
@@ -286,6 +287,10 @@ pub fn workspace_mac_class(tool_name: &str, args: &Value) -> Option<MacGrantClas
     if background_job_requires_approval(tool_name, args) {
         return Some(MacGrantClass::Shell);
     }
+    // Git's changes can run the repository's hooks or a signing helper, so a files grant is not enough.
+    if tool_name == AIDEN_GIT_TOOL_NAME && app_tool_approval(tool_name, args).is_some() {
+        return Some(MacGrantClass::Shell);
+    }
     if tool_name == DEVICE_SCREENSHOT_TOOL && device_tool_requires_approval(tool_name, args) {
         return Some(MacGrantClass::Files);
     }
@@ -310,6 +315,7 @@ pub fn workspace_gate_action(input: &WorkspaceToolApprovalInput) -> GateAction {
             ..GateAction::default()
         };
     }
+    let app_tool = app_tool_approval(tool_name, args);
     let mac_class = workspace_mac_class(tool_name, args);
     let mac_granted = mac_class.is_some_and(|class| match &input.approval {
         Some(approval) => approval.mac_grants.contains(&class),
@@ -323,10 +329,12 @@ pub fn workspace_gate_action(input: &WorkspaceToolApprovalInput) -> GateAction {
         || BROWSER_MUTATION_TOOL_NAMES.contains(&tool_name)
         || device_tool_requires_approval(tool_name, args)
         || background_job_requires_approval(tool_name, args)
+        || app_tool.is_some()
         || child_chats_requires_approval(tool_name, args);
     let explicit_only = tool_name == WORKSPACE_FORM_FILL_TOOL
         || (tool_name == SCHEDULE_TOOL_NAME && schedule_tool_requires_approval(args))
         || tool_name == EDIT_AUTOMATION_TOOL_NAME
+        || app_tool == Some(AppToolApproval::Explicit)
         || DISCLOSURE_TOOL_NAMES.contains(&tool_name)
         || input.bot_mutating
         || input.artifact_required

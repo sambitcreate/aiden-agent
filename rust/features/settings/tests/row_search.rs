@@ -6,7 +6,7 @@
 use aiden_feature_settings::fake::FakeSettingsHost;
 use aiden_feature_settings::reveal::{self, RevealPhase};
 use aiden_feature_settings::search::{HITS_KEY, NARROW_KEY, hit_key, search_index};
-use aiden_feature_settings::shell::{CONTENT_KEY, EMPTY_KEY, PAGE_KEY, SEARCH_KEY, nav_key, shell};
+use aiden_feature_settings::shell::{CONTENT_KEY, EMPTY_KEY, PAGE_KEY, SEARCH_KEY, nav_key, search_option_key, shell};
 use aiden_feature_settings::{SettingsHost, limits};
 use aiden_rune_test::Harness;
 use aiden_settings_core::{SETTINGS_SEARCH_LIMIT, SettingsCapabilities, SettingsPageId, SettingsSection};
@@ -117,9 +117,9 @@ fn a_result_opens_the_page_and_lights_the_row_until_it_fades() {
     h.focus(&input());
     h.press("Escape");
     h.settle();
-    assert!(h.click(&nav_key(SettingsPageId::Limits)));
+    assert!(h.click(&nav_key(SettingsPageId::Models)));
     h.settle();
-    assert_eq!(h.state().settings_ui().section, SettingsSection::Limits);
+    assert_eq!(h.state().settings_ui().section, SettingsSection::Providers);
     assert!(h.state().settings_ui().reveal.is_idle());
 }
 
@@ -221,9 +221,9 @@ fn arrows_walk_the_results_and_escape_returns_to_the_field() {
 fn enter_opens_the_page_when_only_a_page_matches() {
     let mut h = mounted(view);
     // Words of the page's own description, in no row.
-    search(&mut h, "customize keyboard controls");
+    search(&mut h, "command map");
     assert!(h.by_key(HITS_KEY).is_none());
-    assert!(h.by_key(&nav_key(SettingsPageId::Shortcut)).is_some());
+    assert!(h.by_key(&search_option_key(SettingsPageId::Preferences, SettingsSection::Shortcut)).is_some());
     h.press("Enter");
     h.settle();
     assert_eq!(h.state().settings_ui().section, SettingsSection::Shortcut);
@@ -294,11 +294,12 @@ fn results_are_named_for_assistive_technology_and_the_light_is_not() {
     let named = |node: &serde_json::Value| node.to_string();
     let row = named(find(&hit).expect("the result is in the tree"));
     assert!(row.contains("Show context usage in composer"), "{row}");
-    assert!(row.to_lowercase().contains("button"), "{row}");
+    // UI-09 / M5: search results live inside the unified ARIA listbox as options.
+    assert!(row.to_lowercase().contains("option"), "{row}");
     assert!(
-        nodes
-            .iter()
-            .any(|n| { n["children"].to_string().contains(&hit) && n.to_string().contains("Appearance / Chat") })
+        nodes.iter().any(|n| {
+            n["children"].to_string().contains(&hit) && n.to_string().contains("Preferences / Appearance")
+        })
     );
     assert!(find(&reveal::wash_key(h.state())).is_none(), "the light is decoration");
 }

@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use aiden_json::{JsString, Object, Value};
+use aiden_shared::redaction::{RedactOptions, redact_text};
 use fancy_regex::Regex as FancyRegex;
 use icu_normalizer::ComposingNormalizerBorrowed;
 use sha2::{Digest, Sha256};
@@ -86,6 +87,7 @@ pub const AREAS: [&str; 30] = [
     "shortcuts",
     "skills",
     "subagents",
+    // Recorded by earlier versions; an export still reads those records.
     "telegram",
     "terminal",
     "updater",
@@ -235,7 +237,7 @@ impl Area {
 }
 
 /// `DIAGNOSTIC_BASE_EVENT_NAMES`.
-pub const BASE_EVENT_NAMES: [&str; 50] = [
+pub const BASE_EVENT_NAMES: [&str; 51] = [
     "unknown",
     "session-started",
     "legacy-log",
@@ -265,6 +267,7 @@ pub const BASE_EVENT_NAMES: [&str; 50] = [
     "remote-request-slow",
     "tailscale-status-read-unavailable",
     "peer-host-repinned",
+    "peer-host-connection-failed",
     "process-monitor-installed",
     "uncaught-exception",
     "unhandled-rejection",
@@ -384,7 +387,7 @@ const BOOLEAN_FIELDS: [&str; 6] =
 
 const EXCLUDED_EXPORT_FIELDS: [&str; 2] = ["legacyScope", "message"];
 
-const DIAGNOSTIC_ERROR_TYPES: [&str; 67] = [
+const DIAGNOSTIC_ERROR_TYPES: [&str; 68] = [
     "AbortError",
     "AggregateError",
     "BotAccessChangedError",
@@ -443,6 +446,7 @@ const DIAGNOSTIC_ERROR_TYPES: [&str; 67] = [
     "OAuthInsecureEndpointError",
     "OAuthIssuerMismatchError",
     "OAuthRegistrationError",
+    "PeerTransportError",
     "RangeError",
     "ReferenceError",
     "SecurityError",
@@ -619,16 +623,6 @@ fn safe_event_name(value: &str) -> String {
     if is_safe_name(candidate) && valid_event_name(candidate) { candidate.to_owned() } else { "unknown".to_owned() }
 }
 
-/// `BARE_CREDENTIAL_TOKEN` (`renderer/shared/credential-tokens.ts`): self-identifying credentials.
-const BARE_CREDENTIAL_TOKEN: &str = r"(?<![A-Za-z0-9])(?:(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|SG\.[0-9A-Za-z_-]{12,}\.[0-9A-Za-z_-]{12,}|eyJ[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{10,}\.[0-9A-Za-z_-]{10,}|gh[pousr]_[0-9A-Za-z]{16,}|github_pat_[0-9A-Za-z_]{16,}|glpat-[0-9A-Za-z_-]{10,}|hf_[0-9A-Za-z]{10,}|npm_[0-9A-Za-z]{10,}|pypi-[0-9A-Za-z_-]{10,}|sk-[0-9A-Za-z_-]{8,}|(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{12,}|xox[baprs]-[0-9A-Za-z-]{8,}|ya29\.[0-9A-Za-z_-]{10,}|(?:r8_|gsk_|pplx-|csk-|nvapi-)[0-9A-Za-z_-]{16,}|tskey-(?:auth|api)-[0-9A-Za-z_-]{16,}|[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}:[0-9A-Za-z_-]{16,})(?![A-Za-z0-9])";
-
-/// `CREDENTIAL_ASSIGNMENT`: `password=…`, `api_key: …`, quoted values included.
-const CREDENTIAL_ASSIGNMENT: &str = r#"(?i)((?<![A-Za-z0-9_-])(?:access[._ -]?token|api[._ -]?key|authorization|aws[._ -]?(?:access[._ -]?key[._ -]?id|secret[._ -]?access[._ -]?key|session[._ -]?token)|client[._ -]?secret|connection[._ -]?string|cookie|credential(?:s)?|database[._ -]?url|db[._ -]?url|encryption[._ -]?key|github[._ -]?token|id[._ -]?token|passwd|password|private[._ -]?token|pwd|refresh[._ -]?token|secret(?:[._ -]?(?:key|token))?|session[._ -]?id|set[._ -]?cookie|signing[._ -]?key|token)\s*(?:["']?\s*:\s*|=\s*))(?:(?:Basic|Bearer)\s+[^\s,;]+|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;]+)"#;
-
-/// `AUTHORIZATION_VALUE`: `Basic …` / `Bearer …`.
-const AUTHORIZATION_VALUE: &str = r"(?i)(?<![A-Za-z0-9])(?:Basic|Bearer)\s+[A-Za-z0-9._~+/=-]+";
-/// `CREDENTIAL_URL`: URL userinfo.
-const CREDENTIAL_URL: &str = r"(?i)([a-z][a-z0-9+.-]*://)[^/@\s]+@";
 /// `URL_VALUE`. JS `\b` under the `u` flag is the ASCII word boundary (NFKC has already folded
 /// the case-folding exceptions), so it is spelled as ASCII lookarounds here: fancy-regex's `\b` is
 /// Unicode-aware and would keep an identifier glued to a non-ASCII letter (`日本<32 hex>`) unredacted.
@@ -657,13 +651,8 @@ struct SanitizerPattern {
 /// Every pattern compiled, in order; `None` when any failed, so the sanitizer withholds the whole
 /// text instead of running with a pattern missing (fail closed: nothing private leaves it).
 static SANITIZERS: LazyLock<Option<Vec<SanitizerPattern>>> = LazyLock::new(|| {
-    // Order matters: the same order as `sanitizeDiagnosticText`.
-    let patterns: [(&str, &'static str); 10] = [
-        (CONTROL_CHARACTERS, " "),
-        (CREDENTIAL_ASSIGNMENT, "$1[REDACTED]"),
-        (AUTHORIZATION_VALUE, "[REDACTED AUTHORIZATION]"),
-        (BARE_CREDENTIAL_TOKEN, "[REDACTED TOKEN]"),
-        (CREDENTIAL_URL, "$1[REDACTED]@"),
+    // Order matters: the same order as `sanitizeDiagnosticText`, after its credential pass.
+    let patterns: [(&str, &'static str); 5] = [
         (URL_VALUE, "[REDACTED URL]"),
         (WINDOWS_PATH, "[REDACTED PATH]"),
         (UNC_PATH, "[REDACTED PATH]"),
@@ -680,6 +669,7 @@ static SANITIZERS: LazyLock<Option<Vec<SanitizerPattern>>> = LazyLock::new(|| {
         .collect()
 });
 
+static CONTROL: LazyLock<Option<FancyRegex>> = LazyLock::new(|| FancyRegex::new(CONTROL_CHARACTERS).ok());
 static WHITESPACE: LazyLock<Option<FancyRegex>> = LazyLock::new(|| FancyRegex::new(r"\s+").ok());
 
 /// The scrubbing half of [`sanitize_diagnostic_text`]: `None` when a pattern is missing or a
@@ -687,7 +677,17 @@ static WHITESPACE: LazyLock<Option<FancyRegex>> = LazyLock::new(|| FancyRegex::n
 /// never a partly scrubbed text.
 fn scrub(value: &str) -> Option<String> {
     let nfkc = ComposingNormalizerBorrowed::new_nfkc().normalize(value);
-    let mut text = nfkc.into_owned();
+    let text = CONTROL.as_ref()?.try_replacen(&nfkc, 0, " ").ok()?;
+    let mut text = redact_text(
+        &text,
+        &RedactOptions {
+            placeholder: "[REDACTED TOKEN]",
+            assignment_placeholder: Some("[REDACTED]"),
+            authorization_placeholder: Some("[REDACTED AUTHORIZATION]"),
+            url_placeholder: Some("[REDACTED]"),
+            ..RedactOptions::default()
+        },
+    );
     for sanitizer in SANITIZERS.as_ref()? {
         text = sanitizer.pattern.try_replacen(&text, 0, sanitizer.replacement).ok()?.into_owned();
     }
@@ -705,16 +705,6 @@ pub fn sanitize_diagnostic_text(value: &str, max_length: usize) -> String {
         JsString::from_utf16(&text.to_utf16()[..max_length]).as_str().to_owned()
     } else {
         text.as_str().to_owned()
-    }
-}
-
-/// `String.prototype.slice(0, max)` in UTF-16 units, without the full sanitizer.
-fn clip_text(value: &str, max_length: usize) -> String {
-    let text = JsString::from(value);
-    if text.utf16_len() > max_length {
-        JsString::from_utf16(&text.to_utf16()[..max_length]).as_str().to_owned()
-    } else {
-        value.to_owned()
     }
 }
 
@@ -755,9 +745,27 @@ fn enumerated(key: &str) -> Option<&'static [&'static str]> {
             "mcp-stdio-approval",
             "mcp-bot-inventory",
             "mcp-sign-in",
+            "peer-connect",
+            "peer-feed",
+            "peer-probe",
+            "peer-request",
+            "peer-stream",
             "provider-request",
             "provider-compaction",
         ]),
+        "peerFailure" => Some(&[
+            "auth",
+            "dns",
+            "identity_changed",
+            "invalid_response",
+            "network",
+            "protocol",
+            "refused",
+            "timeout",
+            "tls",
+            "unreachable",
+        ]),
+        "peerRoute" => Some(&["lan", "tailscale", "mixed", "unknown"]),
         "mcpFailure" => Some(&MCP_FAILURE_CODES),
         "oauthError" => Some(&MCP_OAUTH_ERROR_CODES),
         "serverHostKind" => Some(&MCP_SERVER_HOST_KINDS),
@@ -1273,67 +1281,7 @@ pub fn legacy_fields(scope: &str, message: Option<String>, projection: Option<&E
 /// text redacts credentials and paths before it can reach a development journal.
 pub fn legacy_text(values: impl IntoIterator<Item = String>) -> String {
     let joined = values.into_iter().collect::<Vec<_>>().join(" ");
-    clip_text(&redact_free_text(&joined), 1_024)
-}
-
-fn credential_key(token: &str) -> bool {
-    let key = token
-        .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
-        .to_ascii_lowercase()
-        .replace('-', "_");
-    matches!(
-        key.as_str(),
-        "password"
-            | "passwd"
-            | "pwd"
-            | "token"
-            | "access_token"
-            | "refresh_token"
-            | "id_token"
-            | "api_key"
-            | "apikey"
-            | "authorization"
-            | "cookie"
-            | "set_cookie"
-            | "secret"
-            | "client_secret"
-            | "credential"
-            | "credentials"
-            | "session_id"
-            | "private_token"
-            | "signing_key"
-    )
-}
-
-fn redact_free_text(text: &str) -> String {
-    let mut out = Vec::new();
-    let mut redact_next = false;
-    for token in text.split_whitespace() {
-        if redact_next {
-            out.push("[REDACTED]".to_owned());
-            redact_next = false;
-            continue;
-        }
-        let lower = token.to_ascii_lowercase();
-        if lower == "bearer" || lower == "basic" {
-            out.push(token.to_owned());
-            redact_next = true;
-            continue;
-        }
-        let assignment = token.split_once('=').or_else(|| token.split_once(':'));
-        if let Some((key, _value)) = assignment
-            && credential_key(key)
-        {
-            out.push(format!("{key}=[REDACTED]"));
-            continue;
-        }
-        if token.contains("://") || token.starts_with('/') || token.contains(":\\") {
-            out.push("[REDACTED PATH]".to_owned());
-            continue;
-        }
-        out.push(token.to_owned());
-    }
-    out.join(" ")
+    sanitize_diagnostic_text(&joined, 1_024)
 }
 
 /// `valid diagnostic event name`, for the export projection.
@@ -1461,8 +1409,8 @@ mod tests {
 
     #[test]
     fn every_sanitizer_pattern_compiles() {
-        assert_eq!(SANITIZERS.as_ref().map(Vec::len), Some(12));
-        assert!(WHITESPACE.is_some());
+        assert_eq!(SANITIZERS.as_ref().map(Vec::len), Some(7));
+        assert!(CONTROL.is_some() && WHITESPACE.is_some());
     }
 
     #[test]

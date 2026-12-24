@@ -31,7 +31,7 @@ use aiden_settings_core::{AppSettings, SettingsCapabilities, SettingsSection};
 use aiden_updater::AppUpdateCheckOutcome;
 use rune::{Cx, El, TextEdit, col};
 
-use crate::{has_text, states, texts};
+use crate::{has_text, is_checked, is_disabled, states, texts};
 
 fn make_preset_server(preset: &ConnectorCatalogEntry) -> McpServer {
     server_from_preset(preset, None, &McpPresetHost { platform: "darwin".to_owned(), homedir: "/Users/me".to_owned() })
@@ -78,7 +78,7 @@ fn remote_server() -> McpServer {
     }
 }
 
-fn catalog_preset_states() -> Vec<McpPresetStateRecord> {
+pub(super) fn catalog_preset_states() -> Vec<McpPresetStateRecord> {
     connector_catalog()
         .into_iter()
         .map(|preset| McpPresetStateRecord {
@@ -95,22 +95,22 @@ fn catalog_preset_states() -> Vec<McpPresetStateRecord> {
         .collect()
 }
 
-fn preset_record(id: &str) -> McpPresetStateRecord {
+pub(super) fn preset_record(id: &str) -> McpPresetStateRecord {
     catalog_preset_states().into_iter().find(|p| p.preset.id == id).unwrap()
 }
 
 /// Rewrites what `mcp_save` returns, as the TS mock's `saveMcpServer` override does.
 type SaveTransform = Box<dyn Fn(&McpServer) -> Result<McpServer, String>>;
 
-struct McpTestHost {
+pub(super) struct McpTestHost {
     inner: FakeSettingsHost,
     on_mac: bool,
-    servers: Result<Vec<McpServer>, String>,
-    presets: Result<Vec<McpPresetStateRecord>, String>,
-    live_status: Vec<McpLiveStatus>,
+    pub(super) servers: Result<Vec<McpServer>, String>,
+    pub(super) presets: Result<Vec<McpPresetStateRecord>, String>,
+    pub(super) live_status: Vec<McpLiveStatus>,
     launch_approvals: Vec<McpPendingLaunchApproval>,
     dependents: McpServerDependents,
-    tool_list: Option<Vec<McpToolSummary>>,
+    pub(super) tool_list: Option<Vec<McpToolSummary>>,
     oauth_status: McpOAuthStatusView,
     mac_app_status: McpMacAppStatusView,
     shareable_providers: Vec<McpShareableProviderView>,
@@ -125,7 +125,7 @@ struct McpTestHost {
     watch_pending: bool,
     watch_result: Result<McpWatchInspectResult, String>,
     // Call logs:
-    saved_calls: Vec<(McpServer, McpSaveOptions)>,
+    pub(super) saved_calls: Vec<(McpServer, McpSaveOptions)>,
     remove_calls: Vec<String>,
     reconnect_calls: usize,
     test_draft_calls: Vec<(McpServer, Option<String>)>,
@@ -134,6 +134,7 @@ struct McpTestHost {
     sign_out_calls: Vec<String>,
     approve_launch_calls: Vec<(String, String)>,
     open_mac_app_calls: Vec<String>,
+    pub(super) preset_key_calls: Vec<(String, String)>,
     tool_list_calls: std::cell::RefCell<Vec<String>>,
     live_status_calls: std::cell::RefCell<usize>,
     watch_calls: Vec<bool>,
@@ -166,15 +167,13 @@ impl Default for McpTestHost {
                 connected: true,
                 tool_count: 1,
                 tools: vec!["a".to_owned()],
-                server_capabilities: None,
-                error: None,
+                ..McpStatusView::default()
             }),
             status_result: Ok(McpStatusView {
                 connected: true,
                 tool_count: 3,
                 tools: vec!["a".to_owned(), "b".to_owned(), "c".to_owned()],
-                server_capabilities: None,
-                error: None,
+                ..McpStatusView::default()
             }),
             watch_pending: false,
             watch_result: Ok(McpWatchInspectResult { message: "ok".to_owned() }),
@@ -187,6 +186,7 @@ impl Default for McpTestHost {
             sign_out_calls: Vec::new(),
             approve_launch_calls: Vec::new(),
             open_mac_app_calls: Vec::new(),
+            preset_key_calls: Vec::new(),
             tool_list_calls: std::cell::RefCell::new(Vec::new()),
             live_status_calls: std::cell::RefCell::new(0),
             watch_calls: Vec::new(),
@@ -335,6 +335,10 @@ impl SettingsHost for McpTestHost {
         self.mac_app_status.open = true;
         Ok(true)
     }
+    fn mcp_set_preset_key(&mut self, server_id: &str, key: &str) -> Result<bool, String> {
+        self.preset_key_calls.push((server_id.to_owned(), key.to_owned()));
+        Ok(!key.trim().is_empty())
+    }
     fn mcp_shareable_providers(&self) -> Vec<McpShareableProviderView> {
         self.shareable_providers.clone()
     }
@@ -428,39 +432,39 @@ impl SettingsHost for McpTestHost {
     }
 }
 
-fn mount_mcp(host: McpTestHost) -> Harness<McpTestHost> {
+pub(super) fn mount_mcp(host: McpTestHost) -> Harness<McpTestHost> {
     fn render_page(s: &McpTestHost, _cx: &mut Cx<McpTestHost>) -> El {
         let look = s.settings_look();
-        col().w_full().fill(look.p.window_base).padding(24.0).child(view::page(s, &look))
+        col()
+            .w_full()
+            .fill(look.p.window_base)
+            .padding(24.0)
+            .child(view::page(s, &look))
+            .children(view::overlays(s, &look))
     }
     Harness::mount(host, render_page, (1000.0, 3200.0), false)
 }
-
-fn button_named(h: &Harness<McpTestHost>, name: &str) -> Option<String> {
+pub(super) fn button_named(h: &Harness<McpTestHost>, name: &str) -> Option<String> {
     h.all_by_role("button").into_iter().find(|n| n.name() == Some(name)).map(|n| n.key().to_owned())
 }
-
-fn switch_named(h: &Harness<McpTestHost>, name: &str) -> Option<String> {
+pub(super) fn switch_named(h: &Harness<McpTestHost>, name: &str) -> Option<String> {
     h.all_by_role("switch").into_iter().find(|n| n.name() == Some(name)).map(|n| n.key().to_owned())
 }
-
 fn role_named(h: &Harness<McpTestHost>, role: &str, name: &str) -> Option<String> {
     h.all_by_role(role).into_iter().find(|n| n.name() == Some(name)).map(|n| n.key().to_owned())
 }
-
-/// Types `text` into the field keyed `key`, replacing what it holds.
-fn replace_text(h: &mut Harness<McpTestHost>, key: &str, text: &str) {
+pub(super) fn open_connector(h: &mut Harness<McpTestHost>, server_id: &str) {
+    let key = view::connector_tile_key(server_id);
+    assert!(h.click(&key), "expected tile {key}");
+}
+pub(super) fn open_advanced(h: &mut Harness<McpTestHost>, server_id: &str) {
+    open_connector(h, server_id);
+    h.click(aiden_feature_settings::mcp::detail::MCP_DETAIL_ADVANCED_KEY);
+}
+pub(super) fn replace_text(h: &mut Harness<McpTestHost>, key: &str, text: &str) {
     h.focus(key);
     h.press("cmd+a");
     h.paste(text);
-}
-
-fn is_disabled(h: &Harness<McpTestHost>, key: &str) -> bool {
-    states(h, key).iter().any(|s| s == "disabled")
-}
-
-fn is_checked(h: &Harness<McpTestHost>, key: &str) -> bool {
-    states(h, key).iter().any(|s| s == "checked")
 }
 
 /// ts: searching the directory narrows the cards
@@ -468,6 +472,8 @@ fn is_checked(h: &Harness<McpTestHost>, key: &str) -> bool {
 fn searching_the_directory_narrows_the_cards() {
     let mut h = mount_mcp(McpTestHost::default());
     assert!(button_named(&h, "Set Up Linear").is_some());
+    assert!(button_named(&h, "Set Up Notion").is_none(), "later connectors wait behind Show all");
+    h.click(view::MCP_DIRECTORY_SHOW_ALL_KEY);
     assert!(button_named(&h, "Set Up Notion").is_some());
     h.update(|s, _| {
         s.settings_ui_mut().mcp.search = TextEdit::new("linear");
@@ -526,6 +532,8 @@ fn a_connector_card_turns_green_only_once_its_live_connection_succeeds() {
         ..McpLiveStatus::default()
     }];
     let mut h = mount_mcp(host);
+    assert!(h.by_key(&view::connector_tile_key(&notion.id)).is_some());
+    assert!(h.by_key(&view::connector_card_key("notion")).is_none(), "owned connector leaves the directory");
     assert!(has_text(&h, "Couldn’t connect"));
     assert!(!has_text(&h, "Connected"));
 
@@ -557,7 +565,8 @@ fn reset_connections_lives_in_the_pages_overflow_menu() {
 /// ts: configured rows name the server they act on
 #[test]
 fn configured_rows_name_the_server_they_act_on() {
-    let h = mount_mcp(McpTestHost::default());
+    let mut h = mount_mcp(McpTestHost::default());
+    open_advanced(&mut h, "mcp-files");
     assert!(button_named(&h, "Edit Files").is_some());
     assert!(button_named(&h, "Remove Files").is_some());
     assert!(switch_named(&h, "Enable Files").is_some());
@@ -569,6 +578,7 @@ fn a_failed_toggle_reports_the_error_and_blocks_a_second_toggle_while_pending() 
     let mut host = McpTestHost::default();
     host.save_pending = true;
     let mut h = mount_mcp(host);
+    open_connector(&mut h, "mcp-files");
     let sw = switch_named(&h, "Enable Files").unwrap();
     h.click(&sw);
     assert!(is_disabled(&h, &sw));
@@ -592,6 +602,7 @@ fn a_failed_save_keeps_the_editor_open_with_the_error() {
     let mut host = McpTestHost::default();
     host.save_error = Some("disk full".to_owned());
     let mut h = mount_mcp(host);
+    open_advanced(&mut h, "mcp-files");
     let edit = button_named(&h, "Edit Files").unwrap();
     h.click(&edit);
     let save = button_named(&h, "Save").unwrap();
@@ -606,6 +617,7 @@ fn a_failed_removal_keeps_the_confirmation_open_and_lets_the_user_retry() {
     let mut host = McpTestHost::default();
     host.remove_errors = vec![Some("server busy".to_owned()), None];
     let mut h = mount_mcp(host);
+    open_advanced(&mut h, "mcp-files");
     let rm = button_named(&h, "Remove Files").unwrap();
     h.click(&rm);
     let confirm = button_named(&h, "Remove").unwrap();
@@ -655,6 +667,7 @@ fn a_tampered_saved_preset_opens_needs_repair_and_authorize_saves_the_official_a
     host.presets = Ok(presets);
     let mut h = mount_mcp(host);
     assert!(has_text(&h, "Needs repair"));
+    open_advanced(&mut h, "preset-linear");
     let manage = button_named(&h, "Manage Linear").unwrap();
     h.click(&manage);
     assert!(has_text(&h, "official secure server"));
@@ -686,6 +699,7 @@ fn preset_setup_refreshes_server_and_preset_lists_for_callers_outside_settings()
     host.presets = Ok(vec![composio_state.clone()]);
     let mut h = mount_mcp(host);
     let before_presets = *h.state().presets_load_calls.borrow();
+    open_advanced(&mut h, &composio_state.server_id);
     let manage = button_named(&h, "Manage Composio").unwrap();
     h.click(&manage);
     let save = button_named(&h, "Save").unwrap();
@@ -698,6 +712,7 @@ fn preset_setup_refreshes_server_and_preset_lists_for_callers_outside_settings()
 #[test]
 fn arguments_are_edited_one_per_line_and_keep_embedded_spaces() {
     let mut h = mount_mcp(McpTestHost::default());
+    open_advanced(&mut h, "mcp-files");
     let edit = button_named(&h, "Edit Files").unwrap();
     h.click(&edit);
     let current = h.state().settings_ui().mcp.editing.as_ref().unwrap().args.text.clone();
@@ -855,9 +870,9 @@ fn configured_rows_show_live_status_pushed_from_main_with_tool_and_resource_badg
         ..McpLiveStatus::default()
     }];
     let mut h = mount_mcp(host);
+    open_connector(&mut h, "mcp-files");
     assert!(has_text(&h, "Connected"));
-    assert!(has_text(&h, "Tools 5"));
-    assert!(has_text(&h, "Resources"));
+    assert!(has_text(&h, "5 tools · Resources"));
 
     h.update(|s, _| {
         s.settings_ui_mut().mcp.apply_live_status(McpLiveStatus {
@@ -890,6 +905,7 @@ fn removing_a_server_names_the_schedules_and_bots_that_rely_on_it() {
         bots: vec![McpDependent { id: "b1".to_owned(), name: "Planner".to_owned() }],
     };
     let mut h = mount_mcp(host);
+    open_advanced(&mut h, "mcp-files");
     let rm = button_named(&h, "Remove Files").unwrap();
     h.click(&rm);
     let all = texts(&h).join(" ");
@@ -905,6 +921,7 @@ fn disabling_a_server_with_dependents_asks_first_and_only_then_saves_it_disabled
         bots: Vec::new(),
     };
     let mut h = mount_mcp(host);
+    open_connector(&mut h, "mcp-files");
     let sw = switch_named(&h, "Enable Files").unwrap();
     h.click(&sw);
     assert!(has_text(&h, "Scheduled task “Morning digest” uses this connector"));
@@ -920,6 +937,7 @@ fn disabling_a_server_with_dependents_asks_first_and_only_then_saves_it_disabled
 #[test]
 fn testing_an_edited_server_connects_to_the_draft_without_saving_it() {
     let mut h = mount_mcp(McpTestHost::default());
+    open_advanced(&mut h, "mcp-files");
     let edit = button_named(&h, "Edit Files").unwrap();
     h.click(&edit);
     h.update(|s, _| {
@@ -944,6 +962,7 @@ fn editing_an_existing_servers_connection_warns_that_dependents_need_approval_ag
         bots: vec![McpDependent { id: "b1".to_owned(), name: "Planner".to_owned() }],
     };
     let mut h = mount_mcp(host);
+    open_advanced(&mut h, "mcp-files");
     let edit = button_named(&h, "Edit Files").unwrap();
     h.click(&edit);
     h.update(|s, _| {
@@ -963,6 +982,7 @@ fn signing_in_to_an_existing_server_never_saves_its_other_unsaved_edits() {
     let mut host = McpTestHost::default();
     host.servers = Ok(vec![remote_server()]);
     let mut h = mount_mcp(host);
+    open_advanced(&mut h, "mcp-remote");
     let edit = button_named(&h, "Edit Remote").unwrap();
     h.click(&edit);
     h.update(|s, _| {
@@ -989,6 +1009,7 @@ fn signing_in_after_adding_a_header_saves_the_header_first_so_sign_in_uses_the_s
         Ok(s)
     }));
     let mut h = mount_mcp(host);
+    open_advanced(&mut h, "mcp-remote");
     let edit = button_named(&h, "Edit Remote").unwrap();
     h.click(&edit);
     let add = button_named(&h, "Add header").unwrap();
@@ -1015,6 +1036,7 @@ fn signing_in_after_changing_the_address_of_a_server_with_a_stored_header_saves_
     let mut host = McpTestHost::default();
     host.servers = Ok(vec![srv]);
     let mut h = mount_mcp(host);
+    open_advanced(&mut h, "mcp-remote");
     let edit = button_named(&h, "Edit Remote").unwrap();
     h.click(&edit);
     h.update(|s, _| {
@@ -1062,6 +1084,7 @@ fn a_preset_whose_sign_in_stopped_working_offers_sign_in_again_and_sign_out() {
     host.servers = Ok(vec![srv]);
     host.presets = Ok(vec![linear.clone()]);
     let mut h = mount_mcp(host);
+    open_advanced(&mut h, &linear.server_id);
     let manage = button_named(&h, "Manage Linear").unwrap();
     h.click(&manage);
     assert!(button_named(&h, "Sign in again").is_some());
@@ -1099,13 +1122,15 @@ fn a_connector_on_this_device_sets_up_with_test_and_connect_without_a_key_or_sig
 /// ts: the iMCP card appears only where Aiden runs on a Mac
 #[test]
 fn the_imcp_card_appears_only_where_aiden_runs_on_a_mac() {
-    let h = mount_mcp(McpTestHost::default());
+    let mut h = mount_mcp(McpTestHost::default());
+    h.click(view::MCP_DIRECTORY_SHOW_ALL_KEY);
     assert!(button_named(&h, "Set Up Linear").is_some());
     assert!(button_named(&h, "Set Up iMCP").is_none());
 
     let mut mac_host = McpTestHost::default();
     mac_host.on_mac = true;
     let mut h_mac = mount_mcp(mac_host);
+    h_mac.click(view::MCP_DIRECTORY_SHOW_ALL_KEY);
     assert!(button_named(&h_mac, "Set Up iMCP").is_some());
     h_mac.update(|s, _| {
         s.settings_ui_mut().mcp.search = TextEdit::new("imessage");
@@ -1122,6 +1147,7 @@ fn imcp_setup_leads_from_download_to_open_then_saves_a_connection_that_runs_only
     host.on_mac = true;
     host.mac_app_status = McpMacAppStatusView { supported: true, installed: false, open: false, command: None };
     let mut h = mount_mcp(host);
+    h.click(view::MCP_DIRECTORY_SHOW_ALL_KEY);
     let setup = button_named(&h, "Set Up iMCP").unwrap();
     h.click(&setup);
     let connect = button_named(&h, "Connect").unwrap();
@@ -1183,6 +1209,7 @@ fn a_failed_imcp_connection_test_adds_the_checks_that_usually_fix_it() {
         error: Some("The MCP connection timed out after 10s.".to_owned()),
     });
     let mut h = mount_mcp(host);
+    h.click(view::MCP_DIRECTORY_SHOW_ALL_KEY);
     let setup = button_named(&h, "Set Up iMCP").unwrap();
     h.click(&setup);
     assert!(!has_text(&h, "Still not connecting"));
@@ -1228,6 +1255,7 @@ fn managing_a_saved_imcp_connection_keeps_the_model_access_chosen_for_it() {
     host.mac_app_status =
         McpMacAppStatusView { supported: true, installed: true, open: true, command: Some(IMCP_SERVER.to_owned()) };
     let mut h = mount_mcp(host);
+    open_advanced(&mut h, "preset-imcp");
     let manage = button_named(&h, "Manage iMCP").unwrap();
     h.click(&manage);
     let toggle = switch_named(&h, "Enable iMCP").unwrap();
@@ -1253,12 +1281,14 @@ fn managing_a_saved_built_in_connector_keeps_the_model_access_chosen_for_it() {
         enabled: true,
         exposure: McpExposure::Direct,
         hidden_tools: vec!["messages_fetch".to_owned()],
+        allowed_workspace_ids: vec!["ws-1".to_owned()],
         ..McpServer::default()
     };
     let mut host = McpTestHost::default();
     host.servers = Ok(vec![saved]);
     host.presets = Ok(vec![linear]);
     let mut h = mount_mcp(host);
+    open_advanced(&mut h, "preset-linear");
     let manage = button_named(&h, "Manage Linear").unwrap();
     h.click(&manage);
     let toggle = switch_named(&h, "Enable Linear").unwrap();
@@ -1267,6 +1297,8 @@ fn managing_a_saved_built_in_connector_keeps_the_model_access_chosen_for_it() {
     h.click(&save);
     assert!(h.state().settings_ui().mcp.setup.is_none());
     assert_saves_keep_model_access(&h.state().saved_calls, 2);
+    // A connector kept for some workspaces is not opened to the others by an edit.
+    assert!(h.state().saved_calls.iter().all(|(server, _)| server.allowed_workspace_ids == ["ws-1"]));
 }
 
 /// ts: saving a custom connector's editor keeps the model access chosen on its row
@@ -1278,6 +1310,7 @@ fn saving_a_custom_connectors_editor_keeps_the_model_access_chosen_on_its_row() 
     let mut host = McpTestHost::default();
     host.servers = Ok(vec![srv]);
     let mut h = mount_mcp(host);
+    open_advanced(&mut h, "mcp-files");
     let edit = button_named(&h, "Edit Files").unwrap();
     h.click(&edit);
     h.update(|s, _| {
@@ -1310,6 +1343,7 @@ fn a_saved_hosted_figma_connection_shows_why_it_cant_connect_and_offers_no_way_t
     host.servers = Ok(vec![srv]);
     host.presets = Ok(vec![figma]);
     let mut h = mount_mcp(host);
+    open_advanced(&mut h, "preset-figma");
     let manage = button_named(&h, "Manage Figma").unwrap();
     h.click(&manage);
     assert!(has_text(&h, "isn’t approved yet"));
@@ -1323,6 +1357,7 @@ fn a_saved_hosted_figma_connection_shows_why_it_cant_connect_and_offers_no_way_t
 #[test]
 fn model_access_saves_the_chosen_exposure_through_the_ordinary_save_path() {
     let mut h = mount_mcp(McpTestHost::default());
+    open_advanced(&mut h, "mcp-files");
     assert!(has_text(&h, "looks these tools up"));
     let always =
         h.all_by_role("radio").into_iter().find(|n| n.name() == Some("Always visible")).unwrap().key().to_owned();
@@ -1341,8 +1376,9 @@ fn a_server_switched_off_for_the_model_offers_no_tool_list_and_choosing_on_deman
     let mut host = McpTestHost::default();
     host.servers = Ok(vec![srv]);
     let mut h = mount_mcp(host);
+    open_advanced(&mut h, "mcp-files");
     assert!(has_text(&h, "can’t use this server"));
-    assert!(button_named(&h, "Tools").is_none());
+    assert!(switch_named(&h, "Let the model use read_file").is_none());
 
     let on_demand =
         h.all_by_role("radio").into_iter().find(|n| n.name() == Some("On demand")).unwrap().key().to_owned();
@@ -1365,18 +1401,11 @@ fn the_tools_list_shows_every_discovered_tool_and_hiding_one_saves_it_in_hidden_
         ..McpLiveStatus::default()
     }];
     host.tool_list = Some(vec![
-        McpToolSummary { name: "read_file".to_owned(), title: Some("Read file".to_owned()) },
-        McpToolSummary { name: "write_file".to_owned(), title: None },
+        McpToolSummary { name: "read_file".to_owned(), title: Some("Read file".to_owned()), read_only: None },
+        McpToolSummary { name: "write_file".to_owned(), title: None, read_only: None },
     ]);
     let mut h = mount_mcp(host);
-    let disc = h
-        .all_by_role("button")
-        .into_iter()
-        .find(|n| n.name().is_some_and(|s| s.contains("Tools · 1 hidden")))
-        .unwrap()
-        .key()
-        .to_owned();
-    h.click(&disc);
+    open_connector(&mut h, "mcp-files");
     let read_sw = switch_named(&h, "Let the model use Read file").unwrap();
     let write_sw = switch_named(&h, "Let the model use write_file").unwrap();
     assert!(is_checked(&h, &read_sw));
@@ -1399,20 +1428,13 @@ fn a_same_count_rediscovery_refreshes_the_tools_list_while_open_and_after_reopen
         tools_revision: Some("rev-old".to_owned()),
         ..McpLiveStatus::default()
     }];
-    host.tool_list = Some(vec![McpToolSummary { name: "old_tool".to_owned(), title: None }]);
+    host.tool_list = Some(vec![McpToolSummary { name: "old_tool".to_owned(), title: None, read_only: None }]);
     let mut h = mount_mcp(host);
-    let disc = h
-        .all_by_role("button")
-        .into_iter()
-        .find(|n| n.name().is_some_and(|s| s.starts_with("Tools")))
-        .unwrap()
-        .key()
-        .to_owned();
-    h.click(&disc);
+    open_connector(&mut h, "mcp-files");
     assert!(switch_named(&h, "Let the model use old_tool").is_some());
 
     h.update(|s, _| {
-        s.tool_list = Some(vec![McpToolSummary { name: "new_tool".to_owned(), title: None }]);
+        s.tool_list = Some(vec![McpToolSummary { name: "new_tool".to_owned(), title: None, read_only: None }]);
         s.settings_ui_mut().mcp.apply_live_status(McpLiveStatus {
             server_id: "mcp-files".to_owned(),
             state: Some(McpLiveState::Connected),
@@ -1424,8 +1446,8 @@ fn a_same_count_rediscovery_refreshes_the_tools_list_while_open_and_after_reopen
     assert!(switch_named(&h, "Let the model use new_tool").is_some());
     assert!(switch_named(&h, "Let the model use old_tool").is_none());
 
-    h.click(&disc);
-    h.click(&disc);
+    h.click(aiden_feature_settings::mcp::detail::MCP_DETAIL_BACK_KEY);
+    open_connector(&mut h, "mcp-files");
     assert!(switch_named(&h, "Let the model use new_tool").is_some());
     assert!(switch_named(&h, "Let the model use old_tool").is_none());
 }
@@ -1437,20 +1459,13 @@ fn composio_has_one_service_switch_explicit_allowance_replaces_old_individual_re
     let mut srv = make_preset_server(&composio_preset);
     srv.hidden_tools = vec!["COMPOSIO_MULTI_EXECUTE_TOOL".to_owned(), "COMPOSIO_SEARCH_TOOLS".to_owned()];
     let mut host = McpTestHost::default();
-    host.servers = Ok(vec![srv]);
+    host.servers = Ok(vec![srv.clone()]);
     host.tool_list = Some(vec![
-        McpToolSummary { name: "COMPOSIO_SEARCH_TOOLS".to_owned(), title: None },
-        McpToolSummary { name: "COMPOSIO_MULTI_EXECUTE_TOOL".to_owned(), title: None },
+        McpToolSummary { name: "COMPOSIO_SEARCH_TOOLS".to_owned(), title: None, read_only: None },
+        McpToolSummary { name: "COMPOSIO_MULTI_EXECUTE_TOOL".to_owned(), title: None, read_only: None },
     ]);
     let mut h = mount_mcp(host);
-    let disc = h
-        .all_by_role("button")
-        .into_iter()
-        .find(|n| n.name().is_some_and(|s| s.contains("Tools · 1 hidden")))
-        .unwrap()
-        .key()
-        .to_owned();
-    h.click(&disc);
+    open_connector(&mut h, &srv.id);
     assert!(!has_text(&h, "COMPOSIO_SEARCH_TOOLS"));
     assert!(has_text(&h, "previous individual tool choices"));
     let allow = switch_named(&h, "Let the model use Composio").unwrap();
@@ -1474,17 +1489,10 @@ fn composio_watch_support_inspection_is_explicit_and_never_changes_bot_or_servic
     let srv = make_preset_server(&composio_preset);
     let msg = "Composio’s watch schemas were inspected. This metadata check does not verify account routing.";
     let mut host = McpTestHost::default();
-    host.servers = Ok(vec![srv]);
+    host.servers = Ok(vec![srv.clone()]);
     host.watch_pending = true;
     let mut h = mount_mcp(host);
-    let disc = h
-        .all_by_role("button")
-        .into_iter()
-        .find(|n| n.name().is_some_and(|s| s.starts_with("Tools")))
-        .unwrap()
-        .key()
-        .to_owned();
-    h.click(&disc);
+    open_connector(&mut h, &srv.id);
     assert_eq!(h.state().watch_calls.len(), 0);
 
     let check = button_named(&h, "Check watch support").unwrap();
@@ -1507,17 +1515,10 @@ fn calendar_read_checking_is_a_separate_explicit_action_with_visible_scope_and_n
     let composio_preset = connector_catalog().into_iter().find(|p| p.id == "composio").unwrap();
     let srv = make_preset_server(&composio_preset);
     let mut host = McpTestHost::default();
-    host.servers = Ok(vec![srv]);
+    host.servers = Ok(vec![srv.clone()]);
     host.watch_pending = true;
     let mut h = mount_mcp(host);
-    let disc = h
-        .all_by_role("button")
-        .into_iter()
-        .find(|n| n.name().is_some_and(|s| s.starts_with("Tools")))
-        .unwrap()
-        .key()
-        .to_owned();
-    h.click(&disc);
+    open_connector(&mut h, &srv.id);
     h.settle();
     assert!(has_text(&h, "read your Calendar list and preview up to one day of events"));
 
@@ -1543,8 +1544,9 @@ fn changing_composio_visibility_preserves_old_restrictions_until_its_service_swi
     let mut srv = make_preset_server(&composio_preset);
     srv.hidden_tools = vec!["COMPOSIO_REMOTE_BASH_TOOL".to_owned()];
     let mut host = McpTestHost::default();
-    host.servers = Ok(vec![srv]);
+    host.servers = Ok(vec![srv.clone()]);
     let mut h = mount_mcp(host);
+    open_advanced(&mut h, &srv.id);
     let always =
         h.all_by_role("radio").into_iter().find(|n| n.name() == Some("Always visible")).unwrap().key().to_owned();
     h.click(&always);
@@ -1560,22 +1562,16 @@ fn composio_keeps_its_one_service_allowance_when_its_enabled_operation_inventory
     let srv = make_preset_server(&composio_preset);
     let mut host = McpTestHost::default();
     host.servers = Ok(vec![srv.clone()]);
-    host.tool_list = Some(vec![McpToolSummary { name: "COMPOSIO_SEARCH_TOOLS".to_owned(), title: None }]);
+    host.tool_list =
+        Some(vec![McpToolSummary { name: "COMPOSIO_SEARCH_TOOLS".to_owned(), title: None, read_only: None }]);
     let mut h = mount_mcp(host);
-    let disc = h
-        .all_by_role("button")
-        .into_iter()
-        .find(|n| n.name().is_some_and(|s| s.starts_with("Tools")))
-        .unwrap()
-        .key()
-        .to_owned();
-    h.click(&disc);
+    open_connector(&mut h, &srv.id);
     assert!(switch_named(&h, "Let the model use Composio").is_some());
 
     h.update(|s, _| {
         s.tool_list = Some(vec![
-            McpToolSummary { name: "COMPOSIO_GET_TOOL_SCHEMAS".to_owned(), title: None },
-            McpToolSummary { name: "COMPOSIO_MULTI_EXECUTE_TOOL".to_owned(), title: None },
+            McpToolSummary { name: "COMPOSIO_GET_TOOL_SCHEMAS".to_owned(), title: None, read_only: None },
+            McpToolSummary { name: "COMPOSIO_MULTI_EXECUTE_TOOL".to_owned(), title: None, read_only: None },
         ]);
         s.settings_ui_mut().mcp.apply_live_status(McpLiveStatus {
             server_id: srv.id,
@@ -1603,14 +1599,7 @@ fn before_any_discovery_the_tools_list_can_load_tools_with_a_connection_test_tha
         error: None,
     });
     let mut h = mount_mcp(host);
-    let disc = h
-        .all_by_role("button")
-        .into_iter()
-        .find(|n| n.name().is_some_and(|s| s.starts_with("Tools")))
-        .unwrap()
-        .key()
-        .to_owned();
-    h.click(&disc);
+    open_connector(&mut h, "mcp-files");
     let load = button_named(&h, "Load tools").unwrap();
     h.click(&load);
     assert!(switch_named(&h, "Let the model use search").is_some());
@@ -1628,6 +1617,7 @@ fn saved_header_values_stay_masked_save_sends_back_their_marker_and_only_replace
     let mut host = McpTestHost::default();
     host.servers = Ok(vec![srv]);
     let mut h = mount_mcp(host);
+    open_advanced(&mut h, "mcp-remote");
     let edit = button_named(&h, "Edit Remote").unwrap();
     h.click(&edit);
     assert!(!has_text(&h, "aiden-secret"));
@@ -1651,6 +1641,7 @@ fn replacing_a_saved_value_and_adding_a_header_send_the_typed_values_once() {
     let mut host = McpTestHost::default();
     host.servers = Ok(vec![srv]);
     let mut h = mount_mcp(host);
+    open_advanced(&mut h, "mcp-remote");
     let edit = button_named(&h, "Edit Remote").unwrap();
     h.click(&edit);
     let replace = button_named(&h, "Replace value of Authorization").unwrap();
@@ -1689,6 +1680,7 @@ fn a_pre_registered_oauth_client_is_entered_in_the_editor_its_saved_secret_stays
     let mut host = McpTestHost::default();
     host.servers = Ok(vec![remote_server()]);
     let mut h = mount_mcp(host);
+    open_advanced(&mut h, "mcp-remote");
     let edit = button_named(&h, "Edit Remote").unwrap();
     h.click(&edit);
     assert!(!has_text(&h, "OAuth client secret"));
@@ -1715,6 +1707,7 @@ fn a_saved_oauth_client_secret_is_shown_as_dots_and_kept_unless_replaced() {
     let mut host = McpTestHost::default();
     host.servers = Ok(vec![srv]);
     let mut h = mount_mcp(host);
+    open_advanced(&mut h, "mcp-remote");
     let edit = button_named(&h, "Edit Remote").unwrap();
     h.click(&edit);
     assert!(!has_text(&h, "aiden-secret"));
@@ -1742,6 +1735,7 @@ fn changing_the_oauth_client_id_asks_for_its_secret_again_instead_of_sending_the
     let mut host = McpTestHost::default();
     host.servers = Ok(vec![srv]);
     let mut h = mount_mcp(host);
+    open_advanced(&mut h, "mcp-remote");
     let edit = button_named(&h, "Edit Remote").unwrap();
     h.click(&edit);
     assert!(h.by_name("Saved OAuth client secret").is_some());
@@ -1765,6 +1759,7 @@ fn a_stored_sign_in_that_no_longer_matches_the_server_can_still_be_signed_out() 
     host.oauth_status =
         McpOAuthStatusView { authorized: false, needs_sign_in: false, has_session: true, provider_authorized: false };
     let mut h = mount_mcp(host);
+    open_advanced(&mut h, "mcp-remote");
     let edit = button_named(&h, "Edit Remote").unwrap();
     h.click(&edit);
     assert!(button_named(&h, "Authorize").is_some());
@@ -1784,6 +1779,7 @@ fn a_sign_in_kept_despite_a_failed_connection_check_says_so_instead_of_claiming_
         connection_error: Some("MCP HTTP request failed with status 503".to_owned()),
     });
     let mut h = mount_mcp(host);
+    open_advanced(&mut h, "mcp-remote");
     let edit = button_named(&h, "Edit Remote").unwrap();
     h.click(&edit);
     let auth = button_named(&h, "Authorize").unwrap();
@@ -1805,6 +1801,7 @@ fn a_preset_with_a_stored_sign_in_offers_sign_out_even_when_it_is_not_flagged() 
     host.servers = Ok(vec![srv]);
     host.presets = Ok(vec![linear]);
     let mut h = mount_mcp(host);
+    open_advanced(&mut h, "preset-linear");
     let manage = button_named(&h, "Manage Linear").unwrap();
     h.click(&manage);
     assert!(button_named(&h, "Authorize").is_some());
@@ -1828,6 +1825,7 @@ fn a_pending_connector_keeps_values_masked_and_requires_the_explicit_launch_revi
         ],
     }];
     let mut h = mount_mcp(host);
+    open_advanced(&mut h, "mcp-files");
     assert!(has_text(&h, "Added outside Aiden — Approve to run"));
     assert!(has_text(&h, "NODE_OPTIONS=(saved value, not shown)"));
     assert!(has_text(&h, "TOKEN=(saved value, not shown)"));
@@ -1854,6 +1852,7 @@ fn the_editor_shows_env_values_still_written_in_config_json_so_saving_it_is_an_i
     let mut host = McpTestHost::default();
     host.servers = Ok(vec![srv]);
     let mut h = mount_mcp(host);
+    open_advanced(&mut h, "mcp-files");
     let edit = button_named(&h, "Edit Files").unwrap();
     h.click(&edit);
     let visible = role_named(&h, "textbox", "Value of NODE_OPTIONS").expect("a config.json value is a field");
@@ -1950,6 +1949,7 @@ fn a_header_only_edit_is_saved_before_sign_in_and_warns_dependents() {
         bots: vec![McpDependent { id: "b1".to_owned(), name: "Planner".to_owned() }],
     };
     let mut h = mount_mcp(host);
+    open_advanced(&mut h, "mcp-remote");
     let edit = button_named(&h, "Edit Remote").unwrap();
     h.click(&edit);
     h.update(|s, _| {
@@ -2001,11 +2001,11 @@ fn settings_providers_offers_connector_key_sharing_only_for_a_saved_api_key_and_
         look: Look,
     }
     let oauth_provider = McpShareableProviderView {
-        id: "openai".to_owned(),
-        label: "OpenAI".to_owned(),
+        id: "openai".into(),
+        label: "OpenAI".into(),
         is_builtin: true,
         has_key: true,
-        credential_type: Some("oauth".to_owned()),
+        credential_type: Some("oauth".into()),
         connector_key_sharing: false,
     };
     let mut h = Harness::mount(

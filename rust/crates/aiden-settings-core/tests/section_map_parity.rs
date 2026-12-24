@@ -1,79 +1,122 @@
-//! Rust-only: the Settings map tables equal `renderer/shared/settings-section.ts` (sections,
-//! destinations with titles, tab labels and keywords, and pages with groups, tabs and anchors),
-//! read from the TS source so a change on either side fails here.
+//! Parity check of the canonical `origin/main` 4-group / 12-page Settings map
+//! (PRs #1140, #1142, #1137) against the fixture extracted directly from
+//! `origin/main:renderer/shared/settings-section.ts`.
+//!
+//! Note: this branch's `renderer/` tree is still on the pre-merge v0.72 snapshot while Rust tracks
+//! `origin/main`'s Settings IA (`UI-08`). Comparing against the extracted JSON fixture catches any
+//! title, group, tab, anchor, or keyword drift until `origin/main` is merged.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly on unexpected values")]
 
-use aiden_settings_core::section::{SETTINGS_DESTINATIONS, SETTINGS_GROUPS, SETTINGS_PAGES, SETTINGS_SECTIONS};
+use std::collections::HashSet;
 
-const TS: &str = "renderer/shared/settings-section.ts";
+use aiden_json::Value;
+use aiden_settings_core::section::{
+    SETTINGS_DESTINATIONS, SETTINGS_GROUPS, SETTINGS_PAGES, SETTINGS_SECTIONS, SettingsPageId, SettingsSection,
+};
 
-/// Every double-quoted string in `text`, in order.
-fn strings(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut rest = text;
-    while let Some(start) = rest.find('"') {
-        let after = &rest[start + 1..];
-        let end = after.find('"').unwrap();
-        out.push(after[..end].to_owned());
-        rest = &after[end + 1..];
-    }
-    out
+const MAIN_FIXTURE: &str = include_str!("fixtures/origin-main-settings-sections.json");
+
+fn fixture() -> Value {
+    aiden_json::parse(MAIN_FIXTURE).expect("valid origin/main settings-section fixture")
 }
 
-fn between<'a>(text: &'a str, start: &str, end: &str) -> &'a str {
-    let from = text.find(start).unwrap() + start.len();
-    let to = text[from..].find(end).unwrap() + from;
-    &text[from..to]
+fn str_list(v: &Value) -> Vec<String> {
+    v.as_array().expect("json array").iter().map(|e| e.as_str().expect("string").to_owned()).collect()
 }
 
-fn field(chunk: &str, name: &str) -> Option<String> {
-    let at = chunk.find(&format!("{name}: \""))?;
-    strings(&chunk[at..]).into_iter().next()
-}
-
-fn list(chunk: &str, name: &str) -> Vec<String> {
-    let Some(at) = chunk.find(&format!("{name}: [")) else { return Vec::new() };
-    strings(between(&chunk[at..], "[", "]"))
+fn field_str<'a>(v: &'a Value, key: &str) -> &'a str {
+    v.get(key).and_then(Value::as_str).unwrap_or_else(|| panic!("missing string field {key}"))
 }
 
 #[test]
-fn sections_match_typescript() {
-    let ts = aiden_testkit::repo_file(TS);
-    let ids: Vec<&str> = SETTINGS_SECTIONS.iter().map(|s| s.id()).collect();
-    assert_eq!(strings(between(&ts, "SETTINGS_SECTIONS = [", "] as const")), ids);
+fn sections_and_destinations_are_unique_and_complete() {
+    let mut ids = HashSet::new();
+    for section in SETTINGS_SECTIONS {
+        assert!(ids.insert(section.id()), "duplicate section id {}", section.id());
+        assert!(SETTINGS_DESTINATIONS.iter().any(|d| d.id == section), "missing destination for {section:?}");
+    }
+    assert_eq!(SETTINGS_DESTINATIONS.len(), SETTINGS_SECTIONS.len());
 }
 
 #[test]
-fn destinations_match_typescript() {
-    let ts = aiden_testkit::repo_file(TS);
-    let block = between(&ts, "}> = [", "\n];");
-    let chunks: Vec<&str> = block.split("id: \"").skip(1).collect();
-    assert_eq!(chunks.len(), SETTINGS_DESTINATIONS.len());
-    for (chunk, rust) in chunks.iter().zip(SETTINGS_DESTINATIONS) {
-        let chunk = format!("id: \"{chunk}");
-        assert_eq!(field(&chunk, "id").as_deref(), Some(rust.id.id()));
-        assert_eq!(field(&chunk, "title").as_deref(), Some(rust.title), "{:?}", rust.id);
-        assert_eq!(field(&chunk, "tabLabel").as_deref(), rust.tab_label, "{:?}", rust.id);
-        assert_eq!(list(&chunk, "keywords"), rust.keywords, "{:?}", rust.id);
+fn groups_and_pages_match_origin_main_fixture() {
+    let fx = fixture();
+    let expected_groups = str_list(fx.get("SETTINGS_GROUPS").expect("SETTINGS_GROUPS"));
+    let actual_groups: Vec<String> = SETTINGS_GROUPS.iter().map(|g| g.title().to_owned()).collect();
+    assert_eq!(actual_groups, expected_groups, "SETTINGS_GROUPS drifted from origin/main");
+
+    let expected_pages = fx.get("SETTINGS_PAGES").and_then(Value::as_array).expect("SETTINGS_PAGES array");
+    assert_eq!(SETTINGS_PAGES.len(), expected_pages.len(), "page count drifted from origin/main");
+    for (actual, expected) in SETTINGS_PAGES.iter().zip(expected_pages.iter()) {
+        assert_eq!(actual.id.id(), field_str(expected, "id"), "page id order drifted");
+        assert_eq!(actual.title, field_str(expected, "title"), "page {} title drifted", actual.id.id());
+        assert_eq!(actual.group.title(), field_str(expected, "group"), "page {} group drifted", actual.id.id());
+
+        let actual_tabs: Vec<&str> = actual.tabs.iter().map(|s| s.id()).collect();
+        let expected_tabs = str_list(expected.get("tabs").expect("tabs"));
+        assert_eq!(actual_tabs, expected_tabs, "page {} tabs drifted from origin/main", actual.id.id());
+
+        let actual_anchors: Vec<&str> = actual.anchors.iter().map(|s| s.id()).collect();
+        let expected_anchors: Vec<String> = expected.get("anchors").map(str_list).unwrap_or_default();
+        assert_eq!(actual_anchors, expected_anchors, "page {} anchors drifted", actual.id.id());
+
+        let expected_pairs: Vec<(String, String)> = expected
+            .get("anchorTab")
+            .and_then(Value::as_object)
+            .map(|obj| obj.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap().to_owned())).collect())
+            .unwrap_or_default();
+        let actual_pairs: Vec<(String, String)> =
+            actual.anchor_tabs.iter().map(|(a, t)| (a.id().to_owned(), t.id().to_owned())).collect();
+        assert_eq!(actual_pairs, expected_pairs, "page {} anchor_tabs drifted", actual.id.id());
     }
 }
 
 #[test]
-fn groups_and_pages_match_typescript() {
-    let ts = aiden_testkit::repo_file(TS);
-    let groups: Vec<&str> = SETTINGS_GROUPS.iter().map(|g| g.title()).collect();
-    assert_eq!(strings(between(&ts, "SETTINGS_GROUPS: readonly SettingsGroup[] = [", "];")), groups);
-    let block = between(&ts, "SETTINGS_PAGES: readonly SettingsPageEntry[] = [", "\n];");
-    let rows: Vec<&str> = block.lines().filter(|l| l.contains("{ id: ")).collect();
-    assert_eq!(rows.len(), SETTINGS_PAGES.len());
-    for (row, page) in rows.iter().zip(SETTINGS_PAGES) {
-        assert_eq!(field(row, "id").as_deref(), Some(page.id.id()));
-        assert_eq!(field(row, "title").as_deref(), Some(page.title));
-        assert_eq!(field(row, "group").as_deref(), Some(page.group.title()));
-        let tabs: Vec<&str> = page.tabs.iter().map(|s| s.id()).collect();
-        assert_eq!(list(row, "tabs"), tabs, "{}", page.title);
-        let anchors: Vec<&str> = page.anchors.iter().map(|s| s.id()).collect();
-        assert_eq!(list(row, "anchors"), anchors, "{}", page.title);
+fn destinations_titles_labels_and_keywords_match_origin_main_fixture() {
+    let fx = fixture();
+    let expected_sections = str_list(fx.get("SETTINGS_SECTIONS").expect("SETTINGS_SECTIONS"));
+    let actual_sections: Vec<&str> = SETTINGS_SECTIONS.iter().map(|s| s.id()).collect();
+    assert_eq!(actual_sections, expected_sections, "SETTINGS_SECTIONS drifted from origin/main");
+
+    let expected_dests =
+        fx.get("SETTINGS_DESTINATIONS").and_then(Value::as_array).expect("SETTINGS_DESTINATIONS array");
+    for expected in expected_dests {
+        let id = field_str(expected, "id");
+        let actual = SETTINGS_DESTINATIONS
+            .iter()
+            .find(|d| d.id.id() == id)
+            .unwrap_or_else(|| panic!("missing destination {id}"));
+        assert_eq!(actual.title, field_str(expected, "title"), "destination {id} title drifted");
+        assert_eq!(
+            actual.tab_label,
+            expected.get("tabLabel").and_then(Value::as_str),
+            "destination {id} tabLabel drifted"
+        );
+        assert_eq!(
+            actual.palette_title,
+            expected.get("paletteTitle").and_then(Value::as_str),
+            "destination {id} paletteTitle drifted"
+        );
+        let expected_kw = str_list(expected.get("keywords").expect("keywords"));
+        let actual_kw: Vec<String> = actual.keywords.iter().map(|s| (*s).to_owned()).collect();
+        assert_eq!(actual_kw, expected_kw, "destination {id} keywords drifted from origin/main");
     }
+}
+
+#[test]
+fn every_section_belongs_to_one_page_and_anchor_tabs_are_valid() {
+    for section in SETTINGS_SECTIONS {
+        let homes = SETTINGS_PAGES.iter().filter(|p| p.tabs.contains(&section) || p.anchors.contains(&section)).count();
+        assert_eq!(homes, 1, "{section:?} appears on {homes} pages");
+    }
+    for page in SETTINGS_PAGES {
+        assert!(!page.tabs.is_empty(), "page {:?} has no tabs", page.id);
+        for &(anchor, tab) in page.anchor_tabs {
+            assert!(page.anchors.contains(&anchor), "{anchor:?} is not an anchor on {:?}", page.id);
+            assert!(page.tabs.contains(&tab), "{tab:?} is not a tab on {:?}", page.id);
+        }
+    }
+    let devices_bots = SETTINGS_PAGES.iter().find(|p| p.id == SettingsPageId::DevicesBots).unwrap();
+    assert_eq!(devices_bots.anchor_tabs, &[(SettingsSection::BotBubbles, SettingsSection::Bots)]);
 }

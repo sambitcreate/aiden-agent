@@ -6,6 +6,7 @@
 pub mod analytics_wiring;
 pub mod app;
 pub mod app_controls;
+pub mod app_proposals;
 pub mod attach_workspace;
 mod attachment_intake;
 pub mod mention_index;
@@ -13,7 +14,7 @@ pub mod mention_index;
 pub mod artifacts_ui;
 // NOTE H1-bot-computers: desktop Bot computers host/control/sessions/viewer wiring (Plan §10).
 pub mod bot_computers;
-// NOTE H2H-desktop-bots-mount: desktop Bots runtime, handlers, Telegram, bubbles, UI & remote mount.
+// NOTE H2H-desktop-bots-mount: desktop Bots runtime, handlers, bubbles, UI & remote mount.
 pub mod bots;
 pub mod browser;
 pub mod browser_annotate;
@@ -93,8 +94,10 @@ pub mod remote_workspaces;
 pub mod scenes;
 pub mod schedule_runtime;
 pub mod scheduled;
+pub mod scheduled_ext;
 pub mod scheduled_handlers;
 pub mod shell_wiring;
+pub mod singleton;
 pub mod startup_artifacts;
 // NOTE G-subcore: durable subagent run store, transcript store, runtime diagnostics, and chat-deletion journal.
 pub mod subagents_core;
@@ -264,6 +267,7 @@ pub fn rune_app(init: impl FnOnce() -> App + 'static, state: &MainWindowState) -
             app.dictation.pill = pill_for_init;
             if let Some(handle) = overlay_host_for_init.get() {
                 app.services.bots.bubbles.attach_app(handle.clone());
+                app.navigation.main_window.set(handle.clone());
             }
             app
         })
@@ -296,6 +300,7 @@ pub fn rune_app(init: impl FnOnce() -> App + 'static, state: &MainWindowState) -
             }
         })
         .on_popup_menu(on_popup_menu)
+        .on_open_url(singleton::deep_link::on_open_url)
         .modifier_keys()
         .on_modifiers(on_modifiers)
         .on_focus(on_focus)

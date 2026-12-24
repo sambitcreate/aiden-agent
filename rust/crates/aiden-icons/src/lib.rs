@@ -35,3 +35,15 @@ pub fn provider_logo(slug: &str) -> Option<&'static Logo> {
 pub fn image_model_logo(slug: &str) -> Option<&'static Logo> {
     IMAGE_MODEL_LOGOS.iter().find(|logo| logo.slug == slug)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ideogram_logo_uses_current_brand_symbol() {
+        let logo = image_model_logo("ideogram").expect("ideogram logo present");
+        assert_eq!(logo.icon.view_box(), Some([0.0, 0.0, 478.92, 438.63]));
+        assert!(logo.icon.body.contains("M188.18,219.32"));
+    }
+}

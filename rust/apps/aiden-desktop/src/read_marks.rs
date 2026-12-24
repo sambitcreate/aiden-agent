@@ -14,6 +14,7 @@ use aiden_json::Value;
 use aiden_protocol::ChatRole;
 
 use crate::app::App;
+use crate::remote_api::inbox_hints::RemoteChanges;
 
 /// The window's read-marker writer.
 pub struct ReadMarks {
@@ -25,8 +26,9 @@ pub struct ReadMarks {
 
 impl ReadMarks {
     /// The store over `<user_data>/chat-read-markers.json`.
-    pub fn open(user_data: &Path, clock: Arc<dyn Clock>) -> Self {
-        Self { store: Arc::new(ChatReadMarkerStore::new(user_data.to_path_buf(), Some(clock), None)), reported: None }
+    pub fn open(user_data: &Path, clock: Arc<dyn Clock>, changes: &RemoteChanges) -> Self {
+        let store = ChatReadMarkerStore::new(user_data.to_path_buf(), Some(clock), Some(changes.chat_listener()));
+        Self { store: Arc::new(store), reported: None }
     }
 }
 
@@ -62,16 +64,15 @@ pub fn tick(s: &mut App, visible: bool) -> bool {
     }
     s.read_marks.reported = Some(key);
     // `markChatRead`: the stored chat, so the marker uses the message's saved time and index.
-    let chat = match s.services.chats.get(&chat_id) {
+    let chat = match s.services.chats.get_shared(&chat_id) {
         Ok(chat) => chat,
         Err(_) => {
             s.read_marks.reported = None;
             return false;
         }
     };
-    let messages: Vec<Value> =
-        chat.as_ref().and_then(|chat| chat.get("messages")).and_then(Value::as_array).cloned().unwrap_or_default();
-    let target = chat.as_ref().map(|_| (chat_id.as_str(), messages.as_slice()));
+    let messages = chat.as_ref().and_then(|chat| chat.get("messages")).and_then(Value::as_array);
+    let target = chat.as_ref().map(|_| (chat_id.as_str(), messages.map_or(&[][..], Vec::as_slice)));
     match mark_chat_read_through(&s.read_marks.store, target, Some(&through)) {
         Ok(changed) => changed,
         Err(_) => {

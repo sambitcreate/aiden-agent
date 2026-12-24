@@ -28,6 +28,7 @@ pub mod first_message_commit;
 pub mod git_query_sync;
 pub mod git_remover;
 pub mod managed_git;
+pub mod managed_record;
 pub mod params;
 pub mod peer_project_file_io;
 pub mod provisioner;

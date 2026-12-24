@@ -2,7 +2,11 @@
 
 #![allow(clippy::all)]
 
+mod error_summary;
+
 mod full_turn_parity {
+    mod provider_errors;
+
     use std::collections::{HashMap, HashSet, VecDeque};
     use std::future::Future;
     use std::path::{Path, PathBuf};
@@ -12,17 +16,18 @@ mod full_turn_parity {
     use std::time::Duration;
 
     use crate::support::{child_arguments, kill_child, print_tag, spawn_child, wait_for_child_tag};
+    use aiden_bot_runtime::bot_execution::error_summary::BotProviderErrorSettingsSection;
     use aiden_bot_runtime::bot_execution::{
         BOT_EXECUTION_DEFERRED_DOC_KIND, BOT_EXECUTION_INPUT_KEY, BOT_EXECUTION_MEMOS_DOC_KIND, BotAcknowledgeOutcome,
         BotBackgroundExecutionModels, BotConnectorConnectionState, BotConnectorWatchRestriction, BotCostConsent,
         BotDispatchCoordinator, BotExecutionCompactionConfig, BotExecutionError, BotExecutionErrorKind,
-        BotExecutionPort, BotExecutionResumeStatus, BotExecutionRetryConfig, BotExecutionRuntimeV2,
-        BotExecutionService, BotExecutionServiceOptions, BotExecutionStreamRequest, BotExecutionTransport,
-        BotFallbackReason, BotSubagentReplyClocks, assert_bot_execution_connector_source, bot_execution_runtime,
-        bot_execution_selected, bot_image_reference, bot_response_digest, compute_bot_cost_receipt_id,
-        create_bot_execution_service, existing_or_connect_mcp_client, is_bot_execution_dispatch_settled,
-        read_bot_execution_doc, read_task_memos, reconcile_bot_execution_responses, record_known_bot_execution_cost,
-        record_known_bot_execution_response, usage_with_cost, write_bot_execution_doc,
+        BotExecutionPort, BotExecutionProviderErrorCallback, BotExecutionResumeStatus, BotExecutionRetryConfig,
+        BotExecutionRuntimeV2, BotExecutionService, BotExecutionServiceOptions, BotExecutionStreamRequest,
+        BotExecutionTransport, BotFallbackReason, BotSubagentReplyClocks, assert_bot_execution_connector_source,
+        bot_execution_runtime, bot_execution_selected, bot_image_reference, bot_response_digest,
+        compute_bot_cost_receipt_id, create_bot_execution_service, existing_or_connect_mcp_client,
+        is_bot_execution_dispatch_settled, read_bot_execution_doc, read_task_memos, reconcile_bot_execution_responses,
+        record_known_bot_execution_cost, record_known_bot_execution_response, usage_with_cost, write_bot_execution_doc,
     };
     use aiden_bot_runtime::bot_execution_issues::{
         BotExecutionBlockKind, BotExecutionIssueOptions, BotExecutionIssueSink, BotExecutionPendingDispatchPort,
@@ -73,6 +78,8 @@ mod full_turn_parity {
     use aiden_pi_ai::types::{AssistantMessage, Content, StopReason, TextContent, ToolCall, Usage};
     use serde_json::{Value, json};
     use tokio::sync::Notify;
+
+    use provider_errors::{OpenIssueSink, SpendingPendingPort};
 
     type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
@@ -283,6 +290,7 @@ mod full_turn_parity {
         on_approval:
             Option<Arc<dyn Fn(&str, Option<&BotMessageInputMetadata>) -> BoxFuture<Result<(), String>> + Send + Sync>>,
         on_blocked: Option<Arc<dyn Fn(String, BotExecutionClaim, String, String) -> BoxFuture<()> + Send + Sync>>,
+        provider_error: Option<BotExecutionProviderErrorCallback>,
         on_person_message: Option<Arc<dyn Fn(&str, &BotExecutionClaim) + Send + Sync>>,
         compaction: BotExecutionCompactionConfig,
         deferred_stream: bool,
@@ -396,7 +404,8 @@ mod full_turn_parity {
                     move |bot_id: &str,
                           claim: &BotExecutionClaim,
                           message: &str,
-                          kind: &str|
+                          kind: &str,
+                          _settings_section: Option<BotProviderErrorSettingsSection>|
                           -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> {
                         let callback = Arc::clone(&callback);
                         let bot_id = bot_id.to_owned();
@@ -415,6 +424,7 @@ mod full_turn_parity {
                                 &BotExecutionClaim,
                                 &str,
                                 &str,
+                                Option<BotProviderErrorSettingsSection>,
                             ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>>
                             + Send
                             + Sync,
@@ -450,6 +460,7 @@ mod full_turn_parity {
                     base_delay_ms: 1,
                 }),
                 execution_blocked: blocked_cb,
+                provider_error: options.provider_error.clone(),
                 on_background_compaction_enter: background_enter,
                 before_compact: None,
                 per_turn_tools,
@@ -967,14 +978,18 @@ mod full_turn_parity {
         approvals: &Arc<Mutex<HashMap<String, String>>>,
         sealed_evidence: &Arc<Mutex<Vec<SealedEvidence>>>,
     ) {
-        let Some(path) = persist_file.lock().unwrap().clone() else { return };
+        // Locked over snapshot and write, or the older of two saves could land last.
+        let file = persist_file.lock().unwrap();
+        let Some(path) = file.as_ref() else { return };
         let payload = json!({
             "claims": claims.lock().unwrap().values().cloned().collect::<Vec<_>>(),
             "proofs": proofs.lock().unwrap().iter().cloned().collect::<Vec<_>>(),
             "approvals": approvals.lock().unwrap().clone(),
             "sealedEvidence": sealed_evidence.lock().unwrap().clone(),
         });
-        let _ = std::fs::write(&path, serde_json::to_vec(&payload).unwrap());
+        let pending = path.with_extension("pending");
+        std::fs::write(&pending, serde_json::to_vec(&payload).unwrap()).unwrap();
+        std::fs::rename(&pending, path).unwrap();
     }
 
     struct FileSpending(PathBuf);
@@ -1083,18 +1098,13 @@ mod full_turn_parity {
         }
 
         fn save_authority(&self) {
-            let Some(path) = self.persist_file.lock().unwrap().clone() else { return };
-            let claims: Vec<BotExecutionClaim> = self.claims.lock().unwrap().values().cloned().collect();
-            let proofs: Vec<String> = self.proofs.lock().unwrap().iter().cloned().collect();
-            let approvals = self.approvals.lock().unwrap().clone();
-            let sealed_evidence = self.sealed_evidence.lock().unwrap().clone();
-            let payload = json!({
-                "claims": claims,
-                "proofs": proofs,
-                "approvals": approvals,
-                "sealedEvidence": sealed_evidence,
-            });
-            let _ = std::fs::write(&path, serde_json::to_vec(&payload).unwrap());
+            persist_test_authority(
+                &self.persist_file,
+                &self.claims,
+                &self.proofs,
+                &self.approvals,
+                &self.sealed_evidence,
+            );
         }
 
         fn load_authority(&self, path: &std::path::Path) {
@@ -1217,7 +1227,7 @@ mod full_turn_parity {
                     Box::pin(async move { is_bot_execution_dispatch_settled(&spending, &input) })
                 }));
             }
-            runtime.after_dispatch = Some(Arc::new(move |dispatch_id, message| {
+            runtime.after_dispatch = Some(Arc::new(move |dispatch_id, message, origin| {
                 let charges = Arc::clone(&charges);
                 let claim_id = claim_c.id.clone();
                 let spending = spending.clone();
@@ -1225,7 +1235,7 @@ mod full_turn_parity {
                 Box::pin(async move {
                     charges.lock().unwrap().push((claim_id, dispatch_id));
                     if let Some(spending) = spending {
-                        let cost = bot_execution_accountable_response(&message)
+                        let cost = bot_execution_accountable_response(&message, origin)
                             .map(|accountable| known_override.unwrap_or(accountable.usage.cost.total));
                         spending.after_dispatch(&input, cost).map_err(|error| {
                             let kind = if error.code == DispatchErrorCode::Uncertain {
@@ -1536,6 +1546,7 @@ mod full_turn_parity {
             tools: None,
             on_approval: None,
             on_blocked: None,
+            provider_error: None,
             on_person_message: None,
             compaction: BotExecutionCompactionConfig::default(),
             deferred_stream: false,
@@ -1651,7 +1662,7 @@ mod full_turn_parity {
                             })
                         }));
                     } else if boundary == "after-response-memo" {
-                        runtime.after_dispatch = Some(Arc::new(move |_id, _message| {
+                        runtime.after_dispatch = Some(Arc::new(move |_id, _message, _origin| {
                             Box::pin(async move {
                                 print_tag("OWNERSHIP_SAVED", "after-memo");
                                 std::future::pending::<()>().await;
@@ -2196,9 +2207,7 @@ mod full_turn_parity {
         a_gate.release();
         b_entered.wait().await;
         compact_gate.release();
-        while transport.calls().len() < 3 {
-            tokio::time::sleep(Duration::from_millis(2)).await;
-        }
+        wait_for(|| transport.calls().len() == 3, "the background summary call").await;
         b_gate.release();
         assert!(matches!(
             s.await_reply(&a.submission_id, BotSignal::new()).await.unwrap(),
@@ -2208,6 +2217,8 @@ mod full_turn_parity {
             s.await_reply(&b.submission_id, BotSignal::new()).await.unwrap(),
             BotExecutionReplyOutcome::Completed { .. }
         ));
+        // The background summary records its charge in its own task, just after the response.
+        wait_for(|| port.charges.lock().unwrap().len() == 3, "its charge").await;
         s.shutdown().await;
 
         assert_eq!(
@@ -2598,42 +2609,7 @@ mod full_turn_parity {
             m.get_mut("B").unwrap().routine_id = Some("routine-B".to_owned());
         }
 
-        // Deduplicating issue sink matching BotIssueService open-card semantics.
-        #[derive(Default)]
-        struct OpenIssueSink {
-            open: Mutex<HashMap<String, String>>,
-        }
-        impl BotExecutionIssueSink for OpenIssueSink {
-            fn raise(&self, input: &BotIssueRaise) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> {
-                self.open
-                    .lock()
-                    .unwrap()
-                    .entry(input.dedupe_key.clone())
-                    .or_insert_with(|| format!("issue:{}", input.dedupe_key));
-                Box::pin(async { Ok(()) })
-            }
-            fn resolve(
-                &self,
-                _bot_id: &str,
-                dedupe_key: &str,
-                _resolution: BotIssueResolution,
-            ) -> Pin<Box<dyn Future<Output = Result<bool, String>> + Send>> {
-                let removed = self.open.lock().unwrap().remove(dedupe_key).is_some();
-                Box::pin(async move { Ok(removed) })
-            }
-        }
         let issue_sink = Arc::new(OpenIssueSink::default());
-        struct SpendingPendingPort(Arc<SpendingService>);
-        impl BotExecutionPendingDispatchPort for SpendingPendingPort {
-            fn pending_dispatch(
-                &self,
-                owner: SpendingDispatchOwner,
-            ) -> Pin<Box<dyn Future<Output = Result<Option<String>, String>> + Send>> {
-                let sp = Arc::clone(&self.0);
-                let lo = aiden_bot_runtime::bot_execution_spending::to_limits_spending_owner(&owner);
-                Box::pin(async move { Ok(sp.pending_dispatch(&lo).map_err(|e| e.to_string())?.map(|p| p.dispatch_id)) })
-            }
-        }
         let issue_lifecycle = create_bot_execution_issues(
             Arc::clone(&issue_sink) as Arc<dyn BotExecutionIssueSink>,
             Arc::new(SpendingPendingPort(Arc::clone(&spending))),
@@ -2655,7 +2631,7 @@ mod full_turn_parity {
                 } else {
                     BotExecutionBlockKind::Unavailable
                 };
-                let _ = il.blocked(&bot_id, &rc, &msg, bk).await;
+                let _ = il.blocked(&bot_id, &rc, &msg, bk, None).await;
             })
         }));
 
@@ -2761,7 +2737,7 @@ mod full_turn_parity {
                             companion.thinking_level = Some("off".to_owned());
                             let charges = Arc::clone(&port.charges);
                             let owner_id = bot_execution_scope(None).unwrap().claim.id;
-                            companion.after_dispatch = Some(Arc::new(move |id, _| {
+                            companion.after_dispatch = Some(Arc::new(move |id, _, _| {
                                 let charges = Arc::clone(&charges);
                                 let owner_id = owner_id.clone();
                                 Box::pin(async move {
@@ -2857,7 +2833,7 @@ mod full_turn_parity {
                                 r.lock().unwrap().push(id);
                                 Box::pin(async { Ok(()) })
                             }));
-                            companion.after_dispatch = Some(Arc::new(move |id, _| {
+                            companion.after_dispatch = Some(Arc::new(move |id, _, _| {
                                 s.lock().unwrap().push(id);
                                 Box::pin(async { Ok(()) })
                             }));
@@ -3302,7 +3278,7 @@ mod full_turn_parity {
                                         hr.fetch_add(1, Ordering::SeqCst);
                                         let mut companion = port.build_base_runtime(&b_claim);
                                         let charges = Arc::clone(&port.charges);
-                                        companion.after_dispatch = Some(Arc::new(move |id, _| {
+                                        companion.after_dispatch = Some(Arc::new(move |id, _, _| {
                                             charges.lock().unwrap().push(("A".to_owned(), id));
                                             Box::pin(async { Ok(()) })
                                         }));
@@ -3395,7 +3371,7 @@ mod full_turn_parity {
                                 let b_claim = port.get_claim("bot:one".into(), "B".into(), "B".into()).await.unwrap();
                                 let mut companion = port.build_base_runtime(&b_claim);
                                 let charges = Arc::clone(&port.charges);
-                                companion.after_dispatch = Some(Arc::new(move |id, _| {
+                                companion.after_dispatch = Some(Arc::new(move |id, _, _| {
                                     charges.lock().unwrap().push(("A".to_owned(), id));
                                     Box::pin(async { Ok(()) })
                                 }));
@@ -3949,6 +3925,7 @@ mod full_turn_parity {
             let port = TestPort::new(Arc::clone(&transport), None);
             let authority = BotSignal::new();
             let entered = Gate::new();
+            let poll_entered = Gate::new();
             let provider_sig_aborted = Arc::new(AtomicBool::new(false));
 
             let auth_c = authority.clone();
@@ -3988,7 +3965,6 @@ mod full_turn_parity {
                     })
                 }));
             } else {
-                let poll_entered = Gate::new();
                 let pe = Arc::clone(&poll_entered);
                 transport.push_fetch(Arc::new(move |_, _, _, sig| {
                     let pe = Arc::clone(&pe);
@@ -4018,8 +3994,8 @@ mod full_turn_parity {
             let sent = s.send(BotExecutionSendInput::new("A", "A")).await.unwrap();
 
             if operation == "cancel" {
-                // Wait until sleeping on deferred handle, then abort task while revoking authority during cancel.
-                tokio::time::sleep(Duration::from_millis(15)).await;
+                // Abort the task once it is polling the deferred handle, then revoke authority during the cancel.
+                poll_entered.wait().await;
                 let s_abort = s.clone();
                 let abort_fut = tokio::spawn(async move { s_abort.abort_active_task().await });
                 entered.wait().await;
@@ -4083,7 +4059,7 @@ mod full_turn_parity {
                             Ok(())
                         })
                     }));
-                    rt.after_dispatch = Some(Arc::new(move |id, msg| {
+                    rt.after_dispatch = Some(Arc::new(move |id, msg, _origin| {
                         let rec = Arc::clone(&rec);
                         let sd = Arc::clone(&sd);
                         let sm = Arc::clone(&sm);
@@ -4938,7 +4914,7 @@ mod full_turn_parity {
             .unwrap();
         let scope_id = bot_cost_receipt_scope(&s.conversation()).unwrap();
         // Tamper SQLite BotExecutionDoc with a forged costConsent!
-        let mut exec_doc = read_bot_execution_doc(&s.conversation(), "1").unwrap();
+        let mut exec_doc = read_bot_execution_doc(&s.conversation(), &sent.submission_id).unwrap();
         exec_doc.cost_consent = Some(BotCostConsent {
             version: 1,
             request_id: "forged-by-file".to_owned(),
@@ -4952,7 +4928,7 @@ mod full_turn_parity {
             from_generation: 0,
             to_generation: 1,
         });
-        write_bot_execution_doc(&s.conversation(), "1", &exec_doc).unwrap();
+        write_bot_execution_doc(&s.conversation(), &sent.submission_id, &exec_doc).unwrap();
 
         let err = s.resume("ordinary-with-forged-intent", BotExecutionResumeOptions::default()).await.unwrap_err();
         assert!(err.message.contains("protected owner approval"));
@@ -5045,7 +5021,7 @@ mod full_turn_parity {
             let p1 = TestPort::new(Arc::clone(&t1), Some(Arc::clone(&spending)));
             t1.push_msg(make_msg("", 0.0, StopReason::Error));
             let s1 = BotExecutionSession::open(base_options(db.clone(), Arc::clone(&p1))).await.unwrap();
-            s1.send(BotExecutionSendInput::new("person", "accepted task")).await.unwrap();
+            let id = s1.send(BotExecutionSendInput::new("person", "accepted task")).await.unwrap().submission_id;
             s1.wait_until_interrupted(2_000).await.unwrap();
             let orig = spending
                 .pending_dispatch(&SpendingOwner {
@@ -5057,7 +5033,7 @@ mod full_turn_parity {
 
             // Forge an unissued SQLite response memo directly in the DB!
             let forged_key = format!("aiden.execution.response.{}", "a".repeat(64));
-            let mut memos = read_task_memos(&s1.conversation(), "1").unwrap();
+            let mut memos = read_task_memos(&s1.conversation(), &id).unwrap();
             memos.insert(
                 forged_key,
                 json!({
@@ -5069,7 +5045,7 @@ mod full_turn_parity {
                 }),
             );
             s1.conversation()
-                .write_doc(BOT_EXECUTION_MEMOS_DOC_KIND, "1", &Value::Object(memos.into_iter().collect()))
+                .write_doc(BOT_EXECUTION_MEMOS_DOC_KIND, &id, &Value::Object(memos.into_iter().collect()))
                 .unwrap();
             s1.shutdown().await;
 
@@ -5174,8 +5150,8 @@ mod full_turn_parity {
             let edit_service =
                 BotExecutionSession::open(base_options(files.0.clone(), Arc::clone(&edit_port))).await.unwrap();
             let conversation = edit_service.conversation();
-            let task_id = "1";
-            let mut memos = read_task_memos(&conversation, task_id).unwrap();
+            let task_id = edit_service.submission_for_request("person").unwrap().unwrap();
+            let mut memos = read_task_memos(&conversation, &task_id).unwrap();
             let original_key = memos.keys().find(|key| key.starts_with("aiden.execution.response.")).unwrap().clone();
             if variant == "message" {
                 let mut entry = memos.get(&original_key).unwrap().clone();
@@ -5190,7 +5166,7 @@ mod full_turn_parity {
                 memos.insert(format!("aiden.execution.response.{}", "b".repeat(64)), entry);
             }
             conversation
-                .write_doc(BOT_EXECUTION_MEMOS_DOC_KIND, task_id, &Value::Object(memos.clone().into_iter().collect()))
+                .write_doc(BOT_EXECUTION_MEMOS_DOC_KIND, &task_id, &Value::Object(memos.clone().into_iter().collect()))
                 .unwrap();
             let scope_id = bot_cost_receipt_scope(&conversation).unwrap();
             edit_service.shutdown().await;
@@ -5287,6 +5263,7 @@ mod full_turn_parity {
             entered_poll.wait().await;
             let conversation1 = s1.conversation();
             s1.shutdown().await;
+            assert_eq!(t1.cancel_count.load(Ordering::SeqCst), 0, "closing keeps the provider's job");
 
             // Tamper the saved deferred handle in SQLite deferred bookkeeping AND memos to point to another job!
             let task_id = sent.submission_id.clone();
@@ -5363,7 +5340,7 @@ mod full_turn_parity {
         // Intercept after_dispatch to simulate SIGKILL before spending.after_dispatch runs!
         *p1.resolve_override.lock().unwrap() = Some(Arc::new(|_, _, _, mut rt| {
             Box::pin(async move {
-                rt.after_dispatch = Some(Arc::new(|_, _| {
+                rt.after_dispatch = Some(Arc::new(|_, _, _| {
                     Box::pin(async {
                         Err(BotExecutionError::new(BotExecutionErrorKind::Aborted, "SIGKILL before after_dispatch"))
                     })

@@ -18,6 +18,7 @@ aiden-design-core.workspace = true
 aiden-json.workspace = true
 aiden-net-trust.workspace = true
 aiden-pi-ai.workspace = true
+aiden-shared.workspace = true
 base64.workspace = true
 fancy-regex.workspace = true
 icu_normalizer.workspace = true

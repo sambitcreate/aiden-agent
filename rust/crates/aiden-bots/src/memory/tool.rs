@@ -17,6 +17,7 @@ use super::transcript::{
     ToolReplay, is_bot_message_request_id,
 };
 use super::types::{BotMemoryError, BotMemoryTarget};
+use crate::messages::shared::BOT_CHAT_BRIDGE_REQUEST_PREFIX;
 
 /// `BOT_MEMORY_TOOL_NAME`.
 pub const BOT_MEMORY_TOOL_NAME: &str = "bot_memory";
@@ -295,7 +296,7 @@ pub fn bot_memory_tool_entry(
     BotToolEntry { tool: create_bot_memory_tool(bot_id, memory, options), replay: ToolReplay::Unsafe, bind: None }
 }
 
-/// `bot_memory_allowed`: never on routine or self-intro turns, and never on Bot-message turns.
+/// `bot_memory_allowed`: never on routine, self-intro, Bot-message, or retired-channel turns.
 pub fn bot_memory_allowed(request_ids: &[Option<&str>]) -> bool {
     bot_memory_allowed_with_peer(request_ids, false)
 }
@@ -307,8 +308,11 @@ pub fn bot_memory_allowed_with_peer(request_ids: &[Option<&str>], peer_ingress: 
         && !request_ids.iter().any(|id| {
             is_bot_message_request_id(*id)
                 || id.is_some_and(|value| {
-                    value.starts_with("peer:")
+                    value.starts_with(BOT_CHAT_BRIDGE_REQUEST_PREFIX)
+                        || value.starts_with("peer:")
                         || value.starts_with("routine:")
+                        // An input kept from a removed channel is never the person's.
+                        || value.starts_with("tg:")
                         || value.starts_with(BOT_INTRO_REQUEST_PREFIX)
                 })
         })
@@ -333,7 +337,11 @@ pub fn with_bot_memory_ingress_for(base: TurnAllows, peer_ingress: bool) -> Turn
             return bot_memory_allowed_with_peer(request_ids, peer_ingress);
         }
         if name == "bot_recall"
-            && (request_ids.is_empty() || request_ids.iter().any(|id| is_bot_message_request_id(*id)))
+            && (request_ids.is_empty()
+                || request_ids.iter().any(|id| {
+                    is_bot_message_request_id(*id)
+                        || id.is_some_and(|id| id.starts_with(BOT_CHAT_BRIDGE_REQUEST_PREFIX))
+                }))
         {
             return false;
         }

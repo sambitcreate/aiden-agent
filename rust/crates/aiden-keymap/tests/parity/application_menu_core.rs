@@ -87,6 +87,7 @@ fn macos_gets_view_go_and_chat_menus_and_help_lists_keyboard_shortcuts() {
     assert_eq!(item(submenu(&menu, "help"), "Keyboard Shortcuts").accelerator.as_deref(), Some("Command+/"));
     assert_eq!(item(submenu(&menu, "View"), "Toggle Sidebar").accelerator.as_deref(), Some("Command+B"));
     assert_eq!(item(submenu(&menu, "Chat"), "Find in Chat").accelerator.as_deref(), Some("Command+F"));
+    let _copy_link = item(submenu(&menu, "Chat"), "Copy Chat Link");
     let _back = item(submenu(&menu, "Go"), "Back");
 }
 

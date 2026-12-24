@@ -1,30 +1,45 @@
 //! Durable staging and storage for Generative UI HTML artifacts
 //! (`main/services/generative-ui-artifact-store.ts`).
+//!
+//! `generative-ui-artifacts-v2.json` lists the artifacts and `generative-ui-artifacts-blobs/` holds
+//! their HTML by SHA-256, shared by copies. `generative-ui-artifacts.json` is the older list with
+//! the HTML inline; see `artifact_index`. These are the only durable copies of the HTML a chat
+//! shows, so an unreadable list is kept and blocks the store instead of being replaced.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use aiden_core::{Clock, SystemClock};
+use aiden_fs::StoreError;
+use aiden_fs::sha256::sha256_hex;
 use aiden_fs::store::{DataStore, DataStoreOptions, RootResolver};
+use aiden_genui_core::bridge::{MAX_INLINE_VISUAL_HEIGHT, MIN_INLINE_VISUAL_HEIGHT};
 use aiden_genui_core::generative_ui::{
     HTML_ARTIFACT_MIME_TYPE, MAX_HTML_ARTIFACT_BYTES, MAX_HTML_ARTIFACT_BYTES_PER_CHAT, MAX_HTML_ARTIFACTS_PER_CHAT,
     is_html_artifact_media_id, is_html_artifact_title,
 };
 use aiden_genui_core::html::validate_generative_ui_html;
 use aiden_json::{Object, Value};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
+use crate::artifact_index::{ArtifactFiles, ArtifactRow, Payload, bounded_identity, parse_hash, parse_head};
 use crate::chat_artifacts::{CHAT_ARTIFACT_VERSION, MAX_ARTIFACT_ID_CHARS};
-use crate::display_image_store::bounded_identity;
 
-const STORE_VERSION: f64 = 1.0;
-/// `STORE_FILE`.
+/// `STORE_FILE`: the older list, with the HTML inline.
 pub const GENERATIVE_UI_ARTIFACT_FILE: &str = "generative-ui-artifacts.json";
+const HEIGHTS_FILE: &str = "generative-ui-artifact-heights.json";
+const MAX_HEIGHTS_BYTES: u64 = 512 * 1024;
+/// One visual's height is rewritten at most once in this long (`HEIGHT_WRITE_INTERVAL_MS`).
+const HEIGHT_WRITE_INTERVAL_MS: i64 = 5_000;
 const MAX_STORE_BYTES: u64 = 48 * 1024 * 1024;
 const MAX_STORE_RECORDS: usize = 2_000;
 const MAX_UNCOMMITTED_ARTIFACTS: usize = 200;
 const COPY_GENERATION_PREFIX: &str = "chat-copy:";
+const AT_CAPACITY: &str = "Generative UI artifact storage is at capacity.";
+const INVALID_PAYLOAD: &str = "Invalid generative-ui artifact staging payload.";
+const IDENTITY_REUSED: &str = "Generative UI artifact identity was reused.";
 
 /// Errors from the generative UI artifact store.
 #[derive(Debug, thiserror::Error)]
@@ -170,23 +185,6 @@ pub struct StagedHtmlArtifact {
     pub staged_at: f64,
 }
 
-impl StagedHtmlArtifact {
-    fn to_value(&self) -> Value {
-        let mut obj = Object::new();
-        obj.insert("version", Value::from(STORE_VERSION));
-        obj.insert("chatId", Value::from(self.chat_id.as_str()));
-        obj.insert("generationId", Value::from(self.generation_id.as_str()));
-        if let Some(model) = &self.model {
-            obj.insert("model", Value::from(model.as_str()));
-        }
-        obj.insert("artifact", self.artifact.to_value());
-        obj.insert("html", Value::from(self.html.as_str()));
-        obj.insert("committed", Value::from(self.committed));
-        obj.insert("stagedAt", Value::from(self.staged_at));
-        Value::Object(obj)
-    }
-}
-
 /// Input to `stage`.
 #[derive(Debug, Clone)]
 pub struct StageHtmlInput<'a> {
@@ -252,110 +250,215 @@ fn copy_generation_id(source_chat_id: &str) -> String {
     format!("{COPY_GENERATION_PREFIX}{hex}")
 }
 
-fn empty_database_value() -> Value {
-    let mut obj = Object::new();
-    obj.insert("version", Value::from(STORE_VERSION));
-    obj.insert("revision", Value::from(0.0));
-    obj.insert("records", Value::Array(Vec::new()));
-    Value::Object(obj)
+/// Where a row's HTML is.
+#[derive(Debug, Clone, PartialEq)]
+enum HtmlBody {
+    Inline(Arc<str>),
+    /// Its SHA-256, which names its file.
+    Blob(String),
 }
 
-fn has_exact_keys(obj: &Object, required: &[&str], optional: &[&str]) -> bool {
-    obj.keys().map(String::as_str).all(|k| required.contains(&k) || optional.contains(&k))
-        && required.iter().all(|k| obj.contains_key(k))
+/// One listed artifact.
+#[derive(Debug, Clone, PartialEq)]
+struct HtmlRow {
+    chat_id: String,
+    generation_id: String,
+    model: Option<String>,
+    artifact: ChatHtmlArtifact,
+    body: HtmlBody,
+    committed: bool,
+    staged_at: f64,
 }
 
-fn parse_record(value: &Value) -> Option<StagedHtmlArtifact> {
-    let obj = value.as_object()?;
-    const REQ: [&str; 7] = ["version", "chatId", "generationId", "artifact", "html", "committed", "stagedAt"];
-    const OPT: [&str; 1] = ["model"];
-    if !has_exact_keys(obj, &REQ, &OPT) {
-        return None;
-    }
-    if obj.get("version").and_then(Value::as_f64) != Some(STORE_VERSION) {
-        return None;
-    }
-    let chat_id = obj.get("chatId").and_then(Value::as_str).filter(|s| bounded_identity(s))?;
-    let generation_id = obj.get("generationId").and_then(Value::as_str).filter(|s| bounded_identity(s))?;
-    let model = match obj.get("model") {
-        None => None,
-        Some(v) => {
-            let s = v.as_str()?;
-            if s.chars().count() > 512 {
-                return None;
+impl ArtifactRow for HtmlRow {
+    fn parse(value: &Value, payload: Payload, version: f64) -> Option<Self> {
+        let body_key = match payload {
+            Payload::Inline => "html",
+            Payload::Blob => "htmlHash",
+        };
+        let head = parse_head(value, version, &["artifact", "committed", body_key])?;
+        let artifact = parse_chat_html_artifact_v1(value.get("artifact")?)?;
+        let body = match payload {
+            Payload::Inline => {
+                let html = value.get("html").and_then(Value::as_str)?;
+                HtmlBody::Inline(is_body_of(html.as_bytes(), &artifact).then(|| html.into())?)
             }
-            Some(s.to_owned())
-        }
-    };
-    let html = obj.get("html").and_then(Value::as_str)?;
-    let committed = obj.get("committed").and_then(Value::as_bool)?;
-    let staged_at = obj.get("stagedAt").and_then(Value::as_f64).filter(|n| n.is_finite() && *n >= 0.0)?;
-    let artifact = parse_chat_html_artifact_v1(obj.get("artifact")?)?;
-    if html.contains('\0') || html.len() as u64 != artifact.size || html.len() > MAX_HTML_ARTIFACT_BYTES {
-        return None;
+            Payload::Blob => HtmlBody::Blob(parse_hash(value, "htmlHash")?),
+        };
+        Some(Self {
+            chat_id: head.chat_id,
+            generation_id: head.generation_id,
+            model: head.model,
+            artifact,
+            body,
+            committed: value.get("committed").and_then(Value::as_bool)?,
+            staged_at: head.staged_at,
+        })
     }
-    Some(StagedHtmlArtifact {
-        chat_id: chat_id.to_owned(),
-        generation_id: generation_id.to_owned(),
-        model,
-        artifact,
-        html: html.to_owned(),
-        committed,
-        staged_at,
-    })
-}
 
-struct Database {
-    revision: u64,
-    records: Vec<StagedHtmlArtifact>,
-}
-
-impl Database {
     fn to_value(&self) -> Value {
-        let mut obj = Object::new();
-        obj.insert("version", Value::from(STORE_VERSION));
-        obj.insert("revision", Value::from(self.revision as f64));
-        obj.insert("records", Value::Array(self.records.iter().map(StagedHtmlArtifact::to_value).collect()));
-        Value::Object(obj)
+        let (payload, body_key, body) = match &self.body {
+            HtmlBody::Inline(html) => (Payload::Inline, "html", html.as_ref()),
+            HtmlBody::Blob(hash) => (Payload::Blob, "htmlHash", hash.as_str()),
+        };
+        let mut object = Object::new();
+        object.insert("version", Value::from(payload.version()));
+        object.insert("chatId", Value::from(self.chat_id.as_str()));
+        object.insert("generationId", Value::from(self.generation_id.as_str()));
+        if let Some(model) = &self.model {
+            object.insert("model", Value::from(model.as_str()));
+        }
+        object.insert("artifact", self.artifact.to_value());
+        object.insert(body_key, Value::from(body));
+        object.insert("committed", Value::from(self.committed));
+        object.insert("stagedAt", Value::from(self.staged_at));
+        Value::Object(object)
+    }
+
+    fn media_id(&self) -> &str {
+        &self.artifact.media_id
+    }
+
+    fn blob(&self) -> Option<&str> {
+        match &self.body {
+            HtmlBody::Inline(_) => None,
+            HtmlBody::Blob(hash) => Some(hash),
+        }
+    }
+
+    fn fit(rows: &[Self]) -> bool {
+        rows.len() <= MAX_STORE_RECORDS && total_size(rows) <= MAX_STORE_BYTES
+    }
+
+    fn merge(&mut self, other: &Self) -> bool {
+        let same =
+            self.chat_id == other.chat_id && self.body == other.body && self.artifact.size == other.artifact.size;
+        self.committed |= same && other.committed;
+        same
     }
 }
 
-fn parse_database(value: &Value) -> Option<Database> {
-    let obj = value.as_object()?;
-    if !has_exact_keys(obj, &["version", "revision", "records"], &[]) {
-        return None;
+impl HtmlRow {
+    /// Whether `other` is the same visual, drawn by the same generation of the same chat.
+    fn is_from_same_generation(&self, other: &Self) -> bool {
+        self.chat_id == other.chat_id && self.generation_id == other.generation_id
     }
-    if obj.get("version").and_then(Value::as_f64) != Some(STORE_VERSION) {
-        return None;
+}
+
+fn is_body_of(html: &[u8], artifact: &ChatHtmlArtifact) -> bool {
+    html.len() as u64 == artifact.size && html.len() <= MAX_HTML_ARTIFACT_BYTES && !html.contains(&0)
+}
+
+fn total_size<'a>(rows: impl IntoIterator<Item = &'a HtmlRow>) -> u64 {
+    rows.into_iter().fold(0, |total, row| total.saturating_add(row.artifact.size))
+}
+
+fn refuse<T>(text: impl Into<String>) -> Result<T, StoreError> {
+    Err(StoreError::other(text.into()))
+}
+
+/// Refuse rows that would put both lists together over the limits of the store or of their chat.
+fn check_room(
+    listed: &[HtmlRow],
+    added: &[HtmlRow],
+    chat_id: &str,
+    too_many_uncommitted: &str,
+) -> Result<(), StoreError> {
+    let uncommitted = |rows: &[HtmlRow]| rows.iter().filter(|row| !row.committed).count();
+    if uncommitted(added) > 0 && uncommitted(listed) + uncommitted(added) > MAX_UNCOMMITTED_ARTIFACTS {
+        return refuse(too_many_uncommitted);
     }
-    let rev = obj.get("revision").and_then(Value::as_f64)?;
-    if !rev.is_finite() || rev.fract() != 0.0 || rev < 0.0 || rev > 9_007_199_254_740_991.0 {
-        return None;
+    if listed.len() + added.len() > MAX_STORE_RECORDS {
+        return refuse(AT_CAPACITY);
     }
-    let arr = obj.get("records").and_then(Value::as_array)?;
-    if arr.len() > MAX_STORE_RECORDS {
-        return None;
+    let in_chat = || listed.iter().filter(|row| row.chat_id == chat_id);
+    if in_chat().count() + added.len() > MAX_HTML_ARTIFACTS_PER_CHAT {
+        return refuse("This chat has reached its HTML artifact limit.");
     }
-    let mut records = Vec::with_capacity(arr.len());
-    let mut ids = HashSet::new();
-    let mut total_bytes = 0u64;
-    for entry in arr {
-        let rec = parse_record(entry)?;
-        if !ids.insert(rec.artifact.media_id.clone()) {
-            return None;
+    if total_size(in_chat().chain(added)) > MAX_HTML_ARTIFACT_BYTES_PER_CHAT as u64 {
+        return refuse("Generative UI artifact staging reached this chat's storage limit.");
+    }
+    if total_size(listed.iter().chain(added)) > MAX_STORE_BYTES {
+        return refuse(AT_CAPACITY);
+    }
+    Ok(())
+}
+
+/// A visual's last settled height, so its frame opens at that size. Only a hint: this file is read
+/// leniently and never blocks a visual.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredHeight {
+    chat_id: String,
+    media_id: String,
+    height: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct StoredHeights {
+    version: u32,
+    heights: Vec<StoredHeight>,
+}
+
+/// A height the chat could have measured: a whole number of pixels within the frame's bounds
+/// (`isStoredVisualHeight`).
+pub fn is_stored_visual_height(height: u32) -> bool {
+    (MIN_INLINE_VISUAL_HEIGHT..=MAX_INLINE_VISUAL_HEIGHT).contains(&height)
+}
+
+/// `parseHeights`: every well-formed entry, the last one per visual, most recent last.
+fn parse_heights(value: &Value) -> StoredHeights {
+    let mut heights: Vec<StoredHeight> = Vec::new();
+    for entry in value.get("heights").and_then(Value::as_array).into_iter().flatten() {
+        let Ok(entry) = aiden_json::from_value_ref::<StoredHeight>(entry) else { continue };
+        if bounded_identity(&entry.chat_id)
+            && bounded_identity(&entry.media_id)
+            && is_stored_visual_height(entry.height)
+        {
+            heights.retain(|kept| kept.chat_id != entry.chat_id || kept.media_id != entry.media_id);
+            heights.push(entry);
         }
-        total_bytes = total_bytes.saturating_add(rec.artifact.size);
-        if total_bytes > MAX_STORE_BYTES {
-            return None;
-        }
-        records.push(rec);
     }
-    Some(Database { revision: rev as u64, records })
+    keep_newest_heights(&mut heights);
+    StoredHeights { version: 1, heights }
+}
+
+fn keep_newest_heights(heights: &mut Vec<StoredHeight>) {
+    heights.drain(..heights.len().saturating_sub(MAX_STORE_RECORDS));
 }
 
 struct Inner {
+    files: ArtifactFiles<HtmlRow>,
+    heights: DataStore<StoredHeights>,
+    /// When each visual's height was last written in this run (most recent last).
+    height_written_at: indexmap::IndexMap<(String, String), i64>,
     initialized: bool,
     unavailable_reason: Option<String>,
+}
+
+impl Inner {
+    /// The row's HTML, unless its file is missing or was changed.
+    fn html(&self, row: &HtmlRow) -> Option<String> {
+        match &row.body {
+            HtmlBody::Inline(html) => Some(html.to_string()),
+            HtmlBody::Blob(hash) => self
+                .files
+                .payload(hash, MAX_HTML_ARTIFACT_BYTES as u64)
+                .filter(|html| is_body_of(html, &row.artifact))
+                .and_then(|html| String::from_utf8(html).ok()),
+        }
+    }
+
+    /// Change the kept heights. A failure loses only a hint.
+    fn update_heights(&self, change: impl Fn(&mut Vec<StoredHeight>)) {
+        let Ok(mut next) = self.heights.load() else { return };
+        let before = next.heights.clone();
+        change(&mut next.heights);
+        if next.heights != before {
+            keep_newest_heights(&mut next.heights);
+            self.heights.save(next, &|| true).ok();
+        }
+    }
 }
 
 /// Options for `GenerativeUiArtifactStore`.
@@ -376,7 +479,6 @@ impl GenerativeUiArtifactStoreOptions {
 
 /// `GenerativeUiArtifactStore`.
 pub struct GenerativeUiArtifactStore {
-    data: Mutex<DataStore<Value>>,
     clock: Arc<dyn Clock>,
     inner: Mutex<Inner>,
 }
@@ -384,83 +486,78 @@ pub struct GenerativeUiArtifactStore {
 impl GenerativeUiArtifactStore {
     /// Create a store instance (call `initialize()` before use).
     pub fn new(options: GenerativeUiArtifactStoreOptions) -> Self {
-        let ds_opts = DataStoreOptions::<Value> {
-            max_bytes: Some(MAX_STORE_BYTES),
+        let heights = DataStoreOptions::<StoredHeights> {
+            max_bytes: Some(MAX_HEIGHTS_BYTES),
             file_mode: Some(0o600),
-            normalize: Some(Arc::new(|val: &Value| {
-                parse_database(val).map_or_else(empty_database_value, |d| d.to_value())
-            })),
-            is_safe: Some(Arc::new(|val: &Value| parse_database(val).is_some())),
-            reject_corrupt_write: true,
-            reject_unsafe_write: true,
+            compact: true,
+            preserve_corrupt_file: false,
+            normalize: Some(Arc::new(parse_heights)),
             ..Default::default()
         };
-        let data = DataStore::new(GENERATIVE_UI_ARTIFACT_FILE, empty_database_value(), options.root, ds_opts);
+        let files = ArtifactFiles::new(
+            options.root.clone(),
+            GENERATIVE_UI_ARTIFACT_FILE,
+            "html",
+            "Generative UI artifact blob directory is invalid.",
+        );
+        let empty = StoredHeights { version: 1, heights: Vec::new() };
         Self {
-            data: Mutex::new(data),
             clock: options.clock,
-            inner: Mutex::new(Inner { initialized: false, unavailable_reason: None }),
+            inner: Mutex::new(Inner {
+                files,
+                heights: DataStore::new(HEIGHTS_FILE, empty, options.root, heights),
+                height_written_at: indexmap::IndexMap::new(),
+                initialized: false,
+                unavailable_reason: None,
+            }),
         }
     }
 
-    fn lock_data(&self) -> MutexGuard<'_, DataStore<Value>> {
-        self.data.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn lock_inner(&self) -> MutexGuard<'_, Inner> {
+    fn inner(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Load and validate the durable backing file; fails closed on corrupt or unsupported files.
+    /// Load and validate the durable backing files; fails closed on a corrupt or unsupported one.
     pub fn initialize(&self) -> Result<(), GenerativeUiStoreError> {
-        {
-            let inner = self.lock_inner();
-            if inner.initialized {
-                return Ok(());
-            }
+        let mut inner = self.inner();
+        if inner.initialized {
+            return Ok(());
         }
-        let reason = {
-            let data = self.lock_data();
-            let _ = data.load()?;
-            if data.loaded_from_corrupt_file()? {
-                Some("Generative UI artifact staging is unreadable.".to_owned())
-            } else if data.loaded_from_unsafe_file()? {
-                Some("Generative UI artifact staging has an unsupported shape.".to_owned())
-            } else {
-                None
-            }
+        // A failed move leaves the older list as it was, and the checks below report it.
+        inner.files.move_interim_rows().ok();
+        let (mut corrupt, mut unsupported) = (false, false);
+        for list in [&inner.files.older, &inner.files.current] {
+            list.load_shared()?;
+            corrupt |= list.loaded_from_corrupt_file()?;
+            unsupported |= list.loaded_from_unsafe_file()?;
+        }
+        inner.unavailable_reason = if corrupt {
+            Some("Generative UI artifact staging is unreadable.".to_owned())
+        } else if unsupported {
+            Some("Generative UI artifact staging has an unsupported shape.".to_owned())
+        } else {
+            None
         };
-        let mut inner = self.lock_inner();
-        inner.unavailable_reason = reason;
         inner.initialized = true;
         Ok(())
     }
 
-    fn require_initialized(&self) -> Result<(), GenerativeUiStoreError> {
-        if !self.lock_inner().initialized {
-            return Err(err_msg("Generative UI artifact staging is not initialized."));
-        }
-        Ok(())
+    fn initialized(&self) -> Result<MutexGuard<'_, Inner>, GenerativeUiStoreError> {
+        let inner = self.inner();
+        if inner.initialized { Ok(inner) } else { Err(err_msg("Generative UI artifact staging is not initialized.")) }
     }
 
-    fn require_available(&self) -> Result<(), GenerativeUiStoreError> {
-        let inner = self.lock_inner();
-        if !inner.initialized {
-            return Err(err_msg("Generative UI artifact staging is not initialized."));
+    fn available(&self) -> Result<MutexGuard<'_, Inner>, GenerativeUiStoreError> {
+        let inner = self.initialized()?;
+        match &inner.unavailable_reason {
+            Some(reason) => Err(err_msg(reason.clone())),
+            None => Ok(inner),
         }
-        if let Some(reason) = &inner.unavailable_reason {
-            return Err(err_msg(reason.clone()));
-        }
-        Ok(())
     }
 
     /// `availability()`.
     pub fn availability(&self) -> Result<StoreAvailability, GenerativeUiStoreError> {
-        let inner = self.lock_inner();
-        if !inner.initialized {
-            return Err(err_msg("Generative UI artifact staging is not initialized."));
-        }
-        Ok(match &inner.unavailable_reason {
+        Ok(match &self.initialized()?.unavailable_reason {
             Some(reason) => StoreAvailability::Unavailable { reason: reason.clone() },
             None => StoreAvailability::Available,
         })
@@ -468,126 +565,70 @@ impl GenerativeUiArtifactStore {
 
     /// `stage(...)`.
     pub fn stage(&self, input: StageHtmlInput<'_>) -> Result<StageOutcome, GenerativeUiStoreError> {
-        self.require_available()?;
-        let staged = StagedHtmlArtifact {
+        let mut inner = self.available()?;
+        let inline = HtmlRow {
             chat_id: input.chat_id.to_owned(),
             generation_id: input.generation_id.to_owned(),
             model: input.model.map(str::to_owned),
             artifact: input.artifact,
-            html: input.html.to_owned(),
+            body: HtmlBody::Inline(input.html.into()),
             committed: false,
             staged_at: self.clock.now_ms() as f64,
         };
-        let parsed = parse_record(&staged.to_value())
-            .ok_or_else(|| err_msg("Invalid generative-ui artifact staging payload."))?;
-        validate_generative_ui_html(&parsed.html).map_err(err_msg)?;
+        let inline = HtmlRow::parse(&inline.to_value(), Payload::Inline, Payload::Inline.version())
+            .ok_or_else(|| err_msg(INVALID_PAYLOAD))?;
+        validate_generative_ui_html(input.html).map_err(err_msg)?;
 
-        let mut outcome = StageOutcome::Inserted;
-        let mut logic_err: Option<String> = None;
-        self.lock_data().update(
-            |val| {
-                let mut db = parse_database(val).unwrap_or(Database { revision: 0, records: Vec::new() });
-                let id = &parsed.artifact.media_id;
-                if let Some(idx) = db.records.iter().position(|r| &r.artifact.media_id == id) {
-                    let existing = &db.records[idx];
-                    if existing.chat_id == parsed.chat_id
-                        && existing.generation_id == parsed.generation_id
-                        && existing.artifact.title == parsed.artifact.title
-                        && !existing.committed
-                    {
-                        db.records[idx] = parsed.clone();
-                        db.revision += 1;
-                        outcome = StageOutcome::Replaced;
-                        *val = db.to_value();
-                        return Ok(());
-                    }
-                    if existing.chat_id == parsed.chat_id
-                        && existing.generation_id == parsed.generation_id
-                        && existing.html == parsed.html
-                        && existing.artifact == parsed.artifact
-                    {
-                        outcome = StageOutcome::Existing;
-                        return Ok(());
-                    }
-                    logic_err = Some("Generative UI artifact identity was reused.".to_owned());
-                    return Ok(());
-                }
-                if db.records.iter().filter(|r| !r.committed).count() >= MAX_UNCOMMITTED_ARTIFACTS {
-                    logic_err = Some("Generative UI artifact staging is at capacity.".to_owned());
-                    return Ok(());
-                }
-                if db.records.len() >= MAX_STORE_RECORDS {
-                    logic_err = Some("Generative UI artifact storage is at capacity.".to_owned());
-                    return Ok(());
-                }
-                let chat_records: Vec<&StagedHtmlArtifact> =
-                    db.records.iter().filter(|r| r.chat_id == parsed.chat_id).collect();
-                if chat_records.len() >= MAX_HTML_ARTIFACTS_PER_CHAT {
-                    logic_err = Some("This chat has reached its HTML artifact limit.".to_owned());
-                    return Ok(());
-                }
-                let chat_bytes: u64 =
-                    chat_records.iter().map(|r| r.artifact.size).fold(parsed.artifact.size, u64::saturating_add);
-                if chat_bytes > MAX_HTML_ARTIFACT_BYTES_PER_CHAT as u64 {
-                    logic_err = Some("Generative UI artifact staging reached this chat's storage limit.".to_owned());
-                    return Ok(());
-                }
-                db.records.push(parsed.clone());
-                db.revision += 1;
-                outcome = StageOutcome::Inserted;
-                *val = db.to_value();
-                Ok(())
-            },
-            &|| true,
-            None,
-        )?;
-        if let Some(err) = logic_err {
-            return Err(err_msg(err));
+        let older = inner.files.older.load_shared()?;
+        if let Some(existing) = older.rows.iter().find(|row| row.media_id() == inline.media_id()) {
+            let same_generation = existing.is_from_same_generation(&inline);
+            if same_generation && existing.artifact.title == inline.artifact.title && !existing.committed {
+                inner.files.change(|row| row.media_id() == inline.media_id(), |row| *row = inline.clone())?;
+                return Ok(StageOutcome::Replaced);
+            }
+            let unchanged = same_generation && existing.body == inline.body && existing.artifact == inline.artifact;
+            return if unchanged { Ok(StageOutcome::Existing) } else { Err(err_msg(IDENTITY_REUSED)) };
         }
+
+        let hash = sha256_hex(input.html.as_bytes());
+        let row = HtmlRow { body: HtmlBody::Blob(hash.clone()), ..inline };
+        let outcome = inner.files.publish(&[(&hash, input.html.as_bytes())], |older, index| {
+            if let Some(existing) = index.rows.iter_mut().find(|listed| listed.media_id() == row.media_id()) {
+                let same_generation = existing.is_from_same_generation(&row);
+                if same_generation && existing.artifact.title == row.artifact.title && !existing.committed {
+                    *existing = row;
+                    index.revision += 1;
+                    return Ok(StageOutcome::Replaced);
+                }
+                let unchanged = same_generation && existing.body == row.body && existing.artifact == row.artifact;
+                return if unchanged { Ok(StageOutcome::Existing) } else { refuse(IDENTITY_REUSED) };
+            }
+            let listed = [older, &index.rows].concat();
+            let full = "Generative UI artifact staging is at capacity.";
+            check_room(&listed, std::slice::from_ref(&row), &row.chat_id, full)?;
+            index.rows.push(row);
+            index.revision += 1;
+            Ok(StageOutcome::Inserted)
+        })?;
         Ok(outcome)
     }
 
     /// `commit(chatId, mediaIds)`.
     pub fn commit(&self, chat_id: &str, media_ids: &[&str]) -> Result<(), GenerativeUiStoreError> {
-        self.require_available()?;
+        let inner = self.available()?;
         if !bounded_identity(chat_id) || media_ids.iter().any(|id| !bounded_identity(id)) {
             return Err(err_msg("Invalid generative-ui artifact commit identity."));
         }
-        if media_ids.is_empty() {
-            return Ok(());
-        }
         let ids: HashSet<&str> = media_ids.iter().copied().collect();
-        self.lock_data().update(
-            |val| {
-                let mut db = parse_database(val).unwrap_or(Database { revision: 0, records: Vec::new() });
-                let mut changed = false;
-                for rec in &mut db.records {
-                    if rec.chat_id == chat_id && ids.contains(rec.artifact.media_id.as_str()) && !rec.committed {
-                        rec.committed = true;
-                        changed = true;
-                    }
-                }
-                if changed {
-                    db.revision += 1;
-                    *val = db.to_value();
-                }
-                Ok(())
-            },
-            &|| true,
-            None,
-        )?;
-        Ok(())
+        let staged = |row: &HtmlRow| row.chat_id == chat_id && !row.committed && ids.contains(row.media_id());
+        Ok(inner.files.change(staged, |row| row.committed = true)?)
     }
 
-    /// `htmlFor(chatId, mediaId)`.
+    /// `htmlFor(chatId, mediaId)`. HTML that is missing or was changed on disk is `None`.
     pub fn html_for(&self, chat_id: &str, media_id: &str) -> Result<Option<String>, GenerativeUiStoreError> {
-        self.require_available()?;
-        if !bounded_identity(chat_id) || !bounded_identity(media_id) {
-            return Ok(None);
-        }
-        let loaded = self.lock_data().load()?;
-        let db = parse_database(&loaded).unwrap_or(Database { revision: 0, records: Vec::new() });
-        Ok(db.records.into_iter().find(|r| r.chat_id == chat_id && r.artifact.media_id == media_id).map(|r| r.html))
+        let inner = self.available()?;
+        let rows = inner.files.rows()?;
+        Ok(rows.iter().find(|row| row.chat_id == chat_id && row.media_id() == media_id).and_then(|row| inner.html(row)))
     }
 
     /// `artifactFor(chatId, mediaId)`.
@@ -596,55 +637,107 @@ impl GenerativeUiArtifactStore {
         chat_id: &str,
         media_id: &str,
     ) -> Result<Option<ChatHtmlArtifact>, GenerativeUiStoreError> {
-        self.require_available()?;
-        if !bounded_identity(chat_id) || !bounded_identity(media_id) {
-            return Ok(None);
-        }
-        let loaded = self.lock_data().load()?;
-        let db = parse_database(&loaded).unwrap_or(Database { revision: 0, records: Vec::new() });
-        Ok(db.records.into_iter().find(|r| r.chat_id == chat_id && r.artifact.media_id == media_id).map(|r| r.artifact))
+        let rows = self.available()?.files.rows()?;
+        Ok(rows.into_iter().find(|row| row.chat_id == chat_id && row.media_id() == media_id).map(|row| row.artifact))
     }
 
-    /// `pending()`.
+    fn uncommitted(&self) -> Result<Vec<HtmlRow>, GenerativeUiStoreError> {
+        let mut rows = self.available()?.files.rows()?;
+        rows.retain(|row| !row.committed);
+        Ok(rows)
+    }
+
+    /// `pending()`: the staged artifacts whose HTML can be read.
     pub fn pending(&self) -> Result<Vec<StagedHtmlArtifact>, GenerativeUiStoreError> {
-        self.require_available()?;
-        let loaded = self.lock_data().load()?;
-        let db = parse_database(&loaded).unwrap_or(Database { revision: 0, records: Vec::new() });
-        Ok(db.records.into_iter().filter(|r| !r.committed).collect())
+        let rows = self.uncommitted()?;
+        let inner = self.available()?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| {
+                let html = inner.html(&row)?;
+                Some(StagedHtmlArtifact {
+                    chat_id: row.chat_id,
+                    generation_id: row.generation_id,
+                    model: row.model,
+                    artifact: row.artifact,
+                    html,
+                    committed: row.committed,
+                    staged_at: row.staged_at,
+                })
+            })
+            .collect())
     }
 
     /// `hasPending(chatId)`.
     pub fn has_pending(&self, chat_id: &str) -> Result<bool, GenerativeUiStoreError> {
-        self.require_initialized()?;
+        let unavailable = self.initialized()?.unavailable_reason.is_some();
         if !bounded_identity(chat_id) {
             return Err(err_msg("Invalid generative-ui artifact chat identity."));
         }
-        if self.lock_inner().unavailable_reason.is_some() {
+        Ok(unavailable || self.uncommitted()?.iter().any(|row| row.chat_id == chat_id))
+    }
+
+    /// `heightFor(chatId, mediaId)`: the visual's last settled height, or `None` when none was
+    /// kept or the hint file is unreadable.
+    pub fn height_for(&self, chat_id: &str, media_id: &str) -> Option<u32> {
+        if !bounded_identity(chat_id) || !bounded_identity(media_id) {
+            return None;
+        }
+        let inner = self.inner();
+        let stored = inner.heights.load().ok()?;
+        stored
+            .heights
+            .iter()
+            .find(|entry| entry.chat_id == chat_id && entry.media_id == media_id)
+            .map(|entry| entry.height)
+    }
+
+    /// `rememberHeight(chatId, mediaId, height)`: keeps a visual's settled height. Only a visual
+    /// this chat still holds may have one, and an unchanged height writes nothing. Serialized with
+    /// `delete_chat` via the store mutex so a late write never outlives its chat.
+    pub fn remember_height(&self, chat_id: &str, media_id: &str, height: u32) -> Result<bool, GenerativeUiStoreError> {
+        let mut inner = self.available()?;
+        if !bounded_identity(chat_id) || !bounded_identity(media_id) || !is_stored_visual_height(height) {
+            return Ok(false);
+        }
+        let rows = inner.files.rows()?;
+        if !rows.iter().any(|row| row.chat_id == chat_id && row.media_id() == media_id) {
+            return Ok(false);
+        }
+        let Ok(mut current) = inner.heights.load() else { return Ok(false) };
+        if current
+            .heights
+            .iter()
+            .find(|entry| entry.chat_id == chat_id && entry.media_id == media_id)
+            .is_some_and(|entry| entry.height == height)
+        {
             return Ok(true);
         }
-        Ok(self.pending()?.iter().any(|r| r.chat_id == chat_id))
+        let key = (chat_id.to_owned(), media_id.to_owned());
+        let now = self.clock.now_ms();
+        if inner.height_written_at.get(&key).is_some_and(|last| now.saturating_sub(*last) < HEIGHT_WRITE_INTERVAL_MS) {
+            return Ok(false);
+        }
+        current.heights.retain(|entry| entry.chat_id != chat_id || entry.media_id != media_id);
+        current.heights.push(StoredHeight { chat_id: chat_id.to_owned(), media_id: media_id.to_owned(), height });
+        keep_newest_heights(&mut current.heights);
+        if inner.heights.save(current, &|| true).is_err() {
+            // Only a first-paint hint is lost.
+            return Ok(false);
+        }
+        inner.height_written_at.shift_remove(&key);
+        inner.height_written_at.insert(key, now);
+        if inner.height_written_at.len() > MAX_STORE_RECORDS {
+            inner.height_written_at.shift_remove_index(0);
+        }
+        Ok(true)
     }
 
     /// `deleteChat(chatId)`.
     pub fn delete_chat(&self, chat_id: &str) -> Result<(), GenerativeUiStoreError> {
-        self.require_available()?;
-        if !bounded_identity(chat_id) {
-            return Ok(());
-        }
-        self.lock_data().update(
-            |val| {
-                let mut db = parse_database(val).unwrap_or(Database { revision: 0, records: Vec::new() });
-                let before = db.records.len();
-                db.records.retain(|r| r.chat_id != chat_id);
-                if db.records.len() != before {
-                    db.revision += 1;
-                    *val = db.to_value();
-                }
-                Ok(())
-            },
-            &|| true,
-            None,
-        )?;
+        let inner = self.available()?;
+        inner.files.remove(|row| row.chat_id == chat_id)?;
+        inner.update_heights(|heights| heights.retain(|entry| entry.chat_id != chat_id));
         Ok(())
     }
 
@@ -675,7 +768,7 @@ impl GenerativeUiArtifactStore {
         media_ids: &[&str],
         committed: bool,
     ) -> Result<Vec<ChatHtmlArtifact>, GenerativeUiStoreError> {
-        self.require_available()?;
+        let mut inner = self.available()?;
         if !bounded_identity(source_chat_id) || !bounded_identity(target_chat_id) {
             return Err(err_msg("Invalid generative-ui artifact copy identity."));
         }
@@ -683,97 +776,86 @@ impl GenerativeUiArtifactStore {
         if wanted.is_empty() {
             return Ok(Vec::new());
         }
+        let mut source = inner.files.rows()?;
+        source.retain(|row| row.chat_id == source_chat_id && row.committed && wanted.contains(row.media_id()));
+        // Every payload is checked before anything is written.
+        let html: Option<Vec<String>> = source.iter().map(|row| inner.html(row)).collect();
+        let Some(html) = html.filter(|_| source.len() == wanted.len()) else {
+            return Err(err_msg("Some HTML artifacts could not be copied."));
+        };
+        let hashes: Vec<String> = html.iter().map(|html| sha256_hex(html.as_bytes())).collect();
+        let payloads: Vec<(&str, &[u8])> =
+            hashes.iter().zip(&html).map(|(hash, html)| (hash.as_str(), html.as_bytes())).collect();
         let now_ms = self.clock.now_ms() as f64;
-        let mut copies = Vec::new();
-        let mut logic_err: Option<String> = None;
-        self.lock_data().update(
-            |val| {
-                let mut db = parse_database(val).unwrap_or(Database { revision: 0, records: Vec::new() });
-                let source: Vec<StagedHtmlArtifact> = db
-                    .records
-                    .iter()
-                    .filter(|r| {
-                        r.chat_id == source_chat_id && r.committed && wanted.contains(r.artifact.media_id.as_str())
-                    })
-                    .cloned()
-                    .collect();
-                if source.len() != wanted.len() {
-                    logic_err = Some("Some HTML artifacts could not be copied.".to_owned());
-                    return Ok(());
-                }
-                if !committed
-                    && db.records.iter().filter(|r| !r.committed).count() + source.len() > MAX_UNCOMMITTED_ARTIFACTS
-                {
-                    logic_err = Some("Too many HTML artifacts are awaiting recovery.".to_owned());
-                    return Ok(());
-                }
-                if db.records.len() + source.len() > MAX_STORE_RECORDS {
-                    logic_err = Some("Generative UI artifact storage is at capacity.".to_owned());
-                    return Ok(());
-                }
-                let target_records: Vec<&StagedHtmlArtifact> =
-                    db.records.iter().filter(|r| r.chat_id == target_chat_id).collect();
-                if target_records.len() + source.len() > MAX_HTML_ARTIFACTS_PER_CHAT {
-                    logic_err = Some("This chat has reached its HTML artifact limit.".to_owned());
-                    return Ok(());
-                }
-                let target_bytes: u64 = target_records.iter().map(|r| r.artifact.size).sum();
-                let copy_bytes: u64 = source.iter().map(|r| r.artifact.size).sum();
-                if target_bytes.saturating_add(copy_bytes) > MAX_HTML_ARTIFACT_BYTES_PER_CHAT as u64 {
-                    logic_err = Some("Generative UI artifact staging reached this chat's storage limit.".to_owned());
-                    return Ok(());
-                }
-                for rec in source {
-                    let media_id = remapped_html_artifact_media_id(target_chat_id, &rec.artifact.media_id);
-                    let artifact = ChatHtmlArtifact { media_id, ..rec.artifact };
-                    db.records.push(StagedHtmlArtifact {
-                        chat_id: target_chat_id.to_owned(),
-                        generation_id: if committed { rec.generation_id } else { copy_generation_id(source_chat_id) },
-                        model: rec.model,
-                        artifact: artifact.clone(),
-                        html: rec.html,
-                        committed,
-                        staged_at: now_ms,
-                    });
-                    copies.push(artifact);
-                }
-                if !copies.is_empty() {
-                    db.revision += 1;
-                    *val = db.to_value();
-                }
-                Ok(())
-            },
-            &|| true,
-            None,
-        )?;
-        if let Some(err) = logic_err {
-            return Err(err_msg(err));
+        let copies: Vec<HtmlRow> = source
+            .into_iter()
+            .zip(&hashes)
+            .map(|(row, hash)| HtmlRow {
+                chat_id: target_chat_id.to_owned(),
+                generation_id: if committed { row.generation_id } else { copy_generation_id(source_chat_id) },
+                model: row.model,
+                artifact: ChatHtmlArtifact {
+                    media_id: remapped_html_artifact_media_id(target_chat_id, &row.artifact.media_id),
+                    ..row.artifact
+                },
+                body: HtmlBody::Blob(hash.clone()),
+                committed,
+                staged_at: now_ms,
+            })
+            .collect();
+        inner.files.publish(&payloads, |older, index| {
+            let listed = [older, &index.rows].concat();
+            check_room(&listed, &copies, target_chat_id, "Too many HTML artifacts are awaiting recovery.")?;
+            index.rows.extend_from_slice(&copies);
+            index.revision += 1;
+            Ok(())
+        })?;
+        // A copied visual opens at its source's height too.
+        inner.update_heights(|heights| {
+            let copied: Vec<StoredHeight> = heights
+                .iter()
+                .filter(|entry| entry.chat_id == source_chat_id && wanted.contains(entry.media_id.as_str()))
+                .map(|entry| StoredHeight {
+                    chat_id: target_chat_id.to_owned(),
+                    media_id: remapped_html_artifact_media_id(target_chat_id, &entry.media_id),
+                    height: entry.height,
+                })
+                .collect();
+            heights.retain(|entry| {
+                !copied.iter().any(|copy| copy.chat_id == entry.chat_id && copy.media_id == entry.media_id)
+            });
+            heights.extend(copied);
+        });
+        Ok(copies.into_iter().map(|row| row.artifact).collect())
+    }
+
+    /// Commit nothing until the HTML of every one of `rows` can be read.
+    fn require_readable(&self, chat_id: &str, rows: &[HtmlRow]) -> Result<(), GenerativeUiStoreError> {
+        let inner = self.available()?;
+        match rows.iter().find(|row| inner.html(row).is_none()) {
+            Some(row) => Err(err_msg(format!(
+                "Recovered HTML artifact {} for chat {chat_id} is missing or unreadable.",
+                row.media_id()
+            ))),
+            None => Ok(()),
         }
-        Ok(copies)
+    }
+
+    fn commit_rows(&self, chat_id: &str, rows: &[HtmlRow]) -> Result<(), GenerativeUiStoreError> {
+        self.commit(chat_id, &rows.iter().map(ArtifactRow::media_id).collect::<Vec<_>>())
     }
 
     /// `reconcilePersisted(chat)`.
     pub fn reconcile_persisted(&self, chat: &RecoveryChat) -> Result<(), GenerativeUiStoreError> {
-        self.require_available()?;
-        if !bounded_identity(&chat.id) {
-            return Ok(());
-        }
         let persisted_ids: HashSet<&str> =
             chat.messages.iter().flat_map(|m| m.html_artifacts.iter().map(|a| a.media_id.as_str())).collect();
-        if persisted_ids.is_empty() {
+        let mut staged = self.uncommitted()?;
+        staged.retain(|row| row.chat_id == chat.id && persisted_ids.contains(row.media_id()));
+        if staged.is_empty() {
             return Ok(());
         }
-        let to_commit: Vec<String> = self
-            .pending()?
-            .into_iter()
-            .filter(|r| r.chat_id == chat.id && persisted_ids.contains(r.artifact.media_id.as_str()))
-            .map(|r| r.artifact.media_id)
-            .collect();
-        if to_commit.is_empty() {
-            return Ok(());
-        }
-        let refs: Vec<&str> = to_commit.iter().map(String::as_str).collect();
-        self.commit(&chat.id, &refs)
+        self.require_readable(&chat.id, &staged)?;
+        self.commit_rows(&chat.id, &staged)
     }
 
     /// `recover(chats, append)`.
@@ -781,12 +863,10 @@ impl GenerativeUiArtifactStore {
     where
         F: FnMut(RecoveredHtmlMessage) -> Result<(), String>,
     {
-        self.require_available()?;
         let chat_by_id: HashMap<&str, &RecoveryChat> = chats.iter().map(|c| (c.id.as_str(), c)).collect();
-        let records = self.pending()?;
-        let mut by_chat: indexmap::IndexMap<String, Vec<StagedHtmlArtifact>> = indexmap::IndexMap::new();
-        for rec in records {
-            by_chat.entry(rec.chat_id.clone()).or_default().push(rec);
+        let mut by_chat: indexmap::IndexMap<String, Vec<HtmlRow>> = indexmap::IndexMap::new();
+        for row in self.uncommitted()? {
+            by_chat.entry(row.chat_id.clone()).or_default().push(row);
         }
         let mut first_error: Option<GenerativeUiStoreError> = None;
         for (chat_id, group) in by_chat {
@@ -798,45 +878,36 @@ impl GenerativeUiArtifactStore {
                     return Ok(());
                 };
                 self.reconcile_persisted(chat)?;
-                let remaining: Vec<StagedHtmlArtifact> =
-                    self.pending()?.into_iter().filter(|r| r.chat_id == chat_id).collect();
+                let mut remaining = self.uncommitted()?;
+                remaining.retain(|row| row.chat_id == chat_id);
                 if remaining.is_empty() {
                     return Ok(());
                 }
-                let persisted_count: usize =
-                    chat.messages.iter().filter(|m| m.role == "assistant").map(|m| m.html_artifacts.len()).sum();
-                let persisted_bytes: u64 = chat
-                    .messages
-                    .iter()
-                    .filter(|m| m.role == "assistant")
-                    .flat_map(|m| m.html_artifacts.iter())
-                    .map(|a| a.size)
-                    .sum();
-                let recovery_bytes: u64 = remaining.iter().map(|r| r.artifact.size).sum();
-                if persisted_bytes.saturating_add(recovery_bytes) > MAX_HTML_ARTIFACT_BYTES_PER_CHAT as u64
-                    || persisted_count + remaining.len() > MAX_HTML_ARTIFACTS_PER_CHAT
+                self.require_readable(&chat_id, &remaining)?;
+                let persisted =
+                    || chat.messages.iter().filter(|m| m.role == "assistant").flat_map(|m| &m.html_artifacts);
+                let persisted_bytes: u64 = persisted().map(|a| a.size).sum();
+                if persisted_bytes.saturating_add(total_size(&remaining)) > MAX_HTML_ARTIFACT_BYTES_PER_CHAT as u64
+                    || persisted().count() + remaining.len() > MAX_HTML_ARTIFACTS_PER_CHAT
                 {
                     return Err(err_msg(format!("Recovered HTML artifacts would exceed chat {chat_id}'s limits.")));
                 }
-                let mut by_gen: indexmap::IndexMap<String, Vec<StagedHtmlArtifact>> = indexmap::IndexMap::new();
-                for rec in remaining {
-                    by_gen.entry(rec.generation_id.clone()).or_default().push(rec);
+                let mut by_gen: indexmap::IndexMap<String, Vec<HtmlRow>> = indexmap::IndexMap::new();
+                for row in remaining {
+                    by_gen.entry(row.generation_id.clone()).or_default().push(row);
                 }
-                let mut generations: Vec<Vec<StagedHtmlArtifact>> = by_gen.into_values().collect();
-                generations.sort_by(|a, b| {
-                    let min_a = a.iter().map(|r| r.staged_at).fold(f64::INFINITY, f64::min);
-                    let min_b = b.iter().map(|r| r.staged_at).fold(f64::INFINITY, f64::min);
-                    min_a.total_cmp(&min_b)
-                });
+                let staged_at = |rows: &[HtmlRow]| rows.iter().map(|r| r.staged_at).fold(f64::INFINITY, f64::min);
+                let mut generations: Vec<Vec<HtmlRow>> = by_gen.into_values().collect();
+                generations.sort_by(|a, b| staged_at(a).total_cmp(&staged_at(b)));
                 for generation in generations {
-                    let created_at = generation.iter().map(|r| r.staged_at).fold(f64::INFINITY, f64::min);
-                    let model = generation.first().and_then(|r| r.model.clone());
-                    let html_artifacts: Vec<ChatHtmlArtifact> = generation.iter().map(|r| r.artifact.clone()).collect();
-                    let media_ids: Vec<String> = html_artifacts.iter().map(|a| a.media_id.clone()).collect();
-                    append(RecoveredHtmlMessage { chat_id: chat_id.clone(), html_artifacts, created_at, model })
-                        .map_err(err_msg)?;
-                    let refs: Vec<&str> = media_ids.iter().map(String::as_str).collect();
-                    self.commit(&chat_id, &refs)?;
+                    append(RecoveredHtmlMessage {
+                        chat_id: chat_id.clone(),
+                        html_artifacts: generation.iter().map(|r| r.artifact.clone()).collect(),
+                        created_at: staged_at(&generation),
+                        model: generation.first().and_then(|r| r.model.clone()),
+                    })
+                    .map_err(err_msg)?;
+                    self.commit_rows(&chat_id, &generation)?;
                 }
                 Ok(())
             })();

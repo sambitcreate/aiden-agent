@@ -1748,20 +1748,11 @@ fn raw_upload_fixtures_need_their_own_revision_and_every_client_spells_a_picture
         "agentSlider",
         "phoneDirection",
         "liveVoice",
-        "agentWorktrees",
-        "agentBackground",
-        "agentControl",
-        "agentQuestions",
-        "agentAcceptance",
-        "agentCustom",
-        "agentUsage",
-        "agentWatchdog",
-        "agentWorkflows",
-        "agentWorkflowResume",
         "chatNewWorktree",
     ] {
         older.as_object_mut().unwrap().remove(key);
     }
+    crate::remove_sections_since_73(&mut older);
     older.as_object_mut().unwrap().insert("contractRevision", json!(49));
     record_mut(&mut older, "hostHealth").insert("contractRevision", json!(49));
     assert_err(
@@ -1855,19 +1846,10 @@ fn browser_recordings_need_their_own_revision_and_a_recording_step_carries_only_
         "agentSlider",
         "phoneDirection",
         "liveVoice",
-        "agentWorktrees",
-        "agentBackground",
-        "agentControl",
-        "agentQuestions",
-        "agentAcceptance",
-        "agentCustom",
-        "agentUsage",
-        "agentWatchdog",
-        "agentWorkflows",
-        "agentWorkflowResume",
     ] {
         older.as_object_mut().unwrap().remove(key);
     }
+    crate::remove_sections_since_73(&mut older);
     older.as_object_mut().unwrap().insert("contractRevision", json!(45));
     record_mut(&mut older, "hostHealth").insert("contractRevision", json!(45));
     assert_err(
@@ -1930,7 +1912,7 @@ fn browser_recordings_need_their_own_revision_and_a_recording_step_carries_only_
 #[test]
 fn revision_62_reads_only_the_steps_stop_cancelled_as_stopped_and_every_other_cancelled_step_stays_an_issue() {
     assert_eq!(aiden_remote_proto::STOPPED_BY_USER_CONTRACT_REVISION, 62);
-    assert_eq!(aiden_remote_proto::CONTRACT_REVISION, 73);
+    assert_eq!(aiden_remote_proto::CONTRACT_REVISION, 76);
     let raw = contract();
     let sections = aiden_remote_proto::fixture::parse_fixture_sections(&raw).unwrap();
     let stopped = sections.stopped_steps.as_ref().expect("the fixture carries stopped steps");
@@ -1985,19 +1967,10 @@ fn revision_62_reads_only_the_steps_stop_cancelled_as_stopped_and_every_other_ca
         "agentSlider",
         "phoneDirection",
         "liveVoice",
-        "agentWorktrees",
-        "agentBackground",
-        "agentControl",
-        "agentQuestions",
-        "agentAcceptance",
-        "agentCustom",
-        "agentUsage",
-        "agentWatchdog",
-        "agentWorkflows",
-        "agentWorkflowResume",
     ] {
         older.as_object_mut().unwrap().remove(key);
     }
+    crate::remove_sections_since_73(&mut older);
     older.as_object_mut().unwrap().insert("contractRevision", json!(61));
     record_mut(&mut older, "hostHealth").insert("contractRevision", json!(61));
     assert_err(aiden_remote_proto::fixture::parse_fixture_sections(&older), "revision 62", "stopped steps revision");
@@ -2076,7 +2049,7 @@ fn revision_62_reads_only_the_steps_stop_cancelled_as_stopped_and_every_other_ca
 #[test]
 fn revision_65_distinguishes_gap_recovery_snapshots_from_provider_resets_and_gates_stream_snapshot_reasons() {
     assert_eq!(aiden_remote_proto::STREAM_SNAPSHOT_REASONS_CONTRACT_REVISION, 65);
-    assert_eq!(aiden_remote_proto::CONTRACT_REVISION, 73);
+    assert_eq!(aiden_remote_proto::CONTRACT_REVISION, 76);
     let raw = contract();
     let sections = aiden_remote_proto::fixture::parse_fixture_sections(&raw).unwrap();
     let recovery = sections.stream_recovery.as_ref().expect("the fixture carries stream recovery");
@@ -2120,24 +2093,10 @@ fn revision_65_distinguishes_gap_recovery_snapshots_from_provider_resets_and_gat
     older.as_object_mut().unwrap().insert("contractRevision", json!(64));
     record_mut(&mut older, "hostHealth").insert("contractRevision", json!(64));
     assert_err(aiden_remote_proto::fixture::parse_fixture_sections(&older), "revision 65", "stream recovery revision");
-    for key in [
-        "streamRecovery",
-        "agentSlider",
-        "phoneDirection",
-        "liveVoice",
-        "agentWorktrees",
-        "agentBackground",
-        "agentControl",
-        "agentQuestions",
-        "agentAcceptance",
-        "agentCustom",
-        "agentUsage",
-        "agentWatchdog",
-        "agentWorkflows",
-        "agentWorkflowResume",
-    ] {
+    for key in ["streamRecovery", "agentSlider", "phoneDirection", "liveVoice"] {
         older.as_object_mut().unwrap().remove(key);
     }
+    crate::remove_sections_since_73(&mut older);
     assert!(aiden_remote_proto::fixture::parse_fixture_sections(&older).unwrap().stream_recovery.is_none());
 
     let spec = openapi_json();
@@ -2171,7 +2130,7 @@ fn slider_without_stop_key(slider: &Value, index: usize, key: &str) -> Value {
 #[test]
 fn revision_70_carries_the_agent_slider_on_models_and_the_chats_own_level_and_gates_chat_agent_slider() {
     assert_eq!(aiden_remote_proto::AGENT_SLIDER_CONTRACT_REVISION, 70);
-    assert_eq!(aiden_remote_proto::CONTRACT_REVISION, 73);
+    assert_eq!(aiden_remote_proto::CONTRACT_REVISION, 76);
     let raw = contract();
     let sections = aiden_remote_proto::fixture::parse_fixture_sections(&raw).unwrap();
     let section = sections.agent_slider.as_ref().expect("the fixture carries the Agent Slider");
@@ -2339,23 +2298,10 @@ fn revision_70_carries_the_agent_slider_on_models_and_the_chats_own_level_and_ga
     older.as_object_mut().unwrap().insert("contractRevision", json!(69));
     record_mut(&mut older, "hostHealth").insert("contractRevision", json!(69));
     assert_err(aiden_remote_proto::fixture::parse_fixture_sections(&older), "revision 70", "agent slider revision");
-    for key in [
-        "agentSlider",
-        "phoneDirection",
-        "liveVoice",
-        "agentWorktrees",
-        "agentBackground",
-        "agentControl",
-        "agentQuestions",
-        "agentAcceptance",
-        "agentCustom",
-        "agentUsage",
-        "agentWatchdog",
-        "agentWorkflows",
-        "agentWorkflowResume",
-    ] {
+    for key in ["agentSlider", "phoneDirection", "liveVoice"] {
         older.as_object_mut().unwrap().remove(key);
     }
+    crate::remove_sections_since_73(&mut older);
     assert!(aiden_remote_proto::fixture::parse_fixture_sections(&older).unwrap().agent_slider.is_none());
 
     let spec = openapi_json();

@@ -254,15 +254,23 @@ fn provider_initial_tiles_take_reacts_letter_size_and_inks() {
 }
 
 /// The detail card's mark sits on its line box's baseline as in React: the composer-list
-/// reference draws the initial tile 19 pt below the card's top (12 padding, `mt-0.5`, then the
-/// tile's letter baseline on the 21 px line's), not at the 14 pt a plain `mt-0.5` gives.
+/// reference draws the initial tile 19 pt below the card's top on macOS (SF Pro) and 18 pt below
+/// on Linux (pinned Liberation Sans), not at the 14 pt a plain `mt-0.5` gives.
 #[test]
 fn the_detail_card_initial_tile_sits_on_its_line_baseline() {
     let h = open_list(host_from_fixture("composer-list"));
     let card = h.by_key("model-detail-card").expect("detail card").info.rect;
     let letter = texts_in(&h, "A", card).pop().expect("the card's initial");
     let tile_top = letter.rect[1] + letter.rect[3] / 2.0 - 8.0;
-    assert!((tile_top - card[1] - 19.0).abs() <= 0.5, "tile {:.2} below the card's top", tile_top - card[1]);
+    let expected = match aiden_rune_test::golden::platform::platform() {
+        aiden_rune_test::golden::GoldenPlatform::Linux => 18.0,
+        _ => 19.0,
+    };
+    assert!(
+        (tile_top - card[1] - expected).abs() <= 0.5,
+        "tile {:.2} below the card's top (expected {expected})",
+        tile_top - card[1]
+    );
 }
 
 /// React's `PopoverContent` keeps `shadow-popover` (tailwind-merge does not drop the theme's

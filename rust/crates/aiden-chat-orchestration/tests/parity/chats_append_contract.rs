@@ -17,7 +17,9 @@ use aiden_chat_orchestration::renderer_mutations::{
     RendererChatStore, RendererDocumentOwner,
 };
 use aiden_chats::renderer::chat_for_renderer;
-use aiden_chats::store::{AppendMeta, ChatStore, ChatStoreError, ChatStoreOptions, CopyVisibleHistory, NewChat};
+use aiden_chats::store::{
+    AppendMeta, ChatStore, ChatStoreError, ChatStoreOptions, CopyVisibleHistory, NewChat, TakeBackOptions,
+};
 use aiden_core::RandomIds;
 use aiden_json::{Object, Value, json};
 use aiden_protocol::chat_message_contract::{
@@ -65,6 +67,14 @@ impl RendererChatStore for WrappedStore {
             return Err(ChatStoreError::ReconciliationRequired { chat_id: "assistant-chat".to_owned() });
         }
         self.inner.create(input)
+    }
+    fn remove_trailing_user_message(
+        &self,
+        id: &str,
+        message_id: &str,
+        options: TakeBackOptions<'_>,
+    ) -> Result<Option<Object>, ChatStoreError> {
+        self.inner.remove_trailing_user_message(id, message_id, options)
     }
 }
 

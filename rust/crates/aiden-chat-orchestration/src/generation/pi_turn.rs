@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use aiden_agent_core::{AgentError, AgentMessage, CancelSignal};
+use aiden_agent_runtime::effects::EffectStore;
 use aiden_agent_runtime::{BeforeDurableTurn, RuntimeHarness, SessionPort};
 use aiden_chats::store::ChatStore;
 use aiden_compaction::chat_sync::{
@@ -247,6 +248,7 @@ impl PiTurnSlot {
             lease,
             settlement,
             healthy,
+            prompt_offered_back: false,
             record: TurnRecord {
                 harness: harness.clone(),
                 chat_id,
@@ -296,6 +298,8 @@ pub(crate) struct PendingPiTurn {
     settlement: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
     /// Whether every durable batch landed (TS `piJournalHealthy`).
     healthy: bool,
+    /// The run showed nothing and its Stop asked for the prompt back (`emptyOutput`).
+    prompt_offered_back: bool,
     record: TurnRecord,
 }
 
@@ -312,6 +316,12 @@ impl PendingPiTurn {
     /// The chat whose visible history this turn journaled.
     pub(crate) fn chat_id(&self) -> &str {
         &self.record.chat_id
+    }
+
+    /// The window may take this turn's prompt out of the chat, but only after the rollback: the
+    /// rollback must not journal it. If it stays in the chat, the next prompt's sync journals it.
+    pub(crate) fn offer_prompt_back(&mut self) {
+        self.prompt_offered_back = true;
     }
 }
 
@@ -392,7 +402,7 @@ pub(crate) fn commit_visible_turn(
     store: Option<Arc<ChatStore>>,
 ) -> bool {
     let result = block_on_journal(async move {
-        let PendingPiTurn { mut lease, settlement, healthy, record } = pending;
+        let PendingPiTurn { mut lease, settlement, healthy, record, .. } = pending;
         await_settlement(settlement).await;
         if healthy {
             if lease.commit(visible_message_id, marker_already_persisted).await.is_ok() {
@@ -409,6 +419,14 @@ pub(crate) fn commit_visible_turn(
     matches!(result, Ok(Ok(())))
 }
 
+/// `acknowledgeChatEffectsDurable(chatId, streamId)`: the journal holds the committed turn's tool
+/// results, so the next prompt needs no "do not repeat" boundary for them.
+pub(crate) fn acknowledge_effects(effects: &EffectStore, chat_id: &str, stream_id: &str) {
+    if let Err(error) = effects.acknowledge_chat_effects_durable(chat_id, Some(stream_id)) {
+        eprintln!("aiden: could not acknowledge the tool calls of run {stream_id}: {error}");
+    }
+}
+
 /// [`rollback_visible_turn`] without a caller: a lease whose host never reported back is rolled
 /// back before the chat's next prompt, so an unclaimed envelope can never swallow later turns.
 pub(crate) async fn rollback_quietly(pending: PendingPiTurn, store: Option<Arc<ChatStore>>) {
@@ -421,16 +439,20 @@ pub(crate) async fn rollback_quietly(pending: PendingPiTurn, store: Option<Arc<C
 /// `turnLease.rollback()`: the assistant was not saved (or the turn left nothing to save).
 ///
 /// The person's visible prompt is re-journaled right away, so a Stop never costs them their
-/// words; `reconcile_evidence` keeps the tool evidence of a turn whose save failed.
+/// words, unless that Stop gives the prompt back; `reconcile_evidence` keeps the tool evidence of
+/// a turn whose save failed.
 pub(crate) fn rollback_visible_turn(
     pending: PendingPiTurn,
     reconcile_evidence: bool,
     store: Option<Arc<ChatStore>>,
 ) -> bool {
     let result = block_on_journal(async move {
-        let PendingPiTurn { mut lease, settlement, record, .. } = pending;
+        let PendingPiTurn { mut lease, settlement, prompt_offered_back, record, .. } = pending;
         await_settlement(settlement).await;
         lease.rollback().await.map_err(|error| error.0)?;
+        if prompt_offered_back {
+            return Ok(());
+        }
         reconcile_rolled_back_turn(&record, lease.session(), store.as_deref(), reconcile_evidence, None).await
     });
     matches!(result, Ok(Ok(())))

@@ -1066,6 +1066,7 @@ impl ConfigStore {
                     }
                     let previous_provider = settings.get("lastProviderId").and_then(Value::as_str).map(str::to_owned);
                     let previous_model = settings.get("lastModel").and_then(Value::as_str).map(str::to_owned);
+                    let prev_appearance = settings.get("appearance").cloned();
                     for (key, value) in &patch_values {
                         if key == "assistant" {
                             continue;
@@ -1081,7 +1082,12 @@ impl ConfigStore {
                         settings.insert("assistant", Value::Object(merged));
                     }
                     for (key, value) in &parsed.settings {
-                        settings.insert(key.clone(), value.clone());
+                        let next = if key == "appearance" {
+                            aiden_theme::preserve_unknown_appearance_fields(prev_appearance.as_ref(), value.clone())
+                        } else {
+                            value.clone()
+                        };
+                        settings.insert(key.clone(), next);
                     }
                     for key in &parsed.removed {
                         settings.remove(key);
@@ -1389,14 +1395,6 @@ impl ConfigStore {
                     return Err(StoreError::other("Settings changed. Refresh this control."));
                 }
                 let control = operation.control.as_str();
-                let current_appearance = || -> Result<Value, StoreError> {
-                    match settings.get("appearance") {
-                        None => Ok(aiden_theme::normalize(&Value::Null).to_value()),
-                        Some(raw) => aiden_theme::parse_strict(raw)
-                            .map(|config| config.to_value())
-                            .map_err(|error| StoreError::other(error.to_string())),
-                    }
-                };
                 if control == "models.newChat" {
                     let (provider_id, model) =
                         crate::app_controls::parse_new_chat_model_value(operation.value.as_str().unwrap_or_default())
@@ -1409,32 +1407,9 @@ impl ConfigStore {
                     }
                     settings.insert("lastProviderId", Value::from(provider_id.as_str()));
                     settings.insert("lastModel", Value::from(model.as_str()));
-                } else if control == "appearance.theme" {
-                    let preset = operation
-                        .value
-                        .as_str()
-                        .and_then(aiden_theme::PresetId::parse)
-                        .ok_or_else(|| StoreError::other("Unsupported color theme."))?;
-                    // The same replacement Settings → Appearance makes when a theme is picked.
-                    let mut next = current_appearance()?;
-                    if let Some(root) = next.as_object_mut() {
-                        root.insert(
-                            "light",
-                            aiden_theme::preset_variant(preset, aiden_theme::Scheme::Light).to_value(),
-                        );
-                        root.insert("dark", aiden_theme::preset_variant(preset, aiden_theme::Scheme::Dark).to_value());
-                    }
-                    let parsed =
-                        aiden_theme::parse_strict(&next).map_err(|error| StoreError::other(error.to_string()))?;
-                    settings.insert("appearance", parsed.to_value());
-                } else if let Some(field) = control.strip_prefix("appearance.") {
-                    let mut next = current_appearance()?;
-                    if let Some(root) = next.as_object_mut() {
-                        root.insert(field, operation.value.clone());
-                    }
-                    let parsed =
-                        aiden_theme::parse_strict(&next).map_err(|error| StoreError::other(error.to_string()))?;
-                    settings.insert("appearance", parsed.to_value());
+                } else if control.starts_with("appearance.") {
+                    crate::appearance::apply_appearance_control(settings, control, &operation.value)
+                        .map_err(StoreError::other)?;
                 } else if control == "webSearch.enabled" {
                     let raw = settings.get("webSearch").cloned();
                     let current = raw.as_ref().and_then(aiden_web::search::registry::parse_web_search_settings);

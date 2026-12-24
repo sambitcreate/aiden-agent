@@ -187,6 +187,7 @@ pub fn bot_tool_call_from_api(api: ToolExecutionApi, signal: BotSignal) -> crate
     let inputs_api = api.clone();
     let append_api = api.clone();
     let entries_api = api.clone();
+    let full_entries_api = api.clone();
     let active_signal = signal.clone();
     BotToolCall {
         call_id: api.call_id.clone(),
@@ -212,6 +213,9 @@ pub fn bot_tool_call_from_api(api: ToolExecutionApi, signal: BotSignal) -> crate
         entries: Some(Arc::new(move || {
             let entries = entries_api.entries().map_err(|error| BotError::new(error.to_string()))?;
             Ok(entries.into_iter().map(|entry| (entry.kind, entry.data.unwrap_or(Value::Null))).collect())
+        })),
+        full_entries: Some(Arc::new(move || {
+            full_entries_api.entries().map_err(|error| BotError::new(error.to_string()))
         })),
     }
 }

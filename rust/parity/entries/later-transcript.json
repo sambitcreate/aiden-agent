@@ -283,13 +283,39 @@
     "milestone": "v0.7",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-telegram/tests/parity/transcription_routing.rs"
+      "rust/crates/aiden-voice/tests/parity/cloud_transcription_routing.rs"
     ],
-    "reason": "Every TypeScript case has a Rust test with the same title, run against the production code.",
+    "reason": "2/2 remaining cloud-routing cases ported in aiden-voice; 4 Telegram Ogg/Opus router cases removed in origin/main #1124.",
     "portedAgainst": {
       "commit": "2e21b8587",
       "sha256": "b64f51f7ce8f14d45481a81b56cc8a17de5f75d310514b9b702a166990efa2f7"
-    }
+    },
+    "excludedCases": [
+      {
+        "title": "a local resolution sends Ogg/Opus bytes on-device and never calls the cloud",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
+      },
+      {
+        "title": "a local resolution refuses audio it cannot decode",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
+      },
+      {
+        "title": "needs-setup surfaces the setup message",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
+      },
+      {
+        "title": "cloud resolutions keep their providers for every audio type",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
+      }
+    ]
   },
   {
     "ts": "main/services/visual-snapshot-core.test.ts",
@@ -377,7 +403,7 @@
       "commit": "bc576639537d41eefa3cf82f523eeef4032306bd",
       "sha256": "61f62150183d4807b473ac2956037f958be1c27e26e46e279fe5e57be9e426ce"
     },
-    "reason": "R-agent (v0.4): every case is ported against the panel host, and the desktop reaches the panel (Environment panel > Artifacts) with list/select/refresh/approve/rename/delete/history/restore/run/save-state/keep wired to aiden-artifacts. O-agent2 (v0.4): Import page and Export page now work in the app through Rune's native file dialogs, as in TS. ArtifactsPanelHost gained Tx-carrying defaulted hooks artifacts_export_page / artifacts_start_import (features/transcript/src/artifacts_panel.rs; show_import_preview opens the preview), and the desktop (apps/aiden-desktop/src/artifacts_ui.rs) preflights through WorkspaceArtifactHandlers::export_page_target / import_preflight, then shows tx.save_file('Export page', default '<title>.aiden-page.json', filter 'Aiden page' json) / tx.open_file('Import page', json), writes the page file atomically with mode 0600, previews the chosen file, imports with a unique title unapproved, and toasts Exported/Imported “<title>”. e2e apps/aiden-desktop/tests/e2e/workspace_artifacts_e2e.rs export_page_and_import_page_go_through_the_native_file_dialogs drives both dialogs through the harness's fake dialog port (answer_file_dialog), including the cancelled open dialog. Deviations: Rune's FileDialogOptions has no createDirectory/showOverwriteConfirmation (macOS save panels confirm overwrite natively); a preflight/preview error shows in the panel notice as before rather than a toast."
+    "reason": "R-agent (v0.4): every case is ported against the panel host, and the desktop reaches the panel (Environment panel > Artifacts) with list/select/refresh/approve/rename/delete/history/restore/run/save-state/keep wired to aiden-artifacts. O-agent2 (v0.4): Import page and Export page now work in the app through Rune's native file dialogs, as in TS. ArtifactsPanelHost gained Tx-carrying defaulted hooks artifacts_export_page / artifacts_start_import (features/transcript/src/artifacts_panel.rs; show_import_preview opens the preview), and the desktop (apps/aiden-desktop/src/artifacts_ui.rs) preflights through WorkspaceArtifactHandlers::export_page_target / import_preflight, then shows tx.save_file('Export page', default '<title>.aiden-page.json', filter 'Aiden page' json) / tx.open_file('Import page', json), writes the page file atomically with mode 0600, previews the chosen file, imports with a unique title unapproved, and toasts Exported/Imported \u201c<title>\u201d. e2e apps/aiden-desktop/tests/e2e/workspace_artifacts_e2e.rs export_page_and_import_page_go_through_the_native_file_dialogs drives both dialogs through the harness's fake dialog port (answer_file_dialog), including the cancelled open dialog. Deviations: Rune's FileDialogOptions has no createDirectory/showOverwriteConfirmation (macOS save panels confirm overwrite natively); a preflight/preview error shows in the panel notice as before rather than a toast."
   },
   {
     "ts": "renderer/components/assistant-image-actions.test.tsx",
@@ -711,7 +737,7 @@
       "commit": "224ae7598",
       "sha256": "8111e6c4f90c017b54185ad090ab5af1ea79e2c3706487eaf698c64a8d2f69de"
     },
-    "reason": "All 9 cases ported against aiden-composer-core agent_slider_editor, the pure edits Settings → Agent Slider (aiden-feature-models slider_settings) runs."
+    "reason": "All 9 cases ported against aiden-composer-core agent_slider_editor, the pure edits Settings \u2192 Agent Slider (aiden-feature-models slider_settings) runs."
   },
   {
     "ts": "renderer/lib/chat-activity.test.ts",
@@ -739,7 +765,7 @@
     "rust": [
       "rust/crates/aiden-transcript-core/tests/parity/chat_copy_view.rs"
     ],
-    "reason": "6/6 cases pass (aiden_transcript_core::chat_copy_view). Reached by non-test app code: forked_from_label (aiden-shell ChatLineageLine under the title), fork_turn_eligibility & filter_fork_turn_choices (desktop /fork completed-turn picker and slash availability), and fork_summary_rows (transcript ForkOffer & /fork With summary… offers); with_fork_lineage is the React Query cache patch (desktop re-reads the store instead).",
+    "reason": "6/6 cases pass (aiden_transcript_core::chat_copy_view). Reached by non-test app code: forked_from_label (aiden-shell ChatLineageLine under the title), fork_turn_eligibility & filter_fork_turn_choices (desktop /fork completed-turn picker and slash availability), and fork_summary_rows (transcript ForkOffer & /fork With summary\u2026 offers); with_fork_lineage is the React Query cache patch (desktop re-reads the store instead).",
     "portedAgainst": {
       "commit": "33efd057c",
       "sha256": "f77c0034e44106139040e0ace66473d38600fcfbbbc123aa2089a6e0df815c35"
@@ -898,7 +924,7 @@
     "rust": [
       "rust/crates/aiden-genui-core/tests/parity/aiden_ui_compile.rs"
     ],
-    "reason": "Milestone later -> v0.3 (R-genui): AUM compilation is generative UI (plan §10 v0.3). 28/29 cases ported against aiden-genui-core::aiden_ui::compile on the shared .aum fixtures. In 'table cells drop characters drawn as nothing...' the lone-UTF-16-surrogate inputs cannot exist in a Rust String; every other check of that case is ported.",
+    "reason": "Milestone later -> v0.3 (R-genui): AUM compilation is generative UI (plan \u00a710 v0.3). 28/29 cases ported against aiden-genui-core::aiden_ui::compile on the shared .aum fixtures. In 'table cells drop characters drawn as nothing...' the lone-UTF-16-surrogate inputs cannot exist in a Rust String; every other check of that case is ported.",
     "portedAgainst": {
       "commit": "c72afd766",
       "sha256": "beaa8da48d9fe4971cd069b73f57d6920e4773677d7669a51ab1cf706c3bf6bc"
@@ -938,7 +964,7 @@
     "rust": [
       "rust/crates/aiden-genui-core/tests/parity/aiden_ui_parse.rs"
     ],
-    "reason": "Milestone later -> v0.3 (R-genui): AUM parsing is generative UI (plan §10 v0.3). 10/10 cases ported against aiden-genui-core::aiden_ui::parse.",
+    "reason": "Milestone later -> v0.3 (R-genui): AUM parsing is generative UI (plan \u00a710 v0.3). 10/10 cases ported against aiden-genui-core::aiden_ui::parse.",
     "portedAgainst": {
       "commit": "c72afd766",
       "sha256": "07ce2b2f614176f2b3ed1f22725ecd430aecd0b01670f1a4cd2a7ff83fec65c4"
@@ -954,7 +980,7 @@
     "rust": [
       "rust/crates/aiden-genui-core/tests/parity/aiden_ui_validate.rs"
     ],
-    "reason": "Milestone later -> v0.3 (R-genui). 13/13 cases ported on the shared .aum fixtures; the port restored the 'its data isn’t valid JSON.' refusal in validate.rs.",
+    "reason": "Milestone later -> v0.3 (R-genui). 13/13 cases ported on the shared .aum fixtures; the port restored the 'its data isn\u2019t valid JSON.' refusal in validate.rs.",
     "portedAgainst": {
       "commit": "c72afd766",
       "sha256": "bae304ff671e6ff7a1094d2e3aafb499cd7f2f5d2e1c447de0ee3bce77e5e822"

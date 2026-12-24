@@ -72,11 +72,13 @@ use settings_row as r;
 const PROVIDERS_ADVANCED: &str = "providers-advanced";
 const LIMITS_BUDGETS: &str = "limits-budgets";
 const SUBAGENTS_ADVANCED: &str = "subagent-models-advanced";
-const TELEGRAM_ADVANCED: &str = "telegram-advanced-toggle";
 const REMOTE_COMPUTER: &str = "remote-computer-disclosure";
 const REMOTE_CONNECTION: &str = "remote-connection-disclosure";
 const REMOTE_WORKSPACE: &str = "remote-workspace-disclosure";
 const SIM_TOOLS: &str = "sim-helper-tools-summary";
+const TTS_DELIVERY_FOLD: &str = "tts-delivery-code-fold";
+const VOICE_VOCABULARY_FOLD: &str = "dictation-vocabulary-group";
+const LIVE_AUDIO_FOLD: &str = "live-audio-group";
 
 /// Every row of every ported page.
 #[rustfmt::skip]
@@ -125,7 +127,7 @@ pub static SETTINGS_ROWS: &[SettingsRow] = &[
     r(S::SubagentWatchdog, "watchdog-effort", "Watchdog reasoning effort", "Second-model subagent watchdog", "Reasoning effort for watchdog checks.", &["thinking", "verification"]).or("watchdog-enable"),
     r(S::SubagentWatchdog, "watchdog-fail-closed", "Fail closed if watchdog is unavailable", "Second-model subagent watchdog", "Stop instead of falling back to local checks when the watchdog times out.", &["verification", "outage", "timeout"]).or("watchdog-enable"),
     // Skills, Connectors, Hooks
-    r(S::Skills, "settings-skills-global-row", "Use skills globally", "Skills", "Allow configured and discovered skills in chats, Bots, Telegram, and scheduled tasks.", &["instructions", "turn off skills"]),
+    r(S::Skills, "settings-skills-global-row", "Use skills globally", "Skills", "Allow configured and discovered skills in chats, Bots, and scheduled tasks.", &["instructions", "turn off skills"]),
     r(S::Skills, "settings-skills-new", "New skill", "Skills", "Write reusable instructions Aiden can load in chats.", &["add", "create", "instructions"]),
     r(S::Mcp, "mcp-add-custom", "Add custom connector", "Connectors", "Connect an MCP server by command or URL.", &["mcp", "server", "stdio", "http", "integration"]),
     r(S::Mcp, "mcp-directory-section", "Directory", "Connectors", "Browse connectors you can set up.", &["mcp", "github", "notion", "linear", "figma", "composio", "apps", "integrations"]),
@@ -155,7 +157,6 @@ pub static SETTINGS_ROWS: &[SettingsRow] = &[
     r(S::Approvals, "approval-rules-trust-folders", "Approved folders for paired devices", "Also decides what runs", "Folders paired phones and Macs may start work in.", &["workspace access"]).or("approval-rules-section"),
     r(S::Approvals, "approval-rules-trust-devices", "Paired devices", "Also decides what runs", "Phones and Macs that can answer approvals from afar.", &["remote", "phone"]).or("approval-rules-section"),
     r(S::Approvals, "approvals-model-field", "Approval model", "Advanced", "The model Auto asks before an action runs.", &["auto", "reviewer model"]),
-    r(S::Approvals, "approvals-bot-messaging-field", "Bot messaging", "Advanced", "Bots can ask each other for help and bring the answer back to their chat.", &["bot to bot", "message each other", "peers"]),
     r(S::Approvals, "approvals-child-chats-field", "Chats can start other chats", "Advanced", "A chat can hand parts of a task to new chats in its workspace and follow them.", &["child chats", "started chats", "delegate"]),
     r(S::AppControls, "app-controls-policy-row", "Agent app actions", "Controls in chat", "What Aiden may change in the app when you ask it in a chat.", &["change settings from chat", "safe controls"]),
     r(S::AppControls, "app-controls-remote-row", "Paired-device chat controls", "Controls in chat", "Let paired devices use app controls in chats.", &["phone", "remote"]),
@@ -169,19 +170,20 @@ pub static SETTINGS_ROWS: &[SettingsRow] = &[
     r(S::ScheduledTasks, "sched-scripts-row", "Script folders", "Background execution", "Workspace scripts take precedence over global scripts with the same file name.", &[".aiden/scripts", "shell"]),
     r(S::ScheduledTasks, "sched-keep-awake-row", "Keep this computer awake while Aiden works", "While you're away", "Stops idle sleep while a chat answers or a build, test or check runs.", &["sleep", "caffeinate", "lid"]),
     r(S::ScheduledTasks, "sched-check-backs-row", "Let chats check back later", "While you're away", "Aiden can promise to look again later in a chat and post its note there.", &["check-back", "come back later", "remind"]),
-    // Computers & VMs
+    // Devices & Bots (Computer Use, Bot computers)
     r(S::ComputerUse, "computer-use-enable-field", "Enable Computer Use", "Computer Use", "Let Aiden see your screen and help with apps.", &["control my computer", "see my screen", "desktop", "beta"]),
     r(S::ComputerUse, "computer-use-access-field", "Allow access on your Mac", "Computer Use", "macOS asks you to allow Aiden Computer Use to see the screen and interact with apps.", &["accessibility", "screen recording", "permissions"]).or("computer-use-enable-field"),
     r(S::ComputerUse, "computer-use-always-allow-field", "Always allow in every chat", "Computer Use", "Skip the once-per-chat permission prompt.", &["stop asking me", "permission"]).or("computer-use-enable-field"),
     r(S::ComputerUse, "computer-use-reset-grants-field", "Reset chat permissions", "Computer Use", "Every chat asks again before Aiden uses your computer.", &["revoke", "permission"]).or("computer-use-enable-field"),
     r(S::BotComputers, "bot-computers-base-field", "Base computer", "Setup", "Every Bot computer starts as a copy of this base.", &["virtual machine", "vm", "sandbox", "set up", "download"]),
-    r(S::BotComputers, "bot-computers-max-running-field", "Computers running at once", "Running", "How many Bot computers may run at the same time.", &["virtual machine", "vm", "sandbox", "memory", "limit"]),
-    r(S::BotComputers, "bot-computers-idle-stop-field", "Stop when idle", "Running", "An unused computer stops after this long, and starts again when its Bot needs it.", &["virtual machine", "vm", "sandbox", "timeout"]),
-    r(S::BotComputers, "bot-computers-disk-field", "Disk used", "Storage", "How much space Bot computers take.", &["virtual machine", "vm", "sandbox", "disk space"]),
-    r(S::BotComputers, "bot-computers-remove-field", "Remove everything", "Storage", "Delete the base computer and every Bot computer.", &["virtual machine", "vm", "sandbox", "delete", "uninstall"]),
-    // Bots
-    r(S::BotBubbles, "bot-bubbles-allow-row", "Allow bubbles", "Bubbles", "Bot chats can shrink into floating heads you can open from anywhere.", &["chat heads", "floating"]),
-    r(S::BotBubbles, "bot-bubbles-float-over-apps-row", "Float over other apps", "Bubbles", "Heads stay on top of other apps. Off keeps them inside the Aiden window.", &["always on top", "chat heads"]).or("bot-bubbles-no-float-note"),
+    r(S::BotComputers, "bot-computers-max-running-field", "Computers running at once", "Running", "How many Bot computers may run at the same time.", &["virtual machine", "vm", "sandbox", "memory", "limit"]).or("bot-computers-base-field"),
+    r(S::BotComputers, "bot-computers-idle-stop-field", "Stop when idle", "Running", "An unused computer stops after this long, and starts again when its Bot needs it.", &["virtual machine", "vm", "sandbox", "timeout"]).or("bot-computers-base-field"),
+    r(S::BotComputers, "bot-computers-disk-field", "Disk used", "Storage", "How much space Bot computers take.", &["virtual machine", "vm", "sandbox", "disk space"]).or("bot-computers-base-field"),
+    r(S::BotComputers, "bot-computers-remove-field", "Remove everything", "Storage", "Delete the base computer and every Bot computer.", &["virtual machine", "vm", "sandbox", "delete", "uninstall"]).or("bot-computers-base-field"),
+    // Bots (Devices & Bots → Bots tab)
+    r(S::Bots, "bot-bubbles-allow-row", "Allow bubbles", "Bubbles", "Bot chats can shrink into floating heads you can open from anywhere.", &["chat heads", "floating"]),
+    r(S::Bots, "bot-bubbles-float-over-apps-row", "Float over other apps", "Bubbles", "Heads stay on top of other apps. Off keeps them inside the Aiden window.", &["always on top", "chat heads"]).or("bot-bubbles-no-float-note"),
+    r(S::Bots, "approvals-bot-messaging-field", "Bot messaging", "Messaging", "Bots can ask each other for help and bring the answer back to their chat.", &["bot to bot", "message each other", "peers"]),
     // Simulator
     r(S::Simulator, "sim-settings-permission-streaming", "Simulator streaming", "Permissions", "View and control iOS Simulators in the Environment panel.", &["ios", "iphone", "xcode", "device hub"]),
     r(S::Simulator, "sim-settings-permission-agent", "Agent access", "Permissions", "Aiden can open a simulator and tap, type, and install apps while you watch.", &["ios", "agent-device"]),
@@ -205,8 +207,8 @@ pub static SETTINGS_ROWS: &[SettingsRow] = &[
     r(S::Voice, "silence-stop", "Stop after silence", "Dictation shortcut", "End a dictation when you stop talking.", &["automatic", "quiet"]),
     r(S::Voice, "cleanup", "Clean up transcript", "Dictation", "Fix punctuation and filler words after dictation.", &["polish", "um", "grammar"]),
     r(S::Voice, "sounds", "Play sounds", "Dictation", "Play a sound when dictation starts and stops.", &["audio cue", "chime", "mute"]),
-    r(S::Voice, "dictation-vocabulary", "Custom words", "Vocabulary", "Names and terms dictation should listen for.", &["dictionary", "spelling"]),
-    r(S::Voice, "dictation-dictionary", "Replacements", "Vocabulary", "Rewrites words dictation gets wrong in every transcript.", &["dictionary", "autocorrect", "spelling"]),
+    r(S::Voice, "dictation-vocabulary", "Custom words", "Vocabulary", "Names and terms dictation should listen for.", &["dictionary", "spelling"]).under(VOICE_VOCABULARY_FOLD),
+    r(S::Voice, "dictation-dictionary", "Replacements", "Vocabulary", "Rewrites words dictation gets wrong in every transcript.", &["dictionary", "autocorrect", "spelling"]).under(VOICE_VOCABULARY_FOLD),
     r(S::Voice, "history-retention-field", "Keep dictations", "Dictation history", "How long dictations stay on this device.", &["retention", "delete", "privacy"]),
     r(S::Voice, "history-audio-field", "Keep recordings", "Dictation history", "Keep the audio of dictations so you can retry them.", &["audio", "retention", "privacy"]),
     r(S::Voice, "history-open-field", "Dictation history", "Dictation history", "Copy, retry, play, star or delete recent dictations.", &["transcripts", "recent"]),
@@ -214,19 +216,19 @@ pub static SETTINGS_ROWS: &[SettingsRow] = &[
     r(S::Tts, "tts-field-credential-source", "Google API key", "Text to Speech", "Reuse your saved Google key, or save one used only for speech.", &["gemini", "credentials"]),
     r(S::Tts, "tts-field-model", "Speech model", "Text to Speech", "Flash is quality-oriented; Flash-Lite is the lower-cost alternative.", &["gemini", "read aloud"]),
     r(S::Tts, "tts-field-voice", "Voice", "Text to Speech", "The Gemini voice that reads replies.", &["read aloud", "speaker", "preview sample"]),
-    r(S::Tts, "tts-field-delivery-style", "Delivery style", "Text to Speech", "A short preset applied as the speech style instruction.", &["read aloud", "tone"]),
-    r(S::Tts, "tts-field-delivery-note", "Optional delivery note", "Text to Speech", "Your own instruction for how speech is delivered.", &["read aloud", "tone", "style"]),
-    r(S::Tts, "tts-field-inline-code", "Read inline code", "Text to Speech", "Speak short inline names, commands, and flags literally.", &["read aloud"]),
-    r(S::Tts, "tts-field-fenced-code", "Read fenced code blocks", "Text to Speech", "Off by default; skipped blocks are announced next to the speaker action.", &["read aloud"]),
+    r(S::Tts, "tts-field-delivery-style", "Delivery style", "Text to Speech", "A short preset applied as the speech style instruction.", &["read aloud", "tone"]).under(TTS_DELIVERY_FOLD),
+    r(S::Tts, "tts-field-delivery-note", "Optional delivery note", "Text to Speech", "Your own instruction for how speech is delivered.", &["read aloud", "tone", "style"]).under(TTS_DELIVERY_FOLD),
+    r(S::Tts, "tts-field-inline-code", "Read inline code", "Text to Speech", "Speak short inline names, commands, and flags literally.", &["read aloud"]).under(TTS_DELIVERY_FOLD),
+    r(S::Tts, "tts-field-fenced-code", "Read fenced code blocks", "Text to Speech", "Off by default; skipped blocks are announced next to the speaker action.", &["read aloud"]).under(TTS_DELIVERY_FOLD),
     r(S::Tts, "tts-field-audio-retention", "Audio retention", "Text to Speech", "Generated speech is kept in a bounded session cache.", &["clear generated audio", "delete", "privacy"]),
     r(S::GeminiLive, "aiden-live-enabled-row", "Aiden Live", "Aiden Live", "Turns voice and on-screen actions on or off.", &["voice assistant", "real-time", "beta"]),
     r(S::GeminiLive, "aiden-live-button-row", "Show Live in the send button", "Aiden Live", "When the message box is empty, the send button starts Live.", &["composer", "orb"]),
     r(S::GeminiLive, "aiden-live-model-row", "Google Live model", "Aiden Live", "The model Live talks with.", &["gemini", "provider"]),
     r(S::GeminiLive, "aiden-live-microphone-row", "Microphone", "Aiden Live", "Used only while a Live session is open.", &["permission", "microphone not working", "audio"]),
     r(S::GeminiLive, "aiden-live-screen-accessibility-row", "Screen and Accessibility", "Aiden Live", "What lets Live see and act on your screen.", &["permission", "computer use", "screen recording"]).or("aiden-live-microphone-row"),
-    r(S::GeminiLive, "live-audio-input-row", "Input device", "Audio", "The microphone Live listens to.", &["microphone", "headset"]),
-    r(S::GeminiLive, "live-audio-output-row", "Output device", "Audio", "Where Live's voice plays.", &["speaker", "headphones", "sound"]),
-    r(S::GeminiLive, "live-audio-check-row", "Check audio", "Audio", "Test the speaker and look for new devices.", &["test speaker", "refresh devices", "sound"]),
+    r(S::GeminiLive, "live-audio-input-row", "Input device", "Audio", "The microphone Live listens to.", &["microphone", "headset"]).under(LIVE_AUDIO_FOLD),
+    r(S::GeminiLive, "live-audio-output-row", "Output device", "Audio", "Where Live's voice plays.", &["speaker", "headphones", "sound"]).under(LIVE_AUDIO_FOLD),
+    r(S::GeminiLive, "live-audio-check-row", "Check audio", "Audio", "Test the speaker and look for new devices.", &["test speaker", "refresh devices", "sound"]).under(LIVE_AUDIO_FOLD),
     r(S::GeminiLive, "live-voice-row", "Voice", "Voice and look", "How Live sounds.", &["speaker", "accent"]),
     r(S::GeminiLive, "live-speed-row", "Speaking speed", "Voice and look", "How fast Live talks.", &["faster", "slower", "rate"]),
     r(S::GeminiLive, "live-colors-row", "Ribbon colours", "Voice and look", "The colours of the moving ribbon while Live runs.", &["colors", "theme"]),
@@ -246,17 +248,6 @@ pub static SETTINGS_ROWS: &[SettingsRow] = &[
     r(S::PeerHosts, "peer-add-computer-field", "Add a computer", "Control other devices", "Pair another computer you control from here.", &["add device", "pairing", "mac", "remote"]),
     r(S::OtherApps, "aiden-mcp-enable-row", "Let apps use Aiden", "MCP server", "Let Claude Code, Codex or another MCP app read your chats and work in them.", &["mcp server", "localhost", "port"]),
     r(S::OtherApps, "aiden-mcp-add-app", "Add app", "Apps", "Make an access token for another app.", &["mcp", "claude code", "codex", "token"]),
-    r(S::Telegram, "telegram-token-field", "Bot token", "Connect", "Create a bot via @BotFather in Telegram, then paste the token here.", &["botfather", "set up"]),
-    r(S::Telegram, "telegram-workspace-field", "Telegram workspace", "Connect", "The folder Telegram turns run in.", &["project", "assistant only"]),
-    r(S::Telegram, "telegram-provider-field", "Telegram provider", "Connect", "The AI provider and model used for Telegram turns.", &["model"]),
-    r(S::Telegram, "telegram-security-field", "Security notice", "Connect", "Telegram turns run with full unattended authority, for the paired owner only.", &["approval", "permission", "risk"]),
-    r(S::Telegram, "telegram-profile-field", "Bot profile", "Advanced", "Keep separate Telegram bots and their access settings in separate profiles.", &["add profile", "multiple bots"]).under(TELEGRAM_ADVANCED),
-    r(S::Telegram, "telegram-thinking-field", "Thinking level", "Advanced", "Reasoning effort for Telegram turns.", &["effort", "reasoning"]).under(TELEGRAM_ADVANCED),
-    r(S::Telegram, "telegram-draft-previews-field", "Live answer drafts", "Advanced", "Stream drafts to Telegram while Aiden answers.", &["preview", "streaming"]).under(TELEGRAM_ADVANCED),
-    r(S::Telegram, "telegram-rendering-field", "Assistant rendering", "Advanced", "Send replies as Telegram Rich Markdown or HTML.", &["markdown", "html", "format"]).under(TELEGRAM_ADVANCED),
-    r(S::Telegram, "telegram-voice-field", "Voice replies", "Advanced", "When Telegram replies are spoken.", &["audio", "speech"]).under(TELEGRAM_ADVANCED),
-    r(S::Telegram, "telegram-threaded-mode-field", "Private-chat threads", "Advanced", "One Telegram topic per Aiden workspace.", &["topics", "threaded mode"]).under(TELEGRAM_ADVANCED),
-    r(S::Telegram, "telegram-activity-field", "Technical activity", "Advanced", "Whether Telegram shows reasoning and completed tool activity.", &["tools", "verbose"]).under(TELEGRAM_ADVANCED),
     // Appearance
     r(S::Appearance, "appearance-mode", "Theme mode", "Theme", "Use the light or dark look, or follow the system.", &["dark mode", "light mode", "system", "night"]),
     r(S::Appearance, "appearance-theme", "Themes", "Theme", "Pick the colors Aiden uses.", &["color", "palette", "slate", "berry", "moss", "paper", "midnight", "monochrome", "custom"]),
@@ -273,6 +264,8 @@ pub static SETTINGS_ROWS: &[SettingsRow] = &[
     r(S::Appearance, "appearance-sidebar-section", "Sidebar", "Sidebar", "Choose how the sidebar lists chats.", &["by workspace", "recent only", "inbox", "organize"]),
     r(S::Appearance, "appearance-sidebar-badge-row", "Show Needs you count", "Sidebar", "Show how many chats need you on the app icon.", &["dock badge", "notification", "inbox"]).or("appearance-sidebar-section"),
     r(S::Appearance, "appearance-system-title-bar-row", "Use system title bar", "Window", "Show your desktop's own title bar and menu bar instead of Aiden's window buttons.", &["decorations", "frame", "gnome", "kde"]).only(Platform::Linux),
+    // Experiments
+    r(S::Experiments, "experiments-chat-bubbles-field", "Chat bubbles", "Experiments", "Try the experimental turn-card deck layout in chats.", &["experimental", "beta", "cards", "turn deck", "bubbles"]),
     // Storage
     r(S::Storage, "storage-measure", "Measure again", "Disk use", "Work out how much disk Aiden uses.", &["disk space", "refresh", "size"]),
     r(S::Storage, "storage-category-threads", "Chats", "Disk use", "Space your chats take, and a way to delete old ones.", &["disk space", "delete a chat", "history"]).or("storage-measure"),

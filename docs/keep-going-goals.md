@@ -80,7 +80,7 @@ A chat with a working goal can't be moved to another workspace; pause or clear t
 
 ## Notifications
 
-When a goal finishes on its own (Done, Needs you, or paused by Aiden), Aiden shows one desktop notification, unless the chat is already open in a focused window. Clicking it opens the chat. Your own Pause or Clear doesn't notify.
+When a goal finishes on its own (Done, Needs you, or paused by Aiden), Aiden shows one desktop notification, unless the chat is already open in a focused window. The notification comes from Aiden itself rather than a window, so it still appears when every window is closed and Aiden Remote keeps the app running. Clicking it opens the chat. Your own Pause or Clear doesn't notify.
 
 ## Privacy
 

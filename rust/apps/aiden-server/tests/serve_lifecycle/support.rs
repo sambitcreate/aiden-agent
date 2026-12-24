@@ -566,9 +566,9 @@ pub fn maybe_run_daemon_harness() {
                     cwd: None,
                     max_buffer_size: None,
                     close_grace_ms: None,
-                    stderr_pipe: true,
                     group_still_runs: None,
                     custom_group_probe: false,
+                    on_stderr_record: None,
                 };
                 let transport = StdioTransport::new(opts);
                 transport.start().await.expect("start MCP stdio transport");

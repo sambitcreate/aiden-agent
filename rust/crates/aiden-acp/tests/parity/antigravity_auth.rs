@@ -278,6 +278,8 @@ async fn sign_in_shows_googles_url_finishes_when_browser_redirects_and_stores_to
 
     let cwd = state_dir.to_string_lossy().into_owned();
     let lease_slot = Arc::new(Mutex::new(Some(lease)));
+    let records = Arc::new(Mutex::new(Vec::<String>::new()));
+    let records_sink = Arc::clone(&records);
     sign_in_with_google(
         Arc::clone(&interaction) as Arc<dyn AntigravityAuthInteraction>,
         &cwd.clone(),
@@ -285,12 +287,14 @@ async fn sign_in_shows_googles_url_finishes_when_browser_redirects_and_stores_to
             let launcher = Arc::clone(&launcher);
             let cwd = cwd.clone();
             let lease = lease_slot.lock().unwrap().take();
+            let sink = Arc::clone(&records_sink);
+            let on_record = Arc::new(move |line: &str| sink.lock().unwrap().push(line.to_owned()));
             Box::pin(async move {
                 launcher
                     .launch_with(
                         AcpLaunchPurpose::Auth,
                         &cwd,
-                        AcpLaunchObservers { on_stderr_line: Some(on_line) },
+                        AcpLaunchObservers { on_raw_stderr_line: Some(on_line), on_stderr_line: Some(on_record) },
                         lease,
                     )
                     .await
@@ -300,14 +304,23 @@ async fn sign_in_shows_googles_url_finishes_when_browser_redirects_and_stores_to
     .await
     .unwrap();
 
-    assert!(
-        interaction
-            .events
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|e| matches!(e, AntigravityAuthEvent::AuthUrl { url, .. } if url.starts_with(GOOGLE)))
-    );
+    let auth_url = interaction
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|e| match e {
+            AntigravityAuthEvent::AuthUrl { url, .. } => Some(url.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(auth_url.starts_with(GOOGLE));
+    // Only the sign-in observer may see the raw OAuth state.
+    let parsed = url::Url::parse(&auth_url).unwrap();
+    let state = parsed.query_pairs().find(|(k, _)| k == "state").unwrap().1.into_owned();
+    let records = records.lock().unwrap().clone();
+    assert!(!state.is_empty() && !records.is_empty());
+    assert!(!records.iter().any(|record| record.contains(&state)), "{records:?}");
     assert!(has_antigravity_sign_in(state_dir));
     assert!(antigravity_token_path(state_dir).exists());
 }
@@ -363,7 +376,7 @@ async fn when_redirect_page_cannot_load_pasted_address_completes_sign_in() {
                     .launch_with(
                         AcpLaunchPurpose::Auth,
                         &cwd,
-                        AcpLaunchObservers { on_stderr_line: Some(on_line) },
+                        AcpLaunchObservers { on_raw_stderr_line: Some(on_line), ..AcpLaunchObservers::default() },
                         lease,
                     )
                     .await
@@ -413,7 +426,7 @@ async fn declined_consent_fails_with_clear_message_and_stores_nothing() {
                     .launch_with(
                         AcpLaunchPurpose::Auth,
                         &cwd,
-                        AcpLaunchObservers { on_stderr_line: Some(on_line) },
+                        AcpLaunchObservers { on_raw_stderr_line: Some(on_line), ..AcpLaunchObservers::default() },
                         lease,
                     )
                     .await
@@ -463,7 +476,7 @@ async fn sign_out_removes_local_credentials_even_when_agent_cannot_be_started() 
                     .launch_with(
                         AcpLaunchPurpose::Auth,
                         &cwd,
-                        AcpLaunchObservers { on_stderr_line: Some(on_line) },
+                        AcpLaunchObservers { on_raw_stderr_line: Some(on_line), ..AcpLaunchObservers::default() },
                         lease,
                     )
                     .await

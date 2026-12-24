@@ -18,6 +18,7 @@ fn irreducible_active_context_returns_stable_remediation_instead_of_ordinary_suc
         generation_emergency_user_error(Some(&GenerationEmergencyProjection::ActivePayloadReduced {
             truncated_tool_results: 1,
             compacted_tool_results: 0,
+            reduced_assistant_payloads: 0,
             requires_durable_checkpoint: false,
         })),
         None,

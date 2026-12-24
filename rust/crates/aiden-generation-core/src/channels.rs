@@ -2,7 +2,7 @@
 //! the generation channels the live stream uses.
 
 /// `NOTIFICATION_CHANNEL_VALUES`, in TS order.
-pub const NOTIFICATION_CHANNEL_VALUES: [&str; 126] = [
+pub const NOTIFICATION_CHANNEL_VALUES: [&str; 125] = [
     "settings:controls-changed",
     "chat:approvalRules:changed",
     "app:config-externally-changed",
@@ -116,7 +116,6 @@ pub const NOTIFICATION_CHANNEL_VALUES: [&str; 126] = [
     "terminal:activity",
     "terminal:data",
     "terminal:exit",
-    "telegram:model-selection-changed",
     "tts:event",
     "storage:changed",
     "usageLimits:changed",

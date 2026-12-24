@@ -869,6 +869,7 @@ fn add_usage(current: Option<Usage>, next: &Usage) -> Usage {
                 (None, None) => None,
                 (a, b) => Some(a.unwrap_or(0.0) + b.unwrap_or(0.0)),
             },
+            image_output: None,
             total_tokens: cur.total_tokens + next.total_tokens,
             cost: UsageCost {
                 input: cur.cost.input + next.cost.input,
@@ -1292,6 +1293,7 @@ impl AgentTool for CodemodeAgentTool {
                 VmGlobal { name: "describeTool".to_owned(), spread: false },
             ],
             store: store_snapshot,
+            memory_limit_bytes: None,
         };
         let done = self.run_script(parent_tool_call_id, start, &callable, &result_schemas, &discovery, &signal).await;
         let mut content: Vec<Content> = Vec::new();

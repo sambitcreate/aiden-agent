@@ -12,13 +12,14 @@ use aiden_profile::RuntimeProfileInput;
 use crate::app::{AppPaths, LaunchEnv};
 
 /// The variables the launch reads (and nothing else).
-pub const ENV_NAMES: [&str; 18] = [
+pub const ENV_NAMES: [&str; 19] = [
     "HOME",
     "XDG_CONFIG_HOME",
     "AIDEN_CONFIG_DIR",
     "AIDEN_RUNTIME_PROFILE",
     "AIDEN_DISABLE_PRODUCTION_DIAGNOSTICS",
     "AIDEN_DISABLE_RENDERER_DIAGNOSTICS",
+    aiden_shell_core::app_navigation::AIDEN_DEV_DEEP_LINK_PROTOCOL_ENV,
     aiden_ui::platform::EXPERIMENTAL_TEXT_RENDERER_ENV,
     aiden_ui::platform::DEV_TEXT_RENDERER_UI_ENV,
     "PATH",
@@ -293,6 +294,10 @@ mod tests {
         assert!(
             super::ENV_NAMES.contains(&DEV_TEXT_RENDERER_UI_ENV),
             "launch ENV_NAMES must include {DEV_TEXT_RENDERER_UI_ENV}"
+        );
+        assert!(
+            super::ENV_NAMES.contains(&aiden_shell_core::app_navigation::AIDEN_DEV_DEEP_LINK_PROTOCOL_ENV),
+            "launch ENV_NAMES must include AIDEN_DEV_DEEP_LINK_PROTOCOL"
         );
 
         let filter_snapshot = |pairs: &[(&str, &str)]| {

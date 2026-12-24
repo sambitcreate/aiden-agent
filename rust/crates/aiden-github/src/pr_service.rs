@@ -11,6 +11,7 @@ use std::thread;
 use std::time::Duration;
 
 use aiden_core::EnvSnapshot;
+use aiden_shared::redaction::redact_url_credentials;
 use regex::Regex;
 #[cfg(unix)]
 use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
@@ -123,12 +124,6 @@ pub fn parse_repository_selector(selector: &str) -> Option<RepositoryTarget> {
     let clean_name = name.to_lowercase();
     let clean_name = clean_name.strip_suffix(".git").unwrap_or(&clean_name).to_owned();
     Some(RepositoryTarget { host: normalized_host, owner: owner.to_lowercase(), name: clean_name })
-}
-
-fn redact_url_credentials(value: &str) -> String {
-    Regex::new(r"(https?://)([^/\s@]+)@")
-        .map(|re| re.replace_all(value, "$1[redacted]@").into_owned())
-        .unwrap_or_else(|_| value.to_owned())
 }
 
 fn redact_absolute_paths(value: &str) -> String {

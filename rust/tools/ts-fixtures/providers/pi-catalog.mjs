@@ -1,33 +1,32 @@
-// Generates aiden-pi-ai's pinned catalog from the installed pi-ai package (the version
-// package-lock.json pins): copies every `providers/data/*.json` byte for byte into
+// Generates aiden-pi-ai's pinned catalog from the pi-ai release the Rust port is pinned to
+// (`PI_AI_VERSION`): copies every `providers/data/*.json` byte for byte into
 // rust/crates/aiden-pi-ai/data/providers/, writes rust/crates/aiden-pi-ai/src/catalog_generated.rs
 // from `builtinProviders()`, and checks that `PI_DEFAULT_MODEL_PER_PROVIDER` in
 // rust/crates/aiden-pi-ai/src/catalog.rs equals main/services/pi-default-models.ts.
 //
-// Usage: node --import tsx rust/tools/ts-fixtures/providers/pi-catalog.mjs [--check]
+// Usage: node --import tsx rust/tools/ts-fixtures/providers/pi-catalog.mjs [--check] [--pi-ai-root <checkout>]
+// `--pi-ai-root` reads the packages and pi-default-models.ts from another checkout of this
+// repository (`pinnedPiRoot`).
 // `--check` writes nothing and fails when any generated file differs. Local only; no network.
 
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { preflightProblems, repoRoot } from "../lib/preflight.mjs";
+import { pathToFileURL } from "node:url";
+import { pinnedPiRoot, repoRoot } from "../lib/preflight.mjs";
 
 const check = process.argv.includes("--check");
 
-const problems = preflightProblems();
-if (problems.length > 0) {
-  console.error("ts-fixtures preflight failed: node_modules differs from package-lock.json. Run `npm ci` first.");
-  for (const problem of problems) console.error(`  ${problem}`);
-  process.exit(1);
-}
-
-const piAiRoot = join(repoRoot, "node_modules", "@earendil-works", "pi-ai");
+const root = pinnedPiRoot();
+const piAiRoot = join(root, "node_modules", "@earendil-works", "pi-ai");
 const piAiVersion = JSON.parse(readFileSync(join(piAiRoot, "package.json"), "utf8")).version;
 const sourceData = join(piAiRoot, "dist", "providers", "data");
 const crate = join(repoRoot, "rust", "crates", "aiden-pi-ai");
 const targetData = join(crate, "data", "providers");
 
-const { builtinProviders } = await import("@earendil-works/pi-ai/providers/all");
-const { PI_DEFAULT_MODEL_PER_PROVIDER } = await import("../../../../main/services/pi-default-models.ts");
+const { builtinProviders } = await import(pathToFileURL(join(piAiRoot, "dist", "providers", "all.js")).href);
+const { PI_DEFAULT_MODEL_PER_PROVIDER } = await import(
+  pathToFileURL(join(root, "main", "services", "pi-default-models.ts")).href
+);
 
 let failed = 0;
 function differs(what) {

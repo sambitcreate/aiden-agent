@@ -166,6 +166,7 @@ fn a_generations_options_and_parameters_decide_which_calls_the_turn_refuses() {
         "workspace_artifact",
         "render_ui",
         "render_artifact",
+        "preview_visual",
         "read_file",
     ];
     let cases: Vec<(&str, ChatTurnAudienceOptions, ChatTurnAudienceParams, Vec<&str>)> = vec![
@@ -201,7 +202,7 @@ fn a_generations_options_and_parameters_decide_which_calls_the_turn_refuses() {
             "inline visuals On request without /visualize",
             ChatTurnAudienceOptions::default(),
             ChatTurnAudienceParams { inline_visuals: Some(InlineVisualsMode::OnRequest), visualize: false },
-            vec!["render_ui", "render_artifact"],
+            vec!["render_ui", "render_artifact", "preview_visual"],
         ),
         (
             "inline visuals On request with /visualize",
@@ -219,7 +220,15 @@ fn a_generations_options_and_parameters_decide_which_calls_the_turn_refuses() {
             "a paired device with inline visuals On request",
             ChatTurnAudienceOptions { visual_audience: Some("remote".to_owned()), ..Default::default() },
             ChatTurnAudienceParams { inline_visuals: Some(InlineVisualsMode::OnRequest), visualize: false },
-            vec!["hooks", "computer_use", "form_fill", "workspace_artifact", "render_ui", "render_artifact"],
+            vec![
+                "hooks",
+                "computer_use",
+                "form_fill",
+                "workspace_artifact",
+                "render_ui",
+                "render_artifact",
+                "preview_visual",
+            ],
         ),
     ];
     for (label, opts, params, expected) in cases {

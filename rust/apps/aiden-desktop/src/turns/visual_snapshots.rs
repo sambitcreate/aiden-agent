@@ -17,7 +17,8 @@ use aiden_genui_core::generative_ui::GENERATIVE_UI_KIT_LIB;
 use aiden_genui_core::host_libraries::{generative_ui_library_directory, load_generative_ui_host_libraries_in};
 use aiden_genui_core::html::{GenerativeUiWrapOptions, inline_generative_ui_host_libraries, wrap_generative_ui_html};
 use aiden_genui_core::snapshot_core::{
-    CancelSignal, CapturedImage, SnapshotAttachment, SnapshotVisual, VISUAL_SNAPSHOT_TIMEOUT_MS, VisualSnapshotJob,
+    CancelSignal, CapturedImage, CapturedPreviewImage, SnapshotAttachment, SnapshotVisual, VISUAL_PREVIEW_DEADLINE_MS,
+    VISUAL_PREVIEW_TIMEOUT_MS, VISUAL_SNAPSHOT_TIMEOUT_MS, VisualCaptureContext, VisualSnapshotJob,
     VisualSnapshotQueue, snapshot_attachment,
 };
 use aiden_json::{Value, json};
@@ -185,14 +186,95 @@ fn capture(
     }
 }
 
+fn capture_html_preview(
+    chat_id: &str,
+    visual_id: &str,
+    title: &str,
+    layout: Option<&str>,
+    signal: &CancelSignal,
+    artifacts: &GenerativeUiArtifactStore,
+    browser: &BrowserService,
+    timeout_ms: u64,
+) -> Result<Option<CapturedPreviewImage>, String> {
+    if signal.is_aborted() {
+        return Ok(None);
+    }
+    let Some(html) = artifacts.html_for(chat_id, visual_id).map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    let wrap_opts = GenerativeUiWrapOptions { inline: true, bridge_nonce: None, still_image: true };
+    let wrapped = wrap_generative_ui_html(&html, title, None, &wrap_opts)?;
+    let libs = load_generative_ui_host_libraries_in(&generative_ui_library_directory()).unwrap_or_default();
+    let guest_html = inline_generative_ui_host_libraries(&wrapped, &libs, |lib| {
+        lib == GENERATIVE_UI_KIT_LIB || (referenced_library(&html, lib) && libs.contains_key(lib))
+    })?;
+    if signal.is_aborted() {
+        return Ok(None);
+    }
+    let column_width = if layout == Some("wide") { WIDE_COLUMN_WIDTH } else { STANDARD_COLUMN_WIDTH };
+    let request = HtmlSnapshotRequest { guest_html, column_width, padding: CANVAS_PADDING, timeout_ms };
+    let captured = browser.engine().capture_html_snapshot(&request).map_err(|e| e.to_string())?;
+    if signal.is_aborted() {
+        return Ok(None);
+    }
+    let content_height = captured.height.saturating_sub(CANVAS_PADDING.saturating_mul(2));
+    Ok(Some(CapturedPreviewImage {
+        bytes: captured.png,
+        mime_type: "image/png",
+        height: (content_height > 0).then_some(content_height),
+        errors: Vec::new(),
+    }))
+}
+
+fn capture_preview(
+    visual: &SnapshotVisual,
+    signal: &CancelSignal,
+    context: &VisualCaptureContext,
+    artifacts: &GenerativeUiArtifactStore,
+    browser: &BrowserService,
+) -> Result<Option<CapturedPreviewImage>, String> {
+    match visual {
+        SnapshotVisual::Ui { visual, attachments, .. } => {
+            let Some(pixels) =
+                aiden_feature_transcript::visuals::native_visual_snapshot(visual, &snapshot_pictures(attachments))
+            else {
+                return Ok(None);
+            };
+            let height = pixels.height;
+            let Some(encoded) = encode_rgba(pixels.width, pixels.height, pixels.rgba) else {
+                return Ok(None);
+            };
+            Ok(Some(CapturedPreviewImage {
+                bytes: encoded.bytes,
+                mime_type: encoded.mime_type,
+                height: (height > 0).then_some(height),
+                errors: Vec::new(),
+            }))
+        }
+        SnapshotVisual::Html { visual_id, title, layout } => capture_html_preview(
+            &context.chat_id,
+            visual_id,
+            title,
+            layout.as_deref(),
+            signal,
+            artifacts,
+            browser,
+            if context.preview { VISUAL_PREVIEW_TIMEOUT_MS } else { VISUAL_SNAPSHOT_TIMEOUT_MS },
+        ),
+    }
+}
+
 /// The desktop's snapshot queue, storing into `chats`.
 pub fn queue(
     chats: Arc<ChatStore>,
     artifacts: Arc<GenerativeUiArtifactStore>,
     browser: Arc<BrowserService>,
 ) -> VisualSnapshotQueue {
-    VisualSnapshotQueue::new(
+    let preview_artifacts = Arc::clone(&artifacts);
+    let preview_browser = Arc::clone(&browser);
+    VisualSnapshotQueue::new_with_preview(
         move |visual, signal, job| capture(visual, signal, job, &artifacts, &browser),
+        move |visual, signal, ctx| capture_preview(visual, signal, ctx, &preview_artifacts, &preview_browser),
         move |chat_id, message_id, snapshots| {
             let entries: Vec<(String, Value)> = snapshots
                 .iter()
@@ -217,7 +299,54 @@ pub fn queue(
             }
         },
         VISUAL_SNAPSHOT_TIMEOUT_MS,
+        VISUAL_PREVIEW_TIMEOUT_MS,
+        VISUAL_PREVIEW_DEADLINE_MS,
     )
+}
+
+/// Read `settings.appearance.inlineVisuals` from `stores`.
+pub fn inline_visuals_mode(
+    stores: &aiden_config::PortableConfigStores,
+) -> Option<aiden_extensions::generative_ui::GenerativeUiInlineVisuals> {
+    use aiden_extensions::generative_ui::GenerativeUiInlineVisuals;
+    stores
+        .settings
+        .load()
+        .ok()
+        .and_then(|doc| doc.get("settings")?.get("appearance")?.get("inlineVisuals")?.as_str().map(str::to_owned))
+        .map(|s| match s.as_str() {
+            "on_request" => GenerativeUiInlineVisuals::OnRequest,
+            "off" => GenerativeUiInlineVisuals::Off,
+            _ => GenerativeUiInlineVisuals::Automatic,
+        })
+}
+
+/// Build the async `preview_visual` capture callback backed by `queue` for `chat_id`.
+pub fn preview_capture_fn(
+    queue: Arc<VisualSnapshotQueue>,
+    chat_id: String,
+) -> aiden_extensions::preview_visual::PreviewCaptureFn {
+    Arc::new(move |visual, cancel| {
+        let queue = Arc::clone(&queue);
+        let chat_id = chat_id.clone();
+        Box::pin(async move {
+            let snap_cancel = CancelSignal::new();
+            if cancel.is_cancelled() {
+                snap_cancel.abort();
+            }
+            let job = aiden_genui_core::snapshot_core::VisualPreviewJob { chat_id, visual };
+            let snap_cancel_task = snap_cancel.clone();
+            let watcher = tokio::spawn(async move {
+                cancel.cancelled().await;
+                snap_cancel_task.abort();
+            });
+            let outcome = tokio::task::spawn_blocking(move || queue.preview(job, Some(&snap_cancel)))
+                .await
+                .unwrap_or(aiden_genui_core::snapshot_core::VisualPreviewOutcome::Unavailable);
+            watcher.abort();
+            outcome
+        })
+    })
 }
 
 #[cfg(test)]

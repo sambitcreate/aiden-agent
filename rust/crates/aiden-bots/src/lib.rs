@@ -23,8 +23,6 @@ pub mod folder_grant_journal;
 pub mod generation_preparation;
 pub mod health;
 pub mod health_preflight;
-pub mod inbound_attachment;
-pub mod inbound_attachment_inbox;
 pub mod inbox_projection;
 pub mod ingress;
 pub mod issues;
@@ -43,6 +41,7 @@ pub mod pause_store;
 pub mod peers;
 pub mod plans;
 mod private_files;
+pub mod proactive;
 pub mod routine_failure;
 pub mod routine_label;
 pub mod routine_models;
@@ -100,10 +99,6 @@ pub use health::{
     BotHealthReport, BotHealthStatus, BotHealthTrigger, BotRoutineFailure, BotRoutineFailureKind, DegradedConnection,
     ModelBindingCheck, ProviderAuthCheck, bot_health_status, model_binding_after_admission_failure,
     run_bot_health_checks,
-};
-pub use inbound_attachment::{
-    BotInboundAttachmentHomeError, BotInboundAttachmentHomeLease, BotInboundAttachmentHomePorts,
-    resolve_bot_inbound_attachment_home,
 };
 pub use managed_workspace::{BotManagedWorkspaceIncarnation, BotManagedWorkspaceResolution};
 pub use memory::{BOT_MEMORY_BLOCKED_MESSAGE, MEMORY_SCAN_MAX_CHARS, MemoryScanResult, MemoryThreat, scan_memory_text};

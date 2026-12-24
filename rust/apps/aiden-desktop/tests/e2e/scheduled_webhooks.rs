@@ -21,9 +21,7 @@ fn schedule_call(arguments: serde_json::Value) -> aiden_e2e::ScriptedCall {
 }
 
 fn stored_task_id(app: &AppHarness, name: &str) -> Option<String> {
-    let value = aiden_e2e::read_optional_json(&app.paths().user_data.join("schedules.json"))?;
-    value
-        .as_array()?
+    crate::scheduled_storage_mcp::stored_tasks(&app.paths().user_data)
         .iter()
         .find(|task| task.get("name").and_then(aiden_json::Value::as_str) == Some(name))
         .and_then(|task| task.get("id").and_then(aiden_json::Value::as_str).map(str::to_owned))
@@ -188,16 +186,22 @@ fn a_link_task_runs_from_its_private_loopback_link_filters_calls_and_rotates() {
 
     // Neither link is kept in the profile, only the new one's hash.
     let second_token = second.rsplit('/').next().expect("the link's token").to_owned();
-    for name in ["scheduled-task-triggers.json", "schedules.json", "schedule-runs.json"] {
-        let saved = std::fs::read_to_string(app.paths().user_data.join(name)).unwrap_or_default();
+    for name in [
+        "scheduled-task-triggers.json",
+        "schedules.json",
+        "schedules.json.last-good",
+        "schedule-runs-v1.sqlite",
+        "schedule-runs-v1.sqlite-wal",
+    ] {
+        let saved = std::fs::read(app.paths().user_data.join(name)).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let saved = String::from_utf8_lossy(&saved);
         assert!(!saved.contains(&token) && !saved.contains(&second_token), "{name} keeps no link");
     }
 
     // The link still works after a restart, and not while scheduled tasks are off.
     let mut app = app.relaunch();
     assert_eq!(post(&second, "application/json", r#"{"action":"closed"}"#), 202, "the link survives a restart");
-    app.click_button("Settings");
-    app.click_button("Scheduled tasks");
+    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::ScheduledTasks);
     app.click_role("switch", "Enable scheduled tasks");
     app.wait_until("the link to stop answering", |_| {
         post(&second, "application/json", r#"{"action":"closed"}"#) == 404

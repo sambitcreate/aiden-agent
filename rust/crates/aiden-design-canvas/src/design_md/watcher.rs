@@ -468,7 +468,9 @@ pub fn classify_notify_event_kind(kind: EventKind, need_rescan: bool) -> Option<
 
 /// Real native OS non-recursive directory watcher powered by `notify` (FSEvents on macOS, inotify on Linux).
 fn native_notify_watch(path: &Path, listener: WatchEventListener) -> Result<Arc<dyn WatchHandle>, String> {
-    let watched_dir = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    // inotify names events under the path it was given (`/proc/self/fd/N` for a pinned folder on
+    // Linux), FSEvents under the real path, so an event may arrive under either.
+    let watched_dirs = [std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()), path.to_path_buf()];
     let error_listener: Arc<Mutex<Option<WatchErrorListener>>> = Arc::new(Mutex::new(None));
     let err_slot = Arc::clone(&error_listener);
     let rt_handle = tokio::runtime::Handle::try_current().ok();
@@ -485,9 +487,9 @@ fn native_notify_watch(path: &Path, listener: WatchEventListener) -> Result<Arc<
                     return;
                 }
                 for ev_path in &event.paths {
-                    if ev_path == &watched_dir {
+                    if watched_dirs.contains(ev_path) {
                         listener(kind_str, None);
-                    } else if ev_path.parent().is_some_and(|p| p == watched_dir) {
+                    } else if ev_path.parent().is_some_and(|p| watched_dirs.iter().any(|dir| dir == p)) {
                         let name = ev_path.file_name().map(|n| n.to_string_lossy().into_owned());
                         listener(kind_str, name.as_deref());
                     }

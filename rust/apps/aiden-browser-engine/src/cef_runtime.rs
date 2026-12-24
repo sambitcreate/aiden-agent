@@ -61,7 +61,7 @@ impl CefRuntime {
         #[cfg(not(target_os = "linux"))]
         let no_sandbox = 0;
 
-        let mut app = AidenCefApp::new(pump, host_resolver_rules());
+        let mut app = AidenCefApp::new(pump, host_resolver_rules(), test_hooks_enabled());
         let settings = Settings {
             browser_subprocess_path,
             windowless_rendering_enabled: 1,
@@ -114,10 +114,67 @@ fn host_resolver_rules() -> Option<String> {
     std::env::args().find_map(|a| a.strip_prefix("--host-resolver-rules=").map(str::to_owned)).filter(|r| !r.is_empty())
 }
 
+/// Whether this engine process was started with the test-only `--test-hooks` flag.
+fn test_hooks_enabled() -> bool {
+    std::env::args().any(|a| a == "--test-hooks")
+}
+
+/// Background-network and telemetry Chromium features disabled in every engine process.
+const DISABLED_NET_FEATURES: [&str; 20] = [
+    "MediaRouter",
+    "DialMediaRouteProvider",
+    "CastMediaRouteProvider",
+    "WebRtcHideLocalIpsWithMdns",
+    "ConnectionAllowlists",
+    "AutofillServerCommunication",
+    "NetworkTimeServiceQuerying",
+    "AimEnabled",
+    "SafeBrowsingHashPrefixRealTimeLookups",
+    "ExtensionTelemetry",
+    "PasswordLeakDetection",
+    "AutofillEnableAccountWalletStorage",
+    "BrowsingTopics",
+    "Fledge",
+    "AdInterestGroupAPI",
+    "ConversionMeasurement",
+    "SharedStorageAPI",
+    "PrivateStateTokens",
+    "OptimizationHints",
+    "OptimizationHintsFetching",
+];
+
+/// Merge Chromium's `disable-features` switch into one deduplicated comma-separated list.
+///
+/// In `--test-hooks` runs on macOS, also disable Chromium's `kMacAppCodeSignClone` feature so
+/// short-lived test engines do not leave `code_sign_clone.*` app-bundle clones in the per-user
+/// temporary directory; shipped launches leave Chromium's default enabled.
+fn merge_disabled_features(existing: &str, is_browser: bool, disable_code_sign_clone: bool) -> String {
+    let mut features: Vec<&str> = existing.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+    let mut push_unique = |feat: &'static str| {
+        if !features.contains(&feat) {
+            features.push(feat);
+        }
+    };
+    if is_browser {
+        // NOTE O-browser14: a navigation to the URL a pending navigation is already loading
+        // starts it again (Electron's `loadURL`, which TS's same-URL replacement relies on);
+        // CEF 156 otherwise drops such a browser-initiated duplicate (`IgnoreDuplicateNavs`).
+        push_unique("IgnoreDuplicateNavs");
+        if disable_code_sign_clone {
+            push_unique("kMacAppCodeSignClone");
+        }
+    }
+    for feat in DISABLED_NET_FEATURES {
+        push_unique(feat);
+    }
+    features.join(",")
+}
+
 wrap_app! {
     struct AidenCefApp {
         pump: Sender<i64>,
         host_rules: Option<String>,
+        test_hooks: bool,
     }
 
     impl App {
@@ -155,12 +212,6 @@ wrap_app! {
             cmd.append_switch(Some(&"disable-component-extensions-with-background-pages".into()));
             cmd.append_switch(Some(&"disable-chrome-login-prompt".into()));
             cmd.append_switch(Some(&"disable-popup-blocking".into()));
-            // NOTE O-browser14: a navigation to the URL a pending navigation is already loading
-            // starts it again (Electron's `loadURL`, which TS's same-URL replacement relies on);
-            // CEF 156 otherwise drops such a browser-initiated duplicate (`IgnoreDuplicateNavs`).
-            if is_browser {
-                cmd.append_switch_with_value(Some(&"disable-features".into()), Some(&"IgnoreDuplicateNavs".into()));
-            }
             #[cfg(target_os = "macos")]
             if crate::mac_app::cookie_key() == crate::mac_app::CookieKey::Mock {
                 cmd.append_switch(Some(&"use-mock-keychain".into()));
@@ -194,37 +245,9 @@ wrap_app! {
                 Some(&"disable-blink-features".into()),
                 Some(&"BackgroundFetch,PeriodicBackgroundSync,WebShare".into()),
             );
-            const DISABLED_NET_FEATURES: [&str; 20] = [
-                "MediaRouter",
-                "DialMediaRouteProvider",
-                "CastMediaRouteProvider",
-                "WebRtcHideLocalIpsWithMdns",
-                "ConnectionAllowlists",
-                "AutofillServerCommunication",
-                "NetworkTimeServiceQuerying",
-                "AimEnabled",
-                "SafeBrowsingHashPrefixRealTimeLookups",
-                "ExtensionTelemetry",
-                "PasswordLeakDetection",
-                "AutofillEnableAccountWalletStorage",
-                "BrowsingTopics",
-                "Fledge",
-                "AdInterestGroupAPI",
-                "ConversionMeasurement",
-                "SharedStorageAPI",
-                "PrivateStateTokens",
-                "OptimizationHints",
-                "OptimizationHintsFetching",
-            ];
             let existing = CefString::from(&cmd.switch_value(Some(&"disable-features".into()))).to_string();
             cmd.remove_switch(Some(&"disable-features".into()));
-            let mut features: Vec<&str> = existing.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
-            for feat in DISABLED_NET_FEATURES {
-                if !features.contains(&feat) {
-                    features.push(feat);
-                }
-            }
-            let merged = features.join(",");
+            let merged = merge_disabled_features(&existing, is_browser, cfg!(target_os = "macos") && self.test_hooks);
             cmd.append_switch_with_value(Some(&"disable-features".into()), Some(&merged.as_str().into()));
             cmd.append_switch_with_value(
                 Some(&"force-webrtc-ip-handling-policy".into()),
@@ -247,5 +270,32 @@ wrap_browser_process_handler! {
         fn on_schedule_message_pump_work(&self, delay_ms: i64) {
             self.pump.send(delay_ms).ok();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::merge_disabled_features;
+
+    #[test]
+    fn merge_disabled_features_disables_code_sign_clone_only_in_test_hooks_browser() {
+        let shipped = merge_disabled_features("", true, false);
+        let shipped_list: Vec<&str> = shipped.split(',').collect();
+        assert!(shipped_list.contains(&"IgnoreDuplicateNavs"));
+        assert!(shipped_list.contains(&"MediaRouter"));
+        assert!(!shipped_list.contains(&"kMacAppCodeSignClone"));
+
+        let test_run = merge_disabled_features("CustomFeat,MediaRouter", true, true);
+        let test_list: Vec<&str> = test_run.split(',').collect();
+        assert_eq!(test_list[0], "CustomFeat");
+        assert!(test_list.contains(&"IgnoreDuplicateNavs"));
+        assert!(test_list.contains(&"kMacAppCodeSignClone"));
+        assert_eq!(test_list.iter().filter(|&&f| f == "MediaRouter").count(), 1);
+
+        let helper = merge_disabled_features("", false, true);
+        let helper_list: Vec<&str> = helper.split(',').collect();
+        assert!(!helper_list.contains(&"IgnoreDuplicateNavs"));
+        assert!(!helper_list.contains(&"kMacAppCodeSignClone"));
+        assert!(helper_list.contains(&"MediaRouter"));
     }
 }

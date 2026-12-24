@@ -13,8 +13,8 @@ use crate::approvals::{BotApprovalCardSlotProps, BotApprovalPrompt, bot_approval
 use crate::chat_pane::{
     BOT_ACCESS_CHANGED_TEXT, BOT_FAILED_TURN_TEXT, BOT_INTERRUPTED_TEXT, BOT_NEEDS_MODEL_LABEL,
     BOT_UNKNOWN_COST_CONFIRMATION, BotCard, BotChatPaneAction, BotChatPaneEdits, BotChatPaneState, BotPaneText,
-    BotStatusKind, BotUsageLimitWait, BotVoiceInputState, BusySendMode, activity_word, bot_issue_action_label,
-    elapsed_label, file_base_name, json_str, proposal_when, still_going_text, url_host,
+    BotStatusKind, BotUsageLimitWait, BotVoiceInputState, BusySendMode, activity_word, elapsed_label, file_base_name,
+    json_str, proposal_when, still_going_text, url_host,
 };
 use crate::chat_pause::BotSessionState;
 use crate::remote_bot_session::{BotPendingAccessRequest, BotPlanView, RemoteBotHandoff};
@@ -70,7 +70,7 @@ impl<S> Clone for BotChatPaneViewHooks<S> {
 }
 
 #[allow(clippy::too_many_arguments, reason = "view helper mirroring the React component props")]
-fn button<S: 'static>(
+pub(crate) fn button<S: 'static>(
     key: impl Into<String>,
     label: impl Into<String>,
     variant: Variant,
@@ -109,7 +109,13 @@ fn status_text(key: &str, message: &str, p: &Pal, t: &Type) -> El {
     el().key(key.to_owned()).role("status").child(text(message.to_owned(), t.small, p.text2))
 }
 
-fn card_group(key: impl Into<String>, label: impl Into<String>, children: Vec<El>, p: &Pal, _t: &Type) -> El {
+pub(crate) fn card_group(
+    key: impl Into<String>,
+    label: impl Into<String>,
+    children: Vec<El>,
+    p: &Pal,
+    _t: &Type,
+) -> El {
     let label: String = label.into();
     let mut card = col()
         .key(key.into())
@@ -2052,43 +2058,42 @@ pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
                 .child(row().gap(4.0).child(prev).child(next)),
         );
     }
-    if let Some(current) = &current_slot {
+    let needs_you = if let Some(current) = &current_slot {
         let mut slot_body = col().key("needs-you-slot").gap(6.0);
-        if let Some(rest) = current.strip_prefix("handoff:")
-            && let Some(h) = state.handoff().filter(|h| h.wait_id == rest)
-        {
-            slot_body = slot_body.child(handoff_card(state, h, true, &on_action, p, t));
+        let card = if let Some(rest) = current.strip_prefix("handoff:") {
+            state.handoff().filter(|h| h.wait_id == rest).map(|h| handoff_card(state, h, true, &on_action, p, t))
         } else if current.starts_with("approval:") {
-            let key = current.clone();
-            if let Some(group) = state
+            state
                 .approval_groups()
                 .into_iter()
-                .find(|g| g.first().is_some_and(|first| format!("approval:{}", bot_approval_group_key(first)) == key))
-            {
-                slot_body = slot_body.child(approval_card(state, &group, hooks, &on_action, p, t));
-            }
+                .find(|g| g.first().is_some_and(|f| format!("approval:{}", bot_approval_group_key(f)) == *current))
+                .map(|group| approval_card(state, &group, hooks, &on_action, p, t))
         } else if current.starts_with("access:") {
-            if let Some(acc) = state.access_request() {
-                slot_body = slot_body.child(access_card(state, acc, &on_action, p, t));
-            }
+            state.access_request().map(|acc| access_card(state, acc, &on_action, p, t))
         } else if current.starts_with("plan:") {
-            if let Some(plan) = state.pending_plan() {
-                slot_body = slot_body.child(plan_card(state, plan, false, &on_action, p, t));
-            }
-        } else if let Some(issue_id) = current.strip_prefix("issue:") {
-            if let Some(issue) = state.open_issue(issue_id) {
-                slot_body = slot_body.child(issue_card(state, issue_id, issue, &on_action, p, t));
-            }
-        } else if let Some(change_id) = current.strip_prefix("change:")
-            && let Some(change) = state.held_change(change_id)
-        {
-            slot_body = slot_body.child(held_settings_card(state, change_id, change, &on_action, p, t));
+            state.pending_plan().map(|plan| plan_card(state, plan, false, &on_action, p, t))
+        } else if let Some(id) = current.strip_prefix("issue:") {
+            state
+                .open_issue(id)
+                .map(|issue| crate::interruptions_page::render_in_chat_issue_card(state, id, issue, &on_action, p, t))
+        } else if let Some(id) = current.strip_prefix("change:") {
+            state.held_change(id).map(|c| held_settings_card(state, id, c, &on_action, p, t))
+        } else {
+            None
+        };
+        if let Some(c) = card {
+            slot_body = slot_body.child(c);
         }
-        footer = footer.child(slot_body);
-    } else if let Some(status) = &state.approval_status {
-        let status_line =
-            el().key("bcp-approval-status").role("status").child(text(status.label().to_owned(), t.small, p.text2));
-        footer = footer.child(col().key("needs-you-slot").child(status_line));
+        Some(slot_body)
+    } else {
+        state.approval_status.as_ref().map(|s| {
+            let line =
+                el().key("bcp-approval-status").role("status").child(text(s.label().to_owned(), t.small, p.text2));
+            col().key("needs-you-slot").child(line)
+        })
+    };
+    if let Some(banners) = crate::needs_you_banner_stack("bot-composer-banner-stack", needs_you, p, t) {
+        footer = footer.child(banners);
     }
 
     // ---- Question composer or Composer ----------------------------------------------------
@@ -2721,40 +2726,6 @@ fn held_settings_card<S: 'static>(
         actions.child(card_button("bcp-held-apply".to_owned(), apply, Variant::Accent, busy, &card, "apply", cb, p, t));
     children.push(actions);
     card_group("bcp-held-settings", title, children, p, t)
-}
-
-/// `BotIssueCard`: what happened and every action the host offers for it.
-fn issue_card<S: 'static>(
-    state: &BotChatPaneState,
-    issue_id: &str,
-    issue: &Value,
-    cb: &Cb<S>,
-    p: &Pal,
-    t: &Type,
-) -> El {
-    let title = json_str(issue, "title").unwrap_or_default();
-    let mut children = vec![text(title.clone(), t.strong, p.text)];
-    if let Some(body) = json_str(issue, "body").filter(|body| !body.is_empty()) {
-        children.push(text(body, t.small, p.text2));
-    }
-    let busy = state.card_busy(&BotCard::Issue { issue_id: issue_id.to_owned() }).is_some();
-    let offered = issue.get("actions").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
-    let mut actions = row().gap(8.0);
-    for (index, action) in offered.iter().enumerate() {
-        actions = actions.child(button(
-            format!("bcp-issue-act-{issue_id}-{index}"),
-            bot_issue_action_label(action),
-            if index + 1 == offered.len() { Variant::Accent } else { Variant::Transparent },
-            Size::Small,
-            busy,
-            cb.clone(),
-            BotChatPaneAction::AnswerIssue { issue_id: issue_id.to_owned(), action: action.clone() },
-            p,
-            t,
-        ));
-    }
-    children.push(actions);
-    card_group("bcp-issue-card", title, children, p, t)
 }
 
 /// One routine of `RoutinesSkippedCard`: Run now runs it once, now.

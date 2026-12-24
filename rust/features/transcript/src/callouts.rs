@@ -4,10 +4,11 @@
 
 use aiden_markdown::MarkdownTheme;
 use aiden_shared::provider_failure::{ProviderFailureV1, provider_failure_action, provider_failure_presentation};
-use aiden_transcript_core::activity::{AgentActivity, AgentActivityPhase};
+use aiden_transcript_core::activity::{ActivityMark as CoreActivityMark, AgentActivity, AgentActivityPhase};
+use aiden_ui::activity_mark::{self, ActivityMark as UiActivityMark, MarkProps};
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::pal::Tone;
-use rune::{El, LiveRegion, col, icon, row, text};
+use rune::{El, LiveRegion, col, row, text};
 
 use crate::host::{FailureActions, InterruptedReply, TranscriptHost};
 use crate::shimmer::shimmer_label_with_find;
@@ -134,6 +135,17 @@ pub fn hook_blocked(key: &str, reason: &str, theme: &MarkdownTheme) -> El {
     )
 }
 
+fn ui_activity_mark(mark: CoreActivityMark) -> UiActivityMark {
+    match mark {
+        CoreActivityMark::Bounce => UiActivityMark::Bounce,
+        CoreActivityMark::Glance => UiActivityMark::Glance,
+        CoreActivityMark::ScanGrid => UiActivityMark::ScanGrid,
+        CoreActivityMark::QuadShuffle => UiActivityMark::QuadShuffle,
+        CoreActivityMark::Compose => UiActivityMark::Compose,
+        CoreActivityMark::TriStep => UiActivityMark::TriStep,
+    }
+}
+
 /// `AgentActivityTransition`: one fixed-height slot so the bottom edge never moves as steps
 /// hand off. Find in chat paints its label once (never the shimmer's duplicate) and the
 /// Retry now button, as React's `findChatMatches` walks this slot inside the transcript.
@@ -156,6 +168,12 @@ pub fn agent_activity<H: TranscriptHost + 'static>(
             a.phase,
             AgentActivityPhase::Thinking | AgentActivityPhase::Loading | AgentActivityPhase::Visualizing
         );
+        let mark = activity_mark::view(
+            MarkProps { mark: ui_activity_mark(a.mark), size: 20.0, active: !paused, level: None },
+            p.text,
+            theme.reduced_motion,
+            0.0,
+        );
         let mut line = row()
             .key("agent-activity")
             .role("status")
@@ -163,7 +181,7 @@ pub fn agent_activity<H: TranscriptHost + 'static>(
             .items_center()
             .gap(8.0)
             .min_w(0.0)
-            .child(icon(&aiden_icons::marks::AIDEN, 20.0).color(p.text).a11y_hidden())
+            .child(mark)
             .child(
                 shimmer_label_with_find(
                     "agent-activity-label",

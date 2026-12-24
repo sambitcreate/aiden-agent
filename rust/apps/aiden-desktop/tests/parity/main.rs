@@ -13,6 +13,7 @@ mod chat_sidebar_scope;
 mod chat_transition;
 mod desktop_cli_core;
 mod draft_git_menu;
+mod early_stop;
 mod environment_panel_focus;
 mod environment_subagents_contract;
 mod external_editors;

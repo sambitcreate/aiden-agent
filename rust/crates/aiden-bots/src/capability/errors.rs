@@ -4,22 +4,31 @@
 
 use std::fmt;
 
+use aiden_shared::bots::secret_service_errors::BotSecretServiceFailureReason;
+
 /// `BotCapabilityUnavailableError`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BotCapabilityUnavailableError {
     /// The error message shown to the caller.
     pub message: String,
+    /// Optional closed Linux Secret Service failure classification (`#1080`).
+    pub reason: Option<BotSecretServiceFailureReason>,
 }
 
 impl BotCapabilityUnavailableError {
     /// The default message.
     pub fn new() -> Self {
-        Self { message: "Bot access is unavailable and must be repaired.".to_owned() }
+        Self { message: "Bot access is unavailable and must be repaired.".to_owned(), reason: None }
     }
 
     /// A specific unavailable message.
     pub fn with_message(message: impl Into<String>) -> Self {
-        Self { message: message.into() }
+        Self { message: message.into(), reason: None }
+    }
+
+    /// A specific unavailable message with a closed Secret Service failure reason (`#1080`).
+    pub fn with_reason(message: impl Into<String>, reason: BotSecretServiceFailureReason) -> Self {
+        Self { message: message.into(), reason: Some(reason) }
     }
 }
 

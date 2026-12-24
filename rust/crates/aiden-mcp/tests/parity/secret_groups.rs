@@ -1,0 +1,167 @@
+//! rust-only: newer main's `mcp-secret-groups.test.ts` and the extractor cases of
+//! `subagent-mcp-credential-core.test.ts` (#1149).
+//!
+//! The registry is process-wide and these tests run in parallel, so each uses its own server id
+//! and its own secret values.
+
+use aiden_json::{Value, json};
+use aiden_mcp::secret_groups::{
+    McpServerSecretScope, clear_mcp_server_registered_secrets, extract_env_secrets, extract_server_secrets,
+    oauth_token_entries, register_live_mcp_server_secrets, replace_mcp_server_oauth_secrets,
+};
+use aiden_mcp::server::McpServer;
+use aiden_shared::redaction::{clear_secret_group, redact_model_text, replace_secret_group};
+use base64::Engine as _;
+
+fn server_with_key(id: &str, key: &str) -> McpServer {
+    McpServer::from_value(&json!({ "id": id, "transport": "http", "headers": { "X-Api-Key": key } }))
+}
+
+fn hidden(secret: &str) -> bool {
+    !redact_model_text(&format!("echo {secret}")).contains(secret)
+}
+
+// rust-only: main's "a status draft scope never replaces or un-redacts a live server's registered secrets"
+#[test]
+fn a_status_draft_scope_never_replaces_or_un_redacts_a_live_servers_registered_secrets() {
+    let id = "test-mcp-secret-groups-draft";
+    let (live, draft, oauth) =
+        ("live-opaque-mcp-secret-1111", "draft-opaque-mcp-secret-2222", "oauth-opaque-token-3333");
+    register_live_mcp_server_secrets(&server_with_key(id, live));
+    replace_mcp_server_oauth_secrets(id, &json!({ "access_token": oauth }));
+    assert!(hidden(live) && hidden(oauth));
+
+    // Settings "test" registers a different token in a disposable scope.
+    let scope = McpServerSecretScope::open(id);
+    scope.replace(&server_with_key(id, draft)).unwrap();
+    assert!(hidden(live) && hidden(draft));
+    drop(scope);
+    assert!(hidden(live) && hidden(oauth));
+    assert!(!hidden(draft));
+
+    clear_mcp_server_registered_secrets(id);
+    assert!(!hidden(live) && !hidden(oauth));
+}
+
+// rust-only: main's "disconnect cleanup also drops an unreleased scope group"
+#[test]
+fn disconnect_cleanup_also_drops_an_unreleased_scope_group() {
+    let id = "test-mcp-secret-groups-clear";
+    let draft = "unreleased-opaque-mcp-secret-4444";
+    let scope = McpServerSecretScope::open(id);
+    scope.replace(&server_with_key(id, draft)).unwrap();
+    assert!(hidden(draft));
+    clear_mcp_server_registered_secrets(id);
+    assert!(!hidden(draft));
+    drop(scope);
+}
+
+/// A scope belongs to one server: it refuses to register another server's configuration.
+#[test]
+fn a_scope_refuses_another_servers_configuration() {
+    let other = "another-server-opaque-secret-5150";
+    let scope = McpServerSecretScope::open("test-mcp-secret-groups-owner");
+    assert!(scope.replace(&server_with_key("test-mcp-secret-groups-other", other)).is_err());
+    assert!(!hidden(other));
+}
+
+/// Rotation: the group holds only the newest tokens, so a retired token no longer matches.
+#[test]
+fn rotated_oauth_tokens_replace_the_retired_ones() {
+    let id = "test-mcp-secret-groups-rotation";
+    let (old, new) = ("retired-opaque-token-6161", "rotated-opaque-token-6262");
+    replace_mcp_server_oauth_secrets(id, &json!({ "access_token": old }));
+    assert!(hidden(old));
+    replace_mcp_server_oauth_secrets(id, &json!({ "access_token": new }));
+    assert!(hidden(new) && !hidden(old));
+    clear_mcp_server_registered_secrets(id);
+}
+
+// rust-only: main's "extractMcpServerSecrets extracts secret env vars, headers, URL credentials, and OAuth tokens while excluding OS profile vars"
+#[test]
+fn server_secrets_come_from_env_headers_urls_and_oauth_tokens_but_not_os_profile_vars() {
+    let env = McpServer::from_value(&json!({ "id": "env", "transport": "stdio", "env": {
+        "HOME": "/Users/alice", "PATH": "/usr/bin:/bin", "USER": "alice", "SHELL": "/bin/zsh", "LOG_LEVEL": "debug",
+        "LINEAR_API_KEY": "opaque-linear-key-1234", "CUSTOM_AUTH_TOKEN": "opaque-auth-token-5678",
+    } }))
+    .env;
+    let mut extracted = extract_env_secrets(&env);
+    extracted.sort();
+    assert_eq!(extracted, ["opaque-auth-token-5678", "opaque-linear-key-1234"]);
+
+    let secrets = extract_server_secrets(&McpServer::from_value(&json!({
+        "id": "extract", "transport": "http",
+        "env": { "HOME": "/Users/alice", "SERVICE_SECRET": "opaque-env-secret-9999" },
+        "headers": {
+            "Accept": "application/json", "Content-Type": "application/json",
+            "Authorization": "Bearer opaque-bearer-secret-1111", "X-Custom-Key": "opaque-header-secret-2222",
+        },
+        "url": "https://svc:urlpass@mcp.example.com/v1?api_key=urlkey3333&version=2",
+    })));
+    for wanted in [
+        "opaque-env-secret-9999",
+        "Bearer opaque-bearer-secret-1111",
+        "opaque-bearer-secret-1111",
+        "opaque-header-secret-2222",
+        "urlpass",
+        "urlkey3333",
+    ] {
+        assert!(secrets.iter().any(|secret| secret == wanted), "{wanted} missing");
+    }
+    for public in ["/Users/alice", "application/json", "2"] {
+        assert!(secrets.iter().all(|secret| secret != public), "{public} registered");
+    }
+
+    let tokens = json!({
+        "access_token": "oauth-access-4444", "refresh_token": "oauth-refresh-5555", "token_type": "Bearer", "scope": "read",
+    });
+    let values: Vec<String> =
+        oauth_token_entries(tokens.as_object().unwrap()).into_iter().map(|(_, value)| value).collect();
+    assert_eq!(values, ["oauth-access-4444", "oauth-refresh-5555"]);
+}
+
+// rust-only: main's "only secret-intent MCP config values register so ordinary prose stays intact"
+#[test]
+fn only_secret_intent_config_values_register_so_ordinary_prose_stays_intact() {
+    let config: Value = json!({
+        "id": "intent", "transport": "http",
+        "env": {
+            "AUTH_MODE": "production", "SESSION_TIMEOUT": "36000000", "ALLOWED_PATHS": "/Users/alice/private-path",
+            "GLOB_PATTERN": "**/*.ts", "LINEAR_API_KEY": "linear-opaque-key-1234",
+        },
+        "headers": {
+            "X-Api-Version": "2024-01", "anthropic-version": "2023-06-01", "X-Client-Mode": "automatically",
+            "Authorization": "Bearer opaque-bearer-secret-5678", "X-Api-Key": "opaque-header-key-9012",
+        },
+        "url": "https://mcp.example.test/mcp?tenant=prod&api_key=opaque-url-key-3456&format=json",
+        "args": [
+            "--token=opaque-arg-token-7890", "--api-key", "opaque-arg-key-2345", "--mode", "production",
+            "SERVICE_SECRET=opaque-env-arg-secret-4321", "--env=INNER_TOKEN=opaque-nested-arg-secret-1122",
+        ],
+        "oauthClientSecret": "opaque-oauth-client-secret-6789",
+    });
+    replace_secret_group("test:mcp-secret-intent-registry", extract_server_secrets(&McpServer::from_value(&config)));
+
+    let prose = "production works automatically in oauth mode with 2024-01 2023-06-01 36000000 \
+                 /Users/alice/private-path /usr/bin prod";
+    assert_eq!(redact_model_text(prose), prose);
+    for secret in [
+        "linear-opaque-key-1234",
+        "opaque-bearer-secret-5678",
+        "opaque-header-key-9012",
+        "opaque-url-key-3456",
+        "opaque-arg-token-7890",
+        "opaque-arg-key-2345",
+        "opaque-env-arg-secret-4321",
+        "opaque-nested-arg-secret-1122",
+        "opaque-oauth-client-secret-6789",
+    ] {
+        let redacted = redact_model_text(&format!("echo {secret}"));
+        assert!(!redacted.contains(secret) && redacted.contains("[REDACTED]"), "{secret}: {redacted}");
+    }
+    for secret in ["linear-opaque-key-1234", "opaque-arg-token-7890"] {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(secret);
+        assert!(!redact_model_text(&format!("b64 {encoded}")).contains(&encoded));
+    }
+    clear_secret_group("test:mcp-secret-intent-registry");
+}

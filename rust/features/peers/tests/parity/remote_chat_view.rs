@@ -785,6 +785,23 @@ fn a_failed_remote_fork_says_what_to_do_next() {
     assert!(remote_fork_error_message(&conflict, "Studio").contains("This chat changed on Studio."));
 }
 
+/// rust-only (`#1153` UI-06 M7): an open remote question never hides remote status warnings
+/// (elsewhere, unresolved fork, recovery error) or their retry/dismiss actions.
+#[test]
+fn remote_open_question_preserves_remote_warnings_and_retry_actions() {
+    let mut snap = base_snap(online());
+    snap.run = waiting_run();
+    snap.elsewhere =
+        Some(ChatSessionElsewhereNotice { kind: "question".into(), id: "q-elsewhere".into(), decision: None });
+    snap.unresolved_fork = true;
+    snap.recovery_error = Some("Reconnect failed".into());
+    let h = Harness::mount(snap, chat_view, (960.0, 720.0), false);
+    assert!(h.by_key("remote-elsewhere-notice").is_some(), "elsewhere warning stays visible");
+    assert!(h.by_key("remote-unresolved-fork").is_some(), "unresolved fork warning stays visible");
+    assert!(h.by_key("remote-recovery-error").is_some(), "recovery error stays visible");
+    assert!(h.by_key("remote-recovery-retry").is_some(), "Retry recovery action stays clickable");
+}
+
 /// The host's copy of the fork for `mountForkLineage`: each read returns its lineage (the
 /// listed lineage plus the current summary) and counts.
 struct LineageHost {

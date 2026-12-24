@@ -46,6 +46,7 @@ use aiden_providers::pi_remote_catalog::{
 use aiden_providers::provider_list::{OPENAI_CODEX_PROVIDER_ID, builtin_provider_records, registered_builtin_provider};
 use aiden_providers::retired_model_scoring::{
     RETIRED_DESKTOP_MODEL_SCORING, RetiredCredentials, remove_file_forcefully, remove_retired_model_scoring_data,
+    remove_retired_telegram_data,
 };
 use aiden_secrets::pi_store::{EncryptedPiCredentialStore, PiStoreOptions};
 use aiden_secrets::provider_credential_rotation::ProviderCredentialRotation;
@@ -445,15 +446,20 @@ impl ProviderServices {
         self.refresher.start_background();
     }
 
-    /// `cleanUpRetiredModelScoring`: delete what the retired model scoring stored. Local, off the
-    /// UI thread, and quiet: a miss is logged and retried next launch.
+    /// `cleanUpRetiredData`: delete what the retired model scoring and Telegram integrations
+    /// stored. Local, off the UI thread, and quiet: a miss is logged and retried next launch.
     pub fn clean_up_retired_model_scoring(&self, user_data: PathBuf) {
         let credentials = self.pi_credentials.clone();
-        std::thread::spawn(move || Self::remove_retired_model_scoring(&user_data, credentials));
+        let key_store = Arc::clone(&self.key_store);
+        std::thread::spawn(move || Self::remove_retired_data(&user_data, credentials, key_store));
     }
 
     /// The clean-up itself, on the calling thread (onboarding reset runs it before the restart).
-    pub fn remove_retired_model_scoring(user_data: &std::path::Path, credentials: EncryptedPiCredentialStore) {
+    pub fn remove_retired_data(
+        user_data: &std::path::Path,
+        credentials: EncryptedPiCredentialStore,
+        key_store: Arc<ProviderKeyStore>,
+    ) {
         struct Credentials(EncryptedPiCredentialStore);
         impl RetiredCredentials for Credentials {
             fn has(&self, id: &str) -> Result<bool, String> {
@@ -464,12 +470,20 @@ impl ProviderServices {
                 self.0.delete(id, None).map_err(|error| error.to_string())
             }
         }
+        let on_failure = |item: &str, _error: &str| {
+            eprintln!("aiden: could not remove {item}; it will be retried next launch.");
+        };
         remove_retired_model_scoring_data(
             user_data,
             &RETIRED_DESKTOP_MODEL_SCORING,
             &Credentials(credentials),
             &remove_file_forcefully,
-            &|item, _error| eprintln!("aiden: could not remove {item}; it will be retried next launch."),
+            &on_failure,
+        );
+        remove_retired_telegram_data(
+            user_data,
+            &|| key_store.delete_key_family("telegram").map_err(|error| error.to_string()),
+            &on_failure,
         );
     }
 
@@ -548,4 +562,47 @@ impl ProviderServices {
 /// Whether `provider_id` is a Pi-owned built-in provider.
 pub fn is_builtin(provider_id: &str) -> bool {
     registered_builtin_provider(provider_id).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remove_retired_data_deletes_saved_telegram_tokens_and_state_while_keeping_chats_and_other_keys() {
+        install_memory_keyring_for_test();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let user_data = tmp.path();
+        let env = EnvSnapshot::empty();
+        let key_store =
+            Arc::new(ProviderKeyStore::new(user_data, secure_storage("Aiden Agent", Platform::MacOs, &env)));
+        let pi_credentials = pi_credential_store(user_data, secure_storage("Aiden Agent", Platform::MacOs, &env));
+
+        key_store.set_key("custom:keep", "sk-keep").expect("save kept provider key");
+        key_store.set_key("telegram", "123:default-bot").expect("save default telegram token");
+        key_store.set_key("telegram:work", "456:work-bot").expect("save work telegram token");
+
+        std::fs::write(user_data.join("telegram-threads.json"), "{}").expect("telegram-threads.json");
+        std::fs::write(user_data.join("telegram-bot-bindings.json"), "{}").expect("telegram-bot-bindings.json");
+        std::fs::write(user_data.join("telegram-runtime-work.json"), "{}").expect("telegram-runtime");
+        std::fs::create_dir_all(user_data.join("telegram-bot-outbox")).expect("outbox");
+        std::fs::write(user_data.join("telegram-bot-outbox/item.json"), "{}").expect("outbox item");
+        std::fs::create_dir_all(user_data.join("telegram-owners")).expect("owners");
+        std::fs::create_dir_all(user_data.join("telegram-inbox")).expect("inbox");
+        std::fs::create_dir_all(user_data.join("chats")).expect("chats");
+        std::fs::write(user_data.join("chats/telegram-42.json"), "{}").expect("telegram chat");
+
+        ProviderServices::remove_retired_data(user_data, pi_credentials, Arc::clone(&key_store));
+
+        assert!(!key_store.has_key("telegram"), "default telegram token removed");
+        assert!(!key_store.has_key("telegram:work"), "profile telegram token removed");
+        assert!(key_store.has_key("custom:keep"), "other provider keys stay");
+        assert!(!user_data.join("telegram-threads.json").exists());
+        assert!(!user_data.join("telegram-bot-bindings.json").exists());
+        assert!(!user_data.join("telegram-runtime-work.json").exists());
+        assert!(!user_data.join("telegram-bot-outbox").exists());
+        assert!(!user_data.join("telegram-owners").exists());
+        assert!(!user_data.join("telegram-inbox").exists());
+        assert!(user_data.join("chats/telegram-42.json").exists(), "saved Telegram chats stay");
+    }
 }

@@ -3,8 +3,8 @@
 use std::path::Path;
 
 use aiden_bot_computers::lume_output::{
-    LumeErrorKind, LumeVmInfo, LumeVmState, LumeVncEndpoint, classify_lume_error, is_loopback_host, parse_lume_vm_info,
-    parse_lume_vm_list,
+    LumeErrorKind, LumeVmInfo, LumeVmOs, LumeVmState, LumeVncEndpoint, classify_lume_error, is_loopback_host,
+    parse_lume_vm_info, parse_lume_vm_list,
 };
 
 fn fixture(name: &str) -> String {
@@ -20,6 +20,7 @@ fn a_running_vm_reports_its_ip_and_loopback_vnc_endpoint_never_its_password() {
         info,
         LumeVmInfo {
             name: "aiden-bot-5d41402abc4b2a76".to_owned(),
+            os: Some(LumeVmOs::MacOs),
             state: LumeVmState::Running,
             ip: Some("192.168.64.7".to_owned()),
             ssh_available: Some(true),
@@ -38,6 +39,7 @@ fn a_stopped_vm_has_no_address_or_screen() {
         parse_lume_vm_info(&fixture("lume-get-stopped.json")).unwrap(),
         LumeVmInfo {
             name: "aiden-bot-5d41402abc4b2a76".to_owned(),
+            os: Some(LumeVmOs::MacOs),
             state: LumeVmState::Stopped,
             ip: None,
             vnc: None,
@@ -91,6 +93,14 @@ fn errors_map_to_the_vm_limit_a_missing_vm_a_stale_vm_or_a_stopped_one() {
         LumeErrorKind::NotRunning
     );
     assert_eq!(classify_lume_error("Error: Disk full\n", Some(1)), LumeErrorKind::Other);
+    assert_eq!(
+        classify_lume_error("Error: Not enough free space on host volume /Users\n", Some(1)),
+        LumeErrorKind::LowDisk
+    );
+    assert_eq!(
+        classify_lume_error("Error: host limit of 2 running macOS guests reached\n", Some(1)),
+        LumeErrorKind::VmLimit
+    );
     assert_eq!(classify_lume_error(&fixture("lume-error-vm-limit.txt"), Some(0)), LumeErrorKind::Other);
 }
 

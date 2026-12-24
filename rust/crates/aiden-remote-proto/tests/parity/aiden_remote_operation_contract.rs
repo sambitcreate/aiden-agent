@@ -686,3 +686,15 @@ fn canonical_bot_operation_fixtures_preserve_exact_identities_and_applied_mutati
         "request and response Custom selections do not agree",
     );
 }
+
+/// Rust-only: the shared private-key list is the one the published contract forbids.
+#[test]
+fn the_shared_private_wire_keys_are_the_contracts_forbidden_names() {
+    let text = aiden_testkit::repo_file("protocol/aiden-remote/v1/openapi.json");
+    let document = aiden_json::parse(&text).unwrap();
+    let forbidden = document
+        .as_object()
+        .and_then(|root| root.get("x-aiden-context-private-response-fields"))
+        .and_then(|fields| fields.get("forbiddenNormalizedNames"));
+    assert_eq!(forbidden, Some(&json!(aiden_shared::private_wire_keys::BASE_PRIVATE_WIRE_KEYS.as_slice())));
+}

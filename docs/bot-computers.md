@@ -344,8 +344,8 @@ marked assumed until they are recorded on an Apple-silicon Mac:
 - **Take over.** While the person has the computer, nothing the Bot asks for
   runs and nothing is captured: a `computer` call waits until they give it
   back, then tells the Bot "The person used the computer; take a fresh capture
-  first.", and a `computer_shell` command waits and then runs. On routine runs
-  and Telegram turns, where nobody may be there to give it back, the run waits
+  first.", and a `computer_shell` command waits and then runs. On routine runs,
+  where nobody may be there to give it back, the run waits
   at most 5 minutes in all, across both tools; then each call tells the Bot the
   person is still using the computer, not to use it again on that run, and to
   say in its reply what is left to do. Each call checks which run it serves,
@@ -379,8 +379,8 @@ marked assumed until they are recorded on an Apple-silicon Mac:
   takes the Bot's computer over for the person,
   and the Bot can hand a step over there itself with `hand_off`'s
   `where: "computer"`.
-- **Routines and Telegram.** Unlike the Bot's browser, which those turns never
-  get, the Bot may use its own computer on routine runs and Telegram turns,
+- **Routines.** Unlike the Bot's browser, which those turns never
+  get, the Bot may use its own computer on routine runs,
   where nobody is watching, and without asking per step as Computer Use on the
   person's Mac does. A rule that would ask or hand off on those turns never
   waits: the call is blocked with what the person needs to do, and the Bot tells them in
@@ -405,7 +405,7 @@ marked assumed until they are recorded on an Apple-silicon Mac:
 
 The screen (VNC) lane above is the default. On a base that has **element
 control**, a Bot's `computer` tool can also read an app's buttons and fields
-and click them by number, through Aiden's own pinned `cua-driver` 0.36.0
+and click them by number, through Aiden's own pinned `cua-driver` 0.38.0
 running inside the guest. Where element control is missing, failed or was
 skipped, everything above applies unchanged.
 
@@ -451,7 +451,7 @@ skipped, everything above applies unchanged.
   `element` in place of `coordinate`; the numbers last until anything acts.
   Screenshots, `type`, `key`, `drag` and `scroll` stay on the screen lane. The
   driver is reached over Aiden's own SSH, one `cua-driver mcp --embedded`
-  bridge per session, and the exact 0.36.0 tool catalog is checked before any
+  bridge per session, and the exact 0.38.0 tool catalog is checked before any
   call, as for Computer Use on the Mac. If the driver can't be reached, the
   call says so and the Bot can act with coordinates instead.
 - **Rules see more.** An element click gives the rules its app, window, role

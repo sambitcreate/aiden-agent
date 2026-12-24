@@ -5,10 +5,10 @@
 //! - Calls `install_bot_protected_roots` AND `aiden_tools::coding::set_protected_agent_config_roots`
 //!   before any Bot turn runs.
 //! - Shares ONE cloned `BotMutationGate` and ONE `Arc<AsyncBotMutationGate>` across
-//!   `BotApplicationService`, `BotHandlers`, `TelegramService`, and Remote Access.
+//!   `BotApplicationService`, `BotHandlers`, and Remote Access.
 //! - Opens routines with `ScheduleStore::from_real_at_dir` so run details survive quit.
-//! - Opens Bot sessions through `BotSessionService` / `BotHarnessHost` (`open_file_migrating`),
-//!   NEVER plain `open_file` and NEVER `BotExecutionSession`.
+//! - Opens Bot sessions through `BotSessionService` / `BotHarnessHost`,
+//!   NEVER `BotExecutionSession`. They are Pi Durable files the Electron app opens too.
 //! - Builds Bot models with `create_bot_runtime_models()`, registers `BotModelRuntime` via
 //!   `BotModelSpec::new` (stripping OpenRouter attribution headers), implements
 //!   `BotModelStream::generate_streaming` for live partial text, and calls `forget(bot_id)` on delete.
@@ -36,6 +36,7 @@ use super::starter::SharedBotStarter;
 use super::tools::RuntimeMemoryAccess;
 use aiden_approvals::rules::ToolApprovalRuleBook;
 use aiden_bot_computers::types::BotComputerStopReason;
+use aiden_bot_handlers::AsyncBotMutationGate;
 use aiden_bot_routine_events::composio_calendar_read_check::{
     ComposioCalendarReadCheckPublicResult, public_composio_calendar_read_check_result,
 };
@@ -58,7 +59,6 @@ use aiden_bot_runtime::bot_execution::{
     BotExecutionCompactionConfig, BotExecutionPort, BotExecutionService, BotExecutionServiceOptions,
     BotSubagentReplyClocks, bot_execution_runtime, create_bot_execution_service,
 };
-use aiden_bot_runtime::bot_execution_issues::BotExecutionBlockKind;
 use aiden_bot_runtime::bot_execution_scope::bot_execution_scope;
 use aiden_bot_runtime::bot_extension::{
     BotExtensionRuntimeConfig, BotExtensionRuntimeHandle, BotRuntimePolicyDecision, MEMORY_SECTION_KEY,
@@ -150,13 +150,13 @@ use aiden_schedule::store::ScheduleStore as RealScheduleStore;
 use aiden_secrets::pi_store::EncryptedPiCredentialStore;
 use aiden_secrets::provider_keys::ProviderKeyStore;
 use aiden_subagents::child_runtime::SubagentRuntimeRegistry;
-use aiden_telegram::bot_telegram_handler::AsyncBotMutationGate;
 
 use super::agent_tools::{DesktopBotPeerHost, DesktopPeerAccepted, DesktopPeerSendRequest};
 use super::approved_folders::DesktopApprovedFolders;
 use super::authority::{
     DesktopBotCatalog, DesktopBotCatalogDeps, desktop_bot_authority, desktop_bot_capability_checkpoint,
 };
+use super::execution_issues::{execution_blocked, provider_error};
 pub use super::execution_port::DESKTOP_AUDIENCE_ID;
 use super::execution_port::{
     BotProviderRequest, CapabilityRoutineModels, DesktopBotAdmission, DesktopBotExecutionDeps, DesktopBotExecutionPort,
@@ -616,7 +616,7 @@ impl Drop for SyncBotGateGuard {
 }
 
 /// Synchronously acquire the shared [`AsyncBotMutationGate`] for `bot_id` so synchronous
-/// [`BotApplicationService`] mutations mutually exclude async handlers, Telegram, and Remote.
+/// [`BotApplicationService`] mutations mutually exclude async handlers and Remote.
 fn enter_async_gate_sync(
     gate: &Arc<AsyncBotMutationGate>,
     bot_id: &str,
@@ -910,9 +910,6 @@ impl DesktopBotPeerHost for DesktopBotPeerHostAdapter {
 #[cfg(any(test, debug_assertions))]
 pub type ComposioWatchInspector = Arc<dyn Fn(bool) -> Result<String, String> + Send + Sync>;
 
-/// Refuses removing one Bot's chat `(bot_id, chat_id)` while something still depends on it.
-pub type ChatDeletionGuard = Arc<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>;
-
 /// Core Bot runtime bundle owned by [`crate::bots::DesktopBots`].
 pub struct DesktopBotRuntime {
     pub profile_dir: PathBuf,
@@ -966,7 +963,6 @@ pub struct DesktopBotRuntime {
     pub bot_computers: Arc<DesktopBotComputers>,
     pub services: Arc<DesktopBotServices>,
     pub(super) tool_ctx: DesktopBotToolContext,
-    chat_deletion_guard: Arc<OnceLock<ChatDeletionGuard>>,
     remote: Arc<OnceLock<Arc<DesktopRemoteHost>>>,
     pub(super) peers: PeersSlot,
     registries: Arc<Mutex<HashMap<String, DurableRegistry>>>,
@@ -1164,7 +1160,6 @@ impl DesktopBotRuntime {
         let pi_for_levels = Arc::clone(&pi_runtime);
         let chats_for_authority = Arc::clone(&chats);
         let shared_chats = Arc::clone(&chats);
-        let chat_deletion_guard: Arc<OnceLock<ChatDeletionGuard>> = Arc::default();
         let peers_slot = PeersSlot::default();
         let remote_slot: Arc<OnceLock<Arc<DesktopRemoteHost>>> = Arc::default();
         let approved_folders = Arc::new(DesktopApprovedFolders::new(
@@ -1225,13 +1220,6 @@ impl DesktopBotRuntime {
                 profile_dir,
                 Arc::new(|_chat_id: &str| Ok(())),
             ))),
-            assert_chat_deletion_allowed: {
-                let guard = Arc::clone(&chat_deletion_guard);
-                Some(Arc::new(move |bot_id: &str, chat_id: &str| match guard.get() {
-                    Some(check) => check(bot_id, chat_id).map_err(BotApplicationError::Other),
-                    None => Ok(()),
-                }))
-            },
             known_preset_ids: HashSet::new(),
             capture_analytics_reporter: None,
             mint_bot_id: None,
@@ -1447,7 +1435,6 @@ impl DesktopBotRuntime {
         let tool_ctx_for_state = Arc::clone(&tool_ctx_slot);
         let tool_ctx_for_stopped = Arc::clone(&tool_ctx_slot);
         let tool_ctx_for_paused = Arc::clone(&tool_ctx_slot);
-        let tool_ctx_for_blocked = Arc::clone(&tool_ctx_slot);
         let live_turn_intents = Arc::new(create_bot_turn_intents(None));
         let live_run_starts = create_bot_run_starts();
         let intents_for_resumed = Arc::clone(&live_turn_intents);
@@ -1517,8 +1504,10 @@ impl DesktopBotRuntime {
                     locked(&handles_for_delete).remove(bot_id);
                     if let Some((_, services)) = tool_ctx_for_delete.get() {
                         services.run_ended(bot_id);
-                        services.run_stalls.consume(bot_id);
+                        services.run_stalls.forget(bot_id);
                         services.plan_lifecycle.forget(bot_id);
+                        services.waits.forget_bot(bot_id).ok();
+                        services.no_update_tracker.clear(bot_id);
                     }
                 })),
                 now: {
@@ -1536,6 +1525,7 @@ impl DesktopBotRuntime {
                     })
                 }),
                 defer_profile_lock: true,
+                idle_compaction: Some(aiden_bot_runtime::session_compaction::DEFAULT_BOT_IDLE_COMPACTION),
                 readmit: Some(Arc::new(move |bot_id: String| {
                     let allowed = canonical_chat_id(&app_for_resume, &bot_id).and_then(|chat_id| {
                         let admission = authority_for_resume
@@ -1579,23 +1569,8 @@ impl DesktopBotRuntime {
             execution: exec_port,
             compaction: BotExecutionCompactionConfig::default(),
             retry: None,
-            execution_blocked: Some(Arc::new(move |bot_id, claim, message, kind| {
-                let tool_ctx_slot = Arc::clone(&tool_ctx_for_blocked);
-                let bot_id = bot_id.to_owned();
-                let claim = claim.clone();
-                let message = message.to_owned();
-                let block_kind = if kind == "spending_unknown" {
-                    BotExecutionBlockKind::SpendingUnknown
-                } else {
-                    BotExecutionBlockKind::Unavailable
-                };
-                Box::pin(async move {
-                    if let Some((_, services)) = tool_ctx_slot.get() {
-                        services.execution_issues.blocked(&bot_id, &claim, &message, block_kind).await?;
-                    }
-                    Ok(())
-                })
-            })),
+            execution_blocked: Some(execution_blocked(&tool_ctx_slot)),
+            provider_error: Some(provider_error(&tool_ctx_slot)),
             on_background_compaction_enter: None,
             before_compact: Some(Arc::new(move |bot_id, reason, memory_offered, conversation| {
                 let handle = locked(&handles_for_compact).get(&bot_id).cloned();
@@ -1884,7 +1859,6 @@ impl DesktopBotRuntime {
             bot_computers,
             services,
             tool_ctx,
-            chat_deletion_guard,
             remote: remote_slot,
             peers: peers_slot,
             registries,
@@ -1900,7 +1874,7 @@ impl DesktopBotRuntime {
     }
 
     /// Run an async mutation serialized on the unified Bot mutation gate shared with
-    /// [`BotApplicationService`], `BotHandlers`, Telegram, and Remote Access.
+    /// [`BotApplicationService`], `BotHandlers`, and Remote Access.
     pub async fn with_bot_mutation<T, F, Fut>(&self, bot_id: &str, operation: F) -> T
     where
         F: FnOnce() -> Fut,
@@ -1996,11 +1970,6 @@ impl DesktopBotRuntime {
             });
             Ok(public.message)
         }
-    }
-
-    /// Telegram's say over which Bot chats may be removed; it is built after this runtime.
-    pub fn set_chat_deletion_guard(&self, guard: ChatDeletionGuard) {
-        drop(self.chat_deletion_guard.set(guard));
     }
 
     /// Attach the launch environment and start following Bot messages once the app runs.
@@ -2145,6 +2114,11 @@ async fn prepare_bot_turn_runtime_inner(
         judge: Some(services.approval_judge.clone()),
         now: Some(Arc::new(move || clock_for_assembly.now_ms())),
     });
+    let profile_for_reads = ctx.profile_dir.clone();
+    assembly.set_routine_approved_read_actions(Some(Arc::new(move |bot_id, task_id| {
+        Ok(super::routine_events::host_for_profile(&profile_for_reads)
+            .and_then(|host| host.routines().approved_read_actions(bot_id, task_id)))
+    })));
     let approvals = Arc::clone(&ctx.approvals);
     let mut config = BotExtensionRuntimeConfig::for_assembly(
         bot_id,
@@ -2191,6 +2165,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
+    use aiden_bot_runtime::bot_execution_issues::BotExecutionBlockKind;
     use aiden_bot_runtime::durable_harness::DurableRegistry;
     use aiden_bots::application_service::{AppBotAccessUpdate, CreateBotApplicationInput};
     use aiden_bots::types::{BotCreateInput, BotUpdateInput};
@@ -2404,8 +2379,6 @@ mod tests {
         let runtime = &app.services.bots.runtime;
         let (profile, clock) = (runtime.profile_dir.clone(), Arc::clone(&runtime.tool_ctx.clock));
         let deliveries = BotDeliveryLog::new(Arc::new(move || profile.clone()), Arc::new(move || clock.now_ms()));
-        // Isolate from any process-global Telegram direct runtime registered by parallel tests.
-        runtime.services.set_telegram_sender(Some(Arc::new(|_| Ok(()))));
         let outcome = runtime
             .services
             .delivery_funnel
@@ -2471,6 +2444,10 @@ mod tests {
     fn plan_lifecycle_compaction_memory_review_execution_issues_watchdog_and_preflight() {
         let (_tmp, app, bot) = test_app_with_bot();
         let runtime = Arc::clone(&app.services.bots.runtime);
+        // The Bot's default quiet hours would hold the notice below when this test runs at night.
+        let mut awake = aiden_bots::types::default_bot_interruptions();
+        awake.quiet_hours.enabled = false;
+        app.services.bots.update_bot(&bot.id, |input| input.interruptions = Some(awake)).expect("quiet hours off");
         let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("rt");
 
         rt.block_on(async {
@@ -2548,7 +2525,7 @@ mod tests {
                 runtime
                     .services
                     .execution_issues
-                    .blocked(&bot.id, &claim, "Model temporarily unavailable", BotExecutionBlockKind::Unavailable)
+                    .blocked(&bot.id, &claim, "Model temporarily unavailable", BotExecutionBlockKind::Unavailable, None)
                     .await
                     .expect("report blocked execution");
             }
@@ -2567,18 +2544,29 @@ mod tests {
             }));
             port.dismissed(bot.id.clone(), claim.clone()).await.expect("dismiss");
             assert!(!card_shown(), "a dismissed run keeps no card");
+            // A refused request no setting fixes is a notice under the Bot's name, not a card.
+            let refused = serde_json::json!({
+                "content": [], "api": "a", "provider": "p", "model": "m", "stopReason": "error", "timestamp": 1.0,
+                "usage": aiden_pi_ai::types::Usage::default(), "errorMessage": "429: Too many requests",
+            });
+            let refused = serde_json::from_value(refused).expect("assistant message");
+            runtime.services.set_window_focused(false);
+            runtime.services.clear_recorded_banners();
+            runtime.services.execution_issues.provider_error(&bot.id, &claim, &refused).await.expect("report");
+            let banners = runtime.services.recorded_banners();
+            assert_eq!(banners[0].title, format!("{}: Provider rate limit reached", bot.name));
+            assert_eq!((banners[0].body.as_str(), banners[0].kind.as_str()), ("429: Too many requests", "issue"));
 
-            // 5. The watchdog stops a stalled routine run and records why.
+            // 5. A stalled run that was already over when the watchdog got to it leaves no stall mark.
             let stalled_at =
                 runtime.tool_ctx.clock.now_ms() - aiden_bot_runtime::bot_run_watchdog::BOT_RUN_STALL_MS - 60_000;
             let mut stalled = crate::bots::tools::ActiveBotRun::default();
             (stalled.last_progress_at, stalled.quiet) = (stalled_at, Some(true));
+            stalled.submission_id = "7".to_owned();
             locked(&runtime.services.active_runs).insert(bot.id.clone(), stalled);
             runtime.services.run_watchdog.check().await;
-            assert!(
-                runtime.services.run_stalls.consume(&bot.id),
-                "the routine's own result must learn that its run was stopped for stalling"
-            );
+            assert!(!runtime.services.run_stalls.consume(&bot.id, "7").await, "nothing was stopped for stalling");
+            runtime.services.run_ended(&bot.id);
 
             // 6. Routine preflight reads real routines from schedule_store and records health report on timer fire.
             runtime.services.start_background_timers(rt.handle());
@@ -2601,6 +2589,7 @@ mod tests {
                         source_proposal_id: None,
                         wake_up: None,
                         enabled: Some(true),
+                        ..Default::default()
                     },
                     None,
                 )

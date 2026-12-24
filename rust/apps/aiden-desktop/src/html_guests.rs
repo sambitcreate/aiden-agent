@@ -35,6 +35,7 @@ use aiden_browser::engine::{BrowserEngine, BrowserEngineError};
 use aiden_browser::guest_page::{
     GuestPageEvent, guest_background_expression, guest_host_page_url, guest_post_expression,
 };
+use aiden_feature_transcript::host::HtmlArtifactPreview;
 use aiden_feature_transcript::html_frame::{GuestMessageSource, HtmlGuestFrame};
 use aiden_genui_core::generative_ui::GENERATIVE_UI_KIT_LIB;
 use aiden_genui_core::host_libraries::{generative_ui_library_directory, load_generative_ui_host_libraries_in};
@@ -211,11 +212,12 @@ pub fn artifact_preview(
     chat_id: &str,
     media_id: &str,
     theme: &serde_json::Value,
-) -> Result<Option<String>, String> {
+) -> Result<Option<HtmlArtifactPreview>, String> {
     let store = std::sync::Arc::clone(app.services.extensions.generative_ui_artifacts());
     let html = store.html_for(chat_id, media_id).map_err(|e| e.to_string())?;
     let artifact = store.artifact_for(chat_id, media_id).map_err(|e| e.to_string())?;
     let (Some(html), Some(artifact)) = (html, artifact) else { return Ok(None) };
+    let height = store.height_for(chat_id, media_id).map(|h| h as f32);
     let theme = serde_json::from_value::<aiden_json::Value>(theme.clone()).ok();
     let tokens = parse_generative_ui_theme(theme.as_ref());
     let wrapped = wrap_generative_ui_html(
@@ -229,7 +231,7 @@ pub fn artifact_preview(
         lib == GENERATIVE_UI_KIT_LIB
             || (aiden_browser::ui_state::referenced_library(&html, lib) && libraries.contains_key(lib))
     })?;
-    Ok(Some(register_preview(app, guest)))
+    Ok(Some(HtmlArtifactPreview { src: register_preview(app, guest), height }))
 }
 
 /// `guest.postMessage(message, "*")` to `owner`'s guest page.

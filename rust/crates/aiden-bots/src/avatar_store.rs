@@ -1002,23 +1002,13 @@ fn ensure_owned_directory(dir: &Path) -> Result<BotAvatarAssetIncarnation, BotAv
 #[cfg(unix)]
 fn open_readonly_nofollow(path: &Path) -> std::io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt as _;
-    OpenOptions::new().read(true).custom_flags(libc_o_nofollow()).open(path)
+    OpenOptions::new().read(true).custom_flags(aiden_fs::O_NOFOLLOW).open(path)
 }
 
 #[cfg(unix)]
 fn open_create_new_private(path: &Path) -> std::io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt as _;
-    OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc_o_nofollow()).open(path)
-}
-
-#[cfg(target_os = "macos")]
-const fn libc_o_nofollow() -> i32 {
-    0x0100
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-const fn libc_o_nofollow() -> i32 {
-    0x20000
+    OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(aiden_fs::O_NOFOLLOW).open(path)
 }
 
 fn asset_filename(asset_id: &str) -> Result<String, BotAvatarError> {

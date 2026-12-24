@@ -566,10 +566,8 @@ fn live_apps_off(app: AppHarness) {
     }
     assert!(clipboard.content().is_none_or(|c| c.image().is_none()));
     assert!(!app.has_text("Copied as an image."));
-    app.click_button("Settings");
-    app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
-    app.click_button("Keyboard shortcuts");
-    app.wait_until("the shortcuts", |a| a.role("heading", "Keyboard shortcuts").is_some());
+    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::Shortcut);
+    app.wait_until("the shortcuts", |a| a.has_state("tab", "Keyboard shortcuts", "selected"));
     assert!(!app.has_text("Find a frame"));
 }
 
@@ -580,9 +578,7 @@ fn settings_keyboard_shortcuts_lists_find_a_frame_and_the_canvas_keys_with_live_
     app.finish_lm_studio_onboarding();
     app.wait_for_toasts_to_clear();
     app.resize((1440.0, 900.0));
-    app.click_button("Settings");
-    app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
-    app.click_button("Keyboard shortcuts");
+    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::Shortcut);
     app.fill(aiden_feature_settings::shortcuts::SEARCH_KEY, "frame");
     app.wait_until("Find a frame", |a| a.button("Change shortcut for Find a frame").is_some());
     app.fill(aiden_feature_settings::shortcuts::SEARCH_KEY, "image");

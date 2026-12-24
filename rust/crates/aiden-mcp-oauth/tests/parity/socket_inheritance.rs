@@ -28,6 +28,7 @@ fn listener_on_free_port() -> (McpOAuthLoopback, u16) {
         redirect_uri: "http://127.0.0.1:0/callback".to_owned(),
         label: "Socket inheritance test".to_owned(),
         timeout: Duration::from_secs(10),
+        state: "unused".to_owned(),
         authorization: Arc::new(NeverCalled),
         signal: Some(AbortSignal::new()),
         host: "127.0.0.1".to_owned(),

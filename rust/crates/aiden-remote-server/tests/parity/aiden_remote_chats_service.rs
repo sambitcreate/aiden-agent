@@ -1848,23 +1848,18 @@ async fn an_outside_mcp_apps_turns_are_never_offered_child_chats_a_phones_are() 
             Box::pin(async move { outside })
         })
     };
-    let remote = fixture(FixtureOptions { device_is_outside_app: Some(lookup()), ..FixtureOptions::default() });
-    remote
-        .service
-        .start_turn("mcp-app-1", &remote.chat_id, "outside-app-turn-001", &json!({ "text": "start some chats" }))
-        .await
-        .unwrap();
-    let excluded = remote.turns.excluded_tools.lock().unwrap().last().cloned().unwrap();
-    assert!(excluded.contains("child_chats"), "outside MCP app must exclude child_chats");
-
-    let phone = fixture(FixtureOptions { device_is_outside_app: Some(lookup()), ..FixtureOptions::default() });
-    phone
-        .service
-        .start_turn("device-1", &phone.chat_id, "phone-turn-00001", &json!({ "text": "start some chats" }))
-        .await
-        .unwrap();
-    let excluded = phone.turns.excluded_tools.lock().unwrap().last().cloned().unwrap();
-    assert!(excluded.is_empty(), "phone turns must not exclude child_chats");
+    for (device, outside) in [("mcp-app-1", true), ("device-1", false)] {
+        let remote = fixture(FixtureOptions { device_is_outside_app: Some(lookup()), ..FixtureOptions::default() });
+        remote
+            .service
+            .start_turn(device, &remote.chat_id, "outside-app-turn-001", &json!({ "text": "start some chats" }))
+            .await
+            .unwrap();
+        let excluded = remote.turns.excluded_tools.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(excluded.into_iter().collect::<Vec<_>>(), if outside { vec!["child_chats"] } else { vec![] });
+        // Nobody can answer an outside app's card, so its turns also say approvals are unavailable.
+        assert_eq!(*remote.turns.approvals_unavailable.lock().unwrap(), [outside], "{device}");
+    }
 }
 
 /// ts: a lead chat's started chat records its lead, sends no usage data and can ask questions

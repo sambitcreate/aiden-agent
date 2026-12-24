@@ -8,8 +8,7 @@ use aiden_voice::local_speech::catalog::speech_model;
 use aiden_voice::local_speech::lane::LocalSpeechLane;
 use aiden_voice::local_speech::process_core::{
     LocalSpeechProcessClient, LocalSpeechProcessPort, ProcessClientError, ProcessDeadlines, ProcessParentMessage,
-    ProcessTranscribeInput, ProcessWorkerMessage, WorkerAudioInput, audio_seconds, run_with_crash_retry,
-    transcribe_deadline_ms,
+    ProcessTranscribeInput, ProcessWorkerMessage, WorkerAudioInput, run_with_crash_retry, transcribe_deadline_ms,
 };
 use aiden_voice::operation_gate::transcription_budget_ms;
 
@@ -145,16 +144,6 @@ fn invalid_request_failure_is_not_retried() {
 fn deadlines_scale_with_audio_length() {
     assert_eq!(transcribe_deadline_ms(3.0), 120_000);
     assert_eq!(transcribe_deadline_ms(600.0), 12_000_000);
-}
-
-/// ts: an Ogg/Opus deadline is capped at the 30-minute audio bound
-#[test]
-fn an_ogg_opus_deadline_is_capped_at_the_30_minute_audio_bound() {
-    // Telegram's 20 MB limit would otherwise estimate ~2.8 hours of speech.
-    let telegram_max = WorkerAudioInput::OggOpus(vec![0u8; 20 * 1024 * 1024]);
-    assert_eq!(transcribe_deadline_ms(audio_seconds(&telegram_max)), transcribe_deadline_ms(1_800.0));
-    let short = WorkerAudioInput::OggOpus(vec![0u8; 20_000]);
-    assert_eq!(audio_seconds(&short), 10.0);
 }
 
 /// ts: a hung request kills the worker and rejects as a crash

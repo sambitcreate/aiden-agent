@@ -5,10 +5,10 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use aiden_bots::delivery::{
-    AlwaysNowGate, BotDeliveryAppendInput, BotDeliveryChannel, BotDeliveryClass, BotDeliveryDecision,
-    BotDeliveryFunnel, BotDeliveryFunnelDeps, BotDeliveryFunnelGate, BotDeliveryGateInput, BotDeliveryInput,
-    BotDeliveryLog, BotDeliveryLogError, BotDeliveryOutcome, BotDeliveryPublication, BotDeliveryRoutineTask,
-    BotDeliveryRow, FnPublication, counted_today, decide_bot_delivery, in_quiet_hours, local_day, quiet_hours_end,
+    AlwaysNowGate, BotDeliveryAppendInput, BotDeliveryClass, BotDeliveryDecision, BotDeliveryFunnel,
+    BotDeliveryFunnelDeps, BotDeliveryFunnelGate, BotDeliveryGateInput, BotDeliveryInput, BotDeliveryLog,
+    BotDeliveryLogError, BotDeliveryOutcome, BotDeliveryPublication, BotDeliveryRoutineTask, BotDeliveryRow,
+    FnPublication, counted_today, decide_bot_delivery, in_quiet_hours, local_day, quiet_hours_end,
 };
 use aiden_bots::types::default_bot_interruptions;
 use tempfile::tempdir;
@@ -102,14 +102,12 @@ struct Harness {
     log: BotDeliveryLog,
     funnel: BotDeliveryFunnel,
     mac_calls: Arc<Mutex<Vec<BotDeliveryInput>>>,
-    tg_calls: Arc<Mutex<Vec<BotDeliveryInput>>>,
 }
 
 impl Harness {
     fn new(
         gate: Arc<dyn BotDeliveryFunnelGate>,
         mac_extra: Option<Arc<dyn Fn(&BotDeliveryInput) -> Result<(), String> + Send + Sync>>,
-        tg_extra: Option<Arc<dyn Fn(&BotDeliveryInput) -> Result<(), String> + Send + Sync>>,
         owns_peer_final: Option<Arc<dyn Fn(&str, &str) -> Result<bool, String> + Send + Sync>>,
         in_front: Option<Arc<dyn Fn(&str) -> Result<bool, String> + Send + Sync>>,
     ) -> Self {
@@ -117,22 +115,13 @@ impl Harness {
         let root = dir.path().to_path_buf();
         let log = BotDeliveryLog::new(Arc::new(move || root.clone()), Arc::new(|| NOW));
         let mac_calls: Arc<Mutex<Vec<BotDeliveryInput>>> = Arc::new(Mutex::new(Vec::new()));
-        let tg_calls: Arc<Mutex<Vec<BotDeliveryInput>>> = Arc::new(Mutex::new(Vec::new()));
         let mc = mac_calls.clone();
-        let tc = tg_calls.clone();
         let funnel = BotDeliveryFunnel::new(BotDeliveryFunnelDeps {
             log: log.clone(),
             gate,
             mac: Arc::new(move |inp| {
                 mc.lock().unwrap().push(inp.clone());
                 if let Some(ref f) = mac_extra {
-                    f(inp)?;
-                }
-                Ok(())
-            }),
-            telegram: Arc::new(move |inp| {
-                tc.lock().unwrap().push(inp.clone());
-                if let Some(ref f) = tg_extra {
                     f(inp)?;
                 }
                 Ok(())
@@ -145,11 +134,11 @@ impl Harness {
             bot_name: None,
             in_front,
         });
-        Self { _dir: dir, log, funnel, mac_calls, tg_calls }
+        Self { _dir: dir, log, funnel, mac_calls }
     }
 
     fn default_now() -> Self {
-        Self::new(Arc::new(AlwaysNowGate), None, None, None, None)
+        Self::new(Arc::new(AlwaysNowGate), None, None, None)
     }
 }
 
@@ -161,9 +150,6 @@ fn sends_a_routine_result_to_mac_telegram_and_the_phone_feed_once() {
     assert_eq!(h.funnel.deliver(&input).unwrap(), BotDeliveryOutcome::Sent);
     assert_eq!(h.funnel.deliver(&input).unwrap(), BotDeliveryOutcome::Duplicate);
     assert_eq!(h.mac_calls.lock().unwrap().len(), 1);
-    assert_eq!(h.tg_calls.lock().unwrap().len(), 1);
-    assert_eq!(h.tg_calls.lock().unwrap()[0].request_id, input.request_id);
-    assert_eq!(h.tg_calls.lock().unwrap()[0].title, "Morning brief");
     let rows = h.log.due(None, NOW).unwrap();
     assert_eq!(rows.len(), 1);
     assert!(!rows[0].id.is_empty());
@@ -171,8 +157,6 @@ fn sends_a_routine_result_to_mac_telegram_and_the_phone_feed_once() {
     assert_eq!(rows[0].class, BotDeliveryClass::RoutineResult);
     assert_eq!(rows[0].dedupe_key, input.dedupe_key);
     assert_eq!(rows[0].routine_id.as_deref(), Some("routine-1"));
-    assert_eq!(rows[0].mac_sent_at, Some(NOW));
-    assert_eq!(rows[0].telegram_sent_at, Some(NOW));
     assert_eq!(rows[0].sent_at, Some(NOW));
 }
 
@@ -186,7 +170,6 @@ fn a_message_for_a_bot_whose_chat_is_in_front_of_the_person_pings_nowhere_and_do
             ga.fetch_add(1, Ordering::SeqCst);
             Ok(BotDeliveryDecision::Now)
         })),
-        None,
         None,
         None,
         Some(Arc::new(|bot_id| Ok(bot_id == "bot:scout"))),
@@ -207,7 +190,7 @@ fn a_message_for_a_bot_whose_chat_is_in_front_of_the_person_pings_nowhere_and_do
     };
     assert_eq!(h.funnel.deliver(&issue).unwrap(), BotDeliveryOutcome::Suppressed);
     assert_eq!(h.funnel.deliver(&routine_result()).unwrap(), BotDeliveryOutcome::Suppressed);
-    assert_eq!(h.mac_calls.lock().unwrap().len() + h.tg_calls.lock().unwrap().len(), 0);
+    assert_eq!(h.mac_calls.lock().unwrap().len(), 0);
     assert_eq!(gate_asked.load(Ordering::SeqCst), 0);
     assert_eq!(counted_today(&h.log.list("bot:scout").unwrap(), NOW - HOUR, NOW), 0);
     assert_eq!(h.log.list("bot:scout").unwrap().len(), 2);
@@ -224,8 +207,7 @@ fn a_message_for_a_bot_whose_chat_is_in_front_of_the_person_pings_nowhere_and_do
 /// ts: a chat probe that fails counts as not in front, so the person is still told
 #[test]
 fn a_chat_probe_that_fails_counts_as_not_in_front_so_the_person_is_still_told() {
-    let h =
-        Harness::new(Arc::new(AlwaysNowGate), None, None, None, Some(Arc::new(|_| Err("the window went away".into()))));
+    let h = Harness::new(Arc::new(AlwaysNowGate), None, None, Some(Arc::new(|_| Err("the window went away".into()))));
     assert_eq!(h.funnel.deliver(&routine_result()).unwrap(), BotDeliveryOutcome::Sent);
     assert_eq!(h.mac_calls.lock().unwrap().len(), 1);
 }
@@ -238,7 +220,6 @@ fn a_deferred_row_is_invisible_to_phones_until_it_is_due() {
         None,
         None,
         None,
-        None,
     );
     assert_eq!(h.funnel.deliver(&routine_result()).unwrap(), BotDeliveryOutcome::Deferred);
     assert_eq!(h.funnel.deliver(&routine_result()).unwrap(), BotDeliveryOutcome::Deferred);
@@ -248,7 +229,7 @@ fn a_deferred_row_is_invisible_to_phones_until_it_is_due() {
     h.funnel.flush(NOW + HOUR).unwrap();
     let titles: Vec<String> = h.log.due(None, NOW + HOUR).unwrap().into_iter().map(|r| r.title).collect();
     assert_eq!(titles, vec!["Morning brief"]);
-    assert_eq!(h.tg_calls.lock().unwrap().len(), 1);
+    assert_eq!(h.mac_calls.lock().unwrap().len(), 1);
 }
 
 /// ts: suppressed rows are logged but never notified
@@ -261,7 +242,6 @@ fn suppressed_rows_are_logged_but_never_notified() {
         None,
         None,
         None,
-        None,
     );
     let input = routine_result();
     assert_eq!(h.funnel.deliver(&input).unwrap(), BotDeliveryOutcome::Suppressed);
@@ -269,7 +249,6 @@ fn suppressed_rows_are_logged_but_never_notified() {
     assert!(h.log.due(None, NOW).unwrap().is_empty());
     assert!(h.log.due(None, NOW + 24 * HOUR).unwrap().is_empty());
     assert_eq!(h.mac_calls.lock().unwrap().len(), 0);
-    assert_eq!(h.tg_calls.lock().unwrap().len(), 0);
 }
 
 /// ts: forgetBot removes the Bot's rows
@@ -299,36 +278,27 @@ fn one_message_is_deduped_per_bot_not_across_bots() {
     assert_eq!(h.log.due(None, NOW).unwrap().len(), 2);
 }
 
-/// ts: a Telegram failure retries only Telegram, never the Mac banner again
+/// Rust-only (origin/main #1124): a failed send stays owed until a retry goes out.
 #[test]
-fn a_telegram_failure_retries_only_telegram_never_the_mac_banner_again() {
+fn a_failed_send_stays_owed_until_a_retry_goes_out() {
     let attempts = Arc::new(AtomicUsize::new(0));
     let at = attempts.clone();
     let h = Harness::new(
         Arc::new(AlwaysNowGate),
-        None,
         Some(Arc::new(move |_| {
-            if at.fetch_add(1, Ordering::SeqCst) == 0 {
-                Err("The Telegram outbox is unavailable.".into())
-            } else {
-                Ok(())
-            }
+            if at.fetch_add(1, Ordering::SeqCst) == 0 { Err("The banner is unavailable.".into()) } else { Ok(()) }
         })),
         None,
         None,
     );
     let input = routine_result();
     let err = h.funnel.deliver(&input).unwrap_err();
-    assert!(err.contains("outbox is unavailable"));
-    assert_eq!(h.mac_calls.lock().unwrap().len(), 1);
+    assert!(err.contains("banner is unavailable"));
     assert_eq!(h.log.find(&input.bot_id, &input.dedupe_key).unwrap().unwrap().sent_at, None);
 
     assert_eq!(h.funnel.deliver(&input).unwrap(), BotDeliveryOutcome::Sent);
-    assert_eq!(h.mac_calls.lock().unwrap().len(), 1);
-    assert_eq!(h.tg_calls.lock().unwrap().len(), 2);
+    assert_eq!(h.mac_calls.lock().unwrap().len(), 2);
     let row = h.log.find(&input.bot_id, &input.dedupe_key).unwrap().unwrap();
-    assert_eq!(row.mac_sent_at, Some(NOW));
-    assert_eq!(row.telegram_sent_at, Some(NOW));
     assert_eq!(row.sent_at, Some(NOW));
     assert_eq!(h.log.due(None, NOW).unwrap().len(), 1);
     assert_eq!(h.funnel.deliver(&input).unwrap(), BotDeliveryOutcome::Duplicate);
@@ -352,13 +322,8 @@ fn a_gate_that_counts_calls_is_asked_once_across_a_delivery_and_its_retry() {
                 Ok(BotDeliveryDecision::Now)
             }
         })),
-        None,
         Some(Arc::new(move |_| {
-            if at.fetch_add(1, Ordering::SeqCst) == 0 {
-                Err("The Telegram outbox is unavailable.".into())
-            } else {
-                Ok(())
-            }
+            if at.fetch_add(1, Ordering::SeqCst) == 0 { Err("The banner is unavailable.".into()) } else { Ok(()) }
         })),
         None,
         None,
@@ -380,7 +345,6 @@ fn three_held_rows_produce_one_digest_banner_and_stay_three_rows_for_phones() {
         None,
         None,
         None,
-        None,
     );
     for key in ["a", "b", "c"] {
         let mut inp = routine_result();
@@ -394,7 +358,6 @@ fn three_held_rows_produce_one_digest_banner_and_stay_three_rows_for_phones() {
     assert_eq!(h.mac_calls.lock().unwrap().len(), 1);
     assert_eq!(h.mac_calls.lock().unwrap()[0].class, BotDeliveryClass::Digest);
     assert_eq!(h.mac_calls.lock().unwrap()[0].body, "While you were away: 3 updates.");
-    assert_eq!(h.tg_calls.lock().unwrap().len(), 1);
     assert_eq!(
         h.log.due(None, NOW + HOUR).unwrap().iter().filter(|r| r.class == BotDeliveryClass::RoutineResult).count(),
         3
@@ -404,17 +367,19 @@ fn three_held_rows_produce_one_digest_banner_and_stay_three_rows_for_phones() {
     assert_eq!(h.mac_calls.lock().unwrap().len(), 1);
 }
 
-/// ts: an away digest whose Telegram keeps failing shows one Mac banner and keeps one Telegram identity
+/// Rust-only (origin/main #1124): an away digest whose banner keeps failing retries from one stored
+/// digest and sends once when recovered.
 #[test]
-fn an_away_digest_whose_telegram_keeps_failing_shows_one_mac_banner_and_keeps_one_telegram_identity() {
-    let tg_up = Arc::new(AtomicBool::new(false));
-    let tu = tg_up.clone();
+fn an_away_digest_whose_banner_keeps_failing_retries_from_one_stored_digest() {
+    let mac_up = Arc::new(AtomicBool::new(false));
+    let mu = mac_up.clone();
     let h = Harness::new(
         Arc::new(FnGate::new(|_, _| Ok(BotDeliveryDecision::Defer { until: NOW + HOUR }))),
-        None,
-        Some(Arc::new(move |_| {
-            if !tu.load(Ordering::SeqCst) { Err("The Telegram outbox is unavailable.".into()) } else { Ok(()) }
-        })),
+        Some(Arc::new(
+            move |_| {
+                if !mu.load(Ordering::SeqCst) { Err("The banner is unavailable.".into()) } else { Ok(()) }
+            },
+        )),
         None,
         None,
     );
@@ -427,14 +392,11 @@ fn an_away_digest_whose_telegram_keeps_failing_shows_one_mac_banner_and_keeps_on
     h.funnel.flush(NOW + HOUR).unwrap();
     h.funnel.flush(NOW + HOUR + 5 * 60_000).unwrap();
     h.funnel.flush(NOW + HOUR + 10 * 60_000).unwrap();
-    assert_eq!(h.mac_calls.lock().unwrap().len(), 1);
-    tg_up.store(true, Ordering::SeqCst);
+    mac_up.store(true, Ordering::SeqCst);
     h.funnel.flush(NOW + HOUR + 15 * 60_000).unwrap();
     h.funnel.flush(NOW + HOUR + 20 * 60_000).unwrap();
-    assert_eq!(h.mac_calls.lock().unwrap().len(), 1);
-    let ids: HashSet<_> = h.tg_calls.lock().unwrap().iter().map(|i| i.request_id.clone()).collect();
-    assert_eq!(ids.len(), 1);
-    assert_eq!(h.tg_calls.lock().unwrap().len(), 4);
+    assert_eq!(h.mac_calls.lock().unwrap().len(), 4);
+    assert_eq!(h.log.list("bot:scout").unwrap().iter().filter(|r| r.class == BotDeliveryClass::Digest).count(), 1);
     assert_eq!(
         h.log.due(None, NOW + 2 * HOUR).unwrap().iter().filter(|r| r.class == BotDeliveryClass::RoutineResult).count(),
         2
@@ -446,7 +408,6 @@ fn an_away_digest_whose_telegram_keeps_failing_shows_one_mac_banner_and_keeps_on
 fn a_held_issue_is_sent_on_its_own_from_the_stored_row() {
     let h = Harness::new(
         Arc::new(FnGate::new(|_, _| Ok(BotDeliveryDecision::Defer { until: NOW + HOUR }))),
-        None,
         None,
         None,
         None,
@@ -487,7 +448,6 @@ fn the_first_row_over_the_daily_limit_leaves_one_note_that_more_is_in_the_chat()
         Arc::new(FnGate::new(|_, _| {
             Ok(BotDeliveryDecision::Suppress { reason: "daily_limit", digest_key: "digest:limit:2026-10-27".into() })
         })),
-        None,
         None,
         None,
         None,
@@ -540,17 +500,12 @@ fn a_slept_through_morning_does_not_release_held_results_on_the_following_quiet_
     let sends: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
     let open = || {
         let s1 = sends.clone();
-        let s2 = sends.clone();
         let c = clock.clone();
         BotDeliveryFunnel::new(BotDeliveryFunnelDeps {
             log: log.clone(),
             gate: gate.clone(),
             mac: Arc::new(move |_| {
                 s1.lock().unwrap().push("mac");
-                Ok(())
-            }),
-            telegram: Arc::new(move |_| {
-                s2.lock().unwrap().push("telegram");
                 Ok(())
             }),
             now: Arc::new(move || c.load(Ordering::SeqCst)),
@@ -575,7 +530,7 @@ fn a_slept_through_morning_does_not_release_held_results_on_the_following_quiet_
     let phone_cursor = now;
     clock.store(next_morning, Ordering::SeqCst);
     restarted.flush(next_morning).unwrap();
-    assert_eq!(*sends.lock().unwrap(), vec!["mac", "telegram"]);
+    assert_eq!(*sends.lock().unwrap(), vec!["mac"]);
     let due_keys: Vec<String> =
         log.due(Some(phone_cursor), next_morning).unwrap().into_iter().map(|r| r.dedupe_key).collect();
     assert_eq!(due_keys, vec![input.dedupe_key]);
@@ -597,7 +552,6 @@ fn several_results_competing_for_the_last_daily_slot_produce_one_result_and_one_
             b_c.lock().unwrap().push(inp.class);
             Ok(())
         }),
-        telegram: Arc::new(|_| Ok(())),
         now: Arc::new(|| NOW),
         owns_peer_final: None,
         peer_publication: None,
@@ -642,7 +596,6 @@ fn an_overdue_group_released_on_a_full_budget_day_still_sends_its_issue() {
             b_c.lock().unwrap().push(inp.class);
             Ok(())
         }),
-        telegram: Arc::new(|_| Ok(())),
         now: Arc::new(move || c_f.load(Ordering::SeqCst)),
         owns_peer_final: None,
         peer_publication: None,
@@ -678,7 +631,6 @@ fn delegation_suppresses_the_initial_routine_update_and_delivers_one_counted_roo
     let h = Harness::new(
         Arc::new(AlwaysNowGate),
         None,
-        None,
         Some(Arc::new(|_, req| Ok(req == "routine:routine-1:1761555600000"))),
         None,
     );
@@ -692,14 +644,12 @@ fn delegation_suppresses_the_initial_routine_update_and_delivers_one_counted_roo
     assert_eq!(h.funnel.deliver(&final_inp).unwrap(), BotDeliveryOutcome::Sent);
     assert_eq!(h.funnel.deliver(&final_inp).unwrap(), BotDeliveryOutcome::Duplicate);
     assert_eq!(h.mac_calls.lock().unwrap().len(), 1);
-    assert_eq!(h.tg_calls.lock().unwrap().len(), 1);
     assert_eq!(h.log.list("bot:scout").unwrap()[0].class, BotDeliveryClass::PeerResult);
     let mut quiet_inp = final_inp;
     quiet_inp.dedupe_key = "peer-root:quiet-root".into();
     quiet_inp.quiet = Some(true);
     assert_eq!(h.funnel.deliver(&quiet_inp).unwrap(), BotDeliveryOutcome::Suppressed);
     assert_eq!(h.mac_calls.lock().unwrap().len(), 1);
-    assert_eq!(h.tg_calls.lock().unwrap().len(), 1);
     assert!(h.log.find("bot:scout", "peer-root:quiet-root").unwrap().unwrap().quiet);
 }
 
@@ -716,7 +666,6 @@ fn a_quiet_peer_final_cannot_create_a_daily_limit_digest_or_enter_a_later_mixed_
         None,
         None,
         None,
-        None,
     );
     let mut inp = routine_result();
     inp.class = BotDeliveryClass::PeerResult;
@@ -727,7 +676,6 @@ fn a_quiet_peer_final_cannot_create_a_daily_limit_digest_or_enter_a_later_mixed_
     h.funnel.flush(NOW + HOUR).unwrap();
     assert_eq!(decisions.load(Ordering::SeqCst), 0);
     assert_eq!(h.mac_calls.lock().unwrap().len(), 0);
-    assert_eq!(h.tg_calls.lock().unwrap().len(), 0);
     let rows = h.log.list("bot:scout").unwrap();
     assert_eq!(rows.len(), 1);
     assert!(rows[0].quiet);
@@ -750,7 +698,6 @@ fn a_peer_final_awaiting_the_delivery_gate_cannot_write_or_notify_a_replacement_
     let cur_g = current.clone();
     let rep_g = replace.clone();
     let ch1 = channels.clone();
-    let ch2 = channels.clone();
     let funnel = BotDeliveryFunnel::new(BotDeliveryFunnelDeps {
         log: log.clone(),
         gate: Arc::new(FnGate::new(move |_, _| {
@@ -761,10 +708,6 @@ fn a_peer_final_awaiting_the_delivery_gate_cannot_write_or_notify_a_replacement_
         })),
         mac: Arc::new(move |_| {
             ch1.lock().unwrap().push("mac");
-            Ok(())
-        }),
-        telegram: Arc::new(move |_| {
-            ch2.lock().unwrap().push("telegram");
             Ok(())
         }),
         now: Arc::new(|| NOW),
@@ -796,7 +739,7 @@ fn a_peer_final_awaiting_the_delivery_gate_cannot_write_or_notify_a_replacement_
     replace.store(false, Ordering::SeqCst);
     assert_eq!(funnel.deliver(&input).unwrap(), BotDeliveryOutcome::Sent);
     assert_eq!(log.list(&input.bot_id).unwrap().len(), 1);
-    assert_eq!(*channels.lock().unwrap(), vec!["mac", "telegram"]);
+    assert_eq!(*channels.lock().unwrap(), vec!["mac"]);
 }
 
 /// ts: quiet-hours peer results revalidate their protected original root after reopening and cannot join a replacement digest
@@ -810,16 +753,11 @@ fn quiet_hours_peer_results_revalidate_their_protected_original_root_after_reope
     let make_funnel = |log: BotDeliveryLog| {
         let l_c = live.clone();
         let ch1 = channels.clone();
-        let ch2 = channels.clone();
         BotDeliveryFunnel::new(BotDeliveryFunnelDeps {
             log,
             gate: Arc::new(FnGate::new(|_, _| Ok(BotDeliveryDecision::Defer { until: NOW + HOUR }))),
             mac: Arc::new(move |_| {
                 ch1.lock().unwrap().push("mac");
-                Ok(())
-            }),
-            telegram: Arc::new(move |_| {
-                ch2.lock().unwrap().push("telegram");
                 Ok(())
             }),
             now: Arc::new(|| NOW),
@@ -872,10 +810,10 @@ fn quiet_hours_peer_results_revalidate_their_protected_original_root_after_reope
     assert_eq!(log.list("bot:scout").unwrap().len(), 2);
     live.store(true, Ordering::SeqCst);
     reopened.flush(NOW + HOUR).unwrap();
-    assert_eq!(*channels.lock().unwrap(), vec!["mac", "telegram"]);
+    assert_eq!(*channels.lock().unwrap(), vec!["mac"]);
     assert_eq!(log.list("bot:scout").unwrap().iter().filter(|r| r.class == BotDeliveryClass::Digest).count(), 1);
     reopened.flush(NOW + HOUR).unwrap();
-    assert_eq!(channels.lock().unwrap().len(), 2);
+    assert_eq!(channels.lock().unwrap().len(), 1);
 }
 
 /// ts: a peer final held past quiet hours is stopped by a full budget, and its root stays protected until the limit note lands
@@ -890,19 +828,21 @@ fn a_peer_final_held_past_quiet_hours_is_stopped_by_a_full_budget_and_its_root_s
     let gate = Arc::new(RealGate { log: log.clone(), daily_limit: 1 });
     let banners: Arc<Mutex<Vec<BotDeliveryClass>>> = Arc::new(Mutex::new(Vec::new()));
     let settled: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let tg_down = Arc::new(AtomicBool::new(false));
+    let mac_down = Arc::new(AtomicBool::new(false));
     let b_c = banners.clone();
     let s_c = settled.clone();
-    let td = tg_down.clone();
+    let md = mac_down.clone();
     let c_f = clock.clone();
     let funnel = BotDeliveryFunnel::new(BotDeliveryFunnelDeps {
         log: log.clone(),
         gate,
         mac: Arc::new(move |inp| {
+            if md.load(Ordering::SeqCst) {
+                return Err("banner is down".into());
+            }
             b_c.lock().unwrap().push(inp.class);
             Ok(())
         }),
-        telegram: Arc::new(move |_| if td.load(Ordering::SeqCst) { Err("telegram is down".into()) } else { Ok(()) }),
         now: Arc::new(move || c_f.load(Ordering::SeqCst)),
         owns_peer_final: None,
         peer_publication: Some(Arc::new(|_, _| Ok(Some(Arc::new(FnPublication::new(None, || Ok(()))))))),
@@ -934,16 +874,16 @@ fn a_peer_final_held_past_quiet_hours_is_stopped_by_a_full_budget_and_its_root_s
     let mut first = routine_result();
     first.dedupe_key = "first".into();
     funnel.deliver(&first).unwrap();
-    tg_down.store(true, Ordering::SeqCst);
+    mac_down.store(true, Ordering::SeqCst);
     funnel.flush(now).unwrap();
-    assert_eq!(*banners.lock().unwrap(), vec![BotDeliveryClass::RoutineResult, BotDeliveryClass::Digest]);
+    assert_eq!(*banners.lock().unwrap(), vec![BotDeliveryClass::RoutineResult]);
     assert!(log.find("bot:scout", "held-final").unwrap().unwrap().suppressed);
     assert!(!log.due(None, now).unwrap().iter().any(|r| r.dedupe_key == "held-final"));
     let note = log.list("bot:scout").unwrap().into_iter().find(|r| r.class == BotDeliveryClass::Digest).unwrap();
     assert_eq!(note.peer_root_ids, Some(vec!["held-root".into()]));
     funnel.flush(now).unwrap();
     assert!(settled.lock().unwrap().is_empty());
-    tg_down.store(false, Ordering::SeqCst);
+    mac_down.store(false, Ordering::SeqCst);
     funnel.flush(now).unwrap();
     assert_eq!(*settled.lock().unwrap(), vec!["held-root"]);
     assert_eq!(banners.lock().unwrap().iter().filter(|&&c| c == BotDeliveryClass::Digest).count(), 1);
@@ -954,9 +894,9 @@ fn run_shared_limit_note_case(second_is_defer: bool) {
     let root = dir.path().to_path_buf();
     let log = BotDeliveryLog::new(Arc::new(move || root.clone()), Arc::new(|| NOW));
     let settled: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let tg_down = Arc::new(AtomicBool::new(true));
+    let mac_down = Arc::new(AtomicBool::new(true));
     let s_c = settled.clone();
-    let td = tg_down.clone();
+    let md = mac_down.clone();
     let mut gate = FnGate::new(move |inp, _| {
         if inp.dedupe_key == "first" || second_is_defer {
             Ok(BotDeliveryDecision::Defer { until: NOW + if inp.dedupe_key == "first" { HOUR } else { 2 * HOUR } })
@@ -971,8 +911,7 @@ fn run_shared_limit_note_case(second_is_defer: bool) {
     let funnel = BotDeliveryFunnel::new(BotDeliveryFunnelDeps {
         log: log.clone(),
         gate: Arc::new(gate),
-        mac: Arc::new(|_| Ok(())),
-        telegram: Arc::new(move |_| if td.load(Ordering::SeqCst) { Err("telegram is down".into()) } else { Ok(()) }),
+        mac: Arc::new(move |_| if md.load(Ordering::SeqCst) { Err("banner is down".into()) } else { Ok(()) }),
         now: Arc::new(|| NOW),
         owns_peer_final: None,
         peer_publication: Some(Arc::new(|_, _| Ok(Some(Arc::new(FnPublication::new(None, || Ok(()))))))),
@@ -1005,7 +944,7 @@ fn run_shared_limit_note_case(second_is_defer: bool) {
     assert!(log.find("bot:scout", "second").unwrap().unwrap().suppressed);
     funnel.flush(NOW + 2 * HOUR).unwrap();
     assert!(settled.lock().unwrap().is_empty());
-    tg_down.store(false, Ordering::SeqCst);
+    mac_down.store(false, Ordering::SeqCst);
     funnel.flush(NOW + 2 * HOUR).unwrap();
     let mut got = settled.lock().unwrap().clone();
     got.sort();
@@ -1043,7 +982,6 @@ fn a_final_suppressed_after_the_days_limit_note_went_out_settles_without_waiting
             b_c.lock().unwrap().push(inp.class);
             Ok(())
         }),
-        telegram: Arc::new(|_| Ok(())),
         now: Arc::new(|| NOW),
         owns_peer_final: None,
         peer_publication: Some(Arc::new(|_, _| Ok(Some(Arc::new(FnPublication::new(None, || Ok(()))))))),
@@ -1143,16 +1081,11 @@ fn run_retired_during_review_case(suppress_on_review: bool) {
     }));
     let l_p = live.clone();
     let ch1 = channels.clone();
-    let ch2 = channels.clone();
     let funnel = BotDeliveryFunnel::new(BotDeliveryFunnelDeps {
         log: log.clone(),
         gate: Arc::new(gate),
         mac: Arc::new(move |_| {
             ch1.lock().unwrap().push("mac");
-            Ok(())
-        }),
-        telegram: Arc::new(move |_| {
-            ch2.lock().unwrap().push("telegram");
             Ok(())
         }),
         now: Arc::new(|| NOW),
@@ -1261,8 +1194,6 @@ fn delivery_history_preserves_200_owed_peer_finals_and_admits_a_new_row_only_aft
     };
     let err = log.append(new_row.clone(), None).unwrap_err();
     assert!(err.to_string().contains("No owed result was discarded"));
-    log.mark_channel("bot:scout", &oldest.id, BotDeliveryChannel::Mac, NOW + HOUR, None).unwrap();
-    log.mark_channel("bot:scout", &oldest.id, BotDeliveryChannel::Telegram, NOW + HOUR, None).unwrap();
     log.mark_sent("bot:scout", &oldest.id, NOW + HOUR, None).unwrap();
     log.settle_peer_references(
         "bot:scout",
@@ -1318,20 +1249,15 @@ fn a_full_queue_of_200_owed_peer_finals_drains_without_digest_headroom_and_prese
     let make_funnel = |l: BotDeliveryLog| {
         let ow = owed.clone();
         let ch1 = channels.clone();
-        let ch2 = channels.clone();
         let fd = fail_digest.clone();
         BotDeliveryFunnel::new(BotDeliveryFunnelDeps {
             log: l,
             gate: Arc::new(AlwaysNowGate),
             mac: Arc::new(move |inp| {
-                ch1.lock().unwrap().push(format!("mac:{}", inp.class.as_str()));
-                Ok(())
-            }),
-            telegram: Arc::new(move |inp| {
                 if inp.class == BotDeliveryClass::Digest && fd.load(Ordering::SeqCst) {
                     return Err("Temporary digest failure".into());
                 }
-                ch2.lock().unwrap().push(format!("telegram:{}", inp.class.as_str()));
+                ch1.lock().unwrap().push(format!("mac:{}", inp.class.as_str()));
                 Ok(())
             }),
             now: Arc::new(|| NOW + HOUR),
@@ -1347,7 +1273,7 @@ fn a_full_queue_of_200_owed_peer_finals_drains_without_digest_headroom_and_prese
         })
     };
     make_funnel(log.clone()).flush(NOW + HOUR).unwrap();
-    assert_eq!(*channels.lock().unwrap(), vec!["mac:peer_result", "telegram:peer_result", "mac:digest"]);
+    assert_eq!(*channels.lock().unwrap(), vec!["mac:peer_result"]);
     assert_eq!(owed.lock().unwrap().len(), 199);
     let digest = log.list("bot:scout").unwrap().into_iter().find(|r| r.class == BotDeliveryClass::Digest).unwrap();
     assert_eq!(digest.sent_at, None);
@@ -1381,12 +1307,9 @@ fn a_full_queue_of_200_owed_peer_finals_drains_without_digest_headroom_and_prese
     let r2 = root.clone();
     make_funnel(BotDeliveryLog::new(Arc::new(move || r2.clone()), Arc::new(|| NOW))).flush(NOW + HOUR).unwrap();
     assert_eq!(owed.lock().unwrap().len(), 0);
-    assert_eq!(
-        *channels.lock().unwrap(),
-        vec!["mac:peer_result", "telegram:peer_result", "mac:digest", "telegram:digest"]
-    );
+    assert_eq!(*channels.lock().unwrap(), vec!["mac:peer_result", "mac:digest"]);
     make_funnel(log.clone()).flush(NOW + HOUR).unwrap();
-    assert_eq!(channels.lock().unwrap().len(), 4);
+    assert_eq!(channels.lock().unwrap().len(), 2);
     for n in 0..2 {
         log.append(
             BotDeliveryAppendInput {
@@ -1424,7 +1347,6 @@ fn a_later_pending_row_re_arms_a_shared_passive_root_and_settlement_waits_for_ev
     let fail = Arc::new(AtomicBool::new(true));
     let make_funnel = |l: BotDeliveryLog| {
         let ch1 = channels.clone();
-        let ch2 = channels.clone();
         let s1 = settled.clone();
         let s2 = settled.clone();
         let f_c = fail.clone();
@@ -1432,14 +1354,10 @@ fn a_later_pending_row_re_arms_a_shared_passive_root_and_settlement_waits_for_ev
             log: l,
             gate: Arc::new(AlwaysNowGate),
             mac: Arc::new(move |_| {
-                ch1.lock().unwrap().push("mac");
-                Ok(())
-            }),
-            telegram: Arc::new(move |_| {
                 if f_c.load(Ordering::SeqCst) {
                     return Err("Temporary failure".into());
                 }
-                ch2.lock().unwrap().push("telegram");
+                ch1.lock().unwrap().push("mac");
                 Ok(())
             }),
             now: Arc::new(|| NOW),
@@ -1469,8 +1387,6 @@ fn a_later_pending_row_re_arms_a_shared_passive_root_and_settlement_waits_for_ev
                 status: "info".into(),
                 created_at: NOW,
                 deliver_after: NOW,
-                mac_sent_at: Some(NOW),
-                telegram_sent_at: Some(NOW),
                 sent_at: Some(NOW),
                 peer_settled_at: Some(NOW),
                 ..BotDeliveryRow::default()
@@ -1493,7 +1409,6 @@ fn a_later_pending_row_re_arms_a_shared_passive_root_and_settlement_waits_for_ev
                 status: "info".into(),
                 created_at: NOW,
                 deliver_after: NOW,
-                mac_sent_at: Some(NOW),
                 ..BotDeliveryRow::default()
             },
             stamp_now: false,
@@ -1524,7 +1439,7 @@ fn a_later_pending_row_re_arms_a_shared_passive_root_and_settlement_waits_for_ev
     let r2 = root.clone();
     make_funnel(BotDeliveryLog::new(Arc::new(move || r2.clone()), Arc::new(|| NOW))).flush(NOW).unwrap();
     assert!(settled.load(Ordering::SeqCst));
-    assert_eq!(*channels.lock().unwrap(), vec!["telegram"]);
+    assert_eq!(*channels.lock().unwrap(), vec!["mac"]);
     assert!(log.list("bot:scout").unwrap().iter().all(|r| r.peer_settled_at.is_some()));
 }
 
@@ -1549,7 +1464,6 @@ fn bot_message_final_delivery_is_durable_and_deduplicated() {
     assert_eq!(h.funnel.deliver(&input).unwrap(), BotDeliveryOutcome::Sent);
     assert_eq!(h.funnel.deliver(&input).unwrap(), BotDeliveryOutcome::Duplicate);
     assert_eq!(h.mac_calls.lock().unwrap().len(), 1);
-    assert_eq!(h.tg_calls.lock().unwrap().len(), 1);
     assert_eq!(h.log.list(&input.bot_id).unwrap()[0].class, BotDeliveryClass::BotMessage);
 }
 
@@ -1558,7 +1472,6 @@ fn bot_message_final_delivery_is_durable_and_deduplicated() {
 fn a_deferred_access_issue_retains_its_audience_gate_when_flushed_from_the_durable_log() {
     let h = Harness::new(
         Arc::new(FnGate::new(|_, _| Ok(BotDeliveryDecision::Defer { until: NOW + HOUR }))),
-        None,
         None,
         None,
         None,
@@ -1587,4 +1500,60 @@ fn a_deferred_access_issue_retains_its_audience_gate_when_flushed_from_the_durab
         h.log.find("bot:scout", "issue:access_gate").unwrap().unwrap().required_capability.as_deref(),
         Some("bot:access-requests")
     );
+}
+
+#[test]
+fn rows_from_a_release_with_separate_channel_stamps_load_and_are_never_sent_again() {
+    let h = Harness::default_now();
+    let log_dir = aiden_bots::issues::store::bot_session_directory(h._dir.path(), "bot:scout").unwrap();
+    std::fs::create_dir_all(&log_dir).unwrap();
+    let row = |id: &str, key: &str, extra: serde_json::Value| {
+        let mut obj = serde_json::json!({
+            "id": id,
+            "botId": "bot:scout",
+            "class": "digest",
+            "dedupeKey": key,
+            "title": "Scout",
+            "body": "Updates",
+            "status": "info",
+            "createdAt": NOW,
+            "deliverAfter": NOW + HOUR
+        });
+        if let (Some(dst), Some(src)) = (obj.as_object_mut(), extra.as_object()) {
+            for (k, v) in src {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+        obj
+    };
+    let legacy = serde_json::json!([
+        row("r1", "banner-only", serde_json::json!({ "macSentAt": NOW })),
+        row("r2", "both", serde_json::json!({ "macSentAt": NOW, "telegramSentAt": NOW, "sentAt": NOW })),
+        row("r3", "bad-stamp", serde_json::json!({ "macSentAt": NOW, "telegramSentAt": "x", "sentAt": NOW })),
+    ]);
+    std::fs::write(log_dir.join("deliveries.json"), serde_json::to_string(&legacy).unwrap()).unwrap();
+
+    h.funnel.flush(NOW + 2 * HOUR).unwrap();
+    let outcome = h
+        .funnel
+        .deliver(&BotDeliveryInput {
+            bot_id: "bot:scout".into(),
+            class: BotDeliveryClass::Digest,
+            required_capability: None,
+            dedupe_key: "banner-only".into(),
+            title: "Scout".into(),
+            body: "Updates".into(),
+            status: "info".into(),
+            routine_task: None,
+            request_id: None,
+            chat_id: None,
+            quiet: None,
+            publication: None,
+        })
+        .unwrap();
+    assert_eq!(outcome, BotDeliveryOutcome::Duplicate);
+    assert_eq!(h.mac_calls.lock().unwrap().len(), 0);
+    let rows = h.log.list("bot:scout").unwrap();
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|r| r.sent_at == Some(NOW)));
 }

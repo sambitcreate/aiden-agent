@@ -175,22 +175,14 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let ui = &host.settings_ui().hooks;
 
     let add_disabled = overview.as_ref().is_none_or(|ov| !ov.available);
-    // `HooksHeading`: the page's one heading, with Add hook trailing it as on Connectors and
-    // Providers.
+    // Page `<h1>` is owned by `SettingsPage` (#1137); keep an `<h2>` tab content header beside "Add hook".
     let header = row()
         .key("hooks-header")
         .w_full()
-        .items_start()
+        .items_center()
         .justify_between()
         .gap(16.0)
-        .child(col().grow(1.0).min_w(0.0).child(crate::widgets::page_heading(
-            "settings-page-heading",
-            "Hooks",
-            Some(
-                "Run your own shell commands at points in a chat, such as before a tool runs. Each one runs only after you approve it.",
-            ),
-            look,
-        )))
+        .child(text("Hooks").role("heading").level(2).label("Hooks").font(t.settings_group).color(p.text))
         .child(
             Button::<H>::new("hooks-add-open", "Add hook")
                 .variant(Variant::Filled)

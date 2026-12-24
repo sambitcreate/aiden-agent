@@ -3,15 +3,25 @@ import Observation
 import SwiftUI
 
 actor AidenWorkspaceEnvironmentCache {
-    struct Snapshot: Codable, Equatable {
+    struct Snapshot: Codable, Equatable, Sendable {
         var index: AidenWorkspaceFileIndex
         var documents: [String: AidenWorkspaceFileDocument]
         var updatedAt: Date
     }
 
+    private struct CacheKey: Hashable {
+        let instanceId: String
+        let workspaceId: String
+    }
+
     static let shared = AidenWorkspaceEnvironmentCache()
+    private static let maxMemoryEntries = 8
+    private static let maxMemoryBytes = 12 * 1_048_576
     private let directory: URL
     private let maximumBytes = 8 * 1_048_576
+    private var memorySnapshots: [CacheKey: (snapshot: Snapshot, byteCount: Int)] = [:]
+    private var memoryAccessOrder: [CacheKey] = []
+    private var memoryTotalBytes = 0
 
     init(directory: URL? = nil) {
         self.directory = directory ?? FileManager.default.urls(
@@ -21,19 +31,24 @@ actor AidenWorkspaceEnvironmentCache {
     }
 
     func load(instanceId: String, workspaceId: String) -> Snapshot? {
-        if let current = try? JSONDecoder().decode(
-            Snapshot.self,
-            from: Data(contentsOf: file(instanceId: instanceId, workspaceId: workspaceId))
-        ) {
+        let key = CacheKey(instanceId: instanceId, workspaceId: workspaceId)
+        if let cached = memorySnapshots[key] {
+            touchMemoryEntry(key)
+            return cached.snapshot
+        }
+        if let currentData = try? Data(contentsOf: file(instanceId: instanceId, workspaceId: workspaceId)),
+           let current = try? JSONDecoder().decode(Snapshot.self, from: currentData) {
+            rememberInMemory(current, byteCount: currentData.count, key: key)
             return current
         }
         let legacyURL = legacyFile(instanceId: instanceId, workspaceId: workspaceId)
-        guard let legacy = try? JSONDecoder().decode(
-            Snapshot.self,
-            from: Data(contentsOf: legacyURL)
-        ) else { return nil }
+        guard let legacyData = try? Data(contentsOf: legacyURL),
+              let legacy = try? JSONDecoder().decode(Snapshot.self, from: legacyData) else { return nil }
         try? persist(legacy, instanceId: instanceId, workspaceId: workspaceId)
         try? FileManager.default.removeItem(at: legacyURL)
+        if memorySnapshots[key] == nil {
+            rememberInMemory(legacy, byteCount: legacyData.count, key: key)
+        }
         return legacy
     }
 
@@ -75,7 +90,16 @@ actor AidenWorkspaceEnvironmentCache {
         )
     }
 
+    func remove(instanceId: String, workspaceId: String) {
+        invalidateMemoryEntry(CacheKey(instanceId: instanceId, workspaceId: workspaceId))
+        try? FileManager.default.removeItem(at: file(instanceId: instanceId, workspaceId: workspaceId))
+        try? FileManager.default.removeItem(at: legacyFile(instanceId: instanceId, workspaceId: workspaceId))
+    }
+
     func purge(instanceId: String, knownWorkspaceIds: Set<String> = []) {
+        memorySnapshots = memorySnapshots.filter { $0.key.instanceId != instanceId }
+        memoryAccessOrder.removeAll { $0.instanceId == instanceId }
+        memoryTotalBytes = memorySnapshots.values.reduce(0) { $0 + $1.byteCount }
         let instanceDirectory = directory.appending(
             path: aidenSHA256Hex(instanceId),
             directoryHint: .isDirectory
@@ -112,10 +136,16 @@ actor AidenWorkspaceEnvironmentCache {
 
     private func persist(_ snapshot: Snapshot, instanceId: String, workspaceId: String) throws {
         let destination = file(instanceId: instanceId, workspaceId: workspaceId)
+        let parent = destination.deletingLastPathComponent()
         try FileManager.default.createDirectory(
-            at: destination.deletingLastPathComponent(),
-            withIntermediateDirectories: true
+            at: parent,
+            withIntermediateDirectories: true,
+            attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
         )
+        var protectedParent = parent
+        var dirValues = URLResourceValues()
+        dirValues.isExcludedFromBackup = true
+        try? protectedParent.setResourceValues(dirValues)
         var value = snapshot
         var data = try JSONEncoder().encode(value)
         if data.count > maximumBytes {
@@ -123,7 +153,45 @@ actor AidenWorkspaceEnvironmentCache {
             data = try JSONEncoder().encode(value)
         }
         guard data.count <= maximumBytes else { return }
-        try data.write(to: destination, options: .atomic)
+        try data.write(to: destination, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        var protectedFile = destination
+        var fileValues = URLResourceValues()
+        fileValues.isExcludedFromBackup = true
+        try? protectedFile.setResourceValues(fileValues)
+        rememberInMemory(value, byteCount: data.count, key: CacheKey(instanceId: instanceId, workspaceId: workspaceId))
+    }
+
+    private func touchMemoryEntry(_ key: CacheKey) {
+        if let existingIndex = memoryAccessOrder.firstIndex(of: key) {
+            memoryAccessOrder.remove(at: existingIndex)
+        }
+        memoryAccessOrder.append(key)
+    }
+
+    private func rememberInMemory(_ snapshot: Snapshot, byteCount: Int, key: CacheKey) {
+        if let previous = memorySnapshots.removeValue(forKey: key) {
+            memoryTotalBytes = max(0, memoryTotalBytes - previous.byteCount)
+        }
+        guard byteCount <= Self.maxMemoryBytes else {
+            memoryAccessOrder.removeAll { $0 == key }
+            return
+        }
+        memorySnapshots[key] = (snapshot, byteCount)
+        memoryTotalBytes += byteCount
+        touchMemoryEntry(key)
+        while memoryAccessOrder.count > Self.maxMemoryEntries || memoryTotalBytes > Self.maxMemoryBytes {
+            let evicted = memoryAccessOrder.removeFirst()
+            if let removed = memorySnapshots.removeValue(forKey: evicted) {
+                memoryTotalBytes = max(0, memoryTotalBytes - removed.byteCount)
+            }
+        }
+    }
+
+    private func invalidateMemoryEntry(_ key: CacheKey) {
+        if let removed = memorySnapshots.removeValue(forKey: key) {
+            memoryTotalBytes = max(0, memoryTotalBytes - removed.byteCount)
+        }
+        memoryAccessOrder.removeAll { $0 == key }
     }
 
     private func file(instanceId: String, workspaceId: String) -> URL {
@@ -199,31 +267,104 @@ final class AidenWorkspaceFilesModel {
         }
     }
 
+    private enum IndexLoadEvent: Sendable {
+        case cache(AidenWorkspaceEnvironmentCache.Snapshot?)
+        case live(Result<AidenWorkspaceFileIndex, Error>)
+    }
+
+    private enum DocumentOpenEvent: Sendable {
+        case cache(AidenWorkspaceFileDocument?)
+        case live(Result<AidenWorkspaceFileDocument, Error>)
+    }
+
+    private nonisolated static func fetchLiveIndex(
+        client: AidenRemoteClient,
+        workspaceId: String
+    ) async -> Result<AidenWorkspaceFileIndex, Error> {
+        do {
+            do {
+                return .success(try await client.workspaceFilePage(workspaceId: workspaceId))
+            } catch AidenRemoteClientError.server(let status, _) where status == 400 || status == 404 {
+                return .success(try await client.workspaceFiles(workspaceId: workspaceId))
+            }
+        } catch {
+            return .failure(error)
+        }
+    }
+
     func load(coordinator: AidenRemoteCoordinator) async {
         guard !isLoading, let context = context(on: coordinator) else { return }
         let instanceId = context.instanceId
+        let workspaceId = workspace.id
         isLoading = true
         revision = UUID()
         let requestRevision = revision
         errorMessage = nil
         defer { if revision == requestRevision { isLoading = false } }
+        // Cache-first SWR: start live fetch and cache hydration concurrently so
+        // disk decode never delays network, a late cache read never overwrites a
+        // faster live response, and a cache miss never reads disk twice.
         if isConnected(coordinator) {
             do {
-                let value: AidenWorkspaceFileIndex
-                do {
-                    value = try await coordinator.remoteClient(for: context).workspaceFilePage(workspaceId: workspace.id)
-                } catch AidenRemoteClientError.server(let status, _) where status == 400 || status == 404 {
-                    value = try await coordinator.remoteClient(for: context).workspaceFiles(workspaceId: workspace.id)
+                let client = try coordinator.remoteClient(for: context)
+                let cache = self.cache
+                let shouldHydrateCache = index == nil
+                var liveIndex: AidenWorkspaceFileIndex?
+                var liveFailure: Error?
+                var didCancel = false
+                await withTaskGroup(of: IndexLoadEvent.self) { group in
+                    group.addTask {
+                        .live(await Self.fetchLiveIndex(client: client, workspaceId: workspaceId))
+                    }
+                    if shouldHydrateCache {
+                        group.addTask {
+                            .cache(await cache.load(instanceId: instanceId, workspaceId: workspaceId))
+                        }
+                    }
+                    for await event in group {
+                        switch event {
+                        case .cache(let cached):
+                            guard liveIndex == nil,
+                                  !didCancel,
+                                  index == nil,
+                                  let cached,
+                                  stillHolds(context, coordinator),
+                                  revision == requestRevision else { continue }
+                            index = cached.index
+                            isOfflineIndex = liveFailure != nil || !isConnected(coordinator)
+                        case .live(.success(let value)):
+                            liveIndex = value
+                            group.cancelAll()
+                            guard stillHolds(context, coordinator), revision == requestRevision else { continue }
+                            index = value
+                            expanded = []
+                            cursors = value.nextCursor.map { ["": $0] } ?? [:]
+                            loadedFolders = [""]
+                            loadingFolders = []
+                            isOfflineIndex = false
+                        case .live(.failure(let error)):
+                            if aidenIsCancellation(error) {
+                                didCancel = true
+                                group.cancelAll()
+                                continue
+                            }
+                            liveFailure = error
+                        }
+                    }
                 }
+                if didCancel { return }
                 guard stillHolds(context, coordinator), revision == requestRevision else { return }
-                index = value
-                expanded = []
-                cursors = value.nextCursor.map { ["": $0] } ?? [:]
-                loadedFolders = [""]
-                loadingFolders = []
-                isOfflineIndex = false
-                try? await cache.store(index: value, instanceId: instanceId, workspaceId: workspace.id)
-                return
+                if let liveIndex {
+                    try? await cache.store(index: liveIndex, instanceId: instanceId, workspaceId: workspaceId)
+                    return
+                }
+                if let liveFailure {
+                    errorMessage = liveFailure.localizedDescription
+                    if index != nil {
+                        isOfflineIndex = true
+                    }
+                    return
+                }
             } catch let error where aidenIsCancellation(error) {
                 return
             } catch {
@@ -231,7 +372,9 @@ final class AidenWorkspaceFilesModel {
                 errorMessage = error.localizedDescription
             }
         }
-        if let cached = await cache.load(instanceId: instanceId, workspaceId: workspace.id) {
+        if index != nil {
+            isOfflineIndex = true
+        } else if let cached = await cache.load(instanceId: instanceId, workspaceId: workspaceId) {
             guard stillHolds(context, coordinator), revision == requestRevision else { return }
             index = cached.index
             isOfflineIndex = true
@@ -370,37 +513,100 @@ final class AidenWorkspaceFilesModel {
     func open(_ entry: AidenWorkspaceFileEntry, coordinator: AidenRemoteCoordinator) async -> Bool {
         guard entry.kind == .file, let context = context(on: coordinator) else { return false }
         let instanceId = context.instanceId
+        let workspaceId = workspace.id
         openRevision = UUID()
         let requestRevision = openRevision
         errorMessage = nil
+        // Cache-first SWR: start live fetch and cache hydration concurrently so
+        // disk decode never delays network. Cached docs stay read-only until the
+        // live version lands, and a late cache read cannot overwrite a live doc.
         if isConnected(coordinator) {
             do {
-                let value = try await coordinator.remoteClient(for: context).workspaceFile(
-                    workspaceId: workspace.id,
-                    fileId: entry.id
-                )
+                let client = try coordinator.remoteClient(for: context)
+                let cache = self.cache
+                let entryId = entry.id
+                let entryPath = entry.displayPath
+                var liveValue: AidenWorkspaceFileDocument?
+                var liveFailure: Error?
+                var didCancel = false
+                var hydratedCached = false
+                await withTaskGroup(of: DocumentOpenEvent.self) { group in
+                    group.addTask {
+                        do {
+                            let value = try await client.workspaceFile(
+                                workspaceId: workspaceId,
+                                fileId: entryId
+                            )
+                            return .live(.success(value))
+                        } catch {
+                            return .live(.failure(error))
+                        }
+                    }
+                    group.addTask {
+                        let cached = await cache.load(instanceId: instanceId, workspaceId: workspaceId)
+                        let match = cached?.documents[entryId]
+                            ?? cached?.documents.values.first(where: { $0.displayPath == entryPath })
+                        return .cache(match)
+                    }
+                    for await event in group {
+                        switch event {
+                        case .cache(let value):
+                            guard liveValue == nil,
+                                  !didCancel,
+                                  let value,
+                                  stillHolds(context, coordinator),
+                                  openRevision == requestRevision else { continue }
+                            if let liveFailure, Self.isStaleHandleError(liveFailure) { continue }
+                            document = value
+                            draft = value.content
+                            isOfflineDocument = true
+                            hydratedCached = true
+                        case .live(.success(let value)):
+                            liveValue = value
+                            group.cancelAll()
+                            guard stillHolds(context, coordinator), openRevision == requestRevision else { continue }
+                            document = value
+                            draft = value.content
+                            isOfflineDocument = false
+                        case .live(.failure(let error)):
+                            if aidenIsCancellation(error) {
+                                didCancel = true
+                                group.cancelAll()
+                                continue
+                            }
+                            liveFailure = error
+                            if Self.isStaleHandleError(error) {
+                                group.cancelAll()
+                            }
+                        }
+                    }
+                }
+                if didCancel { return false }
                 guard stillHolds(context, coordinator), openRevision == requestRevision else { return false }
-                document = value
-                draft = value.content
-                isOfflineDocument = false
-                try? await cache.store(document: value, instanceId: instanceId, workspaceId: workspace.id)
-                return true
+                if let liveValue {
+                    try? await cache.store(document: liveValue, instanceId: instanceId, workspaceId: workspaceId)
+                    return true
+                }
+                if let liveFailure {
+                    if Self.isStaleHandleError(liveFailure) {
+                        await recoverFromStaleHandle(
+                            message: Self.staleFileRecoveryMessage,
+                            openFence: requestRevision,
+                            coordinator: coordinator
+                        )
+                        return false
+                    }
+                    errorMessage = liveFailure.localizedDescription
+                }
+                return hydratedCached
             } catch let error where aidenIsCancellation(error) {
                 return false
             } catch {
                 guard stillHolds(context, coordinator), openRevision == requestRevision else { return false }
-                if Self.isStaleHandleError(error) {
-                    await recoverFromStaleHandle(
-                        message: Self.staleFileRecoveryMessage,
-                        openFence: requestRevision,
-                        coordinator: coordinator
-                    )
-                    return false
-                }
                 errorMessage = error.localizedDescription
             }
         }
-        if let cached = await cache.load(instanceId: instanceId, workspaceId: workspace.id),
+        if let cached = await cache.load(instanceId: instanceId, workspaceId: workspaceId),
            let value = cached.documents[entry.id] ?? cached.documents.values.first(where: { $0.displayPath == entry.displayPath }) {
             guard stillHolds(context, coordinator), openRevision == requestRevision else { return false }
             document = value
@@ -886,8 +1092,36 @@ final class AidenWorkspaceGitModel {
         return commitCapability?.reason ?? String(localized: "Commit is unavailable for this review.")
     }
 
-    /// Reads Git on the target's machine, once it's connected.
+    struct CachedGitSummary: Codable, Equatable, Sendable {
+        let review: AidenGitReview
+        let branches: AidenGitBranches?
+    }
+
+    /// Reads Git on the target's machine, hydrating the cached summary first so
+    /// the branch and changed files appear immediately without a skeleton flash.
+    /// Cached summaries leave `reviewSnapshotId` and `commitCapability` nil so
+    /// Git writes always wait on a fresh live review.
     func refresh(on target: AidenWorkspaceGitTarget, workspaceId: String) async {
+        let snapshotCache = target.coordinator.readSnapshotCache
+        let instanceId = target.context.instanceId
+        let deviceId = target.context.deviceId
+        let requestFence = snapshotCache.currentFence(for: instanceId)
+        var hydratedFromDisk = false
+        if review == nil,
+           let cached = await snapshotCache.load(
+               CachedGitSummary.self,
+               key: AidenReadSnapshotKey.gitSummary(workspaceId: workspaceId),
+               instanceId: instanceId,
+               deviceId: deviceId
+           ),
+           target.holds(), review == nil {
+            review = cached.payload.review
+            if branches == nil { branches = cached.payload.branches }
+            // Keep snapshot ID and commit capability unset until live review lands.
+            reviewSnapshotId = nil
+            commitCapability = nil
+            hydratedFromDisk = true
+        }
         guard target.isConnected else {
             let message = String(localized: "Connect to Aiden Agent to use Git.")
             errorMessage = message
@@ -896,6 +1130,29 @@ final class AidenWorkspaceGitModel {
         }
         guard let client = target.client() else { return }
         await refresh(client: client, workspaceId: workspaceId, isCurrent: target.holds)
+        if target.holds(), let liveReview = review, reviewSnapshotId != nil {
+            let summary = CachedGitSummary(review: liveReview, branches: branches)
+            snapshotCache.enqueueSave(
+                summary,
+                key: AidenReadSnapshotKey.gitSummary(workspaceId: workspaceId),
+                instanceId: instanceId,
+                deviceId: deviceId,
+                expectedFence: requestFence
+            )
+        } else if target.holds(), hydratedFromDisk, loadFailure != nil, reviewSnapshotId == nil {
+            // Live review failed while connected (e.g. repo removed or refused):
+            // clear the stale disk-hydrated summary rather than showing old files
+            // alongside an error.
+            review = nil
+            branches = nil
+            Task {
+                await snapshotCache.remove(
+                    key: AidenReadSnapshotKey.gitSummary(workspaceId: workspaceId),
+                    instanceId: instanceId,
+                    deviceId: deviceId
+                )
+            }
+        }
     }
 
     func refresh(
@@ -908,26 +1165,48 @@ final class AidenWorkspaceGitModel {
         errorMessage = nil
         loadFailure = nil
         defer { isLoading = false }
-        do {
-            let reviewResult = try await client.gitReview(workspaceId: workspaceId)
-            guard isCurrent() else { return }
-            if case .review(let value) = reviewResult.result {
+        async let reviewOutcome: Result<AidenGitResult, Error> = {
+            do {
+                return .success(try await client.gitReview(workspaceId: workspaceId))
+            } catch {
+                return .failure(error)
+            }
+        }()
+        async let branchOutcome: Result<AidenGitResult, Error> = {
+            do {
+                return .success(try await client.gitBranches(workspaceId: workspaceId))
+            } catch {
+                return .failure(error)
+            }
+        }()
+        let (reviewResult, branchResult) = await (reviewOutcome, branchOutcome)
+        guard isCurrent() else { return }
+        var failureMessage: String?
+        switch reviewResult {
+        case .success(let envelope):
+            if case .review(let value) = envelope.result {
                 review = value
-                reviewSnapshotId = reviewResult.snapshotId
-                commitCapability = reviewResult.capability
+                reviewSnapshotId = envelope.snapshotId
+                commitCapability = envelope.capability
             }
-            let branchResult = try await client.gitBranches(workspaceId: workspaceId)
-            guard isCurrent() else { return }
-            if case .branches(let value) = branchResult.result {
-                branches = value
-                branchesSnapshotId = branchResult.snapshotId
-            }
-        } catch let error where aidenIsCancellation(error) {
-            return
-        } catch {
-            guard isCurrent() else { return }
-            errorMessage = error.localizedDescription
+        case .failure(let error):
+            if aidenIsCancellation(error) { return }
+            failureMessage = error.localizedDescription
             loadFailure = error.localizedDescription
+        }
+        switch branchResult {
+        case .success(let envelope):
+            if case .branches(let value) = envelope.result {
+                branches = value
+                branchesSnapshotId = envelope.snapshotId
+            }
+        case .failure(let error):
+            if !aidenIsCancellation(error), failureMessage == nil {
+                failureMessage = error.localizedDescription
+            }
+        }
+        if let failureMessage {
+            errorMessage = failureMessage
         }
     }
 

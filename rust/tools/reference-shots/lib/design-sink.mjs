@@ -1,7 +1,6 @@
 /* global console, document, URL */
 // The design shard: cases of the React `component-sink.html` (one long page), captured in every
-// contract variant. Unchanged since the design references were captured (moved here from
-// run.mjs verbatim), so they stay byte-identical.
+// contract variant. The milestone hide list never applies here.
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -128,9 +127,14 @@ export async function runDesignShard(args) {
       await page.goto(new URL("component-sink.html", origin).href, { waitUntil: "networkidle" });
       await page.locator("[data-sink]").first().waitFor();
       // The opaque window base under everything, and the sink's sticky toolbar out of the way of
-      // element screenshots (it would cover a scrolled-to case).
+      // element screenshots (it would cover a scrolled-to case). The page's own scrollbar goes
+      // too: on macOS the classic one (chromium-classic-scrollbars.sh) shifts the centred cases by
+      // half a CSS pixel, and Playwright then rounds the 560 px shot out to 561. Scrollers inside a
+      // case keep theirs.
       await page.addStyleTag({
-        content: `html, body { background: ${variant.base} !important; } header.sticky { position: static !important; }`,
+        content:
+          `html, body { background: ${variant.base} !important; } header.sticky { position: static !important; }` +
+          ` html { scrollbar-width: none !important; }`,
       });
       // A Linux capture pins the test font the Rust golden registers (as lib/stories.mjs does).
       const font = pinnedTestFont();

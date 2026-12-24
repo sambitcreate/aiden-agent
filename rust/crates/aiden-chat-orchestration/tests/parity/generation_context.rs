@@ -9,14 +9,15 @@ use std::sync::{
 use aiden_agent_core::{AgentMessage, AgentToolResultMessage, CompactionSummaryMessage};
 use aiden_chat_orchestration::generation::context::{
     ChatContextPressure, ContextBreakdown, ContextPromptSectionId, ContextTool, ContextToolDiscovery,
-    GenerationContextOptions, GenerationEmergencyProjection, OLDER_BROWSER_SCREENSHOT_NOTE,
-    OLDER_COMPUTER_SCREENSHOT_NOTE, PromptCacheConfig, PromptCacheModel, PromptCacheRefresh,
+    GenerationContextOptions, GenerationEmergencyProjection, PromptCacheConfig, PromptCacheModel, PromptCacheRefresh,
     PromptCacheRetentionRecord, PromptCacheWindow, assert_generation_context_capacity,
     chat_context_pressure_from_projection, compact_generation_context, create_generation_context_transform,
     create_initial_system_message, estimate_context_breakdown, estimate_static_context_tokens,
     get_current_system_prompt, get_current_tools, project_chat_context_pressure, project_messages_for_model,
-    project_next_context_usage, prompt_cache_window, render_mcp_servers_section, trim_request_screenshots,
-    update_generation_context_options,
+    project_next_context_usage, prompt_cache_window, render_mcp_servers_section, update_generation_context_options,
+};
+use aiden_chat_orchestration::generation::{
+    OLDER_BROWSER_SCREENSHOT_NOTE, OLDER_COMPUTER_SCREENSHOT_NOTE, trim_request_screenshots,
 };
 use aiden_chat_orchestration::prompt::sections::McpServersSectionRefresher;
 use aiden_generation_core::compaction::{
@@ -259,9 +260,9 @@ fn projects_model_neutral_image_history_only_for_vision_requests() {
     assert!(messages_json(&neutral).contains("private-image"));
 }
 
-/// ts: Computer Use screenshots stay until a ninth arrives, then the newest three stay and other results are untouched
+/// rust-only: nine inline images across Computer Use and other tools cut to the newest three while text-only results and the journal stay intact (main c4eed4f557)
 #[test]
-fn computer_use_screenshots_stay_until_a_ninth_arrives_then_the_newest_three_stay_and_other_results_are_untouched() {
+fn nine_inline_images_across_computer_use_and_other_tools_are_cut_to_the_newest_three() {
     let conversation = |captures: usize| -> Vec<AgentMessage> {
         let mut messages = vec![user("Use the desktop.")];
         for index in 0..captures {
@@ -290,10 +291,9 @@ fn computer_use_screenshots_stay_until_a_ninth_arrives_then_the_newest_three_sta
         messages
     };
 
-    let eight = conversation(8);
-    assert_eq!(trim_request_screenshots(&eight), eight, "eight screenshots are carried as they are");
+    assert_eq!(trim_request_screenshots(&conversation(7)), conversation(7), "eight images are carried as they are");
 
-    let nine = conversation(9);
+    let nine = conversation(8);
     let trimmed = trim_request_screenshots(&nine);
     let captures: Vec<&AgentToolResultMessage> = trimmed
         .iter()
@@ -307,17 +307,19 @@ fn computer_use_screenshots_stay_until_a_ninth_arrives_then_the_newest_three_sta
             _ => None,
         })
         .collect();
-    assert_eq!(captures.len(), 9);
-    let images: Vec<&str> = captures
+    assert_eq!(captures.len(), 8);
+    let images: Vec<&str> = trimmed
         .iter()
-        .flat_map(|r| {
-            r.content.iter().filter_map(|p| match p {
-                Content::Image(i) => Some(i.data.as_str()),
-                _ => None,
-            })
+        .flat_map(|message| match message {
+            AgentMessage::ToolResult(result) => result.content.as_slice(),
+            _ => &[],
+        })
+        .filter_map(|p| match p {
+            Content::Image(i) => Some(i.data.as_str()),
+            _ => None,
         })
         .collect();
-    assert_eq!(images, vec!["img-6", "img-7", "img-8"]);
+    assert_eq!(images, vec!["img-6", "img-7", "other"]);
     for (idx, result) in captures[..6].iter().enumerate() {
         let mapped: Vec<&str> = result
             .content
@@ -335,7 +337,7 @@ fn computer_use_screenshots_stay_until_a_ninth_arrives_then_the_newest_three_sta
             "a cut screenshot leaves the fixed note where it was and keeps its text"
         );
     }
-    assert_eq!(trimmed.last(), nine.last(), "another tool's image is neither counted nor cut");
+    assert_eq!(trimmed.last(), nine.last(), "the newest image, from another tool, stays");
     for (idx, message) in nine.iter().enumerate() {
         if let AgentMessage::ToolResult(tr) = message
             && tr.tool_call_id.starts_with("cu-text-")
@@ -343,11 +345,8 @@ fn computer_use_screenshots_stay_until_a_ninth_arrives_then_the_newest_three_sta
             assert_eq!(&trimmed[idx], message, "a text-only result is untouched");
         }
     }
-    if let AgentMessage::ToolResult(tr) = &nine[2] {
-        assert!(matches!(tr.content[1], Content::Image(_)), "the journal keeps every screenshot");
-    } else {
-        panic!("expected ToolResult");
-    }
+    let journal = matches!(&nine[2], AgentMessage::ToolResult(tr) if matches!(tr.content[1], Content::Image(_)));
+    assert!(journal, "the journal keeps every screenshot");
 }
 
 /// ts: compactGenerationContext always applies the screenshot batch cut
@@ -697,6 +696,7 @@ fn bounds_oversized_tool_text_while_retaining_image_evidence_without_mutating_th
         GenerationEmergencyProjection::ActivePayloadReduced {
             truncated_tool_results: 1,
             compacted_tool_results: 0,
+            reduced_assistant_payloads: 0,
             requires_durable_checkpoint: false,
         }
     );
@@ -1748,6 +1748,7 @@ fn the_prompt_cache_window_follows_the_last_request_that_used_the_cache_on_the_s
             cache_write: 0.0,
             cache_write_1h: None,
             reasoning: None,
+            image_output: None,
             total_tokens: 0.0,
             cost: UsageCost::default(),
         };

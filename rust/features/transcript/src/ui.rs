@@ -43,7 +43,18 @@ pub struct RevealUi {
     pub wake: Option<f64>,
 }
 
-/// Full-size image preview state (`message-attachments.tsx` Dialog lightbox).
+/// One image item inside a full-size image preview session.
+#[derive(Clone)]
+pub struct ExpandedImageItem {
+    pub attachment_id: String,
+    pub name: String,
+    /// Bytes, for the dialog's description (`fileSize(preview.size)`).
+    pub size: f64,
+    pub image: rune::Image,
+}
+
+/// Full-size image preview state (`message-attachments.tsx` Dialog lightbox), supporting both a
+/// single image and a multi-image gallery carousel (`#1128`).
 #[derive(Clone)]
 pub struct ExpandedImage {
     pub chat_id: Option<String>,
@@ -52,6 +63,65 @@ pub struct ExpandedImage {
     /// Bytes, for the dialog's description (`fileSize(preview.size)`).
     pub size: f64,
     pub image: rune::Image,
+    /// Deduplicated gallery items when opened from a multi-image message or turn.
+    pub gallery: Vec<ExpandedImageItem>,
+    /// Index into `gallery` of the active image.
+    pub active_index: usize,
+}
+
+impl ExpandedImage {
+    /// Starts a single-image preview session.
+    pub fn single(chat_id: Option<String>, item: ExpandedImageItem) -> Self {
+        Self {
+            chat_id,
+            attachment_id: item.attachment_id.clone(),
+            name: item.name.clone(),
+            size: item.size,
+            image: item.image.clone(),
+            gallery: vec![item],
+            active_index: 0,
+        }
+    }
+
+    /// Starts a gallery preview session centered on `active_id`, deduplicating items by id.
+    pub fn from_gallery(chat_id: Option<String>, items: Vec<ExpandedImageItem>, active_id: &str) -> Option<Self> {
+        let mut unique: Vec<ExpandedImageItem> = Vec::with_capacity(items.len());
+        let mut seen = BTreeSet::new();
+        for item in items {
+            if seen.insert(item.attachment_id.clone()) {
+                unique.push(item);
+            }
+        }
+        if unique.is_empty() {
+            return None;
+        }
+        let active_index = unique.iter().position(|i| i.attachment_id == active_id).unwrap_or(0);
+        let active = &unique[active_index];
+        Some(Self {
+            chat_id,
+            attachment_id: active.attachment_id.clone(),
+            name: active.name.clone(),
+            size: active.size,
+            image: active.image.clone(),
+            gallery: unique,
+            active_index,
+        })
+    }
+
+    /// Steps the active image by `delta` (`-1` or `+1`), wrapping around the gallery.
+    pub fn step(&mut self, delta: isize) {
+        let len = self.gallery.len();
+        if len <= 1 {
+            return;
+        }
+        let next = (self.active_index as isize + delta).rem_euclid(len as isize) as usize;
+        self.active_index = next;
+        let active = &self.gallery[next];
+        self.attachment_id = active.attachment_id.clone();
+        self.name = active.name.clone();
+        self.size = active.size;
+        self.image = active.image.clone();
+    }
 }
 
 /// Right-click context menu state on a transcript image (`message-attachments.tsx` ContextMenu).
@@ -216,6 +286,8 @@ pub struct TranscriptUi {
     /// `on_visible(false)` for an element that leaves the tree, so `sync` forgets observed cards
     /// that are no longer drawn (`useObserveSubagentGroup`'s unmount cleanup).
     pub drawn_subagent_cards: RefCell<BTreeSet<String>>,
+    /// Opt-in Chat bubbles magnetic turn-card deck state (`TurnDeck`).
+    pub turn_deck: crate::turn_deck::TurnDeckUi,
 }
 
 impl TranscriptUi {
@@ -345,6 +417,7 @@ impl Default for TranscriptUi {
             pending_subagent_focus: None,
             drawn_subagent_cards: RefCell::new(BTreeSet::new()),
             subagent_groups_on_screen: Default::default(),
+            turn_deck: crate::turn_deck::TurnDeckUi::default(),
         }
     }
 }

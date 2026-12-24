@@ -65,7 +65,7 @@ fn future_iso(delta_ms: i64) -> String {
         .unwrap()
 }
 
-struct MemStorage {
+pub(crate) struct MemStorage {
     hosts: Mutex<Vec<StoredPeerHost>>,
     fail_save: Option<String>,
     writes: AtomicUsize,
@@ -78,7 +78,7 @@ impl MemStorage {
     fn failing(hosts: Vec<StoredPeerHost>, msg: &str) -> Arc<Self> {
         Arc::new(Self { hosts: Mutex::new(hosts), fail_save: Some(msg.to_owned()), writes: AtomicUsize::new(0) })
     }
-    fn snapshot(&self) -> Vec<StoredPeerHost> {
+    pub(crate) fn snapshot(&self) -> Vec<StoredPeerHost> {
         self.hosts.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
     fn writes(&self) -> usize {
@@ -131,7 +131,7 @@ impl PeerClient for FnClient {
     }
 }
 
-fn default_registry_opts(
+pub(crate) fn default_registry_opts(
     storage: Arc<dyn PeerHostStorage>,
     client: Option<PeerClientFactory>,
 ) -> PeerHostRegistryOptions {
@@ -887,13 +887,13 @@ async fn relay_targets_exist_only_for_enabled_hosts_and_carry_pinned_trust() {
     assert_eq!(store.relay_target("missing").await.unwrap(), None);
 }
 
-struct ScriptedHarness {
-    store: PeerHostRegistry,
+pub(crate) struct ScriptedHarness {
+    pub(crate) store: PeerHostRegistry,
     requests: Arc<Mutex<Vec<(String, String, Option<Value>)>>>,
-    storage: Arc<MemStorage>,
+    pub(crate) storage: Arc<MemStorage>,
 }
 
-fn scripted(
+pub(crate) fn scripted(
     server: Value,
     respond: impl Fn(&PeerRequest) -> Result<Value, PeerTransportError> + Send + Sync + 'static,
 ) -> ScriptedHarness {
@@ -1310,11 +1310,11 @@ async fn an_older_host_without_negotiation_keeps_its_grants_and_still_serves_req
 }
 
 /// rust-only: a Mac with Bots grants more than 32 capabilities, and stays connected. Past the list's
-/// limit of 64 its answer is refused and the saved grants stay.
+/// limit of 128 its answer is refused and the saved grants stay.
 #[tokio::test]
 async fn a_host_with_a_long_grant_list_connects_up_to_the_limit() {
     let granted = |count: usize| (0..count).map(|n| format!("grant:{n}")).collect::<Vec<_>>();
-    for (count, accepted) in [(33, true), (64, true), (65, false)] {
+    for (count, accepted) in [(33, true), (128, true), (129, false)] {
         let h = scripted(json!({ "capabilities": granted(count) }), |_| Ok(json!({ "ok": true })));
         let connected = h.store.connect("host_a", None).await;
         assert_eq!(connected.is_ok(), accepted, "{count} capabilities");

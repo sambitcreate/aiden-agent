@@ -18,7 +18,7 @@ pub fn secure_storage_is_safe(platform: Platform, encryption_available: bool, ba
 /// `secureStorageUnavailableMessage`.
 pub fn secure_storage_unavailable_message(platform: Platform) -> &'static str {
     if platform == Platform::Linux {
-        "Secure storage is unavailable. Start or unlock GNOME Keyring, KWallet, or another Secret Service provider, then restart Aiden."
+        "Secure storage is unavailable. Start or unlock GNOME Keyring (libsecret), KWallet, or another Secret Service provider, then restart Aiden. On Hyprland or other tiling Wayland compositors, ensure gnome-keyring-daemon is running on your session D-Bus (or launch with --password-store=gnome-libsecret)."
     } else {
         "Secure storage is unavailable on this system."
     }

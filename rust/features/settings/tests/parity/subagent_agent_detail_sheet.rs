@@ -171,6 +171,7 @@ fn exposes_clear_overlay_recovery_button_when_stored_refinement_metadata_is_unre
     h.click_node(&open_btn);
 
     assert!(has_text(&h, "Refinement metadata file is corrupted."));
+    h.update(|_, tx| tx.scroll_into_view("agent-refinement-clear"));
     let clear_overlay_btn = h.by_role("button", "Clear overlay").expect("Clear overlay button");
     h.click_node(&clear_overlay_btn);
     assert_eq!(h.state().subagent_refinement_clears.len(), 1);

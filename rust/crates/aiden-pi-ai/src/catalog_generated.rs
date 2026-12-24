@@ -1,4 +1,4 @@
-//! Generated from the pinned pi-ai 1.6.0 provider modules and their bundled model data
+//! Generated from the pinned pi-ai 1.8.0 provider modules and their bundled model data
 //! (`providers/data/*.json`, copied byte for byte into `data/providers/`). Regenerate with the
 //! pi-ai release, never by hand: `node --import tsx rust/tools/ts-fixtures/providers/pi-catalog.mjs`.
 

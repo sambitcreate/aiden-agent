@@ -187,6 +187,19 @@
                       "children": [
                         {
                           "role": "button",
+                          "name": "Profile",
+                          "states": [],
+                          "children": [
+                            {
+                              "role": "StaticText",
+                              "name": "Profile",
+                              "states": [],
+                              "children": []
+                            }
+                          ]
+                        },
+                        {
+                          "role": "button",
                           "name": "Settings",
                           "states": [],
                           "children": [
@@ -197,6 +210,12 @@
                               "children": []
                             }
                           ]
+                        },
+                        {
+                          "role": "button",
+                          "name": "Device connections · Off",
+                          "states": [],
+                          "children": []
                         }
                       ]
                     }
@@ -288,6 +307,12 @@
                                     {
                                       "role": "button",
                                       "name": "Show Browser",
+                                      "states": [],
+                                      "children": []
+                                    },
+                                    {
+                                      "role": "button",
+                                      "name": "Show Device",
                                       "states": [],
                                       "children": []
                                     },
@@ -485,10 +510,8 @@
                                         },
                                         {
                                           "role": "button",
-                                          "name": "Send message",
-                                          "states": [
-                                            "disabled"
-                                          ],
+                                          "name": "Set up Aiden Live",
+                                          "states": [],
                                           "children": []
                                         }
                                       ]

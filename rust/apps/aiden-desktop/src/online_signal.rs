@@ -17,9 +17,22 @@
 //! reading followed by an online one sends [`crate::app::AppEvent::WentOnline`]; the first reading
 //! and repeats send nothing. Tests drive the same watcher with their own readings.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::app::{AppEvent, UiEvent, UiSender};
+
+static OS_ONLINE: AtomicBool = AtomicBool::new(true);
+
+/// Latest OS reachability reading from [`OnlineWatcher`] (zero network probes).
+pub fn is_os_online() -> bool {
+    OS_ONLINE.load(Ordering::SeqCst)
+}
+
+/// Update the cached OS online state (called by [`OnlineWatcher`] and deterministic tests).
+pub fn set_os_online(online: bool) {
+    OS_ONLINE.store(online, Ordering::SeqCst);
+}
 
 /// `navigator.onLine` transitions: only offline -> online is an `online` event.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +63,7 @@ impl OnlineWatcher {
 
     /// One reading of the OS's online state.
     pub fn report(&self, online: bool) {
+        set_os_online(online);
         let went_online = self.transitions.lock().unwrap_or_else(PoisonError::into_inner).observe(online);
         if went_online {
             self.ui.send(UiEvent::App(AppEvent::WentOnline));
@@ -62,6 +76,7 @@ impl OnlineWatcher {
 pub fn apply_went_online(app: &mut crate::app::App, tx: &mut rune::Tx) {
     aiden_feature_composer::follow_through_went_online(app, tx);
     app.peers.manager.wake();
+    crate::scheduled_ext::handle_system_resume(app);
 }
 
 /// Wakes paired-computer supervision on system resume, screen unlock/reactivation, or network
@@ -71,6 +86,7 @@ pub fn apply_peer_wake(app: &mut crate::app::App) {
     if app.peers.manager.supervising() > 0 {
         app.peers.manager.wake();
     }
+    crate::scheduled_ext::handle_system_resume(app);
 }
 
 /// Interval between peer sleep-gap / network-fingerprint checks (`peer-host-manager-main.ts`: 15 s).
@@ -351,7 +367,7 @@ mod platform {
                 let (_keep, wait) = std::sync::mpsc::channel::<()>();
                 loop {
                     watcher.report(linux_online(&read_links(Path::new("/sys/class/net"))));
-                    drop(wait.recv_timeout(POLL));
+                    wait.recv_timeout(POLL).ok();
                 }
             })
             .is_ok()

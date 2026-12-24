@@ -1167,16 +1167,7 @@ fn task_detail<H: ScheduledViewHost>(host: &H, task: &ScheduledTask, look: &Sche
         Some(id) => st.workspaces.iter().find(|w| &w.id == id).map_or("Unavailable workspace", |w| w.name.as_str()),
         None => "No workspace",
     };
-    let subtitle = if !task.enabled {
-        "Automatic runs are paused".to_owned()
-    } else {
-        match &task.trigger {
-            Some(ScheduledTaskTrigger::Webhook { .. }) => "Runs when its link is called".to_owned(),
-            Some(ScheduledTaskTrigger::Connector { .. }) => "Runs when a connected app has news".to_owned(),
-            Some(ScheduledTaskTrigger::Watch { .. }) => "Runs when something changes".to_owned(),
-            None => format!("Next run {}", format_next_run(task.next_run_at, now)),
-        }
-    };
+    let subtitle = crate::editor_validation::task_detail_subtitle(task, now);
     let mcp_count = task.mcp_server_ids.as_ref().map_or(0, Vec::len);
     let mut access =
         if task.permission == ScheduledTaskPermission::Full { "Full access" } else { "Read-only" }.to_owned();

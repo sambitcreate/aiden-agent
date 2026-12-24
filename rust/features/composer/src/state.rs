@@ -323,16 +323,8 @@ pub struct ComposerState {
     pub approvals_menu_open: bool,
     /// The approvals menu's keyboard/focused option index.
     pub approvals_highlighted: Option<usize>,
-    /// Hover suppression after Esc inside the approvals control.
-    pub approvals_hover_suppressed: bool,
-    /// Pointer is currently inside the approvals control.
-    pub approvals_pointer_inside: bool,
-    /// Pointer is currently inside the approvals menu overlay.
-    pub approvals_menu_hovered: bool,
     /// Focus is currently within the approvals control or menu.
     pub approvals_focus_within: bool,
-    /// Last seen pointer position on the approvals trigger, to ignore stationary synthetic events.
-    pub approvals_last_pointer: Option<[f32; 2]>,
     /// Whether an approval mode save is in flight.
     pub approvals_saving: bool,
     /// Prompt history browsing state.

@@ -472,20 +472,17 @@ fn selector_menus_use_opaque_theme_surfaces() {
         assert!((fill.a - 0.98).abs() < 0.005, "{key} is bg-popover/98, got {fill:?}");
     };
 
-    // Approvals, opened by real hover movement.
-    let (x, y) = h.rt.find(APPROVALS_TRIGGER_KEY).expect("approvals chip");
-    h.rt.pointer_move(x, y);
-    h.rt.frame(0.0);
-    h.rt.pointer_move(x + 3.0, y);
+    // Approvals, opened by click.
+    assert!(h.click(APPROVALS_TRIGGER_KEY));
     h.settle();
     opaque(&h, APPROVALS_OPTIONS_KEY);
     h.press("Escape");
-    h.rt.pointer_move(1.0, 1.0);
     h.settle();
     assert!(h.by_key(APPROVALS_OPTIONS_KEY).is_none());
 
-    // Approvals, opened by keyboard focus.
+    // Approvals, opened by keyboard Enter on trigger.
     h.focus(APPROVALS_TRIGGER_KEY);
+    h.press("Enter");
     h.settle();
     opaque(&h, APPROVALS_OPTIONS_KEY);
     h.press("Escape");
@@ -641,4 +638,185 @@ fn the_composer_names_a_slow_model_load_while_it_transcribes() {
     assert_eq!(notice(true, true), Some(("status".to_owned(), Some("Loading model…".to_owned()))));
     assert_eq!(notice(true, false), None);
     assert_eq!(notice(false, true), None);
+}
+
+/// rust-only (`#1128`): quiet_context_meter hides the meter while pressure is healthy (<80%)
+/// and surfaces it when approaching the limit or compacting.
+#[test]
+fn quiet_context_meter_hides_while_healthy_and_surfaces_when_approaching_or_compacting() {
+    let pressure = |pct: f64| aiden_composer_core::context_pressure::ChatContextPressure {
+        context_tokens: 42_000.0,
+        context_window: 128_000.0,
+        input_budget_tokens: 100_000.0,
+        reserved_tokens: 28_000.0,
+        percent_of_window: pct * 0.78,
+        percent_of_usable_input: pct,
+        should_compact: pct >= 95.0,
+        message_tokens: 30_000.0,
+        static_tokens: 12_000.0,
+        provider_usage_tokens: None,
+        added_after_usage_anchor_tokens: None,
+        compressible_history_messages: 4.0,
+        source: aiden_composer_core::context_pressure::ContextPressureSource::Estimated,
+        computed_at: 1_789_000_000_000.0,
+        breakdown: None,
+        prompt_cache: None,
+        last_cache_miss: None,
+    };
+
+    let mut healthy = FakeComposerHost::new();
+    healthy.snap.show_context_meter = true;
+    healthy.snap.quiet_context_meter = true;
+    healthy.snap.context = Some(pressure(42.0));
+    let h = mount(healthy);
+    assert!(h.by_key(aiden_feature_composer::METER_KEY).is_none(), "hidden while healthy & closed");
+
+    let mut approaching = FakeComposerHost::new();
+    approaching.snap.show_context_meter = true;
+    approaching.snap.quiet_context_meter = true;
+    approaching.snap.context = Some(pressure(82.0));
+    let h = mount(approaching);
+    assert!(h.by_key(aiden_feature_composer::METER_KEY).is_some(), "shown when approaching >=80%");
+
+    let mut compacting = FakeComposerHost::new();
+    compacting.snap.show_context_meter = true;
+    compacting.snap.quiet_context_meter = true;
+    compacting.snap.compacting = true;
+    compacting.snap.context = Some(pressure(42.0));
+    let h = mount(compacting);
+    assert!(h.by_key(aiden_feature_composer::METER_KEY).is_some(), "shown while compacting");
+}
+
+/// rust-only (`#1153` UI-06 M6): host-supplied Status banners and composer Environment/Attention
+/// banners render in one unified priority stack (`spending` above Status above `approval`).
+#[test]
+fn unified_composer_banner_stack_orders_spending_above_status_above_approval() {
+    use aiden_ui::components::banner_stack::{BannerGroup, BannerSlot};
+    let mut host = FakeComposerHost::new();
+    host.fill_slots = true;
+    host.snap.spending = Some(aiden_feature_composer::SpendingStatus {
+        bot_name: None,
+        bot: false,
+        period: "day".to_owned(),
+        limit_usd: 10.0,
+        extra_usd: 0.0,
+        spent_usd: 10.0,
+        state: aiden_feature_composer::SpendingState::Reached,
+    });
+    host.extra_banners = Some(std::rc::Rc::new(|p: &aiden_ui::Pal, t: &aiden_ui::Type| {
+        vec![BannerSlot::custom(
+            "host-goal-bar",
+            BannerGroup::Status,
+            rune::el().key("host-goal-bar-card").h(28.0).child(rune::text("Goal active").font(t.small).color(p.text)),
+        )]
+    }));
+    host.approval_slot = Some(Box::new(|p: &aiden_ui::Pal, t: &aiden_ui::Type| {
+        rune::el().key("test-approval-card").h(44.0).child(rune::text("Approve command").font(t.small).color(p.text))
+    }));
+    let h = mount(host);
+    let spending_y = h.by_key("spending-notice").expect("spending notice").info.rect[1];
+    let status_y = h.by_key("host-goal-bar-card").expect("host status banner").info.rect[1];
+    let approval_y = h.by_key("test-approval-card").expect("approval card").info.rect[1];
+    assert!(
+        spending_y < status_y && status_y < approval_y,
+        "Environment spending ({spending_y}) < Status ({status_y}) < Attention approval ({approval_y})"
+    );
+}
+
+/// rust-only (`#1153` UI-06 M8): a tall approval card inside `composer()` shrinks to stay inside
+/// a short viewport instead of being pushed out through the top.
+#[test]
+fn tall_approval_card_shrinks_inside_composer_in_short_viewport() {
+    let mut host = FakeComposerHost::new();
+    host.fill_slots = true;
+    host.approval_slot = Some(Box::new(|p: &aiden_ui::Pal, t: &aiden_ui::Type| {
+        let mut body = rune::col().w_full().gap(4.0);
+        for i in 0..24 {
+            body = body.child(rune::text(format!("Detail line {i}")).font(t.small).color(p.text2));
+        }
+        rune::col()
+            .key("tall-approval-card")
+            .w_full()
+            .shrink()
+            .min_h(0.0)
+            .child(rune::text("Approve shell command").key("tall-approval-heading").font(t.small_strong).color(p.text))
+            .child(rune::col().w_full().grow(1.0).shrink().min_h(0.0).scroll(rune::ScrollSpec::default()).child(body))
+            .child(rune::text("Allow once").key("tall-approval-allow").font(t.small_strong).color(p.accent_text))
+    }));
+    let h = aiden_rune_test::Harness::mount(
+        host,
+        |s, cx| rune::col().w_full().h_full().justify_end().child(aiden_feature_composer::view(s, cx)),
+        (760.0, 260.0),
+        false,
+    );
+    let card = h.by_key("tall-approval-card").expect("approval card mounted").info.rect;
+    let heading = h.by_key("tall-approval-heading").expect("heading mounted").info.rect;
+    let allow = h.by_key("tall-approval-allow").expect("allow mounted").info.rect;
+    assert!(card[1] >= -0.5, "approval card must not overflow above top edge: {card:?}");
+    assert!(heading[1] >= -0.5, "approval heading must stay visible in short viewport: {heading:?}");
+    assert!(allow[1] + allow[3] <= 260.5, "approval actions must stay inside viewport: {allow:?}");
+}
+
+/// rust-only (`ScrollAreaFooterStack` parity): when a tall composer (12 image chips + 10-line draft
+/// + banner) exceeds a short viewport, excess leaves through the top so input and Send stay in view.
+#[test]
+fn tall_composer_with_many_attachments_keeps_input_and_send_in_short_viewport() {
+    use aiden_ui::components::banner_stack::{BannerGroup, BannerSlot};
+    let mut host = FakeComposerHost::new();
+    host.fill_slots = true;
+    host.extra_banners = Some(std::rc::Rc::new(|p: &aiden_ui::Pal, t: &aiden_ui::Type| {
+        vec![BannerSlot::custom(
+            "tall-top-strip",
+            BannerGroup::Environment,
+            rune::el()
+                .key("tall-top-strip-card")
+                .w_full()
+                .h(56.0)
+                .child(rune::text("Get started").font(t.small).color(p.text)),
+        )]
+    }));
+    for i in 0..12 {
+        host.state.attachments.push(aiden_protocol::Attachment {
+            id: format!("img-{i}"),
+            name: format!("Pasted image {i}.png").into(),
+            mime_type: "image/png".to_owned(),
+            kind: aiden_protocol::AttachmentKind::Image,
+            size: 1024.0,
+            data: Some("AQID".to_owned()),
+            sha256: None,
+            width: None,
+            height: None,
+            url: None,
+            text: None,
+            extra: Default::default(),
+        });
+    }
+    host.state.edit.text = (1..=10).map(|i| format!("Line {i} of a long message")).collect::<Vec<_>>().join("\n");
+    let viewport_h = 460.0_f32;
+    let h = aiden_rune_test::Harness::mount(
+        host,
+        |s, cx| {
+            rune::col()
+                .w_full()
+                .h_full()
+                .min_h(0.0)
+                .child(rune::col().w_full().grow(1.0).shrink().min_h(0.0).child(rune::el().h(120.0)))
+                .child(
+                    rune::col()
+                        .w_full()
+                        .shrink()
+                        .min_h(0.0)
+                        .justify_end()
+                        .pt(12.0)
+                        .pb(20.0)
+                        .child(aiden_feature_composer::view(s, cx)),
+                )
+        },
+        (740.0, viewport_h),
+        false,
+    );
+    let send = h.by_role("button", "Send message").expect("Send message button").info.rect;
+    let input = h.by_key(aiden_feature_composer::COMPOSER_INPUT_KEY).expect("composer input").info.rect;
+    assert!(send[1] + send[3] <= viewport_h + 0.5, "Send must stay within {viewport_h}px viewport: {send:?}");
+    assert!(input[1] + input[3] <= viewport_h + 0.5, "input must stay within {viewport_h}px viewport: {input:?}");
 }

@@ -123,11 +123,15 @@ fn paste_image(app: &mut AppHarness, png_bytes: &[u8]) {
 fn composer_squircle_follows_resizing_and_draft_growth_without_clipping_access_controls() {
     let mut app = launched();
     let initial = shell(&app).expect("the composer shell");
-    // Rune draws the squircle at the composer radius (TS `border-radius: 40px; corner-shape:
-    // squircle`); `radius` is the resolved corner radius of the element.
-    // Rune reports the squircle's effective corner radius (not the CSS 40 px border-radius):
-    // a large rounded shell, unlike the 12 pt controls inside it.
-    assert!(initial.info.radius > 20.0 && initial.info.radius < 40.0, "composer radius {}", initial.info.radius);
+    // Rune draws the squircle at the composer radius (TS `#1128` `--radius-composer: 32px;
+    // corner-shape: squircle`); `radius` is Rune's resolved continuous-corner radius (`32 * 9/16 = 18`),
+    // a large rounded shell larger than the 12 pt controls inside it.
+    let expected_radius = aiden_ui::shape::squircle_radius(aiden_theme::generated::RADII.composer);
+    assert!(
+        (initial.info.radius - expected_radius).abs() < 0.5 && initial.info.radius > 12.0,
+        "composer radius {} (expected ~{expected_radius})",
+        initial.info.radius
+    );
     assert!(initial.info.rect[3] > 0.0);
     let initial = initial.info.rect;
     app.fill(COMPOSER_INPUT_KEY, &(1..=8).map(|index| format!("Draft line {index}")).collect::<Vec<_>>().join("\n"));
@@ -138,7 +142,7 @@ fn composer_squircle_follows_resizing_and_draft_growth_without_clipping_access_c
     app.wait_until("the composer to narrow with the window", |a| {
         shell(a).is_some_and(|n| n.info.rect[2] < initial[2] - 8.0)
     });
-    assert!(shell(&app).is_some_and(|n| n.info.radius > 20.0));
+    assert!(shell(&app).is_some_and(|n| (n.info.radius - expected_radius).abs() < 0.5));
     app.fill(COMPOSER_INPUT_KEY, "");
     // A workspace with its own mode shows the footer chip; a workspace that follows Settings
     // does not (the No-workspace make-believe chat does not exist in this build's picker).
@@ -176,7 +180,7 @@ fn composer_squircle_follows_resizing_and_draft_growth_without_clipping_access_c
     app.click_role("radio", "Approvals: Never ask");
     app.wait_until("the approvals chip to update", |a| a.button("Approvals: Never ask. Show options.").is_some());
     app.fill(COMPOSER_INPUT_KEY, "");
-    assert!(shell(&app).is_some_and(|n| n.info.radius > 20.0));
+    assert!(shell(&app).is_some_and(|n| (n.info.radius - expected_radius).abs() < 0.5));
 }
 
 /// ts: queued messages edit, reorder and delete without changing the composer draft

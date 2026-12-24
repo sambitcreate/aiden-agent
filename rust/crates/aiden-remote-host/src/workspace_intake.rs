@@ -16,6 +16,7 @@ use std::time::Duration;
 use aiden_core::{Clock as _, EnvSnapshot, SystemClock};
 use aiden_json::{Object, Value};
 use aiden_remote_proto::ErrorCode;
+use aiden_shared::redaction::redact_url_credentials;
 
 use crate::error::{HostError, HostResult};
 use crate::peer_project_file_io::{assert_peer_project_root, capture_peer_project_root, create_peer_project_file};
@@ -314,29 +315,6 @@ pub fn parse_workspace_path_input(
 pub fn default_clone_base_directory(home: &Path) -> PathBuf {
     let projects = home.join("projects");
     if std::fs::metadata(&projects).is_ok_and(|m| m.is_dir()) { projects } else { home.to_path_buf() }
-}
-
-/// Redacts embedded credentials (`scheme://user:pass@host` -> `scheme://***@host`).
-fn redact_url_credentials(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(idx) = rest.find("://") {
-        let after_scheme = idx + 3;
-        out.push_str(&rest[..after_scheme]);
-        rest = &rest[after_scheme..];
-        let end =
-            rest.find(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '/' | '?' | '#')).unwrap_or(rest.len());
-        let authority = &rest[..end];
-        if let Some(at) = authority.rfind('@') {
-            out.push_str("***");
-            out.push_str(&authority[at..]);
-        } else {
-            out.push_str(authority);
-        }
-        rest = &rest[end..];
-    }
-    out.push_str(rest);
-    out
 }
 
 fn is_progress_pct_line(line: &str) -> bool {

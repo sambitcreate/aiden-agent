@@ -31,10 +31,14 @@ pub const FOREGROUND_BUSY: &str = "Filesystem operations are busy; try again sho
 pub const SEARCH_LIMIT: usize = 4;
 /// The refusal when four searches already run.
 pub const SEARCH_BUSY: &str = "File searches are busy; try again shortly.";
-/// `MAX_GREP_DURATION_MS`: the per-search deadline (also used by `glob`).
+/// `SEARCH_BUDGET_MS`: a search stops itself here and keeps what it found.
+pub const SEARCH_BUDGET_MS: u64 = 4_500;
+/// The warning a search that stopped itself carries.
+pub const SEARCH_STOPPED: &str = "… [search stopped after 4500 ms]";
+/// `SEARCH_DEADLINE_MS`: the backstop for a stalled filesystem call.
 pub const SEARCH_DEADLINE_MS: u64 = 5_000;
-/// The tool result and warning text a search that ran to its deadline returns.
-pub const SEARCH_STOPPED: &str = "… [search stopped after 5000 ms]";
+/// The whole tool result when the backstop ends a call.
+pub const SEARCH_ABANDONED: &str = "… [search stopped after 5000 ms]";
 /// The message the pool aborts an operation with when its caller cancels it.
 pub const FOREGROUND_CANCELLED: &str = "Filesystem operation cancelled.";
 
@@ -305,6 +309,12 @@ where
     });
     let settled = loop {
         match rx.try_recv() {
+            // The operation saw the deadline first and gave up: still a deadline, not a cancellation.
+            Ok(Err(ForegroundOperationError::Tool(error)))
+                if error.aborted && run.deadline_reached() && !signal.is_some_and(AbortSignal::aborted) =>
+            {
+                break Settled::Deadline;
+            }
             Ok(done) => break Settled::Done(done),
             Err(TryRecvError::Disconnected) => break Settled::Cancelled,
             Err(TryRecvError::Empty) => {}
@@ -335,7 +345,7 @@ where
 pub enum SearchFailure {
     /// Four searches already run.
     Busy,
-    /// The five-second deadline passed.
+    /// The deadline passed.
     Timeout,
     /// The search failed or was cancelled.
     Tool(ToolError),

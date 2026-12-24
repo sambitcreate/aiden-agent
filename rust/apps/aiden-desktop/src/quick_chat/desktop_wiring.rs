@@ -344,6 +344,7 @@ impl QuickChatHost for App {
 
     fn qc_remove_chat(&mut self, chat_id: &str) -> Result<(), String> {
         self.services.chats.remove(chat_id).map_err(|e| e.to_string())?;
+        self.forget_opened_chat(chat_id);
         self.reload_chats();
         self.sync();
         Ok(())

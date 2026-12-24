@@ -18,8 +18,7 @@ fn site() -> RemoteWorktreeWorkspace {
         id: "site".to_owned(),
         folder_path: Some("/Users/sam/projects/site".to_owned()),
         permission: "ask".to_owned(),
-        scratch: false,
-        managed_worktree: None,
+        ..RemoteWorktreeWorkspace::default()
     }
 }
 
@@ -169,6 +168,7 @@ fn managed(branch: &str, token: Option<&str>) -> RemoteWorktreeManaged {
         repository_path: "/r".to_owned(),
         branch: branch.to_owned(),
         ownership_token: token.map(str::to_owned),
+        ..RemoteWorktreeManaged::default()
     }
 }
 
@@ -398,14 +398,20 @@ fn when_the_default_branch_moved_the_chats_existing_worktree_is_used() {
     );
 }
 
+fn site_folder() -> String {
+    site().folder_path.unwrap()
+}
+
 fn site_worktree() -> RemoteWorktreeWorkspace {
+    let checkout = "/Users/sam/.aiden/worktrees/site-1".to_owned();
     RemoteWorktreeWorkspace {
         id: "site-wt".to_owned(),
-        folder_path: Some("/Users/sam/.aiden/worktrees/site-1".to_owned()),
+        folder_path: Some(checkout.clone()),
         managed_worktree: Some(RemoteWorktreeManaged {
-            repository_path: "/Users/sam/projects/site".to_owned(),
+            repository_path: site_folder(),
             branch: "aiden/release-prep".to_owned(),
-            ownership_token: None,
+            worktree_path: checkout,
+            ..RemoteWorktreeManaged::default()
         }),
         ..site()
     }
@@ -480,6 +486,54 @@ fn a_lead_in_a_worktree_stacks_its_started_chats_worktree_on_its_own_branch() {
         "already in a worktree",
         "unstacked",
     );
+}
+
+/// Stacks from `worktree` with the repository root and a subfolder both saved as workspaces.
+fn stacked_source(worktree: RemoteWorktreeWorkspace) -> FirstMessageWorktreeRequest {
+    let web = RemoteWorktreeWorkspace {
+        id: "site-subdir".to_owned(),
+        folder_path: Some(format!("{}/packages/web", site_folder())),
+        ..site()
+    };
+    let mut branches = repository();
+    branches.branches.push("aiden/release-prep".to_owned());
+    let id = worktree.id.clone();
+    let service = harness(Options {
+        workspace: Some(Some(worktree.clone())),
+        workspaces: Some(vec![site(), web, worktree]),
+        branches: Some(Ok(branches)),
+        ..Options::default()
+    });
+    let options = RemoteNewWorktreeOptions {
+        key: Some("k".to_owned()),
+        stack_on_worktree: true,
+        ..RemoteNewWorktreeOptions::default()
+    };
+    create(&service, "chat:lead-1", &id, "Follow-up", "chat-10", options).unwrap();
+    requests(&service)[0].0.clone()
+}
+
+/// rust-only: stacking a worktree prefers managedWorktree.sourceWorkspaceId over repositoryPath matching
+#[test]
+fn stacking_prefers_the_saved_source_workspace() {
+    let mut linked = site_worktree();
+    if let Some(managed) = &mut linked.managed_worktree {
+        managed.source_workspace_id = Some("site-subdir".to_owned());
+    }
+    let expected = request("aiden/release-prep", false, None, "k");
+    let expected = FirstMessageWorktreeRequest { source_workspace_id: "site-subdir".to_owned(), ..expected };
+    assert_eq!(stacked_source(linked), expected);
+}
+
+/// rust-only: stacking a legacy subdirectory-rooted worktree resolves its root workspace by canonical subfolder
+#[test]
+fn stacking_a_legacy_subfolder_worktree_finds_its_own_workspace() {
+    let mut legacy = site_worktree();
+    legacy.folder_path = legacy.folder_path.map(|checkout| format!("{checkout}/packages/web"));
+    if let Some(managed) = &mut legacy.managed_worktree {
+        managed.repository_path = format!("{}/", site_folder());
+    }
+    assert_eq!(stacked_source(legacy).source_workspace_id, "site-subdir");
 }
 
 /// ts: a started chat's worktree request that can't be met is refused with a fixed sentence before anything is made

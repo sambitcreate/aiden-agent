@@ -1,7 +1,7 @@
 //! `api/openai-responses.js` and `api/openai-responses-shared.js`: the OpenAI Responses API.
 //!
 //! Not ported (v0.1): grammar (custom) tools, strict JSON-schema tools (`strict` is sent as
-//! `false`), service tiers, GitHub Copilot headers, the ChatGPT usage-limit hints.
+//! `false`), service tiers, the ChatGPT usage-limit hints.
 
 use std::collections::HashMap;
 
@@ -190,6 +190,41 @@ fn incremental_tools_notice(unavailable: &[String]) -> String {
     }
 }
 
+/// How a transcript's thinking levels reach the request (`options.effortBaseline`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EffortBaseline {
+    /// Every level is a `configuration_update` item over the request's fixed effort.
+    Fixed,
+    /// The first level is the request's own effort; later items carry only the changes.
+    Initial,
+}
+
+/// The `configuration_update` items of one transcript (`pushConfigurationUpdate`).
+struct EffortUpdates {
+    baseline: EffortBaseline,
+    request: Option<String>,
+    previous: Option<String>,
+}
+
+impl EffortUpdates {
+    fn push(&mut self, out: &mut Vec<Value>, effort: &str) {
+        if self.baseline == EffortBaseline::Initial {
+            if self.previous.as_deref() == Some(effort) {
+                return;
+            }
+            self.previous = Some(effort.to_owned());
+            if self.request.is_none() {
+                self.request = Some(effort.to_owned());
+                return;
+            }
+        }
+        out.push(obj([
+            ("type", Value::from("configuration_update")),
+            ("reasoning", obj([("effort", Value::from(effort))])),
+        ]));
+    }
+}
+
 /// `convertResponsesMessages(model, context, OPENAI_TOOL_CALL_PROVIDERS, options)`.
 pub fn convert_messages(
     model: &Model,
@@ -197,6 +232,19 @@ pub fn convert_messages(
     compat: &Compat,
     configuration_update_effort: Option<&str>,
 ) -> Vec<Value> {
+    render_transcript(model, messages, compat, configuration_update_effort, EffortBaseline::Fixed).0
+}
+
+/// `renderResponsesTranscript`: the input items and, for [`EffortBaseline::Initial`], the effort
+/// the request itself must carry.
+pub(super) fn render_transcript(
+    model: &Model,
+    messages: &[Message],
+    compat: &Compat,
+    configuration_update_effort: Option<&str>,
+    baseline: EffortBaseline,
+) -> (Vec<Value>, Option<String>) {
+    let mut efforts = EffortUpdates { baseline, request: None, previous: None };
     let normalized = resolve_transcript(messages, compat.supports_mid_convo_system_messages);
     let allowed = TOOL_CALL_PROVIDERS.contains(&model.provider.as_str());
     let normalize = |id: &str, source: &AssistantMessage| -> String {
@@ -393,13 +441,16 @@ pub fn convert_messages(
                             }
                             item.insert("call_id", Value::from(call_id));
                             item.insert("name", Value::from(c.name.as_str()));
+                            // OpenAI returns calls as "completed" and drops the reasoning after a
+                            // replayed call that differs from its own copy.
+                            item.insert("status", Value::from("completed"));
+                            if let Some(ns) = c.namespace.as_deref().filter(|_| same_model) {
+                                item.insert("namespace", Value::from(ns));
+                            }
                             item.insert(
                                 "arguments",
                                 Value::from(aiden_json::to_string(&Value::Object(c.arguments.clone()))),
                             );
-                            if let Some(ns) = c.namespace.as_deref().filter(|_| same_model) {
-                                item.insert("namespace", Value::from(ns));
-                            }
                             items.push(Value::Object(item));
                         }
                         Content::Image(_) => {}
@@ -410,7 +461,7 @@ pub fn convert_messages(
                         && same_model
                         && let Some(level) = &assistant.provider_thinking_level
                     {
-                        out.push(configuration_update(level));
+                        efforts.push(&mut out, level);
                     }
                     out.extend(items);
                 }
@@ -429,13 +480,9 @@ pub fn convert_messages(
         }
     }
     if let Some(effort) = configuration_update_effort {
-        out.push(configuration_update(effort));
+        efforts.push(&mut out, effort);
     }
-    out
-}
-
-fn configuration_update(effort: &str) -> Value {
-    obj([("type", Value::from("configuration_update")), ("reasoning", obj([("effort", Value::from(effort))]))])
+    (out, efforts.request)
 }
 
 /// `streamSimple` up to the request.
@@ -536,6 +583,7 @@ pub fn build_request(model: &Model, context: &Context, options: &SimpleStreamOpt
     headers.set("authorization", Some(&format!("Bearer {api_key}")));
     headers.set("user-agent", Some(&options.user_agent.clone().unwrap_or_else(default_user_agent)));
     headers.merge_object(model.headers.as_ref());
+    super::set_copilot_headers(&mut headers, model, &messages);
     let session = if retention == CacheRetention::None { None } else { options.session_id.as_deref() };
     if let Some(session) = session {
         if c.session_affinity_format == "openrouter" {
@@ -706,6 +754,7 @@ impl Parser {
                 cache_write: write,
                 cache_write_1h: None,
                 reasoning: Some(n(usage.get("output_tokens_details").and_then(|d| d.get("reasoning_tokens")))),
+                image_output: None,
                 total_tokens: n(usage.get("total_tokens")),
                 cost: Default::default(),
             };

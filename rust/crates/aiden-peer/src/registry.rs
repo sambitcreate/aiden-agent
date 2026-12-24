@@ -18,19 +18,23 @@ use crate::bootstrap::{
     create_peer_bootstrap_transport,
 };
 use crate::discovery::PeerPairingTarget;
+use crate::get_etag_cache::{PeerGetEtagCache, execute_json_with_etag_cache};
 use crate::lan_addresses::{PeerLanAddresses, is_ipv4, is_local_mdns_hostname, system_lookup};
 use crate::pairing::{
-    PEER_MAX_CAPABILITIES, PairingExpectation, PeerPairing, assert_peer_pairing_expiry, decrypt_peer_pairing,
-    peer_display_name, peer_record, peer_strings, peer_text,
+    PEER_MAX_CAPABILITIES, PairingExpectation, PeerPairing, PeerServerGrants, assert_peer_pairing_expiry,
+    decrypt_peer_pairing, invalid_peer_response, peer_display_name, peer_record, peer_server_grants, peer_strings,
+    peer_text,
 };
 use crate::pairing_client::{
     PeerPairingOutcomeError, PeerPairingRequestInput, peer_pairing_failure, request_peer_pairing,
 };
+use crate::route_policy::PeerRoutePolicy;
 use crate::routes::{PeerRoute, PeerRouteKind, PeerRouteOrigin, parse_peer_routes, peer_route};
 use crate::transport::{
     PeerBinary, PeerIdentityErrorSource, PeerRequest, PeerStreamEnd, PeerTransport, PeerTransportError,
     PeerTransportErrorCode, PeerTrust, validate_peer_trust,
 };
+use crate::transport_codec::PeerJsonResponse;
 use crate::types::{
     LOCAL_HOST_ID, MAX_PEER_HOSTS, PeerConnectionState, PeerHostRouteView, PeerHostView, PeerPairingFailure,
     host_identifier,
@@ -259,6 +263,15 @@ pub trait PeerHostStorage: Send + Sync {
 pub trait PeerClient: Send + Sync {
     /// Performs a JSON request.
     async fn json(&self, input: PeerRequest) -> Result<Value, PeerTransportError>;
+    /// Whether this client implements metadata-bearing [`Self::json_response`] for ETag caching.
+    fn supports_json_response(&self) -> bool {
+        false
+    }
+    /// Performs a JSON request returning `ETag` and `304 Not Modified` state (`jsonResponse`).
+    async fn json_response(&self, input: PeerRequest) -> Result<PeerJsonResponse, PeerTransportError> {
+        let value = self.json(input).await?;
+        Ok(PeerJsonResponse::Modified { value, etag: None, bytes: 0 })
+    }
     /// Opens an SSE stream, calling `on_frame` for each non-comment frame.
     async fn events(
         &self,
@@ -276,7 +289,12 @@ impl PeerClient for PeerTransport {
     async fn json(&self, input: PeerRequest) -> Result<Value, PeerTransportError> {
         PeerTransport::json(self, input).await
     }
-
+    fn supports_json_response(&self) -> bool {
+        true
+    }
+    async fn json_response(&self, input: PeerRequest) -> Result<PeerJsonResponse, PeerTransportError> {
+        PeerTransport::json_response(self, input).await
+    }
     async fn events(
         &self,
         input: PeerRequest,
@@ -284,7 +302,6 @@ impl PeerClient for PeerTransport {
     ) -> Result<PeerStreamEnd, PeerTransportError> {
         PeerTransport::events(self, input, move |frame| on_frame(frame)).await
     }
-
     async fn binary(&self, input: PeerRequest) -> Result<PeerBinary, PeerTransportError> {
         PeerTransport::binary(self, input).await
     }
@@ -382,14 +399,6 @@ fn route_host(host: &StoredPeerHost, route: &PeerRoute) -> StoredPeerHost {
     out
 }
 
-fn stored_peer_name(value: Option<&Value>) -> Result<String, String> {
-    let text = value.and_then(Value::as_str).ok_or_else(|| "Invalid peer text.".to_owned())?;
-    if text.is_empty() || text.chars().count() > 80 || text.chars().any(char::is_control) {
-        return Err("Invalid peer text.".to_owned());
-    }
-    Ok(text.to_owned())
-}
-
 fn failed(message: &str) -> PeerRegistryError {
     PeerRegistryError::Pairing(PeerPairingOutcomeError::new(PeerPairingFailure::Failed { message: message.to_owned() }))
 }
@@ -409,80 +418,7 @@ fn now_ms_default() -> i64 {
     crate::system_now_ms()
 }
 
-fn is_valid_credential(text: &str) -> bool {
-    text.len() == 43 && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
-/// Validates a serialized array of stored peer hosts (`parseStoredPeerHosts`).
-pub fn parse_stored_peer_hosts(value: &Value) -> Result<Vec<StoredPeerHost>, String> {
-    let Some(items) = value.as_array() else {
-        return Err("Invalid paired-host registry.".to_owned());
-    };
-    if items.len() > MAX_PEER_HOSTS {
-        return Err("Invalid paired-host registry.".to_owned());
-    }
-    let mut ids = HashSet::new();
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        let record = peer_record(item)?;
-        let id_str = record.get("id").and_then(Value::as_str).ok_or_else(|| "Invalid host identifier.".to_owned())?;
-        let id = host_identifier(id_str)?;
-        let enabled =
-            record.get("enabled").and_then(Value::as_bool).ok_or_else(|| "Invalid paired-host identity.".to_owned())?;
-        if ids.contains(&id) || id == LOCAL_HOST_ID {
-            return Err("Invalid paired-host identity.".to_owned());
-        }
-        ids.insert(id.clone());
-
-        let credential = peer_text(record.get("credential"), 43)?;
-        if !is_valid_credential(&credential) {
-            return Err("Invalid paired-host credential.".to_owned());
-        }
-        let trust = validate_peer_trust(&PeerTrust {
-            endpoint: peer_text(record.get("endpoint"), 2048)?,
-            server_spki_sha256: peer_text(record.get("serverSpkiSha256"), 51)?,
-            ca_certificate_der_base64: match record.get("caCertificateDerBase64") {
-                None | Some(Value::Null) => None,
-                Some(v) => Some(peer_text(Some(v), 8192)?),
-            },
-        })?;
-        let name = stored_peer_name(record.get("name"))?;
-        let device_id_str =
-            record.get("deviceId").and_then(Value::as_str).ok_or_else(|| "Invalid host identifier.".to_owned())?;
-        let device_id = host_identifier(device_id_str)?;
-        let capabilities = peer_strings(record.get("capabilities"), PEER_MAX_CAPABILITIES)?;
-        let features = peer_strings(record.get("features"), PEER_MAX_SERVER_FEATURES)?;
-        let routes = match record.get("routes") {
-            None | Some(Value::Null) => None,
-            Some(v) => Some(parse_peer_routes(v)?),
-        };
-        let suppressed_routes = match record.get("suppressedRoutes") {
-            None | Some(Value::Null) => None,
-            Some(v) => Some(peer_strings(Some(v), 2)?),
-        };
-        out.push(StoredPeerHost {
-            id,
-            name,
-            device_id,
-            credential,
-            enabled,
-            endpoint: trust.endpoint,
-            server_spki_sha256: trust.server_spki_sha256,
-            ca_certificate_der_base64: trust.ca_certificate_der_base64,
-            capabilities,
-            features,
-            routes,
-            suppressed_routes,
-        });
-    }
-    Ok(out)
-}
-
-/// Validates an already-typed `Vec<StoredPeerHost>` through the exact same parser rules.
-pub fn validate_stored_peer_hosts(hosts: &[StoredPeerHost]) -> Result<Vec<StoredPeerHost>, String> {
-    let val = aiden_json::to_value(hosts).map_err(|_| "Invalid paired-host registry.".to_owned())?;
-    parse_stored_peer_hosts(&val)
-}
+pub use crate::storage::{parse_stored_peer_hosts, validate_stored_peer_hosts};
 
 type StateOverrideFn = Arc<dyn Fn(&str) -> Option<PeerConnectionState> + Send + Sync>;
 type ChangeListener = (u64, Arc<dyn Fn() + Send + Sync>);
@@ -499,15 +435,16 @@ struct RegistryState {
     state_override: Option<StateOverrideFn>,
     states: HashMap<String, PeerConnectionState>,
     active_routes: HashMap<String, PeerRoute>,
-    route_switched_at: HashMap<String, i64>,
     epochs: HashMap<String, u64>,
     verified: HashSet<String>,
     pairings: HashMap<String, CancellationToken>,
     repins: HashMap<String, RepinWaiter>,
+    route_policy: Arc<PeerRoutePolicy>,
+    get_cache: Arc<Mutex<PeerGetEtagCache>>,
 }
 
 impl RegistryState {
-    fn new() -> Self {
+    fn new(route_policy: Arc<PeerRoutePolicy>, get_cache: Arc<Mutex<PeerGetEtagCache>>) -> Self {
         Self {
             hosts: None,
             active: HashMap::new(),
@@ -519,17 +456,19 @@ impl RegistryState {
             state_override: None,
             states: HashMap::new(),
             active_routes: HashMap::new(),
-            route_switched_at: HashMap::new(),
             epochs: HashMap::new(),
             verified: HashSet::new(),
             pairings: HashMap::new(),
             repins: HashMap::new(),
+            route_policy,
+            get_cache,
         }
     }
 
     fn clear_verification(&mut self, id: &str) {
         let prefix = format!("{id}:");
         self.verified.retain(|k| !k.starts_with(&prefix));
+        self.get_cache.lock().unwrap_or_else(PoisonError::into_inner).clear_host(id);
     }
 
     fn invalidate(&mut self, id: &str) {
@@ -547,7 +486,7 @@ impl RegistryState {
             }
         }
         self.active_routes.remove(id);
-        self.route_switched_at.remove(id);
+        self.route_policy.clear(id);
     }
 
     fn routes_for(&self, host: &StoredPeerHost) -> Vec<PeerRoute> {
@@ -701,12 +640,16 @@ pub struct PeerHostRegistry {
     ops_lock: tokio::sync::Mutex<()>,
     queued: AtomicUsize,
     closed: Arc<AtomicBool>,
+    route_policy: Arc<PeerRoutePolicy>,
+    get_cache: Arc<Mutex<PeerGetEtagCache>>,
     state: Arc<Mutex<RegistryState>>,
 }
 
 impl PeerHostRegistry {
     /// Creates a new registry.
     pub fn new(options: PeerHostRegistryOptions) -> Self {
+        let route_policy = Arc::new(PeerRoutePolicy::new());
+        let get_cache = Arc::new(Mutex::new(PeerGetEtagCache::new()));
         Self {
             storage: options.storage,
             local_instance_id: options.local_instance_id,
@@ -723,8 +666,16 @@ impl PeerHostRegistry {
             ops_lock: tokio::sync::Mutex::new(()),
             queued: AtomicUsize::new(0),
             closed: Arc::new(AtomicBool::new(false)),
-            state: Arc::new(Mutex::new(RegistryState::new())),
+            route_policy: Arc::clone(&route_policy),
+            get_cache: Arc::clone(&get_cache),
+            state: Arc::new(Mutex::new(RegistryState::new(route_policy, get_cache))),
         }
+    }
+
+    /// Shared route-check backoff & switch-cooldown policy read by [`crate::manager::PeerHostManager`].
+    #[must_use]
+    pub fn route_policy(&self) -> Arc<PeerRoutePolicy> {
+        Arc::clone(&self.route_policy)
     }
 
     fn lock_state(&self) -> std::sync::MutexGuard<'_, RegistryState> {
@@ -1038,10 +989,10 @@ impl PeerHostRegistry {
                 ..Default::default()
             })
             .await?;
-        let server = peer_record(&raw).map_err(PeerRegistryError::Message)?;
         if !current() {
             return Err(PeerRegistryError::Message("Device operation was superseded.".to_owned()));
         }
+        let server = peer_record(&raw).map_err(|_| invalid_peer_response())?;
         if server.get("protocolVersion").and_then(Value::as_i64) != Some(1) {
             return Err(PeerRegistryError::Transport(PeerTransportError::new(
                 PeerTransportErrorCode::UnsupportedProtocol,
@@ -1062,18 +1013,7 @@ impl PeerHostRegistry {
                 Some(false),
             )));
         }
-        let capabilities =
-            peer_strings(server.get("capabilities"), PEER_MAX_CAPABILITIES).map_err(PeerRegistryError::Message)?;
-        let features = match server.get("features") {
-            None | Some(Value::Null) => Vec::new(),
-            Some(v) => peer_strings(Some(v), PEER_MAX_SERVER_FEATURES).map_err(PeerRegistryError::Message)?,
-        };
-        let advertised = match server.get("serverCapabilities") {
-            Some(v) if v.is_array() => {
-                Some(peer_strings(Some(v), PEER_MAX_CAPABILITIES).map_err(PeerRegistryError::Message)?)
-            }
-            _ => None,
-        };
+        let PeerServerGrants { capabilities, features, advertised } = peer_server_grants(server)?;
         self.refresh_grants(&host.id, capabilities.clone(), features.clone(), current.clone()).await?;
         if features.iter().any(|f| f == "peer-routes-v1")
             && let Some(raw_routes) = server.get("peerRoutes")
@@ -1687,8 +1627,9 @@ impl PeerHostRegistry {
                             .and_then(|hs| hs.iter().find(|h| h.id == id))
                             .and_then(|h| st.routes_for(h).into_iter().find(|r| r.id == route.id))
                             .unwrap_or(route);
+                        let resolved_kind = resolved_route.kind;
                         st.active_routes.insert(id.to_owned(), resolved_route);
-                        st.route_switched_at.insert(id.to_owned(), self.now_ms());
+                        self.route_policy.record_connected_route(id, Some(resolved_kind), self.now_ms());
                     }
                     connected = true;
                     self.notify();
@@ -1802,20 +1743,15 @@ impl PeerHostRegistry {
                 PeerRegistryRequestOptions::default(),
             )
             .await?;
-        let raw = match resp {
-            PeerRegistryResponse::Json(v) => v,
-            _ => {
-                return Err(PeerRegistryError::Transport(PeerTransportError::new(
-                    PeerTransportErrorCode::InvalidResponse,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                )));
-            }
+        // An answer this computer cannot read ends the connection like an unsupported one does.
+        let malformed = |error: PeerTransportError| {
+            let mut st = self.lock_state();
+            st.states.insert(id.to_owned(), PeerConnectionState::Unavailable);
+            st.clear_verification(id);
+            PeerRegistryError::Transport(error)
         };
-        let server = peer_record(&raw).map_err(PeerRegistryError::Message)?;
+        let PeerRegistryResponse::Json(raw) = resp else { return Err(malformed(invalid_peer_response())) };
+        let server = peer_record(&raw).map_err(|_| malformed(invalid_peer_response()))?;
         if server.get("protocolVersion").and_then(Value::as_i64) != Some(1) {
             let mut st = self.lock_state();
             st.states.insert(id.to_owned(), PeerConnectionState::Unavailable);
@@ -1855,13 +1791,8 @@ impl PeerHostRegistry {
                         hs.iter().any(|h| h.id == id_owned && Some(&h.device_id) == cred_clone.as_ref())
                     })
             });
-        let features = match server.get("features") {
-            None | Some(Value::Null) => Vec::new(),
-            Some(v) => peer_strings(Some(v), PEER_MAX_SERVER_FEATURES).map_err(PeerRegistryError::Message)?,
-        };
-        let caps =
-            peer_strings(server.get("capabilities"), PEER_MAX_CAPABILITIES).map_err(PeerRegistryError::Message)?;
-        self.refresh_grants(id, caps, features.clone(), current_check.clone()).await?;
+        let PeerServerGrants { capabilities, features, .. } = peer_server_grants(server).map_err(malformed)?;
+        self.refresh_grants(id, capabilities, features.clone(), current_check.clone()).await?;
         if features.iter().any(|f| f == "peer-routes-v1")
             && let Some(raw_routes) = server.get("peerRoutes")
             && !raw_routes.is_null()
@@ -1872,39 +1803,34 @@ impl PeerHostRegistry {
         Ok(())
     }
 
-    /// A fallback checks a better LAN route at most once per 30 seconds; failures do not disturb it.
+    /// Checks whether a better LAN route is reachable subject to [`PeerRoutePolicy`] floor and
+    /// failed-switch cooldown (`preferReachableRoute`).
     pub async fn prefer_reachable_route(&self, id: &str, signal: Option<CancellationToken>) -> bool {
+        self.prefer_reachable_route_with_options(id, signal, true).await
+    }
+
+    /// [`Self::prefer_reachable_route`] with explicit `count_unreachable` (wake checks pass `false`).
+    pub async fn prefer_reachable_route_with_options(
+        &self,
+        id: &str,
+        signal: Option<CancellationToken>,
+        count_unreachable: bool,
+    ) -> bool {
         let now = self.now_ms();
+        if signal.as_ref().is_some_and(CancellationToken::is_cancelled)
+            || !self.route_policy.can_probe(id, now)
+            || self.lock_state().active_routes.get(id).is_none_or(|a| a.kind == PeerRouteKind::Lan)
         {
-            let st = self.lock_state();
-            let Some(active) = st.active_routes.get(id) else {
-                return false;
-            };
-            if active.kind == PeerRouteKind::Lan {
-                return false;
-            }
-            let last = st.route_switched_at.get(id).copied().unwrap_or(0);
-            if now - last < 30_000 {
-                return false;
-            }
+            return false;
         }
-        let Ok(hosts) = self.load_hosts().await else {
+        let Ok(hosts) = self.load_hosts().await else { return false };
+        let Some(host) = hosts.into_iter().find(|h| h.id == id) else { return false };
+        let preferred = self.lock_state().routes_for(&host).into_iter().find(|r| r.kind == PeerRouteKind::Lan);
+        let Some(preferred) = preferred else { return false };
+        if signal.as_ref().is_some_and(CancellationToken::is_cancelled) {
             return false;
-        };
-        let Some(host) = hosts.into_iter().find(|h| h.id == id) else {
-            return false;
-        };
-        let preferred = {
-            let mut st = self.lock_state();
-            let found = st.routes_for(&host).into_iter().find(|r| r.kind == PeerRouteKind::Lan);
-            if found.is_some() {
-                st.route_switched_at.insert(id.to_owned(), self.now_ms());
-            }
-            found
-        };
-        let Some(preferred) = preferred else {
-            return false;
-        };
+        }
+        self.route_policy.record_probe_start(id, now);
         if let Some(addrs) = &preferred.addresses
             && !addrs.is_empty()
         {
@@ -1916,24 +1842,36 @@ impl PeerHostRegistry {
             server_spki_sha256: preferred.server_spki_sha256.clone(),
             ca_certificate_der_base64: preferred.ca_certificate_der_base64.clone(),
         };
-        let Ok(client) = self.client(&trust, Some(id)) else {
-            return false;
-        };
-        match client
+        let Ok(client) = self.client(&trust, Some(id)) else { return false };
+        let res = client
             .json(PeerRequest {
                 path: "/server".to_owned(),
                 credential: Some(host.credential),
                 timeout_ms: Some(3_000),
-                signal,
+                signal: signal.clone(),
                 ..Default::default()
             })
-            .await
-        {
-            Ok(raw) => peer_record(&raw).is_ok_and(|s| {
-                s.get("protocolVersion").and_then(Value::as_i64) == Some(1)
-                    && s.get("instanceId").and_then(Value::as_str) == Some(id)
-            }),
+            .await;
+        if signal.as_ref().is_some_and(CancellationToken::is_cancelled) {
+            return false;
+        }
+        match res {
+            Ok(raw) => {
+                let reachable = peer_record(&raw).is_ok_and(|s| {
+                    s.get("protocolVersion").and_then(Value::as_i64) == Some(1)
+                        && s.get("instanceId").and_then(Value::as_str) == Some(id)
+                });
+                if reachable {
+                    self.route_policy.record_switch_attempt(id);
+                } else if count_unreachable {
+                    self.route_policy.record_unreachable(id);
+                }
+                reachable
+            }
             Err(err) => {
+                if count_unreachable {
+                    self.route_policy.record_unreachable(id);
+                }
                 if preferred.addresses.as_ref().is_some_and(|a| !a.is_empty())
                     && err.code == PeerTransportErrorCode::IdentityChanged
                 {
@@ -2279,12 +2217,17 @@ impl PeerHostRegistry {
         let token = admitted.token.clone();
         let signal = input.signal.clone();
         let frame_cb: Option<Arc<Mutex<PeerFrameCallback>>> = on_frame.map(|cb| Arc::new(Mutex::new(cb)));
+        let id_owned = id.to_owned();
+        let get_cache = Arc::clone(&self.get_cache);
         self.run(id, admitted, signal, move |host, client, current| {
             let mut req = input.clone();
             req.credential = Some(host.credential.clone());
             req.signal = Some(token.clone());
             let binary = options.binary;
             let cb = frame_cb.clone();
+            let cache = Arc::clone(&get_cache);
+            let hid = id_owned.clone();
+            let cred_scope = host.device_id.clone();
             async move {
                 if let Some(on_f) = cb {
                     let cur = current.clone();
@@ -2301,11 +2244,9 @@ impl PeerHostRegistry {
                     return Ok(PeerRegistryResponse::StreamEnd(end));
                 }
                 if binary {
-                    let bin = client.binary(req).await?;
-                    return Ok(PeerRegistryResponse::Binary(bin));
+                    return Ok(PeerRegistryResponse::Binary(client.binary(req).await?));
                 }
-                let val = client.json(req).await?;
-                Ok(PeerRegistryResponse::Json(val))
+                execute_json_with_etag_cache(&cache, &hid, &cred_scope, &client, req, &current).await
             }
         })
         .await
@@ -2349,6 +2290,7 @@ impl PeerHostRegistry {
         for id in ids {
             st.invalidate(&id);
         }
+        self.get_cache.lock().unwrap_or_else(PoisonError::into_inner).clear_all();
     }
 }
 

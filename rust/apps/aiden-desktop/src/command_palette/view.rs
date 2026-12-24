@@ -80,8 +80,13 @@ pub fn view(s: &App) -> Option<El> {
                 .build(&p, &t),
         )
     };
-    let workspace_label =
-        if crate::workspaces::effective_composer_workspace_id(s).is_some() { "Active workspace" } else { "Aiden" };
+    let workspace_label = if state.mode == PaletteMode::Chats {
+        "All workspaces"
+    } else if crate::workspaces::effective_composer_workspace_id(s).is_some() {
+        "Active workspace"
+    } else {
+        "Aiden"
+    };
     header = header
         .child(text(mode_label(state.mode)).font(t.small_strong).color(p.text2))
         .child(text("/").font(t.regular).color(p.text3).mx(8.0))
@@ -149,7 +154,24 @@ pub fn view(s: &App) -> Option<El> {
         );
     }
     if let Some(msg) = status_message {
-        list = list.child(text(msg).role("status").font(t.small).color(p.text2).px(12.0).py(12.0).wrap());
+        if state.mode == PaletteMode::Chats
+            && aiden_shared::deep_link::parse_chat_deep_link(state.query.text.trim()).is_some()
+        {
+            list = list.child(
+                row()
+                    .key("chat-deep-link-missing")
+                    .role("status")
+                    .w_full()
+                    .items_center()
+                    .gap(8.0)
+                    .px(12.0)
+                    .py(12.0)
+                    .child(rune::icon(&aiden_icons::lucide::CIRCLE_ALERT, 16.0).color(p.text3).a11y_hidden())
+                    .child(text(msg).font(t.small).color(p.text2).min_w(0.0).wrap()),
+            );
+        } else {
+            list = list.child(text(msg).role("status").font(t.small).color(p.text2).px(12.0).py(12.0).wrap());
+        }
     }
     for item in &items {
         let is_selected = selected_id.as_deref() == Some(item.id.as_str());
@@ -162,7 +184,9 @@ pub fn view(s: &App) -> Option<El> {
         let (status, status_labels) = status.unzip();
         let accessible_label = item_aria_labels.get(&item.id).cloned().unwrap_or_else(|| {
             let mut name = item.label.clone();
-            for part in item.secondary.iter().chain(item.detail.as_ref().map(|d| &d.text)) {
+            for part in
+                item.workspace_name.iter().chain(item.secondary.iter()).chain(item.detail.as_ref().map(|d| &d.text))
+            {
                 name = format!("{name} {part}");
             }
             for part in status_labels.iter().flatten() {
@@ -215,9 +239,18 @@ pub fn view(s: &App) -> Option<El> {
         };
         let title_ranges = item_ranges.get(&item.id).map(Vec::as_slice).unwrap_or_default();
         let label_el = marked(&item.label, t.regular, p.text, title_ranges);
+        let title_row = match &item.workspace_name {
+            Some(ws_name) => row()
+                .items_baseline()
+                .gap(8.0)
+                .min_w(0.0)
+                .child(label_el)
+                .child(text(ws_name.clone()).font(t.small).color(p.text3).min_w(0.0).truncate()),
+            None => label_el,
+        };
         r = r.child(match &item.detail {
-            None => label_el.grow(1.0),
-            Some(detail) => col().grow(1.0).min_w(0.0).py(6.0).child(label_el).child(
+            None => title_row.grow(1.0),
+            Some(detail) => col().grow(1.0).min_w(0.0).py(6.0).child(title_row).child(
                 marked(&detail.text, t.small, p.text3, &detail.ranges).key(format!("palette-snippet-{}", item.id)),
             ),
         });

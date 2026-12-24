@@ -2,8 +2,10 @@
 //! Port of `main/handlers/bot-renderer-errors.ts`.
 
 use aiden_bots::application_service::BotApplicationError;
+use aiden_bots::capability::errors::BotCapabilityUnavailableError;
 use aiden_bots::capability::shared::{BotCapabilityValidationError, CapabilityError};
 use aiden_bots::runtime_inventory_lease::BotRuntimeInventoryLeaseInvalidError;
+use aiden_shared::bots::secret_service_errors::bot_secret_service_guidance;
 use thiserror::Error;
 
 /// Creating a Bot has no earlier choices to review: when the runtime inventory
@@ -34,6 +36,8 @@ pub enum BotHandlerError {
     Application(BotApplicationError),
     #[error("{0}")]
     Capability(CapabilityError),
+    #[error("{0}")]
+    CapabilityUnavailable(#[from] BotCapabilityUnavailableError),
     #[error("{0}")]
     Validation(#[from] BotCapabilityValidationError),
     #[error("{0}")]
@@ -78,6 +82,9 @@ pub fn bot_access_update_renderer_error(error: BotHandlerError) -> String {
             BOT_CHANGED_MESSAGE.to_owned()
         }
         BotHandlerError::Capability(CapabilityError::Subset) => BOT_SUBSET_MESSAGE.to_owned(),
+        BotHandlerError::CapabilityUnavailable(err) => bot_secret_service_guidance(err.reason)
+            .map(str::to_owned)
+            .unwrap_or_else(|| BOT_UNAVAILABLE_MESSAGE.to_owned()),
         BotHandlerError::Application(BotApplicationError::CapabilityUnavailable(_))
         | BotHandlerError::Capability(CapabilityError::Unavailable(_)) => BOT_UNAVAILABLE_MESSAGE.to_owned(),
         BotHandlerError::Capability(CapabilityError::Validation(message)) => message,
@@ -97,5 +104,53 @@ pub fn bot_create_renderer_error(error: BotHandlerError) -> String {
             BOT_CREATE_RETRY_MESSAGE.to_owned()
         }
         other => bot_access_update_renderer_error(other),
+    }
+}
+
+/// Surface safe Secret Service recovery guidance for read/load IPC calls without leaking internal
+/// filesystem paths, D-Bus addresses, or stderr (`#1080`).
+pub fn bot_load_renderer_error(error: BotHandlerError) -> String {
+    match error {
+        BotHandlerError::CapabilityUnavailable(err) => {
+            bot_secret_service_guidance(err.reason).map(str::to_owned).unwrap_or(err.message)
+        }
+        other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use aiden_shared::bots::secret_service_errors::{
+        BotSecretServiceFailureReason, SECRET_SERVICE_LOCKED_GUIDANCE, SECRET_SERVICE_MISSING_LIBSECRET_GUIDANCE,
+    };
+
+    use super::*;
+
+    #[test]
+    fn secret_service_unavailable_reasons_map_to_closed_guidance_in_access_create_and_load() {
+        let locked =
+            BotCapabilityUnavailableError::with_reason("locked", BotSecretServiceFailureReason::SecretServiceLocked);
+        assert_eq!(
+            bot_access_update_renderer_error(BotHandlerError::from(locked.clone())),
+            SECRET_SERVICE_LOCKED_GUIDANCE
+        );
+        assert_eq!(bot_create_renderer_error(BotHandlerError::from(locked.clone())), SECRET_SERVICE_LOCKED_GUIDANCE);
+        assert_eq!(bot_load_renderer_error(BotHandlerError::from(locked)), SECRET_SERVICE_LOCKED_GUIDANCE);
+
+        let missing_lib = BotCapabilityUnavailableError::with_reason(
+            "missing",
+            BotSecretServiceFailureReason::SecretServiceMissingLibsecret,
+        );
+        assert_eq!(
+            bot_load_renderer_error(BotHandlerError::from(missing_lib)),
+            SECRET_SERVICE_MISSING_LIBSECRET_GUIDANCE
+        );
+
+        let uncategorized = BotCapabilityUnavailableError::with_message("internal detail");
+        assert_eq!(
+            bot_access_update_renderer_error(BotHandlerError::from(uncategorized.clone())),
+            BOT_UNAVAILABLE_MESSAGE
+        );
+        assert_eq!(bot_load_renderer_error(BotHandlerError::from(uncategorized)), "internal detail");
     }
 }

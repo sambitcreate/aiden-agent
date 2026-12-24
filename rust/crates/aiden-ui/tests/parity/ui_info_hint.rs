@@ -101,6 +101,8 @@ fn hovering_opens_the_hint_after_a_short_delay_and_leaving_closes_an_unpinned_hi
     assert!(hint.is_open());
     hint.pointer_leave(300.0);
     hint.tick(500.0);
+    assert!(hint.is_open(), "300 ms close grace keeps hint open at 200 ms");
+    hint.tick(600.0);
     assert!(!hint.is_open());
 }
 
@@ -114,4 +116,72 @@ fn a_clicked_hint_stays_open_when_the_pointer_leaves() {
     hint.pointer_leave(0.0);
     hint.tick(1_000.0);
     assert!(hint.is_open());
+}
+
+#[test]
+fn info_hint_trigger_meets_24px_target_size_and_wires_expanded_and_described_by() {
+    let mut h = aiden_rune_test::Harness::mount(
+        true,
+        |open: &bool, _| {
+            let p = aiden_ui::Pal::fallback(aiden_theme::Scheme::Light);
+            let t = aiden_ui::Type::at(14.0, 12.0);
+            let m = aiden_ui::Motion::new(true);
+            let mut root = rune::col().child(aiden_ui::components::overlay::info_hint_trigger_for(
+                "hint-btn",
+                "markers",
+                Some("hint-body"),
+                *open,
+                &p,
+            ));
+            if *open {
+                root = root.child(aiden_ui::components::overlay::info_hint_content(
+                    "hint-body",
+                    "hint-btn",
+                    "Solid means you placed it.",
+                    &m,
+                    &p,
+                    &t,
+                ));
+            }
+            root
+        },
+        (320.0, 140.0),
+        false,
+    );
+    let btn = h.by_role("button", "About markers").expect("hint trigger");
+    let rect = btn.info.rect;
+    assert!(rect[2] >= 24.0 && rect[3] >= 24.0, "WCAG 2.2 AA 24x24 target: got {rect:?}");
+    assert_eq!(btn.info.expanded, Some(true));
+    assert!(!h.all_by_role("tooltip").is_empty());
+
+    h.update(|open, _| *open = false);
+    h.settle();
+    let closed = h.by_role("button", "About markers").expect("closed trigger");
+    assert_eq!(closed.info.expanded, Some(false));
+    assert!(h.all_by_role("tooltip").is_empty());
+}
+
+#[test]
+fn info_hint_respects_covered_restoring_focus_and_ime_composing() {
+    let mut hint = InfoHintState::new();
+    hint.focus_trigger_with_restoring(true);
+    assert!(!hint.is_open(), "programmatic focus restoration must not open the hint");
+
+    hint.click();
+    assert!(hint.is_open());
+    assert!(!hint.key_with_composing(&Key::Escape, true), "IME composing Escape stays open");
+    assert!(hint.is_open());
+
+    hint.set_covered(true);
+    assert!(!hint.is_open(), "higher overlay closes hint");
+    hint.pointer_enter(false, 0.0);
+    hint.tick(500.0);
+    assert!(!hint.is_open(), "covered surface ignores hover");
+    hint.set_covered(false);
+
+    hint.click();
+    hint.focus_content();
+    hint.outside_press();
+    assert!(!hint.is_open());
+    assert_eq!(hint.focus(), HintFocus::Trigger);
 }

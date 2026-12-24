@@ -30,6 +30,8 @@ final class AidenKeepAwakeModel {
     private(set) var isUnavailable = false
 
     @ObservationIgnored private var computerId: String?
+    @ObservationIgnored private var deviceId: String?
+    @ObservationIgnored private let snapshotCache: AidenReadSnapshotCache?
     @ObservationIgnored private var hasComputer = false
     /// Bumped when the computer changes: an answer for the old one is dropped.
     @ObservationIgnored private var computerGeneration = 0
@@ -38,6 +40,10 @@ final class AidenKeepAwakeModel {
     /// Bumped by each read, so only the newest read settles `isLoading`.
     @ObservationIgnored private var readGeneration = 0
     @ObservationIgnored private(set) var saveTask: Task<Void, Never>?
+
+    init(snapshotCache: AidenReadSnapshotCache? = nil) {
+        self.snapshotCache = snapshotCache
+    }
 
     static let couldNotSave = String(localized: "Couldn't change keep-awake. Try again.")
     static let changedElsewhere = String(localized: "Keep-awake changed on the computer. It shows the computer's setting now.")
@@ -62,18 +68,35 @@ final class AidenKeepAwakeModel {
     var isSaving: Bool { pendingEnabled != nil }
 
     /// Reads `computerId`'s setting. Nil transport means the computer can't be
-    /// asked (offline, or a host that has no route): the row is left out.
-    func load(computerId: String?, transport: (any AidenKeepAwakeTransport)?) async {
-        adopt(computerId)
+    /// asked (offline, or a host that has no route): the row is left out unless
+    /// a saved setting from an earlier read is already available.
+    func load(
+        computerId: String?,
+        deviceId: String? = nil,
+        transport: (any AidenKeepAwakeTransport)?
+    ) async {
+        adopt(computerId, deviceId: deviceId)
+        let computer = computerGeneration
+        let writes = writeGeneration
+        if status == nil, let snapshotCache, let computerId, let deviceId,
+           let cached = await snapshotCache.load(
+               AidenKeepAwakeStatus.self,
+               key: AidenReadSnapshotKey.keepAwake,
+               instanceId: computerId,
+               deviceId: deviceId
+           ),
+           computer == computerGeneration, writes == writeGeneration, pendingEnabled == nil {
+            status = cached.payload
+            isUnavailable = !cached.payload.supported
+        }
         guard let transport else {
             if status == nil { isUnavailable = true }
             isLoading = false
             return
         }
-        let computer = computerGeneration
-        let writes = writeGeneration
         readGeneration += 1
         let read = readGeneration
+        let requestFence = computerId.flatMap { snapshotCache?.currentFence(for: $0) }
         if status == nil { isLoading = true }
         defer { if computer == computerGeneration, read == readGeneration { isLoading = false } }
         do {
@@ -81,12 +104,14 @@ final class AidenKeepAwakeModel {
             guard computer == computerGeneration, writes == writeGeneration, pendingEnabled == nil else { return }
             status = loaded
             isUnavailable = !loaded.supported
+            persistSnapshot(loaded, computerId: computerId, deviceId: deviceId, expectedFence: requestFence)
         } catch {
             guard computer == computerGeneration, !(error is CancellationError), !Task.isCancelled else { return }
             // No route here (an older host or `aiden serve`): leave the row out.
             if Self.isMissingRoute(error) {
                 status = nil
                 isUnavailable = true
+                removeSnapshot(computerId: computerId, deviceId: deviceId)
                 return
             }
             // A failed re-read keeps the value already on screen; a first
@@ -125,22 +150,26 @@ final class AidenKeepAwakeModel {
         transport: any AidenKeepAwakeTransport
     ) async {
         defer { if computer == computerGeneration { saveTask = nil } }
+        let requestFence = computerId.flatMap { snapshotCache?.currentFence(for: $0) }
         do {
             let saved = try await transport.updateKeepAwake(revision: current.revision, enabled: enabled)
             guard computer == computerGeneration else { return }
             status = saved
             pendingEnabled = nil
+            persistSnapshot(saved, computerId: computerId, deviceId: deviceId, expectedFence: requestFence)
         } catch let error as AidenRemoteClientError where error.isRevisionConflict {
             // Changed on the computer since this page read it: show what the
             // computer holds now and say so, rather than overwrite it.
             let fresh = await reread(computer: computer, transport: transport)
             guard computer == computerGeneration else { return }
             settle(fresh: fresh, over: current, message: fresh == nil ? Self.changedElsewhereUnread : Self.changedElsewhere)
+            if let fresh { persistSnapshot(fresh, computerId: computerId, deviceId: deviceId, expectedFence: requestFence) }
         } catch where Self.isMissingRoute(error) {
             guard computer == computerGeneration else { return }
             pendingEnabled = nil
             status = nil
             isUnavailable = true
+            removeSnapshot(computerId: computerId, deviceId: deviceId)
         } catch where Self.isRefusal(error) {
             // The computer answered no: it kept what it had.
             guard computer == computerGeneration else { return }
@@ -154,6 +183,7 @@ final class AidenKeepAwakeModel {
             let fresh = await reread(computer: computer, transport: transport)
             guard computer == computerGeneration else { return }
             settle(fresh: fresh, over: current, message: fresh?.enabled == enabled ? nil : Self.couldNotSave)
+            if let fresh { persistSnapshot(fresh, computerId: computerId, deviceId: deviceId, expectedFence: requestFence) }
         }
     }
 
@@ -187,10 +217,11 @@ final class AidenKeepAwakeModel {
         }
     }
 
-    private func adopt(_ id: String?) {
-        guard !hasComputer || id != computerId else { return }
+    private func adopt(_ id: String?, deviceId: String?) {
+        guard !hasComputer || id != computerId || deviceId != self.deviceId else { return }
         hasComputer = true
         computerId = id
+        self.deviceId = deviceId
         computerGeneration += 1
         status = nil
         pendingEnabled = nil
@@ -198,5 +229,33 @@ final class AidenKeepAwakeModel {
         isLoading = false
         isUnavailable = false
         saveTask = nil
+    }
+
+    private func persistSnapshot(
+        _ status: AidenKeepAwakeStatus,
+        computerId: String?,
+        deviceId: String?,
+        expectedFence: UInt64?
+    ) {
+        guard let snapshotCache, let computerId, let deviceId else { return }
+        snapshotCache.enqueueSave(
+            status,
+            key: AidenReadSnapshotKey.keepAwake,
+            instanceId: computerId,
+            deviceId: deviceId,
+            serverRevision: status.revision,
+            expectedFence: expectedFence
+        )
+    }
+
+    private func removeSnapshot(computerId: String?, deviceId: String?) {
+        guard let snapshotCache, let computerId, let deviceId else { return }
+        Task {
+            await snapshotCache.remove(
+                key: AidenReadSnapshotKey.keepAwake,
+                instanceId: computerId,
+                deviceId: deviceId
+            )
+        }
     }
 }

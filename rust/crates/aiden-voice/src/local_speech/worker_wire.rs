@@ -2,7 +2,7 @@
 //! process (`local-speech-worker.ts` `parentPort`); the Rust app runs the worker as a child
 //! process and carries the same protocol frames as JSON lines on its stdin/stdout, with the
 //! binary audio of a `transcribe` frame base64-encoded beside the frame
-//! (`{"frame": {...}, "audio": "<base64>", "audioKind": "pcm16" | "ogg-opus"}`).
+//! (`{"frame": {...}, "audio": "<base64>", "audioKind": "pcm16"}`).
 
 use std::io::{BufRead, Write};
 
@@ -110,8 +110,6 @@ pub fn release_frame(request_id: &str) -> Object {
 pub enum WireAudio {
     /// 16 kHz mono PCM16.
     Pcm16(Vec<i16>),
-    /// An Ogg/Opus voice note.
-    OggOpus(Vec<u8>),
 }
 
 /// One parent → worker line (no trailing newline).
@@ -124,10 +122,6 @@ pub fn encode_parent_line(frame: Object, audio: Option<&WireAudio>) -> String {
             let bytes: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
             line.insert("audio", Value::from(base64::engine::general_purpose::STANDARD.encode(bytes)));
             line.insert("audioKind", Value::from("pcm16"));
-        }
-        Some(WireAudio::OggOpus(bytes)) => {
-            line.insert("audio", Value::from(base64::engine::general_purpose::STANDARD.encode(bytes)));
-            line.insert("audioKind", Value::from("ogg-opus"));
         }
         None => {}
     }
@@ -149,7 +143,6 @@ pub fn decode_parent_line(line: &str) -> Option<(Value, Option<ProtocolAudioPayl
                 Some("pcm16") if bytes.len() % 2 == 0 => ProtocolAudioPayload::Pcm16(
                     bytes.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect(),
                 ),
-                Some("ogg-opus") => ProtocolAudioPayload::OggOpus(bytes),
                 _ => ProtocolAudioPayload::Invalid,
             })
         }

@@ -10,6 +10,9 @@
 //! CAS, offline reconciliation, dismissal) through the additive hooks on
 //! [`crate::bot_session_service::BotSessionServiceHooks`].
 
+pub mod error;
+pub mod error_summary;
+
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
@@ -35,7 +38,7 @@ use crate::bot_execution_scope::{
     BotExecutionClaimScope, BotExecutionScope, bot_connector_execution_restriction, bot_connector_inventory_server,
     with_bot_connector_task_scope, with_bot_execution_scope,
 };
-use crate::bot_execution_spending::bot_execution_accountable_response;
+use crate::bot_execution_spending::{BotResponseOrigin, bot_execution_accountable_response};
 use crate::bot_resume_operations::{BotResumeOperationOptions, bot_cost_receipt_scope};
 use crate::bot_session_service::{
     BotExecutionAdmission, BotResumeResult, BotSendInput, BotSendResult, BotSessionErrorReason, BotSessionExecution,
@@ -46,7 +49,11 @@ use crate::durable_harness::{
     ASSISTANT_ENTRY_KIND, DurableConversation, DurableExtension, DurableModelProvider, DurableModelRef,
     DurableModelRequest, DurablePartialSink, DurableRegistry, DurableTool, DurableToolExecute, EntryScanOrder,
 };
-use crate::error::{BotSignal, random_uuid};
+use crate::error::{BotSignal, HARNESS_CLOSING, random_uuid};
+
+use error_summary::BotProviderErrorSettingsSection;
+
+pub use error::{BotExecutionError, BotExecutionErrorKind, BotFallbackReason, BotProviderFailure};
 
 /// Input entry metadata key carrying the admitted execution claim id.
 pub const BOT_EXECUTION_INPUT_KEY: &str = "executionClaimId";
@@ -102,92 +109,6 @@ pub fn bot_response_digest(message: &AssistantMessage) -> String {
         object.remove("thinking_level");
     }
     sha256_hex(&serde_json::to_string(&value).unwrap_or_default())
-}
-
-/// `BotExecutionErrorKind`: why an execution operation could not proceed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BotExecutionErrorKind {
-    ModelUnavailable(BotFallbackReason),
-    SpendingUnknown,
-    SpendingLimit,
-    ImageUnsupported,
-    AuthorityRevoked,
-    Unavailable,
-    CostUnconfirmed,
-    CostChanged,
-    ForgedCostIntent,
-    DifferentDecision,
-    InvalidOperation,
-    AdmissionRefused,
-    Aborted,
-}
-
-/// Structured error returned by the Bot execution layer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BotExecutionError {
-    pub kind: BotExecutionErrorKind,
-    pub message: String,
-}
-
-impl BotExecutionError {
-    /// Construct a new execution error.
-    pub fn new(kind: BotExecutionErrorKind, message: impl Into<String>) -> Self {
-        Self { kind, message: message.into() }
-    }
-
-    /// Typed reason code matching TS `BotSessionError.reason` / block kinds.
-    pub fn reason(&self) -> Option<&'static str> {
-        match self.kind {
-            BotExecutionErrorKind::CostUnconfirmed | BotExecutionErrorKind::CostChanged => Some("spending_unconfirmed"),
-            BotExecutionErrorKind::SpendingUnknown => Some("spending_unknown"),
-            BotExecutionErrorKind::AdmissionRefused => Some("model_error"),
-            BotExecutionErrorKind::Unavailable | BotExecutionErrorKind::ModelUnavailable(_) => Some("unavailable"),
-            _ => None,
-        }
-    }
-
-    /// The blocked document kind recorded for a blocked turn.
-    pub fn blocked_kind(&self) -> &'static str {
-        match self.kind {
-            BotExecutionErrorKind::SpendingUnknown => "spending_unknown",
-            _ => "unavailable",
-        }
-    }
-
-    /// The person-facing message recorded for a blocked turn (`block()` in `bot-execution.ts`).
-    pub fn blocked_message(&self) -> String {
-        match self.kind {
-            BotExecutionErrorKind::SpendingUnknown | BotExecutionErrorKind::SpendingLimit => self.message.clone(),
-            BotExecutionErrorKind::ImageUnsupported => self.message.clone(),
-            _ => "This run's saved model or access is unavailable. Review its settings before resuming.".to_owned(),
-        }
-    }
-}
-
-impl std::fmt::Display for BotExecutionError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for BotExecutionError {}
-
-/// Reason a pre-dispatch model setup failed and may trigger a configured fallback.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BotFallbackReason {
-    ModelUnavailable,
-    CredentialsUnavailable,
-}
-
-impl BotFallbackReason {
-    /// The wire reason string.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::ModelUnavailable => "model_unavailable",
-            Self::CredentialsUnavailable => "credentials_unavailable",
-        }
-    }
 }
 
 /// Which slot (`primary` or `fallback`) is active on a claim.
@@ -541,10 +462,10 @@ fn write_deferred_doc(
     conversation.write_doc(BOT_EXECUTION_DEFERRED_DOC_KIND, task_id, &value).map_err(|error| error.to_string())
 }
 
-/// Whether `message` is a settled accountable response with a finite non-negative cost that can
-/// be reused across generations without issuing a new provider dispatch.
+/// Whether `message`, the direct answer to an earlier generation of a request, is settled with a
+/// finite non-negative cost, so it can be reused without a new provider dispatch.
 pub fn is_reusable_known_response(message: &AssistantMessage) -> bool {
-    let Some(known) = bot_execution_accountable_response(message) else {
+    let Some(known) = bot_execution_accountable_response(message, BotResponseOrigin::Fresh) else {
         return false;
     };
     !matches!(known.stop_reason, StopReason::Deferred | StopReason::Pending)
@@ -657,7 +578,11 @@ pub type AsyncDispatchHook =
     Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<(), BotExecutionError>> + Send>> + Send + Sync>;
 /// Async after-dispatch hook type.
 pub type AsyncAfterDispatchHook = Arc<
-    dyn Fn(String, AssistantMessage) -> Pin<Box<dyn Future<Output = Result<(), BotExecutionError>> + Send>>
+    dyn Fn(
+            String,
+            AssistantMessage,
+            BotResponseOrigin,
+        ) -> Pin<Box<dyn Future<Output = Result<(), BotExecutionError>> + Send>>
         + Send
         + Sync,
 >;
@@ -925,7 +850,7 @@ pub fn record_known_bot_execution_response(
     if actual_digest != expected_response_digest {
         return Err("Known response digest does not match sealed evidence.".to_owned());
     }
-    let Some(accountable) = bot_execution_accountable_response(message) else {
+    let Some(accountable) = bot_execution_accountable_response(message, BotResponseOrigin::DeferredOrUnknown) else {
         return Err("Response is not an accountable known cost.".to_owned());
     };
     let amount = accountable.usage.cost.total;
@@ -1296,7 +1221,7 @@ impl BotBackgroundExecutionModels {
             }
         };
         if let Some(after) = &self.runtime.after_dispatch
-            && let Err(error) = after(dispatch_id, message.clone()).await
+            && let Err(error) = after(dispatch_id, message.clone(), BotResponseOrigin::Fresh).await
         {
             return Ok(AssistantMessage {
                 content: vec![],
@@ -1544,6 +1469,7 @@ pub fn usage_with_cost(total_usd: f64) -> Usage {
         cache_write: 0.0,
         cache_write_1h: None,
         reasoning: None,
+        image_output: None,
         total_tokens: 15.0,
         cost: UsageCost {
             input: total_usd,
@@ -1585,8 +1511,20 @@ pub struct BotExecutionRetryConfig {
 }
 
 /// Callback invoked when a turn blocks on unknown cost, images, or unavailable setup.
-pub type BotExecutionBlockedCallback =
-    Arc<dyn Fn(&str, &BotExecutionClaim, &str, &str) -> BoxFuture<Result<(), String>> + Send + Sync>;
+pub type BotExecutionBlockedCallback = Arc<
+    dyn Fn(
+            &str,
+            &BotExecutionClaim,
+            &str,
+            &str,
+            Option<BotProviderErrorSettingsSection>,
+        ) -> BoxFuture<Result<(), String>>
+        + Send
+        + Sync,
+>;
+/// Callback invoked once for each fresh provider error whose cost is settled.
+pub type BotExecutionProviderErrorCallback =
+    Arc<dyn Fn(String, BotExecutionClaim, AssistantMessage) -> BoxFuture<Result<(), String>> + Send + Sync>;
 /// Per-turn tool build under the active execution claim scope (`prepareRegistry`).
 pub type BotPerTurnTools = Arc<dyn Fn() -> BoxFuture<Result<Vec<DurableTool>, String>> + Send + Sync>;
 /// Callback invoked when a background compaction task starts.
@@ -1606,6 +1544,7 @@ pub struct BotExecutionServiceOptions {
     pub compaction: BotExecutionCompactionConfig,
     pub retry: Option<BotExecutionRetryConfig>,
     pub execution_blocked: Option<BotExecutionBlockedCallback>,
+    pub provider_error: Option<BotExecutionProviderErrorCallback>,
     pub on_background_compaction_enter: Option<BotExecutionBackgroundCompactionEnter>,
     pub before_compact: Option<BotBeforeCompactHook>,
     pub per_turn_tools: Option<BotPerTurnTools>,
@@ -1836,6 +1775,7 @@ struct ExecutionInner {
     compaction: BotExecutionCompactionConfig,
     _retry: BotExecutionRetryConfig,
     execution_blocked: Option<BotExecutionBlockedCallback>,
+    provider_error: Option<BotExecutionProviderErrorCallback>,
     on_background_compaction_enter: Option<BotExecutionBackgroundCompactionEnter>,
     before_compact: Option<BotBeforeCompactHook>,
     per_turn_tools: Option<BotPerTurnTools>,
@@ -1931,7 +1871,7 @@ impl ExecutionInner {
         let message = error.blocked_message();
         let kind = error.blocked_kind();
         if let Some(callback) = &self.execution_blocked {
-            let _ = callback(bot_id, claim, &message, kind).await;
+            let _ = callback(bot_id, claim, &message, kind, error.settings_section()).await;
         }
         if let Ok(service) = self.service() {
             let service = service.clone();
@@ -2164,7 +2104,7 @@ impl ExecutionInner {
             if !is_deferred(&receipt.message)
                 && let Some(after) = &env.runtime.after_dispatch
             {
-                after(dispatch_id.clone(), receipt.message.clone()).await.map_err(OpError::Blocked)?;
+                settle_dispatch(after, &dispatch_id, &receipt.message, BotResponseOrigin::Fresh).await?;
             }
             return Ok(StreamOutcome { message: receipt.message, dispatch_id, memo_key });
         }
@@ -2197,7 +2137,7 @@ impl ExecutionInner {
             };
             if self.port.verify_response(facts).await.unwrap_or(false) {
                 if !deferred && let Some(after) = &env.runtime.after_dispatch {
-                    after(receipt.dispatch_id.clone(), receipt.message.clone()).await.map_err(OpError::Blocked)?;
+                    settle_dispatch(after, &receipt.dispatch_id, &receipt.message, BotResponseOrigin::Fresh).await?;
                 }
                 return Ok(StreamOutcome { message: receipt.message, dispatch_id: receipt.dispatch_id, memo_key: key });
             }
@@ -2347,7 +2287,7 @@ impl ExecutionInner {
             let reported = if is_deferred(&message) {
                 None
             } else {
-                bot_execution_accountable_response(&message)
+                bot_execution_accountable_response(&message, BotResponseOrigin::Fresh)
                     .map(|known| known.usage.cost.total)
                     .filter(|cost| cost.is_finite() && *cost >= 0.0)
             };
@@ -2363,9 +2303,25 @@ impl ExecutionInner {
         if !is_deferred(&message)
             && let Some(after) = &env.runtime.after_dispatch
         {
-            after(dispatch_id.to_owned(), message.clone()).await.map_err(OpError::Blocked)?;
+            settle_dispatch(after, dispatch_id, &message, BotResponseOrigin::Fresh).await?;
         }
+        self.report_provider_error(env, &message);
         Ok(StreamOutcome { message, dispatch_id: dispatch_id.to_owned(), memo_key })
+    }
+
+    /// Tells the person about a provider error whose cost is settled, without holding up the turn.
+    fn report_provider_error(&self, env: &OpEnv, message: &AssistantMessage) {
+        let Some(callback) = &self.provider_error else { return };
+        if message.stop_reason != StopReason::Error || message.error_message.as_deref().is_none_or(str::is_empty) {
+            return;
+        }
+        let report = callback(env.bot_id.clone(), env.claim.clone(), message.clone());
+        let bot_id = env.bot_id.clone();
+        tokio::spawn(async move {
+            if let Err(error) = report.await {
+                eprintln!("aiden-bot-runtime: Bot {bot_id} provider error was not reported: {error}");
+            }
+        });
     }
 
     async fn run_poll_operation(
@@ -2404,7 +2360,7 @@ impl ExecutionInner {
             if !is_deferred(&receipt.message)
                 && let Some(after) = &env.runtime.after_dispatch
             {
-                after(dispatch_id.to_owned(), receipt.message.clone()).await.map_err(OpError::Blocked)?;
+                settle_dispatch(after, dispatch_id, &receipt.message, BotResponseOrigin::DeferredOrUnknown).await?;
             }
             return Ok(StreamOutcome { message: receipt.message, dispatch_id: dispatch_id.to_owned(), memo_key });
         }
@@ -2467,7 +2423,7 @@ impl ExecutionInner {
             let reported = if is_deferred(&message) {
                 None
             } else {
-                bot_execution_accountable_response(&message)
+                bot_execution_accountable_response(&message, BotResponseOrigin::DeferredOrUnknown)
                     .map(|known| known.usage.cost.total)
                     .filter(|cost| cost.is_finite() && *cost >= 0.0)
             };
@@ -2479,16 +2435,17 @@ impl ExecutionInner {
         }
         if !is_deferred(&message) {
             if matches!(message.stop_reason, StopReason::Error | StopReason::Aborted)
-                && bot_execution_accountable_response(&message).is_none()
+                && bot_execution_accountable_response(&message, BotResponseOrigin::DeferredOrUnknown).is_none()
             {
                 if self.deferred_terminal_failure(env, dispatch_id, &message, &doc).await? {
                     return Ok(StreamOutcome { message, dispatch_id: dispatch_id.to_owned(), memo_key });
                 }
-                return Err(OpError::blocked(BotExecutionErrorKind::SpendingUnknown, SPENDING_UNKNOWN_RESUME_MESSAGE));
+                return Err(cost_unknown_after(&message));
             }
             if let Some(after) = &env.runtime.after_dispatch {
-                after(dispatch_id.to_owned(), message.clone()).await.map_err(OpError::Blocked)?;
+                settle_dispatch(after, dispatch_id, &message, BotResponseOrigin::DeferredOrUnknown).await?;
             }
+            self.report_provider_error(env, &message);
         }
         Ok(StreamOutcome { message, dispatch_id: dispatch_id.to_owned(), memo_key })
     }
@@ -2501,7 +2458,7 @@ impl ExecutionInner {
         doc: &BotExecutionDoc,
     ) -> Result<bool, OpError> {
         if !(matches!(message.stop_reason, StopReason::Error | StopReason::Aborted)
-            && bot_execution_accountable_response(message).is_none())
+            && bot_execution_accountable_response(message, BotResponseOrigin::DeferredOrUnknown).is_none())
         {
             return Ok(false);
         }
@@ -2557,7 +2514,7 @@ impl ExecutionInner {
                 continue;
             };
             if !(matches!(receipt.message.stop_reason, StopReason::Error | StopReason::Aborted)
-                && bot_execution_accountable_response(&receipt.message).is_none())
+                && bot_execution_accountable_response(&receipt.message, BotResponseOrigin::DeferredOrUnknown).is_none())
             {
                 continue;
             }
@@ -2571,7 +2528,7 @@ impl ExecutionInner {
             if settled {
                 return Ok(Some(receipt.message));
             }
-            return Err(OpError::blocked(BotExecutionErrorKind::SpendingUnknown, SPENDING_UNKNOWN_RESUME_MESSAGE));
+            return Err(cost_unknown_after(&receipt.message));
         }
         Ok(None)
     }
@@ -2597,8 +2554,8 @@ impl ExecutionInner {
         deferred.handle = Some(handle.clone());
         let _ = write_deferred_doc(&env.conversation, &env.task_id, &deferred);
 
-        // Cancel a still-pending provider job when the task is stopped or the authority is revoked.
-        let cancel_inner = self;
+        // Cancel a still-pending provider job when the task is stopped. Closing keeps the job: the next
+        // open polls it again.
         let cancel_port = Arc::clone(&self.port);
         let cancel_bot_id = env.bot_id.clone();
         let cancel_claim = env.claim.clone();
@@ -2606,27 +2563,23 @@ impl ExecutionInner {
         let cancel_handle = handle.clone();
         let cancel_task = tokio::spawn(async move {
             cancel_task_signal.cancelled().await;
-            let operation_signal = BotSignal::new();
-            let Ok(runtime) = with_bot_connector_task_scope(
-                cancel_claim.connector_restriction.clone(),
-                cancel_claim.connector_server_id.clone(),
-                cancel_port.resolve(cancel_bot_id.clone(), cancel_claim.clone(), cancel_task_signal.clone()),
-            )
-            .await
-            else {
+            if cancel_task_signal.reason().as_deref() == Some(HARNESS_CLOSING) {
+                return;
+            }
+            let resolved = resolve_claim_runtime(&cancel_port, &cancel_bot_id, cancel_claim, cancel_task_signal);
+            let Ok(runtime) = resolved.await else {
                 return;
             };
             if (runtime.revalidate)().await.is_err() {
                 runtime.release();
                 return;
             }
-            let combined = BotSignal::any(&[operation_signal, runtime.authority_signal.clone()]);
+            let signal = runtime.authority_signal.clone();
             let _ = runtime
                 .transport
-                .cancel_deferred(runtime.provider.clone(), runtime.model_id.clone(), cancel_handle, combined)
+                .cancel_deferred(runtime.provider.clone(), runtime.model_id.clone(), cancel_handle, signal)
                 .await;
             runtime.release();
-            let _ = cancel_inner;
         });
 
         let result = loop {
@@ -2649,9 +2602,8 @@ impl ExecutionInner {
                 Err(error) => break Err(error),
             }
             deferred.polls += 1;
-            let poll = deferred.polls;
             let _ = write_deferred_doc(&env.conversation, &env.task_id, &deferred);
-            match self.run_poll_operation(env, &dispatch_id, &handle, poll).await {
+            match self.run_poll_operation(env, &dispatch_id, &handle, deferred.polls).await {
                 Ok(polled) if is_deferred(&polled.message) => {
                     outcome = polled;
                     let delay = self.poll_interval_ms.max(1);
@@ -2662,7 +2614,11 @@ impl ExecutionInner {
                 Err(error) => break Err(error),
             }
         };
-        cancel_task.abort();
+        // Stopping also ends the fetch: let the provider cancel finish, as pi-durable's abort does.
+        if result.is_ok() || !env.task_signal.aborted() {
+            cancel_task.abort();
+        }
+        let _ = cancel_task.await;
         result
     }
 
@@ -3868,14 +3824,7 @@ impl BotSessionExecution for SessionExecution {
         let inner = Arc::clone(&self.inner);
         let bot_id = bot_id.to_owned();
         let request_id = input.request_id.clone().unwrap_or_else(|| random_uuid());
-        let routine_origin =
-            input.routine_origin.as_ref().map(|issued| aiden_bots::routine_models::BotRoutineInputOrigin {
-                version: issued.origin.version as u8,
-                bot_id: issued.origin.bot_id.clone(),
-                routine_id: issued.origin.routine_id.clone(),
-                run_id: issued.origin.run_id.clone(),
-                kind: issued.origin.kind.clone(),
-            });
+        let routine_origin = input.routine_origin.as_ref().map(crate::bot_proactive_tools::routine_origin_for_claim);
         Box::pin(async move {
             let claim_input = BotRoutineClaimInput {
                 request_id: request_id.clone(),
@@ -4221,6 +4170,24 @@ impl ExecutionInner {
     }
 }
 
+/// Record what a provider response cost. A failure names the response, so the pause it causes can
+/// say what the provider answered.
+async fn settle_dispatch(
+    after: &AsyncAfterDispatchHook,
+    dispatch_id: &str,
+    message: &AssistantMessage,
+    origin: BotResponseOrigin,
+) -> Result<(), OpError> {
+    after(dispatch_id.to_owned(), message.clone(), origin)
+        .await
+        .map_err(|error| OpError::Blocked(error.caused_by(message)))
+}
+
+fn cost_unknown_after(message: &AssistantMessage) -> OpError {
+    let error = BotExecutionError::new(BotExecutionErrorKind::SpendingUnknown, SPENDING_UNKNOWN_RESUME_MESSAGE);
+    OpError::Blocked(error.caused_by(message))
+}
+
 fn deferred_handle_json(message: &AssistantMessage) -> Value {
     message.deferred.as_ref().and_then(|value| serde_json::to_value(value).ok()).unwrap_or(Value::Null)
 }
@@ -4294,6 +4261,7 @@ pub fn create_bot_execution_service(options: BotExecutionServiceOptions) -> Resu
         compaction,
         retry,
         execution_blocked,
+        provider_error,
         on_background_compaction_enter,
         before_compact,
         per_turn_tools,
@@ -4306,6 +4274,7 @@ pub fn create_bot_execution_service(options: BotExecutionServiceOptions) -> Resu
         compaction,
         _retry: retry.unwrap_or_default(),
         execution_blocked,
+        provider_error,
         on_background_compaction_enter,
         before_compact,
         per_turn_tools,
@@ -4423,6 +4392,11 @@ impl BotExecutionService {
     /// Open the conversation.
     pub async fn conversation(&self, bot_id: &str) -> Result<DurableConversation, String> {
         self.service.conversation(bot_id).await
+    }
+
+    /// Shares the app's quit fence ([`BotSessionService::attach_quit_fence`]).
+    pub fn attach_quit_fence(&self, quit: aiden_core::QuitFence) {
+        self.service.attach_quit_fence(quit);
     }
 
     /// Shut down the service.

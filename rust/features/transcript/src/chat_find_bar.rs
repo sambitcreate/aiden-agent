@@ -55,6 +55,8 @@ pub struct ChatFindUi {
     pub return_focus: Option<String>,
     /// Set when the current match should be revealed/centered on the next frame.
     pub pending_scroll: bool,
+    /// Whether the most recent Find scan/step targeted Cards mode (`TURN_DECK_STAGE_KEY`).
+    pub cards_mode: bool,
     /// Host time (ms) of the last rescan [`crate::sync`] ran, for [`CHAT_FIND_REFRESH_DELAY_MS`].
     pub last_refresh_ms: Option<f64>,
     /// Fingerprint of the transcript and query at the last scan: [`crate::sync`] rescans only
@@ -91,6 +93,7 @@ impl ChatFindUi {
         self.total = 0;
         self.rows.clear();
         self.pending_scroll = false;
+        self.cards_mode = false;
         self.last_refresh_ms = None;
         self.last_fingerprint = None;
         self.scan_count = 0;
@@ -135,11 +138,27 @@ impl ChatFindUi {
             return;
         }
         if let Some(row) = self.rows.iter().find(|r| self.current >= r.start && self.current < r.start + r.count) {
-            // Only rows near the viewport are mounted: the row mounts first, then its match, which
-            // sits at any depth inside it, is centred. Both jump, as `revealMatch` does.
-            tx.scroll_center_in_instant(SCROLL_KEY, row.row_key.clone());
-            tx.scroll_center_in_instant(SCROLL_KEY, match_highlight_key(self.current));
+            if self.cards_mode {
+                tx.scroll_center_in_instant(crate::turn_deck::TURN_DECK_STAGE_KEY, match_highlight_key(self.current));
+            } else {
+                // Only rows near the viewport are mounted: the row mounts first, then its match, which
+                // sits at any depth inside it, is centred. Both jump, as `revealMatch` does.
+                tx.scroll_center_in_instant(SCROLL_KEY, row.row_key.clone());
+                tx.scroll_center_in_instant(SCROLL_KEY, match_highlight_key(self.current));
+            }
         }
+    }
+
+    /// Row key owning the currently active match, if any.
+    #[must_use]
+    pub fn active_row_key(&self) -> Option<&str> {
+        if self.total == 0 {
+            return None;
+        }
+        self.rows
+            .iter()
+            .find(|r| self.current >= r.start && self.current < r.start + r.count)
+            .map(|r| r.row_key.as_str())
     }
 
     /// The starting global match index for `row_key`, if it has matches.
@@ -241,6 +260,70 @@ pub fn painted(find: Option<&FindPaint<'_>>, el: El) -> El {
     }
 }
 
+fn step_host<H: TranscriptHost + 'static>(h: &mut H, dir: isize, tx: &mut Tx) {
+    let cards_mode = h.chat_view_style() == aiden_theme::ChatViewStyle::Cards;
+    h.transcript_ui_mut().find.cards_mode = cards_mode;
+    if cards_mode {
+        let find = &mut h.transcript_ui_mut().find;
+        if find.total == 0 {
+            return;
+        }
+        let len = find.total as isize;
+        find.current = ((find.current as isize + dir).rem_euclid(len)) as usize;
+        sync_turn_deck_to_active_match(h, Some(tx));
+    } else {
+        h.transcript_ui_mut().find.step(dir, tx);
+    }
+}
+
+/// Applies a fresh Find scan to `ChatFindUi`, switching `TurnDeck` to the owning card before
+/// revealing the active match inside `TURN_DECK_STAGE_KEY` when in Cards mode (`#1128`).
+pub(crate) fn apply_find_matches<H: TranscriptHost + 'static>(
+    host: &mut H,
+    rows: Vec<RowMatches>,
+    total: usize,
+    reveal: bool,
+    fp: u64,
+    now: f64,
+    tx: Option<&mut Tx>,
+) {
+    let cards_mode = host.chat_view_style() == aiden_theme::ChatViewStyle::Cards;
+    let find = &mut host.transcript_ui_mut().find;
+    find.cards_mode = cards_mode;
+    find.last_fingerprint = Some(fp);
+    find.last_refresh_ms = if reveal { None } else { Some(now) };
+    find.scan_count = find.scan_count.saturating_add(1);
+    if cards_mode && reveal {
+        find.rows = rows;
+        find.total = total;
+        find.current = 0;
+        sync_turn_deck_to_active_match(host, tx);
+    } else {
+        find.update_matches(rows, total, reveal, tx);
+    }
+}
+
+/// Keeps `TurnDeck` focused on the card owning the active Find match and scrolls
+/// `TURN_DECK_STAGE_KEY` to center the match when `ChatViewStyle::Cards` is active (`#1128`).
+pub(crate) fn sync_turn_deck_to_active_match<H: TranscriptHost + 'static>(h: &mut H, tx: Option<&mut Tx>) {
+    if h.chat_view_style() != aiden_theme::ChatViewStyle::Cards {
+        return;
+    }
+    if let Some(row_key) = h.transcript_ui().find.active_row_key().map(str::to_owned) {
+        let cards = crate::turn_deck::cards_for_host(h);
+        if let Some(card_idx) = crate::turn_deck::card_index_for_row_key(&cards, &h.transcript().messages, &row_key) {
+            h.transcript_ui_mut().turn_deck.jump_to_cards(card_idx, &cards, false);
+        }
+    }
+    let find = &mut h.transcript_ui_mut().find;
+    find.cards_mode = true;
+    if let Some(tx) = tx {
+        find.scroll_to_current(tx);
+    } else if find.total > 0 {
+        find.pending_scroll = true;
+    }
+}
+
 /// Renders the floating `ChatFindBar` (`role="search"`), matching `renderer/components/chat-find-bar.tsx`.
 pub fn view<H: TranscriptHost + 'static>(host: &H, p: &Pal, t: &Type) -> Option<El> {
     let find = &host.transcript_ui().find;
@@ -277,14 +360,14 @@ pub fn view<H: TranscriptHost + 'static>(host: &H, p: &Pal, t: &Type) -> Option<
             }
             if ev.key == Key::Enter {
                 let dir = if ev.mods.shift { -1 } else { 1 };
-                h.transcript_ui_mut().find.step(dir, tx);
+                step_host(h, dir, tx);
                 return true;
             }
             let is_g = matches!(ev.key, Key::Command('g' | 'G'))
                 || matches!(&ev.key, Key::Text(s) if s.eq_ignore_ascii_case("g"));
             if is_g && (ev.mods.cmd || ev.mods.ctrl) && !ev.mods.alt {
                 let dir = if ev.mods.shift { -1 } else { 1 };
-                h.transcript_ui_mut().find.step(dir, tx);
+                step_host(h, dir, tx);
                 return true;
             }
             false
@@ -306,7 +389,7 @@ pub fn view<H: TranscriptHost + 'static>(host: &H, p: &Pal, t: &Type) -> Option<
         .icon(&lucide::CHEVRON_UP)
         .icon_only()
         .disabled(disabled)
-        .on_press(|h: &mut H, tx| h.transcript_ui_mut().find.step(-1, tx))
+        .on_press(|h: &mut H, tx| step_host(h, -1, tx))
         .build(p, t);
 
     let next = Button::<H>::new(CHAT_FIND_NEXT_KEY, "Next match")
@@ -315,7 +398,7 @@ pub fn view<H: TranscriptHost + 'static>(host: &H, p: &Pal, t: &Type) -> Option<
         .icon(&lucide::CHEVRON_DOWN)
         .icon_only()
         .disabled(disabled)
-        .on_press(|h: &mut H, tx| h.transcript_ui_mut().find.step(1, tx))
+        .on_press(|h: &mut H, tx| step_host(h, 1, tx))
         .build(p, t);
 
     let close = Button::<H>::new(CHAT_FIND_CLOSE_KEY, "Close find")

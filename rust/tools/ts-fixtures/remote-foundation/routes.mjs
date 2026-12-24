@@ -132,10 +132,8 @@ for (const route of routes) {
   lines.push(`        operation_id: ${rustString(route.operationId)},`);
   lines.push(`        authenticated: ${route.authenticated},`);
   lines.push(`        capability: ${rustOption(route.capability)},`);
-  lines.push(`        all_of: ${rustList(route.allOf)},`);
-  lines.push(`        any_of: ${rustList(route.anyOf)},`);
-  lines.push(`        feature: ${rustOption(route.feature)},`);
-  lines.push(`        archived_access: ${rustOption(route.archivedAccess)},`);
+  lines.push(`        all_of: ${rustList(route.allOf)}, any_of: ${rustList(route.anyOf)},`);
+  lines.push(`        feature: ${rustOption(route.feature)}, archived_access: ${rustOption(route.archivedAccess)},`);
   lines.push("    },");
 }
 lines.push("];");

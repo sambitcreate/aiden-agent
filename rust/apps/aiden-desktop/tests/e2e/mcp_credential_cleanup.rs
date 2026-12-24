@@ -170,10 +170,9 @@ fn removing_a_connector_through_settings_leaves_no_journal_behind() {
 
     // Facts and stored credentials are here before the removal.
     assert!(app.state().services.mcp.oauth().expect("installed").sign_in_state(&server).has_session);
-    app.click_button("Settings");
-    app.h.settle();
-    app.click_button("Connectors");
-    app.wait_until("Connectors heading", |a| a.role("heading", "Connectors").is_some());
+    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::Mcp);
+    app.wait_until("Connectors tab", |a| a.has_state("tab", "Connectors", "selected"));
+    crate::open_connector_advanced(&mut app, SERVER_ID);
     app.click_button("Remove Fake");
     app.wait_until("remove dialog", |a| a.button("Remove").is_some());
     app.click_button("Remove");

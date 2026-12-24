@@ -179,7 +179,9 @@ dependencies = [
  "futures-util",
  "indexmap",
  "pretty_assertions",
+ "regex",
  "rquickjs",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",
@@ -222,6 +224,7 @@ dependencies = [
  "aiden-json",
  "aiden-net-trust",
  "aiden-pi-ai",
+ "aiden-shared",
  "aiden-testkit",
  "base64",
  "fancy-regex 0.21.0",
@@ -234,6 +237,25 @@ dependencies = [
  "sha2",
  "thiserror",
  "ureq",
+]
+
+[[package]]
+name = "aiden-app-proposals"
+version = "0.1.0"
+dependencies = [
+ "aiden-core",
+ "aiden-fs",
+ "aiden-json",
+ "aiden-web",
+ "base64",
+ "pretty_assertions",
+ "regex",
+ "serde",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "url",
+ "zeroize",
 ]
 
 [[package]]
@@ -341,7 +363,6 @@ dependencies = [
  "aiden-profile",
  "aiden-remote-host",
  "aiden-shared",
- "aiden-telegram",
  "async-trait",
  "pretty_assertions",
  "serde",
@@ -565,11 +586,13 @@ dependencies = [
  "aiden-agent-runtime",
  "aiden-agent-testkit",
  "aiden-analytics",
+ "aiden-app-proposals",
  "aiden-approvals",
  "aiden-chats",
  "aiden-compaction",
  "aiden-composer-core",
  "aiden-composio",
+ "aiden-config",
  "aiden-core",
  "aiden-design-core",
  "aiden-extensions",
@@ -579,14 +602,21 @@ dependencies = [
  "aiden-goals",
  "aiden-hooks",
  "aiden-json",
+ "aiden-keymap",
+ "aiden-limits",
  "aiden-mcp",
  "aiden-mcp-oauth",
  "aiden-memory",
  "aiden-pi-ai",
  "aiden-protocol",
+ "aiden-provider-prefs",
+ "aiden-providers",
+ "aiden-schedule",
  "aiden-shared",
+ "aiden-subagents",
  "aiden-testkit",
  "aiden-tools",
+ "aiden-web",
  "aiden-worktrees",
  "async-trait",
  "base64",
@@ -602,12 +632,14 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-util",
+ "url",
 ]
 
 [[package]]
 name = "aiden-chats"
 version = "0.1.0"
 dependencies = [
+ "aiden-app-proposals",
  "aiden-core",
  "aiden-fs",
  "aiden-generation-core",
@@ -853,6 +885,7 @@ dependencies = [
  "aiden-agent-runtime",
  "aiden-agent-testkit",
  "aiden-analytics",
+ "aiden-app-proposals",
  "aiden-approvals",
  "aiden-artifacts",
  "aiden-bot-computers",
@@ -941,7 +974,6 @@ dependencies = [
  "aiden-studio",
  "aiden-subagent-tools",
  "aiden-subagents",
- "aiden-telegram",
  "aiden-terminal",
  "aiden-testkit",
  "aiden-theme",
@@ -1429,7 +1461,6 @@ dependencies = [
  "aiden-shared",
  "aiden-shell",
  "aiden-subagents",
- "aiden-telegram",
  "aiden-testkit",
  "aiden-theme",
  "aiden-ui",
@@ -1593,6 +1624,7 @@ dependencies = [
  "aiden-analytics",
  "aiden-core",
  "aiden-json",
+ "aiden-shared",
  "aiden-testkit",
  "icu_collator",
  "pretty_assertions",
@@ -1611,6 +1643,7 @@ dependencies = [
  "aiden-core",
  "aiden-fs",
  "aiden-json",
+ "aiden-net-trust",
  "aiden-shared",
  "aiden-testkit",
  "indexmap",
@@ -1846,6 +1879,7 @@ dependencies = [
  "aiden-fs",
  "aiden-json",
  "aiden-net-trust",
+ "aiden-shared",
  "aiden-testkit",
  "aiden-tools",
  "aiden-web",
@@ -1877,6 +1911,7 @@ dependencies = [
  "aiden-json",
  "aiden-mcp",
  "aiden-secrets",
+ "aiden-shared",
  "aiden-testkit",
  "async-trait",
  "base64",
@@ -1976,6 +2011,7 @@ dependencies = [
  "aiden-transcript-core",
  "async-trait",
  "base64",
+ "flate2",
  "futures-util",
  "indexmap",
  "jsonschema",
@@ -2107,6 +2143,7 @@ dependencies = [
 name = "aiden-remote-host"
 version = "0.1.0"
 dependencies = [
+ "aiden-app-proposals",
  "aiden-approvals",
  "aiden-chats",
  "aiden-composer-core",
@@ -2170,6 +2207,7 @@ version = "0.1.0"
 dependencies = [
  "aiden-agent-runtime",
  "aiden-analytics",
+ "aiden-app-proposals",
  "aiden-approvals",
  "aiden-artifacts",
  "aiden-bot-routine-events",
@@ -2188,6 +2226,7 @@ dependencies = [
  "aiden-limits",
  "aiden-live",
  "aiden-memory",
+ "aiden-net-trust",
  "aiden-pi-ai",
  "aiden-profile",
  "aiden-protocol",
@@ -2226,6 +2265,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-util",
+ "ureq",
  "url",
  "uuid",
 ]
@@ -2272,12 +2312,13 @@ dependencies = [
  "aiden-core",
  "aiden-fs",
  "aiden-json",
+ "aiden-shared",
  "async-trait",
  "base64",
- "fancy-regex 0.21.0",
  "getrandom 0.4.3",
  "pretty_assertions",
  "regex",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",
@@ -2346,6 +2387,7 @@ dependencies = [
  "aiden-mcp",
  "aiden-mcp-server",
  "aiden-memory",
+ "aiden-net-trust",
  "aiden-pi-ai",
  "aiden-profile",
  "aiden-provider-prefs",
@@ -2362,7 +2404,6 @@ dependencies = [
  "aiden-skills",
  "aiden-subagent-tools",
  "aiden-subagents",
- "aiden-telegram",
  "aiden-testkit",
  "aiden-tools",
  "aiden-web",
@@ -2446,6 +2487,7 @@ dependencies = [
  "aiden-json",
  "aiden-protocol",
  "aiden-testkit",
+ "base64",
  "icu_collator",
  "icu_normalizer",
  "indexmap",
@@ -2703,37 +2745,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "aiden-telegram"
-version = "0.1.0"
-dependencies = [
- "aiden-core",
- "aiden-fs",
- "aiden-json",
- "aiden-net-trust",
- "aiden-schedule",
- "aiden-shared",
- "aiden-skills",
- "aiden-voice",
- "async-trait",
- "base64",
- "getrandom 0.4.3",
- "indexmap",
- "pretty_assertions",
- "regex",
- "rustix",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror",
- "time",
- "tokio",
- "tokio-util",
- "ureq",
- "uuid",
-]
-
-[[package]]
 name = "aiden-terminal"
 version = "0.1.0"
 dependencies = [
@@ -2787,6 +2798,8 @@ dependencies = [
  "icu_normalizer",
  "regex",
  "rustix",
+ "serde",
+ "serde_json",
  "sha2",
  "tempfile",
  "thiserror",

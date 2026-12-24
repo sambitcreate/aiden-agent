@@ -9,7 +9,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly on missing elements")]
 
 use aiden_feature_settings::fake::FakeSettingsHost;
-use aiden_feature_settings::host::{AppInfo, AppInfoState, UsageDataStatus};
+use aiden_feature_settings::host::{AppInfo, AppInfoState, DiagnosticsStatusView, UsageDataStatus};
 use aiden_rune_test::Harness;
 use aiden_rune_test::golden::{StoryManifest, assert_story};
 use aiden_settings_core::{SectionSet, SettingsCapabilities, SettingsSection};
@@ -65,9 +65,9 @@ fn shell(s: &FakeSettingsHost, cx: &mut Cx<FakeSettingsHost>) -> El {
     aiden_feature_settings::view(s, cx)
 }
 
-/// `app:getInfo` as the reference stub answers it (`ipc-defaults.mjs` `APP_INFO`), plus the v0.4
-/// Settings sections and Mac host features of the desktop's `hosts/settings.rs`
-/// `settings_capabilities_for(MacOs)` (the references are captured with `--milestone v0.4`).
+/// `app:getInfo` as the reference stub answers it (`ipc-defaults.mjs` `APP_INFO`), plus the
+/// sections the desktop ships (`kernel_features` `PORTED_SETTINGS_SECTIONS`; the references are
+/// captured with `--milestone v1.0`, whose `V10_SETTINGS_PAGES` mirrors the same list).
 fn reference_app(host: &mut FakeSettingsHost) {
     host.capabilities = SettingsCapabilities {
         ported: SectionSet::of(&[
@@ -85,25 +85,41 @@ fn reference_app(host: &mut FakeSettingsHost) {
             SettingsSection::PeerHosts,
             SettingsSection::Approvals,
             SettingsSection::AppControls,
+            SettingsSection::Bots,
             SettingsSection::Appearance,
+            SettingsSection::Links,
             SettingsSection::Shortcut,
             SettingsSection::About,
             SettingsSection::Memory,
             SettingsSection::Voice,
+            SettingsSection::Tts,
+            SettingsSection::GeminiLive,
             SettingsSection::ScheduledTasks,
             SettingsSection::ComputerUse,
+            SettingsSection::BotComputers,
+            SettingsSection::Simulator,
             SettingsSection::Storage,
             SettingsSection::OtherApps,
         ]),
-        // `hostPlatformCapabilities()` on a Mac: hooks, Aiden's MCP server (Apps using Aiden) and
-        // Computer Use (`ipc-defaults.mjs` `computerUse: true`).
-        mcp_server: true,
+        // The stub's `capabilities`: hooks and Computer Use on; Aiden's MCP server, devices, Bots,
+        // Bot computers and Aiden Live off (`v0_1()` leaves those off).
         hooks: true,
         computer_use: true,
         ..SettingsCapabilities::v0_1()
     };
     // `ipc-defaults.mjs` `browser:link-preference` (the v0.4 Appearance Links row).
     host.browser_link_opening = Some("ask");
+    // `ipc-defaults.mjs` `diagnostics:status`: nothing kept yet, crash capture off.
+    host.diagnostics = Some(DiagnosticsStatusView {
+        retained_bytes: 0,
+        file_count: 0,
+        oldest_at: None,
+        sink_failed: false,
+        dropped_writes: 0,
+        quarantined_chats: 0,
+        crash_capture_active: false,
+        crash_dump_count: 0,
+    });
     host.app_icon = Some(app_icon());
     host.info = AppInfoState::Ready(AppInfo {
         name: "Aiden Agent".to_owned(),
@@ -134,14 +150,16 @@ fn appearance() {
 fn appearance_page() {
     fn page(s: &FakeSettingsHost, _cx: &mut Cx<FakeSettingsHost>) -> El {
         let look = aiden_feature_settings::Look::fallback(s.dark);
+        // Mirrors `stories/settings/appearance-page.jsx`: `.settings-responsive` (`w: 760,
+        // padding: 24px 20px`) wrapping `<SettingsPage>` (`.settings-page { padding-bottom: 28px }`).
         rune::col().w_full().h_full().fill(look.p.window_base).child(
             rune::col()
+                .key("case")
                 .w(760.0)
-                .h_full()
                 .px(20.0)
                 .py(24.0)
                 .fill(look.p.background)
-                .child(aiden_feature_settings::appearance::page(s, &look)),
+                .child(rune::col().pb(28.0).child(aiden_feature_settings::appearance::page(s, &look))),
         )
     }
     for window in StoryManifest::load(SHARD, "appearance-page").windows() {

@@ -182,7 +182,7 @@ fn load_custom_providers(
     Ok(out)
 }
 
-fn load_custom_provider(stores: &PortableConfigStores, provider_id: &str) -> Option<Provider> {
+pub(crate) fn load_custom_provider(stores: &PortableConfigStores, provider_id: &str) -> Option<Provider> {
     load_custom_providers(stores, &|_| false)
         .ok()
         .and_then(|list| list.into_iter().find(|provider| provider.id == provider_id))
@@ -430,7 +430,7 @@ pub(crate) fn answer_request(
     answer_request_with_ui(services, discovery, None, request)
 }
 
-fn answer_request_with_ui(
+pub(crate) fn answer_request_with_ui(
     services: &ProviderServices,
     discovery: &ModelDiscovery,
     ui: Option<&UiSender>,
@@ -1347,10 +1347,6 @@ pub fn apply_event(s: &mut App, event: Event, tx: &mut rune::Tx) {
             return;
         }
         Event::BuiltinAuth(auth_ev) => {
-            // `ProviderAuthFlowCoordinator.notify`: an `auth_url` is checked (`externalHttpsUrl`),
-            // shown as "Open sign-in page", and opened in the browser right away — the person
-            // started this flow with Sign in. A failed open keeps the link and says so
-            // (`browser_open_failed`).
             let open_failed = match &auth_ev {
                 aiden_feature_providers::BuiltinAuthUiEvent::AuthUrl { provider_id, url, .. } => {
                     let Some(url) = external_https_url(url) else { return };
@@ -1358,17 +1354,7 @@ pub fn apply_event(s: &mut App, event: Event, tx: &mut rune::Tx) {
                 }
                 _ => None,
             };
-            aiden_feature_providers::dialogs::deliver_builtin_auth_event(s, auth_ev);
-            if let Some(provider_id) = open_failed {
-                aiden_feature_providers::dialogs::deliver_builtin_auth_event(
-                    s,
-                    aiden_feature_providers::BuiltinAuthUiEvent::Info {
-                        provider_id,
-                        message: "Aiden couldn't open the browser automatically. Use the sign-in link below."
-                            .to_owned(),
-                    },
-                );
-            }
+            crate::hosts::onboarding::deliver_builtin_auth_event_both(s, auth_ev, open_failed);
             return;
         }
     };
@@ -1376,7 +1362,11 @@ pub fn apply_event(s: &mut App, event: Event, tx: &mut rune::Tx) {
     if matches!(
         request,
         Some(
-            ProvidersRequest::Save { .. } | ProvidersRequest::Remove { .. } | ProvidersRequest::StartBuiltinAuth { .. }
+            ProvidersRequest::Save { .. }
+                | ProvidersRequest::Remove { .. }
+                | ProvidersRequest::ValidateKey { .. }
+                | ProvidersRequest::SetBuiltinKey { .. }
+                | ProvidersRequest::StartBuiltinAuth { .. }
         )
     ) {
         s.reload_providers();
@@ -1410,6 +1400,7 @@ pub fn apply_event(s: &mut App, event: Event, tx: &mut rune::Tx) {
     if let ProvidersReply::FoundationModels(result) = reply.as_ref() {
         crate::foundation_models::on_status_reply(s, result, tx);
     }
+    let inline_reply = crate::hosts::onboarding::capture_inline_provider_reply(s, id, reply.as_ref());
     let refresh_status = matches!(request, Some(ProvidersRequest::UpdateCatalogs));
     aiden_feature_providers::deliver(s, id, *reply, tx);
     if refresh_status {
@@ -1418,15 +1409,14 @@ pub fn apply_event(s: &mut App, event: Event, tx: &mut rune::Tx) {
     if saved.is_some() {
         s.save_selection();
     }
-    // The onboarding chooser's `onChoose`: a connection made during setup is the one setup
-    // continues with.
-    if let Some(saved) = saved
-        && s.onboarding_ui.open
-        && aiden_feature_onboarding::machine::step(s) == aiden_feature_onboarding::Step::Provider
-        && let Some(provider) = s.providers.list.iter().find(|p| p.id == saved).cloned()
-    {
-        aiden_feature_onboarding::machine::provider_connected(s, &provider);
-    }
+    crate::hosts::onboarding::handle_onboarding_provider_completion(
+        s,
+        id,
+        request.as_ref(),
+        inline_reply,
+        saved.as_deref(),
+        tx,
+    );
 }
 
 #[cfg(test)]

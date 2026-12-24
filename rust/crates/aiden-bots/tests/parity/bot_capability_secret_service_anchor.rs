@@ -11,7 +11,6 @@ use aiden_bots::capability::authority::{
 };
 use aiden_bots::capability::authority_item::{
     BOOTSTRAP_SERVICE, BotCapabilityAuthorityCommand, BotCapabilityCommandResult, ROLLBACK_SERVICE,
-    TELEGRAM_BINDING_BOOTSTRAP_SERVICE, TELEGRAM_BINDING_SERVICE,
 };
 use aiden_bots::capability::contracts::{
     BootstrapMarkerPhase, BotCapabilityBootstrapMarker, BotCapabilityBootstrapMarkerState, BotCapabilityRollbackAnchor,
@@ -20,8 +19,7 @@ use aiden_bots::capability::secret_service_anchor::{
     AuthorityHelperRuntime, BotCapabilitySecretServiceItemOptions, SecretServiceAuthorityCommand,
     create_bot_capability_secret_service_anchor, create_bot_capability_secret_service_bootstrap_marker,
     create_secret_service_authority_command, create_secret_service_authority_command_with_environment,
-    create_secret_service_authority_command_with_timeout, create_telegram_bot_binding_secret_service_anchor,
-    create_telegram_bot_binding_secret_service_bootstrap_marker, resolve_secret_service_authority_helper,
+    create_secret_service_authority_command_with_timeout, resolve_secret_service_authority_helper,
     secret_service_authority_environment,
 };
 use tempfile::TempDir;
@@ -34,10 +32,6 @@ fn result(exit_code: Option<i32>, stdout: &str) -> BotCapabilityCommandResult {
     BotCapabilityCommandResult { exit_code, stdout: stdout.to_owned(), stderr: String::new() }
 }
 
-fn index_of(args: &[String], needle: &str) -> Option<usize> {
-    args.iter().position(|argument| argument == needle)
-}
-
 fn write_helper(directory: &TempDir, name: &str, body: &str) -> PathBuf {
     let path = directory.path().join(name);
     fs::write(&path, body).unwrap();
@@ -47,6 +41,10 @@ fn write_helper(directory: &TempDir, name: &str, body: &str) -> PathBuf {
 
 fn helper_path(path: &Path) -> String {
     path.to_string_lossy().into_owned()
+}
+
+fn index_of(args: &[String], needle: &str) -> Option<usize> {
+    args.iter().position(|argument| argument == needle)
 }
 
 /// ts: Linux authority preserves independent namespaces, stdin-only values and marker transitions
@@ -92,9 +90,7 @@ fn linux_authority_preserves_independent_namespaces_stdin_only_values_and_marker
             Some(&pending),
         )
         .unwrap();
-    create_telegram_bot_binding_secret_service_anchor(&options).store("telegram-one", None).unwrap();
-    create_telegram_bot_binding_secret_service_bootstrap_marker(&options).store("telegram-bootstrap", None).unwrap();
-    assert_eq!(values.lock().unwrap().len(), 4);
+    assert_eq!(values.lock().unwrap().len(), 2);
 }
 
 /// ts: Linux authority rejects locked, duplicate, unavailable and invalid responses without diagnostics
@@ -248,15 +244,22 @@ fn native_authority_helper_inherits_only_validated_desktop_bus_context() {
         ("XDG_RUNTIME_DIR".to_owned(), "/run/user/1000".to_owned()),
     ]);
     assert_eq!(clean, expected);
-    for bus in
-        ["tcp:host=remote", "unix:path=/tmp/bus;tcp:host=remote", "unix:path=/tmp/invalid%xx", "unix:path=/tmp/bus\n"]
-    {
+    for bus in ["tcp:host=remote", "unix:path=/tmp/invalid%xx", "unix:path=/tmp/bus\n"] {
         let environment = secret_service_authority_environment(&BTreeMap::from([(
             "DBUS_SESSION_BUS_ADDRESS".to_owned(),
             bus.to_owned(),
         )]));
         assert_eq!(environment.get("DBUS_SESSION_BUS_ADDRESS"), None);
     }
+    // Semicolon-separated lists preserve valid local Unix transports and strip remote ones (#1080).
+    let mixed = secret_service_authority_environment(&BTreeMap::from([(
+        "DBUS_SESSION_BUS_ADDRESS".to_owned(),
+        "unix:path=/tmp/bus;tcp:host=remote;unix:abstract=/tmp/dbus-abc".to_owned(),
+    )]));
+    assert_eq!(
+        mixed.get("DBUS_SESSION_BUS_ADDRESS").map(String::as_str),
+        Some("unix:path=/tmp/bus;unix:abstract=/tmp/dbus-abc")
+    );
     for dir in ["relative", "/run/../tmp", "/tmp/bad\n"] {
         let environment =
             secret_service_authority_environment(&BTreeMap::from([("XDG_RUNTIME_DIR".to_owned(), dir.to_owned())]));
@@ -281,8 +284,10 @@ fn native_authority_helper_inherits_only_validated_desktop_bus_context() {
 }
 
 /// ts: macOS and Linux Bot authorities keep the Telegram binding namespaces separate from Bot policy
+/// (Renamed in origin/main #1124 to "macOS and Linux Bot authorities keep the rollback and bootstrap
+/// namespaces separate", keeping the two non-Telegram namespaces on both platforms.)
 #[test]
-fn macos_and_linux_bot_authorities_keep_the_telegram_binding_namespaces_separate_from_bot_policy() {
+fn macos_and_linux_bot_authorities_keep_the_rollback_and_bootstrap_namespaces_separate() {
     fn queried(
         platform: &str,
         account: &str,
@@ -315,14 +320,6 @@ fn macos_and_linux_bot_authorities_keep_the_telegram_binding_namespaces_separate
         assert_eq!(authorities.anchor.load().unwrap(), None, "{platform} anchor reads its own item");
         *current.lock().unwrap() = "bootstrapMarker".to_owned();
         assert_eq!(authorities.bootstrap_marker.load().unwrap(), None, "{platform} bootstrapMarker reads its own item");
-        *current.lock().unwrap() = "telegramAnchor".to_owned();
-        assert_eq!(authorities.telegram_anchor.load().unwrap(), None, "{platform} telegramAnchor reads its own item");
-        *current.lock().unwrap() = "telegramBootstrapMarker".to_owned();
-        assert_eq!(
-            authorities.telegram_bootstrap_marker.load().unwrap(),
-            None,
-            "{platform} telegramBootstrapMarker reads its own item"
-        );
         let mut services = services.lock().unwrap().clone();
         services.retain(|_, queried| !queried.is_empty());
         services
@@ -331,11 +328,9 @@ fn macos_and_linux_bot_authorities_keep_the_telegram_binding_namespaces_separate
     let expected = BTreeMap::from([
         ("anchor".to_owned(), vec![ROLLBACK_SERVICE.to_owned()]),
         ("bootstrapMarker".to_owned(), vec![BOOTSTRAP_SERVICE.to_owned()]),
-        ("telegramAnchor".to_owned(), vec![TELEGRAM_BINDING_SERVICE.to_owned()]),
-        ("telegramBootstrapMarker".to_owned(), vec![TELEGRAM_BINDING_BOOTSTRAP_SERVICE.to_owned()]),
     ]);
     let distinct: std::collections::BTreeSet<_> = expected.values().flatten().collect();
-    assert_eq!(distinct.len(), 4);
+    assert_eq!(distinct.len(), 2);
     assert_eq!(
         queried("darwin", &account, |args: &[String]| args.first().map(String::as_str)
             == Some("find-generic-password")),
@@ -345,4 +340,55 @@ fn macos_and_linux_bot_authorities_keep_the_telegram_binding_namespaces_separate
         queried("linux", &account, |args: &[String]| args.first().map(String::as_str) == Some("lookup")),
         expected
     );
+}
+
+#[test]
+fn linux_bus_env_falls_back_to_xdg_runtime_dir_socket_and_classifies_secret_service_exits() {
+    use aiden_bots::capability::secret_service_anchor::secret_service_authority_environment_with_socket_check;
+    use aiden_shared::bots::secret_service_errors::BotSecretServiceFailureReason;
+
+    let runtime_only = BTreeMap::from([("XDG_RUNTIME_DIR".to_owned(), "/run/user/1000".to_owned())]);
+    let derived = secret_service_authority_environment_with_socket_check(&runtime_only, |p| p == "/run/user/1000/bus");
+    assert_eq!(derived.get("DBUS_SESSION_BUS_ADDRESS").map(String::as_str), Some("unix:path=/run/user/1000/bus"));
+
+    let missing_sock = secret_service_authority_environment_with_socket_check(&runtime_only, |_| false);
+    assert_eq!(missing_sock.get("DBUS_SESSION_BUS_ADDRESS"), None);
+
+    // Explicit invalid bus does NOT fall back to XDG_RUNTIME_DIR/bus.
+    let explicit_tcp = BTreeMap::from([
+        ("XDG_RUNTIME_DIR".to_owned(), "/run/user/1000".to_owned()),
+        ("DBUS_SESSION_BUS_ADDRESS".to_owned(), "tcp:host=remote".to_owned()),
+    ]);
+    let no_fallback = secret_service_authority_environment_with_socket_check(&explicit_tcp, |_| true);
+    assert_eq!(no_fallback.get("DBUS_SESSION_BUS_ADDRESS"), None);
+
+    // Exit code classification without leaking stderr.
+    let cases = [
+        (3, "locked /home/u", Some(BotSecretServiceFailureReason::SecretServiceLocked)),
+        (2, "no daemon", Some(BotSecretServiceFailureReason::SecretServiceUnavailable)),
+        (
+            127,
+            "error while loading shared libraries: libsecret-1.so.0: cannot open",
+            Some(BotSecretServiceFailureReason::SecretServiceMissingLibsecret),
+        ),
+        (127, "exec failed /opt/aiden/helper", Some(BotSecretServiceFailureReason::SecretServiceHelperUnavailable)),
+        (6, "unknown failure", None),
+    ];
+    for (code, stderr, expected_reason) in cases {
+        let stderr_owned = stderr.to_owned();
+        let command: SecretServiceAuthorityCommand = Arc::new(move |_: &[String], _: Option<&str>| {
+            Ok(BotCapabilityCommandResult {
+                exit_code: Some(code),
+                stdout: String::new(),
+                stderr: stderr_owned.clone(),
+            })
+        });
+        let anchor = create_bot_capability_secret_service_anchor(
+            &BotCapabilitySecretServiceItemOptions::new(account()).with_command(command),
+        );
+        let err = anchor.load().unwrap_err();
+        assert_eq!(err.reason, expected_reason, "exit code {code}");
+        assert!(!err.message.contains("/home/u"));
+        assert!(!err.message.contains("/opt/aiden/helper"));
+    }
 }

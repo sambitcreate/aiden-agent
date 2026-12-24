@@ -12,7 +12,7 @@ use aiden_agent_core::{
 use aiden_agent_runtime::codemode::{
     CodemodeExecuteFuture, CodemodeToolOutcome, PiCodemodeHost, create_pi_codemode_tool,
 };
-use aiden_agent_runtime::effects::{EffectDatabase, EffectState, EffectStore, effect_data_store};
+use aiden_agent_runtime::effects::{CommitHook, EffectError, EffectState, EffectStore, EffectStoreOptions};
 use aiden_agent_runtime::harness::{HarnessExtras, nested_calls_from_result};
 use aiden_agent_runtime::harness_context::{GenerationContextOptions, estimate_context_breakdown};
 use aiden_agent_runtime::tool_discovery::DiscoverySettledFuture;
@@ -21,8 +21,6 @@ use aiden_agent_runtime::{
 };
 use aiden_agent_testkit::{FauxModel, FauxStep, clock, text_reply, tool_reply};
 use aiden_browser::discovery::create_browser_discovery;
-use aiden_fs::StoreError;
-use aiden_fs::store::CacheFence;
 use aiden_json::{Object, Value, json};
 use aiden_pi_ai::transcript::current_tools;
 use aiden_pi_ai::{Content, Message, MessageContent, SystemMessage};
@@ -90,9 +88,7 @@ impl PiCodemodeHost for LateHarnessCodemodeHost {
 
 fn new_effect_store() -> (Arc<EffectStore>, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    let clk = clock();
-    let data = effect_data_store(dir.path(), clk.clone(), None, None);
-    let store = Arc::new(EffectStore::from_data_store(data, clk));
+    let store = Arc::new(EffectStore::new(dir.path(), clock()));
     store.initialize().unwrap();
     (store, dir)
 }
@@ -299,24 +295,17 @@ async fn codemode_nested_calls_retain_approval_schema_validation_sequential_exec
 #[tokio::test]
 async fn codemode_cannot_recover_from_a_nested_effect_whose_terminal_persistence_failed() {
     let dir = tempfile::tempdir().unwrap();
-    let clk = clock();
-    let failed_once = Arc::new(AtomicBool::new(false));
-    let failed_for_hook = Arc::clone(&failed_once);
-    let hook: CacheFence<EffectDatabase> = Arc::new(move |prev, next| {
-        let completing = next.effects.iter().any(|e| {
-            e.state == EffectState::Completed
-                && prev.is_none_or(|p| {
-                    p.effects.iter().find(|o| o.effect_id == e.effect_id).map(|o| o.state)
-                        != Some(EffectState::Completed)
-                })
-        });
-        if completing && !failed_for_hook.swap(true, Ordering::SeqCst) {
-            return Err(StoreError::other("Storage unavailable"));
+    let failed_once = AtomicBool::new(false);
+    let hook: CommitHook = Arc::new(move |rows| {
+        let completed: i64 =
+            rows.query_row("SELECT COUNT(*) FROM effects WHERE state = 'completed'", [], |row| row.get(0))?;
+        if completed > 0 && !failed_once.swap(true, Ordering::SeqCst) {
+            return Err(EffectError::Store("Storage unavailable".to_owned()));
         }
         Ok(())
     });
-    let data = effect_data_store(dir.path(), clk.clone(), None, Some(hook));
-    let store = Arc::new(EffectStore::from_data_store(data, clk));
+    let options = EffectStoreOptions { before_commit: Some(hook), ..EffectStoreOptions::default() };
+    let store = Arc::new(EffectStore::with_options(dir.path(), clock(), options));
     store.initialize().unwrap();
     let harness_slot: Arc<Mutex<Option<RuntimeHarness>>> = Arc::new(Mutex::new(None));
     let mutations = Arc::new(AtomicUsize::new(0));

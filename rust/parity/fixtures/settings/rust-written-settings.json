@@ -5,7 +5,6 @@
   },
   "document": {
     "settings": {
-      "telegramEnabled": true,
       "futureRustKey": {
         "nested": [
           1,

@@ -1108,21 +1108,9 @@ fn probe_aiden_health_blocking(agent: &ureq::Agent, url: &str) -> bool {
     if response.status().as_u16() != 200 {
         return false;
     }
-    let mut reader = response.body_mut().as_reader();
-    let mut body = Vec::new();
-    let mut chunk = [0_u8; 1024];
-    loop {
-        let Ok(read) = std::io::Read::read(&mut reader, &mut chunk) else {
-            return false;
-        };
-        if read == 0 {
-            break;
-        }
-        body.extend_from_slice(&chunk[..read]);
-        if body.len() > 4096 {
-            return false;
-        }
-    }
+    let Ok(body) = aiden_net_trust::read_bounded_body(response.body_mut(), 4096) else {
+        return false;
+    };
     let Ok(text) = std::str::from_utf8(&body) else {
         return false;
     };

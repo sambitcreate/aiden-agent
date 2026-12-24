@@ -774,6 +774,7 @@ impl AcpInstallerDependencies for AntigravityInstallerDeps {
         let worker_cancel = cancel.clone();
         tokio::task::spawn_blocking(move || {
             use std::io::Read;
+            #[allow(clippy::disallowed_methods, reason = "streams a download to disk")]
             let mut reader = resp.into_body().into_reader();
             let mut buf = vec![0u8; 256 * 1024];
             loop {
@@ -840,7 +841,7 @@ impl AcpInstallerDependencies for AntigravityInstallerDeps {
             );
         }
         #[cfg(not(target_os = "macos"))]
-        drop(runtime_dir);
+        let _: &Path = runtime_dir;
         Ok(())
     }
 }
@@ -1047,7 +1048,7 @@ impl AntigravityService {
         sign_in_with_google(
             interaction,
             &cwd,
-            Arc::new(move |on_stderr_line| {
+            Arc::new(move |on_raw_stderr_line| {
                 let launcher = Arc::clone(&launcher);
                 let cwd = cwd_for_launch.clone();
                 Box::pin(async move {
@@ -1055,7 +1056,10 @@ impl AntigravityService {
                         .launch_with(
                             AcpLaunchPurpose::Auth,
                             &cwd,
-                            AcpLaunchObservers { on_stderr_line: Some(on_stderr_line) },
+                            AcpLaunchObservers {
+                                on_raw_stderr_line: Some(on_raw_stderr_line),
+                                ..AcpLaunchObservers::default()
+                            },
                             None,
                         )
                         .await

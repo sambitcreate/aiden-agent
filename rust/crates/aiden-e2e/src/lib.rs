@@ -619,8 +619,9 @@ impl AppHarness {
         });
         // A killed process writes nothing more. Here the old app winds down in this process and can
         // still record a cut-off reply as ended, so the run journal goes back to what it was.
-        let journal = self.profile.paths.user_data.join("rust-runs").join("pi-runtime-effects.json");
-        let at_crash = std::fs::read(&journal).ok();
+        let journal = ["pi-runtime-effects-v1.sqlite", "pi-runtime-effects-v1.sqlite-wal"]
+            .map(|name| self.profile.paths.user_data.join(name));
+        let at_crash = journal.each_ref().map(|path| std::fs::read(path).ok());
         let Self { closer, h, quick_chat, provider, open_router, clock, profile, options, lease, .. } = self;
         // A relaunch quits with its replies still open (a reply cut short by the quit is the
         // point of many relaunch tests), so the old app goes first and only then are the
@@ -631,9 +632,14 @@ impl AppHarness {
         if let Some(l) = lease {
             drop(l.release());
         }
-        if let Some(at_crash) = at_crash {
-            std::fs::write(&journal, at_crash)
-                .unwrap_or_else(|e| panic!("could not keep the run journal the crash left: {e}"));
+        // New files, so nothing the old app still holds open can reach them.
+        drop(std::fs::remove_file(profile.paths.user_data.join("pi-runtime-effects-v1.sqlite-shm")));
+        for (path, bytes) in journal.iter().zip(at_crash) {
+            drop(std::fs::remove_file(path));
+            if let Some(bytes) = bytes {
+                std::fs::write(path, bytes)
+                    .unwrap_or_else(|e| panic!("could not keep the run journal the crash left: {e}"));
+            }
         }
         between(&profile);
         Self::start(provider, open_router, profile, options, clock)
@@ -989,21 +995,21 @@ impl AppHarness {
     /// `connectOnboardingLmStudio`.
     #[track_caller]
     pub fn connect_onboarding_lm_studio(&mut self) {
-        self.click_starting("button", "I run a local model");
-        self.click_button("LM Studio");
-        self.wait_until("dialog \"Connect LM Studio\"", |a| a.role("dialog", "Connect LM Studio").is_some());
-        self.click_button("Check for models");
-        self.click_button("Continue setup");
-        self.wait_until("heading \"Finish setup\"", |a| a.role("heading", "Finish setup").is_some());
+        self.click_key("onboarding-choice-lmstudio");
+        self.wait_until("inline LM Studio server URL", |a| a.h.by_key("onboarding-server-url").is_some());
+        self.click_starting("button", "Continue");
+        self.wait_until("heading \"Project folder & safety\"", |a| {
+            a.role("heading", "Project folder & safety").is_some()
+        });
     }
 
     /// `finishLmStudioOnboarding`.
     #[track_caller]
     pub fn finish_lm_studio_onboarding(&mut self) {
         self.wait_until("the setup dialog", |a| a.role("dialog", "Set up Aiden").is_some());
-        assert!(self.is_disabled("button", "Next"), "Next starts disabled");
+        assert!(self.is_disabled("button", "Continue"), "Continue starts disabled");
         self.fill("onboarding-name", E2E_PROFILE_NAME);
-        self.click_starting("button", "Next");
+        self.click_starting("button", "Continue");
         self.wait_until("heading \"Connect your AI\"", |a| a.role("heading", "Connect your AI").is_some());
         self.connect_onboarding_lm_studio();
         self.click_button("Start using Aiden");
@@ -1013,6 +1019,16 @@ impl AppHarness {
                 b.name().is_some_and(|n| n.starts_with("Selected model: ") && n.ends_with(". Choose a model."))
             })
         });
+    }
+
+    /// Finish onboarding and open the post-onboarding Capability Studio dialog from Get started
+    /// (`openCapabilityStudio` in `#1047` `tests/e2e/fixtures.ts`).
+    #[track_caller]
+    pub fn open_capability_studio(&mut self) {
+        self.finish_lm_studio_onboarding();
+        self.wait_until("Get started strip", |a| a.role("region", "Get started").is_some());
+        self.click_button("Explore capabilities");
+        self.wait_until("Capabilities dialog", |a| a.role("dialog", "Capabilities").is_some());
     }
 
     /// `chooseFolderlessWorkspace`.

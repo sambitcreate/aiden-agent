@@ -9,16 +9,33 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use tokio::sync::Mutex;
 
+use crate::codemode::{ScheduledCodemodeEventInput, create_scheduled_codemode_binding};
+use crate::mcp_push::McpPushEventDescriptor;
 use crate::remote_schedules::{
     PreparedScriptSelection, RemoteMcpServerItem, RevisionedSettings, scheduled_settings_revision,
     scheduled_task_revision,
 };
 use crate::script::{ScriptLookupInput, assert_scheduled_script_binding, bind_scheduled_script};
 use crate::settings::ScheduledSettingsPatch;
-use crate::trigger::{ScheduledTaskTrigger, ScheduledTaskWatchSource};
+use crate::store_validation::trigger_codemode_code;
+use crate::trigger::{ScheduledTaskCodemodeTestResult, ScheduledTaskTrigger, ScheduledTaskWatchSource};
 use crate::types::{
-    ScheduledRun, ScheduledScriptBinding, ScheduledTask, ScheduledTaskInput, ScheduledTaskMode, ScheduledTaskSettings,
+    ScheduledMcpServerBinding, ScheduledRun, ScheduledScriptBinding, ScheduledTask, ScheduledTaskInput,
+    ScheduledTaskMode, ScheduledTaskPermission, ScheduledTaskSettings,
 };
+
+/// Input for [`ScheduledTaskApplicationService::test_codemode`].
+#[derive(Debug, Clone)]
+pub struct AppTestCodemodeInput {
+    pub code: String,
+    pub args: Option<serde_json::Value>,
+    pub state: Option<serde_json::Value>,
+    pub event: Option<ScheduledCodemodeEventInput>,
+    pub workspace_id: Option<String>,
+    pub mcp_server_ids: Option<Vec<String>>,
+    pub mcp_server_bindings: Option<Vec<ScheduledMcpServerBinding>>,
+    pub permission: ScheduledTaskPermission,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppWorkspaceInfo {
@@ -36,12 +53,39 @@ impl AppWorkspaceInfo {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AppMcpServer {
     pub id: String,
     pub name: String,
     pub enabled: bool,
     pub hidden: bool,
+    /// The only workspaces that may use it; empty for any.
+    pub allowed_workspace_ids: Vec<String>,
+}
+
+/// `validateMcpSelection` (`selectedMcpServers`) as a schedule uses it. A task has either a project or
+/// servers, so a server kept for some workspaces never fits one.
+fn validate_mcp_selection(configured: &[AppMcpServer], server_ids: &[String]) -> Result<(), String> {
+    for id in server_ids {
+        let Some(server) = configured.iter().find(|server| &server.id == id) else {
+            return Err(format!("The approved MCP server \"{id}\" no longer exists."));
+        };
+        let name = &server.name;
+        if !server.enabled {
+            return Err(format!("MCP server \"{name}\" is disabled."));
+        }
+        if server.hidden {
+            return Err(format!(
+                "MCP server \"{name}\" is off for the model. Turn it on in Settings → Connectors or edit this task."
+            ));
+        }
+        if !server.allowed_workspace_ids.is_empty() {
+            return Err(format!(
+                "MCP server \"{name}\" is restricted to a specific workspace and cannot be used here."
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Default)]
@@ -82,6 +126,12 @@ pub trait ScheduledTaskAppDeps: Send + Sync {
     }
     fn notify_changed(&self) {}
     fn chat_check_backs_changed(&self, _enabled: bool) {}
+    async fn test_codemode(&self, _input: AppTestCodemodeInput) -> Result<ScheduledTaskCodemodeTestResult, String> {
+        Err("Codemode check testing is not available here.".to_owned())
+    }
+    async fn list_mcp_events(&self, _server_id: &str) -> Result<Vec<McpPushEventDescriptor>, String> {
+        Ok(Vec::new())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -248,12 +298,34 @@ impl ScheduledTaskApplicationService {
             None
         };
 
-        // TS `validateInput`: a task's workspace must exist and allow local access.
+        // TS `validateInput`: a project or MCP servers, a workspace that exists and allows local
+        // access, and only servers a schedule may use.
+        let server_ids = input.mcp_server_ids.as_deref().unwrap_or_default();
+        if input.workspace_id.as_deref().is_some_and(|id| !id.is_empty()) && !server_ids.is_empty() {
+            return Err("Scheduled tasks must choose either one project or MCP servers, not both.".to_owned());
+        }
         if let Some(id) = input.workspace_id.as_deref() {
             let workspace = self.deps.get_workspace(id).await.ok_or_else(|| format!("Workspace {id} not found."))?;
             if !workspace.has_local_access() {
                 return Err("Scheduled tasks require a workspace with local access.".to_owned());
             }
+        }
+        if !server_ids.is_empty() {
+            validate_mcp_selection(&self.deps.list_mcp_servers().await, server_ids)?;
+        }
+        // Preserve B-18 M1 workspace-only MCP isolation for `mcp_event` triggers too.
+        if let Some(Some(ScheduledTaskTrigger::McpEvent { server_id, .. })) = &input.trigger {
+            validate_mcp_selection(&self.deps.list_mcp_servers().await, std::slice::from_ref(server_id))?;
+        }
+        if let Some(Some(trigger)) = &input.trigger
+            && let Some(code) = trigger_codemode_code(Some(trigger))
+        {
+            let now = aiden_core::Clock::now_ms(&aiden_core::SystemClock::new());
+            input.codemode_binding = Some(create_scheduled_codemode_binding(code, now)?);
+        }
+        if let Some(Some(precheck)) = &input.precheck {
+            let now = aiden_core::Clock::now_ms(&aiden_core::SystemClock::new());
+            input.precheck_binding = Some(create_scheduled_codemode_binding(&precheck.code, now)?);
         }
         if let Some(script_name) = task_script_name(&input).map(str::to_string) {
             let available = self.deps.list_scripts(input.workspace_id.as_deref()).await?;
@@ -342,9 +414,36 @@ impl ScheduledTaskApplicationService {
             .list_mcp_servers()
             .await
             .into_iter()
-            .filter(|s| s.enabled && !s.hidden)
+            .filter(|s| s.enabled && !s.hidden && s.allowed_workspace_ids.is_empty())
             .map(|s| RemoteMcpServerItem { id: s.id, name: s.name })
             .collect()
+    }
+
+    pub async fn test_codemode(&self, input: AppTestCodemodeInput) -> Result<ScheduledTaskCodemodeTestResult, String> {
+        if let Some(ids) = input.mcp_server_ids.as_deref()
+            && !ids.is_empty()
+        {
+            if input.permission == ScheduledTaskPermission::ReadOnly {
+                return Err("MCP-enabled scheduled tasks require Full permission.".to_owned());
+            }
+            validate_mcp_selection(&self.deps.list_mcp_servers().await, ids)?;
+        }
+        self.deps.test_codemode(input).await
+    }
+
+    pub async fn list_mcp_events(&self, server_id: &str) -> Result<Vec<McpPushEventDescriptor>, String> {
+        let id = server_id.trim();
+        if id.is_empty() {
+            return Err("Expected a non-empty string for \"serverId\".".to_owned());
+        }
+        let configured = self.deps.list_mcp_servers().await;
+        let Some(server) = configured.iter().find(|s| s.id == id) else {
+            return Ok(Vec::new());
+        };
+        if !server.enabled || server.hidden || !server.allowed_workspace_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.deps.list_mcp_events(id).await
     }
 
     pub async fn settings(&self) -> Result<RevisionedSettings, String> {

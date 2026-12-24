@@ -23,6 +23,11 @@ pub struct FakeProviderMcpServer {
     /// `<base>/mcp`.
     pub service_url: String,
     seen: Arc<Mutex<Vec<Option<String>>>>,
+    /// The tools `tools/list` answers with.
+    tools: Value,
+    /// Answers without a bearer token too.
+    open: bool,
+    calls: Arc<Mutex<Vec<String>>>,
     stop: Arc<AtomicBool>,
 }
 
@@ -41,6 +46,14 @@ impl FakeProviderMcpServer {
 
     /// Start on a free loopback port.
     pub fn start() -> Arc<Self> {
+        Self::start_serving(
+            aiden_json::json!([{"name": "echo", "inputSchema": {"type": "object", "properties": {}}}]),
+            false,
+        )
+    }
+
+    /// Start with `tools`; when `open`, no sign-in is needed.
+    pub fn start_serving(tools: Value, open: bool) -> Arc<Self> {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind the fake MCP service");
         let port = listener.local_addr().expect("addr").port();
         let base = format!("http://127.0.0.1:{port}");
@@ -48,6 +61,9 @@ impl FakeProviderMcpServer {
             service_url: format!("{base}/mcp"),
             base,
             seen: Arc::new(Mutex::new(Vec::new())),
+            tools,
+            open,
+            calls: Arc::new(Mutex::new(Vec::new())),
             stop: Arc::new(AtomicBool::new(false)),
         });
         {
@@ -71,6 +87,11 @@ impl FakeProviderMcpServer {
         self.seen.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
+    /// The name of every tool called, in order.
+    pub fn called_tools(&self) -> Vec<String> {
+        self.calls.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
     fn serve(&self, mut stream: TcpStream) {
         let Some((method, target, headers, body)) = read_request(&mut stream) else { return };
         let path = target.split('?').next().unwrap_or_default().to_owned();
@@ -84,7 +105,7 @@ impl FakeProviderMcpServer {
             Reply::empty(405)
         } else if method == "DELETE" {
             Reply::empty(200)
-        } else if authorization.as_deref().is_none_or(str::is_empty) {
+        } else if !self.open && authorization.as_deref().is_none_or(str::is_empty) {
             Reply {
                 status: 401,
                 headers: vec![(
@@ -103,9 +124,18 @@ impl FakeProviderMcpServer {
                     "capabilities": {"tools": {}},
                     "serverInfo": {"name": "provider-fake", "version": "1"},
                 }),
-                "tools/list" => aiden_json::json!({
-                    "tools": [{"name": "echo", "inputSchema": {"type": "object", "properties": {}}}],
-                }),
+                "tools/list" => aiden_json::json!({ "tools": self.tools }),
+                "tools/call" => {
+                    let name = message
+                        .get("params")
+                        .and_then(|params| params.get("name"))
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    let text = format!("{name} answered");
+                    self.calls.lock().unwrap_or_else(PoisonError::into_inner).push(name);
+                    aiden_json::json!({ "content": [{"type": "text", "text": text}] })
+                }
                 _ => aiden_json::json!({}),
             };
             Reply::json(200, &aiden_json::json!({"jsonrpc": "2.0", "id": id, "result": result}))

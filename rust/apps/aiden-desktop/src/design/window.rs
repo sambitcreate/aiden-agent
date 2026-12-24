@@ -431,13 +431,23 @@ impl DesktopDesignPane {
                 folder_path: Some(folder.to_string_lossy().into_owned()),
                 no_workspace: false,
             };
-            let mut list = self.mode_store.workspaces.clone().unwrap_or_default();
-            if let Some(slot) = list.iter_mut().find(|w| w.id == ws_id) {
-                *slot = ws_meta;
-            } else {
-                list.push(ws_meta);
+            let unchanged =
+                self.mode_store.workspaces.as_ref().and_then(|list| list.iter().find(|w| w.id == ws_id)).is_some_and(
+                    |w| {
+                        w.name == ws_meta.name
+                            && w.folder_path == ws_meta.folder_path
+                            && w.no_workspace == ws_meta.no_workspace
+                    },
+                );
+            if !unchanged {
+                let mut list = self.mode_store.workspaces.clone().unwrap_or_default();
+                if let Some(slot) = list.iter_mut().find(|w| w.id == ws_id) {
+                    *slot = ws_meta;
+                } else {
+                    list.push(ws_meta);
+                }
+                self.mode_store.set_workspaces(Some(list));
             }
-            self.mode_store.set_workspaces(Some(list));
         }
 
         if std::mem::take(&mut self.canvas_active) {

@@ -55,16 +55,11 @@ const SETTINGS_STRINGS: &[&str] = &[
     "dictationAccelerator",
     "scheduledDefaultTimezone",
     "profileName",
-    "telegramProviderId",
-    "telegramModel",
     "compactionEngine",
-    "telegramWorkspaceId",
-    "telegramActiveProfile",
 ];
 
 const SETTINGS_BOOLEANS: &[&str] = &[
     "exaEnabled",
-    "telegramEnabled",
     "shortcutEnabled",
     "dictationEnabled",
     "dictationHoldToTalk",
@@ -94,12 +89,26 @@ const SETTINGS_BOOLEANS: &[&str] = &[
     "scheduledDefaultNotify",
     "chatCheckBacks",
     "keepAwakeWhileWorking",
-    "telegramDraftPreviews",
-    "telegramThreadedMode",
 ];
 
 /// Settings keys of retired features, dropped on every read (`RETIRED_SETTINGS_KEYS`).
-pub const RETIRED_SETTINGS_KEYS: [&str; 2] = ["modelPadPlacements", "modelPadMetric"];
+pub const RETIRED_SETTINGS_KEYS: [&str; 15] = [
+    "modelPadPlacements",
+    "modelPadMetric",
+    "telegramEnabled",
+    "telegramAllowedUserId",
+    "telegramProviderId",
+    "telegramModel",
+    "telegramThinkingLevel",
+    "telegramDraftPreviews",
+    "telegramActivity",
+    "telegramRendering",
+    "telegramVoiceMode",
+    "telegramWorkspaceId",
+    "telegramProfiles",
+    "telegramActiveProfile",
+    "telegramThreadedMode",
+];
 
 /// `QUICK_CHAT_DEFAULT_PERSISTENCE_VALUES`.
 pub const QUICK_CHAT_DEFAULT_PERSISTENCE_VALUES: [&str; 3] = ["ephemeral", "noWorkspace", "lastWorkspace"];
@@ -108,83 +117,8 @@ fn is_thinking_level(value: Option<&Value>) -> bool {
     value.and_then(Value::as_str).is_some_and(is_generation_thinking_level)
 }
 
-fn is_safe_integer(value: Option<&Value>) -> bool {
-    value.and_then(Value::as_f64).is_some_and(js::is_safe_integer)
-}
-
 fn one_of(value: Option<&Value>, allowed: &[&str]) -> bool {
     value.and_then(Value::as_str).is_some_and(|s| allowed.contains(&s))
-}
-
-/// `String(value)` membership, as `[...].includes(String(x))` does.
-fn string_of_one_of(value: Option<&Value>, allowed: &[&str]) -> bool {
-    match value {
-        Some(Value::String(s)) => allowed.contains(&s.as_str()),
-        _ => false,
-    }
-}
-
-fn is_lower_alnum_name(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 32 && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-}
-
-/// `normalizeTelegramProfiles`.
-pub fn normalize_telegram_profiles(value: Option<&Value>) -> Option<Value> {
-    let source = value?.as_object()?;
-    let mut result = Object::new();
-    for (name, raw) in source.iter().take(16) {
-        if !is_lower_alnum_name(name) || ["default", "main", "active"].contains(&name.as_str()) {
-            continue;
-        }
-        let Some(raw) = raw.as_object() else { continue };
-        let mut profile = Object::new();
-        let short_string = |key: &str| raw.get(key).and_then(Value::as_str).filter(|s| crate::guards::js_len(s) <= 256);
-        if let Some(b) = raw.get("enabled").and_then(Value::as_bool) {
-            profile.insert("enabled", b.into());
-        }
-        if is_safe_integer(raw.get("allowedUserId"))
-            && let Some(v) = raw.get("allowedUserId")
-        {
-            profile.insert("allowedUserId", v.clone());
-        }
-        if let Some(s) = short_string("providerId") {
-            profile.insert("providerId", s.into());
-        }
-        if let Some(s) = short_string("model") {
-            profile.insert("model", s.into());
-        }
-        if is_thinking_level(raw.get("thinkingLevel"))
-            && let Some(v) = raw.get("thinkingLevel")
-        {
-            profile.insert("thinkingLevel", v.clone());
-        }
-        if let Some(b) = raw.get("draftPreviews").and_then(Value::as_bool) {
-            profile.insert("draftPreviews", b.into());
-        }
-        if string_of_one_of(raw.get("activity"), &["quiet", "thinking", "tools", "verbose"])
-            && let Some(v) = raw.get("activity")
-        {
-            profile.insert("activity", v.clone());
-        }
-        if one_of(raw.get("rendering"), &["rich", "html"])
-            && let Some(v) = raw.get("rendering")
-        {
-            profile.insert("rendering", v.clone());
-        }
-        if string_of_one_of(raw.get("voiceMode"), &["hidden", "mirror", "always"])
-            && let Some(v) = raw.get("voiceMode")
-        {
-            profile.insert("voiceMode", v.clone());
-        }
-        if let Some(s) = short_string("workspaceId") {
-            profile.insert("workspaceId", s.into());
-        }
-        if let Some(b) = raw.get("threadedMode").and_then(Value::as_bool) {
-            profile.insert("threadedMode", b.into());
-        }
-        result.insert(name.clone(), Value::Object(profile));
-    }
-    Some(Value::Object(result))
 }
 
 /// `normalizeSettingsShape`: the persistence normalizer for `settings.json`.
@@ -207,35 +141,12 @@ pub fn normalize_settings_shape(value: &Value) -> Value {
             n.remove(key);
         }
     }
-    if !is_safe_integer(settings.get("telegramAllowedUserId")) {
-        n.remove("telegramAllowedUserId");
-    }
     match settings.get("quickChatDefaultPersistence") {
         Some(v) if one_of(Some(v), &QUICK_CHAT_DEFAULT_PERSISTENCE_VALUES) => {
             n.insert("quickChatDefaultPersistence", v.clone());
         }
         _ => {
             n.remove("quickChatDefaultPersistence");
-        }
-    }
-    if !is_thinking_level(settings.get("telegramThinkingLevel")) {
-        n.remove("telegramThinkingLevel");
-    }
-    if !string_of_one_of(settings.get("telegramActivity"), &["quiet", "thinking", "tools", "verbose"]) {
-        n.remove("telegramActivity");
-    }
-    if !one_of(settings.get("telegramRendering"), &["rich", "html"]) {
-        n.remove("telegramRendering");
-    }
-    if !string_of_one_of(settings.get("telegramVoiceMode"), &["hidden", "mirror", "always"]) {
-        n.remove("telegramVoiceMode");
-    }
-    match normalize_telegram_profiles(settings.get("telegramProfiles")) {
-        Some(profiles) => {
-            n.insert("telegramProfiles", profiles);
-        }
-        None => {
-            n.remove("telegramProfiles");
         }
     }
     for key in [
@@ -504,6 +415,29 @@ mod tests {
             })
         );
         assert_eq!(normalize_settings_shape(&json!([])), json!({ "settings": {} }));
+    }
+
+    #[test]
+    fn leftover_telegram_settings_are_dropped_on_read() {
+        let raw = json!({
+            "settings": {
+                "profileName": "Before",
+                "telegramEnabled": true,
+                "telegramAllowedUserId": 42,
+                "telegramProviderId": "openai",
+                "telegramModel": "gpt",
+                "telegramThinkingLevel": "high",
+                "telegramDraftPreviews": true,
+                "telegramActivity": "tools",
+                "telegramRendering": "rich",
+                "telegramVoiceMode": "mirror",
+                "telegramWorkspaceId": "workspace",
+                "telegramProfiles": { "work": { "enabled": true, "allowedUserId": 7 } },
+                "telegramActiveProfile": "work",
+                "telegramThreadedMode": true
+            }
+        });
+        assert_eq!(normalize_settings_shape(&raw), json!({ "settings": { "profileName": "Before" } }));
     }
 
     #[test]

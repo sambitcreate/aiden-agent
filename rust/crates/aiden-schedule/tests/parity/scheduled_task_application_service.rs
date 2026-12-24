@@ -342,6 +342,7 @@ async fn foreground_script_consent_rejects_forged_receipts_and_file_replacement(
         trigger: Some(Some(ScheduledTaskTrigger::Watch {
             source: ScheduledTaskWatchSource::Script { script: "safe.sh".into() },
             every_minutes: 15,
+            every_seconds: None,
             agent_proposed: None,
         })),
         ..ScheduledTaskInput::default()
@@ -449,10 +450,16 @@ async fn bot_routines_stay_out_of_generic_automation_surfaces() {
 async fn schedule_server_picker_lists_only_usable_servers() {
     let tmp = TempDir::new().unwrap();
     let servers = vec![
-        AppMcpServer { id: "gmail".into(), name: "gmail".into(), enabled: true, hidden: false },
-        AppMcpServer { id: "off".into(), name: "off".into(), enabled: false, hidden: false },
-        AppMcpServer { id: "hidden".into(), name: "hidden".into(), enabled: true, hidden: true },
-        AppMcpServer { id: "partial".into(), name: "partial".into(), enabled: true, hidden: false },
+        AppMcpServer { id: "gmail".into(), name: "gmail".into(), enabled: true, hidden: false, ..Default::default() },
+        AppMcpServer { id: "off".into(), name: "off".into(), enabled: false, hidden: false, ..Default::default() },
+        AppMcpServer { id: "hidden".into(), name: "hidden".into(), enabled: true, hidden: true, ..Default::default() },
+        AppMcpServer {
+            id: "partial".into(),
+            name: "partial".into(),
+            enabled: true,
+            hidden: false,
+            ..Default::default()
+        },
     ];
     let deps = Arc::new(MockAppDeps::new(servers, tmp.path().to_path_buf(), tmp.path().join("home")));
     let svc = ScheduledTaskApplicationService::new(deps);
@@ -463,6 +470,50 @@ async fn schedule_server_picker_lists_only_usable_servers() {
             RemoteMcpServerItem { id: "partial".into(), name: "partial".into() },
         ]
     );
+}
+
+/// rust-only (TS `validateInput` has no test of its own): a schedule is never offered a server kept
+/// for some workspaces, and saving a task keeps only servers a schedule may use.
+#[tokio::test]
+async fn a_schedule_neither_lists_nor_saves_a_server_it_may_not_use() {
+    let tmp = TempDir::new().unwrap();
+    let server =
+        |id: &str| AppMcpServer { id: id.into(), name: format!("{id} app"), enabled: true, ..Default::default() };
+    let servers = vec![
+        server("gmail"),
+        AppMcpServer { enabled: false, ..server("off") },
+        AppMcpServer { hidden: true, ..server("hidden") },
+        AppMcpServer { allowed_workspace_ids: vec!["workspace-1".into()], ..server("client") },
+    ];
+    let deps = Arc::new(MockAppDeps::new(servers, tmp.path().to_path_buf(), tmp.path().join("home")));
+    let svc = ScheduledTaskApplicationService::new(deps.clone());
+    let listed: Vec<String> = svc.mcp_servers().await.into_iter().map(|server| server.id).collect();
+    assert_eq!(listed, ["gmail"]);
+
+    let with = |ids: &[&str]| ScheduledTaskInput {
+        permission: Some(ScheduledTaskPermission::Full),
+        mcp_server_ids: Some(ids.iter().map(|id| (*id).to_owned()).collect()),
+        ..llm_input("Daily")
+    };
+    for (id, expected) in [
+        ("client", "MCP server \"client app\" is restricted to a specific workspace and cannot be used here."),
+        ("off", "MCP server \"off app\" is disabled."),
+        (
+            "hidden",
+            "MCP server \"hidden app\" is off for the model. Turn it on in Settings → Connectors or edit this task.",
+        ),
+        ("gone", "The approved MCP server \"gone\" no longer exists."),
+    ] {
+        assert_eq!(svc.save(with(&["gmail", id]), None, None).await.unwrap_err(), expected);
+    }
+    // Naming the server's own workspace does not lend it to the task either.
+    let in_workspace = ScheduledTaskInput { workspace_id: Some("workspace-1".into()), ..with(&["client"]) };
+    assert_eq!(
+        svc.save(in_workspace, None, None).await.unwrap_err(),
+        "Scheduled tasks must choose either one project or MCP servers, not both."
+    );
+    assert!(deps.saved_options.lock().unwrap().is_empty(), "nothing was saved");
+    svc.save(with(&["gmail"]), None, None).await.expect("a server any chat may use saves");
 }
 
 /// ts: check-backs are on by default, and only a change of the switch reaches follow-through

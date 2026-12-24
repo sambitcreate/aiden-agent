@@ -314,15 +314,38 @@ fn generation_provenance_requires_an_attended_durable_turn_and_names_the_model_p
         }],
     };
     assert_eq!(
-        memory_provenance_for_generation("chat-a", &source_chat.messages, Some("turn-a"), true),
+        memory_provenance_for_generation("chat-a", &source_chat.messages, Some("turn-a"), true, None),
         Some(MemoryProvenance::ModelProposal {
             chat_id: "chat-a".to_owned(),
             turn_id: "turn-a".to_owned(),
             anchor_message_id: "message-a".to_owned(),
         })
     );
-    assert_eq!(memory_provenance_for_generation("chat-a", &source_chat.messages, None, true), None);
-    assert_eq!(memory_provenance_for_generation("chat-a", &source_chat.messages, Some("turn-a"), false), None);
+    assert_eq!(memory_provenance_for_generation("chat-a", &source_chat.messages, None, true, None), None);
+    assert_eq!(memory_provenance_for_generation("chat-a", &source_chat.messages, Some("turn-a"), false, None), None);
+
+    let message = |id: &str, role: &str| MemoryChatMessage {
+        id: id.to_owned(),
+        role: role.to_owned(),
+        ..MemoryChatMessage::default()
+    };
+    let later_turn = [
+        message("message-old", "user"),
+        message("message-old-reply", "assistant"),
+        message("message-current", "user"),
+        message("message-later", "user"),
+    ];
+    let anchored = |anchor| memory_provenance_for_generation("chat-a", &later_turn, Some("turn-b"), true, Some(anchor));
+    assert_eq!(
+        anchored("message-current"),
+        Some(MemoryProvenance::ModelProposal {
+            chat_id: "chat-a".to_owned(),
+            turn_id: "turn-b".to_owned(),
+            anchor_message_id: "message-current".to_owned(),
+        })
+    );
+    assert_eq!(anchored("message-missing"), None);
+    assert_eq!(anchored("message-old-reply"), None, "only a user message anchors a proposal");
 }
 
 /// ts: chat metadata projection includes visible transcript and artifact labels, never attachment bytes

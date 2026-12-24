@@ -2,7 +2,8 @@
 //!
 //! Deliberately absent from model tools and Remote messages. Stored in
 //! `<root>/pi-verification-receipts.json` (mode 0600, bounded to 512 entries, 7-day retention) with
-//! raw evidence in `<root>/pi-verification-evidence.json`. Corrupt or unreadable files fail closed
+//! raw evidence in `<root>/pi-verification-evidence-v2.json`, its `-blobs` folder and the older
+//! `<root>/pi-verification-evidence.json`. Corrupt or unreadable files fail closed
 //! and are preserved untouched without blocking startup or failing a finished run.
 
 use std::collections::{HashMap, HashSet};
@@ -22,8 +23,11 @@ use sha2::{Digest, Sha256};
 /// Receipt retention window (7 days in ms, `VERIFICATION_RETENTION_MS`).
 pub const VERIFICATION_RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 const MAX_RECEIPTS: usize = 512;
-const RECEIPTS_FILE: &str = "pi-verification-receipts.json";
-const EVIDENCE_FILE: &str = "pi-verification-evidence.json";
+pub(crate) const RECEIPTS_FILE: &str = "pi-verification-receipts.json";
+/// The older evidence list; [`ToolOutputStore`] names the current index and payloads after it.
+pub(crate) const EVIDENCE_FILE: &str = "pi-verification-evidence.json";
+pub(crate) const EVIDENCE_INDEX_FILE: &str = "pi-verification-evidence-v2.json";
+pub(crate) const EVIDENCE_BLOBS_FOLDER: &str = "pi-verification-evidence-blobs";
 /// The tool name raw evidence is retained under.
 const EVIDENCE_TOOL: &str = "host_verification";
 const UNREADABLE: &str = "Verification evidence is unreadable and was preserved.";

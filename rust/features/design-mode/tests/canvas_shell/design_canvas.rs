@@ -138,7 +138,7 @@ fn app_frame(id: &str, route: &str, title: &str, x: f64, y: f64) -> DesignFrame 
     f
 }
 
-fn styles_frame(id: &str, app_root: &str, page_id: &str) -> DesignFrame {
+pub(super) fn styles_frame(id: &str, app_root: &str, page_id: &str) -> DesignFrame {
     let mut f = make_frame(id, DesignFrameKind::Styles, "Styles");
     f.page_id = page_id.into();
     f.app_root = Some(app_root.into());
@@ -149,7 +149,7 @@ fn styles_frame(id: &str, app_root: &str, page_id: &str) -> DesignFrame {
     f
 }
 
-fn component_frame(id: &str, app_root: &str, component_file: &str, export_name: &str) -> DesignFrame {
+pub(super) fn component_frame(id: &str, app_root: &str, component_file: &str, export_name: &str) -> DesignFrame {
     let mut f = make_frame(id, DesignFrameKind::Component, export_name);
     f.app_root = Some(app_root.into());
     f.component_file = Some(component_file.into());
@@ -218,7 +218,7 @@ pub(super) fn default_backend() -> FakeDesignCanvasIpc {
     FakeDesignCanvasIpc::default()
 }
 
-fn running_app_backend(roots: &[(&str, &str)]) -> FakeDesignCanvasIpc {
+pub(super) fn running_app_backend(roots: &[(&str, &str)]) -> FakeDesignCanvasIpc {
     FakeDesignCanvasIpc::running_apps(TEST_WORKSPACE, empty_design_canvas(), roots)
 }
 

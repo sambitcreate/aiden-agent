@@ -31,6 +31,11 @@ impl FileStamp {
             Err(e) => Err(e.into()),
         }
     }
+
+    /// The file's length in bytes.
+    pub(super) const fn size(self) -> u64 {
+        self.size
+    }
 }
 
 impl fmt::Display for FileStamp {

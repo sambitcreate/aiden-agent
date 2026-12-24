@@ -129,6 +129,8 @@ fn up_cannot_abandon_capture_before_any_live_words_arrive_and_works_again_after_
     }
     app.click_button("Stop recording");
     app.wait_until("the final decode is requested", |_| *requests.lock().unwrap() == 1);
+    let mic = app.button("Start voice input").expect("the transcribing mic");
+    assert!(!mic.info.focusable, "the mic is disabled until its decode settles");
     app.h.focus(COMPOSER_INPUT_KEY);
     app.press("ArrowUp");
     assert!(!history_open(&app), "an empty box still waits for its final decode");

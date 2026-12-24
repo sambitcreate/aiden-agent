@@ -1,5 +1,7 @@
 //! port-of: main/services/mcp-oauth-session.test.ts
 
+mod tool_catalog_marker;
+
 use std::time::Duration;
 
 use aiden_core::SequentialIds;
@@ -2118,12 +2120,9 @@ mod transport_hook_and_parsers {
             auth_server_metadata_url: None,
             oauth_client_id: None,
             oauth_client_secret: None,
-            description: None,
-            auth_provider: None,
-            preset_id: None,
             enabled: true,
             exposure: aiden_mcp::exposure::McpExposure::Auto,
-            hidden_tools: Vec::new(),
+            ..McpServer::default()
         };
         // A refresh flow (background provider).
         let background = Arc::new(

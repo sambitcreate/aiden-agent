@@ -78,6 +78,10 @@ pub struct FakeHost {
     pub math: Rc<std::cell::RefCell<aiden_markdown::math::MathTypesetter>>,
     /// Prompts confirmed from inline visuals (`onVisualPrompt`).
     pub visual_prompts: Vec<String>,
+    /// Active chat layout style (`Classic` default, opt-in `Cards`).
+    pub chat_view_style: aiden_theme::ChatViewStyle,
+    /// Review focus requests recorded from TurnDeck OutcomeShelf (`(focus_path, highlight_paths)`).
+    pub review_focus_requests: Vec<(Option<String>, Vec<String>)>,
     /// Saved interactive state updates from native visuals `(message_id, visual_id, state)`.
     pub saved_visual_states: Vec<(String, String, BTreeMap<String, serde_json::Value>)>,
     /// Exported HTML visuals `(media_id, title)`.
@@ -108,6 +112,10 @@ pub struct FakeHost {
     pub html_preview_requests: Vec<(String, String, serde_json::Value)>,
     /// The reply to each preview request (`None`: it stays outstanding).
     pub html_preview_reply: Option<Result<Option<String>, String>>,
+    /// Optional stored height returned alongside `html_preview_reply`.
+    pub html_preview_height: Option<f32>,
+    /// `chats:rememberHtmlArtifactHeight` calls `(chat_id, media_id, height)`.
+    pub remembered_html_heights: Vec<(String, String, u32)>,
     /// Messages posted to guest pages `(media_id, message)`.
     pub guest_messages: Vec<(String, serde_json::Value)>,
     /// The fake draws guest pages (a stand-in surface per frame), as a host with a browser
@@ -210,9 +218,15 @@ impl TranscriptActions for FakeHost {
         chat_id: &str,
         media_id: &str,
         theme: &serde_json::Value,
-    ) -> Option<Result<Option<String>, String>> {
+    ) -> Option<Result<Option<crate::host::HtmlArtifactPreview>, String>> {
         self.html_preview_requests.push((chat_id.to_owned(), media_id.to_owned(), theme.clone()));
-        self.html_preview_reply.clone()
+        let height = self.html_preview_height;
+        self.html_preview_reply
+            .clone()
+            .map(|res| res.map(|opt| opt.map(|src| crate::host::HtmlArtifactPreview { src, height })))
+    }
+    fn remember_html_artifact_height(&mut self, chat_id: &str, media_id: &str, height: u32) {
+        self.remembered_html_heights.push((chat_id.to_owned(), media_id.to_owned(), height));
     }
     fn post_to_html_guest(&mut self, media_id: &str, message: serde_json::Value) {
         self.guest_messages.push((media_id.to_owned(), message));
@@ -259,6 +273,9 @@ impl TranscriptActions for FakeHost {
     fn subagent_follow_up_enabled(&self) -> bool {
         self.subagent_follow_up
     }
+    fn open_review_focus(&mut self, focus_path: Option<&str>, highlight_paths: &[String], _tx: &mut Tx) {
+        self.review_focus_requests.push((focus_path.map(str::to_owned), highlight_paths.to_vec()));
+    }
     #[expect(clippy::only_used_in_recursion, reason = "the fake replays fallback effects through itself like the app")]
     fn link_opener_effect(&mut self, effect: aiden_browser::link_opener::LinkOpenerEffect, tx: &mut Tx) {
         match &effect {
@@ -298,6 +315,9 @@ impl TranscriptHost for FakeHost {
     }
     fn transcript_ui_mut(&mut self) -> &mut TranscriptUi {
         &mut self.ui
+    }
+    fn chat_view_style(&self) -> aiden_theme::ChatViewStyle {
+        self.chat_view_style
     }
     fn reduced_motion(&self) -> bool {
         self.reduced
@@ -420,6 +440,9 @@ macro_rules! delegate_transcript_host {
             }
             fn transcript_ui_mut(&mut self) -> &mut $crate::ui::TranscriptUi {
                 $crate::host::TranscriptHost::transcript_ui_mut(&mut self.$field)
+            }
+            fn chat_view_style(&self) -> aiden_theme::ChatViewStyle {
+                $crate::host::TranscriptHost::chat_view_style(&self.$field)
             }
             fn reduced_motion(&self) -> bool {
                 $crate::host::TranscriptHost::reduced_motion(&self.$field)

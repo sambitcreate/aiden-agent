@@ -1,11 +1,13 @@
 //! Bot computers host orchestrator (`main/services/bot-computers/host.ts`).
 //!
-//! Enforces Plan §10 (Linux VMs only in v0.5, manual-only setup/downloads) and AGENTS.md
+//! Runs macOS guests until the Linux ones are ported ([`crate::linux`]). Enforces the AGENTS.md
 //! Network/Privacy invariants:
 //! - Listing/status/startup/onboarding NEVER starts a VM or downloads a restore image.
 //! - A Bot computer starts ONLY for its call (`Tool`), a `Routine`, its Computer tab (`Viewer`),
 //!   or the sign-in card.
 //! - Set up and Update base start the base computer only.
+
+mod linux_guard;
 
 use aiden_computer_use::driver::{CuaDriverHostFactory, CuaDriverHostLike, CuaDriverSessionLike};
 use aiden_core::{Clock as _, SystemClock};
@@ -32,7 +34,9 @@ use crate::guest_driver_install::{
     probe_guest_driver_cancel,
 };
 use crate::lume_binary::{SystemLumeVerifyDeps, resolve_lume_installation};
-use crate::lume_cli::{LumeCommand, LumeInvocation, LumeRunResult, RunLumeOptions, lume_environment, run_lume};
+use crate::lume_cli::{
+    LumeCommand, LumeInvocation, LumeRun, LumeRunResult, RunLumeOptions, lume_environment, run_lume,
+};
 use crate::lume_output::{
     LumeErrorKind, LumeVmInfo, LumeVmState, classify_lume_error, is_loopback_host, parse_lume_vm_info,
     parse_lume_vm_list,
@@ -52,9 +56,10 @@ use crate::restore_image_download::{
 };
 use crate::sessions::BotComputerActivity;
 use crate::shared::{
-    BotComputerBuildStep, BotComputerController, BotComputerGuestPermissions, BotComputerRunState,
-    BotComputerSetupState, BotComputerStatus, BotComputerUnsupportedReason, BotComputersRequirements,
-    BotComputersSettings, BotComputersSettingsPatch, BotComputersStatus,
+    BOT_COMPUTER_LINUX_UNSUPPORTED, BOT_COMPUTER_SET_UP_OFF, BotComputerBuildStep, BotComputerController,
+    BotComputerGuestPermissions, BotComputerRunState, BotComputerSetupState, BotComputerStatus,
+    BotComputerUnsupportedReason, BotComputersRequirements, BotComputersSettings, BotComputersSettingsPatch,
+    BotComputersStatus,
 };
 use crate::ssh::{
     BOT_COMPUTER_GUEST_USER, GuestCommandOptions, GuestSshPaths, GuestSshTarget, ProcessRunner, SystemProcessRunner,
@@ -643,6 +648,7 @@ struct PermissionWait {
 type ChangeListener = Arc<dyn Fn(Option<&str>) + Send + Sync>;
 
 struct HostInner {
+    set_up_off: bool,
     setup_state: Option<BotComputerSetupState>,
     element_control_note: Option<String>,
     setup_task: Option<SetupShared>,
@@ -725,6 +731,7 @@ impl BotComputerHostService {
         let control = deps.control.clone().unwrap_or_default();
         let activity = deps.activity.clone().unwrap_or_default();
         let inner = HostInner {
+            set_up_off: false,
             setup_state: None,
             element_control_note: None,
             setup_task: None,
@@ -1126,12 +1133,14 @@ impl BotComputerHostService {
                 }
                 let started = self
                     .lume(
-                        LumeCommand::Run {
+                        LumeCommand::Run(LumeRun {
                             name: vm_name.to_owned(),
-                            vnc_password: password.clone(),
+                            vnc_password: Some(password.clone()),
                             shared_dir: shared_dir.to_owned(),
                             log_file: Some(log_file.to_string_lossy().into_owned()),
-                        },
+                            mount: None,
+                            disk_path: None,
+                        }),
                         60_000,
                         Some(&quitting),
                         Some(Arc::clone(&on_spawn)),
@@ -1904,13 +1913,15 @@ impl BotComputerHostService {
         }
         let message = match support.reason {
             Some(BotComputerUnsupportedReason::HostOs) => "Bot computers need macOS 26 or later.",
+            Some(BotComputerUnsupportedReason::LinuxComputers) => BOT_COMPUTER_LINUX_UNSUPPORTED,
+            Some(BotComputerUnsupportedReason::SetUpOff) => BOT_COMPUTER_SET_UP_OFF,
             _ => "Bot computers need a Mac with Apple silicon.",
         };
         Err(BotComputerError::new(BotComputerErrorCode::Unsupported, message))
     }
 
     fn ready(state: &BotComputersState) -> bool {
-        state.setup.base_build.is_some()
+        state.setup.base_build.is_some() && !state.linux_computers
     }
 
     fn current_setup(&self, state: &BotComputersState) -> BotComputerSetupState {
@@ -1919,6 +1930,9 @@ impl BotComputerHostService {
             return BotComputerSetupState::Unsupported {
                 reason: support.reason.unwrap_or(BotComputerUnsupportedReason::Platform),
             };
+        }
+        if state.linux_computers {
+            return BotComputerSetupState::Unsupported { reason: BotComputerUnsupportedReason::LinuxComputers };
         }
         let inner = self.inner.lock().unwrap();
         if let Some(setup_state) = &inner.setup_state {
@@ -1930,12 +1944,12 @@ impl BotComputerHostService {
             return BotComputerSetupState::Ready {
                 base_version: state.setup.base_version.clone().unwrap_or_else(|| self.deps.image.version.clone()),
                 base_build: base_build.clone(),
-                update_available: base_build != &self.deps.image.build,
+                update_available: !inner.set_up_off && base_build != &self.deps.image.build,
                 element_control: Some(element_control),
                 element_control_note: note,
             };
         }
-        BotComputerSetupState::NotSetUp
+        Self::without_base(inner.set_up_off)
     }
 
     fn computer_status(
@@ -2312,10 +2326,7 @@ impl BotComputerHostService {
         self.copies_settled().await;
         let state = self.store.read().await.map_err(store_error)?;
         if !Self::ready(&state) {
-            return Err(BotComputerError::new(
-                BotComputerErrorCode::NotSetUp,
-                "Set up Bot computers in Settings first.",
-            ));
+            return Err(BotComputerError::new(BotComputerErrorCode::NotSetUp, self.no_base_message()));
         }
         if guest_driver_ready(state.setup.guest_driver.as_ref().map(|g| g.version.as_str())) {
             return Ok(false);
@@ -2942,6 +2953,7 @@ impl BotComputerHostService {
             free_disk_bytes,
             computers,
             requirements: self.requirements(),
+            set_up_off: self.inner.lock().unwrap().set_up_off,
         })
     }
 
@@ -2972,6 +2984,7 @@ impl BotComputerHostService {
     /// Explicit user-triggered Set up (builds the base computer only). With a working base it
     /// retries the update beside it, never rebuilding in place the base the Bots' computers use.
     pub async fn set_up(&self) -> Result<(), BotComputerError> {
+        self.ensure_set_up_allowed().await?;
         let has_setup_task = self.inner.lock().unwrap().setup_task.is_some();
         let ready = self.store.read().await.map(|s| Self::ready(&s)).unwrap_or(false);
         if !has_setup_task && ready {
@@ -2996,6 +3009,7 @@ impl BotComputerHostService {
     }
 
     pub async fn update_base(&self) -> Result<(), BotComputerError> {
+        self.ensure_set_up_allowed().await?;
         let state = self.store.read().await.map_err(store_error)?;
         if !Self::ready(&state) {
             let rx = self.spawn_setup("setup")?;
@@ -3011,6 +3025,7 @@ impl BotComputerHostService {
     }
 
     pub async fn remove_everything(&self) -> Result<(), BotComputerError> {
+        self.ensure_no_linux_computers().await?;
         let host = self.clone();
         host.in_turn(None, || async {
             let host = self.clone();
@@ -3137,6 +3152,7 @@ impl BotComputerHostService {
 
     pub async fn give(&self, bot_id: &str) -> Result<BotComputerStatus, BotComputerError> {
         self.ensure_supported()?;
+        self.ensure_no_linux_computers().await?;
         let host = self.clone();
         host.in_turn(Some(bot_id), || async {
             let host = self.clone();
@@ -3145,10 +3161,7 @@ impl BotComputerHostService {
                 return Ok(host.computer_status(bot_id, existing, &state));
             }
             if !Self::ready(&state) {
-                return Err(BotComputerError::new(
-                    BotComputerErrorCode::NotSetUp,
-                    "Set up Bot computers in Settings first.",
-                ));
+                return Err(BotComputerError::new(BotComputerErrorCode::NotSetUp, self.no_base_message()));
             }
             if host.inner.lock().unwrap().setup_task.is_some() {
                 return Err(BotComputerError::new(
@@ -3173,6 +3186,7 @@ impl BotComputerHostService {
 
     pub async fn reset(&self, bot_id: &str) -> Result<BotComputerStatus, BotComputerError> {
         self.ensure_supported()?;
+        self.ensure_no_linux_computers().await?;
         let host = self.clone();
         host.in_turn(Some(bot_id), || async {
             let host = self.clone();
@@ -3184,10 +3198,7 @@ impl BotComputerHostService {
                 ));
             };
             if !Self::ready(&state) {
-                return Err(BotComputerError::new(
-                    BotComputerErrorCode::NotSetUp,
-                    "Set up Bot computers in Settings first.",
-                ));
+                return Err(BotComputerError::new(BotComputerErrorCode::NotSetUp, self.no_base_message()));
             }
             if host.inner.lock().unwrap().setup_task.is_some() {
                 return Err(BotComputerError::new(
@@ -3220,6 +3231,9 @@ impl BotComputerHostService {
         let host = self.clone();
         host.in_turn(Some(bot_id), || async {
             let host = self.clone();
+            if host.left_linux_computer(bot_id).await? {
+                return Ok(());
+            }
             if let Err(err) = host.stop_computer(bot_id, BotComputerStopReason::Quit).await {
                 host.log("Stopping a deleted Bot's computer did not finish.", Some(&err.message));
             }
@@ -3288,6 +3302,7 @@ impl BotComputerHostService {
                 return Err(BotComputerError::new(BotComputerErrorCode::Busy, "Aiden is quitting."));
             }
             self.ensure_supported()?;
+            self.ensure_no_linux_computers().await?;
             let record = self.require_record(bot_id).await?;
             if self.inner.lock().unwrap().stale.contains(bot_id) {
                 return Err(BotComputerError::new(
@@ -3460,7 +3475,8 @@ impl BotComputerHostService {
 
     /// The guest driver lane for this Bot's computer (when its base passed the probe).
     pub async fn guest_driver(&self, bot_id: &str) -> Option<Arc<dyn CuaDriverHostFactory>> {
-        let record = self.store.read().await.ok()?.computers.get(bot_id).cloned()?;
+        let state = self.store.read().await.ok().filter(|state| !state.linux_computers)?;
+        let record = state.computers.get(bot_id)?;
         let driver = record.guest_driver.as_ref()?;
         if !guest_driver_ready(Some(driver.version.as_str())) {
             return None;
@@ -3470,6 +3486,7 @@ impl BotComputerHostService {
     }
 
     pub async fn set_up_element_control(&self) -> Result<(), BotComputerError> {
+        self.ensure_no_linux_computers().await?;
         let rx = self.spawn_element_control_setup()?;
         let mut rx = rx;
         wait_result(&mut rx).await
@@ -3511,6 +3528,9 @@ impl BotComputerHostService {
             return Ok(());
         }
         let state = self.store.read().await.map_err(store_error)?;
+        if state.linux_computers {
+            return Ok(());
+        }
         let listed = self.lume(LumeCommand::List, 30_000, None, None, false).await?;
         if listed.exit_code != Some(0) {
             let tail = tail_chars(&listed.stderr, 600);
@@ -3782,28 +3802,4 @@ async fn wait_result<T: Clone>(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn info(platform: &str, arch: &str, version: Option<&str>) -> HostPlatformInfo {
-        HostPlatformInfo::from_host_os(platform, arch, version, PathBuf::from("/tmp/aiden-bot-computers"))
-    }
-
-    #[test]
-    fn only_an_apple_silicon_mac_on_a_new_enough_macos_hosts_bot_computers() {
-        for (platform, arch) in [("darwin", "arm64"), ("macos", "aarch64")] {
-            let ok = info(platform, arch, Some("26.0.1"));
-            assert!(ok.supported && ok.unsupported_reason.is_none(), "{platform}/{arch}");
-            let old = info(platform, arch, Some("15.6"));
-            assert!(!old.supported);
-            assert_eq!(old.unsupported_reason, Some(BotComputerUnsupportedReason::HostOs));
-            let unknown = info(platform, arch, None);
-            assert_eq!(unknown.unsupported_reason, Some(BotComputerUnsupportedReason::HostOs));
-        }
-        for (platform, arch) in [("linux", "x86_64"), ("linux", "aarch64"), ("darwin", "x64"), ("macos", "x86_64")] {
-            let refused = info(platform, arch, Some("27.0"));
-            assert!(!refused.supported, "{platform}/{arch} must not host Bot computers");
-            assert_eq!(refused.unsupported_reason, Some(BotComputerUnsupportedReason::Platform));
-        }
-    }
-}
+mod tests;

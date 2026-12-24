@@ -2,11 +2,14 @@
 
 use aiden_desktop::providers::services::install_memory_keyring_for_test;
 use aiden_e2e::{AppHarness, Options, read_json};
-use aiden_feature_settings::about::{RESET_DIALOG_KEY, RESET_KEY, copy};
+use aiden_feature_settings::about::{ONBOARDING_KEY, RESET_DIALOG_KEY, RESET_KEY, copy};
+
+fn open_about_settings(app: &mut AppHarness) {
+    crate::open_settings_section(app, aiden_settings_core::SettingsSection::About);
+}
 
 fn ask_to_reset(app: &mut AppHarness) {
-    app.click_button("Settings");
-    app.click_button("About");
+    open_about_settings(app);
     app.click_role("button", copy::RESET_BUTTON);
     app.wait_until("the question", |a| a.role("alertdialog", copy::RESET_DIALOG_TITLE).is_some());
 }
@@ -62,4 +65,49 @@ fn a_running_git_operation_holds_the_reset_and_nothing_is_cleared() {
     assert!(app.state().providers.list.iter().any(|provider| provider.id == "custom:lmstudio"), "nothing was cleared");
     app.click_key(&format!("{RESET_DIALOG_KEY}-cancel"));
     app.wait_until("focus returns", |a| a.h.focused().as_deref() == Some(RESET_KEY));
+}
+
+/// Rust-only (B1 / m8): Settings → Storage & About → About → Show onboarding reopens onboarding
+/// in the ready state (never stuck on "Checking setup…"), pre-fills the saved profile name so
+/// Continue is enabled immediately, and clears Get started dismissal.
+#[test]
+fn show_onboarding_from_settings_about_reopens_ready_with_saved_name_and_restores_get_started() {
+    install_memory_keyring_for_test();
+    let mut app = AppHarness::launch(Options::default());
+    app.finish_lm_studio_onboarding();
+
+    // Dismiss the Get started strip so reopening onboarding must restore it.
+    app.wait_until("Get started strip", |a| a.role("region", "Get started").is_some());
+    app.click_key(aiden_feature_onboarding::get_started::GET_STARTED_DISMISS_KEY);
+    app.wait_until("Get started dismissed", |a| a.role("region", "Get started").is_none());
+
+    open_about_settings(&mut app);
+    app.click_key(ONBOARDING_KEY);
+
+    // Reopening onboarding when profile + provider are already ready opens at Step 3 (matching
+    // `onboardingStepIndex` in `onboarding-flow.tsx`), never stuck on "Checking setup…".
+    app.wait_until("reopened onboarding ready on Project folder & safety", |a| {
+        a.role("dialog", "Set up Aiden").is_some() && a.role("heading", "Project folder & safety").is_some()
+    });
+    assert!(!app.has_text("Checking setup…"), "reopened onboarding must never stay stuck checking");
+    assert!(!app.is_disabled("button", "Back"), "Back is enabled on reopened onboarding");
+    assert!(!app.is_disabled("button", "Start using Aiden"), "Start using Aiden is enabled");
+
+    // Navigating back to Step 1 shows the saved profile name pre-filled with Continue enabled.
+    app.click_button("Back");
+    app.wait_until("Connect your AI", |a| a.role("heading", "Connect your AI").is_some());
+    app.click_button("Back");
+    app.wait_until("Welcome to Aiden", |a| a.role("heading", "Welcome to Aiden").is_some());
+    assert_eq!(app.state().onboarding_ui.name.text, aiden_e2e::E2E_PROFILE_NAME, "saved profile name is pre-filled");
+    assert!(!app.is_disabled("button", "Continue"), "Continue is enabled with the saved profile name");
+
+    // Stepping forward finishes cleanly and restores the Get started strip.
+    app.click_starting("button", "Continue");
+    app.wait_until("Connect your AI again", |a| a.role("heading", "Connect your AI").is_some());
+    app.click_button("Skip provider");
+    app.wait_until("Project folder & safety again", |a| a.role("heading", "Project folder & safety").is_some());
+    app.click_button("Start using Aiden");
+    app.wait_until("onboarding closed", |a| a.role("dialog", "Set up Aiden").is_none());
+    app.click_button("Back to app");
+    app.wait_until("Get started restored", |a| a.role("region", "Get started").is_some());
 }

@@ -1,5 +1,8 @@
 //! `model-call-retry.ts`: the managed run's provider retry policy.
 
+use crate::harness::RetryEvent;
+use crate::ports::CompactionCheck;
+
 /// `MODEL_CALL_RETRY_POLICY`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RetryPolicy {
@@ -22,6 +25,21 @@ pub const MODEL_CALL_TIMEOUT_MAX_RETRIES: u32 = 2;
 
 /// `PI_RUNTIME_MAX_ATTEMPTS`.
 pub const PI_RUNTIME_MAX_ATTEMPTS: u32 = 7;
+
+impl RetryEvent {
+    /// The retry a compaction check asked for after `failed` failures in a row. Answers in
+    /// between, such as a continued reply, never use up the retry budget.
+    pub(crate) fn for_check(check: &CompactionCheck, failed: u32, keeps_partial: bool) -> Self {
+        let attempt = (failed + 1).max(check.retry_attempt.unwrap_or_default());
+        Self {
+            attempt,
+            max_attempts: attempt.max(check.max_attempts.unwrap_or(2)),
+            overflow: check.compacted || check.media_recovery,
+            delay_ms: check.retry_delay_ms.unwrap_or(0.0),
+            keeps_partial,
+        }
+    }
+}
 
 /// `isModelCallTimeout`: `/\btimed? ?out\b|\btimeout\b|\bETIMEDOUT\b/iu`.
 pub fn is_model_call_timeout(error_message: Option<&str>) -> bool {

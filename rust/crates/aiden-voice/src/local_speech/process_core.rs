@@ -13,26 +13,20 @@ use crate::local_speech::protocol::LOCAL_SPEECH_PROTOCOL_VERSION;
 pub const STDERR_TAIL_LIMIT: usize = 64;
 /// Minimum transcription deadline (2 minutes).
 pub const MIN_TRANSCRIBE_DEADLINE_MS: u64 = 120_000;
-/// Maximum Ogg/Opus duration estimate (30 minutes).
-pub const MAX_OGG_OPUS_SECONDS: f64 = 1_800.0;
 
 /// Audio payload sent to the speech worker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorkerAudioInput {
     /// 16 kHz mono signed 16-bit PCM.
     Pcm16(Vec<i16>),
-    /// Ogg/Opus container bytes.
-    OggOpus(Vec<u8>),
 }
 
 /// Estimate audio duration in seconds for deadline calculation.
-/// Ogg/Opus estimates at 16 kbps (2,000 B/s) capped at 30 minutes (1,800 s).
 #[must_use]
 #[allow(clippy::cast_precision_loss)]
 pub fn audio_seconds(audio: &WorkerAudioInput) -> f64 {
     match audio {
         WorkerAudioInput::Pcm16(pcm) => pcm.len() as f64 / 16_000.0,
-        WorkerAudioInput::OggOpus(bytes) => (bytes.len() as f64 / 2_000.0).min(MAX_OGG_OPUS_SECONDS),
     }
 }
 

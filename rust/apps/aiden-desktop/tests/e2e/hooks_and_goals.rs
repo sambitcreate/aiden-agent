@@ -19,18 +19,9 @@ fn snap(app: &mut AppHarness, name: &str) {
     }
 }
 
-/// Settings → Hooks through the sidebar, as a person gets there.
+/// Settings → Skills & Connectors → Hooks through the sidebar, as a person gets there.
 fn open_hooks_settings(app: &mut AppHarness) {
-    if app.role("navigation", "Settings").is_none() {
-        app.click_button("Settings");
-        app.h.settle();
-    }
-    if app.button("Hooks").is_some_and(|node| !app.hittable(&node)) {
-        app.h.wheel(aiden_feature_settings::shell::SIDEBAR_SCROLL_KEY, -400.0);
-        app.pump();
-        app.h.settle();
-    }
-    app.click_button("Hooks");
+    crate::open_settings_section(app, aiden_settings_core::SettingsSection::Hooks);
 }
 
 fn chat_completions(app: &AppHarness) -> Vec<String> {

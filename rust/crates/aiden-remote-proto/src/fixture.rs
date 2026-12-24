@@ -16,11 +16,12 @@ use crate::limits::{
     AGENT_ACCEPTANCE_CONTRACT_REVISION, AGENT_BACKGROUND_CONTRACT_REVISION, AGENT_CONTROL_CONTRACT_REVISION,
     AGENT_CUSTOM_CONTRACT_REVISION, AGENT_QUESTIONS_CONTRACT_REVISION, AGENT_SLIDER_CONTRACT_REVISION,
     AGENT_USAGE_CONTRACT_REVISION, AGENT_WATCHDOG_CONTRACT_REVISION, AGENT_WORKFLOW_RESUME_CONTRACT_REVISION,
-    AGENT_WORKFLOWS_CONTRACT_REVISION, AGENT_WORKTREES_CONTRACT_REVISION, ATTACHMENT_NAME_HEADER,
-    BACKGROUND_JOBS_CHAT_SETTLED_CONTRACT_REVISION, BACKGROUND_JOBS_CONTRACT_REVISION,
+    AGENT_WORKFLOWS_CONTRACT_REVISION, AGENT_WORKTREES_CONTRACT_REVISION, APP_PROPOSALS_CONTRACT_REVISION,
+    ATTACHMENT_NAME_HEADER, BACKGROUND_JOBS_CHAT_SETTLED_CONTRACT_REVISION, BACKGROUND_JOBS_CONTRACT_REVISION,
     BROWSER_RECORDINGS_CONTRACT_REVISION, CONTINUE_IN_NEW_CHAT_CONTRACT_REVISION, NEW_WORKTREE_CONTRACT_REVISION,
     PAIRING_REQUESTS_CONTRACT_REVISION, PHONE_DIRECTION_CONTRACT_REVISION, PHONE_RUN_CONTRACT_REVISION,
-    RAW_UPLOADS_CONTRACT_REVISION, STOPPED_BY_USER_CONTRACT_REVISION, STREAM_SNAPSHOT_REASONS_CONTRACT_REVISION,
+    RAW_UPLOADS_CONTRACT_REVISION, SEAMLESS_SYNC_CONTRACT_REVISION, STOPPED_BY_USER_CONTRACT_REVISION,
+    STREAM_SNAPSHOT_REASONS_CONTRACT_REVISION,
 };
 use crate::sse::{StreamEvent, assert_ordered_events, parse_stream_event, safe_integer};
 use crate::time::parse_rfc3339;
@@ -184,6 +185,10 @@ pub struct FixtureSections {
     pub agent_workflows: Option<crate::agent_roster::AgentWorkflowsFixture>,
     /// `agentWorkflowResume` (revision 73).
     pub agent_workflow_resume: Option<crate::agent_roster::AgentWorkflowResumeFixture>,
+    /// `seamlessSync` (revision 74).
+    pub seamless_sync: Option<crate::seamless_sync::SeamlessSyncFixture>,
+    /// `appProposals` (revision 75).
+    pub app_proposals: Option<Object>,
 }
 
 fn contract_revision(fixture: &Object) -> Result<u32, ProtoError> {
@@ -410,6 +415,23 @@ pub fn parse_fixture_sections(fixture: &Value) -> Result<FixtureSections, ProtoE
             ));
         }
         sections.agent_workflow_resume = Some(crate::agent_roster::parse_agent_workflow_resume_fixture(value)?);
+    }
+    if let Some(value) = section(fixture, "seamlessSync") {
+        if revision < SEAMLESS_SYNC_CONTRACT_REVISION {
+            return fail(format!(
+                "Seamless sync fixtures require contract revision {SEAMLESS_SYNC_CONTRACT_REVISION}."
+            ));
+        }
+        sections.seamless_sync = Some(crate::seamless_sync::parse_seamless_sync_fixture(value)?);
+    }
+    if let Some(value) = section(fixture, "appProposals") {
+        if revision < APP_PROPOSALS_CONTRACT_REVISION {
+            return fail(format!(
+                "App proposals fixtures require contract revision {APP_PROPOSALS_CONTRACT_REVISION}."
+            ));
+        }
+        let Some(proposals) = value.as_object() else { return fail("App proposals fixture must be an object.") };
+        sections.app_proposals = Some(proposals.clone());
     }
     if let Some(value) = section(fixture, "voiceInput") {
         if revision < VOICE_INPUT_CONTRACT_REVISION {

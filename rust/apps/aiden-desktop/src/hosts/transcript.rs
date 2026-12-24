@@ -12,6 +12,11 @@ use rune::{El, Tx};
 
 use crate::app::App;
 
+mod open;
+pub(crate) use open::OpenedTranscripts;
+mod pressure;
+pub(crate) use pressure::PricedContext;
+
 impl TranscriptSource for App {
     fn transcript(&self) -> &TranscriptSnapshot {
         // NOTE O-peers3: a remote chat draws its host's transcript in the shared list.
@@ -263,8 +268,11 @@ impl TranscriptActions for App {
         chat_id: &str,
         media_id: &str,
         theme: &serde_json::Value,
-    ) -> Option<Result<Option<String>, String>> {
+    ) -> Option<Result<Option<aiden_feature_transcript::host::HtmlArtifactPreview>, String>> {
         Some(crate::html_guests::artifact_preview(self, chat_id, media_id, theme))
+    }
+    fn remember_html_artifact_height(&mut self, chat_id: &str, media_id: &str, height: u32) {
+        let _ = self.services.extensions.generative_ui_artifacts().remember_height(chat_id, media_id, height);
     }
     fn post_to_html_guest(&mut self, media_id: &str, message: serde_json::Value) {
         crate::html_guests::post(self, media_id, &message);
@@ -435,6 +443,9 @@ impl TranscriptActions for App {
         };
         self.set_chat_design_mode(chat_id, enabled, mapped);
     }
+    fn open_review_focus(&mut self, focus_path: Option<&str>, highlight_paths: &[String], tx: &mut Tx) {
+        self.git_review_focus(focus_path, highlight_paths, tx);
+    }
 }
 
 impl TranscriptClock for App {
@@ -468,6 +479,9 @@ impl TranscriptHost for App {
     }
     fn transcript_ui_mut(&mut self) -> &mut TranscriptUi {
         &mut self.transcript_ui
+    }
+    fn chat_view_style(&self) -> aiden_theme::ChatViewStyle {
+        self.applied.config.chat_view_style
     }
     fn reduced_motion(&self) -> bool {
         self.applied.reduce_motion
@@ -655,9 +669,9 @@ impl App {
             .and_then(|m| m.get("workspaceId"))
             .and_then(aiden_json::Value::as_str)
             .or(self.composer_snap.active_workspace_id.as_deref());
-        let workspace = workspace_id.and_then(|id| self.workspaces.iter().find(|w| w.id == id));
-        let settings_doc = self.services.stores.settings.load().ok();
-        let local_doc = self.services.stores.local.load().ok();
+        let workspace = workspace_id.and_then(|id| self.workspace_by_id(id));
+        let settings_doc = self.services.stores.settings.load_shared().ok();
+        let local_doc = self.services.stores.local.load_shared().ok();
         let ws_record = workspace_id.and_then(|id| {
             local_doc
                 .as_ref()?
@@ -688,33 +702,6 @@ impl App {
         } else {
             aiden_chat_orchestration::prompt::ChatSystemPromptPermission::Ask
         });
-        let mut messages = Vec::with_capacity(self.transcript.messages.len() + 2);
-        for m in &self.transcript.messages {
-            if m.hook_blocked.is_some() {
-                continue;
-            }
-            let role = match m.role {
-                aiden_protocol::ChatRole::User => "user",
-                aiden_protocol::ChatRole::Assistant => "assistant",
-                aiden_protocol::ChatRole::System => continue,
-            };
-            if let Some(msg) = aiden_chat_orchestration::history::seed_message(role, m.content.as_str(), m.created_at) {
-                messages.push(msg);
-            }
-        }
-        if self.transcript.persisted_handoff_message_id.is_none()
-            && let Some(streaming) = self.transcript.streaming_text.as_deref().filter(|s| !s.is_empty())
-            && let Some(msg) = aiden_chat_orchestration::history::seed_message("assistant", streaming, now_ms as f64)
-        {
-            messages.push(msg);
-        }
-        let draft_text = self.composer.edit.text.as_str();
-        if with_draft
-            && !draft_text.trim().is_empty()
-            && let Some(msg) = aiden_chat_orchestration::history::seed_message("user", draft_text, now_ms as f64)
-        {
-            messages.push(msg);
-        }
         // `ambientProfiles` (`RecentChatCache`): a meter poll reuses the options an unchanged chat
         // already built; a key change (model, folder, permission, connectors) rebuilds them.
         let mcp_server_ids = ambient_mcp_server_ids(&self.services.mcp.configured_servers(), ws_record);
@@ -781,14 +768,60 @@ impl App {
             codemode,
             &self.services.mcp.peek_built_context_tools(&mcp_server_ids),
         );
-        let names: std::collections::HashSet<String> = options.tools.iter().map(|tool| tool.name.clone()).collect();
-        options.tools.extend(extra.into_iter().filter(|tool| !names.contains(&tool.name)));
+        if !extra.is_empty() {
+            let names: std::collections::HashSet<String> = options.tools.iter().map(|tool| tool.name.clone()).collect();
+            options.tools.extend(extra.into_iter().filter(|tool| !names.contains(&tool.name)));
+        }
         // `getCompactionSettings()` (context-pressure.ts): read per projection, outside the cached profile.
         options.compaction_reserve_tokens =
             crate::turns::context_lifecycle::turn_compaction_preferences(&self.services.stores)
                 .input_reserve_tokens(&model);
-        let pressure =
-            aiden_chat_orchestration::generation::project_chat_context_pressure(&messages, &options, now_ms as f64);
+        let streaming = if self.transcript.persisted_handoff_message_id.is_none() {
+            self.transcript.streaming_text.as_deref().filter(|s| !s.is_empty())
+        } else {
+            None
+        };
+        let draft = with_draft.then_some(self.composer.edit.text.as_str()).filter(|s| !s.trim().is_empty());
+        let saved_source = self.active_opened_source(chat_id);
+        let pressure = if let Some(saved) = saved_source.as_ref()
+            && let Some(hit) = self.priced_context_fast(saved, streaming, draft, &options, now_ms as f64)
+        {
+            hit
+        } else {
+            let mut messages = Vec::with_capacity(self.transcript.messages.len() + 2);
+            for m in &self.transcript.messages {
+                if m.hook_blocked.is_some() {
+                    continue;
+                }
+                let role = match m.role {
+                    aiden_protocol::ChatRole::User => "user",
+                    aiden_protocol::ChatRole::Assistant => "assistant",
+                    aiden_protocol::ChatRole::System => continue,
+                };
+                if let Some(msg) =
+                    aiden_chat_orchestration::history::seed_message(role, m.content.as_str(), m.created_at)
+                {
+                    messages.push(msg);
+                }
+            }
+            if let Some(streaming) = streaming
+                && let Some(msg) =
+                    aiden_chat_orchestration::history::seed_message("assistant", streaming, now_ms as f64)
+            {
+                messages.push(msg);
+            }
+            if let Some(draft) = draft
+                && let Some(msg) = aiden_chat_orchestration::history::seed_message("user", draft, now_ms as f64)
+            {
+                messages.push(msg);
+            }
+            let fast_key = saved_source.map(|saved| pressure::FastPricedKey {
+                saved,
+                streaming: streaming.map(str::to_owned),
+                draft: draft.map(str::to_owned),
+            });
+            self.priced_context_with_key(messages, options, now_ms as f64, fast_key)
+        };
         let mut reading = to_composer_pressure(pressure);
         reading.prompt_cache = self.chat_prompt_cache_window(chat_id, &model);
         reading.last_cache_miss = Self::chat_last_cache_miss(chat_id);
@@ -796,17 +829,16 @@ impl App {
     }
 }
 
-/// Enabled, tool-offering servers the workspace has not disabled (`withoutWorkspaceDisabledMcpServers`
+/// Enabled, tool-offering servers the workspace may use (`withoutWorkspaceDisabledMcpServers`
 /// + `server.enabled && mcpServerOffersTools(server)`).
 fn ambient_mcp_server_ids(
     servers: &[aiden_mcp::server::McpServer],
     ws_record: Option<&aiden_json::Value>,
 ) -> Vec<String> {
-    let disabled: Option<Vec<String>> = ws_record
-        .and_then(|ws| ws.get("disabledMcpServerIds"))
-        .and_then(aiden_json::Value::as_array)
-        .map(|ids| ids.iter().filter_map(aiden_json::Value::as_str).map(str::to_owned).collect());
-    aiden_mcp::assistant::without_workspace_disabled_mcp_servers(servers.to_vec(), disabled.as_deref())
+    let workspace_id = ws_record.and_then(|ws| ws.get("id")).and_then(aiden_json::Value::as_str);
+    let workspace =
+        aiden_mcp::assistant::McpWorkspace::of_record(workspace_id, ws_record.and_then(aiden_json::Value::as_object));
+    aiden_mcp::assistant::without_workspace_disabled_mcp_servers(servers.to_vec(), Some(&workspace))
         .into_iter()
         .filter(|server| server.enabled && aiden_mcp::exposure::mcp_server_offers_tools(Some(server.exposure)))
         .map(|server| server.id)

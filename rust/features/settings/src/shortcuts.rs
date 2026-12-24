@@ -271,13 +271,6 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let built_in = visible_built_in_keys(host, &query);
     let kp = keyboard_platform(host.platform());
 
-    let heading = col()
-        .key("shortcuts-heading")
-        .mx(4.0)
-        .mb(26.0)
-        .child(text(copy::TITLE).role("heading").level(1).label(copy::TITLE).font(t.settings_h1).color(p.text))
-        .child(text(copy::DESCRIPTION).font(t.small.lh(t.small.size * 1.5)).color(p.text2).mt(6.0).max_w(672.0).wrap());
-
     let search = ListSearch {
         key: SEARCH_KEY,
         noun: copy::SEARCH_NOUN,
@@ -295,7 +288,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     }
     .build(p, t);
 
-    let mut page = col().key(PAGE_KEY).w_full().child(heading).child(col().w_full().mb(28.0).child(search));
+    let mut page = col().key(PAGE_KEY).w_full().child(col().w_full().mb(28.0).child(search));
     if let Some(err) = &ui.shortcut_editor.error {
         let red = p.status(aiden_ui::pal::Tone::Red);
         let mut callout = col()

@@ -52,7 +52,7 @@ fn tab_names(h: &Harness<State>) -> Vec<String> {
 fn a_merged_page_names_its_tablist_and_links_the_selected_tab_to_the_panel() {
     let h = mount(SettingsSection::PeerHosts);
     assert!(h.by_role("tablist", "Connections").is_some());
-    assert_eq!(tab_names(&h), ["Control this device", "Control other devices", "Apps using Aiden", "Telegram"]);
+    assert_eq!(tab_names(&h), ["Control this device", "Control other devices", "Apps using Aiden"]);
     let tabs = h.all_by_role("tab");
     let selected: Vec<_> = tabs.iter().filter(|t| states(&h, t.key()).iter().any(|s| s == "selected")).collect();
     assert_eq!(selected.len(), 1);
@@ -82,7 +82,8 @@ fn clicking_a_tab_selects_its_section_and_shows_only_that_panel() {
 /// ts: a merged page left with one tab on this host drops the strip and takes the tab's name
 #[test]
 fn a_merged_page_left_with_one_tab_on_this_host_drops_the_strip_and_takes_the_tabs_name() {
-    let caps = SettingsCapabilities::electron(true, true, false, true, true);
+    let mut caps = SettingsCapabilities::electron(true, false, false, true, true);
+    caps.bots = Some(false);
     let page = available_settings_pages(&caps)
         .into_iter()
         .find(|p| p.id == page_for(SettingsSection::ComputerUse).id)

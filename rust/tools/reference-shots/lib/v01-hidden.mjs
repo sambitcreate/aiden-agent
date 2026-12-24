@@ -95,6 +95,36 @@ export const V04_SETTINGS_PAGES = [
 /** Settings tabs that ship after v0.4 (plan §10 v0.5: Telegram, TTS, Aiden Live, Bot computers). */
 export const V04_LATER_SETTINGS_TABS = ["Telegram", "Text to Speech", "Aiden Live", "Bot computers"];
 
+/**
+ * Settings pages v1.0 shows (`kernel_features` `PORTED_SETTINGS_SECTIONS` through
+ * `available_settings_pages`): everything Electron has except Image Generation and the Bots
+ * (bubbles) page, which the Rust desktop does not list. Both titles of a page that can be left
+ * with one tab are here ("Computers & VMs"/"Computer Use"), because React renames it itself from
+ * the stub's capabilities (`availableSettingsPages`); v1.0 hides no tab, so it renames nothing.
+ */
+export const V10_SETTINGS_PAGES = [
+  "Providers",
+  "Agent Slider",
+  "Context & Limits",
+  "Subagents",
+  "Skills",
+  "Connectors",
+  "Hooks",
+  "Web Search",
+  "Memory",
+  "Approvals",
+  "Scheduled tasks",
+  "Computers & VMs",
+  "Computer Use",
+  "Simulator",
+  "Voice & Speech",
+  "Connections",
+  "Appearance",
+  "Keyboard shortcuts",
+  "Storage",
+  "About",
+];
+
 /** Slash commands v0.1/v0.2 run (`V0_1_ACTIVE_COMMANDS` in aiden-slash `catalog.rs`). */
 export const V01_SLASH_COMMANDS = ["new", "model", "settings", "hotkeys", "name", "copy", "delete", "compact"];
 export const V02_SLASH_COMMANDS = V01_SLASH_COMMANDS;
@@ -103,10 +133,30 @@ export const V03_SLASH_COMMANDS = V01_SLASH_COMMANDS;
 /** v0.4 still runs the v0.1 set (`V0_1_ACTIVE_COMMANDS` is unchanged in aiden-slash `catalog.rs`). */
 export const V04_SLASH_COMMANDS = V01_SLASH_COMMANDS;
 
-/** The milestone the references are captured for when `--milestone` is not given. */
-export const DEFAULT_MILESTONE = "v0.4";
+/**
+ * v1.0 runs the v0.1 set plus the argument commands (aiden-feature-composer `active_commands_for`
+ * with `supports_argument_slash_commands`, which the desktop host answers true). `/design` needs
+ * design mode, which the stub's capabilities leave off.
+ */
+export const V10_SLASH_COMMANDS = [
+  ...V01_SLASH_COMMANDS,
+  "visualize",
+  "btw",
+  "compact-LLM",
+  "compact-VCC",
+  "clone",
+  "export",
+  "fork",
+  "worktree",
+  "goal",
+  "until",
+  "follow",
+];
 
-/** Returns the options object passed to `installV01Hidden` for a milestone (`v0.1` to `v0.4`). */
+/** The milestone the references are captured for when `--milestone` is not given. */
+export const DEFAULT_MILESTONE = "v1.0";
+
+/** Returns the options object passed to `installV01Hidden` for a milestone (`v0.1` to `v0.4`, `v1.0`). */
 export function hiddenOptionsForMilestone(milestone = DEFAULT_MILESTONE) {
   if (milestone === "v0.1") {
     return { milestone, settingsPages: V01_SETTINGS_PAGES, slashCommands: V01_SLASH_COMMANDS };
@@ -130,7 +180,10 @@ export function hiddenOptionsForMilestone(milestone = DEFAULT_MILESTONE) {
       laterSettingsTabs: V04_LATER_SETTINGS_TABS,
     };
   }
-  throw new Error(`unknown --milestone ${JSON.stringify(milestone)} (expected "v0.1", "v0.2", "v0.3" or "v0.4")`);
+  if (milestone === "v1.0") {
+    return { milestone, settingsPages: V10_SETTINGS_PAGES, slashCommands: V10_SLASH_COMMANDS };
+  }
+  throw new Error(`unknown --milestone ${JSON.stringify(milestone)} (expected "v0.1", "v0.2", "v0.3", "v0.4" or "v1.0")`);
 }
 
 /**
@@ -138,12 +191,14 @@ export function hiddenOptionsForMilestone(milestone = DEFAULT_MILESTONE) {
  * DOM change (portaled menus and dialogs included) and exposes `window.__aidenHideV01()`.
  * Runs in the page, so it only uses its own argument.
  */
-export function installV01Hidden({ milestone, settingsPages, slashCommands, laterSettingsTabs = [] }) {
+export function installV01Hidden({ milestone, shard, settingsPages, slashCommands, laterSettingsTabs = [] }) {
   const isV01 = milestone === "v0.1";
   // v0.1 and v0.2 do not ship the v0.3 surfaces (Scheduled, voice input, Inline visuals, ...).
   const beforeV03 = milestone === "v0.1" || milestone === "v0.2";
   // v0.1-v0.3 do not ship the v0.4 surfaces (Browser, child chats, the link opener, ...).
   const beforeV04 = beforeV03 || milestone === "v0.3";
+  // v0.1-v0.4 do not ship the v0.5-v0.7 surfaces (Profile, Read aloud, Bot messaging, Reset, ...).
+  const beforeV10 = beforeV04 || milestone === "v0.4";
   const allowedPages = new Set(settingsPages);
   const V01_SLASH_COMMANDS = new Set(slashCommands);
   const text = (el) => (el.textContent ?? "").replace(/\s+/gu, " ").trim();
@@ -175,12 +230,16 @@ export function installV01Hidden({ milestone, settingsPages, slashCommands, late
     }
     const sidebarButtons = all("[data-sidebar] button");
     // Sidebar: Scheduled before v0.3 (plan §10 v0.3 "scheduled tasks"; SidebarCaps.scheduled),
-    // the Profile button (8.2, D10; SidebarCaps.profile) and the Device connections popover
-    // (8.2 "Remote UI in the desktop app").
+    // the Profile button before v1.0 (8.2, D10; SidebarCaps.profile) and the Device connections
+    // popover before v1.0 (8.2 "Remote UI in the desktop app"). The shell-view stories hide the
+    // popover at every milestone: it is drawn by aiden-feature-peers into a slot of the sidebar
+    // footer (`ShellHost::remote_connection_accessory`), which the aiden-shell golden host leaves
+    // empty; the desktop stories show it.
+    const devicePopover = !beforeV10 && shard !== "shell-view";
     for (const button of sidebarButtons) {
       if (beforeV03 && text(button) === "Scheduled" && button.closest("nav[aria-label='Primary']")) mark(button);
-      if (text(button) === "Profile" && !button.closest("nav")) mark(button);
-      if (label(button).startsWith("Device connections")) mark(button);
+      if (beforeV10 && text(button) === "Profile" && !button.closest("nav")) mark(button);
+      if (!devicePopover && label(button).startsWith("Device connections")) mark(button);
     }
     // Chat top bar: v0.1 is the title menu and the workspace chip only (8.1(2); aiden-shell
     // `top_bar`). In v0.2, the workspace tools (Quick View, terminal, Files, More workspace
@@ -216,7 +275,7 @@ export function installV01Hidden({ milestone, settingsPages, slashCommands, late
     // visibility switch ships in v0.2 (`aiden-feature-models` `thinking.rs`), so it stays.
     if (isV01) for (const control of all("button.composer-branch-trigger")) mark(control);
     // Read aloud (TTS) is v0.5 (plan §10 "Bots and media"): the reply's speaker control and its
-    // pause/stop companions (`read-aloud-button.tsx`, one inline wrapper) go in every milestone.
+    // pause/stop companions (`read-aloud-button.tsx`, one inline wrapper) go before v1.0.
     const READ_ALOUD_LABELS = [
       "Set up read aloud",
       "Read response aloud",
@@ -226,7 +285,7 @@ export function installV01Hidden({ milestone, settingsPages, slashCommands, late
       "Stop reading aloud",
       "Cancel speech generation",
     ];
-    for (const button of all("button[aria-label]")) {
+    for (const button of beforeV10 ? all("button[aria-label]") : []) {
       if (READ_ALOUD_LABELS.includes(button.getAttribute("aria-label"))) {
         const wrapper = button.parentElement;
         mark(wrapper?.tagName === "SPAN" ? wrapper : button);
@@ -305,16 +364,19 @@ export function installV01Hidden({ milestone, settingsPages, slashCommands, late
         }
       }
       if (!isV01) {
-        const later = ["Bot messaging", "Routines go ahead without asking", ...(beforeV04 ? ["Chats can start other chats"] : [])];
+        const later = [
+          ...(beforeV10 ? ["Bot messaging", "Routines go ahead without asking"] : []),
+          ...(beforeV04 ? ["Chats can start other chats"] : []),
+        ];
         for (const name of later) {
           for (const row of fieldLabelled(name)) mark(row);
         }
       }
     }
-    // About: Application and Usage data only; Reset and Diagnostics are not drawn yet, and
+    // About: Application and Usage data only before v1.0, which draws Reset and Diagnostics;
     // What's sent ships in v0.2 (aiden-settings `about.rs`).
     if (isPage("About")) {
-      for (const title of ["Diagnostics", "Reset"]) for (const group of groupTitled(title)) if (group) mark(group);
+      for (const title of beforeV10 ? ["Diagnostics", "Reset"] : []) for (const group of groupTitled(title)) if (group) mark(group);
       if (isV01) for (const row of fieldLabelled("What’s sent")) mark(row);
     }
     // Onboarding: the usage-data row's "What’s sent" link opens the usage-data sheet, which is
@@ -337,7 +399,7 @@ export function installV01Hidden({ milestone, settingsPages, slashCommands, late
     const appearanceAlone =
       !document.querySelector("nav[aria-label='Settings']") && document.querySelector("[role=radiogroup][aria-label='Theme mode']");
     if (isPage("Appearance") || appearanceAlone) {
-      for (const title of [...(isV01 ? ["Quick Chat"] : []), "Window", "Links"]) {
+      for (const title of [...(isV01 ? ["Quick Chat"] : []), ...(beforeV10 ? ["Window", "Links"] : [])]) {
         for (const group of groupTitled(title)) if (group) mark(group);
       }
       // Inline visuals ships in v0.3 (plan §10 "generative UI"; aiden-settings `appearance.rs`
@@ -351,12 +413,13 @@ export function installV01Hidden({ milestone, settingsPages, slashCommands, late
         if (rows.length > 0 && rows.every((row) => row.hasAttribute("data-v01-hidden"))) mark(group);
       }
     }
-    // Providers: Connect Tailscale server (8.2 Tailscale), Chat title provider/generation and the
-    // Apple Foundation Models row (D10, D27) are not in v0.1 (aiden-feature-providers `page.rs`).
+    // Providers: Connect Tailscale server (8.2 Tailscale) is not ported in any milestone
+    // (aiden-feature-providers `lib.rs`); Chat title provider/generation and the Apple Foundation
+    // Models row (D10, D27; `page.rs`) go before v1.0.
     if (document.querySelector(".providers-settings")) {
       for (const button of all(".providers-settings button")) if (text(button) === "Connect Tailscale server") mark(button);
-      for (const name of ["Chat title provider", "Chat title generation"]) for (const row of fieldLabelled(name)) mark(row);
-      for (const refresh of all("button[aria-label='Refresh Apple Foundation Models status']")) mark(refresh.parentElement);
+      for (const name of beforeV10 ? ["Chat title provider", "Chat title generation"] : []) for (const row of fieldLabelled(name)) mark(row);
+      for (const refresh of beforeV10 ? all("button[aria-label='Refresh Apple Foundation Models status']") : []) mark(refresh.parentElement);
     }
   }
 

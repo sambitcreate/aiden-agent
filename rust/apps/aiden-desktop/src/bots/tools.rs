@@ -48,8 +48,7 @@ use aiden_bot_runtime::bot_browser_types::BotBrowserOwner;
 use aiden_bot_runtime::bot_computer_candidates::{BotComputerCandidateInput, bot_computer_candidates};
 use aiden_bot_runtime::bot_execution::bot_execution_runtime;
 use aiden_bot_runtime::bot_execution_issues::{
-    BotExecutionIssueOptions, BotExecutionIssues, BotExecutionPendingDispatchPort, BotExecutionRetryResult,
-    ExecutionIssueTimerHandle, create_bot_execution_issues,
+    BotExecutionIssues, BotExecutionPendingDispatchPort, create_bot_execution_issues,
 };
 use aiden_bot_runtime::bot_execution_scope::bot_execution_scope;
 use aiden_bot_runtime::bot_file_candidates::{BotFileCandidateInput, bot_file_candidates};
@@ -65,17 +64,22 @@ use aiden_bot_runtime::bot_owner_request::{BotRunInputForJudge, owner_request_of
 use aiden_bot_runtime::bot_plan_tools::{
     BotPlanToolDeps, BotPlansToolPort, bot_plan_validate_with_authority, plan_step_candidate, propose_plan_candidate,
 };
+use aiden_bot_runtime::bot_proactive_tools::{
+    BotAwaitEventToolDeps, bot_await_event_candidate, routine_no_update_candidate,
+};
 use aiden_bot_runtime::bot_question_tool::bot_question_candidate;
 use aiden_bot_runtime::bot_questions::BotQuestions;
-use aiden_bot_runtime::bot_routines_tool::{BotEventRoutinesPort, BotRoutinesToolDeps, bot_routines_candidate};
+use aiden_bot_runtime::bot_routines_tool::{
+    BotEventRoutinesPort, BotRoutinesDirectPolicy, BotRoutinesToolDeps, bot_routines_candidate_with_direct,
+};
 use aiden_bot_runtime::bot_run_access::BotRunAccess;
 use aiden_bot_runtime::bot_run_watchdog::BotWatchdogRunKind;
 use aiden_bot_runtime::bot_run_watchdog::{
-    BotRunStalls, BotRunWatchdog, BotRunWatchdogDependencies, WatchdogIntervalHandle, create_bot_run_stalls,
-    create_bot_run_watchdog,
+    BotRunStalls, BotRunWatchdog, BotRunWatchdogDependencies, BotStallStopResult, WatchdogIntervalHandle,
+    create_bot_run_stalls, create_bot_run_watchdog, stop_bot_run_for_stall,
 };
 use aiden_bot_runtime::bot_session_service::suggest_connection_candidate;
-use aiden_bot_runtime::bot_session_service::{BotSessionService, BotSessionState};
+use aiden_bot_runtime::bot_session_service::{BotSessionService, BotSessionState, BotStopTarget};
 use aiden_bot_runtime::bot_sign_in_tool::{BotSignInDeps, BotSignInTargets, sign_in_candidate};
 use aiden_bot_runtime::bot_tool_assembly::{
     BotAdmission, BotAssemblyTurnContext, BotCandidateSet, BotToolAssemblySources, BotToolCatalog, BotToolFactsInput,
@@ -157,6 +161,7 @@ use aiden_bots::plans::{
     BotPlanAuthority, BotPlanAuthorityDeps, BotPlanEndReason, BotPlanLifecycle, BotPlanLifecycleDeps,
     BotPlanRunEndPort, BotPlans, PlanError, create_bot_plan_lifecycle,
 };
+use aiden_bots::proactive::{BotWaitStore, BotWaitStoreOptions, RoutineNoUpdateTracker};
 use aiden_bots::routine_models::SpendingDispatchOwner;
 use aiden_bots::routine_notes::routine_notes_tool_declaration;
 use aiden_bots::routine_proposals::ProposalSuggestionBudgetPort;
@@ -219,6 +224,7 @@ use super::agent_tools::{
     update_bot_candidate,
 };
 use super::authority::DesktopBotCatalog;
+use super::execution_issues::execution_issue_options;
 use super::execution_port::{DESKTOP_AUDIENCE_ID, canonical_chat_id};
 use super::file_access::{
     SharedPlanRunAccess, access_target_deps, bot_file_locations, plan_file_locations, plan_target_deps,
@@ -464,7 +470,7 @@ type OneShotEntry = (Option<OneShotCallback>, i64);
 /// Real timers for the run watchdog and routine preflight, started when the app attaches its
 /// tokio handle (`start_background_timers`). Registrations made earlier wait for that handle.
 #[derive(Default)]
-struct BackgroundTimerRegistry {
+pub(super) struct BackgroundTimerRegistry {
     handle: Mutex<Option<tokio::runtime::Handle>>,
     next: AtomicU64,
     intervals: Mutex<BTreeMap<u64, IntervalEntry>>,
@@ -525,7 +531,7 @@ impl BackgroundTimerRegistry {
         }
     }
 
-    fn add_one_shot(self: &Arc<Self>, callback: Box<dyn FnOnce() + Send>, delay_ms: i64) -> u64 {
+    pub(super) fn add_one_shot(self: &Arc<Self>, callback: Box<dyn FnOnce() + Send>, delay_ms: i64) -> u64 {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         locked(&self.one_shots).insert(id, (Some(callback), delay_ms.max(0)));
         self.arm_one_shot(id, delay_ms);
@@ -547,7 +553,7 @@ impl BackgroundTimerRegistry {
         }
     }
 
-    fn cancel_one_shot(&self, id: u64) {
+    pub(super) fn cancel_one_shot(&self, id: u64) {
         locked(&self.one_shots).remove(&id);
         if let Some(abort) = locked(&self.one_shot_aborts).remove(&id) {
             abort.abort();
@@ -577,40 +583,6 @@ impl WatchdogIntervalHandle for WatchdogTimerHandleImpl {
     }
 }
 
-struct ExecutionTimerHandleImpl {
-    id: u64,
-    timers: Arc<BackgroundTimerRegistry>,
-}
-
-impl ExecutionIssueTimerHandle for ExecutionTimerHandleImpl {
-    fn cancel(&self) {
-        self.timers.cancel_one_shot(self.id);
-    }
-}
-
-/// A quiet try is the person's Resume, made for them while the block may be passing. Anything but
-/// the same interrupted run (resumed, dismissed, paused) ends the tries without a card.
-async fn retry_blocked_run(
-    sessions: &BotSessionService,
-    bot_id: &str,
-    claim_id: &str,
-    attempt: usize,
-) -> Result<BotExecutionRetryResult, String> {
-    let before = sessions.state(bot_id).await?;
-    if !matches!(before, BotSessionState::Interrupted { .. }) || sessions.blocked(bot_id).is_some() {
-        return Ok(BotExecutionRetryResult::Moot);
-    }
-    let operation = format!("auto-retry:{claim_id}:{attempt}");
-    if sessions.try_resume_with_options_automatic(bot_id, Some(&operation), None, true).await.is_err() {
-        return Ok(BotExecutionRetryResult::Failed);
-    }
-    Ok(match sessions.state(bot_id).await {
-        Ok(BotSessionState::Running { .. }) => BotExecutionRetryResult::Resumed,
-        Ok(BotSessionState::Interrupted { .. }) | Err(_) => BotExecutionRetryResult::Failed,
-        Ok(_) => BotExecutionRetryResult::Moot,
-    })
-}
-
 struct PreflightTimerHandleImpl {
     id: u64,
     timers: Arc<BackgroundTimerRegistry>,
@@ -633,19 +605,47 @@ pub(super) struct ActiveBotRun {
     pub queued: usize,
     /// Its progress can't be seen, so it must never look stuck.
     pub unobserved: bool,
+    /// The watchdog's stop found another input in this turn, so the run is the person's too.
+    pub stall_declined: bool,
     observation: Option<BotLiveRunObservation>,
 }
 
 impl ActiveBotRun {
-    /// An unknown run is never stopped, and neither is one the person's messages wait behind.
+    /// An unknown run is never stopped, and neither is one a person steered into or one the person's
+    /// messages wait behind.
     fn kind(&self) -> Option<BotWatchdogRunKind> {
         match self.quiet {
             _ if self.unobserved => None,
+            _ if self.stall_declined => Some(BotWatchdogRunKind::Attended),
             Some(true) if self.queued == 0 => Some(BotWatchdogRunKind::Routine),
             Some(_) => Some(BotWatchdogRunKind::Attended),
             None => None,
         }
     }
+}
+
+/// Stop only the routine input that stalled. Messages waiting behind it run next, and the routine's
+/// recovery reads the mark to record why its run ended.
+async fn stop_stalled_run(
+    bot_id: String,
+    sessions: BotSessionService,
+    stalls: BotRunStalls,
+    active: Arc<Mutex<HashMap<String, ActiveBotRun>>>,
+) -> Result<BotStallStopResult, String> {
+    let Some(submission_id) = locked(&active).get(&bot_id).map(|run| run.submission_id.clone()) else {
+        return Ok(BotStallStopResult::Skipped);
+    };
+    let stop = async {
+        let target = BotStopTarget::SubmissionOnly(&submission_id);
+        sessions.stop_with_outcome(&bot_id, target).await.map_err(|error| error.message)
+    };
+    let result = stop_bot_run_for_stall(&bot_id, &submission_id, &stalls, stop).await?;
+    if result == BotStallStopResult::MixedInputs
+        && let Some(run) = locked(&active).get_mut(&bot_id).filter(|run| run.submission_id == submission_id)
+    {
+        run.stall_declined = true;
+    }
+    Ok(result)
 }
 
 /// Where a Bot notification or issue card asks the window to go.
@@ -677,9 +677,6 @@ impl NavigationHub {
         }
     }
 }
-
-/// A Telegram sender used by the delivery funnel.
-pub type DesktopTelegramSender = Arc<dyn Fn(&BotDeliveryInput) -> Result<(), String> + Send + Sync>;
 
 /// One browser hand-off open request the opener saw.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1473,11 +1470,14 @@ pub struct DesktopBotServices {
     pub connection_dismissals: Arc<BotConnectionDismissalStore>,
     /// Home-skill content approvals.
     pub skill_approvals: BotSkillApprovals,
+    /// Per-Bot persistent async continuation waits (`waits.json`).
+    pub waits: BotWaitStore,
+    /// In-memory `routine_no_update` quiet-turn tracker.
+    pub no_update_tracker: RoutineNoUpdateTracker,
     clock: Arc<dyn Clock>,
     mcp_manager: Mutex<Arc<McpManager>>,
     mcp_metadata: Arc<Mutex<HashMap<String, Vec<McpAgentTool>>>>,
     banner_hub: Arc<BannerHub>,
-    telegram_sender: Arc<Mutex<Option<DesktopTelegramSender>>>,
     window_focused: Arc<AtomicBool>,
     attention_hub: Arc<AttentionHub>,
     settings_hub: Arc<SettingsChangesHub>,
@@ -1995,7 +1995,6 @@ impl DesktopBotServices {
     pub fn new(ctx: &DesktopBotToolContext) -> Arc<Self> {
         let access_requests = Arc::new(create_bot_access_requests());
         let banner_hub = Arc::new(BannerHub::default());
-        let telegram_sender: Arc<Mutex<Option<DesktopTelegramSender>>> = Arc::default();
         let window_focused = Arc::new(AtomicBool::new(false));
         let attention_hub = Arc::new(AttentionHub::default());
         let settings_hub = Arc::new(SettingsChangesHub::default());
@@ -2023,7 +2022,6 @@ impl DesktopBotServices {
         let mac_focused = Arc::clone(&window_focused);
         let mac_navigation = Arc::clone(&navigation);
         let (front_focused, front_chat) = (Arc::clone(&window_focused), Arc::clone(&chat_in_front));
-        let telegram_slot = Arc::clone(&telegram_sender);
         let delivery_funnel = Arc::new(BotDeliveryFunnel::new(BotDeliveryFunnelDeps {
             log: delivery_log.clone(),
             gate: Arc::new(DesktopDeliveryGate { bot_store: Arc::clone(&ctx.bot_store), log: delivery_log }),
@@ -2043,11 +2041,6 @@ impl DesktopBotServices {
                     },
                     Some(Arc::new(move || navigation.ask(BotNavigation::Chat(bot_id.clone())))),
                 )
-            }),
-            telegram: Arc::new(move |input: &BotDeliveryInput| {
-                // `DesktopTelegram` installs the sender, which only reaches this Bot's own chat.
-                let sender = locked(&telegram_slot).clone();
-                sender.map_or(Ok(()), |sender| sender(input))
             }),
             now: Arc::new(move || clock_for_delivery.now_ms()),
             owns_peer_final: Some({
@@ -2267,35 +2260,17 @@ impl DesktopBotServices {
         let execution_issues = Arc::new(create_bot_execution_issues(
             Arc::new(issues.clone()),
             Arc::new(DesktopExecutionPendingDispatch { pi_runtime: Arc::clone(&ctx.pi_runtime) }),
-            BotExecutionIssueOptions {
-                retry: Some({
-                    let sessions = ctx.sessions.clone();
-                    Arc::new(move |bot_id, claim, attempt| {
-                        let sessions = sessions.clone();
-                        Box::pin(async move { retry_blocked_run(&sessions, &bot_id, &claim.id, attempt).await })
-                    })
-                }),
-                set_timer: Some({
-                    let timers = Arc::clone(&timers);
-                    Arc::new(move |callback, ms| {
-                        let id = timers.add_one_shot(callback, i64::try_from(ms).unwrap_or(i64::MAX));
-                        Box::new(ExecutionTimerHandleImpl { id, timers: Arc::clone(&timers) })
-                    })
-                }),
-                on_error: Some(Arc::new(|bot_id, error| {
-                    eprintln!("aiden-desktop: Bot {bot_id} quiet retry failed: {error}");
-                })),
-            },
+            execution_issue_options(ctx, &timers, &delivery_funnel),
         ));
 
         let progress_active = Arc::clone(&active_runs);
         let progress_clock = Arc::clone(&ctx.clock);
-        let kind_active = Arc::clone(&active_runs);
+        let (kind_active, identity_active) = (Arc::clone(&active_runs), Arc::clone(&active_runs));
         let waiting_questions = Arc::clone(&ctx.questions);
         let waiting_approvals = Arc::clone(&ctx.approvals);
         let waiting_handoffs = Arc::clone(&ctx.handoffs);
         let waiting_access = Arc::clone(&access_requests);
-        let stall_sessions = ctx.sessions.clone();
+        let (stall_sessions, stall_active) = (ctx.sessions.clone(), Arc::clone(&active_runs));
         let (limit_pi_runtime, stalls_to_mark) = (Arc::clone(&ctx.pi_runtime), run_stalls.clone());
         let watchdog_timers = Arc::clone(&timers);
         let run_watchdog = create_bot_run_watchdog(BotRunWatchdogDependencies {
@@ -2318,15 +2293,12 @@ impl DesktopBotServices {
                 let bridge = locked(&limit_pi_runtime).as_ref().and_then(PiRuntime::usage_limit_bridge);
                 bridge.is_some_and(|bridge| bridge.limits.gate.is_held(&UsageOwner::Bot(bot_id.to_owned())))
             })),
+            run_identity: Some(Arc::new(move |bot_id| {
+                locked(&identity_active).get(bot_id).map(|run| run.submission_id.clone())
+            })),
             stop_for_stall: Arc::new(move |bot_id: String| {
                 let (sessions, stalls) = (stall_sessions.clone(), stalls_to_mark.clone());
-                Box::pin(async move {
-                    // The routine's recovery reads the mark and records why the run ended.
-                    stalls.mark(&bot_id);
-                    sessions.stop(&bot_id).await.map(drop).inspect_err(|_| {
-                        stalls.consume(&bot_id);
-                    })
-                })
+                Box::pin(stop_stalled_run(bot_id, sessions, stalls, Arc::clone(&stall_active)))
             }),
             now: Arc::new(move || progress_clock.now_ms()),
             set_interval: {
@@ -2808,11 +2780,22 @@ impl DesktopBotServices {
             lessons,
             connection_dismissals,
             skill_approvals,
+            waits: BotWaitStore::new(BotWaitStoreOptions {
+                profile_dir: {
+                    let dir = ctx.profile_dir.clone();
+                    Arc::new(move || dir.clone())
+                },
+                now: {
+                    let clock = Arc::clone(&ctx.clock);
+                    Arc::new(move || clock.now_ms())
+                },
+                new_id: Arc::new(|| aiden_core::IdSource::uuid(&aiden_core::RandomIds)),
+            }),
+            no_update_tracker: RoutineNoUpdateTracker::new(),
             clock: Arc::clone(&ctx.clock),
             mcp_manager,
             mcp_metadata,
             banner_hub,
-            telegram_sender,
             window_focused,
             attention_hub,
             settings_hub,
@@ -2912,6 +2895,7 @@ impl DesktopBotServices {
         };
         // Dropped outside the lock: letting go of a watch reaches back into the live view.
         drop(replaced);
+        self.run_watchdog.note_run_started();
         let (runs, clock) = (Arc::clone(&self.active_runs), Arc::clone(&self.clock));
         let (sessions, live) = (sessions.clone(), live.cloned());
         let (bot_id, submission_id) = (bot_id.to_owned(), submission_id.clone());
@@ -2954,6 +2938,7 @@ impl DesktopBotServices {
     /// The Bot's run is over: the watchdog stops watching it. Returns whether there was one.
     pub fn run_ended(&self, bot_id: &str) -> bool {
         let ended = locked(&self.active_runs).remove(bot_id);
+        self.run_watchdog.note_run_ended();
         ended.is_some()
     }
 
@@ -3033,11 +3018,6 @@ impl DesktopBotServices {
     /// Clear recorded banners.
     pub fn clear_recorded_banners(&self) {
         self.banner_hub.clear();
-    }
-
-    /// Install (or remove) the Telegram delivery override used by the delivery funnel.
-    pub fn set_telegram_sender(&self, sender: Option<DesktopTelegramSender>) {
-        *locked(&self.telegram_sender) = sender;
     }
 
     /// The connector tools a Bot's latest run was given.
@@ -4440,7 +4420,7 @@ impl BotToolAssemblySources for DesktopBotToolSources {
                     supports_images: facts.supports_images,
                     // Declared as for an attended turn; each call runs as the tool of the run it serves.
                     routine: false,
-                    telegram: false,
+                    unattended: false,
                     computers: Arc::new(move || services_factory.clone()),
                     state: Arc::new(BotComputerToolState::new),
                     bot_name: Arc::new(move |_| {
@@ -4495,11 +4475,16 @@ impl BotToolAssemblySources for DesktopBotToolSources {
         ));
         tools.push(update_bot_candidate(bot_id, &self.ctx.sessions, &self.services.settings_changes));
 
-        // 8. Routine notes, routines, and wake-ups, once the routine host runs.
+        // 8. Routine notes, quiet-turn signal, waits, routines, and wake-ups, once the routine host runs.
+        tools.push(routine_no_update_candidate(bot_id, self.services.no_update_tracker.clone()));
+        tools.push(bot_await_event_candidate(
+            bot_id,
+            BotAwaitEventToolDeps::standard(bot_id, self.services.waits.clone()),
+        ));
         if let Some(host) = host_for_profile(&self.ctx.profile_dir) {
             tools.push(self.routine_notes(bot_id));
             let host_for_changed = Arc::clone(&host);
-            tools.push(bot_routines_candidate(
+            tools.push(bot_routines_candidate_with_direct(
                 bot_id,
                 BotRoutinesToolDeps {
                     routines: host.routines().clone(),
@@ -4509,6 +4494,7 @@ impl BotToolAssemblySources for DesktopBotToolSources {
                         Arc::new(move |bot_id| host_for_changed.changed(bot_id)),
                     )),
                 },
+                BotRoutinesDirectPolicy::standard(bot_id),
             ));
             let bot = self.ctx.bot_store.get(bot_id).map_err(|e| e.to_string())?;
             if bot.is_some_and(|bot| bot.self_wake_ups != Some(false)) {
@@ -5576,16 +5562,9 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn delivery_funnel_records_banners_and_uses_the_telegram_sender_and_focus() {
+    fn delivery_funnel_records_banners_and_respects_window_focus() {
         let (_tmp, app, bot) = test_app_with_bot();
         let services = &app.services.bots.runtime.services;
-        let sent: Arc<Mutex<Vec<String>>> = Arc::default();
-        let sent_for_sender = Arc::clone(&sent);
-        let sender: DesktopTelegramSender = Arc::new(move |input| {
-            locked(&sent_for_sender).push(input.dedupe_key.clone());
-            Ok(())
-        });
-        services.set_telegram_sender(Some(sender));
         services.clear_recorded_banners();
         services.set_window_focused(false);
         let input = |key: &str| BotDeliveryInput {
@@ -5609,15 +5588,13 @@ pub(super) mod tests {
         assert_eq!(banners[0].title, "Digest");
         assert_eq!(banners[0].bot_id.as_deref(), Some(bot.id.as_str()));
         assert_eq!(banners[0].kind, "digest");
-        assert_eq!(locked(&sent).clone(), vec!["digest:1".to_owned()]);
 
-        // A focused Aiden window keeps the Mac banner quiet, while Telegram still gets its send.
+        // A focused Aiden window keeps the Mac banner quiet.
         services.set_window_focused(true);
         services.clear_recorded_banners();
         let outcome = services.delivery_funnel.deliver(&input("digest:2")).expect("delivery");
         assert_eq!(outcome, aiden_bots::delivery::BotDeliveryOutcome::Sent);
         assert!(services.recorded_banners().is_empty(), "no banner while Aiden is focused");
-        assert_eq!(locked(&sent).clone(), vec!["digest:1".to_owned(), "digest:2".to_owned()]);
     }
 
     #[tokio::test]

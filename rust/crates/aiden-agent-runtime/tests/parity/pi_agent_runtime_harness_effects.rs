@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use aiden_agent_core::{AgentContext, AgentError, AgentHooks, AgentMessage, CancelSignal, CompletedTurn, TurnUpdate};
 use aiden_agent_runtime::effects::{
-    EffectDatabase, EffectState, EffectStore, OperationState, Replay, effect_data_store,
+    CommitHook, EffectError, EffectState, EffectStore, EffectStoreOptions, OperationState, Replay,
 };
 use aiden_agent_runtime::harness::HarnessExtras;
 use aiden_agent_runtime::harness_contributions::{
@@ -18,8 +18,6 @@ use aiden_agent_runtime::{
 use aiden_agent_testkit::{FakeTool, FauxStep, clock, memory_session, text_reply, tool_reply};
 use aiden_compaction::chat_sync::append_pi_messages;
 use aiden_core::FakeClock;
-use aiden_fs::StoreError;
-use aiden_fs::store::CacheFence;
 use aiden_json::{Object, Value, json};
 use aiden_pi_ai::{Message, MessageContent, StopReason, SystemMessage};
 use aiden_tools::seam::ReplayPolicy;
@@ -139,23 +137,18 @@ enum FailWrite {
 }
 
 fn fenced_effect_store(root: &std::path::Path, fail: FailWrite, canary: &'static str) -> Arc<EffectStore> {
-    let clk = Arc::new(FakeClock::new(1));
-    let hook: CacheFence<EffectDatabase> = Arc::new(move |prev, next| {
-        let refused = match fail {
-            // `prepareEffect` adds a new prepared record.
-            FailWrite::Prepare => next.effects.len() > prev.map_or(0, |p| p.effects.len()),
-            // `finishEffect` moves a record from dispatch to a terminal state.
-            FailWrite::Finish => next.effects.iter().any(|effect| {
-                matches!(effect.state, EffectState::Completed | EffectState::RemoteError)
-                    && prev.is_some_and(|p| {
-                        p.effects.iter().any(|old| old.effect_id == effect.effect_id && old.state != effect.state)
-                    })
-            }),
-        };
-        if refused { Err(StoreError::other(canary)) } else { Ok(()) }
+    let written = match fail {
+        // `prepareEffect` adds a new prepared record.
+        FailWrite::Prepare => "SELECT COUNT(*) FROM effects WHERE state = 'prepared'",
+        // `finishEffect` moves a record from dispatch to a terminal state.
+        FailWrite::Finish => "SELECT COUNT(*) FROM effects WHERE state IN ('completed', 'remote_error')",
+    };
+    let hook: CommitHook = Arc::new(move |rows| {
+        let written: i64 = rows.query_row(written, [], |row| row.get(0))?;
+        if written > 0 { Err(EffectError::Store(canary.to_owned())) } else { Ok(()) }
     });
-    let data = effect_data_store(root, clk.clone(), None, Some(hook));
-    let store = Arc::new(EffectStore::from_data_store(data, clk));
+    let options = EffectStoreOptions { before_commit: Some(hook), ..EffectStoreOptions::default() };
+    let store = Arc::new(EffectStore::with_options(root, Arc::new(FakeClock::new(1)), options));
     store.initialize().unwrap();
     store
 }

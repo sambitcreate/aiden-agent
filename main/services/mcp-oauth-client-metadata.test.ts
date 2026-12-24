@@ -25,9 +25,10 @@ test("the checked-in client metadata document describes the client Aiden registe
   // The document a hosted CIMD URL must serve (docs/mcp/aiden-agent-client-metadata.json).
   const document = JSON.parse(readFileSync(new URL("../../docs/mcp/aiden-agent-client-metadata.json", import.meta.url), "utf8")) as Record<string, unknown>;
   const registered = mcpOAuthClientMetadata();
-  for (const field of ["client_name", "redirect_uris", "grant_types", "response_types", "token_endpoint_auth_method", "application_type"] as const) {
+  for (const field of ["client_name", "grant_types", "response_types", "token_endpoint_auth_method", "application_type"] as const) {
     assert.deepEqual(document[field], registered[field], field);
   }
+  assert.deepEqual(document.redirect_uris, [MCP_OAUTH_REDIRECT_URI, "http://localhost:41390/callback"]);
   const clientId = new URL(String(document.client_id));
   assert.equal(clientId.protocol, "https:", "a client ID metadata document URL must be HTTPS");
   assert.notEqual(clientId.pathname, "/", "and must have a path");

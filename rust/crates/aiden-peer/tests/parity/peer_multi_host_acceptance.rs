@@ -643,26 +643,18 @@ async fn a_mac_paired_by_setup_code_finds_follows_and_controls_another_macs_work
     assert_eq!(bot_chat_1, bot_chat_2);
     assert!(studio.state.lock().unwrap().chats.contains_key(&bot_chat_1));
 
-    // The link drops: this Mac shows B offline, then resumes the feed from its cursor.
+    // The link drops: the host feed retries locally from its cursor without dropping the supervisor.
+    let sequence_before = feed().unwrap().sequence;
     let received_before = host.received.lock().unwrap().len();
     host.drop_connections();
-    until(|| !matches!(status(), Some(PeerSupervisorState::Connected { .. })), None, "the dropped link").await;
-    // Read once nothing more can arrive: the new chats' rows may still have been on their way.
-    let sequence_before = feed().unwrap().sequence;
-    assert_ne!(sidebar().await.0.availability, HostAvailability::Online);
-    // The host is connected once its identity checks out; the feed request follows.
     let feed_resume = || {
         host.received.lock().unwrap()[received_before..]
             .iter()
             .find(|entry| entry.line.starts_with("GET /api/aiden/v1/host/events"))
             .cloned()
     };
-    until(
-        || matches!(status(), Some(PeerSupervisorState::Connected { .. })) && feed_resume().is_some(),
-        Some(&timers),
-        "the reconnect",
-    )
-    .await;
+    until(|| feed_resume().is_some(), Some(&timers), "the local feed resume").await;
+    assert!(matches!(status(), Some(PeerSupervisorState::Connected { .. })));
     let resume = feed_resume().unwrap();
     assert_eq!(
         resume.headers.get("last-event-id").cloned(),
@@ -671,12 +663,48 @@ async fn a_mac_paired_by_setup_code_finds_follows_and_controls_another_macs_work
     );
     // B has nothing new to send, and its heartbeat is an hour away: the resumed feed is live at once.
     until(
-        || matches!(status(), Some(PeerSupervisorState::Connected { .. })) && feed().is_some_and(|f| !f.stale),
+        || {
+            matches!(status(), Some(PeerSupervisorState::Connected { .. }))
+                && manager
+                    .statuses()
+                    .iter()
+                    .find(|s| s.host_id == paired.id)
+                    .is_some_and(|s| s.feed == aiden_peer::PeerFeedState::Live)
+                && feed().is_some_and(|f| !f.stale)
+        },
         None,
         "the live feed",
     )
     .await;
     assert!(sidebar().await.1.chats.iter().all(|c| !c.stale), "B's rows are current again");
+
+    // When B becomes genuinely unreachable past the local retry window, the host transitions to
+    // backoff, marks its rows stale, and recovers once B answers again (peer-multi-host-acceptance.test.ts:497-524).
+    host.set_available(false);
+    host.drop_connections();
+    until(|| !matches!(status(), Some(PeerSupervisorState::Connected { .. })), Some(&timers), "the dead host drop")
+        .await;
+    assert!(matches!(status(), Some(PeerSupervisorState::Backoff { .. })), "unreachable host enters backoff");
+    let (offline_host, offline) = sidebar().await;
+    assert_ne!(offline_host.availability, HostAvailability::Online);
+    assert!(offline.chats.iter().all(|c| c.stale), "offline host rows are marked stale");
+
+    host.set_available(true);
+    until(
+        || {
+            matches!(status(), Some(PeerSupervisorState::Connected { .. }))
+                && manager
+                    .statuses()
+                    .iter()
+                    .find(|s| s.host_id == paired.id)
+                    .is_some_and(|s| s.feed == aiden_peer::PeerFeedState::Live)
+                && feed().is_some_and(|f| !f.stale)
+        },
+        Some(&timers),
+        "recovery from dead host",
+    )
+    .await;
+    assert!(sidebar().await.1.chats.iter().all(|c| !c.stale), "B's rows recover after host returns");
 
     // B renews its key: the pin no longer matches and this Mac blocks rather than trusting it.
     host.rotate_leaf();

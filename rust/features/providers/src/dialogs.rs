@@ -530,7 +530,7 @@ fn confirm_remove<H: ProvidersHost>(s: &mut H) {
 /// Routes one reply.
 pub fn deliver<H: ProvidersHost>(s: &mut H, id: RequestId, reply: ProvidersReply, tx: &mut Tx) {
     match reply {
-        ProvidersReply::HarnessStatus(result) => return harness_done(s, result, tx),
+        ProvidersReply::HarnessStatus(result) => return crate::harness_runtime::harness_done(s, result, tx),
         ProvidersReply::HarnessCancelled => return,
         ProvidersReply::FoundationModels(result) => return crate::foundation_models::done(s, id, result),
         reply @ (ProvidersReply::CodexStatus(_) | ProvidersReply::CodexLogout(_)) => {
@@ -592,34 +592,6 @@ fn artwork_done<H: ProvidersHost>(s: &mut H, result: Result<aiden_json::Value, S
         match result {
             Ok(artwork) => e.provider.artwork = Some(artwork),
             Err(error) => s.toast_error(&error, None),
-        }
-    }
-}
-
-fn harness_done<H: ProvidersHost>(s: &mut H, result: Result<aiden_acp::shared::AcpHarnessStatus, String>, tx: &mut Tx) {
-    let Some(d) = s.providers_ui_mut().builtin.as_mut() else {
-        return;
-    };
-    let was_acting = d.harness.acting;
-    let label = d.provider.label.clone();
-    let provider_id = d.provider.id.clone();
-    d.harness.acting = false;
-    match result {
-        Ok(status) => {
-            let installed = status.runtime.status == aiden_acp::shared::AcpHarnessRuntimeStatus::Installed;
-            crate::harness_runtime::deliver_harness_status(s, status, tx);
-            if was_acting && installed {
-                s.toast_success(&format!("{label} is installed."), None);
-            }
-        }
-        Err(err) => {
-            if was_acting {
-                let message = if err.is_empty() { format!("Couldn't update {label}.") } else { err };
-                s.toast_error(&message, None);
-            } else {
-                let message = if err.is_empty() { "Aiden couldn't read the runtime status.".to_owned() } else { err };
-                crate::harness_runtime::deliver_harness_load_error(s, &provider_id, message);
-            }
         }
     }
 }

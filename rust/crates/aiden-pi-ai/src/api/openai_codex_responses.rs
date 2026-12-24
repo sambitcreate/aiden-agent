@@ -11,7 +11,7 @@ use base64::Engine as _;
 use base64::alphabet;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 
-use super::openai_responses::{self, Compat};
+use super::openai_responses::{self, Compat, EffortBaseline};
 use super::{
     Headers, HttpRequest, ProtocolStream, body_text, default_user_agent, reasoning_effort, resolve_cache_retention,
 };
@@ -25,7 +25,6 @@ use crate::types::{AssistantMessage, CacheRetention, Context, Model, SimpleStrea
 const DEFAULT_CODEX_BASE_URL: &str = "https://chatgpt.com/backend-api";
 const JWT_CLAIM_PATH: &str = "https://api.openai.com/auth";
 const MIN_OUTPUT_TOKENS: f64 = 16.0;
-const CONFIGURATION_UPDATE_REQUEST_EFFORT: &str = "medium";
 const CODEX_RESPONSE_STATUSES: [&str; 6] = ["completed", "incomplete", "failed", "cancelled", "queued", "in_progress"];
 
 fn compat(model: &Model) -> Compat {
@@ -120,7 +119,15 @@ pub fn build_request(model: &Model, context: &Context, options: &SimpleStreamOpt
     let configuration_effort = configuration_update_effort(model, options);
     let normalized = resolve_transcript(&messages, c.supports_mid_convo_system_messages);
     let request_tools = resolve_transcript_tools(&normalized, openai_responses::tool_support(&c)).request_tools;
-    let mut input = openai_responses::convert_messages(model, &normalized, &c, configuration_effort.as_deref());
+    // On the Codex backend a fixed medium with a high update can reason less than a request-level
+    // high, so the transcript's first effort is the request's own.
+    let (mut input, request_effort) = openai_responses::render_transcript(
+        model,
+        &normalized,
+        &c,
+        configuration_effort.as_deref(),
+        EffortBaseline::Initial,
+    );
     for item in &mut input {
         if let Value::Object(item) = item
             && matches!(item.get("type").and_then(Value::as_str), Some("additional_tools" | "tool_search_output"))
@@ -157,8 +164,8 @@ pub fn build_request(model: &Model, context: &Context, options: &SimpleStreamOpt
         null_strict(&mut tools);
         body.insert("tools", Value::Array(tools));
     }
-    let effort = match configuration_effort {
-        Some(_) => Some(Value::from(CONFIGURATION_UPDATE_REQUEST_EFFORT)),
+    let effort = match request_effort {
+        Some(effort) => Some(Value::from(effort)),
         None => effort.and_then(|effort| resolve_effort(model, &effort)),
     };
     if let Some(effort) = effort {

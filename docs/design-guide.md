@@ -21,8 +21,8 @@ for emphasis; do not add a separate pill or circular button variant.
 | Full-width interactive card rows | `FieldRowButton` (`renderer/components/ui.tsx`) | Flush row inside an `overflow-visible` card with inset `[--keyboard-focus-offset:-2px]` and `hover:bg-list-hover` |
 | Searchable list & Settings filter bars | `ListSearchField` (`renderer/components/list-search-field.tsx`) | Borderless filled `bg-input focus-within:bg-control` (`fullWidth`, `clearable`, `placeholder`, `inputRef`, `@max-[540px]:` stacking) |
 | Status & metadata pills | `Badge` (`renderer/components/ui.tsx`) with `size="default"` or `size="compact"` | `shrink-0 whitespace-nowrap` borderless soft semantic fills (`bg-status-*-surface text-status-*`) |
-| Chat composer | `.composer-shell` | `--radius-composer: 40px` and `corner-shape: squircle` |
-| Tool approval card above the composer (workspace and Bot chats), and its answered status line | `.composer-shell` on the card, `.approval-well` for its code and note wells, `.approval-icon-tile` for the icon | The composer's 40px squircle; wells use the composer radius less the card's 16px padding; the icon tile is a 14px squircle |
+| Chat composer | `.composer-shell` | `--radius-composer: 32px` and `corner-shape: squircle` |
+| Tool approval card above the composer (workspace and Bot chats), and its answered status line | `.composer-shell` on the card, `.approval-well` for its code and note wells, `.approval-icon-tile` for the icon | The composer's 32px squircle; wells use the composer radius less the card's 16px padding; the icon tile is a 14px squircle |
 
 The renderer's action rule also covers existing `button`, `[role="button"]`, and
 `[data-slot="button"]` elements, including the compact dictation window. Reuse
@@ -457,6 +457,21 @@ chats) renders one page and a **Show N more** row, through
   secondary actions are `aria-hidden` mouse targets with a `title`, and the
   keyboard gets a shortcut on the highlighted row, named in its description
   and `aria-keyshortcuts` (the model list: ⇧⌘P pins).
+
+## Composer banner stack
+
+Banners, status cards, and approval prompts docked above a composer render inside
+one priority-ordered stack (`aiden_ui::components::banner_stack::BannerStack` /
+`ComposerBanner`) with three fixed groups from top to bottom:
+
+1. **Environment** (top): missing workspace folder, spending limits, host offline/recovery notices.
+2. **Status** (middle): todo panel, goal bar, subagent pill, btw card, worktree status, design consents, expiry/countdown, remote warnings.
+3. **Attention** (bottom, closest to the composer): active approval cards and blocking questions.
+
+In `Attached` layout, consecutive `ComposerBanner` items join edge-to-edge along a
+`1px` separator while distinct blocks separate by `8px`; `Detached` layout renders
+standalone rounded cards with `8px` spacing (Quick Chat). The stack shrinks cleanly
+inside short viewports so tall approval cards keep their header and actions in view.
 
 ## Accessibility gate
 

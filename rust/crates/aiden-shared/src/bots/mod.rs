@@ -21,13 +21,17 @@ pub mod peers;
 pub mod peers_api;
 pub mod plans;
 pub mod presets;
+pub mod proactive_read_scope;
 pub mod redaction;
 pub mod remote_bot_seen;
 pub mod routes;
 pub mod routine_failure;
 pub mod routine_label;
 pub mod routine_schedule;
+
+pub use proactive_read_scope as routine_read_scope;
 pub mod rules;
+pub mod secret_service_errors;
 pub mod sidebar_preferences;
 pub mod sprite;
 pub mod util;

@@ -197,7 +197,7 @@ impl ChatReadMarkerStore {
                 Some(_) => false,
             }
         };
-        if !ahead(&self.store.load()?) {
+        if !ahead(self.store.load_shared()?.as_ref()) {
             return Ok(false);
         }
         let changed = self.store.mutate(|draft| {
@@ -230,7 +230,7 @@ impl ChatReadMarkerStore {
 
     /// `remove(chatId)`.
     pub fn remove(&self, chat_id: &str) -> Result<(), StoreError> {
-        if self.store.load()?.get("readThrough").and_then(|r| r.get(chat_id)).is_none() {
+        if self.store.load_shared()?.get("readThrough").and_then(|r| r.get(chat_id)).is_none() {
             return Ok(());
         }
         self.store.mutate(|draft| {
@@ -287,7 +287,7 @@ pub fn chat_read_through_at(messages: &[Value], through_message_id: Option<&str>
     let visible = messages.iter().filter(|m| is_visible(m));
     let created = |m: &Value| timestamp(m.get("createdAt"));
     if let Some(id) = through_message_id {
-        return visible.clone().find(|m| m.get("id").and_then(Value::as_str) == Some(id)).and_then(created);
+        return visible.rev().find(|m| m.get("id").and_then(Value::as_str) == Some(id)).and_then(created);
     }
     visible.filter_map(created).fold(None, |max, at| match max {
         Some(max) if at <= max => Some(max),
@@ -296,6 +296,8 @@ pub fn chat_read_through_at(messages: &[Value], through_message_id: Option<&str>
 }
 
 /// `markChatReadThrough(markers, chat, throughMessageId?)`.
+///
+/// Returns whether the stored marker moved; an already-read chat returns `false` so callers can skip a redraw.
 pub fn mark_chat_read_through(
     markers: &ChatReadMarkerStore,
     chat: Option<(&str, &[Value])>,
@@ -307,9 +309,29 @@ pub fn mark_chat_read_through(
         // TS: messages.length - 1 - reversed.findIndex(visible); -1 when none (unreachable here).
         None => messages.iter().rposition(is_visible).map(|i| i as f64),
         Some(wanted) => {
-            messages.iter().position(|m| m.get("id").and_then(Value::as_str) == Some(wanted)).map(|i| i as f64)
+            messages.iter().rposition(|m| m.get("id").and_then(Value::as_str) == Some(wanted)).map(|i| i as f64)
         }
     };
-    markers.mark_read(id, through_at, sequence)?;
-    Ok(true)
+    markers.mark_read(id, through_at, sequence)
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, reason = "tests fail loudly")]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mark_chat_read_through_returns_false_when_already_read() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let markers = ChatReadMarkerStore::new(dir.path(), None, None);
+        let messages = vec![
+            json!({ "id": "m1", "role": "user", "createdAt": 1000 }),
+            json!({ "id": "m2", "role": "assistant", "createdAt": 2000 }),
+        ];
+        assert!(mark_chat_read_through(&markers, Some(("c1", &messages)), Some("m2")).expect("first mark"));
+        assert!(
+            !mark_chat_read_through(&markers, Some(("c1", &messages)), Some("m2")).expect("repeat mark"),
+            "already-read chat must report false so warm switches skip redundant sync/redraw"
+        );
+    }
 }

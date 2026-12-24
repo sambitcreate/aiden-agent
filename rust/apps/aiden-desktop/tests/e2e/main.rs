@@ -55,6 +55,7 @@ mod live_voice;
 // NOTE R-voice2: composer dictation guards (port of composer-dictation.test.tsx).
 mod compaction_preferences;
 mod composer_dictation;
+#[cfg(target_os = "macos")]
 mod computer_use_status_probe;
 mod crash_reporting;
 mod custom_model_options;
@@ -132,12 +133,14 @@ mod scheduled_storage_mcp;
 mod scheduled_trigger_book;
 // NOTE H1-webhooks: a task's private loopback link runs it on POST /hooks/tasks/<token>.
 mod scheduled_webhooks;
+mod search_and_read_ranges;
 mod session_end_on_delete;
 mod settings_connectors;
 mod settings_simulator_ssh_hosts;
 mod settings_unification;
 // NOTE H2F-desktop-settings-onboarding-wire: joined desktop ports for simulator-settings.test.tsx.
 mod simulator_settings;
+mod singleton;
 mod skill_analytics;
 // NOTE S-final3: the analytics desktop binding (analytics-save-events.test.ts).
 mod analytics_save_events;
@@ -171,24 +174,91 @@ mod worktree_folder_deleted;
 pub(crate) fn snap_env(key: &str) -> Option<String> {
     aiden_core::EnvSnapshot::capture([key]).get(key).map(str::to_owned)
 }
+
+/// Navigates the real Settings UI to `section`: opens Settings if needed, scrolls and clicks its
+/// sidebar page button (`nav_key(page.id)`), and clicks its tab (`role="tab"`) when the page has
+/// multiple tabs (`UI-08`, #1140).
+pub(crate) fn open_settings_section(app: &mut aiden_e2e::AppHarness, section: aiden_settings_core::SettingsSection) {
+    use aiden_feature_settings::shell::nav_key;
+    use aiden_settings_core::section::{available_settings_pages, page_for, settings_tab_for, settings_tab_label};
+
+    if app.role("navigation", "Settings").is_none() {
+        app.click_button("Settings");
+        app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
+    }
+    if app.button("Show sidebar").is_some() && app.role("navigation", "Settings").is_none_or(|n| n.info.rect[2] <= 0.5)
+    {
+        app.click_button("Show sidebar");
+        app.pump();
+    }
+    let page_def = page_for(section);
+    let nav_k = nav_key(page_def.id);
+    if !app.h.by_key(&nav_k).is_some_and(|n| app.hittable(&n)) {
+        let target = nav_k.clone();
+        app.h.update(move |_, tx| tx.scroll_into_view(target));
+        app.pump();
+        app.h.settle();
+    }
+    app.click_key(&nav_k);
+    app.pump();
+    let caps = aiden_feature_settings::SettingsHost::settings_capabilities(app.state());
+    let pages = available_settings_pages(&caps);
+    if let Some(page) = pages.iter().find(|p| p.id == page_def.id)
+        && page.tabs.len() > 1
+    {
+        let target_tab = settings_tab_for(&page.tabs, section);
+        let tab_label = settings_tab_label(target_tab);
+        app.wait_until(&format!("{tab_label} tab"), |a| a.role("tab", tab_label).is_some());
+        app.click_role("tab", tab_label);
+        app.pump();
+    }
+}
+
+/// On Settings → Connectors, opens a saved connector's page and its Advanced section, which holds
+/// Edit and Remove.
+pub(crate) fn open_connector_advanced(app: &mut aiden_e2e::AppHarness, server_id: &str) {
+    use aiden_feature_settings::mcp::{detail::MCP_DETAIL_ADVANCED_KEY, view::connector_tile_key};
+
+    let into_view = |app: &mut aiden_e2e::AppHarness, key: &str| {
+        let target = key.to_owned();
+        app.h.update(move |_, tx| tx.scroll_into_view(&target));
+        app.pump();
+        app.h.settle();
+    };
+    app.click_key(&connector_tile_key(server_id));
+    app.wait_until("the connector's page", |a| a.h.by_key(MCP_DETAIL_ADVANCED_KEY).is_some());
+    into_view(app, MCP_DETAIL_ADVANCED_KEY);
+    app.click_key(MCP_DETAIL_ADVANCED_KEY);
+    // Remove is the last row, under Edit.
+    let remove = format!("mcp-remove-{server_id}");
+    app.wait_until("Advanced to open", |a| a.h.by_key(&remove).is_some());
+    into_view(app, &remove);
+}
 mod assistant_scheduled_profile;
 mod attachments_contract;
 mod automation_runtime_contract;
 mod browser;
+#[cfg(target_os = "macos")]
 mod browser_agent;
+#[cfg(target_os = "macos")]
 mod browser_agent_chat_scope;
 mod browser_annotate;
+#[cfg(target_os = "macos")]
 mod browser_approval_recheck;
 mod browser_cancellation;
+#[cfg(target_os = "macos")]
 mod browser_engine_quit;
 mod browser_external_document;
 mod browser_favicon;
+#[cfg(target_os = "macos")]
 mod browser_file_links;
 mod browser_files_open_in_browser;
 mod browser_floating;
 mod browser_grab;
 mod browser_grab_spec;
+#[cfg(target_os = "macos")]
 mod browser_guest_identity;
+#[cfg(target_os = "macos")]
 mod browser_guest_identity_workers;
 mod browser_import_cookies;
 mod browser_initial_crash;
@@ -199,14 +269,18 @@ mod browser_navigation_commands;
 mod browser_navigation_load;
 mod browser_panel_grab;
 mod browser_panel_hide;
+#[cfg(target_os = "macos")]
 mod browser_pip;
 mod browser_pip_full_rate;
+#[cfg(target_os = "macos")]
 mod browser_private_session;
+#[cfg(target_os = "macos")]
 mod browser_recording;
 mod browser_recording_mp4;
 mod browser_restore_race;
 mod browser_screenshot_saved;
 mod browser_shared_sandbox;
+#[cfg(target_os = "macos")]
 mod browser_throttling;
 mod browser_trust;
 mod browser_trust_isolation;
@@ -240,6 +314,7 @@ mod editor_preference;
 mod environment_docked_chat_column;
 mod environment_overview;
 mod focus_regions;
+#[cfg(target_os = "macos")]
 mod html_guest_expand;
 mod html_guest_worker;
 mod idle_wakes;
@@ -263,6 +338,7 @@ mod subagent_custom_agent_background;
 mod subagent_custom_agent_tools;
 mod subagent_escalation;
 mod subagent_model_selection;
+mod subagent_mcp_tools;
 mod subagent_nested_delegation;
 mod subagent_outbound_approval;
 mod subagent_turn_audience;

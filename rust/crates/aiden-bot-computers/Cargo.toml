@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Bot computers (Linux VMs only): store, host, control, provision, release, resources, restore-image download, CLI/SSH/RFB/VNC, guest driver, viewer hub, and computer tools."
+description = "Bot computers: store, host, control, provision, release, resources, restore-image download, CLI/SSH/RFB/VNC, guest driver, viewer hub, and computer tools."
 
 [dependencies]
 aiden-computer-use.workspace = true

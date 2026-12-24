@@ -277,16 +277,20 @@ pub fn tabs<S: 'static>(
     list
 }
 
-/// A `RadioGroup` item: a 16 circle on `bg-tertiary` (`hover:bg-secondary`), `bg-fill-accent`
-/// when checked with the 6 px `fill-accent-foreground` dot; no border, ring or outline.
+/// A `RadioGroup` item: an empty 16 px well (`bg-control-hover`, `hover:bg-control-active`,
+/// `shadow-control-pressed`) when unchecked, and `bg-fill-accent` (`shadow-control`) with the
+/// 6 px `fill-accent-foreground` dot when checked; no border, ring or outline.
 pub fn radio_dot(checked: bool, p: &Pal) -> El {
-    let mut d = el()
-        .size(16.0, 16.0)
-        .circle()
-        .fill(if checked { p.fill_accent.rest } else { p.text3 })
-        .hover_fill(if checked { p.fill_accent.rest } else { p.text2 })
-        .items_center()
-        .justify_center();
+    let shadows = if checked { control_shadows(p) } else { pressed_shadows(p) };
+    let mut d = with_shadows(
+        el().size(16.0, 16.0)
+            .circle()
+            .fill(if checked { p.fill_accent.rest } else { p.control_hover })
+            .hover_fill(if checked { p.fill_accent.rest } else { p.control_active })
+            .items_center()
+            .justify_center(),
+        shadows,
+    );
     if checked {
         d = d.child(el().size(6.0, 6.0).circle().fill(p.fill_accent.foreground));
     }

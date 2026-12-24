@@ -2423,14 +2423,15 @@ impl BotPeerService {
 
     /// Apply a protected peer settings mutation (`describe`, `approve`, `revoke`).
     pub fn mutate(&self, bot_id: &str, cmd: BotPeerMutation, life: &BotPeerLifetime) -> BotPeerMutationResult {
+        let invalid = || BotPeerMutationResult::Err {
+            code: "invalid".into(),
+            error: "Review the Bot messaging change.".into(),
+            snapshot: None,
+        };
         let (cmd_bot_id, mutation_id, expected_revision) = match &cmd {
             BotPeerMutation::Describe { bot_id, mutation_id, expected_revision, routing_description } => {
                 if routing_description.len() > limits::DESCRIPTION_BYTES || routing_description.chars().count() > 1000 {
-                    return BotPeerMutationResult::Err {
-                        code: "invalid".into(),
-                        error: "Review the Bot messaging change.".into(),
-                        snapshot: None,
-                    };
+                    return invalid();
                 }
                 (bot_id.as_str(), mutation_id.as_str(), expected_revision.as_str())
             }
@@ -2443,14 +2444,10 @@ impl BotPeerService {
             || parse_bot_peer_uuid(mutation_id).is_err()
             || parse_bot_peer_id(expected_revision).is_err()
         {
-            return BotPeerMutationResult::Err {
-                code: "invalid".into(),
-                error: "Review the Bot messaging change.".into(),
-                snapshot: None,
-            };
+            return invalid();
         }
 
-        let mut revoked_pair: Option<String> = None;
+        let (mut revoked_pair, mut committed): (Option<String>, bool) = (None, false);
         let mut changed_bots = vec![bot_id.to_owned()];
         let sig = sha256_json(&serde_json::to_value(&cmd).unwrap_or(Value::Null));
 
@@ -2624,6 +2621,8 @@ impl BotPeerService {
                 },
                 &|| !life.signal.aborted(),
             )?;
+            // Durable now: listeners hear about it even if the connection ends before the next check.
+            committed = true;
             self.inner.check_lifetime(life)?;
             Ok(BotPeerMutationResult::Ok {
                 mutation_id: mutation_id.to_owned(),
@@ -2632,13 +2631,10 @@ impl BotPeerService {
             })
         })();
 
-        match res {
+        let result = match res {
             Ok(ok) => {
                 if let Some(pid) = revoked_pair {
                     self.inner.revoke_leases(&pid);
-                }
-                if matches!(ok, BotPeerMutationResult::Ok { replayed: false, .. }) {
-                    self.inner.notify(&changed_bots);
                 }
                 ok
             }
@@ -2650,7 +2646,11 @@ impl BotPeerService {
                 }
                 BotPeerMutationResult::Err { code: e.code.to_owned(), error: e.message, snapshot: None }
             }
+        };
+        if committed {
+            self.inner.notify(&changed_bots);
         }
+        result
     }
 
     /// Accept a peer message from a host-issued source token (`accept`).

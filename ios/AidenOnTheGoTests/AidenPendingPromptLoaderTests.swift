@@ -12,6 +12,9 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
     @MainActor
     private final class Machine {
         var access: AidenPendingPromptAccess
+        var supportsPromptSnapshot = false
+        private(set) var snapshotRequests: [AidenHostObjectID] = []
+        private var queuedSnapshots: [Result<AidenCurrentRunPendingPrompt, Error>] = []
         private(set) var streams: [AidenHostObjectID: [AsyncThrowingStream<AidenRemoteRunEvent, Error>.Continuation]] = [:]
         private(set) var terminated: [AidenHostObjectID] = []
         private(set) var approvals: [(AidenHostObjectID, AidenPendingPromptChoice)] = []
@@ -52,6 +55,10 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
             if let error { next.resume(throwing: error) } else { next.resume() }
         }
 
+        func queueSnapshot(_ result: Result<AidenCurrentRunPendingPrompt, Error>) {
+            queuedSnapshots.append(result)
+        }
+
         func recordApproval(_ id: AidenHostObjectID, _ choice: AidenPendingPromptChoice) { approvals.append((id, choice)) }
         func recordReply(_ id: AidenHostObjectID, _ reply: AidenPendingQuestionReply) { replies.append((id, reply)) }
 
@@ -59,6 +66,15 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
             AidenPendingPromptSource(
                 access: { [unowned self] _ in access },
                 events: { [unowned self] id in open(id) },
+                snapshot: { [unowned self] id in
+                    guard supportsPromptSnapshot else { return nil }
+                    snapshotRequests.append(id)
+                    let next = queuedSnapshots.isEmpty ? nil : queuedSnapshots.removeFirst()
+                    return {
+                        guard let next else { throw URLError(.networkConnectionLost) }
+                        return try next.get()
+                    }
+                },
                 respondToApproval: { [unowned self] id, _, choice in
                     recordApproval(id, choice)
                     try await waitForAnswer()
@@ -526,5 +542,155 @@ final class AidenPendingPromptLoaderTests: XCTestCase {
         await eventually("the read to close") { machine.terminated.contains(row) }
         XCTAssertEqual(loader.entry(for: row), answered)
         XCTAssertEqual(loader.answeredIDs, [row])
+    }
+
+    // MARK: Contract revision 74 (direct prompt snapshot vs SSE fallback)
+
+    private func decodeSnapshot(
+        chatId: String = "chat-1",
+        runId: String? = "run-1",
+        state: String? = "needs_approval",
+        approvals: [[String: Any]] = [],
+        questions: [[String: Any]] = []
+    ) throws -> AidenCurrentRunPendingPrompt {
+        let body: [String: Any] = [
+            "protocolVersion": 1,
+            "chatId": chatId,
+            "runId": runId as Any,
+            "state": state as Any,
+            "approvals": approvals,
+            "questions": questions,
+        ]
+        return try AidenRemoteJSONDecoder.decode(
+            AidenCurrentRunPendingPrompt.self,
+            from: JSONSerialization.data(withJSONObject: body)
+        )
+    }
+
+    func testDirectPromptSnapshotLoadsApprovalAndQuestionWithoutSSEOrSettleDelay() async throws {
+        let machine = Machine(access: full)
+        machine.supportsPromptSnapshot = true
+        // Use a long settleDelay so any accidental SSE path would time out.
+        let loader = AidenPendingPromptLoader(
+            source: machine.source,
+            readTimeout: .seconds(2),
+            settleDelay: .seconds(10)
+        )
+
+        let approvalRow = id("chat-approval")
+        let questionRow = id("chat-question")
+        machine.queueSnapshot(.success(try decodeSnapshot(
+            chatId: "chat-approval",
+            runId: "run-73",
+            state: "needs_approval",
+            approvals: [AidenDemoInboxPrompts.approvalPayload(approvalId: "approval-73")]
+        )))
+        machine.queueSnapshot(.success(try decodeSnapshot(
+            chatId: "chat-question",
+            runId: "run-74",
+            state: "needs_input",
+            questions: [AidenDemoInboxPrompts.questionPayload(promptId: "prompt-74")]
+        )))
+
+        loader.appear(approvalRow, key: "v1")
+        loader.appear(questionRow, key: "v1")
+        await eventually("both direct snapshots") {
+            loader.entry(for: approvalRow)?.prompt != nil && loader.entry(for: questionRow)?.prompt != nil
+        }
+
+        XCTAssertEqual(machine.readCount, 0, "Rev 73 snapshot path must open ZERO SSE streams.")
+        XCTAssertEqual(machine.snapshotRequests, [approvalRow, questionRow])
+
+        let approval = try loadedApproval(loader, approvalRow)
+        XCTAssertEqual(approval.runId, "run-73")
+        XCTAssertEqual(approval.approvalId, "approval-73")
+        XCTAssertEqual(approval.command, AidenDemoInboxPrompts.command)
+        XCTAssertEqual(approval.choices.map(\.decision), [.deny, .allow, .allow])
+
+        guard case .loaded(.question(let question)) = loader.entry(for: questionRow) else {
+            return XCTFail("Expected loaded question prompt")
+        }
+        XCTAssertEqual(question.runId, "run-74")
+        XCTAssertEqual(question.promptId, "prompt-74")
+        XCTAssertFalse(question.replies.isEmpty)
+    }
+
+    func testDirectPromptSnapshotIdleKeepsPlainRowAndPreservesAnsweredCard() async throws {
+        let machine = Machine(access: full)
+        machine.supportsPromptSnapshot = true
+        let loader = AidenPendingPromptLoader(source: machine.source, settleDelay: .seconds(10))
+        let row = id("chat-idle")
+        machine.queueSnapshot(.success(try decodeSnapshot(
+            chatId: "chat-idle",
+            runId: nil,
+            state: nil,
+            approvals: [],
+            questions: []
+        )))
+
+        loader.appear(row, key: "v1")
+        await eventually("idle snapshot settles") { loader.entry(for: row) == .unavailable }
+        XCTAssertEqual(machine.readCount, 0)
+        XCTAssertFalse(loader.showsCard(for: row))
+
+        // Answer a loaded card, then receive an idle snapshot for v2: card stays answered.
+        let answeredRow = id("chat-answered")
+        machine.queueSnapshot(.success(try decodeSnapshot(
+            chatId: "chat-answered",
+            runId: "run-1",
+            state: "needs_approval",
+            approvals: [AidenDemoInboxPrompts.approvalPayload(approvalId: "approval-1")]
+        )))
+        machine.queueSnapshot(.success(try decodeSnapshot(
+            chatId: "chat-answered",
+            runId: nil,
+            state: nil,
+            approvals: [],
+            questions: []
+        )))
+        loader.appear(answeredRow, key: "v1")
+        await eventually("approval loaded") { loader.entry(for: answeredRow)?.prompt != nil }
+        loader.answer(answeredRow, choice: try XCTUnwrap(try loadedApproval(loader, answeredRow).choices.last))
+        await eventually("answer in flight") { machine.answersOut == 1 }
+        machine.settleAnswer()
+        await eventually("answer landed") {
+            if case .answered = loader.entry(for: answeredRow) { return true }
+            return false
+        }
+        let answered = loader.entry(for: answeredRow)
+        loader.appear(answeredRow, key: "v2")
+        await eventually("second snapshot") { machine.snapshotRequests.count == 3 }
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(loader.entry(for: answeredRow), answered)
+        XCTAssertEqual(machine.readCount, 0)
+    }
+
+    func testHostWithoutRunsPromptSnapshotFallsBackToSSEEvents() async throws {
+        let machine = Machine(access: full)
+        machine.supportsPromptSnapshot = false
+        let loader = AidenPendingPromptLoader(source: machine.source, settleDelay: .milliseconds(40))
+        let row = id("chat-legacy")
+
+        loader.appear(row, key: "v1")
+        XCTAssertEqual(machine.snapshotRequests.count, 0)
+        XCTAssertEqual(machine.readCount, 1)
+        machine.send(try approvalEvent("approval-legacy", runId: "run-legacy"), to: row)
+        await eventually("legacy SSE approval") { loader.entry(for: row)?.prompt != nil }
+        XCTAssertEqual(try loadedApproval(loader, row).approvalId, "approval-legacy")
+    }
+
+    func testDirectPromptSnapshotHTTP413FallsBackToSSEEvents() async throws {
+        let machine = Machine(access: full)
+        machine.supportsPromptSnapshot = true
+        machine.queueSnapshot(.failure(AidenRemoteClientError.unexpectedStatus(413)))
+        let loader = AidenPendingPromptLoader(source: machine.source, settleDelay: .milliseconds(40))
+        let row = id("chat-oversized")
+
+        loader.appear(row, key: "v1")
+        await eventually("SSE fallback after HTTP 413") { machine.readCount == 1 }
+        XCTAssertEqual(machine.snapshotRequests, [row])
+        machine.send(try approvalEvent("approval-413", runId: "run-413"), to: row)
+        await eventually("approval loaded over SSE fallback") { loader.entry(for: row)?.prompt != nil }
+        XCTAssertEqual(try loadedApproval(loader, row).approvalId, "approval-413")
     }
 }

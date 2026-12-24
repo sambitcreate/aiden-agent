@@ -464,7 +464,6 @@ fn design_mode_offered_only_in_desktop_project_chat_with_automatic_visuals() {
         local_renderer: true,
         bot_id: None,
         assistant: false,
-        telegram: false,
         has_workspace_folder: true,
     };
     assert!(design_mode_tool_allowed(&base, true, None), "automatic is the default");

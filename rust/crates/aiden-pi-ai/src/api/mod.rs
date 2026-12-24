@@ -7,7 +7,9 @@ use crate::error::RequestFailure;
 use crate::event::AssistantMessageEvent;
 use crate::models::clamp_thinking_level;
 use crate::sse::SseFrame;
-use crate::types::{AssistantMessage, CacheRetention, Model, SimpleStreamOptions, StopReason};
+use crate::types::{
+    AssistantMessage, CacheRetention, Content, Message, MessageContent, Model, SimpleStreamOptions, StopReason,
+};
 
 pub mod anthropic_messages;
 pub mod google_generative_ai;
@@ -80,6 +82,26 @@ pub fn has_option_header(headers: &[(String, Option<String>)], name: &str) -> bo
 /// The default `User-Agent` (`formatUserAgent` "detailed" mode); runtime-specific in pi.
 pub fn default_user_agent() -> String {
     format!("pi/{} (aiden-rust)", crate::PI_AI_VERSION)
+}
+
+/// `buildCopilotDynamicHeaders`: Copilot bills by who started the request, and needs to be told
+/// about images. Only the OpenAI-shaped protocols send them.
+pub(crate) fn set_copilot_headers(headers: &mut Headers, model: &Model, messages: &[Message]) {
+    if model.provider != "github-copilot" {
+        return;
+    }
+    let started_by_user = messages.last().is_none_or(|message| matches!(message, Message::User(_)));
+    headers.set("x-initiator", Some(if started_by_user { "user" } else { "agent" }));
+    headers.set("openai-intent", Some("conversation-edits"));
+    let is_image = |content: &Content| matches!(content, Content::Image(_));
+    let has_images = messages.iter().any(|message| match message {
+        Message::User(user) => matches!(&user.content, MessageContent::Blocks(blocks) if blocks.iter().any(is_image)),
+        Message::ToolResult(result) => result.content.iter().any(is_image),
+        Message::System(_) | Message::Assistant(_) => false,
+    });
+    if has_images {
+        headers.set("copilot-vision-request", Some("true"));
+    }
 }
 
 /// `resolveCacheRetention(cacheRetention, env)` without the `PI_CACHE_RETENTION` env read.
@@ -226,4 +248,40 @@ pub fn run_body<'a>(
 pub fn run_failure(stream: &mut dyn ProtocolStream, failure: &RequestFailure, aborted: bool) -> AssistantMessageEvent {
     let message = if aborted { stream.abort_message().to_owned() } else { stream.failure_message(failure) };
     error_event(stream, message, aborted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{ImageContent, ToolResultMessage, UserMessage};
+
+    #[test]
+    fn copilot_learns_who_started_the_request_and_that_it_carries_images() {
+        let sent = |provider: &str, messages: &[Message]| {
+            let mut headers = Headers::default();
+            let model = Model { provider: provider.to_owned(), ..Model::default() };
+            set_copilot_headers(&mut headers, &model, messages);
+            headers.into_vec()
+        };
+        let user = Message::User(UserMessage { content: MessageContent::Text("Look.".to_owned()), timestamp: 1.0 });
+        let screenshot = Message::ToolResult(ToolResultMessage {
+            tool_call_id: "call_1".to_owned(),
+            tool_name: "screenshot".to_owned(),
+            content: vec![Content::Image(ImageContent { data: "AA==".to_owned(), mime_type: "image/png".to_owned() })],
+            details: None,
+            is_error: false,
+            timestamp: 2.0,
+        });
+        let header = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        let intent = header("openai-intent", "conversation-edits");
+        assert_eq!(
+            sent("github-copilot", std::slice::from_ref(&user)),
+            [header("x-initiator", "user"), intent.clone()]
+        );
+        assert_eq!(
+            sent("github-copilot", &[user.clone(), screenshot]),
+            [header("x-initiator", "agent"), intent, header("copilot-vision-request", "true")]
+        );
+        assert!(sent("openai", &[user]).is_empty());
+    }
 }

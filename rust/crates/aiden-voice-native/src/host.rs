@@ -541,10 +541,8 @@ impl NativeSpeechHost {
             language: request.language.clone(),
         };
         let audio = WireAudio::Pcm16(pcm);
-        let deadline_ms = match &audio {
-            WireAudio::Pcm16(pcm) => transcribe_deadline_ms(audio_seconds(&WorkerAudioInput::Pcm16(pcm.clone()))),
-            WireAudio::OggOpus(_) => transcribe_deadline_ms(0.0),
-        };
+        let WireAudio::Pcm16(pcm) = &audio;
+        let deadline_ms = transcribe_deadline_ms(audio_seconds(&WorkerAudioInput::Pcm16(pcm.clone())));
         let deadline = Duration::from_millis(deadline_ms);
         let mut state = self.state();
         let input = TranscribeFrameInput {

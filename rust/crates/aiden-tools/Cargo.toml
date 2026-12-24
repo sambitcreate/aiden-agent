@@ -20,6 +20,7 @@ regex.workspace = true
 fancy-regex.workspace = true
 icu_normalizer.workspace = true
 rustix.workspace = true
+serde.workspace = true
 sha2.workspace = true
 url.workspace = true
 thiserror.workspace = true
@@ -28,6 +29,7 @@ thiserror.workspace = true
 aiden-agent-core.workspace = true
 aiden-chat-orchestration.workspace = true
 aiden-pi-ai.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 
 [lints]

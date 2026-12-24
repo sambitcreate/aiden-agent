@@ -88,7 +88,7 @@ fn mount(
     configure(&mut state);
     let mut h = Harness::mount(Host { state, ..Host::default() }, view, (900.0, 1400.0), false);
     h.settle();
-    assert!(has_text(&h, "Stop after silence"));
+    assert!(has_text(&h, "Clean up transcript"));
     h
 }
 
@@ -176,6 +176,10 @@ fn a_desktop_that_assigns_the_hold_shortcut_keeps_saying_so_while_press_to_toggl
 #[test]
 fn each_dictation_switch_is_named_by_its_row_and_saves_its_own_setting() {
     let mut h = mount(caps(|_| {}), |_| {}, None);
+    // Clean up transcript stays outside the Capture options fold (#1136); open Capture options for the other two.
+    assert!(h.by_role("switch", "Clean up transcript").is_some());
+    assert!(h.click("dictation-capture-options-fold"));
+    h.settle();
     for name in ["Stop after silence", "Clean up transcript", "Play sounds"] {
         let node = h.by_role("switch", name).unwrap_or_else(|| panic!("switch {name:?}"));
         h.click_node(&node);
@@ -195,6 +199,8 @@ fn each_dictation_switch_is_named_by_its_row_and_saves_its_own_setting() {
 #[test]
 fn a_failed_switch_save_says_so_without_blaming_hold_shortcuts() {
     let mut h = mount(caps(|_| {}), |_| {}, None);
+    assert!(h.click("dictation-capture-options-fold"));
+    h.settle();
     h.update(|s, _| s.save_fails = true);
     let node = h.by_role("switch", "Play sounds").expect("Play sounds switch");
     h.click_node(&node);
@@ -296,4 +302,15 @@ fn a_malformed_tool_status_reads_as_unchecked_rather_than_claiming_a_tool() {
     let h = mount(linux_caps(), |_| {}, Some(tool_status("mir", "", &[], Some("xdotool"), None)));
     assert!(has_text(&h, "Aiden couldn’t check for keystroke tools. Transcripts are copied when pasting fails."));
     assert!(has_text(&h, "None found"));
+}
+
+#[test]
+fn choosing_super_v_saves_omarchy_paste_method() {
+    let mut h = mount(linux_caps(), |_| {}, Some(tool_status("wayland", "wlroots", &["wtype"], Some("wtype"), None)));
+    choose(&mut h, "linux-paste-trigger", "Super+V");
+    assert_eq!(
+        h.state().saves.first(),
+        Some(&DictationShortcutPatch::LinuxPasteMethod(DictationLinuxPasteMethod::SuperV))
+    );
+    assert!(has_text(&h, "Omarchy"));
 }

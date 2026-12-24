@@ -15,6 +15,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
 use crate::safe_text::{is_safe_subagent_identifier, sanitize_subagent_text};
+use crate::transcript_sanitize_cache::IncrementalSanitizeCache;
 use crate::wire::{
     MAX_SUBAGENT_TRANSCRIPT_BYTES, SUBAGENT_TRANSCRIPT_VERSION, SubagentTranscriptChange, SubagentTranscriptEntry,
     SubagentTranscriptUpdateV1, SubagentTranscriptV1, parse_subagent_transcript, trim_subagent_transcript_to_bytes,
@@ -149,6 +150,8 @@ impl SubagentTranscriptRecorderOptions {
 struct RecorderMessageState {
     raw_text: String,
     visible_text: String,
+    visible_char_len: usize,
+    sanitize_cache: IncrementalSanitizeCache,
     steps: Vec<serde_json::Value>,
     tool_step_index: HashMap<String, usize>,
     started_at: i64,
@@ -157,6 +160,34 @@ struct RecorderMessageState {
     /// `GenerationTimelineProjector.toolSequence` / `thinkingSequence` (one projector per message).
     tool_sequence: u32,
     thinking_sequence: u32,
+}
+
+impl RecorderMessageState {
+    fn new(now: i64) -> Self {
+        Self {
+            raw_text: String::new(),
+            visible_text: String::new(),
+            visible_char_len: 0,
+            sanitize_cache: IncrementalSanitizeCache::default(),
+            steps: Vec::new(),
+            tool_step_index: HashMap::new(),
+            started_at: now,
+            finished_at: None,
+            trimmed_front_marker: false,
+            tool_sequence: 0,
+            thinking_sequence: 0,
+        }
+    }
+
+    fn set_visible(&mut self, text: String) -> bool {
+        if text != self.visible_text {
+            self.visible_char_len = text.chars().count();
+            self.visible_text = text;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 struct RecorderState {
@@ -281,17 +312,7 @@ impl SubagentTranscriptRecorder {
         {
             prev.finished_at = Some(now.max(prev.started_at));
         }
-        st.messages.push(RecorderMessageState {
-            raw_text: String::new(),
-            visible_text: String::new(),
-            steps: Vec::new(),
-            tool_step_index: HashMap::new(),
-            started_at: now,
-            finished_at: None,
-            trimmed_front_marker: false,
-            tool_sequence: 0,
-            thinking_sequence: 0,
-        });
+        st.messages.push(RecorderMessageState::new(now));
         st.dirty = true;
         st.paused_until_change = false;
     }
@@ -303,23 +324,13 @@ impl SubagentTranscriptRecorder {
             return;
         }
         if st.messages.is_empty() {
-            st.messages.push(RecorderMessageState {
-                raw_text: String::new(),
-                visible_text: String::new(),
-                steps: Vec::new(),
-                tool_step_index: HashMap::new(),
-                started_at: now,
-                finished_at: None,
-                trimmed_front_marker: false,
-                tool_sequence: 0,
-                thinking_sequence: 0,
-            });
+            st.messages.push(RecorderMessageState::new(now));
         }
         let Some(msg) = st.messages.last_mut() else {
             return;
         };
         let order = msg.steps.len();
-        let content_offset = msg.visible_text.chars().count();
+        let content_offset = msg.visible_char_len;
         msg.thinking_sequence += 1;
         msg.steps.push(serde_json::json!({
             "id": format!("think-{}", msg.thinking_sequence),
@@ -364,25 +375,15 @@ impl SubagentTranscriptRecorder {
             return;
         }
         if st.messages.is_empty() {
-            st.messages.push(RecorderMessageState {
-                raw_text: String::new(),
-                visible_text: String::new(),
-                steps: Vec::new(),
-                tool_step_index: HashMap::new(),
-                started_at: now,
-                finished_at: None,
-                trimmed_front_marker: false,
-                tool_sequence: 0,
-                thinking_sequence: 0,
-            });
+            st.messages.push(RecorderMessageState::new(now));
         }
         let Some(msg) = st.messages.last_mut() else {
             return;
         };
         msg.raw_text.push_str(delta);
-        let vis = sanitize_subagent_text(streaming_visible_text(&msg.raw_text));
-        if vis != msg.visible_text {
-            msg.visible_text = vis;
+        let visible_slice = streaming_visible_text(&msg.raw_text);
+        let vis = msg.sanitize_cache.sanitize(visible_slice);
+        if msg.set_visible(vis) {
             st.dirty = true;
             st.paused_until_change = false;
         } else {
@@ -400,16 +401,18 @@ impl SubagentTranscriptRecorder {
         let Some(msg) = st.messages.last_mut() else {
             return;
         };
-        let sanitized = sanitize_subagent_text(final_text).trim_end().to_owned();
+        msg.sanitize_cache.on_raw_prefix_changed(&msg.raw_text, final_text);
+        let sanitized = msg.sanitize_cache.sanitize(final_text).trim_end().to_owned();
         let prev_visible = msg.visible_text.trim_end().to_owned();
         msg.raw_text = final_text.to_owned();
         let changed = sanitized != prev_visible;
+        msg.visible_char_len = sanitized.chars().count();
         msg.visible_text = sanitized;
         if msg.finished_at.is_none() {
             msg.finished_at = Some(now.max(msg.started_at));
         }
         // Re-anchor any tool steps that were started after text finished.
-        let text_len = msg.visible_text.chars().count();
+        let text_len = msg.visible_char_len;
         for step in &mut msg.steps {
             if step.get("kind").and_then(|k| k.as_str()) == Some("tool")
                 && let Some(obj) = step.as_object_mut()
@@ -433,17 +436,7 @@ impl SubagentTranscriptRecorder {
             return;
         }
         if st.messages.is_empty() {
-            st.messages.push(RecorderMessageState {
-                raw_text: String::new(),
-                visible_text: String::new(),
-                steps: Vec::new(),
-                tool_step_index: HashMap::new(),
-                started_at: now,
-                finished_at: None,
-                trimmed_front_marker: false,
-                tool_sequence: 0,
-                thinking_sequence: 0,
-            });
+            st.messages.push(RecorderMessageState::new(now));
         }
         let Some(msg) = st.messages.last_mut() else {
             return;
@@ -452,7 +445,7 @@ impl SubagentTranscriptRecorder {
             return;
         }
         let order = msg.steps.len();
-        let content_offset = msg.visible_text.chars().count();
+        let content_offset = msg.visible_char_len;
         msg.tool_sequence += 1;
         let step = serde_json::json!({
             "id": format!("tool-{}", msg.tool_sequence),
@@ -479,17 +472,7 @@ impl SubagentTranscriptRecorder {
             return;
         }
         if st.messages.is_empty() {
-            st.messages.push(RecorderMessageState {
-                raw_text: String::new(),
-                visible_text: String::new(),
-                steps: Vec::new(),
-                tool_step_index: HashMap::new(),
-                started_at: now,
-                finished_at: None,
-                trimmed_front_marker: false,
-                tool_sequence: 0,
-                thinking_sequence: 0,
-            });
+            st.messages.push(RecorderMessageState::new(now));
         }
         let Some(msg) = st.messages.last_mut() else {
             return;
@@ -518,9 +501,16 @@ impl SubagentTranscriptRecorder {
         }
         let order = msg.steps.len();
         let content_offset = if msg.raw_text.is_empty() {
-            msg.visible_text.chars().count()
+            msg.visible_char_len
         } else {
-            sanitize_subagent_text(&msg.raw_text).trim_end().chars().count()
+            let raw_len = msg.raw_text.len();
+            if let Some(&cached_off) = msg.sanitize_cache.offsets.get(&raw_len) {
+                cached_off
+            } else {
+                let off = msg.sanitize_cache.sanitize(&msg.raw_text).trim_end().chars().count();
+                msg.sanitize_cache.offsets.insert(raw_len, off);
+                off
+            }
         };
         msg.tool_sequence += 1;
         let mut obj = serde_json::Map::new();
@@ -757,12 +747,14 @@ impl SubagentTranscriptRecorder {
             };
             for msg in &mut st.messages {
                 if !msg.raw_text.is_empty() {
-                    msg.visible_text = sanitize_subagent_text(&msg.raw_text).trim_end().to_owned();
+                    let sanitized = msg.sanitize_cache.sanitize(&msg.raw_text).trim_end().to_owned();
+                    msg.visible_char_len = sanitized.chars().count();
+                    msg.visible_text = sanitized;
                 }
                 if msg.finished_at.is_none() {
                     msg.finished_at = Some(now.max(msg.started_at));
                 }
-                let text_len = msg.visible_text.chars().count();
+                let text_len = msg.visible_char_len;
                 for step in &mut msg.steps {
                     if step.get("kind").and_then(|k| k.as_str()) == Some("tool")
                         && let Some(obj) = step.as_object_mut()

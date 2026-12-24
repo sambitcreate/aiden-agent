@@ -831,3 +831,28 @@ fn delete_is_ordered_after_already_accepted_subagent_writes() {
     assert!(!subagent_path.exists());
     assert!(!subagent_prev.exists());
 }
+
+/// Rust-only (origin/main #1124): an export keeps records from an area (`telegram`) that newer
+/// versions no longer log.
+#[test]
+fn export_keeps_records_from_a_retired_area() {
+    let fixture = Fixture::new();
+    let journal = fixture.journal();
+    assert!(journal.flush(None));
+    let record = aiden_json::json!({
+        "version": 1,
+        "at": "2026-12-10T00:00:00.000Z",
+        "sessionId": "session-earlier",
+        "level": "warn",
+        "area": "telegram",
+        "event": "telegram-degraded",
+    });
+    let mut existing = std::fs::read_to_string(fixture.logs.join("aiden.log")).unwrap_or_default();
+    existing.push_str(&format!("{}\n", aiden_json::to_string(&record)));
+    std::fs::write(fixture.logs.join("aiden.log"), existing).expect("append record");
+    let destination = fixture.root.join("earlier.json.gz");
+    create_diagnostic_export(&journal, &fixture.health(), &fixture.logs, &fixture.export_options(&destination, false))
+        .expect("export keeps retired-area record");
+    let exported = read_diagnostic_export(&destination).expect("read export");
+    assert!(aiden_json::to_string(&exported).contains("telegram-degraded"));
+}

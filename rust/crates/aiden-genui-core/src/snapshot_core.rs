@@ -13,6 +13,10 @@ use crate::visual_snapshots::{VISUAL_SNAPSHOT_ID_PREFIX, without_visual_snapshot
 
 /// `VISUAL_SNAPSHOT_TIMEOUT_MS`.
 pub const VISUAL_SNAPSHOT_TIMEOUT_MS: u64 = 6000;
+/// `VISUAL_PREVIEW_TIMEOUT_MS`: a preview may take a little longer while the model waits on it.
+pub const VISUAL_PREVIEW_TIMEOUT_MS: u64 = 8000;
+/// `VISUAL_PREVIEW_DEADLINE_MS`: at most one snapshot already drawing runs ahead, then the preview.
+pub const VISUAL_PREVIEW_DEADLINE_MS: u64 = VISUAL_SNAPSHOT_TIMEOUT_MS + VISUAL_PREVIEW_TIMEOUT_MS;
 
 /// Minimal attachment shape for visual snapshot selection and output.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,6 +97,69 @@ pub struct CapturedImage {
     pub bytes: Vec<u8>,
     /// `"image/png"` or `"image/jpeg"`.
     pub mime_type: &'static str,
+}
+
+/// What a capture is for: a stored snapshot, or a preview the model asked for (`VisualCaptureContext`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisualCaptureContext {
+    /// Chat id owning the visual.
+    pub chat_id: String,
+    /// True for `preview_visual`: drawn at 1x and reporting the guest's script errors.
+    pub preview: bool,
+}
+
+/// Captured preview image with measured height and any guest page errors (`CapturedImage` for previews).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapturedPreviewImage {
+    /// PNG or JPEG bytes.
+    pub bytes: Vec<u8>,
+    /// `"image/png"` or `"image/jpeg"`.
+    pub mime_type: &'static str,
+    /// The visual's measured content height in CSS pixels, clamped as the chat clamps it.
+    pub height: Option<u32>,
+    /// Errors the visual's own page reported while it drew (previews only).
+    pub errors: Vec<String>,
+}
+
+impl From<CapturedImage> for CapturedPreviewImage {
+    fn from(image: CapturedImage) -> Self {
+        Self { bytes: image.bytes, mime_type: image.mime_type, height: None, errors: Vec::new() }
+    }
+}
+
+/// One visual drawn now for the model to check (`VisualPreviewJob`).
+#[derive(Debug, Clone)]
+pub struct VisualPreviewJob {
+    /// Chat id.
+    pub chat_id: String,
+    /// Visual to capture.
+    pub visual: SnapshotVisual,
+}
+
+/// Outcome of a `preview_visual` capture (`VisualPreviewOutcome`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VisualPreviewOutcome {
+    /// Preview captured successfully.
+    Captured {
+        /// Captured image bytes, measured height, and any script errors.
+        image: CapturedPreviewImage,
+    },
+    /// Visual did not settle (or queue stayed busy) within the timeout.
+    Timeout {
+        /// Timeout duration in ms.
+        timeout_ms: u64,
+        /// True when the capture window stayed busy past the deadline before this preview started.
+        queued: bool,
+    },
+    /// Capture failed with a message.
+    Failed {
+        /// Bounded error message.
+        message: String,
+    },
+    /// No capture window here, or the chat/app went away first.
+    Unavailable,
+    /// Cancelled by the tool call's abort signal.
+    Cancelled,
 }
 
 /// Captured snapshot ready to store.
@@ -268,9 +335,19 @@ pub fn snapshot_attachment(chat_id: &str, message_id: &str, snapshot: &CapturedS
 }
 
 type CaptureFn = Arc<dyn Fn(&SnapshotVisual, &CancelSignal, &VisualSnapshotJob) -> Option<CapturedImage> + Send + Sync>;
+type PreviewCaptureFn =
+    Arc<dyn Fn(&SnapshotVisual, &CancelSignal, &VisualCaptureContext) -> Result<Option<CapturedPreviewImage>, String> + Send + Sync>;
 type StoreFn = Arc<dyn Fn(&str, &str, Vec<CapturedSnapshot>) + Send + Sync>;
 
+struct PreviewEntry {
+    job: VisualPreviewJob,
+    outer_signal: Option<CancelSignal>,
+    deadline: std::time::Instant,
+    tx: std::sync::mpsc::Sender<VisualPreviewOutcome>,
+}
+
 struct QueueState {
+    previews: VecDeque<PreviewEntry>,
     pending: VecDeque<VisualSnapshotJob>,
     cancelled_chats: HashSet<String>,
     disposed: bool,
@@ -279,13 +356,16 @@ struct QueueState {
     current_signal: Option<CancelSignal>,
 }
 
-/// Serial visual snapshot queue with per-visual timeout and per-chat cancellation
+/// Serial visual snapshot queue with per-visual timeout, preview priority, and per-chat cancellation
 /// (`createVisualSnapshotQueue`).
 pub struct VisualSnapshotQueue {
     state: Arc<(Mutex<QueueState>, Condvar)>,
     capture: CaptureFn,
+    preview_capture: Option<PreviewCaptureFn>,
     store: StoreFn,
     timeout: Duration,
+    preview_timeout: Duration,
+    preview_deadline: Duration,
 }
 
 impl VisualSnapshotQueue {
@@ -298,6 +378,7 @@ impl VisualSnapshotQueue {
         Self {
             state: Arc::new((
                 Mutex::new(QueueState {
+                    previews: VecDeque::new(),
                     pending: VecDeque::new(),
                     cancelled_chats: HashSet::new(),
                     disposed: false,
@@ -308,8 +389,79 @@ impl VisualSnapshotQueue {
                 Condvar::new(),
             )),
             capture: Arc::new(capture),
+            preview_capture: None,
             store: Arc::new(store),
             timeout: Duration::from_millis(timeout_ms),
+            preview_timeout: Duration::from_millis(VISUAL_PREVIEW_TIMEOUT_MS),
+            preview_deadline: Duration::from_millis(VISUAL_PREVIEW_DEADLINE_MS),
+        }
+    }
+
+    /// Create a snapshot queue with an explicit preview capture callback and preview timeouts.
+    pub fn new_with_preview<C, P, S>(
+        capture: C,
+        preview_capture: P,
+        store: S,
+        timeout_ms: u64,
+        preview_timeout_ms: u64,
+        preview_deadline_ms: u64,
+    ) -> Self
+    where
+        C: Fn(&SnapshotVisual, &CancelSignal, &VisualSnapshotJob) -> Option<CapturedImage> + Send + Sync + 'static,
+        P: Fn(&SnapshotVisual, &CancelSignal, &VisualCaptureContext) -> Result<Option<CapturedPreviewImage>, String>
+            + Send
+            + Sync
+            + 'static,
+        S: Fn(&str, &str, Vec<CapturedSnapshot>) + Send + Sync + 'static,
+    {
+        let mut queue = Self::new(capture, store, timeout_ms);
+        queue.preview_capture = Some(Arc::new(preview_capture));
+        queue.preview_timeout = Duration::from_millis(preview_timeout_ms);
+        queue.preview_deadline = Duration::from_millis(preview_deadline_ms);
+        queue
+    }
+
+    /// Draw one visual now for `preview_visual`. Runs before the next background snapshot capture,
+    /// shares the serial worker one capture at a time, and returns `Timeout { queued: true }` once
+    /// its overall deadline passes while waiting.
+    pub fn preview(&self, job: VisualPreviewJob, signal: Option<&CancelSignal>) -> VisualPreviewOutcome {
+        if signal.is_some_and(CancelSignal::is_aborted) {
+            return VisualPreviewOutcome::Cancelled;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let deadline = std::time::Instant::now() + self.preview_deadline;
+        let should_spawn = {
+            let Ok(mut st) = self.state.0.lock() else { return VisualPreviewOutcome::Unavailable };
+            if st.disposed || st.cancelled_chats.contains(&job.chat_id) {
+                return VisualPreviewOutcome::Unavailable;
+            }
+            st.previews.push_back(PreviewEntry { job, outer_signal: signal.cloned(), deadline, tx });
+            if st.active {
+                false
+            } else {
+                st.active = true;
+                true
+            }
+        };
+        if should_spawn {
+            self.spawn_drain();
+        }
+        loop {
+            if signal.is_some_and(CancelSignal::is_aborted) {
+                return VisualPreviewOutcome::Cancelled;
+            }
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return VisualPreviewOutcome::Timeout {
+                    timeout_ms: self.preview_deadline.as_millis() as u64,
+                    queued: true,
+                };
+            }
+            match rx.recv_timeout(remaining.min(Duration::from_millis(25))) {
+                Ok(outcome) => return outcome,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return VisualPreviewOutcome::Unavailable,
+            }
         }
     }
 
@@ -341,6 +493,15 @@ impl VisualSnapshotQueue {
     pub fn cancel_chat(&self, chat_id: &str) {
         if let Ok(mut st) = self.state.0.lock() {
             st.cancelled_chats.insert(chat_id.to_owned());
+            let mut kept_previews = VecDeque::with_capacity(st.previews.len());
+            while let Some(entry) = st.previews.pop_front() {
+                if entry.job.chat_id == chat_id {
+                    let _ = entry.tx.send(VisualPreviewOutcome::Unavailable);
+                } else {
+                    kept_previews.push_back(entry);
+                }
+            }
+            st.previews = kept_previews;
             st.pending.retain(|j| j.chat_id != chat_id);
             if st.current_chat.as_deref() == Some(chat_id)
                 && let Some(sig) = &st.current_signal
@@ -354,6 +515,9 @@ impl VisualSnapshotQueue {
     pub fn dispose(&self) {
         if let Ok(mut st) = self.state.0.lock() {
             st.disposed = true;
+            while let Some(entry) = st.previews.pop_front() {
+                let _ = entry.tx.send(VisualPreviewOutcome::Unavailable);
+            }
             st.pending.clear();
             if let Some(sig) = &st.current_signal {
                 sig.abort();
@@ -374,16 +538,124 @@ impl VisualSnapshotQueue {
     fn spawn_drain(&self) {
         let state = Arc::clone(&self.state);
         let capture = Arc::clone(&self.capture);
+        let preview_capture = self.preview_capture.clone();
         let store = Arc::clone(&self.store);
         let timeout = self.timeout;
+        let preview_timeout = self.preview_timeout;
+        let preview_deadline = self.preview_deadline;
         std::thread::spawn(move || {
+            let run_waiting_previews = || {
+                loop {
+                    let entry = {
+                        let Ok(mut st) = state.0.lock() else { return };
+                        if st.disposed {
+                            return;
+                        }
+                        st.previews.pop_front()
+                    };
+                    let Some(entry) = entry else { return };
+                    if entry.outer_signal.as_ref().is_some_and(CancelSignal::is_aborted) {
+                        let _ = entry.tx.send(VisualPreviewOutcome::Cancelled);
+                        continue;
+                    }
+                    if state.0.lock().is_ok_and(|st| st.disposed || st.cancelled_chats.contains(&entry.job.chat_id)) {
+                        let _ = entry.tx.send(VisualPreviewOutcome::Unavailable);
+                        continue;
+                    }
+                    let remaining = entry.deadline.saturating_duration_since(std::time::Instant::now());
+                    if remaining.is_zero() {
+                        let _ = entry.tx.send(VisualPreviewOutcome::Timeout {
+                            timeout_ms: preview_deadline.as_millis() as u64,
+                            queued: true,
+                        });
+                        continue;
+                    }
+                    let limit = preview_timeout.min(remaining);
+                    let signal = CancelSignal::new();
+                    if let Ok(mut st) = state.0.lock() {
+                        st.current_chat = Some(entry.job.chat_id.clone());
+                        st.current_signal = Some(signal.clone());
+                    }
+                    let timed_out = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    let done = Arc::new((Mutex::new(false), Condvar::new()));
+                    let timer_signal = signal.clone();
+                    let timer_outer = entry.outer_signal.clone();
+                    let timer_timed_out = Arc::clone(&timed_out);
+                    let timer_done = Arc::clone(&done);
+                    std::thread::spawn(move || {
+                        let start = std::time::Instant::now();
+                        let (l, c) = &*timer_done;
+                        while let Ok(g) = l.lock() {
+                            if *g {
+                                return;
+                            }
+                            if timer_outer.as_ref().is_some_and(CancelSignal::is_aborted) {
+                                timer_signal.abort();
+                                return;
+                            }
+                            let left = limit.saturating_sub(start.elapsed());
+                            if left.is_zero() {
+                                timer_timed_out.store(true, std::sync::atomic::Ordering::SeqCst);
+                                timer_signal.abort();
+                                return;
+                            }
+                            let _ = c.wait_timeout(g, left.min(Duration::from_millis(25)));
+                        }
+                    });
+                    let ctx = VisualCaptureContext { chat_id: entry.job.chat_id.clone(), preview: true };
+                    let result = if let Some(ref pc) = preview_capture {
+                        pc(&entry.job.visual, &signal, &ctx)
+                    } else {
+                        let dummy_job = VisualSnapshotJob {
+                            chat_id: entry.job.chat_id.clone(),
+                            message_id: String::new(),
+                            visuals: Vec::new(),
+                        };
+                        Ok(capture(&entry.job.visual, &signal, &dummy_job).map(CapturedPreviewImage::from))
+                    };
+                    if let Ok(mut d) = done.0.lock() {
+                        *d = true;
+                        done.1.notify_all();
+                    }
+                    if let Ok(mut st) = state.0.lock() {
+                        st.current_chat = None;
+                        st.current_signal = None;
+                    }
+                    let outcome = if timed_out.load(std::sync::atomic::Ordering::SeqCst) {
+                        VisualPreviewOutcome::Timeout { timeout_ms: limit.as_millis() as u64, queued: false }
+                    } else if entry.outer_signal.as_ref().is_some_and(CancelSignal::is_aborted) {
+                        VisualPreviewOutcome::Cancelled
+                    } else if signal.is_aborted() {
+                        VisualPreviewOutcome::Unavailable
+                    } else {
+                        match result {
+                            Ok(Some(image)) => VisualPreviewOutcome::Captured { image },
+                            Ok(None) => VisualPreviewOutcome::Failed {
+                                message: "The visual drew nothing to capture.".to_owned(),
+                            },
+                            Err(err) => {
+                                let msg: String = err.chars().take(300).collect();
+                                VisualPreviewOutcome::Failed {
+                                    message: if msg.is_empty() { "The capture failed.".to_owned() } else { msg },
+                                }
+                            }
+                        }
+                    };
+                    let _ = entry.tx.send(outcome);
+                }
+            };
+
             loop {
+                run_waiting_previews();
                 let job = {
                     let Ok(mut st) = state.0.lock() else { break };
                     if st.disposed {
                         st.active = false;
                         state.1.notify_all();
                         break;
+                    }
+                    if !st.previews.is_empty() {
+                        continue;
                     }
                     match st.pending.pop_front() {
                         Some(j) => j,
@@ -400,6 +672,7 @@ impl VisualSnapshotQueue {
                 }
                 let mut captured = Vec::new();
                 for visual in &job.visuals {
+                    run_waiting_previews();
                     if state.0.lock().is_ok_and(|st| st.disposed || st.cancelled_chats.contains(&job.chat_id)) {
                         break;
                     }

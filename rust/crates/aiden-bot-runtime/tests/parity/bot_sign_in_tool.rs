@@ -955,7 +955,7 @@ async fn sign_in_is_offered_only_with_the_browser_in_the_bots_access_and_refused
         let mut ctx = BotToolAssemblyContext::for_request("bot-gate", facts_for(vec!["browser"]), last, false);
         ctx.request_ids = request_ids.iter().map(|id| Some((*id).to_owned())).collect();
         ctx.turn.routine = request_ids.iter().any(|id| id.starts_with("routine:"));
-        ctx.turn.telegram = request_ids.iter().any(|id| id.starts_with("tg:"));
+        ctx.turn.retired_ingress = request_ids.iter().any(|id| id.starts_with("tg:"));
         let decision = check_bot_tool_policy(&ctx, BOT_SIGN_IN_TOOL_NAME, &json!({ "site": "github.com" }), None).await;
         assert!(matches!(decision, BotAssembledPolicyDecision::Block { .. }), "{request_ids:?}");
     }

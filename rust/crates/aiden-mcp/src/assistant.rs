@@ -58,20 +58,52 @@ pub struct AssistantMcpServerInventory {
     pub truncated: bool,
 }
 
-/// `withoutWorkspaceDisabledMcpServers`.
+/// The workspace a turn runs in, as its connectors are chosen. The default is no workspace.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct McpWorkspace {
+    /// Its id.
+    pub id: Option<String>,
+    /// The connectors it switched off (`disabledMcpServerIds`).
+    pub disabled: Vec<String>,
+}
+
+impl McpWorkspace {
+    /// The workspace `id` with its stored record, if one could be read.
+    pub fn of_record(id: Option<&str>, record: Option<&Object>) -> Self {
+        let disabled = record.and_then(|record| record.get("disabledMcpServerIds")).and_then(Value::as_array);
+        Self {
+            id: id.map(str::to_owned),
+            disabled: disabled.into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
+        }
+    }
+
+    /// Whether a turn here may use `server`: not switched off, and not kept for other workspaces.
+    pub fn offers(&self, server: &McpServer) -> bool {
+        !self.disabled.contains(&server.id) && server.allows_workspace(self.id.as_deref())
+    }
+}
+
+/// `withoutWorkspaceDisabledMcpServers`: the servers a turn in `workspace` may use, in order. With no
+/// workspace, a server kept for some workspaces is left out.
 pub fn without_workspace_disabled_mcp_servers(
-    servers: Vec<McpServer>,
-    disabled_ids: Option<&[String]>,
+    mut servers: Vec<McpServer>,
+    workspace: Option<&McpWorkspace>,
 ) -> Vec<McpServer> {
-    let Some(disabled) = disabled_ids.filter(|ids| !ids.is_empty()) else { return servers };
-    servers.into_iter().filter(|server| !disabled.iter().any(|id| id == &server.id)).collect()
+    let none = McpWorkspace::default();
+    let workspace = workspace.unwrap_or(&none);
+    servers.retain(|server| workspace.offers(server));
+    servers
 }
 
 /// `assistantMcpServerInventory`.
 pub fn assistant_mcp_server_inventory(configured: &[McpServer]) -> AssistantMcpServerInventory {
-    // Servers switched off for the model are not offered to automations either.
-    let enabled: Vec<&McpServer> =
-        configured.iter().filter(|server| server.enabled && mcp_server_offers_tools(Some(server.exposure))).collect();
+    // Servers switched off for the model or kept for some workspaces are not offered to automations.
+    let enabled: Vec<&McpServer> = configured
+        .iter()
+        .filter(|server| {
+            server.enabled && mcp_server_offers_tools(Some(server.exposure)) && !server.is_workspace_only()
+        })
+        .collect();
     let safe: Vec<AssistantMcpServerIdentity> = enabled
         .iter()
         .filter_map(|server| {
@@ -102,9 +134,9 @@ pub fn assistant_mcp_server_status(inventory: &AssistantMcpServerInventory) -> (
 }
 
 /// `createAssistantMcpServerTool`'s `execute`: the JSON text block the Assistant reads.
-pub fn assistant_mcp_server_inventory_json(configured: &[McpServer], disabled_ids: Option<&[String]>) -> Value {
+pub fn assistant_mcp_server_inventory_json(configured: &[McpServer], workspace: Option<&McpWorkspace>) -> Value {
     let inventory =
-        assistant_mcp_server_inventory(&without_workspace_disabled_mcp_servers(configured.to_vec(), disabled_ids));
+        assistant_mcp_server_inventory(&without_workspace_disabled_mcp_servers(configured.to_vec(), workspace));
     let (status, instruction) = assistant_mcp_server_status(&inventory);
     let mut object = Object::new();
     object.insert(

@@ -19,22 +19,28 @@ pub mod bootstrap;
 pub mod bot_session_compat;
 pub mod bot_sessions;
 pub mod discovery;
+pub mod failure_diagnostics;
 pub mod feed_cache;
+pub mod get_etag_cache;
 pub mod handlers;
 pub mod hosts;
 pub mod intent_store;
 pub mod lan_addresses;
 pub mod manager;
+mod manager_support;
 pub mod operation;
 pub mod pairing;
 pub mod pairing_client;
 pub mod project_clone;
 pub mod registry;
+pub mod route_policy;
 pub mod routes;
 pub mod run_subscriptions;
 pub mod sse;
 pub mod storage;
+pub mod stream_liveness;
 pub mod transport;
+pub mod transport_codec;
 pub mod types;
 
 pub use bonjour_browse::{
@@ -58,8 +64,15 @@ pub use discovery::{
     PeerPairingTarget, TailscaleRunError, TailscaleRunner, TailscaleStatusReadFailure,
     create_peer_discovery_tailscale_runner, lan_endpoints, normalize_dns_name, parse_tailscale_peer_names,
 };
+pub use failure_diagnostics::{
+    PeerHostFailure, PeerHostFailureDiagnostic, PeerHostFailureFn, PeerHostFailurePhase, PeerHostRouteSummary,
+};
 pub use feed_cache::{
     PEER_FEED_MAX_BOTS, PEER_FEED_MAX_CHATS, PEER_FEED_MAX_RUNS, PEER_FEED_MAX_WORKSPACES, PeerHostFeedCache,
+};
+pub use get_etag_cache::{
+    PEER_GET_CACHE_MAX_BYTES_PER_HOST, PEER_GET_CACHE_MAX_ENTRIES_PER_HOST, PeerGetEtagCache, PeerGetEtagCacheEntry,
+    PeerGetEtagCacheOptions,
 };
 pub use handlers::{
     PeerCloneCaller, PeerDocumentOwner, PeerHostLiveHandlers, PeerIntentHandlers, PeerPairingDiscovery,
@@ -75,17 +88,20 @@ pub use lan_addresses::{
     is_local_mdns_hostname, system_lookup,
 };
 pub use manager::{
-    PEER_BACKOFF_JITTER, PEER_BACKOFF_STEPS_MS, PEER_HOST_FEED_CHANNEL, PEER_HOST_STATE_CHANNEL,
-    PEER_RUN_FRAME_CHANNEL, PEER_STABLE_MS, PEER_WAKE_COALESCE_MS, PeerBroadcastFn, PeerHostManager,
-    PeerHostManagerOptions, PeerManagerRegistry, peer_backoff_delay, peer_network_fingerprint,
+    PEER_BACKOFF_JITTER, PEER_BACKOFF_STEPS_MS, PEER_FEED_BACKOFF_STEPS_MS, PEER_FEED_RETRY_LIMIT,
+    PEER_HOST_FEED_CHANNEL, PEER_HOST_STATE_CHANNEL, PEER_RECYCLE_RECONNECT_JITTER_MS, PEER_RUN_FRAME_CHANNEL,
+    PEER_STABLE_MS, PEER_WAKE_COALESCE_MS, PeerBroadcastFn, PeerHostManager, PeerHostManagerOptions,
+    PeerManagerRegistry, peer_backoff_delay, peer_feed_backoff_delay, peer_jitter_delay, peer_network_fingerprint,
+    peer_recycle_reconnect_delay,
 };
+pub use manager_support::default_random as peer_default_random;
 pub use operation::{
     PEER_BINARY_OPERATIONS, PEER_BOT_SESSION_MUTATIONS, PEER_CHAT_MUTATIONS, PEER_RUN_OPERATIONS,
     encode_attachment_name, host_query_value, peer_operation_request, peer_operation_result, peer_raw_upload_request,
     validate_peer_response,
 };
 pub use pairing::{
-    PeerPairing, PeerPairingRequestGrant, assert_peer_pairing_expiry, decrypt_peer_pairing,
+    PEER_MAX_CAPABILITIES, PeerPairing, PeerPairingRequestGrant, assert_peer_pairing_expiry, decrypt_peer_pairing,
     open_peer_pairing_request_grant, parse_peer_pairing, peer_display_name, peer_record, peer_strings, peer_text,
 };
 pub use pairing_client::{
@@ -103,6 +119,10 @@ pub use registry::{
     PeerRelayTarget, PeerRequestPartition, PeerSetupCodeInput, StoredPeerHost, is_retryable_peer_lan_trust,
     parse_stored_peer_hosts, validate_stored_peer_hosts,
 };
+pub use route_policy::{
+    PEER_ROUTE_CHECK_FLOOR_MS, PEER_ROUTE_CHECK_INITIAL_MS, PEER_ROUTE_CHECK_MAX_MS, PEER_ROUTE_SWITCH_COOLDOWN_MS,
+    PeerRoutePolicy,
+};
 pub use routes::{
     NetworkInterfaceAddress, PeerRoute, PeerRouteKind, PeerRouteOrigin, parse_peer_routes,
     peer_lan_interface_addresses, peer_route, peer_route_id, private_peer_address,
@@ -114,6 +134,10 @@ pub use run_subscriptions::{
 };
 pub use sse::{PeerSseFrame, parse_peer_sse_frame, parse_peer_stream_envelope};
 pub use storage::{EncryptedPeerHostStorage, PeerCredentialCipher, PeerEncryptedDocument, PeerEncryptedDocumentStore};
+pub use stream_liveness::{
+    PEER_STREAM_LIVENESS_LAN_GRACE_MS, PEER_STREAM_LIVENESS_TAILSCALE_GRACE_MS, PeerStreamLiveness,
+    PeerStreamLivenessEntry, peer_stream_liveness_grace_ms,
+};
 pub use transport::{
     DEADLINE_MS, MAX_ERROR_BYTES, MAX_FRAME_BYTES, MAX_JSON_BYTES, MAX_PEER_BINARY_BYTES, MAX_PEER_TIMEOUT_MS,
     MAX_PEER_UPLOAD_BYTES, PEER_STREAM_SESSION_MS, PeerBinary, PeerEventFrames, PeerIdentityErrorSource, PeerRawBody,
@@ -121,6 +145,7 @@ pub use transport::{
     PeerTransportErrorCode, PeerTrust, is_peer_identity_tls_code, parse_peer_error_envelope, peer_connection_failure,
     peer_request_url, peer_spki_fingerprint, peer_status_error, validate_aiden_remote_endpoint, validate_peer_trust,
 };
+pub use transport_codec::{PeerJsonResponse, parse_response_etag};
 pub use types::{
     HostResource, LOCAL_HOST_ID, MAX_PEER_HOSTS, PEER_PROJECT_CLONE_FEATURE, PEER_PROJECT_CLONE_TIMEOUT_MS,
     PEER_PROJECT_FILE_MAX_BYTES, PEER_PROJECT_FILES_MAX_BYTES, PEER_PROJECT_FILES_MAX_COUNT, PeerBlockedReason,

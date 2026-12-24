@@ -141,11 +141,19 @@ pub enum Capability {
     AgentsWorkflowsV1,
     /// `agents:workflow-resume-v1`
     AgentsWorkflowResumeV1,
+    /// `inbox:events`
+    InboxEvents,
+    /// `runs:prompt-snapshot`
+    RunsPromptSnapshot,
+    /// `app-proposals:read`
+    AppProposalsRead,
+    /// `push:alerts`
+    PushAlerts,
 }
 
 impl Capability {
     /// Every token, in TS declaration order.
-    pub const ALL: &'static [Self] = &[Self::ServerRead, Self::ChatRead, Self::ChatWrite, Self::ApprovalRespond, Self::WorkspaceRead, Self::WorkspaceBrowse, Self::WorkspaceManage, Self::FilesRead, Self::FilesWrite, Self::GitRead, Self::GitWrite, Self::ScheduleRead, Self::ScheduleWrite, Self::BotRead, Self::BotWrite, Self::TasksRead, Self::AgentsRead, Self::QuestionsRespond, Self::SkillsInvoke, Self::AppControlsRead, Self::AppControlsRespond, Self::SimulatorsControl, Self::HostEvents, Self::RunsObserve, Self::RunsControl, Self::SimulatorsMobile, Self::BotCards, Self::BotActivity, Self::BotMessaging, Self::BotHandoffs, Self::BotHandoffNotes, Self::BotHandoffOnMac, Self::BotAccessRequests, Self::BotPlans, Self::BotAllowed, Self::BotImages, Self::BotIssues, Self::BotWatches, Self::BotOpenWork, Self::BotRoutineModels, Self::BotPeers, Self::BotNeedsYou, Self::BotLastActive, Self::BotMemoryText, Self::ScheduleCards, Self::ChatJobs, Self::AttachmentsRaw, Self::ChatNewWorktree, Self::BotSettingsChanges, Self::BotSuggestions, Self::BotTemplates, Self::ApprovalCards, Self::ApprovalsSettings, Self::ChatContinueInNewChat, Self::StreamSnapshotReasons, Self::ApprovalPlainWords, Self::ChatAgentSlider, Self::LiveVoice, Self::AgentsWorktrees, Self::AgentsBackgroundV1, Self::AgentsControlV1, Self::AgentsQuestionsV1, Self::AgentsAcceptanceV1, Self::AgentsCustomV1, Self::AgentsUsageV1, Self::AgentsWatchdogV1, Self::AgentsWorkflowsV1, Self::AgentsWorkflowResumeV1];
+    pub const ALL: &'static [Self] = &[Self::ServerRead, Self::ChatRead, Self::ChatWrite, Self::ApprovalRespond, Self::WorkspaceRead, Self::WorkspaceBrowse, Self::WorkspaceManage, Self::FilesRead, Self::FilesWrite, Self::GitRead, Self::GitWrite, Self::ScheduleRead, Self::ScheduleWrite, Self::BotRead, Self::BotWrite, Self::TasksRead, Self::AgentsRead, Self::QuestionsRespond, Self::SkillsInvoke, Self::AppControlsRead, Self::AppControlsRespond, Self::SimulatorsControl, Self::HostEvents, Self::RunsObserve, Self::RunsControl, Self::SimulatorsMobile, Self::BotCards, Self::BotActivity, Self::BotMessaging, Self::BotHandoffs, Self::BotHandoffNotes, Self::BotHandoffOnMac, Self::BotAccessRequests, Self::BotPlans, Self::BotAllowed, Self::BotImages, Self::BotIssues, Self::BotWatches, Self::BotOpenWork, Self::BotRoutineModels, Self::BotPeers, Self::BotNeedsYou, Self::BotLastActive, Self::BotMemoryText, Self::ScheduleCards, Self::ChatJobs, Self::AttachmentsRaw, Self::ChatNewWorktree, Self::BotSettingsChanges, Self::BotSuggestions, Self::BotTemplates, Self::ApprovalCards, Self::ApprovalsSettings, Self::ChatContinueInNewChat, Self::StreamSnapshotReasons, Self::ApprovalPlainWords, Self::ChatAgentSlider, Self::LiveVoice, Self::AgentsWorktrees, Self::AgentsBackgroundV1, Self::AgentsControlV1, Self::AgentsQuestionsV1, Self::AgentsAcceptanceV1, Self::AgentsCustomV1, Self::AgentsUsageV1, Self::AgentsWatchdogV1, Self::AgentsWorkflowsV1, Self::AgentsWorkflowResumeV1, Self::InboxEvents, Self::RunsPromptSnapshot, Self::AppProposalsRead, Self::PushAlerts];
 
     /// The exact wire string.
     pub const fn as_str(self) -> &'static str {
@@ -218,6 +226,10 @@ impl Capability {
             Self::AgentsWatchdogV1 => "agents:watchdog-v1",
             Self::AgentsWorkflowsV1 => "agents:workflows-v1",
             Self::AgentsWorkflowResumeV1 => "agents:workflow-resume-v1",
+            Self::InboxEvents => "inbox:events",
+            Self::RunsPromptSnapshot => "runs:prompt-snapshot",
+            Self::AppProposalsRead => "app-proposals:read",
+            Self::PushAlerts => "push:alerts",
         }
     }
 
@@ -292,6 +304,10 @@ impl Capability {
             "agents:watchdog-v1" => Some(Self::AgentsWatchdogV1),
             "agents:workflows-v1" => Some(Self::AgentsWorkflowsV1),
             "agents:workflow-resume-v1" => Some(Self::AgentsWorkflowResumeV1),
+            "inbox:events" => Some(Self::InboxEvents),
+            "runs:prompt-snapshot" => Some(Self::RunsPromptSnapshot),
+            "app-proposals:read" => Some(Self::AppProposalsRead),
+            "push:alerts" => Some(Self::PushAlerts),
             _ => None,
         }
     }
@@ -316,10 +332,10 @@ pub const MOBILE_SIMULATOR_CAPABILITIES: &[Capability] = &[Capability::Simulator
 pub const HOST_CAPABILITIES: &[Capability] = &[Capability::HostEvents, Capability::RunsObserve, Capability::RunsControl];
 
 /// `AIDEN_REMOTE_OPT_IN_CAPABILITIES`.
-pub const OPT_IN_CAPABILITIES: &[Capability] = &[Capability::BotCards, Capability::BotActivity, Capability::BotMessaging, Capability::BotHandoffs, Capability::BotHandoffNotes, Capability::BotHandoffOnMac, Capability::BotAccessRequests, Capability::BotPlans, Capability::BotAllowed, Capability::BotImages, Capability::BotIssues, Capability::BotWatches, Capability::BotOpenWork, Capability::BotRoutineModels, Capability::BotPeers, Capability::BotNeedsYou, Capability::BotLastActive, Capability::BotMemoryText, Capability::BotSettingsChanges, Capability::BotSuggestions, Capability::BotTemplates, Capability::ScheduleCards, Capability::ChatJobs, Capability::AttachmentsRaw, Capability::ChatNewWorktree, Capability::ApprovalCards, Capability::ApprovalsSettings, Capability::ChatContinueInNewChat, Capability::StreamSnapshotReasons, Capability::ApprovalPlainWords, Capability::ChatAgentSlider, Capability::LiveVoice, Capability::AgentsWorktrees, Capability::AgentsBackgroundV1, Capability::AgentsControlV1, Capability::AgentsQuestionsV1, Capability::AgentsAcceptanceV1, Capability::AgentsCustomV1, Capability::AgentsUsageV1, Capability::AgentsWatchdogV1, Capability::AgentsWorkflowsV1, Capability::AgentsWorkflowResumeV1];
+pub const OPT_IN_CAPABILITIES: &[Capability] = &[Capability::BotCards, Capability::BotActivity, Capability::BotMessaging, Capability::BotHandoffs, Capability::BotHandoffNotes, Capability::BotHandoffOnMac, Capability::BotAccessRequests, Capability::BotPlans, Capability::BotAllowed, Capability::BotImages, Capability::BotIssues, Capability::BotWatches, Capability::BotOpenWork, Capability::BotRoutineModels, Capability::BotPeers, Capability::BotNeedsYou, Capability::BotLastActive, Capability::BotMemoryText, Capability::BotSettingsChanges, Capability::BotSuggestions, Capability::BotTemplates, Capability::ScheduleCards, Capability::ChatJobs, Capability::AttachmentsRaw, Capability::ChatNewWorktree, Capability::ApprovalCards, Capability::ApprovalsSettings, Capability::ChatContinueInNewChat, Capability::StreamSnapshotReasons, Capability::ApprovalPlainWords, Capability::ChatAgentSlider, Capability::LiveVoice, Capability::AgentsWorktrees, Capability::AgentsBackgroundV1, Capability::AgentsControlV1, Capability::AgentsQuestionsV1, Capability::AgentsAcceptanceV1, Capability::AgentsCustomV1, Capability::AgentsUsageV1, Capability::AgentsWatchdogV1, Capability::AgentsWorkflowsV1, Capability::AgentsWorkflowResumeV1, Capability::InboxEvents, Capability::RunsPromptSnapshot, Capability::AppProposalsRead, Capability::PushAlerts];
 
 /// `AIDEN_REMOTE_NEGOTIABLE_CAPABILITIES`.
-pub const NEGOTIABLE_CAPABILITIES: &[Capability] = &[Capability::TasksRead, Capability::AgentsRead, Capability::QuestionsRespond, Capability::SkillsInvoke, Capability::AppControlsRead, Capability::AppControlsRespond, Capability::SimulatorsControl, Capability::HostEvents, Capability::RunsObserve, Capability::RunsControl, Capability::SimulatorsMobile, Capability::BotCards, Capability::BotActivity, Capability::BotMessaging, Capability::BotHandoffs, Capability::BotHandoffNotes, Capability::BotHandoffOnMac, Capability::BotAccessRequests, Capability::BotPlans, Capability::BotAllowed, Capability::BotImages, Capability::BotIssues, Capability::BotWatches, Capability::BotOpenWork, Capability::BotRoutineModels, Capability::BotPeers, Capability::BotNeedsYou, Capability::BotLastActive, Capability::BotMemoryText, Capability::ScheduleCards, Capability::ChatJobs, Capability::AttachmentsRaw, Capability::ChatNewWorktree, Capability::BotSettingsChanges, Capability::BotSuggestions, Capability::BotTemplates, Capability::ApprovalCards, Capability::ApprovalsSettings, Capability::ChatContinueInNewChat, Capability::StreamSnapshotReasons, Capability::ApprovalPlainWords, Capability::ChatAgentSlider, Capability::LiveVoice, Capability::AgentsWorktrees, Capability::AgentsBackgroundV1, Capability::AgentsControlV1, Capability::AgentsQuestionsV1, Capability::AgentsAcceptanceV1, Capability::AgentsCustomV1, Capability::AgentsUsageV1, Capability::AgentsWatchdogV1, Capability::AgentsWorkflowsV1, Capability::AgentsWorkflowResumeV1];
+pub const NEGOTIABLE_CAPABILITIES: &[Capability] = &[Capability::TasksRead, Capability::AgentsRead, Capability::QuestionsRespond, Capability::SkillsInvoke, Capability::AppControlsRead, Capability::AppControlsRespond, Capability::SimulatorsControl, Capability::HostEvents, Capability::RunsObserve, Capability::RunsControl, Capability::SimulatorsMobile, Capability::BotCards, Capability::BotActivity, Capability::BotMessaging, Capability::BotHandoffs, Capability::BotHandoffNotes, Capability::BotHandoffOnMac, Capability::BotAccessRequests, Capability::BotPlans, Capability::BotAllowed, Capability::BotImages, Capability::BotIssues, Capability::BotWatches, Capability::BotOpenWork, Capability::BotRoutineModels, Capability::BotPeers, Capability::BotNeedsYou, Capability::BotLastActive, Capability::BotMemoryText, Capability::ScheduleCards, Capability::ChatJobs, Capability::AttachmentsRaw, Capability::ChatNewWorktree, Capability::BotSettingsChanges, Capability::BotSuggestions, Capability::BotTemplates, Capability::ApprovalCards, Capability::ApprovalsSettings, Capability::ChatContinueInNewChat, Capability::StreamSnapshotReasons, Capability::ApprovalPlainWords, Capability::ChatAgentSlider, Capability::LiveVoice, Capability::AgentsWorktrees, Capability::AgentsBackgroundV1, Capability::AgentsControlV1, Capability::AgentsQuestionsV1, Capability::AgentsAcceptanceV1, Capability::AgentsCustomV1, Capability::AgentsUsageV1, Capability::AgentsWatchdogV1, Capability::AgentsWorkflowsV1, Capability::AgentsWorkflowResumeV1, Capability::InboxEvents, Capability::RunsPromptSnapshot, Capability::AppProposalsRead, Capability::PushAlerts];
 
 /// A server feature token (every `AIDEN_REMOTE_*_FEATURE` and OpenAPI `x-aiden-feature`), sorted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -591,13 +607,15 @@ pub enum ErrorCode {
     HandoffExpired,
     /// `access_request_expired`
     AccessRequestExpired,
+    /// `push_not_enabled`
+    PushNotEnabled,
     /// `plan_expired`
     PlanExpired,
 }
 
 impl ErrorCode {
     /// Every token, in TS declaration order.
-    pub const ALL: &'static [Self] = &[Self::InvalidRequest, Self::PayloadTooLarge, Self::RateLimited, Self::AuthenticationRequired, Self::CredentialRevoked, Self::CapabilityDenied, Self::PairingClosed, Self::PairingExpired, Self::PairingAlreadyUsed, Self::ServerIdentityChanged, Self::NotFound, Self::AlreadyExists, Self::RevisionConflict, Self::IdempotencyConflict, Self::IdempotencyCapacity, Self::IdempotencyInFlight, Self::BotArchived, Self::WorkspaceUnavailable, Self::WorkspaceChanging, Self::PermissionConfirmationRequired, Self::HandleInvalid, Self::HandleExpired, Self::HandleWrongDevice, Self::RootPolicyChanged, Self::FilesystemIdentityChanged, Self::PathOutsideRoot, Self::HandleCapacity, Self::TurnAlreadyActive, Self::StreamGone, Self::RunGone, Self::ApprovalAlreadyResolved, Self::ApprovalResolved, Self::ApprovalExpired, Self::QuestionAlreadyResolved, Self::QuestionExpired, Self::SkillUnavailable, Self::OperationInProgress, Self::OperationStale, Self::GitCapabilityDenied, Self::ScheduleDisabled, Self::ScheduleRunInProgress, Self::ServerInterrupted, Self::InternalError, Self::MemoryEntryNotFound, Self::MemoryOverBudget, Self::MemoryBlocked, Self::RoutineProposalNotFound, Self::BotPaused, Self::HandoffExpired, Self::AccessRequestExpired, Self::PlanExpired];
+    pub const ALL: &'static [Self] = &[Self::InvalidRequest, Self::PayloadTooLarge, Self::RateLimited, Self::AuthenticationRequired, Self::CredentialRevoked, Self::CapabilityDenied, Self::PairingClosed, Self::PairingExpired, Self::PairingAlreadyUsed, Self::ServerIdentityChanged, Self::NotFound, Self::AlreadyExists, Self::RevisionConflict, Self::IdempotencyConflict, Self::IdempotencyCapacity, Self::IdempotencyInFlight, Self::BotArchived, Self::WorkspaceUnavailable, Self::WorkspaceChanging, Self::PermissionConfirmationRequired, Self::HandleInvalid, Self::HandleExpired, Self::HandleWrongDevice, Self::RootPolicyChanged, Self::FilesystemIdentityChanged, Self::PathOutsideRoot, Self::HandleCapacity, Self::TurnAlreadyActive, Self::StreamGone, Self::RunGone, Self::ApprovalAlreadyResolved, Self::ApprovalResolved, Self::ApprovalExpired, Self::QuestionAlreadyResolved, Self::QuestionExpired, Self::SkillUnavailable, Self::OperationInProgress, Self::OperationStale, Self::GitCapabilityDenied, Self::ScheduleDisabled, Self::ScheduleRunInProgress, Self::ServerInterrupted, Self::InternalError, Self::MemoryEntryNotFound, Self::MemoryOverBudget, Self::MemoryBlocked, Self::RoutineProposalNotFound, Self::BotPaused, Self::HandoffExpired, Self::AccessRequestExpired, Self::PushNotEnabled, Self::PlanExpired];
 
     /// The exact wire string.
     pub const fn as_str(self) -> &'static str {
@@ -652,6 +670,7 @@ impl ErrorCode {
             Self::BotPaused => "bot_paused",
             Self::HandoffExpired => "handoff_expired",
             Self::AccessRequestExpired => "access_request_expired",
+            Self::PushNotEnabled => "push_not_enabled",
             Self::PlanExpired => "plan_expired",
         }
     }
@@ -709,6 +728,7 @@ impl ErrorCode {
             "bot_paused" => Some(Self::BotPaused),
             "handoff_expired" => Some(Self::HandoffExpired),
             "access_request_expired" => Some(Self::AccessRequestExpired),
+            "push_not_enabled" => Some(Self::PushNotEnabled),
             "plan_expired" => Some(Self::PlanExpired),
             _ => None,
         }

@@ -56,7 +56,7 @@ pub struct WarmForegroundChat {
     pub remote_owner: bool,
     /// The request source the turn's usage is recorded under; `None` is a plain chat.
     pub usage_source: Option<String>,
-    /// The turn came in through another surface (Telegram).
+    /// The turn came in through another non-foreground interaction surface.
     pub interaction_surface: Option<String>,
     /// The chat mode.
     pub mode: Option<String>,

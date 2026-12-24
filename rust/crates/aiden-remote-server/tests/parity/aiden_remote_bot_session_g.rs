@@ -765,7 +765,7 @@ async fn a_newly_shared_image_reaches_botimages_streams_as_an_image_and_other_st
     service.close().await;
 }
 
-fn issue_card() -> BotIssue {
+pub(crate) fn issue_card() -> BotIssue {
     BotIssue {
         id: "issue_card_1".to_owned(),
         bot_id: BOT_ID.to_owned(),
@@ -782,7 +782,7 @@ fn issue_card() -> BotIssue {
     }
 }
 
-struct IssueHost {
+pub(crate) struct IssueHost {
     cards: Arc<Mutex<Vec<BotIssue>>>,
     results: Arc<Mutex<std::collections::VecDeque<String>>>,
     calls: Arc<Mutex<Vec<(String, String, BotIssueAction)>>>,
@@ -827,13 +827,20 @@ impl IssuesPort for IssueHost {
     }
 }
 impl IssueHost {
-    fn new(cards: Vec<BotIssue>, results: &[&str]) -> Arc<Self> {
+    pub(crate) fn new(cards: Vec<BotIssue>, results: &[&str]) -> Arc<Self> {
         Arc::new(Self {
             cards: Arc::new(Mutex::new(cards)),
             results: Arc::new(Mutex::new(results.iter().map(|s| (*s).to_owned()).collect())),
             calls: Arc::new(Mutex::new(Vec::new())),
             listeners: Arc::new(Mutex::new(Vec::new())),
         })
+    }
+    /// Replace every card and tell the listeners.
+    pub(crate) fn publish(&self, cards: Vec<BotIssue>) {
+        *self.cards.lock().unwrap() = cards;
+        for listener in self.listeners.lock().unwrap().clone() {
+            listener(BOT_ID);
+        }
     }
     fn settle(&self, issue_id: &str) {
         for card in self.cards.lock().unwrap().iter_mut() {

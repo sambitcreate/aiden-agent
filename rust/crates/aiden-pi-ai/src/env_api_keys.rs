@@ -1,4 +1,4 @@
-//! `env-api-keys.ts` (pi-ai 1.6.0): the environment variables Pi reads a built-in provider's API
+//! `env-api-keys.ts` (pi-ai 1.8.0): the environment variables Pi reads a built-in provider's API
 //! key from (`getApiKeyEnvVars`, `findEnvKeys`, `getEnvApiKey`).
 //!
 //! Ambient credentials that are not an API key (Vertex ADC, Bedrock IAM/profile credentials) are

@@ -50,8 +50,7 @@ fn storage_snap(app: &mut AppHarness, name: &str) {
 fn open_storage(app: &mut AppHarness) {
     assert!(!app.state().storage_measured(), "nothing is measured before Storage opens");
     app.wait_for_toasts_to_clear();
-    app.click_button("Settings");
-    app.click_button("Storage");
+    crate::open_settings_section(app, aiden_settings_core::SettingsSection::Storage);
     app.wait_until("the measured total", |a| {
         a.has_text("used by Aiden") && a.state().storage_measured() && a.button("Measure again").is_some()
     });
@@ -250,8 +249,7 @@ fn settings_scheduled_tasks_and_schedule_store_persist() {
     let mut app = AppHarness::launch(Options::default());
     app.finish_lm_studio_onboarding();
 
-    app.click_button("Settings");
-    app.click_button("Scheduled tasks");
+    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::ScheduledTasks);
     app.pump();
 
     app.wait_until("Scheduled tasks settings groups", |a| {
@@ -316,14 +314,21 @@ pub(crate) fn save_scheduled_task(app: &mut AppHarness, name: &str, prompt: &str
     (task.id, next)
 }
 
-/// The task's recorded runs from `schedule-runs.json`.
+/// The task records in `<profile>/schedules.json`.
+pub(crate) fn stored_tasks(user_data: &std::path::Path) -> Vec<aiden_json::Value> {
+    let Some(file) = aiden_e2e::read_optional_json(&user_data.join("schedules.json")) else { return Vec::new() };
+    file.get("tasks").and_then(aiden_json::Value::as_array).cloned().expect("schedules.json lists tasks")
+}
+
+/// The task's recorded runs from `schedule-runs-v1.sqlite`.
 pub(crate) fn recorded_runs(app: &AppHarness, task_id: &str) -> Vec<aiden_json::Value> {
-    aiden_e2e::read_optional_json(&app.paths().user_data.join("schedule-runs.json"))
-        .and_then(|runs| runs.as_array().cloned())
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|run| run.get("taskId").and_then(aiden_json::Value::as_str) == Some(task_id))
-        .collect()
+    let folder = &app.paths().user_data;
+    if !folder.join(aiden_schedule::run_ledger::SCHEDULE_RUNS_DB_FILE).exists() {
+        return Vec::new();
+    }
+    let runs = aiden_schedule::run_ledger::RunLedger::at(folder, std::sync::Arc::new(|| 0));
+    let runs = runs.list(task_id, usize::MAX).expect("the run history");
+    runs.into_iter().map(|stored| aiden_json::Value::Object(stored.record)).collect()
 }
 
 pub(crate) fn run_field<'a>(run: &'a aiden_json::Value, key: &str) -> Option<&'a str> {
@@ -442,10 +447,7 @@ fn with_scheduled_tasks_switched_off_a_due_task_does_not_fire() {
 
 /// The saved tasks' names in `<profile>/schedules.json`.
 fn stored_task_names(app: &AppHarness) -> Vec<String> {
-    let value = aiden_e2e::read_optional_json(&app.paths().user_data.join("schedules.json")).unwrap_or_default();
-    let tasks = value.as_array().cloned().or_else(|| value.get("tasks").and_then(|t| t.as_array().cloned()));
-    tasks
-        .unwrap_or_default()
+    stored_tasks(&app.paths().user_data)
         .iter()
         .filter_map(|t| t.get("name").and_then(aiden_json::Value::as_str).map(str::to_owned))
         .collect()
@@ -521,8 +523,7 @@ fn the_scheduled_view_creates_pauses_resumes_and_deletes_a_task_through_its_cont
     assert!(stored_task_names(&app).is_empty(), "the task is removed from schedules.json");
 
     if crate::snap_env("AIDEN_SNAP_DIR").is_some() {
-        app.click_button("Settings");
-        app.click_button("Scheduled tasks");
+        crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::ScheduledTasks);
         app.wait_until("Scheduled tasks settings", |a| a.has_text("Background execution"));
         scheduled_snap(&mut app, &format!("settings-scheduled-tasks-{theme}"));
     }
@@ -919,8 +920,9 @@ pub(crate) fn launch_with_an_mcp_bound_task() -> (AppHarness, String, &'static s
     let id = task_id.clone();
     let app = app.relaunch_with(move |profile| {
         let path = profile.paths.user_data.join("schedules.json");
-        let mut tasks: Vec<serde_json::Value> =
-            serde_json::from_str(&std::fs::read_to_string(&path).expect("schedules.json")).expect("tasks");
+        let mut file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("schedules.json")).expect("JSON");
+        let tasks = file["tasks"].as_array_mut().expect("tasks");
         let task = tasks.iter_mut().find(|t| t["id"] == id.as_str()).expect("the saved task");
         let task = task.as_object_mut().expect("task object");
         task.insert("permission".into(), "full".into());
@@ -930,7 +932,7 @@ pub(crate) fn launch_with_an_mcp_bound_task() -> (AppHarness, String, &'static s
             "mcpServerBindings".into(),
             serde_json::json!([{ "id": "mcp-inbox", "fingerprint": "0".repeat(64) }]),
         );
-        std::fs::write(&path, serde_json::to_string(&tasks).expect("json")).expect("write schedules.json");
+        std::fs::write(&path, serde_json::to_string(&file).expect("json")).expect("write schedules.json");
     });
     (app, task_id, prompt)
 }
@@ -956,6 +958,37 @@ fn a_scheduled_run_whose_approved_mcp_server_changed_fails_before_it_starts() {
         )
     );
     assert!(!prompt_was_sent(&app, prompt), "the prompt never reached the model");
+}
+
+/// rust-only: the task editor lists no connector that is limited to some workspaces.
+#[test]
+fn the_task_editor_lists_no_connector_limited_to_some_workspaces() {
+    let mut app = AppHarness::launch(Options::default());
+    app.finish_lm_studio_onboarding();
+    let server = |id: &str, workspaces: &[&str]| {
+        let server = aiden_mcp::server::McpServer {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            transport: aiden_mcp::server::McpTransport::Http,
+            url: Some("http://127.0.0.1:9/mcp".to_owned()),
+            enabled: true,
+            allowed_workspace_ids: workspaces.iter().map(|id| (*id).to_owned()).collect(),
+            ..Default::default()
+        };
+        server.to_value()
+    };
+    let servers = aiden_json::Value::Array(vec![server("inbox", &[]), server("client", &["workspace-1"])]);
+    let save = |doc: &mut aiden_json::Value| {
+        if let Some(doc) = doc.as_object_mut() {
+            doc.insert("mcpServers", servers.clone());
+        }
+        Ok(())
+    };
+    app.state().services.stores.portable.update(save, &|| true, None).expect("save mcpServers");
+    app.h.update(|s, _| s.scheduled_open_new());
+    app.pump();
+    let listed: Vec<String> = app.state().scheduled_view_state().mcp_servers.iter().map(|s| s.id.clone()).collect();
+    assert_eq!(listed, ["inbox"]);
 }
 
 /// rust-only (S-final2): the editor's `submitOnEnter` (`shouldSubmitDialogOnEnter`) — Enter in the

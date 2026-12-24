@@ -4,19 +4,24 @@
 //! `agents:*` opt-in capability sections of the shared contract fixture and OpenAPI spec.
 
 use aiden_json::{Object, Value, json};
+use aiden_remote_proto::ProtoError;
 use aiden_remote_proto::agent_roster::{
     CHAT_AGENT_INTERRUPT_FEATURE, CHAT_MAX_PREVIOUS_TURNS, ChatAgentUsage, parse_agent_discard_worktree_request,
     parse_agent_question_answer_request, parse_agent_steer_request, parse_chat_agent_roster, parse_chat_agent_worktree,
 };
 use aiden_remote_proto::contract::parse_contract_core;
 use aiden_remote_proto::fixture::parse_fixture_sections;
+use aiden_remote_proto::fork::parse_device_capabilities_update_request;
 use aiden_remote_proto::limits::{
     AGENT_ACCEPTANCE_CONTRACT_REVISION, AGENT_BACKGROUND_CONTRACT_REVISION, AGENT_CONTROL_CONTRACT_REVISION,
     AGENT_CUSTOM_CONTRACT_REVISION, AGENT_QUESTIONS_CONTRACT_REVISION, AGENT_USAGE_CONTRACT_REVISION,
     AGENT_WATCHDOG_CONTRACT_REVISION, AGENT_WORKFLOW_RESUME_CONTRACT_REVISION, AGENT_WORKFLOWS_CONTRACT_REVISION,
-    AGENT_WORKTREES_CONTRACT_REVISION, CONTRACT_REVISION,
+    AGENT_WORKTREES_CONTRACT_REVISION, CONTRACT_REVISION, SEAMLESS_SYNC_CONTRACT_REVISION,
 };
-use aiden_remote_proto::tokens::{Capability, FORBIDDEN_WIRE_KEYS, NEGOTIABLE_CAPABILITIES, OPT_IN_CAPABILITIES};
+use aiden_remote_proto::seamless_sync::{InboxHintEvent, parse_current_run_prompt_projection, parse_inbox_hint_event};
+use aiden_remote_proto::tokens::{
+    Capability, FORBIDDEN_WIRE_KEYS, HOST_CAPABILITIES, NEGOTIABLE_CAPABILITIES, OPT_IN_CAPABILITIES,
+};
 
 fn json_file(relative: &str) -> Value {
     let text = aiden_testkit::repo_file(&format!("protocol/aiden-remote/v1/{relative}"));
@@ -45,18 +50,7 @@ fn named_validator(spec: &serde_json::Value, name: &str) -> jsonschema::Validato
 
 fn strip_rev73_sections(raw: &mut Value, keep: &str) {
     let obj = raw.as_object_mut().unwrap();
-    for key in [
-        "agentWorktrees",
-        "agentBackground",
-        "agentControl",
-        "agentQuestions",
-        "agentAcceptance",
-        "agentCustom",
-        "agentUsage",
-        "agentWatchdog",
-        "agentWorkflows",
-        "agentWorkflowResume",
-    ] {
+    for key in crate::SECTIONS_SINCE_73 {
         if key != keep {
             obj.remove(key);
         }
@@ -170,7 +164,7 @@ fn agent_roster_historical_turn_selectors_are_bounded_newest_first_and_current_t
 #[test]
 fn revision_73_agents_worktrees_decodes_shared_fixture_validates_openapi_and_rejects_unsafe_fields() {
     assert_eq!(AGENT_WORKTREES_CONTRACT_REVISION, 73);
-    assert_eq!(CONTRACT_REVISION, 73);
+    assert_eq!(CONTRACT_REVISION, 76);
     assert!(OPT_IN_CAPABILITIES.contains(&Capability::AgentsWorktrees));
     assert!(NEGOTIABLE_CAPABILITIES.contains(&Capability::AgentsWorktrees));
 
@@ -287,7 +281,7 @@ fn revision_73_agents_worktrees_decodes_shared_fixture_validates_openapi_and_rej
 #[test]
 fn revision_73_agents_background_v1_decodes_shared_fixture_validates_openapi_and_rejects_invalid_execution() {
     assert_eq!(AGENT_BACKGROUND_CONTRACT_REVISION, 73);
-    assert_eq!(CONTRACT_REVISION, 73);
+    assert_eq!(CONTRACT_REVISION, 76);
     assert!(OPT_IN_CAPABILITIES.contains(&Capability::AgentsBackgroundV1));
     assert!(NEGOTIABLE_CAPABILITIES.contains(&Capability::AgentsBackgroundV1));
 
@@ -380,7 +374,7 @@ fn revision_73_agents_control_v1_decodes_shared_fixture_validates_openapi_and_en
 fn revision_73_agents_questions_v1_decodes_shared_fixture_validates_openapi_and_enforces_strict_request_and_pending_question_guards()
  {
     assert_eq!(AGENT_QUESTIONS_CONTRACT_REVISION, 73);
-    assert_eq!(CONTRACT_REVISION, 73);
+    assert_eq!(CONTRACT_REVISION, 76);
     assert!(OPT_IN_CAPABILITIES.contains(&Capability::AgentsQuestionsV1));
     assert!(NEGOTIABLE_CAPABILITIES.contains(&Capability::AgentsQuestionsV1));
 
@@ -454,7 +448,7 @@ fn revision_73_agents_questions_v1_decodes_shared_fixture_validates_openapi_and_
 fn revision_73_agents_acceptance_v1_decodes_shared_fixture_validates_openapi_and_enforces_closed_enum_acceptance_status_and_verifying_milestone()
  {
     assert_eq!(AGENT_ACCEPTANCE_CONTRACT_REVISION, 73);
-    assert_eq!(CONTRACT_REVISION, 73);
+    assert_eq!(CONTRACT_REVISION, 76);
     assert!(OPT_IN_CAPABILITIES.contains(&Capability::AgentsAcceptanceV1));
     assert!(NEGOTIABLE_CAPABILITIES.contains(&Capability::AgentsAcceptanceV1));
 
@@ -526,7 +520,7 @@ fn revision_73_agents_custom_v1_decodes_shared_fixture_validates_openapi_and_enf
 fn revision_73_agents_usage_v1_decodes_shared_fixture_validates_openapi_and_enforces_strict_numeric_usage_and_forbidden_wire_keys()
  {
     assert_eq!(AGENT_USAGE_CONTRACT_REVISION, 73);
-    assert_eq!(CONTRACT_REVISION, 73);
+    assert_eq!(CONTRACT_REVISION, 76);
     assert!(OPT_IN_CAPABILITIES.contains(&Capability::AgentsUsageV1));
     assert!(NEGOTIABLE_CAPABILITIES.contains(&Capability::AgentsUsageV1));
     assert!(FORBIDDEN_WIRE_KEYS.contains(&"modelResponseAliases"));
@@ -599,7 +593,7 @@ fn revision_73_agents_usage_v1_decodes_shared_fixture_validates_openapi_and_enfo
 fn revision_73_agents_watchdog_v1_decodes_shared_fixture_validates_openapi_and_enforces_closed_watchdog_status_and_forbidden_wire_keys()
  {
     assert_eq!(AGENT_WATCHDOG_CONTRACT_REVISION, 73);
-    assert_eq!(CONTRACT_REVISION, 73);
+    assert_eq!(CONTRACT_REVISION, 76);
     assert!(OPT_IN_CAPABILITIES.contains(&Capability::AgentsWatchdogV1));
     assert!(NEGOTIABLE_CAPABILITIES.contains(&Capability::AgentsWatchdogV1));
     for key in ["watchdogGuidance", "watchdogFindings", "watchdogDigest", "watchdogPrompt", "watchdogReason"] {
@@ -643,9 +637,9 @@ fn revision_73_agents_watchdog_v1_decodes_shared_fixture_validates_openapi_and_e
 fn revision_73_agents_workflows_v1_decodes_shared_fixture_validates_openapi_and_enforces_closed_workflow_and_forbidden_wire_keys()
  {
     let raw = contract();
-    assert_eq!(raw.get("contractRevision").and_then(Value::as_f64), Some(73.0));
+    assert_eq!(raw.get("contractRevision").and_then(Value::as_f64), Some(76.0));
     assert_eq!(AGENT_WORKFLOWS_CONTRACT_REVISION, 73);
-    assert_eq!(CONTRACT_REVISION, 73);
+    assert_eq!(CONTRACT_REVISION, 76);
     assert!(Capability::ALL.contains(&Capability::AgentsWorkflowsV1));
     assert!(OPT_IN_CAPABILITIES.contains(&Capability::AgentsWorkflowsV1));
     assert!(NEGOTIABLE_CAPABILITIES.contains(&Capability::AgentsWorkflowsV1));
@@ -706,9 +700,9 @@ fn revision_73_agents_workflows_v1_decodes_shared_fixture_validates_openapi_and_
 #[test]
 fn revision_73_agents_workflow_resume_v1_decodes_shared_fixture_enforces_forbidden_wire_keys_and_validates_openapi() {
     let raw = contract();
-    assert_eq!(raw.get("contractRevision").and_then(Value::as_f64), Some(73.0));
+    assert_eq!(raw.get("contractRevision").and_then(Value::as_f64), Some(76.0));
     assert_eq!(AGENT_WORKFLOW_RESUME_CONTRACT_REVISION, 73);
-    assert_eq!(CONTRACT_REVISION, 73);
+    assert_eq!(CONTRACT_REVISION, 76);
     assert!(OPT_IN_CAPABILITIES.contains(&Capability::AgentsWorkflowResumeV1));
     assert!(NEGOTIABLE_CAPABILITIES.contains(&Capability::AgentsWorkflowResumeV1));
     for key in [
@@ -742,4 +736,91 @@ fn revision_73_agents_workflow_resume_v1_decodes_shared_fixture_enforces_forbidd
     assert!(roster_schema.is_valid(&serde(raw.get("agentWorkflowResume").unwrap().get("agentRoster").unwrap())));
     let update = named_validator(&spec, "DeviceCapabilitiesUpdateRequest");
     assert!(update.is_valid(&serde_json::json!({"accepts": ["agents:workflow-resume-v1"]})));
+}
+
+fn with_entry(value: &Value, key: &str, entry: Value) -> Value {
+    let mut copy = value.clone();
+    copy.as_object_mut().unwrap().insert(key, entry);
+    copy
+}
+
+fn throws<T>(result: Result<T, ProtoError>, needle: &str) {
+    let message = result.err().map(|error| error.to_string()).unwrap_or_default();
+    assert!(message.contains(needle), "expected {needle:?}, got {message:?}");
+}
+
+/// ts: revision 74 adds inbox:events and runs:prompt-snapshot opt-ins, strict parsers, fixture, and OpenAPI schemas
+#[test]
+fn revision_74_adds_inbox_events_and_runs_prompt_snapshot_opt_ins_strict_parsers_fixture_and_openapi_schemas() {
+    let raw = contract();
+    assert_eq!(SEAMLESS_SYNC_CONTRACT_REVISION, 74);
+    assert_eq!(CONTRACT_REVISION, 76);
+    for capability in [Capability::InboxEvents, Capability::RunsPromptSnapshot] {
+        assert!(OPT_IN_CAPABILITIES.contains(&capability), "{capability:?}");
+        assert!(NEGOTIABLE_CAPABILITIES.contains(&capability), "{capability:?}");
+        assert!(Capability::ALL.contains(&capability), "{capability:?}");
+        assert!(!HOST_CAPABILITIES.contains(&capability), "{capability:?} must not be in HOST_CAPABILITIES");
+    }
+    assert_eq!(
+        parse_device_capabilities_update_request(&json!({"accepts": ["inbox:events", "runs:prompt-snapshot"]}))
+            .unwrap(),
+        vec!["inbox:events", "runs:prompt-snapshot"]
+    );
+
+    let sections = parse_fixture_sections(&raw).unwrap();
+    let sync = sections.seamless_sync.as_ref().unwrap();
+    assert_eq!(sync.to_value(), *raw.get("seamlessSync").unwrap());
+    assert_eq!(sync.inbox_events[0], InboxHintEvent::Ready);
+    assert_eq!(sync.waiting.run.as_ref().unwrap().1, "needs_approval");
+    assert_eq!(sync.idle.run, None);
+
+    // Strict inbox hint event parser rejections.
+    let hint = |value: Value| parse_inbox_hint_event(&value);
+    throws(hint(json!({"protocolVersion": 2, "type": "ready"})), "protocolVersion");
+    throws(hint(json!({"protocolVersion": 1, "type": "ready", "extra": true})), "extra");
+    throws(hint(json!({"protocolVersion": 1, "type": "hint", "domains": []})), "non-empty");
+    throws(hint(json!({"protocolVersion": 1, "type": "hint", "domains": ["chats", "chats"]})), "duplicated");
+    throws(hint(json!({"protocolVersion": 1, "type": "hint", "domains": ["unknown"]})), "domain");
+
+    // Strict current run prompt projection rejections.
+    let prompt = raw.get("seamlessSync").unwrap().get("currentRunPrompt").unwrap();
+    let (waiting, idle) = (prompt.get("waiting").unwrap(), prompt.get("idle").unwrap());
+    let projection =
+        |base: &Value, key: &str, entry: Value| parse_current_run_prompt_projection(&with_entry(base, key, entry));
+    throws(projection(idle, "runId", "run-1".into()), "both be null or both be present");
+    throws(projection(idle, "state", "working".into()), "both be null or both be present");
+    throws(projection(idle, "approvals", json!([{"id": "a"}])), "no prompts");
+    throws(projection(waiting, "extra", 1.into()), "extra");
+
+    // Version gate: a revision 73 fixture cannot carry seamlessSync.
+    let mut older = raw.clone();
+    let object = older.as_object_mut().unwrap();
+    object.insert("contractRevision", 73.into());
+    object.get_mut("hostHealth").unwrap().as_object_mut().unwrap().insert("contractRevision", 73.into());
+    throws(parse_fixture_sections(&older), "revision 74");
+    older.as_object_mut().unwrap().remove("seamlessSync");
+    older.as_object_mut().unwrap().remove("appProposals");
+    assert_eq!(parse_fixture_sections(&older).unwrap().seamless_sync, None);
+
+    // OpenAPI schema validation.
+    let spec = serde(&openapi());
+    let hint_event = named_validator(&spec, "InboxHintEvent");
+    for frame in raw.get("seamlessSync").unwrap().get("inboxEvents").unwrap().as_array().unwrap() {
+        assert!(hint_event.is_valid(&serde(frame)));
+    }
+    assert!(!hint_event.is_valid(&serde_json::json!({"protocolVersion": 1, "type": "hint", "domains": []})));
+    assert!(
+        !hint_event.is_valid(&serde_json::json!({"protocolVersion": 1, "type": "hint", "domains": ["chats", "chats"]}))
+    );
+    let prompt_response = named_validator(&spec, "CurrentRunPromptResponse");
+    assert!(prompt_response.is_valid(&serde(waiting)));
+    assert!(prompt_response.is_valid(&serde(idle)));
+    assert!(!prompt_response.is_valid(&serde(&with_entry(idle, "extra", true.into()))));
+    let update = named_validator(&spec, "DeviceCapabilitiesUpdateRequest");
+    assert!(update.is_valid(&serde_json::json!({"accepts": ["inbox:events", "runs:prompt-snapshot"]})));
+    assert_eq!(spec["paths"]["/inbox/events"]["get"]["x-aiden-capability"], "inbox:events");
+    assert_eq!(
+        spec["paths"]["/chats/{chatId}/runs/current/prompt"]["get"]["x-aiden-capability"],
+        "runs:prompt-snapshot"
+    );
 }

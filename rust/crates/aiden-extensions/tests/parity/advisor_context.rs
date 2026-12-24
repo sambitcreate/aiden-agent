@@ -6,14 +6,15 @@ use aiden_agent_core::{
     AgentMessage, AgentTool, AgentToolResult, AgentToolResultMessage, CancelSignal, ToolFailure, ToolUpdates,
 };
 use aiden_extensions::advisor::{
-    ProjectAdvisorContextInput, build_advisor_inventory, project_advisor_context, repair_advisor_tool_protocol,
-    snapshot_advisor_runtime_messages,
+    ADVISOR_TEXT_MAX_CHARS, ProjectAdvisorContextInput, build_advisor_inventory, project_advisor_context,
+    redact_advisor_text, repair_advisor_tool_protocol, snapshot_advisor_runtime_messages,
 };
 use aiden_json::{Object, Value, json};
 use aiden_pi_ai::{
     AssistantMessage, Content, Message, MessageContent, Model, ModelCost, StopReason, TextContent, ThinkingContent,
     ToolCall, ToolResultMessage, Usage, UserMessage,
 };
+use aiden_shared::redaction::{clear_secret_group, replace_secret_group};
 use async_trait::async_trait;
 
 fn test_model() -> Model {
@@ -276,4 +277,38 @@ fn advisor_projection_redacts_bounded_high_confidence_credential_families() {
     }
     assert!(!wire.contains("private-material"));
     assert_eq!(wire.matches("credential redacted").count(), credentials.len());
+}
+
+// rust-only: main's "advisor projection redacts registered runtime secrets"
+#[test]
+fn advisor_projection_redacts_registered_runtime_secrets() {
+    let opaque = "advisor-opaque-runtime-secret-6127";
+    replace_secret_group("test:advisor-registry-secret", [opaque]);
+    let projection = project_advisor_context(ProjectAdvisorContextInput {
+        live_messages: &[AgentMessage::User(UserMessage {
+            content: MessageContent::Text(format!("echo {opaque}")),
+            timestamp: 1.0,
+        })],
+        inflight_tool_call_id: "advisor-call",
+        executor_tools: &[],
+        reviewer_context_window: 128_000.0,
+        reviewer_supports_images: false,
+        reviewer_system_prompt: "review",
+        timestamp: Some(10.0),
+    });
+    let wire = serde_json::to_string(&projection.messages).unwrap();
+    assert!(!wire.contains(opaque));
+    assert!(wire.contains("credential redacted"));
+    clear_secret_group("test:advisor-registry-secret");
+}
+
+/// rust-only: a secret that spans the length cut is removed before the text is cut
+#[test]
+fn a_secret_across_the_advisor_length_cut_leaves_nothing_behind() {
+    let opaque = "advisor-cut-secret-7038-abcdefgh";
+    replace_secret_group("test:advisor-cut-secret", [opaque]);
+    let padding = "x ".repeat((ADVISOR_TEXT_MAX_CHARS - 16) / 2);
+    let shown = redact_advisor_text(&format!("{padding}{opaque} tail"));
+    assert!(!shown.contains("advisor-cut"), "{}", &shown[shown.len() - 120..]);
+    clear_secret_group("test:advisor-cut-secret");
 }

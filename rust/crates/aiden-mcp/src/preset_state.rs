@@ -184,6 +184,42 @@ pub fn mcp_live_status_view(status: Option<&McpLiveStatusView>, enabled: bool) -
     Some(McpLiveStatusLine { label: label.to_owned(), tone, error: status.and_then(|status| status.error.clone()) })
 }
 
+/// `mcpServerTileStatus`: the one status word on a saved connector's tile and its page header. A
+/// launch waiting for approval comes first; a catalog connector then follows its card status; a
+/// custom one follows the live connection.
+pub fn mcp_server_tile_status(
+    server: &McpServer,
+    live: Option<&McpLiveStatusView>,
+    live_loaded: bool,
+    preset_state: Option<&McpPresetStateView>,
+    awaiting_approval: bool,
+) -> Option<McpCardStatus> {
+    if awaiting_approval {
+        return Some(McpCardStatus { label: "Needs approval".to_owned(), color: McpCardStatusColor::Warning });
+    }
+    // A catalog connector's status needs its preset state: show nothing rather than a guess while it loads.
+    if server.preset_id.is_some() && preset_state.is_none() {
+        return None;
+    }
+    if let Some(state) = preset_state.filter(|state| state.configured) {
+        return mcp_preset_card_status(state, live, live_loaded);
+    }
+    if !server.enabled {
+        return Some(McpCardStatus { label: "Off".to_owned(), color: McpCardStatusColor::Gray });
+    }
+    if !live_loaded {
+        return None;
+    }
+    let view = mcp_live_status_view(live, true)?;
+    let color = match view.tone {
+        McpLiveTone::Green => McpCardStatusColor::Green,
+        McpLiveTone::Red => McpCardStatusColor::Red,
+        McpLiveTone::Warning => McpCardStatusColor::Warning,
+        McpLiveTone::Neutral => McpCardStatusColor::Gray,
+    };
+    Some(McpCardStatus { label: view.label, color })
+}
+
 /// One sentence naming what relies on a server, or `None` when nothing does.
 pub fn mcp_dependents_summary(schedules: &[String], bots: &[String]) -> Option<String> {
     let quote = |names: &[String]| names.iter().map(|name| format!("“{name}”")).collect::<Vec<_>>().join(", ");

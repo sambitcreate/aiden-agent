@@ -24,7 +24,6 @@ fn rust_written() -> Value {
     let profile = support::Profile::new();
     profile.write_settings(json!({
         "settings": {
-            "telegramEnabled": true,
             "futureRustKey": { "nested": [1, "two", null] },
             "lastModel": "old-model",
             "lastThinkingLevel": "high"
@@ -77,7 +76,6 @@ fn rust_writes_the_committed_document() {
     // Unknown keys and the dropped level survive as Electron expects.
     let settings = actual.get("settings").unwrap();
     assert_eq!(settings.get("futureRustKey"), Some(&json!({ "nested": [1, "two", null] })));
-    assert_eq!(settings.get("telegramEnabled"), Some(&json!(true)));
     assert_eq!(settings.get("lastThinkingLevel"), None, "a new model without a level clears it");
 }
 

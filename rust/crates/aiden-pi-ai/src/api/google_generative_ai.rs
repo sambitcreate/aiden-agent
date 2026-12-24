@@ -5,9 +5,8 @@
 //! streamed `GenerateContentResponse` chunks: `data:` SSE events, `candidates[0]`, per-part text
 //! and thought signatures, `functionCall` parts and `usageMetadata`.
 //!
-//! Not ported (v0.2): Google Vertex (`google-vertex`), Cloud Code Assist, custom `fetch`
-//! rejection (the transport never installs one), and the SDK's own retry layer (retries are the
-//! usage-limit/retry row's job).
+//! Not ported (v0.2): Google Vertex (`google-vertex`), Cloud Code Assist, and the SDK's own
+//! retry layer (retries are the usage-limit/retry row's job).
 
 use aiden_json::{Object, Value};
 
@@ -26,8 +25,8 @@ use crate::types::{
     ThinkingBudgets, Tool, ToolCall, Usage,
 };
 
-/// The four Gemini thinking levels.
-const THINKING_LEVELS: [&str; 4] = ["minimal", "low", "medium", "high"];
+/// The Gemini thinking levels.
+const THINKING_LEVELS: [&str; 5] = ["minimal", "low", "medium", "high", "xhigh"];
 
 fn obj(pairs: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
     Value::Object(pairs.into_iter().collect())
@@ -44,14 +43,16 @@ fn inline_data_part(image: &ImageContent) -> Value {
     )])
 }
 
-/// `getGeminiMajorVersion(modelId)`.
+/// `getGeminiMajorVersion(modelId)`: `/gemini(?:-live)?-(\d+)/`, unanchored because some hosts
+/// prefix the id.
 fn gemini_major_version(model_id: &str) -> Option<u32> {
     let lower = model_id.to_ascii_lowercase();
-    let rest = lower.strip_prefix("gemini")?;
-    let rest = rest.strip_prefix("-live").unwrap_or(rest);
-    let rest = rest.strip_prefix('-')?;
-    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    digits.parse().ok()
+    lower.match_indices("gemini").find_map(|(index, needle)| {
+        let rest = &lower[index + needle.len()..];
+        let rest = rest.strip_prefix("-live").unwrap_or(rest).strip_prefix('-')?;
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        rest[..digits].parse().ok()
+    })
 }
 
 /// `requiresToolCallId(modelId)`.
@@ -66,9 +67,12 @@ fn supports_multimodal_function_response(model_id: &str) -> bool {
     gemini_major_version(model_id).is_none_or(|major| major >= 3)
 }
 
-/// `supportsGoogleStrictToolSampling(modelId)`.
-pub fn supports_strict_tool_sampling(model_id: &str) -> bool {
-    gemini_major_version(model_id).is_some_and(|major| major >= 3)
+/// `supportsGoogleStrictToolSampling(model)`: `compat.supportsStrictMode` overrides the version in
+/// the id.
+pub fn supports_strict_tool_sampling(model: &Model) -> bool {
+    model
+        .compat_bool("supportsStrictMode")
+        .unwrap_or_else(|| gemini_major_version(&model.id).is_some_and(|major| major >= 3))
 }
 
 /// `/gemini-3(?:\.\d+)?-(?:pro|flash)/.test(id)` over a lower-cased model id (unanchored).
@@ -89,23 +93,11 @@ fn is_gemini_3_model(id: &str) -> bool {
     })
 }
 
-/// `/gemini-(?:[4-9]|[1-9]\d)/.test(id)`: Gemini 4 and later, anywhere in the id.
-fn is_gemini_4_or_later(id: &str) -> bool {
-    id.match_indices("gemini-").any(|(index, needle)| {
-        let rest = &id.as_bytes()[index + needle.len()..];
-        match rest {
-            [b'4'..=b'9', ..] => true,
-            [b'1'..=b'9', second, ..] => second.is_ascii_digit(),
-            _ => false,
-        }
-    })
-}
-
 /// `usesGoogleThinkingLevel(model)`.
 pub fn uses_google_thinking_level(model: &Model) -> bool {
     let id = model.id.to_ascii_lowercase();
     is_gemini_3_model(&id)
-        || is_gemini_4_or_later(&id)
+        || gemini_major_version(&id).is_some_and(|major| major >= 4)
         || id == "gemini-flash-latest"
         || id == "gemini-flash-lite-latest"
         || id.contains("gemma-4")
@@ -132,6 +124,7 @@ fn to_google_thinking_level(level: &str) -> &'static str {
         "minimal" => "MINIMAL",
         "low" => "LOW",
         "medium" => "MEDIUM",
+        "xhigh" => "XHIGH",
         _ => "HIGH",
     }
 }
@@ -151,13 +144,13 @@ fn disabled_thinking_config(model: &Model) -> Value {
     }
 }
 
-/// `getGoogleBudget(model, level, customBudgets)`.
+/// `getGoogleBudget(model, level, customBudgets)`. Budgets stop at high, so xhigh uses it.
 fn google_budget(model: &Model, level: &str, custom: Option<&ThinkingBudgets>) -> f64 {
     let custom_value = custom.and_then(|budgets| match level {
         "minimal" => budgets.minimal,
         "low" => budgets.low,
         "medium" => budgets.medium,
-        "high" => budgets.high,
+        "high" | "xhigh" => budgets.high,
         _ => None,
     });
     if let Some(value) = custom_value {
@@ -181,12 +174,13 @@ fn google_budget(model: &Model, level: &str, custom: Option<&ThinkingBudgets>) -
     }
 }
 
+/// Standard or URL-safe base64: some Gemini-compatible hosts return the latter.
 fn is_valid_thought_signature(signature: &str) -> bool {
     if !signature.len().is_multiple_of(4) {
         return false;
     }
     let body = signature.strip_suffix("==").or_else(|| signature.strip_suffix('=')).unwrap_or(signature);
-    !body.is_empty() && body.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+    !body.is_empty() && body.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/_-".contains(&b))
 }
 
 /// `resolveThoughtSignature(isSameProviderAndModel, signature)`.
@@ -626,7 +620,7 @@ pub fn build_body(model: &Model, context: &Context, options: &SimpleStreamOption
     let collapsed = collapse_system_messages(&messages);
     let contents = convert_messages(model, context);
     let tools = current_tools(&collapsed);
-    let supports_strict = supports_strict_tool_sampling(&model.id);
+    let supports_strict = supports_strict_tool_sampling(model);
     let max_tokens =
         crate::options::clamp_max_tokens_to_context(model, &messages, options.max_tokens.unwrap_or(model.max_tokens));
 
@@ -731,9 +725,41 @@ fn map_stop_reason(reason: &str) -> Result<StopReason, String> {
         | "MALFORMED_FUNCTION_CALL"
         | "UNEXPECTED_TOOL_CALL"
         | "TOO_MANY_TOOL_CALLS"
-        | "NO_IMAGE" => StopReason::Error,
+        | "NO_IMAGE"
+        | "MISSING_THOUGHT_SIGNATURE"
+        | "MALFORMED_RESPONSE"
+        | "ESCALATION"
+        | "PUP_LIMITED_DISABLED"
+        | "MODEL_ARMOR" => StopReason::Error,
         other => return Err(format!("Unhandled stop reason: {other}")),
     })
+}
+
+/// `formatGooglePromptBlockError("Google", feedback)`: why there are no response candidates.
+fn prompt_block_error(feedback: &Value) -> Option<String> {
+    let text = |value: &Value, key: &str| {
+        value.get(key).and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_owned)
+    };
+    let mut details = vec![format!("Google prompt blocked: {}", text(feedback, "blockReason")?)];
+    details.extend(text(feedback, "blockReasonMessage"));
+    let ratings: Vec<String> = feedback
+        .get("safetyRatings")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|rating| {
+            let category = text(rating, "category")?;
+            Some(match text(rating, "probability") {
+                Some(probability) => format!("{category} ({probability})"),
+                None => category,
+            })
+        })
+        .collect();
+    if !ratings.is_empty() {
+        let plural = if ratings.len() == 1 { "" } else { "s" };
+        details.push(format!("Safety rating{plural}: {}", ratings.join(", ")));
+    }
+    Some(details.join(". "))
 }
 
 /// `retainThoughtSignature(existing, incoming)`.
@@ -752,6 +778,8 @@ pub struct Parser {
     /// The text or thinking block still receiving deltas (`currentBlock`).
     current: Option<usize>,
     tool_call_counter: u64,
+    received_chunks: u64,
+    prompt_block_error: Option<String>,
 }
 
 impl Parser {
@@ -762,6 +790,8 @@ impl Parser {
             output: AssistantMessage::pending(model, timestamp),
             current: None,
             tool_call_counter: 0,
+            received_chunks: 0,
+            prompt_block_error: None,
         }
     }
 
@@ -870,6 +900,10 @@ impl Parser {
     }
 
     fn chunk(&mut self, chunk: &Value, events: &mut Vec<AssistantMessageEvent>) -> Result<(), String> {
+        self.received_chunks += 1;
+        if self.prompt_block_error.is_none() {
+            self.prompt_block_error = chunk.get("promptFeedback").and_then(prompt_block_error);
+        }
         if self.output.response_id.is_none()
             && let Some(id) = chunk.get("responseId").and_then(Value::as_str).filter(|id| !id.is_empty())
         {
@@ -904,6 +938,7 @@ impl Parser {
                 cache_write: 0.0,
                 cache_write_1h: None,
                 reasoning: Some(thoughts),
+                image_output: None,
                 total_tokens: field("totalTokenCount"),
                 cost: Default::default(),
             };
@@ -943,7 +978,10 @@ impl ProtocolStream for Parser {
     fn end(&mut self, events: &mut Vec<AssistantMessageEvent>) -> Result<(), String> {
         self.close_current(events);
         if self.output.stop_reason == StopReason::Pending {
-            return Err("Google stream ended without a finish reason".to_owned());
+            return Err(self.prompt_block_error.clone().unwrap_or_else(|| {
+                let label = if self.received_chunks == 1 { "chunk" } else { "chunks" };
+                format!("Google stream ended without a finish reason after receiving {} {label}", self.received_chunks)
+            }));
         }
         if matches!(self.output.stop_reason, StopReason::Aborted | StopReason::Error) {
             return Err(self.output.raw_stop_reason.as_deref().map_or_else(

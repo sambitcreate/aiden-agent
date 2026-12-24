@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio_util::sync::CancellationToken;
@@ -76,11 +77,15 @@ pub struct GuestDriverSession {
     lines: tokio::sync::Mutex<tokio::io::Lines<BufReader<tokio::process::ChildStdout>>>,
     child: tokio::sync::Mutex<Child>,
     stderr_tail: Arc<Mutex<String>>,
+    stderr_reader: tokio::sync::Mutex<tokio::task::JoinHandle<()>>,
     next_id: AtomicU64,
     pub ready: AtomicBool,
     pub tool_catalog: HashSet<String>,
     session_id: String,
 }
+
+/// How long a lost connection waits for the rest of the bridge's stderr.
+const STDERR_DRAIN: Duration = Duration::from_secs(1);
 
 impl GuestDriverSession {
     pub async fn connect(
@@ -109,7 +114,7 @@ impl GuestDriverSession {
         let stderr = child.stderr.take().expect("stderr");
         let stderr_tail = Arc::new(Mutex::new(String::new()));
         let tail_bg = Arc::clone(&stderr_tail);
-        tokio::spawn(async move {
+        let stderr_reader = tokio::spawn(async move {
             let mut reader = BufReader::new(stderr);
             let mut buf = String::new();
             while reader.read_line(&mut buf).await.unwrap_or(0) > 0 {
@@ -128,6 +133,7 @@ impl GuestDriverSession {
             lines: tokio::sync::Mutex::new(BufReader::new(stdout).lines()),
             child: tokio::sync::Mutex::new(child),
             stderr_tail,
+            stderr_reader: tokio::sync::Mutex::new(stderr_reader),
             next_id: AtomicU64::new(1),
             ready: AtomicBool::new(false),
             tool_catalog: HashSet::new(),
@@ -207,8 +213,13 @@ impl GuestDriverSession {
         line.push('\n');
         {
             let mut stdin = self.stdin.lock().await;
-            stdin.write_all(line.as_bytes()).await.map_err(|_| self.conn_err())?;
-            stdin.flush().await.map_err(|_| self.conn_err())?;
+            let sent = async {
+                stdin.write_all(line.as_bytes()).await?;
+                stdin.flush().await
+            };
+            if sent.await.is_err() {
+                return Err(self.conn_err().await);
+            }
         }
         let read_fut = async {
             let mut lines = self.lines.lock().await;
@@ -232,7 +243,7 @@ impl GuestDriverSession {
                             return Ok(val.get("result").cloned().unwrap_or(Value::Null));
                         }
                     }
-                    Ok(None) | Err(_) => return Err(self.conn_err()),
+                    Ok(None) | Err(_) => return Err(self.conn_err().await),
                 }
             }
         };
@@ -254,7 +265,14 @@ impl GuestDriverSession {
         }
     }
 
-    fn conn_err(&self) -> GuestDriverError {
+    /// The lost connection, in the guest's own words when it said any.
+    async fn conn_err(&self) -> GuestDriverError {
+        // The exit can be seen before the last words are read. A bridge that keeps stderr open must
+        // not hold the error back.
+        let mut reader = self.stderr_reader.lock().await;
+        if !reader.is_finished() {
+            let _ = tokio::time::timeout(STDERR_DRAIN, &mut *reader).await;
+        }
         let diag = self.stderr_tail.lock().unwrap().trim().to_owned();
         let message = if diag.is_empty() { "Guest driver bridge disconnected.".to_owned() } else { diag };
         GuestDriverError { code: GuestDriverErrorCode::ConnectionFailed, message }

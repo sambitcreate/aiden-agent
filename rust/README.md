@@ -39,11 +39,11 @@ Dev` (`~/.aiden-dev`) profile and a release build resolves `Aiden Agent` (`~/.ai
 does. `AIDEN_RUNTIME_PROFILE`, `AIDEN_CONFIG_DIR`, and `AIDEN_DEV_GLOBAL_SHORTCUTS` are honoured
 (`rust/crates/aiden-profile/src/runtime.rs`). `--profile-dir <dir>` puts the whole profile under
 `<dir>`; use it to try the app without touching a real profile. Only one writer may hold a profile:
-quit Aiden Agent first. Both binaries take `<userData>/aiden-rust.lock`, and `aiden-server` also
-probes and watches Electron's `SingletonLock` (refusing to start or draining if Electron opens the
-profile); wiring Chromium `ProcessSingleton` probe/claim into `aiden-desktop` is a pre-cutover gate
-in [docs/electron-cutover.md](../docs/electron-cutover.md), so never run Electron and
-`aiden-desktop` on the same profile simultaneously.
+both binaries take `<userData>/aiden-rust.lock`, `aiden-desktop` participates in Chromium's
+`ProcessSingleton` (`SingletonLock`/`SingletonCookie`/`SingletonSocket`, bringing an already-running
+Electron or Rust window forward on second launch), and `aiden-server` probes and watches
+`SingletonLock` (refusing to start or draining if a desktop app opens the profile). Real packaged
+macOS/Linux interop verification remains tracked in [docs/electron-cutover.md](../docs/electron-cutover.md).
 
 ### Desktop
 
@@ -98,7 +98,7 @@ for layering rules.
 | Remote, peers, subagents, browser, Computer Use & artifacts (v0.1–v0.4) | `aiden-remote-proto`, `aiden-remote-crypto`, `aiden-remote-tls`, `aiden-remote-host`, `aiden-remote-server`, `aiden-peer`, `aiden-subagents`, `aiden-subagent-tools`, `aiden-acp`, `aiden-browser`, `aiden-computer-use`, `aiden-artifacts` | `aiden-feature-peers`, `aiden-feature-subagents`, `aiden-feature-browser` |
 | Speech, Read Aloud & Live voice (v0.3–v0.5) | `aiden-voice` (dictation + `local_speech::live`), `aiden-voice-native` (on-device FFI), `aiden-tts` (TTS & Read Aloud), `aiden-live` (Live voice protocol/controller/app control) | `aiden-feature-voice`, `aiden-feature-live` |
 | Simulators & Devices (v0.5) | `aiden-devices` (simctl/adb/hub, SSH hosts, peer devices, 3D Phone/Duo `ViewerRuntime`, stream/feature cores) | `aiden-feature-devices` |
-| Bots, Bot computers & Telegram (v0.5) | `aiden-bots` (stores, capabilities, plans, open work, peers, learning, memory, health, routines, `BotMutationGate`), `aiden-bot-computers` (Linux VMs on Apple silicon Macs, RFB/VNC, SSH guest driver), `aiden-bot-runtime` (durable harness, Electron session migration, streaming, tool assembly), `aiden-bot-routine-events` (event sources, Composio/iMCP watches), `aiden-bot-handlers` (desktop Bot command handlers), `aiden-telegram` (Bot API, bindings, queue, thread store) | `aiden-feature-bots` (avatar, chat cards, sidebar, create/delete/profile), `aiden-feature-bots-pages` (Bot chat pane & tabs), `aiden-feature-bot-bubbles` (bubble service, overlay access, heads, transitions) |
+| Bots & Bot computers (v0.5) | `aiden-bots` (stores, capabilities, plans, open work, peers, learning, memory, health, routines, `BotMutationGate`), `aiden-bot-computers` (Linux VMs on Apple silicon Macs, RFB/VNC, SSH guest driver), `aiden-bot-runtime` (durable harness, Electron session migration, streaming, tool assembly), `aiden-bot-routine-events` (event sources, Composio/iMCP watches), `aiden-bot-handlers` (desktop Bot command handlers) | `aiden-feature-bots` (avatar, chat cards, sidebar, create/delete/profile), `aiden-feature-bots-pages` (Bot chat pane & tabs), `aiden-feature-bot-bubbles` (bubble service, overlay access, heads, transitions) |
 | Design mode, Studios & serve (v0.6) | `aiden-design-core` (schema, drawing, rich text, styles frames, element chips), `aiden-design-canvas` (canvas store/tools/handlers, app server/boards, app frames, components, DESIGN.md), `aiden-studio` (Studio assets store/validation), `aiden-server` (`aiden serve` CLI parity), desktop `src/design/**` (runtime, IPC, tools, window, real in-frame page host) | `aiden-feature-design-mode` (canvas shell, panels, nodes, inspect, app chrome, layout, page-host surface) |
 | Images Studio & remaining parity (v0.7) | `aiden-image-generation` (image provider catalog/credential view/fal, Replicate and OpenRouter adapters/settings/runtime), `aiden-create-images` (workflow schema/store, scheduler, run ledger/coordinator/executor, consent, gallery, image port/export, handlers), plus remaining parity across workspace/follow-through, providers, settings/shell/transcript/storage/subagents/Ghostty terminal | `aiden-feature-images` (Images Studio home/library/canvas/consent/run panel/viewer; wired through desktop `src/images/**`, Settings Image Generation page and transcript placeholder) |
 | Testkits & fixtures (dev-only) | `aiden-testkit`, `aiden-fake-provider`, `aiden-rune-test`, `aiden-agent-testkit`, `aiden-e2e`, `aiden-acp-fake-agent` | — |

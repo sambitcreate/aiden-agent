@@ -1469,34 +1469,31 @@ async fn resuming_a_script_task_or_watch_rechecks_the_reviewed_file() {
         .unwrap();
         let store = Arc::new(ScheduleStore::in_memory(None));
         let core = script_core(store.clone(), workspace.clone());
+        let base = ScheduledTaskInput {
+            timezone: Some("UTC".into()),
+            permission: Some(ScheduledTaskPermission::Full),
+            script_binding: Some(binding),
+            enabled: Some(false),
+            ..ScheduledTaskInput::default()
+        };
         let input = if kind == "script task" {
             ScheduledTaskInput {
                 name: "Script".into(),
                 mode: Some(ScheduledTaskMode::Script),
                 cron: "0 9 * * *".into(),
-                timezone: Some("UTC".into()),
                 script: Some(name.into()),
-                permission: Some(ScheduledTaskPermission::Full),
-                script_binding: Some(binding),
-                enabled: Some(false),
-                ..ScheduledTaskInput::default()
+                ..base
             }
         } else {
+            let s = ScheduledTaskWatchSource::Script { script: name.into() };
+            let w =
+                ScheduledTaskTrigger::Watch { source: s, every_minutes: 60, every_seconds: None, agent_proposed: None };
             ScheduledTaskInput {
                 name: "Watch".into(),
                 mode: Some(ScheduledTaskMode::Llm),
-                cron: String::new(),
-                timezone: Some("UTC".into()),
                 prompt: Some("Look.".into()),
-                permission: Some(ScheduledTaskPermission::Full),
-                script_binding: Some(binding),
-                trigger: Some(Some(ScheduledTaskTrigger::Watch {
-                    source: ScheduledTaskWatchSource::Script { script: name.into() },
-                    every_minutes: 60,
-                    agent_proposed: None,
-                })),
-                enabled: Some(false),
-                ..ScheduledTaskInput::default()
+                trigger: Some(Some(w)),
+                ..base
             }
         };
         let task = store.save(&input).await.unwrap();

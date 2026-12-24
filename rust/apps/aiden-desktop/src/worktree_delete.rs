@@ -16,8 +16,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use aiden_approvals::approval_rules::ApprovalRuleOwner;
+use aiden_approvals::rules::ToolApprovalRuleBook;
+use aiden_approvals::rules_page::{ApprovalRuleBook, file_approval_rule_store};
+use aiden_approvals::source_workspace::{WorktreeSource, resolve_worktree_source, worktree_source_to_record};
+use aiden_chat_orchestration::rules_file::open_rules_store;
+use aiden_config::PortableConfigStores;
 use aiden_git::{CancelToken, GitService};
-use aiden_json::Value;
+use aiden_json::{Object, Value};
 use aiden_remote_host::workspace_service::WorkspaceHost as _;
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogLayer, DialogState, alert_dialog_small_description, dialog_footer,
@@ -26,10 +32,11 @@ use aiden_worktrees::deletion_recovery::{
     ManagedWorktreeDeletionRecovery, RecoveryWorkspace, reconcile_pending_managed_worktree_deletions,
 };
 use aiden_worktrees::{
-    CreateWorktreeOptions, GitCreatedWorktree, GitDeleteWorktreeResult, ManagedWorktreeDeletionLifecycle,
-    ManagedWorktreeDirtyState, ManagedWorktreeGit, ManagedWorktreeRecord, ManagedWorktreeSnapshotCapture,
-    ResolvedWorkspace, ServiceResult, WorkspaceWorktreeDependencies, WorktreeProvisionerDependencies,
-    WorktreeServiceError, create_workspace_worktree_application_service,
+    CreateWorktreeOptions, GitCreatedWorktree, GitDeleteWorktreeResult, GitWorktreeBase, GitWorktreeBaseUpstream,
+    ManagedWorktreeDeletionLifecycle, ManagedWorktreeDirtyState, ManagedWorktreeGit, ManagedWorktreeRecord,
+    ManagedWorktreeSnapshotCapture, ResolvedWorkspace, ServiceResult, WorkspaceWorktreeDependencies,
+    WorktreeFromBaseRequest, WorktreeProvisionerDependencies, WorktreeServiceError,
+    create_workspace_worktree_application_service,
 };
 use rune::{El, Tx};
 
@@ -196,10 +203,38 @@ pub fn remove(s: &mut App, workspace_id: &str, force: bool) -> ServiceResult<Git
 /// # Errors
 /// The application service's refusal (bad branch, dirty source, capacity, …).
 pub fn create_managed_worktree(s: &mut App, workspace_id: &str, branch: &str) -> ServiceResult<Value> {
+    create_named_worktree(s, workspace_id, branch, None)
+}
+
+/// [`create_managed_worktree`] with the new workspace's name.
+///
+/// # Errors
+/// As [`create_managed_worktree`].
+pub fn create_named_worktree(
+    s: &mut App,
+    workspace_id: &str,
+    branch: &str,
+    name: Option<&str>,
+) -> ServiceResult<Value> {
     let git = crate::workspace_folder::shared_git_service(s);
     let mut service =
         create_workspace_worktree_application_service(DesktopWorktrees { app: s, git, mutations: BTreeMap::new() });
-    service.create(OWNER, workspace_id, branch, None)
+    service.create(OWNER, workspace_id, branch, name)
+}
+
+/// `createFromBase`: a managed worktree that starts from a chosen branch.
+///
+/// # Errors
+/// The application service's refusal (unknown base, bad branch, capacity, …).
+pub fn create_worktree_from_base(
+    s: &mut App,
+    workspace_id: &str,
+    request: WorktreeFromBaseRequest<'_>,
+) -> ServiceResult<Value> {
+    let git = crate::workspace_folder::shared_git_service(s);
+    let mut service =
+        create_workspace_worktree_application_service(DesktopWorktrees { app: s, git, mutations: BTreeMap::new() });
+    service.create_from_base(OWNER, workspace_id, request).map(|created| created.workspace)
 }
 
 /// `workspaces:restoreDeletedWorktree`.
@@ -217,6 +252,78 @@ pub fn reconcile_at_launch(s: &mut App) {
     if let Err(error) = reconcile_pending_managed_worktree_deletions(&mut recovery) {
         eprintln!("aiden: git: Could not reconcile interrupted managed worktree deletions: {error}");
     }
+}
+
+/// A deleted worktree's own rules and remembered approvals go with its record. The worktree is gone
+/// by now, so a failure is logged rather than reported as a failed deletion.
+pub(crate) fn forget_worktree_rules(s: &App, workspace_id: &str) {
+    let host = &s.workspace_changes.host;
+    log_purge(host.forget_approval_rules(workspace_id), host.forget_tool_approvals(workspace_id));
+}
+
+/// [`forget_worktree_rules`] for a worktree made and dropped off the UI thread, where the window's
+/// books aren't at hand. The files are written only when they hold something for this worktree.
+pub(crate) fn forget_saved_worktree_rules(stores: &PortableConfigStores, workspace_id: &str) {
+    let root = stores.roots().user_data.clone();
+    let tools = ToolApprovalRuleBook::new(open_rules_store(root.clone()), None, None, None);
+    let page = ApprovalRuleBook::new(Arc::new(file_approval_rule_store(move || root.clone(), || 0)));
+    let owner = ApprovalRuleOwner::Workspace { workspace_id: workspace_id.to_owned() };
+    let page = page.list().and_then(|rules| match rules.iter().any(|rule| rule.owner == owner) {
+        true => page.forget_owner(&owner).map(drop),
+        false => Ok(()),
+    });
+    let tools = tools.list().and_then(|rules| match rules.iter().any(|rule| rule.workspace_id == workspace_id) {
+        true => tools.forget_workspace(workspace_id).map(drop),
+        false => Ok(()),
+    });
+    log_purge(page.map_err(|error| error.to_string()), tools.map_err(|error| error.to_string()));
+}
+
+fn log_purge(page: Result<(), String>, tools: Result<(), String>) {
+    if let Err(error) = page {
+        eprintln!("aiden: workspace: Could not remove the worktree's approval rules: {error}");
+    }
+    if let Err(error) = tools {
+        eprintln!("aiden: workspace: Could not remove the worktree's remembered tool approval rules: {error}");
+    }
+}
+
+/// Records the root project of a worktree made from `source_workspace_id` in its new
+/// `managedWorktree` record, so the project's Block and Ask rules find it.
+pub(crate) fn record_root_source(stores: &PortableConfigStores, source_workspace_id: &str, managed: &mut Object) {
+    // Unreadable workspaces record nothing; the project is then found by its folder.
+    let Ok(workspaces) = stores.list_workspaces() else { return };
+    if let Some(root) = worktree_source_to_record(source_workspace_id, &workspaces) {
+        managed.insert("sourceWorkspaceId", Value::from(root));
+    }
+}
+
+/// `workspaceWorktreeApplicationService.remove(..., { force: false })` for a worktree its chat never
+/// moved into: it and its workspace go, and a worktree that gained changes stays where it is.
+pub(crate) fn discard_unused_worktree(
+    stores: &PortableConfigStores,
+    git: &GitService,
+    workspace_id: &str,
+) -> Result<(), String> {
+    let workspace = stores.get_workspace(workspace_id).map_err(|error| error.to_string())?;
+    let Some(managed) = workspace.as_ref().and_then(|workspace| workspace.get("managedWorktree")) else {
+        return Ok(());
+    };
+    let field = |key: &str| managed.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+    let (repository, worktree) = (field("repositoryPath"), field("worktreePath"));
+    let removed = git
+        .run(Path::new(&repository), &["worktree", "remove", "--", &worktree], &Default::default())
+        .map_err(|error| error.message)?;
+    if removed.exit_code != 0 {
+        return Err("The unused worktree has changes, so Aiden left it in place.".to_owned());
+    }
+    stores.remove_workspace(workspace_id).map_err(|error| error.to_string())?;
+    // `removeWorkspace`: the workspace's saved artifacts and rules go with its record.
+    if let Some(user_data) = stores.local.path().ok().and_then(|path| path.parent().map(Path::to_path_buf)) {
+        crate::artifacts_ui::remove_workspace_artifacts(&user_data, workspace_id);
+    }
+    forget_saved_worktree_rules(stores, workspace_id);
+    Ok(())
 }
 
 fn record_of(s: &App, workspace_id: &str) -> Option<Value> {
@@ -316,6 +423,13 @@ impl WorkspaceWorktreeDependencies for DesktopWorktrees<'_> {
             .ok_or_else(|| WorktreeServiceError::new(format!("Workspace {workspace_id} was not found.")))?;
         Ok((workspace, CancelToken::new()))
     }
+    fn root_source_workspace_id(&mut self, workspace_id: &str, _workspace: &Value) -> Option<String> {
+        let workspaces = self.app.services.stores.list_workspaces().ok()?;
+        match resolve_worktree_source(workspace_id, &workspaces) {
+            WorktreeSource::Resolved(root) => Some(root),
+            WorktreeSource::NotWorktree | WorktreeSource::Unresolved => None,
+        }
+    }
     fn ensure_worktree_root(&mut self) -> ServiceResult<PathBuf> {
         self.user_data_dir("worktrees")
     }
@@ -331,6 +445,28 @@ impl WorkspaceWorktreeDependencies for DesktopWorktrees<'_> {
         options: Option<&CreateWorktreeOptions>,
     ) -> ServiceResult<GitCreatedWorktree> {
         self.managed_git().create_worktree(folder_path, root, branch, Some(cancel), options)
+    }
+    fn supports_create_from_base(&self) -> bool {
+        true
+    }
+    fn resolve_worktree_base(
+        &mut self,
+        folder_path: &Path,
+        base_ref: &str,
+        cancel: &CancelToken,
+    ) -> ServiceResult<GitWorktreeBase> {
+        self.managed_git().resolve_worktree_base(folder_path, base_ref, Some(cancel))
+    }
+    fn fetch_worktree_base(
+        &mut self,
+        folder_path: &Path,
+        upstream: &GitWorktreeBaseUpstream,
+        cancel: &CancelToken,
+    ) -> ServiceResult<String> {
+        self.managed_git().fetch_worktree_base(folder_path, upstream, Some(cancel))
+    }
+    fn local_branch_names(&mut self, folder_path: &Path, cancel: &CancelToken) -> ServiceResult<Vec<String>> {
+        self.managed_git().local_branch_names(folder_path, Some(cancel))
     }
     fn rollback_worktree(
         &mut self,
@@ -507,6 +643,7 @@ impl WorkspaceWorktreeDependencies for DesktopWorktrees<'_> {
         self.app.services.stores.remove_workspace(workspace_id).map_err(|error| error.to_string())?;
         // `removeWorkspace`: the record goes, then its artifacts (`removeWorkspaceArtifacts`).
         crate::artifacts_ui::remove_workspace_artifacts(&self.app.paths.user_data, workspace_id);
+        forget_worktree_rules(self.app, workspace_id);
         Ok(())
     }
     fn begin_workspace_mutation(&mut self, workspace_id: &str) {
@@ -662,6 +799,7 @@ impl ManagedWorktreeDeletionRecovery for Recovery<'_> {
         self.app.services.stores.remove_workspace(workspace_id).map_err(|error| error.to_string())?;
         // `removeWorkspaceRecord`: artifacts first after the record, so nothing is left behind.
         crate::artifacts_ui::remove_workspace_artifacts(&self.app.paths.user_data, workspace_id);
+        forget_worktree_rules(self.app, workspace_id);
         Ok(())
     }
     fn finalize_deletion(&mut self, workspace: &RecoveryWorkspace) -> Result<(), String> {

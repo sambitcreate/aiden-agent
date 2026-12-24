@@ -60,6 +60,7 @@ fn subject(value: Value) -> ApprovalRuleSubject {
         connector,
         host: object.get("host").and_then(Value::as_str).map(str::to_owned),
         workspace_id: object.get("workspaceId").and_then(Value::as_str).map(str::to_owned),
+        source_workspace_id: None,
         bot_id: object.get("botId").and_then(Value::as_str).map(str::to_owned),
     }
 }

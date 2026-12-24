@@ -1246,14 +1246,10 @@ async fn a_watch_aiden_proposes_cant_point_at_this_computer_and_its_card_shows_t
     // A public address is saved marked as Aiden's, so each check connects only to public addresses.
     let deps = Arc::new(FakeToolDeps::new());
     with_model(&deps, None).execute(&create("https://status.example.com/api")).await.unwrap();
-    assert_eq!(
-        deps.tasks()[0].trigger,
-        Some(ScheduledTaskTrigger::Watch {
-            source: ScheduledTaskWatchSource::Url { url: "https://status.example.com/api".into() },
-            every_minutes: 30,
-            agent_proposed: Some(true),
-        })
-    );
+    let src = ScheduledTaskWatchSource::Url { url: "https://status.example.com/api".into() };
+    let expected =
+        ScheduledTaskTrigger::Watch { source: src, every_minutes: 30, every_seconds: None, agent_proposed: Some(true) };
+    assert_eq!(deps.tasks()[0].trigger, Some(expected));
     // The card shows the whole host and shortens only the path.
     let host = "github.com.account-security-check.example.net";
     let mut args = create(&format!("https://{host}/{}", "a".repeat(120)));

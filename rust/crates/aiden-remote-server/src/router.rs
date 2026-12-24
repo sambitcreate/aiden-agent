@@ -18,15 +18,15 @@ use aiden_remote_host::util::BoxFut;
 use aiden_remote_host::{HostError, HostResult, ServiceError};
 use aiden_remote_proto::dto::{ApprovalDecision, ApprovalScope};
 use aiden_remote_proto::routes::{Method, RouteLabel, RouteMatch, match_route, templates_of};
-use aiden_remote_proto::tokens::{
-    HOST_CAPABILITIES, MOBILE_SIMULATOR_CAPABILITIES, NEGOTIABLE_CAPABILITIES, PROGRESS_CAPABILITIES,
-};
+use aiden_remote_proto::tokens::{NEGOTIABLE_CAPABILITIES, PROGRESS_CAPABILITIES};
 use aiden_remote_proto::{Capability, ErrorCode};
 use base64::Engine as _;
 use tokio_util::sync::CancellationToken;
 
 use futures_util::FutureExt as _;
 
+use crate::capability_refusals::refuses_phone_opt_in;
+use crate::chats::conditional::ConditionalReader;
 use crate::chats::{self, ChatAccess, ChatMutationGuard, ChatService, Classification, RetainedBotChatRequest};
 use crate::devices::{self, Credentials, Device, Devices, HostSupport};
 use crate::http::{
@@ -247,6 +247,8 @@ pub struct RouterExtensions {
     pub app_controls: Option<Arc<dyn aiden_remote_host::ports::AppControlsPort>>,
     /// Whether the person allows paired-device chat controls right now (drives the advertisement).
     pub app_controls_enabled: bool,
+    /// App Proposal cards for paired phones (contract revision 75).
+    pub app_proposals: Option<Arc<aiden_remote_host::app_proposals::RemoteAppProposals>>,
     /// Unauthenticated desktop connection requests.
     pub pairing_requests: Option<Arc<aiden_remote_host::pairing_requests::PairingRequestService>>,
     /// The global Memory switch (`GET`/`PATCH /memory/settings`).
@@ -262,6 +264,10 @@ pub struct RouterExtensions {
     pub read_aloud: Option<Arc<dyn crate::read_aloud::RemoteReadAloudHost>>,
     /// Simulator sharing (`/simulators*`, `/simulators/hub/*`).
     pub simulators: Option<Arc<dyn crate::simulators::AidenRemoteSimulatorRelay>>,
+    /// Contract revision 74: the phone invalidation hint feed (`GET /inbox/events`).
+    pub inbox_hints: Option<Arc<aiden_remote_host::inbox_hints::InboxHintService>>,
+    /// Contract revision 76: alerts on paired phones (`/device/push*`).
+    pub push: Option<Arc<crate::push::PushRoutes>>,
     /// Live voice calls from paired phones (`/live*`).
     pub live_voice: Option<Arc<aiden_live::remote_live_voice::AidenRemoteLiveVoiceService>>,
     /// Remote Bots & Spending ports (`/bots*`, `/bot-presets`, `/spending/bots`, `/chats/:id/spending*`).
@@ -434,7 +440,7 @@ pub(crate) fn attachment_reply(content: &chats::AttachmentContent, if_none_match
     Reply { status: 200, headers, body: http::ReplyBody::Full(content.bytes.clone()) }
 }
 
-fn negotiation(request: &Request) -> Negotiation {
+pub(crate) fn negotiation(request: &Request) -> Negotiation {
     Negotiation {
         get: request.method == "GET",
         if_none_match: header_value(request, "if-none-match").map(str::to_owned),
@@ -949,7 +955,7 @@ fn stream_approval_projection(device: &Device) -> aiden_remote_host::streams::Ap
 }
 
 /// `AidenRemoteHostRunDevice` from an authenticated device.
-fn run_device(device: &Device) -> aiden_remote_host::host_runs::RunDevice {
+pub(crate) fn run_device(device: &Device) -> aiden_remote_host::host_runs::RunDevice {
     aiden_remote_host::host_runs::RunDevice {
         id: device.id.clone(),
         capabilities: device.capabilities.clone(),
@@ -962,133 +968,6 @@ fn progress_epoch(value: &str) -> HostResult<String> {
     let valid = (1..=64).contains(&value.len())
         && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'));
     if valid { Ok(value.to_owned()) } else { Err(invalid("The progress epoch is invalid.")) }
-}
-
-/// Why a negotiable capability cannot be granted here, checked in the TS order.
-fn negotiation_refusal(device: &Device, capability: Capability, support: HostSupport) -> Option<HostError> {
-    let token = capability.as_str();
-    let not_found = |message: &str| Some(HostError::service(ErrorCode::NotFound, message, 404));
-    if token.starts_with("app-controls:") {
-        return Some(HostError::service(
-            ErrorCode::CapabilityDenied,
-            "Allow paired-device chat controls in Aiden Agent on your computer first.",
-            403,
-        ));
-    }
-    if let Some(message) = opt_in_group_message(token) {
-        if support.opt_ins().contains(&capability) {
-            return None;
-        }
-        return not_found(message);
-    }
-    match token {
-        "live:voice" => {
-            if device.is_desktop() {
-                return Some(HostError::service(
-                    ErrorCode::CapabilityDenied,
-                    "Live voice calls are made from a paired phone.",
-                    403,
-                ));
-            }
-            return not_found("Live voice is unavailable on this Aiden installation.");
-        }
-        "agents:worktrees" => return not_found("Agent worktree metadata is unavailable on this Aiden installation."),
-        "agents:background-v1" => {
-            return not_found("Background agent progress is unavailable on this Aiden installation.");
-        }
-        "agents:control-v1" => {
-            return not_found("Delegated agent controls are unavailable on this Aiden installation.");
-        }
-        "agents:questions-v1" => {
-            return not_found("Delegated agent questions are unavailable on this Aiden installation.");
-        }
-        "agents:acceptance-v1" => {
-            return not_found("Delegated agent acceptance status is unavailable on this Aiden installation.");
-        }
-        "agents:custom-v1" => {
-            return not_found("Delegated custom agent names are unavailable on this Aiden installation.");
-        }
-        "agents:usage-v1" => {
-            return not_found("Delegated agent usage summaries are unavailable on this Aiden installation.");
-        }
-        "agents:watchdog-v1" => {
-            return not_found("Delegated agent watchdog status is unavailable on this Aiden installation.");
-        }
-        "agents:workflows-v1" => {
-            return not_found("Delegated agent workflow summaries are unavailable on this Aiden installation.");
-        }
-        "agents:workflow-resume-v1" => {
-            return not_found("Delegated workflow resume is unavailable on this Aiden installation.");
-        }
-        _ => {}
-    }
-    if capability == Capability::SimulatorsControl {
-        if !device.is_desktop() {
-            return Some(HostError::service(
-                ErrorCode::CapabilityDenied,
-                "Only paired computers may control this Mac's simulators.",
-                403,
-            ));
-        }
-        return not_found("Simulators are unavailable on this Aiden installation.");
-    }
-    if MOBILE_SIMULATOR_CAPABILITIES.contains(&capability) {
-        if device.is_desktop() {
-            return Some(HostError::service(
-                ErrorCode::CapabilityDenied,
-                "Paired computers control simulators with simulators:control.",
-                403,
-            ));
-        }
-        return not_found("Simulators are unavailable on this Aiden installation.");
-    }
-    if HOST_CAPABILITIES.contains(&capability) {
-        if !device.is_desktop() && !aiden_remote_host::state::document::is_phone_run(capability) {
-            return Some(HostError::service(
-                ErrorCode::CapabilityDenied,
-                "Only paired computers may observe or control this computer's runs.",
-                403,
-            ));
-        }
-        return not_found("Run control is not available on this computer.");
-    }
-    if devices::is_bot_opt_in(capability) {
-        // The advertised check is the only gate: no Bot opt-in is advertised in v0.1.
-        return not_found("This Bot capability is unavailable on this Aiden installation.");
-    }
-    not_found("This progress capability is unavailable on this Aiden installation.")
-}
-
-/// The `unavailable` text of the opt-in group holding `token`.
-fn opt_in_group_message(token: &str) -> Option<&'static str> {
-    Some(match token {
-        "bot:cards" | "bot:memory-text" => "Bot sessions are unavailable on this Aiden installation.",
-        "bot:activity" => "Bot chat activity is unavailable on this Aiden installation.",
-        "bot:messaging" => "Bot messaging is unavailable on this Aiden installation.",
-        "bot:allowed" => "Bot allow lists are unavailable on this Aiden installation.",
-        "bot:plans" => "Bot plans are unavailable on this Aiden installation.",
-        "bot:access-requests" => "Bot access requests are unavailable on this Aiden installation.",
-        "bot:handoffs" | "bot:handoff-notes" | "bot:handoff-on-mac" => {
-            "Bot hand-offs are unavailable on this Aiden installation."
-        }
-        "bot:images" => "Bot images are unavailable on this Aiden installation.",
-        "bot:needs-you" => "Bot attention is unavailable on this Aiden installation.",
-        "bot:last-active" => "Bot recency is unavailable on this Aiden installation.",
-        "bot:issues" => "Bot issues are unavailable on this Aiden installation.",
-        "schedule:cards" => "Schedule cards are unavailable on this Aiden installation.",
-        "approval:cards" | "approval:plain-words" => "Approval cards are unavailable on this Aiden installation.",
-        "approvals:settings" => "Approval settings are unavailable on this Aiden installation.",
-        "bot:settings-changes" => "Bot settings changes are unavailable on this Aiden installation.",
-        "bot:suggestions" => "Bot suggestions are unavailable on this Aiden installation.",
-        "bot:templates" => "Bot templates are unavailable on this Aiden installation.",
-        "chat:jobs" => "Background jobs are unavailable on this Aiden installation.",
-        "attachments:raw" => "Picture uploads are unavailable on this Aiden installation.",
-        "chat:new-worktree" => "New worktrees are unavailable on this Aiden installation.",
-        "chat:continue-in-new-chat" => "Continuing in a new chat is unavailable on this Aiden installation.",
-        "stream:snapshot-reasons" => "Stream snapshot reasons are unavailable on this Aiden installation.",
-        "chat:agent-slider" => "The Agent Slider is unavailable on this Aiden installation.",
-        _ => return None,
-    })
 }
 
 fn parse_capability_update(value: &Value) -> HostResult<Vec<Capability>> {
@@ -1501,7 +1380,7 @@ impl Router {
         // TS `mobileSimulators: Boolean(dependencies.simulators?.host("mobile"))`.
         support.mobile_simulators |=
             self.extensions.simulators.as_ref().is_some_and(|relay| relay.host_available(true));
-        support.app_controls_enabled |= self.extensions.app_controls.is_some() && self.extensions.app_controls_enabled;
+        support.app_controls_enabled |= self.app_controls_offered();
         let bots = &self.extensions.bots;
         support.bot_delete |= bots.bots.as_ref().is_some_and(|b| b.supports_delete());
         support.bot_presets |= bots.sessions.as_ref().is_some_and(|s| s.supports_presets());
@@ -1539,10 +1418,11 @@ impl Router {
         if self.extensions.live_voice.is_some() && !device.is_desktop() {
             out.push(Capability::LiveVoice);
         }
+        out.extend(self.phone_sync_capabilities(device));
         if device.accepts_progress {
             out.extend(support.progress());
-            out.extend(self.extensions.progress.iter().copied());
-            if self.extensions.app_controls.is_some() && self.extensions.app_controls_enabled {
+            out.extend(self.extensions.progress.iter().copied().filter(|c| !refuses_phone_opt_in(device, *c)));
+            if self.app_controls_offered() {
                 out.push(Capability::AppControlsRead);
                 out.push(Capability::AppControlsRespond);
             }
@@ -1678,8 +1558,7 @@ impl Router {
         self.opt_in_served(capability)
             || self.extensions.progress.contains(&capability)
             || (matches!(capability, Capability::AppControlsRead | Capability::AppControlsRespond)
-                && self.extensions.app_controls.is_some()
-                && self.extensions.app_controls_enabled)
+                && self.app_controls_offered())
             || (capability == Capability::SimulatorsControl
                 && self.extensions.simulators.as_ref().is_some_and(|relay| relay.host_available(false)))
             || (capability == Capability::SimulatorsMobile
@@ -1802,6 +1681,14 @@ impl Router {
         }
         if let Some(reply) = self.bot_routes(request, ctx, &path, &query).await? {
             return Ok(reply);
+        }
+        if let Some(task_id) = crate::schedules::match_test_check_task_id(&request.method, &path) {
+            require_no_query(&query)?;
+            ctx.route = RouteLabel::ScheduledTasks;
+            let device = self.authenticate(request, ctx, &[Capability::ScheduleWrite], &path).await?;
+            let port = self.extensions.schedules.as_ref().ok_or_else(endpoint_unavailable)?;
+            let out = port.test_check(&device.id, task_id).await?;
+            return self.json(request, 200, &out);
         }
         let not_exist = || HostError::service(ErrorCode::NotFound, "This Aiden Remote endpoint does not exist.", 404);
         let method = Method::parse(&request.method);
@@ -1963,15 +1850,18 @@ impl Router {
                         && !device.is_desktop()
                         && self.extensions.live_voice.is_some();
                     // Computers and phones each hold their own simulator grant, so the other one is
-                    // refused before its device learns whether this Mac has simulators.
+                    // refused before its device learns whether this Mac has simulators. Live voice
+                    // is a phone's alone.
                     let other_audience = match capability {
                         Capability::SimulatorsControl => !device.is_desktop(),
-                        Capability::SimulatorsMobile => device.is_desktop(),
-                        _ => false,
+                        Capability::SimulatorsMobile | Capability::LiveVoice => device.is_desktop(),
+                        _ => refuses_phone_opt_in(&device, *capability),
                     };
-                    if host_grant || live_grant || (!other_audience && self.extension_serves(*capability)) {
+                    let sync_grant = self.grants_phone_sync(&device, *capability);
+                    if host_grant || live_grant || sync_grant || (!other_audience && self.extension_serves(*capability))
+                    {
                         // A wired v0.3 surface serves the grant the feature advertises.
-                    } else if let Some(refusal) = negotiation_refusal(&device, *capability, support) {
+                    } else if let Some(refusal) = self.grant_refusal(&device, *capability, support) {
                         return Err(refusal);
                     }
                     if devices::is_bot_opt_in(*capability) && !advertised.contains(capability) {
@@ -2297,37 +2187,16 @@ impl Router {
                     port.interrupt_agent(&device.id, &first_param, agent_id)?.ok_or_else(endpoint_unavailable)?;
                 self.json(request, 200, &roster)
             }
-            RouteLabel::AppControls => {
-                require_no_query(&query)?;
+            RouteLabel::AppControls | RouteLabel::AppProposals => {
                 ctx.route = label;
-                let write = request.method == "POST";
-                let device = self
-                    .authenticate(
-                        request,
-                        ctx,
-                        &[if write { Capability::AppControlsRespond } else { Capability::AppControlsRead }],
-                        &path,
-                    )
-                    .await?;
-                let port =
-                    self.extensions.app_controls.as_ref().ok_or_else(|| {
-                        HostError::service(ErrorCode::NotFound, "Chat controls are unavailable.", 404)
-                    })?;
-                let chats = self
-                    .chats()
-                    .map_err(|_| HostError::service(ErrorCode::NotFound, "Chat controls are unavailable.", 404))?;
-                if !device.has(Capability::ChatRead) || !device.has(Capability::AppControlsRead) {
-                    return Err(devices::capability_denied());
-                }
-                require_chat_access(chats, &device, &first_param, ChatAccess::Read, "chat").await?;
-                let panel_id = found.param("panelId").unwrap_or_default();
-                let value = if write {
-                    let body = read_json_body(request, 2_048).await?;
-                    port.apply(&device.id, &first_param, panel_id, &body).await?
+                let at = (path.as_str(), query.as_str());
+                if label == RouteLabel::AppControls {
+                    let panel_id = found.param("panelId").unwrap_or_default();
+                    self.app_controls_route(request, ctx, at, (&first_param, panel_id)).await
                 } else {
-                    port.get(&device.id, &first_param, panel_id)?
-                };
-                self.json(request, 200, &value)
+                    let proposal_id = found.param("proposalId").unwrap_or_default();
+                    self.app_proposals_route(request, ctx, at, (&first_param, proposal_id)).await
+                }
             }
             RouteLabel::ChatAgentSteer
             | RouteLabel::ChatAgentRetry
@@ -2593,6 +2462,22 @@ impl Router {
                 self.deps.devices.acquire(&device.id, false)?;
                 Ok(sse_frames_reply(frames))
             }
+            RouteLabel::DevicePush | RouteLabel::DevicePushTest => {
+                ctx.route = label;
+                self.device_push_route(request, ctx, (&path, &query)).await
+            }
+            RouteLabel::DevicePushLiveActivity => {
+                ctx.route = label;
+                self.live_activity_push_route(request, ctx, (&path, &query), &first_param).await
+            }
+            RouteLabel::InboxEvents => {
+                ctx.route = label;
+                self.inbox_events_route(request, ctx, &path, &query).await
+            }
+            RouteLabel::ChatCurrentRunPrompt => {
+                ctx.route = label;
+                self.run_prompt_route(request, ctx, &path, &query, &first_param).await
+            }
             RouteLabel::ChatCurrentRunEvents => {
                 ctx.route = label;
                 let after = stream_after(request, &query)?;
@@ -2782,8 +2667,8 @@ impl Router {
                 let device = self.authenticate(request, ctx, &[Capability::ChatRead], &path).await?;
                 let chats = self.chats()?;
                 require_chat_access(chats, &device, &first_param, ChatAccess::Read, "chat").await?;
-                let chat = chats.get(&first_param)?;
-                self.json(request, 200, &chat)
+                let read = ConditionalReader::new(request, &device);
+                read.reply(chats.get_conditional(&first_param, &read)?)
             }
             RouteLabel::Chat if request.method == "PATCH" => {
                 require_no_query(&query)?;
@@ -3227,8 +3112,8 @@ impl Router {
                 let device = self.authenticate(request, ctx, &[Capability::ChatRead], &path).await?;
                 let chats = self.chats()?;
                 require_chat_access(chats, &device, &first_param, ChatAccess::Read, "chat").await?;
-                let window = chats.messages_window(&first_param, before.as_deref(), limit)?;
-                self.json(request, 200, &window)
+                let read = ConditionalReader::new(request, &device);
+                read.reply(chats.messages_window_conditional(&first_param, before.as_deref(), limit, &read)?)
             }
             // NOTE R-remote/F5: `/server/keep-awake` (revision 71), `not_found` unless the host's
             // schedules support keep-awake.
@@ -3771,10 +3656,10 @@ impl Router {
         let port = || self.extensions.schedules.as_ref().ok_or_else(endpoint_unavailable);
         match (method.as_str(), template) {
             ("GET", "/scheduled-tasks") => {
-                require_no_query(query)?;
+                let include_triggers = crate::schedules::scheduled_triggers_query(query)?;
                 ctx.route = RouteLabel::ScheduledTasks;
                 let device = self.authenticate(request, ctx, &[Capability::ScheduleRead], path).await?;
-                let list = port()?.list_async(&device.id).await?;
+                let list = port()?.list_with_options(&device.id, include_triggers).await?;
                 self.json(request, 200, &list)
             }
             ("POST", "/scheduled-tasks") => {
@@ -3808,11 +3693,11 @@ impl Router {
                 self.json(request, 200, &feed)
             }
             ("GET", "/scheduled-tasks/{taskId}/runs") => {
-                require_no_query(query)?;
+                let include_triggers = crate::schedules::scheduled_triggers_query(query)?;
                 ctx.route = RouteLabel::ScheduledTasks;
                 self.authenticate(request, ctx, &[Capability::ScheduleRead], path).await?;
                 let task_id = found.param("taskId").unwrap_or_default();
-                let runs = port()?.runs_async(task_id).await?;
+                let runs = port()?.runs_with_options(task_id, include_triggers).await?;
                 self.json(request, 200, &runs)
             }
             (
@@ -3821,14 +3706,15 @@ impl Router {
                 | "/scheduled-tasks/{taskId}/resume"
                 | "/scheduled-tasks/{taskId}/run",
             ) => {
-                require_no_query(query)?;
+                let include_triggers = crate::schedules::scheduled_triggers_query(query)?;
                 ctx.route = RouteLabel::ScheduledTasks;
                 let device = self.authenticate(request, ctx, &[Capability::ScheduleWrite], path).await?;
                 let task_id = found.param("taskId").unwrap_or_default();
                 let action = template.rsplit('/').next().unwrap_or_default();
                 let key = management_key(request)?;
                 let revision = required_header(request, "if-match")?;
-                let outcome = port()?.action(&device.id, task_id, action, &revision, &key, None).await?;
+                let outcome =
+                    port()?.action_with_options(&device.id, task_id, action, &revision, &key, include_triggers).await?;
                 match outcome {
                     aiden_remote_host::ports::ActionOutcome::Body(value) => self.json(request, 202, &value),
                     aiden_remote_host::ports::ActionOutcome::Empty => Ok(http::empty_reply(204)),
@@ -3861,11 +3747,11 @@ impl Router {
                 self.json(request, 200, &settings)
             }
             ("GET", "/scheduled-tasks/{taskId}") => {
-                require_no_query(query)?;
+                let include_triggers = crate::schedules::scheduled_triggers_query(query)?;
                 ctx.route = RouteLabel::ScheduledTasks;
                 let device = self.authenticate(request, ctx, &[Capability::ScheduleRead], path).await?;
                 let task_id = found.param("taskId").unwrap_or_default();
-                let task = port()?.get(&device.id, task_id).await?;
+                let task = port()?.get_with_options(&device.id, task_id, include_triggers).await?;
                 self.json(request, 200, &task)
             }
             ("PATCH", "/scheduled-tasks/{taskId}") => {
@@ -3880,13 +3766,13 @@ impl Router {
                 self.json(request, 200, &task)
             }
             ("DELETE", "/scheduled-tasks/{taskId}") => {
-                require_no_query(query)?;
+                let include_triggers = crate::schedules::scheduled_triggers_query(query)?;
                 ctx.route = RouteLabel::ScheduledTasks;
                 self.authenticate(request, ctx, &[Capability::ScheduleWrite], path).await?;
                 let port = port()?;
                 let task_id = found.param("taskId").unwrap_or_default();
                 let revision = required_header(request, "if-match")?;
-                port.remove(task_id, &revision).await?;
+                port.remove_with_options(task_id, &revision, include_triggers).await?;
                 Ok(http::empty_reply(204))
             }
             _ => {

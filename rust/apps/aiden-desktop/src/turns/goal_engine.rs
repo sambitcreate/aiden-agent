@@ -67,6 +67,8 @@ pub enum GoalEvent {
     },
     /// The round starter appended its notice: reload the open transcript.
     TranscriptChanged { chat_id: String },
+    /// Clicking a settled-goal desktop notification opens that chat (`#1080`).
+    OpenChat { chat_id: String },
     /// A window round could not start (`declineGoalWindowRound`) or failed: a toast.
     Error { message: String },
 }
@@ -79,6 +81,7 @@ impl std::fmt::Debug for GoalEvent {
             Self::WindowRound { .. } => "WindowRound",
             Self::StartRound { .. } => "StartRound",
             Self::TranscriptChanged { .. } => "TranscriptChanged",
+            Self::OpenChat { .. } => "OpenChat",
             Self::Error { .. } => "Error",
         };
         f.debug_tuple("GoalEvent").field(&name).finish()
@@ -1026,13 +1029,13 @@ impl GoalEngine {
     /// `useReportGoalView`: a chat reports itself (focused); a new-chat view reports no chat;
     /// leaving a chat for Settings or another page that is not a conversation keeps the chat
     /// but unfocused, so its round keeps running and no new round is offered.
-    pub fn report_view(&self, route: &aiden_shell_core::route::Route) {
+    pub fn report_view(&self, route: &aiden_shell_core::route::Route, window_focused: bool) {
         use aiden_shell_core::route::Route;
         let view = {
             let mut reported = lock(&self.reported_view);
             let view = match route {
-                Route::Chat { chat_id } => GoalWindowView { chat_id: Some(chat_id.clone()), focused: true },
-                Route::Home => GoalWindowView { chat_id: None, focused: true },
+                Route::Chat { chat_id } => GoalWindowView { chat_id: Some(chat_id.clone()), focused: window_focused },
+                Route::Home => GoalWindowView { chat_id: None, focused: window_focused },
                 _ => GoalWindowView { chat_id: reported.as_ref().and_then(|v| v.chat_id.clone()), focused: false },
             };
             if reported.as_ref() == Some(&view) {
@@ -1140,10 +1143,11 @@ pub fn handle(s: &mut App, event: GoalEvent) {
         GoalEvent::Changed { chat_id, goal } => {
             let previous = s.goals.engine.last_views.get(&chat_id).cloned();
             let next = goal.map(|g| *g);
-            // `notifyGoalSettled`: a goal that stops off screen posts a system notification.
-            let shown = s.open_chat_id() == Some(chat_id.as_str());
+            // `notifyGoalSettled` (`#1080`): a goal that stops when no focused window shows that
+            // chat posts a desktop notification; clicking it opens that chat.
+            let shown = s.terminal.window_active && s.open_chat_id() == Some(chat_id.as_str());
             if !shown && let Some(notification) = goal_settle_notification(previous.as_ref(), next.as_ref()) {
-                show_notification(s, &notification.title, &notification.body);
+                show_notification(s, &chat_id, &notification.title, &notification.body);
             }
             match next {
                 Some(view) => {
@@ -1161,6 +1165,10 @@ pub fn handle(s: &mut App, event: GoalEvent) {
                 s.reload_transcript();
             }
             s.reload_chats();
+            s.sync();
+        }
+        GoalEvent::OpenChat { chat_id } => {
+            s.navigate(aiden_shell_core::route::Route::Chat { chat_id });
             s.sync();
         }
         GoalEvent::Error { message } => s.toast_error_now(&message, None),
@@ -1188,7 +1196,7 @@ pub fn handle(s: &mut App, event: GoalEvent) {
     }
 }
 
-fn show_notification(s: &mut App, title: &str, body: &str) {
+fn show_notification(s: &mut App, chat_id: &str, title: &str, body: &str) {
     s.goals.engine.notifications.push((title.to_owned(), body.to_owned()));
     // Tests run with a loopback redirect and never post a system notification.
     if s.env.redirect.is_none() {
@@ -1196,7 +1204,9 @@ fn show_notification(s: &mut App, title: &str, body: &str) {
         let system = crate::notifications::SystemNotifications::new();
         if system.is_supported() {
             let content = PairingRequestNotificationContent { title: title.to_owned(), body: body.to_owned() };
-            system.notify(&content, Arc::new(|| {})).ok();
+            let ui = s.services.ui.clone();
+            let chat_id = chat_id.to_owned();
+            system.notify(&content, Arc::new(move || send(&ui, GoalEvent::OpenChat { chat_id: chat_id.clone() }))).ok();
         }
     }
 }

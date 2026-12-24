@@ -77,7 +77,7 @@ fn onboardings_first_bot_greets_the_person_and_a_bot_made_with_new_bot_answers_t
     // Onboarding: fill the profile and connect LM Studio, then finish with the first Bot.
     app.wait_until("the setup dialog", |a| a.role("dialog", "Set up Aiden").is_some());
     app.fill("onboarding-name", E2E_PROFILE_NAME);
-    app.click_starting("button", "Next");
+    app.click_starting("button", "Continue");
     app.wait_until("heading \"Connect your AI\"", |a| a.role("heading", "Connect your AI").is_some());
     app.connect_onboarding_lm_studio();
     // The E2E harness normally hides the first-Bot card; this Bot spec opts into it and the real

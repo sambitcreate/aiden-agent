@@ -7,6 +7,8 @@
 mod e2e;
 #[path = "serve_lifecycle/lifetime.rs"]
 mod lifetime;
+#[path = "serve_lifecycle/mcp_groups.rs"]
+mod mcp_groups;
 #[path = "serve_lifecycle/startup.rs"]
 mod startup;
 #[path = "serve_lifecycle/support.rs"]

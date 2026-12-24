@@ -168,14 +168,9 @@ fn pick_ephemeral_even_ports() -> Vec<u32> {
         if ports.len() >= 4 {
             break;
         }
-        if let Ok(sock) = std::net::TcpListener::bind(("127.0.0.1", 0))
-            && let Ok(addr) = sock.local_addr()
-        {
-            let p = u32::from(addr.port());
-            if (1024..65_534).contains(&p) && p.is_multiple_of(2) {
-                ports.push(p);
-                held.push(sock);
-            }
+        if let Some((listener, port)) = aiden_remote_host::lan_ports::hold_even_loopback_port() {
+            ports.push(port);
+            held.push(listener);
         }
     }
     drop(held);

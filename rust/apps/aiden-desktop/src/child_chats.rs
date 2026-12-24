@@ -37,6 +37,7 @@ use async_trait::async_trait;
 use tokio::sync::oneshot;
 
 use crate::app::{App, AppEvent, UiEvent, UiSender};
+use crate::worktree_delete::discard_unused_worktree;
 
 /// Events posted from async `ChildChats` / `ChildChatCompletions` work onto the desktop UI loop.
 #[derive(Debug)]
@@ -288,33 +289,6 @@ impl aiden_worktrees::RemoteNewWorktreeDependencies for ChildWorktreeDeps {
     }
 }
 
-/// `workspaceWorktreeApplicationService.remove(..., { force: false })`: an unused managed worktree
-/// and its workspace go; a worktree that gained changes stays where it is.
-fn discard_worktree(
-    stores: &PortableConfigStores,
-    git: &aiden_git::GitService,
-    workspace_id: &str,
-) -> Result<(), String> {
-    let workspace = stores.get_workspace(workspace_id).map_err(|error| error.to_string())?;
-    let Some(managed) = workspace.as_ref().and_then(|workspace| workspace.get("managedWorktree")) else {
-        return Ok(());
-    };
-    let field = |key: &str| managed.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
-    let (repository, worktree) = (field("repositoryPath"), field("worktreePath"));
-    let removed = git
-        .run(Path::new(&repository), &["worktree", "remove", "--", &worktree], &Default::default())
-        .map_err(|error| error.message)?;
-    if removed.exit_code != 0 {
-        return Err("The unused worktree has changes, so Aiden left it in place.".to_owned());
-    }
-    stores.remove_workspace(workspace_id).map_err(|error| error.to_string())?;
-    // `removeWorkspace`: the workspace's saved artifacts go with its record.
-    if let Some(user_data) = stores.local.path().ok().and_then(|path| path.parent().map(Path::to_path_buf)) {
-        crate::artifacts_ui::remove_workspace_artifacts(&user_data, workspace_id);
-    }
-    Ok(())
-}
-
 struct DesktopChildChatServices {
     chats: Arc<ChatStore>,
     stores: Arc<PortableConfigStores>,
@@ -486,7 +460,7 @@ impl ChildChatServices for DesktopChildChatServices {
             Err(error) => {
                 // The chat stayed out of the worktree made for it: take it away again.
                 let (stores, git, id) = (Arc::clone(&self.stores), Arc::clone(&self.git), made.workspace_id);
-                drop(tokio::task::spawn_blocking(move || discard_worktree(&stores, &git, &id)).await);
+                drop(tokio::task::spawn_blocking(move || discard_unused_worktree(&stores, &git, &id)).await);
                 Err(RunCoreError::remote(error.to_string()))
             }
         }
@@ -899,7 +873,10 @@ impl DesktopChildChats {
                 discard_worktree: Some(Arc::new(move |workspace_id| {
                     let (stores, git) = (Arc::clone(&stores_d), Arc::clone(&git));
                     Box::pin(async move {
-                        drop(tokio::task::spawn_blocking(move || discard_worktree(&stores, &git, &workspace_id)).await);
+                        drop(
+                            tokio::task::spawn_blocking(move || discard_unused_worktree(&stores, &git, &workspace_id))
+                                .await,
+                        );
                     })
                 })),
                 on_changed: Some(Arc::new(move |lead_chat_id| {
@@ -1071,13 +1048,14 @@ impl DesktopChildChats {
     }
 }
 
-pub fn apply_event(app: &mut App, event: ChildChatEvent) {
+/// Applies a background child-chat event; returns `false` when it changed no visible window state.
+pub fn apply_event(app: &mut App, event: ChildChatEvent) -> bool {
     match event {
         ChildChatEvent::StartTurn { chat_id, text, reply } => {
             app.reload_chats();
             let res = app.start_turn_from_lead_chat(&chat_id, &text);
             drop(reply.send(res));
-            app.sync();
+            true
         }
         ChildChatEvent::CancelTurn { chat_id, run_id, reply } => {
             // Only the run the lead started stops: a newer turn (the person's own) is left alone.
@@ -1086,7 +1064,7 @@ pub fn apply_event(app: &mut App, event: ChildChatEvent) {
                 app.cancel_chat_turn(&chat_id);
             }
             drop(reply.send(Ok(live)));
-            app.sync();
+            live
         }
         ChildChatEvent::SubmitInput { chat_id, run_id, mode, text, reply } => {
             let live = app.turns.live.get(&chat_id).and_then(|live| live.stream_id.as_deref()) == Some(run_id.as_str());
@@ -1100,10 +1078,12 @@ pub fn apply_event(app: &mut App, event: ChildChatEvent) {
                 SubmitInputOutcome::Rejected { reason: Some("run_not_active".to_owned()) }
             };
             drop(reply.send(outcome));
+            true
         }
         ChildChatEvent::DeliverNotice { post, reply } => {
             // NOTE Gate-rest: `noticeDelivery.post(post)` — the real `NoticeDelivery`.
             crate::notice_delivery::post(app, post, move |outcome| drop(reply.send(outcome.into())));
+            true
         }
         ChildChatEvent::Changed { lead_chat_id } => {
             app.reload_chats();
@@ -1113,12 +1093,17 @@ pub fn apply_event(app: &mut App, event: ChildChatEvent) {
             {
                 app.services.child_chats.spawn_refresh(lead_chat_id, bg.runtime.handle());
             }
+            true
         }
         ChildChatEvent::ViewsLoaded { lead_chat_id, views } => {
             if app.open_chat_id() == Some(lead_chat_id.as_str()) {
+                let changed = app.child_chats.lead_chat_id.as_deref() != Some(lead_chat_id.as_str())
+                    || app.child_chats.views != views;
                 app.child_chats.lead_chat_id = Some(lead_chat_id);
                 app.child_chats.views = views;
+                return changed;
             }
+            false
         }
         ChildChatEvent::StopSettled { lead_chat_id, ids, error } => {
             if ids.is_empty() {
@@ -1136,6 +1121,7 @@ pub fn apply_event(app: &mut App, event: ChildChatEvent) {
             {
                 app.services.child_chats.spawn_refresh(lead_chat_id, bg.runtime.handle());
             }
+            true
         }
     }
 }

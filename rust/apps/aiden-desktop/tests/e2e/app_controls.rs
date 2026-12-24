@@ -166,7 +166,11 @@ fn owned_help_and_inert_settings_cards_work_with_no_workspace_file_access_clicks
         .expect("enqueue nav scenario");
     app.fill(COMPOSER_INPUT_KEY, nav_prompt);
     app.click_button("Send message");
-    app.wait_until("Providers heading visible", |a| nav.state().completed && a.role("heading", "Providers").is_some());
+    app.wait_until("Providers tab visible", |a| {
+        nav.state().completed
+            && a.role("heading", "Models & Providers").is_some()
+            && a.has_state("tab", "Providers", "selected")
+    });
     let nav_st = nav.state();
     assert_eq!(nav_st.error, None);
     let results_str = format!("{:?}", nav_st.results);

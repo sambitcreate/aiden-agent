@@ -357,6 +357,8 @@ pub(crate) fn sync_scheduled_view_inputs(app: &mut App) {
     let mcp = app.services.mcp.configured_servers();
     let mcp_servers = mcp
         .iter()
+        // A server kept for some workspaces is never a schedule's.
+        .filter(|s| !s.is_workspace_only())
         .map(|s| EditorMcpServer {
             id: s.id.clone(),
             name: s.name.clone(),

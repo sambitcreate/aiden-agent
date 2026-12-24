@@ -191,6 +191,12 @@ impl<P: Clone + Send + 'static> GoalWindowRounds<P> {
         }
     }
 
+    /// Whether a focused window shows the chat right now, so it needs no notification (`#1080`).
+    pub fn shows_focused(&self, chat_id: &str) -> bool {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.views.values().any(|entry| entry.view.chat_id.as_deref() == Some(chat_id) && entry.view.focused)
+    }
+
     pub fn gone(&self, document_id: &str) {
         let (to_finish, lost) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());

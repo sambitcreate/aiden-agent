@@ -350,7 +350,7 @@ fn errors_that_are_not_usage_limits_are_not_retried() {
 #[test]
 fn rejected_responses_are_read_through_fetch_only_where_the_provider_adapter_accepts_one() {
     let headers = [("Retry-After".to_owned(), "90".to_owned()), ("set-cookie".to_owned(), "a=b".to_owned())];
-    for api in ["anthropic-messages", "openai-responses"] {
+    for api in ["anthropic-messages", "google-generative-ai", "google-vertex", "openai-responses"] {
         let recorder = ResponseRecorder::new(api);
         recorder.record(429, &headers);
         // Only rate-limit headers are kept.
@@ -360,12 +360,12 @@ fn rejected_responses_are_read_through_fetch_only_where_the_provider_adapter_acc
         };
         assert_eq!(recorder.observation(), Some(seen), "{api}");
     }
-    let google = ResponseRecorder::new("google-generative-ai");
-    google.record(429, &headers);
-    assert_eq!(google.observation(), None);
+    let bedrock = ResponseRecorder::new("bedrock-converse-stream");
+    bedrock.record(429, &headers);
+    assert_eq!(bedrock.observation(), None);
     // Every adapter's response hook still reports an accepted response.
-    google.record(200, &headers);
-    assert_eq!(google.observation().and_then(|seen| seen.status), Some(200));
+    bedrock.record(200, &headers);
+    assert_eq!(bedrock.observation().and_then(|seen| seen.status), Some(200));
 }
 
 /// ts: the provider's retry header read through fetch decides the wait

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 enum AidenRemoteProtocol {
@@ -726,7 +727,23 @@ struct AidenRemoteCapability: RawRepresentable, Codable, Hashable, Sendable {
         Self(rawValue: "agents:usage-v1"),
         Self(rawValue: "agents:watchdog-v1"),
         Self(rawValue: "agents:workflows-v1"),
+        Self(rawValue: "inbox:events"),
+        Self(rawValue: "runs:prompt-snapshot"),
+        Self(rawValue: "app-proposals:read"),
+        Self(rawValue: "push:alerts"),
     ] + botUX
+
+    /// Revision 74: phone-only lightweight invalidation hint stream (`GET /inbox/events`).
+    static let inboxEvents = Self(rawValue: "inbox:events")
+
+    /// Revision 74: direct pending approval/question snapshot (`GET /chats/{chatId}/runs/current/prompt`).
+    static let runsPromptSnapshot = Self(rawValue: "runs:prompt-snapshot")
+
+    /// Revision 75: host-owned 1-click App Proposals (`GET`/`POST /chats/{chatId}/proposals/{proposalId}`).
+    static let appProposalsRead = Self(rawValue: "app-proposals:read")
+
+    /// Revision 76: encrypted mobile push alerts and Live Activity push updates.
+    static let pushAlerts = Self(rawValue: "push:alerts")
 
     /// Revision 27: the device renders `memory_update` and `routine_proposal`
     /// Bot session entries. It grants no authority.
@@ -982,7 +999,11 @@ struct AidenRemoteErrorCode: RawRepresentable, Codable, Hashable, Sendable {
         Self(rawValue: "handoff_expired"),
         Self(rawValue: "access_request_expired"),
         Self(rawValue: "plan_expired"),
+        // Contract revision 76: mobile push alerts.
+        Self(rawValue: "push_not_enabled"),
     ]
+
+    static let pushNotEnabled = Self(rawValue: "push_not_enabled")
 
     init(from decoder: Decoder) throws {
         let value = try decoder.singleValueContainer().decode(String.self)
@@ -4783,4 +4804,278 @@ extension AidenRemoteProtocol {
             (97...122).contains(code) ||
             code == 45 || code == 46 || code == 58 || code == 95
     }
+}
+
+// MARK: - Seamless desktop ↔ mobile sync (contract revision 73)
+
+/// Revision 73 (`inbox:events`): invalidation hint domains emitted on `GET /inbox/events`.
+enum AidenInboxHintDomain: String, Decodable, Hashable, CaseIterable, Sendable {
+    case chats
+    case bots
+    case workspaces
+    case runs
+    case models
+    case schedules
+    case keepAwake = "keep_awake"
+    case routineFeed = "routine_feed"
+}
+
+/// Revision 73 (`inbox:events`): one frame of `GET /inbox/events`.
+enum AidenInboxHintEvent: Decodable, Equatable, Sendable {
+    case ready
+    case hint(domains: [AidenInboxHintDomain])
+
+    var wireType: String {
+        switch self {
+        case .ready: "ready"
+        case .hint: "hint"
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case protocolVersion, type, domains
+    }
+
+    init(from decoder: Decoder) throws {
+        let dynamic = try decoder.container(keyedBy: AidenDynamicCodingKey.self)
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let protocolVersion = try values.decode(Int.self, forKey: .protocolVersion)
+        guard protocolVersion == AidenRemoteProtocol.version else {
+            throw AidenRemoteContractError.invalidProtocolVersion
+        }
+        let type = try values.decode(String.self, forKey: .type)
+        switch type {
+        case "ready":
+            try assertKnownKeys(dynamic, allowed: ["protocolVersion", "type"])
+            self = .ready
+        case "hint":
+            try assertKnownKeys(dynamic, allowed: ["protocolVersion", "type", "domains"])
+            let rawDomains = try values.decode([String].self, forKey: .domains)
+            guard (1...AidenInboxHintDomain.allCases.count).contains(rawDomains.count) else {
+                throw AidenRemoteContractError.unsafePayloadField("domains")
+            }
+            var seen = Set<AidenInboxHintDomain>()
+            var parsed: [AidenInboxHintDomain] = []
+            parsed.reserveCapacity(rawDomains.count)
+            for raw in rawDomains {
+                guard let domain = AidenInboxHintDomain(rawValue: raw), seen.insert(domain).inserted else {
+                    throw AidenRemoteContractError.unsafePayloadField("domains")
+                }
+                parsed.append(domain)
+            }
+            self = .hint(domains: parsed)
+        default:
+            throw AidenRemoteContractError.unsafePayloadField("type")
+        }
+    }
+}
+
+/// Parses `GET /inbox/events` (contract revision 73). Frames carry no SSE `id:`
+/// cursor; an optional `event:` line must match the JSON `type`.
+struct AidenInboxHintSSEParser: AidenSSEEventParsing {
+    private var eventName: String?
+    private var dataLines: [String] = []
+    private var frameBytes = 0
+
+    init() {}
+
+    mutating func consume(line: String) throws -> AidenInboxHintEvent? {
+        frameBytes += line.utf8.count + 1
+        guard frameBytes <= AidenRemoteProtocol.maxSSEFrameBytes else {
+            throw AidenSSEParserError.frameTooLarge
+        }
+        guard !line.isEmpty else { return try finishFrame() }
+        guard !line.hasPrefix(":") else { return nil }
+        let field: Substring
+        var value: Substring = ""
+        if let separator = line.firstIndex(of: ":") {
+            field = line[..<separator]
+            value = line[line.index(after: separator)...]
+            if value.first == " " { value = value.dropFirst() }
+        } else {
+            field = Substring(line)
+        }
+        switch field {
+        case "event": eventName = String(value)
+        case "data": dataLines.append(String(value))
+        default: break
+        }
+        return nil
+    }
+
+    private mutating func finishFrame() throws -> AidenInboxHintEvent? {
+        defer {
+            eventName = nil
+            dataLines.removeAll(keepingCapacity: true)
+            frameBytes = 0
+        }
+        guard !dataLines.isEmpty else {
+            if eventName == nil { return nil }
+            throw AidenSSEParserError.missingData
+        }
+        let event = try AidenRemoteJSONDecoder.decode(
+            AidenInboxHintEvent.self,
+            from: Data(dataLines.joined(separator: "\n").utf8),
+            maximumBytes: AidenRemoteProtocol.maxSSEFrameBytes
+        )
+        if let eventName, eventName != event.wireType {
+            throw AidenSSEParserError.eventNameMismatch
+        }
+        return event
+    }
+}
+
+/// Revision 73 (`runs:prompt-snapshot`): `GET /chats/{chatId}/runs/current/prompt`
+/// response. `runId` and `state` are both nil when the chat has no active run.
+struct AidenCurrentRunPendingPrompt: Decodable, Equatable, Sendable {
+    private static let validStates: Set<String> = [
+        "working", "needs_approval", "needs_input", "done", "failed", "cancelled",
+    ]
+
+    let protocolVersion: Int
+    let chatId: String
+    let runId: String?
+    let state: String?
+    let approvals: [AidenRemoteRunApproval]
+    let questions: [AidenRemoteRunQuestion]
+
+    init(
+        protocolVersion: Int = AidenRemoteProtocol.version,
+        chatId: String,
+        runId: String?,
+        state: String?,
+        approvals: [AidenRemoteRunApproval],
+        questions: [AidenRemoteRunQuestion]
+    ) {
+        self.protocolVersion = protocolVersion
+        self.chatId = chatId
+        self.runId = runId
+        self.state = state
+        self.approvals = approvals
+        self.questions = questions
+    }
+
+    init(from decoder: Decoder) throws {
+        let dynamic = try decoder.container(keyedBy: AidenDynamicCodingKey.self)
+        try assertKnownKeys(dynamic, allowed: Set(CodingKeys.allCases.map(\.stringValue)))
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        protocolVersion = try values.decode(Int.self, forKey: .protocolVersion)
+        guard protocolVersion == AidenRemoteProtocol.version else {
+            throw AidenRemoteContractError.invalidProtocolVersion
+        }
+        chatId = try boundedString(
+            values, forKey: .chatId, maxLength: AidenRemoteProtocol.maxIdentifierLength,
+            field: "chatId", required: true
+        )!
+        guard values.contains(.runId), values.contains(.state) else {
+            throw AidenRemoteContractError.invalidJSON
+        }
+        if try values.decodeNil(forKey: .runId) {
+            runId = nil
+        } else {
+            runId = try boundedString(
+                values, forKey: .runId, maxLength: AidenRemoteProtocol.maxIdentifierLength,
+                field: "runId", required: true
+            )!
+        }
+        if try values.decodeNil(forKey: .state) {
+            state = nil
+        } else {
+            let decodedState = try boundedString(
+                values, forKey: .state, maxLength: 32, field: "state", required: true
+            )!
+            guard Self.validStates.contains(decodedState) else {
+                throw AidenRemoteContractError.unsafePayloadField("state")
+            }
+            state = decodedState
+        }
+        guard (runId == nil) == (state == nil) else {
+            throw AidenRemoteContractError.unsafePayloadField("state")
+        }
+        approvals = try values.decode([AidenRemoteRunApproval].self, forKey: .approvals)
+        questions = try values.decode([AidenRemoteRunQuestion].self, forKey: .questions)
+        if runId == nil, !approvals.isEmpty || !questions.isEmpty {
+            throw AidenRemoteContractError.unsafePayloadField("approvals")
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey, CaseIterable {
+        case protocolVersion, chatId, runId, state, approvals, questions
+    }
+}
+
+// MARK: - Revision 76: Mobile push alerts and end-to-end sealed previews
+
+struct AidenPushPreview: Codable, Equatable, Sendable {
+    let title: String
+    let body: String
+    let deepLink: String
+    let category: String?
+    let userInfo: [String: String]?
+}
+
+enum AidenPushSeal {
+    static let maxPlaintextBytes = 2_048
+    static let maxSealedChars = 4_096
+
+    static func pairingTag(key: SymmetricKey) -> String {
+        precondition(key.bitCount == 256, "Aiden push preview key must be 256 bits")
+        let keyData = key.withUnsafeBytes { Data($0) }
+        let digest = SHA256.hash(data: keyData)
+        return digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func open(key: SymmetricKey, kind: String, sealed: String) -> AidenPushPreview? {
+        guard key.bitCount == 256,
+              !sealed.isEmpty, sealed.count <= maxSealedChars,
+              let combined = Data(base64Encoded: sealed),
+              combined.count >= 28
+        else {
+            return nil
+        }
+        let aad = Data("aiden-push-v1|\(kind)|\(pairingTag(key: key))".utf8)
+        do {
+            let box = try AES.GCM.SealedBox(combined: combined)
+            let plaintext = try AES.GCM.open(box, using: key, authenticating: aad)
+            guard plaintext.count <= maxPlaintextBytes else { return nil }
+            return try JSONDecoder().decode(AidenPushPreview.self, from: plaintext)
+        } catch {
+            return nil
+        }
+    }
+}
+
+struct AidenRemotePushPreferences: Codable, Equatable, Sendable {
+    let needsAnswer: Bool
+    let responseReady: Bool
+    let runFailed: Bool
+    let botNeedsMe: Bool
+    let scheduledTasks: Bool
+    let showMessageText: Bool
+}
+
+struct AidenRemotePushRegistration: Encodable, Equatable, Sendable {
+    let platform: String
+    let token: String
+    let apnsEnvironment: String
+    let previewKey: String
+    let preferences: AidenRemotePushPreferences
+}
+
+struct AidenRemotePushRegistrationResponse: Decodable, Equatable, Sendable {
+    let enabled: Bool
+    let pairing: String
+    let updatedAt: String
+}
+
+struct AidenRemotePushDisableResponse: Decodable, Equatable, Sendable {
+    let enabled: Bool
+}
+
+struct AidenRemotePushTestResponse: Decodable, Equatable, Sendable {
+    let queued: Bool
+}
+
+struct AidenRemoteLiveActivityTokenRequest: Encodable, Equatable, Sendable {
+    let token: String
 }

@@ -12,17 +12,24 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use aiden_pi_ai::types::AssistantMessage;
-use tokio::sync::{Mutex as AsyncMutex, RwLock as AsyncRwLock};
+use tokio::sync::{Mutex as AsyncMutex, Notify, RwLock as AsyncRwLock, Semaphore};
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 
 use crate::durable_harness::{
-    ASSISTANT_ENTRY_KIND, DurableAgentConfig, DurableConversation, DurableError, DurableHarness, DurableHarnessOptions,
-    DurableModelProvider, DurableModelRef, DurableModelRequest, DurablePartialSink, DurableRegistry, HarnessInspection,
-    SqliteDurableStorage,
+    DurableAgentConfig, DurableConversation, DurableError, DurableHarness, DurableHarnessOptions, DurableModelProvider,
+    DurableModelRef, DurableModelRequest, DurablePartialSink, DurableRegistry, HarnessInspection, SqliteDurableStorage,
 };
 use crate::error::BotSignal;
+/// Bound Bot SQLite growth (~1 GiB at the default 4 KiB page size).
+pub const BOT_SQLITE_MAX_PAGE_COUNT: u32 = crate::pi_session::BOT_SQLITE_MAX_PAGE_COUNT;
 use crate::profile_lock::{
     BOT_PROFILE_GUARD_FILE, BOT_PROFILE_LOCK_FILE, BotProfileLock, ProfileLockResult, acquire_bot_profile_lock,
+};
+use crate::session_compaction::{SessionCompactionRunOptions, run_session_compaction};
+use crate::sqlite_preflight::{
+    BOT_SQLITE_PREFLIGHT_CONCURRENCY, BOT_SQLITE_PREFLIGHT_TIMEOUT_MS, SessionFileIdentity, SqlitePreflightOptions,
+    SqlitePreflightResult, preflight_sqlite_file, read_session_file_identity,
 };
 
 /// Pi attribution headers stripped from Bot requests to OpenRouter (`OPENROUTER_ATTRIBUTION_HEADERS`).
@@ -169,17 +176,10 @@ impl DurableModelProvider for BotRuntimeModelsProvider {
 
 /// Durable document key holding a streamed partial answer for crash recovery.
 pub const BOT_PARTIAL_ANSWER_DOC_KEY: &str = "aiden.bot-partial-answer";
-const ROOT_CONVERSATION_ID: &str = "root";
 
 fn partial_answer_location(profile_dir: &Path, bot_id: &str) -> Result<PathBuf, String> {
     let dir = bot_directory_name(bot_id).map_err(|error| error.to_string())?;
     Ok(profile_dir.join("bots").join(dir).join(BOT_SESSION_FILE))
-}
-
-fn open_partial_connection(path: &Path) -> Result<rusqlite::Connection, String> {
-    let conn = rusqlite::Connection::open(path).map_err(|error| error.to_string())?;
-    conn.busy_timeout(Duration::from_millis(5_000)).map_err(|error| error.to_string())?;
-    Ok(conn)
 }
 
 /// Persist the partial assistant message a Bot is streaming right now, so a crash keeps what was
@@ -191,15 +191,7 @@ pub fn record_bot_partial_answer(profile_dir: &Path, bot_id: &str, message: &ser
 
 /// [`record_bot_partial_answer`] for an explicit `session.sqlite` path.
 pub fn record_bot_partial_answer_at(session_path: &Path, message: &serde_json::Value) -> Result<(), String> {
-    let conn = open_partial_connection(session_path)?;
-    let raw = serde_json::to_string(message).map_err(|error| error.to_string())?;
-    conn.execute(
-        "INSERT INTO docs (conversation_id, key, value_json) VALUES (?1, ?2, ?3)
-         ON CONFLICT(conversation_id, key) DO UPDATE SET value_json = excluded.value_json",
-        rusqlite::params![ROOT_CONVERSATION_ID, BOT_PARTIAL_ANSWER_DOC_KEY, raw],
-    )
-    .map_err(|error| error.to_string())?;
-    Ok(())
+    crate::pi_session::save_partial_at(session_path, Some(message)).map_err(|error| error.to_string())
 }
 
 /// Clear the saved partial answer once a reply settled (or was recovered).
@@ -210,35 +202,7 @@ pub fn clear_bot_partial_answer(profile_dir: &Path, bot_id: &str) -> Result<(), 
 
 /// [`clear_bot_partial_answer`] for an explicit `session.sqlite` path.
 pub fn clear_bot_partial_answer_at(session_path: &Path) -> Result<(), String> {
-    let conn = open_partial_connection(session_path)?;
-    conn.execute(
-        "DELETE FROM docs WHERE conversation_id = ?1 AND key = ?2",
-        rusqlite::params![ROOT_CONVERSATION_ID, BOT_PARTIAL_ANSWER_DOC_KEY],
-    )
-    .map_err(|error| error.to_string())?;
-    Ok(())
-}
-
-/// Turn a partial answer a dead process left in `docs` into an aborted `pi.assistant` entry
-/// (`convertPartial` in Pi Durable) while an input is still waiting, then clear the document.
-fn recover_partial_answer(
-    storage: &SqliteDurableStorage,
-    conversation: &DurableConversation,
-) -> Result<(), DurableError> {
-    let docs = storage.docs(ROOT_CONVERSATION_ID)?;
-    let Some(message) = docs.get(BOT_PARTIAL_ANSWER_DOC_KEY).cloned() else { return Ok(()) };
-    let waiting = !storage.submissions_with_status(ROOT_CONVERSATION_ID, "placed")?.is_empty();
-    if waiting && let Some(mut message) = message.as_object().cloned() {
-        message.insert("stopReason".to_owned(), serde_json::Value::String("aborted".to_owned()));
-        conversation.append_entry(ASSISTANT_ENTRY_KIND, None, vec![serde_json::Value::Object(message)])?;
-    }
-    let conn = crate::durable_harness::lock(&storage.conn);
-    conn.execute(
-        "DELETE FROM docs WHERE conversation_id = ?1 AND key = ?2",
-        rusqlite::params![ROOT_CONVERSATION_ID, BOT_PARTIAL_ANSWER_DOC_KEY],
-    )
-    .map_err(crate::durable_harness::map_sqlite_err)?;
-    Ok(())
+    crate::pi_session::save_partial_at(session_path, None).map_err(|error| error.to_string())
 }
 
 /// SQLite session database filename inside each Bot directory.
@@ -385,16 +349,31 @@ struct OpenEntry {
     needs_teardown: bool,
 }
 
+struct ActiveCompaction {
+    cancel: CancellationToken,
+    done: Arc<Notify>,
+}
+
+struct SessionPreflight {
+    result: SqlitePreflightResult,
+    identity: Option<SessionFileIdentity>,
+}
+
 struct HostInner {
     bots_dir: PathBuf,
     opts: BotHarnessHostOptions,
     idle_close_ms: u64,
+    sqlite_max_page_count: Mutex<u32>,
+    sqlite_preflight: Mutex<SqlitePreflightOptions>,
+    idle_compaction: Mutex<Option<SessionCompactionRunOptions>>,
     lock: Mutex<Option<BotProfileLock>>,
     open: Mutex<HashMap<String, OpenEntry>>,
     deleted: Mutex<HashSet<String>>,
     bot_locks: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
+    active_compactions: Mutex<HashMap<String, ActiveCompaction>>,
     active_inspections: AsyncRwLock<()>,
     on_open: Mutex<Option<Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>>>,
+    shutdown_cancel: CancellationToken,
     shut_down: AtomicBool,
     /// Held for the whole shutdown; `true` once it finished.
     shutdown_done: AsyncMutex<bool>,
@@ -432,17 +411,37 @@ impl BotHarnessHost {
             inner: Arc::new(HostInner {
                 bots_dir: opts.profile_dir.join("bots"),
                 idle_close_ms: opts.idle_close_ms.unwrap_or(DEFAULT_BOT_IDLE_CLOSE_MS),
+                sqlite_max_page_count: Mutex::new(BOT_SQLITE_MAX_PAGE_COUNT),
+                sqlite_preflight: Mutex::new(SqlitePreflightOptions::default()),
+                idle_compaction: Mutex::new(None),
                 opts,
                 lock: Mutex::new(lock),
                 open: Mutex::new(HashMap::new()),
                 deleted: Mutex::new(HashSet::new()),
                 bot_locks: Mutex::new(HashMap::new()),
+                active_compactions: Mutex::new(HashMap::new()),
                 active_inspections: AsyncRwLock::new(()),
                 on_open: Mutex::new(None),
+                shutdown_cancel: CancellationToken::new(),
                 shut_down: AtomicBool::new(false),
                 shutdown_done: AsyncMutex::new(false),
             }),
         }
+    }
+
+    /// Override `PRAGMA max_page_count` enforced when opening Bot SQLite sessions.
+    pub fn set_sqlite_max_page_count(&self, max_pages: u32) {
+        *self.inner.sqlite_max_page_count.lock().unwrap_or_else(|e| e.into_inner()) = max_pages.max(1);
+    }
+
+    /// Configure off-thread SQLite startup integrity preflight checks.
+    pub fn set_sqlite_preflight(&self, options: SqlitePreflightOptions) {
+        *self.inner.sqlite_preflight.lock().unwrap_or_else(|e| e.into_inner()) = options;
+    }
+
+    /// Enable or disable opt-in throttled idle compaction after idle close.
+    pub fn set_idle_compaction(&self, options: Option<SessionCompactionRunOptions>) {
+        *self.inner.idle_compaction.lock().unwrap_or_else(|e| e.into_inner()) = options;
     }
 
     /// Own the profile before touching any Bot session in it.
@@ -491,8 +490,9 @@ impl BotHarnessHost {
             hook(bot_id).map_err(DurableError::Other)?;
         }
         let session = self.session_file(bot_id).map_err(|e| DurableError::Other(e.to_string()))?;
-        // An Electron session.sqlite is migrated (with a backup) before the harness writes to it.
-        let storage = SqliteDurableStorage::open_file_migrating(&session)?;
+        let max_pages = *self.inner.sqlite_max_page_count.lock().unwrap_or_else(|e| e.into_inner());
+        // The Electron app's session is opened as it is; one from a newer app is refused untouched.
+        let storage = SqliteDurableStorage::open_file_with_max_pages(&session, max_pages)?;
         let _ = storage.reclaim_pages();
         let host_for_err = self.clone();
         let bot_id_for_err = bot_id.to_owned();
@@ -512,7 +512,6 @@ impl BotHarnessHost {
             DurableHarnessOptions { models, registry, max_retries: self.inner.opts.max_retries },
         );
         let conversation = harness.root(DurableAgentConfig::default())?;
-        recover_partial_answer(&storage, &conversation)?;
         Ok((harness, conversation))
     }
 
@@ -573,7 +572,125 @@ impl BotHarnessHost {
         }
         if let Err(error) = self.close_entry_locked(bot_id).await {
             self.report(bot_id, &error.to_string());
+        } else {
+            self.maybe_start_idle_compaction(bot_id);
         }
+    }
+
+    async fn preflight_session_file(&self, bot_id: &str) -> Option<SessionPreflight> {
+        let preflight_opts = self.inner.sqlite_preflight.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if preflight_opts.enabled == Some(false) {
+            return None;
+        }
+        let Ok(session) = self.session_file(bot_id) else {
+            return None;
+        };
+        let identity = match read_session_file_identity(&session) {
+            Ok(Some(identity)) => identity,
+            Ok(None) => return None,
+            Err(error) => {
+                return Some(SessionPreflight {
+                    result: SqlitePreflightResult::Error { message: error.to_string() },
+                    identity: None,
+                });
+            }
+        };
+        let timeout_ms = preflight_opts.timeout_ms.unwrap_or(BOT_SQLITE_PREFLIGHT_TIMEOUT_MS);
+        let result = preflight_sqlite_file(
+            session,
+            timeout_ms,
+            self.inner.shutdown_cancel.child_token(),
+            preflight_opts.check_override.as_ref(),
+        )
+        .await;
+        Some(SessionPreflight { result, identity: Some(identity) })
+    }
+
+    fn quarantine_confirmed_corrupt(
+        &self,
+        bot_id: &str,
+        preflight: &SessionPreflight,
+    ) -> Result<Option<String>, BotHarnessHostError> {
+        let Some(expected) = preflight.identity else {
+            return Ok(None);
+        };
+        let session = self.session_file(bot_id)?;
+        let current = match read_session_file_identity(&session) {
+            Ok(Some(identity)) => identity,
+            Ok(None) => return Ok(None),
+            Err(error) => return Err(BotHarnessHostError::Io(error.to_string())),
+        };
+        if current != expected {
+            return Ok(None);
+        }
+        Ok(Some(self.move_corrupt_aside(bot_id)?))
+    }
+
+    async fn cancel_compaction(&self, bot_id: &str) {
+        let active = {
+            let map = self.inner.active_compactions.lock().unwrap_or_else(|e| e.into_inner());
+            map.get(bot_id).map(|entry| (entry.cancel.clone(), Arc::clone(&entry.done)))
+        };
+        if let Some((cancel, done)) = active {
+            let notified = done.notified();
+            cancel.cancel();
+            if self.inner.active_compactions.lock().unwrap_or_else(|e| e.into_inner()).contains_key(bot_id) {
+                notified.await;
+            }
+        }
+    }
+
+    async fn cancel_all_compactions(&self) {
+        let actives: Vec<(String, CancellationToken, Arc<Notify>)> = self
+            .inner
+            .active_compactions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(bot_id, entry)| (bot_id.clone(), entry.cancel.clone(), Arc::clone(&entry.done)))
+            .collect();
+        for (_, cancel, _) in &actives {
+            cancel.cancel();
+        }
+        for (bot_id, _, done) in actives {
+            let notified = done.notified();
+            if self.inner.active_compactions.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&bot_id) {
+                notified.await;
+            }
+        }
+    }
+
+    fn maybe_start_idle_compaction(&self, bot_id: &str) {
+        let Some(opts) = *self.inner.idle_compaction.lock().unwrap_or_else(|e| e.into_inner()) else {
+            return;
+        };
+        if self.inner.shut_down.load(Ordering::SeqCst)
+            || self.inner.deleted.lock().unwrap_or_else(|e| e.into_inner()).contains(bot_id)
+            || self.is_open(bot_id)
+        {
+            return;
+        }
+        let Ok(session) = self.session_file(bot_id) else {
+            return;
+        };
+        let cancel = self.inner.shutdown_cancel.child_token();
+        let done = Arc::new(Notify::new());
+        {
+            let mut map = self.inner.active_compactions.lock().unwrap_or_else(|e| e.into_inner());
+            if map.contains_key(bot_id) {
+                return;
+            }
+            map.insert(bot_id.to_owned(), ActiveCompaction { cancel: cancel.clone(), done: Arc::clone(&done) });
+        }
+        let host = self.clone();
+        let bot_owned = bot_id.to_owned();
+        tokio::spawn(async move {
+            if let Err(error) = run_session_compaction(session, opts, cancel).await {
+                host.report(&bot_owned, &format!("Idle Bot session compaction failed: {error}"));
+            }
+            host.inner.active_compactions.lock().unwrap_or_else(|e| e.into_inner()).remove(&bot_owned);
+            done.notify_waiters();
+        });
     }
 
     fn report(&self, bot_id: &str, message: &str) {
@@ -586,6 +703,7 @@ impl BotHarnessHost {
         &self,
         bot_id: &str,
         take_notice: bool,
+        precomputed_preflight: Option<SessionPreflight>,
     ) -> Result<(DurableHarness, DurableConversation, Option<String>), BotHarnessHostError> {
         assert_bot_id(bot_id)?;
         if self.inner.shut_down.load(Ordering::SeqCst) {
@@ -594,6 +712,7 @@ impl BotHarnessHost {
         if self.inner.deleted.lock().unwrap_or_else(|e| e.into_inner()).contains(bot_id) {
             return Err(BotHarnessHostError::Deleted(bot_id.to_owned()));
         }
+        self.cancel_compaction(bot_id).await;
         let lock = self.bot_lock(bot_id);
         let _guard = lock.lock().await;
         if self.inner.shut_down.load(Ordering::SeqCst) {
@@ -602,6 +721,7 @@ impl BotHarnessHost {
         if self.inner.deleted.lock().unwrap_or_else(|e| e.into_inner()).contains(bot_id) {
             return Err(BotHarnessHostError::Deleted(bot_id.to_owned()));
         }
+        self.cancel_compaction(bot_id).await;
         self.hold_profile()?;
         let needs_teardown = {
             let mut open = self.inner.open.lock().unwrap_or_else(|e| e.into_inner());
@@ -630,9 +750,55 @@ impl BotHarnessHost {
         }
 
         let mut notice = None;
+        let mut preflight = match precomputed_preflight {
+            Some(precomputed) => Some(precomputed),
+            None => self.preflight_session_file(bot_id).await,
+        };
+        if let Some(ref check) = preflight {
+            match &check.result {
+                SqlitePreflightResult::Ok => {}
+                SqlitePreflightResult::Corrupt { .. } => {
+                    notice = self.quarantine_confirmed_corrupt(bot_id, check)?;
+                    if notice.is_none() {
+                        // The file changed after the scan-time verdict: re-check once before opening.
+                        preflight = self.preflight_session_file(bot_id).await;
+                        if let Some(ref recheck) = preflight {
+                            match &recheck.result {
+                                SqlitePreflightResult::Ok => {}
+                                SqlitePreflightResult::Corrupt { .. } => {
+                                    notice = self.quarantine_confirmed_corrupt(bot_id, recheck)?;
+                                }
+                                SqlitePreflightResult::Timeout { timeout_ms } => {
+                                    self.report(
+                                        bot_id,
+                                        &format!("SQLite preflight timed out after {timeout_ms} ms; falling back to in-process open."),
+                                    );
+                                }
+                                SqlitePreflightResult::Error { message } => {
+                                    self.report(bot_id, message);
+                                }
+                            }
+                        }
+                    }
+                }
+                SqlitePreflightResult::Timeout { timeout_ms } => {
+                    self.report(
+                        bot_id,
+                        &format!("SQLite preflight timed out after {timeout_ms} ms; falling back to in-process open."),
+                    );
+                }
+                SqlitePreflightResult::Error { message } => {
+                    self.report(bot_id, message);
+                }
+            }
+        }
+        if self.inner.shut_down.load(Ordering::SeqCst) {
+            return Err(BotHarnessHostError::Closed);
+        }
+
         let (harness, conversation) = match self.open_harness_sync(bot_id) {
             Ok(pair) => pair,
-            Err(err) if err.is_corrupt_database() => {
+            Err(err) if err.is_corrupt_database() && notice.is_none() => {
                 notice = Some(self.move_corrupt_aside(bot_id)?);
                 self.open_harness_sync(bot_id)?
             }
@@ -698,13 +864,13 @@ impl BotHarnessHost {
 
     /// Lazily open a Bot's durable harness and root conversation.
     pub async fn open(&self, bot_id: &str) -> Result<BotHarnessOpenResult, BotHarnessHostError> {
-        let (harness, conversation, recovered_corrupt_file) = self.ensure_open(bot_id, true).await?;
+        let (harness, conversation, recovered_corrupt_file) = self.ensure_open(bot_id, true, None).await?;
         Ok(BotHarnessOpenResult { harness, conversation, recovered_corrupt_file })
     }
 
     /// The Bot's conversation, opened if needed, leaving a damaged session's notice for [`Self::open`].
     pub async fn peek(&self, bot_id: &str) -> Result<DurableConversation, BotHarnessHostError> {
-        Ok(self.ensure_open(bot_id, false).await?.1)
+        Ok(self.ensure_open(bot_id, false, None).await?.1)
     }
 
     /// Restart the idle close timer for `bot_id`.
@@ -721,7 +887,7 @@ impl BotHarnessHost {
     /// Inspect an open (or openable) Bot without starting its scheduler.
     pub async fn inspect(&self, bot_id: &str) -> Result<HarnessInspection, BotHarnessHostError> {
         let _inspect_guard = self.inner.active_inspections.read().await;
-        let (harness, _, _) = self.ensure_open(bot_id, false).await?;
+        let (harness, _, _) = self.ensure_open(bot_id, false, None).await?;
         Ok(harness.inspect_async().await?)
     }
 
@@ -735,7 +901,7 @@ impl BotHarnessHost {
             return Ok(Vec::new());
         }
         self.hold_profile()?;
-        let mut result = Vec::new();
+        let mut candidates = Vec::new();
         for name in self.list_bot_directories()? {
             let Some(bot_id) = bot_id_from_directory_name(&name) else {
                 continue;
@@ -743,16 +909,74 @@ impl BotHarnessHost {
             if self.inner.deleted.lock().unwrap_or_else(|e| e.into_inner()).contains(&bot_id) {
                 continue;
             }
-            let session = self.session_file(&bot_id)?;
-            if !session.exists() {
+            let session = match self.session_file(&bot_id) {
+                Ok(path) => path,
+                Err(error) => {
+                    self.report(&bot_id, &error.to_string());
+                    continue;
+                }
+            };
+            match std::fs::metadata(&session) {
+                Ok(_) => candidates.push(bot_id),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => self.report(&bot_id, &error.to_string()),
+            }
+        }
+
+        let max_concurrency = self
+            .inner
+            .sqlite_preflight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .max_concurrency
+            .unwrap_or(BOT_SQLITE_PREFLIGHT_CONCURRENCY)
+            .max(1);
+        let mut preflight_by_bot: HashMap<String, SessionPreflight> = HashMap::new();
+        let needs_preflight: Vec<String> = candidates.iter().filter(|id| !self.is_open(id)).cloned().collect();
+        if !needs_preflight.is_empty() {
+            let semaphore = Arc::new(Semaphore::new(max_concurrency));
+            let mut handles = Vec::with_capacity(needs_preflight.len());
+            for bot_id in needs_preflight {
+                let host = self.clone();
+                let sem = Arc::clone(&semaphore);
+                handles.push(tokio::spawn(async move {
+                    let Ok(_permit) = sem.acquire_owned().await else {
+                        return (bot_id, None);
+                    };
+                    let check = host.preflight_session_file(&bot_id).await;
+                    (bot_id, check)
+                }));
+            }
+            for handle in handles {
+                if let Ok((bot_id, Some(check))) = handle.await {
+                    preflight_by_bot.insert(bot_id, check);
+                }
+            }
+        }
+
+        let mut result = Vec::new();
+        for bot_id in candidates {
+            if self.inner.shut_down.load(Ordering::SeqCst) {
+                break;
+            }
+            if self.inner.deleted.lock().unwrap_or_else(|e| e.into_inner()).contains(&bot_id) {
                 continue;
             }
-            let (harness, _, _) = self.ensure_open(&bot_id, false).await?;
-            let insp = harness.inspect()?;
-            if let Some(sub_id) = insp.interrupted_submissions.first().or(insp.active_submissions.first()) {
-                result.push(BotInterruption { bot_id, submission_id: sub_id.clone() });
-            } else if insp.queued_submissions.is_empty() {
-                let _ = self.close(&bot_id).await;
+            let preflight = preflight_by_bot.remove(&bot_id);
+            match self.ensure_open(&bot_id, false, preflight).await {
+                Ok((harness, _, _)) => match harness.inspect() {
+                    Ok(insp) => {
+                        if let Some(sub_id) = insp.interrupted_submissions.first().or(insp.active_submissions.first()) {
+                            result.push(BotInterruption { bot_id, submission_id: sub_id.clone() });
+                        } else if insp.queued_submissions.is_empty() {
+                            let _ = self.close(&bot_id).await;
+                        }
+                    }
+                    Err(error) => self.report(&bot_id, &error.to_string()),
+                },
+                Err(BotHarnessHostError::Closed) => return Err(BotHarnessHostError::Closed),
+                Err(BotHarnessHostError::Deleted(_)) => continue,
+                Err(error) => self.report(&bot_id, &error.to_string()),
             }
         }
         Ok(result)
@@ -811,8 +1035,10 @@ impl BotHarnessHost {
         assert_bot_id(bot_id)?;
         self.hold_profile()?;
         self.inner.deleted.lock().unwrap_or_else(|e| e.into_inner()).insert(bot_id.to_owned());
+        self.cancel_compaction(bot_id).await;
         let lock = self.bot_lock(bot_id);
         let _guard = lock.lock().await;
+        self.cancel_compaction(bot_id).await;
         let conv =
             self.inner.open.lock().unwrap_or_else(|e| e.into_inner()).get(bot_id).map(|e| e.conversation.clone());
         if let Some(conv) = conv {
@@ -847,8 +1073,10 @@ impl BotHarnessHost {
                 continue;
             }
             if let Some(ref id) = bot_id {
+                self.cancel_compaction(id).await;
                 let lock = self.bot_lock(id);
                 let _guard = lock.lock().await;
+                self.cancel_compaction(id).await;
                 if let Err(error) = self.close_entry_locked(id).await {
                     self.report(id, &error.to_string());
                 }
@@ -872,10 +1100,12 @@ impl BotHarnessHost {
     /// Close all open harnesses and release the profile lock.
     pub async fn shutdown(&self) -> Result<(), BotHarnessHostError> {
         self.inner.shut_down.store(true, Ordering::SeqCst);
+        self.inner.shutdown_cancel.cancel();
         let mut done = self.inner.shutdown_done.lock().await;
         if *done {
             return Ok(());
         }
+        self.cancel_all_compactions().await;
         // Every Bot that ever took its lock, not only the open ones: an open admitted just before the
         // flag was set still holds its lock and is closed here once it lets go.
         let locks: Vec<(String, Arc<AsyncMutex<()>>)> = self

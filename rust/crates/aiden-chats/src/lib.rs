@@ -9,6 +9,7 @@
 pub mod app_controls;
 pub mod append_commit;
 pub mod application;
+mod artifact_index;
 pub mod chat_artifacts;
 pub mod chat_cache;
 pub mod chat_image_actions;
@@ -27,6 +28,8 @@ pub mod message_fields;
 pub mod read_markers;
 pub mod recent_cache;
 pub mod renderer;
+pub mod search;
+pub mod settlement;
 pub mod staged_recovery;
 pub mod startup;
 pub mod store;
@@ -47,13 +50,24 @@ pub use read_markers::{
 };
 pub use renderer::{
     AttachmentRequest, AttachmentResponse, CHAT_ATTACHMENT_SCHEME, chat_for_renderer, chat_for_renderer_with,
-    chat_image_url, handle_chat_attachment_request, parse_chat_image_url, project_aiden_chat_export,
+    chat_image_url, chat_meta_for_renderer, chat_turn_settlement_for_renderer, handle_chat_attachment_request,
+    message_for_renderer, message_for_renderer_with, parse_chat_image_url, project_aiden_chat_export,
     project_visible_chat_message,
+};
+pub use search::{
+    ChatSearchKey, ChatSearchRow, ChatSearchWorkspace, EXACT_ID_SCORE, MIN_ID_PREFIX_LENGTH, NO_WORKSPACE_GROUP_LABEL,
+    PREFIX_ID_SCORE, RankedChatSearchHit, chat_id_score, format_copyable_chat_deep_link, is_openable_regular_chat,
+    persisted_chat_workspace_id, rank_chat_search_results, workspace_search_names,
+};
+pub use settlement::{
+    ChatSettlementMergeResult, ChatSettlementRejectionReason, ChatTurnSettlement, PendingSettlementResyncTarget,
+    apply_chat_turn_settlement, chat_includes_settlement_target,
 };
 pub use store::{
     AppendMeta, ChatStore, ChatStoreError, ChatStoreIo, ChatStoreOptions, CopyForkSummary, CopyVisibleHistory,
     DEFAULT_WORKSPACE_ID, FileStamp, FirstMessageChat, ForkSummaryUpdate, MAX_FORK_SUMMARY_INSTRUCTIONS_CHARS,
-    MAX_VISIBLE_COPY_MESSAGES, NewChat, RealChatIo, Subscription, is_safe_chat_id, is_valid_meta, meta_of,
+    MAX_VISIBLE_COPY_MESSAGES, NewChat, RealChatIo, Subscription, TakeBackOptions, is_safe_chat_id, is_valid_meta,
+    meta_of,
 };
 pub use summary_revision::{chat_summary_revision, is_chat_summary_revision, new_chat_summary_revision};
 pub use sweeper::{IMAGE_SWEEP_GRACE_MS, IMAGE_SWEEP_MARKER, IMAGE_SWEEP_MAX_RETRY_MS, ImageSweeper, SweepOutcome};

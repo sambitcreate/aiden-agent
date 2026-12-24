@@ -1,9 +1,36 @@
 //! Core scheduled-task types matching `renderer/shared/ipc-chat-schedule-contracts.ts`
 //! and `main/services/types.ts`.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::trigger::ScheduledTaskTrigger;
+use crate::trigger::{ScheduledTaskCodemodePrecheck, ScheduledTaskTrigger};
+
+/// Deserialize an optional nullable field where missing = `None`, `null` = `Some(None)`, and value = `Some(Some(T))`.
+fn deserialize_nullable_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(Some(Option::deserialize(deserializer)?))
+}
+
+/// SHA-256 approval binding pinned when a codemode watch, MCP filter, or cron precheck is saved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduledCodemodeBinding {
+    pub digest: String,
+    pub approved_tools: Vec<String>,
+    pub approved_at: i64,
+}
+
+/// Global scheduled-task quiet hours (`HH:MM` 24-hour local time).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduledTaskQuietHours {
+    pub enabled: bool,
+    pub start: String,
+    pub end: String,
+}
 
 /// Execution mode for a scheduled task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -169,6 +196,24 @@ fn default_true() -> bool {
     true
 }
 
+fn deserialize_opt_string_vec_lenient<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    let Some(serde_json::Value::Array(items)) = value else {
+        return Ok(None);
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(text) = item.as_str() else {
+            return Ok(None);
+        };
+        out.push(text.to_owned());
+    }
+    Ok(Some(out))
+}
+
 /// Persisted scheduled task record (`schedules.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -183,6 +228,12 @@ pub struct ScheduledTask {
     pub timezone: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_run_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_run_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -214,6 +265,12 @@ pub struct ScheduledTask {
     pub origin_chat_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trigger: Option<ScheduledTaskTrigger>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precheck: Option<ScheduledTaskCodemodePrecheck>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codemode_binding: Option<ScheduledCodemodeBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precheck_binding: Option<ScheduledCodemodeBinding>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bot_id: Option<String>,
     /// Frequency-first schedule a Bot routine was created from; `cron` is derived from it.
@@ -231,6 +288,12 @@ pub struct ScheduledTask {
     /// Main-owned: a one-time routine the Bot set for itself with `wake_up`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wake_up: Option<BotWakeUpMarker>,
+    /// Optional bounded list of strictly read-only connector action slugs pre-approved for unattended runs of this Bot routine.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_opt_string_vec_lenient")]
+    pub approved_read_actions: Option<Vec<String>>,
+    /// Main-owned: true when the routine's prompt was written or rewritten directly by the Bot without person review.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_authored_prompt: bool,
     /// TS `notify: task.notify !== false`: a stored task without the flag keeps notifications on.
     #[serde(default = "default_true")]
     pub notify: bool,
@@ -256,6 +319,9 @@ impl Default for ScheduledTask {
             cron: String::new(),
             timezone: "UTC".to_string(),
             next_run_at: None,
+            run_at: None,
+            expires_at: None,
+            completed_at: None,
             last_run_at: None,
             workspace_id: None,
             provider_id: None,
@@ -272,12 +338,17 @@ impl Default for ScheduledTask {
             chat_id: None,
             origin_chat_id: None,
             trigger: None,
+            precheck: None,
+            codemode_binding: None,
+            precheck_binding: None,
             bot_id: None,
             routine_schedule: None,
             pending_routine_fires: None,
             enabled_at: None,
             source_proposal_id: None,
             wake_up: None,
+            approved_read_actions: None,
+            model_authored_prompt: false,
             notify: true,
             last_result: None,
             last_error: None,
@@ -298,7 +369,12 @@ pub struct ScheduledTaskInput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
     pub mode: Option<ScheduledTaskMode>,
+    #[serde(default)]
     pub cron: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_nullable_option")]
+    pub run_at: Option<Option<i64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_nullable_option")]
+    pub expires_at: Option<Option<i64>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timezone: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -330,8 +406,15 @@ pub struct ScheduledTaskInput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin_chat_id: Option<String>,
     /// `None` = keep existing, `Some(None)` = clear trigger, `Some(Some(t))` = set trigger.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_nullable_option")]
     pub trigger: Option<Option<ScheduledTaskTrigger>>,
+    /// `None` = keep existing, `Some(None)` = clear precheck, `Some(Some(p))` = set precheck.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_nullable_option")]
+    pub precheck: Option<Option<ScheduledTaskCodemodePrecheck>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codemode_binding: Option<ScheduledCodemodeBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precheck_binding: Option<ScheduledCodemodeBinding>,
     /// Main-owned Bot routine owner. Renderer mutations cannot set this field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bot_id: Option<String>,
@@ -344,11 +427,17 @@ pub struct ScheduledTaskInput {
     /// Main-owned: the Bot set this one-time routine for itself. Set once.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wake_up: Option<BotWakeUpMarker>,
+    /// Optional bounded list of strictly read-only connector action slugs pre-approved for unattended runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approved_read_actions: Option<Vec<String>>,
+    /// Main-owned: true when the routine's prompt was written or rewritten directly by the Bot without person review.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_authored_prompt: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notify: Option<bool>,
 }
 
-/// Persisted scheduled run history entry (`schedule-runs.json`).
+/// Persisted scheduled run history entry (`schedule-runs-v1.sqlite`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduledRun {
@@ -386,6 +475,12 @@ pub struct ScheduledTaskSettings {
     pub default_timezone: String,
     pub chat_check_backs: bool,
     pub keep_awake_while_working: bool,
+    #[serde(default)]
+    pub keep_awake_for_bot_routines: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_hours: Option<ScheduledTaskQuietHours>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_notification_limit: Option<u32>,
 }
 
 impl Default for ScheduledTaskSettings {
@@ -399,6 +494,9 @@ impl Default for ScheduledTaskSettings {
             default_timezone: "UTC".to_owned(),
             chat_check_backs: true,
             keep_awake_while_working: true,
+            keep_awake_for_bot_routines: false,
+            quiet_hours: None,
+            daily_notification_limit: None,
         }
     }
 }

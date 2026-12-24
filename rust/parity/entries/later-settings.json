@@ -1019,14 +1019,9 @@
     "spec": "docs/plans/rust-rune-port/settings.md",
     "kind": "view",
     "milestone": "v0.5",
-    "status": "ported",
-    "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "77d2e3b365df749621421b685e584de846834c22d9a33c616e720aa28046d57a"
-    },
-    "rust": [
-      "rust/features/settings/tests/parity/telegram_settings.rs"
-    ]
+    "status": "not-applicable",
+    "naCategory": "removed-feature",
+    "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
   },
   {
     "ts": "renderer/components/settings/tts-settings.test.tsx",

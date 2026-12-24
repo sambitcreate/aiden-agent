@@ -486,7 +486,7 @@ fn stream_model() -> Model {
         provider: "acme".to_owned(),
         id: "large".to_owned(),
         api: "openai-responses".to_owned(),
-        cost: ModelCost { input: 3.0, output: 15.0, cache_read: 0.3, cache_write: 3.75, tiers: None },
+        cost: ModelCost { input: 3.0, output: 15.0, cache_read: 0.3, cache_write: 3.75, ..ModelCost::default() },
         ..Model::default()
     }
 }

@@ -66,6 +66,24 @@ impl WorkspaceSettingsTab {
     }
 }
 
+/// Saved Workspace Settings return context so Settings' sidebar can show `Back to <workspace>`
+/// and reopen the originating workspace and tab on Back (`#1134`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct WorkspaceSettingsReturnContext {
+    pub workspace_id: String,
+    pub workspace_name: String,
+    pub tab: WorkspaceSettingsTab,
+}
+
+impl WorkspaceSettingsReturnContext {
+    /// Sidebar back-button label (`Back to <workspace>` or `Back to workspace`).
+    #[must_use]
+    pub fn back_label(&self) -> String {
+        let trimmed = self.workspace_name.trim();
+        if trimmed.is_empty() { "Back to workspace".to_owned() } else { format!("Back to {trimmed}") }
+    }
+}
+
 /// Only a workspace bound to a folder has its own settings. Chats without one, including
 /// No workspace chats in their hidden managed folders, use Settings.
 pub fn workspace_has_own_settings(folder_path: Option<&str>, no_workspace: bool) -> bool {
@@ -265,7 +283,7 @@ pub fn workspace_memory_field<H: WorkspaceMemoryHost>(host: &H, look: &Look) -> 
     };
     let mut container = col().key("workspace-settings-memory-block").w_full().child(field(
         "workspace-settings-memory-row",
-        "Memory",
+        "Use memory in this workspace",
         Some(description),
         sw,
         FieldLayout::Trailing,
@@ -516,7 +534,7 @@ fn general_tab<H: WorkspaceSettingsHost>(host: &H, approval_fields: Option<El>, 
         .border(1.0, p.border_field)
         .child(name_input);
 
-    let mut rows: Vec<El> =
+    let mut workspace_rows: Vec<El> =
         vec![field("workspace-settings-name-row", "Name", None, name_shell, FieldLayout::Trailing, look)];
 
     if let Some(folder) = host.ws_folder_path().filter(|f| !f.is_empty()) {
@@ -526,7 +544,7 @@ fn general_tab<H: WorkspaceSettingsHost>(host: &H, approval_fields: Option<El>, 
             .size(Size::Small)
             .on_press(|s: &mut H, _| s.ws_open_folder())
             .build(p, t);
-        rows.push(field(
+        workspace_rows.push(field(
             "workspace-settings-folder-row",
             "Folder",
             Some(&folder),
@@ -603,17 +621,25 @@ fn general_tab<H: WorkspaceSettingsHost>(host: &H, approval_fields: Option<El>, 
         }
         access_col = access_col.child(opts);
     }
-    rows.push(access_col);
-
+    let mut permission_rows = vec![access_col];
     if !is_chat_only && let Some(approvals) = approval_fields {
-        rows.push(approvals);
+        permission_rows.push(approvals);
     }
-
-    rows.push(workspace_memory_field(host, look));
 
     // Keep ws_name used to satisfy borrow clarity
     let _ = ws_name;
-    settings_group("workspace-settings-general-set", "", None, rows, look)
+    col()
+        .key("workspace-settings-general-set")
+        .w_full()
+        .child(settings_group("workspace-settings-workspace-group", "Workspace", None, workspace_rows, look))
+        .child(settings_group("workspace-settings-permissions-group", "Permissions", None, permission_rows, look))
+        .child(settings_group(
+            "workspace-settings-memory-group",
+            "Memory",
+            None,
+            vec![workspace_memory_field(host, look)],
+            look,
+        ))
 }
 
 #[allow(clippy::too_many_arguments)]

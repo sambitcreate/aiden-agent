@@ -266,7 +266,9 @@ fn send_abortable(
 /// Returns `None` if `abort` fired before the body finished.
 fn read_error_body_abortable(body: ureq::Body, abort: &AbortHandle) -> Option<String> {
     let (chunk_sender, chunk_receiver) = mpsc::sync_channel(16);
-    spawn_reader(body.into_reader(), chunk_sender);
+    #[allow(clippy::disallowed_methods, reason = "streams chunks to the abortable consumer")]
+    let reader = body.into_reader();
+    spawn_reader(reader, chunk_sender);
     let mut bytes = Vec::new();
     loop {
         if abort.is_aborted() {
@@ -335,7 +337,9 @@ fn run_observed(
         return;
     }
     let (chunk_sender, chunk_receiver) = mpsc::sync_channel(64);
-    spawn_reader(body.into_reader(), chunk_sender);
+    #[allow(clippy::disallowed_methods, reason = "streams chunks to the abortable consumer")]
+    let reader = body.into_reader();
+    spawn_reader(reader, chunk_sender);
     let poll_abort = abort.clone();
     let chunks = std::iter::from_fn(move || {
         loop {

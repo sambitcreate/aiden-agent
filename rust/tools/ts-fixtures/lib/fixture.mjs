@@ -6,7 +6,10 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { repoRoot } from "./preflight.mjs";
 
+/** The TS commit a fixture came from: `--ts-commit <sha>` for another checkout, else HEAD. */
 function tsCommit() {
+  const flag = process.argv.indexOf("--ts-commit");
+  if (flag !== -1 && process.argv[flag + 1]) return process.argv[flag + 1].slice(0, 9);
   try {
     return execFileSync("git", ["-C", repoRoot, "rev-parse", "--short=9", "HEAD"], { encoding: "utf8" }).trim();
   } catch {

@@ -354,6 +354,8 @@ pub struct ProvidersUi {
     pub key_dialog: Option<KeyDialogUi>,
     pub local_dialog: Option<LocalDialogUi>,
     pub builtin: Option<BuiltinSetupUi>,
+    /// Inline Antigravity runtime status inside onboarding Step 2 (when `builtin` modal is closed).
+    pub onboarding_harness: Option<(String, crate::harness_runtime::HarnessRuntimeUi)>,
     pub gemini_access: Option<crate::gemini_access::GeminiAccessUi>,
     pub editor: Option<EditorUi>,
     pub remove: Option<RemoveUi>,

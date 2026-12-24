@@ -4,10 +4,11 @@ use std::collections::HashSet;
 
 use aiden_bots::managed_workspace::{BotManagedWorkspaceIncarnation, BotManagedWorkspaceResolution};
 use aiden_bots::system_prompt::{
-    BotWorkspacePromptAuthority, allow_telegram_direct_for_generation, bot_routine_guidance, bot_wake_source_lines,
-    resolve_bot_for_generation, with_bot_persona, with_bot_runtime_instructions,
+    BotSystemSectionsInput, BotWorkspacePromptAuthority, bot_routine_guidance, bot_wake_source_lines,
+    compose_bot_system_sections, resolve_bot_for_generation, with_bot_persona, with_bot_runtime_instructions,
 };
 use aiden_bots::types::{BotAvatarAppearance, BotAvatarColor, BotAvatarShape, BotDefinition};
+use aiden_shared::redaction::{clear_secret_group, replace_secret_group};
 
 fn sample_bot() -> BotDefinition {
     BotDefinition {
@@ -35,13 +36,20 @@ fn bot_wake_up_guidance_follows_the_tools_offered_to_this_turn() {
     let unavailable = bot_routine_guidance(&empty);
     assert!(unavailable.contains("this turn has no routines tool"));
     assert!(unavailable.contains("Routines page or enable Schedules"));
+    assert!(!unavailable.contains("call update_bot"));
     assert!(!unavailable.contains("call routines with action propose"));
     assert!(!unavailable.contains("out of date"));
 
+    let with_update_bot = HashSet::from(["update_bot".to_owned()]);
+    let with_update_guidance = bot_routine_guidance(&with_update_bot);
+    assert!(with_update_guidance.contains("call update_bot with schedules: true"));
+
     let with_routines = HashSet::from(["routines".to_owned()]);
     let guidance = bot_routine_guidance(&with_routines);
-    assert!(guidance.contains("one-time or recurring request") && guidance.contains("action propose"));
-    assert!(guidance.contains("accepts the Add routine card"));
+    assert!(
+        guidance.contains("action enable") && guidance.contains("action update") && guidance.contains("action create")
+    );
+    assert!(guidance.contains("unsolicited suggestion") && guidance.contains("action propose"));
     assert!(guidance.contains("same Bot chat"));
     assert!(guidance.contains("running on an awake computer"));
     assert!(guidance.contains("action revise"));
@@ -226,11 +234,59 @@ fn managed_home_rules_describe_scoped_home_disabled_and_file_off_authority_exact
     }
 }
 
-/// ts: bot-bound generations cannot use cross-target Telegram delivery tools
+// rust-only: main's "bot persona and system sections redact static and registered opaque secrets while preserving XML tags"
 #[test]
-fn bot_bound_generations_cannot_use_cross_target_telegram_delivery_tools() {
-    assert!(!allow_telegram_direct_for_generation(true, true));
-    assert!(!allow_telegram_direct_for_generation(true, false));
-    assert!(allow_telegram_direct_for_generation(false, true));
-    assert!(!allow_telegram_direct_for_generation(false, false));
+fn bot_persona_and_system_sections_redact_static_and_registered_opaque_secrets_while_preserving_xml_tags() {
+    let opaque = "bot-prompt-opaque-secret-3131";
+    replace_secret_group("test:bot-system-prompt-secrets", [opaque]);
+    let bot = BotDefinition {
+        name: format!("Bot {opaque} <Alpha>"),
+        description: Some("Uses sk-proj-abcdefghijklmnopqrstuvwxyz1234 & helpers".to_owned()),
+        instructions: format!("Use https://alice:pw99@example.com?token=tok1 and {opaque}"),
+        ..sample_bot()
+    };
+    let workspace = BotManagedWorkspaceResolution {
+        bot_id: bot.id.clone(),
+        workspace_id: "8604cafe-0648-4b86-bdaa-fc6f27cc4781".to_owned(),
+        home_path: "/Users/private/bot-home".to_owned(),
+        created_at: 4,
+        incarnation: BotManagedWorkspaceIncarnation { device: "1".to_owned(), inode: "2".to_owned() },
+    };
+    let sections = compose_bot_system_sections(&BotSystemSectionsInput {
+        base: "Base host prompt.",
+        bot: &bot,
+        workspace: &workspace,
+        file_authority: &BotWorkspacePromptAuthority::Off,
+        rules: &format!("<bot_rules>Never leak {opaque} or ghp_1234567890abcdefghijklmnopqrst</bot_rules>"),
+        offered_tool_names: &HashSet::new(),
+        tool_guidance: "<tool_guidance>Header Authorization: Bearer supersecrettoken12345</tool_guidance>",
+        lessons: &format!("<lessons>Remember {opaque} was rotated</lessons>"),
+    })
+    .unwrap();
+    let combined = sections.join("\n\n");
+    for secret in [
+        opaque,
+        "sk-proj-abcdefghijklmnopqrstuvwxyz1234",
+        "ghp_1234567890abcdefghijklmnopqrst",
+        "supersecrettoken12345",
+        "pw99",
+        "tok1",
+    ] {
+        assert!(!combined.contains(secret), "{secret} in {combined}");
+    }
+    assert!(combined.contains("[REDACTED]"));
+    assert_eq!(combined.matches("<bot_persona").count(), 1);
+    assert_eq!(combined.matches("</bot_persona>").count(), 1);
+    for kept in [
+        "&lt;Alpha&gt;",
+        "<bot_rules>",
+        "</bot_rules>",
+        "<tool_guidance>",
+        "</tool_guidance>",
+        "<lessons>",
+        "</lessons>",
+    ] {
+        assert!(combined.contains(kept), "{kept} missing from {combined}");
+    }
+    clear_secret_group("test:bot-system-prompt-secrets");
 }

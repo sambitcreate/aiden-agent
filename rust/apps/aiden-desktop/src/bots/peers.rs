@@ -787,7 +787,7 @@ impl BotPeerOwnerPort for DesktopBotPeersService {
         lifetime.assert_current()?;
         let command = Self::parse_mutation(&input)?;
         let life = invocation_lifetime(&lifetime);
-        // The one shared async Bot mutation gate excludes desktop, Telegram and Remote changes.
+        // The one shared async Bot mutation gate excludes desktop and Remote changes.
         let _lane = self.runtime.async_mutation_gate.enter(bot_id).await;
         let result = self.service.mutate(bot_id, command, &life);
         lifetime.assert_current()?;

@@ -143,21 +143,20 @@ fn simulator_is_a_settings_destination_hidden_without_the_devices_capability() {
     assert!(!has_simulator(false));
     assert!(has_simulator(true));
 
-    assert!(!assistant_settings_pages(&caps_for(false)).iter().any(|p| p == "Simulator"));
-    assert!(assistant_settings_pages(&caps_for(true)).iter().any(|p| p == "Simulator"));
+    assert!(!assistant_settings_pages(&caps_for(false)).iter().any(|p| p.contains("Simulator")));
+    assert!(assistant_settings_pages(&caps_for(true)).iter().any(|p| p.contains("Simulator")));
 
-    // Verify in the real desktop Settings shell: Simulator hides when devices is disabled and mounts when enabled.
+    // Verify in the real desktop Settings shell: Simulator tab hides when devices is disabled and mounts when enabled.
     let mut app = AppHarness::launch(Options::default().with_platform(aiden_core::Platform::MacOs));
     app.finish_lm_studio_onboarding();
     app.h.update(|s, _| s.devices.enabled_by_flag = false);
-    app.click_button("Settings");
-    app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
-    assert!(app.button("Simulator").is_none(), "Simulator nav hidden when devices disabled");
+    crate::open_settings_section(&mut app, SettingsSection::ComputerUse);
+    assert!(app.role("tab", "Simulator").is_none(), "Simulator tab hidden when devices disabled");
 
     app.h.update(|s, _| s.devices.enabled_by_flag = true);
-    app.wait_until("Simulator nav visible", |a| a.button("Simulator").is_some());
-    app.click_button("Simulator");
-    app.wait_until("Simulator heading", |a| a.role("heading", "Simulator").is_some());
+    app.wait_until("Simulator tab visible", |a| a.role("tab", "Simulator").is_some());
+    app.click_role("tab", "Simulator");
+    app.wait_until("Simulator panel", |a| a.role("tabpanel", "Simulator").is_some());
 }
 
 /// ts: Settings offers Retry for the real service's missing-Node setup error and keeps consent
@@ -185,9 +184,7 @@ fn settings_offers_retry_for_the_real_services_missing_node_setup_error_and_keep
 
     let mut app = AppHarness::launch(Options::default().with_platform(aiden_core::Platform::MacOs));
     app.finish_lm_studio_onboarding();
-    app.click_button("Settings");
-    app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
-    app.click_button("Simulator");
+    crate::open_settings_section(&mut app, SettingsSection::Simulator);
     app.wait_until("Simulator streaming switch", |a| a.role("switch", "Simulator streaming").is_some());
 
     // Turning on Simulator streaming grants consent, runs the real LocalDeviceHost, and hits missing Node.

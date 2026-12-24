@@ -607,7 +607,7 @@ impl std::fmt::Debug for McpToolCallGuard {
 
 fn operation_value(tool: &Value) -> Value {
     let mut operation = Object::new();
-    for key in ["title", "description", "inputSchema", "outputSchema", "annotations", "execution"] {
+    for key in ["title", "description", "inputSchema", "outputSchema", "annotations", "execution", "_meta"] {
         if let Some(value) = tool.get(key)
             && !value.is_null()
         {
@@ -767,22 +767,26 @@ pub async fn read_guarded_mcp_inventory(
     let started_with = latest_listings().lock().unwrap_or_else(PoisonError::into_inner).get(&client).cloned().flatten();
     let tools = read.await?;
     assert_current()?;
-    let latest_entry = latest_listings().lock().unwrap_or_else(PoisonError::into_inner).get(&client).cloned();
-    let latest = latest_entry.clone().flatten();
     let by_name: BTreeMap<String, Value> = tools
         .iter()
         .filter_map(|tool| tool.get("name").and_then(Value::as_str).map(|name| (name.to_owned(), tool.clone())))
         .collect();
-    let listing = match &latest {
-        Some(listing) if **listing == by_name => listing.clone(),
-        _ => {
-            if !same_listing(&latest, &started_with) {
-                latest_listings().lock().unwrap_or_else(PoisonError::into_inner).insert(client, None);
-                return Err(McpError::io("MCP tool inventory changed during discovery."));
+    let listing = {
+        // One lock from comparing to publishing: two equal reads of one client that finish together
+        // (a call and a background refresh) must end up bound to the same listing.
+        let mut listings = latest_listings().lock().unwrap_or_else(PoisonError::into_inner);
+        let latest = listings.get(&client).cloned().flatten();
+        match latest {
+            Some(listing) if *listing == by_name => listing,
+            latest => {
+                if !same_listing(&latest, &started_with) {
+                    listings.insert(client, None);
+                    return Err(McpError::io("MCP tool inventory changed during discovery."));
+                }
+                let listing: Listing = Arc::new(by_name);
+                listings.insert(client, Some(listing.clone()));
+                listing
             }
-            let listing: Listing = Arc::new(by_name);
-            latest_listings().lock().unwrap_or_else(PoisonError::into_inner).insert(client, Some(listing.clone()));
-            listing
         }
     };
     let listing_for_guard = listing.clone();

@@ -10,23 +10,22 @@ pub struct GoalNotification {
     pub body: String,
 }
 
-pub fn goal_settle_notification(previous: Option<&GoalView>, next: Option<&GoalView>) -> Option<GoalNotification> {
-    let prev = previous?;
-    let next = next?;
-    if prev.id != next.id || prev.status != GoalStatus::Active || next.status == GoalStatus::Active {
+/// What to say for a goal that has just left active, or `None` for nothing (`#1080`).
+pub fn settled_goal_notification(goal: &GoalView) -> Option<GoalNotification> {
+    if goal.status == GoalStatus::Active {
         return None;
     }
-    if next.status == GoalStatus::Paused && next.cause == Some(GoalCause::Person) {
+    if goal.status == GoalStatus::Paused && goal.cause == Some(GoalCause::Person) {
         return None;
     }
-    let title = match next.status {
+    let title = match goal.status {
         GoalStatus::Done => "Goal done",
         GoalStatus::NeedsYou => "Goal needs you",
         GoalStatus::Paused | GoalStatus::Active => "Goal paused",
     };
-    let raw_detail = match next.reason.as_deref() {
+    let raw_detail = match goal.reason.as_deref() {
         Some(r) if !r.is_empty() && r != "Done" && r != "Needs you" => r,
-        _ => next.objective.as_str(),
+        _ => goal.objective.as_str(),
     };
     let detail = raw_detail.split_whitespace().collect::<Vec<_>>().join(" ");
     let chars: Vec<char> = detail.chars().collect();
@@ -38,6 +37,15 @@ pub fn goal_settle_notification(previous: Option<&GoalView>, next: Option<&GoalV
         detail
     };
     Some(GoalNotification { title: title.to_owned(), body })
+}
+
+pub fn goal_settle_notification(previous: Option<&GoalView>, next: Option<&GoalView>) -> Option<GoalNotification> {
+    let prev = previous?;
+    let next = next?;
+    if prev.id != next.id || prev.status != GoalStatus::Active || next.status == GoalStatus::Active {
+        return None;
+    }
+    settled_goal_notification(next)
 }
 
 pub fn window_shows_chat(focused: bool, pathname: &str, chat_id: &str) -> bool {

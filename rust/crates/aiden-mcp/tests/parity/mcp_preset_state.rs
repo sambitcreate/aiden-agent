@@ -4,6 +4,7 @@ use aiden_mcp::catalog::McpPresetAuth;
 use aiden_mcp::preset_state::{
     McpCardStatus, McpCardStatusColor, McpLiveStatusView, McpPresetStateView, mcp_connection_changed,
     mcp_preset_card_status, mcp_preset_credential_ready, mcp_server_draft_for_editor, mcp_server_editor_kind,
+    mcp_server_tile_status,
 };
 use aiden_mcp::server::{McpServer, McpTransport};
 
@@ -166,4 +167,55 @@ fn removed_presets_reopen_as_custom_drafts_so_save_is_not_origin_locked() {
         &server,
         &McpServer { url: Some("https://other.test/mcp".to_owned()), ..server.clone() }
     ));
+}
+
+/// rust-only
+#[test]
+fn tile_status_puts_launch_approval_first_and_follows_preset_or_live_status() {
+    let custom = McpServer {
+        id: "custom".to_owned(),
+        name: "Custom".to_owned(),
+        transport: McpTransport::Http,
+        url: Some("https://custom.test/mcp".to_owned()),
+        enabled: true,
+        ..McpServer::default()
+    };
+    let preset_server = McpServer {
+        id: "preset-notion".to_owned(),
+        name: "Notion".to_owned(),
+        transport: McpTransport::Http,
+        url: Some("https://mcp.notion.com/mcp".to_owned()),
+        oauth: true,
+        preset_id: Some("notion".to_owned()),
+        enabled: true,
+        ..McpServer::default()
+    };
+    let preset_ready = state(McpPresetAuth::OAuth, |s| {
+        s.configured = true;
+        s.ready = true;
+    });
+    assert_eq!(
+        mcp_server_tile_status(&custom, Some(&live("connected")), true, None, true),
+        badge("Needs approval", McpCardStatusColor::Warning)
+    );
+    assert_eq!(mcp_server_tile_status(&preset_server, Some(&live("connected")), true, None, false), None);
+    assert_eq!(
+        mcp_server_tile_status(&preset_server, Some(&live("connected")), true, Some(&preset_ready), false),
+        badge("Connected", McpCardStatusColor::Green)
+    );
+    assert_eq!(
+        mcp_server_tile_status(
+            &McpServer { enabled: false, ..custom.clone() },
+            Some(&live("connected")),
+            true,
+            None,
+            false
+        ),
+        badge("Off", McpCardStatusColor::Gray)
+    );
+    assert_eq!(mcp_server_tile_status(&custom, None, false, None, false), None);
+    assert_eq!(
+        mcp_server_tile_status(&custom, Some(&live("failed")), true, None, false),
+        badge("Couldn’t connect", McpCardStatusColor::Red)
+    );
 }

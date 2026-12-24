@@ -152,6 +152,7 @@ fn read_answer(
     if out.blocking_send(Ok(head)).is_err() {
         return;
     }
+    #[allow(clippy::disallowed_methods, reason = "streams a download to disk")]
     let mut reader = response.into_body().into_reader();
     let mut buffer = vec![0u8; DOWNLOAD_CHUNK_BYTES];
     loop {

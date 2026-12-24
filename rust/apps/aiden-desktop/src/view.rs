@@ -146,81 +146,7 @@ fn composer_dock(s: &App, cx: &Cx<App>) -> El {
     let qv_inset = quick_view_chat_inset(s, cx);
     // Tailwind's `sm:` is the viewport width.
     let bottom = if s.viewport().0 >= 640.0 { 20.0 } else { 16.0 };
-    let mut column = col().key("chat-footer-column").shrink().min_h(0.0).pt(12.0).pb(bottom);
-    if let Some(notice) = crate::workspace_folder::missing_folder_notice(s) {
-        column = column.child(notice);
-    }
-    // NOTE Gate-sub-f: chat-pane `chatSubagentEscalations` (helper questions above the box).
-    if let Some(cards) = crate::subagents_ui::main_chat_escalation_cards(s) {
-        column = column.child(cards);
-    }
-    if let Some(goal_footer) = crate::turns::goals::goal_footer_view(s) {
-        column = column.child(col().w_full().pb(8.0).child(goal_footer));
-    }
-    if let Some(chat_id) = s.open_chat_id()
-        && let Some(btw_view) = s.turns.btw.view_for(chat_id)
-    {
-        column = column.child(col().w_full().pb(8.0).child(aiden_feature_composer::btw_card::<App>(
-            btw_view,
-            s.turns.btw.draft_for(chat_id),
-            &p,
-            &t,
-        )));
-    }
-    if let Some(status) = crate::worktree_send::first_send_status(s) {
-        column = column.child(status);
-    }
-    if let Some(pill) = crate::subagents_ui::subagent_composer_pill_slot(s) {
-        column = column.child(col().w_full().pb(8.0).child(pill));
-    }
-    // Design Mode consent cards (`designCanvas:consent` and `designApp:consent`).
-    if let Some(chat_id) = s.open_chat_id() {
-        if let Some(req) = s.design_pane.mode_consent_store.waiting_for(Some(chat_id)) {
-            use aiden_feature_design_mode::app_chrome::mode_consent::{
-                DesignModeConsentChoice, design_mode_consent_card_view,
-            };
-            let answering = s.design_pane.mode_consent_store.answering(&req.request_id);
-            let on_answer: aiden_feature_design_mode::app_chrome::mode_consent::ModeConsentAnswerHandler<App> =
-                std::rc::Rc::new(|app: &mut App, req_id: &str, choice: DesignModeConsentChoice, _tx: &mut Tx| {
-                    if !app.design_pane.mode_consent_store.begin_answer(req_id, choice, &mut app.design_pane.mode_store)
-                    {
-                        return;
-                    }
-                    let enter = choice == DesignModeConsentChoice::Enter;
-                    if enter && let Some(chat_id) = app.open_chat_id().map(str::to_owned) {
-                        app.design_layout.note_entry(
-                            &chat_id,
-                            aiden_feature_design_mode::app_chrome::design_mode::DesignModeSource::Card,
-                        );
-                    }
-                    let on_enter = app.make_design_mode_consent_enter_fn();
-                    app.design_pane.ipc().borrow().answer_mode_consent_async(req_id, enter, move |cid| on_enter(&cid));
-                });
-            column = column.child(
-                col().w_full().pb(8.0).child(design_mode_consent_card_view::<App>(req, answering, on_answer, &p, &t)),
-            );
-        }
-        if !s.design_pane.app_consent_store.waiting_for(Some(chat_id)).is_empty() {
-            use aiden_feature_design_mode::app_chrome::app_consent::design_app_consent_cards_view;
-            use aiden_feature_design_mode::app_chrome::types::DesignAppConsentAnswer;
-            let on_answer: aiden_feature_design_mode::app_chrome::app_consent::AppConsentAnswerHandler<App> =
-                std::rc::Rc::new(|app: &mut App, req_id: &str, choice: DesignAppConsentAnswer, _tx: &mut Tx| {
-                    if !app.design_pane.app_consent_store.begin_answer(req_id, choice) {
-                        return;
-                    }
-                    let allow = choice == DesignAppConsentAnswer::Allow;
-                    let accepted = app.design_pane.ipc().borrow().answer_app_consent(req_id, allow);
-                    app.design_pane.app_consent_store.finish_answer(req_id, Ok(accepted));
-                });
-            column = column.child(design_app_consent_cards_view::<App>(
-                &s.design_pane.app_consent_store,
-                chat_id,
-                on_answer,
-                &p,
-                &t,
-            ));
-        }
-    }
+    let mut column = col().key("chat-footer-column").shrink().min_h(0.0).justify_end().pt(12.0).pb(bottom);
     if s.is_open_chat_design_mode_on()
         && s.open_chat_id().is_some_and(|cid| !s.design_pane.composer_chips(cid).chips.is_empty())
     {
@@ -237,6 +163,18 @@ fn composer_dock(s: &App, cx: &Cx<App>) -> El {
             &t,
         ));
     }
+    // Post-onboarding `Get started` strip (`OnboardingGetStartedStrip`, `#1047`): shown above the
+    // composer on empty new chats once onboarding is closed and until dismissed.
+    let show_get_started = matches!(s.route(), Route::Home)
+        && chat_is_empty(s)
+        && s.composer_snap.question.is_none()
+        && crate::worktree_send::first_send_status(s).is_none();
+    if show_get_started {
+        let onboarding_look = aiden_feature_onboarding::Look { p, t, m };
+        if let Some(strip) = aiden_feature_onboarding::get_started::get_started_strip(s, &onboarding_look) {
+            column = column.child(col().w_full().pb(8.0).child(strip));
+        }
+    }
     // `useApprovalShortcuts`: ⌘↩ allows the waiting approval once and ⌘⌫ denies it while the
     // message box is empty (the card and the message box share this footer).
     column = column.child(aiden_feature_approvals::approval_keys::<crate::app::App>(
@@ -244,8 +182,14 @@ fn composer_dock(s: &App, cx: &Cx<App>) -> El {
         crate::live::composer_with_primary(s, aiden_feature_composer::composer(s, &m, &p, &t), &p, &t),
     ));
     let avail_w = (pane_width - qv_inset).max(0.0);
-    let mut main =
-        col().key("chat-footer-main").min_w(0.0).min_h(0.0).items_center().child(chat_column(s, column, avail_w));
+    let mut main = col()
+        .key("chat-footer-main")
+        .shrink()
+        .min_w(0.0)
+        .min_h(0.0)
+        .justify_end()
+        .items_center()
+        .child(chat_column(s, column, avail_w));
     if qv_inset > 0.0 {
         main = main.w(avail_w).max_w(avail_w);
     } else {
@@ -279,6 +223,7 @@ fn draft_page(s: &App, cx: &Cx<App>) -> El {
         .tab_index(-1)
         .w_full()
         .grow(1.0)
+        .shrink()
         .min_h(0.0)
         .items_center()
         .justify_center()
@@ -288,6 +233,7 @@ fn draft_page(s: &App, cx: &Cx<App>) -> El {
             .key("conversation-qv-row")
             .w_full()
             .grow(1.0)
+            .shrink()
             .min_h(0.0)
             .child(conv.min_w(0.0))
             .child(el().key("qv-conv-spacer").w(qv_inset).min_w(qv_inset).max_w(qv_inset))
@@ -345,6 +291,12 @@ pub(crate) fn conversation_region() -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
+        .on_key(|app: &mut App, ev, tx| {
+            if app.composer.focused || app.transcript_ui.find.open {
+                return false;
+            }
+            aiden_feature_transcript::list::handle_edge_key(app, ev, tx)
+        })
 }
 
 /// Cheap O(1) fingerprint of [`chat_empty_state`] without constructing a Rune `El`.
@@ -1255,6 +1207,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             s.design_pane.set_window_focused(focused);
             s.services.subagents.notifications.set_window_focused(focused);
             s.services.bots.runtime.services.set_window_focused(focused);
+            s.goals.engine.report_view(s.route(), focused);
             crate::bots::chat_sync::window_focus(s, focused);
             // `InboxView` `blur`/`focus`: an inactive window never holds the Inbox in place.
             s.shell.inbox_state.window_active = focused;
@@ -1434,6 +1387,13 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .flatten();
     for overlay in crate::live::overlays(s, composer, &p, &t) {
         root = root.child(layer(overlay));
+    }
+    // Post-onboarding `CapabilityStudioDialog` opened from the `Get started` strip (`#1047`).
+    {
+        let onboarding_look = aiden_feature_onboarding::Look { p, t, m };
+        if let Some(d) = aiden_feature_onboarding::get_started::capabilities_dialog(s, &onboarding_look) {
+            root = root.child(layer(d));
+        }
     }
     if let Some(d) = crate::updates_ui::whats_new_overlay(s, cx) {
         root = root.child(layer(d));

@@ -14,7 +14,7 @@ use rune::{Cx, El, Key, KeyEvent, Tx, col, row};
 use crate::dialogs::shell_dialog;
 use crate::focus_regions::{AreaGuards, RegionSpec, area_focus_key};
 use crate::host::ShellHost;
-use crate::look::{HEADER_BAND, Look, collapsed_header_inset_for, leading_cluster_offset_for};
+use crate::look::{HEADER_BAND, Look, collapsed_header_inset_with_menu, leading_cluster_offset_for};
 use crate::sidebar::{SEARCH_KEY, SIDEBAR_KEY, SidebarModel, chat_key, sidebar, sidebar_menu, sidebar_submenu};
 use crate::top_bar::{chat_top_bar, title_menu, workspace_chip_menu, workspace_tools_menu};
 
@@ -103,7 +103,7 @@ fn leading_cluster<H: ShellHost>(h: &H, look: &Look) -> El {
         .items_center()
         .gap(2.0)
         .paint_order(40);
-    if chrome == aiden_shared::window_chrome::WindowChrome::Aiden {
+    if h.ui().has_window_menu_button() {
         let main_menu = Button::<H>::new(MAIN_MENU_KEY, "Main menu")
             .variant(Variant::Bar)
             .size(Size::Small)
@@ -132,7 +132,8 @@ pub fn chat_shell<H: ShellHost>(h: &H, cx: &Cx<H>, page: El) -> El {
     let state = ui.split.state();
     // `useSplitViewCollapsedHeaderInset`: only a collapsed sidebar insets the header. An open
     // compact sheet is not collapsed, so the header keeps its own padding under the sheet.
-    let inset = state.collapsed.then(|| collapsed_header_inset_for(ui.window_chrome));
+    let inset =
+        state.collapsed.then(|| collapsed_header_inset_with_menu(ui.window_chrome, ui.has_window_menu_button()));
     let main = col()
         .key("chat-page")
         .w_full()
@@ -151,7 +152,8 @@ pub fn chat_shell_with_sidebar<H: ShellHost>(h: &H, cx: &Cx<H>, custom_sidebar: 
     let look = Look::of(ui.appearance.as_ref(), ui.dark, ui.host, ui.translucent_sidebar, cx.is_reduced_motion())
         .with_system_and_tier(cx.system_contrast(), cx.render_tier());
     let state = ui.split.state();
-    let inset = state.collapsed.then(|| collapsed_header_inset_for(ui.window_chrome));
+    let inset =
+        state.collapsed.then(|| collapsed_header_inset_with_menu(ui.window_chrome, ui.has_window_menu_button()));
     let main = col()
         .key("chat-page")
         .w_full()
@@ -179,7 +181,8 @@ pub fn chat_shell_with_sidebar_and_top_bar<H: ShellHost>(
     let look = Look::of(ui.appearance.as_ref(), ui.dark, ui.host, ui.translucent_sidebar, cx.is_reduced_motion())
         .with_system_and_tier(cx.system_contrast(), cx.render_tier());
     let state = ui.split.state();
-    let inset = state.collapsed.then(|| collapsed_header_inset_for(ui.window_chrome));
+    let inset =
+        state.collapsed.then(|| collapsed_header_inset_with_menu(ui.window_chrome, ui.has_window_menu_button()));
     let top_bar = chat_top_bar(h, inset, &look);
     let main = build_page(top_bar).key("chat-page").w_full().h_full().min_h(0.0);
     let wrapped_sidebar =
@@ -202,7 +205,8 @@ pub fn chat_shell_with_custom_sidebar<H: ShellHost>(
     let look = Look::of(ui.appearance.as_ref(), ui.dark, ui.host, ui.translucent_sidebar, cx.is_reduced_motion())
         .with_system_and_tier(cx.system_contrast(), cx.render_tier());
     let state = ui.split.state();
-    let inset = state.collapsed.then(|| collapsed_header_inset_for(ui.window_chrome));
+    let inset =
+        state.collapsed.then(|| collapsed_header_inset_with_menu(ui.window_chrome, ui.has_window_menu_button()));
     let main = build_page(inset).key("chat-page").w_full().h_full().min_h(0.0);
     let wrapped_sidebar =
         crate::look::sidebar_surface(col().key(SIDEBAR_KEY).w_full().h_full().min_h(0.0).clip_rounded(0.0), &look)
@@ -302,7 +306,8 @@ pub fn chat_shell_with_top_bar<H: ShellHost>(h: &H, cx: &Cx<H>, build_page: impl
     let state = ui.split.state();
     // `useSplitViewCollapsedHeaderInset`: only a collapsed sidebar insets the header. An open
     // compact sheet is not collapsed, so the header keeps its own padding under the sheet.
-    let inset = state.collapsed.then(|| collapsed_header_inset_for(ui.window_chrome));
+    let inset =
+        state.collapsed.then(|| collapsed_header_inset_with_menu(ui.window_chrome, ui.has_window_menu_button()));
     let top_bar = chat_top_bar(h, inset, &look);
     let page = build_page(top_bar).key("chat-page").w_full().h_full().min_h(0.0);
     shell_root(h, cx, &look, page)

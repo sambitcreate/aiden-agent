@@ -98,8 +98,6 @@ pub struct DesignTurnContext {
     pub bot_id: Option<String>,
     /// Assistant turn flag.
     pub assistant: bool,
-    /// Telegram bridge turn flag.
-    pub telegram: bool,
     /// Workspace has a folder on disk.
     pub has_workspace_folder: bool,
 }
@@ -109,7 +107,6 @@ fn design_turn_eligible(turn: &DesignTurnContext) -> bool {
         && turn.local_renderer
         && turn.bot_id.as_deref().is_none_or(str::is_empty)
         && !turn.assistant
-        && !turn.telegram
         && turn.has_workspace_folder
 }
 

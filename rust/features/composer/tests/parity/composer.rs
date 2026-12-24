@@ -620,6 +620,7 @@ fn arrow_keys_move_between_approval_choices_without_changing_them_enter_chooses(
 }
 
 /// ts: approvals menu ignores stationary post-mount pointer events and opens only on real hover movement
+/// (updated for origin/main #1128: approvals menu opens only on explicit click or key press, never on pointer hover)
 #[test]
 fn approvals_menu_ignores_stationary_post_mount_pointer_events_and_opens_only_on_real_hover_movement() {
     let mut h = mount_approvals(
@@ -634,39 +635,38 @@ fn approvals_menu_ignores_stationary_post_mount_pointer_events_and_opens_only_on
     };
     assert!(!expanded(&h));
 
-    // Stationary synthetic pointer events at one coordinate must not open the menu.
+    // Hovering or moving the pointer across the approvals control must never pop open the menu.
     let (x, y) = h.rt.find(APPROVALS_TRIGGER_KEY).expect("trigger coords");
     h.rt.pointer_move(x, y);
     h.rt.frame(0.0);
-    h.rt.pointer_move(x, y);
-    h.rt.frame(0.0);
-    assert!(!expanded(&h));
-
-    // Moving the pointer to a new coordinate opens the menu, and leaving closes it.
     h.rt.pointer_move(x + 4.0, y);
     h.settle();
-    assert!(expanded(&h));
+    assert!(!expanded(&h), "pointer hover must not open approvals menu");
 
-    h.rt.pointer_move(10.0, 10.0);
+    // Plain keyboard focus without activating must not auto-open the menu.
+    h.focus(APPROVALS_TRIGGER_KEY);
+    h.settle();
+    assert!(!expanded(&h), "focus alone must not open approvals menu");
+
+    // Clicking toggles the menu open and closed cleanly.
+    assert!(h.click(APPROVALS_TRIGGER_KEY));
+    h.settle();
+    assert!(expanded(&h));
+    assert!(h.click(APPROVALS_TRIGGER_KEY));
     h.settle();
     assert!(!expanded(&h));
 
-    // Keyboard focus -> Escape while the pointer is outside must not block a subsequent hover.
-    h.focus(APPROVALS_TRIGGER_KEY);
+    // Re-opening and pressing Escape closes the menu and returns focus to the composer input.
+    assert!(h.click(APPROVALS_TRIGGER_KEY));
     h.settle();
     assert!(expanded(&h));
     h.press("Escape");
     h.settle();
     assert!(!expanded(&h));
-
-    h.rt.pointer_move(x + 6.0, y);
-    h.settle();
-    assert!(expanded(&h));
 }
 
-/// rust-only (the React menu is a child of `.composer-permission-control`, so moving from the chip
-/// into the menu never leaves the control): a hover-opened approvals menu stays open while the
-/// pointer travels from the chip into it, and a pointer pick there works.
+/// rust-only: a click-opened approvals menu stays open while the pointer travels from the chip
+/// into it, and a pointer pick there works.
 #[test]
 fn a_hover_opened_approvals_menu_stays_open_while_the_pointer_moves_into_it() {
     let mut h = mount_approvals(
@@ -676,11 +676,9 @@ fn a_hover_opened_approvals_menu_stays_open_while_the_pointer_moves_into_it() {
         true,
     );
     let (x, y) = h.rt.find(APPROVALS_TRIGGER_KEY).expect("trigger");
-    h.rt.pointer_move(x, y);
-    h.rt.frame(0.0);
-    h.rt.pointer_move(x + 4.0, y);
+    assert!(h.click(APPROVALS_TRIGGER_KEY));
     h.settle();
-    assert!(h.by_key(APPROVALS_OPTIONS_KEY).is_some(), "real movement opens the menu");
+    assert!(h.by_key(APPROVALS_OPTIONS_KEY).is_some(), "click opens the menu");
 
     // Walk up from the chip to the Never ask row in small steps, as a hand does.
     let (tx, ty) = h.by_key(&approval_choice_key(Some(ApprovalMode::Never), false)).expect("Never ask row").center();

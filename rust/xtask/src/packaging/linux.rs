@@ -114,7 +114,7 @@ pub struct LinuxPackageOutputs {
 /// Render the `.desktop` entry (`com.sambitcreate.aiden-agent.desktop`).
 pub fn render_linux_desktop_entry(exec_line: &str) -> String {
     format!(
-        "[Desktop Entry]\nType=Application\nName={AIDEN_APP_NAME}\nComment=A desktop AI workspace agent for local and hosted models\nExec={exec_line}\nIcon={AIDEN_PACKAGE_NAME}\nTerminal=false\nCategories=Development;\nStartupWMClass={AIDEN_PACKAGE_NAME}\n"
+        "[Desktop Entry]\nType=Application\nName={AIDEN_APP_NAME}\nComment=A desktop AI workspace agent for local and hosted models\nExec={exec_line}\nIcon={AIDEN_PACKAGE_NAME}\nTerminal=false\nCategories=Development;\nStartupWMClass={AIDEN_PACKAGE_NAME}\nMimeType=x-scheme-handler/aiden;\n"
     )
 }
 
@@ -352,7 +352,7 @@ pub fn package_linux_release(
                 }
                 populate_install_tree(config, format, &appdir)?;
                 let desktop = appdir.join(format!("{AIDEN_BUNDLE_ID}.desktop"));
-                std::fs::write(&desktop, render_linux_desktop_entry(AIDEN_PACKAGE_NAME))
+                std::fs::write(&desktop, render_linux_desktop_entry(&format!("{AIDEN_PACKAGE_NAME} %U")))
                     .map_err(|e| format!("write {}: {e}", desktop.display()))?;
                 set_unix_mode(&desktop, 0o644)?;
                 copy_regular_file(

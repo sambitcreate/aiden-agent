@@ -7,8 +7,13 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use aiden_bots::issues::service::{BotIssueRaise, BotIssueService};
-use aiden_bots::issues::{BotIssueAction, BotIssueKind, BotIssueResolution};
+use aiden_bots::issues::{BOT_ISSUE_LIMIT_BODY_CHARS, BotIssueAction, BotIssueKind, BotIssueResolution};
 use aiden_bots::routine_models::{BotExecutionClaim, SpendingDispatchOwner, bot_execution_budget_owner};
+use aiden_pi_ai::types::AssistantMessage;
+
+use crate::bot_execution::error_summary::{
+    BotProviderErrorSettingsSection, classify_bot_provider_error, format_bot_provider_error,
+};
 
 /// Quiet tries before a blocked run asks the person: 20s, 40s, 60s.
 pub const BOT_EXECUTION_RETRY_DELAYS_MS: [u64; 3] = [20_000, 40_000, 60_000];
@@ -87,12 +92,37 @@ pub type BotExecutionRetryFn = Arc<
         + Sync,
 >;
 
+/// A failed chat turn to tell the person about, when no setting would fix it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BotProviderErrorNotice {
+    pub bot_id: String,
+    pub dedupe_key: String,
+    pub title: String,
+    pub body: String,
+}
+
+/// Delivers a [`BotProviderErrorNotice`] without blocking the Bot.
+pub type BotDeliverErrorFn =
+    Arc<dyn Fn(BotProviderErrorNotice) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> + Send + Sync>;
+
 /// Options for [`BotExecutionIssues`].
 #[derive(Default)]
 pub struct BotExecutionIssueOptions {
     pub retry: Option<BotExecutionRetryFn>,
     pub set_timer: Option<ExecutionIssueTimerFactory>,
+    /// Tells the person that a chat turn failed with a provider error.
+    pub deliver_error: Option<BotDeliverErrorFn>,
+    /// The Bot's display name, for failure notices.
+    pub bot_name: Option<Arc<dyn Fn(&str) -> Option<String> + Send + Sync>>,
     pub on_error: Option<Arc<dyn Fn(&str, &str) + Send + Sync>>,
+}
+
+fn open_settings(section: BotProviderErrorSettingsSection) -> BotIssueAction {
+    BotIssueAction::OpenSettings { section: section.as_str().to_owned() }
+}
+
+fn provider_error_key(section: BotProviderErrorSettingsSection) -> String {
+    format!("execution-error:{}", section.as_str())
 }
 
 struct RetryEntry {
@@ -147,12 +177,19 @@ impl BotExecutionIssues {
         claim: &BotExecutionClaim,
         message: &str,
         dispatch_id: Option<&str>,
+        settings_section: Option<BotProviderErrorSettingsSection>,
     ) -> Result<(), String> {
         let quiet = dispatch_id.is_none() && claim.routine_id.is_none();
         let dedupe_key = match dispatch_id {
             Some(id) => format!("execution-cost:{id}"),
             None => format!("execution:{}", claim.id),
         };
+        let mut actions = Vec::new();
+        // The cost decision is made in the chat, so its button stays next to the settings one.
+        if settings_section.is_none() || dispatch_id.is_some() {
+            actions.push(BotIssueAction::OpenChat);
+        }
+        actions.extend(settings_section.map(open_settings));
         let input = BotIssueRaise {
             bot_id: bot_id.to_owned(),
             kind: BotIssueKind::PreflightFailed,
@@ -160,7 +197,7 @@ impl BotExecutionIssues {
             title: "Review this run before resuming".to_owned(),
             body: message.to_owned(),
             routine_id: claim.routine_id.clone(),
-            actions: vec![BotIssueAction::OpenChat],
+            actions,
             access: None,
             quiet,
         };
@@ -174,6 +211,7 @@ impl BotExecutionIssues {
         claim: &'a BotExecutionClaim,
         message: &'a str,
         kind: BotExecutionBlockKind,
+        settings_section: Option<BotProviderErrorSettingsSection>,
     ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {
         Box::pin(async move {
             let pending = if kind == BotExecutionBlockKind::SpendingUnknown {
@@ -183,7 +221,7 @@ impl BotExecutionIssues {
             };
             if pending.is_some() || self.inner.options.retry.is_none() || self.inner.options.set_timer.is_none() {
                 self.forget(&claim.id);
-                self.raise(bot_id, claim, message, pending.as_deref()).await?;
+                self.raise(bot_id, claim, message, pending.as_deref(), settings_section).await?;
                 return Ok(());
             }
 
@@ -208,7 +246,7 @@ impl BotExecutionIssues {
                 }
             };
             let Some((token, attempt, delay)) = next_try else {
-                self.raise(bot_id, claim, message, None).await?;
+                self.raise(bot_id, claim, message, None, settings_section).await?;
                 return Ok(());
             };
 
@@ -259,8 +297,9 @@ impl BotExecutionIssues {
                                 }
                                 Ok(BotExecutionRetryResult::Failed) => {
                                     if same_entry && untouched() {
-                                        if let Err(err) =
-                                            this_task.blocked(&bot_id_task, &claim_task, &message_task, kind).await
+                                        if let Err(err) = this_task
+                                            .blocked(&bot_id_task, &claim_task, &message_task, kind, settings_section)
+                                            .await
                                             && let Some(on_err) = this_task.inner.options.on_error.as_ref()
                                         {
                                             on_err(&bot_id_task, &err);
@@ -273,8 +312,9 @@ impl BotExecutionIssues {
                                         on_err(&bot_id_task, &err);
                                     }
                                     if untouched()
-                                        && let Err(e2) =
-                                            this_task.blocked(&bot_id_task, &claim_task, &message_task, kind).await
+                                        && let Err(e2) = this_task
+                                            .blocked(&bot_id_task, &claim_task, &message_task, kind, settings_section)
+                                            .await
                                         && let Some(on_err) = this_task.inner.options.on_error.as_ref()
                                     {
                                         on_err(&bot_id_task, &e2);
@@ -298,11 +338,63 @@ impl BotExecutionIssues {
         })
     }
 
-    /// The execution settled: cancel any pending retry and mark the issue fixed.
+    /// Surface a settled provider error. A failure a setting can fix becomes a Needs-you card that
+    /// opens that setting; any other failed chat turn is a notice with the provider's own reason.
+    pub async fn provider_error(
+        &self,
+        bot_id: &str,
+        claim: &BotExecutionClaim,
+        message: &AssistantMessage,
+    ) -> Result<(), String> {
+        // Routines already raise and deliver their own recovery issues.
+        if claim.routine_id.is_some() {
+            return Ok(());
+        }
+        let raw = message.error_message.as_deref().unwrap_or_default();
+        let body = format_bot_provider_error(raw, Some(BOT_ISSUE_LIMIT_BODY_CHARS));
+        if body.is_empty() {
+            return Ok(());
+        }
+        let category = classify_bot_provider_error(message).category;
+        if let Some(section) = category.settings_section() {
+            let input = BotIssueRaise {
+                bot_id: bot_id.to_owned(),
+                kind: BotIssueKind::PreflightFailed,
+                dedupe_key: provider_error_key(section),
+                title: category.issue_title().to_owned(),
+                body,
+                routine_id: None,
+                actions: vec![open_settings(section)],
+                access: None,
+                quiet: false,
+            };
+            return self.inner.issues.raise(&input).await;
+        }
+        let Some(deliver) = &self.inner.options.deliver_error else {
+            return Ok(());
+        };
+        let name = self.inner.options.bot_name.as_ref().and_then(|bot_name| bot_name(bot_id));
+        let title = match name.as_deref().map(str::trim).filter(|name| !name.is_empty()) {
+            Some(name) => format!("{name}: {}", category.issue_title()),
+            None => category.issue_title().to_owned(),
+        };
+        deliver(BotProviderErrorNotice {
+            bot_id: bot_id.to_owned(),
+            dedupe_key: format!("provider-error:{}", claim.request_id),
+            title,
+            body,
+        })
+        .await
+    }
+
+    /// The execution settled: cancel any pending retry and mark its issues fixed.
     pub async fn settled(&self, bot_id: &str, claim: &BotExecutionClaim) -> Result<(), String> {
         self.forget(&claim.id);
         let _ =
             self.inner.issues.resolve(bot_id, &format!("execution:{}", claim.id), BotIssueResolution::Fixed).await?;
+        for section in BotProviderErrorSettingsSection::ALL {
+            let _ = self.inner.issues.resolve(bot_id, &provider_error_key(section), BotIssueResolution::Fixed).await?;
+        }
         Ok(())
     }
 

@@ -227,3 +227,71 @@ fn a_concurrent_private_store_read_accepts_only_its_own_active_publication_link(
     assert_eq!(fs::metadata(&file).unwrap().nlink(), 1);
     assert_eq!(store.load().unwrap().get("value"), Some(&json!(2)));
 }
+
+/// Rust-only: `load_shared` answers what `load` does through every kind of change.
+#[test]
+fn a_shared_load_follows_saves_reloads_and_replaced_files_exactly_as_load_does() {
+    let dir = Scratch::new("aiden-data-store-shared-");
+    let store = DataStore::at("config.json", json!({ "n": 0 }), dir.path(), DataStoreOptions::default());
+    let both = |n: i64| {
+        let shared = store.load_shared().unwrap();
+        assert_eq!(*shared, json!({ "n": n }));
+        assert_eq!(*shared, store.load().unwrap());
+        shared
+    };
+
+    let first = both(0);
+    assert!(Arc::ptr_eq(&first, &both(0)), "an unchanged document is not copied");
+
+    store.save(json!({ "n": 1 }), &|| true).unwrap();
+    let saved = both(1);
+    assert_eq!(*first, json!({ "n": 0 }), "a held document never changes under its reader");
+
+    store
+        .mutate(|draft| {
+            draft.as_object_mut().unwrap().insert("n", 2.into());
+            Ok(())
+        })
+        .unwrap();
+    both(2);
+    assert_eq!(*saved, json!({ "n": 1 }));
+    assert!(store.mutate(|_| -> Result<(), _> { Err(StoreError::other("refused")) }).is_err());
+    both(2);
+
+    // An outside edit, in place and by rename: both reads keep the cache until a reload.
+    fs::write(dir.join("config.json"), "{\"n\":3}").unwrap();
+    both(2);
+    assert!(store.reload().unwrap());
+    both(3);
+    fs::write(dir.join("next.json"), "{\"n\":4}").unwrap();
+    fs::rename(dir.join("next.json"), dir.join("config.json")).unwrap();
+    assert!(store.reload().unwrap());
+    both(4);
+    fs::remove_file(dir.join("config.json")).unwrap();
+    assert!(store.reload().unwrap());
+    both(0);
+}
+
+/// Rust-only: readers racing a writer see whole documents, in order.
+#[test]
+fn shared_loads_racing_a_writer_only_move_forward() {
+    let dir = Scratch::new("aiden-data-store-shared-race-");
+    let store = DataStore::at("config.json", json!({ "a": 0, "b": 0 }), dir.path(), DataStoreOptions::default());
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                let mut last = 0;
+                while last < 20 {
+                    let doc = store.load_shared().unwrap();
+                    let read = |key| doc.get(key).and_then(Value::as_i64).unwrap();
+                    assert_eq!(read("a"), read("b"));
+                    assert!(read("a") >= last);
+                    last = read("a");
+                }
+            });
+        }
+        for n in 1..=20 {
+            store.save(json!({ "a": n, "b": n }), &|| true).unwrap();
+        }
+    });
+}

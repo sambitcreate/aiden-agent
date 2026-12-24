@@ -16,6 +16,7 @@ use tokio::sync::Notify;
 
 const RECEIPTS: &str = "pi-verification-receipts.json";
 const EVIDENCE: &str = "pi-verification-evidence.json";
+const EVIDENCE_INDEX: &str = "pi-verification-evidence-v2.json";
 
 fn scope() -> String {
     tool_output_scope_str("authority")
@@ -201,11 +202,14 @@ async fn raw_evidence_is_removed_even_when_the_receipt_index_is_unreadable() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let secret = observes(saw(VerificationResult::Passed, Some("SECRET raw command output")));
-        store(root).check("chat", &scope(), check("check-1", secret), None).await.unwrap();
-        assert!(read(root, EVIDENCE).contains("SECRET"));
+        let receipt = store(root).check("chat", &scope(), check("check-1", secret), None).await.unwrap();
+        let text = format!("pi-verification-evidence-blobs/{}.txt", receipt.evidence_handle.unwrap());
+        assert!(read(root, &text).contains("SECRET"));
+        assert!(!read(root, EVIDENCE_INDEX).contains("SECRET"));
         std::fs::write(root.join(RECEIPTS), "{not json").unwrap();
         assert!(remove(&store(root)).unwrap_err().contains("unreadable"));
-        assert!(!read(root, EVIDENCE).contains("SECRET"));
+        assert!(!root.join(text).exists());
+        assert_eq!(aiden_json::parse(&read(root, EVIDENCE_INDEX)).unwrap(), aiden_json::json!([]));
         assert_eq!(read(root, RECEIPTS), "{not json");
     }
 }
@@ -231,7 +235,9 @@ async fn deletion_and_reconciliation_revoke_an_in_flight_publication() {
         release.notify_one();
         assert!(running.await.unwrap().unwrap_err().contains("deleted"));
         assert_eq!(store(dir.path()).list("chat", &scope()).unwrap(), []);
-        assert_eq!(aiden_json::parse(&read(dir.path(), EVIDENCE)).unwrap(), aiden_json::json!([]));
+        // The refused text was neither listed nor written.
+        assert!(!dir.path().join(EVIDENCE_INDEX).exists());
+        assert!(!dir.path().join("pi-verification-evidence-blobs").exists());
     }
 }
 

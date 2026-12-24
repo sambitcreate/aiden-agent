@@ -142,6 +142,11 @@ pub struct LimitsUi {
     pub hour_optimistic: Option<bool>,
     /// Failure message for an in-flight `CacheHour` save.
     pub hour_failure: Option<String>,
+    /// Last patch sent on each lane so `finish_save` can retain/retry failures in the shared banner.
+    pub limits_patch: Option<Value>,
+    pub engine_patch: Option<Value>,
+    pub warming_patch: Option<Value>,
+    pub hour_patch: Option<Value>,
 }
 
 /// The stored settings object, overlaid with any in-flight optimistic values.
@@ -279,6 +284,7 @@ fn start_save(host: &mut dyn SettingsHost, lane: LimitsSaveLane, patch: Value, f
                     return;
                 }
                 ui.limits_in_flight = Some(failure.to_owned());
+                ui.limits_patch = Some(patch.clone());
             }
             if let Some(result) = host.start_limits_save(&patch, lane) {
                 finish_save(host, lane, result);
@@ -289,6 +295,7 @@ fn start_save(host: &mut dyn SettingsHost, lane: LimitsSaveLane, patch: Value, f
                 let ui = &mut host.settings_ui_mut().limits;
                 ui.engine_optimistic = Some(v.to_owned());
                 ui.engine_failure = Some(failure.to_owned());
+                ui.engine_patch = Some(patch.clone());
             }
             if let Some(result) = host.start_limits_save(&patch, lane) {
                 finish_save(host, lane, result);
@@ -299,6 +306,7 @@ fn start_save(host: &mut dyn SettingsHost, lane: LimitsSaveLane, patch: Value, f
                 let ui = &mut host.settings_ui_mut().limits;
                 ui.warming_optimistic = Some(v);
                 ui.warming_failure = Some(failure.to_owned());
+                ui.warming_patch = Some(patch.clone());
             }
             if let Some(result) = host.start_limits_save(&patch, lane) {
                 finish_save(host, lane, result);
@@ -309,6 +317,7 @@ fn start_save(host: &mut dyn SettingsHost, lane: LimitsSaveLane, patch: Value, f
                 let ui = &mut host.settings_ui_mut().limits;
                 ui.hour_optimistic = Some(v);
                 ui.hour_failure = Some(failure.to_owned());
+                ui.hour_patch = Some(patch.clone());
             }
             if let Some(result) = host.start_limits_save(&patch, lane) {
                 finish_save(host, lane, result);
@@ -317,17 +326,32 @@ fn start_save(host: &mut dyn SettingsHost, lane: LimitsSaveLane, patch: Value, f
     }
 }
 
+fn record_lane_outcome(
+    host: &mut dyn SettingsHost,
+    patch: Option<Value>,
+    failure: Option<String>,
+    result: Result<(), String>,
+) {
+    let Some(patch) = patch else { return };
+    let msg = failure.unwrap_or_else(|| "Changes could not be saved.".to_owned());
+    let _ = host.settings_ui_mut().save_state_mut("limits").save_with(
+        patch,
+        msg,
+        crate::save_banner::SaveOptions::default(),
+        |_| result.clone(),
+    );
+}
+
 /// Settles an in-flight save on `lane` (called synchronously by [`start_save`] when the host
 /// answers immediately, or by a test / async host when a held save completes).
 pub fn finish_save(host: &mut dyn SettingsHost, lane: LimitsSaveLane, result: Result<(), String>) {
     match lane {
         LimitsSaveLane::Limits => {
-            let failure = host.settings_ui_mut().limits.limits_in_flight.take();
-            if result.is_err()
-                && let Some(msg) = failure
-            {
-                host.toast_error(&msg, None);
-            }
+            let (failure, patch) = {
+                let ui = &mut host.settings_ui_mut().limits;
+                (ui.limits_in_flight.take(), ui.limits_patch.take())
+            };
+            record_lane_outcome(host, patch, failure, result);
             let next = {
                 let ui = &mut host.settings_ui_mut().limits;
                 if ui.limits_queue.is_empty() {
@@ -336,6 +360,7 @@ pub fn finish_save(host: &mut dyn SettingsHost, lane: LimitsSaveLane, result: Re
                 } else {
                     let (patch, msg) = ui.limits_queue.remove(0);
                     ui.limits_in_flight = Some(msg);
+                    ui.limits_patch = Some(patch.clone());
                     Some(patch)
                 }
             };
@@ -346,34 +371,28 @@ pub fn finish_save(host: &mut dyn SettingsHost, lane: LimitsSaveLane, result: Re
             }
         }
         LimitsSaveLane::CompactionEngine => {
-            let ui = &mut host.settings_ui_mut().limits;
-            ui.engine_optimistic = None;
-            let failure = ui.engine_failure.take();
-            if result.is_err()
-                && let Some(msg) = failure
-            {
-                host.toast_error(&msg, None);
-            }
+            let (failure, patch) = {
+                let ui = &mut host.settings_ui_mut().limits;
+                ui.engine_optimistic = None;
+                (ui.engine_failure.take(), ui.engine_patch.take())
+            };
+            record_lane_outcome(host, patch, failure, result);
         }
         LimitsSaveLane::CacheWarming => {
-            let ui = &mut host.settings_ui_mut().limits;
-            ui.warming_optimistic = None;
-            let failure = ui.warming_failure.take();
-            if result.is_err()
-                && let Some(msg) = failure
-            {
-                host.toast_error(&msg, None);
-            }
+            let (failure, patch) = {
+                let ui = &mut host.settings_ui_mut().limits;
+                ui.warming_optimistic = None;
+                (ui.warming_failure.take(), ui.warming_patch.take())
+            };
+            record_lane_outcome(host, patch, failure, result);
         }
         LimitsSaveLane::CacheHour => {
-            let ui = &mut host.settings_ui_mut().limits;
-            ui.hour_optimistic = None;
-            let failure = ui.hour_failure.take();
-            if result.is_err()
-                && let Some(msg) = failure
-            {
-                host.toast_error(&msg, None);
-            }
+            let (failure, patch) = {
+                let ui = &mut host.settings_ui_mut().limits;
+                ui.hour_optimistic = None;
+                (ui.hour_failure.take(), ui.hour_patch.take())
+            };
+            record_lane_outcome(host, patch, failure, result);
         }
     }
 }
@@ -1186,6 +1205,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let mut root = col()
         .key(PAGE_KEY)
         .w_full()
+        .children(crate::save_banner::save_banner::<H>(host, "limits", 28.0, look))
         .child(automatic_compaction_group(host, &settings, look))
         .child(prompt_cache)
         .child(cache_lifetime)

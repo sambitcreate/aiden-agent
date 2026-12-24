@@ -10,9 +10,7 @@
 //! live reasoning lines and the keys handed over, forgets state of rows that left, and returns
 //! when it needs to run again. The host calls it after every snapshot change and at that time.
 
-use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
-use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use aiden_markdown::MarkdownTheme;
@@ -42,7 +40,6 @@ use crate::image_generation::ImageGenerationSlot;
 use crate::reasoning::{self, ReasoningProps};
 use crate::recap;
 use crate::reveal::reveal_source;
-use crate::stamp_cache::{hash_attachments, hash_el_text, hash_find_ui_state, hash_json, hash_timeline};
 use crate::ui::TranscriptUi;
 
 mod row_heights;
@@ -297,7 +294,7 @@ fn text_doc_key(row_key: &str, part: &str) -> String {
 /// `imagePlacements` on a saved reply (`parseChatImagePlacements`, as the mapper and store write
 /// it): the first call per attachment. Replies saved before every image recorded its call pair
 /// them only when the pairing is unambiguous (`withInferredImagePlacements`).
-fn image_placements(message: &ChatMessage) -> BTreeMap<String, String> {
+pub(crate) fn image_placements(message: &ChatMessage) -> BTreeMap<String, String> {
     let mut saved: Vec<(String, String)> = Vec::new();
     for entry in message.extra.get("imagePlacements").and_then(|v| v.as_array()).into_iter().flatten() {
         if let (Some(attachment), Some(call)) =
@@ -706,8 +703,9 @@ fn reply_view<H: TranscriptHost + 'static>(
 
 pub(crate) fn fork_offer(
     snap: &TranscriptSnapshot,
+    index: usize,
     message: &ChatMessage,
-    summary_rows: Option<&std::collections::HashSet<String>>,
+    summary_first_user: Option<Option<usize>>,
 ) -> Option<ForkOffer> {
     if !snap.can_fork || message.role == ChatRole::System || message.extra.contains_key("notice") {
         return None;
@@ -718,7 +716,11 @@ pub(crate) fn fork_offer(
         return None;
     }
     let position = if message.role == ChatRole::User { ForkPosition::Before } else { ForkPosition::At };
-    let can_summarize = summary_rows.is_some_and(|rows| rows.contains(&message.id));
+    let can_summarize = summary_first_user.is_some_and(|first_user| match message.role {
+        ChatRole::Assistant => index + 1 < snap.messages.len(),
+        ChatRole::User => first_user.is_some_and(|first| index > first),
+        ChatRole::System => false,
+    });
     Some(ForkOffer {
         message_id: message.id.clone(),
         position,
@@ -727,8 +729,8 @@ pub(crate) fn fork_offer(
     })
 }
 
-/// One saved message's row. `summary_rows` is `forkSummaryRows` of the chat's messages when it
-/// offers a fork with a summary (computed once per pass, not once per row).
+/// One saved message's row. `summary_first_user` is `Some(first_user_index)` when the chat offers
+/// fork-with-summary (computed once per pass, not once per row).
 fn settled_row<H: TranscriptHost + 'static>(
     host: &H,
     plan: &RowPlan,
@@ -736,12 +738,12 @@ fn settled_row<H: TranscriptHost + 'static>(
     key: &str,
     theme: &MarkdownTheme,
     find: Option<&crate::chat_find_bar::FindPaint<'_>>,
-    summary_rows: Option<&std::collections::HashSet<String>>,
+    summary_first_user: Option<Option<usize>>,
 ) -> El {
     let snap = host.transcript();
     let message = &snap.messages[index];
     let scope = format!("{}:{key}", snap.chat_id);
-    let offer = fork_offer(snap, message, summary_rows);
+    let offer = fork_offer(snap, index, message, summary_first_user);
     let mut row_el = col().key(key.to_owned()).w_full().min_w(0.0).gap(12.0);
     match message.role {
         ChatRole::Assistant => {
@@ -910,141 +912,14 @@ fn row_painter<'a, H: TranscriptHost>(
 /// Element key for the empty-chat view inside the transcript scrollport.
 pub const EMPTY_STATE_SLOT_KEY: &str = "transcript-empty-state";
 
-/// Sentinel fingerprint when the find query is blank (matches are always empty).
-const EMPTY_FIND_FINGERPRINT: u64 = 0x454d_5054_595f_4650;
-
-/// Cheap content fingerprint of everything that affects Find-in-chat matches, so [`sync_with_tx`]
-/// rescans only when the transcript or query actually changed (mirroring React's `MutationObserver`).
-///
-/// Returns `(fingerprint, ran_full_scan)`. Blank queries and hosts providing
-/// [`TranscriptSource::transcript_find_revision`] bypass the full message walk entirely; hosts
-/// providing [`TranscriptHost::fork_summary_fingerprint`] skip per-message `fork_summary_slot`
-/// element construction during the fallback walk.
+/// Structural fingerprint of every rendered transcript input (`find_fingerprint` in `stamp_cache`).
 fn find_fingerprint<H: TranscriptHost + 'static>(
     host: &H,
     snap: &TranscriptSnapshot,
     live_tl: Option<&GenerationTimeline>,
     plan: &RowPlan,
 ) -> (u64, bool) {
-    let ui = host.transcript_ui();
-    if ui.find.query.text.trim().is_empty() {
-        return (EMPTY_FIND_FINGERPRINT, false);
-    }
-    let mut h = DefaultHasher::new();
-    ui.find.query.text.hash(&mut h);
-    if let Some(rev) = host.transcript_find_revision() {
-        1u8.hash(&mut h);
-        rev.hash(&mut h);
-        snap.chat_id.hash(&mut h);
-        if let Some(fp) = host.fork_summary_fingerprint() {
-            1u8.hash(&mut h);
-            fp.hash(&mut h);
-        } else {
-            0u8.hash(&mut h);
-        }
-        hash_find_ui_state(ui, &mut h);
-        if plan.rows.is_empty() {
-            if let Some(empty_fp) = host.empty_state_fingerprint() {
-                2u8.hash(&mut h);
-                empty_fp.hash(&mut h);
-            } else if let Some(empty) = host.empty_state_slot() {
-                1u8.hash(&mut h);
-                hash_el_text(empty, &mut h);
-            }
-        }
-        return (h.finish(), false);
-    }
-    2u8.hash(&mut h);
-    snap.chat_id.hash(&mut h);
-    std::mem::discriminant(&snap.work_details).hash(&mut h);
-    snap.retain_latest_work_details.hash(&mut h);
-    snap.can_fork.hash(&mut h);
-    snap.can_fork_with_summary.hash(&mut h);
-    snap.fork_busy_reason.hash(&mut h);
-    snap.lead_chat_label.hash(&mut h);
-    snap.stream_complete.hash(&mut h);
-    snap.persisted_handoff_message_id.hash(&mut h);
-    snap.streaming_text.hash(&mut h);
-    snap.streaming_reasoning.hash(&mut h);
-    hash_attachments(host, &snap.streaming_artifacts, &mut h);
-    snap.error.hash(&mut h);
-    if let Some(int) = &snap.interrupted {
-        1u8.hash(&mut h);
-        int.busy.hash(&mut h);
-        int.approval_summaries.hash(&mut h);
-    } else {
-        0u8.hash(&mut h);
-    }
-    if let Some(act) = &snap.agent_activity {
-        1u8.hash(&mut h);
-        std::mem::discriminant(&act.phase).hash(&mut h);
-        act.label.hash(&mut h);
-        act.can_retry_now.hash(&mut h);
-    } else {
-        0u8.hash(&mut h);
-    }
-    if let Some(fa) = &snap.failure_actions {
-        1u8.hash(&mut h);
-        fa.message_id.hash(&mut h);
-        fa.busy.hash(&mut h);
-        fa.switch_model.hash(&mut h);
-    } else {
-        0u8.hash(&mut h);
-    }
-    let fork_summary_fp = host.fork_summary_fingerprint();
-    if let Some(fp) = fork_summary_fp {
-        1u8.hash(&mut h);
-        fp.hash(&mut h);
-    } else {
-        0u8.hash(&mut h);
-    }
-    snap.messages.len().hash(&mut h);
-    for m in &snap.messages {
-        m.id.hash(&mut h);
-        role_str(&m.role).hash(&mut h);
-        m.content.hash(&mut h);
-        m.reasoning.hash(&mut h);
-        m.model.hash(&mut h);
-        hash_json(m.turn_stats.as_ref(), &mut h);
-        hash_json(m.provider_failure.as_ref(), &mut h);
-        hash_json(m.skill.as_ref(), &mut h);
-        m.hook_blocked.as_ref().map(|b| b.reason.as_str()).hash(&mut h);
-        hash_attachments(host, m.attachments.as_deref().unwrap_or_default(), &mut h);
-        for key in ["visualSnapshots", "uiVisuals", "htmlArtifacts"] {
-            hash_json(m.extra.get(key), &mut h);
-        }
-        if let Some(tl) = &m.timeline {
-            1u8.hash(&mut h);
-            hash_timeline(tl, &mut h);
-        } else {
-            0u8.hash(&mut h);
-        }
-        m.extra.get("inputSource").and_then(|v| v.as_str()).hash(&mut h);
-        m.extra.get("fromLeadChat").and_then(|v| v.as_bool()).hash(&mut h);
-        if fork_summary_fp.is_none()
-            && let Some(card) = host.fork_summary_slot(&m.id)
-        {
-            1u8.hash(&mut h);
-            hash_el_text(card, &mut h);
-        }
-    }
-    if let Some(tl) = live_tl {
-        1u8.hash(&mut h);
-        hash_timeline(tl, &mut h);
-    } else {
-        0u8.hash(&mut h);
-    }
-    hash_find_ui_state(ui, &mut h);
-    if plan.rows.is_empty() {
-        if let Some(empty_fp) = host.empty_state_fingerprint() {
-            2u8.hash(&mut h);
-            empty_fp.hash(&mut h);
-        } else if let Some(empty) = host.empty_state_slot() {
-            1u8.hash(&mut h);
-            hash_el_text(empty, &mut h);
-        }
-    }
-    (h.finish(), true)
+    crate::stamp_cache::find_fingerprint(host, snap, live_tl, plan)
 }
 
 /// Re-scans rendered transcript rows for Find-in-chat matches (`findChatMatches`).
@@ -1092,7 +967,23 @@ fn refresh_find_matches_with_fp<H: TranscriptHost + 'static>(
     let mut rows = Vec::new();
     let mut total = 0usize;
     let limit = aiden_transcript_core::chat_find::CHAT_FIND_MATCH_LIMIT;
-    if plan.rows.is_empty() {
+    let cards_mode = host.chat_view_style() == aiden_theme::ChatViewStyle::Cards && !plan.rows.is_empty();
+    if cards_mode {
+        let cards = crate::turn_deck::cards_for_host(host);
+        let total_cards = cards.len();
+        for card in &cards {
+            if total >= limit {
+                break;
+            }
+            let painter = crate::chat_find_bar::FindPaint::row(&query, &theme.pal, total, 0);
+            crate::turn_deck::scan_card_for_find(host, &plan, card, total_cards, &theme, painter.as_ref());
+            let count = painter.as_ref().map_or(0, |p| p.next_match() - total);
+            if count > 0 {
+                rows.push(crate::chat_find_bar::RowMatches { row_key: card.id.clone(), start: total, count });
+                total += count;
+            }
+        }
+    } else if plan.rows.is_empty() {
         if let Some(empty) = host.empty_state_slot() {
             let painter = crate::chat_find_bar::FindPaint::row(&query, &theme.pal, total, 0);
             let _ = crate::chat_find_bar::painted(painter.as_ref(), empty);
@@ -1107,9 +998,8 @@ fn refresh_find_matches_with_fp<H: TranscriptHost + 'static>(
             }
         }
     } else {
-        let summary_rows = snap
-            .can_fork_with_summary
-            .then(|| aiden_transcript_core::chat_copy_view::fork_summary_rows(&snap.messages));
+        let summary_first_user =
+            snap.can_fork_with_summary.then(|| snap.messages.iter().position(|m| m.role == ChatRole::User));
         for slot in &plan.rows {
             if total >= limit {
                 break;
@@ -1117,7 +1007,7 @@ fn refresh_find_matches_with_fp<H: TranscriptHost + 'static>(
             let painter = crate::chat_find_bar::FindPaint::row(&query, &theme.pal, total, 0);
             let _ = match slot {
                 RowSlot::Message { index, key } => {
-                    settled_row(host, &plan, *index, key, &theme, painter.as_ref(), summary_rows.as_ref())
+                    settled_row(host, &plan, *index, key, &theme, painter.as_ref(), summary_first_user)
                 }
                 RowSlot::Live { key } => live_row(host, &plan, key, live_tl.as_ref(), &theme, painter.as_ref()),
             };
@@ -1129,23 +1019,22 @@ fn refresh_find_matches_with_fp<H: TranscriptHost + 'static>(
         }
     }
     // `MessageList`'s tail sits inside the same `[data-scroll-content]` React walks.
-    for slot in TailSlot::ALL {
-        if total >= limit {
-            break;
-        }
-        let painter = crate::chat_find_bar::FindPaint::row(&query, &theme.pal, total, 0);
-        let _ = tail_slot(host, &plan, live_tl.as_ref(), &theme, slot, painter.as_ref());
-        let count = painter.as_ref().map_or(0, |p| p.next_match() - total);
-        if count > 0 {
-            rows.push(crate::chat_find_bar::RowMatches { row_key: slot.key().to_owned(), start: total, count });
-            total += count;
+    // In Cards mode, tail slots are already scanned inside the latest card above.
+    if !cards_mode {
+        for slot in TailSlot::ALL {
+            if total >= limit {
+                break;
+            }
+            let painter = crate::chat_find_bar::FindPaint::row(&query, &theme.pal, total, 0);
+            let _ = tail_slot(host, &plan, live_tl.as_ref(), &theme, slot, painter.as_ref());
+            let count = painter.as_ref().map_or(0, |p| p.next_match() - total);
+            if count > 0 {
+                rows.push(crate::chat_find_bar::RowMatches { row_key: slot.key().to_owned(), start: total, count });
+                total += count;
+            }
         }
     }
-    let find = &mut host.transcript_ui_mut().find;
-    find.last_fingerprint = Some(fp);
-    find.last_refresh_ms = if reveal { None } else { Some(now) };
-    find.scan_count = find.scan_count.saturating_add(1);
-    find.update_matches(rows, total, reveal, tx);
+    crate::chat_find_bar::apply_find_matches(host, rows, total, reveal, fp, now, tx);
 }
 
 /// The slots after the rows, in `MessageList`'s order: the interrupted-reply callout, the agent
@@ -1154,17 +1043,17 @@ fn refresh_find_matches_with_fp<H: TranscriptHost + 'static>(
 /// row. (The approval card is not one: React docks it in the `ScrollArea` footer, outside the
 /// searched content.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TailSlot {
+pub(crate) enum TailSlot {
     Interrupted,
     AgentActivity,
     GenerationFailed,
 }
 
 impl TailSlot {
-    const ALL: [Self; 3] = [Self::Interrupted, Self::AgentActivity, Self::GenerationFailed];
+    pub(crate) const ALL: [Self; 3] = [Self::Interrupted, Self::AgentActivity, Self::GenerationFailed];
 
     /// The slot's element key, which is also its row key in the find match table.
-    fn key(self) -> &'static str {
+    pub(crate) fn key(self) -> &'static str {
         match self {
             Self::Interrupted => "interrupted-reply",
             Self::AgentActivity => "agent-activity-slot",
@@ -1173,8 +1062,57 @@ impl TailSlot {
     }
 }
 
+/// Background subagent cards not already referenced by a message or live run.
+pub(crate) fn background_subagent_cards<H: TranscriptHost + 'static>(
+    host: &H,
+    plan: &RowPlan,
+    theme: &MarkdownTheme,
+) -> Vec<El> {
+    let snap = host.transcript();
+    if !snap.subagents_enabled || snap.background_subagents.is_empty() {
+        return Vec::new();
+    }
+    let mut referenced = BTreeSet::new();
+    for message in &snap.messages {
+        if let Some(reference) = aiden_transcript_core::subagent_view::parse_message_subagent_reference(message) {
+            for run_id in reference.run_ids {
+                referenced.insert(run_id);
+            }
+        }
+    }
+    if plan.live_visible {
+        for run in &snap.live_subagents {
+            referenced.insert(aiden_transcript_core::subagent_view::snapshot_fields(run).run_id.to_owned());
+        }
+    }
+    let mut by_gen: BTreeMap<String, Vec<aiden_subagents::wire::SubagentRunSnapshot>> = BTreeMap::new();
+    for run in &snap.background_subagents {
+        let f = aiden_transcript_core::subagent_view::snapshot_fields(run);
+        if referenced.contains(f.run_id) {
+            continue;
+        }
+        by_gen.entry(f.generation_id.to_owned()).or_default().push(run.clone());
+    }
+    let mut cards = Vec::new();
+    for (gen_id, runs) in by_gen {
+        if let Some(card) = crate::subagent_chips::view::<H>(
+            host,
+            crate::subagent_chips::SubagentChipsProps {
+                reference: None,
+                runs: &runs,
+                post_turn: !plan.live_visible,
+                slot_id: &format!("bg-{gen_id}"),
+            },
+            theme,
+        ) {
+            cards.push(card);
+        }
+    }
+    cards
+}
+
 /// One tail slot, painted for Find in chat when `find` is given; `None` when it is not shown.
-fn tail_slot<H: TranscriptHost + 'static>(
+pub(crate) fn tail_slot<H: TranscriptHost + 'static>(
     host: &H,
     plan: &RowPlan,
     live_tl: Option<&GenerationTimeline>,
@@ -1280,7 +1218,8 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
                 Some(RowSlot::Message { index, key }) => {
                     let build = || {
                         let find = row_painter(h, key, &theme.pal);
-                        let row = settled_row(h, &built, *index, key, &theme, find.as_ref(), row_ctx.summary_rows());
+                        let row =
+                            settled_row(h, &built, *index, key, &theme, find.as_ref(), row_ctx.summary_first_user());
                         row_heights::marked(h, *index, key, row).animated_changes()
                     };
                     // A settled row reuses its subtree while nothing it reads changes; a row
@@ -1338,42 +1277,8 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
     } else {
         stack = stack.child(rows);
     }
-    if snap.subagents_enabled && !snap.background_subagents.is_empty() {
-        let mut referenced = BTreeSet::new();
-        for message in &snap.messages {
-            if let Some(reference) = aiden_transcript_core::subagent_view::parse_message_subagent_reference(message) {
-                for run_id in reference.run_ids {
-                    referenced.insert(run_id);
-                }
-            }
-        }
-        if plan.live_visible {
-            for run in &snap.live_subagents {
-                referenced.insert(aiden_transcript_core::subagent_view::snapshot_fields(run).run_id.to_owned());
-            }
-        }
-        let mut by_gen: BTreeMap<String, Vec<aiden_subagents::wire::SubagentRunSnapshot>> = BTreeMap::new();
-        for run in &snap.background_subagents {
-            let f = aiden_transcript_core::subagent_view::snapshot_fields(run);
-            if referenced.contains(f.run_id) {
-                continue;
-            }
-            by_gen.entry(f.generation_id.to_owned()).or_default().push(run.clone());
-        }
-        for (gen_id, runs) in by_gen {
-            if let Some(card) = crate::subagent_chips::view::<H>(
-                host,
-                crate::subagent_chips::SubagentChipsProps {
-                    reference: None,
-                    runs: &runs,
-                    post_turn: !plan.live_visible,
-                    slot_id: &format!("bg-{gen_id}"),
-                },
-                &theme,
-            ) {
-                stack = stack.child(card);
-            }
-        }
+    for card in background_subagent_cards(host, &plan, &theme) {
+        stack = stack.child(card);
     }
     for slot in TailSlot::ALL {
         let find = row_painter(host, slot.key(), &theme.pal);
@@ -1392,12 +1297,16 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
     let mut scroll = col()
         .key(SCROLL_KEY)
         .scroll(ScrollSpec::stick_bottom())
+        .focusable(true)
+        .tab_index(-1)
+        .no_focus_ring()
         .grow(1.0)
         .min_h(0.0)
         .w_full()
         .pr(gutter)
         .items_center()
         .role("log")
+        .on_key(|h: &mut H, ev, tx| handle_edge_key(h, ev, tx))
         // `.scroll-edge-mask`: a 14 px linear fade on each edge while content is hidden under
         // it (the mask a scroll listener toggles on in React), none at the edge it rests on.
         // The viewport runs under the toolbar and the composer, so the fade sits under them.
@@ -1453,7 +1362,21 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
             );
         }
     }
-    root = root.child(scroll);
+    let cards_mode = host.chat_view_style() == aiden_theme::ChatViewStyle::Cards && !plan.rows.is_empty() && !covered;
+    if cards_mode {
+        root = root.child(crate::turn_deck::view(
+            host,
+            &plan,
+            &theme,
+            toolbar_h,
+            footer_h,
+            gutter,
+            max_width,
+            size.map_or(800.0, |s| s[1]),
+        ));
+    } else {
+        root = root.child(scroll);
+    }
     if !covered && let Some(footer) = chrome.footer {
         // Nothing scrolls the footer, so it never grows under the toolbar; anything too tall
         // leaves through the top, keeping the composer's input and actions in view.
@@ -1463,7 +1386,7 @@ pub fn view_with_chrome<H: TranscriptHost + 'static>(host: &H, cx: &Cx<H>, chrom
         }
         root = root.child(layer.child(footer));
     }
-    if !covered && ui.far {
+    if !covered && !cards_mode && ui.far {
         let lift = footer_h + insets.jump_button_offset.max(0.0);
         root = root.child(crate::jump_button::jump_layer(host, &theme, width - gutter, gutter, max_width, lift));
     }
@@ -1689,31 +1612,33 @@ pub fn sync_with_tx<H: TranscriptHost + 'static>(host: &mut H, mut tx: Option<&m
     let reduced = host.reduced_motion();
     let floating = host.floating_panel_open();
     host.transcript_ui_mut().hover.set_floating(floating);
-    let snap = host.transcript().clone();
-    let live_tl = resolved_live_timeline(host).cloned();
-    host.transcript_ui_mut().open_chat(&snap.chat_id);
+    let chat_id = host.transcript().chat_id.clone();
+    host.transcript_ui_mut().open_chat(&chat_id);
     // `useObserveSubagentGroup` cleanup: a card the last view stopped drawing left the tree
     // without an `on_visible(false)`, so it is off screen and no longer observed.
     for (group_key, slot_id) in host.transcript_ui().undrawn_subagent_cards() {
         host.subagent_group_visibility_changed(&group_key, &slot_id, false);
         host.transcript_ui_mut().forget_subagent_group_card(&group_key, &slot_id);
     }
-    let (plan, _) = crate::stamp_cache::plan_rows_cached(&snap, live_tl.as_ref(), host.transcript_ui());
-    let live_key = plan.live_key.as_ref().map(|(_, k)| k.clone());
-    let reasoning_live = live_key.as_ref().map(|key| {
-        let reasoning = snap.streaming_reasoning.clone().unwrap_or_default();
-        (key.clone(), reasoning)
-    });
-    let texts = if plan.live_visible { live_text_rows(&snap, live_tl.as_ref()) } else { Vec::new() };
-    let ui = host.transcript_ui_mut();
-    let has_subagent_step = live_tl.as_ref().is_some_and(|tl| {
-        tl.steps.iter().any(|step| matches!(step, aiden_protocol::AgentStep::Tool(t) if t.tool_name == "subagent"))
-    });
-    let next_subagent_slot = if snap.subagents_enabled && !snap.live_subagents.is_empty() {
-        Some(if has_subagent_step { "step" } else { "standalone" })
-    } else {
-        None
+    let (plan, live_key, reasoning_live, texts, stream_complete, next_subagent_slot) = {
+        let snap = host.transcript();
+        let live_tl = resolved_live_timeline(host);
+        let (plan, _) = crate::stamp_cache::plan_rows_cached(snap, live_tl, host.transcript_ui());
+        let live_key = plan.live_key.as_ref().map(|(_, k)| k.clone());
+        let reasoning_live =
+            live_key.as_ref().map(|key| (key.clone(), snap.streaming_reasoning.clone().unwrap_or_default()));
+        let texts = if plan.live_visible { live_text_rows(snap, live_tl) } else { Vec::new() };
+        let has_subagent_step = live_tl.is_some_and(|tl| {
+            tl.steps.iter().any(|step| matches!(step, aiden_protocol::AgentStep::Tool(t) if t.tool_name == "subagent"))
+        });
+        let next_subagent_slot = if snap.subagents_enabled && !snap.live_subagents.is_empty() {
+            Some(if has_subagent_step { "step" } else { "standalone" })
+        } else {
+            None
+        };
+        (plan, live_key, reasoning_live, texts, snap.stream_complete, next_subagent_slot)
     };
+    let ui = host.transcript_ui_mut();
     let subagent_slot_moved =
         ui.live_subagent_slot.is_some() && next_subagent_slot.is_some() && ui.live_subagent_slot != next_subagent_slot;
     ui.live_subagent_slot = next_subagent_slot;
@@ -1728,13 +1653,13 @@ pub fn sync_with_tx<H: TranscriptHost + 'static>(host: &mut H, mut tx: Option<&m
         for (part, content, closed) in texts {
             let doc = text_doc_key(key, &part);
             let input =
-                RevealGateInput { content: &content, complete: snap.stream_complete, closed, reduced_motion: reduced };
+                RevealGateInput { content: &content, complete: stream_complete, closed, reduced_motion: reduced };
             ui.advance_reveal(&doc, input, now);
             advanced.insert(doc);
         }
         if let Some((key, reasoning)) = reasoning_live {
             let line = aiden_transcript_core::reasoning::latest_reasoning_line(&reasoning);
-            if !line.is_empty() && !snap.stream_complete {
+            if !line.is_empty() && !stream_complete {
                 let entry = ui.reasoning.entry(reasoning_key(&key, "reasoning")).or_default();
                 entry.last_line = line;
             }
@@ -1752,23 +1677,62 @@ pub fn sync_with_tx<H: TranscriptHost + 'static>(host: &mut H, mut tx: Option<&m
         ui.live_run = None;
         ui.live_key = None;
     }
-    ui.settled_reply_keys = plan.settled_reply_keys.clone();
-    let present: Vec<String> = plan.rows.iter().map(|r| format!("{}-", r.key())).collect();
-    let keep = |k: &String| present.iter().any(|p| k.starts_with(p.as_str()));
-    ui.reasoning.retain(|k, _| keep(k));
-    ui.activity_choice.retain(|k, _| keep(k));
-    ui.sticky_sections.retain(|k, _| keep(k));
-    ui.sticky_lives.borrow_mut().retain(|k, _| keep(k));
-    ui.reveal.retain(|k, _| keep(k));
-    if let Some(tx) = tx {
-        // Sections drawn open (live rect handles) or last reconciled open.
+    if ui.settled_reply_keys != plan.settled_reply_keys {
+        ui.settled_reply_keys = plan.settled_reply_keys.clone();
+    }
+    // M3 (`#1128`): when a new live run starts, jump Cards mode back to the live card.
+    let just_started_live = plan.live_visible && !ui.turn_deck.was_live;
+    ui.turn_deck.was_live = plan.live_visible;
+    if just_started_live {
+        ui.turn_deck.active_index = None;
+        ui.turn_deck.active_card_id = None;
+        ui.turn_deck.set_work_trace_open(None);
+        ui.turn_deck.animate_step = false;
+        if let Some(tx) = tx.as_deref_mut() {
+            tx.scroll_to_y(crate::turn_deck::TURN_DECK_STAGE_KEY, 0.0);
+        }
+    }
+    let has_retained = !ui.reasoning.is_empty()
+        || !ui.activity_choice.is_empty()
+        || !ui.sticky_sections.is_empty()
+        || !ui.sticky_lives.borrow().is_empty()
+        || !ui.reveal.is_empty()
+        || !ui.code_previews.is_empty();
+    if has_retained {
+        let present: Vec<String> = plan.rows.iter().map(|r| format!("{}-", r.key())).collect();
+        let keep = |k: &String| present.iter().any(|p| k.starts_with(p.as_str()));
+        ui.reasoning.retain(|k, _| keep(k));
+        ui.activity_choice.retain(|k, _| keep(k));
+        ui.sticky_sections.retain(|k, _| keep(k));
+        ui.sticky_lives.borrow_mut().retain(|k, _| keep(k));
+        ui.reveal.retain(|k, _| keep(k));
+        ui.code_previews.retain(|(k, _)| keep(k));
+    }
+    // A gate no longer fed by a live stream keeps its released text but has nothing left to
+    // time: a stale wake here would wake an idle window every frame.
+    for (doc, reveal) in &mut ui.reveal {
+        if !advanced.contains(doc) {
+            reveal.wake = None;
+        }
+    }
+    let tracked: BTreeSet<String> = if tx.is_some() {
         let mut tracked: BTreeSet<String> = ui.sticky_lives.borrow().keys().cloned().collect();
         tracked.extend(ui.sticky_sections.iter().filter(|(_, s)| s.was_open()).map(|(k, _)| k.clone()));
-        let mut disclosures = if tracked.is_empty() {
-            Vec::new()
-        } else {
-            collect_activity_disclosures(&snap, live_tl.as_ref(), &plan, &ui.activity_choice, &tracked)
-        };
+        tracked
+    } else {
+        BTreeSet::new()
+    };
+    if let Some(tx) = tx
+        && !tracked.is_empty()
+    {
+        let mut disclosures = collect_activity_disclosures(
+            host.transcript(),
+            resolved_live_timeline(host),
+            &plan,
+            &host.transcript_ui().activity_choice,
+            &tracked,
+        );
+        let ui = host.transcript_ui_mut();
         for key in &tracked {
             if let Some(r) = ui.reasoning.get(key) {
                 let open = r.phase == aiden_transcript_core::reasoning::ReasoningDisclosurePhase::Open;
@@ -1780,19 +1744,11 @@ pub fn sync_with_tx<H: TranscriptHost + 'static>(host: &mut H, mut tx: Option<&m
             ui.sync_activity_collapse(&key, open, geom, tx);
         }
     }
-    // A gate no longer fed by a live stream keeps its released text but has nothing left to
-    // time: a stale wake here would wake an idle window every frame.
-    for (doc, reveal) in &mut ui.reveal {
-        if !advanced.contains(doc) {
-            reveal.wake = None;
-        }
-    }
-    ui.code_previews.retain(|(k, _)| keep(k));
-    let mut next = ui.tick(now);
+    let mut next = host.transcript_ui_mut().tick(now);
     // The bar's `MutationObserver`: rescan only when the transcript or query changed, at most
     // once per `REFRESH_DELAY_MS`; an idle open bar schedules no wakeup and runs no scan.
     if host.transcript_ui().find.open {
-        let (fp, ran_full) = find_fingerprint(host, &snap, live_tl.as_ref(), &plan);
+        let (fp, ran_full) = find_fingerprint(host, host.transcript(), resolved_live_timeline(host), &plan);
         if ran_full {
             let find = &mut host.transcript_ui_mut().find;
             find.full_fingerprint_count = find.full_fingerprint_count.saturating_add(1);
@@ -1811,10 +1767,18 @@ pub fn sync_with_tx<H: TranscriptHost + 'static>(host: &mut H, mut tx: Option<&m
         }
     }
     // The live reply's `generate_image` placeholders (`useImageGenerationSlots`).
-    let generating = plan.live_visible.then(|| crate::image_generation::SlotsInput {
-        timeline: live_tl.as_ref(),
-        attachments: &snap.streaming_artifacts,
-        placements: &snap.streaming_artifact_placements,
+    let live_images = plan.live_visible.then(|| {
+        let snap = host.transcript();
+        (
+            resolved_live_timeline(host).cloned(),
+            snap.streaming_artifacts.clone(),
+            snap.streaming_artifact_placements.clone(),
+        )
+    });
+    let generating = live_images.as_ref().map(|(tl, attachments, placements)| crate::image_generation::SlotsInput {
+        timeline: tl.as_ref(),
+        attachments,
+        placements,
         now,
     });
     if let Some(due) = crate::image_generation::sync(&mut host.transcript_ui_mut().image_slots, generating, reduced) {
@@ -1898,6 +1862,30 @@ fn fork_context_menu_overlay<H: TranscriptHost + 'static>(host: &H, theme: &Mark
         &theme.pal,
         &theme.ty,
     ))
+}
+
+/// Handles `Home` / `End` jumps on the conversation scrollport (`#1158`): jumps to the oldest
+/// (`Home`) or newest (`End`) message without intercepting modifier chords.
+pub fn handle_edge_key<H: TranscriptHost + 'static>(h: &mut H, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
+    if h.chat_view_style() == aiden_theme::ChatViewStyle::Cards {
+        return crate::turn_deck::handle_deck_key(h, ev, tx);
+    }
+    if ev.mods.alt || ev.mods.ctrl || ev.mods.cmd || ev.mods.shift {
+        return false;
+    }
+    match ev.key {
+        rune::Key::Home => {
+            h.transcript_ui_mut().following.set(false);
+            tx.scroll_to_y(SCROLL_KEY, 0.0);
+            true
+        }
+        rune::Key::End => {
+            h.transcript_ui_mut().following.set(true);
+            tx.scroll_to_bottom_instant(SCROLL_KEY);
+            true
+        }
+        _ => false,
+    }
 }
 
 /// The visible rows' keys, top to bottom (tests and the e2e driver read it).

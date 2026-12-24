@@ -180,12 +180,7 @@ fn read_contained_lsp_file(real_root: &Path, raw_relative: &str, max_bytes: usiz
         return ContainedRead::Skipped;
     }
 
-    #[cfg(target_os = "macos")]
-    const O_NOFOLLOW: i32 = 0x0100;
-    #[cfg(target_os = "linux")]
-    const O_NOFOLLOW: i32 = 0x20000;
-
-    let mut file = match OpenOptions::new().read(true).custom_flags(O_NOFOLLOW).open(&contained) {
+    let mut file = match OpenOptions::new().read(true).custom_flags(aiden_fs::O_NOFOLLOW).open(&contained) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return ContainedRead::Missing,
         Err(_) => return ContainedRead::Skipped,

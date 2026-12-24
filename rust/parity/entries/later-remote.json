@@ -234,8 +234,8 @@
     "status": "ported",
     "reason": "All 143 TS cases are ported 1:1 to aiden_remote_bot_session_{a..k}.rs on the real AidenRemoteBotSessionService and pass, including the session projections, streams, cards, hand-offs, access requests, plans, issues and the BotSessionServiceRuntime adapter over the real aiden-bot-runtime BotSessionService. Ledger rows use the production durable owner.",
     "portedAgainst": {
-      "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
-      "sha256": "72e7fc1e33458d46db40308eaf683c35045378213f298f27aebb52a42d54030e"
+      "commit": "b9c5ec2d50",
+      "sha256": "a1ec960dc6511bcb33db9d1f787581de34148cde10535093afb60979259087d4"
     },
     "rust": [
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_bot_session_a.rs",
@@ -248,7 +248,8 @@
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_bot_session_h.rs",
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_bot_session_i.rs",
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_bot_session_j.rs",
-      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_bot_session_k.rs"
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_bot_session_k.rs",
+      "rust/crates/aiden-remote-server/tests/parity/seamless_sync/bot_session_replay.rs"
     ]
   },
   {
@@ -393,12 +394,90 @@
     "milestone": "v0.3",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_host_runs.rs"
+      "rust/crates/aiden-remote-host/tests/parity/aiden_remote_host_runs.rs",
+      "rust/crates/aiden-remote-host/tests/parity/seamless_sync/run_prompt.rs"
     ],
-    "reason": "The journal registry, projections, approval cards and host-authority controls are ported (28/28); RouterExtensions.host_runs dispatches /runs/{id}/{events,cancel,approvals,questions,inputs} and /chats/{id}/runs/current/events to HostRunService with a live SSE cursor, and the desktop and aiden-server construct the service and publish every run notification through RunRecorders.",
+    "reason": "The journal registry, projections, approval cards, host-authority controls and pending prompt snapshot are ported (29/29); RouterExtensions.host_runs dispatches /runs/{id}/{events,cancel,approvals,questions,inputs} and /chats/{id}/runs/current/events to HostRunService with a live SSE cursor, and the desktop and aiden-server construct the service and publish every run notification through RunRecorders.",
     "portedAgainst": {
-      "commit": "c72afd766",
-      "sha256": "f0bf64bd7d379277fe8c91676352bdf856b83555483fdaf3b275900713e9f416"
+      "commit": "b9c5ec2d50",
+      "sha256": "93e551fe8a6e9593276fbaac356136b3a31ef8de597fd7c731c01f945f698795"
+    }
+  },
+  {
+    "ts": "main/services/aiden-remote-inbox-hints.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-host/tests/parity/seamless_sync/inbox_hints.rs"
+    ],
+    "reason": "The hint service and chat tracker are ported (8/8). The SSE headers and heartbeat comment of the first case are written by the server pump and asserted over the real router in aiden-remote-server's tests/parity/seamless_sync/router.rs. The desktop, aiden serve and the legacy Host build the service and feed it.",
+    "portedAgainst": {
+      "commit": "b9c5ec2d50",
+      "sha256": "f1f0cd1bc346226f0dcb9e449f2507573785c0f67f9d531310e34733d3376e2d"
+    }
+  },
+  {
+    "ts": "main/services/push/push-client.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-server/tests/parity/push/client.rs"
+    ],
+    "portedAgainst": {
+      "commit": "eface8d7bb",
+      "sha256": "a241ba0af238aaf9bbe0aae86eef82ab7f6699560bf8a3215d3c0e980a85fe5e"
+    }
+  },
+  {
+    "ts": "main/services/push/push-events.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-server/tests/parity/push/events.rs"
+    ],
+    "reason": "Every case is ported. A question the owner chose not to be asked (`asking: false`) never reaches the Rust builder: the caller leaves such heads-ups out.",
+    "portedAgainst": {
+      "commit": "eface8d7bb",
+      "sha256": "3c3d8006efa45cc07612fa8130c2820348ec820aebde1f716539aa42b29c9b1e"
+    }
+  },
+  {
+    "ts": "main/services/push/push-seal.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-crypto/tests/parity/push_seal.rs"
+    ],
+    "portedAgainst": {
+      "commit": "eface8d7bb",
+      "sha256": "4d118b6e3e754021640760a459c4988d88aaa472f3a88ee2abe532ce5113d335"
+    }
+  },
+  {
+    "ts": "main/services/push/push-service.test.ts",
+    "area": "remote",
+    "spec": "docs/plans/rust-rune-port/remote.md",
+    "kind": "unit",
+    "milestone": "v0.5",
+    "status": "ported",
+    "rust": [
+      "rust/crates/aiden-remote-server/tests/parity/push/service.rs"
+    ],
+    "portedAgainst": {
+      "commit": "eface8d7bb",
+      "sha256": "bb730207fe844b37e64ec3f56dfa1371b263fdd6ec96cd81413b21e98ad1ecc4"
     }
   },
   {
@@ -1129,6 +1208,7 @@
     "milestone": "v0.6",
     "status": "ported",
     "rust": [
+      "rust/apps/aiden-server/tests/serve_daemon_turns/compaction.rs",
       "rust/apps/aiden-server/tests/serve_daemon_turns/daemon_turns_core.rs",
       "rust/apps/aiden-server/tests/serve_daemon_turns/daemon_turns_hooks_cache.rs",
       "rust/apps/aiden-server/tests/serve_daemon_turns/daemon_turns_security.rs"
@@ -1202,6 +1282,14 @@
       "rust/apps/aiden-server/tests/serve_parity/mcp_and_oauth.rs",
       "rust/apps/aiden-server/tests/serve_parity/daemon_hooks_and_remote.rs",
       "rust/apps/aiden-server/tests/serve_parity/bots_and_subagents.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "Telegram is disabled without an explicit owner even when a token exists",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "CLI Telegram bridge and `aiden telegram` command were removed per origin/main #1124 (B-31); `aiden_telegram_refused_as_unknown_command` verifies rejection and retired Telegram cleanup is tested in cli_admin_and_credentials.rs."
+      }
     ],
     "portedAgainst": {
       "commit": "a3bc08229",

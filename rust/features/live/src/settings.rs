@@ -4,7 +4,10 @@
 use aiden_live::live_voice_phrases::{LIVE_VOICE_LANGUAGES, LiveVoicePhraseKind, live_voice_phrases};
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
-use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_set, settings_disclosure};
+use aiden_ui::components::settings::{
+    Chrome, DisclosureOpenState, DisclosureVariant, FieldLayout, SettingsDisclosureExtras, field, field_set,
+    settings_disclosure, settings_disclosure_with,
+};
 use aiden_ui::{Pal, Type};
 use rune::{El, col, text};
 
@@ -242,6 +245,8 @@ pub struct LiveVoiceAndLookSettings {
     pub open: Option<LiveVoiceAndLookSelect>,
     /// Highlighted option.
     pub highlight: Option<usize>,
+    /// Disclosure fold state (`#1136`).
+    pub fold: DisclosureOpenState,
 }
 
 impl Default for LiveVoiceAndLookSettings {
@@ -253,6 +258,7 @@ impl Default for LiveVoiceAndLookSettings {
             disabled: false,
             open: None,
             highlight: None,
+            fold: DisclosureOpenState::default(),
         }
     }
 }
@@ -501,7 +507,22 @@ pub fn aiden_live_voice_and_look_fields<S: 'static>(
             t,
         ),
     ];
-    field_set("live-voice-and-look", "Voice and look", None, rows, Chrome::Settings, p, t)
+    let summary = format!("{} · {} · {}", state.voice, speed_label(state.speed), state.ribbon_colors_label());
+    let open = state.fold.is_open(false, false);
+    settings_disclosure(
+        "live-voice-and-look",
+        "Voice and look",
+        Some(&summary),
+        None,
+        open,
+        col().w_full().children(rows),
+        move |s: &mut S| {
+            access(s).fold.toggle(false, false);
+        },
+        Chrome::Settings,
+        p,
+        t,
+    )
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -904,6 +925,10 @@ pub struct AidenLiveSettingsPageState {
     pub app_control: bool,
     /// Audio devices.
     pub audio: LiveAudioSettingsState,
+    /// Disclosure fold for "Live readiness" (`#1136`).
+    pub readiness_fold: DisclosureOpenState,
+    /// Disclosure fold for "Audio devices" (`#1136`).
+    pub audio_fold: DisclosureOpenState,
 }
 
 impl Default for AidenLiveSettingsPageState {
@@ -930,6 +955,8 @@ impl Default for AidenLiveSettingsPageState {
             voice_approvals: LiveVoiceApprovalSettings { enabled: true, disabled: false, phrases_open: false },
             app_control: true,
             audio: LiveAudioSettingsState::default(),
+            readiness_fold: DisclosureOpenState::default(),
+            audio_fold: DisclosureOpenState::default(),
         }
     }
 }
@@ -1181,15 +1208,51 @@ pub fn aiden_live_settings_page<S: 'static>(
             t,
         ));
     }
-    page = page.child(field_set("aiden-live-readiness", "Live readiness", None, readiness, Chrome::Settings, p, t));
+    let mic_ok = state.linux_microphone || state.microphone.as_deref() == Some("granted");
+    let mic_checking = !state.linux_microphone && state.microphone.is_none();
+    let cu_missing = state.computer_use_supported && !state.computer_use_checking && !state.computer_use_ready;
+    let readiness_missing = (state.live_loaded && !live_ready) || (!mic_checking && !mic_ok) || cu_missing;
+    let readiness_checking = !readiness_missing && (!state.live_loaded || mic_checking || state.computer_use_checking);
+    let readiness_badge = if readiness_missing {
+        ("Needs attention", BadgeColor::Red)
+    } else if readiness_checking {
+        ("Checking…", BadgeColor::Gray)
+    } else {
+        ("Ready", BadgeColor::Green)
+    };
+    let readiness_summary = if readiness_missing {
+        "Check the items below before starting Live"
+    } else if readiness_checking {
+        "Checking model and permissions…"
+    } else {
+        "Model and microphone ready"
+    };
+    let readiness_open = state.readiness_fold.is_open(readiness_missing, true);
+    page = page.child(settings_disclosure(
+        "aiden-live-readiness",
+        "Live readiness",
+        Some(readiness_summary),
+        Some(readiness_badge),
+        readiness_open,
+        col().w_full().children(readiness),
+        move |s: &mut S| {
+            access(s).readiness_fold.toggle(readiness_missing, true);
+        },
+        Chrome::Settings,
+        p,
+        t,
+    ));
 
-    // Audio devices.
+    // Audio devices (`#1136`: folded unless an audio issue needs attention).
     let audio_rows = live_audio_device_fields::<S>(
         &state.audio,
         move |s: &mut S| &mut access(s).audio,
         {
             let on_action = on_action.clone();
-            move |s: &mut S, next| on_action(s, AidenLiveSettingsAction::SetAudioDevices(next))
+            move |s: &mut S, next| {
+                access(s).audio_fold.set_open(true);
+                on_action(s, AidenLiveSettingsAction::SetAudioDevices(next));
+            }
         },
         {
             let on_action = on_action.clone();
@@ -1207,7 +1270,30 @@ pub fn aiden_live_settings_page<S: 'static>(
         p,
         t,
     );
-    page = page.child(field_set("live-audio-group", "Audio devices", None, audio_rows, Chrome::Settings, p, t));
+    let input_info = live_audio_device_choice("input", &state.audio.value.input, &state.audio.devices);
+    let output_info = live_audio_device_choice("output", &state.audio.value.output, &state.audio.devices);
+    let output_unsupported = !state.audio.output_supported && state.audio.value.output != "default";
+    let audio_issue = state.audio.error.is_some() || output_unsupported || input_info.missing || output_info.missing;
+    let audio_summary = format!(
+        "Input: {} · Output: {}",
+        input_info.label,
+        if output_unsupported { "System default only" } else { &output_info.label }
+    );
+    let audio_open = state.audio_fold.is_open(audio_issue, true);
+    page = page.child(settings_disclosure(
+        "live-audio-group",
+        "Audio devices",
+        Some(&audio_summary),
+        audio_issue.then_some(("Needs attention", BadgeColor::Red)),
+        audio_open,
+        col().w_full().children(audio_rows),
+        move |s: &mut S| {
+            access(s).audio_fold.toggle(audio_issue, true);
+        },
+        Chrome::Settings,
+        p,
+        t,
+    ));
     if let Some(error) = &state.audio.error {
         let red = p.status(aiden_ui::pal::Tone::Red);
         page = page.child(
@@ -1221,7 +1307,7 @@ pub fn aiden_live_settings_page<S: 'static>(
                 .child(text(error.clone()).font(t.small).color(red.ink)),
         );
     }
-    // Voice and look.
+    // Voice and look (`#1136`: folded behind SettingsDisclosure).
     page = page.child(aiden_live_voice_and_look_fields::<S>(
         &state.voice_and_look,
         move |s: &mut S| &mut access(s).voice_and_look,
@@ -1233,50 +1319,120 @@ pub fn aiden_live_settings_page<S: 'static>(
         p,
         t,
     ));
-    // Chats.
-    page = page.child(live_chat_access_settings_view::<S>(
-        &state.chat_access,
-        move |s: &mut S| &mut access(s).chat_access,
-        {
-            let on_action = on_action.clone();
-            move |s: &mut S, next| on_action(s, AidenLiveSettingsAction::SetChatAccess(next))
-        },
+    // Permissions (`#1136`: consolidated Chats, Approvals + What to say, and In Aiden).
+    let chat_sw = {
+        let on_action = on_action.clone();
+        let sw = switch(
+            "live-chat-access-switch",
+            "Let Live use the open chat",
+            state.chat_access.checked,
+            move |s: &mut S| {
+                let next = !access(s).chat_access.checked;
+                access(s).chat_access.checked = next;
+                on_action(s, AidenLiveSettingsAction::SetChatAccess(next));
+            },
+            p,
+        );
+        if state.chat_access.disabled { sw.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY) } else { sw }
+    };
+    let voice_ap_sw = {
+        let on_action = on_action.clone();
+        let sw = switch(
+            "live-voice-approval-switch",
+            "Answer approvals by voice",
+            state.voice_approvals.enabled,
+            move |s: &mut S| {
+                let next = !access(s).voice_approvals.enabled;
+                access(s).voice_approvals.enabled = next;
+                on_action(s, AidenLiveSettingsAction::SetVoiceApprovals(next));
+            },
+            p,
+        );
+        if state.voice_approvals.disabled {
+            sw.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY)
+        } else {
+            sw
+        }
+    };
+    let app_ctrl_sw = {
+        let on_action = on_action.clone();
+        let sw = attach_guard(
+            switch(
+                "aiden-live-app-control-switch",
+                LIVE_APP_CONTROL_LABEL,
+                state.app_control,
+                move |s: &mut S| {
+                    let next = !access(s).app_control;
+                    access(s).app_control = next;
+                    on_action(s, AidenLiveSettingsAction::SetAppControl(next));
+                },
+                p,
+            ),
+            LiveGuard::You,
+        );
+        if state.disabled { sw.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY) } else { sw }
+    };
+    let approval_desc = format!(
+        "When the chat on screen asks to run or change something, Live reads it out and you can say allow or deny. Voice allows once only; passwords, payments and similar requests still need a tap. Works in {}.",
+        live_voice_language_list()
+    );
+    let mut permission_rows = vec![
+        field(
+            "live-chat-access-row",
+            "Let Live use the open chat",
+            Some(
+                "Live can read the chat on screen, send to it, stop it, open other chats and start new ones. Messages it sends show “By voice”.",
+            ),
+            chat_sw,
+            FieldLayout::Trailing,
+            Chrome::Settings,
+            p,
+            t,
+        ),
+        field(
+            "live-voice-approval-row",
+            "Answer approvals by voice",
+            Some(&approval_desc),
+            voice_ap_sw,
+            FieldLayout::Trailing,
+            Chrome::Settings,
+            p,
+            t,
+        ),
+    ];
+    if state.voice_approvals.enabled {
+        let on_phrases = on_action.clone();
+        let list = phrase_rows(p, t).into_iter().fold(col().key("live-voice-phrase-list"), El::child);
+        permission_rows.push(settings_disclosure_with(
+            "live-voice-phrases-toggle",
+            "What to say",
+            Some(&format!("Allow and deny phrases in {} languages", LIVE_VOICE_LANGUAGES.len())),
+            None,
+            SettingsDisclosureExtras { variant: DisclosureVariant::Inset, ..Default::default() },
+            state.voice_approvals.phrases_open,
+            list,
+            move |s: &mut S| {
+                let next = !access(s).voice_approvals.phrases_open;
+                access(s).voice_approvals.phrases_open = next;
+                on_phrases(s, AidenLiveSettingsAction::TogglePhrases);
+            },
+            Chrome::Settings,
+            p,
+            t,
+        ));
+    }
+    permission_rows.push(field(
+        "aiden-live-app-control-row",
+        LIVE_APP_CONTROL_LABEL,
+        Some("Live can look at Aiden’s window, open chats and settings, and flip safe appearance options. Your keys, approvals and connected apps stay yours."),
+        app_ctrl_sw,
+        FieldLayout::Trailing,
+        Chrome::Settings,
         p,
         t,
     ));
-    // Approvals.
-    page = page.child(live_voice_approval_settings_view::<S>(
-        &state.voice_approvals,
-        move |s: &mut S| &mut access(s).voice_approvals,
-        {
-            let on_action = on_action.clone();
-            // The view flips its state before calling back, so compare with what was drawn.
-            let drawn = state.voice_approvals.enabled;
-            move |s: &mut S, next| {
-                if next == drawn {
-                    on_action(s, AidenLiveSettingsAction::TogglePhrases);
-                } else {
-                    on_action(s, AidenLiveSettingsAction::SetVoiceApprovals(next));
-                }
-            }
-        },
-        p,
-        t,
-    ));
-    // In Aiden.
-    page = page.child(live_app_control_switch_view::<S>(
-        state.app_control,
-        state.disabled,
-        {
-            let on_action = on_action.clone();
-            move |s: &mut S, next| {
-                access(s).app_control = next;
-                on_action(s, AidenLiveSettingsAction::SetAppControl(next));
-            }
-        },
-        p,
-        t,
-    ));
+    page =
+        page.child(field_set("aiden-live-permissions", "Permissions", None, permission_rows, Chrome::Settings, p, t));
     // Actions.
     let scheduled_badge = if state.scheduled_tasks_on {
         badge("On", BadgeColor::Green, false, p, t)

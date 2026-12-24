@@ -30,6 +30,20 @@ pub const DISALLOWED_METHOD_ALLOWLIST: [&str; 3] = [
     "rust/crates/aiden-net-trust/src/lib.rs",
 ];
 
+/// Files that read a response body themselves, because it streams to a consumer or to disk. Every
+/// buffered body goes through `aiden_net_trust::read_bounded_body`.
+pub const RESPONSE_READER_ALLOWLIST: [&str; 9] = [
+    "rust/crates/aiden-acp/src/antigravity.rs",
+    "rust/crates/aiden-bot-computers/src/restore_image_download.rs",
+    "rust/crates/aiden-image-generation/src/http.rs",
+    "rust/crates/aiden-mcp/src/fetch_policy.rs",
+    "rust/crates/aiden-net-trust/src/bounded_body.rs",
+    "rust/crates/aiden-pi-ai/src/transport.rs",
+    "rust/crates/aiden-voice/src/local_speech/downloads.rs",
+    "rust/crates/aiden-web/src/public_only.rs",
+    "rust/crates/aiden-web/src/transport.rs",
+];
+
 /// Where a package lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tier {
@@ -458,7 +472,10 @@ pub fn check_sources(repo: &Repo, members: &[Member]) -> Vec<String> {
                 errors.push(format!("{rel}: writes the process environment (std::env::set_var/remove_var)"));
             }
             let app = m.dir.starts_with("apps/");
-            if text.contains(&allow_marker) && !app && !DISALLOWED_METHOD_ALLOWLIST.contains(&rel.as_str()) {
+            let allowed = app
+                || DISALLOWED_METHOD_ALLOWLIST.contains(&rel.as_str())
+                || RESPONSE_READER_ALLOWLIST.contains(&rel.as_str());
+            if text.contains(&allow_marker) && !allowed {
                 errors.push(format!("{rel}: allows clippy::disallowed_methods outside the arch-check allowlist"));
             }
         }

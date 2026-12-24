@@ -36,7 +36,7 @@ fn navigate_back_event() -> rune::KeyEvent {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        rune::KeyEvent { key: rune::Key::ArrowLeft, mods: rune::Mods { alt: true, ..rune::Mods::default() } }
+        rune::KeyEvent { key: rune::Key::Left, mods: rune::Mods { alt: true, ..rune::Mods::default() } }
     }
 }
 
@@ -47,7 +47,7 @@ fn navigate_forward_event() -> rune::KeyEvent {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        rune::KeyEvent { key: rune::Key::ArrowRight, mods: rune::Mods { alt: true, ..rune::Mods::default() } }
+        rune::KeyEvent { key: rune::Key::Right, mods: rune::Mods { alt: true, ..rune::Mods::default() } }
     }
 }
 

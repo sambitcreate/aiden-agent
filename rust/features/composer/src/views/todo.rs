@@ -2,6 +2,7 @@
 
 use aiden_composer_core::todo::{TodoSnapshotView, TodoTaskView, TodoUnavailableReason, TodoViewStatus};
 use aiden_icons::lucide;
+use aiden_ui::activity_mark::{self, ActivityMark, MarkProps};
 use aiden_ui::components::overlay::hover_card;
 use aiden_ui::{Motion, Pal, ShapeExt, Type};
 use rune::{El, LiveRegion, Tx, col, el, icon, row, text};
@@ -38,10 +39,12 @@ fn chip<H: ComposerHost + 'static>(label: String, content: El, p: &Pal) -> El {
 
 /// The tasks chip, its live announcement and (while hovered or focused) the tracked task list.
 /// Storage-disabled tracking and empty plans show nothing; a finished plan keeps only its
-/// announcement.
+/// announcement. `active` is false when the chat is idle so stale in-progress tasks freeze on
+/// their still pose (`#1093` UI-29).
 pub fn todo_panel<H: ComposerHost + 'static>(
     snapshot: Option<&TodoSnapshotView>,
     open: bool,
+    active: bool,
     m: &Motion,
     p: &Pal,
     t: &Type,
@@ -92,24 +95,34 @@ pub fn todo_panel<H: ComposerHost + 'static>(
         .and_then(|c| c.active_form.clone().filter(|s| !s.is_empty()).or_else(|| Some(c.subject.clone())))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| format!("{} remaining", tasks.len() - completed));
+    let chip_icon = if current.is_some() {
+        el().key(if active { "todo-mark-active" } else { "todo-mark-paused" }).a11y_hidden().child(activity_mark::view(
+            MarkProps { mark: ActivityMark::QuadShuffle, size: 16.0, active, level: None },
+            p.accent_text,
+            m.reduced,
+            0.0,
+        ))
+    } else {
+        icon(&lucide::LIST_CHECKS, 16.0).color(p.accent_text)
+    };
     let mut out = row_().child(status_region(announcement)).child(chip::<H>(
         format!("Tasks: step {step} of {}. {detail}. Focus or hover for full details.", tasks.len()),
         row()
             .items_center()
             .gap(8.0)
-            .child(icon(&lucide::LIST_CHECKS, 16.0).color(p.accent_text))
+            .child(chip_icon)
             .child(text(format!("Step {step} / {}", tasks.len())).font(t.small_strong).color(p.text).nowrap())
             .child(text("·").a11y_hidden().font(t.small).color(p.text3))
             .child(text(detail).font(t.small).color(p.text2).truncate().min_w(0.0)),
         p,
     ));
     if open {
-        out = out.child(hover_card("todo-card", CHIP_KEY, task_list(snapshot, &tasks, p, t), m, p));
+        out = out.child(hover_card("todo-card", CHIP_KEY, task_list(snapshot, &tasks, active, m, p, t), m, p));
     }
     out
 }
 
-fn task_list(snapshot: &TodoSnapshotView, tasks: &[&TodoTaskView], p: &Pal, t: &Type) -> El {
+fn task_list(snapshot: &TodoSnapshotView, tasks: &[&TodoTaskView], active: bool, m: &Motion, p: &Pal, t: &Type) -> El {
     let mut list = col().key("todo-list").role("list").label("Tracked tasks").gap(2.0).max_h(416.0);
     for task in tasks {
         let deps: Vec<u64> = task
@@ -121,16 +134,24 @@ fn task_list(snapshot: &TodoSnapshotView, tasks: &[&TodoTaskView], p: &Pal, t: &
                 snapshot.tasks.iter().find(|t| t.id == *id).is_none_or(|t| t.status != TodoViewStatus::Completed)
             })
             .collect();
-        let glyph = match task.status {
-            TodoViewStatus::Completed => &lucide::CHECK,
-            TodoViewStatus::InProgress => &lucide::LOADER_CIRCLE,
-            _ => &lucide::CIRCLE,
+        let leading = match task.status {
+            TodoViewStatus::Completed => icon(&lucide::CHECK, 14.0).color(p.text3),
+            TodoViewStatus::InProgress => el()
+                .key(format!("todo-task-mark-{}-{}", task.id, if active { "active" } else { "paused" }))
+                .a11y_hidden()
+                .child(activity_mark::view(
+                    MarkProps { mark: ActivityMark::QuadShuffle, size: 14.0, active, level: None },
+                    p.accent_text,
+                    m.reduced,
+                    0.0,
+                )),
+            _ => icon(&lucide::CIRCLE, 14.0).color(p.text3),
         };
         let mut item = col().child(
             row()
                 .items_center()
                 .gap(8.0)
-                .child(icon(glyph, 14.0).color(p.text3))
+                .child(leading)
                 .child(text(task.subject.clone()).font(t.small).color(p.text).wrap()),
         );
         if !deps.is_empty() {

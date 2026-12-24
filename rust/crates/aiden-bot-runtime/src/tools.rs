@@ -8,6 +8,7 @@ use std::sync::Arc;
 use aiden_agent_core::tool::{AgentTool, AgentToolResult};
 use aiden_json::Object;
 
+use crate::durable_harness::EntryRecord;
 use crate::error::{BotError, BotResult, BotSignal};
 
 /// How a crash recovery may replay a call.
@@ -50,14 +51,18 @@ pub struct BotToolCall {
     pub memo: Option<Arc<dyn Fn(&str, serde_json::Value) -> BotResult<serde_json::Value> + Send + Sync>>,
     /// Append a display entry (a card) to the calling conversation.
     pub append_entry: Option<BotCallAppend>,
-    /// The calling conversation's committed entries.
+    /// The calling conversation's committed entries, as `(kind, data)`.
     pub entries: Option<BotCallEntries>,
+    /// Full committed conversation entries (including `id`, `kind`, `data`, and `model`), newest-first.
+    pub full_entries: Option<BotCallFullEntries>,
 }
 
 /// `appendEntry(kind, data)` of a tool call.
 pub type BotCallAppend = Arc<dyn Fn(&str, serde_json::Value) -> BotResult<()> + Send + Sync>;
 /// `entries()` of a tool call, as `(kind, data)`.
 pub type BotCallEntries = Arc<dyn Fn() -> BotResult<Vec<(String, serde_json::Value)>> + Send + Sync>;
+/// Full `entries()` of a tool call (`EntryRecord`s in descending / newest-first order).
+pub type BotCallFullEntries = Arc<dyn Fn() -> BotResult<Vec<EntryRecord>> + Send + Sync>;
 
 impl BotToolCall {
     /// A minimal call with an id and signal.
@@ -73,6 +78,7 @@ impl BotToolCall {
             memo: None,
             append_entry: None,
             entries: None,
+            full_entries: None,
         }
     }
 

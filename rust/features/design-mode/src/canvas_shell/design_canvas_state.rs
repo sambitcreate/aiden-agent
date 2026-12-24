@@ -2799,7 +2799,7 @@ impl DesignCanvasShell {
     }
 
     /// Applies a `designCanvas:focus` request (`receiveFocus`).
-    pub fn receive_focus(&mut self, request: CanvasFocusRequest) {
+    pub fn receive_focus(&mut self, mut request: CanvasFocusRequest) {
         let now = self.sync.now_ms;
         let fresh = now.saturating_sub(request.at) <= FOCUS_WAIT_MS;
         if request.focus_id.is_some() {
@@ -2811,22 +2811,17 @@ impl DesignCanvasShell {
             );
         }
         if fresh {
-            let merged = if let Some(current) = self.pending_focus.as_ref()
+            if let Some(current) = self.pending_focus.as_ref()
                 && current.select
                 && !request.select
-                && current.ids.len() == request.ids.len()
-                && current.ids.iter().all(|id| request.ids.contains(id))
+                && request.ids.iter().all(|id| current.ids.contains(id))
             {
-                CanvasFocusRequest {
-                    select: true,
-                    keep_focus: current.keep_focus,
-                    own: current.own || request.own,
-                    ..request
-                }
-            } else {
-                request
-            };
-            self.pending_focus = Some(merged);
+                request.ids = current.ids.clone();
+                request.select = true;
+                request.keep_focus = current.keep_focus;
+                request.own |= current.own;
+            }
+            self.pending_focus = Some(request);
             self.process_pending_focus();
         }
         self.sync_effects();
@@ -5467,6 +5462,7 @@ impl DesignCanvasShell {
                     return;
                 }
                 self.ipc.borrow_mut().start_board(&self.chat_id, app_root);
+                self.selection = target_ids.iter().cloned().collect();
                 self.pending_focus = Some(CanvasFocusRequest {
                     ids: target_ids,
                     page_id: Some(page_id),

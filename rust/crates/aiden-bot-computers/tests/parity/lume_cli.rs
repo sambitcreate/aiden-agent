@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use aiden_bot_computers::bounded_process::{BoundedProcessOptions, CancelToken, OverflowPolicy, run_bounded_process};
 use aiden_bot_computers::lume_cli::{
-    LumeCommand, LumeInvocation, RunLumeOptions, lume_args, lume_environment, run_lume,
+    LumeCommand, LumeInvocation, LumeLinuxVm, LumeRun, RunLumeOptions, lume_args, lume_environment, run_lume,
 };
 use aiden_bot_computers::types::BotComputerErrorCode;
 use aiden_bot_computers::vm_names::{BOT_COMPUTER_BASE_VM, bot_computer_vm_name, is_aiden_vm_name};
@@ -28,12 +28,14 @@ fn every_operation_names_aiden_s_storage_clone_names_it_as_source_and_destinatio
             ipsw: "/tmp/restore.ipsw".to_owned(),
             unattended: "tahoe".to_owned(),
         },
-        LumeCommand::Run {
+        LumeCommand::Run(LumeRun {
             name: bot_vm.clone(),
-            vnc_password: "Zq7Tn2Lw9Rk4Hm6X".to_owned(),
+            vnc_password: Some("Zq7Tn2Lw9Rk4Hm6X".to_owned()),
             shared_dir: "/Users/person/Bots/ada/Computer".to_owned(),
             log_file: None,
-        },
+            mount: None,
+            disk_path: None,
+        }),
         LumeCommand::Get { name: bot_vm.clone() },
         LumeCommand::List,
         LumeCommand::Stop { name: bot_vm.clone(), force: false, timeout_seconds: None },
@@ -60,12 +62,14 @@ fn every_operation_names_aiden_s_storage_clone_names_it_as_source_and_destinatio
 fn run_is_detached_and_headless_with_the_shared_folder_tagged_read_write() {
     let bot_vm = bot_computer_vm_name("bot-ada").unwrap();
     let args = lume_args(
-        &LumeCommand::Run {
+        &LumeCommand::Run(LumeRun {
             name: bot_vm,
-            vnc_password: "Zq7Tn2Lw9Rk4Hm6X".to_owned(),
+            vnc_password: Some("Zq7Tn2Lw9Rk4Hm6X".to_owned()),
             shared_dir: "/Users/person/Bots/ada/Computer".to_owned(),
             log_file: Some("/tmp/ada.log".to_owned()),
-        },
+            mount: None,
+            disk_path: None,
+        }),
         STORAGE,
     )
     .unwrap();
@@ -95,31 +99,37 @@ fn a_shared_folder_with_a_colon_a_relative_path_or_a_foreign_vm_name_is_refused(
     let bot_vm = bot_computer_vm_name("bot-ada").unwrap();
     let cases = [
         (
-            LumeCommand::Run {
+            LumeCommand::Run(LumeRun {
                 name: bot_vm.clone(),
-                vnc_password: "Zq7Tn2Lw9Rk4Hm6X".to_owned(),
+                vnc_password: Some("Zq7Tn2Lw9Rk4Hm6X".to_owned()),
                 shared_dir: "/Users/person/a:b/Computer".to_owned(),
                 log_file: None,
-            },
+                mount: None,
+                disk_path: None,
+            }),
             STORAGE,
         ),
         (
-            LumeCommand::Run {
+            LumeCommand::Run(LumeRun {
                 name: bot_vm,
-                vnc_password: "Zq7Tn2Lw9Rk4Hm6X".to_owned(),
+                vnc_password: Some("Zq7Tn2Lw9Rk4Hm6X".to_owned()),
                 shared_dir: "relative/Computer".to_owned(),
                 log_file: None,
-            },
+                mount: None,
+                disk_path: None,
+            }),
             STORAGE,
         ),
         (LumeCommand::Get { name: "my-own-vm".to_owned() }, STORAGE),
         (
-            LumeCommand::Run {
+            LumeCommand::Run(LumeRun {
                 name: "macos-sequoia:latest".to_owned(),
-                vnc_password: "Zq7Tn2Lw9Rk4Hm6X".to_owned(),
+                vnc_password: Some("Zq7Tn2Lw9Rk4Hm6X".to_owned()),
                 shared_dir: "/tmp/x".to_owned(),
                 log_file: None,
-            },
+                mount: None,
+                disk_path: None,
+            }),
             STORAGE,
         ),
         (
@@ -374,4 +384,46 @@ async fn on_spawn_hears_that_the_executable_started_and_never_fires_for_one_that
     assert_eq!(err.code, BotComputerErrorCode::LumeFailed);
     assert!(err.message.contains("is missing"));
     assert_eq!(spawned.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_linux_create_sizes_the_vm_and_a_run_without_a_password_turns_lume_s_screen_server_off() {
+    let vm = LumeLinuxVm {
+        name: BOT_COMPUTER_BASE_VM.to_owned(),
+        cpu: Some(2),
+        memory_gb: Some(4),
+        disk_size_gb: Some(40),
+        display: Some("1280x800".to_owned()),
+    };
+    let args = lume_args(&LumeCommand::CreateLinux(vm.clone()), STORAGE).unwrap();
+    assert_eq!(option(&args, "--os"), Some("linux"));
+    assert_eq!(option(&args, "--cpu"), Some("2"));
+    assert_eq!(option(&args, "--memory"), Some("4GB"));
+    assert_eq!(option(&args, "--disk-size"), Some("40GB"));
+    assert_eq!(option(&args, "--display"), Some("1280x800"));
+    assert!(!args.iter().any(|arg| arg == "--ipsw" || arg == "--unattended"));
+    for refused in [
+        LumeLinuxVm { cpu: Some(0), ..vm.clone() },
+        LumeLinuxVm { memory_gb: Some(1), ..vm.clone() },
+        LumeLinuxVm { disk_size_gb: Some(9), ..vm.clone() },
+        LumeLinuxVm { display: Some("wide".to_owned()), ..vm },
+    ] {
+        let error = lume_args(&LumeCommand::CreateLinux(refused.clone()), STORAGE).unwrap_err();
+        assert_eq!(error.code, BotComputerErrorCode::Invalid, "{refused:?}");
+    }
+
+    let run = LumeRun {
+        name: BOT_COMPUTER_BASE_VM.to_owned(),
+        vnc_password: None,
+        shared_dir: "/tmp/shared".to_owned(),
+        log_file: None,
+        mount: Some("/tmp/seed.iso".to_owned()),
+        disk_path: None,
+    };
+    let args = lume_args(&LumeCommand::Run(run.clone()), STORAGE).unwrap();
+    assert_eq!(option(&args, "--vnc"), Some("disabled"));
+    assert_eq!(option(&args, "--mount"), Some("/tmp/seed.iso"));
+    assert!(!args.iter().any(|arg| arg == "--vnc-password"));
+    let relative = LumeRun { mount: Some("seed.iso".to_owned()), ..run };
+    assert_eq!(lume_args(&LumeCommand::Run(relative), STORAGE).unwrap_err().code, BotComputerErrorCode::Invalid);
 }

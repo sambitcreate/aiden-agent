@@ -315,6 +315,7 @@ async fn a_turn_that_reaches_the_daemon_after_its_folder_is_gone_ends_with_the_m
             attachments: Vec::new(),
             skill: None,
             question_prompts_unavailable: false,
+            approvals_unavailable: false,
             inline_visuals: None,
             lead_chat_turn: false,
             exclude_tool_names: BTreeSet::new(),
@@ -642,6 +643,7 @@ async fn folder_checked_turns_refuses_turn_on_damaged_workspaces_json() {
             attachments: Vec::new(),
             skill: None,
             question_prompts_unavailable: false,
+            approvals_unavailable: false,
             inline_visuals: None,
             lead_chat_turn: false,
             exclude_tool_names: BTreeSet::new(),
@@ -957,6 +959,21 @@ async fn scheduled_inference_full_permission_writes_files_reports_tool_errors_lo
     assert_eq!(ws_fail.result, ScheduledRunResult::Error);
     assert_eq!(ws_fail.error.as_deref(), Some("Scheduled Web Search is unavailable."));
     drop(std::fs::remove_file(fixture.agent_dir.join("web-search.json")));
+
+    // 4 (unavailable): an approved server since kept for one workspace, or hidden from the model, stops
+    // its task before the prompt is sent.
+    let sent = provider.requests().len();
+    for (key, value) in [("allowedWorkspaceIds", json!([WORKSPACE_ID])), ("exposure", json!("hidden"))] {
+        let mut server = json!({ "id": "demo", "name": "demo", "enabled": true, "args": [] });
+        let fields = server.as_object_mut().unwrap();
+        fields.insert("command", mcp_script.to_string_lossy().as_ref().into());
+        fields.insert(key, value);
+        write_json(&fixture.agent_dir.join("aiden-mcp.json"), &json!({ "mcpServers": [server] }));
+        let refused = host.scheduler.run_now(&mcp_task.id, Some(&format!("m3-mcp-{key}"))).await.unwrap();
+        assert_eq!(refused.result, ScheduledRunResult::Error, "{key}");
+        assert_eq!(refused.error.as_deref(), Some("An approved scheduled MCP connection is unavailable."), "{key}");
+    }
+    assert_eq!(provider.requests().len(), sent, "nothing was sent");
 
     // 5: Wall deadline enforcement cancels slow turns with the documented six-hour limit error.
     let slow_task = host

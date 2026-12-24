@@ -1,6 +1,8 @@
 //! Bot execution spending helpers, response digests, and real [`SpendingService`] integration
 //! (`main/services/bot-runtime/bot-execution-spending.ts` + `bot-response-digest.ts`).
 
+use std::borrow::Cow;
+
 use aiden_bots::routine_models::{
     BotExecutionClaim, BotRoutineModelService, SpendingDispatchInput as BotSpendingDispatchInput,
     SpendingDispatchOwner, bot_execution_budget_owner,
@@ -12,6 +14,8 @@ use aiden_limits::spending_core::{ScopeKind, SpendingOwner, SpendingOwnerScope};
 use aiden_limits::spending_service::{DispatchAdmission, SpendingService};
 use aiden_pi_ai::types::{AssistantMessage, StopReason};
 use sha2::{Digest, Sha256};
+
+use crate::bot_execution::error_summary::{classify_bot_provider_error, has_positive_usage};
 
 fn sha256_hex(text: &str) -> String {
     let hash = Sha256::digest(text.as_bytes());
@@ -30,14 +34,36 @@ pub fn bot_response_digest(message: &AssistantMessage) -> String {
     hash.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Pi initializes synthetic failures with zeros; that is not a provider cost report.
-pub fn bot_execution_accountable_response(message: &AssistantMessage) -> Option<&AssistantMessage> {
-    if !matches!(message.stop_reason, StopReason::Error | StopReason::Aborted) {
-        return Some(message);
+/// How a provider response reached Aiden, which decides whether a rejection can be free.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BotResponseOrigin {
+    /// The direct answer to a request this dispatch just made.
+    Fresh,
+    /// The poll of a job the provider already accepted, or a response whose origin is not known.
+    DeferredOrUnknown,
+}
+
+/// The response whose cost can be recorded, or `None` when its cost is unknown.
+///
+/// Pi initializes synthetic failures with zeros; that is not a provider cost report. Only a fresh
+/// rejection made before the model ran (such as 401/403/400/404/429 with no streamed content or
+/// usage) is certainly unbilled, and settles at $0.
+pub fn bot_execution_accountable_response(
+    message: &AssistantMessage,
+    origin: BotResponseOrigin,
+) -> Option<Cow<'_, AssistantMessage>> {
+    if !matches!(message.stop_reason, StopReason::Error | StopReason::Aborted) || has_positive_usage(message) {
+        return Some(Cow::Borrowed(message));
     }
-    let u = &message.usage;
-    let evidence = [u.input, u.output, u.cache_read, u.cache_write, u.cost.total];
-    evidence.iter().any(|&a| a.is_finite() && a > 0.0).then_some(message)
+    if origin != BotResponseOrigin::Fresh || !classify_bot_provider_error(message).unbilled_pre_execution {
+        return None;
+    }
+    if message.usage.cost.total == 0.0 {
+        return Some(Cow::Borrowed(message));
+    }
+    let mut free = message.clone();
+    free.usage.cost.total = 0.0;
+    Some(Cow::Owned(free))
 }
 
 /// Spending owner attribution for an execution claim.

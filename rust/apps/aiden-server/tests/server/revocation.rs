@@ -192,3 +192,43 @@ async fn revoking_a_paired_device_closes_its_open_sse_stream_and_rejects_every_r
     controller.finish(false);
     served.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn revoking_a_phone_ends_the_inbox_feed_it_heard_changes_on() {
+    let mut served = Served::start().await;
+    let (phone, credential) = pair_device(&served, "Subscribed iPhone").await;
+    let (_other, other_credential) = pair_device(&served, "Other iPhone").await;
+    let accepted = served
+        .client
+        .post(
+            &format!("{API}/device/capabilities"),
+            &credential,
+            "accept-inbox-feed-01",
+            &json!({"accepts": ["inbox:events"]}),
+        )
+        .await;
+    assert_eq!(accepted.status, 200, "{}", String::from_utf8_lossy(&accepted.decoded()));
+    let feed = served.client.open_sse(&format!("{API}/inbox/events"), &credential).await;
+    assert_eq!(feed.status, 200);
+    let until = async |what: &str, done: &dyn Fn() -> bool| {
+        for _ in 0..200 {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("{what}: {}", feed.text());
+    };
+    until("the feed opens", &|| feed.text().contains("event: ready")).await;
+
+    let created = served
+        .client
+        .post(&format!("{API}/chats"), &other_credential, "inbox-feed-chat-0001", &json!({"workspaceId": WORKSPACE_ID}))
+        .await;
+    assert_eq!(created.status, 201);
+    until("the new chat is announced", &|| feed.text().contains("\"chats\"")).await;
+
+    assert!(served.host.revoke_device(&phone).await.unwrap());
+    until("the feed ends", &|| feed.is_closed()).await;
+    served.stop().await;
+}

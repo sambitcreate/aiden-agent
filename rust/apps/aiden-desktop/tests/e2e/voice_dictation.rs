@@ -280,7 +280,10 @@ fn voice_and_speech_settings_persist_preferences_dictionary_and_vocabulary() {
     assert!(app.h.click("local-models-back"));
     app.pump();
 
-    // Toggle Trim silence off and Play sounds on -> persists to settings.json.
+    // Toggle Trim silence off (under Engine performance disclosure, `#1136`) and Play sounds on -> persists to settings.json.
+    reveal(&mut app, "local-voice-performance-fold");
+    assert!(app.h.click("local-voice-performance-fold"));
+    app.h.settle();
     reveal(&mut app, "switch-trim-silence");
     assert!(app.h.click("switch-trim-silence"));
     app.pump();
@@ -289,7 +292,10 @@ fn voice_and_speech_settings_persist_preferences_dictionary_and_vocabulary() {
     assert!(app.h.click("switch-sounds"));
     app.pump();
 
-    // Add custom dictionary rule "aiden" -> "Aiden".
+    // Expand Vocabulary & replacements disclosure (`#1136`), then add custom dictionary rule and vocabulary term.
+    reveal(&mut app, "dictation-vocabulary-group");
+    assert!(app.h.click("dictation-vocabulary-group"));
+    app.h.settle();
     app.h.update(|s, _| {
         s.voice_ui.dictionary.heard = rune::TextEdit::new("aiden");
         s.voice_ui.dictionary.replacement = rune::TextEdit::new("Aiden");

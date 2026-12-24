@@ -177,13 +177,23 @@ pub fn remote_connection_popover<S: 'static>(
         p.text3
     };
 
+    let status_dot = el()
+        .pin(None, None, Some(4.0), Some(4.0))
+        .size(8.0, 8.0)
+        .radius(RADII.pill)
+        .fill(dot_color)
+        .box_shadow(rune::Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: 2.0, color: p.sidebar, inset: false })
+        .a11y_hidden();
+
     let trigger = Button::<S>::new(REMOTE_CONNECTION_TRIGGER_KEY, format!("Device connections · {summary}"))
         .variant(Variant::Transparent)
         .size(Size::Large)
         .icon(&aiden_icons::lucide::SMARTPHONE)
         .icon_only()
         .on_press(on_toggle_open)
-        .build(p, t);
+        .build(p, t)
+        .help("Device connections")
+        .child(status_dot);
 
     let mut container = col().key("remote-connection-popover").child(trigger);
 

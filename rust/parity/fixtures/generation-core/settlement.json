@@ -5122,7 +5122,6 @@
     "terminal:activity",
     "terminal:data",
     "terminal:exit",
-    "telegram:model-selection-changed",
     "tts:event",
     "storage:changed",
     "usageLimits:changed",

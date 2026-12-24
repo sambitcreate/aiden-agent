@@ -65,22 +65,22 @@ deviations are in section 8.9 (earlier: 8.4–8.8).
     frontmost-app filter, float session, software-rasterized 3D `PhoneViewer`/`DuoViewer` over
     `ViewerRuntime`, and macOS VideoToolbox H.264 decoding with MJPEG fallback off macOS).
   - **Bot computers and isolated Bot browsers:** `aiden-bot-computers` +
-    `apps/aiden-desktop/src/bot_computers.rs` (Linux VMs run by Lume on Apple silicon Macs, per
+    `apps/aiden-desktop/src/bot_computers.rs` (VMs run by Lume on Apple silicon Macs, still the older macOS lane: see 8.7; per
     `main/services/host-platform-capabilities.ts`, manual-only restore/start rules, bounded process
     and `vm_stat`/disk probes, RFB/VNC live screen frames, SSH guest driver, Settings → Bot
     computers); isolated per-Bot browser workspaces (`AidenBrowserBotService::with_live_browser`)
     behind the credential boundary (`hold_and_watch` re-reading held secret fields across
     navigations, masked snapshots, refusal of ordinary agents on Bot browsers, cleanup on delete).
-  - **Bots runtime, handlers, routine events, Telegram, UI, bubbles & Remote Bots:** `aiden-bots`,
-    `aiden-bot-runtime`, `aiden-bot-routine-events`, `aiden-bot-handlers`, `aiden-telegram`,
+  - **Bots runtime, handlers, routine events, UI, bubbles & Remote Bots:** `aiden-bots`,
+    `aiden-bot-runtime`, `aiden-bot-routine-events`, `aiden-bot-handlers`,
     `aiden-feature-bots`, `aiden-feature-bots-pages`, `aiden-feature-bot-bubbles`, and
-    `aiden-remote-server` Bot routes/sessions (durable harness with `open_file_migrating` for
-    Electron SQLite session migration, streaming partials via `generate_streaming`, OpenRouter
+    `aiden-remote-server` Bot routes/sessions (durable harness on Pi Durable's own SQLite
+    format, shared with Electron, streaming partials via `generate_streaming`, OpenRouter
     attribution stripping, shared `BotMutationGate` and `LegacyChatWorkHost`, Keychain/Secret
     Service capability anchor isolated from e2e profiles, tool assembly with effect-time
-    revalidation, routine event watches and Composio probe, Telegram Bot bindings and ordinary-chat
-    generation, Bot Inbox rows, panel tabs, per-display Bot Bubbles Rune overlay windows with
-    display-scoped access enforcement, Settings, and Onboarding first-Bot flow).
+    revalidation, routine event watches and Composio probe, Bot Inbox rows, panel tabs, per-display
+    Bot Bubbles Rune overlay windows with display-scoped access enforcement, Settings, and
+    Onboarding first-Bot flow; Telegram integration removed per `origin/main` #1124).
 - v0.4 (wave G, 2026-12-10 to 2026-12-14):
   - **Peers:** `aiden-peer` transport/discovery/pairing/bootstrap, Paired computers in Settings →
     Remote Access, Electron-compatible encrypted `paired-hosts.json` and `peer-pending-requests.json`
@@ -241,10 +241,11 @@ Remaining v1.0 rollout/integration items (not worker-implementable offline; plan
 - Orchestrator React golden-reference refresh on macOS + Linux container (after updating the
   hide-list/milestone and coupled golden hosts) and the coordinated CI blocking golden promotion
   (`ci.yml` + `scripts/ci-required.mjs` + `scripts/check-ci-policy.test.mjs` + `docs/ci.md`).
-- Wire Chromium `ProcessSingleton` probe/activate/claim into `aiden-desktop` before Phase 2
-  dual-publish; real packaged-build acceptance/signing/notarization/Linux packaging/pkexec and
-  Linux-only test execution (Docker/CI container); existing upstream Rune/rune-kit and load-sensitive
-  golden/flake residuals listed in §8.10 (`GATE_MILESTONE` stays `v0.7`; ledger 2,025 entries unchanged).
+- Verify `aiden-desktop`'s Chromium `ProcessSingleton` interop (`apps/aiden-desktop/src/singleton/mod.rs`)
+  on real packaged macOS/Linux builds before Phase 2 dual-publish; real packaged-build
+  acceptance/signing/notarization/Linux packaging/pkexec and Linux-only test execution (Docker/CI
+  container); existing upstream Rune/rune-kit and load-sensitive golden/flake residuals listed in
+  §8.10 (`GATE_MILESTONE` stays `v0.7`; ledger 2,025 entries unchanged).
 
 This plan merges the ten area specs in [`rust-rune-port/`](rust-rune-port/) and settles their
 conflicts. Where a spec and this plan disagree, this plan wins. The specs stay the detailed
@@ -354,7 +355,7 @@ Owner = the build package (section 9) that writes the crate in v0.1.
 | `aiden-chats` | crates/aiden-chats | headless | w1-storage | Chat store, image CAS, read markers, triage (read), summary revisions, in-read migrations |
 | `aiden-memory` | crates/aiden-memory | headless | w1-storage | Read-only SQLite memory facts and policy |
 | `aiden-secrets` | crates/aiden-secrets | headless | w1-provider-protocol | Electron `safeStorage` codec (v10/v11), Keychain/Secret Service key lookup, provider key map with bindings, Pi credential store, legacy migration (storage's `aiden-secure-storage` is merged here) |
-| `aiden-pi-ai` | crates/aiden-pi-ai | headless | w1-provider-protocol | Port of the pi-ai 1.6.0 subset: messages, `Model`, `ModelStream`, three protocols (anthropic-messages, openai-responses, openai-completions), auth, bundled catalog. Plays the role agent.md calls `aiden-ai` |
+| `aiden-pi-ai` | crates/aiden-pi-ai | headless | w1-provider-protocol | Port of the pi-ai 1.8.0 subset (main's pin; see `rust-rune-port/providers.md`): messages, `Model`, `ModelStream`, three protocols (anthropic-messages, openai-responses, openai-completions), auth, bundled catalog. Plays the role agent.md calls `aiden-ai` |
 | `aiden-provider-prefs` | crates/aiden-provider-prefs | headless | w1-provider-protocol | Renderer-side model logic: picker data, model display, provider display names, model selection, catalog revalidation, model preferences, per-provider thinking levels |
 | `aiden-fake-provider` | crates/aiden-fake-provider | dev | w1-provider-protocol | Loopback LM Studio/OpenAI-compatible fake with scenario API (port of `tests/e2e/fixtures.ts` mock) |
 | `aiden-theme` | crates/aiden-theme | headless | w1-design | Appearance types, presets, normalize, strict parse (same error strings), 69-token resolver, sRGB mixes, statics, intent |
@@ -367,6 +368,7 @@ Owner = the build package (section 9) that writes the crate in v0.1.
 | `aiden-transcript-core` | crates/aiden-transcript-core | headless | w1-transcript-core | Rows, steps and activity copy, reveal parser and gate, follow reducer, fold, reasoning, work details, turn stats, claim check, rich links, image fetch policy |
 | `aiden-composer-core` | crates/aiden-composer-core | headless | w1-transcript-core | Draft store, history, placeholder, submission gating, busy mode (queue and steer), type-to-focus, attachments, queue, slider, thinking, context pressure, questions, todo |
 | `aiden-slash` | crates/aiden-slash | headless | w1-transcript-core | Slash catalog (copied 1:1), parse, rank, availability |
+| `aiden-app-proposals` | crates/aiden-app-proposals | headless | P1-APP-PROPOSALS-B18 | Host-owned App Proposal cards (main #1129): 20 kinds, digest pinning, one-shot commit, secret scrubbing, `app-proposals.json` (0600, 2 MiB, 500 cards, 30 days), chat ownership. |
 | `aiden-approvals` | crates/aiden-approvals | headless | w1-approvals-tools | 9-step gate, tool classes, modes, scopes, coordinator, rules evaluation, `tool-approval-rules.json` document codec (Bot receipts, Bot rules and quarantine evidence kept), `canonical_json`, SHA-256 effect hashes, card model, previews |
 | `aiden-tools` | crates/aiden-tools | headless | w1-approvals-tools | `read_file`, `write_file`, `edit_file`, `list_dir`, `glob`, `grep`, `run_command`, `web_fetch`, `web_search`; descriptors, summaries, side-by-side policy, bounded shell |
 | `aiden-web` | crates/aiden-web | headless | w1-approvals-tools | Public-only resolver, fetch transport, page text, web search core with the default Exa route |
@@ -415,7 +417,7 @@ for the full crate map):
   `aiden-computer-use`, `aiden-artifacts`, `aiden-feature-browser`, `aiden-feature-peers`,
   `aiden-feature-subagents`.
 - v0.5: `aiden-tts`, `aiden-live`, `aiden-devices`, `aiden-bots`, `aiden-bot-computers`,
-  `aiden-bot-runtime`, `aiden-bot-routine-events`, `aiden-telegram`, `aiden-bot-handlers`,
+  `aiden-bot-runtime`, `aiden-bot-routine-events`, `aiden-bot-handlers`,
   `aiden-feature-live`, `aiden-feature-devices`, `aiden-feature-bots`, `aiden-feature-bots-pages`,
   `aiden-feature-bot-bubbles`.
 - v0.6: `aiden-design-core`, `aiden-design-canvas`, `aiden-studio`, `aiden-feature-design-mode`
@@ -457,7 +459,7 @@ for the full crate map):
 | D8 | Approval mode Auto keeps its UI and behaves as Ask until the judge lands (the existing TS rule "Auto without a usable judge is Ask"). |
 | D9 | Busy send modes Queue and Steer both ship (agent-core ports steering). |
 | D10 | Unported providers, settings pages, sidebar rows and commands are hidden through the existing capability filters (`HostCapabilities`, `HostIntegrations`, `SettingsCapabilities.ported`), never shown disabled or stubbed. |
-| D11 | The Rust app never writes Pi journals in v0.1. Electron's `syncChatMessagesToPiSession` re-syncs visible messages when it reopens a chat. Rust run recovery and compaction summaries persist in a Rust-owned `rust-runs/` folder in userData. |
+| D11 | The Rust app never writes Pi journals in v0.1. Electron's `syncChatMessagesToPiSession` re-syncs visible messages when it reopens a chat. Rust run journals and compaction summaries persist in a Rust-owned `rust-runs/` folder in userData. **Amended 2026-12-22 (owner decision, shared profile with Electron):** the tool-effect journal is no longer Rust-owned. Both apps use main's `pi-runtime-effects-v1.sqlite` and the verification and workflow evidence files at the profile root; an earlier `rust-runs/pi-runtime-effects.json` is imported once, then removed. The Pi journals stay in `rust-runs/`, so the "this tool call was interrupted" note lands in the journal of the app that recovered it, and the other app does not repeat it. |
 | D12 | Renderer `localStorage` preferences (sidebar width, drafts, model choice) live in a Rust-owned `rust-ui-state.json` in userData. No LevelDB import in v0.1. |
 | D13 | The ledger is one index plus per-package shards (section 7.2) so packages never edit the same file. |
 | D14 | Per-area TOML parity manifests proposed in agent.md and storage.md are replaced by the single ledger. |
@@ -487,11 +489,12 @@ place. Nothing is imported into a new database and nothing is deleted.
    scope for v1.0 (macOS and Linux only; see [docs/electron-cutover.md](../electron-cutover.md)).
 2. **One app per profile.** The Rust apps take a `flock` lease on `<userData>/aiden-rust.lock`
    and `aiden-profile::singleton` implements Electron's Chromium ProcessSingleton probe/claim/ACK
-   wire protocol (verified against Electron 43.8.4). Today `aiden-server` probes and watches
-   `SingletonLock`, whereas `aiden-desktop` takes `aiden-rust.lock` only; wiring `singleton`
-   probe/activate/claim into `aiden-desktop` (and running `singleton_electron` against real builds)
-   is a mandatory Phase 0 pre-cutover gate in [docs/electron-cutover.md](../electron-cutover.md).
-   Once wired:
+   wire protocol (verified against Electron 43.8.4). Both `aiden-desktop`
+   (`apps/aiden-desktop/src/singleton/mod.rs`) and `aiden-server` participate in `SingletonLock`,
+   with fail-closed live-PID executable checks and path-independent shutdown wake; verifying
+   `singleton_electron` against real packaged macOS and Linux builds remains a Phase 0 pre-cutover
+   gate in [docs/electron-cutover.md](../electron-cutover.md).
+   Specifically:
    - The Rust desktop app claims the ProcessSingleton itself (SingletonLock, SingletonSocket,
      SingletonCookie) and answers a later Electron launch's START message with ACK, so that
      launch activates the Rust app instead of opening the profile. w1-storage records the
@@ -540,8 +543,9 @@ place. Nothing is imported into a new database and nothing is deleted.
    | `usage.json`, `spending.json` | yes | yes | providers loader |
    | `tool-approval-rules.json` | yes | yes | approvals loader |
    | v0.2: `aiden-remote-v1.json`, `aiden-remote-operations-v1.json`, stream journal files, TLS identity/leaf (`aiden-remote-identity/`, `aiden-remote-tls/`) | yes (only when enabled) | yes | remote-host and remote-foundation loaders |
+   | `pi-runtime-effects-v1.sqlite` (+ `-wal`, `-shm`, import staging `.pi-runtime-effects-v1.sqlite.migrating-<id>`; imports and removes `pi-runtime-effects.json`), `pi-verification-receipts.json`, `pi-verification-evidence{,-v2}.json`, `pi-verification-evidence-blobs/`, `workflow-evidence.json` (D11 amendment) | yes | yes | `pi-runtime-effect-store`, `pi-verification-store` and `workflow-evidence-store` loaders |
    | `aiden-rust.lock`, `rust-ui-state.json` (D12), `rust-runs/` (D11; incl. `pi-compaction-sessions/`, where a fork's copied journal lands) | yes (`rust-ui-state.json` desktop only) | yes | Rust-owned; Electron ignores them |
-   | v0.2: `logs/<name>.log` + rotations `.log.<n>` (incl. `background-job-<id>.log`), `tool-output-spills.json`, `background-jobs/running.json`, `prompt-section-key` (+ spares `.1`–`.7`), `~/.aiden/memory/memory-v1.sqlite` (+ `-wal`, `-shm`) | yes | yes | diagnostics, tool-output-store, follow-through, prompt-section-secret and memory-store loaders |
+   | v0.2: `logs/<name>.log` + rotations `.log.<n>` (incl. `background-job-<id>.log`), `tool-output-spills-v2.json` + `tool-output-spills-blobs/` (and the older `tool-output-spills.json`), `background-jobs/running.json`, `prompt-section-key` (+ spares `.1`–`.7`), `~/.aiden/memory/memory-v1.sqlite` (+ `-wal`, `-shm`) | yes | yes | diagnostics, tool-output-store, follow-through, prompt-section-secret and memory-store loaders |
    | v0.2: `empty-workspace-chats-migration-v1.json` | yes | no | empty-chat-migration loader |
    | v0.2: `terminal-history/<sha256(workspaceId)>.log` (sanitized, capped to 5,000 lines / 200,000 chars) | yes | no | terminal-history loader |
    | v0.2: `pending-mcp-credential-cleanup.json` (owner-only 0600, two-space JSON; written before a connector save/removal publishes and reconciled at launch) | yes | no | `mcp-credential-cleanup` journal parser (`parsePendingMcpCredentialCleanup`) |
@@ -552,9 +556,9 @@ place. Nothing is imported into a new database and nothing is deleted.
    | v0.2: `chats/images/.sweep-needed` (image-sweep marker), `chat-triage.json` (triage writes) | yes | yes | storage `chat-store` and `chat-triage` loaders |
    | v0.2: `interrupted-waits.json` (compact JSON; at most 100 waits, 10 per chat, 7 days) | yes | no | `interrupted-reply` normalizer (`normalizeInterruptedWaits`) |
    | v0.2: `approval-rules.json` and its `.unreadable-<stamp>` set-aside (rules page rules, device-local) | yes | no | `approval-rules` store loader |
-   | v0.3: `schedules.json` and `schedule-runs.json` (scheduled tasks and their run history) | yes | no | `schedule-store-core` loader (`createScheduleStore` over the `DataStore` files) |
+   | v0.3: `schedules.json` (`{version: 1, tasks}`, with its `.last-good`, `.v<N>` and `.invalid-…` copies) and `schedule-runs-v1.sqlite` (+ `-wal`, `-shm`; imports `schedule-runs.json` once and keeps it as `.migrated-v1-<time>`; damaged files kept as `.corrupt-…`) | yes | no | `schedule-store` versioned document and `schedule-run-ledger` loaders |
    | v0.3: `aiden-mcp-chat-provenance.json` (which app using Aiden started a chat); Apps using Aiden's server settings and app records live in `aiden-remote-v1.json` (row above) | yes | no | `parseAidenMcpProvenanceDocument` (`aiden-remote-service-main`, `MCP_PROVENANCE_FILE`) |
-   | v0.3: `follow-through/**` (`state.json`: pull request follows, check-backs, goals), `chat-pull-requests/**`, `scheduled-task-check-state/**` (watch triggers), `hooks/**`, `dictation-history/**`, `voice-models/**` (explicit download only), `worktrees/**`, `worktree-snapshots/**`, `first-message-worktrees.json`, `generative-ui-artifacts.json` | yes | no | `follow-through-main`, `chat-pull-request-service-main`, `scheduled-task-triggers-main`, hooks, `dictation-history`, `local-speech-models`, `storage-profile-inventory` layout and `generative-ui-artifact-store` loaders |
+   | v0.3: `follow-through/**` (`state.json`: pull request follows, check-backs, goals), `chat-pull-requests/**`, `scheduled-task-check-state/**` (watch triggers), `hooks/**`, `dictation-history/**`, `voice-models/**` (explicit download only), `worktrees/**`, `worktree-snapshots/**`, `first-message-worktrees.json`, `generative-ui-artifacts-v2.json` + `generative-ui-artifacts-blobs/` (and the older `generative-ui-artifacts.json`), `generative-ui-artifact-heights.json`, `display-image-artifacts-v2.json` + `display-image-artifacts-blobs/` (and the older `display-image-artifacts.json`) | yes | no | `follow-through-main`, `chat-pull-request-service-main`, `scheduled-task-triggers-main`, hooks, `dictation-history`, `local-speech-models`, `storage-profile-inventory` layout, `generative-ui-artifact-store` and `display-image-artifact-store` loaders |
    | v0.3: `dictation-captures/**` (the recording being transcribed and the cue sounds; Rust-only, Electron records in the renderer) | yes | no | Rust-owned; Electron ignores it |
    | v0.4: `paired-hosts.json` (`{version:1,ciphertext}`, ≤600 KB, `0600`) and `peer-pending-requests.json` (`{ciphertext}`, ≤8 MiB, `0600`), encrypted through Electron-compatible Safe Storage (plaintext dev files `peer-hosts.json`/`peer-intents.json` imported once and removed) | yes | no | `peer-host-registry` and `peer-intent-store` loaders |
    | v0.4: `subagent-runs-v2/**`, `subagent-transcripts/**`, `subagent-agents/**`, `workspace-artifacts/**`, `browser-profile/**` (Keychain-backed cookie key on lasting profiles; mock key in tests), `acp-runtimes/**` (explicit install only) | yes | no | `subagent-run-store-v2`, `subagent-transcript-store`, `workspace-artifacts`, browser and ACP loaders |
@@ -792,9 +796,11 @@ undocumented_unsafe_blocks = "deny"
 `rust/clippy.toml`: `allow-unwrap-in-tests = true`, `allow-expect-in-tests = true`, and
 `disallowed-methods` for `std::env::var`, `std::env::var_os`, `std::env::vars`,
 `std::env::set_var`, `std::env::remove_var`, `std::time::SystemTime::now`,
-`std::time::Instant::now`, `std::thread::sleep`, `rune::Tx::open_url` (use the `Opener` seam).
-Allowed call sites carry `#[allow(clippy::disallowed_methods, reason = "...")]` and are listed in
-arch-check's allowlist (`aiden-core` clock/env, apps).
+`std::time::Instant::now`, `std::thread::sleep`, `rune::Tx::open_url` (use the `Opener` seam), and
+`ureq::Body::as_reader`/`into_reader` (read a buffered response with
+`aiden_net_trust::read_bounded_body`). Allowed call sites carry
+`#[allow(clippy::disallowed_methods, reason = "...")]` and are listed in arch-check's allowlists
+(`aiden-core` clock/env, apps, and the files that stream a response to a consumer or to disk).
 
 ## 8. v0.1
 
@@ -1134,11 +1140,20 @@ Known differences from Electron that v0.4 ships with (wave G report named in bra
 
 Known differences from Electron and remaining caveats from Reviews 4–10 (`.orch/reports/Review-Batch-{4..10}.md`):
 
-- **Bot computers platform policy (`host-platform-capabilities.ts`):** Bot computers are Linux VMs, run by
-  Lume (Virtualization.framework) on Apple silicon Macs only (`botComputers: darwin && arch === "arm64"`,
-  mirrored in `rust/crates/aiden-profile/src/capabilities.rs`). macOS guest VMs were removed and are never
-  created. `AGENTS.md` manual-only provisioning/start rules apply unchanged; Settings "Try again" caps
-  waits at 2 s so the window cannot block indefinitely. (`Review-Batch-5`, `Review-Batch-7`)
+- **Bot computers platform policy (`host-platform-capabilities.ts`):** Apple silicon Macs only
+  (`botComputers: darwin && arch === "arm64"`, mirrored in
+  `rust/crates/aiden-profile/src/capabilities.rs`). The owner's decision is Linux VMs only, and the
+  Rust host can't run those yet, so Set up and Update base are off and download nothing
+  (`turn_off_set_up` in `rust/apps/aiden-desktop/src/bot_computers.rs`). macOS computers an earlier
+  version made keep working.
+  Until the Linux lane is ported, the host refuses every action on a profile the Linux version has
+  touched and keeps its records (`aiden-bot-computers/src/store.rs`). `src/linux/` holds the parts
+  ported so far (Debian pins, computer names, saved state, cloud-init seed disk, base disk), not
+  yet wired. Left: Lume 0.8.0's commands and output, provisioning over SSH, the VNC tunnel, the
+  host's shared queue and assignments, the move from macOS, tools and screens. That needs `main`
+  merged first, since the parity ledger still requires the macOS cases. `AGENTS.md` manual-only
+  provisioning/start rules apply unchanged; Settings "Try again" caps waits at 2 s so the window
+  cannot block indefinitely. (`Review-Batch-5`, `Review-Batch-7`, `IMPL-PARITY-P0-BOTS`)
 - **Devices 3D viewer and H.264 stream decoding:** `PhoneViewer` and `DuoViewer` run over
   `apps/aiden-desktop/src/devices_3d.rs`'s CPU software perspective rasterizer implementing
   `aiden_devices::device_3d::ViewerRuntime` (longest side capped at 640 px, perspective-correct UVs,
@@ -1168,18 +1183,19 @@ Known differences from Electron and remaining caveats from Reviews 4–10 (`.orc
      `session.setDisplayMediaRequestHandler` / permission-handler contract; Rune has no Electron
      session seam (`display_media_contract.rs` keeps only the constant asserted by
      `sdk_contract.rs`). (`H2F-live-speech-cleanup`, `Review-Batch-5`)
-- **Bot runtime, migration, and recovery caveats:** `migrate_electron_session_sqlite` does not carry
-  over `aiden.execution-binding`; a killed run's partial becomes an aborted entry on reopen (TS
+- **Bot runtime and recovery caveats:** Bot conversations are read and written in Pi Durable's own
+  format (`aiden-bot-runtime/src/pi_session/`), so either app can continue what the other left. A
+  deferred (batch) answer Electron ordered is asked for again; a turn stopped inside an Electron
+  `afterTools`/`onYield` task can only be stopped, not resumed. A killed run's partial becomes an aborted entry on reopen (TS
   keeps `snapshot.partial` until Resume); `before_request` does not yet trim old screenshots
   (`trimScreenshots`) or run on-demand `load_tools`; the `harness_host` SIGKILL/cross-process
   parity cases use in-process hosts (crash-recovery memo tests in `bot_tool_assembly` SIGKILL a
   real child process); the startup pending-delete skip in `harness_host` has no dedicated unit test
   yet. (`Review-Batch-4`, `Review-Batch-6`, `Review-Batch-7`, `Review-Batch-8`)
-- **Bot browser, tools, Telegram, and desktop UI caveats:** `AidenBrowserBotService` runs
+- **Bot browser, tools, and desktop UI caveats:** `AidenBrowserBotService` runs
   `before_effect` before dispatch rather than inside the tab queue, and `hold` on a missing tab
   cannot report an error; `bots-pages`' browser toolbar omits the address field (the full Bot
-  browser panel lives in `features/browser`); Telegram agent tools are offered on Telegram turns
-  only (TS `llm-client.ts` offers them to every non-Bot chat); `BotChatEffect::Send` passes photo
+  browser panel lives in `features/browser`); `BotChatEffect::Send` passes photo
   count while the host reads `sending_attachments[request_id]`; onboarding omits TS's "Add a Google
   API key in Providers before updating Gemini access." guard; test-only hooks
   (`fail_next_create_error`, `set_composio_watch_inspector`) still sit on desktop host structs.
@@ -1282,8 +1298,7 @@ Known differences and remaining caveats from the v0.7 wave (worker/reviewer repo
   - **Voice transcription usage:** desktop cloud (OpenAI/Gemini) and local paths record
     `voice-transcription` completed/failed/token/local records in `usage.json` with provider
     id/label/model wiring; cancelled in-flight cloud requests record `Failed` once; cleanup,
-    History Retry, local-voice and Gemini Live branches are covered. Residual: Telegram inbound voice
-    notes are still unwired (no request is made); Gemini Live `WireEvent::Failed` during finalization
+    History Retry, local-voice and Gemini Live branches are covered. Residual: Gemini Live `WireEvent::Failed` during finalization
     with committed text settles `Completed` (pre-existing session semantics); blocking `ureq` cannot
     abort mid-socket (cancel records `Failed` immediately while the HTTP thread finishes on reply or
     budget); `live_ended` persistence runs on a detached thread; a narrow deadline/2xx race can record
@@ -1335,8 +1350,9 @@ prerequisites (worker/reviewer reports live under `.orch/reports/`):
   `aiden-desktop`'s updater reads the fixed GitHub feed only when packaged, production-profile, with
   `app-update.yml` and Linux AppImage/DEB/RPM eligibility (source/local default builds stay
   zero-network). Update/restart first runs protected shutdown and drops the profile lease before
-  swapping/relaunching; `aiden-desktop` still lacks Chromium `ProcessSingleton` probe/activate/claim
-  (pre-cutover blocker in `docs/electron-cutover.md`).
+  swapping/relaunching; `aiden-desktop` wires Chromium `ProcessSingleton` probe/activate/claim
+  (`apps/aiden-desktop/src/singleton/mod.rs`), with real packaged macOS/Linux interop verification
+  still tracked under Gate 3 in `docs/electron-cutover.md`.
 - **Runtime carry-overs:** quit cancels stalled provider HTTP/SSE streams without blocking the
   runtime and preserves Resume/prompt state; interactive Stop still leaves a detached 30 s-connect-
   capped `ureq` worker until the host responds (pinned ureq limitation, documented). Linux
@@ -1376,10 +1392,10 @@ prerequisites (worker/reviewer reports live under `.orch/reports/`):
 - **Goldens, UI & Windows/cutover:** report-only golden triage and limited refresh flow are documented
   in `.orch/reports/W10-5-goldens-cutover-docs.md`; actionable residuals (`UI-03-shell-03/04/09`,
   `UI-01-onboarding-08`) are fixed without touching references/thresholds/ledger. Golden references
-  were **not** recaptured in this wave; `rust-goldens-linux`/`rust-macos` stay report-only until the
-  orchestrator updates `v01-hidden.mjs`/`run.mjs`/`run.sh` + coupled Rust golden hosts, captures on
-  macOS/Linux container, and promotes them via `ci.yml` + `scripts/ci-required.mjs` +
-  `scripts/check-ci-policy.test.mjs` + `docs/ci.md`. Upstream `rune`/`rune-kit` limitations
+  were not recaptured in this wave. **Update 2026-12-21:** the hide list, defaults and golden hosts
+  moved to v1.0 and every reference was recaptured on macOS and in the Linux container, but the golden
+  profile is still not green on either platform, so `rust-goldens-linux`/`rust-macos` stay report-only;
+  counts, remaining gaps and the promotion steps are in `tests.md` 3.6.2. Upstream `rune`/`rune-kit` limitations
   (caret offset, ordered-list inline code wrap, markdown table roles/overscan, video controls, address
   fade) remain tracked. Windows is unsupported/fail-closed; `Platform::Other` is never packaged.
   `docs/electron-cutover.md` carries the cutover matrix, ProcessSingleton pre-cutover blocker,
@@ -1502,7 +1518,7 @@ verify --junit` on both platforms; these are not package criteria.
 | v0.2 daily driver (**done** 2026-12-07) | Chat delete/clear/fork/copy/export, triage writes, Inbox and Dock badge, command palette and ⌘/ dialog, Quick Chat, keybinding editor, approval rules page and Auto judge, `ask_user_question`, todo, btw, advisor, display image, on-demand tools, tool output store, skills, full web search registry and key pools, MCP client (stdio, HTTP, OAuth; direct and auto exposure), terminal drawer, memory writes and migrations (with the frozen chat head state that keeps a memory write from rewriting the prompt head), legacy migrations, diagnostics journal, desktop-hosted Remote (LAN + Bonjour, Remote Access settings, pairing dialog), limits editing, Linux pixel and rect goldens (Linux Chromium references, pinned test font), Aiden-drawn Linux title bar and `linux-window-controls` e2e, `aiden-remote-platform-contract` (Bonjour part), `check-aiden-rules` port, `parity check --strict` on PRs, CI wiring. |
 | v0.3 capabilities (**done** 2026-12-09) | Settings → Storage, scheduled tasks, git mutations, managed worktrees, GitHub, hooks, goals, check-backs, generative UI, voice and dictation, Composio, updater engines, PostHog in distribution builds, full desktop Remote host parity (Tailscale, pairing requests, workspaces, files, git, schedules, progress, host feed), Apps using Aiden. |
 | v0.4 peers and delegation (**done** 2026-12-14) | Peers (`aiden-peer`, Paired computers, host chips), subagents, child chats, codemode, MCP in the loop, browser (CEF sidecar on explicit use), artifacts, Computer Use, form fill, ACP harnesses. |
-| v0.5 Bots and media (**done** 2026-12-17) | Bots and Bot computers (Linux VMs only, on Apple silicon Macs per `host-platform-capabilities.ts`), isolated Bot browser workspaces/credentials, Remote Bots routes, speech, Read Aloud, Live voice, simulators (3D software viewer & macOS VideoToolbox H.264), webhooks, Bot Bubbles overlay windows, Settings & Onboarding wiring. |
+| v0.5 Bots and media (**done** 2026-12-17) | Bots and Bot computers (macOS lane, on Apple silicon Macs per `host-platform-capabilities.ts`; the Linux lane is still to port), isolated Bot browser workspaces/credentials, Remote Bots routes, speech, Read Aloud, Live voice, simulators (3D software viewer & macOS VideoToolbox H.264), webhooks, Bot Bubbles overlay windows, Settings & Onboarding wiring. |
 | v0.6 design and serve (**done** 2026-12-18) | Design mode and Studios, `aiden serve` parity with `packages/cli` (control socket, admin commands, service install). |
 | v0.7 remaining parity (**done** 2026-12-19) | Close the remaining `later` ledger rows and v0.6 deviations: Create Images / Images Studio (image generation providers/runtime, create-images workflows, renderer images UI, `create-images` e2e), workspace/follow-through/assistant/provider/settings/shell/transcript/storage/subagents/Ghostty terminal/unassigned core & UI tests, policy script rows classified per tests.md 4.3; full ledger (no `pending`/`partial` rows); `GATE_MILESTONE` v0.7. |
 | v1.0 implementation wave (**landed** 2026-12-20; rollout/capture pending) | Signed packaging and updates for macOS and Linux, explicit Windows decision (**unsupported / out of scope for v1.0**), performance budgets and flake stabilization, React golden-reference refresh analysis + UI residuals, remaining §8.4–8.9 carry-overs, and staged Electron cutover/retirement plan ([docs/electron-cutover.md](../electron-cutover.md)); residuals and orchestrator/CI prerequisites are in section 8.10. |
@@ -1518,7 +1534,7 @@ wired them into the desktop, closed the §8.4–8.9 runtime/Bot carry-overs, add
 performance budgets and root-cause parallel-e2e flake fixes, fixed actionable UI residuals, and
 documented the Windows decision, golden refresh procedure, and Electron cutover plan. The ledger
 stays at 2,025 entries (`GATE_MILESTONE` `v0.7`); real packaged signing/notarization/Linux acceptance,
-orchestrator golden capture + CI blocking promotion, ProcessSingleton wiring, and section 8.10
+closing the remaining golden diffs + CI blocking promotion, ProcessSingleton wiring, and section 8.10
 residuals remain rollout gates before Electron is retired.
 
 The v0.6 row is done (2026-12-18, wave I): design mode, Studios and `aiden serve` parity ship through the

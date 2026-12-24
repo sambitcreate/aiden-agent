@@ -136,6 +136,120 @@ fn provider_failure_for_renderer(value: Option<&Value>) -> Value {
     }
 }
 
+/// Strip private provider protocol and image bytes for a single message crossing into the renderer
+/// (`messageForRenderer`).
+pub fn message_for_renderer(chat_id: &str, message: &Object) -> Object {
+    message_for_renderer_with(chat_id, message, &HashMap::new())
+}
+
+/// [`message_for_renderer`] with stored-image hashes of hydrated attachments.
+pub fn message_for_renderer_with(
+    chat_id: &str,
+    message: &Object,
+    stored: &HashMap<(String, String), String>,
+) -> Object {
+    let mut next = message.clone();
+    next.remove("pi");
+    if let Some(attachments) = attachments_for_renderer(chat_id, message, stored) {
+        next.insert("attachments", Value::Array(attachments));
+    }
+    if message.get("role").and_then(Value::as_str) == Some("assistant") {
+        let failure = provider_failure_for_renderer(message.get("providerFailure"));
+        if failure == Value::Null {
+            next.remove("providerFailure");
+        } else {
+            next.insert("providerFailure", failure);
+        }
+    }
+    next
+}
+
+fn has_non_empty_array(message: &Object, key: &str) -> bool {
+    message.get(key).and_then(Value::as_array).is_some_and(|a| !a.is_empty())
+}
+
+fn is_visible_assistant_message(message: &Object) -> bool {
+    if message.get("role").and_then(Value::as_str) != Some("assistant") {
+        return false;
+    }
+    message.get("content").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
+        || message.get("providerFailure").is_some_and(|v| !matches!(v, Value::Null))
+        || has_non_empty_array(message, "attachments")
+        || has_non_empty_array(message, "htmlArtifacts")
+        || has_non_empty_array(message, "uiVisuals")
+        || has_non_empty_array(message, "appPanels")
+        || message.get("subagents").is_some_and(|v| !matches!(v, Value::Null))
+        || message.get("timeline").is_some_and(|v| !matches!(v, Value::Null))
+}
+
+/// Project updated renderer-safe chat metadata from a persisted Chat without cloning its messages
+/// (`chatMetaForRenderer`).
+pub fn chat_meta_for_renderer(chat: &Object) -> Object {
+    let messages = chat.get("messages").and_then(Value::as_array);
+    let last_assistant = messages.and_then(|list| {
+        list.iter().enumerate().rev().find_map(|(idx, val)| {
+            let obj = val.as_object()?;
+            is_visible_assistant_message(obj).then_some((idx, obj))
+        })
+    });
+    let mut meta = Object::new();
+    for key in ["id", "title", "workspaceId", "providerId", "model", "createdAt", "updatedAt"] {
+        if let Some(v) = chat.get(key) {
+            meta.insert(key, v.clone());
+        }
+    }
+    for key in ["botId", "thinkingLevel"] {
+        if let Some(v) = chat.get(key).filter(|v| v.as_str().is_some_and(|s| !s.is_empty())) {
+            meta.insert(key, v.clone());
+        }
+    }
+    for key in ["owner", "forkedFrom", "startedBy"] {
+        if let Some(v) = chat.get(key).filter(|v| !matches!(v, Value::Null)) {
+            meta.insert(key, v.clone());
+        }
+    }
+    if chat.get("ephemeral") == Some(&Value::Bool(true)) {
+        meta.insert("ephemeral", true.into());
+    }
+    if chat.get("designMode") == Some(&Value::Bool(true)) {
+        meta.insert("designMode", true.into());
+    }
+    if let Some((idx, msg)) = last_assistant {
+        if let Some(at) = msg.get("createdAt") {
+            meta.insert("lastAssistantAt", at.clone());
+        }
+        meta.insert("lastAssistantSequence", (idx as f64).into());
+        if let Some(id) = msg.get("id") {
+            meta.insert("lastAssistantMessageId", id.clone());
+        }
+        let status = msg.get("timeline").and_then(|t| t.get("status")).and_then(Value::as_str);
+        if aiden_shared::chat_row_state::is_failed_assistant_turn("assistant", msg.get("providerFailure"), status) {
+            meta.insert("lastAssistantFailed", true.into());
+        }
+    }
+    meta
+}
+
+/// Build a constant-size delta settlement payload for terminal `chat:done` / `chat:error` events
+/// (`chatTurnSettlementForRenderer`).
+pub fn chat_turn_settlement_for_renderer(
+    chat: &Object,
+    message: Option<&Object>,
+    previous_summary_revision: Option<&str>,
+) -> crate::settlement::ChatTurnSettlement {
+    let chat_id = chat.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let meta = chat_meta_for_renderer(chat);
+    let message_count = chat.get("messages").and_then(Value::as_array).map_or(0, Vec::len);
+    crate::settlement::ChatTurnSettlement {
+        chat_id: chat_id.clone(),
+        message: message.map(|m| message_for_renderer(&chat_id, m)),
+        meta,
+        summary_revision: Some(crate::summary_revision::chat_summary_revision(chat)),
+        previous_summary_revision: previous_summary_revision.map(str::to_owned),
+        message_count,
+    }
+}
+
 /// `chatForRenderer(chat)`: strip private provider protocol and image bytes.
 pub fn chat_for_renderer(chat: &Object) -> Object {
     chat_for_renderer_with(chat, &HashMap::new())
@@ -154,20 +268,7 @@ pub fn chat_for_renderer_with(chat: &Object, stored: &HashMap<(String, String), 
                 .iter()
                 .filter_map(|value| {
                     let message = value.as_object()?;
-                    let mut next = message.clone();
-                    next.remove("pi");
-                    if let Some(attachments) = attachments_for_renderer(chat_id, message, stored) {
-                        next.insert("attachments", Value::Array(attachments));
-                    }
-                    if message.get("role").and_then(Value::as_str) == Some("assistant") {
-                        let failure = provider_failure_for_renderer(message.get("providerFailure"));
-                        if failure == Value::Null {
-                            next.remove("providerFailure");
-                        } else {
-                            next.insert("providerFailure", failure);
-                        }
-                    }
-                    Some(Value::Object(next))
+                    Some(Value::Object(message_for_renderer_with(chat_id, message, stored)))
                 })
                 .collect()
         })
@@ -221,22 +322,11 @@ pub fn project_aiden_chat_export(chat: &Object) -> Result<Value, String> {
                 .iter()
                 .filter_map(project_visible_message)
                 .map(|mut message| {
-                    if let Some(panels) = message.remove("appPanels").and_then(|v| v.as_array().cloned()) {
-                        let fallbacks: Vec<String> = panels
-                            .iter()
-                            .filter_map(|panel| panel.get("fallback").and_then(Value::as_str))
-                            .map(str::to_owned)
-                            .collect();
-                        let content = message.get("content").and_then(Value::as_str).unwrap_or_default();
-                        message.insert(
-                            "content",
-                            [content.to_owned(), fallbacks.join("\n\n")]
-                                .into_iter()
-                                .filter(|s| !s.is_empty())
-                                .collect::<Vec<_>>()
-                                .join("\n\n")
-                                .into(),
-                        );
+                    if message.contains_key("appPanels") || message.contains_key("appProposals") {
+                        let content = crate::store::copy_message_content(&message);
+                        message.insert("content", content.into());
+                        message.remove("appPanels");
+                        message.remove("appProposals");
                     }
                     if let Some(attachments) = message.get("attachments").and_then(Value::as_array) {
                         let portable: Vec<Value> = attachments

@@ -106,6 +106,13 @@ pub(crate) fn replace(s: &mut App, state: Object) {
     }
 }
 
+/// Like [`replace`] when the caller already loaded `before`, skipping a second disk read.
+pub(crate) fn replace_if_changed(s: &mut App, before: &Object, state: Object) {
+    if *before != state {
+        write(s, state);
+    }
+}
+
 fn write(s: &mut App, state: Object) {
     let path = s.paths.user_data.join(RUST_UI_STATE_FILE);
     crate::write_guard::check(&path, &s.paths);

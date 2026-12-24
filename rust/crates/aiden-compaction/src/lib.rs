@@ -28,7 +28,11 @@
 //!   source never fails compaction), [`Coordinator::with_approved_memory_facts`] and
 //!   [`Coordinator::with_journal_memory_facts`] (fact lines never reach or stay in a summary),
 //!   [`Coordinator::with_host_failure_consumer`], [`Coordinator::with_summary_retry`],
-//!   [`Coordinator::with_local_compiler`] (shrinks a summary request that does not fit the window).
+//!   [`Coordinator::with_local_compiler`] (shrinks a summary request that does not fit the window),
+//!   [`Coordinator::with_media_limits`] (the media limits learned for the chat's route).
+//! - **Oversized tails**: [`bound_preparation_retained_tail`] moves a kept tail that would fill the
+//!   window into the summary, and [`compact_messages_for_llm_summary`] keeps reasoning and long
+//!   tool arguments out of the summary request.
 //! - **Transport**: [`Coordinator::with_summary_runtime`] with [`AccountedSummaryRuntime`] awaits
 //!   one accounting record per summary request (success, error, abort or transport failure) before
 //!   the reply is published. [`apply_summary_cache_breakpoints`] gives a summary payload the chat
@@ -80,9 +84,11 @@ pub mod migration;
 pub mod pi_sessions;
 pub mod precompute;
 pub mod prompts;
+pub mod retained_tail;
 pub mod session_migration;
 pub mod session_store;
 pub mod store;
+pub mod summary_input;
 pub mod summary_runtime;
 pub mod vcc;
 pub mod visible_projection;
@@ -120,8 +126,10 @@ pub use session_migration::{
 };
 
 pub use pi_sessions::{PI_COMPACTION_SESSIONS_DIR, PersistentSessions, RUST_RUNS_MIGRATED_SUFFIX};
+pub use retained_tail::bound_preparation_retained_tail;
 pub use session_store::PiCompactionSessionStore;
 pub use store::CompactionSessionStore;
+pub use summary_input::compact_messages_for_llm_summary;
 pub use summary_runtime::{
     AccountedSummaryRuntime, CacheRetention, ModelRuntimeSummary, SharedSummaryCall, SummaryAccounting, SummaryRefusal,
     SummaryRequestMeta, SummaryRuntimePort, apply_summary_cache_breakpoints, summary_payload_hook,

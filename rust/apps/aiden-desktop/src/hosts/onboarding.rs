@@ -1,7 +1,9 @@
 //! `OnboardingHost` and the provider chooser the onboarding machine draws.
 
 use aiden_feature_onboarding::ProvidersState as OnboardingProvidersState;
-use aiden_feature_onboarding::{ChooserView, OnboardingHost, OnboardingUi, UsageDataView};
+use aiden_feature_onboarding::{
+    ChooserView, OnboardingHost, OnboardingProviderChoice, OnboardingUi, OnboardingWorkspaceSummary, UsageDataView,
+};
 use aiden_icons::lucide;
 use aiden_json::{Object, Value};
 use aiden_provider_prefs::model_picker_data::{InfoByValue, create_model_entries};
@@ -10,12 +12,74 @@ use aiden_settings_core::onboarding::{
     OnboardingOutcome, OnboardingReadiness, OnboardingSnapshot, OnboardingState, SatisfiedStep,
 };
 use aiden_theme::generated::RADII;
+use aiden_theme::{AppearanceConfig, AppearanceMode, PresetId, Scheme, preset_variant};
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
 use aiden_ui::components::field::{Focus, ListSearch};
 use rune::{El, ScrollSpec, Tx, col, el, row, text};
 
 use crate::app::App;
+
+/// `ONBOARDING_GET_STARTED_DISMISSED_KEY` persisted in local `<userData>/rust-ui-state.json`.
+pub const GET_STARTED_DISMISSED_KEY: &str = "aiden:onboarding:v2:get-started-dismissed";
+
+/// Loads onboarding snapshot into `s.onboarding_ui` (and reopens when requested from Settings → About).
+pub(crate) fn reload_onboarding_state(s: &mut App, reopen: bool) {
+    let profile_name = s.services.profile.name().ok().flatten();
+    let profile_ready = profile_name.as_deref().is_some_and(|n| !n.trim().is_empty());
+    let providers = crate::providers::onboarding::onboarding_providers(&s.providers.list);
+    let snapshot = s.services.onboarding.snapshot(profile_ready, &providers).map_err(|e| e.to_string());
+    aiden_feature_onboarding::machine::loaded(s, snapshot);
+    if let Some(name) = profile_name
+        && !name.trim().is_empty()
+    {
+        s.onboarding_ui.name = rune::TextEdit::new(name);
+    }
+    if reopen {
+        crate::ui_state::persist(s, GET_STARTED_DISMISSED_KEY, "");
+        aiden_feature_onboarding::machine::reopen(s);
+        s.sync();
+    } else {
+        let ui_state = crate::ui_state::load(s);
+        s.onboarding_ui.get_started_dismissed =
+            ui_state.get(GET_STARTED_DISMISSED_KEY).and_then(aiden_json::Value::as_str) == Some("true");
+    }
+}
+
+/// Forwards a provider reply or saved provider id into Step 2 when onboarding is open.
+/// Any request originated by an inline Step 2 flow is tracked in `onboarding_request_ids` and
+/// routed exclusively by exact request id so late replies never hijack a newer selection.
+pub(crate) fn handle_onboarding_provider_completion(
+    s: &mut App,
+    id: aiden_feature_providers::RequestId,
+    request: Option<&aiden_feature_providers::ProvidersRequest>,
+    inline_reply: Option<aiden_feature_providers::ProvidersReply>,
+    saved: Option<&str>,
+    tx: &mut Tx,
+) {
+    if s.onboarding_ui.onboarding_request_ids.remove(&id) {
+        if let Some(reply) = inline_reply {
+            deliver_inline_provider_reply(s, id, request, reply, tx);
+        }
+        return;
+    }
+    if let Some(saved) = saved
+        && s.onboarding_ui.open
+        && aiden_feature_onboarding::machine::step(s) == aiden_feature_onboarding::Step::Provider
+        && let Some(provider) = s.providers.list.iter().find(|p| p.id == saved).cloned()
+    {
+        aiden_feature_onboarding::machine::provider_connected(s, &provider);
+    }
+}
+
+/// Captures a clone of `reply` when `id` was started by an inline Step 2 provider flow.
+pub(crate) fn capture_inline_provider_reply(
+    s: &App,
+    id: aiden_feature_providers::RequestId,
+    reply: &aiden_feature_providers::ProvidersReply,
+) -> Option<aiden_feature_providers::ProvidersReply> {
+    s.onboarding_ui.onboarding_request_ids.contains(&id).then(|| reply.clone())
+}
 
 /// The provider connection chooser (`chooseConnection`), shared with the onboarding overlay.
 fn chooser(s: &App, look: &aiden_feature_onboarding::Look) -> El {
@@ -29,14 +93,123 @@ fn chooser(s: &App, look: &aiden_feature_onboarding::Look) -> El {
     col().gap(12.0).child(chooser).child(aiden_feature_providers::codex::card(s, &look))
 }
 
-/// The ChatGPT / Codex card shows below the chooser (`route.kind === "codex"`) until the person
-/// goes back to the methods or confirms a connection.
+/// The inline ChatGPT / Codex card rendered inside `#1047`'s Step 2 Sign-in group.
+fn codex_card_view(s: &App, look: &aiden_feature_onboarding::Look) -> El {
+    let look = aiden_feature_providers::Look { p: look.p, t: look.t, m: look.m };
+    aiden_feature_providers::codex::card(s, &look)
+}
+
+/// Delivers live built-in OAuth events (and any browser-open failure notice) to both the inline
+/// Step 2 onboarding card and the Providers dialog.
+pub(crate) fn deliver_builtin_auth_event_both(
+    s: &mut App,
+    auth_ev: aiden_feature_providers::BuiltinAuthUiEvent,
+    open_failed: Option<String>,
+) {
+    deliver_inline_builtin_auth_event(s, &auth_ev);
+    aiden_feature_providers::dialogs::deliver_builtin_auth_event(s, auth_ev);
+    if let Some(provider_id) = open_failed {
+        let info = aiden_feature_providers::BuiltinAuthUiEvent::Info {
+            provider_id,
+            message: "Aiden couldn't open the browser automatically. Use the sign-in link below.".to_owned(),
+        };
+        deliver_inline_builtin_auth_event(s, &info);
+        aiden_feature_providers::dialogs::deliver_builtin_auth_event(s, info);
+    }
+}
+
+/// Forwards live built-in OAuth progress/URL/prompt events into Step 2's inline auth card.
+pub(crate) fn deliver_inline_builtin_auth_event(s: &mut App, auth_ev: &aiden_feature_providers::BuiltinAuthUiEvent) {
+    if !s.onboarding_ui.open {
+        return;
+    }
+    let onboarding_ev = match auth_ev {
+        aiden_feature_providers::BuiltinAuthUiEvent::Progress { provider_id, message } => {
+            aiden_feature_onboarding::InlineAuthEvent::Progress {
+                provider_id: provider_id.clone(),
+                message: message.clone(),
+            }
+        }
+        aiden_feature_providers::BuiltinAuthUiEvent::AuthUrl { provider_id, url, instructions } => {
+            aiden_feature_onboarding::InlineAuthEvent::AuthUrl {
+                provider_id: provider_id.clone(),
+                url: url.clone(),
+                instructions: instructions.clone(),
+            }
+        }
+        aiden_feature_providers::BuiltinAuthUiEvent::ManualCodePrompt { provider_id, message, placeholder } => {
+            aiden_feature_onboarding::InlineAuthEvent::ManualCodePrompt {
+                provider_id: provider_id.clone(),
+                message: message.clone(),
+                placeholder: placeholder.clone(),
+            }
+        }
+        aiden_feature_providers::BuiltinAuthUiEvent::Info { provider_id, message } => {
+            aiden_feature_onboarding::InlineAuthEvent::Info {
+                provider_id: provider_id.clone(),
+                message: message.clone(),
+            }
+        }
+    };
+    aiden_feature_onboarding::machine::on_builtin_auth_event(s, onboarding_ev);
+}
+
+/// Handles inline Step 2 provider request completions (`ValidateKey`, `Discover`, `Save`,
+/// `SetBuiltinKey`, `StartBuiltinAuth`), binding each reply to its exact `id`.
+pub(crate) fn deliver_inline_provider_reply(
+    s: &mut App,
+    id: aiden_feature_providers::RequestId,
+    request: Option<&aiden_feature_providers::ProvidersRequest>,
+    reply: aiden_feature_providers::ProvidersReply,
+    tx: &mut Tx,
+) {
+    use aiden_feature_providers::{ProvidersReply, ProvidersRequest};
+    match (request, reply) {
+        (Some(ProvidersRequest::ValidateKey { .. }), ProvidersReply::KeyStored { provider, catalog_warning }) => {
+            if let Some(warning) = catalog_warning {
+                s.toast_error_now(&warning, None);
+            }
+            let latest = s.providers.list.iter().find(|p| p.id == provider.id).cloned().unwrap_or(provider);
+            aiden_feature_onboarding::machine::on_hosted_key_validated(s, id, Ok(latest), tx);
+        }
+        (Some(ProvidersRequest::ValidateKey { .. }), ProvidersReply::Provider(Err(err))) => {
+            aiden_feature_onboarding::machine::on_hosted_key_validated(s, id, Err(err), tx);
+        }
+        (Some(ProvidersRequest::Discover { .. }), ProvidersReply::Discovered(result)) => {
+            let mapped = result.map(|found| aiden_feature_onboarding::OnboardingEndpointDiscovery {
+                models: found.models,
+                model_metadata: found.model_metadata,
+                recommended_model: found.recommended_model,
+            });
+            aiden_feature_onboarding::machine::on_endpoint_discovered(s, id, mapped, tx);
+        }
+        (Some(ProvidersRequest::Save { .. }), ProvidersReply::Provider(result)) => {
+            let latest = result
+                .map(|provider| s.providers.list.iter().find(|p| p.id == provider.id).cloned().unwrap_or(provider));
+            aiden_feature_onboarding::machine::on_endpoint_saved(s, id, latest, tx);
+        }
+        (
+            Some(
+                ProvidersRequest::SetBuiltinKey { provider_id, .. }
+                | ProvidersRequest::StartBuiltinAuth { provider_id, .. },
+            ),
+            ProvidersReply::Provider(result),
+        ) => {
+            let latest = result
+                .map(|provider| s.providers.list.iter().find(|p| p.id == provider.id).cloned().unwrap_or(provider));
+            aiden_feature_onboarding::machine::on_builtin_auth_finished(s, id, provider_id, latest);
+        }
+        _ => {}
+    }
+}
+
+/// The ChatGPT / Codex card shows inside Step 2 until the person collapses it or confirms a connection.
 pub(crate) fn codex_route_open(s: &App) -> bool {
     s.onboarding_ui.open
         && aiden_feature_onboarding::machine::step(s) == aiden_feature_onboarding::Step::Provider
         && s.onboarding_ui.connected.is_none()
-        && s.providers_ui.chooser.method.is_some()
-        && s.providers_ui.codex.chosen
+        && (s.onboarding_ui.provider_choice == Some(OnboardingProviderChoice::OpenAiSignIn)
+            || (s.providers_ui.chooser.method.is_some() && s.providers_ui.codex.chosen))
 }
 
 const GOOGLE: &str = aiden_shared::google_provider::GOOGLE_PROVIDER_ID;
@@ -290,6 +463,9 @@ impl OnboardingHost for App {
     fn viewport(&self) -> (f32, f32) {
         App::viewport(self)
     }
+    fn window_controls_inset(&self) -> f32 {
+        aiden_shell::look::window_controls_inset(self.window_chrome, self.shell_cores.window.full_screen)
+    }
     fn save_profile_name(&mut self, name: &str) -> Result<(), String> {
         self.services.profile.set_name(name).map(|_| ()).map_err(|e| e.to_string())
     }
@@ -354,6 +530,10 @@ impl OnboardingHost for App {
         .map_err(|e| e.to_string())?;
         self.onboarding_snapshot()
     }
+    fn reload_onboarding(&mut self) {
+        self.reload_onboarding_state(false);
+        self.sync();
+    }
     fn onboarding_providers(&self) -> OnboardingProvidersState {
         if self.providers.loaded {
             OnboardingProvidersState::Ready(self.providers.list.clone())
@@ -363,6 +543,109 @@ impl OnboardingHost for App {
     }
     fn reload_providers(&mut self) {
         App::reload_providers(self);
+    }
+    fn onboarding_codex_card(&self) -> Option<ChooserView<Self>> {
+        Some(codex_card_view)
+    }
+    fn select_onboarding_chatgpt(&mut self) {
+        self.providers_ui.codex.chosen = true;
+        crate::providers::codex_sign_in::track_surface(self);
+    }
+    fn validate_onboarding_api_key(&mut self, provider_id: &str, key: &str) -> u64 {
+        let id = aiden_feature_providers::ProvidersHost::request(
+            self,
+            aiden_feature_providers::ProvidersRequest::ValidateKey {
+                provider_id: provider_id.to_owned(),
+                key: key.to_owned(),
+            },
+        );
+        self.onboarding_ui.onboarding_request_ids.insert(id);
+        id
+    }
+    fn check_onboarding_endpoint(&mut self, draft: Provider) -> u64 {
+        let id = aiden_feature_providers::ProvidersHost::request(
+            self,
+            aiden_feature_providers::ProvidersRequest::Discover { draft, api_key: None },
+        );
+        self.onboarding_ui.onboarding_request_ids.insert(id);
+        id
+    }
+    fn save_onboarding_endpoint(&mut self, provider: Provider) -> u64 {
+        let id = aiden_feature_providers::ProvidersHost::request(
+            self,
+            aiden_feature_providers::ProvidersRequest::Save { provider, api_key: None },
+        );
+        self.onboarding_ui.onboarding_request_ids.insert(id);
+        id
+    }
+    fn set_onboarding_builtin_key(&mut self, provider_id: &str, key: &str) -> u64 {
+        let id = aiden_feature_providers::ProvidersHost::request(
+            self,
+            aiden_feature_providers::ProvidersRequest::SetBuiltinKey {
+                provider_id: provider_id.to_owned(),
+                key: key.to_owned(),
+            },
+        );
+        self.onboarding_ui.onboarding_request_ids.insert(id);
+        id
+    }
+    fn start_onboarding_builtin_oauth(&mut self, provider_id: &str, method_type: &str, _tx: &mut Tx) -> u64 {
+        let id = aiden_feature_providers::ProvidersHost::request(
+            self,
+            aiden_feature_providers::ProvidersRequest::StartBuiltinAuth {
+                provider_id: provider_id.to_owned(),
+                method: method_type.to_owned(),
+            },
+        );
+        self.onboarding_ui.onboarding_request_ids.insert(id);
+        id
+    }
+    fn request_onboarding_harness_status(&mut self, provider_id: &str) {
+        aiden_feature_providers::harness_runtime::request_onboarding_harness_status(self, provider_id);
+    }
+    fn onboarding_harness_runtime_section(
+        &self,
+        provider_id: &str,
+        label: &str,
+        look: &aiden_feature_onboarding::Look,
+    ) -> Option<El> {
+        let p_look = aiden_feature_providers::Look { p: look.p, t: look.t, m: look.m };
+        Some(aiden_feature_providers::harness_runtime::onboarding_harness_section(self, provider_id, label, &p_look))
+    }
+    fn onboarding_harness_ready(&self, provider_id: &str) -> bool {
+        aiden_feature_providers::harness_runtime::onboarding_harness_ready(self, provider_id)
+    }
+    fn onboarding_harness_sign_in_hint(&self, provider_id: &str) -> Option<String> {
+        aiden_feature_providers::harness_runtime::onboarding_harness_sign_in_hint(self, provider_id)
+    }
+    fn respond_onboarding_builtin_auth(&mut self, provider_id: &str, value: &str) {
+        aiden_feature_providers::ProvidersHost::request(
+            self,
+            aiden_feature_providers::ProvidersRequest::RespondBuiltinAuth {
+                provider_id: provider_id.to_owned(),
+                value: value.to_owned(),
+            },
+        );
+    }
+    fn cancel_onboarding_builtin_auth(&mut self, provider_id: &str) {
+        aiden_feature_providers::ProvidersHost::request(
+            self,
+            aiden_feature_providers::ProvidersRequest::CancelBuiltinAuth { provider_id: provider_id.to_owned() },
+        );
+    }
+    fn open_onboarding_custom_provider(&mut self, existing: Option<Provider>, tx: &mut Tx) {
+        match existing {
+            Some(provider) => {
+                aiden_feature_providers::dialogs::open_editor(self, provider, None, tx);
+                if let Some(editor) = self.providers_ui.editor.as_mut() {
+                    editor.require_ready = true;
+                }
+            }
+            None => aiden_feature_providers::dialogs::open_custom_editor_requiring_ready(self, None, tx),
+        }
+    }
+    fn open_external_url(&mut self, url: &str) -> Result<(), String> {
+        crate::links::open_external(self, url)
     }
     fn available_chat_model(&self, provider: &Provider) -> Option<String> {
         let provider = self.providers.list.iter().find(|p| p.id == provider.id).unwrap_or(provider);
@@ -481,7 +764,123 @@ impl OnboardingHost for App {
         if clear_method {
             self.providers_ui.chooser.method = None;
             self.providers_ui.codex.chosen = false;
+            self.onboarding_ui.provider_choice = None;
         }
         crate::providers::codex_sign_in::track_surface(self);
+    }
+
+    fn onboarding_appearance(&self) -> AppearanceConfig {
+        self.appearance.clone()
+    }
+
+    fn set_onboarding_appearance_mode(&mut self, mode: AppearanceMode) {
+        let mut next = self.appearance.clone();
+        next.mode = mode;
+        aiden_feature_settings::SettingsHost::preview_appearance(self, &next);
+        if let Err(err) = aiden_feature_settings::SettingsHost::save_appearance(self, &next) {
+            self.toast_error_now(if err.is_empty() { "Aiden could not save appearance settings." } else { &err }, None);
+        }
+    }
+
+    fn set_onboarding_appearance_preset(&mut self, preset: PresetId) {
+        let mut next = self.appearance.clone();
+        next.light = preset_variant(preset, Scheme::Light);
+        next.dark = preset_variant(preset, Scheme::Dark);
+        aiden_feature_settings::SettingsHost::preview_appearance(self, &next);
+        if let Err(err) = aiden_feature_settings::SettingsHost::save_appearance(self, &next) {
+            self.toast_error_now(if err.is_empty() { "Aiden could not save appearance settings." } else { &err }, None);
+        }
+    }
+
+    fn active_onboarding_workspace(&self) -> Option<OnboardingWorkspaceSummary> {
+        let active_id = self.composer_snap.active_workspace_id.as_deref()?;
+        let ws = self.workspaces.iter().find(|w| w.id == active_id)?;
+        Some(workspace_summary_for(self, ws))
+    }
+
+    fn pick_onboarding_folder(&mut self, tx: &mut Tx) {
+        if self.onboarding_ui.picking_folder || self.onboarding_ui.saving {
+            return;
+        }
+        self.onboarding_ui.picking_folder = true;
+        let options =
+            rune::FileDialogOptions { title: "Choose project folder".to_owned(), ..rune::FileDialogOptions::default() };
+        tx.open_folder(options, |s: &mut App, answer, _| {
+            s.onboarding_ui.picking_folder = false;
+            match answer {
+                Ok(Some(folder)) => match crate::workspaces::add_folder(s, &folder) {
+                    Ok(ws_id) => {
+                        s.reload_workspaces();
+                        if let Some(ws) = s.workspaces.iter().find(|w| w.id == ws_id) {
+                            s.onboarding_ui.picked_workspace = Some(workspace_summary_for(s, ws));
+                        }
+                        s.sync();
+                    }
+                    Err(err) => {
+                        s.toast_error_now(
+                            if err.is_empty() { "Couldn't open that project folder." } else { &err },
+                            None,
+                        );
+                    }
+                },
+                Ok(None) => {}
+                Err(err) => {
+                    let msg = err.to_string();
+                    s.toast_error_now(if msg.is_empty() { "Couldn't open that project folder." } else { &msg }, None);
+                }
+            }
+        });
+    }
+
+    fn apply_starter_workspace_approvals(
+        &mut self,
+        workspace_id: &str,
+        permission: &str,
+        approval_mode: Option<&str>,
+    ) -> Result<(), String> {
+        let patch = aiden_json::json!({
+            "permission": permission,
+            "approvalMode": approval_mode,
+        });
+        self.workspace_changes.service.update(workspace_id, &patch, Default::default())?;
+        self.reload_workspaces();
+        self.sync();
+        Ok(())
+    }
+
+    fn open_new_chat_in_workspace(&mut self, workspace_id: &str) {
+        self.new_chat(Some(workspace_id));
+        self.sync();
+    }
+
+    fn open_folder_from_get_started(&mut self, tx: &mut Tx) {
+        aiden_shell::sidebar::open_folder_as_workspace::<App>(tx);
+    }
+
+    fn open_bot_templates_from_get_started(&mut self, _tx: &mut Tx) {
+        aiden_feature_bots::bot_create_flow::open_templates_dialog(self);
+    }
+
+    fn dismiss_get_started(&mut self) {
+        self.onboarding_ui.get_started_dismissed = true;
+        crate::ui_state::persist(self, GET_STARTED_DISMISSED_KEY, "true");
+        self.sync();
+    }
+}
+
+fn workspace_summary_for(s: &App, ws: &aiden_feature_composer::WorkspaceEntry) -> OnboardingWorkspaceSummary {
+    let raw = s.workspace_changes.service.list().ok();
+    let raw_ws = raw
+        .as_ref()
+        .and_then(|list| list.iter().find(|entry| entry.get("id").and_then(Value::as_str) == Some(ws.id.as_str())));
+    let permission =
+        raw_ws.and_then(|entry| entry.get("permission").and_then(Value::as_str)).unwrap_or("ask").to_owned();
+    let approval_mode = raw_ws.and_then(|entry| entry.get("approvalMode").and_then(Value::as_str)).map(str::to_owned);
+    OnboardingWorkspaceSummary {
+        id: ws.id.clone(),
+        name: ws.name.clone(),
+        folder_path: ws.folder_path.clone(),
+        permission,
+        approval_mode,
     }
 }

@@ -141,7 +141,7 @@ impl PublicOnlyFetch {
             list
         };
         let agent = pinned_agent(&target, &addrs, self.timeout);
-        let response = agent
+        let mut response = agent
             .get(target.as_str())
             .header("accept", "*/*")
             .call()
@@ -157,9 +157,9 @@ impl PublicOnlyFetch {
             .collect();
         let mut body = Vec::new();
         if !matches!(status, 204 | 205 | 304) {
-            response
-                .into_body()
-                .as_reader()
+            #[allow(clippy::disallowed_methods, reason = "keeps the first `max_bytes` instead of refusing")]
+            let reader = response.body_mut().as_reader();
+            reader
                 .take(self.max_bytes as u64)
                 .read_to_end(&mut body)
                 .map_err(|e| PublicOnlyError::Failed(e.to_string()))?;

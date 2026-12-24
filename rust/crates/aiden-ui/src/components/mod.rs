@@ -2,6 +2,7 @@
 //! `.build(&Pal, &Type) -> El`. Handlers are generic over the app state `S`; state that React keeps
 //! in hooks (open menus, highlighted items, tooltip clocks) is a plain value the app owns.
 
+pub mod banner_stack;
 pub mod button;
 pub mod command;
 pub mod controls;

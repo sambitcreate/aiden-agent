@@ -87,11 +87,16 @@ fn workspaces() -> Vec<WorkspaceEntry> {
         .collect()
 }
 
-/// The desktop composer: its workspaces and the v0.3 mic (`hosts/composer.rs` `voice_input`
-/// always answers, so "Start voice input" shows idle, as the `--milestone v0.3` references do).
+/// The desktop composer: its workspaces, the mic (`hosts/composer.rs` `voice_input` always
+/// answers, so "Start voice input" shows idle) and the argument slash commands
+/// (`supports_argument_slash_commands`), as the `--milestone v1.0` references do.
 fn base() -> FakeComposerHost {
     let mut host = FakeComposerHost::new().with_workspaces(workspaces(), Some("api"));
     host.voice = Some(aiden_feature_composer::ComposerVoiceInput::default());
+    host.supports_argument_slash_commands = true;
+    // The story's workspace has no Git worktree source (`slashCommandAvailability`).
+    host.unavailable_slash_commands
+        .insert("worktree".to_owned(), "This workspace is not an available Git worktree source.".to_owned());
     host
 }
 

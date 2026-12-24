@@ -6,8 +6,8 @@
 
 /// Pointer rest before a hovered hint opens.
 pub const OPEN_DELAY_MS: f64 = 250.0;
-/// Grace before a left, unpinned hint closes.
-pub const CLOSE_DELAY_MS: f64 = 120.0;
+/// Grace before a left, unpinned hint closes (`#1133`: 300 ms).
+pub const CLOSE_DELAY_MS: f64 = 300.0;
 
 /// Where keyboard focus is, as far as the hint cares.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -31,6 +31,7 @@ enum Timer {
 pub struct InfoHintState {
     open: bool,
     pinned: bool,
+    covered: bool,
     timer: Option<Timer>,
     focus: HintFocus,
 }
@@ -41,9 +42,22 @@ impl InfoHintState {
         Self::default()
     }
 
-    /// `aria-expanded`; the hint shows.
+    /// `aria-expanded`; the hint shows only while open and uncovered.
     pub fn is_open(&self) -> bool {
-        self.open
+        self.open && !self.covered
+    }
+
+    /// Whether a higher overlay currently covers this hint's surface (`useSurfaceCovered`).
+    pub fn is_covered(&self) -> bool {
+        self.covered
+    }
+
+    /// Update overlay coverage (`#1133`): being covered immediately hides and clears timers.
+    pub fn set_covered(&mut self, covered: bool) {
+        self.covered = covered;
+        if covered {
+            self.hide();
+        }
     }
 
     /// Opened by click, Enter or Space: ignores pointer leave.
@@ -57,6 +71,9 @@ impl InfoHintState {
     }
 
     fn show(&mut self, pinned: bool) {
+        if self.covered {
+            return;
+        }
         self.timer = None;
         if pinned {
             self.pinned = true;
@@ -74,16 +91,16 @@ impl InfoHintState {
     }
 
     fn toggle(&mut self) {
-        if self.open && self.pinned { self.hide() } else { self.show(true) }
+        if self.is_open() && self.pinned { self.hide() } else { self.show(true) }
     }
 
-    /// The pointer entered the button (`touch` pointers are ignored).
+    /// The pointer entered the button (`touch` pointers and covered surfaces are ignored).
     pub fn pointer_enter(&mut self, touch: bool, now_ms: f64) {
-        if touch {
+        if touch || self.covered {
             return;
         }
         self.timer = None;
-        if !self.open {
+        if !self.is_open() {
             self.timer = Some(Timer::Show(now_ms + OPEN_DELAY_MS));
         }
     }
@@ -91,7 +108,7 @@ impl InfoHintState {
     /// The pointer left the button or the hint.
     pub fn pointer_leave(&mut self, now_ms: f64) {
         self.timer = None;
-        if self.open && !self.pinned && self.focus != HintFocus::Trigger {
+        if self.is_open() && !self.pinned && self.focus != HintFocus::Trigger {
             self.timer = Some(Timer::Hide(now_ms + CLOSE_DELAY_MS));
         }
     }
@@ -103,8 +120,13 @@ impl InfoHintState {
 
     /// The button took keyboard focus.
     pub fn focus_trigger(&mut self) {
+        self.focus_trigger_with_restoring(false);
+    }
+
+    /// The button took focus; programmatic focus restoration (`restoring = true`) never opens the hint.
+    pub fn focus_trigger_with_restoring(&mut self, restoring: bool) {
         self.focus = HintFocus::Trigger;
-        if !self.open {
+        if !restoring && !self.covered && !self.is_open() {
             self.show(false);
         }
     }
@@ -128,8 +150,20 @@ impl InfoHintState {
         self.toggle();
     }
 
+    /// An outside click dismisses the hint (returning focus to the trigger if content held it).
+    pub fn outside_press(&mut self) {
+        if self.open {
+            self.hide();
+        }
+    }
+
     /// A key on the focused button or hint; returns whether it was consumed.
     pub fn key(&mut self, key: &rune::Key) -> bool {
+        self.key_with_composing(key, false)
+    }
+
+    /// Like [`Self::key`], keeping Escape open while an IME composition is active (`#1133`).
+    pub fn key_with_composing(&mut self, key: &rune::Key, composing: bool) -> bool {
         match key {
             rune::Key::Enter if self.focus == HintFocus::Trigger => {
                 self.toggle();
@@ -139,7 +173,10 @@ impl InfoHintState {
                 self.toggle();
                 true
             }
-            rune::Key::Escape if self.open => {
+            rune::Key::Escape if self.is_open() => {
+                if composing {
+                    return false;
+                }
                 self.hide();
                 true
             }

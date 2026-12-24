@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
+use aiden_shared::private_wire_keys::{is_base_private_wire_key, normalize_private_wire_key};
 use icu_normalizer::ComposingNormalizerBorrowed;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -37,66 +38,8 @@ pub mod private_limits {
 pub const BOT_ORDINARY_CAPABILITY_KINDS: [&str; 7] =
     ["web", "browser", "computer_use", "computer", "schedules", "subagents", "tasks"];
 
-/// Recursively private public keys from `PRIVATE_PUBLIC_KEYS` (normalized lowercase).
-const PRIVATE_PUBLIC_KEYS: &[&str] = &[
-    "credential",
-    "credentials",
-    "secret",
-    "secrets",
-    "apikey",
-    "token",
-    "accesstoken",
-    "refreshtoken",
-    "header",
-    "headers",
-    "endpoint",
-    "path",
-    "prompt",
-    "instructions",
-    "openinggreeting",
-    "argument",
-    "arguments",
-    "args",
-    "toolargument",
-    "toolarguments",
-    "toolargs",
-    "result",
-    "results",
-    "toolresult",
-    "toolresults",
-    "reasoning",
-    "reasoningcontent",
-    "authorization",
-    "credentialdigest",
-    "providerfingerprint",
-    "mcpserverbindings",
-    "folderpath",
-    "repositorypath",
-    "worktreepath",
-    "worktreegitdir",
-    "ownershiptoken",
-    "worktreedevice",
-    "worktreeinode",
-    "createdfromhead",
-    "canonicalpath",
-    "absolutepath",
-    "scriptpath",
-    "managedhomepath",
-    "managedworkspacepath",
-    "workspacepath",
-    "bothomepath",
-    "systemprompt",
-    "skillcontent",
-    "skillcontents",
-    "skillpath",
-    "skillpaths",
-    "providercredential",
-    "mcpcredential",
-    "connectioncredential",
-    "authorizationheader",
-    "accessidentity",
-    "fingerprint",
-];
+/// `PRIVATE_PUBLIC_KEYS`: what the catalog keeps private on top of the shared list.
+const CATALOG_PRIVATE_KEYS: [&str; 2] = ["accessidentity", "fingerprint"];
 
 /// An opaque id namespace (`BotCapabilityOpaqueNamespace`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -458,15 +401,6 @@ pub struct BotCapabilityInventory {
     pub skills: Vec<BotSkillInventory>,
     /// Other capabilities.
     pub other_capabilities: Vec<BotOrdinaryCapabilityInventory>,
-}
-
-fn normalize_key(value: &str) -> String {
-    value
-        .chars()
-        .filter(|c| !matches!(c, '-' | '_' | '.'))
-        .filter(|c| !c.is_whitespace())
-        .collect::<String>()
-        .to_lowercase()
 }
 
 static UNSAFE_PUBLIC_TEXT: LazyLock<[Regex; 6]> = LazyLock::new(|| {
@@ -1197,8 +1131,9 @@ pub fn assert_safe_bot_capability_catalog_projection_value(value: &Value) -> Cap
             }
             Value::Object(map) => {
                 for (key, child) in map {
-                    let normalized = normalize_key(key);
-                    if PRIVATE_PUBLIC_KEYS.contains(&normalized.as_str()) {
+                    if is_base_private_wire_key(key)
+                        || CATALOG_PRIVATE_KEYS.contains(&normalize_private_wire_key(key).as_str())
+                    {
                         return Err(CapabilityError::Message(
                             "Bot capability catalog contains private main-process data.".to_owned(),
                         ));

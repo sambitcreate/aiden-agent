@@ -442,6 +442,7 @@ fn bundled_browser_engine() -> std::path::PathBuf {
     path
 }
 
+#[cfg(target_os = "macos")]
 struct RecordingServer {
     port: u16,
     hits: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
@@ -449,6 +450,7 @@ struct RecordingServer {
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
+#[cfg(target_os = "macos")]
 impl Drop for RecordingServer {
     fn drop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::Release);
@@ -459,6 +461,7 @@ impl Drop for RecordingServer {
     }
 }
 
+#[cfg(target_os = "macos")]
 /// A loopback HTTP server that records every request path and answers `<p>leaked</p>`.
 fn spawn_recording_server() -> RecordingServer {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");

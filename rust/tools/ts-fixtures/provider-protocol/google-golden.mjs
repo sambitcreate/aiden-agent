@@ -3,29 +3,30 @@
 // fetch replaced by an in-process responder, and records the request (URL, headers, body text),
 // the SSE body chunks and every event at push time without `partial`.
 //
-// The GoogE adapter rejects a custom `options.fetch` (`Custom fetch is not supported by the
-// Google Generative AI adapter`), so this script patches `globalThis.fetch` instead — the same
-// way the desktop harness captures Google payloads. No network: every request is answered in
-// process.
+// The responder replaces `globalThis.fetch`, the way the desktop harness captures Google
+// payloads. No network: every request is answered in process.
 //
 // Deterministic: Date.now() is fixed, SSE bodies are fixed, the provider SDK's env credentials
 // are cleared, and `durationMs` (performance-timed) is dropped from the recorded messages.
 // `x-goog-api-client` is dropped like the other SDKs' `x-stainless-*` telemetry headers.
 //
 // Usage:
-//   node rust/tools/ts-fixtures/provider-protocol/google-golden.mjs
+//   node rust/tools/ts-fixtures/provider-protocol/google-golden.mjs [--pi-ai-root <checkout> --ts-commit <sha>]
+//
+// `pinnedPiRoot` picks the checkout whose node_modules the packages come from; it must have the
+// pi-ai release the Rust port is pinned to.
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { writeFixture } from "../lib/fixture.mjs";
-import { preflight, repoRoot } from "../lib/preflight.mjs";
+import { pinnedPiRoot } from "../lib/preflight.mjs";
 
 const SDKS = ["@google/genai"];
 const NOW = 1_767_225_600_000;
 
-preflight(SDKS);
-const dist = join(repoRoot, "node_modules", "@earendil-works", "pi-ai", "dist");
+const root = pinnedPiRoot(SDKS);
+const dist = join(root, "node_modules", "@earendil-works", "pi-ai", "dist");
 const load = (rel) => import(pathToFileURL(join(dist, rel)).href);
 for (const key of Object.keys(process.env)) {
   if (/^(GOOGLE|GEMINI|PI)_/u.test(key)) delete process.env[key];
@@ -347,6 +348,40 @@ const googleCases = [
     options: { apiKey: "google-key" },
     response: {
       body: sse([{ candidates: [{ content: { parts: [{ text: "Hello." }], role: "model" }, finishReason: "STOP", index: 0 }] }]),
+    },
+  },
+  {
+    // `xhigh` maps natively to the XHIGH level.
+    name: "google-gemini4-xhigh",
+    model: googleModel({
+      id: "gemini-4-argon",
+      name: "Gemini 4 Argon",
+      thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: null },
+    }),
+    context: { messages: [{ role: "user", content: "Hi.", timestamp: 1 }] },
+    options: { apiKey: "google-key", reasoning: "xhigh" },
+    response: {
+      body: sse([{ candidates: [{ content: { parts: [{ text: "Hello." }], role: "model" }, finishReason: "STOP", index: 0 }] }]),
+    },
+  },
+  {
+    // A budget-based model takes the `high` budget for `xhigh`.
+    name: "google-budget-xhigh",
+    model: googleModel({ id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", thinkingLevelMap: { xhigh: "xhigh" } }),
+    context: { messages: [{ role: "user", content: "Hi.", timestamp: 1 }] },
+    options: { apiKey: "google-key", reasoning: "xhigh" },
+    response: {
+      body: sse([{ candidates: [{ content: { parts: [{ text: "Hello." }], role: "model" }, finishReason: "STOP", index: 0 }] }]),
+    },
+  },
+  {
+    // A blocked prompt has no candidate, only `promptFeedback`.
+    name: "google-prompt-blocked",
+    model: googleModel(),
+    context: { messages: [{ role: "user", content: "x", timestamp: 1 }] },
+    options: { apiKey: "google-key" },
+    response: {
+      body: sse([{ promptFeedback: { blockReason: "PROHIBITED_CONTENT" }, usageMetadata: { promptTokenCount: 4, totalTokenCount: 4 } }]),
     },
   },
   {

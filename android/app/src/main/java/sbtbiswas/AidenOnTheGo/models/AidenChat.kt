@@ -909,6 +909,7 @@ data class AidenChatMessage(
     val attachments: List<AidenMessageAttachment>? = null,
     val htmlArtifacts: List<AidenHtmlArtifact>? = null,
     @Serializable(with = AidenAppPanelsSerializer::class) val appPanels: List<AidenAppControlPanel>? = null,
+    @Serializable(with = AidenAppProposalsSerializer::class) val appProposals: List<AidenAppProposalRef>? = null,
     /**
      * Inline visuals in reply order (contract revision 28). Entries this
      * version cannot use are dropped; the message itself survives.
@@ -938,7 +939,7 @@ data class AidenChatMessage(
     val isInboxReply: Boolean
         get() = role == AidenChatRole.ASSISTANT && (
             text.isNotBlank() || !attachments.isNullOrEmpty() || !htmlArtifacts.isNullOrEmpty() ||
-                !visuals.isNullOrEmpty() || !appPanels.isNullOrEmpty() ||
+                !visuals.isNullOrEmpty() || !appPanels.isNullOrEmpty() || !appProposals.isNullOrEmpty() ||
                 outcome?.status == AidenMessageOutcomeStatus.FAILED ||
                 timeline?.status == AidenGenerationTimelineStatus.FAILED
             )

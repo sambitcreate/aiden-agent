@@ -78,6 +78,7 @@ A turn an app starts is approved exactly like a turn the person types in that wo
 - **Ask:** anything that sends, spends or changes something waits for the person. Only what the workspace's grants allow (running commands, changing files, Computer Use) runs without a card.
 - **Auto:** a model approves routine actions and the rest wait for the person. A Supervised app's turn can therefore run routine tools with nobody watching.
 - **Never ask:** commands, file changes within the workspace, screenshot saves and Computer Use run from their first use, with no card. Block rules and approval hooks still apply. Actions such as sharing data or creating a scheduled task still ask.
+- **Memory writes:** `remember_fact` and `forget_fact` always require the person's explicit approval, even in Never ask/Full access, and record `model_proposal` provenance. An outside MCP app turn has no approval channel of its own, so app turns are recall-only for memory: `remember_fact` and `forget_fact` are not offered and a direct call is refused instead of waiting on a card.
 - **Chat only** workspaces cannot read or change their folder in any mode.
 
 `aiden_workspace_list` reports each workspace's `toolPermission` as the same tier a phone sees (`legacyWorkspaceTier`): `none` for Chat only, `ask` for Ask with nothing allowed in the workspace, and `full` whenever something can run without a card (Auto, Never ask, or any grant). A well-behaved app that should not run tools unattended can start turns only where `toolPermission` is `ask`, but Aiden does not enforce that for it.

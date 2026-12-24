@@ -162,22 +162,40 @@ fn pick(s: &mut App, target: AttachableWorkspace) {
 /// `commitAttach`: `None` is No workspace.
 fn commit(s: &mut App, target: Option<&AttachableWorkspace>, file_action: Option<AttachFileAction>) {
     let Some(chat_id) = s.attach_workspace.chat_id.clone() else { return };
+    let (owned_target, owned_chat) = (target.cloned(), chat_id.clone());
+    if crate::turns::post_turn::run_after_drain(s, &chat_id, move |app| {
+        commit_after_drain(app, &owned_chat, owned_target.as_ref(), file_action);
+    }) {
+        return;
+    }
+    commit_after_drain(s, &chat_id, target, file_action);
+}
+
+fn commit_after_drain(
+    s: &mut App,
+    chat_id: &str,
+    target: Option<&AttachableWorkspace>,
+    file_action: Option<AttachFileAction>,
+) {
+    if s.attach_workspace.chat_id.as_deref() != Some(chat_id) {
+        return;
+    }
     s.attach_workspace.error = None;
-    if let Some(reason) = blocked_reason(s, &chat_id) {
+    if let Some(reason) = blocked_reason(s, chat_id) {
         return refuse(s, &reason);
     }
     // `beginFollowThroughMove(chatId)`.
-    if let Err(message) = s.follow_through_allows_move(&chat_id) {
+    if let Err(message) = s.follow_through_allows_move(chat_id) {
         return refuse(s, &message);
     }
-    let moved = source(s, &chat_id).1;
+    let moved = source(s, chat_id).1;
     let destination = target.map_or(AttachTarget::NoWorkspace, |target| AttachTarget::Workspace(target.id.clone()));
     let options = AttachOptions {
         mutation: ChatMutationOptions { reject_feature_owned: true, ..ChatMutationOptions::default() },
         file_action,
         owner: None,
     };
-    let result = match s.chat_application().attach_to_workspace(&chat_id, &destination, &options) {
+    let result = match s.chat_application().attach_to_workspace(chat_id, &destination, &options) {
         Ok(result) => result,
         Err(message) => return refuse(s, &message),
     };
@@ -185,7 +203,7 @@ fn commit(s: &mut App, target: Option<&AttachableWorkspace>, file_action: Option
     // The workspace list must hold a new hidden record before the chat names it.
     s.reload_workspaces();
     s.reload_chats();
-    if s.open_chat_id() == Some(chat_id.as_str()) {
+    if s.open_chat_id() == Some(chat_id) {
         s.composer_snap.active_workspace_id = result.chat.get("workspaceId").and_then(Value::as_str).map(str::to_owned);
         crate::workspace_folder::refresh_for_open_chat(s);
     }

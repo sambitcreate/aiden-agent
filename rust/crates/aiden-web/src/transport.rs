@@ -456,6 +456,7 @@ fn run_fetch(
         }
         let encoding = header("content-encoding").unwrap_or_default().trim().to_ascii_lowercase();
         let mut body = response.into_body();
+        #[allow(clippy::disallowed_methods, reason = "decodes, then truncates at the page limit")]
         let raw = body.as_reader();
         let read = match encoding.as_str() {
             // ureq decodes `gzip` itself.

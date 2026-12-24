@@ -13,10 +13,19 @@ use crate::coordinator::MemoryFactsHook;
 use crate::engine::{FileOps, calculate_context_tokens, compute_file_lists, estimate_tokens, format_file_operations};
 use crate::summary_runtime::SummaryRuntimePort;
 
-/// `cachedPrefixSummaryInstruction(customInstructions)`: the instruction a cached-prefix summary
-/// appends as the last user message. It asks for Pi's checkpoint format and for no memory fact;
-/// the reply is still filtered before anything is stored.
-pub fn cached_prefix_summary_instruction(custom_instructions: Option<&str>) -> String {
+/// `cachedPrefixSummaryInstruction(customInstructions, tailShortened)`: the instruction a
+/// cached-prefix summary appends as the last user message. It asks for Pi's checkpoint format and
+/// for no memory fact; the reply is still filtered before anything is stored. With
+/// `tail_shortened` it also asks for what the latest messages held, because most of them go too.
+pub fn cached_prefix_summary_instruction(custom_instructions: Option<&str>, tail_shortened: bool) -> String {
+    let latest = if tail_shortened {
+        "Most of the latest messages are removed too, so also record what they asked for, did and found."
+    } else {
+        "The latest messages stay in the conversation word for word after this summary."
+    };
+    let detail = format!(
+        "Keep each section concise. Preserve exact file paths, function names, and error messages. Include what any earlier summary in the conversation records. {latest}"
+    );
     let mut lines = vec![
         "Stop here and write a checkpoint summary of this conversation so far, for another assistant that will continue the work. Do not answer or continue the conversation and do not call any tool: reply with the summary only.",
         "",
@@ -49,7 +58,7 @@ pub fn cached_prefix_summary_instruction(custom_instructions: Option<&str>) -> S
         "- [Any data, examples, or references needed to continue]",
         "- [Or \"(none)\" if not applicable]",
         "",
-        "Keep each section concise. Preserve exact file paths, function names, and error messages. Include what any earlier summary in the conversation records. The latest messages stay in the conversation word for word after this summary.",
+        detail.as_str(),
         "",
         "Do not restate memory: leave out every `[memory:...]` line and every fact from the person's saved memory. The assistant is told the current memory separately.",
     ]
@@ -77,6 +86,8 @@ pub struct CachedPrefixSummaryRequest<'a> {
     pub signal: &'a CancelSignal,
     /// `customInstructions`.
     pub custom_instructions: Option<&'a str>,
+    /// The kept tail was cut down, so the summary must cover the latest messages too.
+    pub tail_shortened: bool,
     /// The facts the chat may be told now; any approved fact sends the isolated request instead.
     pub approved_memory_facts: Option<&'a MemoryFactsHook>,
     /// The instruction's timestamp (`Date.now()`).
@@ -123,7 +134,7 @@ pub async fn summary_on_cached_prefix(
     let max_tokens = (0.8 * request.reserve_tokens).floor().min(model.max_tokens);
     let instruction = UserMessage {
         content: MessageContent::Blocks(vec![Content::Text(aiden_pi_ai::TextContent {
-            text: cached_prefix_summary_instruction(request.custom_instructions),
+            text: cached_prefix_summary_instruction(request.custom_instructions, request.tail_shortened),
             text_signature: None,
         })]),
         timestamp: request.now,

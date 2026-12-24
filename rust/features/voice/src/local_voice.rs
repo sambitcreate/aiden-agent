@@ -7,7 +7,7 @@ use aiden_ui::FocusExt;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
 use aiden_ui::components::field::{SelectSize, select_trigger};
-use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_set};
+use aiden_ui::components::settings::{Chrome, DisclosureOpenState, FieldLayout, field, field_set, settings_disclosure};
 use aiden_ui::components::text::{BadgeColor, badge, callout};
 use aiden_ui::pal::Tone;
 use aiden_ui::{Pal, ShapeExt, Type};
@@ -172,6 +172,8 @@ pub struct LocalVoiceSettingsState {
     pub confirm_delete: Option<String>,
     /// `busy[id] === "delete"`: models whose delete is still running (Delete shows a spinner).
     pub deleting: Vec<String>,
+    /// Disclosure fold for "Engine performance" (`#1136`).
+    pub performance_fold: DisclosureOpenState,
 }
 
 impl Default for LocalVoiceSettingsState {
@@ -191,6 +193,7 @@ impl Default for LocalVoiceSettingsState {
             progress: std::collections::BTreeMap::new(),
             confirm_delete: None,
             deleting: Vec::new(),
+            performance_fold: DisclosureOpenState::default(),
         }
     }
 }
@@ -360,9 +363,12 @@ pub fn local_voice_settings_view<S: 'static>(
         t,
     ));
 
+    // Engine performance fold (`#1136`): Load in advance, Free memory when idle, Trim silence.
+    let mut perf_rows = Vec::new();
+
     // LoadInAdvance.
     let cb_pre = on_action.clone();
-    rows.push(field(
+    perf_rows.push(field(
         "local-preload-field",
         "Load in advance",
         Some(
@@ -452,7 +458,7 @@ pub fn local_voice_settings_view<S: 'static>(
         }
         idle = idle.child(menu);
     }
-    rows.push(field(
+    perf_rows.push(field(
         "local-idle-unload-field",
         "Free memory when idle",
         Some(if minutes == 0 {
@@ -469,7 +475,7 @@ pub fn local_voice_settings_view<S: 'static>(
 
     // TrimSilence.
     let cb_trim = on_action;
-    rows.push(field(
+    perf_rows.push(field(
         "local-trim-silence-field",
         "Trim silence",
         Some("Skips silence and splits long recordings so every model can transcribe them."),
@@ -491,7 +497,32 @@ pub fn local_voice_settings_view<S: 'static>(
         t,
     ));
 
-    field_set("local-voice-settings", "On-device engine", None, rows, Chrome::Settings, p, t)
+    let perf_summary = format!(
+        "Load in advance {} · Idle unload: {} · Trim silence {}",
+        if state.preload { "on" } else { "off" },
+        idle_unload_label(minutes),
+        if state.trim_silence { "on" } else { "off" },
+    );
+    let perf_open = state.performance_fold.is_open(false, false);
+
+    col()
+        .key("local-voice-root")
+        .w_full()
+        .child(field_set("local-voice-settings", "On-device engine", None, rows, Chrome::Settings, p, t))
+        .child(settings_disclosure(
+            "local-voice-performance-fold",
+            "Engine performance",
+            Some(&perf_summary),
+            None,
+            perf_open,
+            col().w_full().children(perf_rows),
+            move |s: &mut S| {
+                access(s).performance_fold.toggle(false, false);
+            },
+            Chrome::Settings,
+            p,
+            t,
+        ))
 }
 
 /// `Meter`: a tertiary label right-aligned in 56 pt, then a 6 pt bar on the well.

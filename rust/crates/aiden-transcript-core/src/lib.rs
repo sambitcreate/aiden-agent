@@ -37,6 +37,8 @@ pub mod subagent_tree;
 pub mod subagent_view;
 pub mod subagent_view_state;
 pub mod timeline;
+pub mod turn_deck;
+pub mod turn_outcomes;
 pub mod ui_visual_transcript;
 pub mod work_details;
 

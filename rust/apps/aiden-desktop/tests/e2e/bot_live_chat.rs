@@ -119,3 +119,41 @@ fn aiden_opens_when_another_window_holds_the_bots_and_the_chat_says_so() {
     }
     app.wait_until("the conversation opens", |a| !a.state().bots_ui.chat_pane.entries().is_empty());
 }
+
+/// A refused key costs nothing, so the Bot says what is wrong and answers again once it works.
+#[test]
+fn a_rejected_provider_sign_in_shows_its_card_and_leaves_the_bot_usable() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Bot Provider Error E2E"));
+    app.resize((1280.0, 900.0));
+    app.finish_lm_studio_onboarding();
+    let bot_id = create_bot(&mut app, "Meal Planner");
+    app.wait_until("the self-intro finished", |a| {
+        let pane = &a.state().bots_ui.chat_pane;
+        !pane.entries().is_empty() && !pane.is_running()
+    });
+
+    app.provider.fail_completions(QUESTION, 1, 401).expect("scripted refusal");
+    app.fill("bcp-composer", QUESTION);
+    app.press("Enter");
+    app.wait_until("the sign-in card", |a| {
+        a.has_text("Provider sign-in or API key failed") && a.button("Open Providers").is_some()
+    });
+    let blocked = app.state().services.bots.runtime.sessions.blocked(&bot_id);
+    assert!(blocked.is_none(), "a refused request has a known cost of nothing: {blocked:?}");
+    assert!(app.button("Resume").is_none(), "nothing is left to resume");
+
+    let again = "Try once more, please.";
+    app.provider
+        .enqueue_tool_scenario(ToolScenario {
+            prompt: again.to_owned(),
+            calls: Vec::new(),
+            final_text: ANSWER.to_owned(),
+        })
+        .expect("scripted reply");
+    app.fill("bcp-composer", again);
+    app.press("Enter");
+    app.wait_until("the next message is answered", |a| {
+        a.has_text_containing(ANSWER) && !a.state().bots_ui.chat_pane.is_running()
+    });
+    app.wait_until("the good reply clears the card", |a| !a.has_text("Provider sign-in or API key failed"));
+}

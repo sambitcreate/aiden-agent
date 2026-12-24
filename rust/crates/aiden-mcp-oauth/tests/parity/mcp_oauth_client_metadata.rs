@@ -42,16 +42,14 @@ fn the_checked_in_client_metadata_document_describes_the_client_aiden_registers_
     let text = std::fs::read_to_string(path).unwrap();
     let document = aiden_json::parse(&text).unwrap();
     let registered = McpOAuthClientMetadata::new(None, &mcp_oauth_redirect_uri()).to_value();
-    for field in [
-        "client_name",
-        "redirect_uris",
-        "grant_types",
-        "response_types",
-        "token_endpoint_auth_method",
-        "application_type",
-    ] {
+    for field in ["client_name", "grant_types", "response_types", "token_endpoint_auth_method", "application_type"] {
         assert_eq!(document.get(field), registered.get(field), "{field}");
     }
+    assert_eq!(
+        document.get("redirect_uris").map(aiden_json::to_string).unwrap(),
+        "[\"http://127.0.0.1:41390/callback\",\"http://localhost:41390/callback\"]",
+        "either loopback name a sign-in may redirect to"
+    );
     let client_id = url::Url::parse(document.get("client_id").and_then(aiden_json::Value::as_str).unwrap()).unwrap();
     assert_eq!(client_id.scheme(), "https", "a client ID metadata document URL must be HTTPS");
     assert_ne!(client_id.path(), "/", "and must have a path");

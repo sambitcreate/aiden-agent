@@ -1552,7 +1552,7 @@ async fn oversized_summarizer_input_follows_current_upstream_s_single_request_pa
     session.append_message(&user("latest", 30.0)).await.unwrap();
     let last = assistant(&model, Reply { input: 950.0, text: "latest answer", timestamp: 40.0, ..Reply::default() });
     session.append_message(&AgentMessage::Assistant(last.clone())).await.unwrap();
-    let built = coordinator(&session, &faux, &model, TIGHT, ProviderRetry::default()).unwrap();
+    let built = with_compiler(&session, &faux, &model, TIGHT, local_compiler(str::to_owned));
 
     let result = built.coordinator.check(&last, &[]).await.unwrap();
     assert!(result.compacted, "{:?}", result.error_message);
@@ -2036,7 +2036,7 @@ async fn model_ownership_entry_point_measures_content_after_switching_to_a_small
         session.append_message(&user("next", 30.0)).await.unwrap();
         let last = assistant(&previous, Reply { input: 1.0, output: 0.0, timestamp: 40.0, ..Reply::default() });
         session.append_message(&AgentMessage::Assistant(last.clone())).await.unwrap();
-        let built = coordinator(&session, &faux, &model, TIGHT, ProviderRetry::default()).unwrap();
+        let built = with_compiler(&session, &faux, &model, TIGHT, local_compiler(str::to_owned));
         let result = if entry_point == "check" {
             built.coordinator.check(&last, &[]).await.unwrap()
         } else {
@@ -2087,13 +2087,7 @@ async fn model_ownership_entry_point_remeasures_a_reopened_checkpoint_for_the_ne
         faux.set_summaries(
             (0..10).map(|_| reply(&structured_summary("new model checkpoint"), StopReason::Stop)).collect(),
         );
-        let store = || {
-            aiden_compaction::session_store::PiCompactionSessionStore::new(
-                directory.path(),
-                clock(),
-                Arc::new(aiden_testkit::ids(20_000)),
-            )
-        };
+        let store = || PiCompactionSessionStore::new(directory.path(), clock(), Arc::new(aiden_testkit::ids(20_000)));
         let initial = store().open_chat("switch").await.unwrap();
         let previous = Model { id: "previous".to_owned(), ..model.clone() };
         let last = assistant(&previous, Reply { input: 1.0, output: 0.0, timestamp: 20.0, ..Reply::default() });
@@ -2114,7 +2108,8 @@ async fn model_ownership_entry_point_remeasures_a_reopened_checkpoint_for_the_ne
         initial.append_message(&user("new turn", 30.0)).await.unwrap();
         drop(initial);
         let session: Arc<dyn SessionPort> = store().open_chat("switch").await.unwrap();
-        let built = coordinator_for_port(session, &faux, &model, TIGHT, ProviderRetry::default()).unwrap();
+        let mut built = coordinator_for_port(session, &faux, &model, TIGHT, ProviderRetry::default()).unwrap();
+        built.coordinator = built.coordinator.with_local_compiler(local_compiler(str::to_owned));
         let result = if entry_point == "check" {
             built.coordinator.check(&last, &[]).await.unwrap()
         } else {

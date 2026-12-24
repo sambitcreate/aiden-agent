@@ -4,6 +4,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+pub use aiden_core::AwakeTimerHandle as SilenceTimerHandle;
+use aiden_core::{AwakeTimeSource, AwakeTimeoutOptions, AwakeTimerScheduler, SystemClock, set_awake_timeout};
 use aiden_pi_ai::event::{AbortHandle, AssistantMessageEvent};
 use aiden_pi_ai::types::{AssistantMessage, Content, StopReason, TextContent, ThinkingContent};
 use tokio::sync::{mpsc, oneshot};
@@ -11,23 +13,18 @@ use tokio::sync::{mpsc, oneshot};
 /// Silence after the reply's words before the reply is treated as finished (2 minutes).
 pub const BOT_REPLY_SILENCE_MS: u64 = 2 * 60_000;
 
-/// Handle to cancel a scheduled silence timer.
-pub trait SilenceTimerHandle: Send + Sync {
-    /// Cancel this timer so it will not fire.
-    fn cancel(&self);
-}
-
 /// Timer factory for [`with_bot_reply_silence_limit`].
-pub type SilenceTimerFactory =
-    Arc<dyn Fn(Box<dyn FnOnce() + Send + 'static>, u64) -> Box<dyn SilenceTimerHandle> + Send + Sync>;
+pub type SilenceTimerFactory = AwakeTimerScheduler;
 
 /// Options for [`with_bot_reply_silence_limit`].
 #[derive(Default)]
 pub struct BotReplySilenceOptions {
     /// Silence threshold in milliseconds (defaults to [`BOT_REPLY_SILENCE_MS`]).
     pub silence_ms: Option<u64>,
-    /// Optional custom timer factory (defaults to tokio timer).
+    /// Optional custom timer factory (defaults to a timer that counts awake time only).
     pub set_timer: Option<SilenceTimerFactory>,
+    /// How the default timer measures time; unused with `set_timer`.
+    pub timer_options: Option<AwakeTimeoutOptions>,
     /// Optional callback invoked when the reply is ended due to silence.
     pub on_silenced: Option<Arc<dyn Fn(&AssistantMessage) + Send + Sync>>,
 }
@@ -182,14 +179,23 @@ impl SilenceTimerHandle for TokioSilenceTimer {
     }
 }
 
-fn default_timer_factory() -> SilenceTimerFactory {
-    Arc::new(|cb, ms| {
-        let handle = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(ms)).await;
-            cb();
-        });
-        Box::new(TokioSilenceTimer { handle })
-    })
+/// One tokio sleep per slice. A tokio sleep alone would do on macOS and Linux, where it pauses with
+/// the computer; the slices keep a long wait honest on a host whose timers do not.
+fn tokio_timer_options() -> AwakeTimeoutOptions {
+    AwakeTimeoutOptions::new(
+        AwakeTimeSource::Clock(Arc::new(SystemClock::new())),
+        Arc::new(|callback, ms| {
+            let handle = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+                callback();
+            });
+            Box::new(TokioSilenceTimer { handle })
+        }),
+    )
+}
+
+fn awake_timer_factory(options: AwakeTimeoutOptions) -> SilenceTimerFactory {
+    Arc::new(move |callback, ms| Box::new(set_awake_timeout(callback, ms, options.clone())))
 }
 
 struct SharedSilenceState {
@@ -209,7 +215,9 @@ pub fn with_bot_reply_silence_limit(
     options: BotReplySilenceOptions,
 ) -> BotReplyEventStream {
     let silence_ms = options.silence_ms.unwrap_or(BOT_REPLY_SILENCE_MS);
-    let set_timer = options.set_timer.unwrap_or_else(default_timer_factory);
+    let set_timer = options
+        .set_timer
+        .unwrap_or_else(|| awake_timer_factory(options.timer_options.unwrap_or_else(tokio_timer_options)));
     let on_silenced = options.on_silenced;
 
     let inner_abort = AbortHandle::new();

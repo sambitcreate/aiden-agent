@@ -485,6 +485,7 @@ fn an_aiden_serve_host_without_durable_bot_sessions_points_to_its_switch_not_to_
 #[test]
 fn a_bot_that_is_gone_says_so_and_all_bots_opens_the_list() {
     let mut h = open(host());
+    answer(&mut h, |view| view.on_subscribed(Ok(("sub_1".to_owned(), RemoteBotStream::Streaming))));
     let request = last_read(&h);
     answer(&mut h, |view| view.on_read(request, Err(failed("Not found.").with_status(404))));
     assert!(all_text(&h).contains("Bot not found"));
@@ -496,6 +497,7 @@ fn a_bot_that_is_gone_says_so_and_all_bots_opens_the_list() {
 #[test]
 fn a_chat_that_did_not_open_says_why_and_try_again_reads_it_again() {
     let mut h = open(host());
+    answer(&mut h, |view| view.on_subscribed(Ok(("sub_1".to_owned(), RemoteBotStream::Streaming))));
     let request = last_read(&h);
     answer(&mut h, |view| view.on_read(request, Err(failed("Studio isn't reachable."))));
     assert!(all_text(&h).contains("Studio isn't reachable."));

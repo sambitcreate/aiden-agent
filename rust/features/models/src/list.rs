@@ -4,7 +4,7 @@
 
 use aiden_keymap::accelerator::{KeyboardPlatform, aria_key_shortcut_for_platform, pretty_accelerator_for_platform};
 use aiden_provider_prefs::model_picker_data::{
-    InfoByProvider, ModelEntry, create_model_entries, model_info_by_value, order_model_entries, recent_models_for_list,
+    InfoByProvider, ModelEntry, create_model_entries_from, order_model_entries, recent_models_for_list,
     visible_model_entries,
 };
 use aiden_provider_prefs::model_preferences::{ModelPreferences, record_recent_model};
@@ -134,7 +134,7 @@ pub fn model_entries<H: ModelsHost>(host: &H) -> (Vec<ModelEntry>, Vec<ModelEntr
     let empty = InfoByProvider::new();
     let providers = host.model_providers();
     let info = host.model_catalog().unwrap_or(&empty);
-    let all = create_model_entries(providers, &model_info_by_value(providers, info));
+    let all = create_model_entries_from(providers, info);
     let visible = visible_model_entries(&all, host.hidden_models());
     (all, visible)
 }

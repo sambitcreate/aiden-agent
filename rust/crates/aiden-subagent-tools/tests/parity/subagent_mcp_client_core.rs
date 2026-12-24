@@ -19,8 +19,8 @@ use aiden_subagent_tools::abort::CancellationReasonExt;
 use aiden_subagent_tools::mcp::client_core::{
     IsolatedMcpRequestOptions, IsolatedSubagentMcpClient, IsolatedSubagentMcpClientDependencies, ListToolsPage,
     MAX_CHILD_STRUCTURED_BYTES, MAX_SUBAGENT_MCP_CLIENT_REDACTORS, MakeTransportOptions, McpClientIsolatedAdapter,
-    RegisterRedactorFn, SUBAGENT_MCP_REQUEST_TIMEOUT_MS, SubagentMcpConfigurationLease,
-    with_isolated_subagent_mcp_client_core,
+    RegisterRedactorFn, SUBAGENT_MCP_CLIENT_CLOSE_GRACE_MS, SUBAGENT_MCP_REQUEST_TIMEOUT_MS,
+    SubagentMcpConfigurationLease, with_isolated_subagent_mcp_client_core,
 };
 use aiden_subagent_tools::mcp::credential_core::SubagentMcpCredentialBoundary;
 use aiden_subagent_tools::mcp::read::{FenceFn, SubagentMcpClientPort, SubagentMcpRemoteTool};
@@ -565,6 +565,29 @@ async fn abort_reaches_in_flight_requests_and_triggers_eager_plus_final_client_c
     assert_eq!(running.await.unwrap(), Err(reason.to_owned()));
     assert!(request_signal.lock().unwrap().as_ref().unwrap().is_cancelled());
     assert!(h.events().iter().filter(|event| *event == "close").count() >= 1);
+}
+
+/// Main #1117: a client that never finishes closing delays its child by the grace period only.
+#[tokio::test(start_paused = true)]
+async fn final_client_close_is_bounded_when_a_closing_client_never_settles() {
+    let mut h = harness();
+    let closes = Arc::new(AtomicUsize::new(0));
+    {
+        let closes = Arc::clone(&closes);
+        let client = ScriptClient {
+            close: Arc::new(move || {
+                closes.fetch_add(1, Ordering::SeqCst);
+                Box::pin(std::future::pending())
+            }),
+            ..quiet_client()
+        };
+        h.dependencies.create_client = Arc::new(move || Arc::new(client.clone()));
+    }
+    let started = tokio::time::Instant::now();
+    let result = h.run(server(), &CancellationToken::new(), |_| async { Ok("done") }).await;
+    assert_eq!(result, Ok("done"));
+    assert_eq!(closes.load(Ordering::SeqCst), 1);
+    assert_eq!(started.elapsed(), std::time::Duration::from_millis(SUBAGENT_MCP_CLIENT_CLOSE_GRACE_MS));
 }
 
 /// ts: credential rotation during connection closes before inventory or invocation

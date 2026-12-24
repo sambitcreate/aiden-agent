@@ -1,8 +1,7 @@
 //! port-of: main/services/assistant/system-prompt.test.ts
 
 use aiden_chat_orchestration::prompt::{
-    AssistantPromptInput, AssistantSurface, PI_CHAT_SYSTEM_PROMPT, RESPONSE_FORMAT_GUIDANCE,
-    build_assistant_system_prompt, with_telegram_agent_contract,
+    AssistantPromptInput, PI_CHAT_SYSTEM_PROMPT, RESPONSE_FORMAT_GUIDANCE, build_assistant_system_prompt,
 };
 use aiden_mcp::assistant::{AssistantMcpServerIdentity, AssistantMcpServerInventory};
 
@@ -186,33 +185,6 @@ fn adds_the_silent_contract_only_for_unattended_runs() {
     never_says(&build_assistant_system_prompt(&base()), &["[SILENT]"]);
     let unattended = build_assistant_system_prompt(&AssistantPromptInput { unattended: true, ..base() });
     says(&unattended, &["[SILENT]", "nothing else"]);
-}
-
-/// ts: Telegram assistant prompts identify the interactive channel without the timer contract
-#[test]
-fn telegram_assistant_prompts_identify_the_interactive_channel_without_the_timer_contract() {
-    let prompt = build_assistant_system_prompt(&AssistantPromptInput { surface: AssistantSurface::Telegram, ..base() });
-    says(
-        &prompt,
-        &[
-            "\"channel\":\"telegram\"",
-            "\"interaction\":\"direct\"",
-            "paired_owner",
-            "not a timer or background notification",
-            "/workspace",
-            "telegram_button",
-        ],
-    );
-    never_says(&prompt, &["Inside this dock", "line by itself and nothing else"]);
-}
-
-/// ts: Telegram project prompts disclose file delivery only for a bound workspace
-#[test]
-fn telegram_project_prompts_disclose_file_delivery_only_for_a_bound_workspace() {
-    let project = with_telegram_agent_contract("Project prompt", true);
-    says(&project, &["folder workspace is selected", "telegram_attach", "regular files inside the selected workspace"]);
-    let assistant = with_telegram_agent_contract("Assistant prompt", false);
-    says(&assistant, &["No folder workspace is selected", "Do not emit telegram_attach directives"]);
 }
 
 /// ts: describes the scoped, approval-gated project automation capability

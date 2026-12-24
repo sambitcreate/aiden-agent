@@ -260,3 +260,76 @@ pub fn expiry_notice<H: ComposerHost + 'static>(notice: ExpiryNotice, p: &Pal, t
     }
     card
 }
+
+/// Priority-ordered `BannerStack` above the composer (`environment` → `status` → `attention`).
+pub(crate) fn composer_banner_stack<H: ComposerHost + 'static>(
+    host: &H,
+    m: &aiden_ui::Motion,
+    p: &Pal,
+    t: &Type,
+) -> Option<El> {
+    use aiden_ui::components::banner_stack::{BannerGroup, BannerSlot, BannerStack};
+    let snap = host.snapshot();
+    let state = host.composer();
+    let mut stack =
+        BannerStack::new("composer-banner-stack").exclusive_prompt(snap.question.is_some()).reduced_motion(m.reduced);
+    for slot in host.extra_banner_slots(p, t) {
+        stack = stack.slot(slot);
+    }
+    if let Some(spending) = &snap.spending {
+        stack = stack.slot(
+            BannerSlot::custom(
+                "spending",
+                BannerGroup::Environment,
+                spending_notice::<H>(spending, state.spending_allowing, p, t),
+            )
+            .keep_during_exclusive_prompt(),
+        );
+    }
+    if snap.todo.is_some() {
+        stack = stack.slot(
+            BannerSlot::custom(
+                "todo",
+                BannerGroup::Status,
+                super::todo::todo_panel::<H>(
+                    snap.todo.as_ref(),
+                    state.todo_open,
+                    snap.is_generating || snap.has_active_subagents,
+                    m,
+                    p,
+                    t,
+                ),
+            )
+            .keep_during_exclusive_prompt(),
+        );
+    }
+    if let Some(expiry) = snap.expiry {
+        let mut slot = BannerSlot::custom(
+            "expiry",
+            BannerGroup::Status,
+            expiry_notice::<H>(
+                ExpiryNotice { state: expiry, queued: snap.is_generating, sending: state.late_sending },
+                p,
+                t,
+            ),
+        );
+        if expiry != crate::ExpiryState::LateAnswer {
+            slot = slot.keep_during_exclusive_prompt();
+        }
+        stack = stack.slot(slot);
+    }
+    if snap.question.is_some() {
+        stack = stack.slot(
+            BannerSlot::custom(
+                "countdown",
+                BannerGroup::Status,
+                ask_user_question_countdown(snap.question_ms_left.unwrap_or(0), p, t),
+            )
+            .keep_during_exclusive_prompt(),
+        );
+    }
+    if let Some(card) = host.slot(crate::ComposerSlot::ApprovalCard, p, t) {
+        stack = stack.slot(BannerSlot::custom("approval", BannerGroup::Attention, card));
+    }
+    stack.build(p, t)
+}

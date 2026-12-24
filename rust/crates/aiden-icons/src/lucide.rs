@@ -262,6 +262,8 @@ pub static GROUP: Icon = Icon { name: "group", view: 24.0, body: r#"<g fill="non
 pub static HAND: Icon = Icon { name: "hand", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2"/><path d="M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2"/><path d="M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/></g>"# };
 /// `HardDrive`.
 pub static HARD_DRIVE: Icon = Icon { name: "hard-drive", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" x2="2" y1="12" y2="12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><line x1="6" x2="6.01" y1="16" y2="16"/><line x1="10" x2="10.01" y1="16" y2="16"/></g>"# };
+/// `Hash`.
+pub static HASH: Icon = Icon { name: "hash", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" x2="20" y1="9" y2="9"/><line x1="4" x2="20" y1="15" y2="15"/><line x1="10" x2="8" y1="3" y2="21"/><line x1="16" x2="14" y1="3" y2="21"/></g>"# };
 /// `Heart`.
 pub static HEART: Icon = Icon { name: "heart", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9.5a5.5 5.5 0 0 1 9.591-3.676.56.56 0 0 0 .818 0A5.49 5.49 0 0 1 22 9.5c0 2.29-1.5 4-3 5.5l-5.492 5.313a2 2 0 0 1-3 .019L5 15c-1.5-1.5-3-3.2-3-5.5"/></g>"# };
 /// `History`.
@@ -410,6 +412,8 @@ pub static PANEL_RIGHT: Icon = Icon { name: "panel-right", view: 24.0, body: r#"
 pub static PANEL_RIGHT_CLOSE: Icon = Icon { name: "panel-right-close", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/><path d="m8 9 3 3-3 3"/></g>"# };
 /// `PanelRightOpen`.
 pub static PANEL_RIGHT_OPEN: Icon = Icon { name: "panel-right-open", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/><path d="m10 15-3-3 3-3"/></g>"# };
+/// `PanelTop`.
+pub static PANEL_TOP: Icon = Icon { name: "panel-top", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/></g>"# };
 /// `Paperclip`.
 pub static PAPERCLIP: Icon = Icon { name: "paperclip", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551"/></g>"# };
 /// `Pause`.
@@ -442,6 +446,8 @@ pub static PLUS: Icon = Icon { name: "plus", view: 24.0, body: r#"<g fill="none"
 pub static POWER: Icon = Icon { name: "power", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></g>"# };
 /// `Presentation`.
 pub static PRESENTATION: Icon = Icon { name: "presentation", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h20"/><path d="M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3"/><path d="m7 21 5-5 5 5"/></g>"# };
+/// `Puzzle`.
+pub static PUZZLE: Icon = Icon { name: "puzzle", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15.39 4.39a1 1 0 0 0 1.68-.474 2.5 2.5 0 1 1 3.014 3.015 1 1 0 0 0-.474 1.68l1.683 1.682a2.414 2.414 0 0 1 0 3.414L19.61 15.39a1 1 0 0 1-1.68-.474 2.5 2.5 0 1 0-3.014 3.015 1 1 0 0 1 .474 1.68l-1.683 1.682a2.414 2.414 0 0 1-3.414 0L8.61 19.61a1 1 0 0 0-1.68.474 2.5 2.5 0 1 1-3.014-3.015 1 1 0 0 0 .474-1.68l-1.683-1.682a2.414 2.414 0 0 1 0-3.414L4.39 8.61a1 1 0 0 1 1.68.474 2.5 2.5 0 1 0 3.014-3.015 1 1 0 0 1-.474-1.68l1.683-1.682a2.414 2.414 0 0 1 3.414 0z"/></g>"# };
 /// `Radio`.
 pub static RADIO: Icon = Icon { name: "radio", view: 24.0, body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16.247 7.761a6 6 0 0 1 0 8.478"/><path d="M19.075 4.933a10 10 0 0 1 0 14.134"/><path d="M4.925 19.067a10 10 0 0 1 0-14.134"/><path d="M7.753 16.239a6 6 0 0 1 0-8.478"/><circle cx="12" cy="12" r="2"/></g>"# };
 /// `RadioTower`.
@@ -735,6 +741,7 @@ pub static ALL: &[&Icon] = &[
     &GROUP,
     &HAND,
     &HARD_DRIVE,
+    &HASH,
     &HEART,
     &HISTORY,
     &HOURGLASS,
@@ -809,6 +816,7 @@ pub static ALL: &[&Icon] = &[
     &PANEL_RIGHT,
     &PANEL_RIGHT_CLOSE,
     &PANEL_RIGHT_OPEN,
+    &PANEL_TOP,
     &PAPERCLIP,
     &PAUSE,
     &PEN_LINE,
@@ -825,6 +833,7 @@ pub static ALL: &[&Icon] = &[
     &PLUS,
     &POWER,
     &PRESENTATION,
+    &PUZZLE,
     &RADIO,
     &RADIO_TOWER,
     &RECTANGLE_HORIZONTAL,
@@ -1039,6 +1048,7 @@ pub static BY_COMPONENT: &[(&str, &Icon)] = &[
     ("Group", &GROUP),
     ("Hand", &HAND),
     ("HardDrive", &HARD_DRIVE),
+    ("Hash", &HASH),
     ("Heart", &HEART),
     ("History", &HISTORY),
     ("Hourglass", &HOURGLASS),
@@ -1117,6 +1127,7 @@ pub static BY_COMPONENT: &[(&str, &Icon)] = &[
     ("PanelRight", &PANEL_RIGHT),
     ("PanelRightClose", &PANEL_RIGHT_CLOSE),
     ("PanelRightOpen", &PANEL_RIGHT_OPEN),
+    ("PanelTop", &PANEL_TOP),
     ("PanelsLeftRight", &COLUMNS_3),
     ("Paperclip", &PAPERCLIP),
     ("Pause", &PAUSE),
@@ -1134,6 +1145,7 @@ pub static BY_COMPONENT: &[(&str, &Icon)] = &[
     ("Plus", &PLUS),
     ("Power", &POWER),
     ("Presentation", &PRESENTATION),
+    ("Puzzle", &PUZZLE),
     ("Radio", &RADIO),
     ("RadioTower", &RADIO_TOWER),
     ("RectangleHorizontal", &RECTANGLE_HORIZONTAL),

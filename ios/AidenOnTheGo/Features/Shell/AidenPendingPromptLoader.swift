@@ -8,6 +8,10 @@ struct AidenPendingPromptSource {
     var access: @MainActor (AidenHostObjectID) -> AidenPendingPromptAccess
     /// The row's current run, from its start or the host's checkpoint.
     var events: @MainActor (AidenHostObjectID) throws -> AsyncThrowingStream<AidenRemoteRunEvent, Error>
+    /// Revision 73 (`runs:prompt-snapshot`): returns a direct JSON prompt
+    /// snapshot fetch when the row's host holds `.runsPromptSnapshot`, or `nil`
+    /// on revision <= 72 hosts so `read(_:)` uses `events` instead.
+    var snapshot: @MainActor (AidenHostObjectID) throws -> (@Sendable () async throws -> AidenCurrentRunPendingPrompt)? = { _ in nil }
     var respondToApproval: @MainActor (AidenHostObjectID, AidenPendingApprovalPrompt, AidenPendingPromptChoice) async throws -> Void
     var respondToQuestion: @MainActor (AidenHostObjectID, AidenPendingQuestionPrompt, AidenPendingQuestionReply, UUID) async throws -> Void
     /// The machine took an answer on `id` (or someone else's came first):
@@ -44,6 +48,15 @@ extension AidenPendingPromptSource {
                 return AidenPendingPromptAccess(installation: connection.installation, server: connection.server)
             },
             events: { id in try client(id).currentRunEvents(chatId: id.objectId) },
+            snapshot: { id in
+                guard let connection = store.promptHost(for: id),
+                      connection.installation.hasNegotiatedAccess(to: .runsPromptSnapshot) else {
+                    return nil
+                }
+                let remoteClient = try client(id)
+                let chatId = id.objectId
+                return { try await remoteClient.currentRunPendingPrompt(chatId: chatId) }
+            },
             respondToApproval: { id, prompt, choice in
                 _ = try await client(id).respondToRunApproval(
                     runId: prompt.runId,
@@ -269,6 +282,42 @@ final class AidenPendingPromptLoader {
             return
         }
         let version = keys[id]
+        let snapshotFetch: (@Sendable () async throws -> AidenCurrentRunPendingPrompt)?
+        do {
+            snapshotFetch = try source.snapshot(id)
+        } catch {
+            keys[id] = nil
+            settle(id, token: token, version: nil, with: .unavailable)
+            return
+        }
+        if let snapshotFetch {
+            let timeout = readTimeout
+            reads[id] = Task { [weak self] in
+                let outcome = await Self.openPrompt(from: snapshotFetch, access: access, timeout: timeout)
+                guard let self, !Task.isCancelled else { return }
+                switch outcome {
+                case .cancelled:
+                    return
+                case .prompt(let prompt):
+                    self.settle(id, token: token, version: version, with: prompt.map(Entry.loaded) ?? .unavailable)
+                case .nothing:
+                    self.settle(id, token: token, version: version, with: .unavailable)
+                case .fallbackToStream:
+                    guard self.tokens[id] == token else { return }
+                    self.startStreamRead(id, token: token, version: version, access: access)
+                }
+            }
+            return
+        }
+        startStreamRead(id, token: token, version: version, access: access)
+    }
+
+    private func startStreamRead(
+        _ id: AidenHostObjectID,
+        token: UUID,
+        version: String?,
+        access: AidenPendingPromptAccess
+    ) {
         let stream: AsyncThrowingStream<AidenRemoteRunEvent, Error>
         do {
             stream = try source.events(id)
@@ -288,7 +337,7 @@ final class AidenPendingPromptLoader {
                 return
             case .prompt(let prompt):
                 self.settle(id, token: token, version: version, with: prompt.map(Entry.loaded) ?? .unavailable)
-            case .nothing:
+            case .nothing, .fallbackToStream:
                 self.settle(id, token: token, version: version, with: .unavailable)
             }
         }
@@ -317,7 +366,46 @@ final class AidenPendingPromptLoader {
         case prompt(AidenPendingPrompt?)
         /// The run ended, failed, or said nothing in time.
         case nothing
+        /// The direct JSON snapshot exceeded the host's response cap (HTTP 413); fall back to SSE.
+        case fallbackToStream
         case cancelled
+    }
+
+    /// Revision 73 (`runs:prompt-snapshot`): reads a chat's current pending
+    /// approval or question in a single JSON call with no SSE stream and no
+    /// settle delay, using the same `AidenPendingPrompt` projection as SSE.
+    nonisolated static func openPrompt(
+        from fetch: @escaping @Sendable () async throws -> AidenCurrentRunPendingPrompt,
+        access: AidenPendingPromptAccess,
+        timeout: Duration
+    ) async -> ReadOutcome {
+        await withTaskGroup(of: ReadOutcome.self) { group in
+            group.addTask {
+                do {
+                    let snapshot = try await fetch()
+                    if Task.isCancelled { return .cancelled }
+                    guard let runId = snapshot.runId else { return .prompt(nil) }
+                    return .prompt(AidenPendingPrompt.make(
+                        runId: runId,
+                        approvals: snapshot.approvals,
+                        questions: snapshot.questions,
+                        access: access
+                    ))
+                } catch {
+                    if Task.isCancelled || aidenIsCancellation(error) { return .cancelled }
+                    if case AidenRemoteClientError.server(413, _) = error { return .fallbackToStream }
+                    if case AidenRemoteClientError.unexpectedStatus(413) = error { return .fallbackToStream }
+                    return .nothing
+                }
+            }
+            group.addTask {
+                do { try await Task.sleep(for: timeout) } catch { return .cancelled }
+                return .nothing
+            }
+            let first = await group.next() ?? .cancelled
+            group.cancelAll()
+            return first
+        }
     }
 
     /// Reads a run until it goes quiet, then names what is still open. The

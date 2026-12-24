@@ -13,7 +13,7 @@ pub mod tts_settings;
 pub mod vocabulary;
 pub mod voice_settings;
 
-use aiden_ui::components::settings::{Chrome, field_set};
+use aiden_ui::components::settings::{Chrome, DisclosureOpenState, settings_disclosure};
 use aiden_ui::{Pal, Type};
 use rune::{El, col};
 
@@ -51,6 +51,8 @@ pub struct VoiceSpeechPageState {
     pub vocabulary: DictationVocabularyState,
     /// Text to Speech (Read aloud) settings.
     pub tts: TtsSettingsState,
+    /// Disclosure fold for "Vocabulary" (`#1136`).
+    pub vocabulary_fold: DisclosureOpenState,
 }
 
 /// Unified mutation emitted by the Settings → Voice & Speech page.
@@ -121,27 +123,41 @@ pub fn voice_speech_page_view<S: 'static>(
         p,
         t,
     ));
-    // `<FieldSet title="Vocabulary"><DictationVocabularySettings /><DictationDictionarySettings /></FieldSet>`
-    page = page.child(field_set(
+    // `<SettingsDisclosure title="Vocabulary" summary={...}>` (#1136)
+    let word_count = state.vocabulary.terms.len();
+    let replacement_count = state.dictionary.entries.len();
+    let vocab_summary = format!(
+        "{word_count} {} · {replacement_count} {}",
+        if word_count == 1 { "custom word" } else { "custom words" },
+        if replacement_count == 1 { "replacement" } else { "replacements" },
+    );
+    let vocab_open = state.vocabulary_fold.is_open(false, false);
+    let vocab_body = col()
+        .w_full()
+        .child(dictation_vocabulary_view(
+            &state.vocabulary,
+            move |s: &mut S| &mut access(s).vocabulary,
+            move |s, terms| cb_vocab(s, VoiceSpeechPageAction::VocabularyChanged(terms)),
+            p,
+            t,
+        ))
+        .child(dictation_dictionary_view(
+            &state.dictionary,
+            move |s: &mut S| &mut access(s).dictionary,
+            move |s, entries| cb_dict(s, VoiceSpeechPageAction::DictionaryChanged(entries)),
+            p,
+            t,
+        ));
+    page = page.child(settings_disclosure(
         "dictation-vocabulary-group",
         "Vocabulary",
+        Some(&vocab_summary),
         None,
-        vec![
-            dictation_vocabulary_view(
-                &state.vocabulary,
-                move |s: &mut S| &mut access(s).vocabulary,
-                move |s, terms| cb_vocab(s, VoiceSpeechPageAction::VocabularyChanged(terms)),
-                p,
-                t,
-            ),
-            dictation_dictionary_view(
-                &state.dictionary,
-                move |s: &mut S| &mut access(s).dictionary,
-                move |s, entries| cb_dict(s, VoiceSpeechPageAction::DictionaryChanged(entries)),
-                p,
-                t,
-            ),
-        ],
+        vocab_open,
+        vocab_body,
+        move |s: &mut S| {
+            access(s).vocabulary_fold.toggle(false, false);
+        },
         Chrome::Settings,
         p,
         t,

@@ -14,7 +14,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly on missing goldens")]
 
 use aiden_e2e::{AppHarness, Options};
-use aiden_rune_test::golden::{assert_pixels, assert_tree, reference_dir};
+use aiden_rune_test::golden::{assert_pixels, assert_tree, rect_mask, reference_dir, rune_masks};
 
 const SHARD: &str = "desktop";
 
@@ -51,8 +51,11 @@ fn check_reference_status(scene: &str, dir: &std::path::Path) {
 fn ready(scene: &str, app: &AppHarness) -> bool {
     match scene {
         "settings-appearance" => aiden_feature_settings::host::SettingsHost::appearance_config(app.state()).is_some(),
-        // The workspace picker's reference has no model button (the picker dialog covers it).
-        "chat-history" | "streaming" | "approval-pending" => app.starting_with("button", "Selected model:").is_some(),
+        "chat-history" => {
+            app.starting_with("button", "Selected model:").is_some() && app.button("Set up Aiden Live").is_some()
+        }
+        "streaming" | "approval-pending" => app.starting_with("button", "Selected model:").is_some(),
+        "workspace-picker" => app.role("dialog", "Choose a workspace").is_some(),
         _ => true,
     }
 }
@@ -88,9 +91,12 @@ fn render(scene: &str) {
         .unwrap_or_else(|| panic!("no scene {scene}"));
     let env = aiden_core::EnvSnapshot::capture(["AIDEN_BLESS_GOLDENS", "AIDEN_SNAP_DIR"]);
     for dark in [false, true] {
-        // The React stories run with the stub's `platform: "darwin"` on every capture host, so the
-        // app renders the macOS window chrome on Linux too (no Aiden-drawn Linux controls).
-        let mut opts = Options { dark, ..Options::default() }.golden().with_platform(aiden_core::Platform::MacOs);
+        // The React stories run with `DESKTOP_APP_INFO` (`platform: "darwin"`, `designMode: false`),
+        // so the app renders macOS window chrome on Linux too and keeps Design mode off.
+        let mut opts = Options { dark, ..Options::default() }
+            .golden()
+            .with_platform(aiden_core::Platform::MacOs)
+            .with_env("AIDEN_DESIGN_MODE", "0");
         if matches!(scene, "first-launch" | "onboarding") {
             // The React fixtures (`first-launch.json`, `onboarding.json`) have `"providers:list": []`
             // so the Connect AI step shows no seeded LM Studio row.
@@ -112,6 +118,25 @@ fn render(scene: &str) {
                 if dark { aiden_theme::AppearanceMode::Dark } else { aiden_theme::AppearanceMode::Light };
             s.apply_appearance();
             apply(s);
+            if scene == "chat-history" {
+                // `live/chat.rs` requires a stored chat record to mark the chat Live-reachable
+                // (`scenes.rs` keeps `--scene` read-only, while this harness runs in a temp dir).
+                let workspace_id = s
+                    .workspaces
+                    .iter()
+                    .find(|w| !w.no_workspace)
+                    .map(|w| w.id.clone())
+                    .unwrap_or_else(|| "default".to_owned());
+                s.services
+                    .chats
+                    .create(aiden_chats::store::NewChat {
+                        id: Some(aiden_desktop::scenes::SCENE_CHAT.to_owned()),
+                        title: Some("Plan the launch checklist".to_owned()),
+                        workspace_id: Some(workspace_id),
+                        ..Default::default()
+                    })
+                    .expect("create the scene chat in the harness temp dir");
+            }
             if workspace_scene {
                 s.refresh_workspace_git_probe();
                 s.sync();
@@ -119,6 +144,10 @@ fn render(scene: &str) {
         });
         for _ in 0..8 {
             app.pump();
+        }
+        if scene == "chat-history" {
+            // Advance past `LIVE_SWAP_DELAY_MS` (400 ms) so Send swaps to Set up Aiden Live.
+            app.advance_clock(500);
         }
         // A scene is captured hydrated, never in its loading state.
         app.wait_until(&format!("{scene} is ready"), |a| ready(scene, a));
@@ -151,7 +180,12 @@ fn render(scene: &str) {
                 &aiden_rune_test::golden::platform::reference_variant(platform, variant(dark)),
             );
             check_reference_status(scene, &pixels);
-            assert_pixels(&snap, &pixels, None);
+            // Apply the same automatic plan §5.6 text and rounded-corner masks that `assert_story`
+            // uses across every other golden shard (SSIM still covers every pixel).
+            let (vw, vh) = app.h.viewport();
+            let masked = rune_masks(&app.h.elements(), [0.0, 0.0, vw, vh]);
+            let mask = rect_mask(&masked, snap.width, snap.height, aiden_rune_test::RENDER_SCALE);
+            assert_pixels(&snap, &pixels, Some(&mask));
         }
     }
 }

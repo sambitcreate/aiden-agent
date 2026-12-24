@@ -1,13 +1,13 @@
-//! Settings → Computers & VMs → Bot computers (`renderer/components/settings/bot-computers-settings.tsx`).
+//! Settings → Devices & Bots → Bot computers (`renderer/components/settings/bot-computers-settings.tsx`).
 //!
 //! Manual-only per AGENTS.md Network/Privacy & Plan §10: nothing is downloaded or started until
 //! the person explicitly chooses Set up, Update base, or Set up element control.
 
 use aiden_bot_computers::shared::{
     BOT_COMPUTER_IDLE_STOP_CHOICES, BOT_COMPUTER_MAX_RUNNING_CHOICES, BotComputerBuildStep,
-    BotComputerGuestPermissions, BotComputerSetupState, BotComputersRequirements, BotComputersSettingsPatch,
-    BotComputersStatus, approximate_bot_computer_bytes, bot_computer_setup_busy, bot_computer_setup_percent,
-    bot_computer_setup_summary, format_bot_computer_bytes,
+    BotComputerGuestPermissions, BotComputerSetupState, BotComputerUnsupportedReason, BotComputersRequirements,
+    BotComputersSettingsPatch, BotComputersStatus, approximate_bot_computer_bytes, bot_computer_setup_busy,
+    bot_computer_setup_percent, bot_computer_setup_summary, format_bot_computer_bytes,
 };
 use aiden_icons::lucide;
 use aiden_theme::generated::{RADII, SETTINGS};
@@ -85,7 +85,7 @@ fn idle_label(minutes: u32) -> String {
     if minutes == 60 { "1 hour".to_owned() } else { format!("{minutes} minutes") }
 }
 
-/// Local transient UI state for Settings → Computers & VMs → Bot computers.
+/// Local transient UI state for Settings → Devices & Bots → Bot computers.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BotComputersSettingsUi {
     /// Confirmation dialog for Remove everything.
@@ -396,6 +396,11 @@ fn render_status<H: SettingsHost + 'static>(host: &H, status: &BotComputersStatu
     let ui = &host.settings_ui().bot_computers;
     let setup = &status.setup;
     let unsupported = matches!(setup, BotComputerSetupState::Unsupported { .. });
+    // With Set up off, what an earlier version left behind can still be used and removed.
+    let set_up_off =
+        matches!(setup, BotComputerSetupState::Unsupported { reason: BotComputerUnsupportedReason::SetUpOff });
+    let show_running = !unsupported || (set_up_off && !status.computers.is_empty());
+    let show_storage = !unsupported || (set_up_off && (status.disk_used_bytes > 0 || !status.computers.is_empty()));
     let busy = bot_computer_setup_busy(setup);
     let percent = bot_computer_setup_percent(setup);
     let summary = bot_computer_setup_summary(setup);
@@ -517,7 +522,7 @@ fn render_status<H: SettingsHost + 'static>(host: &H, status: &BotComputersStatu
             )),
     );
 
-    if !unsupported {
+    if show_running {
         let max_label = if status.settings.max_running == 1 {
             "1 computer".to_owned()
         } else {
@@ -627,7 +632,9 @@ fn render_status<H: SettingsHost + 'static>(host: &H, status: &BotComputersStatu
                 t,
             ));
         }
+    }
 
+    if show_storage {
         let disk_desc = if computer_count == 0 {
             "The base computer and any download in progress.".to_owned()
         } else if computer_count == 1 {
@@ -694,9 +701,11 @@ fn render_status<H: SettingsHost + 'static>(host: &H, status: &BotComputersStatu
             DialogFrame {
                 key: REMOVE_DIALOG_KEY,
                 title: "Remove every Bot computer?",
-                description: Some(
-                    "Aiden stops and deletes every Bot's computer, the base computer, the macOS download and the keys it uses to reach them. Files in each Bot's Computer folder stay. To use Bot computers again, choose Set up and download macOS again.",
-                ),
+                description: Some(if status.set_up_off {
+                    "Aiden stops and deletes every Bot's computer, the base computer, the macOS download and the keys it uses to reach them. Files in each Bot's Computer folder stay. This version of Aiden can't set Bot computers up again."
+                } else {
+                    "Aiden stops and deletes every Bot's computer, the base computer, the macOS download and the keys it uses to reach them. Files in each Bot's Computer folder stay. To use Bot computers again, choose Set up and download macOS again."
+                }),
                 size: DialogSize::Default,
                 layer: DialogLayer::Modal,
                 viewport: (host.viewport_width(), 900.0),

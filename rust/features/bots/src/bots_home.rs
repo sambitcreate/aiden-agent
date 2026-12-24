@@ -763,21 +763,20 @@ fn index_view<H: BotsHomeHost + 'static>(machine: &BotsHomeMachine<H>, p: &aiden
         main_col = main_col.child(menu);
     }
     let content = match &machine.bots_status {
-        BotsQueryStatus::Error(_) => {
-            let alert = callout(
-                "Your Bots couldn’t be loaded",
-                Some("Check that Aiden finished starting, then try again.".to_owned()),
-                Some(Tone::Red),
-                p,
-                t,
-            );
-            let retry = Button::<BotsHomeMachine<H>>::new("bots-try-again", "Try again")
-                .variant(Variant::Filled)
-                .size(Size::Small)
-                .icon(&lucide::ROTATE_CCW)
-                .on_press(|machine: &mut BotsHomeMachine<H>, _tx: &mut Tx| machine.retry_list())
-                .build(p, t);
-            col().key("bots-index-error").gap(8.0).child(alert).child(row().child(retry))
+        BotsQueryStatus::Error(raw) => {
+            let err = aiden_shared::bots::secret_service_errors::bots_load_error(Some(raw.as_str()));
+            let alert = callout("Your Bots couldn’t be loaded", Some(err.detail), Some(Tone::Red), p, t);
+            let mut box_el = col().key("bots-index-error").gap(8.0).child(alert);
+            if err.retry {
+                let retry = Button::<BotsHomeMachine<H>>::new("bots-try-again", "Try again")
+                    .variant(Variant::Filled)
+                    .size(Size::Small)
+                    .icon(&lucide::ROTATE_CCW)
+                    .on_press(|machine: &mut BotsHomeMachine<H>, _tx: &mut Tx| machine.retry_list())
+                    .build(p, t);
+                box_el = box_el.child(row().child(retry));
+            }
+            box_el
         }
         BotsQueryStatus::Loading if machine.bots_data.is_none() => {
             col().key("bots-index-loading").child(bot_page_skeleton("Loading Bots", &[3], p, t))

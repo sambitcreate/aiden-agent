@@ -87,7 +87,7 @@ async fn plan_tools_allow_only_genuine_person_or_strict_message_request_ingress_
         verdict_is(bot_tool_verdict(tool, &bare_facts(), turn, None).await, true, None);
         for turn in [
             BotToolTurn { routine: true, ..BotToolTurn::default() },
-            BotToolTurn { telegram: true, ..BotToolTurn::default() },
+            BotToolTurn { retired_ingress: true, ..BotToolTurn::default() },
             BotToolTurn { routine: true, bot_message: true, ..BotToolTurn::default() },
         ] {
             verdict_is(
@@ -151,8 +151,8 @@ async fn the_composio_allowance_never_starts_connection_setup_on_unattended_or_m
     assert!(bot_tool_verdict("composio", &facts, turn(), Some(&connect)).await.unwrap().allowed);
     for turn in [
         BotToolTurn { routine: true, ..BotToolTurn::default() },
-        BotToolTurn { telegram: true, ..BotToolTurn::default() },
-        BotToolTurn { routine: true, telegram: true, ..BotToolTurn::default() },
+        BotToolTurn { retired_ingress: true, ..BotToolTurn::default() },
+        BotToolTurn { routine: true, retired_ingress: true, ..BotToolTurn::default() },
     ] {
         assert!(!bot_tool_verdict("composio", &facts, turn, Some(&connect)).await.unwrap().allowed);
         let describe = json!({ "action": "describe" });
@@ -230,7 +230,7 @@ fn runs() -> Vec<(&'static str, Vec<Option<&'static str>>, bool)> {
 fn turn_of(ids: &[Option<&str>]) -> BotToolTurn {
     let turns: Vec<_> = ids.iter().map(|id| bot_turn_of_request(*id)).collect();
     BotToolTurn {
-        telegram: turns.iter().any(|turn| turn.telegram),
+        retired_ingress: turns.iter().any(|turn| turn.retired_ingress),
         routine: turns.iter().any(|turn| turn.routine),
         ..BotToolTurn::default()
     }
@@ -399,7 +399,7 @@ async fn routines_is_offered_with_schedules_access_while_proposing_or_revising_a
     assert!(!bot_tool_verdict("routines", &facts(&["web", "browser"]), turn(), None).await.unwrap().allowed);
     for turn in [
         BotToolTurn { routine: true, ..BotToolTurn::default() },
-        BotToolTurn { telegram: true, ..BotToolTurn::default() },
+        BotToolTurn { retired_ingress: true, ..BotToolTurn::default() },
     ] {
         let args = json!({ "action": "propose", "name": "Status", "prompt": "Check.", "trigger": url_trigger });
         assert!(!bot_tool_verdict("routines", &schedules_and_web, turn, Some(&args)).await.unwrap().allowed);
@@ -412,8 +412,8 @@ async fn a_bot_sets_its_own_wake_ups_only_in_turns_a_person_started_and_never_fr
     let cases = [
         ("a message from the Mac", vec![Some(DESK)], true),
         ("a message from a phone", vec![Some(PHONE)], true),
-        ("a Telegram message", vec![Some(TELEGRAM)], true),
-        ("a person's turn a Telegram message joined", vec![Some(DESK), Some(TELEGRAM)], true),
+        ("a retired-channel message", vec![Some(TELEGRAM)], false),
+        ("a person's turn a retired-channel message joined", vec![Some(DESK), Some(TELEGRAM)], false),
         ("a routine or wake-up run", vec![Some(ROUTINE)], false),
         ("a routine run a person's steer joined", vec![Some(ROUTINE), Some(DESK)], false),
         ("the self-intro", vec![Some(INTRO)], false),
@@ -680,13 +680,14 @@ async fn workspace_chats_is_off_for_telegram_and_peer_words_and_another_bots_mes
  {
     let tool = "workspace_chats";
     let list = json!({ "action": "list" });
-    for turn in
-        [BotToolTurn { telegram: true, ..BotToolTurn::default() }, BotToolTurn { peer: true, ..BotToolTurn::default() }]
-    {
+    for turn in [
+        BotToolTurn { retired_ingress: true, ..BotToolTurn::default() },
+        BotToolTurn { peer: true, ..BotToolTurn::default() },
+    ] {
         verdict_is(
             bot_tool_verdict(tool, &bare_facts(), turn, Some(&list)).await,
             false,
-            Some("Chats in workspaces are off on Telegram and peer turns."),
+            Some("Chats in workspaces are off on peer turns."),
         );
     }
     verdict_is(

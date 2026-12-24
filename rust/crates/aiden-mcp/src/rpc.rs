@@ -15,6 +15,7 @@ use aiden_json::{Object, Value};
 use tokio::sync::{Notify, oneshot, watch};
 
 use crate::diagnostics::diagnostic_error_from_mcp_error;
+use crate::transport_stderr::attach_stderr;
 
 /// The protocol version Aiden asks for (`LATEST_PROTOCOL_VERSION`).
 pub const LATEST_PROTOCOL_VERSION: &str = "2025-11-25";
@@ -464,6 +465,11 @@ pub trait Transport: Send + Sync {
         })
     }
 
+    /// The redacted stderr of a child server, for a failed connection. Remote transports have none.
+    fn stderr_tail(&self) -> McpFuture<'_, Option<String>> {
+        Box::pin(std::future::ready(None))
+    }
+
     /// `onTerminalFailure`: called once when the transport proves its session gone, before it
     /// closes, so the connection cache releases it at once. Transports without sessions ignore it.
     fn set_terminal_failure_listener(&self, _listener: Arc<dyn Fn() + Send + Sync>) {}
@@ -503,6 +509,7 @@ type ErrorListener = Arc<dyn Fn(McpError) + Send + Sync>;
 pub struct McpClient {
     name: String,
     version: String,
+    advertise_mcp_apps: bool,
     next_id: AtomicI64,
     pending: Mutex<HashMap<i64, PendingRequest>>,
     transport: Mutex<Option<Arc<dyn Transport>>>,
@@ -535,6 +542,7 @@ impl McpClient {
         Self {
             name: name.into(),
             version: version.into(),
+            advertise_mcp_apps: false,
             next_id: AtomicI64::new(0),
             pending: Mutex::new(HashMap::new()),
             transport: Mutex::new(None),
@@ -548,6 +556,13 @@ impl McpClient {
             server_capabilities: Mutex::new(None),
             close_notify: Notify::new(),
         }
+    }
+
+    /// Advertise the MCP Apps extension (`io.modelcontextprotocol/ui`) during `initialize`.
+    /// Only chat connections whose results the desktop can render enable this (never subagents).
+    pub fn with_mcp_apps(mut self, enabled: bool) -> Self {
+        self.advertise_mcp_apps = enabled;
+        self
     }
 
     /// The `clientInfo.name`.
@@ -595,9 +610,53 @@ impl McpClient {
             .push(listener);
     }
 
+    /// Observe `method` notifications and return a disposer that removes this exact listener.
+    pub fn on_notification_removable(
+        self: &Arc<Self>,
+        method: &str,
+        listener: NotificationListener,
+    ) -> Box<dyn FnOnce() + Send> {
+        let listener_ptr = Arc::as_ptr(&listener) as *const () as usize;
+        self.notifications
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(method.to_owned())
+            .or_default()
+            .push(listener);
+        let weak = Arc::downgrade(self);
+        let method_name = method.to_owned();
+        Box::new(move || {
+            if let Some(client) = weak.upgrade()
+                && let Some(list) =
+                    client.notifications.lock().unwrap_or_else(PoisonError::into_inner).get_mut(&method_name)
+                && let Some(pos) =
+                    list.iter().position(|item| (Arc::as_ptr(item) as *const () as usize) == listener_ptr)
+            {
+                list.remove(pos);
+            }
+        })
+    }
+
     /// Observe transport closure.
     pub fn on_close(&self, listener: Arc<dyn Fn() + Send + Sync>) {
         self.close_listeners.lock().unwrap_or_else(PoisonError::into_inner).push(listener);
+    }
+
+    /// Observe transport closure and return a disposer that removes this exact listener.
+    pub fn on_close_removable(self: &Arc<Self>, listener: Arc<dyn Fn() + Send + Sync>) -> Box<dyn FnOnce() + Send> {
+        let listener_ptr = Arc::as_ptr(&listener) as *const () as usize;
+        self.close_listeners.lock().unwrap_or_else(PoisonError::into_inner).push(listener);
+        let weak = Arc::downgrade(self);
+        Box::new(move || {
+            if let Some(client) = weak.upgrade() {
+                let mut list = client.close_listeners.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(pos) =
+                    list.iter().position(|item| (Arc::as_ptr(item) as *const () as usize) == listener_ptr)
+                {
+                    list.remove(pos);
+                }
+            }
+        })
     }
 
     /// Observe transport-level failures (`client.onError`): a server-to-client stream that
@@ -623,11 +682,19 @@ impl McpClient {
         if let Err(error) = transport.start().await {
             transport.close().await.ok();
             self.fail_all(McpError::closed());
-            return Err(error);
+            return Err(attach_stderr(error, transport.as_ref()).await);
         }
         let mut params = Object::new();
         params.insert("protocolVersion", Value::from(LATEST_PROTOCOL_VERSION));
-        params.insert("capabilities", Value::Object(Object::new()));
+        let mut capabilities = Object::new();
+        if self.advertise_mcp_apps {
+            let mut ui_cap = Object::new();
+            ui_cap.insert("mimeTypes", Value::Array(vec![Value::from(aiden_shared::mcp_apps::MCP_APP_MIME_TYPE)]));
+            let mut extensions = Object::new();
+            extensions.insert(aiden_shared::mcp_apps::MCP_APP_EXTENSION_ID, Value::Object(ui_cap));
+            capabilities.insert("extensions", Value::Object(extensions));
+        }
+        params.insert("capabilities", Value::Object(capabilities));
         let mut client_info = Object::new();
         client_info.insert("name", Value::from(self.name.clone()));
         client_info.insert("version", Value::from(self.version.clone()));
@@ -637,7 +704,7 @@ impl McpClient {
             Err(error) => {
                 transport.close().await.ok();
                 self.fail_all(McpError::closed());
-                return Err(error);
+                return Err(attach_stderr(error, transport.as_ref()).await);
             }
         };
         if let Some(value) = result.get("protocolVersion").and_then(Value::as_str) {

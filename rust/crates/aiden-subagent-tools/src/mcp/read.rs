@@ -25,6 +25,7 @@ use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use crate::mcp::client_core::redact_structured_content;
+use crate::mcp::concurrent::run_subagent_mcp_concurrent_wave;
 
 pub const MAX_SUBAGENT_MCP_INVENTORY_TOOLS: usize = 256;
 pub const MAX_SUBAGENT_MCP_SCHEMA_BYTES: usize = 64 * 1024;
@@ -631,6 +632,12 @@ fn bounded_policy(policy: Option<SubagentMcpReadPolicy>) -> Result<BoundedPolicy
     Ok(BoundedPolicy { timeout_ms, max_argument_bytes, max_result_bytes })
 }
 
+const READ_CANCELLED: &str = "MCP read cancelled.";
+
+fn read_cancelled() -> SubagentMcpReadError {
+    SubagentMcpReadError::new(SubagentMcpReadErrorCode::CallFailed, READ_CANCELLED)
+}
+
 async fn bounded_operation<T, F, Fut>(
     parent_signal: Option<&CancellationToken>,
     timeout_ms: u64,
@@ -641,7 +648,7 @@ where
     Fut: Future<Output = Result<T, SubagentMcpReadError>>,
 {
     if parent_signal.is_some_and(CancellationToken::is_cancelled) {
-        return Err(SubagentMcpReadError::new(SubagentMcpReadErrorCode::CallFailed, "MCP read cancelled."));
+        return Err(read_cancelled());
     }
     let child_token = parent_signal.map(CancellationToken::child_token).unwrap_or_default();
     let op_token = child_token.clone();
@@ -652,7 +659,7 @@ where
     tokio::select! {
         res = &mut fut => {
             if parent_signal.is_some_and(CancellationToken::is_cancelled) {
-                return Err(SubagentMcpReadError::new(SubagentMcpReadErrorCode::CallFailed, "MCP read cancelled."));
+                return Err(read_cancelled());
             }
             res
         }
@@ -661,7 +668,7 @@ where
             Err(SubagentMcpReadError::new(SubagentMcpReadErrorCode::TimedOut, "Approved MCP read timed out."))
         }
         () = child_token.cancelled() => {
-            Err(SubagentMcpReadError::new(SubagentMcpReadErrorCode::CallFailed, "MCP read cancelled."))
+            Err(read_cancelled())
         }
     }
 }
@@ -1130,49 +1137,60 @@ pub struct CreateReadOnlySubagentMcpToolsInput {
     pub peer_server_ids: Option<Vec<String>>,
 }
 
+/// Every scope is checked before the first network session opens, so a bad one costs nothing.
+fn validate_read_scopes(scopes: &[SubagentMcpScopeV2]) -> Result<(), SubagentMcpReadError> {
+    let invalid = |message: &str| SubagentMcpReadError::new(SubagentMcpReadErrorCode::InvalidBinding, message);
+    if scopes.len() > MAX_SUBAGENT_MCP_SCOPES {
+        return Err(invalid("MCP read scope exceeded its limit."));
+    }
+    let mut server_ids = HashSet::new();
+    for scope in scopes {
+        if !server_ids.insert(scope.server_id.as_str())
+            || scope.tools.is_empty()
+            || scope.tools.len() > MAX_SUBAGENT_MCP_TOOLS_PER_SCOPE
+        {
+            return Err(invalid("MCP read scope was invalid."));
+        }
+        let mut tool_names = HashSet::new();
+        for binding in &scope.tools {
+            if !tool_names.insert(binding.tool_name()) {
+                return Err(invalid("MCP read binding was duplicated."));
+            }
+            assert_read_binding(scope, binding)?;
+        }
+    }
+    Ok(())
+}
+
 /// `createReadOnlySubagentMcpTools`.
 pub async fn create_read_only_subagent_mcp_tools(
     input: CreateReadOnlySubagentMcpToolsInput,
 ) -> Result<Vec<ReadOnlySubagentMcpTool>, SubagentMcpReadError> {
     let policy = bounded_policy(input.policy)?;
     let peers = input.peer_server_ids.unwrap_or_else(|| input.scopes.iter().map(|s| s.server_id.clone()).collect());
-    if input.scopes.len() > MAX_SUBAGENT_MCP_SCOPES {
-        return Err(SubagentMcpReadError::new(
-            SubagentMcpReadErrorCode::InvalidBinding,
-            "MCP read scope exceeded its limit.",
-        ));
-    }
-    let mut server_ids = HashSet::new();
-    let mut exact_bindings = HashSet::new();
+    validate_read_scopes(&input.scopes)?;
+    let signal = input.signal.clone().unwrap_or_default();
+    // One session per server, all servers at once (main #1117).
+    let inspected = run_subagent_mcp_concurrent_wave(
+        input.scopes.iter().collect(),
+        &signal,
+        read_cancelled,
+        |error| error.message == READ_CANCELLED,
+        |scope: &SubagentMcpScopeV2, wave| {
+            let host = Arc::clone(&input.host);
+            async move {
+                bounded_operation(Some(&wave), policy.timeout_ms, |op_sig| async move {
+                    inspect_exact_remote_scope(host.as_ref(), scope, &op_sig).await
+                })
+                .await
+            }
+        },
+    )
+    .await?;
+
     let mut tools = Vec::new();
     let mut seen_tool_names = HashSet::new();
-
-    for scope in &input.scopes {
-        if !server_ids.insert(scope.server_id.clone())
-            || scope.tools.is_empty()
-            || scope.tools.len() > MAX_SUBAGENT_MCP_TOOLS_PER_SCOPE
-        {
-            return Err(SubagentMcpReadError::new(
-                SubagentMcpReadErrorCode::InvalidBinding,
-                "MCP read scope was invalid.",
-            ));
-        }
-        for binding in &scope.tools {
-            let key = format!("{}\0{}", scope.server_id, binding.tool_name());
-            if !exact_bindings.insert(key) {
-                return Err(SubagentMcpReadError::new(
-                    SubagentMcpReadErrorCode::InvalidBinding,
-                    "MCP read binding was duplicated.",
-                ));
-            }
-        }
-        let host_c = Arc::clone(&input.host);
-        let scope_c = scope.clone();
-        let remote_tools = bounded_operation(input.signal.as_ref(), policy.timeout_ms, |op_sig| async move {
-            inspect_exact_remote_scope(host_c.as_ref(), &scope_c, &op_sig).await
-        })
-        .await?;
-
+    for (scope, remote_tools) in input.scopes.iter().zip(inspected) {
         for binding in &scope.tools {
             let Some(remote) = remote_tools.get(binding.tool_name()) else {
                 return Err(drift_err());

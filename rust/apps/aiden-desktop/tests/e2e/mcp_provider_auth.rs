@@ -9,7 +9,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly")]
 
 #[path = "../../../../crates/aiden-mcp/tests/parity/fake_provider_mcp.rs"]
-mod fake_provider_mcp;
+pub(crate) mod fake_provider_mcp;
 
 use aiden_desktop::view::COMPOSER_INPUT_KEY;
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options};
@@ -55,17 +55,8 @@ fn save_servers(app: &AppHarness, servers: &[McpServer]) {
         .expect("save mcpServers");
 }
 
-fn open_settings_page(app: &mut AppHarness, name: &str) {
-    if app.role("navigation", "Settings").is_none() {
-        app.click_button("Settings");
-        app.h.settle();
-    }
-    if app.button(name).is_some_and(|node| !app.hittable(&node)) {
-        app.h.wheel(aiden_feature_settings::shell::SIDEBAR_SCROLL_KEY, -400.0);
-        app.pump();
-        app.h.settle();
-    }
-    app.click_button(name);
+fn open_settings_page(app: &mut AppHarness, section: aiden_settings_core::SettingsSection) {
+    crate::open_settings_section(app, section);
 }
 
 /// Scrolls `key` into view (as a person scrolls the dialog) and clicks the control named `name`.
@@ -101,8 +92,8 @@ fn a_provider_key_reaches_only_an_opted_in_and_approved_connector() {
     assert!(fake.authorizations().is_empty(), "a connector without a grant never reaches the server");
 
     // Settings → Providers: let custom connectors use the exact saved key.
-    open_settings_page(&mut app, "Providers");
-    app.wait_until("Providers heading", |a| a.role("heading", "Providers").is_some());
+    open_settings_page(&mut app, aiden_settings_core::SettingsSection::Providers);
+    app.wait_until("Providers tab", |a| a.has_state("tab", "Providers", "selected"));
     app.click_key("provider-manage-openai");
     app.wait_until("built-in setup", |a| a.role("heading", "Set up OpenAI").is_some());
     app.click_key("builtin-provider-advanced");
@@ -116,8 +107,9 @@ fn a_provider_key_reaches_only_an_opted_in_and_approved_connector() {
     app.click_key("builtin-provider-dialog-cancel");
 
     // Settings → Connectors: approve the key for this exact saved connection.
-    open_settings_page(&mut app, "Connectors");
-    app.wait_until("Connectors heading", |a| a.role("heading", "Connectors").is_some());
+    open_settings_page(&mut app, aiden_settings_core::SettingsSection::Mcp);
+    app.wait_until("Connectors tab", |a| a.has_state("tab", "Connectors", "selected"));
+    crate::open_connector_advanced(&mut app, SERVER_ID);
     app.click_button("Edit Fake");
     app.wait_until("Allow the key", |a| a.button("Allow the key").is_some());
     click_in_view(&mut app, "mcp-provider-auth-consent", "Allow the key");

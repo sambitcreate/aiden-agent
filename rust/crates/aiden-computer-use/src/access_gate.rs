@@ -31,12 +31,43 @@ pub const COMPUTER_USE_ACCESS_CHANGED_REASON: &str =
 
 const MAX_DECIDE_ATTEMPTS: usize = 3;
 
-static GRANT_REVISION: AtomicU64 = AtomicU64::new(0);
-static RESETS_IN_PROGRESS: AtomicUsize = AtomicUsize::new(0);
+/// Per-app Computer Use grant revision & reset fence (`GRANT_REVISION` / `RESETS_IN_PROGRESS`).
+///
+/// Holding one instance per desktop `App` isolates concurrent app instances (and parallel e2e
+/// harnesses) so one app resetting its Computer Use grants never refuses another app's stream.
+#[derive(Debug, Default)]
+pub struct ComputerUseGrantState {
+    revision: AtomicU64,
+    resets_in_progress: AtomicUsize,
+}
+
+impl ComputerUseGrantState {
+    /// Creates an isolated grant state starting at revision 0 with no resets in flight.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { revision: AtomicU64::new(0), resets_in_progress: AtomicUsize::new(0) }
+    }
+
+    /// Advances this app's grant revision so running streams re-read their grants on the next call.
+    pub fn revoke(&self) {
+        self.revision.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn revision(&self) -> u64 {
+        self.revision.load(Ordering::SeqCst)
+    }
+
+    fn resetting(&self) -> bool {
+        self.resets_in_progress.load(Ordering::SeqCst) > 0
+    }
+}
+
+static DEFAULT_GRANT_STATE: std::sync::LazyLock<Arc<ComputerUseGrantState>> =
+    std::sync::LazyLock::new(|| Arc::new(ComputerUseGrantState::new()));
 
 /// Advances the global grant revision so running streams re-read their grants on the next call.
 pub fn revoke_computer_use_grants() {
-    GRANT_REVISION.fetch_add(1, Ordering::SeqCst);
+    DEFAULT_GRANT_STATE.revoke();
 }
 
 /// `clearAllComputerUseAllowed`: clears every chat's `computerUseAllowed` flag in `store` and
@@ -81,16 +112,24 @@ pub trait ComputerUseGrantResetDependencies: Send + Sync {
 
 /// `resetComputerUseGrants`: clears Always Allow and every chat's grant while fencing live streams.
 pub async fn reset_computer_use_grants(deps: &dyn ComputerUseGrantResetDependencies) -> Result<usize, String> {
-    struct ResetGuard;
-    impl Drop for ResetGuard {
+    reset_computer_use_grants_with_state(deps, &DEFAULT_GRANT_STATE).await
+}
+
+/// [`reset_computer_use_grants`] scoped to an explicit per-app [`ComputerUseGrantState`].
+pub async fn reset_computer_use_grants_with_state(
+    deps: &dyn ComputerUseGrantResetDependencies,
+    grant_state: &ComputerUseGrantState,
+) -> Result<usize, String> {
+    struct ResetGuard<'a>(&'a ComputerUseGrantState);
+    impl Drop for ResetGuard<'_> {
         fn drop(&mut self) {
-            RESETS_IN_PROGRESS.fetch_sub(1, Ordering::SeqCst);
-            revoke_computer_use_grants();
+            self.0.resets_in_progress.fetch_sub(1, Ordering::SeqCst);
+            self.0.revoke();
         }
     }
-    RESETS_IN_PROGRESS.fetch_add(1, Ordering::SeqCst);
-    let _guard = ResetGuard;
-    revoke_computer_use_grants();
+    grant_state.resets_in_progress.fetch_add(1, Ordering::SeqCst);
+    let _guard = ResetGuard(grant_state);
+    grant_state.revoke();
     deps.cancel_activated_streams();
     deps.clear_always_allow().await?;
     deps.clear_chat_grants().await
@@ -177,6 +216,7 @@ struct GateMutable {
 /// Once-per-chat Computer Use access gate for one generation stream (`ComputerUseAccessGate`).
 pub struct ComputerUseAccessGate {
     deps: Arc<dyn ComputerUseAccessGateDependencies>,
+    grant_state: Arc<ComputerUseGrantState>,
     state: Mutex<GateMutable>,
     /// Serializes parallel tool calls so they share one card.
     serialize: AsyncMutex<()>,
@@ -197,10 +237,19 @@ fn undecided_reason(outcome: ApprovalOutcome) -> &'static str {
 }
 
 impl ComputerUseAccessGate {
-    /// Creates a new stream-scoped access gate.
+    /// Creates a new stream-scoped access gate using the default process grant state.
     #[must_use]
     pub fn new(deps: Arc<dyn ComputerUseAccessGateDependencies>) -> Self {
-        Self { deps, state: Mutex::new(GateMutable::default()), serialize: AsyncMutex::new(()) }
+        Self::new_with_grant_state(deps, Arc::clone(&DEFAULT_GRANT_STATE))
+    }
+
+    /// Creates a new stream-scoped access gate bound to a specific per-app [`ComputerUseGrantState`].
+    #[must_use]
+    pub fn new_with_grant_state(
+        deps: Arc<dyn ComputerUseAccessGateDependencies>,
+        grant_state: Arc<ComputerUseGrantState>,
+    ) -> Self {
+        Self { deps, grant_state, state: Mutex::new(GateMutable::default()), serialize: AsyncMutex::new(()) }
     }
 
     /// Authorizes one `computer_use` call in this stream.
@@ -269,10 +318,10 @@ impl ComputerUseAccessGate {
             if matches!(self.access_gate_decision(false, None), GateDecision::Block { .. }) {
                 return ComputerUseAccessDecision::Refused { reason: COMPUTER_USE_DECLINED_REASON.to_owned() };
             }
-            if RESETS_IN_PROGRESS.load(Ordering::SeqCst) > 0 {
+            if self.grant_state.resetting() {
                 return ComputerUseAccessDecision::Refused { reason: COMPUTER_USE_RESETTING_REASON.to_owned() };
             }
-            let revision = GRANT_REVISION.load(Ordering::SeqCst);
+            let revision = self.grant_state.revision();
             if self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).established_at == Some(revision) {
                 return ComputerUseAccessDecision::Allowed;
             }
@@ -299,7 +348,7 @@ impl ComputerUseAccessGate {
                     Err(err) => self.deps.warn("Could not read the Computer Use grant; asking instead.", &err),
                 }
             }
-            if revision != GRANT_REVISION.load(Ordering::SeqCst) {
+            if revision != self.grant_state.revision() {
                 if attempt < MAX_DECIDE_ATTEMPTS {
                     attempt += 1;
                     continue;
@@ -311,7 +360,7 @@ impl ComputerUseAccessGate {
             if matches!(self.access_gate_decision(granted, mode), GateDecision::Allow { .. }) {
                 if status.ready {
                     self.clear_pending().await;
-                    if revision != GRANT_REVISION.load(Ordering::SeqCst) {
+                    if revision != self.grant_state.revision() {
                         if attempt < MAX_DECIDE_ATTEMPTS {
                             attempt += 1;
                             continue;
@@ -340,10 +389,10 @@ impl ComputerUseAccessGate {
             let AccessPromptOutcome { outcome, scope } = self.deps.request_access(tool_call_id, cancel.cloned()).await;
             match outcome {
                 ApprovalOutcome::Allowed => {
-                    if RESETS_IN_PROGRESS.load(Ordering::SeqCst) > 0 {
+                    if self.grant_state.resetting() {
                         return ComputerUseAccessDecision::Refused { reason: COMPUTER_USE_RESETTING_REASON.to_owned() };
                     }
-                    let answered_at = GRANT_REVISION.load(Ordering::SeqCst);
+                    let answered_at = self.grant_state.revision();
                     match scope {
                         Some(ToolApprovalScope::Always) => {
                             if let Err(err) = self.deps.grant_always().await {
@@ -367,7 +416,7 @@ impl ComputerUseAccessGate {
                     if !current.ready {
                         return ComputerUseAccessDecision::Refused { reason: COMPUTER_USE_SETUP_REASON.to_owned() };
                     }
-                    if answered_at != GRANT_REVISION.load(Ordering::SeqCst) {
+                    if answered_at != self.grant_state.revision() {
                         if attempt < MAX_DECIDE_ATTEMPTS {
                             attempt += 1;
                             continue;
@@ -377,7 +426,7 @@ impl ComputerUseAccessGate {
                         };
                     }
                     self.clear_pending().await;
-                    if answered_at != GRANT_REVISION.load(Ordering::SeqCst) {
+                    if answered_at != self.grant_state.revision() {
                         if attempt < MAX_DECIDE_ATTEMPTS {
                             attempt += 1;
                             continue;

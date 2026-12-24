@@ -22,8 +22,16 @@ pub const DISCLOSURE_TOOL_NAMES: [&str; 3] = ["share_image", "generate_image", "
 pub const BOT_EXEMPT_TOOL_NAMES: [&str; 6] =
     ["bot_memory", "routine_notes", "wake_up", "subagent", "computer", "computer_shell"];
 
-const TAINT_SOURCE_TOOL_NAMES: [&str; 7] =
-    ["web_fetch", "web_search", "web_search_exa", "device_screenshot", "subagent", "follow_pull_request", "codemode"];
+const TAINT_SOURCE_TOOL_NAMES: [&str; 8] = [
+    "web_fetch",
+    "web_search",
+    "web_search_exa",
+    "device_screenshot",
+    "subagent",
+    "follow_pull_request",
+    "pull_request",
+    "codemode",
+];
 const BROWSER_WINDOW_ONLY_TOOL_NAMES: [&str; 2] = ["browser_resize", "browser_set_appearance"];
 
 /// `bringsOutsideContent`.

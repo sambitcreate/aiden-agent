@@ -367,20 +367,17 @@ pub struct BotExecutionModelChoice {
     pub thinking_level: String,
 }
 
-/// Routine input origin (`BotRoutineInputOrigin`).
+/// Routine input origin (`BotRoutineInputOrigin`): version (1), bot/routine/run IDs, kind, and prompt provenance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotRoutineInputOrigin {
-    /// Always 1.
     pub version: u8,
-    /// Bot ID.
     pub bot_id: String,
-    /// Routine ID.
     pub routine_id: String,
-    /// Run ID.
     pub run_id: String,
-    /// `"scheduled" | "manual" | "event" | "retry" | "catch_up"`.
     pub kind: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_authored_prompt: bool,
 }
 
 /// Peer root expiry record stored on a claim (`peerRoot`).

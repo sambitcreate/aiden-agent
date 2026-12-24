@@ -1,11 +1,12 @@
-//! Onboarding overlay, steps and the guided chooser host; `OnboardingHost`.
+//! Onboarding overlay, steps, post-onboarding Get started strip and the guided chooser host;
+//! `OnboardingHost`.
 //!
-//! Tier 2 Rune feature crate (docs/plans/rust-rune-port/settings.md §4): the first-run overlay of
-//! `onboarding-flow.tsx` (Your name → Connect AI → Finish setup), its state machine
-//! ([`machine`]), the local-provider helpers of `onboarding-provider.ts` ([`provider`]) and the
+//! Tier 2 Rune feature crate (docs/plans/rust-rune-port/settings.md §4): the 3-step first-run
+//! overlay of `onboarding-flow.tsx` (Identity & Theme → Connect AI → Project & Safety), its state
+//! machine ([`machine`]), the local-provider helpers of `onboarding-provider.ts` ([`provider`]),
+//! the post-onboarding `Get started` strip & Capability Studio dialog ([`get_started`]), and the
 //! usage-data row. The guided provider chooser is drawn by the providers feature and mounted
-//! through [`OnboardingHost::provider_chooser`], so no feature depends on another. The feature
-//! gallery, the first-Bot step and the provider editor are v0.2.
+//! through [`OnboardingHost::provider_chooser`], so no feature depends on another.
 
 #![forbid(unsafe_code)]
 
@@ -13,13 +14,20 @@ pub mod art;
 pub mod bots_step;
 pub mod fake;
 pub mod gallery;
+pub mod get_started;
 pub mod host;
 pub mod machine;
 pub mod provider;
 pub mod view;
+mod view_provider;
 
-pub use host::{ChooserView, Connected, OnboardingHost, OnboardingUi, ProvidersState, UsageDataView};
+pub use host::{
+    BotAccessDisclosure, ChooserView, Connected, InlineAuthEvent, InlineBuiltinAuth, LocalServerModels,
+    OnboardingEndpointDiscovery, OnboardingHost, OnboardingUi, OnboardingWorkspaceSummary, PendingOnboardingRequest,
+    ProvidersState, StarterWorkspaceApprovalPatch, StarterWorkspaceSafetyChoice, UsageDataView, ValidatedHostedKey,
+};
 pub use machine::Step;
+pub use provider::OnboardingProviderChoice;
 pub use view::view;
 
 /// The palette, type scale and motion one view renders with.

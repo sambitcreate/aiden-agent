@@ -282,6 +282,43 @@ fn over(base: Color, top: Color) -> Color {
     Color { r: mix(base.r, top.r), g: mix(base.g, top.g), b: mix(base.b, top.b), a: 1.0 }
 }
 
+impl App {
+    /// Opens Environment → Review focused on `focus_path` (or the first matching path in
+    /// `highlight_paths`), refreshing the reviewed snapshot if needed (`OutcomeShelf` diff pill).
+    pub fn git_review_focus(&mut self, focus_path: Option<&str>, highlight_paths: &[String], tx: &mut Tx) {
+        use aiden_transcript_core::turn_outcomes::normalize_workspace_relative_path;
+
+        self.open_environment_tab(crate::environment_ui::EnvironmentTab::Review, tx);
+        if self.git.review.is_none() {
+            self.git_review_refresh();
+        }
+        let target_norm = normalize_workspace_relative_path(focus_path);
+        let highlight_norms: Vec<String> =
+            highlight_paths.iter().filter_map(|p| normalize_workspace_relative_path(Some(p.as_str()))).collect();
+        let matched = self.git.review.as_ref().and_then(|review| {
+            if let Some(ref want) = target_norm
+                && let Some(found) = review.files.iter().find(|f| {
+                    normalize_workspace_relative_path(Some(f.path.as_str())).as_deref() == Some(want.as_str())
+                })
+            {
+                return Some(found.path.clone());
+            }
+            review
+                .files
+                .iter()
+                .find(|f| {
+                    let norm =
+                        normalize_workspace_relative_path(Some(f.path.as_str())).unwrap_or_else(|| f.path.clone());
+                    highlight_norms.iter().any(|h| h == &norm)
+                })
+                .map(|f| f.path.clone())
+        });
+        if let Some(path) = matched {
+            self.git_review_select(&path);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

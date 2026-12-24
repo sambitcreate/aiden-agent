@@ -38,6 +38,7 @@ pub mod sticky;
 pub mod strings;
 pub mod subagent_chips;
 pub mod subagent_status_groups;
+pub mod turn_deck;
 pub mod ui;
 mod visual_chart;
 mod visual_markdown;

@@ -16,7 +16,9 @@ use tokio_util::sync::CancellationToken;
 use crate::contract::{CUA_DRIVER_BROKER_EXECUTABLE, CUA_DRIVER_VERSION, CuaDriverError, codesign_verify_arguments};
 
 /// Pinned upstream `cua-driver` SHA-256 (`CUA_DRIVER_BINARY_SHA256`).
-pub const CUA_DRIVER_BINARY_SHA256: &str = "87c7e782e69703d95524e4ceb7ceba03c8a159caabf1f1ce2c118eade7d2a5ec";
+pub const CUA_DRIVER_BINARY_SHA256: &str = "92067848d0eeb9de76929fbd06a137af801b0ff6caedbb3109bd7a6cc84a1f9f";
+/// Pinned upstream `cua-driver` size, checked before the file is hashed (`CUA_DRIVER_BINARY_BYTES`).
+pub const CUA_DRIVER_BINARY_BYTES: u64 = 80_571_376;
 /// Pinned upstream signing identifier.
 pub const CUA_DRIVER_UPSTREAM_SIGNING_IDENTIFIER: &str = "cua-driver";
 /// Pinned upstream signing team ID.
@@ -24,6 +26,38 @@ pub const CUA_DRIVER_UPSTREAM_SIGNING_TEAM_ID: &str = "YCK386LBJ7";
 /// Pinned upstream signing requirement (`CUA_DRIVER_UPSTREAM_PIN.signingRequirement`).
 pub const CUA_DRIVER_UPSTREAM_SIGNING_REQUIREMENT: &str =
     "anchor apple generic and identifier \"cua-driver\" and certificate leaf[subject.OU] = \"YCK386LBJ7\"";
+
+/// The pinned Linux arm64 driver of the same upstream release, for Linux Bot computers on Apple
+/// silicon Macs (`CUA_DRIVER_LINUX_ARM64_UPSTREAM_PIN`). It has no macOS signature, so its exact
+/// byte length and SHA-256 are the whole check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CuaDriverLinuxArm64Pin {
+    /// Release version.
+    pub version: &'static str,
+    /// Upstream release tag.
+    pub tag: &'static str,
+    /// Release asset URL.
+    pub url: &'static str,
+    /// Archive size.
+    pub archive_bytes: u64,
+    /// Archive SHA-256.
+    pub archive_sha256: &'static str,
+    /// Executable size.
+    pub binary_bytes: u64,
+    /// Executable SHA-256.
+    pub binary_sha256: &'static str,
+}
+
+/// See [`CuaDriverLinuxArm64Pin`].
+pub const CUA_DRIVER_LINUX_ARM64_PIN: CuaDriverLinuxArm64Pin = CuaDriverLinuxArm64Pin {
+    version: CUA_DRIVER_VERSION,
+    tag: "cua-driver-rs-v0.38.0",
+    url: "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.38.0/cua-driver-rs-0.38.0-linux-arm64-binary.tar.gz",
+    archive_bytes: 36_674_648,
+    archive_sha256: "80c9ae66bc7322052dd426c6133c96086b33894bf06c972bca8215384400b33d",
+    binary_bytes: 56_512_184,
+    binary_sha256: "26e9eee8165e9ce7b614b5e3d68e5d963231385a82b65236406718b5ce1ff936",
+};
 
 /// Path resolution options (`CuaDriverPathOptions`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,7 +146,7 @@ fn verify_regular_executable(
     candidate: &Path,
     message: &str,
     cancel: Option<&CancellationToken>,
-) -> Result<(), CuaDriverError> {
+) -> Result<fs::Metadata, CuaDriverError> {
     check_cancelled(cancel)?;
     let meta = fs::symlink_metadata(candidate).map_err(|_| CuaDriverError::new("driver_missing", message))?;
     check_cancelled(cancel)?;
@@ -125,6 +159,17 @@ fn verify_regular_executable(
         if meta.permissions().mode() & 0o111 == 0 {
             return Err(CuaDriverError::new("driver_missing", message));
         }
+    }
+    Ok(meta)
+}
+
+/// The driver must be the pinned release: its exact size, then its SHA-256.
+fn verify_pinned_driver(driver: &Path, size: u64, cancel: Option<&CancellationToken>) -> Result<(), CuaDriverError> {
+    if size != CUA_DRIVER_BINARY_BYTES || hash_file(driver, cancel)? != CUA_DRIVER_BINARY_SHA256 {
+        return Err(CuaDriverError::new(
+            "driver_integrity_failed",
+            format!("The cua-driver executable does not match Aiden's pinned {CUA_DRIVER_VERSION} release."),
+        ));
     }
     Ok(())
 }
@@ -176,7 +221,7 @@ pub async fn resolve_vendored_cua_driver_executable(
     if !app_meta.is_dir() || app_meta.file_type().is_symlink() {
         return Err(CuaDriverError::new("driver_missing", missing));
     }
-    verify_regular_executable(&driver_path, missing, cancel.as_ref())?;
+    let driver_size = verify_regular_executable(&driver_path, missing, cancel.as_ref())?.len();
     let resolved_app =
         fs::canonicalize(&broker_app_path).map_err(|_| CuaDriverError::new("driver_missing", missing))?;
     let resolved_driver = fs::canonicalize(&driver_path).map_err(|_| CuaDriverError::new("driver_missing", missing))?;
@@ -184,12 +229,7 @@ pub async fn resolve_vendored_cua_driver_executable(
     if !resolved_driver.starts_with(&macos_dir) {
         return Err(CuaDriverError::new("invalid_driver_path", "The cua-driver executable escaped its helper bundle."));
     }
-    if hash_file(&resolved_driver, cancel.as_ref())? != CUA_DRIVER_BINARY_SHA256 {
-        return Err(CuaDriverError::new(
-            "driver_integrity_failed",
-            format!("The cua-driver executable does not match Aiden's pinned {CUA_DRIVER_VERSION} release."),
-        ));
-    }
+    verify_pinned_driver(&resolved_driver, driver_size, cancel.as_ref())?;
     let verify_args =
         codesign_verify_arguments(&resolved_driver.to_string_lossy(), Some(CUA_DRIVER_UPSTREAM_SIGNING_REQUIREMENT));
     let verify = run_cua_driver_command(
@@ -206,6 +246,79 @@ pub async fn resolve_vendored_cua_driver_executable(
             "The cua-driver executable failed its pinned signing requirement.",
         )),
     }
+}
+
+fn vendored_linux_driver_dir(options: &CuaDriverPathOptions) -> PathBuf {
+    if options.is_packaged {
+        options.resources_path.join("bot-computers").join("cua-driver-linux-arm64")
+    } else {
+        options.app_path.join("build").join("computer-use").join("cua-driver-linux-arm64")
+    }
+}
+
+/// A 64-bit little-endian ELF header for aarch64 (`isElfAarch64Header`).
+fn is_elf_aarch64_header(header: &[u8]) -> bool {
+    header.len() >= 20
+        && header.starts_with(b"\x7fELF")
+        && header[4] == 2
+        && header[5] == 1
+        && header[18..20] == [183, 0]
+}
+
+/// The vendored Linux arm64 `cua-driver` for Linux Bot computers
+/// (`resolveVendoredLinuxCuaDriverExecutable`): a regular, non-symlink aarch64 ELF file with the
+/// exact pinned size and SHA-256. It is stored without the executable bit, as data.
+pub fn resolve_vendored_linux_cua_driver_executable(
+    options: &CuaDriverPathOptions,
+    cancel: Option<&CancellationToken>,
+) -> Result<PathBuf, CuaDriverError> {
+    check_cancelled(cancel)?;
+    if options.platform != "darwin" {
+        return Err(CuaDriverError::new("unsupported_platform", "The guest driver is copied only from a Mac."));
+    }
+    let missing = || {
+        CuaDriverError::new(
+            "driver_missing",
+            if options.is_packaged {
+                "The packaged Linux arm64 cua-driver executable is missing or invalid."
+            } else {
+                "The pinned Linux arm64 cua-driver has not been vendored. Run npm run computer-use:vendor."
+            },
+        )
+    };
+    let driver_dir = vendored_linux_driver_dir(options);
+    let driver_path = driver_dir.join("cua-driver");
+    // `symlink_metadata` doesn't follow a link, so a linked directory or file is refused here.
+    if !fs::symlink_metadata(&driver_dir).map_err(|_| missing())?.is_dir() {
+        return Err(missing());
+    }
+    let info = fs::symlink_metadata(&driver_path).map_err(|_| missing())?;
+    if !info.is_file() {
+        return Err(missing());
+    }
+    let integrity = |message: String| CuaDriverError::new("driver_integrity_failed", message);
+    if info.len() != CUA_DRIVER_LINUX_ARM64_PIN.binary_bytes {
+        return Err(integrity(format!(
+            "The Linux arm64 cua-driver size does not match Aiden's pinned {CUA_DRIVER_VERSION} release."
+        )));
+    }
+    let resolved_dir = fs::canonicalize(&driver_dir).map_err(|_| missing())?;
+    let resolved_driver = fs::canonicalize(&driver_path).map_err(|_| missing())?;
+    if !resolved_driver.starts_with(&resolved_dir) {
+        return Err(CuaDriverError::new("invalid_driver_path", "The Linux arm64 cua-driver escaped its directory."));
+    }
+    check_cancelled(cancel)?;
+    let mut header = Vec::with_capacity(20);
+    File::open(&resolved_driver).and_then(|file| file.take(20).read_to_end(&mut header)).map_err(|_| missing())?;
+    if !is_elf_aarch64_header(&header) {
+        return Err(integrity("The vendored Linux arm64 cua-driver is not an aarch64 ELF binary.".to_owned()));
+    }
+    if hash_file(&resolved_driver, cancel)? != CUA_DRIVER_LINUX_ARM64_PIN.binary_sha256 {
+        return Err(integrity(format!(
+            "The Linux arm64 cua-driver does not match Aiden's pinned {CUA_DRIVER_VERSION} release."
+        )));
+    }
+    Ok(resolved_driver)
 }
 
 fn signing_requirement(identifier: &str, team_identifier: &str) -> String {
@@ -391,11 +504,12 @@ pub async fn resolve_cua_driver_installation(
         "The Aiden Computer Use broker executable is missing or invalid.",
         cancel.as_ref(),
     )?;
-    verify_regular_executable(
+    let driver_size = verify_regular_executable(
         &driver_path,
         "The pinned cua-driver executable is missing or invalid.",
         cancel.as_ref(),
-    )?;
+    )?
+    .len();
     let escaped =
         || CuaDriverError::new("invalid_driver_path", "The Computer Use executable escaped its signed helper bundle.");
     let resolved_app =
@@ -406,6 +520,13 @@ pub async fn resolve_cua_driver_installation(
     let macos_dir = resolved_app.join("Contents").join("MacOS");
     if !resolved_driver.starts_with(&macos_dir) || !resolved_broker.starts_with(&macos_dir) {
         return Err(escaped());
+    }
+    // A wrong-sized driver is refused before anything runs or is hashed.
+    if driver_size != CUA_DRIVER_BINARY_BYTES {
+        return Err(CuaDriverError::new(
+            "driver_integrity_failed",
+            format!("The cua-driver executable does not match Aiden's pinned {CUA_DRIVER_VERSION} release."),
+        ));
     }
 
     let plist_args = [
@@ -436,12 +557,7 @@ pub async fn resolve_cua_driver_installation(
         ));
     }
 
-    if hash_file(&resolved_driver, cancel.as_ref())? != CUA_DRIVER_BINARY_SHA256 {
-        return Err(CuaDriverError::new(
-            "driver_integrity_failed",
-            format!("The cua-driver executable does not match Aiden's pinned {CUA_DRIVER_VERSION} release."),
-        ));
-    }
+    verify_pinned_driver(&resolved_driver, driver_size, cancel.as_ref())?;
     verify_code(
         &resolved_driver.to_string_lossy(),
         Some(&signing_requirement(CUA_DRIVER_UPSTREAM_SIGNING_IDENTIFIER, CUA_DRIVER_UPSTREAM_SIGNING_TEAM_ID)),

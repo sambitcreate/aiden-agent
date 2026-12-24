@@ -11,6 +11,7 @@
 
 use aiden_e2e::{AppHarness, Options};
 
+#[cfg(target_os = "macos")]
 fn bundled_browser_engine() -> std::path::PathBuf {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/Aiden Browser Engine.app/Contents/MacOS/aiden-browser-engine");
@@ -22,6 +23,7 @@ fn bundled_browser_engine() -> std::path::PathBuf {
     path
 }
 
+#[cfg(target_os = "macos")]
 /// A loopback page with one hero section at a fixed place.
 fn spawn_page_server() -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
@@ -47,6 +49,7 @@ fn spawn_page_server() -> u16 {
     port
 }
 
+#[cfg(target_os = "macos")]
 fn page_title(app: &AppHarness, tab_id: &str) -> String {
     let value = app.h.state().services.browser.engine().interact(
         tab_id,
@@ -56,6 +59,7 @@ fn page_title(app: &AppHarness, tab_id: &str) -> String {
     value.ok().and_then(|v| v.get("value").and_then(serde_json::Value::as_str).map(str::to_owned)).unwrap_or_default()
 }
 
+#[cfg(target_os = "macos")]
 fn tab_grabbing(app: &AppHarness, tab_id: &str) -> bool {
     let ws = app.h.state().active_browser_workspace_id();
     app.h.state().services.browser.get_state(&ws).tabs.iter().any(|t| t.id == tab_id && t.grabbing == Some(true))

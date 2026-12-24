@@ -368,6 +368,7 @@ pub enum WorkspaceChipAction {
 pub enum TopBarToolTab {
     Review,
     Browser,
+    Devices,
     Files,
     Context,
     Subagents,
@@ -378,6 +379,7 @@ impl TopBarToolTab {
         match self {
             Self::Review => "review",
             Self::Browser => "browser",
+            Self::Devices => "devices",
             Self::Files => "files",
             Self::Context => "context",
             Self::Subagents => "subagents",
@@ -388,6 +390,7 @@ impl TopBarToolTab {
         match self {
             Self::Review => "Changes",
             Self::Browser => "Browser",
+            Self::Devices => "Device",
             Self::Files => "Files",
             Self::Context => "Context",
             Self::Subagents => "Subagents",
@@ -416,6 +419,8 @@ pub struct TopBarTools {
     /// True when the Subagents capability is on (`AIDEN_SUBAGENTS_ENABLED != "0"`).
     /// Offers the "Subagents" item inside "More workspace tools" without adding any running count to the toolbar.
     pub subagents_enabled: bool,
+    /// True when Device simulator/emulator tools are enabled (`capabilities.devices`).
+    pub devices_enabled: bool,
 }
 
 /// The design chat column the header sits in while design mode is on.
@@ -533,6 +538,9 @@ pub struct ShellUi {
     pub a11y_active: bool,
     /// Resolved window chrome for this window (`Mac`, `Aiden` Linux title bar, or `System`).
     pub window_chrome: aiden_shared::window_chrome::WindowChrome,
+    /// Optional explicit override for rendering the in-bar main menu button (☰) on Linux
+    /// (e.g. `Some(true)` on Hyprland/tiling WMs with system chrome per `#1079`).
+    pub window_menu_button: Option<bool>,
     /// Whether the window is currently full screen (hides Aiden-drawn window controls).
     pub window_full_screen: bool,
     /// Whether a docked right-edge Environment panel occupies the top-right corner instead of the
@@ -634,6 +642,7 @@ impl ShellUi {
             } else {
                 aiden_shared::window_chrome::WindowChrome::System
             },
+            window_menu_button: None,
             window_full_screen: false,
             docked_right_panel: false,
             inbox_state: crate::inbox_view::InboxViewState::default(),
@@ -647,6 +656,11 @@ impl ShellUi {
             top_bar_tools_signature: None,
             top_bar_animate_tools: false,
         }
+    }
+
+    /// Whether the leading top bar should render the in-bar `Main menu` (☰) button.
+    pub fn has_window_menu_button(&self) -> bool {
+        self.window_menu_button.unwrap_or(self.window_chrome == aiden_shared::window_chrome::WindowChrome::Aiden)
     }
 
     /// Updates the top-bar tool strip's chat reset key: mid-chat updates animate, while the first

@@ -25,9 +25,9 @@ pub mod tokens;
 pub use apply::{AppliedAppearance, SystemAppearance, apply, effective_scheme, prefers_reduced_motion, reduce_motion};
 pub use color::{contrast_ratio, is_hex_color};
 pub use config::{
-    AppearanceConfig, AppearanceMode, BusySend, ChatWidth, CodeFont, CollapseTiming, DiffMarkers, DockIcon,
-    InlineVisuals, LinuxTitleBar, PresetId, ReduceMotionPref, Scheme, ThemeSelection, ThemeVariant, UiFont,
-    WorkDetails, WorkspacePathFormat, preset_variant,
+    AppearanceConfig, AppearanceMode, BusySend, ChatViewStyle, ChatWidth, CodeFont, CollapseTiming, DiffMarkers,
+    DockIcon, InlineVisuals, LinuxTitleBar, PresetId, ReduceMotionPref, Scheme, ThemeSelection, ThemeVariant, UiFont,
+    WorkDetails, WorkspacePathFormat, preserve_unknown_appearance_fields, preset_variant,
 };
 pub use generated::PRESETS;
 pub use normalize::{

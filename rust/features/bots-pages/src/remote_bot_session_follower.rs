@@ -137,6 +137,8 @@ pub struct RemoteBotSessionFollower {
     stopped: bool,
     subscription_id: Option<String>,
     subscribing: bool,
+    saw_stream_state: bool,
+    read_on_streaming: bool,
     last_request: u64,
     /// The read in flight: events wait for it, then apply on top of its answer.
     reading: Option<u64>,
@@ -159,7 +161,9 @@ impl RemoteBotSessionFollower {
         }
         self.started = true;
         self.subscribing = true;
-        vec![RemoteBotFollowerRequest::Subscribe, self.read()]
+        self.saw_stream_state = false;
+        self.read_on_streaming = true;
+        vec![RemoteBotFollowerRequest::Subscribe]
     }
 
     pub fn stop(&mut self) -> Requests {
@@ -180,6 +184,8 @@ impl RemoteBotSessionFollower {
         let mut requests = Vec::new();
         if self.subscription_id.is_none() && !self.subscribing {
             self.subscribing = true;
+            self.saw_stream_state = false;
+            self.read_on_streaming = false;
             requests.push(RemoteBotFollowerRequest::Subscribe);
         }
         requests.push(self.read());
@@ -208,12 +214,40 @@ impl RemoteBotSessionFollower {
     }
 
     pub fn on_subscribed(&mut self, result: Result<(String, RemoteBotStream), String>) -> Requests {
+        self.on_subscribed_with_failure(result.map(|(id, stream)| (id, stream, None)))
+    }
+
+    /// Handles a subscription reply carrying optional initial stream failure text (`#1160`).
+    pub fn on_subscribed_with_failure(
+        &mut self,
+        result: Result<(String, RemoteBotStream, Option<String>), String>,
+    ) -> Requests {
         self.subscribing = false;
         match result {
-            Ok((subscription_id, _)) if self.stopped => self.unsubscribe(Some(subscription_id)),
-            Ok((subscription_id, stream)) => {
+            Ok((subscription_id, _, _)) if self.stopped => self.unsubscribe(Some(subscription_id)),
+            Ok((subscription_id, stream, failed)) => {
                 self.subscription_id = Some(subscription_id);
-                self.stream = stream;
+                if !self.saw_stream_state || stream == RemoteBotStream::Gone {
+                    self.stream = stream;
+                    if stream == RemoteBotStream::Gone {
+                        self.gone = true;
+                    }
+                }
+                if let Some(message) = failed
+                    && self.view.is_none()
+                    && self.failed.is_none()
+                    && !self.gone
+                {
+                    self.failed = Some(message);
+                }
+                if self.read_on_streaming
+                    && stream == RemoteBotStream::Streaming
+                    && self.view.is_none()
+                    && !self.gone
+                    && self.reading.is_none()
+                {
+                    return vec![self.read()];
+                }
                 Vec::new()
             }
             Err(message) => {
@@ -236,7 +270,7 @@ impl RemoteBotSessionFollower {
         let buffered = std::mem::take(&mut self.buffered);
         let mut requests = match result {
             Err(error) => {
-                if matches!(error.status, Some(403 | 404)) {
+                if error.code != "authentication_required" && matches!(error.status, Some(403 | 404)) {
                     self.gone = true;
                 } else {
                     self.failed = Some(error.message);
@@ -268,11 +302,22 @@ impl RemoteBotSessionFollower {
         if self.stopped {
             return;
         }
+        self.saw_stream_state = true;
         self.stream = stream;
         if stream == RemoteBotStream::Gone {
             // A gone stream has ended on the host's side; Try again must join a new one.
             self.subscription_id = None;
             self.gone = true;
+        }
+    }
+
+    /// A stream open attempt failed (auth rejection, blocked host, or retryable refusal; `#1160`).
+    pub fn on_stream_failed(&mut self, message: String) {
+        if self.stopped {
+            return;
+        }
+        if self.view.is_none() && !self.gone {
+            self.failed = Some(message);
         }
     }
 
@@ -303,8 +348,8 @@ impl RemoteBotSessionFollower {
             self.buffered.push(event.clone());
             return Vec::new();
         }
-        // With no read in flight and nothing shown, the next read replaces everything.
-        let Some(view) = &self.view else { return Vec::new() };
+        // If a non-snapshot event arrives before we have any view, fetch the session.
+        let Some(view) = &self.view else { return vec![self.read()] };
         match apply_remote_bot_session_event(view, event) {
             Some(next) => {
                 self.view = Some(next);

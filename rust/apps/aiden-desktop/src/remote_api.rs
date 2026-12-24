@@ -33,8 +33,8 @@ use aiden_remote_crypto::RandomSource;
 use aiden_remote_host::HostError;
 use aiden_remote_host::chat_progress::{ChatProgressPorts, ChatProgressService};
 use aiden_remote_host::chat_progress_authorize::{
-    AcquireAuthorization, ChatProgressAuthorizePorts, ChatProgressAuthorizer, DeviceLookup, ProgressAuthorizeDevice,
-    ReleaseAuthorization,
+    AcquireAuthorization, AuthorizedProgressChat, ChatProgressAuthorizePorts, ChatProgressAuthorizer, DeviceLookup,
+    ProgressAuthorizeDevice, ReleaseAuthorization,
 };
 use aiden_remote_host::host_runs::{
     AskOutcome, HostRunControls, HostRunRegistry as RemoteRunRegistry, HostRunService, HostRunServiceOptions,
@@ -59,6 +59,8 @@ use aiden_remote_server::turn_extensions::RemoteTurnExtensions;
 use aiden_remote_server::turn_start::{RemoteTurnEngine, RemoteTurnRoutes, start_remote_turn};
 use aiden_shared::tool_approval_scope::ToolApprovalScope;
 use aiden_skills::HostSkills;
+
+pub mod inbox_hints;
 
 use crate::app::{AppEvent, UiEvent, UiSender};
 use crate::turns::generation::{ProviderBook, Sessions};
@@ -87,8 +89,9 @@ pub struct DesktopRemoteDeps {
     pub sessions: Arc<Sessions>,
     /// The desktop's tool-effect records.
     pub effects: Arc<aiden_agent_runtime::effects::EffectStore>,
-    /// The window's `chatDeletionGate`: a phone's delete closes turn admission like the window's.
+    /// The window's `chatDeletionGate` and post-turn settlement queue drained on phone delete.
     pub deletion: Arc<aiden_chats::deletion::ChatDeletionGate>,
+    pub post_turn_settlement: Arc<aiden_chat_orchestration::PostTurnSettlementQueue>,
     /// The window's fork-summary service (set once the background runtime starts).
     pub fork_summaries: Arc<std::sync::OnceLock<aiden_chat_orchestration::fork_summary::ForkSummaryService>>,
     /// `chatTitleService`: a phone's first turn gets a model-generated title (set in `start`).
@@ -107,6 +110,8 @@ pub struct DesktopRemoteDeps {
     pub git: Arc<aiden_git::GitService>,
     /// The host family (Git's executable/protocol family for workspace summaries).
     pub platform: Platform,
+    /// Where the app's stores and window report what paired devices may be showing.
+    pub changes: inbox_hints::RemoteChanges,
     /// The window's event loop, woken when a phone turn saves its reply.
     pub ui: UiSender,
     /// Wall clock.
@@ -136,7 +141,7 @@ pub struct DesktopRemoteDeps {
     pub chat_bots: Option<aiden_remote_server::chats::ChatBots>,
     /// This computer's Bots as a paired computer lists them; `None` where Bots aren't available.
     pub bot_feed: Option<Arc<crate::bots::remote_lists::RemoteBotFeed>>,
-    /// Refuses deleting a chat Telegram still answers in.
+    /// Optional guard refusing deletion of an active chat.
     pub chat_delete_guard: aiden_remote_server::chat_deletion::ChatDeleteGuard,
     /// Shared attachment store across workspace chats and Bot sessions (revoked on device unlink).
     pub attachments: Arc<aiden_remote_host::attachments::AttachmentStore>,
@@ -324,6 +329,8 @@ pub struct DesktopRemoteRuntime {
     chat_progress: std::sync::OnceLock<Arc<ChatProgressService>>,
     /// The live host feed (`GET /host/events`), built once per runtime.
     host_feed: std::sync::OnceLock<Arc<aiden_remote_host::host_feed::HostFeedService>>,
+    /// The phones' change hints (`GET /inbox/events`), built once per runtime.
+    inbox_hints: std::sync::OnceLock<aiden_remote_host::inbox_hints::InboxHints>,
     /// The chat-index and run-journal listeners that invalidate the host feed.
     host_feed_hooks: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
     /// `llmClient.answerQuestionnaireAsHost` for the window's own runs (set once the window's
@@ -500,10 +507,10 @@ impl DesktopRemoteRuntime {
             hooks.push(Box::new(move || drop(index)));
             // `bots:changed` and `bots:attention`.
             if let Some(bots) = &self.deps.bot_feed {
-                let feed = Arc::downgrade(&feed);
+                let runtime = Arc::downgrade(self);
                 bots.on_change(Arc::new(move || {
-                    if let Some(feed) = feed.upgrade() {
-                        feed.invalidate();
+                    if let Some(runtime) = runtime.upgrade() {
+                        runtime.note_change(inbox_hints::RemoteChange::Bots);
                     }
                 }));
             }
@@ -528,6 +535,7 @@ impl DesktopRemoteRuntime {
             host_runs_service: std::sync::OnceLock::new(),
             chat_progress: std::sync::OnceLock::new(),
             host_feed: std::sync::OnceLock::new(),
+            inbox_hints: std::sync::OnceLock::new(),
             host_feed_hooks: Mutex::new(Vec::new()),
             window_questions: std::sync::OnceLock::new(),
             provider_creation: std::sync::OnceLock::new(),
@@ -605,18 +613,8 @@ impl DesktopRemoteRuntime {
         impl aiden_remote_host::revocation::DeviceResource for NoWorkspaceOwners {
             fn revoke_device(&self, _device_id: &str) {}
         }
-        // The run and progress streams are host-side subscriptions; revocation closes them
-        // without cancelling any Mac-owned work (`revokeDevice`).
-        if let Some(runs) = self.host_runs_service.get() {
-            runs.revoke_device(device_id);
-        }
-        if let Some(progress) = self.chat_progress.get() {
-            progress.revoke_device(device_id);
-        }
-        // A revoked device's live host feed closes (TS `hostFeed.revokeDevice`).
-        if let Some(feed) = self.host_feed.get() {
-            feed.revoke_device(device_id);
-        }
+        // Before the revocation fence and after it: a subscription admitted in between ends too.
+        self.end_device_subscriptions(device_id);
         let served = lock(&self.served).clone();
         let streams = served.as_ref().and_then(|api| api.streams.clone());
         let chats = served.as_ref().and_then(|api| api.chats.clone());
@@ -626,9 +624,9 @@ impl DesktopRemoteRuntime {
             chats: chats.as_deref().map(|chats| chats as &dyn aiden_remote_host::revocation::DeviceResource),
             workspace_owners: &NoWorkspaceOwners,
         };
-        aiden_remote_host::revocation::revoke_runtime_device(&resources, device_id)
-            .await
-            .map_err(|error| error.to_string())
+        let revoked = aiden_remote_host::revocation::revoke_runtime_device(&resources, device_id).await;
+        self.end_device_subscriptions(device_id);
+        revoked.map_err(|error| error.to_string())
     }
 
     /// The phone-stream mirror the generation sink holds.
@@ -850,12 +848,7 @@ impl DesktopRemoteRuntime {
                 Arc::new(move |device_id: String, chat_id: String, capability| {
                     let authorizer = Arc::clone(&authorizer);
                     Box::pin(async move { authorizer.authorize(&device_id, &chat_id, capability).await })
-                        as BoxFut<
-                            'static,
-                            aiden_remote_host::HostResult<
-                                aiden_remote_host::chat_progress_authorize::AuthorizedProgressChat,
-                            >,
-                        >
+                        as BoxFut<'static, aiden_remote_host::HostResult<AuthorizedProgressChat>>
                 })
             };
             let todo_snapshots = Arc::clone(&self.deps.todo_snapshots);
@@ -867,8 +860,9 @@ impl DesktopRemoteRuntime {
                 let clock = Arc::clone(&self.deps.clock);
                 Arc::new(move || clock.now_ms() as f64)
             };
+            let app_controls_enabled = Some(crate::app_proposals::controls_enabled(Arc::clone(&self.deps.stores)));
             Arc::new(ChatProgressService::new(
-                ChatProgressPorts { instance_id, authorize, app_controls_enabled: None, read_todo, events, now },
+                ChatProgressPorts { instance_id, authorize, app_controls_enabled, read_todo, events, now },
                 self.deps.ids.uuid(),
             ))
         }))
@@ -1243,12 +1237,9 @@ impl DesktopRemoteRuntime {
             let ids = Arc::clone(&self.deps.ids);
             Arc::new(move || ids.uuid()) as Arc<dyn Fn() -> String + Send + Sync>
         };
-        // `DELETE /chats/{id}` runs the shared deletion: the gate closes admission, the chat's
-        // journal and tool effects go, and the window drops its state for the chat.
         let on_deleted: aiden_remote_server::chat_deletion::OnChatDeleted = {
-            let sessions = Arc::clone(&self.deps.sessions);
-            let effects = Arc::clone(&self.deps.effects);
-            let ui = self.deps.ui.clone();
+            let (sessions, effects, ui) =
+                (Arc::clone(&self.deps.sessions), Arc::clone(&self.deps.effects), self.deps.ui.clone());
             Arc::new(move |chat_id: &str| {
                 if let Err(error) = effects.delete_chat(chat_id) {
                     eprintln!("aiden: could not delete the chat's tool effects: {error}");
@@ -1259,15 +1250,16 @@ impl DesktopRemoteRuntime {
                 ui.try_send(UiEvent::App(AppEvent::RemoteChatDeleted { chat_id: chat_id.to_owned() }));
             })
         };
+        let before_delete = crate::turns::post_turn::before_remote_delete(Arc::clone(&self.deps.post_turn_settlement));
+        let gated_chats = aiden_remote_server::chat_deletion::GatedChats::new(
+            self.deps.chats.clone(),
+            Arc::clone(&self.deps.deletion),
+            on_deleted,
+        )
+        .with_guard(Arc::clone(&self.deps.chat_delete_guard))
+        .with_before_delete(before_delete);
         let mut service = ChatService::new(ChatServiceDeps {
-            store: Arc::new(
-                aiden_remote_server::chat_deletion::GatedChats::new(
-                    self.deps.chats.clone(),
-                    Arc::clone(&self.deps.deletion),
-                    on_deleted,
-                )
-                .with_guard(Arc::clone(&self.deps.chat_delete_guard)),
-            ),
+            store: Arc::new(gated_chats),
             streams: streams.clone(),
             models: models.clone(),
             turns: turns.clone(),
@@ -1303,12 +1295,12 @@ impl DesktopRemoteRuntime {
             markers: Some(Arc::new(aiden_chats::ChatReadMarkerStore::new(
                 self.deps.user_data.clone(),
                 Some(Arc::clone(&self.deps.clock)),
-                None,
+                Some(self.deps.changes.chat_listener()),
             ))),
             triage: Some(Arc::new(aiden_chats::ChatTriageStore::new(
                 &self.deps.user_data,
                 Some(Arc::clone(&self.deps.clock)),
-                None,
+                Some(self.deps.changes.chat_listener()),
             ))),
         });
         if let Some(bots) = &self.deps.chat_bots {
@@ -2003,40 +1995,16 @@ fn desktop_new_worktrees(deps: &DesktopRemoteDeps) -> aiden_remote_server::chats
             let git = Arc::clone(&git);
             let workspace_id = workspace_id.to_owned();
             Box::pin(async move {
-                tokio::task::spawn_blocking(move || discard_new_worktree(&stores, &git, &workspace_id))
-                    .await
-                    .map_err(|_| HostError::msg("The worktree could not be removed."))?
+                tokio::task::spawn_blocking(move || {
+                    crate::worktree_delete::discard_unused_worktree(&stores, &git, &workspace_id)
+                        .map_err(HostError::msg)
+                })
+                .await
+                .map_err(|_| HostError::msg("The worktree could not be removed."))?
             })
         })
     };
     aiden_remote_server::chats::NewWorktrees { create, discard: Some(discard), worktree_branch }
-}
-
-/// Removes an unused managed worktree and its workspace without `--force`: a worktree that
-/// gained changes stays where it is.
-fn discard_new_worktree(
-    stores: &aiden_config::PortableConfigStores,
-    git: &aiden_git::GitService,
-    workspace_id: &str,
-) -> aiden_remote_host::HostResult<()> {
-    let workspace = stores.get_workspace(workspace_id).map_err(|error| HostError::msg(error.to_string()))?;
-    let Some(managed) = workspace.as_ref().and_then(|workspace| workspace.get("managedWorktree")) else {
-        return Ok(());
-    };
-    let field = |key: &str| managed.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
-    let (repository, worktree) = (field("repositoryPath"), field("worktreePath"));
-    let removed = git
-        .run(std::path::Path::new(&repository), &["worktree", "remove", "--", &worktree], &Default::default())
-        .map_err(|error| HostError::msg(error.message))?;
-    if removed.exit_code != 0 {
-        return Err(HostError::msg("The unused worktree has changes, so Aiden left it in place."));
-    }
-    stores.remove_workspace(workspace_id).map_err(|error| HostError::msg(error.to_string()))?;
-    // `removeWorkspace`: the workspace's saved artifacts go with its record.
-    if let Some(user_data) = stores.local.path().ok().and_then(|path| path.parent().map(std::path::Path::to_path_buf)) {
-        crate::artifacts_ui::remove_workspace_artifacts(&user_data, workspace_id);
-    }
-    Ok(())
 }
 
 #[cfg(test)]

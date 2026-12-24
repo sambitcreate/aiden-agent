@@ -100,3 +100,23 @@ fn only_focused_window_on_chat_counts() {
     assert!(!window_shows_chat(true, "/chat/chat-2", "chat-1"));
     assert!(!window_shows_chat(true, "/settings", "chat-1"));
 }
+
+#[test]
+fn settled_goal_notification_handles_settled_views_directly_for_main_process() {
+    use aiden_goals::settled_goal_notification;
+
+    let a = active();
+    assert_eq!(settled_goal_notification(&a), None);
+    let done = GoalView {
+        status: GoalStatus::Done,
+        cause: Some(GoalCause::Done),
+        reason: Some("Shipped".to_owned()),
+        ..a.clone()
+    };
+    assert_eq!(
+        settled_goal_notification(&done),
+        Some(GoalNotification { title: "Goal done".to_owned(), body: "Shipped".to_owned() })
+    );
+    let person_paused = GoalView { status: GoalStatus::Paused, cause: Some(GoalCause::Person), ..a };
+    assert_eq!(settled_goal_notification(&person_paused), None);
+}

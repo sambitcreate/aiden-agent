@@ -805,7 +805,7 @@ fn writes_metadata_mutations_and_reference_reads_read_zero_stored_image_files_wh
         .unwrap();
     let model_updated =
         store.set_chat_model_selection(&chat_id, "anthropic", "claude-sonnet-4-5", None, Some(Some("high"))).unwrap();
-    let auto_titled = store.replace_auto_title(&chat_id, "New agent", "Screenshot check").unwrap().unwrap();
+    let auto_titled = store.replace_auto_title(&chat_id, "New agent", "Screenshot check", None).unwrap().unwrap();
     let renamed_if_unchanged =
         store.replace_title_if_unchanged(&chat_id, "Screenshot check", "Updated screenshot check").unwrap().unwrap();
     let renamed = store.rename(&chat_id, "Final title", None).unwrap();

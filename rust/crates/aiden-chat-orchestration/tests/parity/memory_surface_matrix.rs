@@ -148,14 +148,15 @@ async fn production_memory_surface_matrix_preserves_scope_attendance_replay_and_
     put(&store, "workspace-launch-policy", &ordinary_scope, "The workspace launch window is Friday.", false);
 
     let attended_provenance =
-        aiden_memory::memory_provenance_for_generation(&mac_chat.id, &mac_chat.messages, Some("turn-mac"), true);
+        aiden_memory::memory_provenance_for_generation(&mac_chat.id, &mac_chat.messages, Some("turn-mac"), true, None);
     assert!(attended_provenance.is_some());
     assert_eq!(
         aiden_memory::memory_provenance_for_generation(
             &shared_telegram_chat.id,
             &shared_telegram_chat.messages,
             Some("turn-telegram"),
-            false
+            false,
+            None
         ),
         None
     );

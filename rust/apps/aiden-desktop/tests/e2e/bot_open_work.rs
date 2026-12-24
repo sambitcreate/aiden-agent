@@ -109,8 +109,9 @@ fn source_submission_for_text(app: &AppHarness, bot_id: &str, text: &str) -> (St
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
     rt.block_on(async move {
         let conversation = sessions.conversation(&bot_id).await.expect("open durable conversation");
-        let mut id = 1u64;
-        while let Some(record) = conversation.submission_by_id(id).expect("read submission") {
+        // Messages share their numbering with entries and tasks, so there are gaps between them.
+        let records = (1..500).filter_map(|id| conversation.submission_by_id(id).expect("read submission"));
+        for record in records {
             if record.sub_type == "input"
                 && record
                     .content
@@ -120,7 +121,6 @@ fn source_submission_for_text(app: &AppHarness, bot_id: &str, text: &str) -> (St
                 let entry_id = record.entry.expect("source submission entry id");
                 return (record.id.to_string(), entry_id.to_string());
             }
-            id += 1;
         }
         panic!("expected a durable input submission for {text:?}");
     })

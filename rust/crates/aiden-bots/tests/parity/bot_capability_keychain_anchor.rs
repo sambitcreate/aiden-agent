@@ -11,8 +11,7 @@ use aiden_bots::capability::keychain_anchor::{
     BotCapabilityKeychainExists, BotCapabilityKeychainItemOptions, BotCapabilitySecurityCommand,
     BotCapabilitySecurityCommandResult, bot_capability_keychain_account_for_canonical_root,
     bot_capability_security_interactive_write, create_bot_capability_keychain_anchor,
-    create_bot_capability_keychain_bootstrap_marker, create_telegram_bot_binding_keychain_anchor,
-    create_telegram_bot_binding_keychain_bootstrap_marker,
+    create_bot_capability_keychain_bootstrap_marker,
 };
 use regex::Regex;
 
@@ -223,16 +222,6 @@ fn canonical_user_data_roots_isolate_distinct_authority_and_bootstrap_marker_ite
             .with_command(Arc::clone(&command))
             .with_keychain_exists(Arc::clone(&exists)),
     );
-    let telegram_bindings = create_telegram_bot_binding_keychain_anchor(
-        &BotCapabilityKeychainItemOptions::new(production_account.clone())
-            .with_command(Arc::clone(&command))
-            .with_keychain_exists(Arc::clone(&exists)),
-    );
-    let telegram_bootstrap = create_telegram_bot_binding_keychain_bootstrap_marker(
-        &BotCapabilityKeychainItemOptions::new(production_account.clone())
-            .with_command(Arc::clone(&command))
-            .with_keychain_exists(Arc::clone(&exists)),
-    );
     let production_proof = "a".repeat(64);
     let development_proof = "b".repeat(64);
     production.store("production-head", None).unwrap();
@@ -267,8 +256,6 @@ fn canonical_user_data_roots_isolate_distinct_authority_and_bootstrap_marker_ite
             None,
         )
         .unwrap();
-    telegram_bindings.store(&format!("7:{}", "c".repeat(64)), None).unwrap();
-    telegram_bootstrap.store("consumed", None).unwrap();
     development_marker
         .store(
             &BotCapabilityBootstrapMarkerState {
@@ -297,13 +284,11 @@ fn canonical_user_data_roots_isolate_distinct_authority_and_bootstrap_marker_ite
             key_proof: development_proof.clone()
         })
     );
-    assert_eq!(telegram_bindings.load().unwrap().as_deref(), Some(format!("7:{}", "c".repeat(64)).as_str()));
-    assert_eq!(telegram_bootstrap.load().unwrap().as_deref(), Some("consumed"));
     let values = values.lock().unwrap();
-    assert_eq!(values.len(), 6);
+    assert_eq!(values.len(), 4);
     let services: BTreeSet<String> =
         values.keys().map(|key| key.split('/').next().unwrap_or_default().to_owned()).collect();
-    assert_eq!(services.len(), 4);
+    assert_eq!(services.len(), 2);
     drop(values);
     let secrets = [
         "production-head".to_owned(),
@@ -312,8 +297,6 @@ fn canonical_user_data_roots_isolate_distinct_authority_and_bootstrap_marker_ite
         format!("consumed:{production_proof}"),
         format!("pending:{development_proof}"),
         format!("consumed:{development_proof}"),
-        format!("7:{}", "c".repeat(64)),
-        "consumed".to_owned(),
     ];
     let calls = calls.lock().unwrap();
     assert!(calls.iter().all(|(args, _)| secrets.iter().all(|secret| !args.contains(secret))));

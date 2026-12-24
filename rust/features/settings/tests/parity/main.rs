@@ -36,7 +36,6 @@ mod subagent_agent_detail_sheet;
 mod subagent_agents_settings;
 mod subagent_models_settings;
 mod subagent_watchdog_settings;
-mod telegram_settings;
 mod usage_data;
 mod web_page_settings;
 mod web_search_key_pool;
@@ -116,6 +115,16 @@ pub fn states<S>(h: &Harness<S>, key: &str) -> Vec<String> {
         .iter()
         .filter_map(|s| s.as_str().map(str::to_owned))
         .collect()
+}
+
+/// Whether the element `key` is disabled.
+pub fn is_disabled<S>(h: &Harness<S>, key: &str) -> bool {
+    states(h, key).iter().any(|s| s == "disabled")
+}
+
+/// Whether the element `key` is checked.
+pub fn is_checked<S>(h: &Harness<S>, key: &str) -> bool {
+    states(h, key).iter().any(|s| s == "checked")
 }
 
 /// A node's string field (`description`, `controls`, …).

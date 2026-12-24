@@ -6,6 +6,7 @@
 //! closed on either a private child field or a private summary field, naming the path.
 
 use aiden_json::{Object, Value};
+use aiden_shared::private_wire_keys::{BASE_PRIVATE_WIRE_KEYS, normalize_private_wire_key as normalized};
 
 use crate::error::{ProtoError, fail};
 
@@ -112,51 +113,12 @@ const PRIVATE_SUMMARY_KEYS: [&str; 10] = [
     "preview",
 ];
 
-/// `AIDEN_REMOTE_PRIVATE_BOT_WIRE_KEYS`: credential, prompt and tool-result material never
-/// crosses the wire, normalized like the TS checker.
-const PRIVATE_BOT_WIRE_KEYS: [&str; 27] = [
-    "credential",
-    "credentials",
-    "secret",
-    "secrets",
-    "apikey",
-    "token",
-    "accesstoken",
-    "refreshtoken",
-    "header",
-    "headers",
-    "endpoint",
-    "path",
-    "prompt",
-    "instructions",
-    "openinggreeting",
-    "argument",
-    "arguments",
-    "args",
-    "toolargument",
-    "toolarguments",
-    "toolargs",
-    "result",
-    "results",
-    "toolresult",
-    "toolresults",
-    "reasoning",
-    "reasoningcontent",
-];
-
-/// `isPrivateBotWireKey`: a private Bot key, or any forbidden wire key, normalized.
+/// `isPrivateBotWireKey` (`REMOTE_PRIVATE_BOT_WIRE_KEYS`): a private key every public boundary
+/// shares, or any forbidden wire key, normalized.
 pub fn is_private_bot_wire_key(key: &str) -> bool {
     let key = normalized(key);
-    PRIVATE_BOT_WIRE_KEYS.contains(&key.as_str())
+    BASE_PRIVATE_WIRE_KEYS.contains(&key.as_str())
         || crate::tokens::FORBIDDEN_WIRE_KEYS.iter().any(|entry| normalized(entry) == key)
-}
-
-/// `normalizedPrivateWireKey`: lower-case, with `-`, `_`, `.` and whitespace removed.
-fn normalized(key: &str) -> String {
-    key.chars()
-        .filter(|c| !matches!(c, '-' | '_' | '.' | ' ') && !c.is_whitespace())
-        .flat_map(char::to_lowercase)
-        .collect()
 }
 
 /// `isPrivateChildProjectionKey`: a child/subagent projection field, with compound words

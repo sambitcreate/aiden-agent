@@ -774,13 +774,6 @@ fn open_no_follow(path: &Path) -> Result<File, WorkspaceFileError> {
     aiden_fs::read::open_no_follow(path).map_err(|error| io_error("The file cannot be read", error))
 }
 
-#[cfg(unix)]
-fn libc_o_nofollow() -> i32 {
-    // O_NOFOLLOW differs between macOS (0x100) and Linux (0o400000); the platform constant is
-    // taken from the standard library's own `OpenOptions` extension where available.
-    if cfg!(target_os = "linux") { 0o400000 } else { 0x0100 }
-}
-
 /// `readWorkspaceFile`: bounded UTF-8 read bound to the issued single-link inode.
 pub fn read_workspace_file(
     root: &Path,
@@ -1321,7 +1314,7 @@ pub fn write_workspace_file_installing(
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt as _;
-            open.mode(mode).custom_flags(libc_o_nofollow());
+            open.mode(mode).custom_flags(aiden_fs::O_NOFOLLOW);
         }
         let mut file = open.open(&temporary_path).map_err(|error| io_error("The save could not be staged", error))?;
         file.write_all(next_bytes).map_err(|error| io_error("The save could not be staged", error))?;

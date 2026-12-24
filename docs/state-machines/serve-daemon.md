@@ -59,25 +59,27 @@ Each has a reproduction in `packages/cli/tests/daemon-turns.test.mjs` that faile
 
 ## C11: daemon tool approval
 
-Owner: the shared `ToolApprovalCoordinator` (`main/services/tool-approval.ts`, Lane B's), which holds one-shot settlement, owner scoping and abort. `packages/cli/src/daemon-approvals.ts` adapts it and adds only the 300 s expiry, the `approval_` id and the journal decision. The `tool_call` handler in `daemon-chats.ts` keeps the grant recheck. `full` runs with no prompt, `none` blocks, `ask` prompts. Bot tools follow the capability grant instead.
+Owner: the shared `ToolApprovalCoordinator` (`main/services/tool-approval.ts`, Lane B's), which holds one-shot settlement, owner scoping and abort. `packages/cli/src/daemon-approvals.ts` adapts it and adds only the 300 s expiry, the `approval_` id and the journal decision. The `tool_call` handler in `daemon-chats.ts` keeps the grant recheck. For workspace tools `full` runs with no prompt, `none` blocks, `ask` prompts; Bot tools follow the capability grant instead. `remember_fact` and `forget_fact` are gated (`authorizeMemoryProposal`/`authorizeMemoryRemoval`) before the `tier === "full"` shortcut, so they always require explicit owner approval on an approvable attended turn whatever the access tier. A turn with no approval channel (scheduled/unattended, Bot, or an outside MCP app turn) omits the memory write tools (recall-only) and immediately refuses a stray write call. The Rust server keeps the same machine in `rust/apps/aiden-server/src/daemon_turns.rs` (`ask_person`) and `daemon_memory.rs`.
 
 | Event | Prior | Guard | Next | Effect | Visible result |
 |---|---|---|---|---|---|
 | tool call, `ask` | | arguments at most 1,700 bytes, run not stopping | pending | registered, expiry armed, attention raised | `chat:approval` |
 | hook `ask`, any access tier | | attended turn, same limits | pending | as above, with the hook's reason after the tool in the summary, so Remote's 2,000-character clip can't hide the end of the tool request | `chat:approval` |
 | hook `ask`, any access tier | | unattended turn or Bot turn | | no prompt | tool blocked |
+| memory write/removal, any tier | | approvable attended turn, valid proposal/removal, stored turn anchor | pending | exact fact/proposal, scope and `model_proposal` provenance (`turnId = options.turnId ?? streamId`, turn's own stored user message anchor) summarized; hook `ask` reason appended; inactivity watchdog held | `chat:approval`; allow writes, deny/expiry blocks |
+| memory write/removal, any tier | | unattended, Bot, outside MCP app, or no stored turn user message | | write tools omitted (recall-only); a stray call is refused with no card | tool blocked |
 | publish throws | pending | | unavailable | attention withdrawn | tool blocked |
 | owner answer | pending | same owner | allowed or denied | journal records the decision, attention withdrawn | `approve` returns `true` |
 | host answer | pending | `runs:control` at the caller | allowed or denied | same | `approveAsHost` returns `true` |
 | any answer | not pending, or another owner | | unchanged | none | `false` |
-| expiry | pending | | expired | journal records `expired` | tool blocked |
+| expiry | pending | | expired | journal records `expired`; inactivity deadline resumes after settlement | tool blocked |
 | turn abort | pending | | cancelled | journal records `cancelled` | tool blocked |
 | grant recheck | allowed | authority current, arguments unchanged, access not `none` | dispatched | tool runs | `chat:tool` result |
 | grant recheck | allowed | any check fails | blocked | none | model hears the refusal |
 
 The adapter reports each raised prompt once, from the outcome the coordinator settled it with, so it does not depend on the coordinator having seen the publish finish. That covers a publish that settles its own prompt, a publish that then throws, and a `raised` that throws.
 
-Linearization: the grant is checked again after the wait, so a late `allow` cannot outrun a revocation. The generation's own 300 s timer starts first, so in practice it ends a waiting prompt as `cancelled` before that prompt's expiry can fire.
+Linearization: the grant is checked again after the wait, so a late `allow` cannot outrun a revocation. While a card is pending the generation's 5-minute awake-time inactivity deadline is held (the independent absolute six-hour wall-clock deadline stays armed); the approval's own 300 s expiry settles it as expired/cancelled, blocks the tool with its reason, and re-arms inactivity for the rest of the turn instead of cancelling the whole generation.
 
 ## C03: serve admission and resource lifetime
 
@@ -86,18 +88,18 @@ Owners: `ServeLifetime` in `packages/cli/src/serve-lifetime.ts` for the control 
 | Phase | Entered by | Control socket | Chat admission | Leaves when |
 |---|---|---|---|---|
 | lease held | `acquireLease` | absent | none yet | a throw releases the lease |
-| `starting` | Remote, socket, scheduler, Telegram | answers once bound | open | ready, failure or a signal, into draining |
+| `starting` | Remote, socket, scheduler | answers once bound | open | ready, failure or a signal, into draining |
 | `serving` | `markServing`, before `onReady` | answers | open | signal |
 | `draining`: ingress closed | `beginDrain` | refuses new connections and commands | `chats.stop()` closes it synchronously | |
-| `draining`: services | `Promise.allSettled` of chats, Bots, Telegram, Remote, scheduler | accepted commands keep running | closed | all settled |
+| `draining`: services | `Promise.allSettled` of chats, Bots, Remote, scheduler | accepted commands keep running | closed | all settled |
 | `draining`: commands | `settleCommands` | clients destroyed only afterwards | closed | every accepted command answered and its reply flushed, or its client gone |
-| released | socket removed, MCP recording stopped, lease released | absent | closed | process exit |
+| released | socket removed, MCP recording flushed and stopped, lease released | absent | closed | process exit |
 
 Order matters in two places: `chats.stop()` runs first so no other stopping ingress can begin a turn, and every accepted command settles before the lease is released. A hung command therefore holds shutdown: `aiden serve stop` escalates to KILL at its deadline, and a second signal ends a foreground server.
 
 A signal in `starting` drains the socket at once and skips every later startup step, without reporting ready. A step already running finishes first, so one that never settles is ended by `aiden serve stop` at its deadline.
 
-**Defect fixed:** a signal during startup was not seen until all of startup had finished. The socket kept taking commands, the scheduler and Telegram still started, and `onReady` still fired.
+**Defect fixed:** a signal during startup was not seen until all of startup had finished. The socket kept taking commands, the scheduler still started, and `onReady` still fired.
 
 **Defect fixed:** an accepted command was not tracked, so shutdown destroyed its client and released the lease while it was still changing state. The client saw `Daemon closed without a response`, and the write could land with no owner. Reproduced in `tests/serve-lifetime.test.mjs`.
 
@@ -127,6 +129,8 @@ Evidence of exit is `pidAlive`, never the signal.
 **Defect fixed:** the periodic `foreign` check ran only every tenth poll, so a PID that stopped being ours just before the deadline fell through to `did not stop ... try kill -9 <pid>`, sending the person to kill an unrelated process. Reproduced in `tests/serve-lifetime.test.mjs` with a process that `exec`s into something else.
 
 **Defect fixed (2026-11-24, Phase 4D):** `aiden serve stop` could not force-stop an orphaned MCP grandchild survivor whose wrapper (`npx`, `uvx`, or launcher script) had already exited and been reaped, because `daemonMcpGroups()` in `packages/cli/src/serve-lifecycle.ts` required a direct child (`ppid === pid`). `AidenStdioTransport` (`main/services/mcp-stdio-transport.ts`) now captures the leader's kernel start identifier (`proc:<starttime>` on Linux, UTC `lstart:<timestamp>` on macOS), observes pre-exit group members alongside the verified live leader, and when the leader exits only captures a surviving same-UID group member `{ pid, startId }` via `captureProcessGroupSurvivors()` if it (or its same-UID ancestor in `pgid`) is proven by pre-exit live-leader observation, by holding a peer endpoint of this transport's own still-open anonymous stdio pipe/socketpair (with post-check `startId` re-verification), or by live ancestry from the daemon — failing closed (`[]`) and immediately dropping the group record otherwise so a foreign same-UID leaderless group reusing the PGID after exit can never be captured. `recordServeMcpGroups()` publishes those incarnation records (`groupRecords`) bound to the daemon's lease token when present. `selectDaemonMcpGroups()` selects (1) any recorded group with a member descended from `daemonPid` (provided any live leader matches its recorded `leaderStartId`), and (2) any leaderless recorded group (`pid === group` absent) ONLY when a live non-zombie same-UID member matches—or descends from a group member matching—a recorded survivor `{ pid, startId }`. Same-UID membership alone is never accepted, so a stale PGID reused by an unrelated same-UID wrapper that exits fails closed alongside recycled leaders, `daemonPid`/`daemonPgid`, zombie-only groups, and foreign-UID groups. `AidenStdioTransport`'s survivor poll (`forgetWhenGone`) and `reapGroup()` use the same incarnation proof so a dead or reused PGID is dropped immediately rather than signalled or kept live. Verified by pure selection, pipe-endpoint parser, and real-process survivor-proof tests in `main/shared/process-group.test.ts`, `main/services/mcp-stdio-transport.test.ts`, and `packages/cli/tests/serve-lifetime.test.mjs`.
+
+The Rust server keeps the same proof in `rust/crates/aiden-mcp/src/{transport,process_group}.rs` and records groups from `record_serve_mcp_groups` (`rust/apps/aiden-server/src/serve_lifetime.rs`). The transport publishes a group before it reads the leader's start identifier, and waits (at most 2 s) for each publication to be durably renamed at registration, leader identification, survivor capture and removal. Changes made while a write is pending share the next one. `McpGroupRecording::stop` flushes the last snapshot, reports a failed write and fences later ones; the server awaits it before it releases the lease, so a released `serve.lock` is never recreated. Tested in `rust/apps/aiden-server/tests/serve_lifecycle/lifetime.rs` and `rust/crates/aiden-mcp/tests/parity/{process_group,mcp_stdio_transport}.rs`.
 
 ## C04: local daemon command framing
 
@@ -168,7 +172,7 @@ Removed on 2026-11-18. The consent receipts (`approvedMutation` in `createCliSch
 | C08 Linux Bonjour | Yes, Linux | Retained: generation and child identity already fence late callbacks. Not exercised against real avahi here. |
 | C12 Bot pause | Yes | Retained (2026-11-24 Phase 4E review): `packages/cli/src/bots.ts#L110-129` writes durable pause first (through `durable.runtime.pause` or `bot-pause-store`, which fails closed on unreadable files), then drains active chats via `stopChatWork` (C09 settlement). `assertNotPaused` checks the same store before turns. |
 | C13 durable Bot migration | Admin command | Retained: `preparing` and `enabled` are already an explicit durable marker. |
-| C16 scheduled execution | Yes | Retained (2026-11-24 Phase 4E review): `packages/cli/src/schedules.ts#L27-80` delegates timing, 12h late skip, 3-failure auto-pause, and `stopAndSettle()` drain to `createScheduleServiceCore`, tracks per-task `active` `AbortController`s with `finally` removal, and rechecks workspace full-access + provider fingerprint before launch and on every `tool_call`. `packages/cli/src/scheduled-inference.ts#L59-116` combines external + watchdog/budget signals (64 tools, 24 turns, 2 MiB reply, 5m inactivity / 6h wall) and cleans up watchdog, listeners, session, MCP pool, and usage in `finally`. |
+| C16 scheduled execution | Yes | Retained (2026-11-24 Phase 4E review): `packages/cli/src/schedules.ts#L27-80` delegates timing, 12h late skip, 3-failure auto-pause, and `stopAndSettle()` drain to `createScheduleServiceCore`, tracks per-task `active` `AbortController`s with `finally` removal, and rechecks workspace full-access + provider fingerprint before launch and on every `tool_call`. `packages/cli/src/scheduled-inference.ts#L59-116` combines external + watchdog/budget signals (64 tools, 24 turns, 2 MiB reply, 5m awake-time inactivity / 6h absolute wall-clock deadline) and cleans up watchdog, listeners, session, MCP pool, and usage in `finally`. |
 | C17 inference metering | Yes | Retained: an algorithmic streaming counter, deferred after P6 by the plan. |
 | C18, C19 child inference and worker RPC | Yes, through Bot subagents | Blocked: the subagent upgrade branch rewrites `subagent-process.ts` and `subagent-worker.ts`. Revisit after it lands. |
 | C20 MCP connection incarnation | Yes | Retained: entry identity fences every await, covered by the MCP pool cases in `tests/parity.test.mjs`. |

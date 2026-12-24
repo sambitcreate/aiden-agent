@@ -241,3 +241,31 @@ fn launching_the_app_does_not_destroy_a_portable_file_with_a_json_typo() {
     // `portableConfigSafeForCredentialReconciliation()` is false: the stores stay read-only.
     assert!(!store.writable());
 }
+
+/// rust-only: managedWorktree preserves sourceWorkspaceId and parses legacy records without it
+#[test]
+fn a_managed_worktree_keeps_its_source_workspace_id_and_legacy_records_read_without_one() {
+    let (base, store) = harness(None);
+    for (id, source) in [("linked", Some("ws-source")), ("legacy", None), ("blank", Some("   "))] {
+        let mut managed = json!({
+            "repositoryPath": "/repos/project", "worktreePath": "/worktrees/x", "branch": "feat/x",
+            "createdFromHead": "a".repeat(40),
+        });
+        if let (Some(source), Some(fields)) = (source, managed.as_object_mut()) {
+            fields.insert("sourceWorkspaceId", source.into());
+        }
+        store
+            .save_workspace(&ws(id, id, json!({ "folderPath": "/worktrees/x", "managedWorktree": managed })), None)
+            .unwrap();
+    }
+    let reloaded = base.stores();
+    let source = |id: &str| {
+        let workspace = reloaded.get_workspace(id).unwrap().unwrap();
+        let managed = workspace.get("managedWorktree").unwrap();
+        assert_eq!(managed.get("repositoryPath").and_then(Value::as_str), Some("/repos/project"), "{id}");
+        managed.get("sourceWorkspaceId").cloned()
+    };
+    assert_eq!(source("linked"), Some("ws-source".into()));
+    assert_eq!(source("legacy"), None);
+    assert_eq!(source("blank"), None);
+}

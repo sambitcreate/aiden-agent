@@ -65,6 +65,96 @@ fn ordinary_chats_can_inspect_project_and_mcp_identities_before_scheduling_exter
     }
 }
 
+/// The tools the turn that sent `prompt` could reach: the declared ones, and those the `load_tools`
+/// catalog (`- <name>: <summary>`) names. Empty until the turn's request arrives: the title request
+/// repeats the prompt too, but declares no tools.
+fn reachable_tools(app: &AppHarness, prompt: &str) -> Vec<String> {
+    let mut names = declared_tools(app, prompt);
+    for request in app.provider.requests() {
+        let body = aiden_json::to_string(&request.body);
+        if !body.contains(prompt) {
+            continue;
+        }
+        let body: serde_json::Value = serde_json::from_str(&body).expect("a JSON request");
+        for tool in body["tools"].as_array().into_iter().flatten() {
+            if tool["function"]["name"] == "load_tools" {
+                let catalog = tool["function"]["description"].as_str().unwrap_or_default();
+                names.extend(
+                    catalog
+                        .lines()
+                        .filter_map(|line| line.strip_prefix("- ")?.split_once(':'))
+                        .map(|(name, _)| name.to_owned()),
+                );
+            }
+        }
+    }
+    names
+}
+
+/// rust-only: a read-only task in a Full access workspace reaches none of the tools that operate
+/// Aiden, git or pull requests (`declaresAppTools`), that belong to ordinary chats
+/// (`usageSource === "chat"`) or that need a window, while a chat there may use them all.
+#[test]
+fn a_read_only_run_in_a_full_access_workspace_cannot_change_git_pull_requests_or_aiden() {
+    const CHAT_TOOLS: [&str; 14] = [
+        "aiden_git",
+        "pull_request",
+        "aiden_manage_chats",
+        "aiden_manage_mcp",
+        "aiden_bots",
+        "aiden_set_preference",
+        "background_job",
+        "follow_pull_request",
+        "check_back",
+        "child_chats",
+        "propose_goal",
+        "workspace_artifact",
+        "browser",
+        "remember_fact",
+    ];
+    let offered = |app: &AppHarness, prompt: &str| -> Vec<&'static str> {
+        let reachable = reachable_tools(app, prompt);
+        assert!(!reachable.is_empty(), "{prompt:?} reached the model with tools");
+        CHAT_TOOLS.into_iter().filter(|name| reachable.iter().any(|tool| tool == name)).collect()
+    };
+    let mut app = AppHarness::launch(Options::default().with_workspace("Website").with_workspace_permission("full"));
+    app.finish_lm_studio_onboarding();
+    app.h.update(|s, _| {
+        s.services.settings.set(&aiden_json::json!({ "memoryEnabled": true })).expect("memory setting");
+        s.reload_settings();
+    });
+    app.pump();
+    let question = "What changed in this project?";
+    app.send(question);
+    app.wait_until("the chat's answer", |a| {
+        !reachable_tools(a, question).is_empty() && a.state().turns.live.is_empty()
+    });
+    assert_eq!(offered(&app, question), CHAT_TOOLS, "a chat may use them");
+
+    let prompt = "Scheduled e2e: read the project.";
+    let (task_id, _) = save_scheduled_task(&mut app, "Read the project", prompt);
+    let workspace_id = app.state().composer_snap.active_workspace_id.clone().expect("the open workspace");
+    let id = task_id.clone();
+    let mut app = app.relaunch_with(move |profile| {
+        let path = profile.paths.user_data.join("schedules.json");
+        let mut file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("schedules.json")).expect("JSON");
+        let tasks = file["tasks"].as_array_mut().expect("tasks");
+        let task = tasks.iter_mut().find(|t| t["id"] == id.as_str()).and_then(|t| t.as_object_mut()).expect("task");
+        task.insert("permission".into(), "read-only".into());
+        task.insert("workspaceId".into(), workspace_id.as_str().into());
+        std::fs::write(&path, serde_json::to_string(&file).expect("json")).expect("write schedules.json");
+    });
+    let id = task_id.clone();
+    app.h.update(|s, _| s.scheduled_run_now(id.clone()));
+    app.wait_until("the run", |a| !recorded_runs(a, &task_id).is_empty());
+    assert_eq!(run_field(&recorded_runs(&app, &task_id)[0], "result"), Some("success"));
+    let run = declared_tools(&app, prompt);
+    assert!(run.iter().any(|tool| tool == "read_file"), "the run reads the project: {run:?}");
+    assert!(!run.iter().any(|tool| tool == "write_file" || tool == "run_command"), "{run:?}");
+    assert_eq!(offered(&app, prompt), Vec::<&str>::new());
+}
+
 /// rust-only: a project automation the Assistant made runs with its folder's coding tools and the
 /// lane every project turn gets (`codemode`, `tool_search`, its own history), and not at all once the provider connection the person approved has changed.
 #[test]
@@ -90,15 +180,16 @@ fn an_assistant_project_automation_runs_with_its_folder_tools_on_its_approved_pr
         let (id, workspace_id) = (task_id.clone(), workspace_id.clone());
         app.relaunch_with(move |profile| {
             let path = profile.paths.user_data.join("schedules.json");
-            let mut tasks: Vec<serde_json::Value> =
-                serde_json::from_str(&std::fs::read_to_string(&path).expect("schedules.json")).expect("tasks");
+            let mut file: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).expect("schedules.json")).expect("JSON");
+            let tasks = file["tasks"].as_array_mut().expect("tasks");
             let task = tasks.iter_mut().find(|t| t["id"] == id.as_str()).and_then(|t| t.as_object_mut()).expect("task");
             task.insert("executionProfile".into(), "assistant".into());
             task.insert("permission".into(), "full".into());
             task.insert("workspaceId".into(), workspace_id.as_str().into());
             task.insert("mcpServerIds".into(), serde_json::json!([]));
             task.insert("providerFingerprint".into(), fingerprint.as_str().into());
-            std::fs::write(&path, serde_json::to_string(&tasks).expect("json")).expect("write schedules.json");
+            std::fs::write(&path, serde_json::to_string(&file).expect("json")).expect("write schedules.json");
         })
     };
     let run = |app: &mut AppHarness, count: usize| {

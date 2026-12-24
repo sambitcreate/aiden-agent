@@ -9,8 +9,7 @@ use crate::capability::authority_item::anchor_support_process::{BoundedProcessRe
 use crate::capability::authority_item::{
     AuthorityTransport, BOOTSTRAP_SERVICE, BotCapabilityAuthorityAccount, BotCapabilityAuthorityBootstrapMarker,
     BotCapabilityAuthorityItem, BotCapabilityAuthorityItemOptions, BotCapabilityCommandResult, ROLLBACK_SERVICE,
-    TELEGRAM_BINDING_BOOTSTRAP_SERVICE, TELEGRAM_BINDING_SERVICE, create_authority_bootstrap_marker,
-    create_authority_item, validate_value,
+    create_authority_bootstrap_marker, create_authority_item, validate_value,
 };
 use crate::capability::contracts::BotCapabilityRollbackAnchor;
 use crate::capability::errors::BotCapabilityUnavailableError;
@@ -264,20 +263,6 @@ fn create_keychain_item(
 /// `createBotCapabilityKeychainAnchor`.
 pub fn create_bot_capability_keychain_anchor(options: &BotCapabilityKeychainItemOptions) -> BotCapabilityAuthorityItem {
     create_keychain_item(options, ROLLBACK_SERVICE, "Bot rollback authority")
-}
-
-/// `createTelegramBotBindingKeychainAnchor`.
-pub fn create_telegram_bot_binding_keychain_anchor(
-    options: &BotCapabilityKeychainItemOptions,
-) -> BotCapabilityAuthorityItem {
-    create_keychain_item(options, TELEGRAM_BINDING_SERVICE, "Telegram Bot binding rollback authority")
-}
-
-/// `createTelegramBotBindingKeychainBootstrapMarker` (a raw authority item, not a typed marker).
-pub fn create_telegram_bot_binding_keychain_bootstrap_marker(
-    options: &BotCapabilityKeychainItemOptions,
-) -> BotCapabilityAuthorityItem {
-    create_keychain_item(options, TELEGRAM_BINDING_BOOTSTRAP_SERVICE, "Telegram Bot binding bootstrap marker")
 }
 
 /// `createBotCapabilityKeychainBootstrapMarker`.

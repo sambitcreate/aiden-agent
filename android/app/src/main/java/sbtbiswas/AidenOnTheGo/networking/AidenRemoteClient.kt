@@ -720,6 +720,36 @@ class AidenRemoteClient(
         }
     }
 
+    suspend fun appProposal(chatId: String, proposalId: String): AidenAppProposalView {
+        AidenBotWire.validateIdentifier(chatId, "chatId", AidenRemoteProtocol.MAX_IDENTIFIER_LENGTH)
+        if (!Regex("^[A-Za-z0-9_-]{1,128}$").matches(proposalId)) throw AidenRemoteClientException.InvalidResponse()
+        return executeRequest("/chats/$chatId/proposals/$proposalId") { bytes ->
+            json.decodeFromString<AidenAppProposalView>(String(bytes, Charsets.UTF_8)).also {
+                require(it.isWireSafe && it.id == proposalId && it.chatId == chatId) { "Invalid proposal response" }
+            }
+        }
+    }
+
+    suspend fun respondAppProposal(
+        chatId: String,
+        proposalId: String,
+        decision: AidenAppProposalDecision
+    ): AidenAppProposalView {
+        AidenBotWire.validateIdentifier(chatId, "chatId", AidenRemoteProtocol.MAX_IDENTIFIER_LENGTH)
+        if (!Regex("^[A-Za-z0-9_-]{1,128}$").matches(proposalId)) throw AidenRemoteClientException.InvalidResponse()
+        require(decision.isWireSafe)
+        return executeRequest(
+            "/chats/$chatId/proposals/$proposalId",
+            method = "POST",
+            bodyJson = json.encodeToString(decision),
+            retryConnectionFailure = false
+        ) { bytes ->
+            json.decodeFromString<AidenAppProposalView>(String(bytes, Charsets.UTF_8)).also {
+                require(it.isWireSafe && it.id == proposalId && it.chatId == chatId) { "Invalid proposal response" }
+            }
+        }
+    }
+
     suspend fun createProvider(input: AidenProviderCreation, idempotencyKey: UUID): AidenProviderCreationReceipt =
         executeRequest("/providers", method = "POST", idempotencyKey = idempotencyKey,
             acceptedStatus = setOf(201), bodyJson = json.encodeToString(input)) { bytes -> decode(bytes) }
@@ -1780,6 +1810,21 @@ class AidenRemoteClient(
 
     // --- Contract revision 24: runs started on the Mac, in Telegram or by the scheduler ---
 
+    /** Revision 73 (`runs:prompt-snapshot`): direct pending approval/question snapshot for a chat's active run. */
+    suspend fun currentRunPendingPrompt(chatId: String): AidenCurrentRunPrompt {
+        AidenBotWire.validateIdentifier(chatId, "chatId", AidenRemoteProtocol.MAX_IDENTIFIER_LENGTH)
+        return executeRequest(
+            "/chats/$chatId/runs/current/prompt",
+            maximumResponseBytes = AidenRemoteProtocol.MAX_JSON_BODY_BYTES
+        ) { bytes ->
+            val prompt = AidenSeamlessSyncWire.currentRunPrompt(bytes)
+            if (prompt.chatId != chatId) {
+                throw AidenRemoteContractException.ProtocolViolation("Current run prompt chatId does not match requested chat.")
+            }
+            prompt
+        }
+    }
+
     /** The chat's newest run, possibly already ended. The first frame fixes
      * the run identity; a frame naming any other run ends the feed. */
     fun currentRunEvents(chatId: String): Flow<AidenRemoteRunEvent> = rawSseEvents(
@@ -1911,6 +1956,7 @@ class AidenRemoteClient(
         epoch: String? = null,
         onOpen: suspend (Boolean) -> Unit = {},
         runCheckpoint: Boolean = false,
+        lastEventId: String? = null,
         parse: (java.io.InputStream) -> Flow<T>
     ): Flow<T> = callbackFlow {
         if (credential.isNullOrEmpty()) {
@@ -1928,8 +1974,11 @@ class AidenRemoteClient(
         if (!credential.isNullOrEmpty()) {
             requestBuilder.addHeader("Authorization", "Bearer $credential")
         }
-        if (after > 0) {
-            requestBuilder.addHeader("Last-Event-ID", after.toString())
+        val headerLastEventId = lastEventId?.trim()?.takeIf {
+            it.isNotEmpty() && it.all { ch -> ch.code in 0x21..0x7E }
+        } ?: if (after > 0) after.toString() else null
+        if (headerLastEventId != null) {
+            requestBuilder.addHeader("Last-Event-ID", headerLastEventId)
         }
 
         if (runCheckpoint) requestBuilder.header("Aiden-Run-Checkpoint", "1")
@@ -2085,10 +2134,14 @@ class AidenRemoteClient(
         }
     }
 
-    /** The session's live feed. The first frame of every connection is a snapshot. */
-    fun botSessionEvents(botId: String): Flow<AidenBotSessionEvent> {
+    /**
+     * The session's live feed. The first frame of every connection is a snapshot unless a Revision
+     * 73 host replays from [lastEventId] (`<epoch>:<seq>`), sent only via `Last-Event-ID` header
+     * (never `?after=`).
+     */
+    fun botSessionEvents(botId: String, lastEventId: String? = null): Flow<AidenBotSessionEvent> {
         AidenBotWire.validateIdentifier(botId, "botId", AidenRemoteProtocol.MAX_BOT_IDENTIFIER_LENGTH)
-        return rawSseEvents("/bots/$botId/session/events", after = 0) { stream ->
+        return rawSseEvents("/bots/$botId/session/events", after = 0, lastEventId = lastEventId) { stream ->
             AidenBotSessionEventStream.parse(stream, expectedBotId = botId)
         }
     }
@@ -3037,6 +3090,71 @@ class AidenRemoteClient(
 
     suspend fun scheduledTask(id: String): AidenScheduledTask = executeRequest("/scheduled-tasks/$id") { bytes ->
         decodeScheduledTask(bytes)
+    }
+
+    // --- Revision 76: Mobile Push Registration ---
+    @kotlinx.serialization.Serializable
+    data class PushPreferencesRequest(
+        val needsAnswer: Boolean,
+        val responseReady: Boolean,
+        val runFailed: Boolean,
+        val botNeedsMe: Boolean,
+        val scheduledTasks: Boolean,
+        val showMessageText: Boolean
+    )
+
+    @kotlinx.serialization.Serializable
+    data class AndroidPushRegistrationRequest(
+        val platform: String = "android",
+        val token: String,
+        val previewKey: String,
+        val preferences: PushPreferencesRequest
+    )
+
+    @kotlinx.serialization.Serializable
+    data class PushRegistrationResponse(
+        val enabled: Boolean,
+        val pairing: String,
+        val updatedAt: String
+    )
+
+    @kotlinx.serialization.Serializable
+    data class PushDisableResponse(val enabled: Boolean)
+
+    @kotlinx.serialization.Serializable
+    data class PushTestResponse(val queued: Boolean)
+
+    suspend fun registerPush(
+        request: AndroidPushRegistrationRequest,
+        idempotencyKey: UUID = UUID.randomUUID()
+    ): PushRegistrationResponse = executeRequest(
+        "/device/push",
+        method = "PUT",
+        bodyJson = json.encodeToString(AndroidPushRegistrationRequest.serializer(), request),
+        idempotencyKey = idempotencyKey
+    ) { bytes ->
+        json.decodeFromString(PushRegistrationResponse.serializer(), String(bytes, Charsets.UTF_8))
+    }
+
+    suspend fun unregisterPush(
+        idempotencyKey: UUID = UUID.randomUUID()
+    ): PushDisableResponse = executeRequest(
+        "/device/push",
+        method = "DELETE",
+        idempotencyKey = idempotencyKey
+    ) { bytes ->
+        json.decodeFromString(PushDisableResponse.serializer(), String(bytes, Charsets.UTF_8))
+    }
+
+    suspend fun sendTestPush(
+        idempotencyKey: UUID = UUID.randomUUID()
+    ): PushTestResponse = executeRequest(
+        "/device/push/test",
+        method = "POST",
+        idempotencyKey = idempotencyKey,
+        acceptedStatus = setOf(202)
+    ) { bytes ->
+        json.decodeFromString(PushTestResponse.serializer(), String(bytes, Charsets.UTF_8))
     }
 
     suspend fun removeScheduledTask(id: String, revision: String) =

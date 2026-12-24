@@ -8,7 +8,8 @@ use aiden_remote_crypto::{
 };
 use base64::Engine as _;
 
-use crate::transport::{PeerTrust, validate_peer_trust};
+use crate::registry::PEER_MAX_SERVER_FEATURES;
+use crate::transport::{PeerTransportError, PeerTransportErrorCode, PeerTrust, validate_peer_trust};
 use crate::types::host_identifier;
 
 /// Extracts a JSON object or fails.
@@ -51,9 +52,10 @@ fn is_control_or_format(ch: char) -> bool {
         )
 }
 
-/// Most grants accepted from a peer (`peerStrings`' default). A paired computer with Bots holds
-/// more than 32.
-pub const PEER_MAX_CAPABILITIES: usize = 64;
+/// Most capability tokens accepted from a peer (`peerStrings`' default), in `capabilities` and
+/// `serverCapabilities`. Kept well above the whole vocabulary, so a host that advertises newer
+/// capabilities never makes this computer refuse its `/server` answer.
+pub const PEER_MAX_CAPABILITIES: usize = 128;
 
 /// Validates an array of up to `max` unique non-empty strings (each <= 80 bytes).
 pub fn peer_strings(value: Option<&Value>, max: usize) -> Result<Vec<String>, String> {
@@ -69,6 +71,35 @@ pub fn peer_strings(value: Option<&Value>, max: usize) -> Result<Vec<String>, St
         }
     }
     Ok(out)
+}
+
+/// What a peer's `/server` answer says this device holds and the host serves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PeerServerGrants {
+    pub(crate) capabilities: Vec<String>,
+    pub(crate) features: Vec<String>,
+    /// `serverCapabilities`, when the host lists them.
+    pub(crate) advertised: Option<Vec<String>>,
+}
+
+/// Reads those lists. A malformed answer is the host's fault (`invalid_response`), never a generic
+/// error the app would explain as a network problem.
+pub(crate) fn peer_server_grants(server: &Object) -> Result<PeerServerGrants, PeerTransportError> {
+    let read = || -> Result<PeerServerGrants, String> {
+        let features = server.get("features").filter(|features| !features.is_null());
+        let advertised = server.get("serverCapabilities").filter(|advertised| advertised.is_array());
+        Ok(PeerServerGrants {
+            capabilities: peer_strings(server.get("capabilities"), PEER_MAX_CAPABILITIES)?,
+            features: features.map_or(Ok(Vec::new()), |v| peer_strings(Some(v), PEER_MAX_SERVER_FEATURES))?,
+            advertised: advertised.map(|v| peer_strings(Some(v), PEER_MAX_CAPABILITIES)).transpose()?,
+        })
+    };
+    read().map_err(|_| invalid_peer_response())
+}
+
+/// `new PeerTransportError("invalid_response")`.
+pub(crate) fn invalid_peer_response() -> PeerTransportError {
+    PeerTransportError::new(PeerTransportErrorCode::InvalidResponse, None, None, None, None, None)
 }
 
 /// Parses an ISO-8601 timestamp into epoch milliseconds (supporting `Z` and offsets).
@@ -268,7 +299,7 @@ pub fn open_peer_pairing_request_grant(
             instance_id: host_identifier(exchange.get("instanceId").and_then(Value::as_str).unwrap_or_default())?,
             device_id: host_identifier(exchange.get("deviceId").and_then(Value::as_str).unwrap_or_default())?,
             credential,
-            capabilities: peer_strings(exchange.get("capabilities"), 64)?,
+            capabilities: peer_strings(exchange.get("capabilities"), PEER_MAX_CAPABILITIES)?,
             display_name,
         })
     })();

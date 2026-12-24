@@ -318,7 +318,8 @@ fn advanced<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
             p,
             t,
         );
-        let mut control = col().gap(4.0).child(trigger);
+        // React: `SelectTrigger className="w-full shrink-0 @[540px]:w-48"` (192 px).
+        let mut control = col().gap(4.0).w(192.0).min_w(0.0).shrink().child(trigger.w_full());
         if ui.title_select_open {
             let mut options = col()
                 .key("providers-chat-title-options")
@@ -447,39 +448,34 @@ pub fn providers_page<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
     let ui = host.providers_ui();
     let hint_open = ui.hint.is_open();
     let mut page = col().key("providers-settings").w_full().gap(24.0);
-    let heading = col()
+    // `SettingsPage` owns the single `<h1>` ("Models & Providers", #1137); keep the provider
+    // connections `InfoHint` accessible on the Providers tab without drawing a second `<h1>`.
+    let heading = row()
         .key("providers-heading")
         .mx(4.0)
-        .mb(26.0)
+        .items_center()
+        .gap(6.0)
+        .child(text("Provider connections").font(t.small).color(p.text2))
         .child(
-            row()
-                .items_center()
-                .gap(4.0)
-                .child(
-                    text("Providers").key("providers-title").role("heading").level(1).font(t.settings_h1).color(p.text),
-                )
-                .child(
-                    info_hint_trigger(HINT_KEY, "provider connections", hint_open, p)
-                        .on_press(|s: &mut H| s.providers_ui_mut().hint.click())
-                        .on_hover_change(|s: &mut H, on, _| {
-                            let now = s.now_ms() as f64;
-                            if on {
-                                s.providers_ui_mut().hint.pointer_enter(false, now)
-                            } else {
-                                s.providers_ui_mut().hint.pointer_leave(now)
-                            }
-                        })
-                        .on_focus_change(|s: &mut H, on, _| {
-                            if on {
-                                s.providers_ui_mut().hint.focus_trigger()
-                            } else {
-                                s.providers_ui_mut().hint.focus_elsewhere()
-                            }
-                        })
-                        .on_key(|s: &mut H, ev, _| s.providers_ui_mut().hint.key(&ev.key)),
-                ),
-        )
-        .child(text("Choose which AI services Aiden can use for chat.").mt(2.0).font(t.small).color(p.text2).wrap());
+            info_hint_trigger(HINT_KEY, "provider connections", hint_open, p)
+                .on_press(|s: &mut H| s.providers_ui_mut().hint.click())
+                .on_hover_change(|s: &mut H, on, _| {
+                    let now = s.now_ms() as f64;
+                    if on {
+                        s.providers_ui_mut().hint.pointer_enter(false, now)
+                    } else {
+                        s.providers_ui_mut().hint.pointer_leave(now)
+                    }
+                })
+                .on_focus_change(|s: &mut H, on, _| {
+                    if on {
+                        s.providers_ui_mut().hint.focus_trigger()
+                    } else {
+                        s.providers_ui_mut().hint.focus_elsewhere()
+                    }
+                })
+                .on_key(|s: &mut H, ev, _| s.providers_ui_mut().hint.key(&ev.key)),
+        );
     page = page.child(heading);
     let (list, loading, failed) = match host.provider_list() {
         ProvidersLoad::Loading => (&[][..], true, false),

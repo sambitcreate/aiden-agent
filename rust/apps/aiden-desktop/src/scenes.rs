@@ -130,6 +130,7 @@ fn approval_pending(s: &mut App) {
 }
 
 fn workspace_picker(s: &mut App) {
+    with_model(s);
     s.onboarding_ui.open = false;
     // Matches `seededUuids: true` in `rust/parity/fixtures/desktop/stories/workspace-picker.json`
     // so the composer placeholder (a hash of the draft chat id) stays deterministic.

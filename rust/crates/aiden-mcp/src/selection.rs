@@ -6,9 +6,13 @@ use crate::server::McpServer;
 
 /// `selectedMcpServers`: with no scope, every enabled server; with a scope, exactly those.
 ///
-/// An approved scope that names a server switched off for the model fails closed: the run reports
-/// it instead of silently running without its tools.
-pub fn selected_mcp_servers(configured: &[McpServer], server_ids: Option<&[String]>) -> Result<Vec<McpServer>, String> {
+/// An approved scope that names a server switched off for the model or kept for another workspace
+/// fails closed: the run reports it instead of silently running without its tools.
+pub fn selected_mcp_servers(
+    configured: &[McpServer],
+    server_ids: Option<&[String]>,
+    workspace_id: Option<&str>,
+) -> Result<Vec<McpServer>, String> {
     let Some(server_ids) = server_ids else {
         return Ok(configured.iter().filter(|server| server.enabled).cloned().collect());
     };
@@ -23,6 +27,12 @@ pub fn selected_mcp_servers(configured: &[McpServer], server_ids: Option<&[Strin
         if !mcp_server_offers_tools(Some(server.exposure)) {
             return Err(format!(
                 "MCP server \"{}\" is off for the model. Turn it on in Settings → Connectors or edit this task.",
+                server.name
+            ));
+        }
+        if !server.allows_workspace(workspace_id) {
+            return Err(format!(
+                "MCP server \"{}\" is restricted to a specific workspace and cannot be used here.",
                 server.name
             ));
         }

@@ -251,6 +251,13 @@ pub trait TranscriptSource {
     }
 }
 
+/// Result of `chats:htmlArtifactSrcdoc`: preview URL plus the visual's last settled height, if any.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HtmlArtifactPreview {
+    pub src: String,
+    pub height: Option<f32>,
+}
+
 /// What the transcript asks its host to do.
 pub trait TranscriptActions {
     /// Runs a transcript effect (open a link, copy, load an image, fork, resume).
@@ -327,19 +334,22 @@ pub trait TranscriptActions {
     fn subagent_follow_up_enabled(&self) -> bool {
         false
     }
-    /// `chatsApi.htmlArtifactSrcdoc(chatId, mediaId, theme)`: ask main for the preview URL a
-    /// presented HTML visual loads. `None` means the reply comes later through
-    /// [`crate::html_frame::deliver_preview`]; `Some` is the reply now. `Ok(None)` is "no longer
-    /// available". Not asked when [`TranscriptHost::html_visual_unavailable`] already says why no
-    /// guest page can load; the default leaves the request outstanding.
+    /// `chatsApi.htmlArtifactSrcdoc(chatId, mediaId, theme)`: ask main for the preview URL (and
+    /// last settled height, if any) a presented HTML visual loads. `None` means the reply comes
+    /// later through [`crate::html_frame::deliver_preview`]; `Some` is the reply now. `Ok(None)` is
+    /// "no longer available". Not asked when [`TranscriptHost::html_visual_unavailable`] already
+    /// says why no guest page can load; the default leaves the request outstanding.
     fn html_artifact_preview(
         &mut self,
         _chat_id: &str,
         _media_id: &str,
         _theme: &serde_json::Value,
-    ) -> Option<Result<Option<String>, String>> {
+    ) -> Option<Result<Option<HtmlArtifactPreview>, String>> {
         None
     }
+    /// `chatsApi.rememberHtmlArtifactHeight(chatId, mediaId, height)`: persist a visual's settled
+    /// height so reopening the chat opens its frame at that height instead of growing from 160 px.
+    fn remember_html_artifact_height(&mut self, _chat_id: &str, _media_id: &str, _height: u32) {}
     /// `guest.postMessage(message, "*")` to the guest page of the frame showing `media_id`.
     fn post_to_html_guest(&mut self, _media_id: &str, _message: serde_json::Value) {}
     /// The user confirmed a visual's follow-up on Aiden's own chip (`onGuestPrompt(text, mediaId)`).
@@ -351,6 +361,9 @@ pub trait TranscriptActions {
     fn html_guest_surface(&self, _frame: &crate::html_frame::HtmlGuestFrame) -> Option<rune::El> {
         None
     }
+    /// Open Environment → Review focused on `focus_path` with optional `highlight_paths`
+    /// (`OutcomeShelf` diff pill click in `TurnDeck`).
+    fn open_review_focus(&mut self, _focus_path: Option<&str>, _highlight_paths: &[String], _tx: &mut Tx) {}
     /// Handle an effect emitted by the in-app link opener (`LinkOpenerProvider`).
     fn link_opener_effect(&mut self, effect: aiden_browser::link_opener::LinkOpenerEffect, tx: &mut Tx) {
         match effect {
@@ -378,6 +391,10 @@ pub trait TranscriptHost: TranscriptSource + TranscriptActions + TranscriptClock
     /// left it (`observeSubagentGroup`). Hosts with a composer pill override this to re-check it.
     fn subagent_group_visibility_changed(&mut self, group_key: &str, slot_id: &str, on: bool) {
         self.transcript_ui_mut().set_subagent_group_on_screen(group_key, slot_id, on);
+    }
+    /// Active chat layout style (`Classic` continuous scroll by default, opt-in `Cards` deck).
+    fn chat_view_style(&self) -> aiden_theme::ChatViewStyle {
+        aiden_theme::ChatViewStyle::Classic
     }
     /// Aiden's folded Reduce Motion.
     fn reduced_motion(&self) -> bool {

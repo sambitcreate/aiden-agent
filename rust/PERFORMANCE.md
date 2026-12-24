@@ -117,7 +117,7 @@ Measurements captured serially (`--test-threads=1`) on the host machine (note: `
 2. **Synthetic fixtures only:** All suites use deterministic synthetic messages, workflows, and SQLite stores under temporary directories — zero network calls, zero real user profiles, and no external assets or embedded HTML visual iframes.
 3. **Host I/O & concurrent-load sensitivity:** Although `aiden-memory` subtracts paired WAL `FULL - NORMAL` fsync probe latency and all `manual` targets run serially (`--test-threads=1`), heavy concurrent disk or CPU load on the same host can still inflate wall-clock numbers.
 4. **Debug vs Release builds:** `cargo xtask test --profile manual` compiles the default debug profile. Use `--release` when comparing absolute CPU timings against production binaries or profiling markdown/layout regressions.
-5. **Profiles since Wave 1 (W1-1):** the default `dev` profile builds dependencies at `-O2` with `codegen-units = 32` and `debug = false` (never `-O1`, which miscompiles on `rustc 1.99.1` AArch64), workspace crates with `debug = "line-tables-only"`, and build scripts/proc-macros at `-O0`. Two new release-line profiles are available: `--profile release-thin` (`inherits = "release"`, thin LTO, 16 CGUs) for faster links, and `--profile perf` (`inherits = "release-quick"`, `debug = 1`) for profiler symbolication. Neither has been smoke-built in this lane yet (deferred to Wave 4/release window with disk headroom); Wave 0 baselines above were captured before the profile change.
+5. **Profiles since Wave 1 (W1-1):** the default `dev` profile builds dependencies at `-O2` with `codegen-units = 32` and `debug = false` (never `-O1`, which miscompiles on `rustc 1.99.1` AArch64), workspace crates with `debug = "line-tables-only"`, and build scripts/proc-macros at `-O0`. Two new release-line profiles are available: `--profile release-thin` (`inherits = "release"`, thin LTO, 16 CGUs) for faster links, and `--profile perf` (`inherits = "release-quick"`, `debug = 1`) for profiler symbolication. Neither has been built for `aiden-desktop` yet; `--profile release-quick` has (see [Release measurements](#release-measurements-2026-12-22-release-quick)). Wave 0 baselines were captured before the profile change.
 5. **Memory telemetry scope:** `rss_kib` in `aiden-feature-transcript` reads process-wide `ps -o rss=` on Unix (reporting `0` on non-Unix) and is informational telemetry rather than a hard threshold because allocator arena retention varies across platforms and test order.
 
 ---
@@ -206,4 +206,131 @@ Rune pin `15041b21` → `4742921e0157d2570791a668f265fe8e48da3707`; 8 `[patch.cr
 
 - **Stage 5A:** workspace checks + targeted suites pass with no failure unique to the new pin; desktop lib 388/388, parity 261/261, e2e 1012/1017 (5 failures also fail on old pin, 1 flaky on both), `smoke.sh` 16 snaps + 3 replays + `--unwind-check` (re-verified after 5B: pass), static gates parity 2025/0/0 / arch 0 / hygiene 0 errors / rules pass. Transcript `release-quick` old→new: stream 400 deltas median `1.16 → 0.68 ms`, code-heavy p95 `1.82 → 1.04 ms`, full-width resize p95 `2.45 → 1.06 ms`, warm open 500/2,000 `2.57/3.51 → 2.03/3.08 ms`, process memory +5–11%. (0–300 worktree full-app suite debug 5A: Cmd+K 38.8/73.4→32.8/44.9 ms; 2,000-msg switch 318→483 ms regression.)
 - **Stage 5B:** chat file-stamp model cache; debug no-worktree chat switch 50/500/2,000 msgs `68→48 / 171→80 / 511→185 ms` (old pin 318 ms at 2,000; 5A 483 ms); row-height recall with Rune default overscan restored (explicit `.virtual_overscan(0.75,0.25)` removed after review; no measured gain); terminal/live-wave/jump-pill `RetainedRegion` islands (terminal per-line frame debug `11.3–12.9 → 4.1–5.6 ms`); `SyntaxSessionPool` + 12 B `PackedSpan` shared with git review; native GPU Mermaid diagrams + spring-zoom lightbox; OS system contrast/increased-contrast + software-tier shadow/fade skipping + icon rotation; hidden env-only Windfoil selector; schema v2 export-only GPU residency ledger. Targeted UI/shell/settings/desktop/e2e suites passed per reports.
-- **Open merge-to-main / release gates (not waived by spike commit):** Linux container compile/test pass (Docker unavailable); story golden re-baseline (same pre-existing failures both pins, references untouched); full `perf-baseline.sh` / `PERFORMANCE.md` release and full-app Release measurements (`<5 ms` warm 500-msg target unmeasured; 300-worktree ~1 s remains; double view pass unknown); real-hardware fast-fling overscan check; full `cargo xtask ci` not run as one command; 3 pre-existing `aiden-server` clippy errors; owner decision on stale `Aiden Agent Dev/bots/runtime.lock` from disclosed accidental real-app run.
+- **Open gates:** after `IMPL-OPUS-I` (`17.7 ms` 0-wt / `26.2 ms` 300-wt) and `IMPL-NEON-2` (`release-quick`, load `12.4→10.1`), warm 500-message `switch_to` median is `15.8 / 14.4 ms` (`min 8.4 / 8.8 ms`) at 0 worktrees against `<5 ms` and `21.5 / 22.4 ms` (`min 9.9 / 9.9 ms`) at 300 worktrees against `<15 ms`, while `chat.next` held/taps at 300 worktrees now meet `<15 ms` (`9.2 / 9.1 ms` held, `13.3 / 13.1 ms` taps; 300-worktree overhead is down from `+365 ms` to `~+1 ms` on `chat.next` held and `+1.1–1.5 ms` on `switch_to` `min`); `⌘K` open (`7.2–9.6 ms` p95) and typing (`4.7–5.6 ms` p95) pass `<16 ms`; story goldens are recaptured but still red on both platforms; the Linux container pass has open failures (both in [tests.md §3.6.2](../docs/plans/rust-rune-port/tests.md)); no live-window GPU, fast-fling or fat-LTO `release` measurement of the full app; owner decision on the stale `Aiden Agent Dev/bots/runtime.lock` from the disclosed accidental real-app run.
+
+---
+
+## Release measurements (2026-12-22, `release-quick`)
+
+Apple M1 Max, 64 GB, macOS 27.0, AC power, `rustc 1.99.1`, commit `29ecc21cda` plus uncommitted test,
+lint and Linux-only changes. Nothing was compiling. The host was not otherwise idle: OrbStack and
+desktop apps were open, and the first run started while the build's load average was still falling.
+Every suite ran twice; the two values are run 1 / run 2. `release-quick` has no LTO and 16 codegen
+units, so it is optimised but is **not** the shipped `release` profile (fat LTO, 1 unit).
+
+```bash
+cd rust
+cargo build --locked --profile release-quick -p aiden-desktop
+RUNS=5 tools/perf-baseline.sh target/release-quick/aiden-desktop
+cargo test --locked --profile release-quick -p aiden-desktop --test manual -- --test-threads=1 --nocapture
+cargo test --locked --profile release-quick -p aiden-feature-transcript -p aiden-memory -p aiden-create-images --test manual -- --test-threads=1 --nocapture
+```
+
+### Full app (`aiden-desktop` manual suite, headless)
+
+| Scenario | 0 worktrees, median (p95) | 300 worktrees, median (p95) |
+| --- | --- | --- |
+| Warm switch, 50 messages | `25.0 / 24.3 ms` (`28.5 / 26.0`) | `390 / 394 ms` (`394 / 405`) |
+| Warm switch, 500 messages | `33.9 / 33.9 ms` (`35.6 / 35.6`) | `400 / 400 ms` (`403 / 405`) |
+| Warm switch, 2,000 messages | `55.2 / 56.3 ms` (`58.3 / 61.4`) | `420 / 427 ms` (`429 / 431`) |
+| `chat.next`, held (20 events) | `13.8 / 14.0 ms` (`24.0 / 23.5`) | `238 / 239 ms` (`397 / 392`) |
+| `chat.next`, 20 taps | `27.0 / 25.1 ms` (`28.1 / 27.7`) | `394 / 396 ms` (`400 / 400`) |
+| `⌘K` open, 500 chats | `13.8 / 13.3 ms` (`17.2 / 17.1`) | `21.0 / 20.6 ms` (`27.4 / 27.2`) |
+| `⌘K` typing, per key | `10.2 / 9.4 ms` (`11.5 / 10.6`) | `12.3 / 13.3 ms` (`14.4 / 14.1`) |
+| Settings search, per key | `5.8 / 6.2 ms` (`8.8 / 8.5`) | `5.8 / 5.5 ms` (`8.2 / 8.2`) |
+
+Against the plan's informational targets:
+
+- Warm switch of a 500-message chat `<5 ms`: **missed** (`33.9 ms`).
+- Switch with 300 worktrees `<15 ms`: **missed** (about `400 ms`). Cost barely changes with message
+  count, so it comes from the worktrees, not the transcript.
+- `⌘K` `<16 ms` p95: **met for typing** (up to `14.4 ms`), **missed for opening** (`17 ms`, `27 ms` with
+  300 worktrees).
+- All 20 held-key events navigated in this harness, which lets each event settle; it does not show
+  how repeats coalesce when they arrive faster than a frame.
+
+### Transcript, memory and image suites
+
+| Scenario | Run 1 / run 2 | Budget |
+| --- | --- | --- |
+| Open 50 messages, cold; warm | `5.9 / 6.2 ms`; `1.6 / 2.4 ms` | `< 50 ms` |
+| Open 500 messages, cold; warm | `6.9 / 7.1 ms`; `1.9 / 2.4 ms` | `< 100 ms` |
+| Open 2,000 messages, cold; warm | `8.6 / 9.2 ms`; `3.5 / 3.5 ms` | `< 200 ms` |
+| Stream 400 deltas: median; p95; first visible | `0.77 / 0.80 ms`; `1.09 / 1.11 ms`; `51 / 47 ms` | p95 `< 16 ms`, first `< 400 ms` |
+| Code-heavy stream: overall p95; late/early slope | `1.33 / 1.39 ms`; `0.98× / 0.95×` | — |
+| Resize, full width, scrolled up: median; p95 | `1.35 / 1.35 ms`; `1.78 / 1.82 ms` | — |
+| Memory `delete_source_chat` (ex-sync) | `0.26 / 0.30 ms` | `< 2 ms` |
+| Memory `incremental_append` (ex-sync) | `0.82 / 0.83 ms` | `< 5 ms` |
+| Image ledger: 500 nodes; 500 attempts | `10.4 / 9.9 ms`; `35.9 / 36.5 ms` | `< 1,000 ms` |
+
+### Launch, memory and size (`perf-baseline.sh`, offscreen `chat-history`, 5 runs)
+
+- Wall time `0.55–0.65 s`; max RSS `222.0–222.3 MB`; peak footprint `144.6–146.3 MB`.
+- Binary `350,035,088` B, `__TEXT,__text` `192,936,060` B, `__TEXT,__eh_frame` `25,213,660` B, `minos=13.0`.
+- The live-sampled pass is unusable: the process ended after one sample (`5.7 MB`), so only the
+  `time -l` peaks above count.
+
+### Not measured
+
+- The shipped `release` profile, and `release-thin` or `perf`, for the full app.
+- A real window: Metal layer and compositor memory, present latency, dropped frames.
+- Linux timings. The container is arm64 with software Vulkan and is only used for tests.
+- Any Electron comparison on the same fixtures.
+
+## Release measurements after the switch and `⌘K` work (2026-12-22, `release-quick`)
+
+Same machine, profile, suite and sample counts as the section above, with IMPL-OPUS-I's changes. One
+quiet run (load average 5.7 at the start and the end, nothing compiling); the "before" column is the
+range of the two runs above. Runs on a busy host are
+in the task report and are not used here.
+
+| Scenario, median (p95) | Before | 0 worktrees | Before | 300 worktrees |
+| --- | --- | --- | --- | --- |
+| Warm switch, 50 messages | `24–25 ms` | `17.4 ms` (`21.8`) | `390–394 ms` | `23.8 ms` (`31.3`) |
+| Warm switch, 500 messages | `33.9 ms` | `17.7 ms` (`24.9`) | `400 ms` | `26.2 ms` (`35.5`) |
+| Warm switch, 2,000 messages | `55–56 ms` | `25.3 ms` (`27.2`) | `420–427 ms` | `31.8 ms` (`33.1`) |
+| `chat.next`, held | `14 ms` | `10.7 ms` (`17.4`) | `238 ms` | `15.3 ms` (`24.5`) |
+| `chat.next`, 20 taps | `25–27 ms` | `18.3 ms` (`21.9`) | `395 ms` | `25.4 ms` (`28.0`) |
+| `⌘K` open, 500 chats | `13–14 ms` (`17`) | `7.6 ms` (`10.0`) | `21 ms` (`27`) | `9.3 ms` (`11.3`) |
+| `⌘K` typing, per key | `9–10 ms` (`11.5`) | `5.1 ms` (`6.1`) | `12–13 ms` (`14.4`) | `6.0 ms` (`6.6`) |
+
+- `⌘K` open `<16 ms` p95: **met** at 0 and 300 worktrees.
+- Warm switch of a 500-message chat `<5 ms`: **still missed** (`17.7 ms`; the fastest sample was `10.9 ms`).
+- Switch with 300 worktrees `<15 ms`: **still missed** (`24–32 ms`; the fastest sample was `15.5 ms`).
+
+## Release measurements after `IMPL-NEON-2` (2026-12-22, `release-quick`)
+
+Same machine, profile, suite (`tests/manual/main.rs` unchanged), fixtures, and sample counts as the
+sections above, after `IMPL-NEON-2`'s lazy sidebar groups, `PROJECTS_CACHE`, zero-clone transcript
+move-swap, 4-entry fast-key context-pressure LRU, `PLAN_CACHE` LRU, and redundant sync/frame
+elimination (`mark_chat_read_through`, `design::layout::poll`, `sync_design_mode_state`,
+`follow_through_chips`, `child_chats`, `github_pr`, same-folder `top.workspace` chip preservation).
+Protector `lstat` checks (`before_access`) remain untouched on every config/chat read.
+
+Two back-to-back runs (`--test-threads=1`), with 2 concurrent sibling `clippy-driver` processes
+still active on the shared host (load average `12.44` before run 1 → `10.77` between runs → `10.06`
+after run 2; `frames_max=1` on every switch scenario). Values are `run 1 / run 2`.
+
+| Scenario, median (p95), ms | Pre-OPUS-I (0 wt) | IMPL-OPUS-I (0 wt, load 5.7) | IMPL-NEON-2 (0 wt, load 12.4→10.1) | Pre-OPUS-I (300 wt) | IMPL-OPUS-I (300 wt, load 5.7) | IMPL-NEON-2 (300 wt, load 12.4→10.1) |
+| --- | --- | --- | --- | --- | --- | --- |
+| Warm switch, 50 msgs | `24–25` (`26–29`) | `17.4` (`21.8`) | `15.7 / 15.4` (`21.7 / 19.6`), min `7.9 / 8.4` | `390–394` (`394–405`) | `23.8` (`31.3`) | `21.5 / 21.9` (`25.9 / 23.6`), min `8.7 / 9.1` |
+| Warm switch, 500 msgs | `33.9` (`35.6`) | `17.7` (`24.9`), min `10.9` | `15.8 / 14.4` (`21.8 / 21.6`), min `8.4 / 8.8` | `400` (`403–405`) | `26.2` (`35.5`), min `15.5` | `21.5 / 22.4` (`25.8 / 25.7`), min `9.9 / 9.9` |
+| Warm switch, 2,000 msgs | `55–56` (`58–61`) | `25.3` (`27.2`) | `16.3 / 17.2` (`23.2 / 23.7`), min `10.5 / 10.0` | `420–427` (`429–431`) | `31.8` (`33.1`) | `19.2 / 19.7` (`28.0 / 26.1`), min `10.6 / 11.3` |
+| `chat.next`, held (20) | `13.8–14.0` (`23.5–24.0`) | `10.7` (`17.4`) | `8.2 / 8.2` (`23.3 / 12.0`), min `6.5 / 6.6` | `238–239` (`392–397`) | `15.3` (`24.5`) | `9.2 / 9.1` (`15.4 / 12.9`), min `8.0 / 7.8` |
+| `chat.next`, 20 taps | `25–27` (`27.7–28.1`) | `18.3` (`21.9`) | `10.6 / 11.0` (`51.6 / 13.7`), min `6.3 / 6.7` | `394–396` (`400`) | `25.4` (`28.0`) | `13.3 / 13.1` (`16.9 / 16.5`), min `8.0 / 7.6` |
+| `⌘K` open, 500 chats | `13–14` (`17.1–17.2`) | `7.6` (`10.0`) | `5.8 / 6.3` (`7.2 / 8.4`) | `21` (`27.2–27.4`) | `9.3` (`11.3`) | `8.0 / 7.4` (`9.6 / 9.0`) |
+| `⌘K` typing, per key | `9.4–10.2` (`10.6–11.5`) | `5.1` (`6.1`) | `3.9 / 4.1` (`4.7 / 5.2`) | `12.3–13.3` (`14.1–14.4`) | `6.0` (`6.6`) | `4.9 / 5.0` (`5.6 / 5.6`) |
+| Settings search, per key | `5.8–6.2` (`8.5–8.8`) | — | `3.2 / 3.3` (`5.8 / 6.1`) | `5.5–5.8` (`8.2`) | — | `3.4 / 3.4` (`6.1 / 6.3`) |
+
+Transcript manual suite (`release-quick`, `aiden-feature-transcript --test manual`): stream 400
+deltas median `0.68 ms`, p95 `0.95 ms`; code-heavy stream p95 `1.29 ms`, slope `0.93×`; warm open
+50 / 500 / 2,000 messages `1.94 / 1.91 / 2.82 ms`; full-width scrolled-up resize median `1.34 ms`,
+p95 `1.81 ms`.
+
+Against the plan's targets:
+
+- `⌘K` open & typing `<16 ms` p95: **met** (`7.2–9.6 ms` open p95, `4.7–5.6 ms` typing p95 at 0 and 300 worktrees).
+- Transcript streaming `<16 ms` p95: **met** (`0.95 ms` 400-delta p95, `1.29 ms` code-heavy p95).
+- `chat.next` with 300 worktrees `<15 ms`: **met** (`9.2 / 9.1 ms` held median, `13.3 / 13.1 ms` taps median; 300-worktree overhead reduced to `+0.9 ms` held / `+2.1 ms` taps, with only `701` vs `476` elements mounted via lazy `SidebarBlock::ProjectGroup`).
+- Warm switch (`switch_to`) with 300 worktrees `<15 ms`: **missed on median** (`19.2–22.4 ms`), **well under on single-frame floor** (`min 8.7–11.3 ms`, down from `15.5 ms` in `IMPL-OPUS-I`; `+0.8–1.5 ms` 300-worktree overhead on `min`).
+- Warm switch of a 500-message chat at 0 worktrees `<5 ms`: **still missed** (`15.8 / 14.4 ms` median, `min 8.4 / 8.8 ms` vs `17.7 ms` / `min 10.9 ms` in `IMPL-OPUS-I`). Two structural floors remain: (1) `switch_to` calls `AppHarness::update(s.navigate)` (`rt.frame(0.0)`) followed by `app.pump()` (`rt.frame(16.0)`), where `TranscriptUi::open_chat` + `sync_with_tx` run on the `poll` pass and host load `10.1–12.4` adds variance; (2) a single full headless desktop frame switching 4 surfaces (Transcript + Sidebar + TopBar + Composer) plus untouched protector `lstat` (`~1.4–2 ms`) and Rune layout/shaping/a11y rebuild has a `~7–8 ms` `release-quick` floor (`1.9 ms` transcript-only + `~5–6 ms` shell/Rune frame, matching `⌘K` open at `5.8–6.3 ms`). Re-measuring on an idle host (load `< 6`, 0 `rustc` processes) and in fat-LTO `release` remains follow-up work.

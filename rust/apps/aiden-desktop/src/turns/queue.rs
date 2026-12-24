@@ -223,6 +223,7 @@ fn schedule_retry(app: &mut App, chat_id: &str, text: &str, row_id: Option<Strin
 /// Retries Steers that are waiting out a run's start, and settles them (composer draft or
 /// queued row) once main answers for good or the run ends. Returns whether anything changed.
 pub fn tick_steer(app: &mut App, tx: &mut rune::Tx) -> bool {
+    super::take_back::tick(app, tx);
     if app.queue.pending_steers.is_empty() {
         return false;
     }
@@ -466,6 +467,7 @@ pub fn tick(app: &mut App) -> bool {
                     if app.transcript.chat_id == chat_id {
                         app.reload_transcript();
                     }
+                    app.record_submitted_prompt(&chat_id, None);
                 }
                 Err(error) => {
                     app.queue.queue(&chat_id).settle(&row.id, SettleOutcome::Failed);
@@ -602,6 +604,7 @@ pub fn track_composer(app: &mut App, chat_id: &str) {
         return;
     }
     app.queue.open_chat = chat_id.to_owned();
+    super::take_back::composer_moved(app);
     app.queue.image_receivers = ImageAttachRegistry::default();
     app.queue
         .image_receivers

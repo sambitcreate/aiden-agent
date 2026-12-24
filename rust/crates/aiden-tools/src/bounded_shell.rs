@@ -130,6 +130,16 @@ pub type ReleaseGroup = Box<dyn FnOnce() -> Result<(), String> + Send>;
 /// `recordGroup`: records the command's process group before the command may run.
 pub type RecordGroup<'a> = &'a dyn Fn(i32) -> Result<ReleaseGroup, String>;
 
+/// Which pipe a live shell chunk arrived on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellOutputStream {
+    Stdout,
+    Stderr,
+}
+
+/// Live decoded stdout/stderr chunk callback (`onChunk` in `bounded-shell-command.ts`).
+pub type OnShellOutputChunk<'a> = &'a dyn Fn(ShellOutputStream, &str);
+
 /// The optional parts of [`run_bounded_shell_command_with`].
 #[derive(Default, Clone, Copy)]
 pub struct BoundedShellHooks<'a> {
@@ -140,6 +150,8 @@ pub struct BoundedShellHooks<'a> {
     pub record_group: Option<RecordGroup<'a>>,
     /// `groupProbe`.
     pub probe: Option<&'a dyn GroupProbe>,
+    /// Live decoded stdout/stderr chunks as they arrive (capped at `max_output_bytes`).
+    pub on_chunk: Option<OnShellOutputChunk<'a>>,
 }
 
 /// Why [`run_bounded_shell_command_with`] has no result.
@@ -174,6 +186,56 @@ fn decode_capped_utf8(bytes: &[u8], capped: bool) -> String {
         end = error.valid_up_to();
     }
     String::from_utf8_lossy(&bytes[..end]).into_owned()
+}
+
+/// Incremental UTF-8 stream decoder (`StringDecoder("utf8")`) so multi-byte code points split
+/// across pipe reads are reassembled before reaching `on_chunk`.
+#[derive(Default)]
+struct StreamingUtf8Decoder {
+    pending: Vec<u8>,
+}
+
+impl StreamingUtf8Decoder {
+    fn push(&mut self, bytes: &[u8]) -> String {
+        if bytes.is_empty() {
+            return String::new();
+        }
+        self.pending.extend_from_slice(bytes);
+        let mut out = String::new();
+        loop {
+            match std::str::from_utf8(&self.pending) {
+                Ok(valid) => {
+                    out.push_str(valid);
+                    self.pending.clear();
+                    break;
+                }
+                Err(err) => {
+                    let valid_up_to = err.valid_up_to();
+                    if valid_up_to > 0
+                        && let Ok(prefix) = std::str::from_utf8(&self.pending[..valid_up_to])
+                    {
+                        out.push_str(prefix);
+                    }
+                    if let Some(invalid_len) = err.error_len() {
+                        out.push('\u{FFFD}');
+                        self.pending.drain(..valid_up_to + invalid_len);
+                    } else {
+                        self.pending.drain(..valid_up_to);
+                        break;
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn flush(&mut self) -> String {
+        if self.pending.is_empty() {
+            return String::new();
+        }
+        let trailing = std::mem::take(&mut self.pending);
+        String::from_utf8_lossy(&trailing).into_owned()
+    }
 }
 
 fn spawn_reader(mut stream: impl Read + Send + 'static, stderr: bool, events: Sender<Event>) {
@@ -372,7 +434,7 @@ pub fn run_bounded_shell_command_with(
         .stderr(Stdio::piped());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let mut child = aiden_core::spawn_lock::spawn(&mut command).map_err(SpawnError)?;
+    let (mut child, _listed) = crate::running_groups::spawn_listed(&mut command).map_err(SpawnError)?;
     let group = Pid::from_child(&child).as_raw_nonzero().get();
     let (events, inbox) = mpsc::channel::<Event>();
     let mut stdin = child.stdin.take();
@@ -412,6 +474,8 @@ pub fn run_bounded_shell_command_with(
     let mut terminator = Terminator { group, probe, requested_at: None, killed: false };
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
+    let mut stdout_decoder = hooks.on_chunk.map(|_| StreamingUtf8Decoder::default());
+    let mut stderr_decoder = hooks.on_chunk.map(|_| StreamingUtf8Decoder::default());
     let mut bytes = 0_usize;
     let mut result = BoundedShellResult::default();
     let mut open_pipes = 2_u8;
@@ -458,9 +522,21 @@ pub fn run_bounded_shell_command_with(
                 let remaining = options.max_output_bytes.saturating_sub(bytes);
                 let kept = &chunk[..chunk.len().min(remaining)];
                 if is_err {
-                    stderr.extend_from_slice(kept)
+                    stderr.extend_from_slice(kept);
+                    if let (Some(on_chunk), Some(decoder)) = (hooks.on_chunk, stderr_decoder.as_mut()) {
+                        let decoded = decoder.push(kept);
+                        if !decoded.is_empty() {
+                            on_chunk(ShellOutputStream::Stderr, &decoded);
+                        }
+                    }
                 } else {
-                    stdout.extend_from_slice(kept)
+                    stdout.extend_from_slice(kept);
+                    if let (Some(on_chunk), Some(decoder)) = (hooks.on_chunk, stdout_decoder.as_mut()) {
+                        let decoded = decoder.push(kept);
+                        if !decoded.is_empty() {
+                            on_chunk(ShellOutputStream::Stdout, &decoded);
+                        }
+                    }
                 }
                 bytes += chunk.len();
                 if bytes > options.max_output_bytes && !result.output_limit_exceeded {
@@ -550,6 +626,20 @@ pub fn run_bounded_shell_command_with(
     // Readers still blocked on a pipe held by a process outside the group
     // exit on their next send instead of queueing output nobody reads.
     drop(inbox);
+    if let Some(on_chunk) = hooks.on_chunk {
+        if let Some(decoder) = stdout_decoder.as_mut() {
+            let trailing = decoder.flush();
+            if !trailing.is_empty() {
+                on_chunk(ShellOutputStream::Stdout, &trailing);
+            }
+        }
+        if let Some(decoder) = stderr_decoder.as_mut() {
+            let trailing = decoder.flush();
+            if !trailing.is_empty() {
+                on_chunk(ShellOutputStream::Stderr, &trailing);
+            }
+        }
+    }
     let capped = result.output_limit_exceeded;
     result.stdout = decode_capped_utf8(&stdout, capped);
     result.stderr = decode_capped_utf8(&stderr, capped);

@@ -5,7 +5,9 @@
 //! `main/windows/pill-window-platform.ts`, `main/windows/auxiliary-windows.ts`, and
 //! `renderer/shared/quick-chat.ts`.
 
+use aiden_core::{EnvSnapshot, Platform};
 use aiden_json::Value;
+use aiden_shared::window_chrome::is_tiling_window_manager;
 use serde::{Deserialize, Serialize};
 
 /// Transparent outer shadow padding around the visible floating card (`px-14 pt-10 pb-[68px]`).
@@ -67,6 +69,97 @@ pub const QUICK_CHAT_STAGE_SIZES_STARTER: StageSize = StageSize { width: 624, he
 pub const QUICK_CHAT_STAGE_SIZES_STARTER_POPOVER: StageSize = StageSize { width: 624, height: 600 };
 /// `QUICK_CHAT_STAGE_SIZES.modal`.
 pub const QUICK_CHAT_STAGE_SIZES_MODAL: StageSize = StageSize { width: 572, height: 700 };
+
+/// CLI flag passed to the renderer when Quick Chat uses a gutter-free compact stage on Wayland tiling compositors.
+pub const QUICK_CHAT_COMPACT_STAGE_ARGUMENT: &str = "--aiden-quick-chat-compact-stage";
+/// `QUICK_CHAT_COMPACT_STARTER_SIZE` / `QUICK_CHAT_COMPACT_STAGE_SIZES.starter`.
+pub const QUICK_CHAT_COMPACT_STAGE_SIZES_STARTER: StageSize = StageSize { width: 512, height: 132 };
+/// `QUICK_CHAT_COMPACT_STAGE_SIZES["starter-popover"]`.
+pub const QUICK_CHAT_COMPACT_STAGE_SIZES_STARTER_POPOVER: StageSize = StageSize { width: 512, height: 492 };
+/// `QUICK_CHAT_COMPACT_STAGE_SIZES.modal`.
+pub const QUICK_CHAT_COMPACT_STAGE_SIZES_MODAL: StageSize = StageSize { width: 460, height: 592 };
+
+/// Whether `argv` carries [`QUICK_CHAT_COMPACT_STAGE_ARGUMENT`].
+#[must_use]
+pub fn is_quick_chat_compact_stage_from_argv(argv: &[String]) -> bool {
+    argv.iter().any(|arg| arg == QUICK_CHAT_COMPACT_STAGE_ARGUMENT)
+}
+
+/// Whether Quick Chat runs as a Wayland window (`isWaylandQuickChat`, `#1079`).
+#[must_use]
+pub fn is_wayland_quick_chat(platform: Platform, env: &EnvSnapshot, ozone_platform: Option<&str>) -> bool {
+    if platform != Platform::Linux {
+        return false;
+    }
+    if let Some(explicit) = ozone_platform.map(str::trim).filter(|v| !v.is_empty()) {
+        return explicit.eq_ignore_ascii_case("wayland");
+    }
+    env.get("XDG_SESSION_TYPE").is_some_and(|v| v.trim().eq_ignore_ascii_case("wayland"))
+        || env.get("WAYLAND_DISPLAY").is_some_and(|v| !v.trim().is_empty())
+}
+
+/// Whether Quick Chat should use the tight gutter-free compact stage (`shouldUseCompactQuickChatStage`, `#1079`).
+#[must_use]
+pub fn should_use_compact_quick_chat_stage(
+    platform: Platform,
+    env: &EnvSnapshot,
+    ozone_platform: Option<&str>,
+) -> bool {
+    is_wayland_quick_chat(platform, env, ozone_platform) && is_tiling_window_manager(env)
+}
+
+/// Stage dimensions for `mode`, choosing compact gutter-free sizes on Wayland tiling compositors (`quickChatStageSize`).
+#[must_use]
+pub const fn quick_chat_stage_size(mode: QuickChatWindowMode, compact_stage: bool) -> StageSize {
+    if !compact_stage {
+        return mode.stage_size();
+    }
+    match mode {
+        QuickChatWindowMode::Starter => QUICK_CHAT_COMPACT_STAGE_SIZES_STARTER,
+        QuickChatWindowMode::StarterPopover => QUICK_CHAT_COMPACT_STAGE_SIZES_STARTER_POPOVER,
+        QuickChatWindowMode::Modal => QUICK_CHAT_COMPACT_STAGE_SIZES_MODAL,
+    }
+}
+
+/// Compute initial centered placement with optional compact Wayland-tiling stage sizing.
+#[must_use]
+pub fn compute_quick_chat_initial_bounds_with_stage(
+    work_area: RectBounds,
+    mode: QuickChatWindowMode,
+    compact_stage: bool,
+) -> RectBounds {
+    let target = quick_chat_stage_size(mode, compact_stage);
+    let popover_height = quick_chat_stage_size(QuickChatWindowMode::StarterPopover, compact_stage).height;
+    let width = target.width.min(work_area.width) as f64;
+    let height = target.height.min(work_area.height) as f64;
+    let x = work_area.x as f64 + (work_area.width as f64 - width) / 2.0;
+    let starter_anchor_bottom_y =
+        work_area.y as f64 + (work_area.height as f64 * 0.72).max((work_area.height.min(popover_height)) as f64);
+    let anchor_bottom_y = match mode {
+        QuickChatWindowMode::Modal => work_area.y as f64 + (work_area.height as f64 + height) / 2.0,
+        QuickChatWindowMode::Starter | QuickChatWindowMode::StarterPopover => starter_anchor_bottom_y,
+    };
+    let y = anchor_bottom_y - height;
+    clamp_bounds_f64(x, y, width, height, work_area)
+}
+
+/// Compute transition bounds with optional compact Wayland-tiling stage sizing.
+#[must_use]
+pub fn compute_quick_chat_transition_bounds_with_stage(
+    current: RectBounds,
+    work_area: RectBounds,
+    next_mode: QuickChatWindowMode,
+    compact_stage: bool,
+) -> RectBounds {
+    let target = quick_chat_stage_size(next_mode, compact_stage);
+    let width = target.width.min(work_area.width) as f64;
+    let height = target.height.min(work_area.height) as f64;
+    let center_x = current.x as f64 + current.width as f64 / 2.0;
+    let bottom_y = current.y as f64 + current.height as f64;
+    let x = center_x - width / 2.0;
+    let y = bottom_y - height;
+    clamp_bounds_f64(x, y, width, height, work_area)
+}
 
 /// Screen-space rectangle in logical pixels (`RectBounds`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -540,7 +633,6 @@ pub const SETTINGS_SECTIONS: &[&str] = &[
     "hooks",
     "websearch",
     "imageGeneration",
-    "telegram",
     "remoteAccess",
     "peerHosts",
     "otherApps",
@@ -567,4 +659,38 @@ pub const SETTINGS_SECTIONS: &[&str] = &[
 #[must_use]
 pub fn parse_settings_section(value: &str) -> Option<&'static str> {
     SETTINGS_SECTIONS.iter().copied().find(|section| *section == value)
+}
+
+#[cfg(test)]
+mod compact_stage_tests {
+    use super::*;
+
+    #[test]
+    fn wayland_tiling_compositors_select_compact_gutter_free_stage_sizes() {
+        let hyprland =
+            EnvSnapshot::from_pairs([("XDG_SESSION_TYPE", "wayland"), ("HYPRLAND_INSTANCE_SIGNATURE", "sig")]);
+        assert!(should_use_compact_quick_chat_stage(Platform::Linux, &hyprland, None));
+        assert!(!should_use_compact_quick_chat_stage(Platform::Linux, &hyprland, Some("x11")));
+        assert!(!should_use_compact_quick_chat_stage(Platform::MacOs, &hyprland, None));
+
+        let gnome = EnvSnapshot::from_pairs([("XDG_SESSION_TYPE", "wayland"), ("XDG_CURRENT_DESKTOP", "GNOME")]);
+        assert!(!should_use_compact_quick_chat_stage(Platform::Linux, &gnome, None));
+
+        assert_eq!(quick_chat_stage_size(QuickChatWindowMode::Starter, true), StageSize { width: 512, height: 132 });
+        assert_eq!(
+            quick_chat_stage_size(QuickChatWindowMode::StarterPopover, true),
+            StageSize { width: 512, height: 492 }
+        );
+        assert_eq!(quick_chat_stage_size(QuickChatWindowMode::Modal, true), StageSize { width: 460, height: 592 });
+        assert!(is_quick_chat_compact_stage_from_argv(&[QUICK_CHAT_COMPACT_STAGE_ARGUMENT.to_owned()]));
+        assert!(!is_quick_chat_compact_stage_from_argv(&[]));
+
+        let wa = RectBounds { x: 0, y: 0, width: 1920, height: 1080 };
+        let initial = compute_quick_chat_initial_bounds_with_stage(wa, QuickChatWindowMode::Starter, true);
+        assert_eq!((initial.width, initial.height), (512, 132));
+        let pop =
+            compute_quick_chat_transition_bounds_with_stage(initial, wa, QuickChatWindowMode::StarterPopover, true);
+        assert_eq!((pop.width, pop.height), (512, 492));
+        assert_eq!(pop.y + pop.height, initial.y + initial.height);
+    }
 }

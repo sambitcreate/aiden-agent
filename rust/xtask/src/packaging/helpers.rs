@@ -11,9 +11,8 @@ use std::path::{Path, PathBuf};
 
 use super::{copy_dir_tree_preserving_internal_symlinks, copy_regular_file, set_unix_mode};
 
-/// Minimal-entitlement CLI helpers shipped in `Contents/Helpers/` on macOS (`scripts/sign-macos.mjs:34-43`).
-pub const MACOS_MINIMAL_HELPERS: [&str; 8] = [
-    "aiden-bot-inbox-writer",
+/// Minimal-entitlement CLI helpers shipped in `Contents/Helpers/` on macOS (`scripts/sign-macos.mjs:34-42`).
+pub const MACOS_MINIMAL_HELPERS: [&str; 7] = [
     "aiden-imcp-launcher",
     "aiden-lease-flock",
     "aiden-subagent-file-mutator",
@@ -33,12 +32,11 @@ pub const MACOS_PINNED_VENDOR_APPS: [(&str, &str); 2] =
 /// Optional CEF browser sidecar bundle (`rust/target/Aiden Browser Engine.app` -> `Contents/Frameworks/`).
 pub const MACOS_BROWSER_ENGINE_APP: &str = "Aiden Browser Engine.app";
 
-/// Required native ELF helpers shipped in `Helpers/` on Linux (`scripts/verify-linux-package.mjs:36-45`).
-pub const LINUX_REQUIRED_HELPERS: [&str; 8] = [
+/// Required native ELF helpers shipped in `Helpers/` on Linux (`scripts/verify-linux-package.mjs:36-44`).
+pub const LINUX_REQUIRED_HELPERS: [&str; 7] = [
     "aiden-global-shortcuts-portal",
     "aiden-secret-service-authority",
     "aiden-worktree-remover",
-    "aiden-bot-inbox-writer",
     "aiden-lease-flock",
     "aiden-subagent-run-store",
     "aiden-subagent-file-mutator",

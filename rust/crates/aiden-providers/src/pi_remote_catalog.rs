@@ -21,11 +21,11 @@ use aiden_shared::google_provider::{GOOGLE_PROVIDER_ID, is_selectable_google_cat
 use crate::http::{FetchError, FetchRequest, FetchResponse, HttpFetch};
 
 /// The pinned pi-ai release the catalog must match (`package.json`).
-pub const AIDEN_PI_CATALOG_VERSION: &str = "1.6.0";
-/// `Date.parse("2026-11-20T10:48:49.496Z")`: the bundled catalog generation.
-pub const AIDEN_PI_CATALOG_GENERATED_AT: i64 = 1_795_171_729_496;
+pub const AIDEN_PI_CATALOG_VERSION: &str = "1.8.0";
+/// `Date.parse("2026-12-03T12:16:54.054Z")`: the bundled catalog generation.
+pub const AIDEN_PI_CATALOG_GENERATED_AT: i64 = 1_796_300_214_054;
 /// The overlay's user agent. It carries no account or device identity.
-pub const AIDEN_PI_CATALOG_USER_AGENT: &str = "Aiden-Agent pi-ai/1.6.0";
+pub const AIDEN_PI_CATALOG_USER_AGENT: &str = "Aiden-Agent pi-ai/1.8.0";
 /// `PI_REMOTE_CATALOG_REFRESH_INTERVAL_MS`: four hours.
 pub const PI_REMOTE_CATALOG_REFRESH_INTERVAL_MS: i64 = 4 * 60 * 60 * 1000;
 /// The fixed catalog origin. Overridable only for loopback tests.
@@ -440,9 +440,10 @@ impl CatalogProvider for StaticProvider {
     }
 }
 
-/// `additionalAidenPiApis`.
-pub fn additional_aiden_pi_apis(provider_id: &str) -> Vec<&'static str> {
-    if provider_id == "opencode-go" { vec!["openai-responses"] } else { Vec::new() }
+/// `additionalAidenPiApis`: the APIs Aiden's own transports add to a pinned provider. Pi 1.8.0
+/// ships every API its catalogs name, so there are none.
+pub fn additional_aiden_pi_apis(_provider_id: &str) -> Vec<&'static str> {
+    Vec::new()
 }
 
 /// `googleProviderModels()`: the bundled google catalog filtered by the shared policy.
@@ -536,7 +537,8 @@ fn cost_from(value: &Value) -> Option<ModelCost> {
         }
         _ => return None,
     };
-    Some(ModelCost { input, output, cache_read, cache_write, tiers })
+    let image_output = safe_cost(cost.get("imageOutput"));
+    Some(ModelCost { input, output, cache_read, cache_write, image_output, tiers })
 }
 
 fn safe_thinking_level_map(value: Option<&Value>) -> bool {

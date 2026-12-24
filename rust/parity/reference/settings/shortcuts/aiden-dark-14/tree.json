@@ -272,12 +272,12 @@
                     },
                     {
                       "role": "button",
-                      "name": "Voice",
+                      "name": "Voice & Speech",
                       "states": [],
                       "children": [
                         {
                           "role": "StaticText",
-                          "name": "Voice",
+                          "name": "Voice & Speech",
                           "states": [],
                           "children": []
                         }

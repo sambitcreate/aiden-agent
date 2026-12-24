@@ -24,6 +24,7 @@ pub const USAGE_REQUEST_SOURCES: [&str; 17] = [
     "text-to-speech",
     "scheduled",
     "subagent",
+    // Recorded by earlier versions; kept so their usage still counts.
     "telegram",
     "btw",
     "advisor",

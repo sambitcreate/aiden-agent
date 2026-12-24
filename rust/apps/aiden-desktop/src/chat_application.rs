@@ -35,6 +35,8 @@ pub struct DesktopGenerationControl {
     pub deleting: Arc<aiden_chats::deletion::ChatDeletionGate>,
     /// `chatWorkspaceMutationGate`: a chat changing workspaces starts no reply.
     pub moves: aiden_chats::application::chat_workspace_gate::ChatWorkspaceMutationGate,
+    /// `postTurnSettlementQueue`: drained before chat moves, attaches, and deletes (`#1165`).
+    pub post_turn_settlement: Arc<aiden_chat_orchestration::PostTurnSettlementQueue>,
 }
 
 impl DesktopGenerationControl {
@@ -87,6 +89,12 @@ impl ChatGenerationControl for DesktopGenerationControl {
         // a paired phone's run is the phone's stop (the same rule the fork path keeps).
         let _ = chat_id;
         Ok(())
+    }
+
+    fn drain_post_turn_settlement(&self, chat_id: &str) {
+        let _drained = self
+            .post_turn_settlement
+            .drain_chat_blocking(chat_id, Some(aiden_chat_orchestration::DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS));
     }
 }
 

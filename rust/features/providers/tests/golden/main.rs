@@ -9,7 +9,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests fail loudly on missing elements")]
 
 use aiden_feature_providers::fake::FakeProvidersHost;
-use aiden_feature_providers::page::{ADVANCED_KEY, UPDATE_CATALOGS_KEY};
+use aiden_feature_providers::page::UPDATE_CATALOGS_KEY;
 use aiden_feature_providers::{
     CatalogUpdate, ChooserMethod, Look, ProvidersReply, Runtime, dialogs, providers_overlays, providers_page,
 };
@@ -39,6 +39,9 @@ fn host_from_fixture(story: &str) -> FakeProvidersHost {
         .map(|v| serde_json::from_str(&serde_json::to_string(v).unwrap()).unwrap())
         .unwrap_or_default();
     let mut host = FakeProvidersHost::with_providers(providers);
+    // The desktop always answers a title choice; the stub's settings hold none (Automatic), and its
+    // `appleFoundationModels` is off.
+    host.chat_title_provider_id = Some("automatic".to_owned());
     if let Some(cs) = channels.and_then(|c| c.get("providers:catalogStatus")) {
         if let Some(source) = cs.get("source").and_then(|s| s.as_str()) {
             host.catalog.source = source.to_owned();
@@ -95,7 +98,9 @@ fn page_with_connections() {
 fn page_advanced_open() {
     for dark in [false, true] {
         golden("providers-advanced", dark, |h| {
-            assert!(h.click(ADVANCED_KEY));
+            // Open via state (as `custom_endpoint_editor` and `aiden-shell` do) so `ADVANCED_KEY`
+            // does not retain a hover fill that React's parked pointer never has.
+            h.update(|s, _| s.ui.advanced_open = true);
             h.settle();
         });
     }
@@ -105,7 +110,7 @@ fn page_advanced_open() {
 fn advanced_catalogs() {
     for dark in [false, true] {
         golden("providers-advanced-catalogs", dark, |h| {
-            assert!(h.click(ADVANCED_KEY));
+            h.update(|s, _| s.ui.advanced_open = true);
             h.settle();
             let at = h.by_key(UPDATE_CATALOGS_KEY).map(|n| n.info.rect);
             assert!(h.click(UPDATE_CATALOGS_KEY));

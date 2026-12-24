@@ -345,45 +345,32 @@ fn overview_view<H: SettingsHost + 'static>(host: &H, snapshot: &WebSearchSnapsh
         p,
     );
 
+    // Page `<h1>` is owned by `SettingsPage` (#1137); keep an `<h2>` tab content header.
+    let heading = text("Web Search").role("heading").level(2).label("Web Search").font(t.settings_group).color(p.text);
+    let intro = styled(
+        "Search current information in attended conversations. No startup or background search occurs.",
+        Step::Small,
+        Ink::Secondary,
+        p,
+        t,
+    )
+    .wrap();
+    let status = styled(
+        if enabled { "On" } else { "Off" },
+        Step::SmallStrong,
+        if enabled { Ink::Primary } else { Ink::Secondary },
+        p,
+        t,
+    );
     let header = row()
         .w_full()
         .items_start()
         .justify_between()
         .gap(16.0)
         .mx(4.0)
-        .mb(26.0)
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(4.0)
-                .child(
-                    text("Web Search").role("heading").level(1).label("Web Search").font(t.settings_h1).color(p.text),
-                )
-                .child(
-                    styled(
-                        "Search current information in attended conversations. No startup or background search occurs.",
-                        Step::Regular,
-                        Ink::Secondary,
-                        p,
-                        t,
-                    )
-                    .wrap(),
-                ),
-        )
-        .child(
-            row()
-                .items_center()
-                .gap(8.0)
-                .child(styled(
-                    if enabled { "On" } else { "Off" },
-                    Step::SmallStrong,
-                    if enabled { Ink::Primary } else { Ink::Secondary },
-                    p,
-                    t,
-                ))
-                .child(master_switch),
-        );
+        .mb(16.0)
+        .child(col().grow(1.0).min_w(0.0).gap(4.0).child(heading).child(intro))
+        .child(row().items_center().gap(8.0).child(status).child(master_switch));
 
     // Current search setup card
     let accent = p.status(Tone::Accent);

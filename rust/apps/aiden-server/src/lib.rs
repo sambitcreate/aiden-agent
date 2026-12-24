@@ -5,15 +5,21 @@
 
 #![forbid(unsafe_code)]
 
+pub mod bot_routines_proactive;
 pub mod catalog;
 pub mod cli;
+mod daemon_memory;
 pub mod daemon_turns;
 pub mod extensions;
+mod generation_watchdog;
 pub mod guard;
 pub mod host;
+pub mod one_shot;
 pub mod reachability;
 pub mod remote_extensions;
+pub mod run_command;
 pub mod runtime;
+pub mod schedule_cli;
 pub mod serve_analytics;
 pub mod serve_hosts;
 pub mod serve_lifetime;

@@ -562,7 +562,7 @@ fn rejects_stale_legacy_model_selections_before_reading_provider_credentials() {
 /// ts: Anthropic requests through a resolved runtime send the whole conversation, never a message thread
 #[test]
 fn anthropic_requests_through_a_resolved_runtime_send_the_whole_conversation_never_a_message_thread() {
-    let native = builtin_model("anthropic", "claude-sonnet-4-5").expect("pinned Anthropic model");
+    let native = builtin_model("anthropic", "claude-sonnet-4-6").expect("pinned Anthropic model");
     let configured = Provider {
         is_preset: Some(true),
         ..provider("anthropic", "anthropic", "Anthropic", &native.base_url, &[&native.id], true)
@@ -600,7 +600,7 @@ fn a_custom_anthropic_connection_on_api_anthropic_com_never_opens_a_message_thre
         "anthropic",
         "Anthropic direct",
         "https://api.anthropic.com",
-        &["claude-sonnet-4-5"],
+        &["claude-sonnet-4-6"],
         true,
     );
     let deps = dependencies(Fixture {
@@ -608,7 +608,7 @@ fn a_custom_anthropic_connection_on_api_anthropic_com_never_opens_a_message_thre
         key: Some("saved-key".to_owned()),
         ..Fixture::default()
     });
-    let runtime = resolve_model_runtime_with(&deps, &configured.id, "claude-sonnet-4-5", None, None).unwrap();
+    let runtime = resolve_model_runtime_with(&deps, &configured.id, "claude-sonnet-4-6", None, None).unwrap();
     let context = Context {
         messages: vec![Message::User(UserMessage {
             content: MessageContent::Text("Synthetic thread check".to_owned()),

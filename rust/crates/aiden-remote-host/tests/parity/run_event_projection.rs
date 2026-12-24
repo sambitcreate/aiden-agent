@@ -232,3 +232,31 @@ fn approval_questionnaire_and_unknown_channels_are_left_to_the_caller() {
         assert_eq!(fresh(channel, json!({ "approvalId": "approval-1" }), &context()), RunContentProjection::Unhandled);
     }
 }
+
+/// rust-only: #1165 chat:done accepts constant-size delta settlements without full chat payload
+#[test]
+fn chat_done_accepts_constant_size_delta_settlements_without_full_chat_payload() {
+    let delta_only = json!({
+        "settlement": {
+            "chatId": "chat-1",
+            "message": { "id": "assistant-delta-99", "role": "assistant", "content": "Done" },
+            "meta": { "id": "chat-1", "title": "T" },
+            "summaryRevision": "rev_2",
+            "messageCount": 2
+        }
+    });
+    assert_eq!(
+        fresh("chat:done", delta_only, &context()),
+        event("done", json!({ "messageId": "assistant-delta-99" }), true, StreamState::Done)
+    );
+
+    // When both settlement and legacy chat are present, settlement.message.id takes precedence.
+    let both = json!({
+        "settlement": { "message": { "id": "assistant-settlement" } },
+        "chat": { "messages": [{ "id": "assistant-legacy", "role": "assistant" }] }
+    });
+    assert_eq!(
+        fresh("chat:done", both, &context()),
+        event("done", json!({ "messageId": "assistant-settlement" }), true, StreamState::Done)
+    );
+}

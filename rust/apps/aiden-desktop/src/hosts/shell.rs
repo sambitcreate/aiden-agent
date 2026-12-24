@@ -371,11 +371,6 @@ fn hash_remote_connection_accessory(
 
     use aiden_feature_settings::remote_access::REMOTE_DEVICE_ACTIVE_WINDOW_MS;
 
-    let remote_visible = status.enabled || !devices.is_empty();
-    remote_visible.hash(h);
-    if !remote_visible {
-        return;
-    }
     status.enabled.hash(h);
     status.running.hash(h);
     status.error.hash(h);
@@ -587,5 +582,14 @@ mod stamp_tests {
         let p_next_min = stamp(&status, &devices, true, t0 + 60_000);
         assert_eq!(p0, p_same_min, "same relative-minute bucket must not invalidate open popover");
         assert_ne!(p0, p_next_min, "crossing relative-minute boundary must invalidate open popover");
+    }
+
+    #[test]
+    fn remote_accessory_stamp_invalidates_when_popover_opens_with_remote_off() {
+        let status = RemoteStatusView { enabled: false, running: false, ..Default::default() };
+        let t0 = 1_700_000_000_000i64;
+        let closed = stamp(&status, &[], false, t0);
+        let opened = stamp(&status, &[], true, t0);
+        assert_ne!(closed, opened, "opening Device connections popover while Remote is off must invalidate sidebar");
     }
 }

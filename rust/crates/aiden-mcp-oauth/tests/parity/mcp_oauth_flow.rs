@@ -7,6 +7,9 @@
 
 #![allow(clippy::type_complexity, reason = "the flow cases record heterogeneous closures")]
 
+mod concurrent_sign_ins;
+mod sign_in_secrets;
+
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -191,12 +194,9 @@ impl Harness {
             auth_server_metadata_url: None,
             oauth_client_id: extra.server.oauth_client_id.clone(),
             oauth_client_secret: extra.server.oauth_client_secret.clone(),
-            description: None,
-            auth_provider: None,
-            preset_id: None,
             enabled: true,
             exposure: aiden_mcp::exposure::McpExposure::Auto,
-            hidden_tools: Vec::new(),
+            ..McpServer::default()
         };
         let runtime = Arc::new(McpOAuthRuntime {
             store: Arc::clone(&store),
@@ -1215,10 +1215,8 @@ fn a_background_provider_shows_tokens_to_its_observer_before_using_or_persisting
         "the connection sent tokens"
     );
     let refreshed = h.session().tokens.expect("tokens").access_token;
-    assert!(
-        observed.lock().unwrap_or_else(PoisonError::into_inner).contains(&refreshed),
-        "the refreshed token was observed"
-    );
+    assert!(observed.lock().unwrap().contains(&refreshed), "the refreshed token was observed");
+    sign_in_secrets::assert_masked(&refreshed);
     assert_eq!(*persisted_unseen.lock().unwrap_or_else(PoisonError::into_inner), Vec::<String>::new());
     assert_eq!(sent_before_observed, Vec::<String>::new());
 }
@@ -1744,12 +1742,9 @@ fn remote_https_mcp_oauth_blocks_www_authenticate_resource_metadata_ssrf_loopbac
         auth_server_metadata_url: None,
         oauth_client_id: None,
         oauth_client_secret: None,
-        description: None,
-        auth_provider: None,
-        preset_id: None,
         enabled: true,
         exposure: aiden_mcp::exposure::McpExposure::Auto,
-        hidden_tools: Vec::new(),
+        ..McpServer::default()
     };
 
     // 1. A 401's resource_metadata URL is validated before any discovery: loopback is refused.

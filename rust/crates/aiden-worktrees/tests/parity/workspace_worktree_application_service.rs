@@ -94,6 +94,8 @@ struct Fake {
     jobs_still_running: bool,
     capacity_paths: Vec<PathBuf>,
     workspace_path_exists: bool,
+    /// `resolveRootSourceWorkspaceId`: `None` keeps the trait's own answer.
+    root_source: Option<Option<String>>,
     fail_clock: bool,
     now: i64,
     on_created: Option<Hook>,
@@ -137,6 +139,7 @@ impl Fake {
             jobs_still_running: false,
             capacity_paths: Vec::new(),
             workspace_path_exists: false,
+            root_source: None,
             fail_clock: false,
             now: 3,
             on_created: None,
@@ -180,6 +183,13 @@ impl WorkspaceWorktreeDependencies for Fake {
         let managed = self.managed.clone().expect("runRecord needs a managed workspace");
         assert_eq!(Some(workspace_id), managed.get("id").and_then(Value::as_str));
         Ok((managed, CancelToken::new()))
+    }
+
+    fn root_source_workspace_id(&mut self, workspace_id: &str, workspace: &Value) -> Option<String> {
+        self.root_source.clone().unwrap_or_else(|| {
+            let saved = ManagedWorktreeRecord::from_workspace(workspace)?.source_workspace_id?;
+            (saved != workspace_id).then_some(saved)
+        })
     }
 
     fn ensure_worktree_root(&mut self) -> ServiceResult<PathBuf> {
@@ -990,4 +1000,58 @@ fn restoring_a_deleted_worktree_on_a_nearly_full_disk_brings_the_checkout_back_w
     assert_eq!(service.dependencies.create_admissions, vec![(PathBuf::from(worktree_path), expected_reserve())]);
     assert_eq!(service.dependencies.provisioned, 0, "nothing is copied without room for it");
     assert_eq!(service.dependencies.logged.len(), 1, "the skipped copies are logged");
+}
+
+fn source_of(workspace: &Value) -> Option<String> {
+    ManagedWorktreeRecord::from_workspace(workspace)?.source_workspace_id
+}
+
+/// The source workspace as a managed worktree, with an optional saved root.
+fn worktree_source(root: Option<&str>) -> Value {
+    let mut managed = json!({
+        "repositoryPath": "/canonical/source",
+        "worktreePath": "/aiden/worktrees/legacy",
+        "branch": "feat/legacy",
+        "createdFromHead": "b".repeat(40),
+    });
+    if let (Some(root), Some(fields)) = (root, managed.as_object_mut()) {
+        fields.insert("sourceWorkspaceId", Value::from(root));
+    }
+    with_fields(hook_source(), json!({ "folderPath": "/aiden/worktrees/legacy", "managedWorktree": managed }))
+}
+
+/// rust-only: worktree creation records root sourceWorkspaceId and restoration preserves it
+#[test]
+fn creation_records_the_root_source_and_restoring_keeps_it() {
+    let create = |source: Value| {
+        create_workspace_worktree_application_service(Fake::new(source))
+            .create(OWNER, "workspace-source", "feat-one", None)
+            .unwrap()
+    };
+    assert_eq!(source_of(&create(hook_source())).as_deref(), Some("workspace-source"));
+    // From a worktree, the root stays the source.
+    let nested = create(worktree_source(Some("ws-root")));
+    assert_eq!(source_of(&nested).as_deref(), Some("ws-root"));
+
+    let mut fake = Fake::new(hook_source());
+    let id = id_of(&nested);
+    fake.managed = Some(nested);
+    fake.restore = Some(Box::new(|| created_mobile("feat-one")));
+    let mut service = create_workspace_worktree_application_service(fake);
+    let restored = service.restore_deleted(OWNER, &id).unwrap();
+    assert_eq!(source_of(&restored).as_deref(), Some("ws-root"));
+}
+
+/// rust-only: creating a worktree from a legacy nested worktree records the resolved root, never the parent worktree id
+#[test]
+fn a_worktree_of_a_legacy_worktree_records_the_resolved_root_never_its_parent() {
+    let create = |root: Option<&str>| {
+        let mut fake = Fake::new(worktree_source(None));
+        fake.root_source = Some(root.map(str::to_owned));
+        create_workspace_worktree_application_service(fake)
+            .create(OWNER, "workspace-source", "feat/child", None)
+            .unwrap()
+    };
+    assert_eq!(source_of(&create(Some("ws-root"))).as_deref(), Some("ws-root"));
+    assert!(create(None).get("managedWorktree").unwrap().get("sourceWorkspaceId").is_none());
 }

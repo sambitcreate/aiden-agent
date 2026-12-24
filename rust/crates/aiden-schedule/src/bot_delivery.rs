@@ -1,6 +1,6 @@
 //! The one way a Bot message reaches the person (`main/services/bot-delivery/funnel.ts` and
 //! `funnel-main.ts`): a durable row in `<profile>/bots/<dir>/deliveries.json`, then the Mac
-//! banner and Telegram. A peer-owned routine final is suppressed before the delivery log is read.
+//! banner. A peer-owned routine final is suppressed before the delivery log is read.
 //!
 //! Routine results are the class ported here; the issue/proposal/digest classes arrive with the
 //! Bot surfaces.
@@ -15,8 +15,6 @@ use crate::types::ScheduledTask;
 
 /// The fixed line outside the Mac for a failed routine result (`BOT_ROUTINE_FAILED_PREVIEW`).
 pub const BOT_ROUTINE_FAILED_PREVIEW: &str = "I couldn't finish this routine.";
-/// Telegram request prefix for classes without a routine fire (`BOT_DELIVERY_REQUEST_PREFIX`).
-pub const BOT_DELIVERY_REQUEST_PREFIX: &str = "bot-delivery:";
 /// Newest rows kept per Bot (`BOT_DELIVERIES_MAX`).
 pub const BOT_DELIVERIES_MAX: usize = 200;
 
@@ -66,10 +64,6 @@ pub struct BotDeliveryRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suppressed: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mac_sent_at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub telegram_sent_at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub covered_by: Option<String>,
@@ -92,8 +86,6 @@ pub trait BotDeliveryDeps: Send + Sync {
     }
     /// The Mac banner (`mac` in `funnel-main.ts`).
     async fn mac(&self, input: &BotDeliveryInput) -> Result<(), String>;
-    /// Telegram (`telegram` in `funnel-main.ts`).
-    async fn telegram(&self, input: &BotDeliveryInput) -> Result<(), String>;
     async fn bot_name(&self, _bot_id: &str) -> Result<Option<String>, String> {
         Ok(None)
     }
@@ -156,7 +148,7 @@ impl<D: BotDeliveryDeps + ?Sized> BotDeliveryFunnel<D> {
             .map_err(|error| error.to_string())
     }
 
-    /// Deliver one message: peer final ownership, the durable row, the Mac banner, Telegram.
+    /// Deliver one message: peer final ownership, the durable row, and the Mac banner.
     pub async fn deliver(&self, input: BotDeliveryInput) -> Result<BotDeliveryOutcome, String> {
         // A peer-owned routine final is suppressed before the delivery log is read or created.
         if input.class == "routine_result"
@@ -202,8 +194,6 @@ impl<D: BotDeliveryDeps + ?Sized> BotDeliveryFunnel<D> {
                     deliver_after: at,
                     released_at: None,
                     suppressed: None,
-                    mac_sent_at: None,
-                    telegram_sent_at: None,
                     sent_at: None,
                     covered_by: None,
                     quiet: quiet.then_some(true),
@@ -227,14 +217,7 @@ impl<D: BotDeliveryDeps + ?Sized> BotDeliveryFunnel<D> {
             update_row(&mut rows, &|entry| entry.sent_at = Some(at))?;
             return Ok(BotDeliveryOutcome::Suppressed);
         }
-        if row.mac_sent_at.is_none() {
-            self.deps.mac(&input).await?;
-            update_row(&mut rows, &|entry| entry.mac_sent_at = Some(at))?;
-        }
-        if row.telegram_sent_at.is_none() {
-            self.deps.telegram(&input).await?;
-            update_row(&mut rows, &|entry| entry.telegram_sent_at = Some(at))?;
-        }
+        self.deps.mac(&input).await?;
         update_row(&mut rows, &|entry| entry.sent_at = Some(at))?;
         Ok(BotDeliveryOutcome::Sent)
     }
@@ -265,14 +248,6 @@ impl<D: BotDeliveryDeps + ?Sized> BotDeliveryFunnel<D> {
             quiet: row.quiet,
         }
     }
-}
-
-/// `telegramService.deliverBotRoutineResult` input as funnel-main builds it.
-pub fn telegram_routine_delivery(input: &BotDeliveryInput) -> (String, String, String, String) {
-    let request_id =
-        input.request_id.clone().unwrap_or_else(|| format!("{BOT_DELIVERY_REQUEST_PREFIX}{}", input.dedupe_key));
-    let text = if input.status == "failed" { BOT_ROUTINE_FAILED_PREVIEW.to_owned() } else { input.body.clone() };
-    (input.bot_id.clone(), request_id, input.title.clone(), text)
 }
 
 /// `requestAppPath` target a Bot notification click opens: `/bots/<encoded>:<id>/chat`.

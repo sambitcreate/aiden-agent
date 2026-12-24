@@ -14,23 +14,44 @@ use crate::app::App;
 
 use super::providers::providers_page;
 
+fn map_settings_write<T>(
+    res: Result<T, aiden_settings_service::SettingsServiceError>,
+) -> Result<Option<String>, String> {
+    match res {
+        Ok(_) => Ok(None),
+        Err(aiden_settings_service::SettingsServiceError::PartialApply(detail)) => {
+            Ok(Some(aiden_settings_core::save_errors::settings_effects_failure_error(&detail)))
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn restart_refusal(app: &App) -> Option<aiden_updater::AppUpdateRestartRefusal> {
+    if app.environment_ui.git_busy {
+        Some(aiden_updater::AppUpdateRestartRefusal::Busy)
+    } else if !app.services.updater.capabilities().app_updates {
+        Some(aiden_updater::AppUpdateRestartRefusal::Unavailable)
+    } else if !app.services.updater.can_install_downloaded_update() {
+        Some(aiden_updater::AppUpdateRestartRefusal::NotReady)
+    } else {
+        None
+    }
+}
+
 thread_local! {
     static REGISTRY: &'static PageRegistry<App> = {
         let mut registry = PageRegistry::new();
-        registry.register(SettingsPageId::Providers, providers_page);
-        registry.register(SettingsPageId::AgentSlider, super::models::agent_slider_page);
-        registry.register(SettingsPageId::Limits, limits_page);
+        registry.register(SettingsPageId::Models, |s, section, look| match section {
+            aiden_settings_core::SettingsSection::AgentSlider => super::models::agent_slider_page(s, section, look),
+            aiden_settings_core::SettingsSection::Limits => limits_page(s, section, look),
+            _ => providers_page(s, section, look),
+        });
         registry.register(SettingsPageId::Memory, memory_page);
-        // NOTE Fix-H1-live: Voice & Speech routes the Aiden Live tab to the desktop Live settings page.
         registry.register(SettingsPageId::VoiceSpeech, crate::live::voice_speech_page_with_live);
-        // NOTE R-github: G-sched's page is the real Settings → Scheduled tasks (its "While you're
-        // away" switch saves `chatCheckBacks` through `github_pr::chat_check_backs_switched`).
-        registry.register(SettingsPageId::ScheduledTasks, super::scheduled::scheduled_tasks_settings_page);
-        // NOTE G-sched: register Storage and Connections → Apps using Aiden pages.
-        registry.register(SettingsPageId::Storage, super::scheduled::storage_settings_page);
+        registry.register(SettingsPageId::Approvals, super::scheduled::scheduled_tasks_settings_page);
+        registry.register(SettingsPageId::DevicesBots, crate::devices::simulator_settings_page);
         registry.register(SettingsPageId::Connections, super::scheduled::connections_other_apps_page);
-        // NOTE Fix-H1-devices: Settings -> Simulator page (devices runtime).
-        registry.register(SettingsPageId::Simulator, crate::devices::simulator_settings_page);
+        registry.register(SettingsPageId::StorageAbout, super::scheduled::storage_settings_page);
         Box::leak(Box::new(super::providers::with_disclosures(registry)))
     };
 }
@@ -114,14 +135,22 @@ impl SettingsHost for App {
         App::viewport(self).0
     }
     fn leave_settings(&mut self, _tx: &mut Tx) {
-        // Leaving Appearance with unsaved edits saves them at once (`queueSave` on unmount).
         aiden_feature_settings::appearance::flush(self);
         aiden_feature_settings::remote_access::close_open_pairing(self);
+        self.settings_ui.mcp.unmount();
+        self.settings_ui.saves.clear();
         if self.history_index > 0 {
             self.traverse_history(-1);
         } else {
             App::navigate(self, aiden_shell_core::route::Route::Home);
         }
+    }
+    fn reopen_workspace_settings(
+        &mut self,
+        ctx: aiden_feature_settings::workspace_settings::WorkspaceSettingsReturnContext,
+        _tx: &mut Tx,
+    ) {
+        self.open_workspace_settings_for_tab(&ctx.workspace_id, ctx.tab, None);
     }
     fn history(&self) -> (bool, bool) {
         (self.history_index > 0, self.history_index + 1 < self.history.len())
@@ -152,7 +181,7 @@ impl SettingsHost for App {
         self.settings.as_ref()
     }
     fn save_settings(&mut self, patch: &Value) -> Result<(), String> {
-        self.services.settings.set(patch).map_err(|e| e.to_string())?;
+        let partial = map_settings_write(self.services.settings.set(patch))?;
         if patch.get("skillsEnabled").is_some()
             && let Some(skills) = &self.services.skills
         {
@@ -161,7 +190,7 @@ impl SettingsHost for App {
         self.reload_settings();
         self.broadcast_notification(crate::shell_wiring::SETTINGS_CHANGED_CHANNEL, patch);
         self.sync();
-        Ok(())
+        partial.map_or(Ok(()), Err)
     }
     fn appearance_config(&self) -> Option<&AppearanceConfig> {
         Some(&self.appearance)
@@ -173,12 +202,12 @@ impl SettingsHost for App {
         self.sync();
     }
     fn save_appearance(&mut self, config: &AppearanceConfig) -> Result<(), String> {
-        self.services.settings.set_appearance(config).map_err(|e| e.to_string())?;
+        let partial = map_settings_write(self.services.settings.set_appearance(config))?;
         self.appearance = config.clone();
         self.apply_appearance();
         self.broadcast_notification(crate::shell_wiring::APPEARANCE_CHANGED_CHANNEL, &config.to_value());
         self.sync();
-        Ok(())
+        partial.map_or(Ok(()), Err)
     }
     fn system_dark(&self) -> bool {
         self.env.dark
@@ -292,44 +321,14 @@ impl SettingsHost for App {
         None
     }
     fn restart_to_update(&mut self) -> Result<aiden_updater::AppUpdateRestartResult, String> {
-        if self.environment_ui.git_busy {
-            return Ok(aiden_updater::AppUpdateRestartResult::Refused(aiden_updater::AppUpdateRestartRefusal::Busy));
-        }
-        if !self.services.updater.capabilities().app_updates {
-            return Ok(aiden_updater::AppUpdateRestartResult::Refused(
-                aiden_updater::AppUpdateRestartRefusal::Unavailable,
-            ));
-        }
-        if !self.services.updater.can_install_downloaded_update() {
-            return Ok(aiden_updater::AppUpdateRestartResult::Refused(
-                aiden_updater::AppUpdateRestartRefusal::NotReady,
-            ));
+        if let Some(refusal) = restart_refusal(self) {
+            return Ok(aiden_updater::AppUpdateRestartResult::Refused(refusal));
         }
         Ok(self.services.updater.restart_to_update())
     }
-    /// Non-blocking protected restart handoff:
-    /// - Rejects `Busy` / `Unavailable` / `NotReady` immediately.
-    /// - On macOS / Linux AppImage: arms [`desktop_updater::PostExitUpdateSlot`] so the swap and
-    ///   relaunch happen ONLY after protected shutdown completes and `main.rs` drops `ProfileLease`,
-    ///   then triggers `AppEvent::UpdaterQuitForUpdate` so the current instance exits first.
-    /// - On Linux DEB/RPM: runs `pkexec` + `Helpers/aiden-package-install` off the UI thread with
-    ///   `relaunch = false`; on cancel/failure keeps the old app running; on success arms
-    ///   post-exit relaunch and requests protected quit.
     fn start_restart_to_update(&mut self) -> Option<Result<aiden_updater::AppUpdateRestartResult, String>> {
-        if self.environment_ui.git_busy {
-            return Some(Ok(aiden_updater::AppUpdateRestartResult::Refused(
-                aiden_updater::AppUpdateRestartRefusal::Busy,
-            )));
-        }
-        if !self.services.updater.capabilities().app_updates {
-            return Some(Ok(aiden_updater::AppUpdateRestartResult::Refused(
-                aiden_updater::AppUpdateRestartRefusal::Unavailable,
-            )));
-        }
-        if !self.services.updater.can_install_downloaded_update() {
-            return Some(Ok(aiden_updater::AppUpdateRestartResult::Refused(
-                aiden_updater::AppUpdateRestartRefusal::NotReady,
-            )));
+        if let Some(refusal) = restart_refusal(self) {
+            return Some(Ok(aiden_updater::AppUpdateRestartResult::Refused(refusal)));
         }
         let Some(service) = self.services.updater.app_service().cloned() else {
             return Some(self.restart_to_update());
@@ -367,7 +366,7 @@ impl SettingsHost for App {
     }
     fn reopen_onboarding(&mut self) -> Result<(), String> {
         self.services.onboarding.reopen().map_err(|e| e.to_string())?;
-        self.onboarding_ui = aiden_feature_onboarding::OnboardingUi::default();
+        self.reload_onboarding_state(true);
         Ok(())
     }
     fn reset_onboarding(&mut self, tx: &mut rune::Tx) -> Result<bool, String> {
@@ -1459,36 +1458,6 @@ impl SettingsHost for App {
         self.services.bot_computers.remove_everything()
     }
 
-    fn telegram_status(&self) -> Option<aiden_feature_settings::telegram::TelegramSettingsStatus> {
-        self.services.bots.telegram.cached_status()
-    }
-
-    fn telegram_refresh(&mut self) {
-        self.services.bots.telegram.refresh_status();
-    }
-
-    fn telegram_run(
-        &mut self,
-        action: &aiden_feature_settings::telegram::TelegramAction,
-    ) -> Option<Result<(), String>> {
-        self.services.bots.telegram.run_action(action)
-    }
-
-    fn telegram_workspaces(&self) -> Vec<aiden_telegram::types::TelegramWorkspaceRef> {
-        self.workspaces
-            .iter()
-            .map(|w| aiden_telegram::types::TelegramWorkspaceRef {
-                id: w.id.clone(),
-                name: w.name.clone(),
-                folder_path: w.folder_path.clone(),
-            })
-            .collect()
-    }
-
-    fn telegram_providers(&self) -> Vec<aiden_feature_settings::telegram::TelegramProviderView> {
-        crate::bots::telegram::providers_for_settings(&self.providers.list)
-    }
-
     fn bot_bubbles_float_over_apps_available(&self) -> bool {
         self.env.platform == aiden_core::Platform::MacOs
     }
@@ -1751,7 +1720,7 @@ fn hook_handler_ok(value: &serde_json::Value) -> Result<(), String> {
     }
 }
 
-fn run_hooks_async<F: std::future::Future>(fut: F) -> F::Output {
+pub(crate) fn run_hooks_async<F: std::future::Future>(fut: F) -> F::Output {
     // NOTE R-misc3: `block_in_place` panics on a current-thread runtime; only a multi-thread
     // worker may block in place, anything else runs the future on its own runtime.
     if let Ok(handle) = tokio::runtime::Handle::try_current()
@@ -1878,7 +1847,7 @@ fn memory_page(
 }
 
 /// Hooks run commands in their own process group, so they need macOS or Linux.
-fn hooks_supported() -> bool {
+pub(crate) fn hooks_supported() -> bool {
     cfg!(any(target_os = "macos", target_os = "linux"))
 }
 
@@ -1895,6 +1864,7 @@ pub fn settings_capabilities_for(platform: aiden_core::Platform) -> SettingsCapa
         bot_computers: platform == aiden_core::Platform::MacOs,
         // NOTE Fix-H1-live: Aiden Live ships on macOS and Linux; the kill switch hides it in the controller.
         gemini_live: Some(true),
+        bots: Some(matches!(platform, aiden_core::Platform::MacOs | aiden_core::Platform::Linux)),
         ..SettingsCapabilities::v0_1()
     }
 }
@@ -2878,6 +2848,7 @@ mod desktop_updater_tests {
     };
 
     use super::desktop_updater::build_desktop_updater_from_probe;
+    use super::map_settings_write;
     use crate::app::{App, UiSender, WakeSlot};
     use crate::launch::{bootstrap, launch_env, test_profile};
 
@@ -3210,5 +3181,19 @@ mod desktop_updater_tests {
         assert_eq!(dialog_events, 0, "renderer check must NOT emit a duplicate main UpdaterDialog");
         app.services.updater.dispose();
         let _joined = srv.join();
+    }
+
+    #[test]
+    fn map_settings_write_keeps_partial_apply_non_fatal_until_after_reload_and_sync() {
+        use aiden_settings_core::save_errors::{SETTINGS_EFFECTS_FAILURE_MARKER, settings_effects_failure_detail};
+        use aiden_settings_service::SettingsServiceError;
+
+        assert_eq!(map_settings_write(Ok(())), Ok(None));
+        let partial = map_settings_write::<()>(Err(SettingsServiceError::PartialApply("hotkey busy".to_owned())))
+            .expect("PartialApply must let host reload/broadcast/sync before surfacing error");
+        let marked = partial.expect("marked error string");
+        assert!(marked.starts_with(SETTINGS_EFFECTS_FAILURE_MARKER), "got {marked}");
+        assert_eq!(settings_effects_failure_detail(&marked), Some("hotkey busy"));
+        assert!(map_settings_write::<()>(Err(SettingsServiceError::Invalid("bad value".to_owned()))).is_err());
     }
 }

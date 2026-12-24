@@ -7,28 +7,40 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use aiden_json::{Object, Value};
-use async_trait::async_trait;
 use tokio::sync::{Notify, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::bot_sessions::{
     PeerBotSessionConnection, PeerBotSessionStreams, PeerBotSessionStreamsOptions, PeerBotSessionSubscription,
 };
+use crate::failure_diagnostics::{
+    PeerHostFailure, PeerHostFailureFn, PeerHostFailurePhase, ReportedFailure, blocked_reason, connection_failure,
+    next_failure_report,
+};
 use crate::feed_cache::PeerHostFeedCache;
+use crate::manager_support::{
+    answered, blocked_code, default_now_ms, default_random, invalid_request_outcome, linked_token, operation_error,
+    reconcile_peer_operation, shares, shares_bot_sessions, unavailable_reason_for_state,
+};
 use crate::operation::{
-    PEER_BINARY_OPERATIONS, PEER_BOT_SESSION_MUTATIONS, PEER_CHAT_MUTATIONS, PEER_RUN_OPERATIONS,
-    is_known_operation_set, peer_operation_request, peer_operation_result, peer_raw_upload_request,
+    PEER_BINARY_OPERATIONS, is_known_operation_set, peer_operation_request, peer_operation_result,
+    peer_raw_upload_request,
 };
 use crate::registry::{
-    AIDEN_REMOTE_HOST_EVENTS_FEATURE, AIDEN_REMOTE_RUN_STREAMS_FEATURE, PeerHostRegistry, PeerRegistryError,
-    PeerRegistryRequestOptions, PeerRegistryResponse, PeerRequestPartition,
+    AIDEN_REMOTE_HOST_EVENTS_FEATURE, AIDEN_REMOTE_RUN_STREAMS_FEATURE, PeerRegistryError, PeerRegistryRequestOptions,
+    PeerRegistryResponse, PeerRequestPartition,
 };
-use crate::routes::{NetworkInterfaceAddress, PeerRouteKind};
+use crate::route_policy::percent_encode_segment;
+pub use crate::route_policy::{
+    PEER_BACKOFF_JITTER, PEER_BACKOFF_STEPS_MS, PEER_FEED_BACKOFF_STEPS_MS, PEER_FEED_RETRY_LIMIT,
+    PEER_RECYCLE_RECONNECT_JITTER_MS, PEER_STABLE_MS, PEER_WAKE_COALESCE_MS, PeerRoutePolicy, peer_backoff_delay,
+    peer_feed_backoff_delay, peer_jitter_delay, peer_network_fingerprint, peer_recycle_reconnect_delay,
+};
+use crate::routes::PeerRouteKind;
 use crate::run_subscriptions::{PeerRunStream, PeerRunSubscriptions, PeerRunTimers, TokioRunTimers, peer_run_target};
 use crate::sse::{parse_peer_sse_frame, parse_peer_stream_envelope};
-use crate::transport::{
-    PeerIdentityErrorSource, PeerRequest, PeerStreamEndReason, PeerTransportError, PeerTransportErrorCode,
-};
+use crate::stream_liveness::{PeerStreamLiveness, peer_stream_liveness_grace_ms};
+use crate::transport::{PeerRequest, PeerStreamEndReason, PeerTransportError, PeerTransportErrorCode};
 use crate::types::{
     PeerBlockedReason, PeerConnectionFailure, PeerConnectionState, PeerFeedState, PeerHostFeedChange,
     PeerHostFeedMessage, PeerHostFeedSnapshot, PeerHostStatus, PeerHostView, PeerOperationError, PeerOperationOutcome,
@@ -43,137 +55,10 @@ pub const PEER_RUN_FRAME_CHANNEL: &str = "remote:peer-run-frame";
 /// IPC channel name for host supervisor state changes (`PEER_HOST_STATE_CHANNEL`).
 pub const PEER_HOST_STATE_CHANNEL: &str = "remote:peer-host-state";
 
-/// Reconnect delays after consecutive failures; the last step repeats (`PEER_BACKOFF_STEPS_MS`).
-pub const PEER_BACKOFF_STEPS_MS: &[u64] = &[3_000, 4_000, 8_000, 16_000, 30_000];
-/// Each delay varies by up to this fraction either way (`PEER_BACKOFF_JITTER`).
-pub const PEER_BACKOFF_JITTER: f64 = 0.2;
-/// A connection that lasts this long resets the backoff schedule (`PEER_STABLE_MS`).
-pub const PEER_STABLE_MS: u64 = 30_000;
-/// Resume, unlock and network changes within this window cause one reconnect (`PEER_WAKE_COALESCE_MS`).
-pub const PEER_WAKE_COALESCE_MS: u64 = 500;
-
-/// Computes the jittered backoff delay in ms (`peerBackoffDelay`).
-pub fn peer_backoff_delay(failures: u32, random: impl FnOnce() -> f64) -> u64 {
-    let idx = (failures.max(1) as usize).min(PEER_BACKOFF_STEPS_MS.len()).saturating_sub(1);
-    let step = PEER_BACKOFF_STEPS_MS[idx] as f64;
-    let factor = 1.0 + (random() * 2.0 - 1.0) * PEER_BACKOFF_JITTER;
-    (step * factor).round().max(0.0) as u64
-}
-
-/// Stable digest of non-internal interface addresses (`peerNetworkFingerprint`).
-pub fn peer_network_fingerprint(interfaces: &[(String, Vec<NetworkInterfaceAddress>)]) -> String {
-    let mut addrs: Vec<&str> = interfaces
-        .iter()
-        .flat_map(|(_, entries)| entries.iter())
-        .filter(|e| !e.internal)
-        .map(|e| e.address.as_str())
-        .collect();
-    addrs.sort_unstable();
-    addrs.join(",")
-}
-
 /// Coarse connection-state lookup hook.
 pub type ConnectionStateLookup = Arc<dyn Fn(&str) -> Option<PeerConnectionState> + Send + Sync>;
 
-/// Registry surface driven by [`PeerHostManager`] (`PeerManagerRegistry`).
-#[async_trait]
-pub trait PeerManagerRegistry: Send + Sync {
-    /// Lists current paired host views.
-    async fn list(&self) -> Result<Vec<PeerHostView>, PeerRegistryError>;
-    /// Verifies and connects to one enabled host.
-    async fn connect(&self, id: &str, signal: Option<CancellationToken>) -> Result<PeerHostView, PeerRegistryError>;
-    /// Whether this registry supports non-disruptive `probe`.
-    fn has_probe(&self) -> bool {
-        false
-    }
-    /// Verifies a live host without replacing its feed or run streams.
-    async fn probe(&self, _id: &str, _signal: Option<CancellationToken>) -> Result<(), PeerRegistryError> {
-        Ok(())
-    }
-    /// Whether this registry supports `prefer_reachable_route`.
-    fn has_prefer_reachable_route(&self) -> bool {
-        false
-    }
-    /// Checks if a better LAN route is reachable for a host currently on Tailscale.
-    async fn prefer_reachable_route(&self, _id: &str, _signal: Option<CancellationToken>) -> bool {
-        false
-    }
-    /// Executes one authenticated request or SSE stream.
-    async fn request(
-        &self,
-        id: &str,
-        input: PeerRequest,
-        on_frame: Option<Box<dyn for<'a> FnMut(&'a str) + Send + 'static>>,
-        options: PeerRegistryRequestOptions,
-    ) -> Result<PeerRegistryResponse, PeerRegistryError>;
-    /// Enables or disables a paired host.
-    async fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), PeerRegistryError>;
-    /// Removes a paired host.
-    async fn remove(&self, id: &str) -> Result<(), PeerRegistryError>;
-    /// Registers a change listener.
-    fn on_changed(&self, listener: Arc<dyn Fn() + Send + Sync>) -> u64;
-    /// Unregisters a change listener.
-    fn off_changed(&self, listener_id: u64);
-    /// Attaches the supervisor's coarse connection-state override.
-    fn attach_connection_state(&self, state: ConnectionStateLookup);
-}
-
-#[async_trait]
-impl PeerManagerRegistry for PeerHostRegistry {
-    async fn list(&self) -> Result<Vec<PeerHostView>, PeerRegistryError> {
-        PeerHostRegistry::list(self).await
-    }
-
-    async fn connect(&self, id: &str, signal: Option<CancellationToken>) -> Result<PeerHostView, PeerRegistryError> {
-        PeerHostRegistry::connect(self, id, signal).await
-    }
-
-    fn has_probe(&self) -> bool {
-        true
-    }
-
-    async fn probe(&self, id: &str, signal: Option<CancellationToken>) -> Result<(), PeerRegistryError> {
-        PeerHostRegistry::probe(self, id, signal).await
-    }
-
-    fn has_prefer_reachable_route(&self) -> bool {
-        true
-    }
-
-    async fn prefer_reachable_route(&self, id: &str, signal: Option<CancellationToken>) -> bool {
-        PeerHostRegistry::prefer_reachable_route(self, id, signal).await
-    }
-
-    async fn request(
-        &self,
-        id: &str,
-        input: PeerRequest,
-        on_frame: Option<Box<dyn for<'a> FnMut(&'a str) + Send + 'static>>,
-        options: PeerRegistryRequestOptions,
-    ) -> Result<PeerRegistryResponse, PeerRegistryError> {
-        PeerHostRegistry::request(self, id, input, on_frame, options).await
-    }
-
-    async fn set_enabled(&self, id: &str, enabled: bool) -> Result<(), PeerRegistryError> {
-        PeerHostRegistry::set_enabled(self, id, enabled).await
-    }
-
-    async fn remove(&self, id: &str) -> Result<(), PeerRegistryError> {
-        PeerHostRegistry::remove(self, id).await
-    }
-
-    fn on_changed(&self, listener: Arc<dyn Fn() + Send + Sync>) -> u64 {
-        PeerHostRegistry::on_changed(self, listener)
-    }
-
-    fn off_changed(&self, listener_id: u64) {
-        PeerHostRegistry::off_changed(self, listener_id)
-    }
-
-    fn attach_connection_state(&self, state: Arc<dyn Fn(&str) -> Option<PeerConnectionState> + Send + Sync>) {
-        PeerHostRegistry::attach_connection_state(self, state)
-    }
-}
+pub use crate::manager_support::PeerManagerRegistry;
 
 /// Broadcast callback `(channel, payload)` (`PeerHostManagerOptions::broadcast`).
 pub type PeerBroadcastFn = Arc<dyn Fn(&str, Value) + Send + Sync>;
@@ -192,132 +77,6 @@ pub struct PeerHostManagerOptions {
     pub timers: Option<Arc<dyn PeerRunTimers>>,
 }
 
-fn default_now_ms() -> i64 {
-    crate::system_now_ms()
-}
-
-fn default_random() -> f64 {
-    let bytes = *uuid::Uuid::new_v4().as_bytes();
-    let v = u64::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]]) >> 11;
-    (v as f64) / ((1u64 << 53) as f64)
-}
-
-fn is_lan_only_view(view: Option<&PeerHostView>) -> bool {
-    let Some(view) = view else { return false };
-    if let Some(kind) = view.active_route_kind {
-        return kind == PeerRouteKind::Lan;
-    }
-    view.routes.as_ref().is_some_and(|rs| !rs.is_empty() && rs.iter().all(|r| r.kind == PeerRouteKind::Lan))
-}
-
-fn is_retryable_identity_failure(err: &PeerTransportError, view: Option<&PeerHostView>) -> bool {
-    if err.code != PeerTransportErrorCode::IdentityChanged || err.identity_source != Some(PeerIdentityErrorSource::Tls)
-    {
-        return false;
-    }
-    if let Some(retryable) = err.retryable_identity {
-        return retryable;
-    }
-    is_lan_only_view(view)
-}
-
-fn blocked_reason(err: &PeerRegistryError, view: Option<&PeerHostView>) -> Option<PeerBlockedReason> {
-    let PeerRegistryError::Transport(te) = err else {
-        return None;
-    };
-    match te.code {
-        PeerTransportErrorCode::AuthenticationRequired => Some(PeerBlockedReason::Auth),
-        PeerTransportErrorCode::IdentityChanged => {
-            if is_retryable_identity_failure(te, view) {
-                None
-            } else {
-                Some(PeerBlockedReason::IdentityChanged)
-            }
-        }
-        PeerTransportErrorCode::UnsupportedProtocol => Some(PeerBlockedReason::Protocol),
-        _ => None,
-    }
-}
-
-fn blocked_code(reason: PeerBlockedReason) -> PeerTransportErrorCode {
-    match reason {
-        PeerBlockedReason::Auth => PeerTransportErrorCode::AuthenticationRequired,
-        PeerBlockedReason::IdentityChanged => PeerTransportErrorCode::IdentityChanged,
-        PeerBlockedReason::Protocol => PeerTransportErrorCode::UnsupportedProtocol,
-    }
-}
-
-fn answered(err: &PeerRegistryError, status: Option<u16>) -> bool {
-    let PeerRegistryError::Transport(te) = err else {
-        return false;
-    };
-    if te.code != PeerTransportErrorCode::RequestFailed {
-        return false;
-    }
-    match (te.status, status) {
-        (Some(actual), Some(expected)) => actual == expected,
-        (Some(actual), None) => (400..500).contains(&actual),
-        _ => false,
-    }
-}
-
-fn operation_error(err: &PeerRegistryError) -> PeerOperationError {
-    match err {
-        PeerRegistryError::Transport(te) => PeerOperationError {
-            code: te.code.as_str().to_owned(),
-            message: te.message.clone(),
-            status: te.status,
-            remote_code: te.remote.as_ref().map(|r| r.code.clone()),
-            retryable: te.remote.as_ref().map(|r| r.retryable),
-            details: te.remote.as_ref().and_then(|r| r.details.clone()),
-            reconciled: None,
-        },
-        PeerRegistryError::Pairing(pe) => PeerOperationError {
-            code: "failed".to_owned(),
-            message: pe.to_string(),
-            status: None,
-            remote_code: None,
-            retryable: None,
-            details: None,
-            reconciled: None,
-        },
-        PeerRegistryError::Message(msg) => PeerOperationError {
-            code: "failed".to_owned(),
-            message: msg.clone(),
-            status: None,
-            remote_code: None,
-            retryable: None,
-            details: None,
-            reconciled: None,
-        },
-    }
-}
-
-fn shares(view: &PeerHostView, capability: &str, feature: &str) -> bool {
-    view.capabilities.iter().any(|c| c == capability) && view.features.iter().any(|f| f == feature)
-}
-
-/// `sharesBotSessions`: the host's Bots keep durable sessions and this device may read them.
-fn shares_bot_sessions(view: &PeerHostView) -> bool {
-    shares(view, "bot:read", "bot-durable-session-v1") && view.capabilities.iter().any(|c| c == "chat:read")
-}
-
-fn linked_token(parent: &CancellationToken) -> (CancellationToken, Option<tokio::task::JoinHandle<()>>) {
-    let child = CancellationToken::new();
-    if parent.is_cancelled() {
-        child.cancel();
-        (child, None)
-    } else {
-        let p = parent.clone();
-        let c = child.clone();
-        let h = tokio::spawn(async move {
-            p.cancelled().await;
-            c.cancel();
-        });
-        (child, Some(h))
-    }
-}
-
 struct Supervisor {
     host_id: String,
     view: PeerHostView,
@@ -333,9 +92,11 @@ struct Supervisor {
     route_checking: Option<u64>,
     discovery_timer: Option<u64>,
     final_discovery_timer: Option<u64>,
+    feed_waiter: Option<StreamWaiter>,
     probing: bool,
     last_synced_at: Option<i64>,
     failure: Option<PeerConnectionFailure>,
+    reported: ReportedFailure,
 }
 
 impl Supervisor {
@@ -426,18 +187,7 @@ impl PeerBotSessionConnection for ManagerBotConnection {
         self.mgr.upgrade().is_some_and(|m| m.is_current(&self.host_id, self.generation))
     }
     fn fail(&self, error: &PeerTransportError) -> bool {
-        let Some(mgr) = self.mgr.upgrade() else {
-            return false;
-        };
-        let reg_err = PeerRegistryError::Transport(error.clone());
-        let is_blocked = {
-            let st = mgr.lock_state();
-            st.supervisors.get(&self.host_id).is_some_and(|sup| blocked_reason(&reg_err, Some(&sup.view)).is_some())
-        };
-        if is_blocked {
-            mgr.fail(&self.host_id, self.generation, &reg_err);
-        }
-        is_blocked
+        self.mgr.upgrade().is_some_and(|m| m.fail_bot_stream(&self.host_id, self.generation, error))
     }
 }
 
@@ -447,6 +197,9 @@ struct ManagerInner {
     now_fn: Arc<dyn Fn() -> i64 + Send + Sync>,
     random_fn: Arc<dyn Fn() -> f64 + Send + Sync>,
     timers: Arc<dyn PeerRunTimers>,
+    on_failure: Option<PeerHostFailureFn>,
+    route_policy: Arc<PeerRoutePolicy>,
+    liveness: Arc<PeerStreamLiveness>,
     runs: Arc<PeerRunSubscriptions>,
     bot_sessions: Arc<PeerBotSessionStreams>,
     closed: AtomicBool,
@@ -466,7 +219,14 @@ pub struct PeerHostManager {
 impl PeerHostManager {
     /// Creates and starts supervising all enabled hosts in `options.registry`.
     pub fn new(options: PeerHostManagerOptions) -> Self {
+        Self::with_failure_log(options, None)
+    }
+
+    /// [`Self::new`], with `on_failure` hearing each distinct connection failure once per host.
+    pub fn with_failure_log(options: PeerHostManagerOptions, on_failure: Option<PeerHostFailureFn>) -> Self {
         let timers = options.timers.unwrap_or_else(|| Arc::new(TokioRunTimers::default()));
+        let route_policy = options.registry.route_policy().unwrap_or_else(|| Arc::new(PeerRoutePolicy::new()));
+        let liveness = PeerStreamLiveness::new(timers.clone());
         let state = Mutex::new(ManagerState::new());
         let inner = Arc::new_cyclic(|weak: &Weak<ManagerInner>| {
             let weak_drop = weak.clone();
@@ -490,18 +250,17 @@ impl PeerHostManager {
                 None,
             ));
             let weak_bot_conn = weak.clone();
+            let weak_bot_reason = weak.clone();
             let reg_bot = options.registry.clone();
             let bcast_bot = options.broadcast.clone();
             let rand_bot = options.random.clone().unwrap_or_else(|| Arc::new(default_random));
+            let rand_recycle = Arc::clone(&rand_bot);
             let bot_sessions = Arc::new(PeerBotSessionStreams::new(PeerBotSessionStreamsOptions {
                 connection: Arc::new(move |host_id: &str| {
                     let mgr = weak_bot_conn.upgrade()?;
                     let st = mgr.lock_state();
                     let sup = st.supervisors.get(host_id)?;
-                    if !matches!(sup.state, PeerSupervisorState::Connected { .. }) {
-                        return None;
-                    }
-                    if !shares_bot_sessions(&sup.view) {
+                    if !matches!(sup.state, PeerSupervisorState::Connected { .. }) || !shares_bot_sessions(&sup.view) {
                         return None;
                     }
                     Some(Arc::new(ManagerBotConnection {
@@ -511,6 +270,9 @@ impl PeerHostManager {
                         token: sup.token.clone(),
                     }) as Arc<dyn PeerBotSessionConnection>)
                 }),
+                unavailable_reason: Some(Arc::new(move |host_id: &str| {
+                    weak_bot_reason.upgrade()?.unavailable_reason(host_id)
+                })),
                 request: Arc::new(move |host_id, req, on_frame, partition| {
                     let reg = reg_bot.clone();
                     Box::pin(async move {
@@ -538,7 +300,9 @@ impl PeerHostManager {
                 }),
                 broadcast: bcast_bot,
                 backoff: Arc::new(move |failures| peer_backoff_delay(failures as u32, || rand_bot())),
+                recycle_delay: Some(Arc::new(move || peer_recycle_reconnect_delay(|| rand_recycle()))),
                 timers: timers.clone(),
+                liveness: Some(Arc::clone(&liveness)),
             }));
             ManagerInner {
                 registry: options.registry.clone(),
@@ -546,6 +310,9 @@ impl PeerHostManager {
                 now_fn: options.now.unwrap_or_else(|| Arc::new(default_now_ms)),
                 random_fn: options.random.unwrap_or_else(|| Arc::new(default_random)),
                 timers,
+                on_failure,
+                route_policy,
+                liveness,
                 runs,
                 bot_sessions,
                 closed: AtomicBool::new(false),
@@ -682,6 +449,12 @@ impl PeerHostManager {
         st.wake_timer = Some(handle);
     }
 
+    /// Reports a blocking failure observed on a Bot session stream (`#1160`), transitioning the
+    /// host supervisor to `Blocked` when appropriate. Returns `true` if the error blocked the host.
+    pub fn report_bot_stream_failure(&self, host_id: &str, generation: u64, error: &PeerTransportError) -> bool {
+        self.inner.fail_bot_stream(host_id, generation, error)
+    }
+
     /// Executes one closed peer operation with typed outcomes and mutation reconciliation (`call`).
     pub async fn call(
         &self,
@@ -692,31 +465,11 @@ impl PeerHostManager {
     ) -> PeerOperationOutcome {
         let id = match host_identifier(host_id) {
             Ok(id) => id,
-            Err(message) => {
-                return PeerOperationOutcome::err(PeerOperationError {
-                    code: "invalid_request".to_owned(),
-                    message,
-                    status: None,
-                    remote_code: None,
-                    retryable: None,
-                    details: None,
-                    reconciled: None,
-                });
-            }
+            Err(message) => return invalid_request_outcome(message),
         };
         let mut request = match peer_operation_request(operation) {
             Ok(req) => req,
-            Err(message) => {
-                return PeerOperationOutcome::err(PeerOperationError {
-                    code: "invalid_request".to_owned(),
-                    message,
-                    status: None,
-                    remote_code: None,
-                    retryable: None,
-                    details: None,
-                    reconciled: None,
-                });
-            }
+            Err(message) => return invalid_request_outcome(message),
         };
         self.when_ready().await;
 
@@ -798,7 +551,7 @@ impl PeerHostManager {
                     })
                 };
                 if should_block && let Some(generation) = admitted_gen {
-                    self.inner.fail(&id, generation, &err);
+                    self.inner.fail(&id, generation, &err, PeerHostFailurePhase::Request);
                 }
                 let ambiguous = !method_is_get
                     && matches!(
@@ -925,6 +678,15 @@ impl PeerHostManager {
         self.inner.bot_sessions.unsubscribe(subscription_id, owner)
     }
 
+    /// Shared wake-probe stream liveness tracker.
+    pub fn liveness(&self) -> Arc<PeerStreamLiveness> {
+        Arc::clone(&self.inner.liveness)
+    }
+    /// User-facing reason why `host_id` is currently blocked or unavailable.
+    pub fn unavailable_reason(&self, host_id: &str) -> Option<String> {
+        self.inner.unavailable_reason(host_id)
+    }
+
     /// Releases every subscription held by `owner` (`releaseOwner`).
     pub fn release_owner(&self, owner: &str) {
         self.inner.runs.release_owner(owner);
@@ -960,6 +722,8 @@ impl PeerHostManager {
                 })
                 .collect();
         }
+        self.inner.liveness.close();
+        self.inner.route_policy.clear_all();
         self.inner.runs.close();
         self.inner.bot_sessions.close();
         for tx in waiters_to_wake {
@@ -1127,12 +891,14 @@ impl ManagerInner {
                     cache: PeerHostFeedCache::new(&id),
                     token: CancellationToken::new(),
                     failures: 0,
+                    reported: None,
                     retry_timer: None,
                     stable_timer: None,
                     route_timer: None,
                     route_checking: None,
                     discovery_timer: None,
                     final_discovery_timer: None,
+                    feed_waiter: None,
                     probing: false,
                     last_synced_at: None,
                     failure: None,
@@ -1149,6 +915,8 @@ impl ManagerInner {
                 return;
             };
             self.clear_sup_timers(&mut sup);
+            self.liveness.cancel_host(host_id);
+            self.route_policy.clear(host_id);
             sup.token.cancel();
             let next_gen = st.generations.get(host_id).copied().unwrap_or(0).max(sup.generation) + 1;
             st.generations.insert(host_id.to_owned(), next_gen);
@@ -1160,6 +928,11 @@ impl ManagerInner {
         self.runs.drop_host(host_id);
         self.bot_sessions.drop_host(host_id);
         self.emit(PEER_HOST_STATE_CHANNEL, disabled_status);
+    }
+
+    fn unavailable_reason(&self, host_id: &str) -> Option<String> {
+        let st = self.lock_state();
+        unavailable_reason_for_state(st.supervisors.get(host_id).map(|s| &s.state))
     }
 
     fn is_current(&self, host_id: &str, generation: u64) -> bool {
@@ -1185,9 +958,18 @@ impl ManagerInner {
         if let Some(t) = sup.final_discovery_timer.take() {
             self.timers.clear(t);
         }
+        if let Some(mut w) = sup.feed_waiter.take() {
+            if let Some(t) = w.timer.take() {
+                self.timers.clear(t);
+            }
+            if let Some(tx) = w.tx.take() {
+                let _ignored = tx.send(());
+            }
+        }
     }
 
     fn leave_connected_locked(&self, sup: &mut Supervisor) -> Vec<PeerHostFeedMessage> {
+        self.liveness.cancel_host(&sup.host_id);
         sup.feed = PeerFeedState::Off;
         let has_epoch = sup.cache.epoch.is_some();
         sup.cache
@@ -1256,6 +1038,7 @@ impl ManagerInner {
                                         sup.stable_timer = None;
                                         if sup.generation == live {
                                             sup.failures = 0;
+                                            sup.reported = None;
                                         }
                                     }
                                 }
@@ -1278,7 +1061,7 @@ impl ManagerInner {
                     this.wake_host(&host_id_owned);
                 }
                 Err(err) => {
-                    this.fail(&host_id_owned, generation, &err);
+                    this.fail(&host_id_owned, generation, &err, PeerHostFailurePhase::Connect);
                 }
             }
         });
@@ -1287,6 +1070,7 @@ impl ManagerInner {
     fn run_wake(self: &Arc<Self>) {
         let mut to_start = Vec::new();
         let mut to_probe = Vec::new();
+        let mut to_route_check = Vec::new();
         {
             let mut st = self.lock_state();
             st.wake_timer = None;
@@ -1299,9 +1083,19 @@ impl ManagerInner {
                         continue;
                     }
                     sup.probing = true;
-                    to_probe.push((sup.host_id.clone(), sup.generation, sup.token.clone()));
+                    let generation = sup.generation;
+                    to_probe.push((sup.host_id.clone(), generation, sup.token.clone(), sup.view.active_route_kind));
+                    self.route_policy.reset_backoff(&sup.host_id);
+                    if sup.route_checking != Some(generation) {
+                        if let Some(t) = sup.route_timer.take() {
+                            self.timers.clear(t);
+                        }
+                        sup.route_checking = Some(generation);
+                        to_route_check.push((sup.host_id.clone(), generation));
+                    }
                     continue;
                 }
+                self.route_policy.reset_backoff(&sup.host_id);
                 sup.failures = 0;
                 to_start.push(sup.host_id.clone());
             }
@@ -1309,33 +1103,56 @@ impl ManagerInner {
         for id in to_start {
             self.start(&id);
         }
-        for (id, generation, sig) in to_probe {
+        for (id, generation, sig, route_kind) in to_probe {
             let this = self.clone();
-            let id_p = id.clone();
             tokio::spawn(async move {
-                let res = this.registry.probe(&id_p, Some(sig)).await;
-                if let Some(sup) = this.lock_state().supervisors.get_mut(&id_p) {
+                let res = this.registry.probe(&id, Some(sig)).await;
+                if let Some(sup) = this.lock_state().supervisors.get_mut(&id) {
                     sup.probing = false;
                 }
-                if let Err(err) = res
-                    && this.is_current(&id_p, generation)
-                {
-                    this.fail(&id_p, generation, &err);
+                match res {
+                    Ok(()) if this.is_current(&id, generation) => {
+                        this.wake_feed_waiter(&id);
+                        let mgr_check = this.clone();
+                        let hid_check = id.clone();
+                        this.liveness.check_host(
+                            &id,
+                            peer_stream_liveness_grace_ms(route_kind),
+                            Some(Arc::new(move || mgr_check.is_current(&hid_check, generation))),
+                        );
+                    }
+                    Err(err) if this.is_current(&id, generation) => {
+                        this.fail(&id, generation, &err, PeerHostFailurePhase::Probe);
+                    }
+                    _ => {}
                 }
             });
-            let this_r = self.clone();
+        }
+        for (id, generation) in to_route_check {
+            let this = self.clone();
             tokio::spawn(async move {
-                this_r.check_preferred_route(&id, generation).await;
+                this.check_preferred_route(&id, generation, true).await;
+                if let Some(sup) = this.lock_state().supervisors.get_mut(&id)
+                    && sup.route_checking == Some(generation)
+                {
+                    sup.route_checking = None;
+                }
+                if this.is_current(&id, generation) {
+                    this.schedule_route_check(&id, generation);
+                }
             });
         }
     }
 
-    async fn check_preferred_route(self: &Arc<Self>, host_id: &str, generation: u64) {
-        if !self.registry.has_prefer_reachable_route() || !self.is_current(host_id, generation) {
+    async fn check_preferred_route(self: &Arc<Self>, host_id: &str, generation: u64, from_wake: bool) {
+        if !self.registry.has_prefer_reachable_route()
+            || !self.is_current(host_id, generation)
+            || !self.route_policy.can_check(host_id, self.now_ms())
+        {
             return;
         }
         let sig = self.lock_state().supervisors.get(host_id).map(|s| s.token.clone());
-        let better = self.registry.prefer_reachable_route(host_id, sig).await;
+        let better = self.registry.prefer_reachable_route_with_options(host_id, sig, !from_wake).await;
         if better && self.is_current(host_id, generation) {
             self.start(host_id);
         }
@@ -1407,7 +1224,7 @@ impl ManagerInner {
             if let Err(err) = this.registry.probe(&hid, Some(sig)).await
                 && this.is_current(&hid, generation)
             {
-                this.fail(&hid, generation, &err);
+                this.fail(&hid, generation, &err, PeerHostFailurePhase::Probe);
             }
         });
     }
@@ -1428,6 +1245,9 @@ impl ManagerInner {
         if sup.route_timer.is_some() || sup.route_checking == Some(generation) {
             return;
         }
+        let delay = self
+            .route_policy
+            .next_check_delay_ms(host_id, self.now_ms(), |base| peer_jitter_delay(base, || self.random()));
         let weak = Arc::downgrade(self);
         let hid = host_id.to_owned();
         sup.route_timer = Some(self.timers.set(
@@ -1443,7 +1263,7 @@ impl ManagerInner {
                     let mgr_c = mgr.clone();
                     let hid_c = hid.clone();
                     tokio::spawn(async move {
-                        mgr_c.check_preferred_route(&hid_c, generation).await;
+                        mgr_c.check_preferred_route(&hid_c, generation, false).await;
                         {
                             let mut st = mgr_c.lock_state();
                             if let Some(sup) = st.supervisors.get_mut(&hid_c)
@@ -1458,12 +1278,25 @@ impl ManagerInner {
                     });
                 }
             }),
-            30_000,
+            delay,
         ));
     }
 
-    fn fail(self: &Arc<Self>, host_id: &str, generation: u64, error: &PeerRegistryError) {
-        let (feed_msgs, status_msg) = {
+    fn fail_bot_stream(self: &Arc<Self>, host_id: &str, generation: u64, error: &PeerTransportError) -> bool {
+        let reg_err = PeerRegistryError::Transport(error.clone());
+        let blocked = self
+            .lock_state()
+            .supervisors
+            .get(host_id)
+            .is_some_and(|sup| blocked_reason(&reg_err, Some(&sup.view)).is_some());
+        if blocked {
+            self.fail(host_id, generation, &reg_err, PeerHostFailurePhase::Stream);
+        }
+        blocked
+    }
+
+    fn fail(self: &Arc<Self>, host_id: &str, generation: u64, error: &PeerRegistryError, phase: PeerHostFailurePhase) {
+        let (feed_msgs, status_msg, report) = {
             let mut st = self.lock_state();
             if self.closed.load(Ordering::SeqCst) {
                 return;
@@ -1478,21 +1311,7 @@ impl ManagerInner {
             sup.token.cancel();
             let feed_msgs = self.leave_connected_locked(sup);
             let reason = blocked_reason(error, Some(&sup.view));
-            sup.failure = Some(match error {
-                PeerRegistryError::Transport(te) if te.code == PeerTransportErrorCode::InvalidResponse => {
-                    PeerConnectionFailure::InvalidResponse
-                }
-                PeerRegistryError::Transport(te) => te.failure.unwrap_or_else(|| {
-                    if te.code == PeerTransportErrorCode::IdentityChanged
-                        && te.identity_source == Some(PeerIdentityErrorSource::Tls)
-                    {
-                        PeerConnectionFailure::Tls
-                    } else {
-                        PeerConnectionFailure::Unreachable
-                    }
-                }),
-                _ => PeerConnectionFailure::Unreachable,
-            });
+            sup.failure = Some(connection_failure(error));
             sup.generation += 1;
             let next_gen = sup.generation;
             if let Some(r) = reason {
@@ -1519,13 +1338,19 @@ impl ManagerInner {
                 ));
             }
             let status_msg = sup.status();
+            let failure = reason.map_or(PeerHostFailure::Retrying(connection_failure(error)), PeerHostFailure::Blocked);
+            let attempt = sup.failures + u32::from(failure.is_blocked());
+            let report = next_failure_report(&mut sup.reported, phase, failure, attempt, &sup.view, error);
             st.generations.insert(host_id.to_owned(), next_gen);
-            (feed_msgs, status_msg)
+            (feed_msgs, status_msg, report)
         };
         for m in feed_msgs {
             self.emit(PEER_HOST_FEED_CHANNEL, m);
         }
         self.emit(PEER_HOST_STATE_CHANNEL, status_msg);
+        if let (Some(on_failure), Some(report)) = (&self.on_failure, &report) {
+            on_failure(report);
+        }
         self.wake_host(host_id);
     }
 
@@ -1554,6 +1379,7 @@ impl ManagerInner {
             };
             sup.last_synced_at = Some(self.now_ms());
             sup.failure = None;
+            sup.reported = None;
             let msgs: Vec<PeerHostFeedMessage> = sup
                 .cache
                 .mark_stale(false)
@@ -1581,6 +1407,57 @@ impl ManagerInner {
         }
     }
 
+    fn wake_feed_waiter(&self, host_id: &str) {
+        let waiter = self.lock_state().supervisors.get_mut(host_id).and_then(|s| s.feed_waiter.take());
+        if let Some(mut w) = waiter {
+            if let Some(t) = w.timer.take() {
+                self.timers.clear(t);
+            }
+            if let Some(tx) = w.tx.take() {
+                let _ignored = tx.send(());
+            }
+        }
+    }
+
+    async fn wait_feed(self: &Arc<Self>, host_id: &str, generation: u64, ms: u64) {
+        let (tx, rx) = oneshot::channel();
+        let cancel_token = {
+            let mut st = self.lock_state();
+            let Some(sup) = st.supervisors.get_mut(host_id) else {
+                return;
+            };
+            if sup.generation != generation || sup.token.is_cancelled() {
+                return;
+            }
+            if let Some(mut old) = sup.feed_waiter.take() {
+                if let Some(t) = old.timer.take() {
+                    self.timers.clear(t);
+                }
+                if let Some(old_tx) = old.tx.take() {
+                    let _ignored = old_tx.send(());
+                }
+            }
+            let weak = Arc::downgrade(self);
+            let hid = host_id.to_owned();
+            let timer = self.timers.set(
+                Box::new(move || {
+                    if let Some(mgr) = weak.upgrade() {
+                        mgr.wake_feed_waiter(&hid);
+                    }
+                }),
+                ms,
+            );
+            sup.feed_waiter = Some(StreamWaiter { timer: Some(timer), tx: Some(tx) });
+            sup.token.clone()
+        };
+        tokio::select! {
+            _ = rx => {}
+            () = cancel_token.cancelled() => {
+                self.wake_feed_waiter(host_id);
+            }
+        }
+    }
+
     async fn run_feed(self: &Arc<Self>, host_id: &str, generation: u64) {
         let supported = self
             .lock_state()
@@ -1592,41 +1469,90 @@ impl ManagerInner {
             return;
         }
         self.set_feed(host_id, PeerFeedState::Syncing);
+        let failures = Arc::new(std::sync::atomic::AtomicU32::new(0));
         while self.is_current(host_id, generation) {
-            match self.feed_connection(host_id, generation).await {
+            let healthy_failures = Arc::clone(&failures);
+            let on_healthy: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                healthy_failures.store(0, Ordering::SeqCst);
+            });
+            let end_res = self.feed_connection(host_id, generation, on_healthy).await;
+            if !self.is_current(host_id, generation) {
+                return;
+            }
+            match end_res {
                 Ok(FeedEnd::Unsupported) => {
-                    if self.is_current(host_id, generation) {
-                        self.set_feed(host_id, PeerFeedState::Unsupported);
-                    }
+                    self.set_feed(host_id, PeerFeedState::Unsupported);
                     return;
                 }
-                Ok(FeedEnd::Capped) => continue,
+                Ok(FeedEnd::Capped) => {
+                    failures.store(0, Ordering::SeqCst);
+                    continue;
+                }
+                Ok(FeedEnd::Recycled) => {
+                    failures.store(0, Ordering::SeqCst);
+                    self.set_feed(host_id, PeerFeedState::Syncing);
+                    let delay = peer_recycle_reconnect_delay(|| self.random());
+                    self.wait_feed(host_id, generation, delay).await;
+                    continue;
+                }
                 Ok(FeedEnd::Other) => {
-                    if self.is_current(host_id, generation) {
-                        self.fail(
-                            host_id,
-                            generation,
-                            &PeerRegistryError::Transport(PeerTransportError::new(
-                                PeerTransportErrorCode::Unavailable,
-                                None,
-                                None,
-                                None,
-                                None,
-                                None,
-                            )),
-                        );
+                    let err = PeerRegistryError::Transport(PeerTransportError::new(
+                        PeerTransportErrorCode::Unavailable,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                    ));
+                    if !self.retry_feed_locally(host_id, generation, &err, &failures).await {
+                        return;
                     }
-                    return;
                 }
                 Err(err) => {
-                    self.fail(host_id, generation, &err);
-                    return;
+                    if !self.retry_feed_locally(host_id, generation, &err, &failures).await {
+                        return;
+                    }
                 }
             }
         }
     }
 
-    async fn feed_connection(self: &Arc<Self>, host_id: &str, generation: u64) -> Result<FeedEnd, PeerRegistryError> {
+    async fn retry_feed_locally(
+        self: &Arc<Self>,
+        host_id: &str,
+        generation: u64,
+        error: &PeerRegistryError,
+        failures: &std::sync::atomic::AtomicU32,
+    ) -> bool {
+        if !self.is_current(host_id, generation) {
+            return false;
+        }
+        let is_blocked = self
+            .lock_state()
+            .supervisors
+            .get(host_id)
+            .is_some_and(|sup| blocked_reason(error, Some(&sup.view)).is_some());
+        if is_blocked {
+            self.fail(host_id, generation, error, PeerHostFailurePhase::Feed);
+            return false;
+        }
+        self.set_feed(host_id, PeerFeedState::Syncing);
+        let attempt = failures.fetch_add(1, Ordering::SeqCst) + 1;
+        if (attempt as usize) >= PEER_FEED_RETRY_LIMIT {
+            self.fail(host_id, generation, error, PeerHostFailurePhase::Feed);
+            return false;
+        }
+        let delay = peer_feed_backoff_delay(attempt, || self.random());
+        self.wait_feed(host_id, generation, delay).await;
+        self.is_current(host_id, generation)
+    }
+
+    async fn feed_connection(
+        self: &Arc<Self>,
+        host_id: &str,
+        generation: u64,
+        on_healthy: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<FeedEnd, PeerRegistryError> {
         let (parent_token, cursor) = {
             let mut st = self.lock_state();
             let Some(sup) = st.supervisors.get_mut(host_id) else {
@@ -1637,10 +1563,37 @@ impl ManagerInner {
         };
         let (link_token, link_handle) = linked_token(&parent_token);
         let failure_slot: Arc<Mutex<Option<PeerRegistryError>>> = Arc::new(Mutex::new(None));
+        let recycled = Arc::new(AtomicBool::new(false));
+        let healthy_timer: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
+        let timers_mark = Arc::clone(&self.timers);
+        let ht_mark = Arc::clone(&healthy_timer);
+        let on_healthy_mark = Arc::clone(&on_healthy);
+        let mark_healthy: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            if let Some(t) = ht_mark.lock().unwrap_or_else(PoisonError::into_inner).take() {
+                timers_mark.clear(t);
+            }
+            on_healthy_mark();
+        });
+
+        let r_flag = Arc::clone(&recycled);
+        let r_tok = link_token.clone();
+        let liveness_entry = self.liveness.register(
+            host_id,
+            Arc::new(move || {
+                r_flag.store(true, Ordering::SeqCst);
+                r_tok.cancel();
+            }),
+        );
+        let activity_cb = liveness_entry.activity_callback();
 
         let this_open = self.clone();
         let hid_open = host_id.to_owned();
+        let act_open = Arc::clone(&activity_cb);
+        let ht_open = Arc::clone(&healthy_timer);
+        let timers_open = Arc::clone(&self.timers);
+        let on_healthy_open = Arc::clone(&on_healthy);
         let on_open: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            act_open();
             let has_epoch = this_open
                 .lock_state()
                 .supervisors
@@ -1649,13 +1602,34 @@ impl ManagerInner {
             if has_epoch && !this_open.closed.load(Ordering::SeqCst) {
                 this_open.feed_live(&hid_open);
             }
+            if this_open.is_current(&hid_open, generation) {
+                let mut ht = ht_open.lock().unwrap_or_else(PoisonError::into_inner);
+                if ht.is_none() {
+                    let ht_cb = Arc::clone(&ht_open);
+                    let this_cb = this_open.clone();
+                    let hid_cb = hid_open.clone();
+                    let oh_cb = Arc::clone(&on_healthy_open);
+                    *ht = Some(timers_open.set(
+                        Box::new(move || {
+                            *ht_cb.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                            if this_cb.is_current(&hid_cb, generation) {
+                                oh_cb();
+                            }
+                        }),
+                        PEER_STABLE_MS,
+                    ));
+                }
+            }
         });
 
         let this_frame = self.clone();
         let hid_frame = host_id.to_owned();
         let fail_frame = failure_slot.clone();
         let link_frame = link_token.clone();
+        let act_frame = Arc::clone(&activity_cb);
+        let mark_frame = Arc::clone(&mark_healthy);
         let on_frame: Box<dyn FnMut(&str) + Send> = Box::new(move |frame: &str| {
+            act_frame();
             if fail_frame.lock().unwrap_or_else(PoisonError::into_inner).is_some()
                 || !this_frame.is_current(&hid_frame, generation)
             {
@@ -1677,16 +1651,13 @@ impl ManagerInner {
                     return;
                 };
                 match sup.cache.apply(&event) {
-                    Ok(changes) => {
-                        let epoch = sup.cache.epoch.clone();
-                        let seq = sup.cache.sequence;
-                        Ok((changes, epoch, seq))
-                    }
+                    Ok(changes) => Ok((changes, sup.cache.epoch.clone(), sup.cache.sequence)),
                     Err(err) => Err(err),
                 }
             };
             match apply_res {
                 Ok((changes, epoch, seq)) => {
+                    mark_frame();
                     for change in changes {
                         let run_state = if let PeerHostFeedChange::RunState { ref run } = change {
                             Some(run.clone())
@@ -1727,6 +1698,7 @@ impl ManagerInner {
                     signal: Some(link_token),
                     last_event_id: cursor,
                     on_open: Some(on_open),
+                    on_activity: Some(activity_cb),
                     ..Default::default()
                 },
                 Some(on_frame),
@@ -1734,10 +1706,15 @@ impl ManagerInner {
             )
             .await;
 
+        if let Some(t) = healthy_timer.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            self.timers.clear(t);
+        }
+        liveness_entry.unregister();
         if let Some(h) = link_handle {
             h.abort();
         }
-        if let Some(err) = failure_slot.lock().unwrap_or_else(PoisonError::into_inner).take() {
+        let local_fail = failure_slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(err) = local_fail {
             return Err(err);
         }
         match req_res {
@@ -1746,11 +1723,10 @@ impl ManagerInner {
             }
             Ok(_) => Ok(FeedEnd::Other),
             Err(err) => {
-                if answered(&err, Some(403)) || answered(&err, Some(404)) {
-                    Ok(FeedEnd::Unsupported)
-                } else {
-                    Err(err)
+                if recycled.load(Ordering::SeqCst) {
+                    return Ok(FeedEnd::Recycled);
                 }
+                if answered(&err, Some(403)) || answered(&err, Some(404)) { Ok(FeedEnd::Unsupported) } else { Err(err) }
             }
         }
     }
@@ -1936,12 +1912,25 @@ impl ManagerInner {
 
             let failure_slot: Arc<Mutex<Option<PeerRegistryError>>> = Arc::new(Mutex::new(None));
             let failures_reset = Arc::new(AtomicBool::new(false));
+            let recycled = Arc::new(AtomicBool::new(false));
+            let r_flag = Arc::clone(&recycled);
+            let r_tok = link_token.clone();
+            let liveness_entry = self.liveness.register(
+                &host_id,
+                Arc::new(move || {
+                    r_flag.store(true, Ordering::SeqCst);
+                    r_tok.cancel();
+                }),
+            );
+            let activity_cb = liveness_entry.activity_callback();
 
             let this_open = self.clone();
             let stream_open = stream.clone();
             let hid_open = host_id.clone();
             let key_open = stream_key.clone();
+            let act_open = Arc::clone(&activity_cb);
             let on_open: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                act_open();
                 let still_alive = !this_open.closed.load(Ordering::SeqCst)
                     && stream_open.lock().unwrap_or_else(PoisonError::into_inner).loop_gen == loop_id
                     && !this_open.lock_state().dropped.contains(&key_open);
@@ -1957,7 +1946,9 @@ impl ManagerInner {
             let fail_frame = failure_slot.clone();
             let link_frame = link_token.clone();
             let reset_flag = failures_reset.clone();
+            let act_frame = Arc::clone(&activity_cb);
             let on_frame: Box<dyn for<'a> FnMut(&'a str) + Send + 'static> = Box::new(move |frame: &str| {
+                act_frame();
                 let still_alive = !this_frame.closed.load(Ordering::SeqCst)
                     && stream_frame.lock().unwrap_or_else(PoisonError::into_inner).loop_gen == loop_id
                     && !this_frame.lock_state().dropped.contains(&key_frame);
@@ -2000,6 +1991,7 @@ impl ManagerInner {
                         run_checkpoint: true,
                         last_event_id,
                         on_open: Some(on_open),
+                        on_activity: Some(activity_cb),
                         ..Default::default()
                     },
                     Some(on_frame),
@@ -2007,6 +1999,7 @@ impl ManagerInner {
                 )
                 .await;
 
+            liveness_entry.unregister();
             if let Some(h) = link_handle {
                 h.abort();
             }
@@ -2020,6 +2013,7 @@ impl ManagerInner {
                 failures = 0;
             }
             let frame_err = failure_slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+            let was_recycled = recycled.load(Ordering::SeqCst) && frame_err.is_none();
             let final_res = match frame_err {
                 Some(e) => Err(e),
                 None => req_res,
@@ -2052,8 +2046,14 @@ impl ManagerInner {
                     if !self.is_current(&host_id, generation) {
                         continue;
                     }
+                    if was_recycled {
+                        failures = 0;
+                        let delay = peer_recycle_reconnect_delay(|| self.random());
+                        self.wait_stream(&stream_key, Some(delay)).await;
+                        continue;
+                    }
                     if blocked_reason(&cause, Some(&sup_view)).is_some() {
-                        self.fail(&host_id, generation, &cause);
+                        self.fail(&host_id, generation, &cause, PeerHostFailurePhase::Stream);
                         continue;
                     }
                     if answered(&cause, Some(404)) || answered(&cause, Some(400)) {
@@ -2081,75 +2081,16 @@ impl ManagerInner {
     }
 
     async fn reconcile(&self, host_id: &str, operation: &Value) -> Option<Value> {
-        let obj = operation.as_object()?;
-        let name = obj.get("operation").and_then(Value::as_str)?;
-        let resource_id = obj.get("resourceId").and_then(Value::as_str)?;
-        if is_known_operation_set(PEER_RUN_OPERATIONS, name) {
-            let run = self.lock_state().supervisors.get(host_id).and_then(|s| s.cache.run(resource_id).cloned())?;
-            let mut out = Object::new();
-            out.insert("run".to_owned(), aiden_json::to_value(&run).ok()?);
-            return Some(Value::Object(out));
-        }
-        if is_known_operation_set(PEER_BOT_SESSION_MUTATIONS, name) {
-            let mut read = Object::new();
-            read.insert("operation".to_owned(), Value::from("botSession"));
-            read.insert("resourceId".to_owned(), Value::from(resource_id));
-            let read_val = Value::Object(read);
-            let req = peer_operation_request(&read_val).ok()?;
-            return match self.registry.request(host_id, req, None, PeerRegistryRequestOptions::default()).await {
-                Ok(PeerRegistryResponse::Json(raw)) => {
-                    let parsed = peer_operation_result(&read_val, Some(raw)).ok()?.unwrap_or(Value::Null);
-                    let mut out = Object::new();
-                    out.insert("session".to_owned(), parsed);
-                    Some(Value::Object(out))
-                }
-                Err(err) if answered(&err, Some(404)) => {
-                    let mut out = Object::new();
-                    out.insert("session".to_owned(), Value::Null);
-                    Some(Value::Object(out))
-                }
-                _ => None,
-            };
-        }
-        if !is_known_operation_set(PEER_CHAT_MUTATIONS, name) {
-            return None;
-        }
-        let mut read = Object::new();
-        read.insert("operation".to_owned(), Value::from("chat"));
-        read.insert("resourceId".to_owned(), Value::from(resource_id));
-        let read_val = Value::Object(read);
-        let req = peer_operation_request(&read_val).ok()?;
-        match self.registry.request(host_id, req, None, PeerRegistryRequestOptions::default()).await {
-            Ok(PeerRegistryResponse::Json(raw)) => {
-                let parsed = peer_operation_result(&read_val, Some(raw)).ok()?.unwrap_or(Value::Null);
-                let mut out = Object::new();
-                out.insert("chat".to_owned(), parsed);
-                Some(Value::Object(out))
-            }
-            Err(err) if answered(&err, Some(404)) => {
-                let mut out = Object::new();
-                out.insert("chat".to_owned(), Value::Null);
-                Some(Value::Object(out))
-            }
-            _ => None,
-        }
+        reconcile_peer_operation(&self.registry, host_id, operation, |resource_id| {
+            self.lock_state().supervisors.get(host_id).and_then(|s| s.cache.run(resource_id).cloned())
+        })
+        .await
     }
 }
 
 enum FeedEnd {
     Unsupported,
     Capped,
+    Recycled,
     Other,
-}
-
-fn percent_encode_segment(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for byte in input.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
 }

@@ -167,26 +167,8 @@ fn projected_notice(entry: &EntryRecord) -> Option<BotTranscriptEntry> {
 }
 
 fn extract_text_and_images(model: &[Value]) -> (String, usize) {
-    let mut parts = Vec::new();
-    let mut images = 0usize;
-    for msg in model {
-        if let Some(content) = msg.get("content").and_then(Value::as_array) {
-            for block in content {
-                match block.get("type").and_then(Value::as_str) {
-                    Some("text") => {
-                        if let Some(t) = block.get("text").and_then(Value::as_str) {
-                            parts.push(t);
-                        }
-                    }
-                    Some("image") => {
-                        images += 1;
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-    (parts.join(""), images)
+    let contents = || model.iter().filter_map(|message| message.get("content"));
+    (contents().map(text_of_content).collect(), contents().map(image_count_of_content).sum())
 }
 
 fn entry_timestamp(entry: &EntryRecord) -> Option<i64> {
@@ -1916,6 +1898,8 @@ pub fn bot_transcript_rows_summary(
 struct ProjectedTurn {
     silent: bool,
     retry_text: Option<String>,
+    entry_id: Option<String>,
+    is_person: bool,
 }
 
 #[derive(Default)]
@@ -2364,15 +2348,20 @@ fn project_range(
 
     for record in &entries[start_index..end_index] {
         let id = record.id.to_string();
+        if crate::bot_proactive_tools::is_routine_no_update_entry_kind(&record.kind) {
+            continue;
+        }
         if record.kind == BOT_NOTICE_ENTRY_KIND
             && let Some(data) = record.data.as_ref().and_then(Value::as_object)
         {
             match data.get("notice").and_then(Value::as_str) {
-                Some("routine") => {
-                    pending_routine = data.get("label").and_then(Value::as_str).map(str::to_owned);
-                }
-                Some("hidden_input") => {
-                    pending_hidden = true;
+                Some("routine") => pending_routine = data.get("label").and_then(Value::as_str).map(str::to_owned),
+                Some("hidden_input") => pending_hidden = true,
+                Some("silent") => {
+                    let iter = turns.iter().enumerate().map(|(i, t)| (i, t.entry_id.as_deref(), t.is_person));
+                    if let Some(idx) = crate::bot_proactive_tools::resolve_silent_notice_target(data, iter) {
+                        turns[idx].silent = true;
+                    }
                 }
                 Some(notice @ ("interrupted" | "session_reset")) => {
                     mapped.push((LiveTranscriptEntry::Notice { id, notice: notice.to_owned() }, current_turn));
@@ -2597,7 +2586,12 @@ fn project_range(
         let message = record.model.first();
         if record.kind == BOT_PEER_MESSAGE_ENTRY_KIND || record.kind == BOT_PEER_INPUT_KIND {
             if record.kind == BOT_PEER_INPUT_KIND {
-                turns.push(ProjectedTurn { silent: false, retry_text: None });
+                turns.push(ProjectedTurn {
+                    silent: false,
+                    retry_text: None,
+                    entry_id: Some(id.clone()),
+                    is_person: false,
+                });
                 current_turn = Some(turns.len() - 1);
                 pending_hidden = false;
                 pending_routine = None;
@@ -2642,7 +2636,11 @@ fn project_range(
             } else {
                 Some(text.clone())
             };
-            turns.push(ProjectedTurn { silent: false, retry_text });
+            let is_person = !pending_hidden
+                && pending_routine.is_none()
+                && record.kind != BOT_MESSAGE_INPUT_KIND
+                && record.kind != BOT_ROUTINE_INPUT_KIND;
+            turns.push(ProjectedTurn { silent: false, retry_text, entry_id: Some(id.clone()), is_person });
             current_turn = Some(turns.len() - 1);
             let at = msg_timestamp(msg);
             if record.kind == BOT_MESSAGE_INPUT_KIND {
@@ -2940,8 +2938,9 @@ pub fn project_bot_transcript_full_arc(
     if !has_same_raw_prefix(entries, &cp.raw_prefix) {
         cp.reset();
     }
-    let boundary = find_active_turn_boundary(entries);
-    if tail_references_prefix_call(entries, cp.raw_prefix.len(), cp) {
+    let boundary =
+        crate::bot_proactive_tools::adjust_boundary_for_silent_notices(entries, find_active_turn_boundary(entries));
+    if boundary < cp.raw_prefix.len() || tail_references_prefix_call(entries, cp.raw_prefix.len(), cp) {
         cp.reset();
     }
     if boundary > cp.raw_prefix.len() {

@@ -85,6 +85,11 @@ wire_enum!(
     ChatWidth { Narrow = "narrow", Default = "default", Wide = "wide", Full = "full" }
 );
 wire_enum!(
+    /// `ChatViewStyle`: classic continuous transcript scroll (default) or opt-in magnetic turn-by-turn card deck.
+    #[derive(Default)]
+    ChatViewStyle { Cards = "cards", #[default] Classic = "classic" }
+);
+wire_enum!(
     /// `InlineVisualsMode`.
     InlineVisuals { Automatic = "automatic", OnRequest = "on_request", Off = "off" }
 );
@@ -154,6 +159,16 @@ impl BusySend {
         match self {
             BusySend::Queue => "Queue",
             BusySend::Steer => "Steer",
+        }
+    }
+}
+
+impl ChatViewStyle {
+    /// `CHAT_VIEW_STYLE_LABELS`.
+    pub const fn label(self) -> &'static str {
+        match self {
+            ChatViewStyle::Cards => "Magnetic cards",
+            ChatViewStyle::Classic => "Classic scroll",
         }
     }
 }
@@ -269,6 +284,7 @@ pub struct AppearanceConfig {
     pub diff_markers: DiffMarkers,
     pub font_smoothing: bool,
     pub chat_width: ChatWidth,
+    pub chat_view_style: ChatViewStyle,
     pub inline_visuals: InlineVisuals,
     pub work_details: WorkDetails,
     pub work_details_collapse_timing: CollapseTiming,
@@ -300,6 +316,7 @@ impl Default for AppearanceConfig {
             diff_markers: DiffMarkers::Symbols,
             font_smoothing: true,
             chat_width: ChatWidth::Default,
+            chat_view_style: ChatViewStyle::Classic,
             inline_visuals: InlineVisuals::Automatic,
             work_details: WorkDetails::Standard,
             work_details_collapse_timing: CollapseTiming::Completion,
@@ -346,6 +363,9 @@ impl AppearanceConfig {
         o.insert("diffMarkers", Value::from(self.diff_markers.as_str()));
         o.insert("fontSmoothing", Value::Bool(self.font_smoothing));
         o.insert("chatWidth", Value::from(self.chat_width.as_str()));
+        if self.chat_view_style != ChatViewStyle::Classic {
+            o.insert("chatViewStyle", Value::from(self.chat_view_style.as_str()));
+        }
         o.insert("inlineVisuals", Value::from(self.inline_visuals.as_str()));
         o.insert("workDetails", Value::from(self.work_details.as_str()));
         o.insert("workDetailsCollapseTiming", Value::from(self.work_details_collapse_timing.as_str()));
@@ -356,4 +376,61 @@ impl AppearanceConfig {
         o.insert("linuxTitleBar", Value::from(self.linux_title_bar.as_str()));
         Value::Object(o)
     }
+}
+
+/// Keys owned by [`ThemeVariant::to_value`]; everything else is preserved across shared-profile saves.
+const THEME_VARIANT_KNOWN_KEYS: &[&str] =
+    &["preset", "accent", "background", "foreground", "uiFont", "codeFont", "translucentSidebar", "contrast"];
+
+/// Keys owned by [`AppearanceConfig::to_value`] (including optional `showToolActivity` and
+/// default-omitted `chatViewStyle`); everything else is preserved when Rust saves Appearance.
+const APPEARANCE_KNOWN_KEYS: &[&str] = &[
+    "version",
+    "mode",
+    "light",
+    "dark",
+    "pointerCursors",
+    "autoHideComposerContext",
+    "showComposerContextUsage",
+    "showWorkspacePaths",
+    "workspacePathFormat",
+    "dockIcon",
+    "reduceMotion",
+    "uiFontSize",
+    "codeFontSize",
+    "diffMarkers",
+    "fontSmoothing",
+    "chatWidth",
+    "chatViewStyle",
+    "inlineVisuals",
+    "workDetails",
+    "workDetailsCollapseTiming",
+    "showToolActivity",
+    "busySendBehavior",
+    "linuxTitleBar",
+];
+
+/// Copies unknown fields from `previous` (top-level keys like `chatViewStyle` and unknown keys
+/// inside `light`/`dark`) into `next` without overwriting keys already present in `next` or
+/// resurrecting intentionally omitted known optional keys (such as `showToolActivity`).
+#[must_use]
+pub fn preserve_unknown_appearance_fields(previous: Option<&Value>, mut next: Value) -> Value {
+    let (Some(prev), Some(dest)) = (previous.and_then(Value::as_object), next.as_object_mut()) else {
+        return next;
+    };
+    for (key, value) in prev {
+        if !APPEARANCE_KNOWN_KEYS.contains(&key.as_str()) && !dest.contains_key(key) {
+            dest.insert(key.clone(), value.clone());
+        }
+    }
+    for scheme in ["light", "dark"] {
+        let Some(prev_variant) = prev.get(scheme).and_then(Value::as_object) else { continue };
+        let Some(dest_variant) = dest.get_mut(scheme).and_then(Value::as_object_mut) else { continue };
+        for (key, value) in prev_variant {
+            if !THEME_VARIANT_KNOWN_KEYS.contains(&key.as_str()) && !dest_variant.contains_key(key) {
+                dest_variant.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    next
 }

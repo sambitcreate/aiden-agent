@@ -2,8 +2,8 @@
 //! wired directly to `aiden_bot_computers::shared` types and labels.
 
 use aiden_bot_computers::shared::{
-    BotComputerRunState, BotComputerSetupState, BotComputerStatus, BotComputersStatus, bot_computer_setup_summary,
-    bot_computer_state_label,
+    BotComputerRunState, BotComputerSetupState, BotComputerStatus, BotComputerUnsupportedReason, BotComputersStatus,
+    bot_computer_setup_summary, bot_computer_state_label,
 };
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_set};
@@ -76,16 +76,22 @@ pub fn bot_computer_section<S: 'static>(
             )
         }
         None => el().key("bot-computer-loading").role("status").label(format!("Checking {owner}")),
-        Some(status) if matches!(status.setup, BotComputerSetupState::Unsupported { .. }) => field(
-            "bot-computer-unsupported",
-            "Computer",
-            Some(&bot_computer_setup_summary(&status.setup)),
-            el(),
-            FieldLayout::Trailing,
-            Chrome::Settings,
-            p,
-            t,
-        ),
+        // With Set up off, a Bot keeps the computer it already has.
+        Some(status)
+            if matches!(status.setup, BotComputerSetupState::Unsupported { reason }
+                if reason != BotComputerUnsupportedReason::SetUpOff || computer.is_none()) =>
+        {
+            field(
+                "bot-computer-unsupported",
+                "Computer",
+                Some(&bot_computer_setup_summary(&status.setup)),
+                el(),
+                FieldLayout::Trailing,
+                Chrome::Settings,
+                p,
+                t,
+            )
+        }
         Some(status) if !matches!(status.setup, BotComputerSetupState::Ready { .. }) && computer.is_none() => {
             let desc = match &status.setup {
                 BotComputerSetupState::NotSetUp | BotComputerSetupState::Failed { .. } => {

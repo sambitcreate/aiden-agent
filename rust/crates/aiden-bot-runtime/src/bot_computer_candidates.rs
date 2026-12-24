@@ -204,7 +204,7 @@ pub struct BotComputerCandidateInput {
     pub has_computer: bool,
     pub supports_images: bool,
     pub routine: bool,
-    pub telegram: bool,
+    pub unattended: bool,
     pub computers: Arc<dyn Fn() -> BotComputerToolServices + Send + Sync>,
     pub state: Arc<dyn Fn(&BotComputerControlRegistry) -> Arc<BotComputerToolState> + Send + Sync>,
     pub bot_name: Arc<dyn Fn(&str) -> Pin<Box<dyn Future<Output = String> + Send>> + Send + Sync>,
@@ -236,13 +236,13 @@ struct BuiltTurns {
 }
 
 impl RunContext {
-    async fn turn(&self, routine: bool, telegram: bool) -> Arc<BuiltTurn> {
+    async fn turn(&self, routine: bool, unattended_extra: bool) -> Arc<BuiltTurn> {
         let mut built = self.turns.lock().await;
-        if let Some(turn) = built.by_kind.get(&(routine, telegram)) {
+        if let Some(turn) = built.by_kind.get(&(routine, unattended_extra)) {
             return Arc::clone(turn);
         }
         let name = (self.bot_name)(&self.bot_id).await;
-        let unattended = routine || telegram;
+        let unattended = routine || unattended_extra;
         let left = match &built.give_back_budget {
             Some(budget) if unattended => budget.lock().await.clone(),
             _ => None,
@@ -298,7 +298,7 @@ impl RunContext {
         .with_give_back_budget(shell_budget);
         let shell_adapter: Arc<dyn AgentTool> = Arc::new(ShellExec { tool: Arc::new(shell) });
         let turn = Arc::new(BuiltTurn { computer, shell: shell_adapter });
-        built.by_kind.insert((routine, telegram), Arc::clone(&turn));
+        built.by_kind.insert((routine, unattended_extra), Arc::clone(&turn));
         turn
     }
 }
@@ -410,7 +410,7 @@ struct BoundComputer {
     context: Arc<RunContext>,
     call: BotToolCall,
     offered_routine: bool,
-    offered_telegram: bool,
+    offered_unattended: bool,
     is_shell: bool,
 }
 
@@ -424,9 +424,10 @@ impl BoundComputer {
                 (ids.iter().map(|id| bot_turn_of_request(id.as_deref())).collect(), false)
             };
         let routine = self.offered_routine || turns.iter().any(|turn| turn.routine || turn.peer);
-        let telegram =
-            self.offered_telegram || ids_absent || turns.iter().any(|turn| turn.telegram || turn.bot_message);
-        Ok(self.context.turn(routine, telegram).await)
+        let unattended_extra = self.offered_unattended
+            || ids_absent
+            || turns.iter().any(|turn| turn.retired_ingress || turn.bot_message || turn.chat_bridge);
+        Ok(self.context.turn(routine, unattended_extra).await)
     }
 }
 
@@ -519,7 +520,7 @@ pub async fn bot_computer_candidates(
     });
     let mut candidates = Vec::new();
     let offered_routine = input.routine;
-    let offered_telegram = input.telegram;
+    let offered_unattended = input.unattended;
     if input.supports_images {
         let description = bot_computer_tool_description(element_control);
         let parameters = to_aiden(&bot_computer_parameters_schema());
@@ -538,7 +539,7 @@ pub async fn bot_computer_candidates(
                 context: offered_context,
                 call: BotToolCall::new("", BotSignal::new()),
                 offered_routine,
-                offered_telegram,
+                offered_unattended,
                 is_shell: false,
             }),
         });
@@ -551,7 +552,7 @@ pub async fn bot_computer_candidates(
                 context: Arc::clone(&bound_context),
                 call,
                 offered_routine,
-                offered_telegram,
+                offered_unattended,
                 is_shell: false,
             })
         });
@@ -588,7 +589,7 @@ pub async fn bot_computer_candidates(
             context: offered_context,
             call: BotToolCall::new("", BotSignal::new()),
             offered_routine,
-            offered_telegram,
+            offered_unattended,
             is_shell: true,
         }),
     });
@@ -601,7 +602,7 @@ pub async fn bot_computer_candidates(
             context: Arc::clone(&bound_context),
             call,
             offered_routine,
-            offered_telegram,
+            offered_unattended,
             is_shell: true,
         })
     });

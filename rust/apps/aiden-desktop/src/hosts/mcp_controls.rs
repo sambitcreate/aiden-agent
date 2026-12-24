@@ -184,6 +184,9 @@ pub(crate) fn finish_authorize(
     result: Result<aiden_feature_settings::mcp::McpAuthorizeResult, String>,
 ) {
     use aiden_feature_settings::SettingsHost as _;
+    if crate::app_proposals::sign_in_finished(app, server_id, &result) {
+        return;
+    }
     let editor = app.settings_ui().mcp.editing.as_ref().is_some_and(|ed| ed.original.id == server_id && ed.authorizing);
     if editor {
         aiden_feature_settings::mcp::view::finish_editor_authorize(app, result);

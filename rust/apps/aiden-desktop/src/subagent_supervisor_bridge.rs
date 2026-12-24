@@ -57,6 +57,7 @@ use aiden_tools::subagent_coding::SubagentToolName;
 use tokio_util::sync::CancellationToken;
 
 use super::DesktopSubagentRuntime;
+use crate::subagent_tools::child_mcp_read::ChildMcpReadTools;
 
 // NOTE O-subcore6: desktop background runtime host (coordinator, lifecycle records, re-run/detach).
 #[path = "subagent_background_host.rs"]
@@ -846,29 +847,21 @@ impl DesktopSupervisorHooks {
             if let Some(ref b) = mutation_broker {
                 shutdowns.push(BrokerShutdown::Mcp(Arc::clone(b)));
             }
-            let tools_arc = Arc::clone(tools);
             let sig = signal.clone();
-            let read_scopes = Arc::new(read_scopes);
+            let read_tools = Arc::new(ChildMcpReadTools::new(Arc::clone(tools), read_scopes, signal.clone()));
             let outbound = outbound.clone();
             execs.mcp_tool = Some(Arc::new(move |call_id, server_id, remote_name, args| {
-                let tools_arc = Arc::clone(&tools_arc);
                 let sig = sig.clone();
-                let read_scopes = Arc::clone(&read_scopes);
+                let read_tools = Arc::clone(&read_tools);
                 let mutation_broker = mutation_broker.clone();
-                let is_read = read_scopes
-                    .iter()
-                    .any(|s| s.server_id == server_id && s.tools.iter().any(|t| t.tool_name() == remote_name));
                 // TS: the outbound one-shot approval is consumed as the read tool executes.
-                let consumed = is_read
+                let consumed = read_tools
+                    .grants(&server_id, &remote_name)
                     .then(|| consume_outbound(&outbound, &call_id, &format!("mcp__{server_id}__{remote_name}"), &args));
                 Box::pin(async move {
                     if let Some(consumed) = consumed {
                         consumed?;
-                        let scopes: Vec<_> = read_scopes.iter().filter(|s| s.server_id == server_id).cloned().collect();
-                        let read_tools = tools_arc.build_child_mcp_read_tools(scopes, sig.clone()).await?;
-                        let Some(tool) = read_tools.iter().find(|t| t.name.ends_with(&remote_name)) else {
-                            return Err("Subagent MCP read tool is unavailable.".to_owned());
-                        };
+                        let tool = read_tools.tool(&server_id, &remote_name).await?;
                         return tool
                             .execute(&to_aj(&args), Some(&sig))
                             .await
@@ -2361,7 +2354,14 @@ pub(super) async fn execute_supervised(
         },
     )?;
     let supervisor = generation_supervisor(runtime, chat_id, workspace_id, workspace_root, generation_id);
-    supervisor.execute_with_options(request, parent_signal, false, None).await
+    let result = supervisor.execute_with_options(request, parent_signal, false, None).await;
+    supervisor
+        .flush(Some(aiden_subagents::supervisor::SupervisorFlushOptions {
+            skip_transcripts: true,
+            ..Default::default()
+        }))
+        .await;
+    result
 }
 
 /// The generation's [`SubagentSupervisor`] (one per chat generation, shared by task batches and
@@ -2487,6 +2487,17 @@ pub(super) fn resolve_custom_agent(
     })
 }
 
+pub(super) fn chat_supervisors(runtime: &DesktopSubagentRuntime, chat_id: &str) -> Vec<Arc<SubagentSupervisor>> {
+    let prefix = format!("{:p}\0{chat_id}\0", std::ptr::from_ref(runtime));
+    supervisors()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .filter(|(k, _)| k.starts_with(&prefix))
+        .map(|(_, s)| Arc::clone(s))
+        .collect()
+}
+
 /// TS `subagentSupervisor.getDetachableForegroundRun(runId)` over this runtime's live
 /// generation supervisors of `chat_id`.
 pub(super) fn detachable_foreground_run(
@@ -2494,15 +2505,7 @@ pub(super) fn detachable_foreground_run(
     chat_id: &str,
     run_id: &str,
 ) -> Option<aiden_subagents::supervisor::SupervisorDetachableRun> {
-    let prefix = format!("{:p}\0{chat_id}\0", std::ptr::from_ref(runtime));
-    let list: Vec<Arc<SubagentSupervisor>> = supervisors()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .filter(|(k, _)| k.starts_with(&prefix))
-        .map(|(_, s)| Arc::clone(s))
-        .collect();
-    list.iter().rev().find_map(|s| s.detachable_foreground_run(run_id))
+    chat_supervisors(runtime, chat_id).iter().rev().find_map(|s| s.detachable_foreground_run(run_id))
 }
 
 /// Steers a live foreground child of this chat (TS `deliverLiveInstruction("steer", ...)` through
@@ -2513,15 +2516,7 @@ pub(super) fn steer_foreground_run(
     run_id: &str,
     instruction: &str,
 ) -> bool {
-    let prefix = format!("{:p}\0{chat_id}\0", std::ptr::from_ref(runtime));
-    let list: Vec<Arc<SubagentSupervisor>> = supervisors()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .filter(|(k, _)| k.starts_with(&prefix))
-        .map(|(_, s)| Arc::clone(s))
-        .collect();
-    list.iter().rev().any(|s| s.steer_live_child(run_id, instruction))
+    chat_supervisors(runtime, chat_id).iter().rev().any(|s| s.steer_live_child(run_id, instruction))
 }
 
 /// Stops a supervised live run by id in any of this chat's supervisors.

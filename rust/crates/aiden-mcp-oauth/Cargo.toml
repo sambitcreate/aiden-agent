@@ -12,6 +12,7 @@ aiden-json.workspace = true
 aiden-fs.workspace = true
 aiden-mcp.workspace = true
 aiden-secrets.workspace = true
+aiden-shared.workspace = true
 base64.workspace = true
 icu_collator.workspace = true
 regex.workspace = true

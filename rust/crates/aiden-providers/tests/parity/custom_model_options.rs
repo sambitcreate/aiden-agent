@@ -254,11 +254,26 @@ fn image_count_enforcement_accepts_the_limit_and_rejects_excess_for_native_and_d
         attachment_kinds: vec!["image".to_owned(), "text".to_owned()],
     }];
     let at_limit = CustomModelOptions { max_images: Some(1.0), ..CustomModelOptions::default() };
-    assert!(assert_custom_model_image_limit(Some(&at_limit), &messages).is_ok());
+    assert!(assert_custom_model_image_limit(Some(&at_limit), &messages, None).is_ok());
     let zero = CustomModelOptions { max_images: Some(0.0), ..CustomModelOptions::default() };
-    let error = assert_custom_model_image_limit(Some(&zero), &messages).unwrap_err();
+    let error = assert_custom_model_image_limit(Some(&zero), &messages, None).unwrap_err();
     assert!(error.to_string().contains("at most 0"), "{error}");
-    assert!(assert_custom_model_image_limit(None, &messages).is_ok());
+    assert!(assert_custom_model_image_limit(None, &messages, None).is_ok());
+}
+
+/// rust-only: main's "image count enforcement uses the default per-message budget when no override
+/// is configured" (#1147).
+#[test]
+fn image_count_enforcement_uses_the_default_budget_when_no_override_is_configured() {
+    let message = |images: usize| ImageLimitMessage {
+        role: "user".to_owned(),
+        attachment_kinds: vec!["image".to_owned(); images],
+    };
+    assert!(assert_custom_model_image_limit(None, &[message(8)], Some(8.0)).is_ok());
+    let error = assert_custom_model_image_limit(None, &[message(9)], Some(8.0)).unwrap_err();
+    assert!(error.to_string().contains("at most 8 images per message"), "{error}");
+    let zero = CustomModelOptions { max_images: Some(0.0), ..CustomModelOptions::default() };
+    assert!(assert_custom_model_image_limit(Some(&zero), &[message(0)], Some(8.0)).is_ok());
 }
 
 /// ts: portable intent restores manual IDs and overrides without a discovery cache
@@ -349,7 +364,7 @@ fn generated_assistant_images_are_not_counted_as_model_inputs() {
         },
         ImageLimitMessage { role: "user".to_owned(), attachment_kinds: vec!["image".to_owned()] },
     ];
-    assert!(assert_custom_model_image_limit(Some(&options), &messages).is_ok());
+    assert!(assert_custom_model_image_limit(Some(&options), &messages, None).is_ok());
 }
 
 /// ts: disabled tools skip deferred browser discovery without altering context

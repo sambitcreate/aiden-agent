@@ -12,7 +12,9 @@ mod serve_parity {
     pub mod bots_and_subagents;
     pub mod cli_admin_and_credentials;
     pub mod daemon_hooks_and_remote;
+    pub mod generation_watchdog_sleep;
     pub mod mcp_and_oauth;
+    pub mod mcp_secret_masking;
     pub mod schedules_and_watchdog;
     pub mod sessions_usage_and_cache;
     pub mod stores_and_lifecycle;

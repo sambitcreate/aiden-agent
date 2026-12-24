@@ -14,7 +14,7 @@ aiden-shared.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-rustix = { workspace = true, features = ["system"] }
+rustix = { workspace = true, features = ["system", "event"] }
 
 [dev-dependencies]
 aiden-testkit.workspace = true

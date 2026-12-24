@@ -3,7 +3,8 @@
 //! Ports the save half of `persistAssistant` (main/services/llm-client.ts): the reply keeps its
 //! model, the run's timeline whenever it has steps or did not complete, the closed
 //! `providerFailure`, and `turnStats { version: 1, startedAt, finishedAt }`. A run with nothing to
-//! show (no text, reasoning, steps or failure, and not a cancelled turn) saves nothing.
+//! show (no text, reasoning, steps or failure, and not a cancelled turn) saves nothing, and so does
+//! a run whose Stop gives the prompt back.
 
 use aiden_generation_core::contracts::GenerationEnd;
 use aiden_json::{Object, Value};
@@ -23,11 +24,13 @@ fn timeline_status(end: &GenerationEnd) -> Option<&str> {
 pub fn should_save_reply(end: &GenerationEnd) -> bool {
     let content = end.content.as_ref().map(ToString::to_string).unwrap_or_default();
     let reasoning = end.reasoning.as_ref().map(ToString::to_string).unwrap_or_default();
-    !content.trim().is_empty()
-        || !reasoning.trim().is_empty()
-        || timeline_steps(end) > 0
-        || timeline_status(end) == Some("cancelled")
-        || end.provider_failure.is_some()
+    // A Stop that takes its prompt back leaves no empty cancelled reply (`suppressEmptyStop`).
+    !end.empty_output
+        && (!content.trim().is_empty()
+            || !reasoning.trim().is_empty()
+            || timeline_steps(end) > 0
+            || timeline_status(end) == Some("cancelled")
+            || end.provider_failure.is_some())
 }
 
 /// `turnStats` from the run's timeline (`startedAt`, and `finishedAt` no earlier than it).

@@ -26,6 +26,9 @@ pub enum GenerationEmergencyProjection {
         /// Tool results replaced with omission notices.
         #[serde(rename = "compactedToolResults")]
         compacted_tool_results: usize,
+        /// Assistant messages whose reasoning or finished tool arguments were shortened.
+        #[serde(rename = "reducedAssistantPayloads", default)]
+        reduced_assistant_payloads: usize,
         /// Whether a durable checkpoint is required.
         #[serde(rename = "requiresDurableCheckpoint")]
         requires_durable_checkpoint: bool,

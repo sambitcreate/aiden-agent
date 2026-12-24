@@ -1,4 +1,5 @@
-//! Bot computers (Linux VMs only): provisioning, control, RFB/VNC, SSH, and tools (v0.5).
+//! Bot computers: provisioning, control, RFB/VNC, SSH, and tools (v0.5). The host runs macOS guests;
+//! [`linux`] holds what is ported of the Linux VMs that replace them.
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::let_underscore_must_use, clippy::type_complexity)]
 
@@ -11,6 +12,7 @@ pub mod guest_driver_install;
 pub mod handlers;
 pub mod host;
 pub mod keysyms;
+pub mod linux;
 pub mod lume_binary;
 pub mod lume_cli;
 pub mod lume_output;

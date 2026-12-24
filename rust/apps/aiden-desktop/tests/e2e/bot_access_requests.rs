@@ -562,6 +562,10 @@ fn a_cards_always_becomes_a_row_in_settings_approvals_and_remove_takes_it_away()
     app.wait_until("the folder is gone", |a| !a.has_text(&folder_title));
     let policy = app.state().services.bots.runtime.capability_store.get_bot_policy(&bot_id).expect("Ada's access");
     assert_eq!(policy.custom.expect("custom access").file_scope_ids.len(), 1, "only Ada's own folder is left");
+    // #1134: once zero standing rules remain, empty groups fold behind the Rules disclosure.
+    assert!(app.has_text_containing("No standing rules yet"));
+    app.click_key("approval-rules-empty-fold");
+    app.h.settle();
     assert!(app.has_text_containing("Nothing yet."));
 
     let completions = app.provider.requests().into_iter().filter(|r| r.url == "/v1/chat/completions").count();

@@ -300,6 +300,8 @@ fn an_approval_waits_in_needs_you_and_leaving_the_chat_mid_approval_leaves_an_un
     let btn_key = inbox_row_button_key(&local_row_key(&chat_id));
     // `rowButton.hover()` then `getByRole("tooltip")`: Rune shows `.help` after resting past
     // its help delay.
+    // `hover()` waits for a still element; the row may be sliding to its new place.
+    app.h.settle();
     app.h.hover(&btn_key);
     let delay = app.h.rt.help_delay;
     app.h.rt.frame(delay + 0.1);
@@ -511,9 +513,7 @@ fn after_mark_done_on_the_open_chat_next_and_previous_chat_step_from_where_it_wa
 #[test]
 fn settings_appearance_sidebar_switches_the_view_and_the_organize_menu_agrees() {
     let mut app = launched_asking();
-    app.click_button("Settings");
-    app.wait_until("Settings", |a| a.button("Appearance").is_some());
-    app.click_button("Appearance");
+    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::Appearance);
     app.wait_until("the Sidebar picker", |a| a.role("radiogroup", "Sidebar").is_some());
     assert!(app.has_state("radio", "By workspace", "checked"));
     app.click_role("radio", "Inbox (Beta)");
@@ -546,9 +546,7 @@ fn settings_appearance_sidebar_switches_the_view_and_the_organize_menu_agrees() 
     // Switching back from the menu shows in Settings too.
     app.click_role("menuitemradio", "Recent");
     app.wait_until("the Inbox view leaves", |a| a.h.by_key(INBOX_VIEW_KEY).is_none());
-    app.click_button("Settings");
-    app.wait_until("Settings", |a| a.button("Appearance").is_some());
-    app.click_button("Appearance");
+    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::Appearance);
     app.wait_until("the Sidebar picker", |a| a.role("radiogroup", "Sidebar").is_some());
     assert!(app.has_state("radio", "Recent only", "checked"));
     assert!(app.role("switch", badge).is_none(), "the badge switch shows only in the Inbox view");

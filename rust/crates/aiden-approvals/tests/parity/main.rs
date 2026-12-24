@@ -4,6 +4,7 @@
 
 mod support;
 
+mod app_tool_classes;
 mod approval_analytics;
 mod approval_card_model;
 mod approval_judge;
@@ -18,6 +19,7 @@ mod gate;
 mod gate_modes;
 mod run_approval;
 mod run_taint;
+mod source_workspace;
 mod tool_approval;
 mod tool_approval_rules;
 mod tool_classes;

@@ -20,8 +20,13 @@ pub const HTML_ARTIFACT_MIME_TYPE: &str = "text/html";
 pub const RENDER_ARTIFACT_TOOL_NAME: &str = "render_artifact";
 /// `RENDER_UI_TOOL_NAME`.
 pub const RENDER_UI_TOOL_NAME: &str = "render_ui";
+/// `PREVIEW_VISUAL_TOOL_NAME`.
+pub const PREVIEW_VISUAL_TOOL_NAME: &str = "preview_visual";
 /// `VISUALIZE_GUIDE_TOOL_NAME`.
 pub const VISUALIZE_GUIDE_TOOL_NAME: &str = "visualize_guide";
+/// `VISUAL_TOOL_NAMES_WITH_GUIDE`: the inline visual tools and their guide.
+pub const VISUAL_TOOL_NAMES_WITH_GUIDE: [&str; 4] =
+    [RENDER_ARTIFACT_TOOL_NAME, RENDER_UI_TOOL_NAME, PREVIEW_VISUAL_TOOL_NAME, VISUALIZE_GUIDE_TOOL_NAME];
 /// `GENERATIVE_UI_ESCAPE_MESSAGE`.
 pub const GENERATIVE_UI_ESCAPE_MESSAGE: &str = "aiden:generative-ui:escape";
 

@@ -10,9 +10,9 @@ use thiserror::Error;
 
 use crate::color::is_hex_color;
 use crate::config::{
-    APPEARANCE_VERSION, AppearanceConfig, AppearanceMode, BusySend, ChatWidth, CodeFont, CollapseTiming, DiffMarkers,
-    DockIcon, InlineVisuals, LinuxTitleBar, PresetId, ReduceMotionPref, Scheme, ThemeSelection, ThemeVariant, UiFont,
-    WorkDetails, WorkspacePathFormat, preset_variant,
+    APPEARANCE_VERSION, AppearanceConfig, AppearanceMode, BusySend, ChatViewStyle, ChatWidth, CodeFont, CollapseTiming,
+    DiffMarkers, DockIcon, InlineVisuals, LinuxTitleBar, PresetId, ReduceMotionPref, Scheme, ThemeSelection,
+    ThemeVariant, UiFont, WorkDetails, WorkspacePathFormat, preset_variant,
 };
 use crate::safety::theme_variant_safety_issues;
 
@@ -43,6 +43,8 @@ pub enum AppearanceError {
     ComposerContextUsage,
     #[error("Chat width is unsupported.")]
     ChatWidth,
+    #[error("Chat layout style is unsupported.")]
+    ChatViewStyle,
     #[error("Inline visuals mode is unsupported.")]
     InlineVisuals,
     #[error("Linux title bar preference is unsupported.")]
@@ -177,6 +179,7 @@ pub fn normalize(value: &Value) -> AppearanceConfig {
         diff_markers: DiffMarkers::from_value(o.get("diffMarkers")).unwrap_or(fallback.diff_markers),
         font_smoothing: bool_field(o, "fontSmoothing").unwrap_or(fallback.font_smoothing),
         chat_width: ChatWidth::from_value(o.get("chatWidth")).unwrap_or(fallback.chat_width),
+        chat_view_style: ChatViewStyle::from_value(o.get("chatViewStyle")).unwrap_or(fallback.chat_view_style),
         inline_visuals: InlineVisuals::from_value(o.get("inlineVisuals")).unwrap_or(fallback.inline_visuals),
         work_details: WorkDetails::from_value(o.get("workDetails")).unwrap_or(fallback.work_details),
         work_details_collapse_timing: CollapseTiming::from_value(o.get("workDetailsCollapseTiming"))
@@ -276,6 +279,9 @@ pub fn parse_strict(value: &Value) -> Result<AppearanceConfig, AppearanceError> 
     }
     if defined("chatWidth") && ChatWidth::from_value(field(o, "chatWidth")).is_none() {
         return Err(AppearanceError::ChatWidth);
+    }
+    if defined("chatViewStyle") && ChatViewStyle::from_value(field(o, "chatViewStyle")).is_none() {
+        return Err(AppearanceError::ChatViewStyle);
     }
     if defined("inlineVisuals") && InlineVisuals::from_value(field(o, "inlineVisuals")).is_none() {
         return Err(AppearanceError::InlineVisuals);

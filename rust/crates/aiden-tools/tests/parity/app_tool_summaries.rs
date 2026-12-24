@@ -1,0 +1,76 @@
+//! The approval summaries of the tools that operate Aiden itself (from
+//! main/services/git-manage-tool.test.ts and mcp-manage-tool.test.ts).
+
+use aiden_json::json;
+use aiden_tools::coding::summarize_tool_call;
+
+/// rust-only: Approval summaries pin branch, remote, head, stageAll, and commit message.
+#[test]
+fn git_summaries_name_the_branch_the_remote_the_head_and_the_complete_message() {
+    assert_eq!(
+        summarize_tool_call(
+            "aiden_git",
+            &json!({"action": "push", "branch": "feat/security", "remote": "origin", "expectedHead": "abcdef0123456789", "setUpstream": true})
+        ),
+        "Push git branch to remote (branch feat/security, remote origin, head abcdef012345, set upstream)"
+    );
+    assert_eq!(
+        summarize_tool_call(
+            "aiden_git",
+            &json!({"action": "commit", "message": "fix: a \"quoted\"\nline", "stageAll": false})
+        ),
+        r#"Commit git changes (staged changes only; runs repository hooks). Complete message (JSON-quoted): "fix: a \"quoted\"\nline""#
+    );
+    assert_eq!(
+        summarize_tool_call("aiden_git", &json!({"action": "create_branch", "branch": "feat/x"})),
+        "Git create branch (may run repository hooks): feat/x"
+    );
+}
+
+#[test]
+fn the_other_app_tools_say_what_the_person_is_agreeing_to() {
+    for (tool, args, summary) in [
+        (
+            "aiden_manage_mcp",
+            json!({"action": "test", "serverId": "gmail"}),
+            "Test/reconnect MCP server gmail (uses stored server credentials)",
+        ),
+        (
+            "aiden_manage_chats",
+            json!({"action": "configure", "providerId": "openai", "model": "gpt", "thinkingLevel": "high"}),
+            "Configure chat current (model openai/gpt, thinking high)",
+        ),
+        (
+            "aiden_manage_chats",
+            json!({"action": "rename", "chatId": "c1", "title": "New \"name\""}),
+            r#"Rename chat c1 to "New \"name\"""#,
+        ),
+        ("aiden_manage_chats", json!({"action": "create"}), "Create new chat in current workspace"),
+        (
+            "pull_request",
+            json!({"action": "enable_auto_merge", "pullNumber": 12, "expectedHeadSha": "abc"}),
+            "Enable auto-merge PR #12 (squash, head abc)",
+        ),
+        (
+            "pull_request",
+            json!({"action": "create", "title": "Fix it", "base": "main", "draft": true}),
+            "Create pull request (base main, draft): Fix it",
+        ),
+        (
+            "pull_request",
+            json!({"action": "resolve_thread", "threadId": "T1", "isHumanThread": true}),
+            "Resolve human PR review thread T1",
+        ),
+        (
+            "aiden_bots",
+            json!({"action": "message", "botId": "b1", "text": "Hi\nthere"}),
+            r#"Send message to Bot b1. Complete text (JSON-quoted): "Hi\nthere""#,
+        ),
+    ] {
+        assert_eq!(summarize_tool_call(tool, &args), summary);
+    }
+    // Only the start of a long reply fits on the card.
+    let reply = json!({"action": "reply_thread", "threadId": "T1", "body": "x".repeat(900)});
+    let reply = summarize_tool_call("pull_request", &reply);
+    assert_eq!(reply, format!("Reply to PR review thread T1: \"{}\"", "x".repeat(500)));
+}

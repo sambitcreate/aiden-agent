@@ -109,12 +109,14 @@ impl HttpFetch for UreqFetch {
             .iter()
             .filter_map(|(n, v)| v.to_str().ok().map(|v| (n.as_str().to_ascii_lowercase(), v.to_owned())))
             .collect();
-        let body =
-            response.body_mut().with_config().limit(request.max_bytes as u64).read_to_vec().map_err(|e| match e {
-                ureq::Error::BodyExceedsLimit(_) => FetchError::TooLarge,
-                ureq::Error::Timeout(_) => FetchError::Timeout,
-                other => FetchError::Transport(other.to_string()),
-            })?;
+        let body = aiden_net_trust::read_bounded_body(response.body_mut(), request.max_bytes).map_err(|e| match e {
+            aiden_net_trust::BoundedBodyError::TooLarge => FetchError::TooLarge,
+            aiden_net_trust::BoundedBodyError::Stopped => FetchError::Cancelled,
+            aiden_net_trust::BoundedBodyError::Read(err) if err.kind() == std::io::ErrorKind::TimedOut => {
+                FetchError::Timeout
+            }
+            aiden_net_trust::BoundedBodyError::Read(err) => FetchError::Transport(err.to_string()),
+        })?;
         Ok(FetchResponse { status, headers, body })
     }
 }

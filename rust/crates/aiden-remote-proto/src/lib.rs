@@ -3,7 +3,7 @@
 //! `iso_millis`.
 //!
 //! Ports the v0.1 slice of `main/services/aiden-remote-protocol.ts` and `main/shared/strict-json.ts`
-//! against `protocol/aiden-remote/v1` (contract revision 73):
+//! against `protocol/aiden-remote/v1` (contract revision 76):
 //! - [`tokens`]: [`Capability`], [`FeatureToken`], [`ErrorCode`], [`EventType`] and the
 //!   forbidden wire keys, generated from the TS module (`tokens.mjs`).
 //! - [`routes`]: every OpenAPI operation with its router label, grants and feature, generated
@@ -14,6 +14,7 @@
 //! - [`dto`]: health, server, pairing, device, chat summaries, chat, messages window, turn
 //!   start, stream status/approval/input, approval respond, workspaces, models, usage, errors.
 //! - [`contract`]: the v0.1 sections of `parseAidenRemoteContractFixture`.
+//! - [`push`]: a phone's push registration and Live Activity token (revision 76).
 //! - [`endpoint`]: the canonical `https://<authority>/api/aiden/v1` grammar.
 //! - [`time`]: strict RFC 3339 and `iso_millis` (`Date.prototype.toISOString`).
 //! - [`text`]: UTF-16 and Unicode-scalar length bounds.
@@ -42,8 +43,10 @@ pub mod pairing_requests_fixture;
 pub mod phone_direction;
 pub mod private_fields;
 pub mod progress;
+pub mod push;
 pub mod routes;
 pub mod run_events;
+pub mod seamless_sync;
 pub mod sse;
 pub mod strict_json;
 pub mod text;

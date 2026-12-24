@@ -19,7 +19,7 @@ use aiden_computer_use::controller::{
     ControllerLifecycleState, ToolContentBlock, authorize_allowed_computer_use_action,
 };
 use aiden_computer_use::driver::{CuaDriverCallOptions, CuaDriverHostFactory, CuaDriverHostLike, CuaDriverSessionLike};
-use aiden_computer_use::fake_driver::pinned_tool_catalog;
+use aiden_computer_use::fake_driver::{UNFORWARDED_TOOLS, pinned_tool_catalog};
 use aiden_computer_use::safety::normalize_computer_use_args;
 use aiden_computer_use::tool::{
     BOT_COMPUTER_USE_REVOKED_REASON, BotClassifiableComputerUseAction, BotComputerUseAccess, bot_computer_use_approval,
@@ -430,7 +430,7 @@ impl DriverModel {
         }
     }
 
-    /// TS `fakeResponse`: the 0.36.0 driver's answer, with extra driver data Aiden must not forward.
+    /// TS `fakeResponse`: the 0.38.0 driver's answer, with extra driver data Aiden must not forward.
     fn call(&mut self, name: &str, args: &Object) -> Value {
         let mut result = self.driver_call(name, args);
         if matches!(name, "list_windows" | "get_window_state")
@@ -445,7 +445,7 @@ impl DriverModel {
 
     /// TS `FakeCuaDriver.call`.
     fn driver_call(&mut self, name: &str, args: &Object) -> Value {
-        if matches!(name, "run_steps" | "run_actions" | "run_script") {
+        if UNFORWARDED_TOOLS.contains(&name) {
             return refusal_result("tool_not_allowed", &format!("{name} is not allowed"), json!({}));
         }
         if let Some(refused) = self.argument_refusal(name, args) {
@@ -474,8 +474,8 @@ impl DriverModel {
                     })
                     .collect();
                 json!({
-                    "content": [{ "type": "text", "text": "cua-driver 0.36.0 on darwin — ok" }],
-                    "structuredContent": { "schema_version": "1", "platform": "darwin", "driver_version": "0.36.0", "overall": "ok", "checks": checks }
+                    "content": [{ "type": "text", "text": "cua-driver 0.38.0 on darwin — ok" }],
+                    "structuredContent": { "schema_version": "1", "platform": "darwin", "driver_version": "0.38.0", "overall": "ok", "checks": checks }
                 })
             }
             "check_permissions" => json!({
@@ -1902,7 +1902,7 @@ async fn maps_capture_modes_to_pi_images_only_for_positively_vision_capable_mode
     assert!(!details.contains("SHOULD_NOT_LEAK"));
     assert!(!text_of(&som.content[0]).contains("SHOULD_NOT_LEAK"));
     let capture_call = vision.session.calls_named("get_window_state").remove(0);
-    // 0.36 ignores the deprecated capture_mode, so Aiden never sends it.
+    // The driver ignores the deprecated capture_mode, so Aiden never sends it.
     assert_eq!(
         Value::Object(capture_call.args),
         json!({ "pid": 42, "window_id": 7, "include_screenshot": true, "max_elements": 500, "tree_format": "elements" })
@@ -2272,7 +2272,7 @@ async fn desktop_resolution_ignores_finder_folders_and_desktop_named_third_party
     missing.controller.close().await;
 }
 
-/// ts: maps every action to arguments the pinned 0.36.0 schemas admit
+/// ts: maps every action to arguments the pinned 0.38.0 schemas admit
 #[tokio::test]
 async fn maps_every_action_to_arguments_the_pinned_0_36_0_schemas_admit() {
     let h = harness(true, 0);
@@ -3081,13 +3081,15 @@ fn the_system_prompt_carries_computer_use_guidance_only_when_the_tool_is_offered
             r"\bverify\b",
             r"(?i)untrusted",
             r"(?i)foreground",
-            // cua-driver 0.36 behavior the model must plan around.
+            // cua-driver 0.38 behavior the model must plan around.
             r"changes_only read never carries or keeps element numbers",
             r"take a full capture before acting by number",
             r"(?i)closed menus do not appear in captures",
             r"(?i)never contain line breaks or tabs",
             r"only after a foreground_required error",
             r"write_not_applied[^.;]*another route",
+            r"select_menu_would_raise_window[^.;]*use set_value",
+            r"screen_locked[^.;]*wait for the user to unlock",
             r"For any action, use delivery_mode foreground only after a foreground_required error",
             r"drag_released[^.;]*capture and check",
         ] {
@@ -3411,123 +3413,5 @@ async fn what_a_windows_capture_showed_doesnt_follow_the_bot_to_another_window()
     h.controller.close().await;
 }
 
-async fn refuse_after_capture(
-    code: &str,
-    tool: &str,
-    args: &Value,
-) -> (Harness, aiden_computer_use::controller::ControllerError) {
-    let h = harness(false, 0);
-    capture(&h.controller, "ax").await;
-    let code_s = code.to_owned();
-    let tool_s = tool.to_owned();
-    h.session.set_sync_handler(
-        move |name, a, driver| {
-            if name == tool_s { refused_action(&code_s) } else { driver.call(name, a) }
-        },
-    );
-    let app = h.controller.approval_for(args, None).await.unwrap().unwrap();
-    h.controller.authorize(code, args, &app).unwrap();
-    let err = h.controller.execute(code, args, None).await.unwrap_err();
-    (h, err)
-}
-
-/// ts: write_not_applied invalidates the capture and asks for another route
-#[tokio::test]
-async fn write_not_applied_invalidates_the_capture_and_asks_for_another_route() {
-    let (h, err) = refuse_after_capture(
-        "write_not_applied",
-        "set_value",
-        &json!({ "action": "set_value", "element": 1, "value": "Blue" }),
-    )
-    .await;
-    assert_eq!(err.code(), Some("write_not_applied"));
-    assert!(
-        err.to_string().starts_with(
-            "cua-driver read the control back and the value did not change. Capture the window again and choose another route (an element click or the key action) instead of repeating set_value."
-        ),
-        "{err}"
-    );
-    assert_eq!(h.controller.lifecycle_state(), ControllerLifecycleState::Ready);
-    assert!(!capture_still_usable(&h.controller).await);
-    h.controller.close().await;
-}
-
-/// ts: ${code} reports that nothing was sent and keeps the capture
-#[tokio::test]
-async fn focus_unconfirmed_codes_report_nothing_sent_and_keep_capture() {
-    for code in ["window_not_key", "target_focus_unconfirmed"] {
-        let (h, err) = refuse_after_capture(code, "type_text", &json!({ "action": "type", "text": "hi" })).await;
-        assert_eq!(err.code(), Some("focus_unconfirmed"));
-        assert!(
-            err.to_string().starts_with(
-                "The target did not have keyboard focus, so nothing was sent. Click the element first or capture again."
-            ),
-            "{err}"
-        );
-        assert_eq!(h.controller.lifecycle_state(), ControllerLifecycleState::Ready);
-        assert!(capture_still_usable(&h.controller).await);
-        h.controller.close().await;
-    }
-}
-
-/// ts: ${code} is reported as unfinished macOS setup
-#[tokio::test]
-async fn setup_codes_are_reported_as_unfinished_macos_setup() {
-    for code in ["windowserver_connection_invalid", "permission_required", "direct_capture_consent_required"] {
-        let (h, err) = refuse_after_capture(code, "type_text", &json!({ "action": "type", "text": "hi" })).await;
-        assert_eq!(err.code(), Some("permission_required"));
-        assert!(err.to_string().contains(COMPUTER_USE_SETUP_REASON));
-        assert!(err.to_string().contains(code));
-        h.controller.close().await;
-    }
-}
-
-/// Second TS loop sharing the same template title as line 1429 (`computer-use-tool.test.ts:2148`).
-#[tokio::test]
-async fn coordinate_scope_codes_drop_the_active_target_and_ask_to_recapture() {
-    for code in ["desktop_coordinate_scope_required", "element_bounds_unavailable"] {
-        let (h, err) = refuse_after_capture(code, "type_text", &json!({ "action": "type", "text": "hi" })).await;
-        assert_eq!(err.code(), Some("target_unavailable"));
-        assert!(err.to_string().contains("list_windows"));
-        assert_eq!(h.controller.lifecycle_state(), ControllerLifecycleState::Ready);
-        assert!(
-            h.controller
-                .approval_for(&json!({ "action": "type", "text": "hi" }), None)
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("No active window")
-        );
-        h.controller.close().await;
-    }
-}
-
-/// ts: foreground_partial_unknown is an unknown execution that invalidates the capture
-#[tokio::test]
-async fn foreground_partial_unknown_is_an_unknown_execution_that_invalidates_the_capture() {
-    let (h, err) =
-        refuse_after_capture("foreground_partial_unknown", "type_text", &json!({ "action": "type", "text": "hello" }))
-            .await;
-    assert_eq!(err.code(), Some("execution_unknown"));
-    assert!(err.to_string().contains("may already have taken effect"));
-    assert!(err.to_string().contains("never repeat"));
-    assert_eq!(h.controller.lifecycle_state(), ControllerLifecycleState::Ready);
-    assert!(!capture_still_usable(&h.controller).await);
-    h.controller.close().await;
-}
-
-/// ts: electron_main_process_unavailable asks for an approved foreground retry
-#[tokio::test]
-async fn electron_main_process_unavailable_asks_for_an_approved_foreground_retry() {
-    let (h, err) = refuse_after_capture(
-        "electron_main_process_unavailable",
-        "type_text",
-        &json!({ "action": "type", "text": "hi" }),
-    )
-    .await;
-    assert_eq!(err.code(), Some("foreground_required"));
-    assert!(err.to_string().contains("delivery_mode \"foreground\""));
-    assert_eq!(h.controller.lifecycle_state(), ControllerLifecycleState::Ready);
-    assert!(capture_still_usable(&h.controller).await);
-    h.controller.close().await;
-}
+#[path = "computer_use_tool/refusals.rs"]
+mod refusals;

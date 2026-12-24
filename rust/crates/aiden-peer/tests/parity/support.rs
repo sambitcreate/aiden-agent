@@ -118,6 +118,7 @@ pub struct PeerTestHost {
     pub seen: Arc<Mutex<Vec<String>>>,
     pub received: Arc<Mutex<Vec<RecordedRequest>>>,
     accepting: Arc<AtomicBool>,
+    available: Arc<AtomicBool>,
     identity: Arc<Mutex<TlsIdentity>>,
     lan_tls: TlsConfigCell,
     ts_tls: TlsConfigCell,
@@ -160,20 +161,25 @@ impl PeerTestHost {
             Arc::new(move || s.clone())
         };
         let accepting = Arc::new(AtomicBool::new(true));
+        let available = Arc::new(AtomicBool::new(true));
 
         let lan_tls = TlsConfigCell::new(aiden_remote_tls::server_config(&initial_identity).unwrap());
         let ts_tls = TlsConfigCell::new(aiden_remote_tls::server_config(&initial_identity).unwrap());
 
+        let avail_lan = Arc::clone(&available);
         let mut lan_opts = ListenerOptions::new(0, lan_tls.current());
         lan_opts.bind = BindMode::Loopback;
         lan_opts.tls = lan_tls.clone();
+        lan_opts.admit = Some(Arc::new(move || avail_lan.load(Ordering::SeqCst)));
         let lan_listener = bind(&lan_opts).await.unwrap();
         let lan_port = lan_listener.local_addr().unwrap().port();
 
+        let avail_ts = Arc::clone(&available);
         let mut ts_opts = ListenerOptions::new(0, ts_tls.current());
         ts_opts.bind = BindMode::Loopback;
         ts_opts.tls = ts_tls.clone();
         ts_opts.accept_stripped_base_path = true;
+        ts_opts.admit = Some(Arc::new(move || avail_ts.load(Ordering::SeqCst)));
         let ts_listener = bind(&ts_opts).await.unwrap();
         let ts_port = ts_listener.local_addr().unwrap().port();
 
@@ -312,6 +318,7 @@ impl PeerTestHost {
             seen,
             received,
             accepting,
+            available,
             identity,
             lan_tls,
             ts_tls,
@@ -330,6 +337,10 @@ impl PeerTestHost {
 
     pub fn set_accepting(&self, value: bool) {
         self.accepting.store(value, Ordering::SeqCst);
+    }
+
+    pub fn set_available(&self, value: bool) {
+        self.available.store(value, Ordering::SeqCst);
     }
 
     pub fn open_setup_code(&self, lan: bool) -> String {

@@ -127,9 +127,13 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 "Use memory globally",
                 enabled,
                 move |s: &mut H| {
-                    if s.save_settings(&aiden_json::json!({ "memoryEnabled": !enabled })).is_err() {
-                        s.toast_error("Couldn't update memory settings.", None);
-                    }
+                    let _ = crate::save_banner::save_patch(
+                        s,
+                        "memory",
+                        aiden_json::json!({ "memoryEnabled": !enabled }),
+                        "Couldn't update memory settings.",
+                        crate::save_banner::SaveOptions::non_optimistic(),
+                    );
                 },
                 p,
             ),
@@ -139,8 +143,12 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         look,
     );
 
-    let mut page =
-        col().key(MEMORY_PAGE_KEY).w_full().child(controls_group).child(workspaces_group(host, enabled, look));
+    let mut page = col()
+        .key(MEMORY_PAGE_KEY)
+        .w_full()
+        .children(crate::save_banner::save_banner::<H>(host, "memory", 28.0, look))
+        .child(controls_group)
+        .child(workspaces_group(host, enabled, look));
     // Escape closes whichever Memory hint is open.
     page = page.on_key_preview(|s: &mut H, ev: &rune::KeyEvent, _tx: &mut Tx| {
         if ev.key != rune::Key::Escape {

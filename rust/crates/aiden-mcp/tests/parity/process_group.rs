@@ -11,7 +11,7 @@ use std::process::{Child, Command, Stdio};
 
 use aiden_mcp::transport::{
     ObservedProcess, ProcessIncarnationSurvivor, SurvivorProof, capture_process_group_survivors,
-    observe_pre_exit_members, parse_darwin_lsof_shared_pipe_pids, read_process_start_id,
+    list_observed_processes, observe_pre_exit_members, parse_darwin_lsof_shared_pipe_pids, read_process_start_id,
     select_verified_process_group_survivors,
 };
 use pretty_assertions::assert_eq;
@@ -221,4 +221,26 @@ fn observing_members_before_the_leader_exits_proves_a_descendant_with_no_shared_
     assert_eq!(capture_process_group_survivors(group, Some(&start), &[], &[]), []);
     let captured = capture_process_group_survivors(group, Some(&start), &observed, &[]);
     assert_eq!(captured.iter().map(|survivor| survivor.pid).collect::<Vec<_>>(), [job]);
+}
+
+/// Main #1119: a wrapper that already exited still proves its group until it is reaped.
+#[test]
+fn an_unreaped_leader_still_proves_a_descendant_with_no_shared_stdio() {
+    let mut child = spawn_group("sleep 60 </dev/null >/dev/null 2>&1 & echo $!; read -r go");
+    let group = child.id() as i32;
+    let start = read_process_start_id(group).expect("a start id");
+    let job = printed_pid(&mut child);
+    let _job = Reaper(job);
+    // The shell exits, and nothing waits for it yet.
+    drop(child.stdin.take());
+    let is_zombie = || {
+        list_observed_processes().is_some_and(|all| all.iter().any(|process| process.pid == group && process.zombie))
+    };
+    while !is_zombie() {
+        std::thread::yield_now();
+    }
+    let observed = observe_pre_exit_members(group, &start);
+    assert_eq!(observed.iter().map(|member| member.pid).collect::<Vec<_>>(), [job]);
+    assert_eq!(observe_pre_exit_members(group, "lstart:Thu Jan 1 00:00:00 1970"), []);
+    child.wait().unwrap();
 }

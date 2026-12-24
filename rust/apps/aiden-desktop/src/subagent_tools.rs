@@ -103,7 +103,7 @@ use aiden_subagent_tools::workflow::script_orchestrator::{
     run_workflow_host_command_through_shell_broker, validate_workflow_script_request,
 };
 use aiden_subagents::approval_v2::SubagentApprovalLedgerV2;
-use aiden_subagents::authority_v2::{SubagentAuthorityV2, SubagentMcpScopeV2};
+use aiden_subagents::authority_v2::{SubagentAuthorityV2, SubagentMcpScopeV2, SubagentMcpToolScopeV2};
 use aiden_subagents::feature_flag::{subagent_lsp_prepass_enabled, subagent_watchdog_enabled};
 use aiden_subagents::run_store_v2::SubagentRunStoreV2;
 use aiden_web::search::core::{WebSearchRequest, WebSearchResultSet, normalize_web_search_error};
@@ -114,6 +114,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::app::UiSender;
 use crate::turns::acp::DesktopAcpApprovals;
+
+pub mod child_mcp_read;
 
 /// Real non-test desktop holder for all `aiden-subagent-tools` services.
 pub struct DesktopSubagentTools {
@@ -199,6 +201,8 @@ struct DesktopIsolatedMcpClientDeps {
     revision_key: Vec<u8>,
     /// Secure storage and browser sign-in, installed by the app (`set_mcp_credentials`).
     credentials: crate::subagent_mcp_boundary::SharedChildMcpCredentials,
+    /// This operation's runtime secrets, removed with it.
+    secrets: aiden_mcp::secret_groups::McpServerSecretScope,
 }
 
 #[async_trait]
@@ -234,6 +238,7 @@ impl IsolatedSubagentMcpClientDependencies for DesktopIsolatedMcpClientDeps {
         active: Arc<dyn Fn() -> bool + Send + Sync>,
         options: MakeTransportOptions,
     ) -> Result<Box<dyn Any + Send>, String> {
+        self.secrets.replace(server)?;
         let transport = crate::subagent_mcp_boundary::make_child_transport(&self.credentials, server, active, options)?;
         Ok(Box::new(transport))
     }
@@ -288,6 +293,7 @@ impl SubagentMcpReadHost for DesktopSubagentMcpReadHost {
         let deps: Arc<dyn IsolatedSubagentMcpClientDependencies> = Arc::new(DesktopIsolatedMcpClientDeps {
             revision_key: self.revision_key.clone(),
             credentials: Arc::clone(&self.credentials),
+            secrets: aiden_mcp::secret_groups::McpServerSecretScope::open(&server.id),
         });
         with_isolated_subagent_mcp_client_core(server, signal, lease, deps, move |client| async move {
             operation(client).await.map_err(|e| e.message)
@@ -640,7 +646,10 @@ impl DesktopSubagentTools {
     /// request this turn (bounded discovery deadline, cached per server and credential revision).
     /// Empty unless the V2 store and the child-MCP rollout are on. Blocks the caller for at most
     /// the discovery deadline; runs on its own runtime so it is safe inside an async context.
-    pub fn discover_subagent_mcp_inventory(&self, disabled_mcp_server_ids: Vec<String>) -> Vec<SubagentMcpScopeV2> {
+    pub fn discover_subagent_mcp_inventory(
+        &self,
+        workspace: aiden_mcp::assistant::McpWorkspace,
+    ) -> Vec<SubagentMcpScopeV2> {
         if self.run_store_v2.is_none() || !aiden_subagents::feature_flag::subagent_child_mcp_enabled(&self.env_map) {
             return Vec::new();
         }
@@ -659,6 +668,7 @@ impl DesktopSubagentTools {
                 let deps = DesktopIsolatedMcpClientDeps {
                     revision_key: revision_key.clone(),
                     credentials: Arc::clone(&credentials),
+                    secrets: aiden_mcp::secret_groups::McpServerSecretScope::open(&server.id),
                 };
                 Box::pin(async move {
                     deps.resolve_credential_boundary(&server, &signal).await.map(|boundary| boundary.revision)
@@ -673,7 +683,7 @@ impl DesktopSubagentTools {
             now: Some(Arc::new(move || clock.now_ms())),
             discovery_deadline_ms: None,
             bypass_cache: false,
-            disabled_mcp_server_ids,
+            workspace,
         };
         let discover = move || {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
@@ -972,11 +982,18 @@ impl DesktopSubagentTools {
     }
 
     /// Creates read-only child MCP tools bound to `self.mcp_read_host` (`create_read_only_subagent_mcp_tools`).
+    ///
+    /// Opens one inspection session per server, so a child builds its tools once and keeps them.
+    /// Mutating grants run through the mutation broker and are left out here.
     pub async fn build_child_mcp_read_tools(
         &self,
-        scopes: Vec<SubagentMcpScopeV2>,
+        mut scopes: Vec<SubagentMcpScopeV2>,
         signal: CancellationToken,
     ) -> Result<Vec<ReadOnlySubagentMcpTool>, String> {
+        for scope in &mut scopes {
+            scope.tools.retain(SubagentMcpToolScopeV2::is_read);
+        }
+        scopes.retain(|scope| !scope.tools.is_empty());
         if scopes.is_empty() {
             return Ok(Vec::new());
         }

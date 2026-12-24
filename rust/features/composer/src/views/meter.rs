@@ -33,16 +33,19 @@ pub fn context_meter<H: ComposerHost + 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
-    context_meter_with_compact::<H>(pressure, compacting, recently_compacted, open, false, m, p, t)
+    context_meter_with_options::<H>(pressure, compacting, recently_compacted, open, false, false, m, p, t)
 }
 
-#[allow(clippy::too_many_arguments, reason = "adds footer responsive compact toggle")]
-pub(crate) fn context_meter_with_compact<H: ComposerHost + 'static>(
+/// The meter with progressive disclosure (`quietWhenHealthy`): stays hidden while pressure is
+/// healthy (`Normal`, <80%) and closed (used in Chat bubbles / `Cards` mode).
+#[allow(clippy::too_many_arguments, reason = "mirrors the React props plus responsive compact toggle")]
+pub fn context_meter_with_options<H: ComposerHost + 'static>(
     pressure: Option<&ChatContextPressure>,
     compacting: bool,
     recently_compacted: bool,
     open: bool,
     compact: bool,
+    quiet_when_healthy: bool,
     m: &Motion,
     p: &Pal,
     t: &Type,
@@ -50,6 +53,9 @@ pub(crate) fn context_meter_with_compact<H: ComposerHost + 'static>(
     let Some(pressure) = pressure else { return el() };
     let percent = context_pressure_percent(pressure.percent_of_usable_input);
     let phase = context_meter_phase(pressure, compacting, recently_compacted);
+    if quiet_when_healthy && phase == ContextMeterPhase::Normal && !open {
+        return el();
+    }
     let emphasized = matches!(phase, ContextMeterPhase::CompactionPending | ContextMeterPhase::Compacting);
     let warning = emphasized || phase == ContextMeterPhase::Approaching;
     let ink = if emphasized { p.support[2].fill } else { p.text2 };

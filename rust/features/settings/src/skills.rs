@@ -14,8 +14,11 @@ use aiden_ui::components::settings::FieldLayout;
 use aiden_ui::components::text::{BadgeColor, badge};
 use rune::{El, TextEdit, Tx, col, el, icon, row, text};
 
-use crate::widgets::{field, page_heading, settings_group};
+use crate::save_banner::{SaveOptions, save_banner, save_patch};
+use crate::widgets::{field, settings_group};
 use crate::{Look, SettingsHost};
+
+const SAVE_SCOPE: &str = "skills";
 
 /// The page body's key.
 pub const SKILLS_PAGE_KEY: &str = "settings-skills-page";
@@ -160,10 +163,13 @@ pub fn skills_globally_enabled(host: &dyn SettingsHost) -> bool {
 }
 
 fn set_global_enabled(host: &mut dyn SettingsHost, enabled: bool) {
-    if let Err(err) = host.save_settings(&json!({ "skillsEnabled": enabled })) {
-        let message = if err.is_empty() { "Couldn’t update skills settings." } else { &err };
-        host.toast_error(message, None);
-    }
+    let _ = save_patch(
+        host,
+        SAVE_SCOPE,
+        json!({ "skillsEnabled": enabled }),
+        "Couldn’t update skills settings.",
+        SaveOptions::default(),
+    );
 }
 
 fn toggle_skill(host: &mut dyn SettingsHost, skill: ConfiguredSkillView, enabled: bool) {
@@ -228,19 +234,8 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         })
         .build(p, t);
 
-    let heading = row()
-        .key("settings-skills-heading")
-        .w_full()
-        .items_start()
-        .justify_between()
-        .gap(16.0)
-        .child(col().grow(1.0).min_w(0.0).child(page_heading(
-            "settings-page-heading",
-            "Skills",
-            Some("Reusable instruction sets the assistant can invoke as tools when a task matches."),
-            look,
-        )))
-        .child(heading_action);
+    let heading =
+        row().key("settings-skills-heading").w_full().items_center().justify_end().mb(16.0).child(heading_action);
 
     let mut global_switch = controls::switch(
         SKILLS_GLOBAL_SWITCH_KEY,
@@ -264,7 +259,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             "settings-skills-global-row",
             "Use skills globally",
             Some(
-                "Allow configured and discovered skills in chats, Bots, Telegram, and scheduled tasks. Turning this off stops active replies. Saved skills and individual choices are kept.",
+                "Allow configured and discovered skills in chats, Bots, and scheduled tasks. Turning this off stops active replies. Saved skills and individual choices are kept.",
             ),
             global_switch,
             FieldLayout::Trailing,
@@ -273,7 +268,13 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         look,
     );
 
-    let mut body = col().key(SKILLS_PAGE_KEY).w_full().min_w(0.0).child(heading).child(global_group);
+    let mut body = col()
+        .key(SKILLS_PAGE_KEY)
+        .w_full()
+        .min_w(0.0)
+        .children(save_banner::<H>(host, SAVE_SCOPE, 16.0, look))
+        .child(heading)
+        .child(global_group);
 
     if !globally_enabled {
         body = body.child(

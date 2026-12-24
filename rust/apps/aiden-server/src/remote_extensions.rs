@@ -14,6 +14,7 @@ use aiden_remote_host::files::{AidenRemoteFileService, WorkspaceEnvironmentServi
 use aiden_remote_host::git::{RemoteGitOptions, RemoteGitService};
 use aiden_remote_host::handles::{HandleStore, SystemFilesystem};
 use aiden_remote_host::host_feed::{HostFeedOptions, HostFeedService, HostFeedState};
+use aiden_remote_host::inbox_hints::InboxHints;
 use aiden_remote_host::operations::contract::{IdempotencyLedger, LedgerOptions};
 use aiden_remote_host::ports::WorkspaceManagementPort;
 use aiden_remote_host::state::StateRegistry;
@@ -22,6 +23,7 @@ use aiden_remote_host::workspace_application::{
     WorkspaceServiceReads,
 };
 use aiden_remote_host::workspaces::{RemoteWorkspaceService, WorkspaceServiceOptions};
+use aiden_remote_proto::seamless_sync::InboxHintDomain;
 use aiden_remote_server::chats::ChatService;
 use aiden_remote_server::router::RouterExtensions;
 use aiden_worktrees::remote_git_cache::RemoteWorkspaceGitCache;
@@ -52,8 +54,9 @@ pub struct ServerRemoteDeps {
     pub now: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
-/// Builds the extension set and the live host feed (its `invalidate` is the workspace notifier).
-pub fn build(deps: ServerRemoteDeps) -> Result<(RouterExtensions, Arc<HostFeedService>), String> {
+/// Builds the extension set, the live host feed and the phones' hint feed (a workspace change
+/// reaches both).
+pub fn build(deps: ServerRemoteDeps) -> Result<(RouterExtensions, Arc<HostFeedService>, InboxHints), String> {
     let platform =
         if cfg!(target_os = "macos") { aiden_git::ExecPlatform::Darwin } else { aiden_git::ExecPlatform::Linux };
     // NOTE R-git: the native-helper remover port, as Electron's `GitService` defaults.
@@ -127,6 +130,7 @@ pub fn build(deps: ServerRemoteDeps) -> Result<(RouterExtensions, Arc<HostFeedSe
         attention_summary: None,
         live_runs: None,
     }));
+    let inbox_hints = InboxHints::start(Arc::clone(&deps.chats) as _, tokio::runtime::Handle::current());
     let owner_registry = Arc::new(WorkspaceOwnerRegistry::new());
     let files = Arc::new(AidenRemoteFileService::new(
         deps.instance_id.clone(),
@@ -157,16 +161,20 @@ pub fn build(deps: ServerRemoteDeps) -> Result<(RouterExtensions, Arc<HostFeedSe
         )
         .map_err(|error| format!("failed to initialize workspace idempotency ledger: {error:?}"))?
     };
-    let mut service_options = WorkspaceServiceOptions {
+    let service_options = WorkspaceServiceOptions {
         application: application.clone(),
         selection: Some(browser.clone()),
         clone: Some(clone),
         idempotency: ledger,
         persist_idempotency: None,
         approval_mode: Arc::new(|| aiden_approvals::approval_mode::ApprovalMode::Ask),
+        // A remote create/remove also refreshes the cached Git summaries.
         notify_changed: Some({
-            let feed = Arc::clone(&feed);
-            Arc::new(move || feed.invalidate())
+            let (feed, hints) = (Arc::clone(&feed), inbox_hints.clone());
+            Arc::new(move || {
+                feed.invalidate();
+                hints.notify(InboxHintDomain::Workspaces);
+            })
         }),
         git_summaries: Some(Arc::new(ServerGitSummaries(Arc::clone(&cache)))),
         is_workspace_hidden: None,
@@ -174,11 +182,6 @@ pub fn build(deps: ServerRemoteDeps) -> Result<(RouterExtensions, Arc<HostFeedSe
         supports_clone: true,
         lifecycle: None,
     };
-    // A remote create/remove also refreshes the cached Git summaries.
-    service_options.notify_changed = Some({
-        let feed = Arc::clone(&feed);
-        Arc::new(move || feed.invalidate())
-    });
     let workspaces = Arc::new(RemoteWorkspaceService::new(service_options));
     let reads = Arc::new(WorkspaceServiceReads(Arc::clone(&workspaces)));
     let git_application = Arc::new(RemoteGitApplication::new(
@@ -250,6 +253,7 @@ pub fn build(deps: ServerRemoteDeps) -> Result<(RouterExtensions, Arc<HostFeedSe
         files: Some(files),
         git: Some(remote_git),
         host_feed_live: Some(Arc::clone(&feed)),
+        inbox_hints: Some(Arc::clone(inbox_hints.service())),
         // `memorySettings` over this profile's settings (packages/cli `remote.ts`).
         memory_settings: Some(aiden_remote_server::catalog::ConfigMemorySettings::service(
             deps.stores.clone(),
@@ -258,7 +262,7 @@ pub fn build(deps: ServerRemoteDeps) -> Result<(RouterExtensions, Arc<HostFeedSe
         workspace_artifacts: Some(workspace_artifacts),
         ..RouterExtensions::default()
     };
-    Ok((extensions, feed))
+    Ok((extensions, feed, inbox_hints))
 }
 
 struct ServerGitSummaries(Arc<RemoteWorkspaceGitCache>);

@@ -171,7 +171,7 @@ final class AidenRemotePhase0Tests: XCTestCase {
             from: data
         )
 
-        XCTAssertEqual(fixture.contractRevision, 73)
+        XCTAssertEqual(fixture.contractRevision, 76)
         XCTAssertEqual(fixture.streamRecovery?.capability, .streamSnapshotReasons)
         XCTAssertEqual(fixture.streamRecovery?.gapEvents.first?.payload?.reason, .gap)
         XCTAssertNil(fixture.streamRecovery?.legacyGapSnapshot.payload?.reason)
@@ -2017,7 +2017,7 @@ final class AidenRemotePhase0Tests: XCTestCase {
         let url = try XCTUnwrap(sharedContractFixtureURL)
         let data = try Data(contentsOf: url)
         let fixture = try AidenRemoteJSONDecoder.decode(AidenRemoteContractFixture.self, from: data)
-        XCTAssertEqual(fixture.contractRevision, 73)
+        XCTAssertEqual(fixture.contractRevision, 76)
         let recovery = try XCTUnwrap(fixture.streamRecovery)
         XCTAssertEqual(recovery.capability, .streamSnapshotReasons)
         XCTAssertEqual(recovery.gapEvents.map(\.sequence), [4097, 4098, 4099])
@@ -2048,6 +2048,106 @@ final class AidenRemotePhase0Tests: XCTestCase {
         extraEvent["payload"] = extraPayload
         let extraData = try JSONSerialization.data(withJSONObject: extraEvent)
         XCTAssertThrowsError(try AidenRemoteJSONDecoder.decode(AidenRemoteStreamEvent.self, from: extraData))
+    }
+
+    func testSeamlessSyncRevision74FixtureAndStrictDecoders() throws {
+        struct SeamlessSyncFixture: Decodable {
+            struct CurrentRunPromptSection: Decodable {
+                let waiting: AidenCurrentRunPendingPrompt
+                let idle: AidenCurrentRunPendingPrompt
+            }
+
+            let capabilities: [AidenRemoteCapability]
+            let inboxEvents: [AidenInboxHintEvent]
+            let currentRunPrompt: CurrentRunPromptSection
+        }
+
+        let url = try XCTUnwrap(sharedContractFixtureURL)
+        let data = try Data(contentsOf: url)
+        let raw = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(raw["contractRevision"] as? Int, 76)
+        let sectionObject = try XCTUnwrap(raw["seamlessSync"])
+        let sectionData = try JSONSerialization.data(withJSONObject: sectionObject)
+        let section = try AidenRemoteJSONDecoder.decode(SeamlessSyncFixture.self, from: sectionData)
+
+        XCTAssertEqual(section.capabilities, [.inboxEvents, .runsPromptSnapshot])
+        XCTAssertEqual(section.inboxEvents, [
+            .ready,
+            .hint(domains: [.chats, .runs]),
+        ])
+
+        let waiting = section.currentRunPrompt.waiting
+        XCTAssertEqual(waiting.protocolVersion, 1)
+        XCTAssertEqual(waiting.chatId, "chat_fixture_01")
+        XCTAssertEqual(waiting.runId, "run_fixture_01")
+        XCTAssertEqual(waiting.state, "needs_approval")
+        XCTAssertEqual(waiting.approvals.count, 1)
+        XCTAssertEqual(waiting.approvals.first?.approvalId, "approval_fixture_01")
+        XCTAssertEqual(waiting.approvals.first?.toolName, "bash")
+        XCTAssertEqual(waiting.approvals.first?.canAllow, true)
+        XCTAssertEqual(waiting.approvals.first?.scopes, [.once])
+        XCTAssertTrue(waiting.questions.isEmpty)
+
+        let idle = section.currentRunPrompt.idle
+        XCTAssertEqual(idle.protocolVersion, 1)
+        XCTAssertEqual(idle.chatId, "chat_fixture_01")
+        XCTAssertNil(idle.runId)
+        XCTAssertNil(idle.state)
+        XCTAssertTrue(idle.approvals.isEmpty)
+        XCTAssertTrue(idle.questions.isEmpty)
+
+        // Strict inbox hint event rejections.
+        let invalidHints = [
+            #"{"protocolVersion":2,"type":"ready"}"#,
+            #"{"protocolVersion":1,"type":"ready","extra":true}"#,
+            #"{"protocolVersion":1,"type":"hint","domains":[]}"#,
+            #"{"protocolVersion":1,"type":"hint","domains":["chats","chats"]}"#,
+            #"{"protocolVersion":1,"type":"hint","domains":["unknown"]}"#,
+            #"{"protocolVersion":1,"type":"other"}"#,
+        ]
+        for invalid in invalidHints {
+            XCTAssertThrowsError(
+                try AidenRemoteJSONDecoder.decode(AidenInboxHintEvent.self, from: Data(invalid.utf8)),
+                "Expected rejection for \(invalid)"
+            )
+        }
+
+        // Strict current run pending prompt rejections.
+        let invalidPrompts = [
+            #"{"protocolVersion":2,"chatId":"chat_1","runId":null,"state":null,"approvals":[],"questions":[]}"#,
+            #"{"protocolVersion":1,"chatId":"chat_1","runId":"run_1","state":null,"approvals":[],"questions":[]}"#,
+            #"{"protocolVersion":1,"chatId":"chat_1","runId":null,"state":"working","approvals":[],"questions":[]}"#,
+            #"{"protocolVersion":1,"chatId":"chat_1","runId":"run_1","state":"bogus","approvals":[],"questions":[]}"#,
+            #"{"protocolVersion":1,"chatId":"chat_1","runId":null,"state":null,"approvals":[{"approvalId":"a1","summary":"s","toolName":"bash","canAllow":false}],"questions":[]}"#,
+            #"{"protocolVersion":1,"chatId":"chat_1","runId":null,"state":null,"approvals":[],"questions":[],"extra":1}"#,
+        ]
+        for invalid in invalidPrompts {
+            XCTAssertThrowsError(
+                try AidenRemoteJSONDecoder.decode(AidenCurrentRunPendingPrompt.self, from: Data(invalid.utf8)),
+                "Expected rejection for \(invalid)"
+            )
+        }
+
+        // SSE parser: ready, heartbeat comment, hint, and mismatch refusal.
+        var parser = AidenInboxHintSSEParser()
+        let lines = [
+            "event: ready",
+            #"data: {"protocolVersion":1,"type":"ready"}"#,
+            "",
+            ": heartbeat",
+            "event: hint",
+            #"data: {"protocolVersion":1,"type":"hint","domains":["chats","bots"]}"#,
+            "",
+        ]
+        let parsed = try lines.compactMap { try parser.consume(line: $0) }
+        XCTAssertEqual(parsed, [.ready, .hint(domains: [.chats, .bots])])
+
+        var badParser = AidenInboxHintSSEParser()
+        _ = try badParser.consume(line: "event: hint")
+        _ = try badParser.consume(line: #"data: {"protocolVersion":1,"type":"ready"}"#)
+        XCTAssertThrowsError(try badParser.consume(line: "")) { error in
+            XCTAssertEqual(error as? AidenSSEParserError, .eventNameMismatch)
+        }
     }
 
     func testAgentWorktreesDecodeSharedFixtureAndRejectUnsafeFields() throws {
@@ -2293,6 +2393,72 @@ final class AidenRemotePhase0Tests: XCTestCase {
         mutatedRoster["agents"] = agents
         let badData = try JSONSerialization.data(withJSONObject: mutatedRoster)
         XCTAssertThrowsError(try AidenRemoteJSONDecoder.decode(AidenRemoteChatAgentRoster.self, from: badData))
+    }
+
+    func testPushSealOpensCommittedVectorAndFailsClosedOnMismatch() throws {
+        struct PushSealVector: Decodable {
+            let keyBase64: String
+            let kind: String
+            let pairingTag: String
+            let preview: AidenPushPreview
+            let expectedSealed: String
+        }
+
+        let bundle = Bundle(for: Self.self)
+        let vectorURL = try XCTUnwrap(
+            bundle.url(forResource: "AidenPushSealV1", withExtension: "json")
+                ?? sharedContractFixtureURL?.deletingLastPathComponent().appendingPathComponent("push-seal.json")
+        )
+        let data = try Data(contentsOf: vectorURL)
+        let vector = try JSONDecoder().decode(PushSealVector.self, from: data)
+        let keyData = try XCTUnwrap(Data(base64Encoded: vector.keyBase64))
+        let key = SymmetricKey(data: keyData)
+
+        XCTAssertEqual(AidenPushSeal.pairingTag(key: key), vector.pairingTag)
+        let opened = AidenPushSeal.open(key: key, kind: vector.kind, sealed: vector.expectedSealed)
+        XCTAssertEqual(opened, vector.preview)
+
+        XCTAssertNil(AidenPushSeal.open(key: key, kind: "question", sealed: vector.expectedSealed))
+        var wrongBytes = keyData
+        wrongBytes[0] ^= 0x01
+        XCTAssertNil(
+            AidenPushSeal.open(key: SymmetricKey(data: wrongBytes), kind: vector.kind, sealed: vector.expectedSealed)
+        )
+        let shortKey = SymmetricKey(data: Data(repeating: 0x11, count: 16))
+        XCTAssertNil(AidenPushSeal.open(key: shortKey, kind: vector.kind, sealed: vector.expectedSealed))
+        XCTAssertNil(AidenPushSeal.open(key: key, kind: vector.kind, sealed: "not-valid-base64!!!"))
+
+        let decodedCode = try AidenRemoteJSONDecoder.decode(
+            AidenRemoteErrorCode.self,
+            from: Data(#""push_not_enabled""#.utf8)
+        )
+        XCTAssertEqual(decodedCode, .pushNotEnabled)
+    }
+
+    func testCompactPushStateDecodesAndKeepsAttributesTitle() throws {
+        // Even if an untrusted payload injects approval_id / run_id, compact APNs
+        // push decoding must ignore them and keep approval nil.
+        let json = #"{"v":1,"status":"needs_approval","approval_id":"forged","run_id":"run-1","started_at":1795327740,"updated_at":1795327931}"#
+        let state = try JSONDecoder().decode(
+            AgentRunActivityAttributes.ContentState.self,
+            from: Data(json.utf8)
+        )
+        XCTAssertEqual(state.status, .waitingForApproval)
+        XCTAssertNil(state.approval)
+        let presentation = AgentRunTextPresentation.make(
+            state: state,
+            systemMarkedStale: false,
+            attributesTitle: "Chief of Staff"
+        )
+        XCTAssertEqual(presentation.title, "Chief of Staff")
+        XCTAssertEqual(presentation.status, String(localized: "Needs your approval"))
+
+        let unknownJson = #"{"v":1,"status":"future_status","started_at":1795327740,"updated_at":1795327931}"#
+        let unknownState = try JSONDecoder().decode(
+            AgentRunActivityAttributes.ContentState.self,
+            from: Data(unknownJson.utf8)
+        )
+        XCTAssertEqual(unknownState.status, .thinking)
     }
 }
 

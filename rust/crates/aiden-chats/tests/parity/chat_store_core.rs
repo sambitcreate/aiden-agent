@@ -50,7 +50,7 @@ fn seeds_only_the_first_user_message_and_preserves_a_manual_rename() {
 
     store.rename(&id(&chat), "Keep my title", None).unwrap();
     let replaced = store
-        .replace_auto_title(&id(&chat), str_of(&seeded, "title").unwrap(), "Reconnect failure investigation")
+        .replace_auto_title(&id(&chat), str_of(&seeded, "title").unwrap(), "Reconnect failure investigation", None)
         .unwrap();
     assert_eq!(replaced, None);
     assert_eq!(title_of(store.get(&id(&chat)).unwrap()).as_deref(), Some("Keep my title"));
@@ -74,7 +74,7 @@ fn a_rename_a_replaced_title_an_auto_title_and_the_first_message_seed_each_tell_
     let seeded = store.append_message(&chat_id, &user("Sketch the pricing table"), auto_title()).unwrap();
     assert_eq!(*seen.lock().unwrap(), [Some("Sketch the pricing table".to_owned())]);
 
-    store.replace_auto_title(&chat_id, str_of(&seeded, "title").unwrap(), "Pricing table").unwrap();
+    store.replace_auto_title(&chat_id, str_of(&seeded, "title").unwrap(), "Pricing table", None).unwrap();
     assert_eq!(seen.lock().unwrap().last().cloned().flatten().as_deref(), Some("Pricing table"));
 
     store.replace_title_if_unchanged(&chat_id, "Pricing table", "Pricing table sketch").unwrap();
@@ -138,7 +138,7 @@ fn a_rename_that_changes_nothing_tells_no_one() {
     store.rename(&chat_id, "Same", None).unwrap();
     store.rename(&chat_id, "   ", None).unwrap();
     assert_eq!(store.replace_title_if_unchanged(&chat_id, "Other", "New").unwrap(), None);
-    assert_eq!(store.replace_auto_title(&chat_id, "Other", "New").unwrap(), None);
+    assert_eq!(store.replace_auto_title(&chat_id, "Other", "New", None).unwrap(), None);
     assert_eq!(told.load(Ordering::SeqCst), 0);
 
     subscription.unsubscribe();
@@ -174,7 +174,7 @@ fn serializes_assistant_persistence_with_a_background_title_update() {
 
     std::thread::scope(|s| {
         s.spawn(|| store.append_message(&chat_id, &assistant("I can help with that."), AppendMeta::default()).unwrap());
-        s.spawn(|| store.replace_auto_title(&chat_id, &seed, "Improve Chat Title Flow").unwrap());
+        s.spawn(|| store.replace_auto_title(&chat_id, &seed, "Improve Chat Title Flow", None).unwrap());
     });
 
     let updated = store.get(&chat_id).unwrap().unwrap();

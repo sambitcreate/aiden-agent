@@ -75,6 +75,8 @@ members = [
     "crates/aiden-shell",
     # w2-transcript-view
     "crates/aiden-markdown",
+    # B-18 (Remote rev 75): host-owned App Proposal cards.
+    "crates/aiden-app-proposals",
     # w2-remote-host
     "crates/aiden-remote-host",
     # w3-server
@@ -113,7 +115,6 @@ members = [
     "crates/aiden-bot-computers",
     "crates/aiden-bot-runtime",
     "crates/aiden-bot-routine-events",
-    "crates/aiden-telegram",
     "crates/aiden-bot-handlers",
     # v0.6 (Design mode, Studios, and aiden serve)
     "crates/aiden-design-core",
@@ -211,6 +212,7 @@ default-members = [
     "crates/aiden-agent-testkit",
     "crates/aiden-shell",
     "crates/aiden-markdown",
+    "crates/aiden-app-proposals",
     "crates/aiden-remote-host",
     "crates/aiden-remote-server",
     "crates/aiden-settings-core",
@@ -235,7 +237,6 @@ default-members = [
     "crates/aiden-bot-computers",
     "crates/aiden-bot-runtime",
     "crates/aiden-bot-routine-events",
-    "crates/aiden-telegram",
     "crates/aiden-bot-handlers",
     "crates/aiden-design-core",
     "crates/aiden-studio",
@@ -373,6 +374,7 @@ aiden-chat-orchestration = { path = "crates/aiden-chat-orchestration" }
 aiden-agent-testkit = { path = "crates/aiden-agent-testkit" }
 aiden-shell = { path = "crates/aiden-shell" }
 aiden-markdown = { path = "crates/aiden-markdown" }
+aiden-app-proposals = { path = "crates/aiden-app-proposals" }
 aiden-remote-host = { path = "crates/aiden-remote-host" }
 aiden-remote-server = { path = "crates/aiden-remote-server" }
 aiden-settings-core = { path = "crates/aiden-settings-core" }
@@ -396,7 +398,6 @@ aiden-bots = { path = "crates/aiden-bots" }
 aiden-bot-computers = { path = "crates/aiden-bot-computers" }
 aiden-bot-runtime = { path = "crates/aiden-bot-runtime" }
 aiden-bot-routine-events = { path = "crates/aiden-bot-routine-events" }
-aiden-telegram = { path = "crates/aiden-telegram" }
 aiden-bot-handlers = { path = "crates/aiden-bot-handlers" }
 aiden-design-core = { path = "crates/aiden-design-core" }
 aiden-studio = { path = "crates/aiden-studio" }

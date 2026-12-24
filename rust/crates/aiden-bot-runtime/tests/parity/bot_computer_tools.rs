@@ -285,7 +285,7 @@ impl FakeComputer {
     fn candidate_input(
         &self,
         routine: bool,
-        telegram: bool,
+        unattended: bool,
         unattended_wait_ms: Option<u64>,
     ) -> BotComputerCandidateInput {
         let host = Arc::clone(&self.host);
@@ -297,7 +297,7 @@ impl FakeComputer {
             has_computer: true,
             supports_images: true,
             routine,
-            telegram,
+            unattended,
             computers: Arc::new(move || BotComputerToolServices {
                 host: Arc::clone(&host) as Arc<dyn BotComputerHostServices>,
                 sessions: Arc::clone(&sessions) as Arc<dyn BotComputerSessionServices>,
@@ -312,10 +312,10 @@ impl FakeComputer {
     async fn candidates(
         &self,
         routine: bool,
-        telegram: bool,
+        unattended: bool,
         unattended_wait_ms: Option<u64>,
     ) -> Vec<aiden_bot_runtime::tools::BotToolCandidate> {
-        bot_computer_candidates(BOT, self.candidate_input(routine, telegram, unattended_wait_ms)).await.unwrap()
+        bot_computer_candidates(BOT, self.candidate_input(routine, unattended, unattended_wait_ms)).await.unwrap()
     }
 
     fn reasons(&self) -> Vec<BotComputerStartReason> {
@@ -571,7 +571,7 @@ async fn the_computer_needs_the_bot_computer_capability_and_the_bots_own_compute
         let telegram = bot_tool_verdict(
             name,
             &facts(&["computer"], true, true),
-            BotToolTurn { telegram: true, ..BotToolTurn::default() },
+            BotToolTurn { retired_ingress: true, ..BotToolTurn::default() },
             None,
         )
         .await
@@ -629,7 +629,7 @@ async fn the_computers_guidance_is_one_text_for_every_turn_and_hand_off_is_refus
         let tool = &candidates[0].tool;
         descriptions.insert(tool.description().to_owned());
         // The guidance names hand_off, so the call itself must be refused on an unattended turn.
-        let turn = BotToolTurn { routine, telegram, ..BotToolTurn::default() };
+        let turn = BotToolTurn { routine, retired_ingress: telegram, ..BotToolTurn::default() };
         let allowed =
             bot_tool_verdict("hand_off", &facts(&["computer"], true, true), turn, None).await.unwrap().allowed
                 && bot_ingress_allows_tool("hand_off", &[Some(request_id)]);
@@ -983,7 +983,7 @@ async fn a_bots_request_carries_its_captures_until_a_ninth_cuts_them_to_the_newe
     let candidates = computer.candidates(false, false, None).await;
     let models = CaptureModels::new();
     let provider: Arc<dyn DurableModelProvider> = models.clone();
-    let (harness, root) = open_memory_harness(provider, registry_with(candidates));
+    let (harness, root) = crate::support::open_extension_harness(provider, candidates, None).await;
     root.submit(SubmitInput::input("watch the screen").with_request_id("desk-1")).await.unwrap().wait().await.unwrap();
     let seen = models.seen.lock().unwrap().clone();
     assert_eq!(seen.iter().map(|(images, _)| *images).collect::<Vec<_>>(), vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 3]);

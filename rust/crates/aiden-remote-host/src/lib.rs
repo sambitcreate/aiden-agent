@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod app_proposals;
 pub mod approval_card;
 pub mod approval_details;
 pub mod approved_roots;
@@ -20,6 +21,7 @@ pub mod git;
 pub mod handles;
 pub mod host_feed;
 pub mod host_runs;
+pub mod inbox_hints;
 pub mod lan_hostname;
 pub mod lan_ports;
 pub mod memory_settings;
@@ -31,6 +33,7 @@ pub mod ports;
 pub mod progress_events;
 pub mod recaps;
 pub mod revocation;
+pub mod run_prompt;
 pub mod scratch_workspace;
 pub mod state;
 pub mod streams;

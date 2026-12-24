@@ -8,7 +8,7 @@ use aiden_tts::{
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
 use aiden_ui::components::field::{MIN_FIELD_W, SelectSize, select_trigger};
-use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_set};
+use aiden_ui::components::settings::{Chrome, DisclosureOpenState, FieldLayout, field, field_set, settings_disclosure};
 use aiden_ui::pal::Tone;
 use aiden_ui::{Pal, Type};
 use rune::{El, TextEdit, col, icon, row, text, text_input};
@@ -50,6 +50,10 @@ pub struct TtsSettingsState {
     pub open_select: Option<TtsSelect>,
     /// `localComputerNoun(platform)`: "Mac" on macOS, "computer" elsewhere.
     pub computer_noun: &'static str,
+    /// Disclosure fold for "Delivery & code reading" when Read aloud is on (`#1136`).
+    pub delivery_fold: DisclosureOpenState,
+    /// Disclosure fold for "Voice and model options" when Read aloud is off (`#1136`).
+    pub disabled_options_fold: DisclosureOpenState,
 }
 
 impl Default for TtsSettingsState {
@@ -68,6 +72,8 @@ impl Default for TtsSettingsState {
             preview_error: None,
             open_select: None,
             computer_noun: "computer",
+            delivery_fold: DisclosureOpenState::default(),
+            disabled_options_fold: DisclosureOpenState::default(),
         }
     }
 }
@@ -328,14 +334,14 @@ pub fn tts_settings_view<S: 'static>(
         t,
     ));
 
-    // Google API key source combobox
+    // Google API key source combobox (in Setup when enabled or credential not ready; else in disabled fold)
     let cb_cred_src = on_action.clone();
     let source = settings.credential_source;
     let cred_label = |source| match source {
         TtsCredentialSource::SavedGoogle => "Use saved Google key",
         TtsCredentialSource::Dedicated => "Dedicated key",
     };
-    setup_rows.push(field(
+    let api_key_source_row = field(
         "tts-field-credential-source",
         "Google API key",
         Some("Reuse your saved Google provider key, or save a dedicated key used only for speech."),
@@ -371,7 +377,13 @@ pub fn tts_settings_view<S: 'static>(
         Chrome::Settings,
         p,
         t,
-    ));
+    );
+    let mut deferred_api_key_row: Option<El> = None;
+    if settings.enabled || !snapshot.credential_ready {
+        setup_rows.push(api_key_source_row);
+    } else {
+        deferred_api_key_row = Some(api_key_source_row);
+    }
 
     // Dedicated key row (only when credentialSource == "dedicated")
     if settings.credential_source == TtsCredentialSource::Dedicated {
@@ -460,10 +472,10 @@ pub fn tts_settings_view<S: 'static>(
         t,
     ));
 
-    // Speech model
+    // Speech model (in Setup when enabled; folded into Voice and model options when disabled)
     let cb_model = on_action.clone();
     let model_now = settings.model;
-    setup_rows.push(field(
+    let speech_model_row = field(
         "tts-field-model",
         "Speech model",
         Some("Flash is quality-oriented; Flash-Lite is the lower-cost alternative."),
@@ -494,10 +506,17 @@ pub fn tts_settings_view<S: 'static>(
         Chrome::Settings,
         p,
         t,
-    ));
+    );
+    let mut deferred_model_row: Option<El> = None;
+    if settings.enabled {
+        setup_rows.push(speech_model_row);
+    } else {
+        deferred_model_row = Some(speech_model_row);
+    }
 
-    // --- Group 2: Voice and delivery ---
-    let mut voice_rows: Vec<El> = Vec::new();
+    // --- Group 2: Voice and delivery (primary) + Delivery & code reading (fold) ---
+    let mut primary_voice_rows: Vec<El> = Vec::new();
+    let mut delivery_code_rows: Vec<El> = Vec::new();
 
     let current_voice_label = match &settings.selected_voice {
         Some(sel) => state
@@ -568,7 +587,7 @@ pub fn tts_settings_view<S: 'static>(
             text(err_msg.clone()).key("tts-preview-error").font(t.small).color(p.status(Tone::Red).ink).role("alert"),
         );
     }
-    voice_rows.push(field(
+    primary_voice_rows.push(field(
         "tts-field-voice",
         "Voice",
         Some("Prebuilt Gemini voices. Selecting a voice does not speak."),
@@ -583,7 +602,7 @@ pub fn tts_settings_view<S: 'static>(
     let cb_preset = on_action.clone();
     let cur_note = settings.delivery.note.clone();
     let preset_now = settings.delivery.preset;
-    voice_rows.push(field(
+    primary_voice_rows.push(field(
         "tts-field-delivery-style",
         "Delivery style",
         Some("A short preset applied as the speech style instruction."),
@@ -640,7 +659,7 @@ pub fn tts_settings_view<S: 'static>(
             st.bound_delivery_note();
             &mut st.delivery_note
         });
-    voice_rows.push(field(
+    delivery_code_rows.push(field(
         "tts-field-delivery-note",
         "Optional delivery note",
         Some("Up to 240 characters, applied only as a delivery instruction."),
@@ -678,7 +697,7 @@ pub fn tts_settings_view<S: 'static>(
     if saving {
         inline_toggle = inline_toggle.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY);
     }
-    voice_rows.push(field(
+    delivery_code_rows.push(field(
         "tts-field-inline-code",
         "Read inline code",
         Some("Speak short inline names, commands, and flags literally."),
@@ -715,7 +734,7 @@ pub fn tts_settings_view<S: 'static>(
     if saving {
         fenced_toggle = fenced_toggle.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY);
     }
-    voice_rows.push(field(
+    delivery_code_rows.push(field(
         "tts-field-fenced-code",
         "Read fenced code blocks",
         Some("Off by default; skipped blocks are announced next to the speaker action."),
@@ -769,18 +788,95 @@ pub fn tts_settings_view<S: 'static>(
         t,
     ));
 
-    col()
-        .key("tts-settings-root")
-        .w_full()
-        .child(field_set("tts-group-setup", "Setup", None, setup_rows, Chrome::Settings, p, t))
-        .child(field_set("tts-group-voice-delivery", "Voice and delivery", None, voice_rows, Chrome::Settings, p, t))
-        .child(field_set(
-            "tts-group-privacy-storage",
-            "Privacy and storage",
+    let has_delivery_note = !state.delivery_note.text.trim().is_empty();
+    let delivery_summary = format!(
+        "{} · Inline code {} · Code blocks {}",
+        if has_delivery_note { "Custom note" } else { "No note" },
+        if reading_now.inline_code { "on" } else { "off" },
+        if reading_now.fenced_code { "on" } else { "off" },
+    );
+    let disabled_options_summary =
+        format!("{} · {} · {}", model_label(model_now), current_voice_label, preset_label(preset_now));
+
+    let mut root = col().key("tts-settings-root").w_full().child(field_set(
+        "tts-group-setup",
+        "Setup",
+        None,
+        setup_rows,
+        Chrome::Settings,
+        p,
+        t,
+    ));
+    if settings.enabled {
+        let delivery_open = state.delivery_fold.is_open(false, false);
+        root = root
+            .child(field_set(
+                "tts-group-voice-delivery",
+                "Voice and delivery",
+                None,
+                primary_voice_rows,
+                Chrome::Settings,
+                p,
+                t,
+            ))
+            .child(settings_disclosure(
+                "tts-delivery-code-fold",
+                "Delivery & code reading",
+                Some(&delivery_summary),
+                None,
+                delivery_open,
+                col().w_full().children(delivery_code_rows),
+                move |s: &mut S| {
+                    access(s).delivery_fold.toggle(false, false);
+                },
+                Chrome::Settings,
+                p,
+                t,
+            ));
+    } else {
+        let default_open = state.preview_active;
+        let disabled_open = state.disabled_options_fold.is_open(default_open, false);
+        let mut folded_body = col().w_full();
+        if let Some(row_el) = deferred_api_key_row {
+            folded_body = folded_body.child(row_el);
+        }
+        if let Some(row_el) = deferred_model_row {
+            folded_body = folded_body.child(row_el);
+        }
+        folded_body = folded_body.children(primary_voice_rows).children(delivery_code_rows);
+        root = root.child(settings_disclosure(
+            "tts-disabled-options-fold",
+            "Voice and model options",
+            Some(&disabled_options_summary),
             None,
-            privacy_rows,
+            disabled_open,
+            folded_body,
+            move |s: &mut S| {
+                access(s).disabled_options_fold.toggle(default_open, false);
+            },
             Chrome::Settings,
             p,
             t,
-        ))
+        ));
+    }
+    if let Some(err_msg) = &state.preview_error {
+        root = root.child(
+            col().px(16.0).mb(28.0).child(
+                text(err_msg.clone())
+                    .key("tts-preview-error-banner")
+                    .font(t.small)
+                    .color(p.status(Tone::Red).ink)
+                    .role("alert"),
+            ),
+        );
+    }
+    root.child(field_set(
+        "tts-group-privacy-storage",
+        "Privacy and storage",
+        None,
+        privacy_rows,
+        Chrome::Settings,
+        p,
+        t,
+    ))
 }

@@ -100,10 +100,18 @@ fn mount_models(initial_settings: Value) -> Harness<FakeSettingsHost> {
 /// ts: renders Defaults, built-in Roles, approved custom agents (excluding unapproved), Allowed models, and collapsed Advanced
 #[test]
 fn renders_defaults_builtin_roles_approved_custom_agents_allowed_models_and_collapsed_advanced() {
-    let h = mount_models(json!({}));
-    assert!(has_text(&h, "security-auditor"));
+    let mut h = mount_models(json!({}));
     assert!(has_text(&h, "Defaults"));
-    assert!(has_text(&h, "Roles"));
+    // #1131: Role and agent overrides, Allowed models, and Advanced start folded when unconfigured.
+    assert!(!states(&h, "subagent-models-roles").iter().any(|s| s == "expanded"));
+    assert!(!states(&h, "subagent-models-allowed").iter().any(|s| s == "expanded"));
+    assert!(!states(&h, "subagent-models-advanced").iter().any(|s| s == "expanded"));
+    assert!(h.by_key("subagent-alias-key").is_none());
+
+    assert!(h.click("subagent-models-roles"));
+    assert!(h.click("subagent-models-allowed"));
+    h.settle();
+    assert!(has_text(&h, "security-auditor"));
     assert!(has_text(&h, "Scout"));
     assert!(has_text(&h, "Planner"));
     assert!(has_text(&h, "Reviewer"));
@@ -113,11 +121,7 @@ fn renders_defaults_builtin_roles_approved_custom_agents_allowed_models_and_coll
     assert!(has_text(&h, "All connected models"));
     assert!(has_text(&h, "Only matching patterns"));
     assert!(has_text(&h, "Strict mode"));
-    // Advanced starts collapsed (`<details>` is closed until opened).
     assert!(h.by_label("Advanced").is_some());
-    assert!(!h.state().ui.subagents.advanced_open);
-    assert!(!states(&h, "subagent-models-advanced").iter().any(|s| s == "expanded"));
-    assert!(h.by_key("subagent-alias-key").is_none());
 }
 
 /// ts: edits modelScope patterns, strict mode, and Advanced response-model verification + aliases via settings:setSubagentModels
@@ -128,6 +132,9 @@ fn edits_model_scope_patterns_strict_mode_and_advanced_response_model_verificati
         std::fs::create_dir_all(dir).expect("AIDEN_SNAP_DIR is creatable");
         let _ = h.snap_to(std::path::Path::new(dir).join("settings-subagent-models-light.png"));
     }
+    assert!(h.click("subagent-models-roles"));
+    assert!(h.click("subagent-models-allowed"));
+    h.settle();
     assert!(has_text(&h, "security-auditor"));
 
     // Select "Only matching patterns" radio option.
@@ -232,6 +239,9 @@ fn preserves_max_effort_across_saves_in_models_and_scope() {
             "defaultModel": "anthropic/claude-haiku-4"
         }
     }));
+    assert!(h.click("subagent-models-roles"));
+    assert!(h.click("subagent-models-allowed"));
+    h.settle();
     assert!(has_text(&h, "security-auditor"));
 
     let strict_switch = h.by_role("switch", "Strict mode").expect("Strict mode switch");

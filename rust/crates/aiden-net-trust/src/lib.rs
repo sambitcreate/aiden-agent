@@ -28,7 +28,13 @@
 #![forbid(unsafe_code)]
 
 #[cfg(not(target_arch = "wasm32"))]
+mod bounded_body;
+
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Arc, OnceLock};
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use bounded_body::{BoundedBodyError, read_bounded_body, read_bounded_body_until, read_bounded_text};
 
 /// A ureq agent's configuration that checks certificates against the compiled-in roots and the
 /// operating system's; the caller adds its timeouts and the rest. Its first call in the process

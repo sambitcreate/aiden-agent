@@ -119,52 +119,41 @@ fn sha256_hex(text: &str) -> String {
 
 /// `secretMapHash`: the sorted map's JSON digest.
 fn secret_map_hash(value: &BTreeMap<String, String>) -> String {
-    let mut map = Map::new();
-    for (key, entry) in value {
-        map.insert(key.clone(), Value::String(entry.clone()));
-    }
+    let map: Map<String, Value> = value.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
     sha256_hex(&Value::Object(map).to_string())
 }
 
 /// `mcpCredentialConnectionSnapshot` / `mcpAuthorityConnectionSnapshot`: what a schedule approval binds.
 fn authority_snapshot(details: &ToolMcpServerDetails) -> Map<String, Value> {
-    let server = &details.server;
-    let authority = &details.authority;
+    let (server, authority) = (&details.server, &details.authority);
     let mut map = Map::new();
     map.insert("id".into(), json!(server.id));
     map.insert("transport".into(), json!(server.transport));
-    if let Some(url) = &server.url {
-        map.insert("url".into(), json!(url));
+    for (k, v) in [
+        ("url", &server.url),
+        ("command", &server.command),
+        ("authServerMetadataUrl", &authority.auth_server_metadata_url),
+        ("oauthClientId", &authority.oauth_client_id),
+        ("authProvider", &authority.auth_provider),
+        ("presetId", &authority.preset_id),
+    ] {
+        if let Some(v) = v {
+            map.insert(k.into(), json!(v));
+        }
     }
-    if let Some(command) = &server.command {
-        map.insert("command".into(), json!(command));
+    for (k, v) in [("envHash", &authority.env), ("headersHash", &authority.headers)] {
+        if let Some(m) = v {
+            map.insert(k.into(), json!(secret_map_hash(m)));
+        }
     }
     if let Some(args) = &authority.args {
         map.insert("args".into(), json!(args));
     }
-    if let Some(env) = &authority.env {
-        map.insert("envHash".into(), json!(secret_map_hash(env)));
-    }
-    if let Some(headers) = &authority.headers {
-        map.insert("headersHash".into(), json!(secret_map_hash(headers)));
-    }
     if let Some(oauth) = &authority.oauth {
         map.insert("oauth".into(), oauth.clone());
     }
-    if let Some(url) = &authority.auth_server_metadata_url {
-        map.insert("authServerMetadataUrl".into(), json!(url));
-    }
-    if let Some(id) = &authority.oauth_client_id {
-        map.insert("oauthClientId".into(), json!(id));
-    }
     if let Some(secret) = &authority.oauth_client_secret {
         map.insert("oauthClientSecretHash".into(), json!(sha256_hex(secret)));
-    }
-    if let Some(provider) = &authority.auth_provider {
-        map.insert("authProvider".into(), json!(provider));
-    }
-    if let Some(preset) = &authority.preset_id {
-        map.insert("presetId".into(), json!(preset));
     }
     map
 }
@@ -524,6 +513,12 @@ pub(crate) fn tool_trigger(value: Option<&Value>, assistant: bool) -> Result<Opt
         ScheduledTaskTrigger::Watch { source: ScheduledTaskWatchSource::Script { .. }, .. } if assistant => {
             Err("Aiden Assistant automations can watch a web address or run from a link, not run a script.".to_owned())
         }
+        ScheduledTaskTrigger::Watch { source: ScheduledTaskWatchSource::Codemode { .. }, .. } if assistant => {
+            Err("Aiden Assistant automations cannot use codemode watches.".to_owned())
+        }
+        ScheduledTaskTrigger::McpEvent { .. } if assistant => {
+            Err("Aiden Assistant automations cannot use MCP push event triggers.".to_owned())
+        }
         ScheduledTaskTrigger::Watch { source: ScheduledTaskWatchSource::Url { url }, every_minutes, .. } => {
             if is_private_watch_address(&url) {
                 return Err("A task Aiden proposes can't watch this computer or a private network address. The person can set that up in the task editor.".to_owned());
@@ -532,6 +527,7 @@ pub(crate) fn tool_trigger(value: Option<&Value>, assistant: bool) -> Result<Opt
             Ok(Some(ScheduledTaskTrigger::Watch {
                 source: ScheduledTaskWatchSource::Url { url },
                 every_minutes,
+                every_seconds: None,
                 agent_proposed: Some(true),
             }))
         }
@@ -888,11 +884,17 @@ fn input_from_task(task: &ScheduledTask) -> ScheduledTaskInput {
         web_search_enabled: Some(task.web_search_enabled),
         origin_chat_id: task.origin_chat_id.clone(),
         trigger: task.trigger.clone().map(Some),
+        run_at: task.run_at.map(Some),
+        expires_at: task.expires_at.map(Some),
+        precheck: task.precheck.clone().map(Some),
+        codemode_binding: task.codemode_binding.clone(),
+        precheck_binding: task.precheck_binding.clone(),
         bot_id: task.bot_id.clone(),
         routine_schedule: task.routine_schedule.clone(),
         source_proposal_id: task.source_proposal_id.clone(),
         wake_up: task.wake_up.clone(),
         notify: Some(task.notify),
+        ..ScheduledTaskInput::default()
     }
 }
 
@@ -1043,38 +1045,32 @@ async fn resolve_standard_schedule_approval(
         }
         if action == "update" {
             let changed = [
-                "name",
-                "cron",
-                "timezone",
-                "mode",
-                "prompt",
-                "script",
-                "workspaceId",
-                "clearWorkspace",
-                "permission",
-                "mcpServerIds",
-                "notify",
+                "name", "cron", "timezone", "mode", "prompt", "script",
+                "workspaceId", "clearWorkspace", "permission", "mcpServerIds", "notify",
             ]
             .iter()
-            .any(|key| param(args, key).is_some());
+            .any(|key| param(args, key).is_some())
+                || crate::tool_options::has_enhanced_update_field(args);
             if !changed {
                 return Err("Update requires at least one field to change.".to_owned());
             }
         }
         let mode = mode_param(args).or(existing.as_ref().map(|t| t.mode)).unwrap_or(ScheduledTaskMode::Llm);
+        let trigger = if action == "create" { tool_trigger(param(args, "trigger"), false)? } else { None };
+        if trigger.is_some() && mode != ScheduledTaskMode::Llm {
+            return Err("A task that runs from a trigger asks Aiden; use mode llm.".to_owned());
+        }
+        let effective_trigger = trigger.clone().or_else(|| existing.as_ref().and_then(|t| t.trigger.clone()));
+        let is_mcp_event = matches!(effective_trigger, Some(ScheduledTaskTrigger::McpEvent { .. }));
         let workspace_id: Option<String> = if clear_workspace {
             None
         } else {
             explicit_workspace
                 .map(str::to_owned)
                 .or_else(|| existing.as_ref().and_then(|t| t.workspace_id.clone()).filter(|w| !w.is_empty()))
-                .or_else(|| if action == "create" { default_workspace_id.map(str::to_owned) } else { None })
+                .or_else(|| if action == "create" && !is_mcp_event { default_workspace_id.map(str::to_owned) } else { None })
         };
-        let trigger = if action == "create" { tool_trigger(param(args, "trigger"), false)? } else { None };
-        if trigger.is_some() && mode != ScheduledTaskMode::Llm {
-            return Err("A task that runs from a trigger asks Aiden; use mode llm.".to_owned());
-        }
-        let effective_trigger = trigger.clone().or_else(|| existing.as_ref().and_then(|t| t.trigger.clone()));
+        let enh = crate::tool_options::resolve_tool_enhancements(args, existing.as_ref(), mode, effective_trigger.as_ref(), from, deps).await?;
         let trigger_script = match &effective_trigger {
             Some(ScheduledTaskTrigger::Watch { source: ScheduledTaskWatchSource::Script { script }, .. }) => {
                 Some(script.clone())
@@ -1188,14 +1184,10 @@ async fn resolve_standard_schedule_approval(
             "name",
             NAME_LIMIT,
         )?;
-        let cron = if trigger.is_some() {
+        let cron = if effective_trigger.is_some() || enh.effective_run_at.is_some() {
             String::new()
         } else {
-            bounded(
-                required(str_param(args, "cron").or_else(|| existing.as_ref().map(|t| t.cron.as_str())), "cron")?,
-                "cron",
-                CRON_LIMIT,
-            )?
+            bounded(required(str_param(args, "cron").or_else(|| existing.as_ref().map(|t| t.cron.as_str())), "cron")?, "cron", CRON_LIMIT)?
         };
         let timezone = validate_timezone(
             &str_param(args, "timezone")
@@ -1244,12 +1236,18 @@ async fn resolve_standard_schedule_approval(
             source_proposal_id: existing.as_ref().and_then(|t| t.source_proposal_id.clone()),
             wake_up: existing.as_ref().and_then(|t| t.wake_up.clone()),
             notify: bool_param(args, "notify").or(existing.as_ref().map(|t| t.notify)),
+            run_at: enh.run_at,
+            expires_at: enh.expires_at,
+            precheck: enh.precheck,
+            codemode_binding: enh.codemode_binding,
+            precheck_binding: enh.precheck_binding,
+            ..ScheduledTaskInput::default()
         };
         if action == "create" {
             let bound = chat_binding_for_create(args, workspace_id.as_deref(), origin_chat_id, default_workspace_id)?;
             if let Some(chat_id) = bound {
-                // A trigger has no cron floor: the chat's hourly share and the trigger's gap bound it.
-                if trigger.is_none() {
+                // A trigger or one-shot run_at has no cron floor.
+                if trigger.is_none() && enh.effective_run_at.is_none() {
                     let timezone = input.timezone.clone().unwrap_or_else(system_timezone);
                     if assert_chat_task_cadence(&input.cron, &timezone, from).is_err() {
                         return Err("This task would run more often than every 15 minutes, so it can't post into this chat. Choose a slower schedule, or set post_in_chat to false so it runs in its own chat.".to_owned());
@@ -1259,7 +1257,7 @@ async fn resolve_standard_schedule_approval(
             }
         }
         assert_safe_display_text(&input.name, "Task name", false)?;
-        if trigger.is_none() {
+        if trigger.is_none() && enh.effective_run_at.is_none() {
             assert_safe_display_text(&input.cron, "Cron schedule", false)?;
         }
     } else {
@@ -1312,7 +1310,8 @@ async fn resolve_standard_schedule_approval(
         Some(None) => None,
         None => existing.as_ref().and_then(|t| t.trigger.clone()).filter(|_| action != "create" && action != "update"),
     };
-    let cron = if saved_trigger.is_some() { String::new() } else { required(Some(&input.cron), "cron")? };
+    let saved_run_at = input.run_at.flatten().or_else(|| existing.as_ref().and_then(|t| t.run_at).filter(|_| input.run_at.is_none()));
+    let cron = if saved_trigger.is_some() || saved_run_at.is_some() { String::new() } else { required(Some(&input.cron), "cron")? };
     let timezone = validate_timezone(&input.timezone.clone().unwrap_or_else(system_timezone))?;
     let when_label = saved_trigger.as_ref().map(|t| match t {
         ScheduledTaskTrigger::Watch { source: ScheduledTaskWatchSource::Script { .. }, .. } => format!(
@@ -1321,9 +1320,9 @@ async fn resolve_standard_schedule_approval(
             input.script_binding.as_ref().map_or_else(|| "Review required".to_owned(), script_location_label)
         ),
         _ => format_scheduled_task_trigger_label(t),
-    });
+    }).or_else(|| saved_run_at.map(|ts| format!("Once at {ts}")));
     let mode = input.mode.unwrap_or(ScheduledTaskMode::Llm);
-    let next_run_at = if saved_trigger.is_some() { 0 } else { next_scheduled_run(&cron, &timezone, from)? };
+    let next_run_at = if saved_trigger.is_some() { 0 } else if let Some(ts) = saved_run_at { ts } else { next_scheduled_run(&cron, &timezone, from)? };
     let details = ScheduledTaskApprovalDetails {
         kind: "scheduled-task".into(),
         action: action.clone(),
@@ -1479,6 +1478,7 @@ fn task_summary(task: &ScheduledTask) -> Value {
     if let Some(trigger) = &task.trigger {
         optional("trigger", json!(format_scheduled_task_trigger_label(trigger)));
     }
+    crate::tool_options::append_enhanced_task_summary(task, &mut map);
     Value::Object(map)
 }
 

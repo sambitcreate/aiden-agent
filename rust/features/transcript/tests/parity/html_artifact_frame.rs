@@ -556,3 +556,114 @@ fn settled_inline_visual_enables_offscreen_containment_with_its_measured_height_
     press(&mut h, "Expand Contained");
     assert!(!frame(&h, &visual).offscreen_contain(expanded(&h)));
 }
+
+/// ts: a reloaded visual opens at its last settled height until its guest measures it
+#[test]
+fn a_reloaded_visual_opens_at_its_last_settled_height_until_its_guest_measures_it() {
+    let visual = artifact(25, "Revenue");
+    let mut host = host("chat-1");
+    host.html_preview_height = Some(640.0);
+    show(&mut host, &visual);
+    let mut h = mount(host);
+    attach_guest(&mut h, &visual);
+    assert_eq!(box_height(&h, &visual), 640.0);
+    // Already sized, so it may be skipped offscreen at that size from the start.
+    assert!(frame(&h, &visual).offscreen_contain(false));
+    post_from(&mut h, guest(&visual), json!({ "type": GENERATIVE_UI_RESIZE_MESSAGE, "height": 300 }));
+    assert_eq!(box_height(&h, &visual), 300.0);
+}
+
+/// ts: a draft's height beats a stored one for the frame that replaces it
+#[test]
+fn a_draft_s_height_beats_a_stored_one_for_the_frame_that_replaces_it() {
+    let visual = artifact(26, "Revenue");
+    let mut host = host("chat-1");
+    host.html_preview_height = Some(640.0);
+    host.ui.html_frames.remember_draft_height("call-stored", 480.0);
+    show_placed(&mut host, &visual, "call-stored");
+    let h = mount(host);
+    assert_eq!(box_height(&h, &visual), 480.0);
+}
+
+/// ts: a visual's height is kept once it settles, with one write for a burst of resizes
+#[test]
+fn a_visual_s_height_is_kept_once_it_settles_with_one_write_for_a_burst_of_resizes() {
+    let visual = artifact(27, "Revenue");
+    let mut h = render("chat-1", &visual);
+    attach_guest(&mut h, &visual);
+    post_from(&mut h, guest(&visual), json!({ "type": GENERATIVE_UI_RESIZE_MESSAGE, "height": 200 }));
+    post_from(&mut h, guest(&visual), json!({ "type": GENERATIVE_UI_RESIZE_MESSAGE, "height": 350 }));
+    post_from(&mut h, guest(&visual), json!({ "type": GENERATIVE_UI_RESIZE_MESSAGE, "height": 512.4 }));
+    assert!(h.state().remembered_html_heights.is_empty(), "nothing is written while it is still resizing");
+
+    // Advance past VISUAL_HEIGHT_SETTLE_MS (1000 ms).
+    change(&mut h, |s| s.now += html_frame::VISUAL_HEIGHT_SETTLE_MS + 10.0);
+    assert_eq!(h.state().remembered_html_heights, vec![("chat-1".to_owned(), visual.media_id.clone(), 513)]);
+
+    // Later resizes (a window resize, an animation) write nothing while it stays mounted...
+    post_from(&mut h, guest(&visual), json!({ "type": GENERATIVE_UI_RESIZE_MESSAGE, "height": 900 }));
+    post_from(&mut h, guest(&visual), json!({ "type": GENERATIVE_UI_RESIZE_MESSAGE, "height": 800 }));
+    change(&mut h, |s| s.now += html_frame::VISUAL_HEIGHT_SETTLE_MS + 500.0);
+    assert_eq!(h.state().remembered_html_heights.len(), 1);
+
+    // ...and only its latest height is kept when it unmounts.
+    unmount(&mut h);
+    assert_eq!(
+        h.state().remembered_html_heights,
+        vec![
+            ("chat-1".to_owned(), visual.media_id.clone(), 513),
+            ("chat-1".to_owned(), visual.media_id.clone(), 800),
+        ]
+    );
+}
+
+/// ts: an unchanged height after the settled write is not written again at unmount
+#[test]
+fn an_unchanged_height_after_the_settled_write_is_not_written_again_at_unmount() {
+    let visual = artifact(28, "Revenue");
+    let mut h = render("chat-1", &visual);
+    attach_guest(&mut h, &visual);
+    post_from(&mut h, guest(&visual), json!({ "type": GENERATIVE_UI_RESIZE_MESSAGE, "height": 300 }));
+    change(&mut h, |s| s.now += html_frame::VISUAL_HEIGHT_SETTLE_MS + 10.0);
+    assert_eq!(h.state().remembered_html_heights.len(), 1);
+    post_from(&mut h, guest(&visual), json!({ "type": GENERATIVE_UI_RESIZE_MESSAGE, "height": 300 }));
+    unmount(&mut h);
+    assert_eq!(h.state().remembered_html_heights.len(), 1);
+}
+
+/// ts: leaving a visual before it settles keeps its latest height, and a known height is not rewritten
+#[test]
+fn leaving_a_visual_before_it_settles_keeps_its_latest_height_and_a_known_height_is_not_rewritten() {
+    let unchanged = artifact(29, "Revenue");
+    let mut host1 = host("chat-1");
+    host1.html_preview_height = Some(420.0);
+    show(&mut host1, &unchanged);
+    let mut h1 = mount(host1);
+    attach_guest(&mut h1, &unchanged);
+    post_from(&mut h1, guest(&unchanged), json!({ "type": GENERATIVE_UI_RESIZE_MESSAGE, "height": 420 }));
+    unmount(&mut h1);
+    assert!(h1.state().remembered_html_heights.is_empty());
+
+    let changed = artifact(30, "Revenue");
+    let mut host2 = host("chat-1");
+    host2.html_preview_height = Some(420.0);
+    show(&mut host2, &changed);
+    let mut h2 = mount(host2);
+    attach_guest(&mut h2, &changed);
+    post_from(&mut h2, guest(&changed), json!({ "type": GENERATIVE_UI_RESIZE_MESSAGE, "height": 700 }));
+    unmount(&mut h2);
+    assert_eq!(h2.state().remembered_html_heights, vec![("chat-1".to_owned(), changed.media_id.clone(), 700)]);
+}
+
+#[test]
+fn expanded_visual_resize_does_not_overwrite_stored_inline_height() {
+    let visual = artifact(31, "Revenue");
+    let mut h = render("chat-1", &visual);
+    attach_guest(&mut h, &visual);
+    h.settle();
+    press(&mut h, "Expand Revenue");
+    post_from(&mut h, guest(&visual), json!({ "type": GENERATIVE_UI_RESIZE_MESSAGE, "height": 950 }));
+    change(&mut h, |s| s.now += html_frame::VISUAL_HEIGHT_SETTLE_MS + 10.0);
+    unmount(&mut h);
+    assert!(h.state().remembered_html_heights.is_empty());
+}

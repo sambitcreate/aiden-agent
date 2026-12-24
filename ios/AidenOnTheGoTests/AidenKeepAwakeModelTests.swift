@@ -314,4 +314,142 @@ final class AidenKeepAwakeModelTests: XCTestCase {
         XCTAssertEqual(model.isOn, false)
         XCTAssertEqual(model.errorMessage, AidenKeepAwakeModel.notConnected)
     }
+
+    func testColdOpenHydratesCachedKeepAwakeBeforeLiveReadCompletes() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "aiden-keep-awake-swr-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = AidenReadSnapshotCache(root: root)
+
+        let computer = FakeKeepAwakeComputer(enabled: true, revision: "r1")
+        let first = AidenKeepAwakeModel(snapshotCache: cache)
+        await first.load(computerId: "mac-a", deviceId: "phone-1", transport: computer)
+        XCTAssertEqual(first.isOn, true)
+
+        // Wait briefly for the detached snapshot save to hit disk.
+        for _ in 0..<50 {
+            if await cache.load(
+                AidenKeepAwakeStatus.self,
+                key: AidenReadSnapshotKey.keepAwake,
+                instanceId: "mac-a",
+                deviceId: "phone-1"
+            ) != nil {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        // Cold open on a fresh model while live read is held shows cached state without loading flicker.
+        await computer.configure(holdsReads: true)
+        await computer.changeOnComputer(enabled: false)
+        let second = AidenKeepAwakeModel(snapshotCache: cache)
+        let refresh = Task {
+            await second.load(computerId: "mac-a", deviceId: "phone-1", transport: computer)
+        }
+        await waitForHeldCall(on: computer)
+        XCTAssertTrue(second.showsRow)
+        XCTAssertFalse(second.isLoading)
+        XCTAssertEqual(second.isOn, true, "Cached setting paints immediately before the live read settles")
+
+        await computer.release()
+        await refresh.value
+        XCTAssertEqual(second.isOn, false, "Live read replaces the cached setting once it lands")
+    }
+
+    func testTogglingKeepAwakeUpdatesPersistedSnapshotForFreshModel() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "aiden-keep-awake-toggle-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = AidenReadSnapshotCache(root: root)
+
+        let computer = FakeKeepAwakeComputer(enabled: false, revision: "r1")
+        let first = AidenKeepAwakeModel(snapshotCache: cache)
+        await first.load(computerId: "mac-a", deviceId: "phone-1", transport: computer)
+        XCTAssertEqual(first.isOn, false)
+
+        await first.setEnabled(true, transport: computer)?.value
+        XCTAssertEqual(first.isOn, true)
+        XCTAssertEqual(first.status?.revision, "r2")
+
+        var persistedOn: AidenReadSnapshot<AidenKeepAwakeStatus>?
+        for _ in 0..<50 {
+            if let loaded = await cache.load(
+                AidenKeepAwakeStatus.self,
+                key: AidenReadSnapshotKey.keepAwake,
+                instanceId: "mac-a",
+                deviceId: "phone-1"
+            ), loaded.payload.revision == "r2" {
+                persistedOn = loaded
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(persistedOn?.payload.enabled, true)
+        XCTAssertEqual(persistedOn?.serverRevision, "r2")
+
+        let reopenedOn = AidenKeepAwakeModel(snapshotCache: cache)
+        await reopenedOn.load(computerId: "mac-a", deviceId: "phone-1", transport: nil)
+        XCTAssertTrue(reopenedOn.showsRow)
+        XCTAssertFalse(reopenedOn.isLoading)
+        XCTAssertEqual(reopenedOn.isOn, true, "Fresh model hydrates the toggled-on value from disk")
+        XCTAssertEqual(reopenedOn.status?.revision, "r2")
+
+        await first.setEnabled(false, transport: computer)?.value
+        XCTAssertEqual(first.isOn, false)
+        XCTAssertEqual(first.status?.revision, "r3")
+
+        var persistedOff: AidenReadSnapshot<AidenKeepAwakeStatus>?
+        for _ in 0..<50 {
+            if let loaded = await cache.load(
+                AidenKeepAwakeStatus.self,
+                key: AidenReadSnapshotKey.keepAwake,
+                instanceId: "mac-a",
+                deviceId: "phone-1"
+            ), loaded.payload.revision == "r3" {
+                persistedOff = loaded
+                break
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(persistedOff?.payload.enabled, false)
+        XCTAssertEqual(persistedOff?.serverRevision, "r3")
+
+        let reopenedOff = AidenKeepAwakeModel(snapshotCache: cache)
+        await reopenedOff.load(computerId: "mac-a", deviceId: "phone-1", transport: nil)
+        XCTAssertTrue(reopenedOff.showsRow)
+        XCTAssertFalse(reopenedOff.isLoading)
+        XCTAssertEqual(reopenedOff.isOn, false, "Fresh model hydrates the toggled-off value from disk")
+        XCTAssertEqual(reopenedOff.status?.revision, "r3")
+    }
+
+    func testPurgeWhileKeepAwakeLoadIsInFlightPreventsPostPurgeResurrection() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "aiden-keep-awake-purge-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = AidenReadSnapshotCache(root: root)
+
+        let computer = FakeKeepAwakeComputer(enabled: true, revision: "r1")
+        await computer.configure(holdsReads: true)
+        let model = AidenKeepAwakeModel(snapshotCache: cache)
+        let loadTask = Task {
+            await model.load(computerId: "mac-a", deviceId: "phone-1", transport: computer)
+        }
+        await waitForHeldCall(on: computer)
+
+        // Forget/purge the installation while GET /server/keep-awake is still in flight.
+        cache.invalidateFence(for: "mac-a")
+        await cache.purge(instanceId: "mac-a")
+
+        await computer.release()
+        await loadTask.value
+        try await Task.sleep(for: .milliseconds(50))
+
+        let resurrected = await cache.load(
+            AidenKeepAwakeStatus.self,
+            key: AidenReadSnapshotKey.keepAwake,
+            instanceId: "mac-a",
+            deviceId: "phone-1"
+        )
+        XCTAssertNil(resurrected, "A response landing after purge must not recreate deleted instance snapshots")
+    }
 }

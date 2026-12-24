@@ -6,6 +6,7 @@ use aiden_bot_runtime::bot_reply_silence::{
     BOT_REPLY_SILENCE_MS, BotReplyEventSender, BotReplyEventStream, BotReplySilenceOptions, SilenceTimerHandle,
     with_bot_reply_silence_limit,
 };
+use aiden_core::{AwakeTimeSource, AwakeTimeoutOptions, AwakeTimerScheduler, Clock, FakeClock};
 use aiden_pi_ai::event::{AbortHandle, AssistantMessageEvent};
 use aiden_pi_ai::types::{AssistantMessage, Content, StopReason, TextContent, ToolCall, Usage};
 use tokio::task::JoinHandle;
@@ -46,9 +47,36 @@ impl SilenceTimerHandle for FakeTimerHandle {
     }
 }
 
+type Timers = Arc<Mutex<Vec<Arc<FakeTimer>>>>;
+
+fn recording(timers: &Timers) -> AwakeTimerScheduler {
+    let timers = Arc::clone(timers);
+    Arc::new(move |cb, ms| {
+        let timer = Arc::new(FakeTimer { cb: Mutex::new(Some(cb)), ms, cancelled: Mutex::new(false) });
+        timers.lock().unwrap().push(Arc::clone(&timer));
+        Box::new(FakeTimerHandle(timer))
+    })
+}
+
+/// A clock whose monotonic half pauses while the computer sleeps.
+#[derive(Clone, Default)]
+struct AwakeClock {
+    awake: FakeClock,
+    asleep_ms: Arc<std::sync::atomic::AtomicI64>,
+}
+
+impl Clock for AwakeClock {
+    fn now_ms(&self) -> i64 {
+        self.awake.now_ms() + self.asleep_ms.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn monotonic(&self) -> std::time::Duration {
+        self.awake.monotonic()
+    }
+}
+
 struct Harness {
     source: BotReplyEventSender,
-    timers: Arc<Mutex<Vec<Arc<FakeTimer>>>>,
+    timers: Timers,
     silenced: Arc<Mutex<Vec<AssistantMessage>>>,
     seen: Arc<Mutex<Vec<AssistantMessageEvent>>>,
     reading: JoinHandle<Option<AssistantMessage>>,
@@ -58,13 +86,28 @@ struct Harness {
 
 impl Harness {
     fn setup() -> Self {
+        Self::with_options(|timers| BotReplySilenceOptions {
+            set_timer: Some(recording(timers)),
+            ..BotReplySilenceOptions::default()
+        })
+    }
+
+    /// The default timer, sliced over the recorded ones and measured with `clock`.
+    fn on_clock(clock: &AwakeClock) -> Self {
+        let time = AwakeTimeSource::Clock(Arc::new(clock.clone()));
+        Self::with_options(|timers| BotReplySilenceOptions {
+            timer_options: Some(AwakeTimeoutOptions::new(time, recording(timers))),
+            ..BotReplySilenceOptions::default()
+        })
+    }
+
+    fn with_options(options: impl FnOnce(&Timers) -> BotReplySilenceOptions) -> Self {
         let (source_tx, source_rx) = BotReplyEventStream::channel();
-        let timers: Arc<Mutex<Vec<Arc<FakeTimer>>>> = Arc::new(Mutex::new(Vec::new()));
+        let timers = Timers::default();
         let silenced: Arc<Mutex<Vec<AssistantMessage>>> = Arc::new(Mutex::new(Vec::new()));
         let outer = AbortHandle::new();
         let captured_signal: Arc<Mutex<Option<AbortHandle>>> = Arc::new(Mutex::new(None));
 
-        let timers_clone = Arc::clone(&timers);
         let silenced_clone = Arc::clone(&silenced);
         let sig_clone = Arc::clone(&captured_signal);
 
@@ -76,15 +119,10 @@ impl Harness {
                 source_rx
             },
             BotReplySilenceOptions {
-                silence_ms: None,
-                set_timer: Some(Arc::new(move |cb, ms| {
-                    let t = Arc::new(FakeTimer { cb: Mutex::new(Some(cb)), ms, cancelled: Mutex::new(false) });
-                    timers_clone.lock().unwrap().push(Arc::clone(&t));
-                    Box::new(FakeTimerHandle(t))
-                })),
                 on_silenced: Some(Arc::new(move |m| {
                     silenced_clone.lock().unwrap().push(m.clone());
                 })),
+                ..options(&timers)
             },
         );
 
@@ -103,6 +141,23 @@ impl Harness {
 
     fn live(&self) -> Vec<Arc<FakeTimer>> {
         self.timers.lock().unwrap().iter().filter(|t| !*t.cancelled.lock().unwrap()).cloned().collect()
+    }
+
+    /// Fire the one waiting timer and return how long it was set for.
+    async fn fire(&self) -> u64 {
+        let live = self.live();
+        assert_eq!(live.len(), 1, "one timer waits at a time");
+        *live[0].cancelled.lock().unwrap() = true;
+        let cb = live[0].cb.lock().unwrap().take().unwrap();
+        cb();
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        live[0].ms
+    }
+
+    async fn say(&self, text: &str) {
+        self.send(AssistantMessageEvent::TextDelta { content_index: 0, delta: text.to_owned() }).await;
     }
 
     async fn send(&self, event: AssistantMessageEvent) {
@@ -187,4 +242,59 @@ async fn a_tool_call_being_written_is_never_cut_off_however_quiet() {
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
     assert!(h.source_signal.is_aborted(), "the person's Stop still reaches the request");
+}
+
+/// rust-only: #1146: a custom setTimer takes precedence over timerOptions
+#[tokio::test]
+async fn a_custom_timer_takes_precedence_over_the_awake_timer_options() {
+    let unused = Timers::default();
+    let time = AwakeTimeSource::Clock(Arc::new(AwakeClock::default()));
+    let options = AwakeTimeoutOptions::new(time, recording(&unused));
+    let h = Harness::with_options(|timers| BotReplySilenceOptions {
+        set_timer: Some(recording(timers)),
+        timer_options: Some(options),
+        ..BotReplySilenceOptions::default()
+    });
+    h.say("Here's where things stand.").await;
+    assert_eq!(h.live().iter().map(|timer| timer.ms).collect::<Vec<_>>(), [BOT_REPLY_SILENCE_MS]);
+    assert!(unused.lock().unwrap().is_empty());
+    h.outer.abort();
+}
+
+/// rust-only: #1146: a 5-minute clock jump during a 2-minute silence window does not emit stop on wake, while 2 awake minutes still end the reply
+#[tokio::test]
+async fn sleep_during_the_silence_window_does_not_end_the_reply_but_two_awake_minutes_do() {
+    let clock = AwakeClock::default();
+    let h = Harness::on_clock(&clock);
+    h.say("Here's where things stand.").await;
+    clock.asleep_ms.fetch_add(5 * 60_000, std::sync::atomic::Ordering::SeqCst);
+    h.fire().await;
+    assert!(h.silenced.lock().unwrap().is_empty(), "waking must not end the reply");
+    assert!(!h.source_signal.is_aborted());
+    assert!(!h.seen.lock().unwrap().iter().any(|event| matches!(event, AssistantMessageEvent::Done { .. })));
+    let mut awake = 0;
+    while awake < BOT_REPLY_SILENCE_MS {
+        assert!(h.silenced.lock().unwrap().is_empty());
+        let slice = h.live()[0].ms;
+        clock.awake.advance(slice);
+        awake += h.fire().await;
+    }
+    assert_eq!(h.silenced.lock().unwrap().len(), 1);
+    assert!(h.source_signal.is_aborted());
+    assert_eq!(h.reading.await.unwrap().unwrap().stop_reason, StopReason::Stop);
+}
+
+/// rust-only: #1146: a 2-minute reply-silence budget still counts when every timer slice fires 5s late
+#[tokio::test]
+async fn the_silence_window_still_counts_when_every_slice_fires_late() {
+    let clock = AwakeClock::default();
+    let h = Harness::on_clock(&clock);
+    h.say("Here's where things stand.").await;
+    let mut slices = 0;
+    while h.silenced.lock().unwrap().is_empty() && slices < 20 {
+        clock.awake.advance(h.live()[0].ms + 5_000);
+        h.fire().await;
+        slices += 1;
+    }
+    assert_eq!(slices, 6, "120 s of 20 s slices ends on the sixth");
 }

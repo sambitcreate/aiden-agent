@@ -28,6 +28,7 @@ pub mod inbox;
 pub mod lifecycle;
 pub mod lifecycle_guard;
 pub mod links;
+pub mod linux_background_tray;
 pub mod quick_chat;
 pub mod quick_chat_handlers;
 pub mod quick_view_layout;

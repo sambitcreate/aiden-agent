@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use aiden_core::IdSource;
-use aiden_fs::durable::{WriteAtomic, write_file_atomic};
 pub use aiden_schedule::bot_routine::{
     BOT_ROUTINE_NAME_LIMIT, BOT_ROUTINE_PROMPT_LIMIT, BOT_ROUTINE_SILENT_INSTRUCTION, BOT_ROUTINE_SILENT_TOKEN,
     bot_routine_message, bot_routine_retry_request_id, bot_wake_up_prompt, is_silent_bot_routine_reply,
@@ -17,6 +16,7 @@ use aiden_schedule::bot_routine::{
     bot_routine_cron, parse_bot_routine_date, parse_bot_routine_schedule, validate_bot_routine_schedule,
 };
 use aiden_schedule::cron::next_scheduled_run;
+use aiden_schedule::run_ledger::StoredRun;
 use aiden_schedule::service::{
     NoopScheduleEvents, ScheduleExecutionPort, ScheduleServiceCore as RealScheduleServiceCore,
     ScheduledRunTrigger as RealScheduledRunTrigger, ServiceMutationOptions,
@@ -30,6 +30,7 @@ use aiden_schedule::types::{
     ScheduledTaskMode, ScheduledTaskPermission,
 };
 use aiden_schedule::tz::{from_local_datetime, make_local, validate_timezone, year_in_timezone};
+use aiden_shared::redaction::redact_credential_tokens;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -37,7 +38,8 @@ use serde_json::{Value, json};
 use crate::capability::abort::BotAbortSignal;
 use crate::health::{BotRoutineFailure, BotRoutineFailureKind};
 use crate::json_file::slice_utf16;
-use crate::routine_failure::{BotRoutineFailureInput, classify_bot_routine_failure, redact_credential_tokens};
+use crate::proactive::BOT_OPEN_WAITS_HEADER;
+use crate::routine_failure::{BotRoutineFailureInput, classify_bot_routine_failure};
 use crate::routine_label::format_bot_routine_label;
 use crate::routine_models::BotRoutineInputOrigin;
 use crate::routine_notes::BOT_ROUTINE_NOTES_HEADER;
@@ -143,6 +145,11 @@ pub fn bot_routine_prompt_of(text: &str) -> &str {
     if prompt.strip_prefix(BOT_ROUTINE_NOTES_HEADER).is_some_and(|rest| rest.starts_with('\n')) {
         prompt = prompt.find("\n\n").map_or("", |end| &prompt[end + 2..]);
     }
+    if prompt.strip_prefix(BOT_OPEN_WAITS_HEADER).is_some_and(|rest| rest.starts_with('\n'))
+        && let Some(end) = prompt.find("</open_waits>")
+    {
+        prompt = prompt[end + "</open_waits>".len()..].trim_start_matches('\n');
+    }
     match prompt.strip_suffix(BOT_ROUTINE_SILENT_INSTRUCTION) {
         Some(rest) => rest.strip_suffix("\n\n").unwrap_or_else(|| rest.trim_end()),
         None => prompt,
@@ -238,6 +245,12 @@ pub struct ScheduledTask {
     /// Optional wake-up marker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake_up: Option<ScheduledWakeUp>,
+    /// Pre-approved strictly read-only connector action slugs for unattended runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_read_actions: Option<Vec<String>>,
+    /// True when the routine prompt was written or rewritten directly by the Bot.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_authored_prompt: bool,
     /// Enabled flag.
     pub enabled: bool,
     /// Next scheduled run timestamp (ms).
@@ -286,6 +299,10 @@ pub struct ScheduledTaskSaveInput {
     pub source_proposal_id: Option<String>,
     /// Wake-up marker.
     pub wake_up: Option<ScheduledWakeUp>,
+    /// Optional pre-approved read-only connector action slugs.
+    pub approved_read_actions: Option<Vec<String>>,
+    /// Main-only model-authored prompt flag.
+    pub model_authored_prompt: Option<bool>,
     /// Enabled flag (defaults to true on create).
     pub enabled: Option<bool>,
 }
@@ -452,6 +469,7 @@ fn routine_origin(
         routine_id: task.id.clone(),
         run_id: request_id.to_owned(),
         kind: kind.into(),
+        model_authored_prompt: task.model_authored_prompt,
     }
 }
 
@@ -527,6 +545,7 @@ where
     }
 }
 
+/// The fields of a stored run that `aiden-schedule` keeps but does not read.
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BotRunMeta {
@@ -541,70 +560,61 @@ struct BotRunMeta {
 }
 
 impl BotRunMeta {
+    /// Read from a stored run. A field that cannot be read is left out.
+    fn read(record: &aiden_json::Object) -> Self {
+        fn field<T: serde::de::DeserializeOwned>(record: &aiden_json::Object, key: &str) -> Option<T> {
+            record.get(key).and_then(|value| aiden_json::from_value_ref(value).ok())
+        }
+        Self {
+            routine_timing: field(record, "routineTiming"),
+            failure: field(record, "failure"),
+            claim_check: field(record, "claimCheck"),
+            fingerprint: field(record, "fingerprint"),
+        }
+    }
+
     fn is_empty(&self) -> bool {
         self.routine_timing.is_none()
             && self.failure.is_none()
             && self.claim_check.is_none()
             && self.fingerprint.is_none()
     }
+
+    fn into_details(self) -> Result<aiden_json::Object, String> {
+        match aiden_json::to_value(&self).map_err(|error| error.to_string())? {
+            aiden_json::Value::Object(details) => Ok(details),
+            _ => Err("Routine run details could not be saved.".to_owned()),
+        }
+    }
 }
 
-const BOT_RUN_META_FILE: &str = "bot-run-meta.json";
+/// Written by earlier Rust builds, which kept these fields apart from the runs. Only read.
+const OLD_RUN_DETAILS_FILE: &str = "bot-run-meta.json";
 
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct BotRunMetaDisk {
-    version: u32,
-    entries: Vec<BotRunMetaDiskEntry>,
+type OldRunDetails = HashMap<(String, String), BotRunMeta>;
+
+#[derive(Deserialize)]
+struct OldRunDetailsFile {
+    entries: Vec<OldRunDetailsEntry>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct BotRunMetaDiskEntry {
+struct OldRunDetailsEntry {
     task_id: String,
     run_id: String,
     meta: BotRunMeta,
 }
 
-fn load_run_meta(path: &Path) -> Result<HashMap<(String, String), BotRunMeta>, String> {
+fn load_old_run_details(path: &Path) -> Result<OldRunDetails, String> {
     let raw = match std::fs::read(path) {
         Ok(raw) => raw,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
         Err(error) => return Err(format!("Could not read routine run metadata: {error}")),
     };
-    let parsed: BotRunMetaDisk =
+    let parsed: OldRunDetailsFile =
         serde_json::from_slice(&raw).map_err(|error| format!("Routine run metadata is unreadable: {error}"))?;
     Ok(parsed.entries.into_iter().map(|e| ((e.task_id, e.run_id), e.meta)).collect())
-}
-
-/// The Electron app keeps these fields on the runs themselves. `aiden-schedule` drops what it does
-/// not know when it next writes that file, so they are read here first.
-fn electron_run_meta(runs_path: &Path) -> HashMap<(String, String), BotRunMeta> {
-    let raw = std::fs::read(runs_path).unwrap_or_default();
-    let runs: Vec<Value> = serde_json::from_slice(&raw).unwrap_or_default();
-    runs.into_iter()
-        .filter_map(|run| {
-            let id = |key: &str| run.get(key).and_then(Value::as_str).map(str::to_owned);
-            let key = (id("taskId")?, id("id")?);
-            let meta: BotRunMeta = serde_json::from_value(run).ok()?;
-            (!meta.is_empty()).then_some((key, meta))
-        })
-        .collect()
-}
-
-fn save_run_meta(path: &Path, map: &HashMap<(String, String), BotRunMeta>) -> Result<(), String> {
-    let mut entries: Vec<BotRunMetaDiskEntry> = map
-        .iter()
-        .map(|((task_id, run_id), meta)| BotRunMetaDiskEntry {
-            task_id: task_id.clone(),
-            run_id: run_id.clone(),
-            meta: meta.clone(),
-        })
-        .collect();
-    entries.sort_by(|a, b| a.task_id.cmp(&b.task_id).then_with(|| a.run_id.cmp(&b.run_id)));
-    let disk = BotRunMetaDisk { version: 1, entries };
-    let bytes = serde_json::to_vec_pretty(&disk).map_err(|error| error.to_string())?;
-    write_file_atomic(path, &bytes, WriteAtomic::default()).map_err(|error| error.to_string())
 }
 
 fn from_real_timing(t: RealBotRoutineTiming) -> BotRoutineTiming {
@@ -643,6 +653,8 @@ fn from_real_task(t: RealScheduledTask) -> ScheduledTask {
         routine_schedule: t.routine_schedule,
         source_proposal_id: t.source_proposal_id,
         wake_up: t.wake_up.map(|w| ScheduledWakeUp { set_at: w.set_at, generation: w.generation }),
+        approved_read_actions: t.approved_read_actions,
+        model_authored_prompt: t.model_authored_prompt,
         enabled: t.enabled,
         next_run_at: t.next_run_at,
         last_run_at: t.last_run_at,
@@ -664,8 +676,7 @@ fn parse_run_result(s: &str) -> RealScheduledRunResult {
     }
 }
 
-fn from_real_run(r: RealScheduledRun, meta: Option<BotRunMeta>) -> ScheduledRun {
-    let meta = meta.unwrap_or_default();
+fn from_real_run(r: RealScheduledRun, meta: BotRunMeta) -> ScheduledRun {
     ScheduledRun {
         id: r.id,
         task_id: r.task_id,
@@ -716,6 +727,8 @@ fn to_real_save_input(input: &ScheduledTaskSaveInput) -> ScheduledTaskInput {
             .wake_up
             .as_ref()
             .map(|w| RealBotWakeUpMarker { set_at: w.set_at, generation: w.generation.clone() }),
+        approved_read_actions: input.approved_read_actions.clone(),
+        model_authored_prompt: input.model_authored_prompt,
         ..Default::default()
     }
 }
@@ -724,14 +737,13 @@ fn to_real_save_input(input: &ScheduledTaskSaveInput) -> ScheduledTaskInput {
 #[derive(Clone)]
 pub struct ScheduleStore {
     inner: Arc<RealScheduleStore>,
-    run_meta: Arc<Mutex<HashMap<(String, String), BotRunMeta>>>,
-    meta_path: Option<PathBuf>,
+    old_details: Arc<OldRunDetails>,
 }
 
 impl ScheduleStore {
     /// Wrap an existing real `aiden-schedule` store.
     pub fn from_real(store: Arc<RealScheduleStore>) -> Self {
-        Self { inner: store, run_meta: Arc::new(Mutex::new(HashMap::new())), meta_path: None }
+        Self { inner: store, old_details: Arc::default() }
     }
 
     /// Borrow the underlying real `aiden-schedule` store.
@@ -744,29 +756,37 @@ impl ScheduleStore {
         Self::from_real(Arc::new(RealScheduleStore::in_memory(now)))
     }
 
-    /// Create or reopen a file-backed schedule store (`schedules.json`, `schedule-runs.json`, and
-    /// `bot-run-meta.json`) via `aiden-schedule`.
+    /// Create or reopen a file-backed schedule store (`schedules.json` and
+    /// `schedule-runs-v1.sqlite`) via `aiden-schedule`.
     pub fn at_dir(dir: PathBuf, now: Option<Arc<dyn Fn() -> i64 + Send + Sync>>) -> Result<Self, String> {
         let clock = now.unwrap_or_else(|| Arc::new(|| aiden_core::Clock::now_ms(&aiden_core::SystemClock::new())));
         let store = Arc::new(RealScheduleStore::open_with_now(&dir, clock));
         // Validate readability immediately so corrupt files fail closed on open.
         let s = store.clone();
-        run_schedule_future(async move { s.list_checked().await })?;
+        run_schedule_future(async move {
+            match s.storage_problem().await {
+                Some(problem) => Err(problem),
+                None => s.list_checked().await.map(drop),
+            }
+        })?;
         Self::from_real_at_dir(store, &dir)
     }
 
-    /// Wrap the app's own `aiden-schedule` store, keeping routine failure details in its folder.
-    /// [`Self::from_real`] forgets them when the app quits.
+    /// Wrap the app's own `aiden-schedule` store. Run details that an earlier Rust build saved in
+    /// `dir` are still shown for the runs that have none of their own.
     pub fn from_real_at_dir(store: Arc<RealScheduleStore>, dir: &Path) -> Result<Self, String> {
-        let meta_path = dir.join(BOT_RUN_META_FILE);
-        let saved = load_run_meta(&meta_path)?;
-        let mut run_meta = electron_run_meta(&dir.join("schedule-runs.json"));
-        let found = run_meta.keys().any(|key| !saved.contains_key(key));
-        run_meta.extend(saved);
-        if found {
-            save_run_meta(&meta_path, &run_meta)?;
+        let old_details = load_old_run_details(&dir.join(OLD_RUN_DETAILS_FILE))?;
+        Ok(Self { inner: store, old_details: Arc::new(old_details) })
+    }
+
+    fn read_run(&self, stored: StoredRun) -> ScheduledRun {
+        let mut details = BotRunMeta::read(&stored.record);
+        if details.is_empty()
+            && let Some(old) = self.old_details.get(&(stored.run.task_id.clone(), stored.run.id.clone()))
+        {
+            details = old.clone();
         }
-        Ok(Self { inner: store, run_meta: Arc::new(Mutex::new(run_meta)), meta_path: Some(meta_path) })
+        from_real_run(stored.run, details)
     }
 
     /// List all tasks.
@@ -814,13 +834,6 @@ impl ScheduleStore {
             store.remove(&id_owned).await?;
             Ok::<(), String>(())
         })?;
-        {
-            let mut guard = self.run_meta.lock().unwrap_or_else(|e| e.into_inner());
-            guard.retain(|(tid, _), _| tid != id);
-            if let Some(meta_path) = &self.meta_path {
-                save_run_meta(meta_path, &guard)?;
-            }
-        }
         Ok(())
     }
 
@@ -926,55 +939,29 @@ impl ScheduleStore {
             claim_check: run.claim_check.clone(),
             fingerprint: run.fingerprint.clone(),
         };
+        let details = meta.clone().into_details()?;
         let real_run = to_real_run(&run);
         let store = self.inner.clone();
-        let task_id = run.task_id.clone();
-        let kept = run_schedule_future(async move { store.runs(&task_id, usize::MAX).await });
-        {
-            // Saved before the run: details without a run are harmless, but a recorded run without
-            // them, or an error for a run that was recorded, is not.
-            let mut guard = self.run_meta.lock().unwrap_or_else(|e| e.into_inner());
-            let mut next = guard.clone();
-            // The run history is bounded, so its details are too.
-            next.retain(|(task, id), _| *task != run.task_id || kept.iter().any(|old| old.id == *id));
-            next.insert((run.task_id.clone(), run.id.clone()), meta.clone());
-            if let Some(meta_path) = &self.meta_path {
-                save_run_meta(meta_path, &next)?;
-            }
-            *guard = next;
-        }
-        let store = self.inner.clone();
-        let recorded = run_schedule_future(async move { store.record_run(real_run).await })?;
-        Ok(from_real_run(recorded, Some(meta)))
+        let recorded =
+            run_schedule_future(async move { store.record_run_with_details(real_run, details, &|| true).await })?;
+        Ok(from_real_run(recorded, meta))
     }
 
     /// List runs for a task, newest first, via `aiden-schedule`.
     pub fn runs(&self, task_id: &str) -> Vec<ScheduledRun> {
         let store = self.inner.clone();
-        let task_id_owned = task_id.to_owned();
-        let runs = run_schedule_future(async move { store.runs(&task_id_owned, 500).await });
-        let meta_map = self.run_meta.lock().unwrap_or_else(|e| e.into_inner());
-        runs.into_iter()
-            .map(|r| {
-                let meta = meta_map.get(&(r.task_id.clone(), r.id.clone())).cloned();
-                from_real_run(r, meta)
-            })
-            .collect()
+        let task_id = task_id.to_owned();
+        let runs = run_schedule_future(async move { store.stored_runs(&task_id, 500).await });
+        runs.into_iter().map(|stored| self.read_run(stored)).collect()
     }
 
     /// Look up a run by `(task_id, run_id)` via `aiden-schedule`.
     pub fn run_by_id(&self, task_id: &str, run_id: &str) -> Option<ScheduledRun> {
         let store = self.inner.clone();
-        let tid = task_id.to_owned();
-        let rid = run_id.to_owned();
-        let found = run_schedule_future(async move { store.run_by_id(&tid, &rid).await })?;
-        let meta = self
-            .run_meta
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&(found.task_id.clone(), found.id.clone()))
-            .cloned();
-        Some(from_real_run(found, meta))
+        let task_id = task_id.to_owned();
+        let run_id = run_id.to_owned();
+        run_schedule_future(async move { store.stored_run(&task_id, &run_id).await })
+            .map(|stored| self.read_run(stored))
     }
 }
 
@@ -1038,46 +1025,40 @@ mod run_meta_persistence_tests {
     }
 
     #[test]
-    fn electron_failures_are_kept_and_details_go_with_their_runs() {
+    fn details_of_older_runs_are_still_read_after_the_history_moves() {
         let dir = tempfile::tempdir().unwrap();
-        let run = |id: &str| {
-            json!({
+        let run = |id: &str, details: Value| {
+            let mut run = json!({
                 "id": id, "taskId": "task-1", "startedAt": 1, "finishedAt": 2, "result": "error",
-                "output": "", "error": "boom", "fingerprint": "fp",
-                "failure": { "kind": "tool_error", "code": "tool_error", "toolName": "Mail" },
-            })
+                "output": "", "error": "boom",
+            });
+            run.as_object_mut().unwrap().extend(details.as_object().unwrap().clone());
+            run
         };
-        std::fs::write(dir.path().join("schedule-runs.json"), json!([run("old")]).to_string()).unwrap();
-        let open = || ScheduleStore::at_dir(dir.path().to_path_buf(), Some(Arc::new(|| 10_000))).unwrap();
-        let recorded = |id: &str| ScheduledRun {
-            id: id.to_owned(),
-            task_id: "task-1".to_owned(),
-            chat_id: None,
-            started_at: 3,
-            finished_at: 4,
-            routine_timing: None,
-            result: "success".to_owned(),
-            reason: None,
-            output: String::new(),
-            error: None,
-            failure: None,
-            claim_check: None,
-            fingerprint: Some(format!("fp-{id}")),
-        };
-        // Recording rewrites the Electron file without these fields.
-        open().record_run(recorded("new")).unwrap();
-        let store = open();
-        let old = store.run_by_id("task-1", "old").expect("the Electron run");
-        assert_eq!(old.failure.and_then(|failure| failure.tool_name).as_deref(), Some("Mail"));
-        assert_eq!(old.fingerprint.as_deref(), Some("fp"));
+        let failure = |tool: &str| json!({ "kind": "tool_error", "code": "tool_error", "toolName": tool });
+        // The other app keeps the details on the run; earlier Rust builds kept them in their own file.
+        let runs = json!([run("electron", json!({ "failure": failure("Mail") })), run("rust", json!({}))]);
+        std::fs::write(dir.path().join("schedule-runs.json"), runs.to_string()).unwrap();
+        let old = json!({ "version": 1, "entries": [
+            { "taskId": "task-1", "runId": "rust", "meta": { "failure": failure("Calendar") } },
+            { "taskId": "task-1", "runId": "electron", "meta": { "failure": failure("Stale") } },
+        ] });
+        std::fs::write(dir.path().join(OLD_RUN_DETAILS_FILE), old.to_string()).unwrap();
 
-        for index in 0..60 {
-            store.record_run(recorded(&format!("run-{index}"))).unwrap();
-        }
-        let runs = store.runs("task-1");
-        assert!(runs.iter().all(|run| run.fingerprint.is_some()));
-        let details = load_run_meta(&dir.path().join(BOT_RUN_META_FILE)).unwrap();
-        assert!(details.len() <= runs.len() + 1, "{} details for {} runs", details.len(), runs.len());
+        let store = ScheduleStore::at_dir(dir.path().to_path_buf(), Some(Arc::new(|| 10_000))).unwrap();
+        let tool = |id: &str| store.run_by_id("task-1", id).and_then(|run| run.failure).and_then(|f| f.tool_name);
+        assert_eq!(tool("electron").as_deref(), Some("Mail"));
+        assert_eq!(tool("rust").as_deref(), Some("Calendar"));
+        assert_eq!(store.runs("task-1").len(), 2);
+    }
+
+    #[test]
+    fn unreadable_schedules_are_refused_and_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("schedules.json");
+        std::fs::write(&path, "{ not json").unwrap();
+        assert!(ScheduleStore::at_dir(dir.path().to_path_buf(), None).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
     }
 }
 
@@ -1257,6 +1238,14 @@ pub trait BotRoutineExecutorPorts: Send + Sync {
     fn routine_notes(&self, _bot_id: &str, _routine_id: &str) -> Result<String, String> {
         Ok(String::new())
     }
+    /// Optional open waits rendered for this routine run.
+    fn open_waits(&self, _bot_id: &str, _routine_id: &str) -> Result<String, String> {
+        Ok(String::new())
+    }
+    /// True once when the Bot explicitly called `routine_no_update` on this routine run.
+    fn consume_no_update(&self, _bot_id: &str, _request_id: &str) -> bool {
+        false
+    }
     /// Whether the Bot's wake-up generation still matches. A host that can't tell never lets a
     /// Bot's own wake-up run.
     fn wake_up_allowed(
@@ -1272,8 +1261,9 @@ pub trait BotRoutineExecutorPorts: Send + Sync {
     fn can_retry_routine_request(&self, _bot_id: &str, _request_id: &str) -> Result<bool, String> {
         Ok(false)
     }
-    /// Optional watchdog stall flag consumer.
-    fn consume_stall(&self, _bot_id: &str) -> bool {
+    /// Whether the watchdog stopped this submission for stalling. Waits for a stop still being decided,
+    /// and answers `true` once.
+    fn consume_stall(&self, _bot_id: &str, _submission_id: &str) -> bool {
         false
     }
     /// Optional spending stop reason lookup.
@@ -1485,7 +1475,11 @@ impl BotRoutineExecutor {
                     }
                 }
             }
-            let notes = ports.routine_notes(bot_id, &task.id).map_err(ExecError::Plain)?;
+            let (notes, waits) = (
+                ports.routine_notes(bot_id, &task.id).map_err(ExecError::Plain)?,
+                ports.open_waits(bot_id, &task.id).map_err(ExecError::Plain)?,
+            );
+            let context_prefix = [notes, waits].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n");
             let label = routine_label_for_trigger(task, trigger);
             if let Some(ref wu) = task.wake_up {
                 let allowed =
@@ -1514,7 +1508,7 @@ impl BotRoutineExecutor {
                 _ => String::new(),
             };
             let send_req = BotRoutineSendRequest {
-                text: bot_routine_message(&prompt, &notes, &event_block),
+                text: bot_routine_message(&prompt, &context_prefix, &event_block),
                 request_id: request_id.to_owned(),
                 routine_origin: origin,
                 routine_timing: Some(timing),
@@ -1593,7 +1587,10 @@ impl BotRoutineExecutor {
             }
         };
 
-        let stalled = ports.consume_stall(bot_id);
+        if !matches!(outcome, BotRoutineSubmissionOutcome::Completed { .. }) {
+            let _ = ports.consume_no_update(bot_id, request_id);
+        }
+        let stalled = ports.consume_stall(bot_id, &submission.submission_id);
         if !matches!(outcome, BotRoutineSubmissionOutcome::Completed { .. }) && stalled {
             return Err(ExecError::Failure {
                 message: "The routine stopped making progress.".into(),
@@ -1650,12 +1647,13 @@ impl BotRoutineExecutor {
                 Err(ExecError::Plain("The Bot was interrupted while working on this routine.".into()))
             }
             BotRoutineSubmissionOutcome::Completed { text } => {
-                if is_silent_bot_routine_reply(&text) {
+                let marked_no_update = ports.consume_no_update(bot_id, request_id);
+                let claim = ports.check_claims(bot_id);
+                if (is_silent_bot_routine_reply(&text) || marked_no_update)
+                    && claim.as_ref().is_none_or(|c| c.tool_names.is_empty())
+                {
                     if let Err(e) = ports.mark_silent(bot_id, &submission.submission_id) {
-                        if replayable(trigger) {
-                            return Err(ExecError::Uncertain(e));
-                        }
-                        return Err(ExecError::Plain(e));
+                        return Err(if replayable(trigger) { ExecError::Uncertain(e) } else { ExecError::Plain(e) });
                     }
                     return Ok(ExecOutcome {
                         result: "silent".into(),
@@ -1668,7 +1666,7 @@ impl BotRoutineExecutor {
                         claim_check: None,
                     });
                 }
-                if let Some(claim) = ports.check_claims(bot_id)
+                if let Some(claim) = claim
                     && !claim.tool_names.is_empty()
                 {
                     let first_tool = claim.tool_names[0].clone();
@@ -2268,7 +2266,7 @@ impl ScheduleServiceCore {
         if let Some(rich) = self.drain_completed_runs().into_iter().rev().find(|r| r.id == real_run.id) {
             return Ok(rich);
         }
-        Ok(from_real_run(real_run, None))
+        Ok(from_real_run(real_run, BotRunMeta::default()))
     }
 
     /// Start a manual run and return at once; refuses when the task is already running.
@@ -2395,6 +2393,9 @@ pub struct BotRoutine {
     /// The Bot set this one-time routine for itself; the person can only cancel it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake_up: Option<BotRoutineWakeUp>,
+    /// Person-approved strictly read-only connector action slugs allowed unattended on this routine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_read_actions: Option<Vec<String>>,
     /// Updated timestamp (ms).
     pub updated_at: i64,
 }
@@ -2428,6 +2429,7 @@ pub fn project_bot_routine(task: &ScheduledTask, now_ms: i64) -> BotRoutine {
         pending_fire_count,
         overdue_since,
         wake_up: task.wake_up.as_ref().map(|wake_up| BotRoutineWakeUp { set_at: wake_up.set_at }),
+        approved_read_actions: task.approved_read_actions.as_ref().filter(|v| !v.is_empty()).cloned(),
         updated_at: task.updated_at,
     }
 }
@@ -2671,7 +2673,7 @@ pub struct BotRoutineServiceDeps {
 /// Bot routine management service (`createBotRoutineService`).
 #[derive(Clone)]
 pub struct BotRoutineService {
-    deps: Arc<BotRoutineServiceDeps>,
+    pub(crate) deps: Arc<BotRoutineServiceDeps>,
 }
 
 impl BotRoutineService {
@@ -2680,21 +2682,14 @@ impl BotRoutineService {
         Self { deps: Arc::new(deps) }
     }
 
-    fn now(&self) -> i64 {
-        match &self.deps.now {
-            Some(f) => f(),
-            None => aiden_core::Clock::now_ms(&aiden_core::SystemClock::new()),
-        }
+    pub(crate) fn now(&self) -> i64 {
+        self.deps.now.as_ref().map_or_else(|| aiden_core::Clock::now_ms(&aiden_core::SystemClock::new()), |f| f())
+    }
+    pub(crate) fn require_bot(&self, bot_id: &str) -> Result<(), String> {
+        if (self.deps.bot_exists)(bot_id) { Ok(()) } else { Err("This Bot no longer exists.".into()) }
     }
 
-    fn require_bot(&self, bot_id: &str) -> Result<(), String> {
-        if !(self.deps.bot_exists)(bot_id) {
-            return Err("This Bot no longer exists.".into());
-        }
-        Ok(())
-    }
-
-    fn owned(&self, bot_id: &str, id: &str) -> Result<ScheduledTask, String> {
+    pub(crate) fn owned(&self, bot_id: &str, id: &str) -> Result<ScheduledTask, String> {
         let Some(task) = self.deps.store.get(id) else {
             return Err("This routine no longer exists.".into());
         };
@@ -2751,6 +2746,7 @@ impl BotRoutineService {
                 source_proposal_id: input.source_proposal_id,
                 wake_up: input.wake_up,
                 enabled: input.enabled,
+                ..Default::default()
             },
             None,
         )?;
@@ -2767,6 +2763,7 @@ impl BotRoutineService {
         if existing.updated_at != input.expected_updated_at {
             return Err("This routine changed. Refresh it before trying again.".into());
         }
+        let prompt_edited = input.prompt.is_some();
         let task = self.deps.scheduler.save(
             ScheduledTaskSaveInput {
                 id: Some(existing.id.clone()),
@@ -2780,7 +2777,9 @@ impl BotRoutineService {
                 routine_schedule: input.schedule.or_else(|| existing.routine_schedule.clone()),
                 source_proposal_id: existing.source_proposal_id.clone(),
                 wake_up: existing.wake_up.clone(),
+                model_authored_prompt: prompt_edited.then_some(false),
                 enabled: input.enabled,
+                ..Default::default()
             },
             Some(existing.updated_at),
         )?;
@@ -2817,6 +2816,7 @@ impl BotRoutineService {
                 source_proposal_id: existing.source_proposal_id.clone(),
                 wake_up: existing.wake_up.clone(),
                 enabled: Some(false),
+                ..Default::default()
             },
             Some(existing.updated_at),
         )?;

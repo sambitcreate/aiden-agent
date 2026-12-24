@@ -72,11 +72,16 @@ impl DesktopScheduleAppDeps {
             default_mcp_enabled: flag("scheduledDefaultMcpEnabled") == Some(true),
             default_notify: flag("scheduledDefaultNotify") != Some(false),
             keep_awake_while_working: flag("keepAwakeWhileWorking") != Some(false),
+            keep_awake_for_bot_routines: flag("keepAwakeForBotRoutines") == Some(true),
             default_timezone: get("scheduledDefaultTimezone")
                 .and_then(JsonValue::as_str)
                 .and_then(|tz| aiden_schedule::tz::validate_timezone(tz).ok())
                 .unwrap_or_else(aiden_schedule::system_timezone),
             chat_check_backs: flag("chatCheckBacks") != Some(false),
+            quiet_hours: get("scheduledQuietHours").and_then(|v| serde_json::from_str(&aiden_json::to_string(v)).ok()),
+            daily_notification_limit: get("scheduledDailyNotificationLimit")
+                .and_then(JsonValue::as_i64)
+                .and_then(|n| u32::try_from(n).ok()),
         }
     }
 
@@ -228,6 +233,16 @@ impl ScheduledTaskAppDeps for DesktopScheduleAppDeps {
         if let Some(timezone) = patch.scheduled_default_timezone {
             set.push(("scheduledDefaultTimezone", Some(timezone.as_str().into())));
         }
+        if let Some(quiet) = patch.scheduled_quiet_hours {
+            let mut obj = Object::new();
+            obj.insert("enabled", quiet.enabled.into());
+            obj.insert("start", quiet.start.as_str().into());
+            obj.insert("end", quiet.end.as_str().into());
+            set.push(("scheduledQuietHours", Some(JsonValue::Object(obj))));
+        }
+        if let Some(limit) = patch.scheduled_daily_notification_limit {
+            set.push(("scheduledDailyNotificationLimit", Some(JsonValue::from(f64::from(limit)))));
+        }
         self.stores
             .settings
             .mutate(|document| {
@@ -269,6 +284,7 @@ impl ScheduledTaskAppDeps for DesktopScheduleAppDeps {
                 id: server.id,
                 name: server.name,
                 enabled: server.enabled,
+                allowed_workspace_ids: server.allowed_workspace_ids,
             })
             .collect()
     }
@@ -284,6 +300,20 @@ impl ScheduledTaskAppDeps for DesktopScheduleAppDeps {
     /// `notifyChanged`: `schedule:updated` refreshes the Scheduled view and Settings.
     fn notify_changed(&self) {
         self.ui.try_send(UiEvent::App(AppEvent::Scheduled(ScheduleUiEvent::Changed)));
+    }
+
+    async fn test_codemode(
+        &self,
+        input: aiden_schedule::application::AppTestCodemodeInput,
+    ) -> Result<aiden_schedule::trigger::ScheduledTaskCodemodeTestResult, String> {
+        let scheduler = self.scheduler()?;
+        crate::scheduled_ext::codemode_tools::test_desktop_codemode(
+            &scheduler.stores,
+            &scheduler.mcp,
+            &scheduler.store,
+            input,
+        )
+        .await
     }
 }
 
@@ -411,6 +441,17 @@ impl RemoteScheduleAppPort for DesktopRemoteScheduleApp {
     ) -> Result<ResolvedRemoteModel, String> {
         let resolved = self.models.resolve(provider_id, model_id, false).map_err(|error| error.to_string())?;
         Ok(ResolvedRemoteModel { provider_id: resolved.provider_id, model_id: resolved.model_id })
+    }
+
+    async fn test_codemode(
+        &self,
+        input: aiden_schedule::application::AppTestCodemodeInput,
+    ) -> Result<aiden_schedule::trigger::ScheduledTaskCodemodeTestResult, String> {
+        self.app.test_codemode(input).await
+    }
+
+    fn supports_test_check(&self) -> bool {
+        true
     }
 }
 

@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use aiden_bot_computers::shared::{
-    BotComputerController, BotComputerRunState, BotComputerSetupState, BotComputerStatus, BotComputersRequirements,
-    BotComputersSettings, BotComputersStatus,
+    BOT_COMPUTER_SET_UP_OFF, BotComputerController, BotComputerRunState, BotComputerSetupState, BotComputerStatus,
+    BotComputerUnsupportedReason, BotComputersRequirements, BotComputersSettings, BotComputersStatus,
 };
 use aiden_feature_bots_pages::computer_section::{
     BotComputerSectionAction, BotComputerSectionState, bot_computer_section,
@@ -38,6 +38,7 @@ fn make_computer(state: BotComputerRunState, outdated: bool, activity: Option<&s
 
 fn make_status(setup: BotComputerSetupState, computers: Vec<BotComputerStatus>) -> BotComputersStatus {
     BotComputersStatus {
+        set_up_off: false,
         setup,
         settings: BotComputersSettings::default(),
         disk_used_bytes: 0,
@@ -260,4 +261,36 @@ fn without_the_bot_computers_capability_there_is_no_computer_section_and_no_ipc(
     );
     assert!(!all_text(&h).contains("Computer"));
     assert!(h.state().sent.is_empty());
+}
+
+/// rust-only: with Set up off, a Bot without a computer is told why, and a Bot that has one keeps it
+#[test]
+fn set_up_off_explains_and_keeps_an_existing_computer() {
+    let mount = |computers: Vec<BotComputerStatus>| {
+        let off = BotComputerSetupState::Unsupported { reason: BotComputerUnsupportedReason::SetUpOff };
+        mount_with(
+            State {
+                section: BotComputerSectionState {
+                    bot_id: "bot-1".to_owned(),
+                    bot_name: "Ada".to_owned(),
+                    supported: true,
+                    status: Some(make_status(off, computers)),
+                    status_error: false,
+                    acting: false,
+                    confirm: None,
+                },
+                sent: Vec::new(),
+                navigated_settings: None,
+            },
+            view,
+        )
+    };
+    let without = mount(Vec::new());
+    assert!(all_text(&without).contains(BOT_COMPUTER_SET_UP_OFF));
+    assert!(without.by_key("bot-computer-open-settings").is_none());
+    assert!(without.by_key("bot-computer-give").is_none());
+
+    let with = mount(vec![make_computer(BotComputerRunState::Stopped, false, None)]);
+    assert!(!all_text(&with).contains(BOT_COMPUTER_SET_UP_OFF));
+    assert!(with.by_key("bot-computer-unsupported").is_none());
 }

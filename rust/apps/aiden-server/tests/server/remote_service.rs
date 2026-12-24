@@ -18,7 +18,8 @@ use aiden_server::host::Host;
 use base64::Engine as _;
 
 use crate::client::Client;
-use crate::support::{FakeProbe, Profile};
+use crate::revocation::pair_device;
+use crate::support::{FakeProbe, Profile, Served};
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1_000;
 
@@ -395,4 +396,50 @@ async fn the_host_remote_access_manager_serves_the_lan_pair_only_while_enabled()
     assert!(!access.status().await.unwrap().running);
     assert!(can_bind(port) && can_bind(port + 1), "both listeners are released");
     access.stop_and_settle().await;
+}
+
+/// rust-only: turning Remote Access off ends every phone's hint feed, including one another
+/// listener of this host carries, and leaves the feed open to a later connection (TS `settle`).
+#[tokio::test(flavor = "multi_thread")]
+async fn turning_remote_access_off_ends_hint_feeds_that_may_reconnect() {
+    const FEED: &str = "/api/aiden/v1/inbox/events";
+    let (port, hold) = reserve_even_pair();
+    drop(hold);
+    let profile = profile();
+    seed_state(&profile, port, false, "both");
+    let host = open_with_candidates(&profile, &[port]).await;
+    let running = host.serve(Some(0), BindMode::Loopback).await.unwrap();
+    let client = Client::new(&host.tls.ca_certificate, running.local_addr);
+    let provider = aiden_fake_provider::FakeProvider::start().unwrap();
+    let mut served = Served { provider, profile, host, running: Some(running), client };
+    let (_phone, credential) = pair_device(&served, "Subscribed iPhone").await;
+    let accepts = json!({"accepts": ["inbox:events"]});
+    let path = "/api/aiden/v1/device/capabilities";
+    assert_eq!(served.client.post(path, &credential, "accept-settle-feed-1", &accepts).await.status, 200);
+
+    let access = served.host.remote_access(Arc::new(RecordingBonjour::default()));
+    access.initialize().await.unwrap();
+    access.set_enabled(true).await.unwrap();
+    let feed = served.client.open_sse(FEED, &credential).await;
+    assert_eq!(feed.status, 200);
+    eventually("the feed opens", || feed.text().contains("event: ready")).await;
+    assert!(!feed.is_closed());
+
+    access.set_enabled(false).await.unwrap();
+    eventually("the feed ends", || feed.is_closed()).await;
+    let again = served.client.open_sse(FEED, &credential).await;
+    assert_eq!(again.status, 200);
+    eventually("the phone reconnects", || again.text().contains("event: ready")).await;
+    access.stop_and_settle().await;
+    served.stop().await;
+}
+
+async fn eventually(what: &str, done: impl Fn() -> bool) {
+    for _ in 0..200 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("timed out: {what}");
 }

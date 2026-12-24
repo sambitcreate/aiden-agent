@@ -119,20 +119,17 @@ pub fn invalidate_for_bots_changed(cache: &mut BotQueryCache, pending: &mut dyn 
         Some(bot_id) => {
             cache.invalidate_queries(&["bot", bot_id]);
             cache.invalidate_queries(&["bot-live-summary", bot_id]);
-            cache.invalidate_queries(&["bot-telegram-binding", bot_id]);
             cache.invalidate_queries(&["bot-routine-models", bot_id]);
             cache.invalidate_queries(&["bot-routines", bot_id]);
         }
         None => {
             cache.invalidate_queries(&["bot"]);
             cache.invalidate_queries(&["bot-live-summary"]);
-            cache.invalidate_queries(&["bot-telegram-binding"]);
             cache.invalidate_queries(&["bot-routine-models"]);
             cache.invalidate_queries(&["bot-routines"]);
             cache.invalidate_queries(&["settings"]);
         }
     }
-    cache.invalidate_queries(&["bot-telegram-targets"]);
 }
 
 /// `invalidateForBotAttention`: re-read that one Bot's summary, never the whole list.

@@ -144,7 +144,7 @@ fn unreadable_staging_is_quarantined_without_blocking_unrelated_chats() {
     assert_eq!(std::fs::read_to_string(&preserved).unwrap(), "{");
     store.stage("chat-1", "generation-1", None, &artifact("image-1"), 1).unwrap();
     assert!(store.has_pending("chat-1").unwrap());
-    assert_ne!(std::fs::read_to_string(&file).unwrap(), "{");
+    assert!(!file.exists(), "new images go to the current list only");
 }
 
 /// ts: unsupported staging is quarantined before a clean store is opened

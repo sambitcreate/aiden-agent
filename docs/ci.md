@@ -214,8 +214,8 @@ cancelling CI never cancels a release. Runner capacity can still cause queueing.
     every Rust PR; on `main` it runs the whole `cargo xtask ci`, which includes
     the golden profile.
   Both golden jobs are report-only for now: the golden profile has known failures
-  (most stories still differ in pixels on both platforms, including the settings and
-  onboarding baselines and the tree/rect gaps listed in `tests.md` 3.6.2 and 3.7.2),
+  (after the v1.0 reference recapture most stories still differ in pixels on both
+  platforms; `tests.md` 3.6.2 lists the counts, the tree/rect gaps and the promotion steps),
   so they show their exact diffs without gating **CI required**.
   Cargo registry and git caches are keyed on `rust/Cargo.lock` and
   `rust/rust-toolchain.toml`; `~/.cargo/git` is cached because Rune is a git

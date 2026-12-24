@@ -61,3 +61,29 @@ fn where_heads_cant_float_over_apps_the_switch_is_replaced_by_a_note() {
     assert!(h.by_role("switch", "Float over other apps").is_none());
     assert!(has_text(&h, "On this desktop, heads stay inside the Aiden window."));
 }
+
+#[test]
+fn bots_tab_shows_messaging_related_links_and_inline_save_banner_with_retry() {
+    let mut saved = Object::new();
+    saved.insert("spendingLimits", json!({ "botMonthUsd": 25 }));
+    let mut h = mount(saved, true);
+    assert!(h.by_role("switch", "Bot messaging").is_some());
+    assert!(has_text(&h, "Bot spending limits"));
+    assert!(has_text(&h, "$25 / mo"));
+    assert!(has_text(&h, "Approvals"));
+
+    // Simulate a save failure -> inline role="alert" banner with Retry and Dismiss, no toast.
+    h.update(|s, _| s.fail_settings_save = true);
+    assert!(h.click(ALLOW_KEY));
+    h.settle();
+    assert!(h.by_key("settings-save-banner-bots").is_some());
+    assert!(has_text(&h, "Changes could not be saved"));
+    assert!(h.state().errors().is_empty(), "no duplicate error toast");
+
+    // Re-enable persistence and click Retry -> replays patch and clears banner.
+    h.update(|s, _| s.fail_settings_save = false);
+    assert!(h.click("settings-save-banner-bots-retry"));
+    h.settle();
+    assert!(h.by_key("settings-save-banner-bots").is_none());
+    assert_eq!(h.state().settings_saves.last(), Some(&json!({ "botBubblesEnabled": false })));
+}

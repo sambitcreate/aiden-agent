@@ -338,14 +338,7 @@ fn open_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        // O_NOFOLLOW = 0x0100 on macOS, 0x20000 on Linux
-        #[cfg(target_os = "macos")]
-        const O_NOFOLLOW: i32 = 0x0100;
-        #[cfg(target_os = "linux")]
-        const O_NOFOLLOW: i32 = 0x20000;
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        const O_NOFOLLOW: i32 = 0;
-        opts.custom_flags(O_NOFOLLOW);
+        opts.custom_flags(aiden_fs::O_NOFOLLOW);
     }
     opts.open(path)
 }

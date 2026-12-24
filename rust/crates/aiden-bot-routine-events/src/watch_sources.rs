@@ -1,13 +1,13 @@
 //! Watch source readers: bounded HTTP GET and Bot-folder scripts
 //! (`main/services/bot-routine-events/watch-sources.ts`).
 
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use aiden_bots::routine_trigger::{BotWatchSource, parse_bot_watch_url};
+use aiden_net_trust::{BoundedBodyError, read_bounded_body_until};
 use aiden_schedule::script::{BoundScriptRunOptions, ScriptProcessResult, run_scheduled_script};
 use aiden_web::public_only::{PublicOnlyError, PublicOnlyFetch};
 use tokio::sync::watch;
@@ -194,24 +194,17 @@ impl UrlCheck {
             .timeout_global(Some(timeout))
             .build()
             .into();
-        let Ok(response) = agent.get(url).header("accept", "*/*").call() else { return self.unreachable() };
+        let Ok(mut response) = agent.get(url).header("accept", "*/*").call() else { return self.unreachable() };
         answered.store(true, Ordering::SeqCst);
         let length =
             response.headers().get("content-length").and_then(|value| value.to_str().ok()?.trim().parse().ok());
         if let Some(refused) = self.refuses(response.status().as_u16(), false, length) {
             return refused;
         }
-        let mut reader = response.into_body().into_reader();
-        let mut bytes = Vec::new();
-        let mut chunk = [0u8; 8192];
-        loop {
-            match reader.read(&mut chunk) {
-                Ok(_) | Err(_) if stop.is_aborted() => return self.cut_off(),
-                Ok(0) => return BotWatchCheck::ok_bytes(bytes),
-                Ok(read) if bytes.len() + read > self.max_bytes => return self.too_large(),
-                Ok(read) => bytes.extend_from_slice(&chunk[..read]),
-                Err(_) => return self.cut_off(),
-            }
+        match read_bounded_body_until(response.body_mut(), self.max_bytes, &|| stop.is_aborted()) {
+            Ok(bytes) => BotWatchCheck::ok_bytes(bytes),
+            Err(BoundedBodyError::TooLarge) => self.too_large(),
+            Err(BoundedBodyError::Stopped | BoundedBodyError::Read(_)) => self.cut_off(),
         }
     }
 }

@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use aiden_chats::append_commit::{append_chat_message_with_reconciliation, is_append_reconciliation_required_error};
 use aiden_chats::renderer::chat_for_renderer;
-use aiden_chats::store::{AppendMeta, ChatStore, ChatStoreError, NewChat};
+use aiden_chats::store::{AppendMeta, ChatStore, ChatStoreError, NewChat, TakeBackOptions};
 use aiden_core::IdSource;
 use aiden_json::{Object, Value};
 use aiden_protocol::chat_message_contract::{AppendReconciliationFailureKind, append_reconciliation_failure_message};
@@ -126,6 +126,13 @@ pub trait RendererChatStore: Send + Sync {
     fn append_message(&self, id: &str, message: &Value, meta: AppendMeta<'_>) -> Result<Object, ChatStoreError>;
     /// `create(input)`.
     fn create(&self, input: NewChat<'_>) -> Result<Object, ChatStoreError>;
+    /// `removeTrailingUserMessage(id, messageId, options)`.
+    fn remove_trailing_user_message(
+        &self,
+        id: &str,
+        message_id: &str,
+        options: TakeBackOptions<'_>,
+    ) -> Result<Option<Object>, ChatStoreError>;
 }
 
 impl RendererChatStore for ChatStore {
@@ -137,6 +144,14 @@ impl RendererChatStore for ChatStore {
     }
     fn create(&self, input: NewChat<'_>) -> Result<Object, ChatStoreError> {
         ChatStore::create(self, input)
+    }
+    fn remove_trailing_user_message(
+        &self,
+        id: &str,
+        message_id: &str,
+        options: TakeBackOptions<'_>,
+    ) -> Result<Option<Object>, ChatStoreError> {
+        ChatStore::remove_trailing_user_message(self, id, message_id, options)
     }
 }
 
@@ -321,6 +336,26 @@ impl RendererChatMutations {
             }
             Err(error) => Err(RendererChatError::new(error.to_string())),
         }
+    }
+
+    /// `takeBackUserMessage(event, id, messageId)`: takes an unanswered prompt out of a chat the
+    /// document still shows. `None` when it is no longer the chat's last message.
+    pub fn take_back_user_message(
+        &self,
+        owner: &Arc<RendererDocumentOwner>,
+        chat_id: &str,
+        message_id: &str,
+    ) -> Result<Option<Object>, RendererChatError> {
+        if owner.is_destroyed() {
+            return Err(RendererChatError::new("Chat messages require the active application document."));
+        }
+        let is_current = || !owner.is_destroyed();
+        let options = TakeBackOptions { reject_feature_owned: true, is_current: Some(&is_current) };
+        self.deps
+            .store
+            .remove_trailing_user_message(chat_id, message_id, options)
+            .map(|chat| chat.as_ref().map(chat_for_renderer))
+            .map_err(|error| RendererChatError::new(error.to_string()))
     }
 }
 

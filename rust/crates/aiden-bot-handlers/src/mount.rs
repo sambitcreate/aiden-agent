@@ -9,7 +9,8 @@
 //! the [`AsyncBotMutationGate`] held here, for work that awaits. They do not exclude each other: a
 //! host must take this one around the Bot application service's mutations too.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use aiden_bot_routine_events::store::BotEventRoutineStore;
 use aiden_bot_runtime::bot_approvals::BotApprovals;
@@ -19,7 +20,37 @@ use aiden_bots::memory::service::BotMemoryService;
 use aiden_bots::plans::BotPlans;
 use aiden_bots::rules::store::BotRuleStore;
 use aiden_json::Value;
-use aiden_telegram::bot_telegram_handler::AsyncBotMutationGate;
+use tokio::sync::Mutex as AsyncMutex;
+
+/// `BotMutationGate` for operations that await: the lane is held until the operation settles.
+#[derive(Default)]
+pub struct AsyncBotMutationGate {
+    lanes: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
+}
+
+impl AsyncBotMutationGate {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub async fn run<T, F, Fut>(&self, bot_id: &str, operation: F) -> T
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = T>,
+    {
+        let _guard = self.enter(bot_id).await;
+        operation().await
+    }
+
+    /// Waits for every earlier change of `bot_id`; the next one waits until the guard is dropped.
+    pub async fn enter(&self, bot_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let lane = {
+            let mut map = self.lanes.lock().unwrap_or_else(|e| e.into_inner());
+            map.entry(bot_id.to_owned()).or_insert_with(|| Arc::new(AsyncMutex::new(()))).clone()
+        };
+        lane.lock_owned().await
+    }
+}
 
 use crate::bot_access::{BotAccessHandlerDeps, register_bot_access_handlers};
 use crate::bot_access_requests::{BotAccessRequestHandlerPort, register_bot_access_request_handlers};
@@ -90,7 +121,7 @@ impl BotHandlers {
         self.bubbles.as_ref()
     }
 
-    /// The async per-Bot gate to hand to Telegram bind/unbind. See the module docs: it excludes a
+    /// The async per-Bot gate for operations that await. See the module docs: it excludes a
     /// Bot application service mutation only if the host takes it there too.
     pub fn async_mutation_gate(&self) -> &Arc<AsyncBotMutationGate> {
         &self.async_mutation_gate

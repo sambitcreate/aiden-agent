@@ -36,13 +36,6 @@ pub enum ContextLifecycleAudience {
         /// The window's document.
         owner_id: String,
     },
-    /// A Telegram profile.
-    Telegram {
-        /// The profile.
-        profile: String,
-        /// The Telegram owner.
-        owner_id: String,
-    },
     /// A paired device.
     Remote {
         /// The device.
@@ -55,7 +48,6 @@ impl ContextLifecycleAudience {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Desktop { .. } => "desktop",
-            Self::Telegram { .. } => "telegram",
             Self::Remote { .. } => "remote",
         }
     }
@@ -63,7 +55,7 @@ impl ContextLifecycleAudience {
     /// `audience.ownerId`.
     pub fn owner_id(&self) -> &str {
         match self {
-            Self::Desktop { owner_id } | Self::Telegram { owner_id, .. } | Self::Remote { owner_id } => owner_id,
+            Self::Desktop { owner_id } | Self::Remote { owner_id } => owner_id,
         }
     }
 }
@@ -483,7 +475,8 @@ impl ContextLifecycleService {
         .with_signal(signal.clone())
         .with_engine_checked(engine)
         .map_err(CompactChatClosed::failed)?
-        .with_local_compiler(ports.local_compiler());
+        .with_local_compiler(ports.local_compiler())
+        .with_shared_media_limits(chat_id);
         if let Some(accounted) = accounted {
             coordinator = coordinator.with_summary_runtime(Arc::new(accounted));
         }

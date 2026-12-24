@@ -124,3 +124,42 @@ fn fail_closed_state_uses_a_floating_warning_chip() {
     let status = h.by_key("todo-status").expect("status");
     assert_eq!(status.info.role, "status", "announced politely");
 }
+
+/// rust-only (`#1093` UI-29): in-progress activity marks freeze when the chat is idle.
+#[test]
+fn freezes_in_progress_activity_mark_when_the_chat_is_idle() {
+    let mut idle_host = FakeComposerHost::new();
+    idle_host.snap.has_messages = true;
+    idle_host.snap.is_generating = false;
+    idle_host.snap.todo = Some(ready(vec![task(1, "Audit GPU", TodoViewStatus::InProgress)]));
+    let mut idle = mount(idle_host);
+    idle.focus("todo-chip");
+    idle.settle();
+    assert!(idle.by_key("todo-mark-paused").is_some(), "idle chip mark is paused");
+    assert!(idle.by_key("todo-mark-active").is_none());
+    assert!(idle.by_key("todo-task-mark-1-paused").is_some(), "idle list mark is paused");
+
+    let mut active_host = FakeComposerHost::new();
+    active_host.snap.has_messages = true;
+    active_host.snap.is_generating = true;
+    active_host.snap.todo = Some(ready(vec![task(1, "Audit GPU", TodoViewStatus::InProgress)]));
+    let mut active = mount(active_host);
+    active.focus("todo-chip");
+    active.settle();
+    assert!(active.by_key("todo-mark-active").is_some(), "generating chip mark is active");
+    assert!(active.by_key("todo-mark-paused").is_none());
+    assert!(active.by_key("todo-task-mark-1-active").is_some(), "generating list mark is active");
+
+    // Background subagents running while the main turn is idle also keep the activity mark animated.
+    let mut subagent_host = FakeComposerHost::new();
+    subagent_host.snap.has_messages = true;
+    subagent_host.snap.is_generating = false;
+    subagent_host.snap.has_active_subagents = true;
+    subagent_host.snap.todo = Some(ready(vec![task(1, "Audit GPU", TodoViewStatus::InProgress)]));
+    let mut subagent = mount(subagent_host);
+    subagent.focus("todo-chip");
+    subagent.settle();
+    assert!(subagent.by_key("todo-mark-active").is_some(), "background subagent keeps chip mark active");
+    assert!(subagent.by_key("todo-mark-paused").is_none());
+    assert!(subagent.by_key("todo-task-mark-1-active").is_some(), "background subagent keeps list mark active");
+}

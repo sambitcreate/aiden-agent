@@ -10,13 +10,11 @@ use crate::capability::contracts::{
 use crate::capability::errors::BotCapabilityUnavailableError;
 use crate::capability::keychain_anchor::{
     BotCapabilityKeychainExists, BotCapabilityKeychainItemOptions, create_bot_capability_keychain_anchor,
-    create_bot_capability_keychain_bootstrap_marker, create_telegram_bot_binding_keychain_anchor,
-    create_telegram_bot_binding_keychain_bootstrap_marker,
+    create_bot_capability_keychain_bootstrap_marker,
 };
 use crate::capability::secret_service_anchor::{
     AuthorityHelperRuntime, BotCapabilitySecretServiceItemOptions, create_bot_capability_secret_service_anchor,
     create_bot_capability_secret_service_bootstrap_marker, create_secret_service_authority_command_with_environment,
-    create_telegram_bot_binding_secret_service_anchor, create_telegram_bot_binding_secret_service_bootstrap_marker,
     resolve_secret_service_authority_helper,
 };
 
@@ -111,16 +109,12 @@ impl BotCapabilityBootstrapMarker for UnsupportedAuthority {
     }
 }
 
-/// `createBotAuthorities` result: the four independently persisted capability authorities.
+/// `createBotAuthorities` result: the two independently persisted capability authorities.
 pub struct BotAuthorities {
     /// Bot rollback authority.
     pub anchor: Box<dyn BotCapabilityRollbackAnchor>,
     /// Bot bootstrap marker.
     pub bootstrap_marker: Box<dyn BotCapabilityBootstrapMarker>,
-    /// Telegram Bot binding rollback authority.
-    pub telegram_anchor: Box<dyn BotCapabilityRollbackAnchor>,
-    /// Telegram Bot binding bootstrap marker (raw authority item).
-    pub telegram_bootstrap_marker: Box<dyn BotCapabilityRollbackAnchor>,
 }
 
 /// `createBotAuthorities`: select the Keychain, Secret Service, or fail-closed transport.
@@ -135,10 +129,6 @@ pub fn create_bot_authorities(options: &BotAuthorityOptions, platform: &str) -> 
             BotAuthorities {
                 anchor: Box::new(create_bot_capability_keychain_anchor(&keychain_options)),
                 bootstrap_marker: Box::new(create_bot_capability_keychain_bootstrap_marker(&keychain_options)),
-                telegram_anchor: Box::new(create_telegram_bot_binding_keychain_anchor(&keychain_options)),
-                telegram_bootstrap_marker: Box::new(create_telegram_bot_binding_keychain_bootstrap_marker(
-                    &keychain_options,
-                )),
             }
         }
         "linux" => {
@@ -163,17 +153,10 @@ pub fn create_bot_authorities(options: &BotAuthorityOptions, platform: &str) -> 
                 bootstrap_marker: Box::new(create_bot_capability_secret_service_bootstrap_marker(
                     &secret_service_options,
                 )),
-                telegram_anchor: Box::new(create_telegram_bot_binding_secret_service_anchor(&secret_service_options)),
-                telegram_bootstrap_marker: Box::new(create_telegram_bot_binding_secret_service_bootstrap_marker(
-                    &secret_service_options,
-                )),
             }
         }
-        _ => BotAuthorities {
-            anchor: Box::new(UnsupportedAuthority),
-            bootstrap_marker: Box::new(UnsupportedAuthority),
-            telegram_anchor: Box::new(UnsupportedAuthority),
-            telegram_bootstrap_marker: Box::new(UnsupportedAuthority),
-        },
+        _ => {
+            BotAuthorities { anchor: Box::new(UnsupportedAuthority), bootstrap_marker: Box::new(UnsupportedAuthority) }
+        }
     }
 }

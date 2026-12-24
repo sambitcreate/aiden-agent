@@ -452,6 +452,7 @@ fn a_prepared_choice_refuses_model_thinking_and_fallback_drift_while_credential_
         routine_id: "routine:one".into(),
         run_id: id.into(),
         kind: "event".into(),
+        model_authored_prompt: false,
     };
     let inherited = f.service.prepare_routine_claim("bot:one", "routine:one").unwrap();
     f.st.lock().unwrap().connection = "two".into();
@@ -570,6 +571,7 @@ fn an_inherited_bot_default_on_a_model_that_cannot_turn_thinking_off_runs_at_its
         routine_id: "routine:one".into(),
         run_id: "inherited-run".into(),
         kind: "event".into(),
+        model_authored_prompt: false,
     };
     let prepared = f.service.prepare_routine_claim("bot:one", "routine:one").unwrap();
     let routine = f
@@ -659,6 +661,7 @@ fn explicit_routine_grant_admits_its_model_while_custom_default_stays_unavailabl
                     routine_id: "routine:one".into(),
                     run_id: "routine:one:fire".into(),
                     kind: "manual".into(),
+                    model_authored_prompt: false,
                 }),
                 ..Default::default()
             },
@@ -727,6 +730,7 @@ fn runtime_authority_admits_a_granted_routine_model_through_the_real_store() {
                         routine_id: "routine:one".into(),
                         run_id: request.into(),
                         kind: "manual".into(),
+                        model_authored_prompt: false,
                     }),
                     ..Default::default()
                 },
@@ -823,6 +827,7 @@ fn claimed_choices_survive_future_settings_edits_receipt_replay_returns_current_
         routine_id: "routine:one".into(),
         run_id: "routine:one:original".into(),
         kind: "scheduled".into(),
+        model_authored_prompt: false,
     };
     let original = f
         .service
@@ -1010,6 +1015,7 @@ fn model_only_catalog_and_credential_drift_preserve_exact_host_issued_authority(
                     routine_id: "routine:one".into(),
                     run_id: "routine:one:manual".into(),
                     kind: "manual".into(),
+                    model_authored_prompt: false,
                 }),
                 ..Default::default()
             },
@@ -1042,6 +1048,7 @@ fn cost_approval_authority_is_sealed_against_task_receipt_retargeting_profile_ed
                     routine_id: "routine:one".into(),
                     run_id: "routine:one:fire".into(),
                     kind: "manual".into(),
+                    model_authored_prompt: false,
                 }),
                 ..Default::default()
             },
@@ -1326,6 +1333,7 @@ fn an_accepted_quiet_routine_keeps_that_preference_through_retry_after_future_se
         routine_id: "routine:one".into(),
         run_id: "routine:one:quiet".into(),
         kind: "scheduled".into(),
+        model_authored_prompt: false,
     };
     let first = f
         .service

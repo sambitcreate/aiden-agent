@@ -20,6 +20,7 @@ use aiden_agent_runtime::session::{EntryKind, SessionEntry, build_context_entrie
 use crate::prompts::{
     SUMMARIZATION_PROMPT, SUMMARIZATION_SYSTEM_PROMPT, TURN_PREFIX_SUMMARIZATION_PROMPT, UPDATE_SUMMARIZATION_PROMPT,
 };
+use crate::summary_input::compact_messages_for_llm_summary;
 use crate::summary_runtime::{CacheRetention, SummaryRequestMeta, SummaryRuntimePort};
 use crate::vcc::{LocalCompileInput, LocalCompiler, VccFailureCode};
 
@@ -826,9 +827,11 @@ fn recovery_channel_input(
     }
 }
 
-/// `reduceChannel`: the request for one channel. A request that fits is sent as it is. Otherwise
-/// the local compiler shrinks the channel to the room left by everything else the request holds:
-/// its prompt, the preserved prior checkpoint, the output allowance and the safety reserve.
+/// `reduceChannel`: the request for one channel, without reasoning and with bounded tool
+/// arguments. A request that fits is sent as it is. Otherwise the local compiler shrinks the
+/// channel, which it reads unclipped so its encoded-payload scrubber sees whole base64 runs, to
+/// the room left by everything else the request holds: its prompt, the preserved prior
+/// checkpoint, the output allowance and the safety reserve.
 async fn fit_channel<F>(
     messages: &[AgentMessage],
     preparation: &Preparation,
@@ -839,7 +842,7 @@ where
     F: Fn(&[AgentMessage]) -> SummaryPrompt,
 {
     let measure = |prompt: &SummaryPrompt| crate::diagnostics::summary_request_tokens(prompt, context.model);
-    let prompt = build(messages);
+    let prompt = build(&compact_messages_for_llm_summary(messages));
     let over = measure(&prompt);
     if over.over_budget_tokens() <= 0.0 {
         return Ok((prompt, None));

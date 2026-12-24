@@ -30,11 +30,14 @@
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_live_voice/router_case.rs",
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_router_v05.rs",
       "rust/crates/aiden-remote-server/tests/parity/aiden_remote_router_v05_hosts.rs",
-      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_router_v05_bots.rs"
+      "rust/crates/aiden-remote-server/tests/parity/aiden_remote_router_v05_bots.rs",
+      "rust/crates/aiden-remote-server/tests/parity/seamless_sync/router.rs",
+      "rust/crates/aiden-remote-server/tests/parity/app_proposals.rs",
+      "rust/crates/aiden-remote-server/tests/parity/push/router.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "63ca54b2a27af911bea99de6c344903a454ee6bf75ac986b0f49edaf121d8c10"
+      "commit": "eface8d7bb",
+      "sha256": "afa77134e363a013530ca21902930ace167b05550e45028983dcb7f21df4dfdd"
     },
     "excludedCases": [
       {

@@ -435,7 +435,7 @@ fn with_bot_messaging_off_for_every_bot_the_switch_is_off_limits_and_says_where_
     adv.global_bot_messaging_enabled = false;
     let h = mount_with(make_state(adv), view);
     assert!(states(&h, "switch", "Can message other Bots").iter().any(|s| s == "disabled"));
-    assert!(all_text(&h).contains("Bot messaging is off for every Bot in Settings → Approvals → Advanced."));
+    assert!(all_text(&h).contains("Bot messaging is off for every Bot in Settings → Bots."));
 }
 
 /// ts: Default look in the look popover puts the default colour and shape back at once

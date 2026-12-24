@@ -13,7 +13,7 @@ use aiden_ui::components::controls::progress;
 use rune::{El, LiveRegion, Tx, col, row, text};
 
 use crate::Look;
-use crate::host::{ProvidersHost, ProvidersRequest};
+use crate::host::{ProvidersHost, ProvidersLoad, ProvidersRequest};
 
 /// Element keys for the runtime section and its controls.
 // Every action here is an HTML `<button>` in React, which presses on Enter: each opts in with
@@ -147,62 +147,170 @@ pub fn sync_harness_focus(ui: &mut HarnessRuntimeUi, opened_confirm: bool, tx: &
     tx.focus(key, true);
 }
 
+/// Returns the active [`HarnessRuntimeUi`] for `provider_id` (either the Settings modal or the
+/// inline Step 2 onboarding Antigravity card).
+pub fn active_harness_mut<'a, H: ProvidersHost>(s: &'a mut H, provider_id: &str) -> Option<&'a mut HarnessRuntimeUi> {
+    let ui = s.providers_ui_mut();
+    if let Some(d) = ui.builtin.as_mut()
+        && d.provider.id == provider_id
+    {
+        return Some(&mut d.harness);
+    }
+    if let Some((pid, harness)) = ui.onboarding_harness.as_mut()
+        && pid == provider_id
+    {
+        return Some(harness);
+    }
+    None
+}
+
+/// Starts reading local harness runtime status for an inline onboarding card (never downloads).
+pub fn request_onboarding_harness_status<H: ProvidersHost>(s: &mut H, provider_id: &str) {
+    let already_loaded =
+        s.providers_ui().onboarding_harness.as_ref().is_some_and(|(pid, h)| pid == provider_id && h.status.is_some());
+    if !already_loaded {
+        s.providers_ui_mut().onboarding_harness = Some((provider_id.to_owned(), HarnessRuntimeUi::default()));
+    } else if let Some((_, h)) = s.providers_ui_mut().onboarding_harness.as_mut() {
+        h.load_error = None;
+    }
+    let _ = s.request(ProvidersRequest::HarnessStatus { provider_id: provider_id.to_owned() });
+}
+
+/// Whether the inline onboarding Antigravity runtime is installed and ready for sign-in.
+pub fn onboarding_harness_ready<H: ProvidersHost>(s: &H, provider_id: &str) -> bool {
+    s.providers_ui()
+        .onboarding_harness
+        .as_ref()
+        .filter(|(pid, _)| pid == provider_id)
+        .and_then(|(_, h)| h.status.as_ref())
+        .is_some_and(|st| st.runtime.status == AcpHarnessRuntimeStatus::Installed)
+}
+
+/// Hint explaining why sign-in is disabled before the runtime is installed (`harnessSignInHint`).
+pub fn onboarding_harness_sign_in_hint<H: ProvidersHost>(s: &H, provider_id: &str) -> Option<String> {
+    let status = s
+        .providers_ui()
+        .onboarding_harness
+        .as_ref()
+        .filter(|(pid, _)| pid == provider_id)
+        .and_then(|(_, h)| h.status.as_ref());
+    aiden_acp::shared::harness_sign_in_hint(status.map(|st| &st.runtime)).map(str::to_owned)
+}
+
+/// Renders [`harness_runtime_section`] for the inline onboarding Antigravity card.
+pub fn onboarding_harness_section<H: ProvidersHost + 'static>(
+    s: &H,
+    provider_id: &str,
+    label: &str,
+    look: &Look,
+) -> El {
+    let fallback = HarnessRuntimeUi::default();
+    let ui = s
+        .providers_ui()
+        .onboarding_harness
+        .as_ref()
+        .filter(|(pid, _)| pid == provider_id)
+        .map_or(&fallback, |(_, h)| h);
+    harness_runtime_section::<H>(provider_id, label, ui, true, look)
+}
+
 /// Delivers an asynchronous harness runtime status push (`providers:harness:changed`)
-/// to the open built-in setup dialog, preserving keyboard focus across action swaps.
+/// to the open built-in setup dialog or inline onboarding card, preserving keyboard focus across
+/// action swaps.
 pub fn deliver_harness_status<H: ProvidersHost>(s: &mut H, next: AcpHarnessStatus, tx: &mut Tx) {
-    let Some(d) = s.providers_ui_mut().builtin.as_mut() else {
+    let Some(harness) = active_harness_mut(s, &next.provider_id) else {
         return;
     };
-    if d.provider.id != next.provider_id {
-        return;
-    }
-    let prev_status = d.harness.status.as_ref().map(|st| st.runtime.status);
+    let prev_status = harness.status.as_ref().map(|st| st.runtime.status);
     if next.runtime.status != AcpHarnessRuntimeStatus::Installed {
-        d.harness.confirm_remove = false;
+        harness.confirm_remove = false;
     }
     if prev_status == Some(AcpHarnessRuntimeStatus::Installing)
         && next.runtime.status != AcpHarnessRuntimeStatus::Installing
     {
-        d.harness.acting = false;
+        harness.acting = false;
     }
-    d.harness.load_error = None;
-    d.harness.status = Some(next);
-    sync_harness_focus(&mut d.harness, false, tx);
+    harness.load_error = None;
+    harness.status = Some(next);
+    sync_harness_focus(harness, false, tx);
+}
+
+/// Delivers a `ProvidersReply::HarnessStatus` reply to either the open built-in setup dialog
+/// or the inline Step 2 onboarding Antigravity card.
+pub(crate) fn harness_done<H: ProvidersHost>(s: &mut H, result: Result<AcpHarnessStatus, String>, tx: &mut Tx) {
+    let (was_acting, label, provider_id) = if let Some(d) = s.providers_ui_mut().builtin.as_mut() {
+        let was_acting = d.harness.acting;
+        d.harness.acting = false;
+        (was_acting, d.provider.label.clone(), d.provider.id.clone())
+    } else if let Some((pid, harness)) = s.providers_ui_mut().onboarding_harness.as_mut() {
+        let was_acting = harness.acting;
+        harness.acting = false;
+        let pid = pid.clone();
+        let label = match s.provider_list() {
+            ProvidersLoad::Ready(list) => list
+                .iter()
+                .find(|p| p.id == pid)
+                .map(|p| p.label.clone())
+                .unwrap_or_else(|| "Google Antigravity".to_owned()),
+            _ => "Google Antigravity".to_owned(),
+        };
+        (was_acting, label, pid)
+    } else {
+        return;
+    };
+    match result {
+        Ok(status) => {
+            let installed = status.runtime.status == AcpHarnessRuntimeStatus::Installed;
+            deliver_harness_status(s, status, tx);
+            if was_acting && installed {
+                s.toast_success(&format!("{label} is installed."), None);
+            }
+        }
+        Err(err) => {
+            if was_acting {
+                let message = if err.is_empty() { format!("Couldn't update {label}.") } else { err };
+                s.toast_error(&message, None);
+            } else {
+                let message = if err.is_empty() { "Aiden couldn't read the runtime status.".to_owned() } else { err };
+                deliver_harness_load_error(s, &provider_id, message);
+            }
+        }
+    }
 }
 
 /// Delivers a status-read failure while no status is known.
 pub fn deliver_harness_load_error<H: ProvidersHost>(s: &mut H, provider_id: &str, error: String) {
-    let Some(d) = s.providers_ui_mut().builtin.as_mut() else {
+    let Some(harness) = active_harness_mut(s, provider_id) else {
         return;
     };
-    if d.provider.id != provider_id {
-        return;
-    }
-    if d.harness.status.is_none() {
-        d.harness.load_error = Some(error);
+    if harness.status.is_none() {
+        harness.load_error = Some(error);
     }
 }
 
 /// Handles Escape when the inline remove confirmation is active: backs out to
 /// "Remove runtime" without closing the parent dialog.
 pub fn handle_harness_escape<H: ProvidersHost>(s: &mut H, tx: &mut Tx) -> bool {
-    let Some(d) = s.providers_ui_mut().builtin.as_mut() else {
+    let ui = s.providers_ui_mut();
+    let harness = if let Some(d) = ui.builtin.as_mut() {
+        &mut d.harness
+    } else if let Some((_, h)) = ui.onboarding_harness.as_mut() {
+        h
+    } else {
         return false;
     };
-    if !d.harness.confirm_remove {
+    if !harness.confirm_remove {
         return false;
     }
-    d.harness.confirm_remove = false;
-    d.harness.focused_inside = true;
+    harness.confirm_remove = false;
+    harness.focused_inside = true;
     tx.focus(HARNESS_REMOVE_KEY, true);
     true
 }
 
-fn mark_focused<H: ProvidersHost>(s: &mut H, on: bool) {
-    if let Some(d) = s.providers_ui_mut().builtin.as_mut()
-        && on
-    {
-        d.harness.focused_inside = true;
+fn mark_focused<H: ProvidersHost>(s: &mut H, provider_id: &str, on: bool) {
+    if on && let Some(harness) = active_harness_mut(s, provider_id) {
+        harness.focused_inside = true;
     }
 }
 
@@ -243,8 +351,8 @@ pub fn harness_runtime_section<H: ProvidersHost + 'static>(
                     .variant(Variant::Filled)
                     .icon(&aiden_icons::lucide::REFRESH_CW)
                     .on_press(move |s: &mut H, _| {
-                        if let Some(d) = s.providers_ui_mut().builtin.as_mut() {
-                            d.harness.load_error = None;
+                        if let Some(h) = active_harness_mut(s, &pid) {
+                            h.load_error = None;
                         }
                         let _ = s.request(ProvidersRequest::HarnessStatus { provider_id: pid.clone() });
                     })
@@ -278,6 +386,7 @@ pub fn harness_runtime_section<H: ProvidersHost + 'static>(
     );
     let pct = download_percent(runtime);
 
+    let focus_pid = provider_id.to_owned();
     let mut section = col()
         .key(HARNESS_SECTION_KEY)
         .role("group")
@@ -285,7 +394,7 @@ pub fn harness_runtime_section<H: ProvidersHost + 'static>(
         .focusable(true)
         .gap(8.0)
         .items_start()
-        .on_focus_change(|s: &mut H, on, _| mark_focused(s, on))
+        .on_focus_change(move |s: &mut H, on, _| mark_focused(s, &focus_pid, on))
         .on_key(|s: &mut H, ev, tx| if ev.key == rune::Key::Escape { handle_harness_escape(s, tx) } else { false })
         .child(text("Runtime").font(t.small_strong).color(p.text))
         .child(text(summary).key(HARNESS_SUMMARY_KEY).font(t.small).color(p.text2).wrap())
@@ -310,18 +419,19 @@ pub fn harness_runtime_section<H: ProvidersHost + 'static>(
             );
         }
         let pid = provider_id.to_owned();
+        let pid_focus = provider_id.to_owned();
         let cancel_btn = Button::new(HARNESS_CANCEL_KEY, "Cancel installation")
             .size(Size::Small)
             .variant(Variant::Muted)
             .on_press(move |s: &mut H, _| {
-                if let Some(d) = s.providers_ui_mut().builtin.as_mut() {
-                    d.harness.focused_inside = true;
+                if let Some(h) = active_harness_mut(s, &pid) {
+                    h.focused_inside = true;
                 }
                 let _ = s.request(ProvidersRequest::HarnessCancelInstall { provider_id: pid.clone() });
             })
             .build(p, t)
             .press_on_return()
-            .on_focus_change(|s: &mut H, on, _| mark_focused(s, on));
+            .on_focus_change(move |s: &mut H, on, _| mark_focused(s, &pid_focus, on));
         section = section.child(installing_col.child(cancel_btn));
     }
 
@@ -332,6 +442,7 @@ pub fn harness_runtime_section<H: ProvidersHost + 'static>(
             _ => format!("Install {label}"),
         };
         let pid = provider_id.to_owned();
+        let pid_focus = provider_id.to_owned();
         let icon_glyph = if ui.acting { &aiden_icons::lucide::LOADER_CIRCLE } else { &aiden_icons::lucide::DOWNLOAD };
         let install_btn = Button::new(HARNESS_INSTALL_KEY, install_label)
             .size(Size::Small)
@@ -339,54 +450,57 @@ pub fn harness_runtime_section<H: ProvidersHost + 'static>(
             .icon(icon_glyph)
             .disabled(ui.acting)
             .on_press(move |s: &mut H, _| {
-                if let Some(d) = s.providers_ui_mut().builtin.as_mut() {
-                    if d.harness.acting {
+                if let Some(h) = active_harness_mut(s, &pid) {
+                    if h.acting {
                         return;
                     }
-                    d.harness.focused_inside = true;
-                    d.harness.acting = true;
+                    h.focused_inside = true;
+                    h.acting = true;
                 }
                 let _ = s.request(ProvidersRequest::HarnessInstall { provider_id: pid.clone() });
             })
             .build(p, t)
             .press_on_return()
-            .on_focus_change(|s: &mut H, on, _| mark_focused(s, on));
+            .on_focus_change(move |s: &mut H, on, _| mark_focused(s, &pid_focus, on));
         section = section.child(install_btn);
     }
 
     if runtime.status == AcpHarnessRuntimeStatus::Installed {
         if ui.confirm_remove {
             let pid = provider_id.to_owned();
+            let pid_focus = provider_id.to_owned();
             let remove_confirm = Button::new(HARNESS_CONFIRM_REMOVE_KEY, "Remove")
                 .size(Size::Small)
                 .variant(Variant::Destructive)
                 .disabled(ui.acting)
                 .on_press(move |s: &mut H, _| {
-                    if let Some(d) = s.providers_ui_mut().builtin.as_mut() {
-                        if d.harness.acting {
+                    if let Some(h) = active_harness_mut(s, &pid) {
+                        if h.acting {
                             return;
                         }
-                        d.harness.focused_inside = true;
-                        d.harness.acting = true;
+                        h.focused_inside = true;
+                        h.acting = true;
                     }
                     let _ = s.request(ProvidersRequest::HarnessRemove { provider_id: pid.clone() });
                 })
                 .build(p, t)
                 .press_on_return()
-                .on_focus_change(|s: &mut H, on, _| mark_focused(s, on));
+                .on_focus_change(move |s: &mut H, on, _| mark_focused(s, &pid_focus, on));
+            let pid_keep = provider_id.to_owned();
+            let pid_keep_focus = provider_id.to_owned();
             let keep_btn = Button::new(HARNESS_KEEP_KEY, "Keep")
                 .size(Size::Small)
                 .variant(Variant::Muted)
-                .on_press(|s: &mut H, tx| {
-                    if let Some(d) = s.providers_ui_mut().builtin.as_mut() {
-                        d.harness.confirm_remove = false;
-                        d.harness.focused_inside = true;
+                .on_press(move |s: &mut H, tx| {
+                    if let Some(h) = active_harness_mut(s, &pid_keep) {
+                        h.confirm_remove = false;
+                        h.focused_inside = true;
                         tx.focus(HARNESS_REMOVE_KEY, true);
                     }
                 })
                 .build(p, t)
                 .press_on_return()
-                .on_focus_change(|s: &mut H, on, _| mark_focused(s, on));
+                .on_focus_change(move |s: &mut H, on, _| mark_focused(s, &pid_keep_focus, on));
             section = section.child(
                 row()
                     .items_center()
@@ -405,21 +519,23 @@ pub fn harness_runtime_section<H: ProvidersHost + 'static>(
             );
         } else {
             let busy_reason = format!("Stop running {label} chats first.");
+            let pid_rem = provider_id.to_owned();
+            let pid_rem_focus = provider_id.to_owned();
             let mut remove_btn = Button::new(HARNESS_REMOVE_KEY, "Remove runtime")
                 .size(Size::Small)
                 .variant(Variant::Muted)
                 .icon(&aiden_icons::lucide::TRASH_2)
                 .disabled(status.busy || ui.acting)
-                .on_press(|s: &mut H, tx| {
-                    if let Some(d) = s.providers_ui_mut().builtin.as_mut() {
-                        d.harness.confirm_remove = true;
-                        d.harness.focused_inside = true;
-                        sync_harness_focus(&mut d.harness, true, tx);
+                .on_press(move |s: &mut H, tx| {
+                    if let Some(h) = active_harness_mut(s, &pid_rem) {
+                        h.confirm_remove = true;
+                        h.focused_inside = true;
+                        sync_harness_focus(h, true, tx);
                     }
                 })
                 .build(p, t)
                 .press_on_return()
-                .on_focus_change(|s: &mut H, on, _| mark_focused(s, on));
+                .on_focus_change(move |s: &mut H, on, _| mark_focused(s, &pid_rem_focus, on));
             if status.busy {
                 remove_btn = remove_btn.description(busy_reason.clone());
             }

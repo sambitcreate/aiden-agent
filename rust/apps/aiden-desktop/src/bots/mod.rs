@@ -1,5 +1,5 @@
 //! Desktop Bots subsystem mount (`aiden-bots`, `aiden-bot-runtime`, `aiden-bot-routine-events`,
-//! `aiden-bot-handlers`, `aiden-telegram`, `aiden-bot-computers`, `aiden-feature-bots`,
+//! `aiden-bot-handlers`, `aiden-bot-computers`, `aiden-feature-bots`,
 //! `aiden-feature-bots-pages`, `aiden-feature-bot-bubbles`, and Remote Access Bot routes).
 
 pub mod agent_tools;
@@ -9,6 +9,8 @@ pub mod bubble_feed;
 pub mod bubbles;
 pub(crate) mod chat_sync;
 pub mod connect_cards;
+mod connector_transport;
+mod execution_issues;
 pub mod execution_port;
 pub mod file_access;
 pub mod files;
@@ -28,7 +30,6 @@ pub mod sidebar;
 mod spending;
 mod started_chats;
 pub mod starter;
-pub mod telegram;
 pub mod tools;
 pub mod ui;
 
@@ -58,7 +59,6 @@ use self::handlers::{DesktopBotHandlers, desktop_bot_platform_capabilities};
 use self::live::{BotLiveFeed, BotUiOutcome};
 use self::runtime::{DESKTOP_AUDIENCE_ID, DesktopBotRuntime};
 use self::starter::BotCreationKeyStore;
-use self::telegram::DesktopTelegram;
 use crate::app::UiSender;
 use crate::bot_computers::DesktopBotComputers;
 use crate::turns::generation::{PiRuntime, ProviderBook};
@@ -75,7 +75,6 @@ pub struct DesktopBots {
     pub capabilities: BotPlatformCapabilities,
     pub runtime: Arc<DesktopBotRuntime>,
     pub bubbles: Arc<DesktopBotBubbles>,
-    pub telegram: Arc<DesktopTelegram>,
     pub handlers: Arc<DesktopBotHandlers>,
     pub live: BotLiveFeed,
     creation_keys: Arc<BotCreationKeyStore>,
@@ -153,17 +152,6 @@ impl DesktopBots {
             locked(&needing).push(payload.bot_id);
             attention_ui.wake();
         }));
-        let telegram = DesktopTelegram::new(
-            profile_dir,
-            clock,
-            stores,
-            keys,
-            providers,
-            chats,
-            &runtime,
-            capabilities.bots,
-            ui.clone(),
-        );
         let handlers = DesktopBotHandlers::new(platform, &runtime, &bubbles, ui.clone());
 
         let live = BotLiveFeed::new(runtime.live_projection.clone(), ui.clone());
@@ -173,7 +161,6 @@ impl DesktopBots {
             capabilities,
             runtime,
             bubbles,
-            telegram,
             handlers,
             live,
             creation_keys,
@@ -188,7 +175,6 @@ impl DesktopBots {
     /// (`start_bot_application_then_reconcile`) when the platform supports Bots.
     pub fn start(self: &Arc<Self>, handle: tokio::runtime::Handle) {
         *locked(&self.tokio_handle) = Some(handle.clone());
-        self.telegram.attach_runtime(handle.clone());
         if !self.capabilities.bots {
             return;
         }
@@ -220,12 +206,10 @@ impl DesktopBots {
         self.runtime.set_pi_runtime(pi);
     }
 
-    /// Clean shutdown on app quit: stop & settle Telegram, tear down live projection disposer and
-    /// extension handles.
+    /// Clean shutdown on app quit: tear down live projection disposer and extension handles.
     pub fn shutdown(&self) {
         self.live.unwatch();
         self.bubbles.close_all_overlays();
-        self.telegram.stop_and_settle();
         self.runtime.shutdown();
     }
 
@@ -249,7 +233,7 @@ impl DesktopBots {
 
     /// Run session work to its end for a caller on the UI thread. A thread of its own keeps this
     /// safe when that caller is already inside a runtime.
-    fn wait<T: Send>(&self, work: impl Future<Output = Result<T, String>> + Send) -> Result<T, String> {
+    pub(crate) fn wait<T: Send>(&self, work: impl Future<Output = Result<T, String>> + Send) -> Result<T, String> {
         let handle = locked(&self.tokio_handle).clone();
         std::thread::scope(|scope| {
             scope
@@ -276,6 +260,15 @@ impl DesktopBots {
     pub fn remove_allowance(&self, bot_id: &str, entry_id: &str) -> Result<bool, String> {
         self.require_bots()?;
         self.wait(async { self.runtime.allow_list.remove(bot_id, entry_id).await.map_err(|error| error.to_string()) })
+    }
+
+    /// The Bot's scheduled and event routines. One that cannot be read counts as none.
+    pub(crate) fn routine_count(&self, bot_id: &str) -> usize {
+        let scheduled =
+            self.runtime.schedule_store.list().iter().filter(|task| task.bot_id.as_deref() == Some(bot_id)).count();
+        let events =
+            self.wait(async { self.runtime.event_routines.list(bot_id).await.map_err(|error| error.to_string()) });
+        scheduled + events.map_or(0, |events| events.len())
     }
 
     fn require_bots(&self) -> Result<(), String> {

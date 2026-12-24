@@ -1122,25 +1122,40 @@ impl RemoteBotChatViewState {
     }
 
     pub fn on_subscribed(&mut self, result: Result<(String, RemoteBotStream), String>) -> Vec<RemoteBotChatEffect> {
-        let requests = self.follower.on_subscribed(result);
-        self.absorb(requests)
+        let r = self.follower.on_subscribed(result);
+        self.absorb(r)
+    }
+
+    /// Handles a subscription reply carrying optional initial failure text (`#1160`).
+    pub fn on_subscribed_with_failure(
+        &mut self,
+        result: Result<(String, RemoteBotStream, Option<String>), String>,
+    ) -> Vec<RemoteBotChatEffect> {
+        let r = self.follower.on_subscribed_with_failure(result);
+        self.absorb(r)
+    }
+
+    /// Handles a Bot stream open failure (`#1160`).
+    pub fn on_stream_failed(&mut self, message: String) -> Vec<RemoteBotChatEffect> {
+        self.follower.on_stream_failed(message);
+        self.absorb(Vec::new())
     }
 
     pub fn on_read(
         &mut self,
-        request: u64,
-        result: Result<RemoteBotSessionWire, RemoteCallError>,
+        req: u64,
+        res: Result<RemoteBotSessionWire, RemoteCallError>,
     ) -> Vec<RemoteBotChatEffect> {
-        let requests = self.follower.on_read(request, result);
-        self.absorb(requests)
+        let r = self.follower.on_read(req, res);
+        self.absorb(r)
     }
 
     pub fn on_older(
         &mut self,
-        request: u64,
-        result: Result<RemoteBotSessionEntriesPage, RemoteCallError>,
+        req: u64,
+        res: Result<RemoteBotSessionEntriesPage, RemoteCallError>,
     ) -> Vec<RemoteBotChatEffect> {
-        let requests = self.follower.on_older(request, result);
+        let requests = self.follower.on_older(req, res);
         match self.follower.take_older_outcome() {
             Some(RemoteBotOlderOutcome::Unsupported) => self.older_on_host_only = true,
             Some(RemoteBotOlderOutcome::Failed(message)) => {
@@ -1152,14 +1167,14 @@ impl RemoteBotChatViewState {
     }
 
     pub fn on_event(&mut self, event: &RemoteBotSessionEvent) -> Vec<RemoteBotChatEffect> {
-        let requests = self.follower.on_event(event);
-        self.absorb(requests)
+        let r = self.follower.on_event(event);
+        self.absorb(r)
     }
 
     /// The stream carried something this Mac cannot read.
     pub fn on_resync(&mut self) -> Vec<RemoteBotChatEffect> {
-        let requests = self.follower.on_resync();
-        self.absorb(requests)
+        let r = self.follower.on_resync();
+        self.absorb(r)
     }
 
     pub fn on_stream(&mut self, stream: RemoteBotStream) -> Vec<RemoteBotChatEffect> {
@@ -1168,8 +1183,8 @@ impl RemoteBotChatViewState {
     }
 
     pub fn reload(&mut self) -> Vec<RemoteBotChatEffect> {
-        let requests = self.follower.reload();
-        self.absorb(requests)
+        let r = self.follower.reload();
+        self.absorb(r)
     }
 
     /// While the stream reconnects, reads the session so a change made here shows now.
@@ -2981,39 +2996,27 @@ pub fn remote_bot_chat_view_with_hooks<S: 'static>(
                 .child(row().gap(4.0).child(prev).child(next)),
         );
     }
-    let mut slot = col().key("rb-needs-you-slot").gap(6.0);
-    let mut slot_has_card = false;
-    if let Some(key) = &current_key {
-        if let Some(wait_id) = key.strip_prefix("handoff:")
-            && let Some(handoff) = state.handoff().filter(|h| h.wait_id == wait_id)
-        {
-            slot = slot.child(remote_handoff_card(state, handoff, &on_action, p, t));
-            slot_has_card = true;
-        } else if let Some(wait_id) = key.strip_prefix("approval:") {
-            if let Some(approval) = state.approval().filter(|a| a.wait_id == wait_id) {
-                slot = slot.child(remote_approval_card(state, approval, &on_action, p, t));
-                slot_has_card = true;
-            }
-        } else if let Some(wait_id) = key.strip_prefix("access:") {
-            if let Some(acc) = state.access_request().filter(|a| a.wait_id == wait_id) {
-                slot = slot.child(remote_access_card(state, acc, &on_action, p, t));
-                slot_has_card = true;
-            }
-        } else if key.starts_with("plan:")
-            && let Some(plan) = state.pending_plan()
-        {
-            slot = slot.child(remote_plan_card(state, plan, &on_action, p, t));
-            slot_has_card = true;
+    let card = current_key.as_deref().and_then(|key| {
+        if let Some(id) = key.strip_prefix("handoff:") {
+            state.handoff().filter(|h| h.wait_id == id).map(|h| remote_handoff_card(state, h, &on_action, p, t))
+        } else if let Some(id) = key.strip_prefix("approval:") {
+            state.approval().filter(|a| a.wait_id == id).map(|a| remote_approval_card(state, a, &on_action, p, t))
+        } else if let Some(id) = key.strip_prefix("access:") {
+            state.access_request().filter(|a| a.wait_id == id).map(|a| remote_access_card(state, a, &on_action, p, t))
+        } else if key.starts_with("plan:") {
+            state.pending_plan().map(|plan| remote_plan_card(state, plan, &on_action, p, t))
+        } else {
+            None
         }
-    }
-    if slot_has_card {
-        root = root.child(slot);
-    }
-
-    // ---- Approval status line / question / composer ---------------------------------------
-    if let Some((status, _)) = state.approval_status.as_ref().filter(|_| !slot_has_card) {
-        root =
-            root.child(el().key("rb-approval-status").role("status").child(styled(status.clone(), t.small, p.text2)));
+    });
+    let attention = card.map(|c| col().key("rb-needs-you-slot").gap(6.0).child(c)).or_else(|| {
+        state
+            .approval_status
+            .as_ref()
+            .map(|(s, _)| el().key("rb-approval-status").role("status").child(styled(s.clone(), t.small, p.text2)))
+    });
+    if let Some(banners) = crate::needs_you_banner_stack("remote-bot-composer-banner-stack", attention, p, t) {
+        root = root.child(banners);
     }
     if state.question_on_show() {
         if let Some(q) = state.question_on_card() {
@@ -3837,10 +3840,14 @@ fn remote_plan_card<S: 'static>(
     let deny = answer("rb-plan-deny", "Deny", Variant::Filled, "not_now");
     let allow = answer("rb-plan-approve", "Allow once", Variant::Accent, "approve");
     children.push(row().gap(8.0).child(deny).child(allow));
+    remote_plan_box("rb-plan-card", eyebrow, children, p)
+}
+
+fn remote_plan_box(key: &'static str, label: String, children: Vec<El>, p: &Pal) -> El {
     col()
-        .key("rb-plan-card")
+        .key(key)
         .role("group")
-        .label(eyebrow)
+        .label(label)
         .w_full()
         .min_w(0.0)
         .gap(6.0)
@@ -3873,28 +3880,8 @@ fn remote_active_plan<S: 'static>(
     ];
     children.extend(remote_plan_review(plan, true, p, t));
     children.extend(remote_plan_error(state, plan, p, t));
-    children.push(button(
-        "rb-plan-stop",
-        "Stop plan",
-        Variant::Filled,
-        Size::Small,
-        state.plan_busy(&plan.plan_id),
-        cb.clone(),
-        RemoteBotChatAction::AnswerPlan { decision: "stop".to_owned() },
-        p,
-        t,
-    ));
-    let label = format!("{}’s approved plan", state.bot_name);
-    col()
-        .key("rb-active-plan")
-        .role("group")
-        .label(label)
-        .w_full()
-        .min_w(0.0)
-        .gap(6.0)
-        .padding(12.0)
-        .radius(aiden_theme::generated::RADII.card)
-        .fill(p.popover)
-        .border(1.0, p.border_field)
-        .children(children)
+    let busy = state.plan_busy(&plan.plan_id);
+    let stop = RemoteBotChatAction::AnswerPlan { decision: "stop".to_owned() };
+    children.push(button("rb-plan-stop", "Stop plan", Variant::Filled, Size::Small, busy, cb.clone(), stop, p, t));
+    remote_plan_box("rb-active-plan", format!("{}’s approved plan", state.bot_name), children, p)
 }

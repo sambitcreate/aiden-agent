@@ -83,6 +83,10 @@ Initial capability IDs:
 | `agents:watchdog-v1` | Opt-in, display-only (contract revision 73). Pairs with `agents:read` to expose closed-enum `watchdogStatus`. Negotiable post-pairing alone, never issued by pairing. See "Delegated agent watchdog status, revision 73". |
 | `agents:workflows-v1` | Opt-in, display-only (contract revision 73). Pairs with `agents:read` to expose closed `workflow` lane/stage metadata and workflow milestones. Negotiable post-pairing alone, never issued by pairing. See "Delegated agent declarative workflows, revision 73". |
 | `agents:workflow-resume-v1` | Opt-in (contract revision 73). Pairs with `agents:read`, `agents:workflows-v1`, and (for resume) `chat:write` to expose `"stage_reused"`, `canResumeWorkflow`, and `POST /chats/{chatId}/workflows/{workflowId}/resume`. Negotiable post-pairing alone, never issued by pairing. See "Delegated agent workflow resume and step reuse, revision 73". |
+| `inbox:events` | Opt-in, phone-only (contract revision 74). Opens `GET /inbox/events`, a lightweight SSE invalidation hint stream emitting `ready` and capability-filtered `hint` domains (`chats`, `bots`, `workspaces`, `runs`, `models`, `schedules`, `keep_awake`, `routine_feed`) with non-Bot chat/run isolation. Advertised in `serverCapabilities` only to non-desktop devices while wired (desktop and `aiden serve`); paired desktops are refused with `403 capability_denied`, unwired hosts answer `404 not_found`, never issued by pairing, and no `/server` feature token. See "Seamless desktop ↔ mobile sync, revision 74". |
+| `runs:prompt-snapshot` | Opt-in, phone-only (contract revision 74). Opens `GET /chats/{chatId}/runs/current/prompt` for a single-call JSON snapshot of pending approvals and questions on a chat's active run, requiring `runs:observe`, `chat:read`, and per-chat read access. Advertised in `serverCapabilities` only to non-desktop devices while host runs and chats are wired (desktop and `aiden serve`); paired desktops are refused with `403 capability_denied`, unwired hosts answer `404 not_found`, never issued by pairing, and no `/server` feature token. See "Seamless desktop ↔ mobile sync, revision 74". |
+| `app-proposals:read` | Opt-in, phone-only (contract revision 75). Delivers `appProposals` on assistant messages in place of their plain-text fallback and, with `chat:read` and `app-controls:read`, opens `GET /chats/{chatId}/proposals/{proposalId}`; answering also needs `app-controls:respond`. Advertised in `serverCapabilities` only to phones while the host serves the cards; negotiable only while the owner allows paired-device chat controls, never issued by pairing, and no `/server` feature token. See "Host-owned App Proposals (revision 75)". |
+| `push:alerts` | Opt-in, phone-only (contract revision 76). Opens `PUT`/`DELETE /device/push`, `POST /device/push/test` and `PUT`/`DELETE /device/push/live-activities/{runId}`, so a paired phone can take end-to-end sealed push alerts and iOS Live Activity push updates through the fixed stateless relay (`docs/push.md`). Advertised in `serverCapabilities` only to phones, and only while push is wired and a relay origin and token are set (desktop and `aiden serve`); paired desktops are refused with `403 capability_denied`, unwired hosts answer `404 not_found`, never issued by pairing, and no `/server` feature token. See "Mobile push alerts (revision 76)". |
 | `chat:new-worktree` | Opt-in (contract revision 53, provisional). Opens `POST /chats/{chatId}/worktree`, which also needs `chat:write` and `git:write`. The opt-in only says the device can show the step; making the worktree is a Git write. Negotiable post-pairing by any device type through `POST /device/capabilities` while the host lists it in `serverCapabilities` (the host lists it only where it can make worktrees), never issued by pairing. There is no `/server` feature token for it. A host before revision 53 refuses the name, so devices ask for it in a call of their own. See "New worktree from a phone, revision 53". |
 | `tasks:read` | Read the bounded chat task-progress projection and receive `task_update` events. Granted only after explicit client negotiation at pairing or post-pairing. |
 | `agents:read` | Read the bounded delegated-agent roster projection and receive `agents_update` events. Granted only after explicit client negotiation at pairing or post-pairing. |
@@ -406,14 +410,15 @@ The hub's exec route is never relayed and the hub stays bound to loopback. Relay
 
 ### Scheduled tasks
 
-- `GET|POST /scheduled-tasks`
+- `GET|POST /scheduled-tasks` (pass `?includeTriggers=1` on read/lifecycle endpoints to include trigger tasks with redacted `trigger`, `triggerLabel`, `runAt`, `expiresAt`, `completedAt`, and `precheck`; omitted keeps legacy trigger filtering)
 - `GET|PATCH|DELETE /scheduled-tasks/{taskId}`
 - `POST /scheduled-tasks/{taskId}/pause|resume|run`
+- `POST /scheduled-tasks/{taskId}/test-check` — requires `schedule:write`; runs a single-flight dry-run of a task's zero-token codemode check or pre-check with redacted output (`409` if already running for that task, `429` within the 5-second per-task cooldown, `400` if the task has no codemode check/pre-check).
 - `GET /scheduled-tasks/{taskId}/runs`
 - `GET /scheduled-tasks/notifications?since=<epoch-ms>` — completed runs across all tasks, newest first (max 100 per poll). The cursor is inclusive so same-millisecond runs are never skipped; when the window overflows, the oldest runs are returned and the remainder arrives on the next poll rather than being dropped. The response carries `now` (the server's epoch-ms clock) — clients baseline their first-poll cursor to it instead of the device clock, mark the returned ids delivered, and suppress the history so neither clock skew nor a fresh install can replay or permanently skip runs. Per-item `summary` is redacted and bounded (2,000 chars) so the feed stays under the 1 MB response cap.
 - `POST /scheduled-tasks/preview`
 - `GET /scheduled-tasks/scripts?workspaceId=...` — lists valid scripts with Workspace/Global location labels and binds each opaque `scriptId` handle to the current host selection; invalid or disappearing entries are isolated per entry instead of failing the inventory. Creating or editing a script task verifies that bound file identity before saving, and legacy unbound script tasks stay paused until refreshed, reselected, and saved again. File identities stay on the host and the wire format is unchanged. See [scheduled scripts](scheduled-scripts.md).
-- `GET|PATCH /scheduled-tasks/settings` — the settings revision covers only the six fields a phone reads, so a switch outside them changing (Keep this computer awake, Let chats check back later) never makes a phone's edit fail as changed.
+- `GET|PATCH /scheduled-tasks/settings` — the settings revision covers only the six fields a phone reads, so a switch outside them changing (Keep this computer awake, Let chats check back later) never makes a phone's edit fail as changed; also exposes and patches `quietHours` (`{ enabled, start, end }` or `null`) and `dailyNotificationLimit` (`0` = unlimited, default `20`, max `50`).
 - `GET|PATCH /server/keep-awake` (contract revision 71, `schedule:read` / `schedule:write`) — Keep this computer awake, with its own revision. See "Phone direction batch, revision 71".
 
 Edits and task actions (`pause`, `resume`, and `run`) use `If-Match`/`expectedUpdatedAt`; settings use an equivalent revision. `run` also requires an idempotency key and returns `202` with a durable `runId`. Older clients that omit `If-Match` fail closed with `400` and must refresh before starting a run. Reusing one run key with a different revision returns `409 idempotency_conflict`, allowing clients to discard the stale key instead of retrying an ambiguous operation. Socket loss does not cancel execution. Status is observed in run history. Cancellation follows existing remove/pause/global-disable/revocation/shutdown policy; v1 adds no bespoke remote cancel action.
@@ -784,14 +789,25 @@ LAN is preferred; failed read-only connection establishment may try the next rou
 A mutation is never replayed during failover. Revocation/authentication or protocol
 failure stops the host; an invalid learned route does not block another trusted
 route. A dead active route is exempt from preference cooldown. While using a
-fallback, a better LAN route is preflighted at most once per 30 seconds; failed
-preflights leave the working connection intact. Removed learned routes remain
-suppressed across refresh/restart until the user restores them or re-pairs.
+fallback, a better LAN route is preflighted subject to a 30-second minimum probe
+floor, exponential backoff from 60 seconds to 30 minutes for unreachable LAN
+checks (reset on wake), and a 5-minute cooldown after a LAN switch attempt falls
+back to Tailscale. Failed preflights leave the working connection intact; aborted
+probes and wake-triggered reset checks do not count as LAN failures. Removed
+learned routes remain suppressed across refresh/restart until the user restores
+them or re-pairs.
 
-Unlock/network wakeups perform a bounded authenticated health check and retain
-healthy feeds/run streams. A failure retires the connection and resumes existing
-journal cursors on reconnect. Settings receives only route kind/origin/active
-state, last synchronized time, and a sanitized failure category.
+Unlock/network wakeups perform a bounded authenticated health check and then
+recycle only SSE streams that record no frame or heartbeat during a grace window
+covering at least one 15-second heartbeat interval (20 seconds on LAN, 30 seconds
+on Tailscale). Healthy feeds and run streams stay open, and a stream that opens
+during the window records activity. A failed probe retires the connection and
+resumes existing journal cursors on reconnect. Transient host-feed failures retry
+locally on a 250 ms to 30 s backoff up to a bounded retry ceiling; a feed that
+stays dead transitions the host offline, marks its rows stale, reports one
+sanitized failure diagnostic, and retries on the host-level backoff schedule.
+Settings receives only route kind/origin/active state, last synchronized time,
+and a sanitized failure category.
 
 Progress SSE additionally accepts the optional `Aiden-Progress-Epoch` header
 (the snapshot's bounded opaque epoch, `[A-Za-z0-9._:-]{1,64}`). The cursor is used
@@ -1824,3 +1840,75 @@ Contract revision 73 (`AIDEN_REMOTE_AGENT_WORKFLOW_RESUME_CONTRACT_REVISION`) le
 **Route (`POST /chats/{chatId}/workflows/{workflowId}/resume`).** Requires `chat:write`, `agents:read`, `agents:workflows-v1`, and `agents:workflow-resume-v1` (non-Bot chats only), accepts only an opaque projection-minted `workflowId` scoped to `chatId`, performs pre-mutation TOCTOU re-authorization immediately before invoking the host's 5-step pre-resume gate (`prepareWorkflowResumeV2`), and hands the resume to a chat turn allowed to call `resume_workflow` (a resume turn started for it in an idle chat, or a running turn the person started), and returns the refreshed `ChatAgentRoster` once that call takes the workflow's exclusive claim. When no such turn can take it now (another run holds the chat, including an unattended follow-up or a keep-going round), its turn ends or waits more than 2 minutes without that call, or the workflow was resumed, or handed to a turn that may still resume it, in the last 10 minutes, it answers `409 operation_stale`.
 
 **Fixtures.** `protocol/aiden-remote/v1/fixtures/contract.json` holds `agentWorkflowResume` (`capability: "agents:workflow-resume-v1"`, and a ready `agentRoster` carrying `canResumeWorkflow: true`, `workflow`, and `"stage_reused"`). The iOS and Android apps decode the shared fixture strictly but do not ask for `agents:workflow-resume-v1` yet: neither has a Resume action, so phones leave the grant, `canResumeWorkflow`, and `"stage_reused"` off until one ships.
+
+## Seamless desktop ↔ mobile sync, revision 74
+
+Revision 74 was claimed on 2026-12-04 after `main` moved to 73 (`AIDEN_REMOTE_SEAMLESS_SYNC_CONTRACT_REVISION`). Because `/server.features` is at its 32-token ceiling, revision 74 adds **zero** feature tokens; instead it adds two phone-only opt-in capabilities in `AIDEN_REMOTE_OPT_IN_CAPABILITIES` (never in `AIDEN_REMOTE_HOST_CAPABILITIES`, never issued by pairing) and header-only ring-journal resume on durable Bot session event streams. Both desktop hosts and `aiden serve` wire these endpoints.
+
+**Negotiation.** The host advertises `inbox:events` (when inbox hints are wired) and `runs:prompt-snapshot` (when host runs and chats are wired) in `serverCapabilities` **only to non-desktop devices** (`iphone`, `ipad`, `android`), so older desktop peers strictly parsing `serverCapabilities` are unaffected. A phone negotiates them through `POST /device/capabilities`: a host before revision 74 refuses the unknown names with `400 invalid_request`, an unwired host answers `404 not_found`, and a paired desktop (`mac`, `linux`) is always refused with `403 capability_denied`.
+
+### Phone invalidation hint feed (`inbox:events`, `GET /inbox/events`)
+
+A dedicated lightweight SSE channel (`AidenRemoteInboxHintService`) isolated completely from the desktop `GET /host/events` feed—no full-host snapshots, no desktop journal churn, no `repository` metadata, and no Bot chat leaks.
+
+- **Request.** `GET /inbox/events` requires `inbox:events`, rejects any query string (`400 invalid_request`), refuses paired desktops with `403 capability_denied`, and returns `404 not_found` when unwired.
+- **Lifecycle.** After a synchronous revocation fence, the host opens the stream and immediately sends `event: ready` with `{"protocolVersion":1,"type":"ready"}`, followed by a transport heartbeat comment every 25 seconds (`AIDEN_REMOTE_INBOX_HINT_HEARTBEAT_MS`). Revoking the device immediately closes its open hint streams.
+- **Coalesced `hint` frames.** Domain change signals are debounced per subscriber (~150 ms, `AIDEN_REMOTE_INBOX_HINT_DEBOUNCE_MS`) and flushed as `event: hint` with `{"protocolVersion":1,"type":"hint","domains":[...]}` (1–8 unique domain strings). A slow subscriber whose buffer reaches 32 pending frames is dropped so it reconnects cleanly.
+- **Strict capability filtering.** Every subscriber receives only domains authorized by its own held grants:
+  - `chats` → `chat:read`
+  - `bots` → `bot:read`
+  - `workspaces` → `workspace:read`
+  - `runs` → `runs:observe` and `chat:read`
+  - `models` → `chat:read`
+  - `schedules`, `keep_awake` → `schedule:read`
+  - `routine_feed` → `bot:read`
+- **Non-Bot chat and run isolation.** `chats` and `runs` signals are tracked against visible non-Bot chat summaries (`hostFeedChats()`). Changes to Bot-only chats or Bot-chat runs never emit `chats` or `runs` hints, so a device without `bot:read` never observes Bot activity on this stream.
+
+### Direct pending prompt snapshot (`runs:prompt-snapshot`, `GET /chats/{chatId}/runs/current/prompt`)
+
+Lets a phone fetch pending approval and question prompts for a chat's active run in one JSON request—avoiding an SSE connection and settle delay when opening a chat that needs attention.
+
+- **Request & authorization.** `GET /chats/{chatId}/runs/current/prompt` rejects any query string (`400 invalid_request`), requires `runs:prompt-snapshot` (refused with `403 capability_denied` to paired desktops), and enforces the exact same phone run-observation chain as `GET /chats/{chatId}/runs/current/events`: `runs:observe`, `chat:read`, and per-chat read access (`bot:read` audience for Bot chats).
+- **Direct read & projection.** Reads the active run's summary and pending prompts directly from the host run registry without cloning the run transcript. Pending approvals are projected through the exact same device projection as run SSE frames (`phone*`, `approval:cards`, `approval:plain-words`, `schedule:cards`, `canAllow`, and offered `scopes`); pending questions stay unprojected, matching run gap snapshots.
+- **Response.** Always returns HTTP `200` with `{protocolVersion: 1, chatId, runId, state, approvals, questions}` (`CurrentRunPromptResponse`). When no run is currently held for the chat, `runId` and `state` are `null` and `approvals`/`questions` are empty arrays—never an ambiguous `404`. A recently finished run (`done`, `failed`, or `cancelled`) may also be returned with its terminal `state` and empty `approvals` and `questions` arrays.
+
+### Bot durable session `Last-Event-ID` ring-journal resume (`GET /bots/{botId}/session/events`)
+
+Adds incremental reconnect resume to `GET /bots/{botId}/session/events` without changing its query contract (`requireNoQuery` remains enforced, keeping full compatibility with revision ≤ 73 hosts).
+
+- **Header cursor.** Clients may send `Last-Event-ID: <epoch>:<seq>` (strictly parsed; any malformed header falls back safely to a full `snapshot`). Query cursors remain forbidden (`400 invalid_request`).
+- **Bounded ring journal.** Each `BotLiveProjector` keeps an in-memory replay journal capped at 128 frames (`BOT_SESSION_REPLAY_MAX_FRAMES`) and 512 KiB (`BOT_SESSION_REPLAY_MAX_BYTES`), advancing `journalFloor` on eviction and resetting `journalFloor` past `seq` on history rewrites. It also records the last audience key served per device (`lastAudienceByDevice`, cleared on epoch change).
+- **Replay vs. fallback.** On `openEvents`, the host replays only when the cursor's `epoch` matches the projector's live `epoch`, `clientSeq <= projector.seq`, the device's current audience key matches its previous audience key on this projector, and every frame in `(clientSeq, projector.seq]` is retained and free of audience snapshot barriers:
+  - **Caught up (`clientSeq === projector.seq`, 0 missed frames):** emits a single lightweight `state` frame at `id: <epoch>:<seq>` so the client's SSE parser receives a real frame (clearing stream-down status and resetting reconnect backoff) without resending the full snapshot.
+  - **Behind head (`clientSeq < projector.seq`):** replays the missed frames `(clientSeq, projector.seq]` rendered for that device's audience.
+  - **Fallback:** any malformed cursor, foreign epoch, ahead-of-head sequence, audience change, journal overflow, history rewrite, or snapshot-barrier entry falls back transparently to a full `snapshot` frame.
+- **In-memory live cursor rule.** Clients must send `Last-Event-ID` **only** from a live snapshot already received in memory during the current model instance—never from a disk-hydrated transcript cache (which omits transient live fields such as approvals, questions, hand-offs, plans, issues, activity, queued messages, and partial replies). After a capability change that alters audience projection, clients suppress `Last-Event-ID` on the next stream open until a fresh frame arrives.
+
+**Clients.** On iOS, `AidenUnifiedInboxStore` opens one `GET /inbox/events` stream per foregrounded host granting `inbox:events`, triggering an immediate catch-up poll on `ready`, relaxing timer polling to a 120 s safety heartbeat while `ready` is live, and waking the host's existing conditional poller immediately on `chats`/`bots`/`workspaces`/`runs` hints; `AidenPendingPromptLoader` uses `GET /chats/{chatId}/runs/current/prompt` in one call when `runs:prompt-snapshot` is granted (falling back to `/runs/current/events` on revision ≤ 73 hosts or HTTP 413); and `AidenBotSessionModel` passes `Last-Event-ID` from its in-memory live cursor only. Android adds `INBOX_EVENTS` and `RUNS_PROMPT_SNAPSHOT` capabilities, `AidenCurrentRunPrompt` decoding and client support, `Last-Event-ID` header support on Bot session streams, and contract fixture tests.
+
+**Fixtures.** `seamlessSync` in `protocol/aiden-remote/v1/fixtures/contract.json` carries `capabilities` (`["inbox:events", "runs:prompt-snapshot"]`), `inboxEvents` (`ready` and `hint`), and `currentRunPrompt` (`waiting` and `idle`).
+
+## Host-owned App Proposals (revision 75)
+
+Shows paired phones the App Proposal cards a chat's agent makes on the serving computer (`mcp.*`, `provider.*`, `workspace.*`, `bot.*`, `skill.propose`, `agent.propose`, `hook.propose`, `system.*`). The computer owns each card: a phone reads it, and answers it by its digest.
+
+- **Capability.** `app-proposals:read` is a phone-only opt-in, asked for alone through `POST /device/capabilities`. It is never issued by pairing and has no `/server` feature token, because `/server.features` is full. The host lists it in `serverCapabilities` for phones while it serves the cards. A paired desktop is refused with `403 capability_denied`, a host without the cards answers `404 not_found`, and a host whose owner has not allowed **Paired-device chat controls** answers `403 capability_denied`.
+- **Messages.** Assistant messages carry an optional `appProposals` list of up to 8 `AppProposalRef` descriptors. A device without `app-proposals:read`, which includes every device before revision 75 and every desktop, gets each card's plain-text `fallback` at the end of `message.text` instead. The `ETag` of a chat read covers this choice.
+- **`GET /chats/{chatId}/proposals/{proposalId}`** needs `chat:read`, `app-controls:read` and `app-proposals:read`. It returns the current `AppProposalView`: status, rows, warnings, digest, scope options, masked field descriptors and `remoteSupported`. A Bot's chat, a card no message of that chat shows, and a chat that moved to another workspace all answer `404 not_found`. Host paths, credentials in addresses and values that look like secrets are masked; a card the phone cannot approve also loses its masked fields and its rows about files, commands and addresses.
+- **`POST /chats/{chatId}/proposals/{proposalId}`** (body up to 32 KiB) also needs `app-controls:respond`. The body is `{decision: "approve" | "decline", digest, scopeId?, secrets?}` and nothing else. A phone may decline any card. It may approve only `provider.settings`, `system.spending` and `system.web_search`, and only with `chat:write` and `workspace:manage`. A Web Search change that sets, re-keys or turns on a custom endpoint is always finished on the computer. The host decides this from the pinned change and its current settings, not from the stored `remoteSupported`. Any other approval is refused with `403 capability_denied` ("Finish this approval on your computer.").
+- **One commit.** An approval runs its change once. Sending the same answer again returns the settled card, whatever the settings are by then. An outdated digest, or a card being answered elsewhere, is `409 revision_conflict`. `secrets` go straight to the commit; they are never stored in `app-proposals.json` or repeated in an error.
+- **Turning it off.** Turning off paired-device chat controls, or setting **Controls in chat** to off, refuses reads and answers at once.
+- **Live refresh.** A new or answered card sends `app_controls_changed` on the chat progress stream, so open iOS (`AidenAppProposalCard`) and Android (`NativeAppProposalCard`) cards read again.
+- **Hosts.** The desktop app serves the cards. `aiden serve` makes none, so it never offers the capability.
+- **Fixtures.** `appProposals` in `protocol/aiden-remote/v1/fixtures/contract.json` carries `ref`, `view`, `decision`, `settledView` and `hostOnlyView`.
+
+## Mobile push alerts (revision 76)
+
+The phone-only opt-in `push:alerts` lets a paired phone hear about approvals, questions, finished runs, Bot asks and Bot routine updates while it is locked. A phone adds it with `POST /device/capabilities` once `/server.serverCapabilities` offers it. A paired desktop is refused with `403 capability_denied`. A host with push off, or without a relay origin and token, does not offer it, and its routes answer `404 not_found`. Every route needs an `Idempotency-Key`; the same key with the same body answers again without running twice, and with another body answers `409 idempotency_conflict`.
+
+- `PUT /device/push` saves or replaces the phone's APNs or FCM token, its 32-byte base64 AES-256-GCM `previewKey`, the iOS `apnsEnvironment` (`production` or `development`) and its alert preferences. Returns `{enabled: true, pairing, updatedAt}`.
+- `DELETE /device/push` clears it. Returns `{enabled: false}`. Revoking the device clears it in the same saved change.
+- `POST /device/push/test` queues a `test` push to that phone and returns `202 {queued: true}`, or `409 push_not_enabled` when nothing is registered.
+- `PUT` and `DELETE /device/push/live-activities/{runId}` set or clear an iOS Live Activity push token for an active run and return `204`. `PUT` needs `chat:read`, `runs:observe`, access to the run's chat, and an iOS registration: `409 push_not_enabled` without one, `400 invalid_request` for an Android one, and `404 run_gone` once the run has ended.
+
+The sealed preview is `base64(nonce || ciphertext || tag)`, with the associated data `aiden-push-v1|<kind>|<pairingTag>`. Shared fixture: `protocol/aiden-remote/v1/fixtures/push-seal.json`. See [`docs/push.md`](push.md).

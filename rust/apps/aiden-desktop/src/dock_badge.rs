@@ -228,9 +228,14 @@ pub const DOCK_BADGE_UI_STATE_KEY: &str = "aiden-agent.sidebar.v1:dockBadge";
 
 impl InboxDesktopState {
     /// Load `chat-triage.json` from `user_data` and initialize the Inbox controller + badge driver.
-    pub fn new(user_data: PathBuf, clock: Arc<dyn Clock>, env: &aiden_core::EnvSnapshot) -> Self {
+    pub fn new(
+        user_data: PathBuf,
+        clock: Arc<dyn Clock>,
+        env: &aiden_core::EnvSnapshot,
+        changes: &crate::remote_api::inbox_hints::RemoteChanges,
+    ) -> Self {
         let saved = crate::ui_state::load_from(&user_data);
-        let store = Arc::new(ChatTriageStore::new(user_data, Some(clock), None));
+        let store = Arc::new(ChatTriageStore::new(user_data, Some(clock), Some(changes.chat_listener())));
         let initial = store
             .snapshot()
             .map(|snap| snap.chats.into_iter().map(|(id, e)| (id, to_shell_entry(&e))).collect())

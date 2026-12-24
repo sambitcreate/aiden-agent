@@ -3,16 +3,20 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
+#[cfg(target_os = "macos")]
 use aiden_mcp::approvals::McpStdioApprovalStore;
 use aiden_mcp::catalog::ConnectorCatalogEntry;
+#[cfg(target_os = "macos")]
 use aiden_mcp::credentials::{
     McpConnectionCredentialDependencies, launch_for_desktop, resolve_mcp_connection_credentials,
 };
+#[cfg(target_os = "macos")]
+use aiden_mcp::mac_apps::desktop_stdio_launch_for;
 use aiden_mcp::mac_apps::{
-    BundleInfoKey, McpMacAppProbe, McpMacAppStatus, desktop_stdio_launch_for, is_mcp_mac_app_open, mcp_mac_app_status,
-    open_mcp_mac_app,
+    BundleInfoKey, McpMacAppProbe, McpMacAppStatus, is_mcp_mac_app_open, mcp_mac_app_status, open_mcp_mac_app,
 };
 use aiden_mcp::presets::{McpPresetHost, get_mcp_preset, server_from_preset};
+#[cfg(target_os = "macos")]
 use aiden_mcp::server::McpServer;
 use async_trait::async_trait;
 
@@ -20,6 +24,7 @@ const HOME: &str = "/Users/me";
 const SYSTEM_SERVER: &str = "/Applications/iMCP.app/Contents/MacOS/imcp-server";
 const USER_SERVER: &str = "/Users/me/Applications/iMCP.app/Contents/MacOS/imcp-server";
 
+#[cfg(target_os = "macos")]
 fn next_temp_id() -> u128 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -238,8 +243,10 @@ async fn off_a_mac_nothing_is_looked_up_checked_or_opened() {
     assert!(linux.opened.lock().unwrap().is_empty());
 }
 
+#[cfg(target_os = "macos")]
 struct TestDirs(std::path::PathBuf);
 
+#[cfg(target_os = "macos")]
 impl TestDirs {
     fn new() -> Self {
         let path = std::env::temp_dir().join(format!("aiden-imcp-replaced-{}-{}", std::process::id(), next_temp_id()));
@@ -248,17 +255,20 @@ impl TestDirs {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl Drop for TestDirs {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
+#[cfg(target_os = "macos")]
 struct ApprovedDeps {
     approvals: McpStdioApprovalStore,
     homedir: String,
 }
 
+#[cfg(target_os = "macos")]
 #[async_trait]
 impl McpConnectionCredentialDependencies for ApprovedDeps {
     async fn is_launch_approved(&self, server: &McpServer) -> bool {

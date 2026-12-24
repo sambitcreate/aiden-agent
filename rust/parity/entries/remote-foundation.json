@@ -11,11 +11,12 @@
       "rust/crates/aiden-remote-proto/tests/parity/aiden_remote_protocol_v03.rs",
       "rust/crates/aiden-remote-proto/tests/parity/aiden_remote_protocol_v04.rs",
       "rust/crates/aiden-remote-host/tests/parity/aiden_remote_protocol_host_signals.rs",
-      "rust/crates/aiden-remote-proto/tests/parity/aiden_remote_protocol_v05.rs"
+      "rust/crates/aiden-remote-proto/tests/parity/aiden_remote_protocol_v05.rs",
+      "rust/crates/aiden-remote-proto/tests/parity/push.rs"
     ],
     "portedAgainst": {
-      "commit": "bdb4b26c6",
-      "sha256": "2609fb9d423653944f9d72694e07c8a111e5cf40289fa6ece47d8b5e14bc74d1"
+      "commit": "eface8d7bb",
+      "sha256": "12675adcab8b37db9b56b931d5eb602273292bda2a230c75fabf0d78017450ac"
     },
     "reason": "Every v0.3-or-earlier case ported: contract fixture core, context pressure, task progress, schedule cards, pairing requests, provider creation, fork lineage/prefill, Continue in a new chat, new worktree, background jobs and revision-63 stopped jobs, revision-19 host health/feed/run/control, phone run events, revision-52 Inbox signals. The 12 agents-roster cases (agent interrupt, historical turn selectors, and the ten agents:* revision-73 sections) are the v0.4 subagent and agents-roster wire and are excluded to v0.4 with plan section 10 'Peers ..., subagents, child chats'. v0.5: the Bot, spending, simulator and voice wire cases run on the real aiden-remote-proto parsers; all 7 previously excluded fixture/OpenAPI cases are ported too on the real contract_fixture, mobile_simulators, live_voice, phone_direction and voice_input parsers."
   },

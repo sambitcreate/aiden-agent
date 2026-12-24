@@ -115,11 +115,19 @@ pub fn refresh(app: &mut App) -> bool {
     let chips = &mut app.follow_through_chips;
     chips.last_refresh = Some(now);
     let mut changed = false;
+    let was_active = has_active_follow_through(chips.state.as_ref());
+    let now_active = has_active_follow_through(state.as_ref());
     if chips.chat_id != chat_id {
         chips.chat_id = chat_id;
+        let had_ui = chips.ui.open.is_some()
+            || !chips.ui.outputs_shown.is_empty()
+            || !chips.ui.cancelling.is_empty()
+            || !chips.outputs.is_empty();
         chips.ui = FollowThroughChipsState::default();
         chips.outputs.clear();
-        changed = true;
+        if was_active || now_active || had_ui {
+            changed = true;
+        }
     }
     // A row whose cancel already landed is gone from the list: forget it.
     if let Some(next) = &state {
@@ -127,9 +135,11 @@ pub fn refresh(app: &mut App) -> bool {
     }
     if chips.state != state {
         chips.state = state;
-        changed = true;
+        if was_active || now_active {
+            changed = true;
+        }
     }
-    if !has_active_follow_through(chips.state.as_ref()) && chips.ui.open.is_some() {
+    if !now_active && chips.ui.open.is_some() {
         chips.ui.open = None;
         changed = true;
     }

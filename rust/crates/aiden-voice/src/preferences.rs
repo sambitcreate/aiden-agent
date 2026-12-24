@@ -66,6 +66,9 @@ pub enum DictationLinuxPasteMethod {
     /// Shift+Insert (also offered on primary selection).
     #[serde(rename = "shift-insert")]
     ShiftInsert,
+    /// Super+V (Omarchy and other universal-paste setups).
+    #[serde(rename = "super-v")]
+    SuperV,
     /// Type with a keystroke tool, leaving clipboard alone.
     #[serde(rename = "type")]
     Type,
@@ -82,6 +85,7 @@ impl DictationLinuxPasteMethod {
             Self::Auto => "auto",
             Self::CtrlShiftV => "ctrl-shift-v",
             Self::ShiftInsert => "shift-insert",
+            Self::SuperV => "super-v",
             Self::Type => "type",
             Self::Copy => "copy",
         }
@@ -94,6 +98,7 @@ impl DictationLinuxPasteMethod {
             "auto" => Some(Self::Auto),
             "ctrl-shift-v" => Some(Self::CtrlShiftV),
             "shift-insert" => Some(Self::ShiftInsert),
+            "super-v" => Some(Self::SuperV),
             "type" => Some(Self::Type),
             "copy" => Some(Self::Copy),
             _ => None,

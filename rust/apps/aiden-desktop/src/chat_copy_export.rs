@@ -40,6 +40,8 @@ pub const EXPORTING_CHAT_STATUS: &str = "Exporting chat…";
 pub const COPY_LATEST_TOAST: &str = "Latest response copied";
 /// Toast after the title menu's Copy title (`chat-top-bar.tsx` `copyToClipboard(title, "Chat title")`).
 pub const COPY_TITLE_TOAST: &str = "Chat title copied";
+/// Toast after `chat.copyLink` (`chat-pane.tsx` `"Chat link copied"`).
+pub const COPY_LINK_TOAST: &str = "Chat link copied";
 /// Toast after "Fork with summary…" (`chat-pane.tsx` `forkWithSummary`).
 pub const FORK_SUMMARY_TOAST: &str = "Forked — Aiden is summarizing the original chat";
 /// Toast after "Edit in fork with summary…" (`chat-pane.tsx` `forkWithSummary`).
@@ -584,6 +586,28 @@ pub fn fork_summary_dialog(s: &App) -> Option<El> {
         &p,
         &t,
     ))
+}
+
+/// Returns the copyable `aiden://chat/<id>` deep link for the currently open chat, or `None` when
+/// the open chat is unsaved, Temporary, Assistant, Bot, feature-owned, or in a removed workspace.
+#[must_use]
+pub fn copyable_open_chat_link(app: &App) -> Option<String> {
+    let chat_id = app.open_chat_id()?;
+    if app.is_draft(chat_id) {
+        return None;
+    }
+    let meta = app.services.chats.get_meta(chat_id).ok().flatten()?;
+    let workspace_id =
+        aiden_chats::search::persisted_chat_workspace_id(meta.get("workspaceId").and_then(Value::as_str));
+    let has_workspace = app.workspace_by_id(workspace_id).is_some();
+    aiden_chats::search::format_copyable_chat_deep_link(Some(&meta), has_workspace)
+}
+
+/// Copies the open chat's `aiden://chat/<id>` link (`chat.copyLink`) when eligible.
+pub fn copy_open_chat_link(app: &mut App, tx: &mut Tx) {
+    let Some(link) = copyable_open_chat_link(app) else { return };
+    tx.copy(link);
+    app.toast_now(ToastKind::Success, COPY_LINK_TOAST, None);
 }
 
 /// `copyLatestResponse`: the newest assistant message with non-blank text goes to the

@@ -39,6 +39,8 @@ fn device(kind: &str, id: &str, label: &str) -> LiveAudioDevice {
 #[test]
 fn each_switch_and_button_reports_its_own_action() {
     let mut h = mount(AidenLiveSettingsPageState::default());
+    // Audio devices starts folded when there is no device issue (#1136); open it to press Refresh/Test.
+    click_key(&mut h, "live-audio-group");
     for key in [
         "live-chat-access-switch",
         "live-voice-phrases-toggle",
@@ -109,6 +111,7 @@ fn devices_without_a_name_are_numbered_and_a_missing_one_cannot_be_chosen_again(
 #[test]
 fn choosing_a_voice_reports_only_the_voice() {
     let mut h = mount(AidenLiveSettingsPageState::default());
+    click_key(&mut h, "live-voice-and-look");
     let voice = h.by_role("combobox", "Live voice").expect("the voice select");
     h.click_node(&voice);
     h.settle();

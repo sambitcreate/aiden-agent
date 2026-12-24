@@ -123,6 +123,13 @@ impl McpStdioApprovalStore {
         self.read().get(&server.id).is_some_and(|list| list.contains(&fingerprint))
     }
 
+    /// [`Self::is_approved`] from the file as it is now, without waiting for a write in progress
+    /// (every write replaces the file atomically).
+    pub fn is_approved_now(&self, server: &McpServer) -> bool {
+        server.transport != McpTransport::Stdio
+            || self.read().get(&server.id).is_some_and(|list| list.contains(&mcp_stdio_launch_fingerprint(server)))
+    }
+
     /// Approve exactly this launch, replacing the server's other approvals.
     pub async fn approve(&self, server: &McpServer) -> Result<(), String> {
         if server.transport != McpTransport::Stdio {

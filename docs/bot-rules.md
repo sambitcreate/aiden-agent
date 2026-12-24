@@ -40,7 +40,7 @@ Implementation invariants and runtime traps are recorded in `.memory/bots.md`.
 - A rule that hands off shows a hand-off card ("Needs you: …") in two steps:
   **Take control** first, then **I'm done** and **Skip**. The Bot waits for the
   answer and never does the step itself.
-- On a routine or Telegram turn nobody is there to answer, so a step a rule
+- On a routine turn nobody is there to answer, so a step a rule
   would hand off doesn't run, nor does a step a rule would ask about that has
   no approval of its own. The Bot is told why. A step with an approval of its
   own (a connection tool that changes something) waits under Needs you until
@@ -63,7 +63,7 @@ and can still send a message; approval remains on the host desktop.
 Approval applies to the current task for at most 60 minutes from approval.
 A task requested by another Bot keeps that exchange's earlier deadline. A
 queued follow-up is a new task and cannot inherit the plan; a steer that joins
-the current task shares its existing limits. Routine and Telegram turns cannot
+the current task shares its existing limits. Routine turns cannot
 propose plans, and another Bot cannot approve one for you.
 
 Covered steps can use the listed connected-app actions, browser sites and
@@ -125,8 +125,7 @@ There is no per-Bot mode.
   when the Bot proposed it, so read a proposed routine's prompt before you
   accept it. A turn whose input also carries other text (an event's payload
   such as an email, the notes a routine kept, a wake-up the Bot set, another
-  Bot's message or a peer) is never judged. Telegram is never judged either
-  for now: a Bot turn started from Telegram in Auto still shows its cards.
+  Bot's message or a peer) is never judged.
   No model (an ACP agent), an error, a slow or unsure reply, or a
   conversation that has already read outside content all show the card. For
   a Bot, outside content is a connection's data, a web page, its browser,
@@ -205,7 +204,10 @@ or words ("When a Bot wants to …", Ask or Block only, never Allow).
 - **Resolution.** Block wins anywhere. Otherwise the most specific rule
   decides: a site, then a tool, then a whole connector. A rule a workspace or
   a Bot owns answers only for that owner and beats the Mac's rule at the same
-  specificity; a Mac Block still wins.
+  specificity; a Mac Block still wins. A managed worktree also answers to its
+  root source workspace's Block and Ask rules; a source Allow rule stays
+  scoped to its workspace (never inherited into worktrees), and a worktree's
+  Allow rule never overrides a source Block or Ask.
 - **Modes.** In Never ask only Block rules apply, so the page dims the other
   rows and says so; a row with **Do it myself** is not dimmed, since the
   hand-off still comes to the person. In Ask and Auto an Ask rule shows the
@@ -238,7 +240,9 @@ or words ("When a Bot wants to …", Ask or Block only, never Allow).
   Only a question Aiden asks you goes ahead. The page hides the rules, says so, and offers **Try
   again** or **Start over**, which renames the file to
   `approval-rules.json.unreadable-<time>` beside it and starts empty.
-- Deleting a Bot or removing a workspace removes the rules only it owned.
+- Deleting a Bot or removing a workspace or managed worktree removes the rules
+  only it owned, including a managed worktree's remembered tool approval rules;
+  a source workspace's rules stay after its worktree is deleted.
 
 ### Rows kept from before
 

@@ -506,9 +506,12 @@ mod tests {
     use super::*;
 
     /// A 64×128 Baseline picture from x264, red above blue, then a P frame that repeats it.
+    #[cfg(target_os = "macos")]
     const SPS: &str = "6742c01ed90411b011000003000100000300140f162e48";
+    #[cfg(target_os = "macos")]
     const PPS: &str = "68cb83cb20";
     const IDR: &str = "6588840ef118a00026771c000465638000a7849c9c9d75d75d75d75d75d75cd8a00025771c0005aaa38000ae1dadadad75d75d75d75d75d75e";
+    #[cfg(target_os = "macos")]
     const DELTA: &str = "419a381be086";
 
     fn hex(text: &str) -> Vec<u8> {
@@ -519,6 +522,7 @@ mod tests {
         nals.iter().flat_map(|nal| [vec![0, 0, 0, 1], hex(nal)].concat()).collect()
     }
 
+    #[cfg(target_os = "macos")]
     fn avcc(nals: &[&str]) -> Vec<u8> {
         let prefixed = |nal: &&str| [u32::try_from(hex(nal).len()).unwrap().to_be_bytes().to_vec(), hex(nal)].concat();
         nals.iter().flat_map(prefixed).collect()

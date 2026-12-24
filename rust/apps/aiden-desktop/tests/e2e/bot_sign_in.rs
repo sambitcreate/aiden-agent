@@ -435,6 +435,7 @@ fn a_bots_sign_in_opens_in_a_held_tab_of_its_own_browser_that_it_cant_read_until
             })),
             append_entry: None,
             entries: None,
+            full_entries: None,
         });
 
         let sign_in_task = tokio::spawn(async move {

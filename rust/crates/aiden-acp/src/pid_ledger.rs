@@ -1,6 +1,7 @@
 //! Durable record of live ACP agent process groups (`main/services/acp/pid-ledger.ts`).
 
 use std::path::{Path, PathBuf};
+#[cfg(all(unix, not(target_os = "linux")))]
 use std::process::Command;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;

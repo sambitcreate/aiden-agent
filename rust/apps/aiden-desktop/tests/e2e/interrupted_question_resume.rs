@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options, ScriptedCall, ToolScenario, read_optional_json};
+use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options, ScriptedCall, ToolScenario};
 use aiden_json::{Value, json};
 
 const QUESTION: &str = "Which database should the new service use?";
@@ -54,9 +54,8 @@ fn saved_waits(user_data: &Path) -> String {
 }
 
 fn task_count(user_data: &Path) -> usize {
-    let tasks = read_optional_json(&user_data.join("schedules.json")).unwrap_or_else(|| json!([]));
     let named = |task: &&Value| task.get("name").and_then(Value::as_str) == Some(TASK);
-    tasks.as_array().expect("schedules.json lists tasks").iter().filter(named).count()
+    crate::scheduled_storage_mcp::stored_tasks(user_data).iter().filter(named).count()
 }
 
 /// ts: a question waiting at a ${ending} is asked again after relaunch, and the answer starts a new turn

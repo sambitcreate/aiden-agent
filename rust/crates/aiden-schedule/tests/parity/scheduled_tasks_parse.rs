@@ -111,6 +111,7 @@ fn trigger_needs_no_cron_null_drops_invalid_refused() {
         Some(Some(ScheduledTaskTrigger::Watch {
             source: ScheduledTaskWatchSource::Url { url: "https://example.com/status".to_owned() },
             every_minutes: 15,
+            every_seconds: None,
             agent_proposed: None,
         }))
     );

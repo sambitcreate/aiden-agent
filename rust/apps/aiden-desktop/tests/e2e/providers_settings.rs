@@ -8,8 +8,7 @@ use aiden_json::Value;
 /// `openProviders`: finish LM Studio onboarding, then Settings → Providers.
 fn open_providers(app: &mut AppHarness) {
     app.finish_lm_studio_onboarding();
-    app.click_button("Settings");
-    app.click_button("Providers");
+    crate::open_settings_section(app, aiden_settings_core::SettingsSection::Providers);
 }
 
 /// ts: provider explanations open from the keyboard

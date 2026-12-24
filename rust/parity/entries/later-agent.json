@@ -427,7 +427,21 @@
     "rust": [
       "rust/crates/aiden-chat-orchestration/tests/parity/assistant_system_prompt.rs"
     ],
-    "reason": "Ported 1:1 against the production Rust code.",
+    "excludedCases": [
+      {
+        "title": "Telegram assistant prompts identify the interactive channel without the timer contract",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "Telegram integration was removed per origin/main #1124 (B-31)."
+      },
+      {
+        "title": "Telegram project prompts disclose file delivery only for a bound workspace",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "Telegram integration was removed per origin/main #1124 (B-31)."
+      }
+    ],
+    "reason": "Ported 1:1 against the production Rust code; Telegram prompt cases retired per origin/main #1124.",
     "portedAgainst": {
       "commit": "2e21b8587",
       "sha256": "8cc81c195e2ef748f0cbede7899e63ffe37bbefd88849b8a5037a54b001676fa"
@@ -720,11 +734,16 @@
         "milestone": "n/a",
         "naCategory": "js-runtime-only",
         "reason": "Checks the argument lists two JS adapter objects pass to injected begin and start callbacks. The Rust app has no such objects: scheduled and phone turns call the admission directly, which apps/aiden-server tests/server/turn_admission.rs exercises for phones."
+      },
+      {
+        "title": "ordinary Telegram journals remain profile/workspace scoped and distinct from Bot backing chats",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "Telegram integration removed in origin/main #1124 (8e4ead746a); deleted from Rust to match main."
       }
     ],
     "rust": [
-      "rust/crates/aiden-chat-orchestration/tests/parity/context_lifecycle_surface_matrix.rs",
-      "rust/crates/aiden-telegram/tests/parity/context_lifecycle_surface_matrix.rs"
+      "rust/crates/aiden-chat-orchestration/tests/parity/context_lifecycle_surface_matrix.rs"
     ],
     "reason": "Ported 1:1 against the production Rust code.",
     "portedAgainst": {
@@ -1610,7 +1629,7 @@
     "reason": "Every v0.2 case is ported and passes. App path: dynamic client registration / client metadata of the attended sign-in. The desktop reaches it: App::new installs aiden_mcp_oauth::app::McpOAuthServices on McpManager (EncryptedSessionStore <userData>/mcp-oauth.json over secureStorage, the app's opener as the browser open); Settings → Connectors Authorize/Cancel sign-in/Sign out run McpSettingsControls → ManagerControlDeps → McpOAuthServices::{authorize,cancel_authorization,sign_out} off the UI thread, and McpManager::make_transport connects OAuth servers over McpHttpTransport::with_auth(McpOAuthAuthProvider). Driven end to end by rust/apps/aiden-desktop/tests/e2e/mcp_oauth_sign_in.rs (loopback fake OAuth+MCP server, recorded opener). aiden serve's OAuth (packages/cli cliOAuthRuntime over the CLI credential store) is not ported yet.",
     "portedAgainst": {
       "commit": "fef272760",
-      "sha256": "3d1fac795348101bc91ad206ea4cf3f44380b8edf9af87f31b979613bbe9b92c"
+      "sha256": "3f1d4faf2f632c416a2ee7aa99fd5fb061907ad5a6b4bcfe3b1700dc7fc96828"
     }
   },
   {
@@ -1639,6 +1658,14 @@
     "rust": [
       "rust/crates/aiden-mcp-oauth/tests/parity/mcp_oauth_loopback.rs"
     ],
+    "excludedCases": [
+      {
+        "title": "a second sign-in while one waits names the waiting one instead of a port error",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "origin/main #1148 removed this refusal: concurrent sign-ins share one listener routed by state (B-24), covered in the same Rust file."
+      }
+    ],
     "reason": "Every v0.2 case is ported and passes. App path: the attended sign-in's loopback redirect listener (start_mcp_oauth_loopback, bound under the spawn lock; cancel frees it). The desktop reaches it: App::new installs aiden_mcp_oauth::app::McpOAuthServices on McpManager (EncryptedSessionStore <userData>/mcp-oauth.json over secureStorage, the app's opener as the browser open); Settings → Connectors Authorize/Cancel sign-in/Sign out run McpSettingsControls → ManagerControlDeps → McpOAuthServices::{authorize,cancel_authorization,sign_out} off the UI thread, and McpManager::make_transport connects OAuth servers over McpHttpTransport::with_auth(McpOAuthAuthProvider). Driven end to end by rust/apps/aiden-desktop/tests/e2e/mcp_oauth_sign_in.rs (loopback fake OAuth+MCP server, recorded opener). aiden serve's OAuth (packages/cli cliOAuthRuntime over the CLI credential store) is not ported yet.",
     "portedAgainst": {
       "commit": "fef272760",
@@ -1654,6 +1681,14 @@
     "status": "ported",
     "rust": [
       "rust/crates/aiden-mcp-oauth/tests/parity/mcp_oauth_operation.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "duplicate interactive authorization is rejected",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "origin/main #1148 removed this refusal: concurrent sign-ins for one server run together until one claims the commit (B-24), covered in the same Rust file."
+      }
     ],
     "reason": "Every v0.2 case is ported and passes. App path: McpOAuthOperationGate (Authorize begins an operation, Cancel sign-in cancels it, Sign out suspends it). The desktop reaches it: App::new installs aiden_mcp_oauth::app::McpOAuthServices on McpManager (EncryptedSessionStore <userData>/mcp-oauth.json over secureStorage, the app's opener as the browser open); Settings → Connectors Authorize/Cancel sign-in/Sign out run McpSettingsControls → ManagerControlDeps → McpOAuthServices::{authorize,cancel_authorization,sign_out} off the UI thread, and McpManager::make_transport connects OAuth servers over McpHttpTransport::with_auth(McpOAuthAuthProvider). Driven end to end by rust/apps/aiden-desktop/tests/e2e/mcp_oauth_sign_in.rs (loopback fake OAuth+MCP server, recorded opener). aiden serve's OAuth (packages/cli cliOAuthRuntime over the CLI credential store) is not ported yet.",
     "portedAgainst": {

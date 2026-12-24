@@ -462,6 +462,7 @@ async fn a_message_refused_before_submission_drops_its_claim_so_the_same_request
         routine_id: "routine:one".into(),
         run_id: "event-run".into(),
         kind: "event".into(),
+        model_authored_prompt: false,
     };
     let routine = f
         .service
@@ -625,6 +626,7 @@ fn retired_delegated_financial_obligations_remain_exact_recoverable_and_incapabl
                         routine_id: "routine:one".into(),
                         run_id: request_id.into(),
                         kind: "manual".into(),
+                        model_authored_prompt: false,
                     }),
                     ..Default::default()
                 },
@@ -929,6 +931,7 @@ async fn a_live_root_bot_can_review_its_retired_delegates_exact_cost_after_dismi
             routine_id: "routine:one".into(),
             run_id: original_request.into(),
             kind: "manual".into(),
+            model_authored_prompt: false,
         });
         let root = f
             .service

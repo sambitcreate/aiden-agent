@@ -20,7 +20,7 @@ use aiden_bots::plans::{
 };
 use aiden_bots::types::BotCreateInput;
 use aiden_core::{Clock as _, SystemClock};
-use aiden_e2e::{AppHarness, E2E_PROFILE_NAME, Options};
+use aiden_e2e::{AppHarness, Options};
 use aiden_feature_bots_pages::chat_pane::{BotChatEffect, BotChatPaneAction};
 use aiden_feature_settings::SettingsHost as _;
 use aiden_rune_test::Harness;
@@ -515,12 +515,7 @@ fn plan_approval_waits_for_the_host_then_becomes_a_stoppable_checklist() {
 #[test]
 fn onboardings_bots_tile_draws_the_first_bots_chat_and_explains_plan_approvals() {
     let mut app = AppHarness::launch(Options::default());
-    app.wait_until("the setup dialog", |a| a.role("dialog", "Set up Aiden").is_some());
-    app.fill("onboarding-name", E2E_PROFILE_NAME);
-    app.click_starting("button", "Next");
-    app.wait_until("heading \"Connect your AI\"", |a| a.role("heading", "Connect your AI").is_some());
-    app.connect_onboarding_lm_studio();
-    app.click_button("Explore Aiden’s features");
+    app.open_capability_studio();
 
     let tile_key = aiden_feature_onboarding::gallery::tile_key("bots");
     app.wait_until("Bots gallery tile", |a| a.h.by_key(&tile_key).is_some());

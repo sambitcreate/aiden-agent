@@ -9,6 +9,7 @@ pub mod foreground;
 pub mod image_save;
 pub mod mcp_tool_result;
 pub mod model_file_policy;
+pub mod running_groups;
 pub mod seam;
 pub mod share_image;
 pub mod side_by_side;

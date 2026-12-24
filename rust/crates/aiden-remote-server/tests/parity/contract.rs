@@ -113,7 +113,7 @@ fn assert_keys_in_contract_order(actual: &Value, expected: &Value, label: &str) 
 }
 
 /// The v0.1 wire over real TLS: exact bytes for `health`, the exact header list, weak ETags
-/// over the identity bytes, gzip that decodes to them, 304 revalidation, and contract key
+/// (over the identity bytes, or over the chat's revision before it is serialized), gzip that decodes to them, 304 revalidation, and contract key
 /// order for the turn, stream and approval projections.
 #[tokio::test]
 async fn v0_1_responses_match_the_contract_on_the_wire() {
@@ -137,7 +137,10 @@ async fn v0_1_responses_match_the_contract_on_the_wire() {
     let path = format!("/api/aiden/v1/chats/{}", app.chat_id);
     let plain = client.get(&path, &credential, &[]).await;
     assert_eq!(plain.status, 200);
-    let etag = weak_etag(&plain.body);
+    // Revision 74: a chat's tag names the stored chat, not these bytes, so a revalidation never
+    // serializes it.
+    let etag = plain.header("etag").expect("a chat read is tagged").to_owned();
+    assert!(etag.starts_with("W/\"") && etag.ends_with('"'), "{etag}");
     let length = plain.body.len().to_string();
     assert_eq!(
         wire_headers(&plain),

@@ -16,11 +16,11 @@ fn status(enabled: bool, has_key: bool, notice_pending: bool) -> UsageDataView {
     UsageDataView { enabled, env_disabled: false, has_key, notice_pending }
 }
 
-/// Onboarding opened on its last step, as an incomplete install with a profile and provider.
-fn at_last_step(usage: Option<UsageDataView>) -> Harness<FakeOnboardingHost> {
+/// Onboarding opened on Step 1 (`Identity & Theme`), where the usage-data row now lives (`#1047`).
+fn at_first_step(usage: Option<UsageDataView>) -> Harness<FakeOnboardingHost> {
     let mut host = FakeOnboardingHost::new();
-    machine::loaded(&mut host, Ok(snapshot(SatisfiedStep::Provider, Some("openai"), true, true)));
     host.usage = usage;
+    machine::loaded(&mut host, Ok(snapshot(SatisfiedStep::None, None, false, false)));
     mount(host)
 }
 
@@ -31,7 +31,7 @@ fn checked(h: &Harness<FakeOnboardingHost>) -> bool {
 /// ts: onboarding shows the row on, and turning it off saves the choice
 #[test]
 fn onboarding_shows_the_row_on_and_turning_it_off_saves_the_choice() {
-    let mut h = at_last_step(Some(status(true, false, false)));
+    let mut h = at_first_step(Some(status(true, false, false)));
     let row = h.by_role("group", "Share anonymous usage and crash data").expect("usage row");
     assert!(row.key().ends_with(USAGE_ROW_KEY));
     // `within(row)`: the note and the switch belong to this row, not elsewhere in the step.
@@ -55,7 +55,7 @@ fn onboarding_shows_the_row_on_and_turning_it_off_saves_the_choice() {
 /// saves nothing and answers nothing.
 #[test]
 fn the_rows_whats_sent_link_opens_the_registry_sheet_that_escape_and_close_dismiss() {
-    let mut h = at_last_step(Some(status(true, false, false)));
+    let mut h = at_first_step(Some(status(true, false, false)));
     let calls_before = h.state().calls.len();
     assert!(h.click(USAGE_SHEET_LINK_KEY));
     h.settle();
@@ -119,16 +119,37 @@ fn the_rows_whats_sent_link_opens_the_registry_sheet_that_escape_and_close_dismi
 }
 
 fn finish_case(usage: Option<UsageDataView>, displayed: bool) {
-    let mut h = at_last_step(usage);
+    let mut h = at_first_step(usage);
+    assert_eq!(checked(&h), displayed);
+    h.update(|s, tx| {
+        s.ui.name = rune::TextEdit::new("Ada");
+        machine::next(s, tx);
+        machine::skip_provider(s, tx);
+    });
+    h.settle();
     let finish = h.by_role("button", "Start using Aiden").expect("finish button");
     assert!(finish.key().ends_with(NEXT_KEY));
-    assert_eq!(checked(&h), displayed);
     h.click_node(&finish);
     h.settle();
     assert_eq!(h.state().calls_matching(|c| matches!(c, FakeCall::Outcome(..))).len(), 1);
     let marks = h.state().calls_matching(|c| matches!(c, FakeCall::MarkNoticeShown)).len();
     assert_eq!(marks, usize::from(displayed));
     assert!(!h.state().onboarding_ui().open);
+}
+
+/// rust-only (`#1047`): resuming directly on Step 3 without displaying Step 1 never acknowledges
+/// the usage-data notice.
+#[test]
+fn resuming_directly_on_step_3_without_displaying_step_1_does_not_acknowledge_usage_notice() {
+    let mut host = FakeOnboardingHost::new();
+    host.usage = Some(status(true, true, true));
+    machine::loaded(&mut host, Ok(snapshot(SatisfiedStep::Provider, Some("openai"), true, true)));
+    let mut h = mount(host);
+    let finish = h.by_role("button", "Start using Aiden").expect("finish button");
+    h.click_node(&finish);
+    h.settle();
+    assert_eq!(h.state().calls_matching(|c| matches!(c, FakeCall::Outcome(..))).len(), 1);
+    assert_eq!(h.state().calls_matching(|c| matches!(c, FakeCall::MarkNoticeShown)).len(), 0);
 }
 
 /// ts: finishing onboarding with usage data ${label} acknowledges only a displayed on switch

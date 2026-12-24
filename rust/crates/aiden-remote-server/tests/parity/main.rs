@@ -74,10 +74,27 @@ mod aiden_remote_streams;
 mod aiden_remote_tailscale;
 mod aiden_remote_tailscale_route;
 mod aiden_remote_workspace_http;
+mod app_proposals;
 mod bots_fixture;
 mod chats_fixture;
 mod client;
 mod contract;
 mod raw_chat_uploads;
+mod schedule_triggers_router;
 mod spending_handlers;
 mod support;
+
+/// Contract revision 74.
+mod seamless_sync {
+    mod bot_session_replay;
+    mod chats_conditional;
+    mod router;
+}
+
+/// Contract revision 76: alerts on paired phones.
+mod push {
+    mod client;
+    mod events;
+    pub mod router;
+    mod service;
+}

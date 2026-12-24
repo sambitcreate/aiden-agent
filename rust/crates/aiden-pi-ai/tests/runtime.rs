@@ -429,7 +429,7 @@ fn bundled_catalog_lists_each_provider_on_its_protocol() {
 #[test]
 fn cost_uses_per_million_rates() {
     let model = Model {
-        cost: ModelCost { input: 3.0, output: 15.0, cache_read: 0.3, cache_write: 3.75, tiers: None },
+        cost: ModelCost { input: 3.0, output: 15.0, cache_read: 0.3, cache_write: 3.75, ..ModelCost::default() },
         ..lm_studio_model(String::new())
     };
     let mut usage = Usage { input: 1_000_000.0, output: 2_000_000.0, cache_read: 1_000_000.0, ..Usage::default() };

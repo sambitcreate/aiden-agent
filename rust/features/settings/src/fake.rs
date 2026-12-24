@@ -212,22 +212,6 @@ pub struct FakeSettingsHost {
     /// `botComputers:baseViewerGrant` outcome for the permissions step (`None` = unavailable,
     /// `Some(Ok((host_id, device_id)))` = live screen granted, `Some(Err(msg))` = grant failed).
     pub bot_computers_base_screen_grant: Option<Result<(String, String), String>>,
-    /// What the Telegram service holds; a refresh copies it to `telegram_status`.
-    pub telegram_service: crate::telegram::TelegramSettingsStatus,
-    /// The last `telegram:get` the page read (`None` while loading).
-    pub telegram_status: Option<crate::telegram::TelegramSettingsStatus>,
-    pub telegram_refreshes: usize,
-    /// Every Telegram change the page asked for.
-    pub telegram_actions: Vec<crate::telegram::TelegramAction>,
-    pub telegram_workspaces: Vec<aiden_telegram::types::TelegramWorkspaceRef>,
-    pub telegram_providers: Vec<crate::telegram::TelegramProviderView>,
-    /// The error the next Telegram changes fail with.
-    pub telegram_error: Option<String>,
-    /// A failing token removal has still turned the bridge off and dropped the token.
-    pub telegram_failed_removal_clears_bridge: bool,
-    /// Leaves Telegram changes running until [`FakeSettingsHost::telegram_finish`].
-    pub telegram_hold: bool,
-    pub telegram_held: Option<crate::telegram::TelegramAction>,
     /// `bots:bubbles:state` `floatOverAppsAvailable` flag.
     pub bot_bubbles_float_over_apps_available: bool,
 }
@@ -353,16 +337,6 @@ impl FakeSettingsHost {
             bot_computers_settings_error: None,
             bot_computers_base_screen_retry_error: None,
             bot_computers_base_screen_grant: None,
-            telegram_service: crate::telegram::TelegramSettingsStatus::default(),
-            telegram_status: None,
-            telegram_refreshes: 0,
-            telegram_actions: Vec::new(),
-            telegram_workspaces: Vec::new(),
-            telegram_providers: Vec::new(),
-            telegram_error: None,
-            telegram_failed_removal_clears_bridge: false,
-            telegram_hold: false,
-            telegram_held: None,
             bot_bubbles_float_over_apps_available: false,
         };
         host.set_stored(Object::new());
@@ -390,60 +364,6 @@ impl FakeSettingsHost {
                 _ => None,
             })
             .collect()
-    }
-
-    /// Finishes the Telegram change `telegram_hold` left running, as a background host does.
-    pub fn telegram_finish(&mut self) -> Option<&'static str> {
-        let action = self.telegram_held.take()?;
-        let result = self.telegram_apply(&action);
-        crate::telegram::settle(self, &action, result)
-    }
-
-    /// What the Telegram service does with `action`.
-    fn telegram_apply(&mut self, action: &crate::telegram::TelegramAction) -> Result<(), String> {
-        use crate::telegram::{TelegramAction, TelegramProfileSummary};
-        let service = &mut self.telegram_service;
-        if let Some(error) = &self.telegram_error {
-            if self.telegram_failed_removal_clears_bridge && *action == TelegramAction::SetKey(String::new()) {
-                (service.enabled, service.polling, service.has_token) = (false, false, false);
-                service.allowed_user_id = None;
-            }
-            return Err(error.clone());
-        }
-        match action {
-            TelegramAction::SetKey(token) => {
-                service.has_token = !token.is_empty();
-                if token.is_empty() {
-                    (service.enabled, service.polling) = (false, false);
-                }
-            }
-            TelegramAction::SetEnabled(on) => (service.enabled, service.polling) = (*on, *on),
-            TelegramAction::ResetPairing => service.allowed_user_id = None,
-            TelegramAction::SelectProfile(name) => service.active_profile.clone_from(name),
-            TelegramAction::CreateProfile(name) => service.profiles.push(TelegramProfileSummary {
-                name: name.clone(),
-                has_token: false,
-                polling: false,
-                queued_count: 0,
-            }),
-            TelegramAction::DeleteProfile(name) => {
-                service.profiles.retain(|profile| profile.name != *name);
-                service.active_profile = "default".to_owned();
-            }
-            TelegramAction::SetProvider { provider_id, model } => {
-                (service.provider_id, service.model) = (Some(provider_id.clone()), Some(model.clone()));
-            }
-            TelegramAction::SetWorkspace(id) => service.workspace_id.clone_from(id),
-            TelegramAction::SetExperience(experience) => {
-                service.thinking_level = Some(experience.thinking_level.clone());
-                service.draft_previews = experience.draft_previews;
-                service.activity = experience.activity;
-                service.rendering = experience.rendering;
-                service.voice_mode = experience.voice_mode;
-                service.threaded_mode = experience.threaded_mode;
-            }
-        }
-        Ok(())
     }
 
     /// Applies a shortcut mutation to `binding_overrides`.
@@ -1414,32 +1334,6 @@ impl SettingsHost for FakeSettingsHost {
             st.computers.clear();
         }
         Ok(())
-    }
-
-    fn telegram_status(&self) -> Option<crate::telegram::TelegramSettingsStatus> {
-        self.telegram_status.clone()
-    }
-
-    fn telegram_refresh(&mut self) {
-        self.telegram_refreshes += 1;
-        self.telegram_status = Some(self.telegram_service.clone());
-    }
-
-    fn telegram_run(&mut self, action: &crate::telegram::TelegramAction) -> Option<Result<(), String>> {
-        self.telegram_actions.push(action.clone());
-        if self.telegram_hold {
-            self.telegram_held = Some(action.clone());
-            return None;
-        }
-        Some(self.telegram_apply(action))
-    }
-
-    fn telegram_workspaces(&self) -> Vec<aiden_telegram::types::TelegramWorkspaceRef> {
-        self.telegram_workspaces.clone()
-    }
-
-    fn telegram_providers(&self) -> Vec<crate::telegram::TelegramProviderView> {
-        self.telegram_providers.clone()
     }
 
     fn bot_bubbles_float_over_apps_available(&self) -> bool {

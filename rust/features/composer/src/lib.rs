@@ -87,9 +87,7 @@ pub use views::history::{
 pub use views::mentions::{
     MENTION_CHIPS_KEY, MENTION_LIST_KEY, MENTION_PICKER_KEY, mention_chip_key, mention_option_key,
 };
-pub use views::meter::METER_KEY;
-pub use views::meter::context_meter;
-pub use views::meter::details as context_meter_details;
+pub use views::meter::{METER_KEY, context_meter, context_meter_with_options, details as context_meter_details};
 pub use views::notices::{ExpiryNotice, ask_user_question_countdown, expiry_notice, spending_notice};
 pub use views::picker::{
     CLONE_DEST_KEY, CLONE_URL_KEY, PICKER_TRIGGER_KEY, close_picker, deliver_clone_outcome, deliver_clone_progress,
@@ -237,6 +235,8 @@ pub struct ComposerSnapshot {
     pub has_messages: bool,
     /// A reply is running.
     pub is_generating: bool,
+    /// Background subagents are still active in this chat (keeps the to-do panel mark animated).
+    pub has_active_subagents: bool,
     /// Stop was pressed and is settling.
     pub stopping: bool,
     /// "Send behavior while busy".
@@ -257,6 +257,9 @@ pub struct ComposerSnapshot {
     pub context: Option<ChatContextPressure>,
     /// Show the context meter (Settings → Appearance).
     pub show_context_meter: bool,
+    /// Progressive disclosure (`quietWhenHealthy`): hide the context meter while healthy (<80%)
+    /// and closed (used when `ChatViewStyle::Cards` is active).
+    pub quiet_context_meter: bool,
     /// The chat's task snapshot.
     pub todo: Option<TodoSnapshotView>,
     /// The owner's spending status.
@@ -614,6 +617,11 @@ pub trait ComposerHost: AppEnv + AppFeedback + AppOverlays {
     fn slot(&self, slot: ComposerSlot, p: &Pal, t: &Type) -> Option<El> {
         let _ = (slot, p, t);
         None
+    }
+    /// Extra host-supplied banner slots merged into the composer's single priority-ordered
+    /// `BannerStack` (`Environment` → `Status` → `Attention`, `#1153`).
+    fn extra_banner_slots(&self, _p: &Pal, _t: &Type) -> Vec<aiden_ui::components::banner_stack::BannerSlot> {
+        Vec::new()
     }
     /// The composer mic (`useVoiceRecorder`): `None` hides it (hosts without voice input).
     fn voice_input(&self) -> Option<ComposerVoiceInput> {

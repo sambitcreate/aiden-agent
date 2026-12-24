@@ -134,7 +134,7 @@ fn keymap_matches_the_ts_catalog_on_macos_and_linux() {
         .filter_map(Value::as_str)
         .collect();
     assert_eq!(ids, ts_ids);
-    assert_eq!(ids.len(), 69);
+    assert_eq!(ids.len(), 70);
 
     let ts_commands = fixture.get("commands").and_then(Value::as_array).expect("commands");
     let Value::Array(rust) = rust_commands() else { unreachable!() };

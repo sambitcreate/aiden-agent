@@ -82,7 +82,6 @@ const TREE_DIVERGENCES: &[(&str, &str)] = &[
 const RECT_DIVERGENCES: &[(&str, &str)] = &[
     ("callout", "case height differs from React in 9 of 9 variants"),
     ("datatable-disclosure", "case height differs from React in 9 of 9 variants"),
-    ("marks", "case height differs from React in 3 of 9 variants"),
     ("radio", "case height differs from React in 9 of 9 variants"),
     ("radio-choice-card", "case height differs from React in 9 of 9 variants"),
     ("select", "case height differs from React in 9 of 9 variants"),

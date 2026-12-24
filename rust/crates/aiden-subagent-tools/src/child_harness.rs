@@ -469,6 +469,7 @@ impl SubagentChildHarness {
             on_event: None,
         })?
         .with_engine_checked(spec.compaction_engine)?
+        .with_shared_media_limits(&spec.session_id)
         .with_local_compiler(aiden_compaction::vcc::local_compiler(
             aiden_subagents::safe_text::sanitize_credential_text,
         ))
@@ -539,6 +540,7 @@ impl SubagentChildHarness {
         let mut context_options =
             GenerationContextOptions::for_model(&spec.model, system_prompt.clone(), tools.clone());
         context_options.compaction_reserve_tokens = input_reserve_tokens;
+        context_options.media_limits = aiden_agent_runtime::CompactionPort::media_limits(&coordinator);
         let transform = GenerationContextTransform::new(context_options.clone());
         let now = spec.clock.now_ms() as f64;
         let declared: Vec<aiden_pi_ai::Tool> =

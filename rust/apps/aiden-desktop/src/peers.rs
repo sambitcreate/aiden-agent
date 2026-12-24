@@ -57,6 +57,7 @@ use async_trait::async_trait;
 use rune::{El, Tx, col, text};
 use tokio_util::sync::CancellationToken;
 
+mod failure_log;
 pub(crate) mod open;
 
 use crate::app::App;
@@ -441,7 +442,7 @@ impl DesktopPeersHost {
         let state_bc = Arc::clone(&state_listeners);
         let frame_bc = Arc::clone(&frame_listeners);
         let feed_bc = Arc::clone(&feed_listeners);
-        let manager = Arc::new(PeerHostManager::new(PeerHostManagerOptions {
+        let manager_options = PeerHostManagerOptions {
             registry: registry.clone(),
             broadcast: Arc::new(move |channel, payload| {
                 if channel == PEER_HOST_STATE_CHANNEL {
@@ -477,7 +478,9 @@ impl DesktopPeersHost {
             now: Some(Arc::new(move || clock_mgr.now_ms())),
             random: None,
             timers: Some(Arc::new(aiden_peer::TokioRunTimers::on_runtime(Arc::clone(&rt_handle)))),
-        }));
+        };
+        let failure_log = remote.diagnostics().map(|sinks| failure_log::failure_log(Arc::clone(&sinks.journal)));
+        let manager = Arc::new(PeerHostManager::with_failure_log(manager_options, failure_log));
         let live_intents: Arc<std::sync::OnceLock<Arc<PeerIntentStore>>> = Arc::new(std::sync::OnceLock::new());
         let transport = Arc::new(DesktopPeerTransport {
             manager: Arc::clone(&manager),
@@ -2122,14 +2125,10 @@ pub fn sidebar_host_status(app: &App) -> Option<El> {
     Some(wrap)
 }
 
-/// Renders the sidebar footer `RemoteConnectionPopover` beside Settings when Remote Access is enabled
-/// or paired devices exist (hidden otherwise so v0.1-v0.3 default sidebar goldens remain unchanged).
+/// Renders the sidebar footer `RemoteConnectionPopover` beside Settings (always shown, matching
+/// React `chat-sidebar.tsx`: shows `Device connections · Off` when Remote Access is off).
 pub fn sidebar_connection_popover(app: &App) -> Option<El> {
     let snap_raw = app.services.remote.snapshot(None);
-    let has_devices = !snap_raw.devices.is_empty();
-    if !snap_raw.status.enabled && !has_devices {
-        return None;
-    }
     let (p, t, _) = crate::hosts::kit(app);
     let now_ms = app.env.clock.now_ms();
     // NOTE O-peers4: TS `groupRemoteDevices(devices, { serviceRunning })` (pending before first

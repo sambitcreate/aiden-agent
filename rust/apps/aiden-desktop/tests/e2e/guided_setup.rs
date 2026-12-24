@@ -12,20 +12,20 @@ fn onboarding_groups_connection_methods_and_validates_custom_setup() {
     let mut app = AppHarness::launch(Options::default().empty());
     app.wait_until("onboarding panel", |a| a.h.by_key("onboarding-panel").is_some());
     app.fill(NAME_KEY, E2E_PROFILE_NAME);
-    app.click_starting("button", "Next");
+    app.click_starting("button", "Continue");
     app.wait_until("Connect your AI heading", |a| a.role("heading", "Connect your AI").is_some());
 
-    for prefix in ["I have an account", "I have an API key", "I run a local model"] {
-        assert!(
-            app.all("button").iter().any(|b| b.name().is_some_and(|n| n.starts_with(prefix))),
-            "method button starting with {prefix:?} is visible"
-        );
+    for group in ["Sign in", "API keys", "Local & private models"] {
+        assert!(app.role("heading", group).is_some(), "group heading {group:?} is visible");
     }
-    assert!(app.button("Custom endpoint").is_none(), "Custom endpoint hidden until Advanced connection opens");
+    assert!(
+        app.h.by_key("onboarding-choice-custom").is_none(),
+        "Other Custom Provider hidden until More providers & custom endpoints opens"
+    );
 
-    app.click_key("chooser-advanced");
-    app.wait_until("Custom endpoint visible", |a| a.button("Custom endpoint").is_some());
-    app.click_button("Custom endpoint");
+    app.click_key(aiden_feature_onboarding::view::MORE_PROVIDERS_KEY);
+    app.wait_until("Other Custom Provider visible", |a| a.h.by_key("onboarding-choice-custom").is_some());
+    app.click_key("onboarding-choice-custom");
 
     let custom_dialog = "Configure Custom Provider";
     app.wait_until("Configure Custom Provider dialog", |a| a.role("dialog", custom_dialog).is_some());
@@ -45,11 +45,11 @@ fn skipping_provider_setup_leaves_a_route_to_providers() {
     let mut app = AppHarness::launch(Options::default().empty());
     app.wait_until("onboarding panel", |a| a.h.by_key("onboarding-panel").is_some());
     app.fill(NAME_KEY, E2E_PROFILE_NAME);
-    app.click_starting("button", "Next");
+    app.click_starting("button", "Continue");
     app.wait_until("Connect your AI heading", |a| a.role("heading", "Connect your AI").is_some());
 
-    app.click_button("Set up later");
-    app.wait_until("Provider setup skipped", |a| a.has_text("Provider setup skipped"));
+    app.click_button("Skip provider");
+    app.wait_until("Provider setup skipped", |a| a.has_text_containing("Provider setup skipped"));
     app.click_button("Start using Aiden");
     app.wait_until("onboarding hidden", |a| a.h.by_key("onboarding-panel").is_none());
 
@@ -185,13 +185,12 @@ fn computer_control_respects_platform_support_and_explains_access_before_enablin
     mac.finish_lm_studio_onboarding();
     mac.click_button("Settings");
     mac.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
-    let nav_label = if mac.button("Computers & VMs").is_some() { "Computers & VMs" } else { "Computer Use" };
-    if mac.button(nav_label).is_some_and(|n| !mac.hittable(&n)) {
+    if mac.button("Devices & Bots").is_some_and(|n| !mac.hittable(&n)) {
         mac.h.wheel(aiden_feature_settings::shell::SIDEBAR_SCROLL_KEY, -400.0);
         mac.pump();
         mac.h.settle();
     }
-    mac.click_button(nav_label);
+    mac.click_button("Devices & Bots");
     mac.wait_until("Enable Computer Use beta switch", |a| a.role("switch", "Enable Computer Use beta").is_some());
     assert!(!mac.has_state("switch", "Enable Computer Use beta", "checked"));
 
@@ -219,11 +218,13 @@ fn the_feature_tour_introduces_or_leaves_out_bot_computers_by_host() {
     let mut linux = AppHarness::launch(Options::default().empty().with_platform(aiden_core::Platform::Linux));
     linux.wait_until("onboarding panel", |a| a.h.by_key("onboarding-panel").is_some());
     linux.fill(NAME_KEY, E2E_PROFILE_NAME);
-    linux.click_starting("button", "Next");
+    linux.click_starting("button", "Continue");
     linux.wait_until("Connect your AI", |a| a.role("heading", "Connect your AI").is_some());
-    linux.click_button("Set up later");
-    linux.wait_until("Explore Aiden’s features", |a| a.button("Explore Aiden’s features").is_some());
-    linux.click_button("Explore Aiden’s features");
+    linux.click_button("Skip provider");
+    linux.click_button("Start using Aiden");
+    linux.wait_until("Get started strip", |a| a.role("region", "Get started").is_some());
+    linux.click_button("Explore capabilities");
+    linux.wait_until("Capabilities dialog", |a| a.role("dialog", "Capabilities").is_some());
     linux.wait_until("Meet your Bots tile", |a| {
         a.all("article").iter().any(|n| n.name().is_some_and(|name| name.starts_with("Meet your Bots.")))
     });
@@ -236,11 +237,13 @@ fn the_feature_tour_introduces_or_leaves_out_bot_computers_by_host() {
     let mut mac = AppHarness::launch(Options::default().empty().with_platform(aiden_core::Platform::MacOs));
     mac.wait_until("onboarding panel", |a| a.h.by_key("onboarding-panel").is_some());
     mac.fill(NAME_KEY, E2E_PROFILE_NAME);
-    mac.click_starting("button", "Next");
+    mac.click_starting("button", "Continue");
     mac.wait_until("Connect your AI", |a| a.role("heading", "Connect your AI").is_some());
-    mac.click_button("Set up later");
-    mac.wait_until("Explore Aiden’s features", |a| a.button("Explore Aiden’s features").is_some());
-    mac.click_button("Explore Aiden’s features");
+    mac.click_button("Skip provider");
+    mac.click_button("Start using Aiden");
+    mac.wait_until("Get started strip", |a| a.role("region", "Get started").is_some());
+    mac.click_button("Explore capabilities");
+    mac.wait_until("Capabilities dialog", |a| a.role("dialog", "Capabilities").is_some());
     mac.wait_until("Meet your Bots tile", |a| {
         a.all("article").iter().any(|n| n.name().is_some_and(|name| name.starts_with("Meet your Bots.")))
     });
@@ -262,7 +265,7 @@ fn the_feature_tour_introduces_or_leaves_out_bot_computers_by_host() {
         let desc_key = aiden_feature_onboarding::gallery::description_key("botComputers");
         assert!(mac.h.by_key(&desc_key).is_some(), "Bot computers tile description visible on focus");
         assert!(mac.has_text_containing(
-            "Set it up in Settings → Computers & VMs → Bot computers; nothing downloads until you choose Set up."
+            "Bot computers are moving to Linux, and this version of Aiden can't set them up yet."
         ));
     }
 }
@@ -273,11 +276,13 @@ fn feature_tour(platform: aiden_core::Platform) -> AppHarness {
     let mut app = AppHarness::launch(Options::default().empty().with_platform(platform));
     app.wait_until("onboarding panel", |a| a.h.by_key("onboarding-panel").is_some());
     app.fill(NAME_KEY, E2E_PROFILE_NAME);
-    app.click_starting("button", "Next");
+    app.click_starting("button", "Continue");
     app.wait_until("Connect your AI", |a| a.role("heading", "Connect your AI").is_some());
-    app.click_button("Set up later");
-    app.wait_until("Explore Aiden’s features", |a| a.button("Explore Aiden’s features").is_some());
-    app.click_button("Explore Aiden’s features");
+    app.click_button("Skip provider");
+    app.click_button("Start using Aiden");
+    app.wait_until("Get started strip", |a| a.role("region", "Get started").is_some());
+    app.click_button("Explore capabilities");
+    app.wait_until("Capabilities dialog", |a| a.role("dialog", "Capabilities").is_some());
     app.wait_until("the Model Freedom tile", |a| a.starting_with("article", "Model Freedom.").is_some());
     app
 }

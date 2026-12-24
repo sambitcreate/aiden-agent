@@ -21,15 +21,24 @@ use crate::protocol::{
 pub const INITIALIZE_TIMEOUT_MS: u64 = 60_000;
 pub const SESSION_TIMEOUT_MS: u64 = 120_000;
 
+const READ_TEXT_FILE: &str = "fs/read_text_file";
+const WRITE_TEXT_FILE: &str = "fs/write_text_file";
+
+fn method_not_found(method: &str) -> AcpHarnessError {
+    AcpHarnessError::new(AcpHarnessErrorCode::Protocol, format!("\"Method not found\": {method}"))
+        .with_rpc_code(Some(-32601))
+}
+
 #[async_trait]
 pub trait AcpClientHandlers: Send + Sync {
     fn on_update(&self, notification: SessionNotification);
     async fn on_permission(&self, request: RequestPermissionRequest) -> RequestPermissionResponse;
+    /// A client without file access has no such method, so the agent is told so (-32601).
     async fn read_text_file(&self, _request: ReadTextFileRequest) -> Result<ReadTextFileResponse, AcpHarnessError> {
-        Err(AcpHarnessError::new(AcpHarnessErrorCode::Unavailable, "File access is not available."))
+        Err(method_not_found(READ_TEXT_FILE))
     }
     async fn write_text_file(&self, _request: WriteTextFileRequest) -> Result<(), AcpHarnessError> {
-        Err(AcpHarnessError::new(AcpHarnessErrorCode::Unavailable, "File access is not available."))
+        Err(method_not_found(WRITE_TEXT_FILE))
     }
 }
 
@@ -145,7 +154,12 @@ impl AcpConnection {
                                         .with_rpc_code(code)))
                                             .ok();
                                     } else {
-                                        let result = msg.get("result").cloned().unwrap_or(Value::Null);
+                                        // An agent may answer an empty response with null or no result at all.
+                                        let result = msg
+                                            .get("result")
+                                            .filter(|result| !result.is_null())
+                                            .cloned()
+                                            .unwrap_or_else(|| json!({}));
                                         drop(tx.send(Ok(result)));
                                     }
                                 }
@@ -436,25 +450,19 @@ async fn dispatch_agent_request(
             let resp = handlers.on_permission(req).await;
             aiden_json::to_value(&resp).map_err(|e| AcpHarnessError::new(AcpHarnessErrorCode::Protocol, e.to_string()))
         }
-        "fs/read_text_file" => {
-            if !caps.file_system {
-                return Err(AcpHarnessError::new(AcpHarnessErrorCode::Unavailable, "File access is not available."));
-            }
+        // An unadvertised capability is a method this client does not have, not a refusal.
+        READ_TEXT_FILE if caps.file_system => {
             let req: ReadTextFileRequest = aiden_json::from_value(params)
                 .map_err(|e| AcpHarnessError::new(AcpHarnessErrorCode::InvalidInput, e.to_string()))?;
             let resp = handlers.read_text_file(req).await?;
             aiden_json::to_value(&resp).map_err(|e| AcpHarnessError::new(AcpHarnessErrorCode::Protocol, e.to_string()))
         }
-        "fs/write_text_file" => {
-            if !caps.file_system {
-                return Err(AcpHarnessError::new(AcpHarnessErrorCode::Unavailable, "File access is not available."));
-            }
+        WRITE_TEXT_FILE if caps.file_system => {
             let req: WriteTextFileRequest = aiden_json::from_value(params)
                 .map_err(|e| AcpHarnessError::new(AcpHarnessErrorCode::InvalidInput, e.to_string()))?;
             handlers.write_text_file(req).await?;
             Ok(json!({}))
         }
-        _ => Err(AcpHarnessError::new(AcpHarnessErrorCode::Protocol, format!("Unknown method: {method}"))
-            .with_rpc_code(Some(-32601))),
+        _ => Err(method_not_found(method)),
     }
 }

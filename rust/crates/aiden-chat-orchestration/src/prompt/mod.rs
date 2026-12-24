@@ -38,10 +38,7 @@ pub use assembly::{
     build_workspace_chat_base_prompt, extension_skills_prompt, extension_volatile_system_prompt,
     resolve_contribution_snapshot,
 };
-pub use assistant::{
-    AssistantPromptInput, AssistantSurface, build_assistant_system_prompt, with_telegram_agent_contract,
-    with_unattended_assistant_contract,
-};
+pub use assistant::{AssistantPromptInput, build_assistant_system_prompt, with_unattended_assistant_contract};
 pub use design_notes::{
     CANVAS_STATUS_SECTION, DESIGN_INSPECT_PAGE_DATA_LINE, DESIGN_LIVE_KILL_SWITCH, DESIGN_MD_MAX_BYTES, DESIGN_MD_NAME,
     DESIGN_MODE_KILL_SWITCH, DESIGN_MODE_SECTION, DESIGN_PAGE_INSPECT_NOTE_MAX_PAGES, DESIGN_PAGE_INSPECT_SECTION,

@@ -10,11 +10,12 @@ use aiden_mcp::inventory::{
     McpToolCallParams, McpToolInventoryOptions, call_mcp_tool, create_mcp_tool_call_guard, guarded_mcp_tool_call,
     list_mcp_tool_inventory, list_mcp_tool_page,
 };
-use aiden_mcp::rpc::{CallOptions, McpClient};
+use aiden_mcp::rpc::{CallOptions, McpClient, Transport as _};
 use aiden_mcp::transport::{
     McpProcessGroupRecord, McpStdioTransportOptions, StdioTransport, watch_mcp_process_group_records,
     watch_mcp_process_groups,
 };
+use aiden_shared::redaction::{clear_secret_group, replace_secret_group};
 use serde_json::Value as Json;
 
 const FIXTURE: &str = env!("CARGO_BIN_EXE_aiden-mcp-stdio-fixture");
@@ -251,6 +252,31 @@ async fn watch_mcp_process_group_records_captures_surviving_grandchild_incarnati
     drop(watch);
 }
 
+/// Main #1119: the group is published before the leader is identified, then again with its start id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_started_group_is_published_before_its_leader_is_identified() {
+    let fixture = Fixture::new();
+    let seen: Arc<Mutex<Vec<McpProcessGroupRecord>>> = Arc::default();
+    let sink = seen.clone();
+    let watch = watch_mcp_process_group_records(move |current| {
+        sink.lock().unwrap_or_else(PoisonError::into_inner).extend(current.iter().cloned());
+    });
+    let transport = fixture.transport("plain", &[], 300, None);
+    aiden_mcp::rpc::Transport::start(transport.as_ref()).await.expect("start");
+    let pgid = transport.pid().expect("spawned transport PID");
+    let identified: Vec<bool> = seen
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .filter(|record| record.pgid == pgid)
+        .map(|record| record.leader_start_id.is_some())
+        .collect();
+    assert_eq!(identified.first(), Some(&false), "{identified:?}");
+    assert_eq!(identified.last(), Some(&true), "start resolves only once the leader is identified: {identified:?}");
+    aiden_mcp::rpc::Transport::close(transport.as_ref()).await.expect("close");
+    watch.stop();
+}
+
 /// ts: watchMcpProcessGroupRecords drops a wrapper PGID immediately when the leader exits with no proven survivors
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn watch_mcp_process_group_records_drops_a_wrapper_pgid_immediately_when_the_leader_exits_with_no_proven_survivors()
@@ -428,4 +454,84 @@ async fn an_oversized_stdio_message_fails_the_pending_call_at_once_instead_of_at
     assert!(error.message().to_lowercase().contains("closed"), "unexpected error: {}", error.message());
     assert!(started.elapsed() < Duration::from_secs(5), "the call failed when the oversized reply arrived");
     client.close().await.expect("close");
+}
+
+/// A shell server that answers `initialize` once and then waits for its stdin to close.
+fn shell_transport(script: &str) -> (Arc<StdioTransport>, Arc<Mutex<Vec<String>>>) {
+    let records = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&records);
+    let transport = StdioTransport::new(McpStdioTransportOptions {
+        command: "/bin/sh".to_owned(),
+        args: vec!["-c".to_owned(), script.to_owned()],
+        environment: aiden_core::EnvSnapshot::capture(aiden_mcp::transport::DEFAULT_INHERITED_ENV_VARS),
+        close_grace_ms: Some(300),
+        on_stderr_record: Some(Arc::new(move |record: &str| {
+            sink.lock().unwrap_or_else(PoisonError::into_inner).push(record.to_owned())
+        })),
+        ..McpStdioTransportOptions::default()
+    });
+    (transport, records)
+}
+
+const SHELL_INITIALIZE: &str = r#"
+read -r line
+id=$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
+printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"stderr","version":"1"}}}\n' "$id"
+cat >/dev/null
+"#;
+
+// rust-only: main's "createMcpStdioTransport defaults stderr to piped framed diagnostics that strip ANSI, group blocks, redact secrets, and flush on close"
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stderr_is_framed_redacted_diagnostics_that_flush_on_close() {
+    let secret = "stdio-mcp-opaque-secret-6060";
+    replace_secret_group("test:stdio-transport-stderr", [secret]);
+    let (transport, records) = shell_transport(&format!(
+        r#"printf '\033[31m{{\033[0m\n  "error": "{secret}"\n}}\n' >&2
+printf 'trailing stderr without newline Bearer supersecrettoken12345' >&2
+{SHELL_INITIALIZE}"#
+    ));
+    let client = Arc::new(McpClient::new("stdio-stderr", "1"));
+    client.connect(transport.clone()).await.expect("connect");
+    client.close().await.expect("close");
+
+    let records = records.lock().unwrap().clone();
+    assert_eq!(records.len(), 2, "{records:?}");
+    assert!(!records[0].contains('\u{1b}') && !records[0].contains(secret), "{records:?}");
+    assert!(records[0].starts_with("{\n") && records[0].ends_with("\n}"), "{records:?}");
+    assert!(records[1].contains("trailing stderr without newline Bearer [redacted]"), "{records:?}");
+    let tail = transport.stderr_tail().await.expect("tail");
+    assert!(!tail.contains(secret) && !tail.contains("supersecrettoken12345"), "{tail}");
+    clear_secret_group("test:stdio-transport-stderr");
+}
+
+// rust-only: main's "stdio stderr uses a streaming UTF-8 decoder for secrets split across chunks"
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secret_split_inside_a_character_across_stderr_chunks_is_still_redacted() {
+    let secret = "clé-secret-mcp-7788";
+    replace_secret_group("test:stdio-streaming-stderr", [secret]);
+    // `\303\251` is `é`: the pipe delivers its two bytes in separate chunks.
+    let (transport, records) = shell_transport(&format!(
+        "printf 'cl\\303' >&2\nsleep 0.1\nprintf '\\251-secret-mcp-7788\\n' >&2\n{SHELL_INITIALIZE}"
+    ));
+    let client = Arc::new(McpClient::new("stdio-streaming-stderr", "1"));
+    client.connect(transport.clone()).await.expect("connect");
+    client.close().await.expect("close");
+    let joined = records.lock().unwrap().join("\n");
+    assert!(!joined.contains("secret-mcp-7788"), "{joined}");
+    assert!(joined.contains("[redacted]"), "{joined}");
+    clear_secret_group("test:stdio-streaming-stderr");
+}
+
+// rust-only: main's "a failed stdio connection carries its redacted stderr tail on the error"
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_stdio_connection_carries_its_redacted_stderr_tail_on_the_error() {
+    let secret = "stdio-failure-tail-secret-8899";
+    replace_secret_group("test:stdio-failure-tail", [secret]);
+    let (transport, records) = shell_transport(&format!("echo 'fatal {secret}' >&2; exit 1"));
+    let client = Arc::new(McpClient::new("stdio-failure-tail", "1"));
+    let error = client.connect(transport).await.expect_err("the server exits before it answers").to_string();
+    assert!(error.contains("MCP server stderr:"), "{error}");
+    assert!(error.contains("fatal [redacted]") && !error.contains(secret), "{error}");
+    assert!(!records.lock().unwrap().join("\n").contains(secret));
+    clear_secret_group("test:stdio-failure-tail");
 }

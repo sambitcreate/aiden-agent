@@ -95,16 +95,31 @@ impl McpConfigurationLease {
     }
 }
 
+type InvalidationListener = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// `McpConfigurationLeaseRegistry`.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct McpConfigurationLeaseRegistry {
     entries: Arc<Mutex<BTreeMap<String, LeaseEntry>>>,
+    invalidation_listeners: Arc<Mutex<Vec<InvalidationListener>>>,
+}
+
+impl std::fmt::Debug for McpConfigurationLeaseRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpConfigurationLeaseRegistry").field("entries", &self.entries).finish_non_exhaustive()
+    }
 }
 
 impl McpConfigurationLeaseRegistry {
     /// A fresh registry.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// `onInvalidate`: call `listener` with the server id after each invalidation, once the old epoch
+    /// is aborted (on the invalidating thread). It stays registered for the registry's life.
+    pub fn on_invalidate(&self, listener: impl Fn(&str) + Send + Sync + 'static) {
+        self.invalidation_listeners.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::new(listener));
     }
 
     fn entry(&self, server_id: &str) -> Result<LeaseEntry, String> {
@@ -140,6 +155,10 @@ impl McpConfigurationLeaseRegistry {
             entries.insert(server_id.to_owned(), LeaseEntry { epoch: entry.epoch + 1, signal: LeaseSignal::default() });
         }
         entry.signal.abort();
+        let listeners = self.invalidation_listeners.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        for listener in listeners {
+            listener(server_id);
+        }
         Ok(())
     }
 

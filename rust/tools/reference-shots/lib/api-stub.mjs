@@ -19,7 +19,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 import { repoRoot } from "./contract.mjs";
-import { IPC_DEFAULTS } from "./ipc-defaults.mjs";
+import { DESKTOP_APP_INFO, IPC_DEFAULTS } from "./ipc-defaults.mjs";
 
 /** The story's fixture. Every non-design story has one; the design sink may go without. */
 export function readFixture(shard, story, { required = false } = {}) {
@@ -31,9 +31,10 @@ export function readFixture(shard, story, { required = false } = {}) {
   return JSON.parse(readFileSync(file, "utf8"));
 }
 
-/** The init-script argument for one story and variant. */
-export function stubOptions({ fixture, storageKey, appearance, strict = true }) {
-  return { fixture, defaults: IPC_DEFAULTS, storageKey, appearance, strict };
+/** The init-script argument for one story and variant. `desktopHost`: answer as the real macOS app. */
+export function stubOptions({ fixture, storageKey, appearance, strict = true, desktopHost = false }) {
+  const defaults = desktopHost ? { ...IPC_DEFAULTS, "app:getInfo": DESKTOP_APP_INFO } : IPC_DEFAULTS;
+  return { fixture, defaults, storageKey, appearance, strict };
 }
 
 /** The init script body: runs in the page, so it only uses its own argument. */

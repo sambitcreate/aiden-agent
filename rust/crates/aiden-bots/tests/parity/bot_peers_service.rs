@@ -43,6 +43,8 @@ struct ProtectedDocState {
     routine_models: Option<String>,
     anchor_hash: String,
     lose_next_peer_write: bool,
+    /// Aborted right after the next peer write is published.
+    after_next_peer_write: Option<BotAbortSignal>,
 }
 
 impl ProtectedDocs {
@@ -55,6 +57,7 @@ impl ProtectedDocs {
                 routine_models: None,
                 anchor_hash: anchor,
                 lose_next_peer_write: false,
+                after_next_peer_write: None,
             }),
         })
     }
@@ -103,11 +106,15 @@ impl ProtectedDocs {
         }
         st.peer_messaging = Some(next.to_owned());
         st.anchor_hash = Self::compute_hash(&st.peer_messaging, &st.routine_models);
+        let after_write = st.after_next_peer_write.take();
         let lost = st.lose_next_peer_write;
         st.lose_next_peer_write = false;
         drop(st);
         if lost {
             return Err("Lost owner response after publication".into());
+        }
+        if let Some(signal) = after_write {
+            signal.abort("disconnected");
         }
         Ok(())
     }
@@ -355,6 +362,21 @@ fn lost_approval_response_settles_its_original_receipt_after_counterpart_deletio
     assert!(!other.is_ok());
     assert!(!f.bots.lock().unwrap().contains_key("B"));
     assert_eq!(f.unavailable_calls.load(Ordering::SeqCst), 0);
+}
+
+// rust-only: main's "a committed peer mutation still notifies listeners when the request aborts before settling"
+#[test]
+fn a_committed_peer_mutation_still_notifies_listeners_when_the_request_aborts_before_settling() {
+    let f = ServiceFixture::new();
+    let cmd = f.approve_cmd();
+    let BotPeerMutation::Approve { mutation_id, .. } = cmd.clone() else { unreachable!() };
+    let signal = BotAbortSignal::new();
+    f.docs.docs.lock().unwrap().after_next_peer_write = Some(signal.clone());
+    let result = f.service.mutate("A", cmd, &BotPeerLifetime { signal, assert_current: Arc::new(|| Ok(())) });
+    assert!(!result.is_ok());
+    assert_eq!(f.service.settings("A").unwrap().last_mutation_id, Some(mutation_id));
+    let effects = f.effects.lock().unwrap();
+    assert!(effects.contains(&"A".to_owned()) && effects.contains(&"B".to_owned()), "{effects:?}");
 }
 
 /// ts: owner lifetime, stale catalogs, self pairs and copied private files cannot mint a pair

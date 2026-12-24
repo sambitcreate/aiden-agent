@@ -2,19 +2,24 @@
 
 //! Retained tool output (`main/services/tool-output-store.ts`).
 //!
-//! Private bounded text snapshots in `tool-output-spills.json`. A handle carries no authority on
-//! its own: a read must match the chat, the caller's scope hash, one of the tool names allowed for
-//! this generation, and the seven-day retention window.
+//! Private bounded text snapshots: `tool-output-spills-v2.json` lists them and each text is a file
+//! in `tool-output-spills-blobs/`. `tool-output-spills.json` is the older list with the texts
+//! inline; it is still read and trimmed, and never gets new rows, so an older app can read it.
+//!
+//! A handle carries no authority on its own: a read must match the chat, the caller's scope hash,
+//! one of the tool names allowed for this generation, and the seven-day retention window.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use aiden_core::{Clock, IdSource, RandomIds};
 use aiden_fs::read::read_regular_file;
 use aiden_fs::sha256::sha256_hex;
-use aiden_fs::store::{DataStore, DataStoreOptions, RootResolver};
+use aiden_fs::store::{DataStore, DataStoreOptions, PublicationReceipt, PublicationState, RootResolver};
+use aiden_fs::{BlobFolder, StoreError};
 use aiden_json::Value;
+use serde::{Deserialize, Serialize};
 
 /// `MAX_STORED_TOOL_OUTPUT_CHARS`.
 pub const MAX_STORED_TOOL_OUTPUT_CHARS: usize = 2_000_000;
@@ -24,9 +29,13 @@ pub const MAX_TOTAL_CHARS: usize = 4_000_000;
 pub const MAX_RECORDS: usize = 64;
 /// `RETENTION_MS`.
 pub const RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
-/// The default spill file name.
-pub const TOOL_OUTPUT_FILE: &str = "tool-output-spills.json";
-const MAX_RECORD_BYTES: usize = 32_000_000;
+/// The older list, with the texts inline.
+pub const LEGACY_TOOL_OUTPUT_FILE: &str = "tool-output-spills.json";
+/// The list of retained outputs.
+pub const TOOL_OUTPUT_FILE: &str = "tool-output-spills-v2.json";
+const MAX_INDEX_BYTES: u64 = 32_000_000;
+/// The most UTF-8 bytes a text of [`MAX_STORED_TOOL_OUTPUT_CHARS`] UTF-16 units can take.
+const MAX_BLOB_BYTES: u64 = 3 * MAX_STORED_TOOL_OUTPUT_CHARS as u64;
 const CREDENTIAL_MAX_BYTES: u64 = 4_000_000;
 
 /// Errors from the retained-output store. Messages match the TS errors.
@@ -96,43 +105,24 @@ fn utf16_slice(text: &str, start: usize, end: usize) -> String {
     String::from_utf16_lossy(&units.drain(start..end).collect::<Vec<_>>())
 }
 
-fn text_of<'v>(value: &'v Value, key: &str) -> Option<&'v str> {
-    value.get(key).and_then(Value::as_str)
+/// One retained output, as listed in `tool-output-spills-v2.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetainedRow {
+    handle: String,
+    chat: String,
+    scope: String,
+    /// The tool that made the output.
+    pub tool: String,
+    /// The text's length in UTF-16 units.
+    pub length: usize,
+    created_at: i64,
 }
 
-fn number_of(value: &Value, key: &str) -> Option<f64> {
-    match value.get(key) {
-        Some(Value::Number(n)) => Some(*n),
-        _ => None,
-    }
-}
-
-fn is_safe_integer(value: f64) -> bool {
-    value.is_finite() && value.fract() == 0.0 && value.abs() <= 9_007_199_254_740_991.0
-}
-
-fn row_of(entry: &Value) -> Option<StoredRow> {
-    let handle = text_of(entry, "handle")?.to_owned();
-    let chat = text_of(entry, "chat")?.to_owned();
-    let scope = text_of(entry, "scope")?.to_owned();
-    let tool = text_of(entry, "tool")?.to_owned();
-    let text = text_of(entry, "text")?.to_owned();
-    let created_at = number_of(entry, "createdAt")?;
-    if !is_handle(&handle)
-        || !is_hash(&chat)
-        || !is_hash(&scope)
-        || tool.is_empty()
-        || utf16_len(&tool) > 160
-        || utf16_len(&text) > MAX_STORED_TOOL_OUTPUT_CHARS
-        || !is_safe_integer(created_at)
-        || created_at < 0.0
-    {
-        return None;
-    }
-    Some(StoredRow { handle, chat, scope, tool, text, created_at: created_at as i64 })
-}
-
-struct StoredRow {
+/// A row of `tool-output-spills.json`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InlineRow {
     handle: String,
     chat: String,
     scope: String,
@@ -141,41 +131,63 @@ struct StoredRow {
     created_at: i64,
 }
 
-impl StoredRow {
-    fn to_value(&self) -> Value {
-        aiden_json::json!({
-            "handle": self.handle,
-            "chat": self.chat,
-            "scope": self.scope,
-            "tool": self.tool,
-            "text": self.text,
-            "createdAt": self.created_at,
-        })
+impl InlineRow {
+    fn listed(&self) -> RetainedRow {
+        RetainedRow {
+            handle: self.handle.clone(),
+            chat: self.chat.clone(),
+            scope: self.scope.clone(),
+            tool: self.tool.clone(),
+            length: utf16_len(&self.text),
+            created_at: self.created_at,
+        }
     }
 }
 
-/// `normalize(value)`: valid rows in order, bounded by record count and total characters.
-pub fn normalize_rows(value: &Value) -> Vec<Value> {
-    let Some(rows) = value.as_array() else { return Vec::new() };
-    if rows.len() > MAX_RECORDS {
-        return Vec::new();
+impl RetainedRow {
+    fn is_valid(&self) -> bool {
+        is_handle(&self.handle)
+            && is_hash(&self.chat)
+            && is_hash(&self.scope)
+            && utf16_len(&self.tool) <= 160
+            && self.length <= MAX_STORED_TOOL_OUTPUT_CHARS
+            && self.created_at >= 0
     }
+
+    fn is_live(&self, now: i64) -> bool {
+        self.created_at > now - RETENTION_MS && self.created_at <= now
+    }
+}
+
+/// The rows `parse` can read, in order, up to the record and total length limits.
+fn bounded_rows<T>(value: &Value, parse: impl Fn(&Value) -> Option<(T, RetainedRow)>) -> Vec<T> {
+    let Some(rows) = value.as_array().filter(|rows| rows.len() <= MAX_RECORDS) else { return Vec::new() };
     let mut total = 0usize;
     let mut seen = HashSet::new();
     let mut kept = Vec::new();
-    for entry in rows {
-        let Some(row) = row_of(entry) else { continue };
-        if seen.contains(&row.handle) {
+    for (row, listed) in rows.iter().filter_map(parse) {
+        if !listed.is_valid() || total + listed.length > MAX_TOTAL_CHARS || !seen.insert(listed.handle) {
             continue;
         }
-        total += utf16_len(&row.text);
-        if total > MAX_TOTAL_CHARS {
-            continue;
-        }
-        seen.insert(row.handle.clone());
-        kept.push(row.to_value());
+        total += listed.length;
+        kept.push(row);
     }
     kept
+}
+
+fn inline_rows(value: &Value) -> Vec<InlineRow> {
+    bounded_rows(value, |entry| {
+        let row: InlineRow = aiden_json::from_value_ref(entry).ok()?;
+        let listed = row.listed();
+        Some((row, listed))
+    })
+}
+
+fn listed_rows(value: &Value) -> Vec<RetainedRow> {
+    bounded_rows(value, |entry| {
+        let row: RetainedRow = entry.get("text").is_none().then(|| aiden_json::from_value_ref(entry).ok())??;
+        Some((row.clone(), row))
+    })
 }
 
 /// `toolOutputCredentialFingerprint(root)`: ciphertext-only evidence; any update invalidates.
@@ -193,29 +205,55 @@ pub fn tool_output_credential_fingerprint(root: &Path) -> Result<Vec<String>, To
     Ok(out)
 }
 
-/// A handle plus the clock and id seams (tests seed both).
+/// What one process knows about the lists beyond their files.
+#[derive(Default)]
+struct Session {
+    /// Whether rows an interim app version put in the older list were moved.
+    moved_interim_rows: bool,
+    /// Handles whose row may or may not have reached the disk. Their text is kept until a restart
+    /// reads the list again.
+    uncertain: HashSet<String>,
+}
+
+/// The retained outputs of one profile.
 pub struct ToolOutputStore {
-    data: DataStore<Value>,
+    legacy: DataStore<Vec<InlineRow>>,
+    index: DataStore<Vec<RetainedRow>>,
+    /// Held for every operation, so a sweep never meets a text that is not listed yet.
+    session: Mutex<Session>,
     now: Arc<dyn Fn() -> i64 + Send + Sync>,
     ids: Arc<dyn IdSource>,
 }
 
 impl ToolOutputStore {
-    /// `new ToolOutputStore(root, now, filename)`.
+    /// `new ToolOutputStore(root, now, filename)`. `filename` names the older list; the list in use
+    /// and the folder of texts are named after it.
     pub fn new(
         root: RootResolver,
         now: Arc<dyn Fn() -> i64 + Send + Sync>,
         filename: Option<&str>,
         ids: Arc<dyn IdSource>,
     ) -> Self {
-        let options = DataStoreOptions::<Value> {
+        let filename = filename.unwrap_or(LEGACY_TOOL_OUTPUT_FILE);
+        let stem = filename.strip_suffix(".json").unwrap_or(filename);
+        let legacy = DataStoreOptions::<Vec<InlineRow>> {
             file_mode: Some(0o600),
-            max_bytes: Some(MAX_RECORD_BYTES as u64),
-            normalize: Some(Arc::new(|value: &Value| Value::Array(normalize_rows(value)))),
+            max_bytes: Some(MAX_INDEX_BYTES),
+            compact: true,
+            normalize: Some(Arc::new(inline_rows)),
+            ..Default::default()
+        };
+        let index = DataStoreOptions::<Vec<RetainedRow>> {
+            file_mode: Some(0o600),
+            max_bytes: Some(MAX_INDEX_BYTES),
+            compact: true,
+            normalize: Some(Arc::new(listed_rows)),
             ..Default::default()
         };
         Self {
-            data: DataStore::new(filename.unwrap_or(TOOL_OUTPUT_FILE), Value::Array(Vec::new()), root, options),
+            legacy: DataStore::new(filename, Vec::new(), root.clone(), legacy),
+            index: DataStore::new(format!("{stem}-v2.json"), Vec::new(), root, index),
+            session: Mutex::default(),
             now,
             ids,
         }
@@ -236,9 +274,49 @@ impl ToolOutputStore {
         (self.now)()
     }
 
-    /// The spill file's path.
-    pub fn path(&self) -> Result<PathBuf, ToolOutputError> {
-        Ok(self.data.path()?)
+    fn blobs(&self) -> Result<BlobFolder, ToolOutputError> {
+        BlobFolder::beside(&self.legacy.path()?, "txt", is_handle).map_err(|error| match error {
+            StoreError::UnsafeStorage(_) => ToolOutputError::Message("Tool output storage directory is invalid."),
+            error => error.into(),
+        })
+    }
+
+    fn session(&self) -> Result<MutexGuard<'_, Session>, ToolOutputError> {
+        let mut session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
+        if !session.moved_interim_rows {
+            self.move_interim_rows()?;
+            session.moved_interim_rows = true;
+        }
+        Ok(session)
+    }
+
+    /// An interim app version put rows without their text in the older list. Move them to the new
+    /// one, dropping the oldest if they do not all fit, before the older list is read or written.
+    fn move_interim_rows(&self) -> Result<(), ToolOutputError> {
+        let Ok(bytes) = read_regular_file(&self.legacy.path()?, Some(MAX_INDEX_BYTES), None) else { return Ok(()) };
+        let Some(stored) = aiden_fs::decode_utf8(&bytes).ok().and_then(|text| aiden_json::parse(text).ok()) else {
+            return Ok(());
+        };
+        let interim = listed_rows(&stored);
+        if interim.is_empty() {
+            return Ok(());
+        }
+        self.index.mutate(|rows| {
+            for row in interim {
+                if rows.iter().all(|listed| listed.handle != row.handle) {
+                    rows.push(row);
+                }
+            }
+            rows.sort_by_key(|row| row.created_at);
+            let mut total: usize = rows.iter().map(|row| row.length).sum();
+            while rows.len() > MAX_RECORDS || total > MAX_TOTAL_CHARS {
+                total -= rows.remove(0).length;
+            }
+            Ok(())
+        })?;
+        // Loading already left the moved rows out.
+        self.legacy.mutate(|_| Ok(()))?;
+        Ok(())
     }
 
     /// `put(chatId, scope, tool, text, isCurrent)`: retain text and return its handle.
@@ -250,43 +328,56 @@ impl ToolOutputStore {
         text: &str,
         is_current: &dyn Fn() -> bool,
     ) -> Result<String, ToolOutputError> {
-        if !is_hash(scope) || tool.is_empty() || utf16_len(tool) > 160 || utf16_len(text) > MAX_STORED_TOOL_OUTPUT_CHARS
-        {
+        let length = utf16_len(text);
+        if !is_hash(scope) || tool.is_empty() || utf16_len(tool) > 160 || length > MAX_STORED_TOOL_OUTPUT_CHARS {
             return Err(ToolOutputError::Message("Tool output cannot be retained."));
         }
+        if !is_current() {
+            return Err(StoreError::NotCurrent.into());
+        }
+        let mut session = self.session()?;
+        let blobs = self.blobs()?;
         let handle = self.ids.uuid();
-        let row = StoredRow {
+        let now = self.now();
+        let row = RetainedRow {
             handle: handle.clone(),
             chat: tool_output_scope_str(chat_id),
             scope: scope.to_owned(),
             tool: tool.to_owned(),
-            text: text.to_owned(),
-            created_at: self.now(),
+            length,
+            created_at: now,
         };
-        let now = self.now();
-        self.data.update(
-            move |rows| {
-                let mut retained: Vec<StoredRow> = rows
-                    .as_array()
-                    .map(|entries| entries.iter().filter_map(row_of).collect::<Vec<_>>())
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|item| item.created_at > now - RETENTION_MS && item.created_at <= now)
-                    .collect();
-                let mut total: usize = retained.iter().map(|item| utf16_len(&item.text)).sum();
-                while retained.len() >= MAX_RECORDS || total + utf16_len(&row.text) > MAX_TOTAL_CHARS {
-                    let Some(dropped) = retained.first() else { break };
-                    total -= utf16_len(&dropped.text);
-                    retained.remove(0);
-                }
-                retained.push(row);
-                *rows = Value::Array(retained.iter().map(StoredRow::to_value).collect());
-                Ok::<_, aiden_fs::StoreError>(())
-            },
-            is_current,
-            None,
-        )?;
-        Ok(handle)
+        let mut receipt = PublicationReceipt::default();
+        let listed = blobs.create(&handle, text.as_bytes()).and_then(|()| {
+            let inline: Vec<RetainedRow> = self.legacy.load_shared()?.iter().map(InlineRow::listed).collect();
+            self.index.update(
+                |rows| {
+                    let mut inline: Vec<_> = inline.into_iter().filter(|row| row.is_live(now)).collect();
+                    rows.retain(|row| row.is_live(now));
+                    let mut total: usize = inline.iter().chain(rows.iter()).map(|row| row.length).sum();
+                    while inline.len() + rows.len() >= MAX_RECORDS || total + length > MAX_TOTAL_CHARS {
+                        let oldest = match (inline.first(), rows.first()) {
+                            (Some(old), Some(new)) if old.created_at > new.created_at => rows.remove(0),
+                            (Some(_), _) => inline.remove(0),
+                            (None, Some(_)) => rows.remove(0),
+                            (None, None) => break,
+                        };
+                        total -= oldest.length;
+                    }
+                    rows.push(row);
+                    Ok(inline.into_iter().map(|row| row.handle).collect::<HashSet<_>>())
+                },
+                is_current,
+                Some(&mut receipt),
+            )
+        });
+        if receipt.state == PublicationState::Uncertain {
+            session.uncertain.insert(handle.clone());
+        }
+        let result =
+            listed.map_err(ToolOutputError::from).and_then(|kept| self.keep_inline(|row| kept.contains(&row.handle)));
+        self.sweep(&session, &blobs);
+        result.map(|()| handle)
     }
 
     /// `read(chatId, scope, tools, handle, offset, length)`.
@@ -302,107 +393,99 @@ impl ToolOutputStore {
         if !is_handle(handle) || !(1..=8_000).contains(&length) {
             return Err(ToolOutputError::Message("Invalid output window."));
         }
+        let _session = self.session()?;
         let now = self.now();
         let chat = tool_output_scope_str(chat_id);
-        let rows = self.data.load()?;
-        let row = rows
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(row_of)
-            .find(|item| {
-                item.handle == handle
-                    && item.chat == chat
-                    && item.scope == scope
-                    && tools.contains(&item.tool)
-                    && item.created_at > now - RETENTION_MS
-                    && item.created_at <= now
-            })
-            .ok_or_else(ToolOutputError::unavailable)?;
-        let total = utf16_len(&row.text);
+        let allowed =
+            |row: &RetainedRow| row.chat == chat && row.scope == scope && tools.contains(&row.tool) && row.is_live(now);
+        let listed = self.index.load_shared()?.iter().find(|row| row.handle == handle).cloned();
+        let text = match listed {
+            Some(row) => {
+                if !allowed(&row) {
+                    return Err(ToolOutputError::unavailable());
+                }
+                let bytes = self.blobs()?.read(handle, MAX_BLOB_BYTES).map_err(|_| ToolOutputError::unavailable())?;
+                String::from_utf8(bytes)
+                    .ok()
+                    .filter(|text| utf16_len(text) == row.length)
+                    .ok_or_else(ToolOutputError::unavailable)?
+            }
+            None => self
+                .legacy
+                .load_shared()?
+                .iter()
+                .find(|row| row.handle == handle && allowed(&row.listed()))
+                .map(|row| row.text.clone())
+                .ok_or_else(ToolOutputError::unavailable)?,
+        };
+        let total = utf16_len(&text);
         if offset > total {
             return Err(ToolOutputError::Message("Output offset exceeds retained text."));
         }
         let end = (offset + length).min(total);
-        Ok(format!("Retained output characters {offset}–{end} of {total}:\n{}", utf16_slice(&row.text, offset, end)))
+        Ok(format!("Retained output characters {offset}–{end} of {total}:\n{}", utf16_slice(&text, offset, end)))
     }
 
     /// `deleteByChat(chatId)`.
     pub fn delete_by_chat(&self, chat_id: &str) -> Result<(), ToolOutputError> {
         let chat = tool_output_scope_str(chat_id);
-        let now = self.now();
-        self.data.mutate(move |rows| {
-            let kept: Vec<Value> = rows
-                .as_array()
-                .map(|entries| {
-                    entries
-                        .iter()
-                        .filter(|entry| {
-                            text_of(entry, "chat") != Some(chat.as_str())
-                                && number_of(entry, "createdAt")
-                                    .is_some_and(|created| created > (now - RETENTION_MS) as f64)
-                        })
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default();
-            *rows = Value::Array(kept);
-            Ok::<_, aiden_fs::StoreError>(())
-        })?;
-        Ok(())
+        self.keep(|row| row.chat != chat)
     }
 
     /// `reconcileChats(validChatIds)`.
     pub fn reconcile_chats(&self, valid_chat_ids: &HashSet<String>) -> Result<(), ToolOutputError> {
         let valid: HashSet<String> = valid_chat_ids.iter().map(|id| tool_output_scope_str(id)).collect();
-        let now = self.now();
-        self.data.mutate(move |rows| {
-            let kept: Vec<Value> = rows
-                .as_array()
-                .map(|entries| {
-                    entries
-                        .iter()
-                        .filter(|entry| {
-                            text_of(entry, "chat").is_some_and(|chat| valid.contains(chat))
-                                && number_of(entry, "createdAt")
-                                    .is_some_and(|created| created > (now - RETENTION_MS) as f64)
-                        })
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default();
-            *rows = Value::Array(kept);
-            Ok::<_, aiden_fs::StoreError>(())
-        })?;
-        Ok(())
+        self.keep(|row| valid.contains(&row.chat))
     }
 
     /// `pruneExpired()`.
     pub fn prune_expired(&self) -> Result<(), ToolOutputError> {
+        self.keep(|_| true)
+    }
+
+    /// Keep the unexpired rows `keep` accepts in both lists, and only the texts still listed.
+    fn keep(&self, keep: impl Fn(&RetainedRow) -> bool) -> Result<(), ToolOutputError> {
+        let session = self.session()?;
+        let blobs = self.blobs()?;
         let now = self.now();
-        self.data.mutate(move |rows| {
-            let kept: Vec<Value> = rows
-                .as_array()
-                .map(|entries| {
-                    entries
-                        .iter()
-                        .filter(|entry| {
-                            number_of(entry, "createdAt")
-                                .is_some_and(|created| created > (now - RETENTION_MS) as f64 && created <= now as f64)
-                        })
-                        .cloned()
-                        .collect()
-                })
-                .unwrap_or_default();
-            *rows = Value::Array(kept);
-            Ok::<_, aiden_fs::StoreError>(())
-        })?;
+        let keep = |row: &RetainedRow| row.is_live(now) && keep(row);
+        if !self.index.load_shared()?.iter().all(keep) {
+            self.index.mutate(|rows| {
+                rows.retain(keep);
+                Ok(())
+            })?;
+        }
+        self.keep_inline(keep)?;
+        self.sweep(&session, &blobs);
         Ok(())
     }
 
-    /// The retained rows (`JSON.parse(file)`), for callers that inspect usage.
-    pub fn rows(&self) -> Result<Value, ToolOutputError> {
-        Ok(self.data.load()?)
+    fn keep_inline(&self, keep: impl Fn(&RetainedRow) -> bool) -> Result<(), ToolOutputError> {
+        if !self.legacy.load_shared()?.iter().all(|row| keep(&row.listed())) {
+            self.legacy.mutate(|rows| {
+                rows.retain(|row| keep(&row.listed()));
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Delete the texts nothing lists, including one a crash left before its row was written.
+    fn sweep(&self, session: &Session, blobs: &BlobFolder) {
+        // A list that cannot be read says nothing about which texts are in use.
+        if let Ok(rows) = self.index.load_shared()
+            && self.index.loaded_from_corrupt_file().is_ok_and(|corrupt| !corrupt)
+        {
+            let listed: HashSet<&str> = rows.iter().map(|row| row.handle.as_str()).collect();
+            blobs.sweep(|handle| listed.contains(handle) || session.uncertain.contains(handle));
+        }
+    }
+
+    /// Every retained output, for callers that inspect usage.
+    pub fn rows(&self) -> Result<Vec<RetainedRow>, ToolOutputError> {
+        let _session = self.session()?;
+        let inline = self.legacy.load_shared()?;
+        Ok(inline.iter().map(InlineRow::listed).chain(self.index.load_shared()?.iter().cloned()).collect())
     }
 }
 

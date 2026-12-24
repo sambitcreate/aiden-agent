@@ -14,7 +14,9 @@ use std::time::Duration;
 use aiden_core::{Clock, IdSource};
 use aiden_json::Value;
 use aiden_mcp::presets::{McpPresetHost, assert_mcp_preset_server};
+use aiden_mcp::secret_groups::{McpServerSecretScope, replace_mcp_server_oauth_secrets};
 use aiden_mcp::server::{McpServer, McpTransport, mcp_oauth_metadata_url_for_server};
+use aiden_shared::redaction::redact_diagnostic_text;
 use url::Url;
 
 use crate::client::{
@@ -36,9 +38,9 @@ use crate::session::{
     session_for_mcp_authorization_attempt, session_matches_mcp_binding, session_with_mcp_client_information,
     session_with_refreshed_mcp_tokens, session_with_saved_mcp_tokens, usable_mcp_client_information,
 };
-use crate::signal::AbortSignal;
+use crate::signal::{AbortReason, AbortSignal};
 use crate::store::{McpOAuthSessionStore, McpOAuthStoreError};
-use crate::urls::parse_mcp_oauth_endpoint_url;
+use crate::urls::{McpOAuthLoopbackHost, parse_mcp_oauth_endpoint_url};
 
 /// The fixed loopback settings of a sign-in.
 #[derive(Debug, Clone)]
@@ -829,7 +831,9 @@ impl McpOAuthProvider {
             }
         };
         if let Some(observe) = &self.observe_tokens {
-            observe(&tokens);
+            // A refresh that rotates only the access token leaves the refresh token in use.
+            let refresh_token = tokens.refresh_token.clone().or_else(|| Some(refresh_token.clone()));
+            observe(&OAuthTokens { refresh_token, ..tokens.clone() });
         }
         let saved = self
             .mutate_session(&mut |current| {
@@ -1027,14 +1031,21 @@ pub fn background_provider(
     background_provider_with_observer(runtime, server, is_current, None)
 }
 
-/// A background provider that also observes every token before it is used or persisted
-/// (`observeTokens`: a child agent's redactor).
+/// A background provider. Every token it reads or refreshes replaces the server's registered sign-in
+/// secrets before it is used or persisted, and reaches `observe_tokens` (a child agent's redactor).
 pub fn background_provider_with_observer(
     runtime: Arc<McpOAuthRuntime>,
     server: &McpServer,
     is_current: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     observe_tokens: Option<TokenObserver>,
 ) -> Result<McpOAuthProvider, String> {
+    let server_id = server.id.clone();
+    let register: TokenObserver = Arc::new(move |tokens| {
+        if let Some(observe) = &observe_tokens {
+            observe(tokens);
+        }
+        replace_mcp_server_oauth_secrets(&server_id, &tokens.to_value());
+    });
     Ok(McpOAuthProvider::new(McpOAuthProviderOptions {
         runtime: Arc::clone(&runtime),
         server: Some(server.clone()),
@@ -1048,7 +1059,7 @@ pub fn background_provider_with_observer(
         authorization: None,
         redirect_uri: None,
         is_current,
-        observe_tokens,
+        observe_tokens: Some(register),
     }))
 }
 
@@ -1089,10 +1100,21 @@ pub struct AuthorizeOptions {
     pub reserved_operation: Option<McpOAuthOperation>,
 }
 
-fn cancellation(reason: Option<crate::signal::AbortReason>) -> McpOAuthFailure {
+fn cancellation(reason: Option<AbortReason>) -> McpOAuthFailure {
     match reason {
         Some(reason) => McpOAuthFailure::plain(reason.message()),
         None => McpOAuthFailure::plain("MCP authorization was superseded by a config change."),
+    }
+}
+
+/// `isRedirectUriRegistrationRejection`: the authorization server refused to register this redirect
+/// URI. A 403 refuses the app itself, whatever its redirect.
+fn is_redirect_uri_rejection(error: &McpOAuthFailure) -> bool {
+    match error.kind() {
+        FailureKind::Registration { status: 403, .. } => false,
+        FailureKind::Registration { status: 400, .. } => true,
+        FailureKind::Registration { body, .. } => body.contains("invalid_redirect_uri"),
+        _ => false,
     }
 }
 
@@ -1160,31 +1182,47 @@ pub fn authorize_mcp_server(
             runtime.ids.uuid(),
         ))));
         let flow = Arc::new(Mutex::new(McpOAuthAuthorizationFlow::new(Some(&service_url), &*runtime.ids)));
+        // The owner's cancellation, a cancelled or superseded sign-in and a sibling that committed
+        // first all release the listener.
         let signal = AbortSignal::new();
+        for source in std::iter::once(&operation.signal).chain(&options.owner_signal) {
+            let signal = signal.clone();
+            source.on_abort(move |reason| signal.abort(reason));
+        }
         let listener = start_mcp_oauth_loopback(McpOAuthLoopbackOptions {
             port: runtime.loopback.port,
             redirect_uri: runtime.loopback.redirect_uri.clone(),
             label: if server.name.is_empty() { "MCP server".to_owned() } else { server.name.clone() },
             timeout: runtime.loopback.timeout,
+            state: flow.lock().unwrap_or_else(PoisonError::into_inner).state.clone(),
             authorization: Arc::new(FlowCallback { flow: Arc::clone(&flow) }),
             signal: Some(signal.clone()),
             host: runtime.loopback.host.clone(),
             render_page: None,
         })
         .map_err(McpOAuthFailure::plain)?;
-        // The owner's cancellation closes the listener.
-        if let Some(owner) = &options.owner_signal {
-            let owner = owner.clone();
-            let signal = signal.clone();
-            drop(std::thread::spawn(move || {
-                if let Err(reason) = owner.wait(Duration::from_secs(60 * 60)) {
-                    signal.abort(reason);
-                }
-            }));
+        let mut redirect_uri = listener.redirect_uri().to_owned();
+        // A dynamic client may redirect to either loopback name; a pre-registered one keeps the
+        // URI its owner registered.
+        let mut loopback_host = match identity {
+            McpOAuthClientIdentity::Dynamic { .. } => McpOAuthLoopbackHost::of(&redirect_uri),
+            McpOAuthClientIdentity::PreRegistered { .. } => None,
+        };
+        if loopback_host.is_some()
+            && let Some(preferred) = runtime.gate.loopback_host(&server.id)
+        {
+            redirect_uri = preferred.apply(&redirect_uri).map_err(McpOAuthFailure::plain)?;
+            loopback_host = Some(preferred);
         }
-        let redirect_uri = listener.redirect_uri().to_owned();
         loopback = Some(listener);
-        let sign_in = |mode: McpOAuthProviderMode| {
+        // Tokens of this attempt are known to the redactor before they are used. A failed attempt
+        // drops them again and leaves the live connection's registered tokens alone.
+        let attempt = Arc::new(McpServerSecretScope::open(&server.id));
+        let observe: TokenObserver = {
+            let attempt = Arc::clone(&attempt);
+            Arc::new(move |tokens| attempt.replace_tokens(&tokens.to_value()))
+        };
+        let sign_in = |mode: McpOAuthProviderMode, redirect_uri: &str| {
             McpOAuthProvider::new(McpOAuthProviderOptions {
                 runtime: Arc::clone(runtime),
                 server: Some(server.clone()),
@@ -1196,12 +1234,12 @@ pub fn authorize_mcp_server(
                 identity: identity.clone(),
                 transaction: Some(Arc::clone(&transaction)),
                 authorization: Some(Arc::clone(&flow)),
-                redirect_uri: Some(redirect_uri.clone()),
+                redirect_uri: Some(redirect_uri.to_owned()),
                 is_current: Some(Arc::clone(&is_current)),
-                observe_tokens: None,
+                observe_tokens: Some(Arc::clone(&observe)),
             })
         };
-        let provider = sign_in(McpOAuthProviderMode::Interactive);
+        let mut provider = sign_in(McpOAuthProviderMode::Interactive, &redirect_uri);
         // 1. Probe without tokens: a 401 starts discovery, registration and the browser.
         match runtime.connection.probe(server) {
             ProbeOutcome::SignInRequired | ProbeOutcome::Authorized => {}
@@ -1237,12 +1275,23 @@ pub fn authorize_mcp_server(
                                 "This authorization server does not support dynamic client registration.",
                             ));
                         };
-                        let registered = register_client(
-                            &*runtime.http,
-                            &endpoint,
-                            &provider.client_metadata(),
-                            Duration::from_secs(30),
-                        )?;
+                        let register = |provider: &McpOAuthProvider| {
+                            register_client(
+                                &*runtime.http,
+                                &endpoint,
+                                &provider.client_metadata(),
+                                Duration::from_secs(30),
+                            )
+                        };
+                        let registered = match (register(&provider), loopback_host) {
+                            (Err(error), Some(host)) if is_redirect_uri_rejection(&error) && !signal.is_aborted() => {
+                                redirect_uri = host.alternate().apply(&redirect_uri).map_err(McpOAuthFailure::plain)?;
+                                loopback_host = Some(host.alternate());
+                                provider = sign_in(McpOAuthProviderMode::Interactive, &redirect_uri);
+                                register(&provider)?
+                            }
+                            (registered, _) => registered?,
+                        };
                         provider.save_client_information(&registered).map_err(McpOAuthFailure::plain)?;
                         registered
                     }
@@ -1282,12 +1331,21 @@ pub fn authorize_mcp_server(
         provider
             .redirect_to_authorization(&authorization_url)
             .map_err(|error| McpOAuthFailure::plain(error.to_string()))?;
+        // Until a callback arrives, a concurrent sign-in (or the next one after an unanswered
+        // redirect) tries the other loopback name; the name that reached Aiden is kept.
+        if let Some(host) = loopback_host {
+            runtime.gate.set_loopback_host(&server.id, host.alternate());
+        }
         // 3. The browser consent, then the code exchange.
-        let code = loopback
-            .as_ref()
-            .ok_or_else(|| McpOAuthFailure::plain("The sign-in listener is unavailable."))?
-            .wait_for_code()
-            .map_err(McpOAuthFailure::plain)?;
+        let listener =
+            loopback.as_ref().ok_or_else(|| McpOAuthFailure::plain("The sign-in listener is unavailable."))?;
+        let code = listener.wait_for_code();
+        if let Some(host) = loopback_host
+            && listener.callback_received()
+        {
+            runtime.gate.set_loopback_host(&server.id, host);
+        }
+        let code = code.map_err(McpOAuthFailure::plain)?;
         let exchange = flow.lock().unwrap_or_else(PoisonError::into_inner).code_exchange(&code);
         let verifier = provider.code_verifier().map_err(McpOAuthFailure::plain)?;
         let mut tokens = exchange_code(
@@ -1319,22 +1377,34 @@ pub fn authorize_mcp_server(
                 McpOAuthFailure::plain("The authorization server did not issue tokens. Try Authorize again.")
             })?;
         let mut connection_error = None;
-        match runtime.connection.verify_with(server, &stored, Arc::new(sign_in(McpOAuthProviderMode::Verify))) {
+        match runtime.connection.verify_with(
+            server,
+            &stored,
+            Arc::new(sign_in(McpOAuthProviderMode::Verify, &redirect_uri)),
+        ) {
             ProbeOutcome::Authorized => {}
             ProbeOutcome::SignInRequired | ProbeOutcome::Rejected(_) => {
                 return Err(McpOAuthFailure::plain(McpOAuthVerificationRejectedError.to_string()));
             }
             ProbeOutcome::Unavailable(message) => {
+                let message = redact_diagnostic_text(&message);
                 connection_error = Some(
                     mcp_oauth_display_text(Some(&message), 300).unwrap_or_else(|| "Connection failed.".to_owned()),
                 );
             }
         }
-        // 5. Commit.
+        // 5. Commit. Claiming it ends this server's other running sign-ins, so none of them can
+        // overwrite this session.
+        if !current() || !runtime.gate.claim_commit(&operation) {
+            return Err(cancellation(operation.signal.reason()));
+        }
         commit_attempted = true;
         let committed = transaction.lock().unwrap_or_else(PoisonError::into_inner).read();
         (runtime.publish)(&server.id, &mut || runtime.store.set(&server.id, &committed, &operation_is_current))
             .map_err(|error| McpOAuthFailure::plain(error.to_string()))?;
+        if let Some(tokens) = &committed.tokens {
+            replace_mcp_server_oauth_secrets(&server.id, &tokens.to_value());
+        }
         crate::session::clear_mcp_step_up_scope(Some(&service_url));
         runtime.status.clear_auth_failure(&server.id);
         if let Some(listener) = &loopback {
@@ -1351,6 +1421,9 @@ pub fn authorize_mcp_server(
             Ok(value)
         }
         Err(error) => {
+            // Whatever step an aborted sign-in stopped in, it reports why it was aborted.
+            let aborted = operation.signal.reason();
+            let error = aborted.clone().map_or(error, |reason| cancellation(Some(reason)));
             if commit_attempted && runtime.gate.is_current_operation(&operation) {
                 let rollback = if has_mcp_oauth_session_data(&previous_session) {
                     (runtime.publish)(&server.id, &mut || {
@@ -1367,7 +1440,10 @@ pub fn authorize_mcp_server(
             }
             let explained = explain_mcp_oauth_failure(&error);
             if let Some(listener) = &loopback {
-                listener.finish(McpOAuthCallbackPage::Failed(explained.message.clone()));
+                listener.finish(match aborted {
+                    Some(AbortReason::CompletedElsewhere) => McpOAuthCallbackPage::CompletedElsewhere,
+                    _ => McpOAuthCallbackPage::Failed(explained.message.clone()),
+                });
             }
             runtime.gate.end(&operation);
             if let Some(listener) = loopback {

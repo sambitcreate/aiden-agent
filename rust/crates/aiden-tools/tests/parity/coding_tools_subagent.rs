@@ -1015,7 +1015,7 @@ fn traversal_caps_preserve_prefix_matches_and_report_incomplete_empty_searches()
     let tools = build_subagent_coding_tools(
         &root,
         &[SubagentToolName::Glob, SubagentToolName::Grep],
-        SubagentCodingObserver::default(),
+        SubagentCodingObserver { max_search_entries: Some(10_000), ..SubagentCodingObserver::default() },
     )
     .unwrap();
     let glob_match = text_of(&run(&tools, "glob", json!({ "pattern": "target.ts" })).unwrap()).to_owned();
@@ -1025,11 +1025,12 @@ fn traversal_caps_preserve_prefix_matches_and_report_incomplete_empty_searches()
     let grep_empty = text_of(&run(&tools, "grep", json!({ "pattern": "absent-text" })).unwrap()).to_owned();
 
     assert_eq!(glob_match, "target.ts\n… [truncated after 10000 entries]");
-    assert_eq!(glob_empty, "[no matches]\n… [truncated after 10000 entries]");
-    assert_eq!(glob_overflow, "[no matches]\n… [truncated after 10000 entries]");
+    assert_eq!(glob_empty, "[no matches in the part searched]\n… [truncated after 10000 entries]");
+    assert_eq!(glob_overflow, "[no matches in the part searched]\n… [truncated after 10000 entries]");
     assert!(
-        grep_empty == "[no matches]\n… [truncated after 10000 entries]"
-            || grep_empty == "[no matches]\n… [truncated after 5000 ms]",
+        ["10000 entries", "4500 ms"].iter().any(|limit| grep_empty.starts_with(&format!(
+            "[no matches in the part searched]\n… [truncated after {limit}]\n… [not fully searched: "
+        ))),
         "unexpected grep_empty: {grep_empty}"
     );
 
@@ -1332,15 +1333,15 @@ fn grep_reports_protected_oversized_and_total_byte_incompleteness() {
     let (_dir, root) = temp_root();
     fs::create_dir(root.join(".private")).unwrap();
     fs::write(root.join(".private/secret.txt"), "only-protected-match\n").unwrap();
-    for idx in 0..21 {
+    for idx in 0..6 {
         let f = fs::File::create(root.join(format!("large-{idx}.txt"))).unwrap();
-        f.set_len(600_000).unwrap();
+        f.set_len(2_500_000).unwrap();
     }
-    let tools =
-        build_subagent_coding_tools(&root, &[SubagentToolName::Grep], SubagentCodingObserver::default()).unwrap();
+    let observer = SubagentCodingObserver { max_grep_bytes: Some(10 * 1024 * 1024), ..Default::default() };
+    let tools = build_subagent_coding_tools(&root, &[SubagentToolName::Grep], observer).unwrap();
     let res = run(&tools, "grep", json!({ "pattern": "only-protected-match" })).unwrap();
     let text = text_of(&res);
-    assert!(text.starts_with("[no matches]"), "{text}");
+    assert!(text.starts_with("[no matches in the part searched]"), "{text}");
     assert!(text.contains("truncated after 10485760 bytes"), "{text}");
     assert!(
         text.contains("search incomplete: hidden, linked, oversized, unreadable, or non-regular paths skipped"),

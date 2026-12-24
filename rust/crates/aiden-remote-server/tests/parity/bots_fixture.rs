@@ -387,9 +387,14 @@ impl RemoteBotSessionHost for Port {
         device_id: &'a str,
         bot_id: &'a str,
         audience: BotSessionAudience,
+        last_event_id: Option<&'a str>,
         admit: &'a (dyn Fn() -> HostResult<()> + Send + Sync),
     ) -> BoxFut<'a, HostResult<Box<dyn SseCursor>>> {
-        let opened = self.call("openEvents", json!([device_id, bot_id, flags(&audience)]));
+        let mut options = flags(&audience);
+        if let (Some(options), Some(last)) = (options.as_array_mut(), last_event_id) {
+            options.push(json!({ "lastEventId": last }));
+        }
+        let opened = self.call("openEvents", json!([device_id, bot_id, options]));
         Box::pin(async move {
             opened.await?;
             admit()?;

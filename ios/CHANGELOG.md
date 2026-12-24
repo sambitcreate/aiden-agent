@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **2026-12-23 — Mobile push contract and Live Activity push decoding (Remote revision 76).** Added the phone-only `push:alerts` capability, `AidenPushSeal` AES-256-GCM sealed preview opening (checked against `protocol/aiden-remote/v1/fixtures/push-seal.json`), `AidenRemoteClient` push registration, test and Live Activity token methods (`PUT`/`DELETE /device/push`, `POST /device/push/test`, `PUT`/`DELETE /device/push/live-activities/{runId}`), `%3A` in Bot deep links, and compact, non-identifying push states in `AgentRunActivityAttributes`, which keep the activity's own title. Nothing asks for the capability yet: it waits for the push entitlement. Contract-test revision assertions now expect 76.
+
+- **2026-12-23 — App Proposal cards (Remote revision 75).** Asks for the phone-only `app-proposals:read` in a call of its own when the computer offers it, and shows a chat's App Proposals as cards (`AidenAppProposalCard`) with Approve and Decline instead of a line of text. A phone approves only provider settings, spending limits and Web Search; other cards say to finish on the computer. Cards read again on `app_controls_changed`. Contract-test revision assertions now expect 75.
+
+- **2026-12-04 — Seamless desktop ↔ mobile sync (Remote revision 74).**
+  - Negotiates the two phone-only opt-in capabilities `inbox:events` and `runs:prompt-snapshot` (batched alongside other advertised opt-ins) when the paired computer offers them.
+  - **Direct pending prompt snapshots (`runs:prompt-snapshot`):** Inbox prompt cards fetch pending approvals and questions in a single JSON call (`GET /chats/{chatId}/runs/current/prompt`) with no SSE stream and no 250 ms silence settle delay; computers on revision <= 72 keep the existing `/chats/{chatId}/runs/current/events` SSE path unchanged.
+  - **Bot session header-only resume:** `GET /bots/{botId}/session/events` sends `Last-Event-ID: <epoch>:<seq>` (never a `?after=` query parameter) on live reconnects after a live snapshot has landed, cleanly accepting head-resume `state` frames at `seq == self.seq` without refetching. Disk-hydrated cursors and capability-change reopens (`reopenFeed()`) omit `Last-Event-ID` so the computer sends a fresh full snapshot.
+  - **Phone invalidation hint feed (`inbox:events`):** While foregrounded, each connected visible computer holding `inbox:events` keeps a lightweight `GET /inbox/events` SSE stream open; `.ready` relaxes timer polling to a 120-second safety heartbeat, `.hint` frames for `chats`, `bots`, `workspaces`, or `runs` wake that computer's existing poller immediately, and disconnects or revision <= 72 computers fall back cleanly to standard polling.
+  - Contract-test revision assertions now expect 74.
+
 - **2026-12-03 — Custom navigation icons.** Replaced the generic SF Symbols for **Inbox** (Arrival Drop), **Bots** (Glance Squircle, plus a `.slash` variant for unavailable Bots), and **Workspaces** (Project Deck) with custom SF Symbols (`.symbolset`, Variable Template v5.0 with outlined base symbols and `.fill` variants so the compact dock, iPadOS tab bar/sidebar, and split empty states resolve their native styles) generated from `assets/mobile-nav-icons/` and wired across the compact dock, system tab bar/sidebar, Search Bot rows, and empty states. No Remote wire or revision change.
 
 - **2026-12-01 — Lock Screen privacy and launch fixes.**

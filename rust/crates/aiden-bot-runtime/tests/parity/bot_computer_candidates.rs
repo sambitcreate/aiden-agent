@@ -153,7 +153,7 @@ fn base_turn(services: &FakeServices) -> BotComputerCandidateInput {
         has_computer: true,
         supports_images: true,
         routine: false,
-        telegram: false,
+        unattended: false,
         computers: services.computers(),
         state: Arc::new(BotComputerToolState::new),
         bot_name: Arc::new(|_| Box::pin(async { "Ada".to_owned() })),
@@ -217,7 +217,7 @@ async fn the_computer_is_declared_with_the_same_guidance_on_attended_and_unatten
     let services = FakeServices::new(GuestDriver::None);
     let attended = declared(&services, |_| {}).await;
     assert_eq!(declared(&services, |input| input.routine = true).await, attended);
-    assert_eq!(declared(&services, |input| input.telegram = true).await, attended);
+    assert_eq!(declared(&services, |input| input.unattended = true).await, attended);
     let guidance = &attended.iter().find(|(name, _, _)| name == "computer").unwrap().1;
     assert!(guidance.contains("hand_off"));
     let lower = guidance.to_lowercase();

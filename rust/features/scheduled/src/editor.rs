@@ -28,10 +28,9 @@ use rune::{El, TextEdit, Tx, col, el, icon, row, text};
 use crate::host::{ScheduledLook, ScheduledViewHost, ScheduledViewState};
 use crate::task_view::{
     ACP_HARNESS_PROVIDER_IDS, CONNECTOR_FILTER_CHARS, CONNECTOR_TIMEZONE_CHARS, EditorProvider, ScheduleCadenceKind,
-    ScheduleDraft, connector_trigger_ready, cron_from_schedule_draft, format_schedule, new_connector_trigger,
-    parse_link_filter_lines, schedule_draft_from_cron, scheduled_task_mcp_server_choices,
-    scheduled_task_provider_guardrail, scheduled_task_provider_model_options, scheduled_task_provider_pin, time_fields,
-    uses_legacy_inherited_mcp,
+    ScheduleDraft, cron_from_schedule_draft, format_schedule, new_connector_trigger, parse_link_filter_lines,
+    schedule_draft_from_cron, scheduled_task_mcp_server_choices, scheduled_task_provider_guardrail,
+    scheduled_task_provider_model_options, scheduled_task_provider_pin, time_fields, uses_legacy_inherited_mcp,
 };
 
 /// The editor dialog's key.
@@ -448,55 +447,7 @@ impl ScheduledEditorState {
     }
 }
 
-/// The editor's validity (`valid`).
-pub fn editor_valid(ed: &ScheduledEditorState, st: &ScheduledViewState, preview_error: Option<&str>) -> bool {
-    let d = ed.effective();
-    let selected = d.mcp_server_ids.clone().unwrap_or_default();
-    let choices = scheduled_task_mcp_server_choices(&st.mcp_servers, &selected);
-    let llm = d.mode != Some(ScheduledTaskMode::Script);
-    let trigger = d.trigger.clone().flatten();
-    let saved_trigger = ed.initial.trigger.clone().flatten();
-    let trigger_valid = match &trigger {
-        None => true,
-        Some(t) => {
-            llm && match t {
-                ScheduledTaskTrigger::Webhook { .. } => true,
-                ScheduledTaskTrigger::Connector { .. } => connector_trigger_ready(t, saved_trigger.as_ref()),
-                ScheduledTaskTrigger::Watch { source: ScheduledTaskWatchSource::Url { url }, .. } => {
-                    parse_watch_url(url).is_some()
-                }
-                ScheduledTaskTrigger::Watch { source: ScheduledTaskWatchSource::Script { script }, .. } => {
-                    !script.is_empty() && d.permission == Some(ScheduledTaskPermission::Full)
-                }
-            }
-        }
-    };
-    let when_ok = if trigger.is_some() {
-        trigger_valid
-    } else {
-        !d.cron.trim().is_empty()
-            && d.timezone.as_deref().is_some_and(|tz| !tz.trim().is_empty())
-            && preview_error.is_none()
-    };
-    let what_ok = if llm {
-        d.prompt.as_deref().is_some_and(|p| !p.trim().is_empty())
-    } else {
-        d.script.as_deref().is_some_and(|s| !s.trim().is_empty())
-    };
-    let assistant_ok = !ed.assistant_owned
-        || (llm
-            && d.workspace_id == ed.initial.workspace_id
-            && d.permission == ed.initial.permission
-            && d.web_search_enabled == ed.initial.web_search_enabled
-            && selected == ed.initial.mcp_server_ids.clone().unwrap_or_default());
-    !d.name.trim().is_empty()
-        && when_ok
-        && what_ok
-        && selected.len() <= MAX_MCP_SERVERS
-        && !(d.workspace_id.is_some() && !selected.is_empty())
-        && (selected.is_empty() || (!st.mcp_unavailable && choices.unavailable_mcp_ids.is_empty()))
-        && assistant_ok
-}
+pub use crate::editor_validation::editor_valid;
 
 /// `newTask`: the defaults from Scheduled tasks settings, the active workspace, the pinned
 /// provider, and the default connectors.
@@ -695,6 +646,7 @@ fn choose(
                     _ => ScheduledTaskTrigger::Watch {
                         source: ScheduledTaskWatchSource::Url { url: String::new() },
                         every_minutes: 15,
+                        every_seconds: None,
                         agent_proposed: None,
                     },
                 }),
@@ -784,7 +736,12 @@ fn choose(
                 } else {
                     ScheduledTaskWatchSource::Url { url: String::new() }
                 };
-                ed.set_trigger(Some(ScheduledTaskTrigger::Watch { source, every_minutes, agent_proposed }));
+                ed.set_trigger(Some(ScheduledTaskTrigger::Watch {
+                    source,
+                    every_minutes,
+                    every_seconds: None,
+                    agent_proposed,
+                }));
             }
         }
         EditorSelect::WatchScript => {
@@ -1065,6 +1022,7 @@ fn watch_fields<H: ScheduledViewHost>(
                 look,
             ));
         }
+        ScheduledTaskWatchSource::Codemode { .. } => {}
         ScheduledTaskWatchSource::Script { script } => {
             let options: Vec<Opt> = ed.scripts.iter().map(|s| opt(s.clone(), s.clone())).collect();
             rows.push(row_field(
@@ -1836,6 +1794,7 @@ fn edit_form<H: ScheduledViewHost>(host: &H, ed: &ScheduledEditorState, look: &S
             Some(ScheduledTaskTrigger::Watch { .. }) => "watch",
             Some(ScheduledTaskTrigger::Webhook { .. }) => "webhook",
             Some(ScheduledTaskTrigger::Connector { .. }) => "connector",
+            Some(ScheduledTaskTrigger::McpEvent { .. }) => "mcp_event",
             None => "schedule",
         };
         let desc = match kind {
@@ -1869,6 +1828,7 @@ fn edit_form<H: ScheduledViewHost>(host: &H, ed: &ScheduledEditorState, look: &S
         Some(t @ ScheduledTaskTrigger::Watch { .. }) => when.extend(watch_fields::<H>(ed, t, full, look)),
         Some(t @ ScheduledTaskTrigger::Connector { .. }) => when.extend(connector_fields::<H>(ed, t, look)),
         Some(t @ ScheduledTaskTrigger::Webhook { .. }) => when.extend(link_fields::<H>(ed, t, look)),
+        Some(ScheduledTaskTrigger::McpEvent { .. }) => {}
         None => when.extend(schedule_fields(host, ed, &d, &schedule, &preview, look)),
     }
     body = body.child(field_set("sched-editor-when-set", "When should it run?", None, when, Chrome::Default, p, t));

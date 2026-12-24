@@ -193,7 +193,7 @@ pub fn is_bot_computer_action(value: &str) -> bool {
 /// The tool's guidance (`botComputerToolDescription`).
 pub fn bot_computer_tool_description(element_control: bool) -> String {
     let sensitive = "Call hand_off for passwords, codes and payments, and let the person do those steps themselves. \
-         On a run nobody is watching (a routine, Telegram or Bot-message turn) there is no hand_off: never enter passwords, codes or payment details; stop and say in your reply what the person needs to do. ";
+         On a run nobody is watching (a routine or Bot-message turn) there is no hand_off: never enter passwords, codes or payment details; stop and say in your reply what the person needs to do. ";
     let lane = if element_control {
         "Capture a screenshot first, then act with coordinates in pixels of the newest capture, and capture again (or pass capture_after) to see the result. \
          This computer has element control: capture with app (such as \"Safari\") also lists that app's numbered elements, and click, double_click and right_click take element in place of coordinate. Element numbers last until anything acts, so capture with app again before the next element step. "

@@ -39,6 +39,8 @@ pub struct SelectedSkillComposerState {
 pub enum SelectedSkillComposerAction {
     /// A palette choice.
     Select(SelectedSkillInvocation),
+    /// A taken-back prompt's skill returns, unless another was chosen meanwhile.
+    Restore(SelectedSkillInvocation),
     /// The chip was removed.
     Remove,
     /// A send took the skill optimistically.
@@ -68,6 +70,8 @@ pub fn selected_skill_composer_reducer(
     let next = |selected| SelectedSkillComposerState { selected, revision: state.revision + 1 };
     match action {
         SelectedSkillComposerAction::Select(selected) => next(Some(selected)),
+        SelectedSkillComposerAction::Restore(_) if state.selected.is_some() => state.clone(),
+        SelectedSkillComposerAction::Restore(selected) => next(Some(selected)),
         SelectedSkillComposerAction::Remove => next(None),
         SelectedSkillComposerAction::SendStarted { submitted_revision }
         | SelectedSkillComposerAction::SendSucceeded { submitted_revision } => {

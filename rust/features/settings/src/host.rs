@@ -7,6 +7,8 @@
 //! [`crate::appearance::theme_source_finished`], so a superseded or refused mode behaves as the
 //! React page's held promise does.
 
+use std::collections::BTreeMap;
+
 use aiden_core::Platform;
 use aiden_json::Value;
 use aiden_kernel::{AppEnv, AppFeedback, AppOverlays};
@@ -252,67 +254,48 @@ pub struct SettingsUi {
     /// The sidebar search.
     pub search: TextEdit,
     pub search_focused: bool,
-    /// The shell's split view (272, 236–340) and its layer stack.
+    /// Active keyboard-highlighted option index in Settings sidebar search (`UI-09`, #1138).
+    pub search_active_index: usize,
+    /// Trimmed query that [`Self::search_active_index`] belongs to; index resets when query changes.
+    pub search_active_query: String,
+    /// Per-page inline save queues and failure states (`UI-10`, #1141).
+    pub saves: BTreeMap<String, crate::save_banner::SettingsSaveState>,
+    /// Return bridge back to Workspace settings (`Back to <workspace>`, #1134).
+    pub workspace_return: Option<crate::workspace_settings::WorkspaceSettingsReturnContext>,
     pub split: SplitView,
     pub layers: LayerStack,
-    /// A pending anchor scroll (`aidenSettingsAnchor`).
     pub anchor: Option<i64>,
-    /// The row a search jumped to, lit for a moment.
     pub reveal: crate::reveal::Reveal,
     pub appearance: AppearanceUi,
     pub about: AboutUi,
-    /// The Keyboard shortcuts search.
     pub shortcut_search: TextEdit,
     pub shortcut_search_focused: bool,
-    /// The Keyboard shortcuts keybinding editor state.
     pub shortcut_editor: ShortcutEditorUi,
     pub open_select: Option<OpenSelect>,
     pub select_highlight: Option<usize>,
-    /// The Memory page's selected workspace.
+    /// Memory and Approvals popover/selection UI state.
     pub memory_workspace: Option<String>,
-    /// The Memory page's pending permanent delete.
     pub memory_pending_delete: Option<MemoryDeleteTarget>,
-    /// The Memory page's workspace `Select` is open.
     pub memory_workspace_menu_open: bool,
-    /// The Memory page's "About turning memory off" hint is open.
     pub memory_global_hint_open: bool,
-    /// The Memory page's "About workspace memory" hint is open.
     pub memory_workspaces_hint_open: bool,
-    /// The Approvals page's Approval model `Select` is open.
     pub approval_model_menu_open: bool,
-    /// Highlighted item in the Approval model `Select` menu.
     pub approval_model_menu_highlight: Option<usize>,
-    /// Settings → Approvals rules page UI state.
+    /// Sub-page UI states.
     pub approval_rules: crate::approval_rules::ApprovalRulesUi,
-    /// Settings → Approvals → Controls in chat UI state.
     pub app_controls: crate::app_controls::AppControlSettingsUi,
-    /// Settings → Context & Limits UI state.
     pub limits: crate::limits::LimitsUi,
-    /// Settings → Connections → Remote Access UI state.
     pub remote: crate::remote_access::RemoteAccessUi,
-    /// Settings → Skills UI state.
     pub skills: crate::skills::SkillsUi,
-    /// Settings → Connectors (MCP) UI state.
     pub mcp: crate::mcp::McpSettingsUi,
-    /// Settings → Web Search UI state.
     pub web_search: crate::web_search::WebSearchUi,
-    /// Settings → Hooks UI state.
     pub hooks: crate::hooks::HooksSettingsUi,
-    /// Settings → Computers & VMs → Computer Use UI state.
     pub computer_use: crate::computer_use::ComputerUseSettingsUi,
-    /// Settings → Computers & VMs → Bot computers UI state.
     pub bot_computers: crate::bot_computers::BotComputersSettingsUi,
-    /// Settings → Subagents (Models & Scope, Agents, Watchdog & Verification) UI state.
     pub subagents: crate::subagents::SubagentsSettingsUi,
-    /// Settings → Connections → Telegram UI state.
-    pub telegram: crate::telegram::TelegramSettingsUi,
-    /// Settings → Image Generation UI state.
     pub image_generation: crate::image_generation::ImageGenerationSettingsUi,
-    /// NOTE(S-final3): the sidebar update banner's local state (`UpdateReadyBanner`).
     pub update_banner: crate::update_banner::UpdateBannerUi,
-    /// NOTE(W3-3): persistent manual update progress toast / titlebar pill state machine.
     pub update_watch: aiden_updater::UpdateWatch,
-    /// NOTE(W3-3): post-upgrade *What's New* modal state.
     pub whats_new: crate::whats_new_dialog::WhatsNewUi,
 }
 
@@ -328,6 +311,10 @@ impl SettingsUi {
             section,
             search: TextEdit::new(""),
             search_focused: false,
+            search_active_index: 0,
+            search_active_query: String::new(),
+            saves: BTreeMap::new(),
+            workspace_return: None,
             split: SplitView::with_limits(SidebarLimits::APP, collapsed, width, viewport_w),
             layers: LayerStack::default(),
             anchor: None,
@@ -357,12 +344,22 @@ impl SettingsUi {
             computer_use: crate::computer_use::ComputerUseSettingsUi::default(),
             bot_computers: crate::bot_computers::BotComputersSettingsUi::default(),
             subagents: crate::subagents::SubagentsSettingsUi::default(),
-            telegram: crate::telegram::TelegramSettingsUi::default(),
             image_generation: crate::image_generation::ImageGenerationSettingsUi::default(),
             update_banner: crate::update_banner::UpdateBannerUi::default(),
             update_watch: aiden_updater::UpdateWatch::default(),
             whats_new: crate::whats_new_dialog::WhatsNewUi::default(),
         }
+    }
+
+    /// Reads the shared save controller state for `scope`, if any.
+    #[must_use]
+    pub fn save_state(&self, scope: &str) -> Option<&crate::save_banner::SettingsSaveState> {
+        self.saves.get(scope)
+    }
+
+    /// Mutably accesses (creating if absent) the shared save controller state for `scope`.
+    pub fn save_state_mut(&mut self, scope: &str) -> &mut crate::save_banner::SettingsSaveState {
+        self.saves.entry(scope.to_owned()).or_default()
     }
 }
 
@@ -393,8 +390,13 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     fn viewport_width(&self) -> f32 {
         1280.0
     }
-    /// Back to app: leave Settings in one step (`router.history.back()`).
     fn leave_settings(&mut self, tx: &mut rune::Tx);
+    fn reopen_workspace_settings(
+        &mut self,
+        _ctx: crate::workspace_settings::WorkspaceSettingsReturnContext,
+        _tx: &mut rune::Tx,
+    ) {
+    }
     /// Whether there is history behind and ahead (`HistoryNavButtons`' disabled state).
     fn history(&self) -> (bool, bool) {
         (false, false)
@@ -1436,30 +1438,6 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     /// `botComputers:removeEverything`.
     fn bot_computers_remove_everything(&mut self) -> Result<(), String> {
         Err("Bot computers are unavailable.".to_owned())
-    }
-
-    // ---- Telegram (Settings → Connections → Telegram) ----
-
-    /// Latest `telegram:get` snapshot; `None` until one has loaded. While the page shows, the host
-    /// re-reads it every [`crate::telegram::telegram_status_poll_interval`].
-    fn telegram_status(&self) -> Option<crate::telegram::TelegramSettingsStatus> {
-        None
-    }
-    /// Re-reads `telegram:get`.
-    fn telegram_refresh(&mut self) {}
-    /// Starts one Telegram change. Returns its result when the host finishes it at once, else
-    /// `None`; the host then calls [`crate::telegram::settle`] when it finishes. Errors must
-    /// already be safe to show: they never carry the bot token.
-    fn telegram_run(&mut self, _action: &crate::telegram::TelegramAction) -> Option<Result<(), String>> {
-        Some(Err("Telegram is unavailable.".to_owned()))
-    }
-    /// `workspaces:list`, for the workspace Telegram turns run in.
-    fn telegram_workspaces(&self) -> Vec<aiden_telegram::types::TelegramWorkspaceRef> {
-        Vec::new()
-    }
-    /// `providers:list`, for the model Telegram turns use.
-    fn telegram_providers(&self) -> Vec<crate::telegram::TelegramProviderView> {
-        Vec::new()
     }
 
     // ---- Bot Bubbles (Settings → Bots → Bubbles) ----

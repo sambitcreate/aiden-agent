@@ -54,8 +54,8 @@ use aiden_extensions::display_image::{
     plan_model_operations_for_chat, should_enable_image_generation,
 };
 use aiden_extensions::generative_ui::{
-    GenerativeUiExtensionOptions, GenerativeUiExtensionScope, GenerativeUiInlineVisuals,
-    create_generative_ui_extension_runtime, should_enable_generative_ui_extension,
+    GenerativeUiExtensionOptions, GenerativeUiExtensionScope, GenerativeUiInlineVisuals, GenerativeUiPreviewOptions,
+    create_generative_ui_extension_runtime_with_preview, should_enable_generative_ui_extension,
 };
 use aiden_extensions::model_image_references::ModelImageReferences;
 use aiden_extensions::model_tools::ModelOperationsExtension;
@@ -499,7 +499,7 @@ pub struct DesktopExtensions {
     /// The chats' journals (`rpiv-todo` replays its state from them); `None` in unit tests.
     sessions: Option<Arc<Sessions>>,
     /// Offscreen visual snapshots for phones (`visualSnapshots`, turns/visual_snapshots.rs).
-    visual_snapshots: aiden_genui_core::snapshot_core::VisualSnapshotQueue,
+    visual_snapshots: Arc<aiden_genui_core::snapshot_core::VisualSnapshotQueue>,
     /// A paired phone's turns (`aiden serve`'s `RemoteTurnExtensions`): while a phone's turn runs
     /// on a chat, its `ask_user_question` prompts go to the phone and the tool policy is the
     /// remote audience's.
@@ -675,11 +675,11 @@ impl DesktopExtensions {
             if let Err(error) = generative_ui_artifacts.initialize() {
                 eprintln!("aiden: generative UI artifact storage initialization failed: {error}");
             }
-            let visual_snapshots = crate::turns::visual_snapshots::queue(
+            let visual_snapshots = Arc::new(crate::turns::visual_snapshots::queue(
                 Arc::clone(&deps.chats),
                 Arc::clone(&generative_ui_artifacts),
                 Arc::clone(&deps.browser),
-            );
+            ));
             Self {
                 ui: deps.ui,
                 stores: deps.stores,
@@ -1158,18 +1158,8 @@ impl DesktopExtensions {
         };
         out.extend(self.image_extensions(&image_scope, &image_chat, &stream_id, &model_id));
 
-        // 2b. generative UI (`render_artifact`, `render_ui`, `visualize_guide`)
-        let inline_visuals_mode = self
-            .stores
-            .settings
-            .load()
-            .ok()
-            .and_then(|doc| doc.get("settings")?.get("appearance")?.get("inlineVisuals")?.as_str().map(str::to_owned))
-            .map(|s| match s.as_str() {
-                "on_request" => GenerativeUiInlineVisuals::OnRequest,
-                "off" => GenerativeUiInlineVisuals::Off,
-                _ => GenerativeUiInlineVisuals::Automatic,
-            });
+        // 2b. generative UI (`render_artifact`, `render_ui`, `visualize_guide`, `preview_visual`)
+        let inline_visuals_mode = crate::turns::visual_snapshots::inline_visuals_mode(&self.stores);
         let genui_scope = GenerativeUiExtensionScope {
             usage_source: Some(usage_source.to_owned()),
             interaction_surface: Some(if remote.is_some() { "remote" } else { "desktop" }.to_owned()),
@@ -1187,48 +1177,55 @@ impl DesktopExtensions {
             let chat_for_html = chat_id.to_owned();
             let gen_id = stream_id.clone();
             let on_request = inline_visuals_mode == Some(GenerativeUiInlineVisuals::OnRequest);
-            let runtime = create_generative_ui_extension_runtime(GenerativeUiExtensionOptions {
-                workspace_root: folder.clone(),
-                artifact_namespace: format!("{chat_id}:{stream_id}"),
-                existing_chat_html_bytes: 0,
-                existing_chat_html_count: 0,
-                existing_chat_ui_count: 0,
-                on_request,
-                prefer_artifact_this_turn: !on_request,
-                remote_audience: remote.is_some(),
-                workspace_artifacts: folder.is_some(),
-                design_canvas: DesignCanvasState::Off,
-                images: folder.is_some(),
-                on_artifact: Arc::new(move |artifact, html, tool_call_id, layout| {
-                    genui_store
-                        .stage(StageHtmlInput {
-                            chat_id: &chat_for_html,
-                            generation_id: &gen_id,
-                            model: None,
-                            artifact: artifact.clone(),
-                            html: &html,
-                        })
-                        .map_err(|error| error.to_string())?;
-                    lock(&pending_html).entry(chat_for_html.clone()).or_default().push(PendingHtmlVisual {
-                        artifact,
-                        html,
-                        tool_call_id,
-                        layout: match layout {
+            let preview_capture = crate::turns::visual_snapshots::preview_capture_fn(
+                Arc::clone(&self.visual_snapshots),
+                chat_id.to_owned(),
+            );
+            let runtime = create_generative_ui_extension_runtime_with_preview(
+                GenerativeUiExtensionOptions {
+                    workspace_root: folder.clone(),
+                    artifact_namespace: format!("{chat_id}:{stream_id}"),
+                    existing_chat_html_bytes: 0,
+                    existing_chat_html_count: 0,
+                    existing_chat_ui_count: 0,
+                    on_request,
+                    prefer_artifact_this_turn: !on_request,
+                    remote_audience: remote.is_some(),
+                    workspace_artifacts: folder.is_some(),
+                    design_canvas: DesignCanvasState::Off,
+                    images: folder.is_some(),
+                    on_artifact: Arc::new(move |artifact, html, tool_call_id, layout| {
+                        genui_store
+                            .stage(StageHtmlInput {
+                                chat_id: &chat_for_html,
+                                generation_id: &gen_id,
+                                model: None,
+                                artifact: artifact.clone(),
+                                html: &html,
+                            })
+                            .map_err(|error| error.to_string())?;
+                        let layout_name = match layout {
                             aiden_genui_core::placements::HtmlArtifactLayout::Wide => "wide",
                             aiden_genui_core::placements::HtmlArtifactLayout::Column => "column",
-                        }
-                        .to_owned(),
-                    });
-                    Ok(true)
-                }),
-                on_ui_visual: Some(Arc::new(move |visual, tool_call_id| {
-                    lock(&pending_ui)
-                        .entry(chat_for_ui.clone())
-                        .or_default()
-                        .push(PendingUiVisual { visual, tool_call_id });
-                    Ok(true)
-                })),
-            });
+                        };
+                        lock(&pending_html).entry(chat_for_html.clone()).or_default().push(PendingHtmlVisual {
+                            artifact,
+                            html,
+                            tool_call_id,
+                            layout: layout_name.to_owned(),
+                        });
+                        Ok(true)
+                    }),
+                    on_ui_visual: Some(Arc::new(move |visual, tool_call_id| {
+                        lock(&pending_ui)
+                            .entry(chat_for_ui.clone())
+                            .or_default()
+                            .push(PendingUiVisual { visual, tool_call_id });
+                        Ok(true)
+                    })),
+                },
+                GenerativeUiPreviewOptions { capture: Some(preview_capture), supports_images: true },
+            );
             out.push(runtime.extension);
         }
 

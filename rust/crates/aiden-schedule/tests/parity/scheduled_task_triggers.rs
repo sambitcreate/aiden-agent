@@ -332,26 +332,21 @@ async fn check(triggers: &ScheduledTaskTriggers, task_id: &str) -> WatchCheckOut
     outcome
 }
 
+fn watch_url_trigger(url: impl Into<String>, every_minutes: u32, agent_proposed: Option<bool>) -> ScheduledTaskTrigger {
+    ScheduledTaskTrigger::Watch {
+        source: ScheduledTaskWatchSource::Url { url: url.into() },
+        every_minutes,
+        every_seconds: None,
+        agent_proposed,
+    }
+}
+
 /// ts: a watch Aiden proposed checks only public addresses; one the person set up checks as before
 #[tokio::test]
 async fn a_watch_aiden_proposed_checks_only_public_addresses() {
     let tmp = TempDir::new().unwrap();
-    let t1 = watch_task(
-        "task-1",
-        ScheduledTaskTrigger::Watch {
-            source: ScheduledTaskWatchSource::Url { url: "https://example.com/status".into() },
-            every_minutes: 15,
-            agent_proposed: None,
-        },
-    );
-    let t2 = watch_task(
-        "task-2",
-        ScheduledTaskTrigger::Watch {
-            source: ScheduledTaskWatchSource::Url { url: "https://status.example.com/".into() },
-            every_minutes: 15,
-            agent_proposed: Some(true),
-        },
-    );
+    let t1 = watch_task("task-1", watch_url_trigger("https://example.com/status", 15, None));
+    let t2 = watch_task("task-2", watch_url_trigger("https://status.example.com/", 15, Some(true)));
     let deps = Arc::new(MockTriggerDeps::new(
         vec![t1, t2],
         vec![WatchFetchOutcome::Ok(Vec::new()), WatchFetchOutcome::Ok(Vec::new())],
@@ -368,14 +363,7 @@ async fn a_watch_aiden_proposed_checks_only_public_addresses() {
 #[tokio::test]
 async fn an_agent_proposed_private_watch_pauses_without_fetching() {
     let tmp = TempDir::new().unwrap();
-    let task = watch_task(
-        "task-3",
-        ScheduledTaskTrigger::Watch {
-            source: ScheduledTaskWatchSource::Url { url: "http://127.0.0.1:8080/internal".into() },
-            every_minutes: 15,
-            agent_proposed: Some(true),
-        },
-    );
+    let task = watch_task("task-3", watch_url_trigger("http://127.0.0.1:8080/internal", 15, Some(true)));
     let deps = Arc::new(MockTriggerDeps::new(vec![task], vec![], tmp.path().to_path_buf()));
     let triggers = ScheduledTaskTriggers::new(deps.clone());
     assert_eq!(check(&triggers, "task-3").await, WatchCheckOutcome::Paused);
@@ -387,14 +375,7 @@ async fn an_agent_proposed_private_watch_pauses_without_fetching() {
 #[tokio::test]
 async fn watched_page_that_changes_runs_task_once_with_before_and_after() {
     let tmp = TempDir::new().unwrap();
-    let t = watch_task(
-        "task-1",
-        ScheduledTaskTrigger::Watch {
-            source: ScheduledTaskWatchSource::Url { url: "https://example.com/status".into() },
-            every_minutes: 15,
-            agent_proposed: None,
-        },
-    );
+    let t = watch_task("task-1", watch_url_trigger("https://example.com/status", 15, None));
     let deps = Arc::new(MockTriggerDeps::new(
         vec![t],
         vec![
@@ -441,6 +422,7 @@ async fn script_watch_stays_quiet_on_empty_output_and_caps_state_file_at_8kb() {
         ScheduledTaskTrigger::Watch {
             source: ScheduledTaskWatchSource::Script { script: "check.sh".into() },
             every_minutes: 5,
+            every_seconds: None,
             agent_proposed: None,
         },
     );
@@ -485,6 +467,7 @@ async fn bound_script_watch_survives_shadow_and_pauses_on_file_replacement() {
         ScheduledTaskTrigger::Watch {
             source: ScheduledTaskWatchSource::Script { script: "check.sh".into() },
             every_minutes: 5,
+            every_seconds: None,
             agent_proposed: None,
         },
     );
@@ -523,6 +506,7 @@ async fn trigger_runs_share_cap_of_four_at_once() {
                 ScheduledTaskTrigger::Watch {
                     source: ScheduledTaskWatchSource::Url { url: format!("https://example.com/{i}") },
                     every_minutes: 15,
+                    every_seconds: None,
                     agent_proposed: None,
                 },
             )
@@ -601,14 +585,7 @@ fn webhook_token_hash_hmac_verification_and_filters() {
 }
 
 fn url_watch(id: &str) -> ScheduledTask {
-    watch_task(
-        id,
-        ScheduledTaskTrigger::Watch {
-            source: ScheduledTaskWatchSource::Url { url: "https://example.com/status".into() },
-            every_minutes: 5,
-            agent_proposed: None,
-        },
-    )
+    watch_task(id, watch_url_trigger("https://example.com/status", 5, None))
 }
 
 /// rust-only (TS `SCHEDULED_TASK_TRIGGER_LIMITS.minGapMs` through the event dispatcher): a change
@@ -706,6 +683,7 @@ async fn recording_a_run_doesnt_retire_a_change_but_editing_the_prompt_or_source
         ScheduledTaskTrigger::Watch {
             source: ScheduledTaskWatchSource::Url { url: "https://example.com/other".into() },
             every_minutes: 15,
+            every_seconds: None,
             agent_proposed: None,
         },
     );
@@ -2952,6 +2930,7 @@ async fn changing_a_link_task_to_a_schedule_releases_its_secret_and_a_new_signat
         tasks[0].trigger = Some(ScheduledTaskTrigger::Watch {
             source: ScheduledTaskWatchSource::Url { url: "https://example.com/".into() },
             every_minutes: 15,
+            every_seconds: None,
             agent_proposed: None,
         });
         tasks[0].updated_at = 3;

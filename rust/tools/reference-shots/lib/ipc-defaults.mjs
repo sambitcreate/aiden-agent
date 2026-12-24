@@ -50,6 +50,31 @@ const APP_INFO = {
   },
 };
 
+/**
+ * `app:getInfo` for the desktop stories: the Rust side is the whole app on macOS (Apple silicon),
+ * so its host capabilities are `hostPlatformCapabilities("darwin", "arm64")` with Aiden Live and
+ * the Simulator on (`geminiLiveEnabled`, `devicesEnabled`). Create Images and design mode stay off,
+ * as in every other story. The feature shards keep `APP_INFO`, which their golden hosts mirror.
+ */
+export const DESKTOP_APP_INFO = {
+  ...APP_INFO,
+  capabilities: {
+    ...APP_INFO.capabilities,
+    bots: true,
+    botComputers: true,
+    mcpServer: true,
+    childChats: true,
+    badgeCount: true,
+    accessibilityPaste: true,
+    dictationHoldToTalk: true,
+    nativeShare: true,
+    macAppConnectors: true,
+    appleFoundationModels: true,
+    geminiLive: true,
+    devices: true,
+  },
+};
+
 /** An empty `AppSettings` read: every surface starts from its own defaults. */
 const EMPTY_SETTINGS = {
   sidebar: { view: "projects", expandedWorkspaceIds: [] },
@@ -87,6 +112,16 @@ export const IPC_DEFAULTS = {
   "app:setMenuCommands": true,
   "profile:get": { name: "Aiden User" },
   "bots:list": [],
+  // `EMPTY_BOT_BUBBLE_STATE` (renderer/shared/bot-bubbles.ts).
+  "bots:bubbles:state": {
+    bubbles: [],
+    openBotId: null,
+    recents: [],
+    settings: { enabled: true, floatOverApps: true },
+    host: "off",
+    floatOverAppsAvailable: false,
+  },
+  "titleProviders:status": null,
   "analytics:status": { enabled: false, envDisabled: true, hasKey: false, noticePending: false },
   "diagnostics:policy": { enabled: false, runtimeProfile: "development", windowMs: 60000, maxPerKey: 3 },
   "diagnostics:status": {
@@ -267,6 +302,7 @@ export const IPC_DEFAULTS = {
   "remote:peersList": [],
   "remote:listPairingRequests": [],
   "remote:runtimeLoaded": false,
+  "remote:mcpChatProvenance": null,
   "remote:getPendingApproval": null,
   "remote:getPendingQuestion": null,
   "tts:status": null,

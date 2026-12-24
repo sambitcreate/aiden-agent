@@ -21,7 +21,6 @@ pub enum SettingsSection {
     Hooks,
     Websearch,
     ImageGeneration,
-    Telegram,
     RemoteAccess,
     PeerHosts,
     OtherApps,
@@ -41,6 +40,7 @@ pub enum SettingsSection {
     Shortcut,
     Appearance,
     Storage,
+    Experiments,
     About,
 }
 
@@ -59,7 +59,6 @@ pub const SETTINGS_SECTIONS: [SettingsSection; 32] = [
     S::Hooks,
     S::Websearch,
     S::ImageGeneration,
-    S::Telegram,
     S::RemoteAccess,
     S::PeerHosts,
     S::OtherApps,
@@ -79,6 +78,7 @@ pub const SETTINGS_SECTIONS: [SettingsSection; 32] = [
     S::Shortcut,
     S::Appearance,
     S::Storage,
+    S::Experiments,
     S::About,
 ];
 
@@ -98,7 +98,6 @@ impl SettingsSection {
             S::Hooks => "hooks",
             S::Websearch => "websearch",
             S::ImageGeneration => "imageGeneration",
-            S::Telegram => "telegram",
             S::RemoteAccess => "remoteAccess",
             S::PeerHosts => "peerHosts",
             S::OtherApps => "otherApps",
@@ -118,6 +117,7 @@ impl SettingsSection {
             S::Shortcut => "shortcut",
             S::Appearance => "appearance",
             S::Storage => "storage",
+            S::Experiments => "experiments",
             S::About => "about",
         }
     }
@@ -157,13 +157,15 @@ pub fn parse_settings_search(search: &aiden_json::Value) -> Option<SettingsSecti
 pub struct Destination {
     pub id: SettingsSection,
     pub title: &'static str,
-    /// The tab's label when it differs from the title.
+    /// The tab's label when it differs from the title; search reads it and the palette shows it by default.
     pub tab_label: Option<&'static str>,
+    /// The palette's row title when the tab label would hide the setting's own name.
+    pub palette_title: Option<&'static str>,
     pub keywords: &'static [&'static str],
 }
 
 const fn d(id: SettingsSection, title: &'static str, keywords: &'static [&'static str]) -> Destination {
-    Destination { id, title, tab_label: None, keywords }
+    Destination { id, title, tab_label: None, palette_title: None, keywords }
 }
 
 const fn dt(
@@ -172,15 +174,25 @@ const fn dt(
     tab_label: &'static str,
     keywords: &'static [&'static str],
 ) -> Destination {
-    Destination { id, title, tab_label: Some(tab_label), keywords }
+    Destination { id, title, tab_label: Some(tab_label), palette_title: None, keywords }
 }
 
-/// `SETTINGS_DESTINATIONS`, verbatim and in order.
+const fn dtp(
+    id: SettingsSection,
+    title: &'static str,
+    tab_label: &'static str,
+    palette_title: &'static str,
+    keywords: &'static [&'static str],
+) -> Destination {
+    Destination { id, title, tab_label: Some(tab_label), palette_title: Some(palette_title), keywords }
+}
+
+/// `SETTINGS_DESTINATIONS`, aligned with `origin/main:renderer/shared/settings-section.ts`.
 pub static SETTINGS_DESTINATIONS: &[Destination] = &[
     d(
         S::Providers,
         "Providers",
-        &["models", "api", "keys", "connect my ai", "chatgpt", "lm studio", "ollama", "custom provider"],
+        &["models", "api", "keys", "connect my ai", "chatgpt", "lm studio", "ollama", "custom provider", "manage"],
     ),
     d(
         S::AgentSlider,
@@ -283,8 +295,12 @@ pub static SETTINGS_DESTINATIONS: &[Destination] = &[
             "digest",
         ],
     ),
-    d(S::Skills, "Skills", &["instructions", "tools"]),
-    d(S::Mcp, "Connectors", &["mcp", "plugins", "apps", "integrations", "tools", "servers", "composio"]),
+    d(S::Skills, "Skills", &["instructions", "tools", "load", "chats"]),
+    d(
+        S::Mcp,
+        "Connectors",
+        &["mcp", "plugins", "apps", "integrations", "tools", "servers", "composio", "services", "extend"],
+    ),
     d(
         S::Hooks,
         "Hooks",
@@ -305,7 +321,19 @@ pub static SETTINGS_DESTINATIONS: &[Destination] = &[
     d(
         S::Websearch,
         "Web Search",
-        &["web access", "search", "internet", "providers", "route", "automatic", "fixed", "privacy", "exa"],
+        &[
+            "web access",
+            "search",
+            "internet",
+            "providers",
+            "route",
+            "automatic",
+            "fixed",
+            "privacy",
+            "exa",
+            "searches",
+            "reads",
+        ],
     ),
     d(
         S::ImageGeneration,
@@ -322,7 +350,6 @@ pub static SETTINGS_DESTINATIONS: &[Destination] = &[
             "api keys",
         ],
     ),
-    d(S::Telegram, "Telegram", &["remote", "bot", "phone", "control"]),
     dt(
         S::RemoteAccess,
         "Connections",
@@ -447,19 +474,21 @@ pub static SETTINGS_DESTINATIONS: &[Destination] = &[
             "permissions",
         ],
     ),
-    d(
+    dtp(
         S::Bots,
         "Bot messaging",
-        &["bot", "bots", "message each other", "other bots", "bot to bot", "peers", "ask another bot"],
+        "Bots",
+        "Bot messaging",
+        &["bot", "bots", "general", "message each other", "other bots", "bot to bot", "peers", "ask another bot"],
     ),
     d(
         S::BotComputers,
         "Bot computers",
-        &["virtual machine", "vm", "lume", "macos", "bot computer", "disk space", "apple silicon"],
+        &["virtual machine", "vm", "lume", "linux", "debian", "xfce", "bot computer", "disk space", "apple silicon"],
     ),
     d(
         S::BotBubbles,
-        "Bots",
+        "Bot bubbles",
         &["bubble", "bubbles", "chat heads", "heads", "floating", "float over apps", "on top", "mini chat", "edge"],
     ),
     d(
@@ -555,6 +584,22 @@ pub static SETTINGS_DESTINATIONS: &[Destination] = &[
         ],
     ),
     d(
+        S::Experiments,
+        "Experiments",
+        &[
+            "experimental",
+            "beta",
+            "preview",
+            "labs",
+            "chat bubbles",
+            "turn cards",
+            "bubbles",
+            "cards",
+            "magnetic",
+            "outcome shelf",
+        ],
+    ),
+    d(
         S::About,
         "About",
         &[
@@ -573,13 +618,12 @@ pub static SETTINGS_DESTINATIONS: &[Destination] = &[
     ),
 ];
 
-/// A sidebar group.
+/// A sidebar group (`origin/main` 4-group Settings map, #1140).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SettingsGroup {
-    ModelsContext,
-    Capabilities,
-    AutonomyDevices,
-    VoiceChannels,
+    ModelsAi,
+    ToolsExtensions,
+    AutomationDevices,
     App,
 }
 
@@ -588,48 +632,33 @@ impl SettingsGroup {
     #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
-            Self::ModelsContext => "Models & Context",
-            Self::Capabilities => "Capabilities",
-            Self::AutonomyDevices => "Autonomy & Devices",
-            Self::VoiceChannels => "Voice & Channels",
+            Self::ModelsAi => "Models & AI",
+            Self::ToolsExtensions => "Tools & Extensions",
+            Self::AutomationDevices => "Automation & Devices",
             Self::App => "App",
         }
     }
 }
 
 /// `SETTINGS_GROUPS`.
-pub const SETTINGS_GROUPS: [SettingsGroup; 5] = [
-    SettingsGroup::ModelsContext,
-    SettingsGroup::Capabilities,
-    SettingsGroup::AutonomyDevices,
-    SettingsGroup::VoiceChannels,
-    SettingsGroup::App,
-];
+pub const SETTINGS_GROUPS: [SettingsGroup; 4] =
+    [SettingsGroup::ModelsAi, SettingsGroup::ToolsExtensions, SettingsGroup::AutomationDevices, SettingsGroup::App];
 
-/// A sidebar page.
+/// A sidebar page (`origin/main` 12-page consolidated Settings map, #1140).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SettingsPageId {
-    Providers,
-    AgentSlider,
-    Limits,
+    Models,
     Subagents,
-    Skills,
-    Mcp,
-    Hooks,
-    Websearch,
-    ImageGeneration,
     Memory,
-    Approvals,
-    ScheduledTasks,
-    Computers,
-    BotBubbles,
-    Simulator,
+    SkillsConnectors,
+    WebMedia,
     VoiceSpeech,
+    Approvals,
+    DevicesBots,
     Connections,
-    Appearance,
-    Shortcut,
-    Storage,
-    About,
+    Preferences,
+    Experiments,
+    StorageAbout,
 }
 
 impl SettingsPageId {
@@ -637,27 +666,18 @@ impl SettingsPageId {
     #[must_use]
     pub const fn id(self) -> &'static str {
         match self {
-            Self::Providers => "providers",
-            Self::AgentSlider => "agentSlider",
-            Self::Limits => "limits",
+            Self::Models => "models",
             Self::Subagents => "subagents",
-            Self::Skills => "skills",
-            Self::Mcp => "mcp",
-            Self::Hooks => "hooks",
-            Self::Websearch => "websearch",
-            Self::ImageGeneration => "imageGeneration",
             Self::Memory => "memory",
-            Self::Approvals => "approvals",
-            Self::ScheduledTasks => "scheduledTasks",
-            Self::Computers => "computers",
-            Self::BotBubbles => "botBubbles",
-            Self::Simulator => "simulator",
+            Self::SkillsConnectors => "skillsConnectors",
+            Self::WebMedia => "webMedia",
             Self::VoiceSpeech => "voiceSpeech",
+            Self::Approvals => "approvals",
+            Self::DevicesBots => "devicesBots",
             Self::Connections => "connections",
-            Self::Appearance => "appearance",
-            Self::Shortcut => "shortcut",
-            Self::Storage => "storage",
-            Self::About => "about",
+            Self::Preferences => "preferences",
+            Self::Experiments => "experiments",
+            Self::StorageAbout => "storageAbout",
         }
     }
 }
@@ -672,6 +692,8 @@ pub struct PageDef {
     pub tabs: &'static [SettingsSection],
     /// Sections that open a spot on the page instead of a tab.
     pub anchors: &'static [SettingsSection],
+    /// Which tab holds an anchor when it does not live on the page's first tab.
+    pub anchor_tabs: &'static [(SettingsSection, SettingsSection)],
 }
 
 use SettingsGroup as G;
@@ -683,39 +705,39 @@ const fn page(
     group: SettingsGroup,
     tabs: &'static [SettingsSection],
     anchors: &'static [SettingsSection],
+    anchor_tabs: &'static [(SettingsSection, SettingsSection)],
 ) -> PageDef {
-    PageDef { id, title, group, tabs, anchors }
+    PageDef { id, title, group, tabs, anchors, anchor_tabs }
 }
 
-/// `SETTINGS_PAGES`, verbatim and in order.
+/// `SETTINGS_PAGES`, aligned with `origin/main` (#1140, #1124).
 pub static SETTINGS_PAGES: &[PageDef] = &[
-    page(P::Providers, "Providers", G::ModelsContext, &[S::Providers], &[]),
-    page(P::AgentSlider, "Agent Slider", G::ModelsContext, &[S::AgentSlider], &[]),
-    page(P::Limits, "Context & Limits", G::ModelsContext, &[S::Limits], &[]),
-    page(P::Subagents, "Subagents", G::ModelsContext, &[S::SubagentModels, S::Subagents, S::SubagentWatchdog], &[]),
-    page(P::Skills, "Skills", G::Capabilities, &[S::Skills], &[]),
-    page(P::Mcp, "Connectors", G::Capabilities, &[S::Mcp], &[]),
-    page(P::Hooks, "Hooks", G::Capabilities, &[S::Hooks], &[]),
-    page(P::Websearch, "Web Search", G::Capabilities, &[S::Websearch], &[]),
-    page(P::ImageGeneration, "Image Generation", G::Capabilities, &[S::ImageGeneration], &[]),
-    page(P::Memory, "Memory", G::Capabilities, &[S::Memory], &[]),
-    page(P::Approvals, "Approvals", G::AutonomyDevices, &[S::Approvals, S::AppControls], &[S::Bots]),
-    page(P::ScheduledTasks, "Scheduled tasks", G::AutonomyDevices, &[S::ScheduledTasks], &[]),
-    page(P::Computers, "Computers & VMs", G::AutonomyDevices, &[S::ComputerUse, S::BotComputers], &[]),
-    page(P::BotBubbles, "Bots", G::AutonomyDevices, &[S::BotBubbles], &[]),
-    page(P::Simulator, "Simulator", G::AutonomyDevices, &[S::Simulator], &[]),
-    page(P::VoiceSpeech, "Voice & Speech", G::VoiceChannels, &[S::Voice, S::Tts, S::GeminiLive], &[]),
+    page(P::Models, "Models & Providers", G::ModelsAi, &[S::Providers, S::AgentSlider, S::Limits], &[], &[]),
+    page(P::Subagents, "Subagents", G::ModelsAi, &[S::SubagentModels, S::Subagents, S::SubagentWatchdog], &[], &[]),
+    page(P::Memory, "Memory", G::ModelsAi, &[S::Memory], &[], &[]),
+    page(P::SkillsConnectors, "Skills & Connectors", G::ToolsExtensions, &[S::Skills, S::Mcp, S::Hooks], &[], &[]),
+    page(P::WebMedia, "Web & Media", G::ToolsExtensions, &[S::Websearch, S::ImageGeneration], &[], &[]),
+    page(P::VoiceSpeech, "Voice & Speech", G::ToolsExtensions, &[S::Voice, S::Tts, S::GeminiLive], &[], &[]),
     page(
-        P::Connections,
-        "Connections",
-        G::VoiceChannels,
-        &[S::RemoteAccess, S::PeerHosts, S::OtherApps, S::Telegram],
+        P::Approvals,
+        "Approvals & Automation",
+        G::AutomationDevices,
+        &[S::Approvals, S::AppControls, S::ScheduledTasks],
+        &[],
         &[],
     ),
-    page(P::Appearance, "Appearance", G::App, &[S::Appearance], &[S::Links]),
-    page(P::Shortcut, "Keyboard shortcuts", G::App, &[S::Shortcut], &[]),
-    page(P::Storage, "Storage", G::App, &[S::Storage], &[]),
-    page(P::About, "About", G::App, &[S::About], &[]),
+    page(
+        P::DevicesBots,
+        "Devices & Bots",
+        G::AutomationDevices,
+        &[S::ComputerUse, S::Bots, S::BotComputers, S::Simulator],
+        &[S::BotBubbles],
+        &[(S::BotBubbles, S::Bots)],
+    ),
+    page(P::Connections, "Connections", G::AutomationDevices, &[S::RemoteAccess, S::PeerHosts, S::OtherApps], &[], &[]),
+    page(P::Preferences, "Preferences", G::App, &[S::Appearance, S::Shortcut], &[S::Links], &[]),
+    page(P::Experiments, "Experiments", G::App, &[S::Experiments], &[], &[]),
+    page(P::StorageAbout, "Storage & About", G::App, &[S::Storage, S::About], &[], &[]),
 ];
 
 /// A page as this host shows it: unavailable tabs removed, a merged page left with one tab
@@ -727,11 +749,19 @@ pub struct SettingsPage {
     pub group: SettingsGroup,
     pub tabs: Vec<SettingsSection>,
     pub anchors: Vec<SettingsSection>,
+    pub anchor_tabs: &'static [(SettingsSection, SettingsSection)],
 }
 
 impl From<&PageDef> for SettingsPage {
     fn from(def: &PageDef) -> Self {
-        Self { id: def.id, title: def.title, group: def.group, tabs: def.tabs.to_vec(), anchors: def.anchors.to_vec() }
+        Self {
+            id: def.id,
+            title: def.title,
+            group: def.group,
+            tabs: def.tabs.to_vec(),
+            anchors: def.anchors.to_vec(),
+            anchor_tabs: def.anchor_tabs,
+        }
     }
 }
 
@@ -830,10 +860,11 @@ pub fn is_settings_section_available(section: SettingsSection, caps: &SettingsCa
     caps.ported.contains(section)
         && (section != S::ComputerUse || caps.computer_use)
         && (section != S::Simulator || caps.devices)
-        && (section != S::BotComputers || caps.bot_computers)
+        && (section != S::BotComputers || (caps.bots != Some(false) && caps.bot_computers))
         && (section != S::Hooks || caps.hooks)
         && (section != S::OtherApps || caps.mcp_server)
         && (section != S::GeminiLive || caps.gemini_live != Some(false))
+        && (section != S::Bots || caps.bots != Some(false))
         && (section != S::BotBubbles || caps.bots != Some(false))
 }
 
@@ -858,10 +889,25 @@ pub fn is_settings_anchor(section: SettingsSection) -> bool {
     page_for(section).anchors.contains(&section)
 }
 
-/// `settingsTabFor`: the tab a section shows (itself, or for an anchor the page's first tab).
+/// `settingsTabFor`: the tab a section shows (itself, its `anchorTab` when present, or the page's
+/// first tab).
 #[must_use]
 pub fn settings_tab_for(tabs: &[SettingsSection], section: SettingsSection) -> SettingsSection {
-    if tabs.contains(&section) { section } else { tabs.first().copied().unwrap_or(section) }
+    if tabs.contains(&section) {
+        return section;
+    }
+    if let Some((_, anchor_tab)) = page_for(section).anchor_tabs.iter().find(|(anchor, _)| *anchor == section)
+        && tabs.contains(anchor_tab)
+    {
+        return *anchor_tab;
+    }
+    tabs.first().copied().unwrap_or(section)
+}
+
+/// [`settings_tab_for`] taking a [`SettingsPage`].
+#[must_use]
+pub fn settings_tab_for_page(page: &SettingsPage, section: SettingsSection) -> SettingsSection {
+    settings_tab_for(&page.tabs, section)
 }
 
 /// `settingsTabLabel`.
@@ -869,6 +915,13 @@ pub fn settings_tab_for(tabs: &[SettingsSection], section: SettingsSection) -> S
 pub fn settings_tab_label(section: SettingsSection) -> &'static str {
     let destination = section.destination();
     destination.tab_label.unwrap_or(destination.title)
+}
+
+/// The command palette title for `section`: `palette_title` when set, else `settings_tab_label`.
+#[must_use]
+pub fn settings_palette_title(section: SettingsSection) -> &'static str {
+    let destination = section.destination();
+    destination.palette_title.unwrap_or_else(|| settings_tab_label(section))
 }
 
 /// The tabs `SETTINGS_PAGES` declares for a page, before capability and `ported` filtering
@@ -880,7 +933,7 @@ pub fn declared_page_tabs(id: SettingsPageId) -> &'static [SettingsSection] {
 }
 
 /// `availableSettingsPages`: the sidebar for this host. Anchors this host can't show are
-/// dropped as well (no Electron anchor has a capability, so this only bites `ported`).
+/// dropped as well.
 #[must_use]
 pub fn available_settings_pages(caps: &SettingsCapabilities) -> Vec<SettingsPage> {
     SETTINGS_PAGES
@@ -895,6 +948,7 @@ pub fn available_settings_pages(caps: &SettingsCapabilities) -> Vec<SettingsPage
                 group: def.group,
                 tabs,
                 anchors: def.anchors.iter().copied().filter(|a| is_settings_section_available(*a, caps)).collect(),
+                anchor_tabs: def.anchor_tabs,
             })
         })
         .collect()
@@ -949,6 +1003,36 @@ pub fn destination_matches(destination: &Destination, search: &str, description:
     matches_settings_search(destination.title, destination.keywords, search, description)
 }
 
+/// `matchingSettingsSections`: all sections on a page that match a search, in priority order:
+/// sections whose own tab or anchor label matches come first, then sections matching via their
+/// own keywords or description, then sections matching only via the parent page title.
+/// For an empty search, returns the page's first tab (if any).
+#[must_use]
+pub fn matching_settings_sections(
+    page: &SettingsPage,
+    search: &str,
+    describe: &dyn Fn(SettingsSection) -> String,
+) -> Vec<SettingsSection> {
+    if search.trim().is_empty() {
+        return page.tabs.first().copied().into_iter().collect();
+    }
+    let sections: Vec<SettingsSection> = page.tabs.iter().chain(page.anchors.iter()).copied().collect();
+    let matches = |section: SettingsSection, context: &str| {
+        let description = format!("{} {} {}", settings_tab_label(section), describe(section), context);
+        destination_matches(section.destination(), search, &description)
+    };
+    let named: Vec<SettingsSection> =
+        sections.iter().copied().filter(|s| matches_settings_search(settings_tab_label(*s), &[], search, "")).collect();
+    let direct: Vec<SettingsSection> =
+        sections.iter().copied().filter(|s| !named.contains(s) && matches(*s, "")).collect();
+    let via_page: Vec<SettingsSection> = sections
+        .iter()
+        .copied()
+        .filter(|s| !named.contains(s) && !direct.contains(s) && matches(*s, page.title))
+        .collect();
+    named.into_iter().chain(direct).chain(via_page).collect()
+}
+
 /// `firstMatchingSettingsSection`: the section a sidebar row opens for a search, or `None`
 /// when the page doesn't match. A tab named by the search wins, then a tab that matches on its
 /// own, then the page title.
@@ -958,15 +1042,7 @@ pub fn first_matching_settings_section(
     search: &str,
     describe: &dyn Fn(SettingsSection) -> String,
 ) -> Option<SettingsSection> {
-    let sections: Vec<SettingsSection> = page.tabs.iter().chain(page.anchors.iter()).copied().collect();
-    let matching = |context: &str| {
-        sections.iter().copied().find(|section| {
-            let description = format!("{} {} {}", settings_tab_label(*section), describe(*section), context);
-            destination_matches(section.destination(), search, &description)
-        })
-    };
-    let named = sections.iter().copied().find(|s| matches_settings_search(settings_tab_label(*s), &[], search, ""));
-    named.or_else(|| matching("")).or_else(|| matching(page.title))
+    matching_settings_sections(page, search, describe).into_iter().next()
 }
 
 /// `settingsLocation`: how moving to a section changes history.

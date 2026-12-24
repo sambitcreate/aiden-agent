@@ -72,17 +72,62 @@ fn onboarding_opens_api_key_setup_for_an_additional_provider() {
     let mut app = AppHarness::launch(Options::default().empty());
     app.wait_until("the setup dialog", |a| a.role("dialog", "Set up Aiden").is_some());
     app.fill("onboarding-name", E2E_PROFILE_NAME);
-    app.click_starting("button", "Next");
+    app.click_starting("button", "Continue");
     app.wait_until("heading \"Connect your AI\"", |a| a.role("heading", "Connect your AI").is_some());
 
-    app.click_starting("button", "I have an API key");
-    app.click_button("Google");
-    let setup = "Set up Google";
-    app.wait_until("the Google setup dialog", |a| a.role("dialog", setup).is_some());
+    app.click_key("onboarding-choice-google");
+    // Setup expands inline inside the onboarding card without opening a secondary modal dialog.
+    app.wait_until("inline Gemini API key button", |a| a.button("Gemini API key").is_some());
+    assert!(app.role("dialog", "Set up Google").is_none(), "no secondary modal dialog opens");
     app.click_button("Gemini API key");
-    // The dialog now shows the secure password field (`input[type="password"]`).
-    app.wait_until("the API-key password field", |a| {
-        a.h.by_key(aiden_feature_providers::dialogs::BUILTIN_KEY_INPUT).is_some()
+    app.wait_until("inline secure API-key input", |a| {
+        a.h.by_key(aiden_feature_onboarding::view::INLINE_AUTH_INPUT_KEY).is_some()
+            && a.state().onboarding_ui.inline_auth.as_ref().is_some_and(|auth| auth.input.is_secure())
+    });
+}
+
+/// rust-only (R2): Google Antigravity shows its managed runtime section inside Step 2, keeps
+/// Sign in disabled until the runtime is installed, and enables it once installed.
+#[test]
+fn onboarding_antigravity_gates_sign_in_on_runtime_install() {
+    use aiden_acp::shared::{AcpHarnessRuntimeStatus, AcpHarnessRuntimeView};
+    use aiden_desktop::providers::{push_agent_runtime, stub_agent_runtime};
+    use aiden_feature_providers::harness_runtime::{HARNESS_INSTALL_KEY, HARNESS_SECTION_KEY};
+
+    let mut app = AppHarness::launch(Options::default().empty());
+    app.wait_until("the setup dialog", |a| a.role("dialog", "Set up Aiden").is_some());
+
+    let mut initial = AcpHarnessRuntimeView::with_status(AcpHarnessRuntimeStatus::NotInstalled);
+    initial.version = Some("1.3.0".to_owned());
+    initial.download_bytes = Some(111_456_962);
+    initial.required_bytes = Some(900_000_000);
+    initial.download_host = Some("dl.google.com".to_owned());
+    stub_agent_runtime(app.state(), initial);
+
+    app.fill("onboarding-name", E2E_PROFILE_NAME);
+    app.click_starting("button", "Continue");
+    app.wait_until("heading \"Connect your AI\"", |a| a.role("heading", "Connect your AI").is_some());
+
+    app.click_key("onboarding-choice-antigravity");
+    app.wait_until("inline Antigravity runtime disclosure", |a| {
+        a.h.by_key(HARNESS_SECTION_KEY).is_some()
+            && a.h.by_key(HARNESS_INSTALL_KEY).is_some()
+            && a.has_text_containing("Nothing is downloaded until you choose Install.")
+    });
+    let sign_in_key = "onboarding-builtin-method-antigravity-oauth";
+    let sign_in_btn = app.h.by_key(sign_in_key).expect("Antigravity Sign in button");
+    assert!(sign_in_btn.info.disabled, "Sign in must be disabled while runtime is not installed");
+    assert!(
+        app.h.by_key("onboarding-harness-sign-in-hint").is_some(),
+        "sign-in hint shown while runtime is not installed"
+    );
+
+    let mut installed = AcpHarnessRuntimeView::with_status(AcpHarnessRuntimeStatus::Installed);
+    installed.version = Some("1.3.0".to_owned());
+    push_agent_runtime(app.state(), installed, true);
+    app.wait_until("Antigravity Sign in button enabled", |a| {
+        a.h.by_key(sign_in_key).is_some_and(|n| !n.info.disabled)
+            && a.h.by_key("onboarding-harness-sign-in-hint").is_none()
     });
 }
 
@@ -92,12 +137,15 @@ fn the_feature_tour_explains_calendar_watches_on_supported_desktop_hosts() {
     let mut app = AppHarness::launch(Options::default().empty());
     app.wait_until("the setup dialog", |a| a.role("dialog", "Set up Aiden").is_some());
     app.fill("onboarding-name", E2E_PROFILE_NAME);
-    app.click_starting("button", "Next");
+    app.click_starting("button", "Continue");
     app.wait_until("heading \"Connect your AI\"", |a| a.role("heading", "Connect your AI").is_some());
 
-    app.click_button("Set up later");
-    app.wait_until("Explore Aiden’s features", |a| a.button("Explore Aiden’s features").is_some());
-    app.click_button("Explore Aiden’s features");
+    app.click_button("Skip provider");
+    app.wait_until("heading \"Project folder & safety\"", |a| a.role("heading", "Project folder & safety").is_some());
+    app.click_button("Start using Aiden");
+    app.wait_until("Get started strip", |a| a.role("region", "Get started").is_some());
+    app.click_button("Explore capabilities");
+    app.wait_until("Capabilities dialog", |a| a.role("dialog", "Capabilities").is_some());
     app.wait_until("Connected-app watches tile", |a| {
         a.all("article").iter().any(|n| n.name().is_some_and(|name| name.starts_with("Connected-app watches.")))
     });
