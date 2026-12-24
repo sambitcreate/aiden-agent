@@ -20,6 +20,12 @@ pub struct McpStatusView {
     pub server_capabilities: Option<Value>,
     /// The discovery error, when `connected` is false.
     pub error: Option<String>,
+    /// A tested draft's stored browser sign-in is usable (`authorized`).
+    pub authorized: Option<bool>,
+    /// A tested draft's stored sign-in has to be renewed (`needsSignIn`).
+    pub needs_sign_in: Option<bool>,
+    /// A browser sign-in is stored for the tested draft (`hasSession`).
+    pub has_session: Option<bool>,
 }
 
 /// `inspectInitializedMcpStatus`: never consult another connection's cache.
@@ -66,11 +72,9 @@ where
             Err(error) => {
                 assert_current()?;
                 return Ok(McpStatusView {
-                    connected: false,
-                    tool_count: 0,
-                    tools: Vec::new(),
                     server_capabilities,
                     error: Some(error.message().to_owned()),
+                    ..McpStatusView::default()
                 });
             }
         }
@@ -79,7 +83,13 @@ where
     };
     assert_current()?;
     let names = tools.iter().filter_map(|tool| tool.get("name").and_then(Value::as_str)).map(str::to_owned).collect();
-    Ok(McpStatusView { connected: true, tool_count: tools.len(), tools: names, server_capabilities, error: None })
+    Ok(McpStatusView {
+        connected: true,
+        tool_count: tools.len(),
+        tools: names,
+        server_capabilities,
+        ..McpStatusView::default()
+    })
 }
 
 /// `GenerationBoundConnectionAttempts`: the full port lives with the cache in [`crate::connection`].

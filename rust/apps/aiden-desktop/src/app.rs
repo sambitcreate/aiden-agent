@@ -127,6 +127,8 @@ pub enum AppEvent {
     McpStatusChanged { status: aiden_mcp::status_events::McpLiveStatus },
     /// A Settings → Connectors browser sign-in (`mcp:authorize`) finished on its worker thread.
     McpAuthorizeFinished { server_id: String, result: Result<aiden_feature_settings::mcp::McpAuthorizeResult, String> },
+    /// A Settings → Connectors check finished on its worker thread.
+    McpCheckFinished(crate::hosts::mcp_controls::McpCheckFinished),
     /// A folder's files were listed for the `@` picker, or could not be (`crate::mention_index`).
     MentionFilesListed { root: PathBuf, files: Option<Vec<aiden_composer_core::mentions::MentionCandidate>> },
     /// The Changes card's background line totals for `folder` (`environment_ui::workspace_line_counts`).
@@ -295,6 +297,9 @@ pub struct Background {
 pub const SHUTDOWN_GENERATION_GRACE_MS: u64 =
     aiden_subagents::child_runtime::DEFAULT_SUBAGENT_CANCELLATION_GRACE_MS + 1_000;
 
+/// How long quitting waits for connectors to close (`SHUTDOWN_BUDGET_MS.mcpServers`).
+const MCP_SHUTDOWN_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
 impl Drop for Background {
     fn drop(&mut self) {
         self.foundation_models.dispose();
@@ -316,8 +321,10 @@ impl Drop for Background {
         self.stream_shutdown.abort_all();
         self.computer_use.shutdown();
         self.remote.stop_and_settle(&self.runtime);
-        // `mcpManager.closeAll({ final: true })`: nothing that still holds the manager can connect again.
-        self.mcp.shutdown();
+        // `mcpManager.closeAllWithin(2_000)`: nothing that still holds the manager can connect again.
+        if !self.mcp.shutdown_within(MCP_SHUTDOWN_BUDGET) {
+            eprintln!("aiden: MCP servers did not close within the shutdown budget");
+        }
         self.foundation_models.settle_stops();
     }
 }
@@ -3914,6 +3921,7 @@ impl App {
                 AppEvent::McpAuthorizeFinished { server_id, result } => {
                     crate::hosts::mcp_controls::finish_authorize(self, &server_id, result);
                 }
+                AppEvent::McpCheckFinished(check) => check.settle(self, tx),
                 AppEvent::WorkspaceCloneProgress { progress } => {
                     aiden_feature_composer::deliver_clone_progress(self, progress);
                 }

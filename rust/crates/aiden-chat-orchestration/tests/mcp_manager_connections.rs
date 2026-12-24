@@ -21,6 +21,8 @@ use aiden_mcp::server::{McpServer, McpTransport};
 use aiden_mcp::status_events::McpLiveState;
 use tokio::sync::watch;
 
+#[path = "mcp_manager/failures_and_quit.rs"]
+mod failures_and_quit;
 #[path = "mcp_manager/tool_catalogs.rs"]
 mod tool_catalogs;
 
@@ -307,7 +309,8 @@ impl McpFetch for FakeComposio {
                 "tools/list" => aiden_json::parse(
                     r#"{"tools":[
                         {"name":"GMAIL_FETCH_EMAILS","description":"Fetch emails.","inputSchema":{"type":"object","properties":{"max":{"type":"number"}},"required":["max"]},"annotations":{"readOnlyHint":true}},
-                        {"name":"GMAIL_SEND_EMAIL","description":"Send an email.","inputSchema":{"type":"object","properties":{"to":{"type":"string"}}}}
+                        {"name":"GMAIL_SEND_EMAIL","description":"Send an email.","inputSchema":{"type":"object","properties":{"to":{"type":"string"}}}},
+                        {"name":"GMAIL_REFRESH_WIDGET","description":"Refresh the widget.","inputSchema":{"type":"object","properties":{}},"_meta":{"ui":{"visibility":["app"]}}}
                     ]}"#,
                 )
                 .unwrap(),
@@ -434,6 +437,10 @@ fn the_composio_connection_offers_one_service_tool_that_describes_and_calls_live
     assert!(refused.contains("current input schema"), "{refused}");
     let unknown = run_tool(tool, r#"{"action":"call","tool":"SLACK_POST","arguments":{}}"#).unwrap_err();
     assert!(unknown.contains("no longer enabled"), "{unknown}");
+    // An app-only operation is neither described nor callable (`mcpAppToolVisibleToModel`).
+    assert!(!text.contains("GMAIL_REFRESH_WIDGET"), "{text}");
+    let app_only = run_tool(tool, r#"{"action":"call","tool":"GMAIL_REFRESH_WIDGET","arguments":{}}"#).unwrap_err();
+    assert!(app_only.contains("no longer enabled"), "{app_only}");
     assert_eq!(
         fake.calls.lock().unwrap_or_else(PoisonError::into_inner).len(),
         1,

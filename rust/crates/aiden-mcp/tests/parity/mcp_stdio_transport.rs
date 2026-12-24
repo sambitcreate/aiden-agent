@@ -535,3 +535,54 @@ async fn a_failed_stdio_connection_carries_its_redacted_stderr_tail_on_the_error
     assert!(!records.lock().unwrap().join("\n").contains(secret));
     clear_secret_group("test:stdio-failure-tail");
 }
+
+/// `StdioTransport.close` in Pi 1.8.0 (`dist/transports/stdio.js`): a server that stays after its
+/// stdin closes gets SIGTERM after 500 ms and may clean up; it is not killed first.
+// rust-only: main covers it in Pi's own tests
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_that_ignores_its_closed_stdin_is_asked_to_stop_before_it_is_killed() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let cleaned_up = directory.path().join("cleaned-up");
+    let script = format!(
+        "trap 'echo yes > \"{}\"; exit 0' TERM\n{SHELL_INITIALIZE}while :; do sleep 0.05; done\n",
+        cleaned_up.display()
+    );
+    let transport = StdioTransport::new(McpStdioTransportOptions {
+        command: "/bin/sh".to_owned(),
+        args: vec!["-c".to_owned(), script],
+        environment: aiden_core::EnvSnapshot::capture(aiden_mcp::transport::DEFAULT_INHERITED_ENV_VARS),
+        ..McpStdioTransportOptions::default()
+    });
+    let client = Arc::new(McpClient::new("stdio-cleanup", "1"));
+    client.connect(transport.clone()).await.expect("connect");
+    let started = tokio::time::Instant::now();
+    client.close().await.expect("close");
+    assert!(cleaned_up.exists(), "the server was killed without a chance to clean up");
+    assert!(started.elapsed() < Duration::from_millis(3_500), "close took {:?}", started.elapsed());
+}
+
+/// Quit does not wait for a stubborn server: `kill_now` ends one whose close is still under way.
+// rust-only: main leaves it running (`process.once("exit")` only sends SIGTERM)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_that_ignores_everything_can_be_killed_while_it_is_closing() {
+    let script = format!("trap '' TERM\n{SHELL_INITIALIZE}while :; do sleep 0.05; done\n");
+    let transport = StdioTransport::new(McpStdioTransportOptions {
+        command: "/bin/sh".to_owned(),
+        args: vec!["-c".to_owned(), script],
+        environment: aiden_core::EnvSnapshot::capture(aiden_mcp::transport::DEFAULT_INHERITED_ENV_VARS),
+        close_grace_ms: Some(60_000),
+        ..McpStdioTransportOptions::default()
+    });
+    let client = Arc::new(McpClient::new("stdio-stubborn-leader", "1"));
+    client.connect(transport.clone()).await.expect("connect");
+    let leader = i64::from(transport.pid().expect("pid"));
+    let closing = tokio::spawn({
+        let client = client.clone();
+        async move { client.close().await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(alive(leader), "it ignores its closed stdin");
+    transport.kill_now();
+    tokio::time::timeout(Duration::from_secs(20), closing).await.expect("bounded").expect("joined").expect("close");
+    assert!(!alive(leader));
+}

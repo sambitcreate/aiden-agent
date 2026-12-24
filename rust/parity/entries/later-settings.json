@@ -797,6 +797,7 @@
     "milestone": "v0.2",
     "status": "ported",
     "rust": [
+      "rust/features/settings/tests/parity/connector_checks.rs",
       "rust/features/settings/tests/parity/mcp_settings.rs"
     ],
     "portedAgainst": {

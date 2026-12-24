@@ -15,7 +15,7 @@ use aiden_mcp_oauth::store::{McpOAuthSessionStore, McpOAuthStoreError};
 use super::*;
 
 /// The service's current behavior and what reached it.
-struct Service {
+pub(super) struct Service {
     tools: Mutex<String>,
     announces: bool,
     refuse: Mutex<Option<&'static str>>,
@@ -23,11 +23,11 @@ struct Service {
 }
 
 impl Service {
-    fn new(tools: &str) -> Arc<Self> {
+    pub(super) fn new(tools: &str) -> Arc<Self> {
         Self::announcing(tools, false)
     }
 
-    fn announcing(tools: &str, announces: bool) -> Arc<Self> {
+    pub(super) fn announcing(tools: &str, announces: bool) -> Arc<Self> {
         Arc::new(Self {
             tools: Mutex::new(tools.to_owned()),
             announces,
@@ -36,16 +36,16 @@ impl Service {
         })
     }
 
-    fn offer(&self, tools: &str) {
+    pub(super) fn offer(&self, tools: &str) {
         *self.tools.lock().unwrap() = tools.to_owned();
     }
 
     /// Fail every later request for `method`, or none.
-    fn refuse(&self, method: Option<&'static str>) {
+    pub(super) fn refuse(&self, method: Option<&'static str>) {
         *self.refuse.lock().unwrap() = method;
     }
 
-    fn count(&self, method: &str) -> usize {
+    pub(super) fn count(&self, method: &str) -> usize {
         self.seen.lock().unwrap().iter().filter(|seen| *seen == method).count()
     }
 }
@@ -80,14 +80,14 @@ impl McpFetch for Service {
     }
 }
 
-fn tool(name: &str, extra: &str) -> String {
+pub(super) fn tool(name: &str, extra: &str) -> String {
     format!(
         r#"{{"name":"{name}","description":"Look it up.","inputSchema":{{"type":"object","properties":{{}}}}{extra}}}"#
     )
 }
 
 /// One app session over the profile in `dir`; dropping it is the final shutdown.
-fn session(service: &Arc<Service>, servers: Vec<McpServer>, dir: &Path) -> Arc<McpManager> {
+pub(super) fn session(service: &Arc<Service>, servers: Vec<McpServer>, dir: &Path) -> Arc<McpManager> {
     let manager = Arc::new(McpManager::new(
         Arc::new(move || servers.clone()),
         dir.join("mcp-stdio-approvals.json"),
@@ -101,7 +101,7 @@ fn session(service: &Arc<Service>, servers: Vec<McpServer>, dir: &Path) -> Arc<M
 
 /// Waits up to 10 s for work the manager finishes on its own threads, such as writing the catalog
 /// after the turn has its tools.
-fn wait_for(what: &str, done: impl Fn() -> bool) {
+pub(super) fn wait_for(what: &str, done: impl Fn() -> bool) {
     let (_open, never) = std::sync::mpsc::channel::<()>();
     for _ in 0..1000 {
         if done() {
@@ -112,15 +112,15 @@ fn wait_for(what: &str, done: impl Fn() -> bool) {
     panic!("timed out waiting for {what}");
 }
 
-fn on_disk(dir: &Path) -> String {
+pub(super) fn on_disk(dir: &Path) -> String {
     std::fs::read_to_string(dir.join(MCP_TOOL_CATALOG_CACHE_FILENAME)).unwrap_or_default()
 }
 
-fn turn(manager: &McpManager) -> Vec<Arc<dyn AgentTool>> {
+pub(super) fn turn(manager: &McpManager) -> Vec<Arc<dyn AgentTool>> {
     manager.turn_tools(None, None, false).tools
 }
 
-fn call(tool: &Arc<dyn AgentTool>) -> Result<String, String> {
+pub(super) fn call(tool: &Arc<dyn AgentTool>) -> Result<String, String> {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     runtime
         .block_on(tool.execute("call", Object::new(), CancelSignal::new(), ToolUpdates::default()))
@@ -129,13 +129,13 @@ fn call(tool: &Arc<dyn AgentTool>) -> Result<String, String> {
 }
 
 /// A session that listed `tools` live and quit.
-fn listed_before(service: &Arc<Service>, servers: Vec<McpServer>, dir: &Path) {
+pub(super) fn listed_before(service: &Arc<Service>, servers: Vec<McpServer>, dir: &Path) {
     let before = session(service, servers, dir);
     assert!(!turn(&before).is_empty());
     wait_for("the catalog", || on_disk(dir).contains("\"entries\":{\""));
 }
 
-fn state(manager: &McpManager) -> Option<McpLiveState> {
+pub(super) fn state(manager: &McpManager) -> Option<McpLiveState> {
     manager.status_registry().get(SERVER_ID).and_then(|status| status.state)
 }
 
@@ -164,12 +164,14 @@ fn a_restart_shows_and_offers_the_last_listing_without_a_connection_and_the_firs
     wait_for("the background attempt", || service.count("initialize") > connects);
     assert_ne!(state(&after), Some(McpLiveState::Connected), "last-known tools never claim a connection");
 
-    // Once the server is back, the first call to a kept tool connects.
+    wait_for("the recorded failure", || state(&after) == Some(McpLiveState::Failed));
+
+    // Once the server is back, the first call to a kept tool connects in this same session: the
+    // failed background attempt holds back only other background attempts.
     service.refuse(None);
-    drop(after);
-    let after = session(&service, vec![server()], dir.path());
-    let offered = turn(&after);
-    assert!(call(&offered[0]).unwrap().contains("found it"));
+    let connects = service.count("initialize");
+    assert!(call(&offered.tools[0]).unwrap().contains("found it"));
+    assert_eq!(service.count("initialize"), connects + 1);
     assert_eq!(service.count("tools/call"), 1);
     assert_eq!(state(&after), Some(McpLiveState::Connected));
 }
@@ -274,6 +276,10 @@ fn prewarming_connects_enabled_servers_before_any_turn() {
     wait_for("the launch connection", || manager.has_existing_connector(SERVER_ID));
     wait_for("the kept listing", || on_disk(dir.path()).contains("\"lookup\""));
     assert_eq!(service.count("initialize"), 1, "only the enabled server was contacted");
+    // `prewarmMcpServers` runs the whole discovery, so the context meter counts the tools too.
+    let built = || manager.peek_built_context_tools(&[SERVER_ID.to_owned()]);
+    wait_for("the built tools", || !built().is_empty());
+    assert_eq!(built().iter().map(|tool| tool.name.as_str()).collect::<Vec<_>>(), ["remote__lookup"]);
 
     manager.shutdown();
     manager.prewarm(None);

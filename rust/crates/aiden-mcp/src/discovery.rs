@@ -650,7 +650,7 @@ impl<T> McpBuiltToolsMemo<T> {
 /// `McpPrewarmer`: one discovery per server at a time, none after shutdown, failures reported.
 pub struct McpPrewarmer {
     is_shut_down: Arc<dyn Fn() -> bool + Send + Sync>,
-    running: Arc<Mutex<HashMap<String, watch::Receiver<bool>>>>,
+    running: Arc<Mutex<HashMap<String, watch::Receiver<()>>>>,
 }
 
 impl McpPrewarmer {
@@ -668,39 +668,42 @@ impl McpPrewarmer {
     ) -> McpFuture<'static, ()> {
         let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(receiver) = running.get(id) {
-            let mut receiver = receiver.clone();
-            return Box::pin(async move {
-                while !*receiver.borrow() {
-                    if receiver.changed().await.is_err() {
-                        break;
-                    }
-                }
-            });
+            return Box::pin(prewarm_settled(receiver.clone()));
         }
         if (self.is_shut_down)() {
             return Box::pin(async {});
         }
-        let (sender, receiver) = watch::channel(false);
+        let (sender, receiver) = watch::channel(());
         running.insert(id.to_owned(), receiver.clone());
         drop(running);
-        let id = id.to_owned();
-        let running = self.running.clone();
+        let slot = PrewarmSlot { running: Arc::clone(&self.running), id: id.to_owned(), _settled: sender };
         tokio::spawn(async move {
+            let _slot = slot;
             if let Err(error) = discover.await {
                 on_failure(error);
             }
-            sender.send(true).ok();
-            running.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
         });
-        Box::pin(async move {
-            let mut receiver = receiver;
-            while !*receiver.borrow() {
-                if receiver.changed().await.is_err() {
-                    break;
-                }
-            }
-        })
+        Box::pin(prewarm_settled(receiver))
     }
+}
+
+/// One running prewarm's place. It is given back however the prewarm ends, a panic included, so the
+/// server can always be prewarmed again.
+struct PrewarmSlot {
+    running: Arc<Mutex<HashMap<String, watch::Receiver<()>>>>,
+    id: String,
+    /// Dropped last, which is what waiters see.
+    _settled: watch::Sender<()>,
+}
+
+impl Drop for PrewarmSlot {
+    fn drop(&mut self) {
+        self.running.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.id);
+    }
+}
+
+async fn prewarm_settled(mut settled: watch::Receiver<()>) {
+    while settled.changed().await.is_ok() {}
 }
 
 /// `connectMcpWithinDeadline` options.

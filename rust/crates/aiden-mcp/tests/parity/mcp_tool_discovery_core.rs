@@ -502,6 +502,22 @@ async fn built_tools_are_reused_while_client_inventory_identity_and_lease_are_un
     assert!(memo.get("docs", &deps).is_none(), "a revoked lease rebuilds");
 }
 
+/// The slot in `McpPrewarmer.start` is given back in a `finally`, whatever the discovery did.
+// rust-only: a JS discovery can only reject
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prewarm_that_panics_frees_its_slot() {
+    let prewarmer = McpPrewarmer::new(Arc::new(|| false));
+    prewarmer.start("docs", Box::pin(async { panic!("a discovery bug") }), Arc::new(|_| {})).await;
+    let retried = Arc::new(AtomicI64::new(0));
+    let count = retried.clone();
+    let retry = Box::pin(async move {
+        count.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    });
+    prewarmer.start("docs", retry, Arc::new(|_| {})).await;
+    assert_eq!(retried.load(Ordering::SeqCst), 1);
+}
+
 /// ts: prewarm runs one discovery per server at a time, never after shutdown, and reports failures
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn prewarm_runs_one_discovery_per_server_at_a_time_never_after_shutdown_and_reports_failures() {
