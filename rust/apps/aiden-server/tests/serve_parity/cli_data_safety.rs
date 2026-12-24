@@ -6,6 +6,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use aiden_core::EnvSnapshot;
+use aiden_server::daemon_turns::{CliModelRuntime, shared_cli_mcp_manager};
+use aiden_server::serve_parity::credentials::{CliProviderCredentials, InsightCredentials};
+use aiden_server::serve_parity::mcp_and_oauth::{CliMcpPool, start_mcp_extension};
+use aiden_shared::redaction::redact_registered_secrets;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -113,6 +118,9 @@ fn a_provider_import_pi_would_refuse_changes_nothing_and_names_the_field_without
         entry[field] = value;
         json!({ "providers": { "broken": entry } })
     };
+    let compat = |field: &str, value: Value| with("compat", json!({ field: value }));
+    let cost = json!({ "input": 1, "output": 1, "cacheRead": 0, "cacheWrite": 0 });
+    let fallback = json!({ "provider": "broken", "model": "a", "cost": cost });
     let cases = [
         (json!([PLAIN_KEY]), "Expected a models.json object."),
         (json!({ "apiKey": PLAIN_KEY }), "Expected a providers object."),
@@ -136,6 +144,20 @@ fn a_provider_import_pi_would_refuse_changes_nothing_and_names_the_field_without
             "Provider broken: \"baseUrl\" is required",
         ),
         (json!({ "providers": { "broken": { "name": "Nothing" } } }), "Provider broken: must specify"),
+        // A choice Pi does not know stops its whole file.
+        (compat("maxTokensField", json!("tokens")), "must be one of max_completion_tokens, max_tokens"),
+        (compat("thinkingFormat", json!("loud")), "compat.thinkingFormat: must be one of openai, openrouter"),
+        (compat("thinkingTokenBudgetField", json!("budget")), "must be one of thinking_token_budget"),
+        (compat("cacheControlFormat", json!("openai")), "cacheControlFormat: must be one of anthropic"),
+        (compat("sessionAffinityFormat", json!("sticky")), "must be one of openai, openai-nosession, openrouter"),
+        (compat("promptCacheKeyMode", json!("on")), "must be one of auto, enabled, disabled"),
+        (compat("imageInput", json!("inline")), "must be one of assets, images, state-image-urls"),
+        (compat("openRouterRouting", json!({ "data_collection": "ask" })), "must be one of deny, allow"),
+        (
+            compat("chatTemplateKwargs", json!({ "enable_thinking": { "$var": "thinking.on" } })),
+            "compat.chatTemplateKwargs.enable_thinking",
+        ),
+        (compat("allowedFallbackModels", json!(vec![fallback; 4])), "allowedFallbackModels: must be at most 3 items"),
     ];
     for (input, expected) in cases {
         cli.write("project/import.json", &input);
@@ -147,6 +169,41 @@ fn a_provider_import_pi_would_refuse_changes_nothing_and_names_the_field_without
     // An entry for a provider Pi ships borrows that provider's api and address.
     cli.write("project/import.json", &json!({ "providers": { "openai": { "models": [{ "id": "own-model" }] } } }));
     assert_eq!(cli.json(&["provider", "import", "import.json"]), json!({ "imported": ["openai"] }));
+}
+
+#[test]
+fn a_model_without_an_api_or_address_borrows_an_earlier_models() {
+    let cli = Cli::new();
+    let models = json!([
+        { "id": "a", "api": "anthropic-messages", "baseUrl": "https://a.example.invalid" },
+        { "id": "b", "api": "openai-completions", "baseUrl": "https://b.example.invalid/v1" },
+        { "id": "c" },
+        { "id": "d", "api": "anthropic-messages" },
+    ]);
+    let input = json!({ "providers": { "gateway": { "apiKey": PLAIN_KEY, "models": models } } });
+    cli.write("project/import.json", &input);
+    assert_eq!(cli.json(&["provider", "import", "import.json"]), json!({ "imported": ["gateway"] }));
+    assert_eq!(cli.read("agent/models.json"), input);
+
+    // The runtime of serve reads the file the same way.
+    let runtime = CliModelRuntime::open(&cli.agent()).unwrap();
+    let route = |id: &str| {
+        let (model, _) = runtime.get_model("gateway", id).unwrap();
+        (model.api, model.base_url)
+    };
+    let anthropic = ("anthropic-messages".to_owned(), "https://a.example.invalid".to_owned());
+    let completions = ("openai-completions".to_owned(), "https://b.example.invalid/v1".to_owned());
+    assert_eq!(
+        [route("a"), route("b"), route("c"), route("d")],
+        [anthropic.clone(), completions.clone(), completions, anthropic]
+    );
+
+    // The first model has nobody to borrow from.
+    let models = json!([{ "id": "b" }, { "id": "a", "api": "openai-completions", "baseUrl": "https://a.test" }]);
+    let input = json!({ "providers": { "other": { "apiKey": PLAIN_KEY, "models": models } } });
+    cli.write("project/import.json", &input);
+    let message = cli.refused(&["provider", "import", "import.json"]);
+    assert!(message.contains("Provider other, model b: no \"api\" specified."), "{message}");
 }
 
 fn git(cwd: &Path, args: &[&str]) -> String {
@@ -218,6 +275,48 @@ fn a_worktree_with_unsaved_work_is_not_removed() {
     assert!(!git(&cli.project(), &["worktree", "list"]).contains("feature/one"));
 }
 
+/// A committed file of nine terabytes. Only the object's header exists, which is all Git reads to
+/// list the size.
+fn commit_an_enormous_file(project: &Path) {
+    let header = b"blob 9000000000000\0";
+    let length = u16::try_from(header.len()).unwrap();
+    let (mut low, mut high) = (1_u32, 0_u32);
+    for byte in header {
+        low = (low + u32::from(*byte)) % 65_521;
+        high = (high + low) % 65_521;
+    }
+    let mut object = vec![0x78, 0x01, 0x01];
+    object.extend(length.to_le_bytes());
+    object.extend((!length).to_le_bytes());
+    object.extend(header);
+    object.extend(((high << 16) | low).to_be_bytes());
+    let folder = project.join(".git/objects/ab");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("c".repeat(38)), object).unwrap();
+    git(project, &["update-index", "--add", "--cacheinfo", &format!("100644,ab{},video.bin", "c".repeat(38))]);
+    let tree = git(project, &["write-tree", "--missing-ok"]);
+    let commit = git(project, &["commit-tree", tree.trim(), "-p", "HEAD", "-m", "Enormous"]);
+    git(project, &["update-ref", "HEAD", commit.trim()]);
+}
+
+#[test]
+fn a_worktree_is_created_in_private_folders_and_only_with_room_for_it() {
+    let cli = cli_with_repository();
+    let root = cli.agent().join("worktrees");
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let created = cli.json(&["worktree", "create", "feature/one"]);
+    let repository_folder = Path::new(created["path"].as_str().unwrap()).parent().unwrap();
+    assert_eq!(repository_folder.parent().unwrap(), fs::canonicalize(&root).unwrap());
+    assert_eq!((mode(&root), mode(repository_folder)), (0o700, 0o700));
+
+    let cli = cli_with_repository();
+    commit_an_enormous_file(&cli.project());
+    let message = cli.refused(&["worktree", "create", "feature/two"]);
+    assert!(message.contains("Not enough free disk space:"), "{message}");
+    assert!(!cli.agent().join("worktrees").exists());
+    assert!(!git(&cli.project(), &["branch", "--list"]).contains("feature/two"));
+}
+
 #[test]
 fn only_the_checkout_the_registry_describes_can_be_removed() {
     let cli = cli_with_repository();
@@ -278,6 +377,52 @@ fn an_old_mcp_json_moves_only_when_it_is_valid_and_the_only_list() {
     assert_eq!(cli.json(&["mcp", "list"]), old);
     assert_eq!(cli.read("agent/mcp.pre-pi-1.json"), old);
     assert!(!cli.agent().join("mcp.json").exists());
+}
+
+#[tokio::test]
+async fn mcp_servers_wait_for_a_repaired_migration_without_a_restart() {
+    let cli = Cli::new();
+    let server =
+        |id: &str| json!({ "id": id, "name": "Old", "enabled": false, "transport": "stdio", "command": "example" });
+    cli.write("agent/mcp.json", &json!([server("old")]));
+    cli.write("agent/aiden-mcp.json", &json!([server("current")]));
+    let reason = "Both mcp.json and aiden-mcp.json contain Aiden servers.";
+
+    // What Bots use, and what chats and scheduled runs share.
+    let pool = CliMcpPool::new(&cli.agent());
+    let shared = shared_cli_mcp_manager(&cli.agent(), &EnvSnapshot::default());
+    let offered = || shared.configured_servers().into_iter().map(|server| server.id).collect::<Vec<_>>();
+    assert!(pool.list_servers().await.unwrap_err().contains(reason));
+    assert_eq!(pool.offered_servers().await, Vec::<Value>::new());
+    assert_eq!(offered(), Vec::<String>::new(), "half of the servers were offered");
+    let (_, tools, report) = start_mcp_extension(&cli.agent(), 1_000).await;
+    assert!(tools.is_empty() && report.starts_with("aiden: MCP servers unavailable ("), "{report}");
+    assert!(report.contains(reason), "{report}");
+
+    fs::remove_file(cli.agent().join("mcp.json")).unwrap();
+    assert_eq!(pool.list_servers().await.unwrap(), [server("current")]);
+    assert_eq!(offered(), ["current"]);
+}
+
+#[tokio::test]
+async fn a_saved_secret_is_masked_as_soon_as_it_replaces_the_last_one() {
+    // In no other test: the registry belongs to the whole process.
+    const FIRST: &str = "hazel-plover-eleven-kettles";
+    const NEXT: &str = "walnut-heron-forty-ladders";
+    let cli = Cli::new();
+    let masked = |text: &str| redact_registered_secrets(text, "[x]") == "[x]";
+    let insights = InsightCredentials::new(&cli.agent());
+    insights.write("source", FIRST).await.unwrap();
+    insights.update("source", |_| Some(NEXT.to_owned())).await.unwrap();
+    assert!(masked(NEXT) && !masked(FIRST));
+    insights.delete("source").await.unwrap();
+    assert!(!masked(NEXT));
+
+    let providers = CliProviderCredentials::new(&cli.agent());
+    for (key, last) in [(FIRST, NEXT), (NEXT, FIRST)] {
+        providers.modify("gateway", move |_| Ok(Some(json!({ "type": "api_key", "key": key })))).await.unwrap();
+        assert!(masked(key) && !masked(last));
+    }
 }
 
 #[test]

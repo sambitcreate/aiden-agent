@@ -14,11 +14,13 @@ use aiden_mcp::server::{McpServer, parse_mcp_server};
 use regex::Regex;
 use serde_json::Value;
 
-use super::super::sj_to_aj;
 use super::super::state::{acquire_lease, atomic_json, is_loopback_url, read_json_value};
+use super::super::{now_ms, sj_to_aj};
 
 /// The folders whose `mcp.json` this process has dealt with (`migratedMcpDirectories`).
 static MIGRATED: LazyLock<Mutex<BTreeSet<PathBuf>>> = LazyLock::new(Mutex::default);
+
+const REPEAT_AFTER_MS: u64 = 60_000;
 
 static SERVER_ID: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$").ok());
 
@@ -150,6 +152,33 @@ pub fn migrate_aiden_mcp_config_once(agent_dir: &Path) -> Result<Vec<String>, St
     let warnings = migrate_aiden_mcp_config(agent_dir)?;
     migrated().insert(agent_dir.to_path_buf());
     Ok(warnings)
+}
+
+/// Whether the servers of `agent_dir` can be used (`storeFor`), for a caller that only reads
+/// `aiden-mcp.json`: with half of the servers missing none is offered, and the reason is printed.
+pub(crate) fn mcp_files_ready(agent_dir: &Path) -> bool {
+    match migrate_aiden_mcp_config_once(agent_dir) {
+        Ok(warnings) => {
+            warnings.iter().for_each(|warning| eprintln!("{warning}"));
+            true
+        }
+        Err(error) => {
+            report_mcp_unavailable(&error);
+            false
+        }
+    }
+}
+
+/// Says why a chat, a Bot or a scheduled run has no MCP servers. One turn reads them several times,
+/// so the same reason is printed at most once a minute.
+pub(crate) fn report_mcp_unavailable(error: &str) {
+    static LAST: Mutex<Option<(String, i64)>> = Mutex::new(None);
+    let now = now_ms();
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if last.as_ref().is_none_or(|(said, at)| said != error || now.abs_diff(*at) >= REPEAT_AFTER_MS) {
+        eprintln!("aiden: MCP servers unavailable ({error}).");
+        *last = Some((error.to_owned(), now));
+    }
 }
 
 /// Moves the servers of an old `mcp.json` to `aiden-mcp.json`. The old bytes stay in

@@ -15,6 +15,7 @@ use super::super::credentials::InsightCredentials;
 use super::super::hex_encode;
 use super::super::state::{acquire_lease, atomic_json, read_json_value};
 use super::migration::{is_retired, migrate_aiden_mcp_config_once, validate_mcp_server};
+use super::sign_in::{delete_shared_sign_in, delete_sign_in};
 use super::{
     MCP_FIELD_SECRET_PREFIX, McpLoginOptions, cli_mcp_presets, client_secret_credential_id, is_mac_app_connector,
     mcp_credential_id, mcp_login,
@@ -57,15 +58,6 @@ fn update_servers<T>(agent_dir: &Path, change: impl FnOnce(&mut Vec<Value>) -> R
     live.extend(retired);
     atomic_json(&file, &live)?;
     Ok(changed)
-}
-
-/// Deletes the sign-in of a server that left the file. One another server still uses stays.
-async fn delete_sign_in(agent_dir: &Path, server: &Value) -> Result<(), String> {
-    let id = mcp_credential_id(server);
-    if servers(agent_dir)?.iter().any(|other| mcp_credential_id(other) == id) {
-        return Ok(());
-    }
-    InsightCredentials::new(agent_dir).delete(&id).await
 }
 
 /// Deletes the client secret of a server that left the file, unless `keep` has the same one.
@@ -147,7 +139,13 @@ async fn save_server(agent_dir: &Path, mut added: Value) -> Result<Value, String
         }
     };
     if let Some(replaced) = replaced {
-        delete_sign_in(agent_dir, &replaced).await?;
+        // A sign-in belongs to the server's address and authorization server: an edit that moves
+        // them orphans it. One made with another client stays, and counts as signed out.
+        if mcp_credential_id(&replaced) == mcp_credential_id(&added) {
+            delete_shared_sign_in(agent_dir, &replaced).await?;
+        } else {
+            delete_sign_in(agent_dir, &replaced).await?;
+        }
         delete_client_secret(agent_dir, &replaced, Some(&added)).await?;
     }
     Ok(json!({ "saved": id }))
@@ -179,6 +177,7 @@ async fn prune(agent_dir: &Path) -> Result<(), String> {
         if !sign_ins.contains(&sign_in) {
             credentials.delete(&sign_in).await?;
         }
+        delete_shared_sign_in(agent_dir, server).await?;
         let marker = text(server, "oauthClientSecret").filter(|marker| is_mcp_field_secret_marker(marker));
         if let Some(marker) = marker.filter(|marker| !secrets.contains(marker)) {
             credentials.delete(&client_secret_credential_id(marker)).await?;
@@ -223,7 +222,7 @@ pub async fn mcp_command_with_warnings(agent_dir: &Path, args: &[String]) -> Res
         }
         "logout" => {
             let server = server(agent_dir, value)?;
-            InsightCredentials::new(agent_dir).delete(&mcp_credential_id(&server)).await?;
+            delete_sign_in(agent_dir, &server).await?;
             json!({ "signedOut": value })
         }
         "remove" => {

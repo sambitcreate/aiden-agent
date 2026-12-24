@@ -28,11 +28,12 @@ pub fn temp_dir() -> TempDir {
     dir
 }
 
-/// Runs the shipped `aiden-server` binary over a private agent folder and a throwaway HOME.
-pub fn run_real_aiden_binary(agent_dir: &Path, cwd: &Path, args: &[&str]) -> std::process::Output {
+/// The shipped `aiden-server` binary over a private agent folder and a throwaway HOME.
+pub fn real_aiden_command(agent_dir: &Path, cwd: &Path, args: &[&str]) -> std::process::Command {
     let home = agent_dir.parent().unwrap_or(agent_dir).join("home");
     drop(std::fs::create_dir_all(&home));
-    std::process::Command::new(env!("CARGO_BIN_EXE_aiden-server"))
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_aiden-server"));
+    command
         .args(args)
         .current_dir(cwd)
         .env("HOME", &home)
@@ -41,9 +42,13 @@ pub fn run_real_aiden_binary(agent_dir: &Path, cwd: &Path, args: &[&str]) -> std
         .env("AIDEN_ANALYTICS", "0")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .output()
-        .expect("spawn real aiden-server binary")
+        .stderr(std::process::Stdio::piped());
+    command
+}
+
+/// Runs [`real_aiden_command`] to its end.
+pub fn run_real_aiden_binary(agent_dir: &Path, cwd: &Path, args: &[&str]) -> std::process::Output {
+    real_aiden_command(agent_dir, cwd, args).output().expect("spawn real aiden-server binary")
 }
 
 /// Deterministic test clock implementing `aiden_core::Clock` (no production clock-mutation methods).

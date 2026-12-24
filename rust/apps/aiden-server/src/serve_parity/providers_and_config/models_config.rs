@@ -1,6 +1,7 @@
-//! What Pi accepts in `models.json` (`pi-coding-agent` `core/model-config.ts` and the structural
-//! checks of `core/provider-composer.ts`). A file Pi refuses stops every provider in it, so an
-//! import is checked before anything is written.
+//! What Pi 1.8.0, the version main pins, accepts in `models.json` (`pi-coding-agent`
+//! `core/model-config.ts`, `pi-ai` `providers/{compat,model}-schema.ts`, and the structural checks
+//! of `core/provider-composer.ts`). A file Pi refuses stops every provider in it, so an import is
+//! checked before anything is written.
 //!
 //! Every problem names the field, never its value: a models.json holds API keys.
 
@@ -30,6 +31,8 @@ enum Shape {
     Either(&'static Shape, &'static Shape),
     /// An array of one shape.
     List(&'static Shape),
+    /// An array of one shape with at most this many items.
+    ShortList(usize, &'static Shape),
     /// An object whose values all have one shape.
     Record(&'static Shape),
     /// An object with these known fields.
@@ -76,6 +79,7 @@ const COST: Shape = Shape::Fields(&[
     required("output", Shape::Number),
     required("cacheRead", Shape::Number),
     required("cacheWrite", Shape::Number),
+    optional("imageOutput", Shape::Number),
     optional("tiers", COST_TIERS),
 ]);
 
@@ -84,6 +88,7 @@ const PARTIAL_COST: Shape = Shape::Fields(&[
     optional("output", Shape::Number),
     optional("cacheRead", Shape::Number),
     optional("cacheWrite", Shape::Number),
+    optional("imageOutput", Shape::Number),
     optional("tiers", COST_TIERS),
 ]);
 
@@ -136,14 +141,17 @@ const TEMPLATE_ARGS: Shape = Shape::Record(&Shape::OrNull(&Shape::Either(
     &NUMBER_OR_TEXT,
     &Shape::Either(
         &Shape::Flag,
-        &Shape::Fields(&[required("$var", Shape::Text), optional("omitWhenOff", Shape::Flag)]),
+        &Shape::Fields(&[
+            required("$var", Shape::OneOf(&["thinking.enabled", "thinking.effort", "thinking.budget"])),
+            optional("omitWhenOff", Shape::Flag),
+        ]),
     ),
 )));
 
 const OPENROUTER_ROUTING: Shape = Shape::Fields(&[
     optional("allow_fallbacks", Shape::Flag),
     optional("require_parameters", Shape::Flag),
-    optional("data_collection", Shape::Text),
+    optional("data_collection", Shape::OneOf(&["deny", "allow"])),
     optional("zdr", Shape::Flag),
     optional("enforce_distillable_text", Shape::Flag),
     optional("order", TEXT_LIST),
@@ -171,37 +179,54 @@ const OPENROUTER_ROUTING: Shape = Shape::Fields(&[
     optional("preferred_max_latency", NUMBER_OR_PERCENTILES),
 ]);
 
-/// Compatibility switches. A name Pi adds later passes; a named choice only has to be text, so a
-/// value a newer Pi understands is not refused here.
+const THINKING_FORMATS: Shape = Shape::OneOf(&[
+    "openai",
+    "openrouter",
+    "deepseek",
+    "ant-ling",
+    "together",
+    "baseten",
+    "zai",
+    "qwen",
+    "chat-template",
+    "qwen-chat-template",
+    "string-thinking",
+]);
+
+/// Compatibility switches of every API in one set, as `ProviderCompatSchema` has them. A switch Pi
+/// does not know passes; a value it does not know stops the whole file.
 const COMPAT: Shape = Shape::Fields(&[
     optional("supportsStore", Shape::Flag),
     optional("supportsDeveloperRole", Shape::Flag),
     optional("supportsReasoningEffort", Shape::Flag),
     optional("supportsUsageInStreaming", Shape::Flag),
     optional("supportsFinishReason", Shape::Flag),
-    optional("maxTokensField", Shape::Text),
+    optional("maxTokensField", Shape::OneOf(&["max_completion_tokens", "max_tokens"])),
     optional("requiresToolResultName", Shape::Flag),
     optional("requiresAssistantAfterToolResult", Shape::Flag),
     optional("requiresNonNullAssistantContent", Shape::Flag),
     optional("requiresToolsWithToolHistory", Shape::Flag),
     optional("requiresThinkingAsText", Shape::Flag),
     optional("requiresReasoningContentOnAssistantMessages", Shape::Flag),
-    optional("thinkingFormat", Shape::Text),
+    optional("thinkingFormat", THINKING_FORMATS),
     optional("chatTemplateKwargs", TEMPLATE_ARGS),
     optional("chatTemplateArgs", TEMPLATE_ARGS),
     optional("openRouterRouting", OPENROUTER_ROUTING),
     optional("vercelGatewayRouting", Shape::Fields(&[optional("only", TEXT_LIST), optional("order", TEXT_LIST)])),
     optional("zaiToolStream", Shape::Flag),
-    optional("thinkingTokenBudgetField", Shape::Text),
+    optional(
+        "thinkingTokenBudgetField",
+        Shape::OneOf(&["thinking_token_budget", "thinking_budget", "thinking_budget_tokens"]),
+    ),
     optional("supportsThinkingTokenBudget", Shape::Flag),
     optional("supportsOpenAIGrammarTools", Shape::Flag),
     optional("supportsMidConvoSystemMessages", Shape::Flag),
     optional("supportsMidConvoToolAdditions", Shape::Flag),
     optional("supportsStrictMode", Shape::Flag),
-    optional("cacheControlFormat", Shape::Text),
+    optional("cacheControlFormat", Shape::OneOf(&["anthropic"])),
     optional("sendSessionAffinityHeaders", Shape::Flag),
-    optional("sessionAffinityFormat", Shape::Text),
-    optional("promptCacheKeyMode", Shape::Text),
+    optional("sessionAffinityFormat", Shape::OneOf(&["openai", "openai-nosession", "openrouter"])),
+    optional("promptCacheKeyMode", Shape::OneOf(&["auto", "enabled", "disabled"])),
     optional("supportsLongCacheRetention", Shape::Flag),
     optional("vllmPriority", Shape::Number),
     optional("supportsAdditionalTools", Shape::Flag),
@@ -217,15 +242,19 @@ const COMPAT: Shape = Shape::Fields(&[
     optional("supportsStrictTools", Shape::Flag),
     optional("supportsMidConvoToolChanges", Shape::Flag),
     optional("supportsMessageThreads", Shape::Flag),
+    optional("supportsReasoningReplay", Shape::Flag),
     optional(
         "allowedFallbackModels",
-        Shape::List(&Shape::Fields(&[
-            required("provider", Shape::Name),
-            required("model", Shape::Name),
-            required("cost", COST),
-        ])),
+        Shape::ShortList(
+            3,
+            &Shape::Fields(&[
+                required("provider", Shape::Name),
+                required("model", Shape::Name),
+                required("cost", COST),
+            ]),
+        ),
     ),
-    optional("imageInput", Shape::Text),
+    optional("imageInput", Shape::OneOf(&["assets", "images", "state-image-urls"])),
     optional("sendImageOptInHeader", Shape::Flag),
 ]);
 
@@ -326,6 +355,10 @@ fn problems(shape: &Shape, value: &Value, path: &str, found: &mut Vec<String>) {
             }
             None => expect(false, "array"),
         },
+        Shape::ShortList(most, inner) => {
+            expect(value.as_array().is_none_or(|items| items.len() <= *most), &format!("at most {most} items"));
+            problems(&Shape::List(inner), value, path, found);
+        }
         Shape::Record(inner) => match value.as_object() {
             Some(map) => {
                 for (key, item) in map {
@@ -383,19 +416,33 @@ fn composition_problem(id: &str, provider: &Map<String, Value>) -> Option<String
     if built_in {
         return None;
     }
-    let models = provider.get("models").and_then(Value::as_array)?;
-    models.iter().filter_map(Value::as_object).find_map(|model| {
-        if text(model, "api").or_else(|| text(provider, "api")).is_none() {
-            let model_id = text(model, "id").unwrap_or_default();
+    // The models taken so far, as (id, api, address): a later one without its own api or address
+    // borrows them (`findModelDefaults`).
+    let mut taken: Vec<(&str, &str, &str)> = Vec::new();
+    for model in provider.get("models").and_then(Value::as_array)?.iter().filter_map(Value::as_object) {
+        let model_id = text(model, "id").unwrap_or_default();
+        let api = text(model, "api").or_else(|| text(provider, "api"));
+        let same = taken.iter().position(|earlier| earlier.0 == model_id);
+        let lender = same
+            .or_else(|| taken.iter().position(|earlier| Some(earlier.1) == api))
+            .or_else(|| taken.iter().position(|earlier| earlier.1 == "openai-completions"))
+            .map(|index| taken[index])
+            .or_else(|| taken.first().copied());
+        let Some(api) = api.or(lender.map(|lender| lender.1)) else {
             return Some(format!(
                 "Provider {id}, model {model_id}: no \"api\" specified. Set at provider or model level."
             ));
+        };
+        let base_url = text(model, "baseUrl").or_else(|| text(provider, "baseUrl")).or(lender.map(|lender| lender.2));
+        let Some(base_url) = base_url else {
+            return Some(format!("Provider {id}: \"baseUrl\" is required when defining custom models."));
+        };
+        match same {
+            Some(index) => taken[index] = (model_id, api, base_url),
+            None => taken.push((model_id, api, base_url)),
         }
-        text(model, "baseUrl")
-            .or_else(|| text(provider, "baseUrl"))
-            .is_none()
-            .then(|| format!("Provider {id}: \"baseUrl\" is required when defining custom models."))
-    })
+    }
+    None
 }
 
 /// Refuses a models.json that Pi would refuse to load.

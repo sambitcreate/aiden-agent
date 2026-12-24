@@ -67,7 +67,7 @@ fn random_loopback() -> McpOAuthLoopback {
     McpOAuthLoopback { port: 0, redirect_uri: "http://127.0.0.1/callback".to_owned(), timeout_ms: 10_000 }
 }
 
-async fn follow_oauth_authorize(auth_url: String) {
+pub async fn follow_oauth_authorize(auth_url: String) {
     let cancel = tokio_util::sync::CancellationToken::new();
     if let Ok(resp) = http_request("GET", &auth_url, &[], Vec::new(), Duration::from_secs(10), false, &cancel).await
         && let Some(loc) = resp.headers.get("location").cloned()
@@ -579,7 +579,7 @@ async fn mcp_connections_survive_token_refreshes_rebuild_on_sign_out_and_connect
     let creds = InsightCredentials::new(&dir);
     let store_tok = |tok: &str, grant: &str| {
         json!({
-            "authorizationBinding": mcp_oauth_binding_for_server(&cfg),
+            "authorizationBinding": mcp_oauth_binding_for_server(&cfg).unwrap(),
             "grantId": grant,
             "clientInformation": { "client_id": "registered" },
             "tokens": { "access_token": tok, "token_type": "Bearer" }
@@ -627,42 +627,45 @@ async fn mcp_connections_survive_token_refreshes_rebuild_on_sign_out_and_connect
 async fn mcp_bot_credential_signatures_ignore_token_refreshes_and_display_fields_but_follow_sign_in() {
     let _tmp = temp_dir();
     let dir = _tmp.path().to_path_buf();
-    let srv_a = json!({
-        "id": "sig-srv",
-        "name": "Name A",
+    let server = json!({
+        "id": "remote",
+        "name": "Remote",
         "transport": "http",
-        "url": "https://example.test/mcp",
+        "url": "https://one.example/mcp",
+        "enabled": true,
         "oauth": true
     });
-    let srv_b = json!({
-        "id": "sig-srv",
-        "name": "Renamed Display B",
-        "transport": "http",
-        "url": "https://example.test/mcp",
-        "oauth": true
-    });
-    let sig_unsigned = mcp_credential_signature(&dir, &srv_a).await.unwrap();
-    let cred_id = mcp_credential_id(&srv_a);
-    let creds = InsightCredentials::new(&dir);
-    creds
-        .write(&cred_id, &json!({ "accessToken": "a1", "refreshToken": "r1", "signedIn": true }).to_string())
-        .await
-        .unwrap();
-    let sig_signed_1 = mcp_credential_signature(&dir, &srv_a).await.unwrap();
-    assert_ne!(sig_unsigned, sig_signed_1);
-
-    // Refreshed accessToken + changed display name keeps the same signature:
-    creds
-        .write(&cred_id, &json!({ "accessToken": "a2", "refreshToken": "r1", "signedIn": true }).to_string())
-        .await
-        .unwrap();
-    let sig_refreshed = mcp_credential_signature(&dir, &srv_b).await.unwrap();
-    assert_eq!(sig_signed_1, sig_refreshed);
-
-    // Sign-out returns to unsigned signature:
-    creds.delete(&cred_id).await.unwrap();
-    let sig_signed_out = mcp_credential_signature(&dir, &srv_a).await.unwrap();
-    assert_eq!(sig_unsigned, sig_signed_out);
+    let credentials = InsightCredentials::new(&dir);
+    let id = mcp_credential_id(&server);
+    let session = |token: &str, grant: &str| {
+        json!({
+            "authorizationBinding": mcp_oauth_binding_for_server(&server).unwrap(),
+            "clientInformation": { "client_id": "registered" },
+            "grantId": grant,
+            "tokens": { "access_token": token, "refresh_token": format!("{token}-refresh"), "token_type": "Bearer" }
+        })
+        .to_string()
+    };
+    let signature = async |change: Value| {
+        let mut server = server.clone();
+        server.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+        mcp_credential_signature(&dir, &server).await.unwrap()
+    };
+    credentials.write(&id, &session("first", "sign-in-1")).await.unwrap();
+    let signed = signature(json!({})).await;
+    credentials.write(&id, &session("refreshed", "sign-in-1")).await.unwrap();
+    assert_eq!(signature(json!({})).await, signed, "a token refresh keeps Bot grants");
+    let renamed = signature(json!({ "name": "Renamed", "description": "Work tools" })).await;
+    assert_eq!(renamed, signed, "renaming keeps Bot grants");
+    let other_client = signature(json!({ "oauthClientId": "another-client" })).await;
+    assert_ne!(other_client, signed, "a sign-in made with another client does not count");
+    credentials.write(&id, &session("other-account", "sign-in-2")).await.unwrap();
+    assert_ne!(signature(json!({})).await, signed, "a new sign-in is a new credential");
+    credentials.delete(&id).await.unwrap();
+    let signed_out = signature(json!({})).await;
+    assert_ne!(signed_out, signed);
+    let with_header = signature(json!({ "headers": { "authorization": "Bearer x" } })).await;
+    assert_ne!(with_header, signed_out, "header values stay part of the connection");
 }
 
 /// ts: MCP shutdown during credential resolution starts no connection and sends nothing

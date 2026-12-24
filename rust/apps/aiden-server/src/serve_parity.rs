@@ -770,6 +770,7 @@ pub mod credentials {
                     .transpose()?
                     .flatten();
                 let next = mutate(cur_val.as_deref());
+                let mut saved = None;
                 let entries = doc
                     .as_object_mut()
                     .ok_or_else(|| "Invalid insights credential store.".to_owned())?
@@ -782,11 +783,16 @@ pub mod credentials {
                         entries.remove(&source_owned);
                     }
                     Some(v) => {
-                        let enc = this.cipher.encrypt_string(&v)?;
-                        entries.insert(source_owned, json!({ "ciphertext": BASE64_STANDARD.encode(enc) }));
+                        let enc = BASE64_STANDARD.encode(this.cipher.encrypt_string(&v)?);
+                        entries.insert(source_owned.clone(), json!({ "ciphertext": enc }));
+                        saved = Some((enc, v));
                     }
                 }
                 atomic_json(&this.file, &doc)?;
+                // The new secret is masked before the last one is forgotten.
+                if let Some((enc, value)) = &saved {
+                    remember_stored_secrets(&this.file, &source_owned, enc, named_secrets(value));
+                }
                 forget_changed_secrets(&this.file, &doc);
                 #[cfg(unix)]
                 {
@@ -917,9 +923,17 @@ pub mod credentials {
             let res = (|| -> Result<T, String> {
                 self.migrate_if_needed()?;
                 let mut doc = read_json_value(&self.file, json!({ "version": 1, "entries": {} }))?;
+                let before = doc.get("entries").cloned();
                 let (out, dirty) = op(&mut doc)?;
                 if dirty {
                     atomic_json(&self.file, &doc)?;
+                    // The new secrets are masked before the last ones are forgotten.
+                    for (id, entry) in doc.get("entries").and_then(Value::as_object).into_iter().flatten() {
+                        let changed = before.as_ref().and_then(|before| before.get(id)) != Some(entry);
+                        if changed && let Ok(credential) = self.decrypt_entry(entry) {
+                            self.remember(id, entry, &credential);
+                        }
+                    }
                     forget_changed_secrets(&self.file, &doc);
                     #[cfg(unix)]
                     {
@@ -1041,10 +1055,15 @@ pub mod credentials {
                 return Ok(None);
             };
             let credential = self.decrypt_entry(entry)?;
+            self.remember(provider_id, entry, &credential);
+            Ok(Some(credential))
+        }
+
+        /// Mask the secrets of a credential the file holds.
+        fn remember(&self, provider_id: &str, entry: &Value, credential: &Value) {
             if let Some(stored) = stored_form(entry) {
                 remember_stored_secrets(&self.file, provider_id, stored, named_secrets(&credential.to_string()));
             }
-            Ok(Some(credential))
         }
 
         /// Lists stored provider credentials (`[{ providerId, type }]`).
@@ -2358,7 +2377,7 @@ pub mod sessions_usage_cache {
 /// MCP server validation, presets, migration, SSE retirement, pooled connections over real
 /// `aiden_mcp::transport::StdioTransport` + `ureq` TLS HTTP, Composio, and OAuth PKCE/OIDC/DCR.
 pub mod mcp_and_oauth {
-    use super::credentials::{InsightCredentials, with_credential_writer_lease};
+    use super::credentials::InsightCredentials;
     use super::state::{http_request, is_loopback_url, read_json_value};
     use super::*;
     use aiden_mcp::rpc::{McpClient, McpRequester, Transport};
@@ -2366,17 +2385,21 @@ pub mod mcp_and_oauth {
     use aiden_mcp::secret_groups::McpServerSecretScope;
     use aiden_mcp::server::{McpServer, is_mcp_loopback_service_url, parse_mcp_oauth_metadata_url};
     use aiden_mcp::transport::{McpStdioTransportOptions, StdioTransport};
+    use aiden_mcp_oauth::session::ClientInformation;
     use aiden_shared::redaction::redact_diagnostic_text;
 
     mod command;
     mod migration;
     mod presets;
+    mod sign_in;
     pub use command::{mcp_command, mcp_command_with_warnings, prune_retired_mcp_servers};
+    pub(crate) use migration::{mcp_files_ready, report_mcp_unavailable};
     pub use migration::{
         migrate_aiden_mcp_config, migrate_aiden_mcp_config_once, migrate_aiden_mcp_config_with_hooks,
         validate_mcp_server,
     };
     pub use presets::{cli_mcp_presets, is_mac_app_connector};
+    pub use sign_in::{mcp_credential_id, mcp_credential_signature, mcp_oauth_binding_for_server};
 
     /// Prefix used for encrypted OAuth client-secret markers stored in `aiden-mcp.json`.
     pub const MCP_FIELD_SECRET_PREFIX: &str = "aiden-secret:v1:";
@@ -2388,22 +2411,6 @@ pub mod mcp_and_oauth {
     pub const MCP_INVENTORY_BYTE_BUDGET: usize = 1024 * 1024;
     /// Maximum tools admitted from one MCP server.
     pub const MCP_INVENTORY_MAX_TOOLS: usize = 512;
-
-    /// Computes the stable OAuth authorization binding for an MCP server.
-    pub fn mcp_oauth_binding_for_server(server: &Value) -> String {
-        let url = server.get("url").and_then(Value::as_str).unwrap_or("");
-        let meta = server.get("authServerMetadataUrl").and_then(Value::as_str).unwrap_or("");
-        let client_id = server.get("oauthClientId").and_then(Value::as_str).unwrap_or("");
-        sha256_hex(format!("{url}|{meta}|{client_id}").as_bytes())
-    }
-
-    /// Computes the credential slot id in `credentials/insights.json` for an MCP server.
-    pub fn mcp_credential_id(server: &Value) -> String {
-        let url = server.get("url").and_then(Value::as_str).unwrap_or("");
-        let id = server.get("id").and_then(Value::as_str).unwrap_or("");
-        let key = if !url.is_empty() { url } else { id };
-        format!("mcp-oauth-{}", &sha256_hex(key.as_bytes())[..32])
-    }
 
     /// Computes the credential slot id for an encrypted `aiden-secret:v1:<hex>` client-secret marker.
     pub fn client_secret_credential_id(marker: &str) -> String {
@@ -2430,38 +2437,6 @@ pub mod mcp_and_oauth {
             return Err("Stored OAuth client secret is missing from encrypted credentials.".to_owned());
         };
         Ok(Some(val))
-    }
-
-    /// Computes the Bot credential signature for `server` — ignoring token refreshes and display
-    /// fields (`name`, `description`), while changing on sign-in grant, sign-out, or header edits.
-    ///
-    /// # Errors
-    /// Returns an error if credentials cannot be read.
-    pub async fn mcp_credential_signature(agent_dir: &Path, server: &Value) -> Result<String, String> {
-        let url = server.get("url").and_then(Value::as_str).unwrap_or("");
-        let transport = server.get("transport").and_then(Value::as_str).unwrap_or("");
-        let headers = server.get("headers").cloned().unwrap_or(Value::Null);
-        let cred_id = mcp_credential_id(server);
-        let stored = InsightCredentials::new(agent_dir).read(&cred_id).await?;
-        let grant_identity = match stored {
-            None => "unsigned".to_owned(),
-            Some(raw) => {
-                if let Ok(parsed) = serde_json::from_str::<Value>(&raw) {
-                    if let Some(grant_id) = parsed.get("grantId").and_then(Value::as_str) {
-                        format!("grant:{grant_id}")
-                    } else if parsed.get("signedIn").and_then(Value::as_bool) == Some(true)
-                        || parsed.get("tokens").is_some()
-                    {
-                        "signed-in".to_owned()
-                    } else {
-                        "unsigned".to_owned()
-                    }
-                } else {
-                    "signed-in".to_owned()
-                }
-            }
-        };
-        Ok(sha256_hex(format!("{transport}|{url}|{headers}|{grant_identity}").as_bytes()))
     }
 
     /// Loopback callback configuration for MCP OAuth sign-in.
@@ -2691,8 +2666,9 @@ pub mod mcp_and_oauth {
         };
 
         // Determine client_id & client_secret (pre-registered or Dynamic Client Registration).
-        let (client_id, effective_secret) = if let Some(cid) = pre_registered_id {
-            (cid, client_secret)
+        // A configured client's secret stays in its own entry, where `mcp add` can replace it.
+        let (client_id, effective_secret, registered_secret) = if let Some(cid) = pre_registered_id {
+            (cid, client_secret, None)
         } else {
             let reg_ep = meta
                 .get("registration_endpoint")
@@ -2726,7 +2702,7 @@ pub mod mcp_and_oauth {
                 .ok_or_else(|| "DCR response missing client_id.".to_owned())?
                 .to_owned();
             let csec = reg_json.get("client_secret").and_then(Value::as_str).map(ToOwned::to_owned);
-            (cid, csec)
+            (cid, csec.clone(), csec)
         };
 
         let state_token = hex_encode(&OsRandom.bytes(16).map_err(|e| e.to_string())?);
@@ -2834,19 +2810,9 @@ pub mod mcp_and_oauth {
         if !(200..300).contains(&token_resp.status) {
             return Err(format!("OAuth token exchange failed (HTTP {}).", token_resp.status));
         }
-        let tokens: Value = serde_json::from_slice(&token_resp.body).map_err(|e| e.to_string())?;
-        let mut client_info = json!({ "client_id": client_id });
-        if let Some(ref sec) = effective_secret {
-            client_info["client_secret"] = Value::String(sec.clone());
-        }
-        let session = json!({
-            "authorizationBinding": mcp_oauth_binding_for_server(server),
-            "grantId": uuid::Uuid::new_v4().to_string(),
-            "tokenEndpoint": token_endpoint,
-            "clientInformation": client_info,
-            "tokens": tokens,
-        });
-        InsightCredentials::new(agent_dir).write(&mcp_credential_id(server), &session.to_string()).await?;
+        let mut client = ClientInformation::new(client_id);
+        client.client_secret = registered_secret;
+        sign_in::save_sign_in(agent_dir, server, &token_endpoint, client, &token_resp.body).await?;
         Ok(json!({ "authorized": true }))
     }
 
@@ -2905,18 +2871,8 @@ pub mod mcp_and_oauth {
     }
 
     enum McpBackend {
-        Stdio {
-            client: Arc<McpClient>,
-            transport: Arc<StdioTransport>,
-        },
-        Http {
-            url: String,
-            headers: BTreeMap<String, String>,
-            oauth: bool,
-            cred_id: String,
-            server_snapshot: Value,
-            agent_dir: PathBuf,
-        },
+        Stdio { client: Arc<McpClient>, transport: Arc<StdioTransport> },
+        Http { url: String, headers: BTreeMap<String, String>, oauth: bool, server_snapshot: Value, agent_dir: PathBuf },
     }
 
     /// A live pooled MCP server connection (stdio via `aiden_mcp::transport::StdioTransport` or
@@ -2978,7 +2934,7 @@ pub mod mcp_and_oauth {
                         .map_err(|e| e.to_string())?;
                     Ok(aj_to_sj(&res))
                 }
-                McpBackend::Http { url, headers, oauth, cred_id, server_snapshot, agent_dir } => {
+                McpBackend::Http { url, headers, oauth, server_snapshot, agent_dir } => {
                     let cancel = CancellationToken::new();
                     let body = json!({
                         "jsonrpc": "2.0",
@@ -2997,25 +2953,10 @@ pub mod mcp_and_oauth {
                         }
                         let mut presented_token = None;
                         if *oauth {
-                            let raw = InsightCredentials::new(agent_dir).read(cred_id).await?.ok_or_else(|| {
-                                format!(
-                                    "MCP server {} requires sign-in. Run `aiden mcp login {}`.",
-                                    self.server_id, self.server_id
-                                )
-                            })?;
-                            let session: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-                            if let Some(tokens) = session.get("tokens") {
-                                self.secrets.replace_tokens(&sj_to_aj(tokens));
-                            }
-                            if let Some(tok) = session
-                                .get("tokens")
-                                .and_then(|t| t.get("access_token"))
-                                .and_then(Value::as_str)
-                                .or_else(|| session.get("accessToken").and_then(Value::as_str))
-                            {
-                                presented_token = Some(tok.to_owned());
-                                req_headers.push(("authorization".to_owned(), format!("Bearer {tok}")));
-                            }
+                            let (_, tokens) = sign_in::current_sign_in(agent_dir, server_snapshot).await?;
+                            self.secrets.replace_tokens(&tokens.to_value());
+                            req_headers.push(("authorization".to_owned(), format!("Bearer {}", tokens.access_token)));
+                            presented_token = Some(tokens.access_token);
                         }
                         let resp = http_request(
                             "POST",
@@ -3027,15 +2968,11 @@ pub mod mcp_and_oauth {
                             &cancel,
                         )
                         .await?;
-                        if resp.status == 401 && *oauth && attempt == 0 {
-                            refresh_oauth_token_cross_process(
-                                agent_dir,
-                                server_snapshot,
-                                cred_id,
-                                presented_token.as_deref(),
-                                &cancel,
-                            )
-                            .await?;
+                        if resp.status == 401
+                            && attempt == 0
+                            && let Some(refused) = &presented_token
+                        {
+                            sign_in::refresh_sign_in(agent_dir, server_snapshot, refused, &cancel).await?;
                             continue;
                         }
                         if !(200..300).contains(&resp.status) {
@@ -3122,99 +3059,6 @@ pub mod mcp_and_oauth {
         }
     }
 
-    async fn refresh_oauth_token_cross_process(
-        agent_dir: &Path,
-        server: &Value,
-        cred_id: &str,
-        stale_access_token: Option<&str>,
-        cancel: &CancellationToken,
-    ) -> Result<(), String> {
-        let lock_path = agent_dir.join("credentials").join(format!("{cred_id}-refresh"));
-        let agent_dir_owned = agent_dir.to_path_buf();
-        let cred_id_owned = cred_id.to_owned();
-        let stale_owned = stale_access_token.map(ToOwned::to_owned);
-        let server_owned = server.clone();
-        let cancel_c = cancel.clone();
-        with_credential_writer_lease(&lock_path, 30_000, || async move {
-            let creds = InsightCredentials::new(&agent_dir_owned);
-            let raw = creds
-                .read(&cred_id_owned)
-                .await?
-                .ok_or_else(|| "MCP OAuth session missing during refresh.".to_owned())?;
-            let mut session: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-            let current_access = session
-                .get("tokens")
-                .and_then(|t| t.get("access_token"))
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned);
-            // Another process already renewed the token while we waited for the flock lease!
-            if current_access.is_some() && current_access != stale_owned {
-                return Ok(());
-            }
-            let refresh_token = session
-                .get("tokens")
-                .and_then(|t| t.get("refresh_token"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| "MCP OAuth session has no refresh_token.".to_owned())?
-                .to_owned();
-            let token_endpoint = match session.get("tokenEndpoint").and_then(Value::as_str) {
-                Some(ep) => ep.to_owned(),
-                None => {
-                    let meta = discover_oauth_metadata(&server_owned, &cancel_c).await?;
-                    meta.get("token_endpoint")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| "Missing token_endpoint.".to_owned())?
-                        .to_owned()
-                }
-            };
-            let _ = validate_oauth_endpoint(&token_endpoint, "token_endpoint")?;
-            let client_id = session
-                .get("clientInformation")
-                .and_then(|c| c.get("client_id"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            let client_secret = session
-                .get("clientInformation")
-                .and_then(|c| c.get("client_secret"))
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned)
-                .or(resolve_client_secret(&agent_dir_owned, &server_owned).await?);
-
-            let form_bytes = {
-                let mut form = url::form_urlencoded::Serializer::new(String::new());
-                form.append_pair("grant_type", "refresh_token")
-                    .append_pair("refresh_token", &refresh_token)
-                    .append_pair("client_id", &client_id);
-                if let Some(ref sec) = client_secret {
-                    form.append_pair("client_secret", sec);
-                }
-                form.finish().into_bytes()
-            };
-            let resp = http_request(
-                "POST",
-                &token_endpoint,
-                &[("content-type".to_owned(), "application/x-www-form-urlencoded".to_owned())],
-                form_bytes,
-                Duration::from_secs(15),
-                false,
-                &cancel_c,
-            )
-            .await?;
-            if !(200..300).contains(&resp.status) {
-                return Err(format!("OAuth refresh failed (HTTP {}).", resp.status));
-            }
-            let new_tokens: Value = serde_json::from_slice(&resp.body).map_err(|e| e.to_string())?;
-            if let Some(obj) = session.as_object_mut() {
-                obj.insert("tokens".to_owned(), new_tokens);
-            }
-            creds.write(&cred_id_owned, &session.to_string()).await?;
-            Ok(())
-        })
-        .await
-    }
-
     type CredentialReadHook =
         Arc<dyn Fn(&str) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync>;
 
@@ -3252,14 +3096,27 @@ pub mod mcp_and_oauth {
         /// Lists active, CLI-compatible configured servers (pruning retired SSE entries and omitting Mac app connectors).
         ///
         /// # Errors
-        /// Returns an error if config migration or reading fails.
+        /// Returns an error if config migration or reading fails. A failed migration is tried again
+        /// by the next call, so repaired files are used without a restart.
         pub async fn list_servers(&self) -> Result<Vec<Value>, String> {
-            let _ = prune_retired_mcp_servers(&self.agent_dir).await;
+            let mut warnings = migrate_aiden_mcp_config_once(&self.agent_dir)?;
+            warnings.extend(prune_retired_mcp_servers(&self.agent_dir).await);
+            for warning in warnings {
+                eprintln!("{warning}");
+            }
             let raw = load_mcp_records_raw(&self.agent_dir)?;
             Ok(raw
                 .into_iter()
                 .filter(|s| s.get("transport").and_then(Value::as_str) != Some("sse") && !is_mac_app_connector(s))
                 .collect())
+        }
+
+        /// [`Self::list_servers`] for a Bot: none, with the reason printed, when they cannot be used.
+        pub async fn offered_servers(&self) -> Vec<Value> {
+            self.list_servers().await.unwrap_or_else(|error| {
+                report_mcp_unavailable(&error);
+                Vec::new()
+            })
         }
 
         fn config_fingerprint(server: &Value) -> String {
@@ -3274,6 +3131,7 @@ pub mod mcp_and_oauth {
                 "description": server.get("description"),
                 "enabled": server.get("enabled"),
                 "oauth": server.get("oauth"),
+                "authServerMetadataUrl": server.get("authServerMetadataUrl"),
                 "oauthClientId": server.get("oauthClientId"),
                 "oauthClientSecret": server.get("oauthClientSecret"),
             });
@@ -3281,8 +3139,7 @@ pub mod mcp_and_oauth {
         }
 
         async fn current_grant_id(&self, server: &Value) -> Result<Option<String>, String> {
-            let is_oauth = server.get("oauth").is_some_and(|v| v == &Value::Bool(true) || v.is_object());
-            if !is_oauth {
+            if !sign_in::needs_sign_in(server) {
                 return Ok(None);
             }
             let _ = resolve_client_secret(&self.agent_dir, server).await?;
@@ -3293,13 +3150,8 @@ pub mod mcp_and_oauth {
             if self.closed.load(Ordering::SeqCst) {
                 return Err("MCP pool is closed.".to_owned());
             }
-            let cred_id = mcp_credential_id(server);
-            let Some(raw) = InsightCredentials::new(&self.agent_dir).read(&cred_id).await? else {
-                return Err(format!("MCP server {id} is not signed in. Run `aiden mcp login {id}`."));
-            };
-            let parsed: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-            let grant = parsed.get("grantId").and_then(Value::as_str).unwrap_or("default-grant").to_owned();
-            Ok(Some(grant))
+            let (session, _) = sign_in::current_sign_in(&self.agent_dir, server).await?;
+            Ok(Some(sign_in::incarnation(&session)))
         }
 
         /// Returns or establishes a live connection to `server`, coalescing concurrent callers and
@@ -3457,7 +3309,7 @@ pub mod mcp_and_oauth {
                         .and_then(Value::as_object)
                         .map(|o| o.iter().filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned()))).collect())
                         .unwrap_or_default();
-                    let oauth = server.get("oauth").is_some_and(|v| v == &Value::Bool(true) || v.is_object());
+                    let oauth = sign_in::needs_sign_in(server);
                     let conn = Arc::new(McpLiveConnection {
                         server_id: id.to_owned(),
                         incarnation_id: inc,
@@ -3467,7 +3319,6 @@ pub mod mcp_and_oauth {
                             url,
                             headers,
                             oauth,
-                            cred_id: mcp_credential_id(server),
                             server_snapshot: server.clone(),
                             agent_dir: self.agent_dir.clone(),
                         },
@@ -3733,7 +3584,10 @@ pub mod mcp_and_oauth {
         startup_budget_ms: u64,
     ) -> (CliMcpPool, Vec<McpAgentToolHandle>, String) {
         let pool = CliMcpPool::new(agent_dir);
-        let servers = pool.list_servers().await.unwrap_or_default();
+        let servers = match pool.list_servers().await {
+            Ok(servers) => servers,
+            Err(error) => return (pool, Vec::new(), format!("aiden: MCP servers unavailable ({error}).\n")),
+        };
         let enabled: Vec<Value> =
             servers.into_iter().filter(|s| s.get("enabled").and_then(Value::as_bool) != Some(false)).collect();
         let mut handles = Vec::new();

@@ -5227,30 +5227,28 @@ impl CliBots {
                 .unwrap_or_default();
             let mcp_pool = CliMcpPool::new(&self.agent_dir);
             let mut per_server = Map::new();
-            if let Ok(servers) = mcp_pool.list_servers().await {
-                for srv in servers {
-                    let sid = srv.get("id").and_then(Value::as_str).unwrap_or("");
-                    if !mcp_ids.contains(sid) {
-                        continue;
+            for srv in mcp_pool.offered_servers().await {
+                let sid = srv.get("id").and_then(Value::as_str).unwrap_or("");
+                if !mcp_ids.contains(sid) {
+                    continue;
+                }
+                if let Ok(handles) = mcp_pool.agent_tools(&srv).await {
+                    let mut server_tools = Map::new();
+                    for handle in handles {
+                        if !custom_allow.is_empty()
+                            && !custom_allow.contains(&handle.name)
+                            && !custom_allow.contains(&handle.remote_descriptor.name)
+                        {
+                            continue;
+                        }
+                        if let Some(facts) = bot_mcp_live_tool_grant_facts(&handle.remote_descriptor)
+                            && let Ok(facts_val) = serde_json::to_value(&facts)
+                        {
+                            server_tools.insert(handle.remote_descriptor.name.clone(), facts_val);
+                        }
                     }
-                    if let Ok(handles) = mcp_pool.agent_tools(&srv).await {
-                        let mut server_tools = Map::new();
-                        for handle in handles {
-                            if !custom_allow.is_empty()
-                                && !custom_allow.contains(&handle.name)
-                                && !custom_allow.contains(&handle.remote_descriptor.name)
-                            {
-                                continue;
-                            }
-                            if let Some(facts) = bot_mcp_live_tool_grant_facts(&handle.remote_descriptor)
-                                && let Ok(facts_val) = serde_json::to_value(&facts)
-                            {
-                                server_tools.insert(handle.remote_descriptor.name.clone(), facts_val);
-                            }
-                        }
-                        if !server_tools.is_empty() {
-                            per_server.insert(sid.to_owned(), Value::Object(server_tools));
-                        }
+                    if !server_tools.is_empty() {
+                        per_server.insert(sid.to_owned(), Value::Object(server_tools));
                     }
                 }
             }

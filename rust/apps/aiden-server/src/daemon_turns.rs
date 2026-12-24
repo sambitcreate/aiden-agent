@@ -103,6 +103,7 @@ pub use crate::generation_watchdog::{
     WatchdogHold,
 };
 use crate::serve_lifetime::{ServeLease, acquire_lease as acquire_serve_lease};
+use crate::serve_parity::mcp_and_oauth::mcp_files_ready;
 
 mod compaction;
 mod instructions;
@@ -2645,6 +2646,15 @@ fn builtin_cli_providers() -> Vec<CliRegisteredProvider> {
         .collect()
 }
 
+/// The model that lends its api and address to a later one (`findModelDefaults`).
+fn find_model_defaults<'m>(models: &'m [Model], id: &str, api: Option<&str>) -> Option<&'m Model> {
+    let first = |wanted: &dyn Fn(&Model) -> bool| models.iter().find(|model| wanted(model));
+    first(&|model| model.id == id)
+        .or_else(|| first(&|model| Some(model.api.as_str()) == api))
+        .or_else(|| first(&|model| model.api == API_OPENAI_COMPLETIONS))
+        .or_else(|| models.first())
+}
+
 impl CliModelRuntime {
     /// Empty runtime.
     pub fn empty() -> Self {
@@ -2703,7 +2713,16 @@ impl CliModelRuntime {
                             continue;
                         }
                         let name = mobj.get("name").and_then(Value::as_str).unwrap_or(&id).to_owned();
-                        let api = mobj.get("api").and_then(Value::as_str).unwrap_or(&default_api).to_owned();
+                        let own_api = mobj.get("api").and_then(Value::as_str).or(explicit_api);
+                        let own_url = mobj.get("baseUrl").and_then(Value::as_str).or(explicit_base_url);
+                        // A provider Pi does not ship has no defaults of its own: a model without
+                        // an api or address borrows an earlier model's.
+                        let lender = existing_idx.is_none().then(|| find_model_defaults(&parsed_models, &id, own_api));
+                        let lender = lender.flatten();
+                        let model_api =
+                            own_api.or(lender.map(|lender| &*lender.api)).unwrap_or(&default_api).to_owned();
+                        let model_url =
+                            own_url.or(lender.map(|lender| &*lender.base_url)).unwrap_or(&base_url).to_owned();
                         let reasoning = mobj.get("reasoning").and_then(Value::as_bool).unwrap_or(false);
                         let input: Vec<String> = mobj
                             .get("input")
@@ -2733,9 +2752,9 @@ impl CliModelRuntime {
                         let mut model = Model {
                             id,
                             name,
-                            api,
+                            api: model_api,
                             provider: pid.clone(),
-                            base_url: base_url.clone(),
+                            base_url: model_url,
                             reasoning,
                             input,
                             cost,
@@ -4032,8 +4051,12 @@ fn parse_cli_mcp_servers(value: &Value) -> Vec<aiden_mcp::server::McpServer> {
 pub fn shared_cli_mcp_manager(agent_dir: &Path, env: &EnvSnapshot) -> Arc<McpManager> {
     let mcp_path = agent_dir.join("aiden-mcp.json");
     let mcp_path_c = mcp_path.clone();
+    let config_dir = agent_dir.to_path_buf();
     let manager = McpManager::new(
         Arc::new(move || {
+            if !mcp_files_ready(&config_dir) {
+                return Vec::new();
+            }
             read_json_optional(&mcp_path_c).ok().flatten().map(|v| parse_cli_mcp_servers(&v)).unwrap_or_default()
         }),
         agent_dir.join("mcp-stdio-approvals.json"),
@@ -4045,6 +4068,9 @@ pub fn shared_cli_mcp_manager(agent_dir: &Path, env: &EnvSnapshot) -> Arc<McpMan
 }
 
 fn load_cli_mcp_manager(agent_dir: &Path, env: &EnvSnapshot) -> Option<Arc<McpManager>> {
+    if !mcp_files_ready(agent_dir) {
+        return None;
+    }
     let mcp_path = agent_dir.join("aiden-mcp.json");
     let value = read_json_optional(&mcp_path).ok().flatten()?;
     let servers = parse_cli_mcp_servers(&value);

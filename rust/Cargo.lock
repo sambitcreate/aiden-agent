@@ -2393,6 +2393,7 @@ dependencies = [
  "aiden-json",
  "aiden-limits",
  "aiden-mcp",
+ "aiden-mcp-oauth",
  "aiden-mcp-server",
  "aiden-memory",
  "aiden-net-trust",

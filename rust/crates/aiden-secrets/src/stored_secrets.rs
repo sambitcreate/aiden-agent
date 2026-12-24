@@ -4,8 +4,8 @@
 //! A credential file owns one group per entry. An entry is registered when it is read or saved,
 //! replaced when it changes, and dropped as soon as the file no longer holds it, also when another
 //! process signed out. Nothing here is logged or saved. The registry decides which values are long
-//! and opaque enough; a short placeholder made of words (`lm-studio`, `not-needed`) is left out as
-//! well, because masking it would only garble text.
+//! and opaque enough, as for connector secrets. Only the values people type where a local server
+//! needs no key (`lm-studio`, `not-needed`) are left out as well: masking them would garble text.
 
 use std::collections::BTreeMap;
 use std::hash::{BuildHasher as _, RandomState};
@@ -15,7 +15,19 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 use aiden_json::{Object, Value};
 use aiden_shared::redaction::{clear_secret_group, replace_secret_group};
 
-const MIN_WORDS_LENGTH: usize = 16;
+/// Written in place of a key, with `-` for `_` and spaces. Anything else may be a real key.
+const PLACEHOLDERS: [&str; 10] = [
+    "dummy-key",
+    "lm-studio",
+    "no-api-key",
+    "no-key-needed",
+    "no-key-required",
+    "not-applicable",
+    "not-needed",
+    "not-required",
+    "not-used",
+    "your-api-key",
+];
 
 type Entries = BTreeMap<String, u64>;
 
@@ -29,7 +41,7 @@ fn group(source: &Path, id: &str) -> String {
 }
 
 fn is_placeholder(value: &str) -> bool {
-    value.len() < MIN_WORDS_LENGTH && value.bytes().all(|byte| byte.is_ascii_alphabetic() || b"-_ ".contains(&byte))
+    PLACEHOLDERS.contains(&value.to_ascii_lowercase().replace(['_', ' '], "-").as_str())
 }
 
 /// Register the secrets of entry `id` of the credential file `source`, in place of its last ones.
@@ -118,6 +130,11 @@ mod tests {
         for (id, value) in ["lm-studio", "not-needed", "no_key_required"].into_iter().enumerate() {
             remember_stored_secrets(file, &id.to_string(), value, [value]);
             assert_eq!(masked(value), value);
+        }
+        // Words of a person's own are a key, however short it is.
+        for (id, value) in ["kite-otter-home", "otter_kite", "two words here"].into_iter().enumerate() {
+            remember_stored_secrets(file, &format!("own {id}"), value, [value]);
+            assert_eq!(masked(value), "[x]");
         }
     }
 
