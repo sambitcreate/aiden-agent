@@ -25,7 +25,7 @@
 //!   `grabbed_chip_details_open`, `expanded_image`, `image_context_menu`, `fork_context_menu`
 //!   (this row's anchor), `fork_summary_open` / `fork_summary_busy`, `images`, `far`,
 //!   `sticky_top`, Find (open, query, current match, this row's first match) and this row's
-//!   `reasoning`, `activity_choice`, `sticky_sections` and `sticky_lives` entries (keyed
+//!   `reasoning`, `activity_choice`, `command_outputs`, `sticky_sections` and `sticky_lives` entries (keyed
 //!   `{row}-…`, as [`crate::list::sync`] forgets them).
 //!
 //! Every one of those is in the stamp, except where the row draws from something a stamp
@@ -319,6 +319,7 @@ pub(crate) fn settled_row_stamp(
     offer.as_ref().map(|o| (&o.message_id, o.position, &o.busy_reason, o.can_summarize)).hash(&mut h);
     hash_prefixed(&ui.reasoning, &prefix, &mut h, hash_debug);
     hash_prefixed(&ui.activity_choice, &prefix, &mut h, |c, h| c.hash(h));
+    hash_prefixed(&ui.command_outputs, &prefix, &mut h, |p, h| (p.id(), p.revision).hash(h));
     hash_prefixed(&ui.sticky_sections, &prefix, &mut h, hash_debug);
     hash_prefixed(&ui.sticky_lives.borrow(), &prefix, &mut h, |_, _| {});
     ui.find.open.then(|| ui.find.row_start(key)).hash(&mut h);
@@ -559,6 +560,9 @@ pub(crate) fn hash_find_ui_state(ui: &TranscriptUi, hasher: &mut DefaultHasher) 
         std::mem::discriminant(&r.phase).hash(hasher);
     }
     ui.activity_choice.hash(hasher);
+    for (k, p) in &ui.command_outputs {
+        (k, p.id(), p.revision).hash(hasher);
+    }
     for (k, r) in &ui.reveal {
         k.hash(hasher);
         r.gate.text.len().hash(hasher);

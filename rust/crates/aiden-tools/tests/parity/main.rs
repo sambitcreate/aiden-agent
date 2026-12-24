@@ -9,6 +9,7 @@ mod bounded_shell_command;
 mod coding_tools;
 mod coding_tools_subagent;
 mod process_group;
+mod run_command_output;
 mod search_reach;
 mod side_by_side_tools;
 mod tool_output_blobs;

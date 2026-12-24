@@ -46,6 +46,8 @@ mod chat_titles;
 mod chat_top_bar;
 mod chat_top_bar_presence;
 mod codex_sign_in;
+#[path = "command/output_live.rs"]
+mod command_output_live;
 mod command_palette;
 mod command_palette_contract;
 mod command_palette_modes;
