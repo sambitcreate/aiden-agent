@@ -970,8 +970,10 @@ impl Services {
                 let engine = aiden_browser::engine::SidecarBrowserEngine::discover(None)
                     .with_profile_dir(paths.user_data.join("browser").join("engine-profile"))
                     .with_os_keychain();
-                // The e2e harness turns discovery off: tests inject a real engine explicitly.
-                if env.env_snapshot.get("AIDEN_BROWSER_ENGINE_DISCOVERY") == Some("off") {
+                // The e2e harness turns discovery off: tests inject a real engine explicitly. This
+                // crate's unit tests build the app without the harness, so they never get one:
+                // it would ask the person for the Keychain key.
+                if cfg!(test) || env.env_snapshot.get("AIDEN_BROWSER_ENGINE_DISCOVERY") == Some("off") {
                     engine.without_binary()
                 } else {
                     engine
@@ -4936,6 +4938,14 @@ mod approval_chat_switch_tests {
             transcript_image_allow_address: None,
         };
         (tmp, App::new(paths, env))
+    }
+
+    #[test]
+    fn an_app_built_by_a_unit_test_never_starts_the_real_browser_engine() {
+        // The dev build's engine is found beside the test binary; it would ask for the Keychain.
+        let (_tmp, app) = test_app();
+        let engine = app.services.browser.engine();
+        assert!(engine.availability().is_err(), "a unit test's app must have no engine to start");
     }
 
     #[test]
