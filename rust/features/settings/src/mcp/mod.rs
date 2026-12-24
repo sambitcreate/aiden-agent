@@ -5,6 +5,7 @@
 pub mod detail;
 pub mod fields;
 pub mod icons;
+pub mod probe;
 pub mod view;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,6 +48,7 @@ pub use icons::{
     COMPOSIO_ICON_PATH, IMCP_ICON_PATH, PLUGIN_ICON_CATALOG_IDS, PLUGIN_ICON_SLUGS, PresetIconMark, SIMPLE_ICON_PATHS,
     UMAMI_ICON_PATH, mcp_preset_icon, plugin_icon_initial, preset_icon_mark,
 };
+pub use probe::{McpProbe, finish_probe};
 pub use view::page;
 
 /// Options passed to `mcp:save`.
@@ -131,7 +133,8 @@ pub struct McpEditorState {
     pub needs_sign_in: bool,
     pub has_session: bool,
     pub signing_out: bool,
-    pub testing: bool,
+    /// The connection test this editor is waiting for.
+    pub testing: Option<u64>,
     pub saving: bool,
     pub save_error: Option<String>,
     pub stored_for_sign_in: bool,
@@ -190,7 +193,7 @@ impl McpEditorState {
             needs_sign_in,
             has_session,
             signing_out: false,
-            testing: false,
+            testing: None,
             saving: false,
             save_error: None,
             stored_for_sign_in: false,
@@ -330,9 +333,11 @@ pub struct PresetSetupState {
     pub has_session: bool,
     pub signing_out: bool,
     pub enabled: bool,
-    pub testing: bool,
+    /// The connection test this dialog is waiting for.
+    pub testing: Option<u64>,
     pub authorizing: bool,
-    pub saving: bool,
+    /// The save this dialog is waiting for: the record, its key and the connection check.
+    pub saving: Option<u64>,
     pub toggling: bool,
     pub connection_error: Option<String>,
     pub stored_for_sign_in: bool,
@@ -383,9 +388,9 @@ impl PresetSetupState {
             has_session: state.has_session,
             signing_out: false,
             enabled,
-            testing: false,
+            testing: None,
             authorizing: false,
-            saving: false,
+            saving: None,
             toggling: false,
             connection_error: None,
             stored_for_sign_in: false,
@@ -511,6 +516,10 @@ pub struct McpSettingsUi {
     pub loaded_tools: BTreeMap<String, Vec<McpToolSummary>>,
     pub loaded_revisions: BTreeMap<String, String>,
     pub tool_load_error: BTreeMap<String, String>,
+    /// Connectors whose "Load tools" is still waiting for the server.
+    pub loading_tools: BTreeSet<String>,
+    /// The last connection check's number ([`McpProbe`]).
+    pub next_probe: u64,
     pub composio_watch_busy: bool,
     pub composio_calendar_busy: bool,
     pub composio_watch_status: Option<String>,

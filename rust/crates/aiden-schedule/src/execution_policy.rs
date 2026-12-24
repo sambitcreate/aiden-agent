@@ -35,6 +35,7 @@ const SCHEDULED_RUN_WITHHELD_TOOL_NAMES: &[&str] = &[
     SCHEDULE_TOOL_NAME,
     crate::project_tool::LIST_PROJECTS_TOOL_NAME,
     "list_mcp_servers",
+    crate::mcp_push::events_tool::LIST_MCP_EVENTS_TOOL_NAME,
     "computer_use",
     "form_fill",
     "subagent",

@@ -405,3 +405,27 @@ fn edit_file_explains_a_failed_match_that_includes_read_file_line_numbers() {
     assert_eq!(attempt("1\tone\n2\ttwo"), "old_string not found in a.txt. Leave out the line numbers read_file adds.");
     assert_eq!(attempt("missing"), "old_string not found in a.txt.");
 }
+
+/// rust-only: a cancellation while the operation runs always wins over its result, as in main, where
+/// the abort listener settles the caller at once (foreground-read-scope.ts:40-63)
+#[test]
+fn a_read_cancelled_while_it_runs_never_returns_its_result() {
+    for round in 0..500 {
+        // Its own pool: the caller can settle before the ended thread gives its slot back.
+        let pool = ForegroundReadOperations::new(1);
+        let signal = AbortSignal::new();
+        let caller = signal.clone();
+        let outcome = pool.run(
+            Some(&signal),
+            None,
+            move |run| {
+                caller.abort();
+                assert!(run.aborted(), "the operation sees the cancellation at once");
+                Ok(round)
+            },
+            || -1,
+        );
+        assert!(outcome.expect_err("cancelled").aborted, "round {round}");
+        assert_eq!(signal.listener_count(), 0);
+    }
+}

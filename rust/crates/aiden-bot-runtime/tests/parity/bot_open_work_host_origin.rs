@@ -78,7 +78,13 @@ fn tool_context(
             })
             .map(|entry| {
                 let role = first_message_role(&entry);
-                BotToolCallEntry { id: entry.id, kind: entry.kind, first_message_role: role, data: entry.data }
+                BotToolCallEntry {
+                    text: aiden_bot_runtime::bot_proactive_tools::extract_user_text(&entry.model),
+                    id: entry.id,
+                    kind: entry.kind,
+                    first_message_role: role,
+                    data: entry.data,
+                }
             })
             .collect(),
     )

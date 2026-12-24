@@ -761,15 +761,7 @@ impl SettingsHost for App {
             self.sync();
             // `prewarmMcpServers([saved])`: saving (or enabling) connects in the background so
             // the next turn is warm, and the row's live status updates when it lands.
-            if saved.enabled {
-                let mcp = std::sync::Arc::clone(&self.services.mcp);
-                let wake = self.services.wake.clone();
-                let id = saved.id.clone();
-                std::thread::spawn(move || {
-                    drop(mcp.status(&id));
-                    wake.wake();
-                });
-            }
+            super::mcp_controls::prewarm(self, Some(&saved.id));
         }
         aiden_feature_settings::mcp::McpHostCall::Ready(result)
     }
@@ -813,18 +805,29 @@ impl SettingsHost for App {
     }
     fn mcp_reconnect(&mut self) -> Result<(), String> {
         self.services.mcp.reconnect_all();
+        super::mcp_controls::prewarm(self, None);
         self.sync();
         Ok(())
     }
-    fn mcp_status(&mut self, server_id: &str) -> Result<aiden_mcp::status::McpStatusView, String> {
-        Ok(self.services.mcp.status(server_id))
+    // A server may take its whole connect deadline to answer, so both checks run off the UI thread
+    // and settle through `AppEvent::McpProbeFinished`.
+    fn mcp_status(
+        &mut self,
+        server_id: &str,
+        probe: &aiden_feature_settings::mcp::McpProbe,
+    ) -> aiden_feature_settings::mcp::McpHostCall<aiden_mcp::status::McpStatusView> {
+        let (mcp, server_id) = (std::sync::Arc::clone(&self.services.mcp), server_id.to_owned());
+        super::mcp_controls::start_probe(self, probe, move || Ok(mcp.status(&server_id)))
     }
     fn mcp_test_draft(
         &mut self,
         draft: &aiden_mcp::server::McpServer,
         api_key: Option<&str>,
-    ) -> Result<aiden_mcp::status::McpStatusView, String> {
-        super::mcp_controls::mcp_controls(self).test_draft(draft, api_key)
+        probe: &aiden_feature_settings::mcp::McpProbe,
+    ) -> aiden_feature_settings::mcp::McpHostCall<aiden_mcp::status::McpStatusView> {
+        let controls = super::mcp_controls::mcp_controls(self);
+        let (draft, api_key) = (draft.clone(), api_key.map(str::to_owned));
+        super::mcp_controls::start_probe(self, probe, move || controls.test_draft(&draft, api_key.as_deref()))
     }
     fn mcp_launch_approvals(&self) -> Vec<aiden_feature_settings::mcp::McpPendingLaunchApproval> {
         super::mcp_controls::mcp_controls(self)
@@ -851,6 +854,7 @@ impl SettingsHost for App {
     }
     fn mcp_approve_launch(&mut self, server_id: &str, fingerprint: &str) -> Result<bool, String> {
         super::mcp_controls::mcp_controls(self).approve_launch(server_id, fingerprint)?;
+        super::mcp_controls::prewarm(self, None);
         self.sync();
         Ok(true)
     }
@@ -972,16 +976,18 @@ impl SettingsHost for App {
             .configured_servers()
             .into_iter()
             .find(|s| s.id == "composio" || s.preset_id.as_deref() == Some("composio"));
-        // An injected e2e inspector still answers first; every other call runs the real probe.
-        if let Ok(answer) = self.services.bots.runtime.inspect_composio_watch(configured.clone(), calendar_read)
-            && !crate::bots::routine_events::is_unwired_composio_probe_answer(&answer)
-        {
-            return aiden_feature_settings::mcp::McpHostCall::Ready(Ok(
-                aiden_feature_settings::mcp::McpWatchInspectResult { message: answer },
-            ));
-        }
-        let res = crate::bots::routine_events::inspect_composio_watch_message(self, configured, calendar_read);
-        aiden_feature_settings::mcp::McpHostCall::Ready(res)
+        let runtime = std::sync::Arc::clone(&self.services.bots.runtime);
+        let probe = crate::bots::routine_events::composio_watch_check(self, configured.clone(), calendar_read);
+        let check = move || {
+            // An injected e2e inspector still answers first; every other call runs the real probe.
+            match runtime.inspect_composio_watch(configured, calendar_read) {
+                Ok(message) if !crate::bots::routine_events::is_unwired_composio_probe_answer(&message) => {
+                    Ok(aiden_feature_settings::mcp::McpWatchInspectResult { message })
+                }
+                _ => probe(),
+            }
+        };
+        super::mcp_controls::start_composio_check(self, calendar_read, check)
     }
     /// `mcp:setPresetKey`: store (or clear) a preset's API key under its bound secret id. The key
     /// never enters `config.json`; the preset state reads `ready` from the encrypted store.
@@ -1008,6 +1014,7 @@ impl SettingsHost for App {
             store.delete_key(&secret_id).map_err(|error| error.to_string())?;
         } else {
             store.set_provider_key(&secret_id, value, &binding).map_err(|error| error.to_string())?;
+            super::mcp_controls::prewarm(self, Some(server_id));
         }
         self.sync();
         Ok(!value.is_empty())

@@ -678,6 +678,36 @@ impl ScheduledViewHost for App {
         })
     }
 
+    /// `schedule:testCodemode`: a dry run with the draft's own folder or connectors.
+    fn scheduled_test_codemode(
+        &mut self,
+        code: &str,
+        args: Option<&serde_json::Value>,
+        permission: ScheduledTaskPermission,
+        workspace_id: Option<&str>,
+        mcp_server_ids: Option<&[String]>,
+    ) -> Result<aiden_schedule::trigger::ScheduledTaskCodemodeTestResult, String> {
+        let input = aiden_schedule::application::AppTestCodemodeInput {
+            code: code.to_owned(),
+            args: args.cloned(),
+            state: None,
+            event: None,
+            workspace_id: workspace_id.map(str::to_owned),
+            mcp_server_ids: mcp_server_ids.map(<[String]>::to_vec),
+            mcp_server_bindings: None,
+            permission,
+        };
+        crate::scheduled_handlers::schedule_test_codemode(self, input)
+    }
+
+    /// `schedule:mcpEvents`: what an already-connected server can push.
+    fn scheduled_list_mcp_events(
+        &mut self,
+        server_id: &str,
+    ) -> Result<Vec<aiden_schedule::mcp_push::McpPushEventDescriptor>, String> {
+        crate::scheduled_handlers::schedule_mcp_events(self, server_id)
+    }
+
     fn scheduled_now_ms(&self) -> i64 {
         self.env.clock.now_ms()
     }

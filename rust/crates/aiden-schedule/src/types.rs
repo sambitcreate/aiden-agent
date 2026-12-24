@@ -463,6 +463,26 @@ pub struct ScheduledRun {
     pub by_hand: Option<bool>,
 }
 
+impl ScheduledRun {
+    /// The answer to a **Run now** whose run has only just started: it records its own result under
+    /// `run_id` when it ends.
+    pub fn started(task: ScheduledTask, run_id: String, now_ms: i64) -> Self {
+        Self {
+            id: run_id,
+            task_id: task.id,
+            started_at: now_ms,
+            finished_at: now_ms,
+            result: ScheduledRunResult::Success,
+            output: String::new(),
+            error: None,
+            chat_id: task.chat_id,
+            cancelled: None,
+            skip_reason: None,
+            by_hand: Some(true),
+        }
+    }
+}
+
 /// Global scheduled-task settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

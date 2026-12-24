@@ -247,7 +247,9 @@ impl RuntimeCompactionFixture {
             base_system_prompt: "<base>B</base>".to_owned(),
             memory: memory.clone(),
             memory_section: memory.as_ref().map(|_| {
-                Arc::new(render_bot_memory_section)
+                Arc::new(|loaded: &aiden_bots::memory::store::LoadedBotMemory, offered: bool| {
+                    render_bot_memory_section(loaded, offered, false)
+                })
                     as Arc<dyn Fn(&aiden_bots::memory::store::LoadedBotMemory, bool) -> String + Send + Sync>
             }),
             before_compact,

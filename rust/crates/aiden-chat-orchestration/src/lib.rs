@@ -64,6 +64,7 @@ pub mod renderer_mutations;
 pub mod reply;
 pub mod rules_file;
 pub mod run_approval;
+pub mod scheduled_checks;
 pub mod service;
 pub mod title;
 pub mod turn_compaction;

@@ -978,23 +978,9 @@ fn link_outcome_label(outcome: &str) -> &str {
     }
 }
 
-/// `new Date(at).toLocaleString()` in the computer's timezone (en-US shape).
+/// `new Date(at).toLocaleString()` in the computer's timezone.
 fn format_link_call_time(at_ms: i64) -> String {
-    let zone = aiden_schedule::tz::system_timezone();
-    let Some(at) = aiden_schedule::tz::to_local_datetime(&zone, at_ms.div_euclid(1_000)) else {
-        return String::new();
-    };
-    let hour = at.hour();
-    format!(
-        "{}/{}/{}, {}:{:02}:{:02} {}",
-        u8::from(at.month()),
-        at.day(),
-        at.year(),
-        if hour % 12 == 0 { 12 } else { hour % 12 },
-        at.minute(),
-        at.second(),
-        if hour < 12 { "AM" } else { "PM" }
-    )
+    aiden_schedule::tz::format_local_datetime(at_ms, &aiden_schedule::tz::system_timezone())
 }
 
 /// `ScheduledTaskLinkPanel`: a link task's link and recent calls. The link (and a signed link's

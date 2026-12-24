@@ -70,3 +70,13 @@ Open work’s protected store/tool and linked execution helpers are shared-core 
 Routine-model configuration and its `bot:routine-models` management capability are also wired by the Electron host only. Shared scheduler claim hooks remain optional so the CLI keeps its current model defaults and existing durable routine flow. The standalone CLI does not offer the desktop’s protected routine grants or unconfirmed-cost acknowledgement controls.
 
 Bot peers and their `bot:peers` capability are also Electron-host features. The CLI does not install the pair authority or delivery actor, expose pair/exchange management, or offer `message_peer`. Paired clients leave those controls unavailable for a CLI host.
+
+## Rust app
+
+This section is about the Rust server (`rust/apps/aiden-server`). Everything above describes the TypeScript CLI, and the Rust server differs from it here:
+
+- **Routines need durable Bots.** Without them a routine run fails and says to run `aiden bots enable-durable`. Each run adds the routine's saved notes and matching open waits to its prompt, and has the per-run spending limit. A `[SILENT]` reply is recorded as `silent`.
+- **When a routine runs.** One that fires while its Bot is running a turn waits for that turn. A fire that already ran is skipped, and so is one while the Bot is paused or waits for Resume. A routine that is paused, stopped or cancelled while it runs is recorded as skipped, failed or cancelled, never as done. Resume continues it as the same routine, with the same limit and approved reads.
+- **Turns nobody is watching.** Approvals are asked for only when the person sent the message. A turn started by a routine or another Bot runs a connection tool only if it is one of that routine's approved reads. Any other call that needs approval is refused at once instead of waiting. Such a turn can't write the Bot's memory or start subagents, and a turn from another Bot can't use recall.
+- **Cleanup.** Removing a routine or a Bot clears its waits and notes.
+- **Not there yet.** Bots on the Rust server aren't offered `routines`, `await_event`, `routine_no_update`, `routine_notes` or `wake_up`. A message the person sends to a Bot that is running a turn is refused instead of queued. Resume doesn't send the interrupted message's attachments again.

@@ -209,3 +209,34 @@ pub fn make_local(year: i32, month: u8, day: u8, hour: u8, minute: u8, second: u
     let t = Time::from_hms(hour, minute, second).ok()?;
     Some(PrimitiveDateTime::new(d, t))
 }
+
+/// `new Date(at).toLocaleString("en-US", { timeZone })`: `1/2/2026, 3:04:05 PM`.
+pub fn format_local_datetime(at_ms: i64, tz: &str) -> String {
+    let Some(at) = to_local_datetime(tz, at_ms.div_euclid(1_000)) else { return String::new() };
+    let hour = at.hour();
+    format!(
+        "{}/{}/{}, {}:{:02}:{:02} {}",
+        u8::from(at.month()),
+        at.day(),
+        at.year(),
+        if hour % 12 == 0 { 12 } else { hour % 12 },
+        at.minute(),
+        at.second(),
+        if hour < 12 { "AM" } else { "PM" }
+    )
+}
+
+/// `Intl.DateTimeFormat("en-US", …)` as the approval card spells a time: `Jan 2, 2026, 3:04 PM`.
+pub(crate) fn format_short_datetime(at_ms: i64, tz: &str) -> String {
+    let Some(at) = to_local_datetime(tz, at_ms.div_euclid(1_000)) else { return String::new() };
+    let hour = at.hour();
+    format!(
+        "{} {}, {}, {}:{:02} {}",
+        &at.month().to_string()[..3],
+        at.day(),
+        at.year(),
+        if hour % 12 == 0 { 12 } else { hour % 12 },
+        at.minute(),
+        if hour < 12 { "AM" } else { "PM" }
+    )
+}

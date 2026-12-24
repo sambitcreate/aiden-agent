@@ -40,6 +40,36 @@ fn snapshot(events: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
     events.lock().unwrap().clone()
 }
 
+/// rust-only: TS operations are promises and always settle; a Rust caller can be dropped half-way
+/// (a turn's discovery budget ran out), which used to block the server until the app restarted
+#[tokio::test]
+async fn a_caller_dropped_while_running_or_queued_gives_its_place_back() {
+    let queue = McpAdmissionQueue::new();
+    let soon = std::time::Duration::from_millis(20);
+    // Dropped while running: the server's next admission and an exclusive one both still run.
+    assert!(tokio::time::timeout(soon, queue.shared("slow", std::future::pending::<()>())).await.is_err());
+    assert_eq!(tokio::time::timeout(soon * 50, queue.shared("slow", async { 1 })).await, Ok(1));
+    assert_eq!(tokio::time::timeout(soon * 50, queue.exclusive(async { 2 })).await, Ok(2));
+
+    // Dropped while queued behind a running one.
+    let gate = Gate::new();
+    let running = {
+        let (queue, permits) = (queue.clone(), gate.handle());
+        tokio::spawn(async move { queue.shared("slow", wait(permits)).await })
+    };
+    tokio::task::yield_now().await;
+    assert!(tokio::time::timeout(soon, queue.shared("slow", async {})).await.is_err(), "it waits its turn");
+    assert!(tokio::time::timeout(soon, queue.exclusive(async {})).await.is_err(), "so does an exclusive one");
+    gate.release();
+    running.await.unwrap();
+    assert_eq!(tokio::time::timeout(soon * 50, queue.shared("slow", async { 3 })).await, Ok(3));
+
+    // Dropped while running exclusively.
+    assert!(tokio::time::timeout(soon, queue.exclusive(std::future::pending::<()>())).await.is_err());
+    assert!(!queue.exclusive_busy());
+    assert_eq!(tokio::time::timeout(soon * 50, queue.shared("other", async { 4 })).await, Ok(4));
+}
+
 /// ts: admissions for different servers run concurrently while one server's admissions stay ordered
 #[tokio::test]
 async fn admissions_for_different_servers_run_concurrently_while_one_servers_admissions_stay_ordered() {

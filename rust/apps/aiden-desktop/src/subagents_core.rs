@@ -31,18 +31,50 @@ use aiden_subagents::run_store_v2::{
     create_production_subagent_run_store,
 };
 use aiden_subagents::transcript_store::{SubagentTranscriptStore, SubagentTranscriptStoreOptions};
-use aiden_subagents::wire::{SubagentRunSnapshot, SubagentRunState, SubagentRunStateV2};
+use aiden_subagents::wire::{SubagentRunSnapshot, SubagentRunSnapshotV1, SubagentRunState, SubagentRunStateV2};
 use tokio::sync::OnceCell;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use crate::subagents_ui::SubagentsEvent;
+use crate::subagents_ui::{DesktopSubagentRuntime, SubagentsEvent};
 
 /// One durable write queued by [`DesktopSubagentCore::on_subagents_event`]; a single worker
 /// applies them in arrival order so revisions reach the store monotonically.
 enum PersistJob {
-    Snapshot { snapshot: SubagentRunSnapshot, manifest: Option<Box<SubagentPrivateRunManifestV2>> },
-    Transcript { chat_id: String, transcript: aiden_subagents::wire::SubagentTranscriptV1 },
+    Snapshot {
+        snapshot: SubagentRunSnapshot,
+        manifest: Option<Box<SubagentPrivateRunManifestV2>>,
+        /// Told once the write is on disk (or refused), for [`DesktopSubagentCore::persist_new_run`].
+        saved: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
+    },
+    Transcript {
+        chat_id: String,
+        transcript: aiden_subagents::wire::SubagentTranscriptV1,
+    },
     Barrier(std::sync::mpsc::Sender<()>),
+}
+
+/// TS `onSnapshot: await subagentPersistence.upsert(snapshot)` (llm-client.ts:2766) for a run's
+/// first snapshot, which the projector's `flush` holds every launch for. Later states reach the
+/// store through their UI event, in order after this one.
+pub(crate) fn new_run_persister(
+    runtime: &Arc<DesktopSubagentRuntime>,
+    published: impl Fn(SubagentRunSnapshotV1, &DesktopSubagentRuntime) -> SubagentRunSnapshot + Send + Sync + 'static,
+) -> aiden_subagents::event_projector::PersistSnapshotFn {
+    let runtime = Arc::downgrade(runtime);
+    Arc::new(move |snapshot: SubagentRunSnapshotV1| {
+        let first = snapshot.revision == 1;
+        let saved = runtime.upgrade().filter(|_| first).and_then(|runtime| {
+            let writer = Arc::clone(runtime.run_writer()?);
+            let manifest = runtime.manifest_for_run(&snapshot.run_id);
+            Some(writer.persist_new_run(published(snapshot, &runtime), manifest))
+        });
+        Box::pin(async move {
+            match saved {
+                Some(saved) => saved.await,
+                None => Ok(()),
+            }
+        })
+    })
 }
 
 /// What [`DesktopSubagentCore::restore_chat`] read back for one chat.
@@ -221,11 +253,16 @@ impl DesktopSubagentCore {
         };
         while let Some(job) = rx.recv().await {
             match job {
-                PersistJob::Snapshot { snapshot, manifest } => {
+                PersistJob::Snapshot { snapshot, manifest, saved } => {
+                    let mut result = Ok(());
                     if let (true, Some(store)) = (store_ready, store.as_ref())
                         && let Err(err) = store.upsert(snapshot, manifest.map(|m| *m)).await
                     {
                         eprintln!("aiden: subagents: run snapshot was not saved ({err})");
+                        result = Err(err.to_string());
+                    }
+                    if let Some(saved) = saved {
+                        let _sent = saved.send(result);
                     }
                 }
                 PersistJob::Transcript { chat_id, transcript } => {
@@ -278,6 +315,44 @@ impl DesktopSubagentCore {
             .build()
             .map_err(|e| format!("Failed to create subagent runtime: {e}"))?;
         Ok(rt.block_on(fut))
+    }
+
+    /// Records `state_key` as the run's last queued state; `true` when it was not already.
+    fn note_persisted_state(&self, run_id: String, state_key: String) -> bool {
+        self.persisted_states
+            .lock()
+            .map(|mut states| states.insert(run_id, state_key.clone()).as_deref() != Some(state_key.as_str()))
+            .unwrap_or(true)
+    }
+
+    /// Queues a new run's first row at once, instead of when the UI thread gets to its event, and
+    /// returns the wait for it. The supervisor awaits it before any child launches (TS
+    /// `await this.input.projector?.flush()`, subagent-supervisor-core.ts:4790): a child's first
+    /// connector change is journaled against this row and is refused without it.
+    pub fn persist_new_run(
+        &self,
+        snapshot: SubagentRunSnapshot,
+        manifest: Option<SubagentPrivateRunManifestV2>,
+    ) -> impl Future<Output = Result<(), String>> + Send + use<> {
+        let (run_id, state_key) = snapshot_state_key(&snapshot);
+        // No writer runs before `start`, so there is nothing to wait for.
+        let queued =
+            self.run_store.is_some() && self.runtime_handle().is_some() && self.note_persisted_state(run_id, state_key);
+        let wait = queued.then(|| {
+            let (saved, wait) = tokio::sync::oneshot::channel();
+            drop(self.persist_tx.send(PersistJob::Snapshot {
+                snapshot,
+                manifest: manifest.map(Box::new),
+                saved: Some(saved),
+            }));
+            wait
+        });
+        async move {
+            match wait {
+                Some(wait) => wait.await.unwrap_or_else(|_| Err("The run store writer stopped.".to_owned())),
+                None => Ok(()),
+            }
+        }
     }
 
     /// Observes live subagent UI events to persist durable snapshots and record runtime failures
@@ -339,16 +414,12 @@ impl DesktopSubagentCore {
             // Persist once per lifecycle state (registration, each transition, terminal), not
             // once per streamed token: every upsert rewrites the durable database.
             let (run_id, state_key) = snapshot_state_key(snapshot);
-            let changed = self
-                .persisted_states
-                .lock()
-                .map(|mut states| states.insert(run_id, state_key.clone()).as_deref() != Some(state_key.as_str()))
-                .unwrap_or(true);
-            if changed && self.run_store.is_some() {
-                drop(
-                    self.persist_tx
-                        .send(PersistJob::Snapshot { snapshot: snapshot.clone(), manifest: manifest.map(Box::new) }),
-                );
+            if self.note_persisted_state(run_id, state_key) && self.run_store.is_some() {
+                drop(self.persist_tx.send(PersistJob::Snapshot {
+                    snapshot: snapshot.clone(),
+                    manifest: manifest.map(Box::new),
+                    saved: None,
+                }));
             }
         }
         if let SubagentsEvent::SavedTranscript { chat_id, transcript } = event
@@ -641,6 +712,31 @@ mod tests {
         });
         assert!(core.runtime_diagnostics.flush(None));
         assert!(tmp.path().join("logs").join("subagent-runtime.log").exists());
+    }
+
+    /// rust-only: the row used to be written only once the UI thread handled its event, so a
+    /// child's first connector change could find no run to journal against
+    #[test]
+    fn a_new_run_is_on_disk_when_its_launch_barrier_returns_and_is_not_written_twice() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let env = EnvSnapshot::from_pairs(Vec::<(&str, &str)>::new());
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let core = DesktopSubagentCore::open(tmp.path(), &env, Arc::new(FakeClock::new(5_000)));
+        core.start(runtime.handle().clone());
+        let first = snapshot("run-1", 1, SubagentRunStateV2::Running, None);
+        let store = Arc::clone(core.run_store.as_ref().expect("run store"));
+        let rows = runtime.block_on(async {
+            core.persist_new_run(first.clone(), None).await.expect("saved");
+            store.list_by_chat("chat-1").await.expect("rows")
+        });
+        assert_eq!(rows.iter().map(state_of).collect::<Vec<_>>(), vec![state_of(&first)]);
+        // The UI event for the same state is not queued again; the next state still is.
+        core.on_subagents_event(&event(first));
+        let done = snapshot("run-1", 2, SubagentRunStateV2::Completed, Some("Fine."));
+        core.on_subagents_event(&event(done.clone()));
+        assert!(core.flush_persistence(std::time::Duration::from_secs(10)));
+        let rows = runtime.block_on(store.list_by_chat("chat-1")).expect("rows");
+        assert_eq!(rows.iter().map(state_of).collect::<Vec<_>>(), vec![state_of(&done)]);
     }
 
     #[test]

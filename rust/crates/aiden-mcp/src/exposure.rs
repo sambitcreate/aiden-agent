@@ -2,6 +2,8 @@
 //! reach the model (`auto`, `direct`, `hidden`), the withheld tool names, and the plan that turns
 //! one inventory into agent tools.
 
+use aiden_json::Value;
+
 use crate::identity::McpAgentTool;
 
 /// `MCP_EXPOSURES`.
@@ -82,6 +84,13 @@ pub fn normalize_mcp_exposure_fields(
 /// `mcpServerExposure`.
 pub fn mcp_server_exposure(exposure: Option<McpExposure>) -> McpExposure {
     exposure.unwrap_or(McpExposure::Auto)
+}
+
+/// `mcpAppToolVisibleToModel(tool._meta)` for one `tools/list` entry: an MCP App's app-only tools are
+/// for the app, never the model.
+pub fn mcp_tool_visible_to_model(tool: &Value) -> bool {
+    let meta = tool.get("_meta").map(serde_json::Value::from);
+    aiden_shared::mcp_apps::mcp_app_tool_visible_to_model(meta.as_ref())
 }
 
 /// `mcpServerOffersTools`: false when the server is switched off for the model.

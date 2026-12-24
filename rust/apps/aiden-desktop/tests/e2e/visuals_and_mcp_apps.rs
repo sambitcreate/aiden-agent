@@ -110,7 +110,7 @@ fn mcp_apps_end_to_end_lifecycle_isolation_policy_and_cleanup() {
 
     // 1. Capture -> store in userData/mcp-apps/<sha256>.json.
     let app_html = "<!doctype html><html><head></head><body><h1>Inventory</h1></body></html>";
-    let token = aiden_mcp::apps_ledger::record_mcp_app_call(aiden_mcp::apps_ledger::McpAppCallCapture {
+    let token = aiden_mcp::apps::ledger::record_mcp_app_call(aiden_mcp::apps::ledger::McpAppCallCapture {
         server_id: "srv-inv".to_owned(),
         server_name: "Inventory".to_owned(),
         resource_uri: "ui://inventory/board".to_owned(),

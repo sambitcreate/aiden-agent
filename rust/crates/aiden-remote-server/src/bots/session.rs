@@ -43,6 +43,7 @@ use aiden_bot_runtime::bot_session_service::{
     BotSendInput, BotSessionFailure, BotSessionService, BotSessionState as RuntimeBotSessionState, BotWithdrawResult,
 };
 use aiden_bot_runtime::contracts::{BotPendingAccessRequest, BotPendingHandoff};
+use aiden_bots::open_work::provenance::words_to_retry;
 use aiden_bots::plans::model::{BotPlanStatus, BotPlanView, PlanFileAccess};
 use aiden_bots::types::BotDefinition;
 use aiden_json::{Object, Value, json};
@@ -2424,14 +2425,10 @@ pub fn project_bot_transcript(entries: &[SjValue]) -> Vec<SjValue> {
             let turn_index = turns.len();
             turns.push(TurnState {
                 silent: false,
-                retry_text: if pending_hidden
-                    || pending_routine.is_some()
-                    || kind == "aiden.bot-message-input"
-                    || text.trim().is_empty()
-                {
+                retry_text: if pending_hidden || pending_routine.is_some() || kind == "aiden.bot-message-input" {
                     None
                 } else {
-                    Some(text.clone())
+                    words_to_retry(data, &text)
                 },
             });
             current_turn = Some(turn_index);

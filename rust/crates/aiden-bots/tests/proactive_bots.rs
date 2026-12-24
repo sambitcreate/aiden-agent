@@ -14,10 +14,10 @@ use aiden_bots::ingress::{
 };
 use aiden_bots::proactive::{
     BOT_AWAIT_EVENT_TOOL_NAME, BOT_OPEN_WAITS_HEADER, BOT_ROUTINE_APPROVED_READ_ACTIONS_MAX,
-    BOT_ROUTINE_NO_UPDATE_TOOL_NAME, BOT_WAITS_MAX_PER_BOT, BotRoutineDirectCreateInput, BotRoutineDirectPatchInput,
-    BotWaitStore, BotWaitStoreOptions, CreateBotWaitInput, RoutineApprovedReadContext, RoutineNoUpdateTracker,
-    is_safe_read_only_action_slug, parse_bot_routine_approved_read_actions, render_active_bot_waits,
-    routine_approved_read_call_allowed,
+    BOT_ROUTINE_NO_UPDATE_TOOL_NAME, BOT_WAIT_NOTE_MAX_CHARS, BOT_WAITS_MAX_PER_BOT, BotRoutineDirectCreateInput,
+    BotRoutineDirectPatchInput, BotWaitStore, BotWaitStoreOptions, CreateBotWaitInput, RoutineApprovedReadContext,
+    RoutineNoUpdateTracker, is_safe_read_only_action_slug, parse_bot_routine_approved_read_actions,
+    render_active_bot_waits, routine_approved_read_call_allowed,
 };
 use aiden_bots::scheduled_routines::{
     BotRoutineExecutor, BotRoutineExecutorDeps, BotRoutineExecutorPorts, BotRoutineRunOptions, BotRoutineSchedule,
@@ -63,7 +63,7 @@ fn bot_waits_store_lifecycle_ttl_limit_and_fencing() {
     assert_eq!(store.matching_for_routine("bot:one", "routine-other").unwrap().len(), 1);
 
     // Rendered waits escape XML tags and collapse newlines; bot_routine_prompt_of strips the block.
-    let rendered = render_active_bot_waits(&[bound.clone()]);
+    let rendered = render_active_bot_waits(std::slice::from_ref(&bound));
     assert!(rendered.starts_with(BOT_OPEN_WAITS_HEADER));
     assert!(rendered.contains("&lt;Alice&gt; about invoice"));
     assert!(!rendered.contains("<Alice>"));
@@ -80,6 +80,14 @@ fn bot_waits_store_lifecycle_ttl_limit_and_fencing() {
     assert!(store.close("bot:one", &unbound.id).unwrap());
     assert!(!store.close("bot:one", &unbound.id).unwrap());
     assert!(store.list("bot:one").unwrap().is_empty());
+
+    // A note's length is counted in UTF-16 units, as Electron counts and reads it back
+    // (bot-waits/store.ts:55, 127): an emoji is two.
+    let noted = |note: String| store.open("bot:two", CreateBotWaitInput { note, routine_id: None, ttl_hours: None });
+    let longest = "\u{1F4EC}".repeat(BOT_WAIT_NOTE_MAX_CHARS / 2);
+    noted(longest.clone()).unwrap();
+    assert!(noted(format!("{longest}!")).is_err());
+    assert_eq!(store.list("bot:two").unwrap()[0].note, longest);
 
     // Enforces max 10 per Bot.
     for i in 0..BOT_WAITS_MAX_PER_BOT {

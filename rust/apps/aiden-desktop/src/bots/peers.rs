@@ -148,15 +148,11 @@ impl BotPeerRuntimePort for DesktopPeerRuntime {
             return Err("This peer input belongs to another Bot.".to_owned());
         }
         (proof.assert_current)()?;
-        let origin = serde_json::to_value(&peer_origin).map_err(|e| e.to_string())?;
         let mut input = BotSendInput::new(text);
         input.request_id = Some(request_id.to_owned());
         input.when_busy = Some("followUp".to_owned());
         input.if_not_interrupted = true;
-        input.entry_data = Some(serde_json::json!({
-            "peerRequestId": request_id,
-            "peerOrigin": origin,
-        }));
+        input.peer_origin = Some(peer_origin);
         let result = run_sync(self.sessions.send(bot_id, input))?;
         if result.submission_id.is_empty() {
             return Err("The peer input has no durable receipt.".to_owned());
@@ -502,6 +498,8 @@ impl DesktopBotPeersService {
         let open_work = Arc::clone(&runtime.open_work);
         let capability_store: Arc<BotCapabilityStore> = Arc::clone(&runtime.capability_store);
         let delivery_funnel = Arc::clone(&runtime.services.delivery_funnel);
+        // The clock that stamps the asking turn: an exchange expires on its time.
+        let clock = Arc::clone(&runtime.tool_ctx.clock);
 
         let service_slot: Arc<Mutex<Option<BotPeerService>>> = Arc::default();
 
@@ -590,7 +588,7 @@ impl DesktopBotPeersService {
             links,
             final_delivery,
             available: Arc::new(|| true),
-            now: Arc::new(|| aiden_core::SystemClock::new().now_ms()),
+            now: Arc::new(move || clock.now_ms()),
             changed: None,
         });
         *lock(&service_slot) = Some(service.clone());

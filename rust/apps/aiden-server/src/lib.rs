@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+mod active_bot_turns;
 pub mod bot_routines_proactive;
 pub mod catalog;
 pub mod cli;

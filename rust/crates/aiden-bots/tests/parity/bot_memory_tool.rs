@@ -428,3 +428,35 @@ fn the_memory_tools_are_declared_as_electron_declares_them() {
         create_bot_recall_tool(std::sync::Arc::new(|| Ok(Vec::new())), std::sync::Arc::new(|_: &[String]| Vec::new()));
     assert_eq!(declared(recall), golden["recall"].to_string());
 }
+
+/// rust-only: old notes saying it can't schedule stay out of the prompt while the Bot can, and out of
+/// the usage it shows (bot-memory/prompt.ts:46-56)
+#[test]
+fn a_bot_that_can_schedule_is_not_shown_its_old_notes_that_it_cant() {
+    use aiden_bots::memory::prompt::render_bot_memory_section;
+    let (_dir, memory, memory_file) = memory_for();
+    fs::write(&memory_file, "I cannot self-schedule.\n\u{a7}\nUses Outlook.").unwrap();
+    // About the person, "can't" with no subject says nothing of the Bot.
+    let about = "Can't message me first thing.\n\u{a7}\nThe bot can't message first.";
+    fs::write(memory_file.with_file_name("USER.md"), about).unwrap();
+    let loaded = memory.snapshot(BOT).unwrap();
+    let kept = ["Uses Outlook.", "Can't message me first thing."];
+    let stale = ["I cannot self-schedule.", "The bot can't message first."];
+
+    let without = render_bot_memory_section(&loaded, true, false);
+    for note in kept.iter().chain(&stale) {
+        assert!(without.contains(note), "{note}: {without}");
+    }
+    let with = render_bot_memory_section(&loaded, true, true);
+    for (note, shown) in kept.map(|note| (note, true)).into_iter().chain(stale.map(|note| (note, false))) {
+        assert_eq!(with.contains(note), shown, "{note}: {with}");
+    }
+    assert!(with.contains(" \u{2014} 13/"), "usage counts only what is shown: {with}");
+
+    // Nothing else saved: no snapshot at all.
+    fs::write(&memory_file, "I cannot self-schedule.").unwrap();
+    fs::remove_file(memory_file.with_file_name("USER.md")).unwrap();
+    memory.mark_stale(BOT);
+    let section = render_bot_memory_section(&memory.snapshot(BOT).unwrap(), false, true);
+    assert_eq!(section, "");
+}

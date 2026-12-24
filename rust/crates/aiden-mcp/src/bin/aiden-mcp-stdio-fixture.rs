@@ -66,6 +66,7 @@ fn main() {
     }
     let reply_length: usize =
         var(&environment, "AIDEN_MCP_MAX_REPLY").and_then(|value| value.parse().ok()).unwrap_or(0);
+    let pushes = std::env::args().any(|arg| arg == "--push");
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     for line in stdin.lock().lines() {
@@ -100,8 +101,14 @@ fn main() {
                 if flag("--resources").is_some() {
                     result["capabilities"]["resources"] = json!({});
                 }
+                // `--push`: its note can be subscribed to, and each tool call changes it.
+                if pushes {
+                    result["capabilities"]["resources"] = json!({ "subscribe": true });
+                }
                 result
             }
+            "resources/subscribe" if pushes => json!({}),
+            "resources/unsubscribe" if pushes => json!({}),
             "resources/list" => json!({
                 "resources": [{ "uri": "fixture://notes/today", "name": "today", "mimeType": "text/plain" }],
             }),
@@ -147,6 +154,11 @@ fn main() {
             }
         };
         writeln!(stdout, "{}", json!({ "jsonrpc": "2.0", "id": id, "result": result })).ok();
+        if pushes && method == "tools/call" {
+            let changed = json!({ "uri": "fixture://notes/today" });
+            let changed = json!({ "jsonrpc": "2.0", "method": "notifications/resources/updated", "params": changed });
+            writeln!(stdout, "{changed}").ok();
+        }
         stdout.flush().ok();
     }
 }

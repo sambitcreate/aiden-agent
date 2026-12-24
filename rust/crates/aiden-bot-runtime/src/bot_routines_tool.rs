@@ -14,8 +14,8 @@ use aiden_bot_routine_events::store::{BotEventRoutine, BotEventRoutineCreateInpu
 use aiden_bots::proactive::{BotRoutineDirectCreateInput, BotRoutineDirectPatchInput};
 use aiden_bots::routine_proposals::{
     BOT_ROUTINE_PROPOSAL_REASON_LIMIT, BotRoutineProposalInput, BotRoutineProposalService, BotRoutineProposeResult,
-    BotRoutineReviseResult, CreatedEventRoutineRef, CreatedRoutineRef, ProposalConversationEntry,
-    ProposalEventRoutinesPort, ProposalScheduledRoutinesPort,
+    BotRoutineReviseResult, BotRoutineWithdrawResult, CreatedEventRoutineRef, CreatedRoutineRef,
+    ProposalConversationEntry, ProposalEventRoutinesPort, ProposalScheduledRoutinesPort,
 };
 use aiden_bots::routine_trigger::format_bot_routine_trigger_label;
 use aiden_bots::scheduled_routines::{BotRoutine, BotRoutineCreateInput, BotRoutineService};
@@ -363,6 +363,25 @@ impl RoutinesTool {
                     BotRoutineReviseResult::Err { code, error } => json!({ "ok": false, "code": code, "error": error }),
                 })
             }
+            Some("withdraw") => {
+                only(&fields, &["proposalId"])?;
+                let proposal_id = required_text(&fields, "proposalId")?;
+                let withdrawn = self
+                    .suggest(move |service, bot_id, append, entries| {
+                        service.withdraw_with_ports(bot_id, &proposal_id, append, entries)
+                    })
+                    .await?;
+                Ok(match withdrawn {
+                    BotRoutineWithdrawResult::Ok { proposal_id } => json!({
+                        "ok": true,
+                        "proposalId": proposal_id,
+                        "message": "Withdrew the pending routine suggestion.",
+                    }),
+                    BotRoutineWithdrawResult::Err { code, error } => {
+                        json!({ "ok": false, "code": code, "error": error })
+                    }
+                })
+            }
             _ => Err(BotError::new(INVALID_REQUEST)),
         }
     }
@@ -552,6 +571,7 @@ fn description(triggers: bool, can_direct: bool) -> String {
         "This Bot's routines: future turns in this same conversation, at a time or when something happens. \
          Actions: list; {direct_actions}propose (name, prompt, and {what}, optional reason) shows the person an Add routine card to approve or decline; \
          revise (proposalId from list or propose, plus the same fields) replaces a card that still waits for an answer, without taking another slot; \
+         withdraw (proposalId from list or propose) cancels a card still waiting for an answer; \
          pause (id from list) turns a routine off. {guidance} \
          list also returns pendingSuggestions (cards still waiting) and recentDecisions: what the person accepted or declined, with why when they said. Don't suggest something like a declined routine, and when a reason was wrong_time, a different time may fit.\n{}",
         bot_wake_source_lines().join("\n")
@@ -599,13 +619,13 @@ fn parameters(triggers: bool, can_direct: bool) -> Value {
     if can_direct {
         action_names.extend(["create", "enable", "update"]);
     }
-    action_names.extend(["propose", "pause", "revise"]);
+    action_names.extend(["propose", "pause", "revise", "withdraw"]);
     let actions: Vec<Value> =
         action_names.into_iter().map(|action| json!({ "const": action, "type": "string" })).collect();
     let mut properties = json!({
         "action": { "anyOf": actions },
         "id": { "type": "string", "description": if can_direct { "Exact routine id from list (pause, enable, or update)." } else { "Exact routine id from list (pause)." } },
-        "proposalId": { "type": "string", "description": "Exact id of the waiting card to replace (revise)." },
+        "proposalId": { "type": "string", "description": "Exact id of the waiting card to replace (revise) or cancel (withdraw)." },
         "name": { "type": "string", "description": "Short routine name, for example \"Weekly meal prep\"." },
         "schedule": schedule,
         "prompt": { "type": "string", "description": "What you should do each time the routine runs." },

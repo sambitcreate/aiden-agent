@@ -8,6 +8,8 @@
 //! when one arrives inside the gap. A connected-app check goes through
 //! [`crate::connector_trigger`]; it never connects, signs in or reconnects anything.
 
+mod drop_card;
+
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -16,9 +18,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use async_trait::async_trait;
 use tokio::sync::Semaphore;
 
-use crate::codemode_triggers::{base36, combine_held, day_key, watch_hash};
+use crate::codemode::ScheduledCodemodeOutcome;
+use crate::codemode_triggers::{
+    CodemodeCheckRequest, CodemodeWatches, TaskCompletion, base36, combine_held, day_key, watch_hash,
+};
 use crate::connector_trigger::{ConnectorCheckOutcome, ConnectorWatchBaseline, TaskConnectorSource};
-use crate::link_trigger::{LinkAdmission, LinkEmitOutcome, LinkLogOptions, TaskLinkWebhook, TaskLinkWebhookDeps, signature_matches};
+use crate::link_trigger::{
+    LinkAdmission, LinkEmitOutcome, LinkLogOptions, TaskLinkWebhook, TaskLinkWebhookDeps, signature_matches,
+};
+use crate::mcp_events::{McpEventSubscribe, McpEventSubscription, McpEvents};
 use crate::script::{BoundScriptRunOptions, run_bound_scheduled_script, run_scheduled_script};
 use crate::trigger::{
     ScheduledTaskLinkFilter, ScheduledTaskTrigger, ScheduledTaskWatchSource, TRIGGER_MIN_GAP_MS, TRIGGER_PER_DAY_LIMIT,
@@ -30,6 +38,7 @@ use crate::trigger_book::{
     WatchState, is_trigger_task,
 };
 use crate::types::{ScheduledRun, ScheduledRunResult, ScheduledScriptBinding, ScheduledTask};
+use drop_card::{DropReason, drop_card};
 
 pub use crate::trigger_book::{MemoryTriggerBookPersistence, hash_task_link_token};
 
@@ -161,26 +170,21 @@ pub trait TriggerRuntimeDeps: Send + Sync {
     fn on_error(&self, message: &str) {
         let _ = message;
     }
-    /// Run a zero-token JS codemode watch check (`ScheduledTaskWatchSource::Codemode`).
-    async fn run_codemode_watch(
-        &self,
-        task: &ScheduledTask,
-        state: Option<serde_json::Value>,
-        runs: u64,
-        now_ms: i64,
-    ) -> crate::codemode::ScheduledCodemodeOutcome {
-        let _ = (task, state, runs, now_ms);
-        crate::codemode::ScheduledCodemodeOutcome::Err {
-            error: "Codemode watch runner is unavailable.".to_owned(),
-            unavailable: true,
-            logs: Vec::new(),
-            tool_calls: Vec::new(),
-            duration_ms: 0,
-        }
+    /// Runs a zero-token JS watch check or MCP event filter (`runCodemode`).
+    async fn run_codemode(&self, check: CodemodeCheckRequest) -> ScheduledCodemodeOutcome {
+        let _ = check;
+        ScheduledCodemodeOutcome::unavailable("Codemode checks aren't available here.")
     }
-    /// Mark a task completed & disabled when a codemode watch returns `{ done: true }`.
-    async fn complete_codemode_task(&self, task_id: &str, now_ms: i64) {
-        let _ = (task_id, now_ms);
+    /// Marks an expired or self-completed task as completed and off (`completeTask`).
+    async fn complete_task(&self, task_id: &str, reason: TaskCompletion) -> Result<(), String>;
+    /// Opens a push event stream on an MCP server that is already connected, or `None`
+    /// (`subscribeMcpEvent`).
+    async fn subscribe_mcp_event(
+        &self,
+        subscribe: McpEventSubscribe,
+    ) -> Result<Option<Arc<dyn McpEventSubscription>>, String> {
+        let _ = subscribe;
+        Ok(None)
     }
     /// `setTimer(fn, ms)`: runs `run` once after `ms`.
     fn set_timer(&self, run: Box<dyn FnOnce() + Send>, ms: u64) {
@@ -329,8 +333,10 @@ struct Lifecycle {
 pub(crate) struct Inner {
     pub(crate) deps: Arc<dyn TriggerRuntimeDeps>,
     pub(crate) store: Arc<ScheduledTaskTriggerStore>,
-    concurrency: Arc<Semaphore>,
+    pub(crate) concurrency: Arc<Semaphore>,
     life: Arc<Lifecycle>,
+    pub(crate) codemode: Arc<CodemodeWatches>,
+    pub(crate) mcp_events: Arc<McpEvents>,
     /// Receipts whose run is under way in this process (`dispatcher.ts` `active`): a replay or a
     /// second hand-off of the same event never starts it twice.
     active: Arc<Mutex<HashSet<String>>>,
@@ -349,11 +355,24 @@ struct LogBroadcast {
     pending: bool,
 }
 
-fn guard<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn guard<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Inner {
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.life.stopped.load(Ordering::SeqCst)
+    }
+
+    /// The start the runtime is in; work begun under another one is void.
+    pub(crate) fn epoch(&self) -> u64 {
+        self.life.generation.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn is_live(&self, epoch: u64) -> bool {
+        !self.is_stopped() && self.epoch() == epoch
+    }
+
     /// The shared parts as an owned handle, so a timer can run without borrowing the runtime.
     fn shared(&self) -> Arc<Inner> {
         Arc::new(Inner {
@@ -361,6 +380,8 @@ impl Inner {
             store: Arc::clone(&self.store),
             concurrency: Arc::clone(&self.concurrency),
             life: Arc::clone(&self.life),
+            codemode: Arc::clone(&self.codemode),
+            mcp_events: Arc::clone(&self.mcp_events),
             active: Arc::clone(&self.active),
             showing_notices: Arc::clone(&self.showing_notices),
             shown_parts: Arc::clone(&self.shown_parts),
@@ -451,6 +472,8 @@ impl TaskLinkWebhookDeps for RuntimeWebhookDeps {
 pub struct ScheduledTaskTriggers {
     inner: Arc<Inner>,
     webhook: TaskLinkWebhook<RuntimeWebhookDeps>,
+    /// One re-arm at a time, in the order they were asked for.
+    rearming: tokio::sync::Mutex<()>,
 }
 
 impl ScheduledTaskTriggers {
@@ -475,13 +498,15 @@ impl ScheduledTaskTriggers {
                 generation: AtomicU64::new(0),
                 pending: AtomicUsize::new(0),
             }),
+            codemode: Arc::default(),
+            mcp_events: Arc::default(),
             active: Arc::default(),
             showing_notices: Arc::default(),
             shown_parts: Arc::default(),
             log_broadcasts: Arc::default(),
         });
         let webhook = TaskLinkWebhook::new(Arc::new(RuntimeWebhookDeps { inner: Arc::clone(&inner) }));
-        Self { inner, webhook }
+        Self { inner, webhook, rearming: tokio::sync::Mutex::default() }
     }
 
     /// The persisted book's routine for one task (the whole object the watches read).
@@ -520,7 +545,7 @@ impl ScheduledTaskTriggers {
     pub async fn start(&self) {
         self.inner.life.stopped.store(false, Ordering::SeqCst);
         self.inner.life.generation.fetch_add(1, Ordering::SeqCst);
-        self.replay().await;
+        self.rearm().await;
         // A connected-app task that is on without a bound source says so.
         for routine in self.inner.store.all().await {
             if routine.task.enabled
@@ -534,10 +559,22 @@ impl ScheduledTaskTriggers {
 
     /// Re-read the tasks: watch what is new, stop watching what is gone, replay what was accepted.
     pub async fn rearm(&self) {
-        if self.inner.life.stopped.load(Ordering::SeqCst) {
+        if self.inner.is_stopped() {
             return;
         }
         self.replay().await;
+        let _turn = self.rearming.lock().await;
+        let epoch = self.inner.epoch();
+        for armed in [self.inner.rearm_codemode_watches(epoch).await, self.inner.reconcile_mcp_events(epoch).await] {
+            if let Err(error) = armed {
+                self.inner.deps.on_error(&error);
+            }
+        }
+    }
+
+    /// Writes the quiet checks still in memory (`flush`, at quit).
+    pub async fn flush(&self) -> Result<(), String> {
+        self.inner.store.flush().await
     }
 
     async fn replay(&self) {
@@ -577,6 +614,8 @@ impl ScheduledTaskTriggers {
     pub fn stop(&self) {
         self.inner.life.stopped.store(true, Ordering::SeqCst);
         self.inner.life.generation.fetch_add(1, Ordering::SeqCst);
+        self.inner.codemode.stop();
+        self.inner.mcp_events.stop();
         guard(&self.inner.log_broadcasts).clear();
     }
 
@@ -585,6 +624,11 @@ impl ScheduledTaskTriggers {
         let Some(routine) = self.inner.store.list(task_id).await else {
             return WatchCheckOutcome::Skipped;
         };
+        if let Some(ScheduledTaskTrigger::Watch { source: ScheduledTaskWatchSource::Codemode { .. }, .. }) =
+            &routine.task.trigger
+        {
+            return self.inner.check_codemode_watch(task_id).await;
+        }
         if !routine.enabled || !self.inner.deps.is_active() {
             return WatchCheckOutcome::Skipped;
         }
@@ -610,7 +654,7 @@ impl ScheduledTaskTriggers {
 
 /// Spawns work tracked by `idle()`; the count rises before the task can run so `idle()` never
 /// sees a gap between the timer going off and the work starting.
-fn spawn_tracked(inner: Arc<Inner>, fut: impl std::future::Future<Output = ()> + Send + 'static) {
+pub(crate) fn spawn_tracked(inner: Arc<Inner>, fut: impl std::future::Future<Output = ()> + Send + 'static) {
     inner.life.pending.fetch_add(1, Ordering::SeqCst);
     tokio::spawn(async move {
         fut.await;
@@ -619,7 +663,7 @@ fn spawn_tracked(inner: Arc<Inner>, fut: impl std::future::Future<Output = ()> +
 }
 
 /// Schedules `run(inner)` after `ms`, unless the runtime stopped or was restarted meanwhile.
-fn schedule_later<F, Fut>(inner: &Arc<Inner>, ms: u64, make: F)
+pub(crate) fn schedule_later<F, Fut>(inner: &Arc<Inner>, ms: u64, make: F)
 where
     F: FnOnce(Arc<Inner>) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = ()> + Send + 'static,
@@ -1091,10 +1135,10 @@ impl Inner {
             };
         }
         let revision = routine.revision;
-        let every = routine.task.trigger.as_ref().and_then(crate::codemode_triggers::codemode_watch_interval_ms).unwrap_or_else(|| match &routine.task.trigger {
+        let every = match &routine.task.trigger {
             Some(ScheduledTaskTrigger::Watch { every_minutes, .. }) => u64::from(*every_minutes) * 60_000,
             _ => 5 * 60_000,
-        });
+        };
         let checked_at = self.deps.now_ms();
         match &source {
             ScheduledTaskWatchSource::Url { url } => {
@@ -1168,7 +1212,8 @@ impl Inner {
                     }
                 }
             }
-            ScheduledTaskWatchSource::Codemode { .. } => self.check_codemode_watch(&routine, revision, checked_at, every).await,
+            // This watch runs through codemode (`check_now`).
+            ScheduledTaskWatchSource::Codemode { .. } => WatchCheckOutcome::Skipped,
             ScheduledTaskWatchSource::Script { script } => {
                 let resolved = match self.deps.resolve_script(&routine.task, script).await {
                     Ok(resolved) => resolved,
@@ -1732,37 +1777,6 @@ async fn run_once(inner: &Inner, routine: &crate::trigger_book::TaskTriggerRouti
                 }
             }
         }
-    }
-}
-
-/// Why a held change was dropped (`heldDropped`'s reason).
-#[derive(Clone, Copy)]
-enum DropReason {
-    DailyLimit,
-    Retries,
-}
-
-/// `heldDropped`'s card, word for word (a watch holds "the change").
-fn drop_card(task: &ScheduledTask, reason: DropReason) -> (String, String) {
-    let link = matches!(task.trigger, Some(ScheduledTaskTrigger::Webhook { .. }));
-    let (what, were) = if link { ("the calls", "were") } else { ("the change", "was") };
-    match reason {
-        DropReason::DailyLimit => (
-            format!("Today's {TRIGGER_PER_DAY_LIMIT} runs were used up"),
-            format!(
-                "Scheduled task \"{}\" already ran {TRIGGER_PER_DAY_LIMIT} times today, so {what} it was holding {were} dropped. It runs again tomorrow.",
-                task.name
-            ),
-        ),
-        DropReason::Retries => (
-            "Couldn't deliver, dropped".to_owned(),
-            format!(
-                "Scheduled task \"{}\" tried {} times but couldn't deliver (its chat was busy or out of task runs, or the run couldn't start), so {what} it was holding {were} dropped. It runs again on the next {}.",
-                task.name,
-                TASK_TRIGGER_RETRIES + 1,
-                if link { "call" } else { "change" }
-            ),
-        ),
     }
 }
 

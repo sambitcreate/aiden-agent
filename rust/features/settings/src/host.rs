@@ -915,17 +915,24 @@ pub trait SettingsHost: AppEnv + AppFeedback + AppOverlays {
     fn mcp_reconnect(&mut self) -> Result<(), String> {
         Ok(())
     }
-    /// Inspects one configured MCP server's live status (`mcp:status`).
-    fn mcp_status(&mut self, _server_id: &str) -> Result<aiden_mcp::status::McpStatusView, String> {
-        Err("Connectors are unavailable.".to_owned())
+    /// Inspects one configured MCP server's live status (`mcp:status`). A host that cannot answer at
+    /// once settles `probe` with [`crate::mcp::finish_probe`].
+    fn mcp_status(
+        &mut self,
+        _server_id: &str,
+        _probe: &crate::mcp::McpProbe,
+    ) -> crate::mcp::McpHostCall<aiden_mcp::status::McpStatusView> {
+        crate::mcp::McpHostCall::Ready(Err("Connectors are unavailable.".to_owned()))
     }
-    /// Tests a draft MCP server without saving it (`mcp:testDraft`).
+    /// Tests a draft MCP server without saving it (`mcp:testDraft`), settling like
+    /// [`Self::mcp_status`].
     fn mcp_test_draft(
         &mut self,
         _draft: &aiden_mcp::server::McpServer,
         _api_key: Option<&str>,
-    ) -> Result<aiden_mcp::status::McpStatusView, String> {
-        Err("Connectors are unavailable.".to_owned())
+        _probe: &crate::mcp::McpProbe,
+    ) -> crate::mcp::McpHostCall<aiden_mcp::status::McpStatusView> {
+        crate::mcp::McpHostCall::Ready(Err("Connectors are unavailable.".to_owned()))
     }
     /// Approves a pending stdio launch (`mcp:approveLaunch`).
     fn mcp_approve_launch(&mut self, _server_id: &str, _fingerprint: &str) -> Result<bool, String> {

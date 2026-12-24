@@ -127,6 +127,8 @@ pub enum AppEvent {
     McpStatusChanged { status: aiden_mcp::status_events::McpLiveStatus },
     /// A Settings → Connectors browser sign-in (`mcp:authorize`) finished on its worker thread.
     McpAuthorizeFinished { server_id: String, result: Result<aiden_feature_settings::mcp::McpAuthorizeResult, String> },
+    /// A Settings → Connectors check finished on its worker thread.
+    McpCheckFinished(crate::hosts::mcp_controls::McpCheckFinished),
     /// A folder's files were listed for the `@` picker, or could not be (`crate::mention_index`).
     MentionFilesListed { root: PathBuf, files: Option<Vec<aiden_composer_core::mentions::MentionCandidate>> },
     /// The Changes card's background line totals for `folder` (`environment_ui::workspace_line_counts`).
@@ -277,6 +279,7 @@ pub struct Background {
     pub remote: Arc<crate::remote_access::DesktopRemoteHost>,
     pub computer_use: Arc<crate::computer_use::DesktopComputerUse>,
     pub antigravity: Arc<aiden_acp::antigravity::AntigravityService>,
+    pub mcp: Arc<aiden_chat_orchestration::mcp::McpManager>,
     pub codex: Option<Arc<crate::providers::codex::DesktopCodex>>,
     pub foundation_models: Arc<crate::foundation_models::DesktopFoundationModels>,
     pub suppress_graceful_shutdown: Arc<std::sync::atomic::AtomicBool>,
@@ -293,6 +296,9 @@ pub struct Background {
 /// child may take, so the child can report before its parent's deadline.
 pub const SHUTDOWN_GENERATION_GRACE_MS: u64 =
     aiden_subagents::child_runtime::DEFAULT_SUBAGENT_CANCELLATION_GRACE_MS + 1_000;
+
+/// How long quitting waits for connectors to close (`SHUTDOWN_BUDGET_MS.mcpServers`).
+const MCP_SHUTDOWN_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl Drop for Background {
     fn drop(&mut self) {
@@ -315,6 +321,10 @@ impl Drop for Background {
         self.stream_shutdown.abort_all();
         self.computer_use.shutdown();
         self.remote.stop_and_settle(&self.runtime);
+        // `mcpManager.closeAllWithin(2_000)`: nothing that still holds the manager can connect again.
+        if !self.mcp.shutdown_within(MCP_SHUTDOWN_BUDGET) {
+            eprintln!("aiden: MCP servers did not close within the shutdown budget");
+        }
         self.foundation_models.settle_stops();
     }
 }
@@ -1274,8 +1284,7 @@ impl Services {
                     env.ids.clone(),
                     Arc::clone(&subagent_tools),
                 )
-                .with_runtime_registry(Arc::clone(&subagents_core.runtime_registry))
-                .with_escalation_registry(Arc::clone(&subagents_core.escalations)),
+                .with_core(&subagents_core),
             ),
             subagents_core,
             subagent_tools,
@@ -1842,11 +1851,14 @@ impl App {
         // offline, then refresh only stale overlays whose auth resolves, hourly after that.
         self.services.provider_services.start_launch_refresh();
         self.services.provider_services.clean_up_retired_model_scoring(self.paths.user_data.clone());
-        // Settings → Connectors shows last-known tools from the kept catalogs. Local files only: no
-        // connector is started or contacted here.
+        // Settings → Connectors shows last-known tools from the kept catalogs first, then the enabled
+        // connectors connect in the background (`main/index.ts:3879-3882`).
         {
             let mcp = Arc::clone(&self.services.mcp);
-            drop(std::thread::spawn(move || mcp.hydrate_tool_catalogs()));
+            drop(std::thread::spawn(move || {
+                mcp.hydrate_tool_catalogs();
+                mcp.prewarm(None);
+            }));
         }
         // Eligible packaged production builds schedule deferred background update checks; source
         // and dev builds are a strict zero-network no-op.
@@ -2185,6 +2197,7 @@ impl App {
             remote: Arc::clone(&self.services.remote),
             computer_use: Arc::clone(&self.services.computer_use),
             antigravity: Arc::clone(&self.services.provider_services.antigravity),
+            mcp: Arc::clone(&self.services.mcp),
             codex: self.services.provider_services.codex.clone(),
             foundation_models: Arc::clone(&self.services.foundation_models),
             suppress_graceful_shutdown: Arc::clone(&self.suppress_graceful_shutdown),
@@ -3908,6 +3921,7 @@ impl App {
                 AppEvent::McpAuthorizeFinished { server_id, result } => {
                     crate::hosts::mcp_controls::finish_authorize(self, &server_id, result);
                 }
+                AppEvent::McpCheckFinished(check) => check.settle(self, tx),
                 AppEvent::WorkspaceCloneProgress { progress } => {
                     aiden_feature_composer::deliver_clone_progress(self, progress);
                 }

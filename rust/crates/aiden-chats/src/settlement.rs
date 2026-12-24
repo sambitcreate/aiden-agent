@@ -55,175 +55,90 @@ impl ChatTurnSettlement {
     }
 }
 
-/// Target describing a settled turn that failed an optimistic delta merge + immediate resync,
-/// so retained live output only clears once an authoritative read contains it.
+/// What the merge needs to know of the chat a window already shows. Holding this instead of the
+/// chat keeps no second copy of it alive.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PendingSettlementResyncTarget {
+pub struct ChatSettlementHead {
     pub chat_id: String,
-    pub message_id: Option<String>,
     pub summary_revision: Option<String>,
     pub message_count: usize,
+    pub last_message_id: Option<String>,
 }
 
-/// Fail-closed reason why [`apply_chat_turn_settlement`] refused an optimistic merge and requires
-/// a full resync via `chats.get`.
+impl ChatSettlementHead {
+    /// The head of a saved chat.
+    pub fn of(chat: &Object) -> Self {
+        let text = |value: Option<&Value>| value.and_then(Value::as_str).map(str::to_owned);
+        let messages = chat.get("messages").and_then(Value::as_array);
+        Self {
+            chat_id: text(chat.get("id")).unwrap_or_default(),
+            summary_revision: text(chat.get("summaryRevision")),
+            message_count: messages.map_or(0, Vec::len),
+            last_message_id: text(messages.and_then(|list| list.last()).and_then(|message| message.get("id"))),
+        }
+    }
+}
+
+/// Why [`apply_chat_turn_settlement`] refused a settlement; the caller reads the chat again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChatSettlementRejectionReason {
+pub enum ChatSettlementRejection {
     MissingCache,
     ChatIdMismatch,
     CountMismatch,
     RevisionMismatch,
 }
 
-impl ChatSettlementRejectionReason {
-    /// Wire-compatible snake_case identifier matching TS `ChatSettlementMergeResult["reason"]`.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::MissingCache => "missing_cache",
-            Self::ChatIdMismatch => "chat_id_mismatch",
-            Self::CountMismatch => "count_mismatch",
-            Self::RevisionMismatch => "revision_mismatch",
-        }
-    }
+/// What an accepted settlement does to the messages the window holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatSettlementMerge {
+    /// The settled message joins the end.
+    Append,
+    /// The settled message is already the last one: it takes its place.
+    ReplaceLast,
+    /// The turn saved no message.
+    MetaOnly,
 }
 
-/// Result of [`apply_chat_turn_settlement`].
-#[derive(Debug, Clone, PartialEq)]
-pub enum ChatSettlementMergeResult {
-    Merged(Object),
-    Rejected(ChatSettlementRejectionReason),
-}
-
-const MERGED_META_KEYS: &[&str] = &[
-    "title",
-    "workspaceId",
-    "botId",
-    "providerId",
-    "model",
-    "thinkingLevel",
-    "lastAssistantAt",
-    "lastAssistantSequence",
-    "lastAssistantMessageId",
-    "lastAssistantFailed",
-    "forkedFrom",
-    "startedBy",
-    "owner",
-    "ephemeral",
-    "designMode",
-    "createdAt",
-    "updatedAt",
-];
-
-fn merge_chat_meta(cached: &Object, settlement: &ChatTurnSettlement) -> Object {
-    let mut merged = cached.clone();
-    for key in MERGED_META_KEYS {
-        match settlement.meta.get(key) {
-            Some(v) => {
-                merged.insert(*key, v.clone());
-            }
-            None => {
-                merged.remove(key);
-            }
-        }
-    }
-    if let Some(rev) = &settlement.summary_revision {
-        merged.insert("summaryRevision", rev.clone().into());
-    }
-    merged
-}
-
-/// Returns `true` once an authoritative chat read contains the settled turn described by `target`,
-/// so retained live output can safely clear without dropping visible content.
-pub fn chat_includes_settlement_target(chat: Option<&Object>, target: Option<&PendingSettlementResyncTarget>) -> bool {
-    let (Some(chat), Some(target)) = (chat, target) else { return false };
-    if chat.get("id").and_then(Value::as_str) != Some(target.chat_id.as_str()) {
-        return false;
-    }
-    let messages = chat.get("messages").and_then(Value::as_array);
-    if let Some(message_id) = target.message_id.as_deref().filter(|s| !s.is_empty())
-        && messages.is_some_and(|list| list.iter().any(|m| m.get("id").and_then(Value::as_str) == Some(message_id)))
-    {
-        return true;
-    }
-    if let Some(rev) = target.summary_revision.as_deref().filter(|s| !s.is_empty())
-        && chat.get("summaryRevision").and_then(Value::as_str) == Some(rev)
-    {
-        return true;
-    }
-    target.message_id.as_deref().is_none_or(str::is_empty) && messages.map_or(0, Vec::len) >= target.message_count
-}
-
-/// Applies a constant-size terminal [`ChatTurnSettlement`] delta onto a cached chat in O(1) extra
-/// work when message count and summary revision match. Fails closed (`Rejected`) whenever the
-/// cache is missing, lacks `summaryRevision`, or has diverged so the caller falls back to a full read.
+/// Applies a settled turn to the head of the chat a window shows, without reading or copying the
+/// chat (`applyChatTurnSettlement`; this port has no windowed chats, so it has only the
+/// full-chat cases). The head moves only when the message count and the summary revision prove
+/// that nothing else changed the chat; otherwise it stays as it was.
 pub fn apply_chat_turn_settlement(
-    cached: Option<&Object>,
+    cached: Option<&mut ChatSettlementHead>,
     settlement: &ChatTurnSettlement,
-) -> ChatSettlementMergeResult {
-    let Some(cached) = cached else {
-        return ChatSettlementMergeResult::Rejected(ChatSettlementRejectionReason::MissingCache);
+) -> Result<ChatSettlementMerge, ChatSettlementRejection> {
+    let cached = cached.ok_or(ChatSettlementRejection::MissingCache)?;
+    if cached.chat_id != settlement.chat_id {
+        return Err(ChatSettlementRejection::ChatIdMismatch);
+    }
+    // Equal counts alone cannot show that an old chat without a revision is unchanged.
+    let current = cached.summary_revision.as_deref().filter(|revision| !revision.is_empty());
+    let settled = settlement.summary_revision.as_deref().filter(|revision| !revision.is_empty());
+    let (Some(current), Some(settled)) = (current, settled) else {
+        return Err(ChatSettlementRejection::RevisionMismatch);
     };
-    if cached.get("id").and_then(Value::as_str) != Some(settlement.chat_id.as_str()) {
-        return ChatSettlementMergeResult::Rejected(ChatSettlementRejectionReason::ChatIdMismatch);
-    }
-    let cached_rev = cached.get("summaryRevision").and_then(Value::as_str).filter(|s| !s.is_empty());
-    let settled_rev = settlement.summary_revision.as_deref().filter(|s| !s.is_empty());
-    let (Some(cached_rev), Some(settled_rev)) = (cached_rev, settled_rev) else {
-        return ChatSettlementMergeResult::Rejected(ChatSettlementRejectionReason::RevisionMismatch);
+    let previous = settlement.previous_summary_revision.as_deref().filter(|revision| !revision.is_empty());
+    let incoming = settlement.message.as_ref().map(|message| message.get("id").and_then(Value::as_str));
+    let replayed = incoming.is_some_and(|id| id.is_some() && id == cached.last_message_id.as_deref());
+    let (merge, count, matches) = match incoming {
+        Some(_) if replayed => (ChatSettlementMerge::ReplaceLast, cached.message_count, current == settled),
+        Some(_) => (
+            ChatSettlementMerge::Append,
+            cached.message_count + 1,
+            previous == Some(current) && previous != Some(settled),
+        ),
+        None => (ChatSettlementMerge::MetaOnly, cached.message_count, previous == Some(current) || current == settled),
     };
-
-    let cached_messages = cached.get("messages").and_then(Value::as_array);
-    let cached_len = cached_messages.map_or(0, Vec::len);
-
-    if let Some(incoming) = &settlement.message {
-        let incoming_id = incoming.get("id").and_then(Value::as_str);
-        let last_cached_id =
-            cached_messages.and_then(|list| list.last()).and_then(|m| m.get("id")).and_then(Value::as_str);
-
-        // Idempotent replay: the settled message is already the last message in cache.
-        if incoming_id.is_some() && last_cached_id == incoming_id {
-            if cached_len != settlement.message_count {
-                return ChatSettlementMergeResult::Rejected(ChatSettlementRejectionReason::CountMismatch);
-            }
-            if cached_rev != settled_rev {
-                return ChatSettlementMergeResult::Rejected(ChatSettlementRejectionReason::RevisionMismatch);
-            }
-            let mut merged = merge_chat_meta(cached, settlement);
-            let mut next_messages = cached_messages.cloned().unwrap_or_default();
-            if let Some(last) = next_messages.last_mut() {
-                *last = Value::Object(incoming.clone());
-            }
-            merged.insert("messages", Value::Array(next_messages));
-            return ChatSettlementMergeResult::Merged(merged);
-        }
-
-        if cached_len + 1 != settlement.message_count {
-            return ChatSettlementMergeResult::Rejected(ChatSettlementRejectionReason::CountMismatch);
-        }
-        let prev_rev = settlement.previous_summary_revision.as_deref().filter(|s| !s.is_empty());
-        if prev_rev.is_none() || prev_rev != Some(cached_rev) || prev_rev == Some(settled_rev) {
-            return ChatSettlementMergeResult::Rejected(ChatSettlementRejectionReason::RevisionMismatch);
-        }
-
-        let mut merged = merge_chat_meta(cached, settlement);
-        let mut next_messages = Vec::with_capacity(cached_len + 1);
-        if let Some(list) = cached_messages {
-            next_messages.extend(list.iter().cloned());
-        }
-        next_messages.push(Value::Object(incoming.clone()));
-        merged.insert("messages", Value::Array(next_messages));
-        return ChatSettlementMergeResult::Merged(merged);
+    if count != settlement.message_count {
+        return Err(ChatSettlementRejection::CountMismatch);
     }
-
-    // No new assistant message was persisted; validate metadata-only settlement.
-    if cached_len != settlement.message_count {
-        return ChatSettlementMergeResult::Rejected(ChatSettlementRejectionReason::CountMismatch);
+    if !matches {
+        return Err(ChatSettlementRejection::RevisionMismatch);
     }
-    let prev_rev = settlement.previous_summary_revision.as_deref().filter(|s| !s.is_empty());
-    let matches_previous = prev_rev.is_some() && prev_rev == Some(cached_rev);
-    let matches_idempotent_current = cached_rev == settled_rev;
-    if !matches_previous && !matches_idempotent_current {
-        return ChatSettlementMergeResult::Rejected(ChatSettlementRejectionReason::RevisionMismatch);
+    if let Some(id) = incoming {
+        cached.last_message_id = id.map(str::to_owned);
     }
-    ChatSettlementMergeResult::Merged(merge_chat_meta(cached, settlement))
+    cached.summary_revision = Some(settled.to_owned());
+    cached.message_count = count;
+    Ok(merge)
 }

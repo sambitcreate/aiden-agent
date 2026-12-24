@@ -7,9 +7,11 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use aiden_bots::ingress::{bot_ingress_allows_tool, bot_ingress_refusal, bot_turn_attended};
 use aiden_bots::mcp_inventory::{BotMcpRemoteTool, bot_composio_service_descriptor};
+use aiden_bots::memory::tool::with_bot_memory_ingress;
 use aiden_bots::proactive::{
-    BotWaitStore, BotWaitStoreOptions, RoutineApprovedReadContext, RoutineNoUpdateTracker, render_active_bot_waits,
+    BotWaitStore, BotWaitStoreOptions, RoutineApprovedReadContext, render_active_bot_waits,
     routine_approved_read_call_allowed,
 };
 use aiden_bots::routine_notes::BotRoutineNotesStore;
@@ -17,6 +19,8 @@ use aiden_schedule::bot_routine::{bot_routine_message, is_silent_bot_routine_rep
 use aiden_schedule::service::ScheduledRunTrigger;
 use aiden_schedule::types::{ScheduledRun, ScheduledRunResult, ScheduledTask};
 use serde_json::Value;
+
+use crate::active_bot_turns::WAITS_FOR_RESUME;
 
 /// Unattended routine MCP refusal message (mirrors `packages/cli/src/bot-durable.ts:606`).
 pub const CLI_ROUTINE_APPROVAL_REFUSED: &str =
@@ -30,11 +34,26 @@ pub const CLI_ROUTINE_STEP_APPROVAL_REFUSED: &str =
 pub const CLI_ROUTINE_DURABLE_REQUIRED: &str =
     "Durable Bot routines are not available on this computer. Run `aiden bots enable-durable` first.";
 
-/// Routine turn context attached to `DurableBotToolExecutor` for unattended `routine:*` turns.
+/// Set on `DurableBotToolExecutor` for a turn no person started: a routine, or another Bot's message.
+/// Nobody answers an approval for it (`botTurnAttended`, bot-tool-policy.ts).
 #[derive(Debug, Clone)]
 pub struct CliRoutineTurnContext {
+    /// The input's request id, which says who started the turn.
+    pub request_id: String,
     pub task_id: Option<String>,
     pub approved_read_actions: Option<Vec<String>>,
+}
+
+impl CliRoutineTurnContext {
+    /// Why this turn may not use `name`, if it may not. The model is still offered the chat's usual
+    /// tools; a call is refused (`withBotMemoryIngress(botIngressAllowsTool)`, bot-durable.ts:659).
+    pub fn refusal(&self, name: &str) -> Option<String> {
+        let input = [Some(self.request_id.as_str())];
+        // `subagents` is the server's name for main's `subagent`.
+        let known = if name == "subagents" { "subagent" } else { name };
+        let allows = with_bot_memory_ingress(Arc::new(bot_ingress_allows_tool));
+        (!allows(known, &input)).then(|| bot_ingress_refusal(name, &input))
+    }
 }
 
 /// Format the canonical `routine:<taskId>:<fireTime>` run/request id for `aiden serve` Bot routines
@@ -75,19 +94,21 @@ fn read_task_approved_read_actions(agent_dir: &Path, bot_id: &str, task_id: &str
         .and_then(|task| task.approved_read_actions)
 }
 
-/// Resolve routine turn context for `request_id`. Returns `None` for attended (non-routine) turns.
+/// The context for a turn no person started, or `None` for a message the person sent. Only a routine
+/// has approved reads; a turn started by another Bot has none.
 pub fn resolve_cli_routine_turn_context(
     agent_dir: &Path,
     bot_id: &str,
     request_id: Option<&str>,
 ) -> Option<CliRoutineTurnContext> {
-    let req_id = request_id?;
-    if !req_id.starts_with("routine:") {
-        return None;
-    }
+    let req_id = request_id.filter(|id| !bot_turn_attended(&[Some(id)]))?;
     let task_id = routine_task_id_from_request(req_id);
     let approved_read_actions = task_id.and_then(|tid| read_task_approved_read_actions(agent_dir, bot_id, tid));
-    Some(CliRoutineTurnContext { task_id: task_id.map(str::to_owned), approved_read_actions })
+    Some(CliRoutineTurnContext {
+        request_id: req_id.to_owned(),
+        task_id: task_id.map(str::to_owned),
+        approved_read_actions,
+    })
 }
 
 /// Check whether an unattended serve routine MCP call is covered by the task's `approvedReadActions`.
@@ -118,6 +139,27 @@ pub fn check_cli_routine_mcp_call(
     if allowed { Ok(()) } else { Err(CLI_ROUTINE_APPROVAL_REFUSED) }
 }
 
+/// The system prompt of a durable Bot turn (`packages/cli/src/bots.ts:711-716`, then
+/// `bot-durable.ts:385-389`), followed by the Bot's memory.
+pub fn durable_bot_system_prompt(name: &str, instructions: &str, working_dir: &Path, memory: &str) -> String {
+    let mut parts = vec![
+        format!(
+            "You are {name}. Follow these Bot instructions within the granted tools and access:\n{}",
+            instructions.trim()
+        ),
+        format!(
+            "Working directory: {}. Use only the offered tools within their granted locations.",
+            working_dir.display()
+        ),
+        // The server offers its Bots no `routines` tool.
+        aiden_bots::system_prompt::bot_routine_guidance(&std::collections::HashSet::new()),
+    ];
+    if !memory.trim().is_empty() {
+        parts.push(format!("Bot memory:\n{}", memory.trim()));
+    }
+    parts.join("\n\n")
+}
+
 /// Build the full prompt sent to a CLI Bot routine turn (notes + open waits + `[SILENT]` rule).
 pub fn compose_cli_bot_routine_prompt(agent_dir: &Path, bot_id: &str, routine_id: &str, raw_prompt: &str) -> String {
     let dir_for_notes = agent_dir.to_path_buf();
@@ -138,96 +180,78 @@ pub fn compose_cli_bot_routine_prompt(agent_dir: &Path, bot_id: &str, routine_id
     bot_routine_message(raw_prompt, &prefix, "")
 }
 
-/// Input to [`finalize_cli_bot_routine_run`].
-pub struct FinalizeCliBotRoutineRun<'a> {
+/// One fire of a Bot routine, and the run each way it ends is recorded as.
+pub struct CliRoutineFire {
     pub task_id: String,
     pub run_id: String,
-    pub bot_id: &'a str,
     pub started_at: i64,
-    pub finished_at: i64,
     pub by_hand: bool,
-    pub outcome: Result<String, String>,
-    pub no_update: Option<&'a RoutineNoUpdateTracker>,
 }
 
-/// Build the final [`ScheduledRun`] for a CLI Bot routine turn, collapsing `[SILENT]` replies or
-/// `routine_no_update` markers into [`ScheduledRunResult::Silent`].
-pub fn finalize_cli_bot_routine_run(input: FinalizeCliBotRoutineRun<'_>) -> ScheduledRun {
-    let FinalizeCliBotRoutineRun { task_id, run_id, bot_id, started_at, finished_at, by_hand, outcome, no_update } =
-        input;
-    match outcome {
-        Ok(reply) => {
-            let marked = no_update.is_some_and(|tracker| tracker.consume(bot_id, &run_id));
-            if marked || is_silent_bot_routine_reply(&reply) {
-                ScheduledRun {
-                    id: run_id,
-                    task_id,
-                    started_at,
-                    finished_at,
-                    result: ScheduledRunResult::Silent,
-                    output: String::new(),
-                    error: None,
-                    chat_id: None,
-                    cancelled: None,
-                    skip_reason: None,
-                    by_hand: by_hand.then_some(true),
-                }
-            } else {
-                ScheduledRun {
-                    id: run_id,
-                    task_id,
-                    started_at,
-                    finished_at,
-                    result: ScheduledRunResult::Success,
-                    output: reply,
-                    error: None,
-                    chat_id: None,
-                    cancelled: None,
-                    skip_reason: None,
-                    by_hand: by_hand.then_some(true),
-                }
-            }
-        }
-        Err(err) => {
-            if let Some(tracker) = no_update {
-                tracker.consume(bot_id, &run_id);
-            }
-            ScheduledRun {
-                id: run_id,
-                task_id,
-                started_at,
-                finished_at,
-                result: ScheduledRunResult::Error,
-                output: String::new(),
-                error: Some(err),
-                chat_id: None,
-                cancelled: None,
-                skip_reason: None,
-                by_hand: by_hand.then_some(true),
-            }
+impl CliRoutineFire {
+    fn ended(self, result: ScheduledRunResult) -> ScheduledRun {
+        ScheduledRun {
+            id: self.run_id,
+            task_id: self.task_id,
+            started_at: self.started_at,
+            finished_at: aiden_core::Clock::now_ms(&aiden_core::SystemClock::new()),
+            result,
+            output: String::new(),
+            error: None,
+            chat_id: None,
+            cancelled: None,
+            skip_reason: None,
+            by_hand: self.by_hand.then_some(true),
         }
     }
-}
 
-/// Convenience wrapper for `aiden serve` when no in-memory `routine_no_update` tracker is mounted.
-pub fn finalize_cli_bot_routine_outcome(
-    task_id: String,
-    run_id: String,
-    started_at: i64,
-    finished_at: i64,
-    by_hand: bool,
-    outcome: Result<String, String>,
-) -> ScheduledRun {
-    finalize_cli_bot_routine_run(FinalizeCliBotRoutineRun {
-        task_id,
-        run_id,
-        bot_id: "",
-        started_at,
-        finished_at,
-        by_hand,
-        outcome,
-        no_update: None,
-    })
+    /// The Bot is paused, waits for Resume, or already ran this fire (`paused_by_person`,
+    /// `bot_paused`, `duplicate`; scheduled-bot-routines.ts:443-453, 535-537).
+    pub fn skipped(self, reason: &str) -> ScheduledRun {
+        ScheduledRun { skip_reason: Some(reason.to_owned()), ..self.ended(ScheduledRunResult::Skipped) }
+    }
+
+    /// The person stopped the run itself (scheduled-bot-routines.ts:730-733).
+    pub fn cancelled(self) -> ScheduledRun {
+        ScheduledRun {
+            error: Some("Routine was cancelled.".to_owned()),
+            cancelled: Some(true),
+            ..self.ended(ScheduledRunResult::Blocked)
+        }
+    }
+
+    /// What the Bot's turn came to. A turn that was cut short never counts as done
+    /// (scheduled-bot-routines.ts:512-516, 566-589).
+    pub fn finish(self, sent: Result<Value, String>, cancelled: bool, paused: bool) -> ScheduledRun {
+        let failed =
+            |fire: Self, error: String| ScheduledRun { error: Some(error), ..fire.ended(ScheduledRunResult::Error) };
+        let answer = match sent {
+            Ok(answer) => answer,
+            Err(_) if cancelled => return self.cancelled(),
+            // Paused or interrupted between the state check and the send.
+            Err(error) if error.starts_with("paused_by_person:") => return self.skipped("paused_by_person"),
+            Err(error) if error == WAITS_FOR_RESUME => return self.skipped("bot_paused"),
+            Err(error) => return failed(self, error),
+        };
+        if answer.get("deduped").and_then(Value::as_bool) == Some(true) {
+            return self.skipped("duplicate");
+        }
+        if answer.get("status").and_then(Value::as_str) == Some("interrupted") {
+            if cancelled {
+                return self.cancelled();
+            }
+            // The person paused the Bot mid-run on purpose, so nothing failed.
+            if paused {
+                return self.skipped("paused_by_person");
+            }
+            return failed(self, "The Bot was interrupted while working on this routine.".to_owned());
+        }
+        let reply = answer.get("reply").and_then(Value::as_str).unwrap_or_default();
+        if is_silent_bot_routine_reply(reply) {
+            return self.ended(ScheduledRunResult::Silent);
+        }
+        ScheduledRun { output: reply.to_owned(), ..self.ended(ScheduledRunResult::Success) }
+    }
 }
 
 /// Clean up persisted routine waits and notes when a Bot routine is removed in `aiden serve`.
@@ -259,6 +283,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_message_the_person_sent_waits_for_an_approval() {
+        let dir = tempdir().unwrap();
+        let task = ScheduledTask {
+            id: "r1".to_owned(),
+            bot_id: Some("bot:cli".to_owned()),
+            approved_read_actions: Some(vec!["cal:list_events".to_owned()]),
+            ..ScheduledTask::default()
+        };
+        std::fs::write(dir.path().join("schedules.json"), serde_json::json!({ "tasks": [task] }).to_string()).unwrap();
+        let context = |id: &str| resolve_cli_routine_turn_context(dir.path(), "bot:cli", Some(id));
+
+        assert!(context("5e8a3f5c-6f0f-4a55-9a53-9a3a1f7f0c11").is_none());
+        let routine = context("routine:r1:1700000000000").expect("nobody watches a routine");
+        assert_eq!(routine.approved_read_actions, Some(vec!["cal:list_events".to_owned()]));
+        let message = context("botreply:bmsg_1:1").expect("nobody watches a turn another Bot started");
+        assert_eq!(message.approved_read_actions, None);
+        // Another Bot's routine never lends its approved reads.
+        let other = resolve_cli_routine_turn_context(dir.path(), "bot:other", Some("routine:r1:1700000000000"));
+        assert_eq!(other.expect("still unattended").approved_read_actions, None);
+    }
+
+    #[test]
     fn cli_bot_routine_prompt_silence_and_cleanup() {
         let dir = tempdir().unwrap();
         let root = dir.path().to_path_buf();
@@ -282,34 +328,10 @@ mod tests {
         assert!(composed.contains("Watch PR #42"));
         assert!(composed.contains("[SILENT]"));
 
-        // `[SILENT]` reply collapses to ScheduledRunResult::Silent.
-        let silent = finalize_cli_bot_routine_run(FinalizeCliBotRoutineRun {
-            task_id: "r1".to_owned(),
-            run_id: "run-1".to_owned(),
-            bot_id: "bot:cli",
-            started_at: 10,
-            finished_at: 20,
-            by_hand: false,
-            outcome: Ok("[SILENT]".to_owned()),
-            no_update: None,
-        });
-        assert_eq!(silent.result, ScheduledRunResult::Silent);
-        assert!(silent.output.is_empty());
-
-        // `routine_no_update` tracker collapses filler reply to Silent.
-        let tracker = RoutineNoUpdateTracker::new();
-        tracker.mark("bot:cli", "run-2");
-        let quiet = finalize_cli_bot_routine_run(FinalizeCliBotRoutineRun {
-            task_id: "r1".to_owned(),
-            run_id: "run-2".to_owned(),
-            bot_id: "bot:cli",
-            started_at: 10,
-            finished_at: 20,
-            by_hand: false,
-            outcome: Ok("Nothing new.".to_owned()),
-            no_update: Some(&tracker),
-        });
-        assert_eq!(quiet.result, ScheduledRunResult::Silent);
+        let fire =
+            || CliRoutineFire { task_id: "r1".to_owned(), run_id: "run-1".to_owned(), started_at: 10, by_hand: false };
+        let silent = fire().finish(Ok(serde_json::json!({ "reply": "[SILENT]" })), false, false);
+        assert_eq!((silent.result, silent.output.as_str()), (ScheduledRunResult::Silent, ""));
 
         // Cleanup removes waits bound to routine r1, and forget_cli_bot_waits removes Bot waits.
         clear_cli_bot_routine_state(&root, "bot:cli", "r1");

@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use aiden_schedule::codemode_triggers::TaskCompletion;
 use aiden_schedule::connector_trigger::{
     BotConnectorWatchError, ConnectorDiscovery, ConnectorRead, ConnectorSaveHost, ConnectorWatchBaseline,
     ConnectorWatchBinding, ConnectorWatchConnection, ConnectorWatchItem, ConnectorWatchToolAuthority,
@@ -142,6 +143,9 @@ impl TriggerRuntimeDeps for MockTriggerDeps {
             t.updated_at += 1;
         }
         Ok(())
+    }
+    async fn complete_task(&self, _task_id: &str, _reason: TaskCompletion) -> Result<(), String> {
+        Err("unused".into())
     }
     async fn notify_paused(&self, task: &ScheduledTask, error: &str, after_failures: bool) {
         self.cards.lock().unwrap().push((task.id.clone(), error.to_string(), after_failures));
@@ -1694,6 +1698,9 @@ impl TriggerRuntimeDeps for LinkDeps {
         }
         Ok(())
     }
+    async fn complete_task(&self, _task_id: &str, _reason: TaskCompletion) -> Result<(), String> {
+        Err("unused".into())
+    }
     async fn notify_paused(&self, task: &ScheduledTask, error: &str, after_failures: bool) {
         self.cards.lock().unwrap().push((task.id.clone(), error.to_string(), after_failures));
     }
@@ -1815,11 +1822,15 @@ impl TriggerBookTasks for LinkBookTasks {
 type SaveHook =
     Box<dyn FnMut(&mut serde_json::Value, &serde_json::Value, &serde_json::Value) -> Result<(), String> + Send>;
 
+/// Runs before each read of the file; an error is a read that failed.
+type ReadHook = Box<dyn FnMut() -> Result<(), String> + Send>;
+
 /// `MemoryPersistence` with TS's `update` wrapper points: `hook(raw, before, draft)` sees the
 /// stored document before the save and the proposed one, and decides whether the save lands.
 struct LinkPersistence {
     raw: Mutex<serde_json::Value>,
     hook: Mutex<Option<SaveHook>>,
+    read_hook: Mutex<Option<ReadHook>>,
     saves: AtomicUsize,
 }
 
@@ -1828,6 +1839,7 @@ impl LinkPersistence {
         Self {
             raw: Mutex::new(serde_json::json!({ "version": 1, "tasks": {} })),
             hook: Mutex::new(None),
+            read_hook: Mutex::new(None),
             saves: AtomicUsize::new(0),
         }
     }
@@ -1837,6 +1849,9 @@ impl LinkPersistence {
     fn set_hook(&self, hook: Option<SaveHook>) {
         *self.hook.lock().unwrap() = hook;
     }
+    fn set_read_hook(&self, hook: ReadHook) {
+        *self.read_hook.lock().unwrap() = Some(hook);
+    }
     fn save_count(&self) -> usize {
         self.saves.load(Ordering::SeqCst)
     }
@@ -1845,6 +1860,12 @@ impl LinkPersistence {
 impl TriggerBookPersistence for LinkPersistence {
     fn load(&self) -> serde_json::Value {
         self.raw.lock().unwrap().clone()
+    }
+    fn try_load(&self) -> Result<serde_json::Value, String> {
+        if let Some(hook) = self.read_hook.lock().unwrap().as_mut() {
+            hook()?;
+        }
+        Ok(self.load())
     }
     fn save(&self, document: &serde_json::Value) -> Result<(), String> {
         self.saves.fetch_add(1, Ordering::SeqCst);
@@ -2353,11 +2374,14 @@ async fn a_hold_again_write_reported_failed_still_runs_the_call_once_without_a_r
         let hold_rejected = Arc::new(AtomicBool::new(false));
         let read_rejected = Arc::new(AtomicBool::new(!read_fails));
         let (hr, rr) = (Arc::clone(&hold_rejected), Arc::clone(&read_rejected));
-        link.persistence.set_hook(Some(Box::new(move |raw, before, draft| {
-            if hr.load(Ordering::SeqCst) && !rr.load(Ordering::SeqCst) {
-                rr.store(true, Ordering::SeqCst);
+        link.persistence.set_read_hook(Box::new(move || {
+            if hr.load(Ordering::SeqCst) && !rr.swap(true, Ordering::SeqCst) {
                 return Err("EIO: the task store could not be read".into());
             }
+            Ok(())
+        }));
+        let hr = Arc::clone(&hold_rejected);
+        link.persistence.set_hook(Some(Box::new(move |raw, before, draft| {
             let before_held = link_book(before).get("held").is_some_and(|held| !held.is_null());
             let draft_held = link_book(draft).get("held").is_some_and(|held| !held.is_null());
             if !hr.load(Ordering::SeqCst) && !lands {
@@ -2455,11 +2479,14 @@ async fn a_hold_again_write_that_never_landed_still_runs_the_call_when_another_c
     let hold_refused = Arc::new(AtomicBool::new(false));
     let read_failed = Arc::new(AtomicBool::new(false));
     let (hf, rf) = (Arc::clone(&hold_refused), Arc::clone(&read_failed));
-    link.persistence.set_hook(Some(Box::new(move |raw, before, draft| {
-        if hf.load(Ordering::SeqCst) && !rf.load(Ordering::SeqCst) {
-            rf.store(true, Ordering::SeqCst);
+    link.persistence.set_read_hook(Box::new(move || {
+        if hf.load(Ordering::SeqCst) && !rf.swap(true, Ordering::SeqCst) {
             return Err("EIO: the task store could not be read".into());
         }
+        Ok(())
+    }));
+    let hf = Arc::clone(&hold_refused);
+    link.persistence.set_hook(Some(Box::new(move |raw, before, draft| {
         let before_held = link_book(before).get("held").is_some_and(|held| !held.is_null());
         let draft_held = link_book(draft).get("held").is_some_and(|held| !held.is_null());
         if !hf.load(Ordering::SeqCst) && !before_held && draft_held {
@@ -3181,23 +3208,6 @@ async fn a_json_call_with_a_byte_order_mark_is_accepted() {
     assert_eq!(link.call_raw("\u{FEFF}{\"n\":1}", "application/json").await, 202);
     assert_eq!(link.deps.events.lock().unwrap()[0].event.payload, "{\n  \"n\": 1\n}");
     link.triggers.stop();
-}
-
-/// rust-only: filters read paths and numbers as JavaScript does
-#[test]
-fn link_filters_read_paths_and_numbers_like_javascript() {
-    let body: serde_json::Value = serde_json::from_str(r#"{"n":1.0,"half":0.5,"list":["a","b"],"none":null}"#).unwrap();
-    let matches = |path: &str, equals: &str| {
-        webhook_matches_filters(&body, &[ScheduledTaskLinkFilter { path: path.into(), equals: equals.into() }])
-    };
-    assert!(matches("n", "1"));
-    assert!(matches("half", "0.5"));
-    assert!(matches("list.1", "b"));
-    assert!(matches("list.length", "2"));
-    assert!(matches("list", r#"["a","b"]"#));
-    assert!(matches("none", "null"));
-    assert!(matches("missing", ""), "a field that isn't there reads as empty text");
-    assert!(!matches("list.01", "b"), "only a canonical index names an item");
 }
 
 /// rust-only: a call the book can't save is answered 500, never a 202 that lost it

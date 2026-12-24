@@ -28,9 +28,8 @@ struct Opened {
 struct ActiveOpened {
     chat_id: String,
     saved: Weak<Object>,
-    /// Retained snapshot of the single active open chat so [`aiden_chats::apply_chat_turn_settlement`]
-    /// can merge terminal turn deltas in O(1) without reloading from disk.
-    snapshot: Arc<Object>,
+    /// What [`App::try_apply_transcript_settlement`] checks a settled turn against.
+    head: aiden_chats::ChatSettlementHead,
     len: usize,
 }
 
@@ -141,7 +140,7 @@ impl App {
             cache.active = Some(ActiveOpened {
                 chat_id: chat_id.to_owned(),
                 saved: Arc::downgrade(saved),
-                snapshot: Arc::clone(saved),
+                head: aiden_chats::ChatSettlementHead::of(saved),
                 len,
             });
             cache.inactive.truncate(KEPT.saturating_sub(1));
@@ -150,65 +149,46 @@ impl App {
         }
     }
 
-    /// Attempts an O(1) delta merge of a settled turn into the currently open transcript using
-    /// [`aiden_chats::apply_chat_turn_settlement`] and [`aiden_chats::chat_includes_settlement_target`].
-    /// Returns `true` when merged cleanly (skipping a full `reload_transcript()`), or `false` on
-    /// any fail-closed rejection so the caller falls back to `reload_transcript()`.
+    /// Adds a settled turn's reply to the open transcript, so the chat's other messages are not
+    /// made again from the saved chat. `false` when the settlement does not follow the messages on
+    /// screen ([`aiden_chats::apply_chat_turn_settlement`]): the caller then reads the chat again.
     pub(crate) fn try_apply_transcript_settlement(
         &mut self,
         chat_id: &str,
         settlement: &aiden_chats::ChatTurnSettlement,
     ) -> bool {
-        let Some(cached_snapshot) = self
+        let shown = self.transcript.messages.len();
+        let Some(active) = self
             .kernel
             .slots
-            .peek(&OPENED)
-            .and_then(|c| c.active.as_ref())
-            .filter(|a| a.chat_id == chat_id && a.len == self.transcript.messages.len())
-            .map(|a| Arc::clone(&a.snapshot))
+            .get_mut(&OPENED)
+            .and_then(|cache| cache.active.as_mut())
+            .filter(|active| active.chat_id == chat_id && active.len == shown)
         else {
             return false;
         };
-        let merged = match aiden_chats::apply_chat_turn_settlement(Some(cached_snapshot.as_ref()), settlement) {
-            aiden_chats::ChatSettlementMergeResult::Merged(obj) => obj,
-            aiden_chats::ChatSettlementMergeResult::Rejected(_) => return false,
+        let reply = match &settlement.message {
+            None => None,
+            Some(message) => match stored_message(&Value::Object(message.clone())) {
+                None => return false,
+                reply => reply,
+            },
         };
-        let target = aiden_chats::PendingSettlementResyncTarget {
-            chat_id: settlement.chat_id.clone(),
-            message_id: settlement
-                .message
-                .as_ref()
-                .and_then(|m| m.get("id"))
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-            summary_revision: settlement.summary_revision.clone(),
-            message_count: settlement.message_count,
-        };
-        if !aiden_chats::chat_includes_settlement_target(Some(&merged), Some(&target)) {
+        let Ok(merge) = aiden_chats::apply_chat_turn_settlement(Some(&mut active.head), settlement) else {
             return false;
-        }
-        if let Some(msg_obj) = &settlement.message {
-            let msg_val = Value::Object(msg_obj.clone());
-            let Some(parsed) = stored_message(&msg_val) else {
-                return false;
-            };
-            if let Some(existing) = self.transcript.messages.iter_mut().find(|m| m.id == parsed.id) {
-                *existing = parsed;
-            } else {
-                self.transcript.messages.push(parsed);
+        };
+        if let Some(reply) = reply {
+            if merge == aiden_chats::ChatSettlementMerge::ReplaceLast {
+                self.transcript.messages.pop();
             }
+            self.transcript.messages.push(reply);
         }
-        let new_len = self.transcript.messages.len();
-        let merged_arc = Arc::new(merged);
-        if let Some(cache) = self.kernel.slots.get_mut(&OPENED)
-            && let Some(active) = cache.active.as_mut()
-            && active.chat_id == chat_id
+        active.len = self.transcript.messages.len();
+        // The copy these messages now stand for, so the next `reload_transcript` keeps them.
+        if let Ok(Some(saved)) = self.services.chats.get_shared(chat_id)
+            && aiden_chats::ChatSettlementHead::of(&saved) == active.head
         {
-            active.snapshot = merged_arc;
-            active.len = new_len;
-            if let Ok(Some(fresh)) = self.services.chats.get_shared(chat_id) {
-                active.saved = Arc::downgrade(&fresh);
-            }
+            active.saved = Arc::downgrade(&saved);
         }
         self.chat_load_failed = false;
         self.transcript.failure_actions =

@@ -218,6 +218,20 @@ impl SqliteDurableStorage {
         Ok(self.page(&lock(&self.conn), known, "id = ?", &[sql_id(id)], false, Some(1))?.pop())
     }
 
+    /// Every committed entry of a conversation (newest first), compacted ones included.
+    pub fn all_entries(&self, conversation_id: &str) -> Result<Vec<EntryRecord>, DurableError> {
+        let mut entries = Vec::new();
+        let mut cursor = None;
+        loop {
+            let page = self.scan_entries(conversation_id, EntryScanOrder::Descending, 5_000, cursor)?;
+            entries.extend(page.items);
+            cursor = page.next;
+            if cursor.is_none() {
+                return Ok(entries);
+            }
+        }
+    }
+
     /// Paginated entry scan.
     pub fn scan_entries(
         &self,
