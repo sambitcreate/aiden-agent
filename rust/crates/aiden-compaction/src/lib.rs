@@ -79,6 +79,7 @@ pub mod diagnostics;
 pub mod engine;
 pub mod facts;
 pub mod fork_summary_journal;
+mod inspected;
 pub mod legacy_session;
 pub mod migration;
 pub mod pi_sessions;

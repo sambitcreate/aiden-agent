@@ -26,7 +26,7 @@ fn map_settings_write<T>(
     }
 }
 
-fn restart_refusal(app: &App) -> Option<aiden_updater::AppUpdateRestartRefusal> {
+pub(crate) fn restart_refusal(app: &App) -> Option<aiden_updater::AppUpdateRestartRefusal> {
     if app.environment_ui.git_busy || crate::create_images::is_closing(app) || app.services.quit.is_committed() {
         Some(aiden_updater::AppUpdateRestartRefusal::Busy)
     } else if !app.services.updater.capabilities().app_updates {

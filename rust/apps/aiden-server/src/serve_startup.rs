@@ -5367,6 +5367,8 @@ impl CliBots {
         drop(timeout(Duration::from_secs(10), self.active_durable_turns.idle(bot_id)).await);
         if let Err(error) = self.forget_routines(bot_id).await {
             self.sessions.reopen(bot_id);
+            // A message taken just before the Bot closed could not start its turn.
+            self.answer_queued(bot_id);
             return Err(error);
         }
         let _ignored = self.bot_store.delete(bot_id);

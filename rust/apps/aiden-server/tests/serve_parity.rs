@@ -23,6 +23,7 @@ mod serve_parity {
     pub mod daemon_hooks_and_remote;
     pub mod generation_watchdog_sleep;
     pub mod mcp_and_oauth;
+    pub mod mcp_presets;
     pub mod mcp_secret_masking;
     pub mod scheduled_checks;
     pub mod schedules_and_watchdog;

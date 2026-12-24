@@ -927,22 +927,27 @@ async fn use_own_chat_drops_binding_only() {
 #[tokio::test]
 async fn moved_chat_detaches_tasks() {
     let store = ScheduleStore::in_memory(Some(Arc::new(|| NOW)));
-    let saved = store
-        .save(&ScheduledTaskInput {
-            name: "Bound".to_owned(),
-            mode: Some(ScheduledTaskMode::Llm),
-            cron: "0 9 * * *".to_owned(),
-            timezone: Some("UTC".to_owned()),
-            workspace_id: Some("ws-1".to_owned()),
-            prompt: Some("Hi".to_owned()),
-            origin_chat_id: Some("chat-1".to_owned()),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    let touched = store.detach_moved_chat("chat-1", Some("ws-2")).await.unwrap();
-    assert_eq!(touched, 1);
-    assert_eq!(store.get(&saved.id).await.unwrap().origin_chat_id, None);
+    let input = |name: &str| ScheduledTaskInput {
+        name: name.to_owned(),
+        mode: Some(ScheduledTaskMode::Llm),
+        cron: "0 9 * * *".to_owned(),
+        timezone: Some("UTC".to_owned()),
+        prompt: Some("Hi".to_owned()),
+        ..Default::default()
+    };
+    let owns = store.save(&input("Its own chat")).await.unwrap();
+    let moved = store.ensure_chat_id(&owns.id, |id| async move { Ok(id) }).await.unwrap();
+    let posts = ScheduledTaskInput { origin_chat_id: Some(moved.clone()), ..input("Posts into it") };
+    let posts = store.save(&posts).await.unwrap();
+    let other = ScheduledTaskInput { origin_chat_id: Some("chat-2".to_owned()), ..input("Another chat") };
+    let other = store.save(&other).await.unwrap();
+
+    let released = store.release_moved_chat(&moved).await.unwrap();
+    assert_eq!(released.len(), 2);
+    assert_eq!(store.get(&posts.id).await.unwrap().origin_chat_id, None);
+    assert_eq!(store.get(&owns.id).await.unwrap().chat_id, None);
+    assert_eq!(store.get(&other.id).await.unwrap(), other);
+    assert!(store.release_moved_chat(&moved).await.unwrap().is_empty(), "nothing is left to let go of");
 }
 
 /// ts: a task that runs when something changes has no cron, survives a reload and turns on without needing attention

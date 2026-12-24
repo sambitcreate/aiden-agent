@@ -1242,8 +1242,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     for surface in crate::environment_ui::environment_surfaces(s, cx) {
         root = root.child(surface);
     }
-    if let Some(cards) = crate::app_controls::app_controls_overlay(s) {
-        root = root.child(cards);
+    for overlay in crate::app_controls::app_controls_overlays(s) {
+        root = root.child(overlay);
     }
     if matches!(s.route(), Route::Home | Route::Chat { .. })
         && let Some(shown) = presentation_overlay(s)

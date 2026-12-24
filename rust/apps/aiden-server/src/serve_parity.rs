@@ -163,6 +163,17 @@ pub mod state {
         serve_lifetime::acquire_lease(file, false, argv_override)
     }
 
+    /// One gate per file: two stores of this process take turns, not refuse as if another process had it.
+    fn gate_of(file: &Path) -> Arc<tokio::sync::Mutex<()>> {
+        type Gate = std::sync::Weak<tokio::sync::Mutex<()>>;
+        static GATES: Mutex<BTreeMap<PathBuf, Gate>> = Mutex::new(BTreeMap::new());
+        let mut gates = GATES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        gates.retain(|_, gate| gate.strong_count() > 0);
+        let gate = gates.get(file).and_then(Gate::upgrade).unwrap_or_default();
+        gates.insert(file.to_owned(), Arc::downgrade(&gate));
+        gate
+    }
+
     /// Serialized, lease-guarded, atomic JSON document store (`JsonStore` in `state.ts`).
     #[derive(Clone)]
     pub struct JsonStore {
@@ -174,7 +185,8 @@ pub mod state {
     impl JsonStore {
         /// Creates a store backed by `file` with fallback `default`.
         pub fn new(file: impl Into<PathBuf>, default: Value) -> Self {
-            Self { file: file.into(), default, gate: Arc::new(tokio::sync::Mutex::new(())) }
+            let file = file.into();
+            Self { gate: gate_of(&file), file, default }
         }
 
         /// Path of the backing file.
@@ -3293,14 +3305,9 @@ pub mod mcp_and_oauth {
             "presets" => return Ok((Value::Array(cli_mcp_presets()), warnings)),
             "preset" => {
                 let id = args.get(1).map(String::as_str).unwrap_or("");
-                if id == "imcp" || aiden_mcp::presets::get_mcp_preset(id).is_some_and(|p| p.mac_app.is_some()) {
-                    return Err("This connector is set up in Aiden Agent on your Mac.".to_owned());
-                }
-                let preset = cli_mcp_presets()
-                    .into_iter()
-                    .find(|p| p.get("id").and_then(Value::as_str) == Some(id))
-                    .ok_or_else(|| format!("Unknown MCP preset \"{id}\"."))?;
-                return Ok((preset, warnings));
+                presets::check_preset(id)?;
+                let preset = cli_mcp_presets().into_iter().find(|p| p.get("id").and_then(Value::as_str) == Some(id));
+                return Ok((preset.ok_or_else(|| "MCP preset not found.".to_owned())?, warnings));
             }
             _ => {}
         }

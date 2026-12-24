@@ -13,6 +13,8 @@ use aiden_tools::seam::ToolCall;
 use tempfile::TempDir;
 
 use super::*;
+mod answers;
+
 use crate::app::{AppEvent, UiEvent};
 use crate::launch::{bootstrap, launch_env, test_profile};
 
@@ -58,20 +60,26 @@ pub(super) fn run_until(s: &mut App, done: impl Fn(&App) -> bool) {
 
 /// A chat whose saved reply shows a spending card.
 pub(super) fn chat_with_card(s: &mut App) -> (String, aiden_app_proposals::ProposalView) {
+    let ask = json!({ "action": "propose_spending_limit", "chatUsd": 12.5 });
+    chat_with(s, "aiden_system_proposals", ask)
+}
+
+/// A chat whose saved reply shows the one card `tool` answered `arguments` with.
+fn chat_with(s: &mut App, tool: &str, arguments: Value) -> (String, aiden_app_proposals::ProposalView) {
     let chat = s
         .services
         .chats
         .create(NewChat { workspace_id: Some("default".into()), ..Default::default() })
         .expect("a chat");
     let chat_id = chat.get("id").and_then(Value::as_str).unwrap().to_owned();
-    let ask = json!({ "action": "propose_spending_limit", "chatUsd": 12.5 });
-    call(s, turn(&chat_id, None), "aiden_system_proposals", ask).expect("a card");
+    call(s, turn(&chat_id, None), tool, arguments).expect("a card");
     assert_eq!(s.owned_proposals(&chat_id), Vec::new(), "no saved message shows it yet");
 
     let refs = s.take_shown_proposals(&chat_id).expect("the reply's cards");
     assert_eq!(s.take_shown_proposals(&chat_id), None, "one reply keeps them");
     let reply = json!({ "role": "assistant", "content": "", "appProposals": refs });
     s.services.chats.append_message(&chat_id, &reply, AppendMeta::default()).expect("the reply");
+    s.app_controls.proposals.refresh();
     let mut cards = s.owned_proposals(&chat_id);
     assert_eq!(cards.len(), 1);
     (chat_id, cards.remove(0))

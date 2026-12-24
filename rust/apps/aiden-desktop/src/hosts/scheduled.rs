@@ -232,13 +232,16 @@ impl ScheduledSettingsHost for App {
 
     /// `defaultTimezone` is validated (`validateTimezone`) before it is saved.
     fn scheduled_settings_set_timezone(&mut self, tz: String) {
-        self.scheduled.settings_state.timezone_draft = tz.clone();
         let change = ScheduledSettingChange::Timezone(tz.clone());
         match aiden_schedule::validate_timezone(&tz) {
             Ok(valid) => {
                 let patch = [("scheduledDefaultTimezone", Some(Value::from(valid.as_str())))];
                 if save_scheduled_settings(self, change, patch) {
-                    self.scheduled.settings_state.settings.default_timezone = valid;
+                    let state = &mut self.scheduled.settings_state;
+                    state.show_settings(aiden_schedule::types::ScheduledTaskSettings {
+                        default_timezone: valid,
+                        ..state.settings.clone()
+                    });
                 }
             }
             Err(error) => {
@@ -300,11 +303,10 @@ pub(crate) fn load_scheduled_settings(app: &mut App) {
         serde_json::from_str(&aiden_json::to_string(settings?.get(key)?)).ok()
     });
     let state = &mut app.scheduled.settings_state;
-    state.timezone_draft.clone_from(&loaded.default_timezone);
     state.keep_awake.enabled = loaded.keep_awake_while_working;
     // The check-backs switch follows the setting its own page reads.
     let chat_check_backs = state.settings.chat_check_backs;
-    state.settings = aiden_schedule::types::ScheduledTaskSettings { chat_check_backs, ..loaded };
+    state.show_settings(aiden_schedule::types::ScheduledTaskSettings { chat_check_backs, ..loaded });
     // Wire the real Bot routine events, connector watches and Bot routines at launch, and keep
     // the remote task-link webhook port pointed at the running scheduler's trigger book.
     let _ = crate::bots::routine_events::ensure_desktop_bot_routines(app);

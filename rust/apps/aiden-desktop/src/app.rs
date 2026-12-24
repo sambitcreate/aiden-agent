@@ -3515,6 +3515,9 @@ impl App {
         }
         crate::profile_page::sync_route(self);
         crate::remote_chat::hold::follow_route(self);
+        let chat = matches!(self.route(), Route::Home | Route::Chat { .. }).then(|| self.composer_chat_id());
+        self.app_controls.proposals.follow_chat(chat);
+        crate::turns::queue::follow_route(self);
         self.sync();
     }
 

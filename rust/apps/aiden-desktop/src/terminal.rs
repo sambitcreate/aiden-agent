@@ -273,8 +273,17 @@ impl TerminalState {
     /// `closeForWorkspaceAndWait(id)`: ends the workspace's shells and waits for them, refusing
     /// while one is still exiting or left a job behind.
     pub fn close_workspace_and_wait(&mut self, workspace_id: &str) -> Result<(), String> {
+        self.close_workspace_to_wait(workspace_id)()
+    }
+
+    /// Ends the workspace's shells. What it returns waits for them, on any thread.
+    pub fn close_workspace_to_wait(
+        &mut self,
+        workspace_id: &str,
+    ) -> impl FnOnce() -> Result<(), String> + Send + use<> {
         self.close_workspace(workspace_id);
-        self.sessions.wait_for_workspace(workspace_id, WORKSPACE_EXIT_TIMEOUT)
+        let (sessions, id) = (self.sessions.clone(), workspace_id.to_owned());
+        move || sessions.wait_for_workspace(&id, WORKSPACE_EXIT_TIMEOUT)
     }
 
     /// Whether one more shell may start beside the ones still running.

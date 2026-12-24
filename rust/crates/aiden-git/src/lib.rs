@@ -32,6 +32,7 @@ pub mod repository_identity;
 pub mod review;
 pub mod runner;
 pub mod service;
+pub mod worktree_states;
 pub mod worktrees;
 
 pub use crate::cancel::CancelToken;
@@ -60,6 +61,7 @@ pub use crate::service::{
     GitBranches, GitInfo, GitService, GitServiceOptions, GitServiceTuning, RepositoryPaths, ReviewFsHooks,
     WorkspaceSummary,
 };
+pub use crate::worktree_states::{WorktreeState, WorktreeStateTarget};
 pub use crate::worktrees::{
     AUTO_WORKTREE_BRANCH_PREFIX, AUTO_WORKTREE_FALLBACK_SLUG, AUTO_WORKTREE_SLUG_MAX_LENGTH, CreatedWorktree,
     WORKTREE_FOLDER_ALREADY_EXISTS, WorktreeListEntry, auto_worktree_branch_name, is_valid_branch_name,

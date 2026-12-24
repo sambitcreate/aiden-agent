@@ -539,6 +539,8 @@ pub(crate) struct BotSessions {
 struct Shared {
     /// Bots that are deleted or being deleted. Nothing more is written for them.
     closed: HashSet<String>,
+    /// Those of them that are gone for good.
+    forgotten: HashSet<String>,
     /// Bots whose turn could not be written down. Gone once a write works again.
     unsaved: HashMap<String, Unsaved>,
 }
@@ -624,15 +626,16 @@ impl BotSessions {
     }
 
     /// Closes the conversation of a Bot that is being deleted: it takes no message and nothing more is
-    /// written. Whoever waits for an answer stops waiting.
+    /// written. Whoever waits for an answer hears how it ended from [`Self::forget`] or
+    /// [`Self::reopen`].
     pub(crate) fn close(&self, bot_id: &str) {
         self.locked().closed.insert(bot_id.to_owned());
-        self.changed.notify_waiters();
     }
 
-    /// The Bot could not be deleted after all.
+    /// The Bot could not be deleted after all, so its messages stand where they stood.
     pub(crate) fn reopen(&self, bot_id: &str) {
         self.locked().closed.remove(bot_id);
+        self.changed.notify_waiters();
     }
 
     pub(crate) fn is_closed(&self, bot_id: &str) -> bool {
@@ -674,6 +677,7 @@ impl BotSessions {
     pub(crate) fn forget(&self, bot_id: &str) {
         let mut shared = self.locked();
         shared.closed.insert(bot_id.to_owned());
+        shared.forgotten.insert(bot_id.to_owned());
         shared.unsaved.remove(bot_id);
         drop(shared);
         drop(std::fs::remove_file(self.path(bot_id)));
@@ -685,8 +689,11 @@ impl BotSessions {
     pub(crate) fn submission(&self, bot_id: &str, submission_id: &str) -> Result<Option<Submission>, String> {
         let paused = self.pauses.get(bot_id).map_err(|e| e.to_string())?.is_some();
         let shared = self.locked();
-        if shared.closed.contains(bot_id) {
+        if shared.forgotten.contains(bot_id) {
             return Ok(None);
+        }
+        if shared.closed.contains(bot_id) {
+            return Ok(Some(Submission::Pending { held: false }));
         }
         let found = self.load(bot_id)?.submission(submission_id, paused);
         match shared.unsaved.get(bot_id) {

@@ -798,6 +798,8 @@ fn settled_row<H: TranscriptHost + 'static>(
                 read_aloud: snap.read_aloud.as_ref().filter(|ra| ra.message_id == message.id),
             };
             row_el = row_el.hover_group().children(reply_view(host, reply, theme, find));
+            let cards = host.message_cards(message);
+            row_el = row_el.children(cards.into_iter().map(|card| crate::chat_find_bar::painted(find, card)));
             if let Some(failure) = parse_provider_failure_v1(message.provider_failure.as_ref()) {
                 row_el = row_el.child(crate::chat_find_bar::painted(
                     find,

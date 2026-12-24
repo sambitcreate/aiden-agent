@@ -144,6 +144,7 @@ use aiden_config::PortableConfigStores;
 use aiden_core::{Clock, EnvSnapshot};
 use aiden_pi_ai::types::AssistantMessage;
 use aiden_remote_host::pairing_requests::{PairingRequestNotificationContent, PairingRequestNotifierSystem};
+use aiden_remote_server::bots::session::AidenRemoteBotSessionService;
 use aiden_schedule::store::ScheduleStore as RealScheduleStore;
 use aiden_secrets::pi_store::EncryptedPiCredentialStore;
 use aiden_secrets::provider_keys::ProviderKeyStore;
@@ -1684,6 +1685,10 @@ impl DesktopBotRuntime {
             let issue = services
                 .issues
                 .on_change(refresh_live(live, |live, bot| async move { live.refresh_activity(&bot).await }));
+            let bot_access =
+                tool_ctx.app_service.on_access_change(Arc::new(refresh_live(live, |live, bot| async move {
+                    live.refresh_connect_cards(Some(&bot)).await;
+                })));
             vec![
                 Box::new(move || question.call()),
                 Box::new(move || handoff.call()),
@@ -1691,6 +1696,7 @@ impl DesktopBotRuntime {
                 Box::new(move || plan.off()),
                 Box::new(move || approval.call()),
                 Box::new(issue),
+                bot_access,
             ]
         };
         let proj_for_intents = live_projection.clone();
@@ -1869,9 +1875,30 @@ impl DesktopBotRuntime {
         }
     }
 
+    /// A connect card a phone shows as pending turns Connected once the app is set up here. The
+    /// listener lives as long as the registry; the handle has nothing to release.
+    pub(super) fn refreshing_remote_cards(
+        &self,
+        sessions: AidenRemoteBotSessionService,
+    ) -> Arc<AidenRemoteBotSessionService> {
+        let sessions = Arc::new(sessions);
+        let (follower, tasks) = (Arc::downgrade(&sessions), super::peers::runtime_handle());
+        drop(self.services.mcp_manager().status_registry().subscribe(move |_| {
+            if let Some(sessions) = follower.upgrade() {
+                tasks.spawn(async move { sessions.refresh_connect_cards().await });
+            }
+        }));
+        sessions
+    }
+
     /// Attach desktop's shared OAuth/secret-aware [`McpManager`] to both Bot services and catalog.
     pub fn set_mcp_manager(&self, manager: Arc<McpManager>) {
         self.services.set_mcp_manager(Arc::clone(&manager));
+        // An app that was connected or signed in turns its card Connected in every open chat. The
+        // listener lives as long as the registry; the handle has nothing to release.
+        let refresh =
+            refresh_live(&self.live_projection, |live, _| async move { live.refresh_connect_cards(None).await });
+        drop(manager.status_registry().subscribe(move |status| refresh(&status.server_id)));
         self.catalog.set_mcp_manager(manager);
     }
 

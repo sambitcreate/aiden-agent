@@ -481,6 +481,25 @@ fn switching_chats_retains_the_queue_without_delivering_it_into_another_conversa
     assert!(!body.contains("New chat draft"));
 }
 
+/// rust-only: `queue.closeEditor()` when the composer unmounts (renderer/components/queued-messages.tsx:40)
+#[test]
+fn leaving_the_chat_closes_the_queue_editor_so_the_message_still_goes_out() {
+    let mut app = launched();
+    hold(&app);
+    send_and_hold(&mut app, "Hold while the queued message is edited.");
+    queue_from_composer(&mut app, "Send me after the reply");
+    let original = app.state().composer_chat_id();
+    app.click_button("Edit queued message 1");
+    app.wait_until("the editor", |a| a.role("dialog", "Edit queued message").is_some());
+    app.fill("queued-edit-input", "An edit nobody saved");
+    app.h.update(|s, _| s.navigate(aiden_shell_core::route::Route::Home));
+    app.wait_until("the editor to close", |a| a.role("dialog", "Edit queued message").is_none());
+    release(&app);
+    open_chat(&mut app, &original);
+    app.wait_until("the queued turn", |a| requests_with(a, "Send me after the reply") == 1);
+    assert_eq!(requests_with(&app, "An edit nobody saved"), 0);
+}
+
 /// The first saved chat's id.
 fn first_chat(app: &AppHarness) -> String {
     app.state().sidebar.chats.iter().find(|chat| !chat.draft).map(|chat| chat.id.clone()).expect("a saved chat")
