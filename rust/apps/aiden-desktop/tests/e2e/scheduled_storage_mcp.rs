@@ -454,7 +454,7 @@ fn stored_task_names(app: &AppHarness) -> Vec<String> {
 }
 
 /// Offscreen review screenshot once motion has settled, when `AIDEN_SNAP_DIR` is set.
-fn scheduled_snap(app: &mut AppHarness, name: &str) {
+pub(crate) fn scheduled_snap(app: &mut AppHarness, name: &str) {
     if let Some(dir) = crate::snap_env("AIDEN_SNAP_DIR") {
         // Let enter/exit motion finish so the picture shows the resting UI.
         for _ in 0..6 {

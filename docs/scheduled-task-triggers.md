@@ -81,5 +81,6 @@ The Rust desktop app and its `aiden serve` follow this page, with these differen
 - On `aiden serve`, what a watch's check found is dropped when the task was edited while the check ran, and the edited watch starts a new interval.
 - On the desktop, a check that ends its task (`done`, or its automatic stop time) leaves a task that was edited while the check ran on. A push-event task that is given a later stop time keeps listening until then.
 - The editor shows the automatic stop time a saved one-time task already has, so it can be cleared. Settings shows when a one-time task runs.
+- The editor's starter code and help for a check use the results a check may return: `{ wake: { prompt } }` to wake Aiden, and `{}` or `{ state }` to stay quiet. `wake: true` is refused.
 - A stored task whose schedule or check can't be read is listed as switched off with "Needs attention: ..." and its file is left alone. It can't be turned on until it is saved again.
 - Clicking a scheduled run's system notification doesn't open its chat yet.

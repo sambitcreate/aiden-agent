@@ -256,6 +256,8 @@ pub fn notification_settings_popover<H: ScheduledViewHost>(
             p,
         )
         .label("Notification settings")
+        // The list below the toolbar is drawn after it.
+        .raise()
         .anchored(NOTIFICATION_SETTINGS_KEY.to_owned(), Side::Bottom, Align::End, 6.0),
     )
 }
