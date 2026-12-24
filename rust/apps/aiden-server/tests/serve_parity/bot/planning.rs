@@ -14,13 +14,13 @@ use crate::serve_parity::support::temp_dir;
 
 impl Host {
     /// Sends the person's message and returns the last request the model saw, with every tool answer.
-    async fn ask(&self, text: &str, replies: Vec<Reply>) -> String {
+    pub async fn ask(&self, text: &str, replies: Vec<Reply>) -> String {
         self.script(replies);
         self.bots.send_durable(&self.bot_id, text, None, None).await.expect("the Bot answers");
         self.last_asked()
     }
 
-    fn last_asked(&self) -> String {
+    pub fn last_asked(&self) -> String {
         self.asked.lock().unwrap().last().unwrap().clone()
     }
 
@@ -31,14 +31,14 @@ impl Host {
         tools.map(|tool| tool["function"]["name"].as_str().unwrap().to_owned()).collect()
     }
 
-    fn tasks(&self) -> Vec<ScheduledTask> {
+    pub fn tasks(&self) -> Vec<ScheduledTask> {
         let text = std::fs::read_to_string(self.dir.join("schedules.json")).unwrap();
         let saved: Value = serde_json::from_str(&text).unwrap();
         serde_json::from_value(saved["tasks"].clone()).unwrap()
     }
 
     /// The notes of the Bot's open waits.
-    fn waits(&self) -> Vec<String> {
+    pub fn waits(&self) -> Vec<String> {
         let dir = self.dir.clone();
         let store = BotWaitStore::new(BotWaitStoreOptions::new(move || dir.clone()));
         store.list(&self.bot_id).unwrap().into_iter().map(|wait| wait.note).collect()
@@ -51,19 +51,19 @@ impl Host {
         store.render(&self.bot_id, TASK).unwrap()
     }
 
-    async fn cards(&self, kind: &str) -> Vec<Value> {
+    pub async fn cards(&self, kind: &str) -> Vec<Value> {
         let session = self.bots.durable_session_snapshot(&self.bot_id).await.unwrap();
         let entries = session["entries"].as_array().unwrap().iter();
         entries.filter(|entry| entry["kind"] == kind).map(|entry| entry["data"].clone()).collect()
     }
 }
 
-fn daily(name: &str) -> Value {
+pub fn daily(name: &str) -> Value {
     let schedule = json!({ "kind": "daily", "time": "09:00" });
     json!({ "action": "create", "name": name, "prompt": "Write the brief.", "schedule": schedule })
 }
 
-fn say() -> Reply {
+pub fn say() -> Reply {
     Reply::Say("Done.")
 }
 
@@ -162,7 +162,7 @@ async fn a_routine_keeps_notes_and_can_stay_quiet_but_plans_nothing() {
     let answers = host.last_asked();
     assert!(answers.contains("Schedules are off for this Bot."), "{answers}");
     assert!(answers.contains("Wake-ups are off for this Bot turn."), "{answers}");
-    assert!(answers.contains("not_person_turn") || answers.contains("await_event is not available"), "{answers}");
+    assert!(answers.contains("Only a turn the person started can open a new wait."), "{answers}");
     assert_eq!(host.tasks().len(), 1);
     assert!(host.waits().is_empty());
     let notices = host.cards("aiden.bot-notice").await;

@@ -1,12 +1,12 @@
 //! Each durable Bot's conversation on `aiden serve`: one JSON file with its entries, the turn it
 //! runs, and the messages waiting for that turn to end (`main/services/bot-runtime/bot-session-service.ts`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use aiden_bot_runtime::bot_input_entry::{BOT_MESSAGE_INPUT_KIND, BOT_PERSON_INPUT_KIND, BOT_ROUTINE_INPUT_KIND};
-use aiden_bot_runtime::durable_harness::EntryRecord;
+use aiden_bot_runtime::durable_harness::{EntryRecord, TOOL_INTERRUPTED};
 use aiden_bots::ingress::bot_turn_attended;
 use aiden_bots::pause_store::BotPauseStore;
 use serde::{Deserialize, Serialize};
@@ -217,7 +217,7 @@ impl Session {
         if self.running() == Some(submission_id) {
             return Submission::Pending { held: false };
         }
-        if self.queued().iter().any(|input| input.submission_id == submission_id) {
+        if self.is_queued(submission_id) {
             return Submission::Pending { held: paused || self.interrupted().is_some() };
         }
         if let Some(ending) = self.ending(submission_id) {
@@ -251,6 +251,10 @@ impl Session {
         }
         self.append("queued", [serde_json::to_value(input).map_err(|e| e.to_string())?]);
         Ok(())
+    }
+
+    pub(crate) fn is_queued(&self, submission_id: &str) -> bool {
+        self.list("queued").iter().any(|input| input["submissionId"].as_str() == Some(submission_id))
     }
 
     /// The next message to answer. None while a turn runs or waits for Resume.
@@ -292,12 +296,12 @@ impl Session {
         Ok(())
     }
 
-    /// Runs the interrupted turn again from its last finished step, as the same input
-    /// (bot-session-service.ts:1579).
+    /// Runs the interrupted turn again from where it stopped, as the same input
+    /// (bot-session-service.ts:1579). Tool calls that finished never run again.
     pub(crate) fn resume(&mut self, now: i64) -> Option<BotInput> {
         let submission_id = self.interrupted()?.to_owned();
         let input = self.running_input(&submission_id, now);
-        let done = finished_steps(self.list("runningEntries"));
+        let done = answered_steps(self.list("runningEntries"), now);
         self.set("status", "running");
         self.set("interruptedSubmission", Value::Null);
         self.set("runningSubmission", submission_id);
@@ -373,7 +377,7 @@ impl Session {
             }
             TurnEnd::Completed => {
                 let input = self.running_input(submission_id, now);
-                self.settle(&input, None);
+                self.settle(&input, None, now);
                 let mut done = self.list("completedRequestIds").to_vec();
                 for id in input.request_id.as_deref().into_iter().chain(resumed_by) {
                     if !done.iter().any(|known| known.as_str() == Some(id)) {
@@ -384,7 +388,7 @@ impl Session {
             }
             TurnEnd::Failed { error, model_error } => {
                 let input = self.running_input(submission_id, now);
-                self.settle(&input, Some(json!({ "error": error, "modelError": model_error })));
+                self.settle(&input, Some(json!({ "error": error, "modelError": model_error })), now);
             }
         }
         true
@@ -395,7 +399,7 @@ impl Session {
     pub(crate) fn dismiss(&mut self, now: i64) -> Option<String> {
         let submission_id = self.running().or(self.interrupted())?.to_owned();
         let input = self.running_input(&submission_id, now);
-        self.settle(&input, Some(json!({})));
+        self.settle(&input, Some(json!({})), now);
         Some(submission_id)
     }
 
@@ -416,10 +420,10 @@ impl Session {
         self.set("endings", endings.split_off(old));
     }
 
-    /// Moves the turn into the conversation. Without an answer only its finished steps are kept, and
-    /// a message nothing was done for is left out, so it can be sent again.
-    fn settle(&mut self, input: &BotInput, ending: Option<Value>) {
-        let written = finished_steps(self.list("runningEntries"));
+    /// Moves the turn into the conversation with everything it did. Without an answer, a message
+    /// nothing was done for is left out, so it can be sent again.
+    fn settle(&mut self, input: &BotInput, ending: Option<Value>, now: i64) {
+        let written = answered_steps(self.list("runningEntries"), now);
         let dismissed = ending.as_ref().is_some_and(|ending| ending.get("error").is_none());
         if ending.is_none() || dismissed || !written.is_empty() {
             self.append("entries", std::iter::once(input.entry()).chain(written));
@@ -498,19 +502,25 @@ fn reply_of(entries: &[Value]) -> String {
     texts.filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n")
 }
 
-/// `written` without the step a turn was in the middle of: a tool call with no result can't be sent
-/// to a model again. Cards stay.
-fn finished_steps(written: &[Value]) -> Vec<Value> {
-    let Some(last) = written.iter().rposition(|entry| entry["role"] == "assistant") else {
-        return written.to_vec();
-    };
-    let answered = |id: &Value| written[last..].iter().any(|entry| entry["toolCallId"] == *id);
+/// `written` with an answer for every tool call of its last step. A model takes no call without one,
+/// and one that was cut short may have done its work, so it is told so (as the shared harness does).
+fn answered_steps(written: &[Value], now: i64) -> Vec<Value> {
+    let mut steps = written.to_vec();
+    let Some(last) = written.iter().rposition(|entry| entry["role"] == "assistant") else { return steps };
     let calls = written[last]["toolCalls"].as_array().map(Vec::as_slice).unwrap_or_default();
-    if calls.iter().all(|call| answered(&call["id"])) {
-        return written.to_vec();
-    }
-    let (done, open) = written.split_at(last);
-    done.iter().chain(open.iter().filter(|entry| entry.get("role").is_none())).cloned().collect()
+    let cut_short = calls.iter().filter(|call| !written[last..].iter().any(|entry| entry["toolCallId"] == call["id"]));
+    steps.extend(cut_short.map(|call| {
+        json!({
+            "id": fresh_id("msg"),
+            "role": "toolResult",
+            "toolCallId": call["id"],
+            "toolName": call["name"],
+            "content": TOOL_INTERRUPTED,
+            "isError": true,
+            "createdAt": now,
+        })
+    }));
+    steps
 }
 
 /// The durable conversations of this computer's Bots.
@@ -521,8 +531,23 @@ pub(crate) struct BotSessions {
     active: ActiveBotTurns,
     events: broadcast::Sender<(String, Value)>,
     /// One change at a time, over every file.
-    lock: Arc<Mutex<HashSet<String>>>,
+    lock: Arc<Mutex<Shared>>,
     changed: Arc<Notify>,
+}
+
+#[derive(Default)]
+struct Shared {
+    /// Bots that are deleted or being deleted. Nothing more is written for them.
+    closed: HashSet<String>,
+    /// Bots whose turn could not be written down. Gone once a write works again.
+    unsaved: HashMap<String, Unsaved>,
+}
+
+/// A change of a turn that is not on disk.
+struct Unsaved {
+    /// The turn whose end is lost. `None`: the next turn could not start.
+    ended: Option<String>,
+    error: String,
 }
 
 impl BotSessions {
@@ -541,7 +566,7 @@ impl BotSessions {
         self.dir.join(format!("{bot_id}.json"))
     }
 
-    fn locked(&self) -> MutexGuard<'_, HashSet<String>> {
+    fn locked(&self) -> MutexGuard<'_, Shared> {
         self.lock.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -583,8 +608,8 @@ impl BotSessions {
         bot_id: &str,
         change: impl FnOnce(&mut Session) -> Result<T, E>,
     ) -> Result<T, E> {
-        let deleted = self.locked();
-        if deleted.contains(bot_id) {
+        let mut shared = self.locked();
+        if shared.closed.contains(bot_id) {
             return Err("This Bot no longer exists.".to_owned().into());
         }
         let mut session = self.load(bot_id)?;
@@ -592,25 +617,85 @@ impl BotSessions {
         if session.changed {
             crate::serve_startup::ensure_private_dir_0700(&self.dir)?;
             atomic_json(&self.path(bot_id), &Value::Object(session.doc))?;
+            shared.unsaved.remove(bot_id);
             self.changed.notify_waiters();
         }
         Ok(out)
     }
 
+    /// Closes the conversation of a Bot that is being deleted: it takes no message and nothing more is
+    /// written. Whoever waits for an answer stops waiting.
+    pub(crate) fn close(&self, bot_id: &str) {
+        self.locked().closed.insert(bot_id.to_owned());
+        self.changed.notify_waiters();
+    }
+
+    /// The Bot could not be deleted after all.
+    pub(crate) fn reopen(&self, bot_id: &str) {
+        self.locked().closed.remove(bot_id);
+    }
+
+    pub(crate) fn is_closed(&self, bot_id: &str) -> bool {
+        self.locked().closed.contains(bot_id)
+    }
+
+    /// Tells whoever waits for `bot_id` that the start of its next turn, or the end of the turn
+    /// `ended`, could not be written down.
+    pub(crate) fn not_saved(&self, bot_id: &str, ended: Option<&str>, error: &str) {
+        let mut shared = self.locked();
+        if shared.closed.contains(bot_id) {
+            return;
+        }
+        eprintln!("aiden: Bot {bot_id} could not save its turn: {error}");
+        // The turn whose end is lost still counts when the next one can't start either.
+        if ended.is_some() || !shared.unsaved.contains_key(bot_id) {
+            let lost = Unsaved { ended: ended.map(ToOwned::to_owned), error: error.to_owned() };
+            shared.unsaved.insert(bot_id.to_owned(), lost);
+        }
+        self.changed.notify_waiters();
+    }
+
+    /// The Bots whose next turn could not start because nothing could be written.
+    pub(crate) fn not_started(&self) -> Vec<String> {
+        let shared = self.locked();
+        let lost = shared.unsaved.iter().filter(|(_, lost)| lost.ended.is_none());
+        lost.map(|(bot_id, _)| bot_id.clone()).collect()
+    }
+
+    /// The next turn is tried again, so whoever asks now waits for that.
+    pub(crate) fn start_again(&self, bot_id: &str) {
+        let mut shared = self.locked();
+        if shared.unsaved.get(bot_id).is_some_and(|lost| lost.ended.is_none()) {
+            shared.unsaved.remove(bot_id);
+        }
+    }
+
     /// Deletes the conversation of a deleted Bot. A turn still ending writes nothing after this.
     pub(crate) fn forget(&self, bot_id: &str) {
-        self.locked().insert(bot_id.to_owned());
+        let mut shared = self.locked();
+        shared.closed.insert(bot_id.to_owned());
+        shared.unsaved.remove(bot_id);
+        drop(shared);
         drop(std::fs::remove_file(self.path(bot_id)));
         self.changed.notify_waiters();
     }
 
-    /// Where a message stands now. `None` once the Bot is deleted.
+    /// Where a message stands now. `None` once the Bot is deleted. An error when that can't be known,
+    /// or its turn could not be written down.
     pub(crate) fn submission(&self, bot_id: &str, submission_id: &str) -> Result<Option<Submission>, String> {
         let paused = self.pauses.get(bot_id).map_err(|e| e.to_string())?.is_some();
-        if self.locked().contains(bot_id) {
+        let shared = self.locked();
+        if shared.closed.contains(bot_id) {
             return Ok(None);
         }
-        self.read(bot_id, |session| Some(session.submission(submission_id, paused)))
+        let found = self.load(bot_id)?.submission(submission_id, paused);
+        match shared.unsaved.get(bot_id) {
+            Some(lost) if lost.ended.as_deref() == Some(submission_id) => Err(lost.error.clone()),
+            Some(lost) if lost.ended.is_none() && found == Submission::Pending { held: false } => {
+                Err(lost.error.clone())
+            }
+            _ => Ok(Some(found)),
+        }
     }
 
     /// Returns once a message's turn ended, or it can't go on until the person acts.

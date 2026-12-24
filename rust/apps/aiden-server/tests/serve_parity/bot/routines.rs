@@ -104,7 +104,7 @@ async fn serve_bot_routines_enforce_durable_mode_routine_run_id_spending_and_una
         approved_read_actions: Some(vec!["srv-cal:list_events".to_owned()]),
         ..ScheduledTask::default()
     };
-    atomic_json(&dir.join("schedules.json"), &json!({ "tasks": [&routine_task] })).unwrap();
+    atomic_json(&dir.join("schedules.json"), &json!({ "version": 1, "tasks": [&routine_task] })).unwrap();
 
     // M5: Without durable mode enabled, `aiden serve` refuses to run the Bot routine.
     legacy_bots.attach_scheduler(&CliScheduler::open(dir.clone()));

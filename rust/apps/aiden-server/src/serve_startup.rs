@@ -3985,8 +3985,13 @@ impl DurableBotToolExecutor {
             }
             if let Some(ref routine_ctx) = self.routine_context {
                 let verified_desc = live_desc.as_ref().unwrap_or(&handle.remote_descriptor);
+                // Asked at every call: the person can take a read back while the turn runs.
+                let approved_reads = match (&self.routine_tools, &routine_ctx.task_id) {
+                    (Some(tools), Some(task_id)) => tools.approved_reads(task_id).await,
+                    _ => None,
+                };
                 if let Err(reason) = crate::bot_routines_proactive::check_cli_routine_mcp_call(
-                    routine_ctx,
+                    approved_reads.as_deref(),
                     &handle.server_id,
                     verified_desc,
                     args,
@@ -5354,9 +5359,15 @@ impl CliBots {
     /// Deletes a Bot, stops its active turns, forgets pause/avatar/grants/session, bumps anchor,
     /// and purges Bot-to-Bot messages.
     pub async fn delete_bot(self: &Arc<Self>, bot_id: &str) -> Result<(), String> {
-        self.forget_routines(bot_id).await?;
+        // First the Bot takes no message and plans nothing more, then its turn ends, and only then is
+        // what it planned removed: a turn could still add to it (bot-session-service.ts:1985-2005).
+        self.sessions.close(bot_id);
         let _ = self.stop_bot_active_turns(bot_id).await;
         drop(timeout(Duration::from_secs(10), self.active_durable_turns.idle(bot_id)).await);
+        if let Err(error) = self.forget_routines(bot_id).await {
+            self.sessions.reopen(bot_id);
+            return Err(error);
+        }
         let _ignored = self.bot_store.delete(bot_id);
         let _ignored = self.capability_store.delete_bot_authority(bot_id);
         let _ignored = self.managed_workspace.delete_home(bot_id);

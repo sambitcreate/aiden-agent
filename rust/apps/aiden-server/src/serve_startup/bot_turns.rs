@@ -149,6 +149,9 @@ impl CliBots {
         };
         let accepted = |deduped| Accepted { submission_id: input.submission_id.clone(), deduped };
         if self.sessions.read(bot_id, known)? {
+            // It may wait since its turn could not start.
+            self.sessions.start_again(bot_id);
+            self.answer_queued(bot_id);
             return Ok(accepted(true));
         }
         if self.is_paused(bot_id)? {
@@ -200,6 +203,13 @@ impl CliBots {
         }
     }
 
+    /// Tries again to answer the messages whose turn could not start.
+    pub(super) fn answer_unsaved(self: &Arc<Self>) {
+        for bot_id in self.sessions.not_started() {
+            self.answer_queued(&bot_id);
+        }
+    }
+
     fn start_next(&self, bot_id: &str) -> Option<StartedTurn> {
         if self.is_paused(bot_id).unwrap_or(true) {
             return None;
@@ -214,6 +224,9 @@ impl CliBots {
             session.start(&input, now)?;
             Ok(Some((input, running)))
         });
+        if let Err(error) = &started {
+            self.sessions.not_saved(bot_id, None, error);
+        }
         let (input, running) = started.ok().flatten()?;
         Some(StartedTurn { input, cancel, running, resumed_by: None })
     }
@@ -234,7 +247,7 @@ impl CliBots {
             Ok::<_, String>(session.end(&input.submission_id, &end, resumed_by.as_deref(), now))
         });
         if let Err(error) = &ended {
-            eprintln!("aiden: Bot {bot_id} could not save its turn: {error}");
+            self.sessions.not_saved(bot_id, Some(&input.submission_id), error);
         }
         drop(running);
         if ended == Ok(true) && end == TurnEnd::Completed {
@@ -337,11 +350,13 @@ impl CliBots {
         interrupted
     }
 
-    /// Ends one message for good, whether it waits, runs or was cut short.
-    pub(super) fn cancel_submission(self: &Arc<Self>, bot_id: &str, submission_id: &str) {
+    /// Ends one message for good, whether it waits, runs or was cut short. With `keep_waiting` a
+    /// message that has not started still gets its answer.
+    pub(super) fn cancel_submission(self: &Arc<Self>, bot_id: &str, submission_id: &str, keep_waiting: bool) {
         let now = self.clock.now_ms();
         let ran = self.sessions.update(bot_id, |session| {
-            if session.withdraw(submission_id) {
+            let waiting = keep_waiting && session.is_queued(submission_id);
+            if waiting || session.withdraw(submission_id) {
                 return Ok::<_, String>(false);
             }
             let ran = session.running() == Some(submission_id);

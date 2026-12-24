@@ -5,6 +5,7 @@
 
 pub mod direct_routines;
 pub mod no_update;
+pub mod planning_answers;
 pub mod read_scope;
 pub mod waits;
 
@@ -14,6 +15,7 @@ pub use no_update::{
     BOT_ROUTINE_NO_UPDATE_CONSUMED_ENTRY_KIND, BOT_ROUTINE_NO_UPDATE_ENTRY_KIND, BOT_ROUTINE_NO_UPDATE_TOOL_NAME,
     RoutineNoUpdateTracker,
 };
+pub use planning_answers::routines_answer_brings_outside_words;
 pub use read_scope::{
     BOT_ROUTINE_APPROVED_READ_ACTIONS_MAX, RoutineApprovedReadContext, is_safe_read_only_action_slug,
     parse_bot_routine_approved_read_action_slice, parse_bot_routine_approved_read_actions,

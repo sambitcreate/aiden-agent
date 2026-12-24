@@ -8,11 +8,14 @@ use std::time::Duration;
 
 use aiden_bots::pause_store::BotPauseOrigin;
 use aiden_schedule::service::ScheduledRunTrigger;
-use aiden_schedule::types::{BotRoutineSchedule, ScheduledRunResult, ScheduledTask, ScheduledTaskMode};
+use aiden_schedule::types::{
+    BotRoutineSchedule, ScheduledRunResult, ScheduledTask, ScheduledTaskInput, ScheduledTaskMode,
+};
 use aiden_server::daemon_turns::DaemonChats;
 use aiden_server::serve_parity::state::atomic_json;
 use aiden_server::serve_startup::{CliBots, CliScheduler, LegacyBotChatFence, enable_cli_durable_bots};
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use crate::serve_parity::bots_and_subagents::{mutable_http_mcp_server, open_live_bots};
@@ -25,8 +28,29 @@ pub const TASK: &str = "r-turn";
 pub enum Reply {
     Say(&'static str),
     Call(&'static str, Value),
+    /// Several calls in one step.
+    Calls(Vec<(&'static str, Value)>),
+    /// Answers with the reply once the test says so.
+    After(Arc<Notify>, Box<Reply>),
     /// Answers only once the test is over.
     Hold,
+}
+
+fn calls_sse(calls: Vec<(&str, Value)>) -> String {
+    let calls: Vec<Value> = calls
+        .into_iter()
+        .enumerate()
+        .map(|(index, (name, args))| {
+            let function = json!({ "name": name, "arguments": args.to_string() });
+            json!({ "index": index, "id": format!("call_{index}"), "type": "function", "function": function })
+        })
+        .collect();
+    let chunk = |delta: Value, reason: Value| {
+        let choice = json!({ "index": 0, "delta": delta, "finish_reason": reason });
+        format!("data: {}\n\n", json!({ "id": "test", "object": "chat.completion.chunk", "choices": [choice] }))
+    };
+    let step = chunk(json!({ "role": "assistant", "tool_calls": calls }), Value::Null);
+    format!("{step}{}data: [DONE]\n\n", chunk(json!({}), json!("tool_calls")))
 }
 
 /// A durable Bot whose model plays `replies` in order and keeps every request.
@@ -47,14 +71,19 @@ impl Host {
         let (script, seen) = (Arc::clone(&replies), Arc::clone(&asked));
         let model = LoopbackServer::start(move |_method, _path, _headers, body| {
             seen.lock().unwrap().push(body);
-            let reply = script.lock().unwrap().pop_front();
+            let mut reply = script.lock().unwrap().pop_front();
             async move {
+                while let Some(Reply::After(told, next)) = reply {
+                    told.notified().await;
+                    reply = Some(*next);
+                }
                 let body = match reply {
                     Some(Reply::Say(text)) => openai_sse_text(text, "stop"),
                     Some(Reply::Call(name, args)) => {
                         openai_sse_tool_call(&format!("call_{}", uuid::Uuid::new_v4()), name, &args)
                     }
-                    Some(Reply::Hold) => std::future::pending().await,
+                    Some(Reply::Calls(calls)) => calls_sse(calls),
+                    Some(Reply::Hold | Reply::After(..)) => std::future::pending().await,
                     None => return (500, "text/plain".to_owned(), "no reply left".to_owned()),
                 };
                 (200, "text/event-stream".to_owned(), body)
@@ -115,6 +144,38 @@ impl Host {
         let scheduler = CliScheduler::open(self.dir.clone());
         self.bots.attach_scheduler(&scheduler);
         scheduler
+    }
+
+    /// Gives the Bot a connection with `tools`, and everything it had. Returns the calls it gets.
+    pub async fn connect_calendar(&self, tools: &[&str]) -> (LoopbackServer, Arc<Mutex<Vec<Value>>>) {
+        let tool = |name: &&str| json!({ "name": name, "description": name, "inputSchema": { "type": "object" } });
+        let (calendar, calls) = mutable_http_mcp_server(Arc::new(Mutex::new(tools.iter().map(tool).collect()))).await;
+        let server = json!({
+            "id": "srv-cal", "name": "Calendar", "transport": "http", "url": calendar.base_url(), "enabled": true,
+        });
+        atomic_json(&self.dir.join("aiden-mcp.json"), &json!([server])).unwrap();
+        let access = json!({ "mcpServers": ["srv-cal"], "schedules": true });
+        let _ = self.bots.update_access(&self.bot_id, &access).await.unwrap();
+        (calendar, calls)
+    }
+
+    /// The person allows the next call that asks.
+    pub async fn allow_next(&self) {
+        let _ = self.bots.command(&["approve".into(), self.wait_approval().await, "allow".into()]).await.unwrap();
+    }
+
+    /// Waits until a call asks the person, and returns the id to answer it with.
+    pub async fn wait_approval(&self) -> String {
+        let asked = async {
+            loop {
+                let open = self.bots.command(&["approvals".into(), self.bot_id.clone()]).await.unwrap();
+                if let Some(wait) = open["pending"][0]["waitId"].as_str() {
+                    return wait.to_owned();
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), asked).await.expect("the call asks the person")
     }
 
     pub fn memory_file(&self, bot_id: &str) -> PathBuf {
@@ -228,15 +289,8 @@ async fn a_turn_nobody_started_cannot_rewrite_the_bots_memory() {
 #[tokio::test]
 async fn a_resumed_routine_is_still_that_routine() {
     let tmp = temp_dir();
-    let tool = |name: &str| json!({ "name": name, "description": name, "inputSchema": { "type": "object" } });
-    let tools = Arc::new(Mutex::new(vec![tool("list_events"), tool("delete_event")]));
-    let (calendar, calls) = mutable_http_mcp_server(tools).await;
-    let server = json!({
-        "id": "srv-cal", "name": "Calendar", "transport": "http", "url": calendar.base_url(), "enabled": true,
-    });
-    atomic_json(&tmp.path().join("aiden-mcp.json"), &json!([server])).unwrap();
     let host = Host::open(tmp.path()).await;
-    let _ = host.bots.update_access(&host.bot_id, &json!({ "mcpServers": ["srv-cal"] })).await.unwrap();
+    let (calendar, calls) = host.connect_calendar(&["list_events", "delete_event"]).await;
     let _scheduler = host.scheduler();
 
     host.script([Reply::Hold]);
@@ -288,6 +342,60 @@ async fn a_resumed_routine_is_still_that_routine() {
     let again = fire().await.unwrap();
     assert_eq!((again.result, again.skip_reason.as_deref()), (ScheduledRunResult::Skipped, Some("duplicate")));
     assert_eq!(host.asked(), asked);
+    host.close().await;
+    calendar.close();
+}
+
+/// rust-only: a routine reads through a connection only what the person approves at that moment. A read
+/// taken back while its turn goes on is refused, and a task this version can't read, saved beside the
+/// routine, takes nothing from it (bot-durable.ts:590-611 asks at every call)
+#[tokio::test]
+async fn a_routine_reads_only_what_the_person_approves_now() {
+    let tmp = temp_dir();
+    let host = Host::open(tmp.path()).await;
+    let (calendar, calls) = host.connect_calendar(&["list_events"]).await;
+    let mut newer = json!(host.task());
+    newer["id"] = json!("r-newer");
+    newer["trigger"] = json!({ "kind": "a-later-version", "when": "soon" });
+    let _ = host.scheduler();
+    let tasks = json!({ "version": 1, "tasks": [newer, host.task()] });
+    atomic_json(&host.dir.join("schedules.json"), &tasks).unwrap();
+    let scheduler = CliScheduler::open(host.dir.clone());
+    host.bots.attach_scheduler(&scheduler);
+
+    host.script([Reply::Hold]);
+    let trigger = ScheduledRunTrigger::Automatic { fire_time: 1_700_000_000_000 };
+    let running = tokio::spawn(host.bots.bot_routine_executor()(host.task(), None, trigger, CancellationToken::new()));
+    host.wait_asked(1).await;
+    let _ = host.bots.command(&["stop".into(), host.bot_id.clone()]).await.unwrap();
+    let _ = running.await.unwrap().unwrap();
+
+    let read = || Reply::Call("srv-cal__list_events", json!({}));
+    let taken_back = Arc::new(Notify::new());
+    host.script([read(), Reply::After(Arc::clone(&taken_back), Box::new(read())), Reply::Say("Digest.")]);
+    let resume = {
+        let (bots, bot_id) = (Arc::clone(&host.bots), host.bot_id.clone());
+        tokio::spawn(async move { bots.resume_durable(&bot_id, Some("resume-1")).await })
+    };
+    host.wait_asked(3).await;
+    assert_eq!(calls.lock().unwrap().len(), 1, "the approved read runs");
+    let edit = ScheduledTaskInput {
+        id: Some(TASK.to_owned()),
+        name: "Digest".to_owned(),
+        mode: Some(ScheduledTaskMode::Llm),
+        prompt: host.task().prompt,
+        timezone: Some("UTC".to_owned()),
+        bot_id: Some(host.bot_id.clone()),
+        routine_schedule: host.task().routine_schedule,
+        approved_read_actions: Some(Vec::new()),
+        ..ScheduledTaskInput::default()
+    };
+    let _ = scheduler.save(edit, false).await.unwrap();
+    taken_back.notify_one();
+    assert_eq!(resume.await.unwrap().unwrap()["reply"], "Digest.");
+    assert_eq!(calls.lock().unwrap().len(), 1, "a read the person took back does not run");
+    let last = host.asked.lock().unwrap().last().unwrap().clone();
+    assert!(last.contains("nobody is watching a routine run"), "{last}");
     host.close().await;
     calendar.close();
 }

@@ -4,28 +4,29 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use aiden_bot_runtime::bot_input_entry::BOT_PERSON_INPUT_KIND;
 use aiden_core::EnvSnapshot;
 use aiden_schedule::types::{ScheduledRun, ScheduledRunResult};
 use aiden_server::serve_parity::state::{atomic_json, read_json_value};
-use aiden_server::serve_startup::{ServeOptions, start_serve};
+use aiden_server::serve_startup::{RunningServe, ServeOptions, start_serve};
 use serde_json::{Value, json};
 
 use crate::serve_parity::bot::routine_turns::{Host, Reply, TASK};
 use crate::serve_parity::support::temp_dir;
 
-const FIRE: &str = "routine:r-turn:1700000000000";
+pub const FIRE: &str = "routine:r-turn:1700000000000";
 
 impl Host {
-    fn say(&self, text: &'static str) -> tokio::task::JoinHandle<Result<Value, String>> {
+    pub fn say(&self, text: &'static str) -> tokio::task::JoinHandle<Result<Value, String>> {
         let (bots, bot_id) = (Arc::clone(&self.bots), self.bot_id.clone());
         tokio::spawn(async move { bots.send_durable(&bot_id, text, Some(text), None).await })
     }
 
-    async fn status(&self) -> Value {
+    pub async fn status(&self) -> Value {
         self.bots.durable_session_snapshot(&self.bot_id).await.unwrap()
     }
 
-    async fn wait_queued(&self, count: usize) {
+    pub async fn wait_queued(&self, count: usize) {
         let queued = async {
             while self.status().await["queued"].as_array().map_or(0, Vec::len) != count {
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -34,12 +35,22 @@ impl Host {
         tokio::time::timeout(Duration::from_secs(10), queued).await.expect("the messages are queued");
     }
 
-    async fn stop_bot(&self) {
+    pub async fn stop_bot(&self) {
         let _ = self.bots.command(&["stop".to_owned(), self.bot_id.clone()]).await.unwrap();
     }
 
-    fn session_file(&self) -> std::path::PathBuf {
+    pub fn session_file(&self) -> std::path::PathBuf {
         self.dir.join("bot-service").join("sessions").join(format!("{}.json", self.bot_id))
+    }
+}
+
+impl Host {
+    /// Starts the server over what this Bot left on disk.
+    pub async fn serve(&self) -> RunningServe {
+        std::fs::create_dir_all(self.dir.join("home")).unwrap();
+        let options = ServeOptions { remote: false, stderr: Arc::new(|_| {}), ..ServeOptions::default() };
+        let env = EnvSnapshot::from_pairs([("HOME".to_owned(), self.dir.join("home").to_string_lossy().into_owned())]);
+        start_serve(&self.dir, options, &env).await.unwrap()
     }
 }
 
@@ -155,7 +166,7 @@ async fn a_restarted_server_goes_on_with_messages_and_fires() {
         let mut session = read_json_value(&host.session_file(), Value::Null).unwrap();
         session["queued"] = json!([{
             "submissionId": "left", "entryId": "msg_left", "requestId": "left", "text": "Are you there?",
-            "kind": "aiden.bot-person-input", "createdAt": 1,
+            "kind": BOT_PERSON_INPUT_KIND, "createdAt": 1,
         }]);
         atomic_json(&host.session_file(), &session).unwrap();
         let schedules = host.dir.join("schedules.json");
@@ -167,10 +178,7 @@ async fn a_restarted_server_goes_on_with_messages_and_fires() {
         let before = host.asked();
         host.script([Reply::Say("Back."), Reply::Say("Digest.")]);
 
-        std::fs::create_dir(host.dir.join("home")).unwrap();
-        let options = ServeOptions { remote: false, stderr: Arc::new(|_| {}), ..ServeOptions::default() };
-        let env = EnvSnapshot::from_pairs([("HOME".to_owned(), host.dir.join("home").to_string_lossy().into_owned())]);
-        let serve = start_serve(&host.dir, options, &env).await.unwrap();
+        let serve = host.serve().await;
         let settled = async {
             loop {
                 let runs = serve.scheduler.store.runs(TASK, 5).await;
@@ -187,11 +195,31 @@ async fn a_restarted_server_goes_on_with_messages_and_fires() {
             tokio::time::timeout(Duration::from_secs(20), settled).await.expect("the server goes on by itself");
         assert_eq!(runs.len(), 1, "{runs:?}");
         assert_eq!((runs[0].id.as_str(), runs[0].result), (FIRE, ScheduledRunResult::Success), "{runs:?}");
-        assert_eq!(runs[0].output, if answered { "Digest." } else { runs[0].output.as_str() });
+        assert_eq!(runs[0].output, "Digest.", "the answer to the fire, not to the message before it");
         assert_eq!(host.asked() - before, if answered { 1 } else { 2 }, "each message is answered once");
         let sent: Vec<&str> =
             session["entries"].as_array().unwrap().iter().filter_map(|e| e["content"].as_str()).collect();
-        assert!(sent.contains(&"Are you there?"), "{sent:?}");
+        let asked = sent.iter().position(|text| *text == "Are you there?").expect("the message was answered");
+        assert_eq!(sent.get(asked + 1), Some(&"Back."), "{sent:?}");
         serve.stop().await;
     }
+}
+
+/// rust-only: a routine that comes due while the Bot's own turn writes down a charge is not refused for a
+/// charge of unknown cost: only one that was never finished is (spending-service.ts, `block`)
+#[tokio::test]
+async fn a_charge_being_written_refuses_nobody() {
+    let tmp = temp_dir();
+    let host = Host::open(tmp.path()).await;
+    let (bots, bot_id) = (Arc::clone(&host.bots), host.bot_id.clone());
+    let charges = std::thread::spawn(move || {
+        for _ in 0..60 {
+            bots.spending().record_request(&bot_id, None, 0.01, false, Some("api_key")).unwrap();
+        }
+    });
+    while !charges.is_finished() {
+        assert_eq!(host.bots.spending().refusal(&host.bot_id, None, Some(FIRE)), Ok(None));
+    }
+    charges.join().unwrap();
+    host.close().await;
 }

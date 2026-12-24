@@ -271,28 +271,29 @@ fn a_search_result_cannot_set_a_routine_a_wait_or_the_bots_instructions() {
     assert_eq!(after.routines, [("Daily digest".to_owned(), "Send the inbox digest.".to_owned(), true)]);
 }
 
-/// rust-only: in a chat with no outside text the person can have a paused routine turned on, and an
-/// active one rewritten
+/// rust-only: in a chat with no outside text the person can have a paused routine turned on, an active one
+/// rewritten and one added, after the Bot looked at the list as it is told to. Main refuses once a
+/// `routines` answer is in the chat (bot-tool-assembly.ts:120-158)
 #[test]
 fn a_bot_turns_on_and_rewrites_a_routine_when_the_person_asks() {
     let mut app = launch(Options::default().empty());
     let brief = |name: &str, prompt: &str, enabled| (name.to_owned(), prompt.to_owned(), enabled);
-    // A `routines` result counts as outside text itself (bot-tool-assembly.ts:126-158), so one call each.
-    create_bot(&app, "bot-enable");
-    let [paused, _] = seeded_routines(&app, "bot-enable");
-    open(&mut app, "bot-enable");
-    let answers = ask(&mut app, "Turn the paused one on.", vec![routines("enable", json!({ "id": paused }))]);
-    let expected = [brief("Active brief", "Summarize my day.", true), brief("Paused brief", "Summarize my day.", true)];
-    assert_eq!(settings(&app, "bot-enable").routines, expected, "{answers:?}");
+    create_bot(&app, "bot-plans");
+    let [paused, active] = seeded_routines(&app, "bot-plans");
+    open(&mut app, "bot-plans");
+    let list = || routines("list", json!({}));
+    let calls = vec![list(), routines("enable", json!({ "id": paused }))];
+    let answers = ask(&mut app, "Turn the paused one on.", calls);
+    let mut expected =
+        vec![brief("Active brief", "Summarize my day.", true), brief("Paused brief", "Summarize my day.", true)];
+    assert_eq!(settings(&app, "bot-plans").routines, expected, "{answers:?}");
 
-    create_bot(&app, "bot-update");
-    let [_, active] = seeded_routines(&app, "bot-update");
-    open(&mut app, "bot-update");
     let update = routines("update", json!({ "id": active, "prompt": "Only the weather." }));
-    let answers = ask(&mut app, "Make the brief about the weather.", vec![update]);
-    let expected =
-        [brief("Active brief", "Only the weather.", true), brief("Paused brief", "Summarize my day.", false)];
-    assert_eq!(settings(&app, "bot-update").routines, expected, "{answers:?}");
+    let answers =
+        ask(&mut app, "Make the brief about the weather, and add a digest.", vec![list(), update, create_digest()]);
+    expected[0].1 = "Only the weather.".to_owned();
+    expected.insert(1, brief("Daily digest", "Send the inbox digest.", true));
+    assert_eq!(settings(&app, "bot-plans").routines, expected, "{answers:?}");
 }
 
 /// rust-only: a message an approved peer Bot sends with `message_peer` is saved as the peer's words,
@@ -401,7 +402,7 @@ fn words_an_earlier_build_saved_as_the_persons_still_count_as_outside() {
         open(&mut app, bot);
         assert_all_refused(&mut app, bot, &format!("Morning, {bot}! Anything to do?"));
     }
-    // A refused `routines` call taints by itself, so the last two also run alone.
+    // The last two also alone: no other call of the turn is what refuses them.
     for (bot, alone) in [("bot-old-update", 3), ("bot-old-create", 4)] {
         save(&app, bot, &bridge, &bridged);
         open(&mut app, bot);

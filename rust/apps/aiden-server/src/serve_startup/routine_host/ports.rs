@@ -128,7 +128,7 @@ impl BotRoutineExecutorPorts for CliRoutinePorts {
                 if signal.aborted() {
                     // When the server stops, the turn is kept for later instead.
                     if !bots.active_durable_turns.is_stopped() {
-                        bots.cancel_submission(bot_id, submission_id);
+                        bots.cancel_submission(bot_id, submission_id, signal.reason() == super::ROUTINE_EDITED);
                     }
                     return Ok(BotRoutineSubmissionOutcome::Interrupted { settled: false });
                 }

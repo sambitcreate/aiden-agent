@@ -587,11 +587,7 @@ impl CliBots {
             approval_required_all_writes,
             approval_required_shell,
             approval_tools,
-            routine_context: crate::bot_routines_proactive::resolve_cli_routine_turn_context(
-                &self.agent_dir,
-                bot_id,
-                request_id,
-            ),
+            routine_context: crate::bot_routines_proactive::resolve_cli_routine_turn_context(request_id),
             admission: admission.clone(),
         });
 

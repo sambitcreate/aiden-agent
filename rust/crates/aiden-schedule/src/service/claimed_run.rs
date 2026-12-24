@@ -17,13 +17,9 @@ impl ScheduleServiceCore {
         F::Output: Send + 'static,
     {
         let slot = Arc::new(RunningTask {
-            cancel_requested: AtomicBool::new(false),
-            automatic: false,
             execution_started: AtomicBool::new(true),
-            owner: None,
-            workspace_id: std::sync::Mutex::new(None),
             workspace_ready: watch::channel(true).0,
-            done: watch::channel(false).0,
+            ..RunningTask::new(None)
         });
         {
             let mut st = self.st();

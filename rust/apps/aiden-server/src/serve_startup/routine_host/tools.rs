@@ -139,6 +139,12 @@ impl BotTurnRoutineTools {
         }
     }
 
+    /// The connector reads the person approved for the routine `task_id`, as they stand now.
+    pub(in crate::serve_startup) async fn approved_reads(&self, task_id: &str) -> Option<Vec<String>> {
+        let (routines, bot_id, task_id) = (self.host.routines.clone(), self.bot_id.clone(), task_id.to_owned());
+        super::blocking(move || Ok(routines.approved_read_actions(&bot_id, &task_id))).await.ok().flatten()
+    }
+
     /// What the model is told about each offered tool.
     pub(in crate::serve_startup) fn declarations(&self) -> Vec<Tool> {
         let mut tools = Vec::new();
@@ -165,6 +171,9 @@ impl BotTurnRoutineTools {
 
     /// Why this turn may not use `name` now (`checkPolicy`).
     fn refusal(&self, bots: &CliBots, name: &str) -> Option<String> {
+        if bots.sessions.is_closed(&self.bot_id) {
+            return Some("This Bot no longer exists.".to_owned());
+        }
         let input = [self.request_id.as_deref()];
         let allowed = bot_ingress_allows_tool(name, &input);
         match name {

@@ -26,7 +26,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{CliBots, CliScheduler};
 use crate::bot_routines_proactive::{CLI_ROUTINE_DURABLE_REQUIRED, cli_bot_routine_request_id};
-use crate::bot_sessions::display_entry;
+use crate::bot_sessions::{Submission, display_entry};
 use crate::serve_hosts::CliBotRoutineExecutorFn;
 
 mod ports;
@@ -36,6 +36,8 @@ pub(super) use tools::BotTurnRoutineTools;
 
 /// How often fires that ended in the dark are looked at again.
 const REPLAY_EVERY: Duration = Duration::from_secs(30);
+/// Why a run ends early when the person changed its routine and left it on.
+const ROUTINE_EDITED: &str = "Routine was changed.";
 
 /// What a Bot's routines need from the scheduler and the Bots.
 pub(super) struct CliRoutineHost {
@@ -74,11 +76,12 @@ impl CliRoutineHost {
         let no_update = RoutineNoUpdateTracker::new();
 
         let (bot_store, pauses) = (Arc::clone(&bots.bot_store), Arc::clone(&bots.pauses));
+        let sessions = bots.sessions.clone();
         let (removed_waits, removed_notes) = (waits.clone(), notes.clone());
         let routines = BotRoutineService::new(BotRoutineServiceDeps {
             store: store.clone(),
             scheduler: core,
-            bot_exists: Arc::new(move |id| bot_store.get(id).is_ok_and(|bot| bot.is_some())),
+            bot_exists: Arc::new(move |id| !sessions.is_closed(id) && bot_store.get(id).is_ok_and(|bot| bot.is_some())),
             is_paused: Some(Arc::new(move |id| {
                 pauses.get(id).map(|pause| pause.is_some()).map_err(|error| error.to_string())
             })),
@@ -172,7 +175,8 @@ impl CliRoutineHost {
     }
 
     /// Runs one fire and records it. Cancelling it also ends the Bot's turn, or takes the message out
-    /// of the Bot's queue, so nothing goes on that the person stopped.
+    /// of the Bot's queue, so nothing goes on that the person stopped. An edit that leaves the routine
+    /// on stops nothing that has not started: the Bot still gets the fire.
     async fn run(
         self: Arc<Self>,
         task: ScheduledTask,
@@ -184,22 +188,26 @@ impl CliRoutineHost {
             ScheduledRunTrigger::Automatic { .. } => Some(cli_bot_routine_request_id(&task.id, &trigger, 0, None)),
             _ => None,
         };
-        let task_id = task.id.clone();
+        let (task_id, bot_id) = (task.id.clone(), task.bot_id.clone().unwrap_or_default());
         let host = Arc::clone(&self);
+        let waits = fire.is_some().then_some(task_id.as_str());
         let run = self
-            .until_cancelled(cancel.clone(), move |signal| host.executor.run_scheduled(task, run_id, trigger, signal));
-        let run = run.await;
+            .until_cancelled(cancel, waits, move |signal| host.executor.run_scheduled(task, run_id, trigger, signal));
+        let (run, signal) = run.await;
         if let Some(fire) = fire
-            && cancel.is_cancelled()
+            && signal.aborted()
         {
-            self.settle_cancelled(&task_id, &fire).await;
+            self.settle_cancelled(&bot_id, &task_id, &fire, &signal).await;
         }
         run
     }
 
-    /// A run the person cancelled is over: its fire is not looked at again.
-    async fn settle_cancelled(&self, task_id: &str, fire: &str) {
-        if self.bots.upgrade().is_none_or(|bots| bots.active_durable_turns.is_stopped()) {
+    /// A run the person cancelled is over: its fire is not looked at again. After an edit only a turn
+    /// that was cut short is over.
+    async fn settle_cancelled(&self, bot_id: &str, task_id: &str, fire: &str, signal: &BotAbortSignal) {
+        let Some(bots) = self.bots.upgrade().filter(|bots| !bots.active_durable_turns.is_stopped()) else { return };
+        let cut_short = || matches!(bots.sessions.submission(bot_id, fire), Ok(Some(Submission::Dismissed)));
+        if signal.reason() == ROUTINE_EDITED && !cut_short() {
             return;
         }
         let (store, task_id, fire) = (self.store.clone(), task_id.to_owned(), fire.to_owned());
@@ -208,20 +216,28 @@ impl CliRoutineHost {
         }
     }
 
+    /// Runs `run` with a signal that says why it must end. `waits` names the routine whose fire may
+    /// stay with the Bot through an edit.
     async fn until_cancelled(
         &self,
         cancel: CancellationToken,
+        waits: Option<&str>,
         run: impl FnOnce(BotAbortSignal) -> Result<ScheduledRun, String> + Send + 'static,
-    ) -> Result<ScheduledRun, String> {
+    ) -> (Result<ScheduledRun, String>, BotAbortSignal) {
         let signal = BotAbortSignal::new();
-        let watched = signal.clone();
+        let (watched, running) = (signal.clone(), signal.clone());
+        let (scheduler, waits) = (self.scheduler.clone(), waits.map(ToOwned::to_owned));
         let watch = tokio::spawn(async move {
             cancel.cancelled().await;
-            watched.abort("Routine was cancelled.");
+            let edited = scheduler
+                .upgrade()
+                .zip(waits)
+                .is_some_and(|(scheduler, task_id)| scheduler.service.is_being_edited(&task_id));
+            watched.abort(if edited { ROUTINE_EDITED } else { "Routine was cancelled." });
         });
-        let run = blocking(move || run(signal)).await;
+        let run = blocking(move || run(running)).await;
         watch.abort();
-        run
+        (run, signal)
     }
 
     /// Settles the fires a stop or crash left open: a fire the Bot answered gets that answer, one it
@@ -240,6 +256,9 @@ impl CliRoutineHost {
                 }
             }
             drop(scheduler);
+            if let Some(bots) = self.bots.upgrade() {
+                bots.answer_unsaved();
+            }
             tokio::select! {
                 () = stop.cancelled() => return,
                 () = tokio::time::sleep(REPLAY_EVERY) => {}
@@ -257,14 +276,18 @@ impl CliRoutineHost {
         let (host, claimed, now, id) = (Arc::clone(self), fire.clone(), self.now(), task.id.clone());
         let ran = scheduler.replay_claimed(&id, move |cancel| async move {
             let (runner, request_id, task_id) = (Arc::clone(&host), claimed.request_id.clone(), task.id.clone());
-            let run = host.until_cancelled(cancel.clone(), move |signal| {
+            let bot_id = task.bot_id.clone().unwrap_or_default();
+            // A retry belongs to the routine as it was: main drops it when the routine changes.
+            let waits = claimed.retry.is_none().then_some(task_id.as_str());
+            let run = host.until_cancelled(cancel, waits, move |signal| {
                 runner.executor.run_claimed(&task, &claimed, now, signal)
             });
-            if let Err(error) = run.await {
+            let (run, signal) = run.await;
+            if let Err(error) = run {
                 eprintln!("aiden: Bot routine {task_id} could not be checked again: {error}");
             }
-            if cancel.is_cancelled() {
-                host.settle_cancelled(&task_id, &request_id).await;
+            if signal.aborted() {
+                host.settle_cancelled(&bot_id, &task_id, &request_id, &signal).await;
             }
         });
         if ran.await.is_some() {
