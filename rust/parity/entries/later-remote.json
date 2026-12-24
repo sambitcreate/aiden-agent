@@ -1279,8 +1279,6 @@
       "rust/apps/aiden-server/tests/serve_parity/cli_admin_and_credentials.rs",
       "rust/apps/aiden-server/tests/serve_parity/schedules_and_watchdog.rs",
       "rust/apps/aiden-server/tests/serve_parity/sessions_usage_and_cache.rs",
-      "rust/apps/aiden-server/tests/serve_parity/cli_data_safety.rs",
-      "rust/apps/aiden-server/tests/serve_parity/session_transfer.rs",
       "rust/apps/aiden-server/tests/serve_parity/mcp_and_oauth.rs",
       "rust/apps/aiden-server/tests/serve_parity/daemon_hooks_and_remote.rs",
       "rust/apps/aiden-server/tests/serve_parity/bots_and_subagents.rs"

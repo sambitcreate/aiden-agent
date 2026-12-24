@@ -27,7 +27,7 @@ fn oversized_log(agent_dir: &Path, max_bytes: u64, write: bool) -> io::Result<Op
     let file = OpenOptions::new().read(true).write(write).custom_flags(flags).open(&path)?;
     let metadata = file.metadata()?;
     let own = metadata.is_file() && metadata.nlink() == 1 && metadata.uid() == getuid().as_raw();
-    Ok((own && metadata.len() > max_bytes).then(|| (path, file, metadata.len())))
+    Ok((own && metadata.len() > max_bytes).then_some((path, file, metadata.len())))
 }
 
 /// Replaces the backup with the last `max_bytes` of the log.
