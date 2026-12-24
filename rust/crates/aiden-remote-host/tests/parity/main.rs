@@ -46,6 +46,7 @@ mod host_run_registry;
 mod host_runs;
 mod newer_remote_state;
 mod peer_project_clone_host_limits;
+mod profile_operations;
 mod run_event_projection;
 mod scratch_workspace;
 mod server_visuals;

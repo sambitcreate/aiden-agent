@@ -17,6 +17,10 @@ use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use tokio::sync::Mutex;
 
+pub mod operations;
+
+use operations::{RemoteScheduleActionError, RemoteScheduleOperations, RemoteScheduleScope, UnsavedOperations};
+
 use crate::application::AppTestCodemodeInput;
 use crate::guard::{ScheduledTaskExecutionBoundary, assert_assistant_schedule_execution_boundary};
 use crate::settings::{parse_scheduled_daily_notification_limit, parse_scheduled_quiet_hours};
@@ -297,11 +301,6 @@ struct ScriptClaim {
     expires_at: i64,
 }
 
-struct IdempotencyEntry {
-    fingerprint: String,
-    response: Value,
-}
-
 /// Full Remote schedules service (`GET/POST/PATCH/DELETE /scheduled-tasks`, runs, notifications,
 /// scripts, mcp-servers, settings, keep-awake).
 pub struct AidenRemoteScheduleService {
@@ -309,7 +308,7 @@ pub struct AidenRemoteScheduleService {
     now: Arc<dyn Fn() -> i64 + Send + Sync>,
     keep_awake: Option<RemoteKeepAwakeHost>,
     script_claims: Mutex<HashMap<String, ScriptClaim>>,
-    idempotency: Mutex<HashMap<String, IdempotencyEntry>>,
+    operations: Arc<dyn RemoteScheduleOperations>,
     active_test_checks: Mutex<HashSet<String>>,
     last_test_check_at: Mutex<HashMap<String, i64>>,
 }
@@ -329,10 +328,18 @@ impl AidenRemoteScheduleService {
             now,
             keep_awake,
             script_claims: Mutex::new(HashMap::new()),
-            idempotency: Mutex::new(HashMap::new()),
+            operations: Arc::new(UnsavedOperations::default()),
             active_test_checks: Mutex::new(HashSet::new()),
             last_test_check_at: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Records creates, pauses, resumes and runs where the host keeps every phone request
+    /// (`options.idempotency`, `options.persistIdempotency`).
+    #[must_use]
+    pub fn with_operations(mut self, operations: Arc<dyn RemoteScheduleOperations>) -> Self {
+        self.operations = operations;
+        self
     }
 
     pub fn supports_keep_awake(&self) -> bool {
@@ -622,33 +629,27 @@ impl AidenRemoteScheduleService {
         })
     }
 
-    async fn check_idempotency(
+    /// `executeIdempotent(scope, input, action)`.
+    async fn execute<T, F>(
         &self,
-        scope_key: &str,
-        key: &str,
-        fingerprint_input: &Value,
-    ) -> Result<Option<Value>, RemoteScheduleError> {
-        if !valid_idempotency_key(key) {
+        scope: RemoteScheduleScope<'_>,
+        input: Value,
+        action: F,
+    ) -> Result<T, RemoteScheduleError>
+    where
+        T: Serialize + serde::de::DeserializeOwned,
+        F: std::future::Future<Output = Result<T, RemoteScheduleActionError>> + Send,
+    {
+        if !valid_idempotency_key(scope.key) {
             return Err(RemoteScheduleError::new("invalid_request", "Idempotency-Key is invalid.", 400));
         }
-        let fp = URL_SAFE_NO_PAD.encode(Sha256::digest(fingerprint_input.to_string().as_bytes()));
-        let guard = self.idempotency.lock().await;
-        if let Some(entry) = guard.get(scope_key) {
-            if entry.fingerprint != fp {
-                return Err(RemoteScheduleError::new(
-                    "idempotency_conflict",
-                    "This scheduled-task request reused an idempotency key for a different operation.",
-                    409,
-                ));
-            }
-            return Ok(Some(entry.response.clone()));
-        }
-        Ok(None)
-    }
-
-    async fn record_idempotency(&self, scope_key: String, fingerprint_input: &Value, response: Value) {
-        let fp = URL_SAFE_NO_PAD.encode(Sha256::digest(fingerprint_input.to_string().as_bytes()));
-        self.idempotency.lock().await.insert(scope_key, IdempotencyEntry { fingerprint: fp, response });
+        let unusable =
+            || RemoteScheduleError::new("internal_error", "Aiden could not complete this scheduled-task request.", 500);
+        let action = async move {
+            serde_json::to_value(action.await?).map_err(|_| RemoteScheduleActionError::Failed(unusable()))
+        };
+        let answer = self.operations.execute(scope, input, Box::pin(action)).await?;
+        serde_json::from_value(answer).map_err(|_| unusable())
     }
 
     pub async fn list(&self, device_id: &str) -> Result<Vec<AidenRemoteScheduledTaskProjection>, RemoteScheduleError> {
@@ -695,19 +696,16 @@ impl AidenRemoteScheduleService {
         key: &str,
         value: &Value,
     ) -> Result<AidenRemoteScheduledTaskProjection, RemoteScheduleError> {
-        let input = self.parse_mutation(device_id, value).await?;
-        let scope_key = format!("{device_id}:POST /scheduled-tasks:{key}");
-        if let Some(cached) = self.check_idempotency(&scope_key, key, value).await?
-            && let Ok(proj) = serde_json::from_value(cached)
-        {
-            return Ok(proj);
-        }
-        let saved = self.app.save(input, None).await.map_err(map_app_error)?;
-        let proj = self.project(device_id, &saved, false).await;
-        if let Ok(val) = serde_json::to_value(&proj) {
-            self.record_idempotency(scope_key, value, val).await;
-        }
-        Ok(proj)
+        let scope =
+            RemoteScheduleScope { device_id, route: "POST /scheduled-tasks", resource_id: "scheduled-tasks", key };
+        self.execute(scope, value.clone(), async {
+            // Read inside the recorded request: a retry whose script choice has expired since (it
+            // lives in memory) still gets the task it made. A refused body runs nothing.
+            let input = self.parse_mutation(device_id, value).await.map_err(RemoteScheduleActionError::NotExecuted)?;
+            let saved = self.app.save(input, None).await.map_err(app_failed)?;
+            Ok(self.project(device_id, &saved, false).await)
+        })
+        .await
     }
 
     pub async fn update(
@@ -760,23 +758,13 @@ impl AidenRemoteScheduleService {
     ) -> Result<AidenRemoteScheduledTaskProjection, RemoteScheduleError> {
         let id = safe_task_id(task_id)?;
         self.resolve_task(id, options.include_triggers).await?;
-        let scope_key = format!("{device_id}:POST /scheduled-tasks/{id}/pause:{key}");
-        let fp = if options.include_triggers {
-            json!({ "revision": revision, "includeTriggers": true })
-        } else {
-            json!({ "revision": revision })
-        };
-        if let Some(cached) = self.check_idempotency(&scope_key, key, &fp).await?
-            && let Ok(proj) = serde_json::from_value(cached)
-        {
-            return Ok(proj);
-        }
-        let saved = self.app.pause(id, Some(revision)).await.map_err(map_app_error)?;
-        let proj = self.project(device_id, &saved, options.include_triggers).await;
-        if let Ok(val) = serde_json::to_value(&proj) {
-            self.record_idempotency(scope_key, &fp, val).await;
-        }
-        Ok(proj)
+        let route = format!("POST /scheduled-tasks/{id}/pause");
+        let scope = RemoteScheduleScope { device_id, route: &route, resource_id: id, key };
+        self.execute(scope, revision_input(revision, options), async {
+            let saved = self.app.pause(id, Some(revision)).await.map_err(app_failed)?;
+            Ok(self.project(device_id, &saved, options.include_triggers).await)
+        })
+        .await
     }
 
     pub async fn resume(
@@ -799,23 +787,13 @@ impl AidenRemoteScheduleService {
     ) -> Result<AidenRemoteScheduledTaskProjection, RemoteScheduleError> {
         let id = safe_task_id(task_id)?;
         self.resolve_task(id, options.include_triggers).await?;
-        let scope_key = format!("{device_id}:POST /scheduled-tasks/{id}/resume:{key}");
-        let fp = if options.include_triggers {
-            json!({ "revision": revision, "includeTriggers": true })
-        } else {
-            json!({ "revision": revision })
-        };
-        if let Some(cached) = self.check_idempotency(&scope_key, key, &fp).await?
-            && let Ok(proj) = serde_json::from_value(cached)
-        {
-            return Ok(proj);
-        }
-        let saved = self.app.resume(id, Some(revision)).await.map_err(map_app_error)?;
-        let proj = self.project(device_id, &saved, options.include_triggers).await;
-        if let Ok(val) = serde_json::to_value(&proj) {
-            self.record_idempotency(scope_key, &fp, val).await;
-        }
-        Ok(proj)
+        let route = format!("POST /scheduled-tasks/{id}/resume");
+        let scope = RemoteScheduleScope { device_id, route: &route, resource_id: id, key };
+        self.execute(scope, revision_input(revision, options), async {
+            let saved = self.app.resume(id, Some(revision)).await.map_err(app_failed)?;
+            Ok(self.project(device_id, &saved, options.include_triggers).await)
+        })
+        .await
     }
 
     pub async fn run(
@@ -838,33 +816,23 @@ impl AidenRemoteScheduleService {
     ) -> Result<AidenRemoteRunAccepted, RemoteScheduleError> {
         let id = safe_task_id(task_id)?;
         self.resolve_task(id, options.include_triggers).await?;
-        let scope_key = format!("{device_id}:POST /scheduled-tasks/{id}/run:{key}");
-        let fp = if options.include_triggers {
-            json!({ "revision": revision, "includeTriggers": true })
-        } else {
-            json!({ "revision": revision })
-        };
-        if let Some(cached) = self.check_idempotency(&scope_key, key, &fp).await?
-            && let Ok(acc) = serde_json::from_value(cached)
-        {
-            return Ok(acc);
-        }
-        let mut bytes = [0u8; 24];
-        if getrandom::fill(&mut bytes).is_err() {
-            bytes[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-        }
-        let run_id = format!("run_{}", URL_SAFE_NO_PAD.encode(bytes));
-        self.app.run_now(id, &run_id, Some(revision)).await.map_err(map_app_error)?;
-        let accepted = AidenRemoteRunAccepted {
-            task_id: id.to_owned(),
-            run_id,
-            status: "accepted".to_owned(),
-            accepted_at: iso_ms((self.now)()).unwrap_or_default(),
-        };
-        if let Ok(val) = serde_json::to_value(&accepted) {
-            self.record_idempotency(scope_key, &fp, val).await;
-        }
-        Ok(accepted)
+        let route = format!("POST /scheduled-tasks/{id}/run");
+        let scope = RemoteScheduleScope { device_id, route: &route, resource_id: id, key };
+        self.execute(scope, revision_input(revision, options), async {
+            let mut bytes = [0u8; 24];
+            if getrandom::fill(&mut bytes).is_err() {
+                bytes[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+            }
+            let run_id = format!("run_{}", URL_SAFE_NO_PAD.encode(bytes));
+            self.app.run_now(id, &run_id, Some(revision)).await.map_err(app_failed)?;
+            Ok(AidenRemoteRunAccepted {
+                task_id: id.to_owned(),
+                run_id,
+                status: "accepted".to_owned(),
+                accepted_at: iso_ms((self.now)()).unwrap_or_default(),
+            })
+        })
+        .await
     }
 
     /// `POST /scheduled-tasks/{taskId}/test-check`: dry-run the task's codemode check, MCP filter,
@@ -1343,6 +1311,19 @@ fn map_run(run: &ScheduledRun, summary_limit: usize) -> AidenRemoteRunProjection
         } else {
             None
         },
+    }
+}
+
+fn app_failed(message: String) -> RemoteScheduleActionError {
+    RemoteScheduleActionError::Failed(map_app_error(message))
+}
+
+/// What a retry of a pause, resume or run must repeat.
+fn revision_input(revision: &str, options: AidenRemoteScheduleQueryOptions) -> Value {
+    if options.include_triggers {
+        json!({ "revision": revision, "includeTriggers": true })
+    } else {
+        json!({ "revision": revision })
     }
 }
 

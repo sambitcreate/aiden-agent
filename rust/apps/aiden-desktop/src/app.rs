@@ -1741,6 +1741,7 @@ impl App {
                 &app.services.bots.runtime,
                 Some(Arc::clone(&app.services.limits.spending)),
                 Some(app.services.remote.attachment_store()),
+                &app.services.remote.operations().open_or_refuse(),
             ));
         }
         app.terminal.restore_height(&app.paths.user_data, app.viewport().1);
@@ -1984,6 +1985,8 @@ impl App {
                 todo_snapshots: s.todo_snapshots.clone(),
                 owed_runs: s.owed_runs.clone(),
                 attachments: s.remote.attachment_store(),
+                operations: s.remote.operations(),
+                spending: Arc::clone(&s.limits.spending),
             }));
         remote_runtime.set_provider_services(s.provider_services.clone());
         // NOTE D-remote-d: `/server/keep-awake` reads and applies this window's controller.

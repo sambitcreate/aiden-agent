@@ -28,6 +28,7 @@ use aiden_remote_host::progress_events::ChatProgressEvents;
 use aiden_remote_host::state::{
     DataStoreStateStorage, DeviceType, StateDependencies, StateRegistry, SystemStateDependencies, create_default_state,
 };
+use aiden_remote_host::streams::journal::{DESKTOP_JOURNAL_FILE, StreamJournal};
 use aiden_remote_host::streams::{StreamOptions, StreamService};
 use aiden_remote_server::chats::{ChatService, ChatServiceDeps, SummarySources, TurnRunner};
 use aiden_remote_server::router::{RequestLog, Router, RouterDeps};
@@ -532,6 +533,9 @@ impl Host {
             let extensions = server_extensions.clone();
             Arc::new(move |prompt_id, response, owner| extensions.respond_question(prompt_id, response, owner))
         });
+        let operations = crate::remote_extensions::saved_operations(&options).map_err(failed)?;
+        let journal = StreamJournal::new(DESKTOP_JOURNAL_FILE, &options.user_data);
+        stream_options.restore_from(journal, &registry, &operations).await.map_err(|e| failed(e.to_string()))?;
         let streams = StreamService::new(stream_options).map_err(|e| failed(e.to_string()))?;
         // `/runs/*` over this host's run journal: a paired desktop observes and controls the
         // phone runs this server starts; the controls are host authority (the same cancellation
@@ -836,7 +840,8 @@ impl Host {
             // Revision 64: a turn in a chat whose folder is gone is refused before it is stored,
             // and a device that negotiated Continue in a new chat may continue the chat elsewhere.
             .with_workspace_folder_refusal(server_workspace_folder_refusal(workspaces.clone()))
-            .with_continue_in_new_chat(device_continue_in_new_chat(registry.clone())),
+            .with_continue_in_new_chat(device_continue_in_new_chat(registry.clone()))
+            .with_operations(&operations),
         );
 
         let shutdown = CancellationToken::new();
@@ -845,7 +850,7 @@ impl Host {
                 stores: stores.clone(),
                 ids: ids.clone(),
                 clock: clock.clone(),
-                random: Arc::clone(&options.random),
+                operations,
                 home: options.home.clone(),
                 user_data: options.user_data.clone(),
                 instance_id: document.instance_id.clone(),
@@ -1110,6 +1115,7 @@ impl Host {
         use aiden_remote_server::access::{RemoteAccessOptions, RemoteAccessService, RemoteApi, ServedIdentity};
         let deps = self.router.deps();
         let hints = self.inbox_hints.clone();
+        let streams = self.streams.clone();
         let api = RemoteApi {
             chats: deps.chats.clone(),
             streams: deps.streams.clone(),
@@ -1118,7 +1124,7 @@ impl Host {
             usage: deps.usage.clone(),
             settle: Some(Arc::new(move || {
                 hints.service().disconnect_all();
-                Box::pin(std::future::ready(()))
+                streams.save_before_stop()
             })),
         };
         let current = Arc::clone(&self.current_tls);
@@ -1172,6 +1178,7 @@ impl Host {
         }
         self.turns.admission().release_all();
         running.stop(drain).await;
+        self.streams.save_before_stop().await;
     }
 }
 

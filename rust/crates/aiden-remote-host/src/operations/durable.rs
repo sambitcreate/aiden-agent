@@ -1,15 +1,14 @@
 //! `aiden-remote-durable-operation.ts`: an idempotent action whose admission and outcome are both
 //! written to disk before the caller is answered.
 
-use std::collections::HashMap;
 use std::future::Future;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
 
 use aiden_json::{Value, to_string};
 use aiden_remote_proto::ErrorCode;
 
-use super::contract::{ActionError, IdempotencyLedger, LedgerError, OperationScope, Ownership, Recorded, Unfinished};
+use super::contract::{ActionError, IdempotencyLedger, LedgerError, OperationScope, Ownership, Recorded};
 use crate::error::{HostError, HostResult, ServiceError};
 use crate::util::BoxFut;
 
@@ -27,7 +26,6 @@ pub struct DurableOwner {
     pub not_prepared_message: String,
     /// Message when the outcome could not be written.
     pub outcome_unrecorded_message: String,
-    unfinished: Unfinished,
 }
 
 impl DurableOwner {
@@ -43,7 +41,6 @@ impl DurableOwner {
             persist,
             not_prepared_message: not_prepared.to_owned(),
             outcome_unrecorded_message: unrecorded.to_owned(),
-            unfinished: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }
@@ -84,7 +81,8 @@ where
         return owner.ledger.execute(scope, input, action).await;
     };
     let key = operation_key(scope);
-    let unfinished = || owner.unfinished.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key).cloned();
+    let unfinished =
+        || owner.ledger.unfinished.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key).cloned();
     let begun = match owner.ledger.begin_recorded(scope, input) {
         Ok(begun) => begun,
         Err(error) => {
@@ -109,7 +107,12 @@ where
         Recorded::Admitted(ownership) => ownership,
     };
     let receiver = ownership.receiver();
-    owner.unfinished.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key.clone(), receiver.clone());
+    owner
+        .ledger
+        .unfinished
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(key.clone(), receiver.clone());
     // TS `settleDurably` always runs to completion; a dropped Rust future must not leave the key
     // stuck in flight, so the guard settles whatever stage the drop interrupted.
     let guard = SettleGuard {
@@ -191,7 +194,7 @@ impl SettleGuard<'_> {
     fn finish(&self, outcome: Result<Value, LedgerError>) {
         self.armed.store(false, Ordering::SeqCst);
         self.ownership.publish(outcome);
-        let mut unfinished = self.owner.unfinished.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut unfinished = self.owner.ledger.unfinished.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if unfinished.get(&self.key).is_some_and(|current| current.same_channel(&self.receiver)) {
             unfinished.remove(&self.key);
         }

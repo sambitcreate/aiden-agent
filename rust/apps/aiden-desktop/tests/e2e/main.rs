@@ -126,6 +126,8 @@ mod remote_desktop_host_feed;
 mod remote_desktop_workspace;
 mod remote_keep_awake;
 mod remote_provider_creation;
+#[path = "remote/restart_and_media.rs"]
+mod remote_restart_and_media;
 mod remote_schedules;
 mod remote_speech;
 mod remote_window_approval;

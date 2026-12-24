@@ -401,6 +401,8 @@ impl LedgerOptions {
 pub struct IdempotencyLedger {
     inner: Arc<Mutex<Inner>>,
     options: LedgerOptions,
+    /// Operations whose owner has not finished writing: every owner over this ledger sees them.
+    pub(super) unfinished: Unfinished,
 }
 
 fn is_operation_id(value: &str) -> bool {
@@ -483,14 +485,22 @@ fn lock(inner: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
 }
 
 impl IdempotencyLedger {
-    /// `new AidenIdempotencyLedger(snapshot?, options)`.
-    pub fn new(snapshot: Option<&Value>, options: LedgerOptions) -> Result<Self, ContractCode> {
-        let mut options = options;
+    /// A ledger that holds nothing yet.
+    pub fn empty(mut options: LedgerOptions) -> Self {
         options.max_entries = options.max_entries.clamp(1, MAX_ENTRIES);
         options.max_snapshot_bytes = options.max_snapshot_bytes.clamp(1, MAX_SNAPSHOT_BYTES);
         options.ttl_ms = options.ttl_ms.max(1);
-        let now = (options.now)();
-        let mut inner = Inner { entries: indexmap::IndexMap::new(), last_observed_at: now, rollback: false, serial: 0 };
+        let last_observed_at = (options.now)();
+        let inner = Inner { entries: indexmap::IndexMap::new(), last_observed_at, rollback: false, serial: 0 };
+        Self { inner: Arc::new(Mutex::new(inner)), options, unfinished: Unfinished::default() }
+    }
+
+    /// `new AidenIdempotencyLedger(snapshot?, options)`.
+    pub fn new(snapshot: Option<&Value>, options: LedgerOptions) -> Result<Self, ContractCode> {
+        let ledger = Self::empty(options);
+        let options = &ledger.options;
+        let mut inner = lock(&ledger.inner);
+        let now = inner.last_observed_at;
         if let Some(snapshot) = snapshot {
             let record = snapshot.as_object().ok_or_else(internal)?;
             if record.len() != 3
@@ -548,9 +558,9 @@ impl IdempotencyLedger {
                 );
             }
         }
-        let ledger = Self { inner: Arc::new(Mutex::new(inner)), options };
-        let snapshot = ledger.build_snapshot(&lock(&ledger.inner));
+        let snapshot = ledger.build_snapshot(&inner);
         ledger.assert_budget(&snapshot)?;
+        drop(inner);
         Ok(ledger)
     }
 
@@ -1043,4 +1053,4 @@ impl DurableOperationRegistry {
 }
 
 /// Map used by [`super::durable`] for unfinished durable operations.
-pub(crate) type Unfinished = Arc<Mutex<HashMap<String, watch::Receiver<Option<Outcome>>>>>;
+type Unfinished = Arc<Mutex<HashMap<String, watch::Receiver<Option<Outcome>>>>>;

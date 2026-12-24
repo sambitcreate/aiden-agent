@@ -5,9 +5,15 @@
 
 use aiden_json::{Object, Value as JsonValue};
 use aiden_remote_host::error::{HostError, HostResult, ServiceError};
+use aiden_remote_host::operations::{
+    ActionError, ContractCode, DurableOwner, LedgerError, OperationLedger, OperationScope, execute_durable,
+};
 use aiden_remote_host::ports::{ActionOutcome, SchedulesPort, unavailable};
 use aiden_remote_host::util::BoxFut;
 use aiden_remote_proto::ErrorCode;
+use aiden_schedule::remote_schedules::operations::{
+    RemoteScheduleAction, RemoteScheduleActionError, RemoteScheduleOperations, RemoteScheduleScope,
+};
 use aiden_schedule::remote_schedules::{
     AidenRemoteScheduleQueryOptions, AidenRemoteScheduleService, RemoteScheduleError,
 };
@@ -45,6 +51,77 @@ impl ScheduleServicePort {
     pub fn new(service: AidenRemoteScheduleService) -> Self {
         Self { service }
     }
+}
+
+/// The schedule service's requests in the host's saved ledger, shared with chats, Bots, workspaces
+/// and Git (`idempotency`, `persistIdempotency`).
+pub struct SavedScheduleOperations {
+    owner: DurableOwner,
+}
+
+impl SavedScheduleOperations {
+    /// Requests recorded in `operations`.
+    pub fn new(operations: &OperationLedger) -> Self {
+        Self {
+            owner: operations.owner(
+                "Aiden could not durably prepare this scheduled-task request.",
+                "The scheduled-task change may have completed, but Aiden could not record its outcome.",
+            ),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl RemoteScheduleOperations for SavedScheduleOperations {
+    async fn execute(
+        &self,
+        scope: RemoteScheduleScope<'_>,
+        input: Value,
+        action: RemoteScheduleAction<'_>,
+    ) -> Result<Value, RemoteScheduleError> {
+        let scope = OperationScope::new(scope.device_id, scope.route, scope.resource_id, scope.key);
+        let input = wire(&input).map_err(|error| schedule_error(LedgerError::Action(error)))?;
+        let recorded = async move {
+            match action.await {
+                Ok(answer) => wire(&answer).map_err(ActionError::Failed),
+                Err(RemoteScheduleActionError::Failed(error)) => Err(ActionError::Failed(host_error(error))),
+                Err(RemoteScheduleActionError::NotExecuted(error)) => Err(ActionError::NotExecuted(host_error(error))),
+            }
+        };
+        let answer = execute_durable(&self.owner, &scope, &input, recorded).await.map_err(schedule_error)?;
+        Ok(to_serde(&answer))
+    }
+}
+
+/// `mapError` of the schedule service for what the ledger refuses.
+fn schedule_error(error: LedgerError) -> RemoteScheduleError {
+    let code = match error {
+        LedgerError::Action(error) => {
+            let error = error.as_service_error();
+            return RemoteScheduleError {
+                code: error.code.as_str(),
+                message: error.message,
+                status: error.status,
+                retryable: error.retryable,
+            };
+        }
+        LedgerError::Contract(code) | LedgerError::Replayed(code) => code,
+    };
+    let (message, status, retryable) = match code {
+        ContractCode::IdempotencyConflict => {
+            ("This scheduled-task request reused an idempotency key for a different operation.", 409, false)
+        }
+        ContractCode::IdempotencyInFlight => ("This scheduled-task request is still being reconciled.", 409, true),
+        ContractCode::IdempotencyCapacity => {
+            ("Aiden is handling too many scheduled-task requests. Try again shortly.", 429, true)
+        }
+        ContractCode::RevisionConflict => ("This scheduled task changed. Refresh it before trying again.", 409, false),
+        ContractCode::CapabilityDenied => {
+            ("Schedule access changed. Refresh the connection before trying again.", 403, false)
+        }
+        ContractCode::InternalError => ("Aiden could not safely complete this scheduled-task request.", 500, false),
+    };
+    RemoteScheduleError { code: code.as_str(), message: message.to_owned(), status, retryable }
 }
 
 /// `AidenRemoteServiceError` from the schedule service's mapped error.

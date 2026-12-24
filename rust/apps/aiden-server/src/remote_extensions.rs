@@ -8,14 +8,14 @@ use std::sync::Arc;
 use aiden_config::PortableConfigStores;
 use aiden_core::{Clock, EnvSnapshot, IdSource};
 use aiden_json::Object;
-use aiden_remote_crypto::RandomSource;
+use aiden_remote_host::HostResult;
 use aiden_remote_host::browser::{BrowserOptions, RemoteWorkspaceBrowserService};
 use aiden_remote_host::files::{AidenRemoteFileService, WorkspaceEnvironmentService, WorkspaceOwnerRegistry};
 use aiden_remote_host::git::{RemoteGitOptions, RemoteGitService};
 use aiden_remote_host::handles::{HandleStore, SystemFilesystem};
 use aiden_remote_host::host_feed::{HostFeedOptions, HostFeedService, HostFeedState};
 use aiden_remote_host::inbox_hints::InboxHints;
-use aiden_remote_host::operations::contract::{IdempotencyLedger, LedgerOptions};
+use aiden_remote_host::operations::{OperationLedger, ProfileOperations};
 use aiden_remote_host::ports::WorkspaceManagementPort;
 use aiden_remote_host::state::StateRegistry;
 use aiden_remote_host::workspace_application::{
@@ -36,8 +36,8 @@ pub struct ServerRemoteDeps {
     pub ids: Arc<dyn IdSource>,
     /// The clock.
     pub clock: Arc<dyn Clock>,
-    /// Randomness.
-    pub random: Arc<dyn RandomSource>,
+    /// Where every handled phone request is recorded.
+    pub operations: OperationLedger,
     /// The home directory (`createScratchWorkspaceDirectory` root).
     pub home: PathBuf,
     /// Electron's userData.
@@ -52,6 +52,11 @@ pub struct ServerRemoteDeps {
     pub env: EnvSnapshot,
     /// Wall clock, epoch ms.
     pub now: Arc<dyn Fn() -> i64 + Send + Sync>,
+}
+
+/// The phone requests this profile has handled, shared by every Remote service of the host.
+pub(crate) fn saved_operations(options: &crate::host::HostOptions) -> HostResult<OperationLedger> {
+    ProfileOperations::desktop(&options.user_data, options.clock.clone(), options.random.clone()).open()
 }
 
 /// Builds the extension set, the live host feed and the phones' hint feed (a workspace change
@@ -144,29 +149,12 @@ pub fn build(deps: ServerRemoteDeps) -> Result<(RouterExtensions, Arc<HostFeedSe
         },
     ));
     let clone = Arc::new(GitProjectClone::new(deps.stores.clone(), deps.ids.clone(), deps.clock.clone(), deps.env));
-    let ledger = {
-        let random = Arc::clone(&deps.random);
-        let clock = Arc::clone(&deps.clock);
-        IdempotencyLedger::new(
-            None,
-            LedgerOptions::new(
-                Arc::new(move || clock.now_ms()),
-                Arc::new(move || {
-                    format!(
-                        "op_{}",
-                        random.bytes(24).map(|bytes| aiden_remote_host::util::b64url(&bytes)).unwrap_or_default()
-                    )
-                }),
-            ),
-        )
-        .map_err(|error| format!("failed to initialize workspace idempotency ledger: {error:?}"))?
-    };
     let service_options = WorkspaceServiceOptions {
         application: application.clone(),
         selection: Some(browser.clone()),
         clone: Some(clone),
-        idempotency: ledger,
-        persist_idempotency: None,
+        idempotency: deps.operations.ledger.clone(),
+        persist_idempotency: Some(Arc::clone(&deps.operations.persist)),
         approval_mode: Arc::new(|| aiden_approvals::approval_mode::ApprovalMode::Ask),
         // A remote create/remove also refreshes the cached Git summaries.
         notify_changed: Some({
@@ -218,24 +206,8 @@ pub fn build(deps: ServerRemoteDeps) -> Result<(RouterExtensions, Arc<HostFeedSe
                     .collect())
             })
         },
-        idempotency: {
-            let random = Arc::clone(&deps.random);
-            let clock = Arc::clone(&deps.clock);
-            IdempotencyLedger::new(
-                None,
-                LedgerOptions::new(
-                    Arc::new(move || clock.now_ms()),
-                    Arc::new(move || {
-                        format!(
-                            "op_{}",
-                            random.bytes(24).map(|bytes| aiden_remote_host::util::b64url(&bytes)).unwrap_or_default()
-                        )
-                    }),
-                ),
-            )
-            .map_err(|error| format!("failed to initialize Git idempotency ledger: {error:?}"))?
-        },
-        persist_idempotency: None,
+        idempotency: deps.operations.ledger.clone(),
+        persist_idempotency: Some(Arc::clone(&deps.operations.persist)),
         now: Arc::clone(&deps.now),
         on_pushed: None,
     }));
