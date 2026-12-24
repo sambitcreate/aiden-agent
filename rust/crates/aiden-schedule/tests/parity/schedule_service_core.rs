@@ -871,7 +871,8 @@ async fn a_current_startup_settings_failure_still_rejects_and_permits_retry() {
     h.core.stop().await;
 }
 
-/// ts: a current wall-clock trigger still claims and executes the scheduled task
+/// ts: a current Cron trigger still claims and executes the scheduled task
+/// (v0.74: "a current wall-clock trigger still claims and executes the scheduled task")
 #[tokio::test]
 async fn a_current_wall_clock_trigger_still_claims_and_executes_the_scheduled_task() {
     let h = harness();
@@ -1065,7 +1066,8 @@ fn catch_up_waits_while_deferred_and_resumes_when_reevaluated() {
     queue.clear();
 }
 
-/// ts: lock-screen deferral holds overdue catch-up until unlock and never double-fires
+/// ts: a deferred startup catch-up does not re-run a fire the Cron already claimed
+/// (v0.74: "lock-screen deferral holds overdue catch-up until unlock and never double-fires")
 #[tokio::test]
 async fn lock_screen_deferral_holds_overdue_catch_up_until_unlock_and_never_double_fires() {
     // Yesterday's 09:00 fire was missed while the app was closed; it restarts at 08:59:59.
@@ -1850,7 +1852,8 @@ async fn stopping_while_startup_stages_a_missed_run_claim_preserves_its_due_time
     assert!(!h.exec.has_pending(&task.id));
 }
 
-/// ts: obsolete automatic execution errors cannot publish after restart during ${boundary}
+/// ts: obsolete Cron errors cannot publish after restart during ${boundary}
+/// (v0.74: "obsolete automatic execution errors cannot publish after restart during ${boundary}")
 #[tokio::test]
 async fn obsolete_automatic_execution_errors_cannot_publish_after_restart_during_a_boundary() {
     for boundary in ["run publication", "runtime publication"] {
@@ -1917,7 +1920,8 @@ async fn obsolete_automatic_execution_errors_cannot_publish_after_restart_during
     }
 }
 
-/// ts: a current automatic execution error still records and broadcasts the failure
+/// ts: a current Cron error still records and broadcasts the failure
+/// (v0.74: "a current automatic execution error still records and broadcasts the failure")
 #[tokio::test]
 async fn a_current_automatic_execution_error_still_records_and_broadcasts_the_failure() {
     let h = harness();
@@ -1932,7 +1936,8 @@ async fn a_current_automatic_execution_error_still_records_and_broadcasts_the_fa
     h.core.stop().await;
 }
 
-/// ts: an error from a replaced schedule cannot update the current task
+/// ts: an error from a replaced Cron job cannot update the current task
+/// (v0.74: "an error from a replaced schedule cannot update the current task")
 #[tokio::test]
 async fn an_error_from_a_replaced_schedule_cannot_update_the_current_task() {
     let h = harness();
@@ -2051,7 +2056,8 @@ async fn cancelling_a_catch_up_claim_leaves_the_durable_missed_run_timestamp_unc
     assert!(h.errors().is_empty());
 }
 
-/// ts: replacement schedule can run when predecessor loses ownership during lookup
+/// ts: replacement Cron can run when predecessor ${staleOnArrival ? "arrives stale" : "loses ownership during lookup"}
+/// (v0.74: "replacement schedule can run when predecessor loses ownership during lookup")
 #[tokio::test]
 async fn a_replacement_schedule_can_run_when_its_predecessor_loses_ownership_during_lookup() {
     let h = harness();

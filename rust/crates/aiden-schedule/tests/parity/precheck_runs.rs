@@ -1,4 +1,4 @@
-//! port-of: main/services/schedule-execution.ts:876-934 (a cron task's pre-check inside its run)
+//! Main v0.74, main/services/schedule-execution.ts:876-934 (a cron task's pre-check inside its run)
 
 use std::sync::{Arc, Mutex};
 

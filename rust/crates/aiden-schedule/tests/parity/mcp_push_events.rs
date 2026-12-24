@@ -1,4 +1,4 @@
-//! port-of: main/services/mcp-push-events.test.ts (listing and subscribing)
+//! Main v0.74, main/services/mcp-push-events.test.ts (listing and subscribing)
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
@@ -151,7 +151,7 @@ fn event(server_id: &str, event: &str, resource_uri: Option<&str>, args: Option<
     }
 }
 
-/// ts: listMcpPushEvents lists subscribable resources (capped at 50), listChanged notifications, and custom events/list
+/// main: listMcpPushEvents lists subscribable resources (capped at 50), listChanged notifications, and custom events/list
 #[tokio::test]
 async fn listing_caps_resources_at_50_and_names_list_changed_and_custom_events() {
     let client = FakeMcpClient::new(json!({
@@ -205,7 +205,7 @@ async fn listing_caps_resources_at_50_and_names_list_changed_and_custom_events()
     assert_eq!(custom[1].event, "github.check.failed");
 }
 
-/// ts: listMcpPushEvents silently ignores events/list method-not-found and skips disconnected clients
+/// main: listMcpPushEvents silently ignores events/list method-not-found and skips disconnected clients
 #[tokio::test]
 async fn listing_ignores_a_missing_events_list_and_never_asks_a_disconnected_server() {
     let client = FakeMcpClient::new(json!({ "resources": { "subscribe": true }, "tools": { "listChanged": true } }));
@@ -222,7 +222,7 @@ async fn listing_ignores_a_missing_events_list_and_never_asks_a_disconnected_ser
     assert!(closed.requests().is_empty());
 }
 
-/// ts: subscribeMcpPushEvent handles resource subscription, URI filtering, and unsubscribe cleanup
+/// main: subscribeMcpPushEvent handles resource subscription, URI filtering, and unsubscribe cleanup
 #[tokio::test]
 async fn a_resource_subscription_filters_by_uri_and_cleans_up_once() {
     let client = FakeMcpClient::new(json!({ "resources": { "subscribe": true } }));
@@ -258,7 +258,7 @@ async fn a_resource_subscription_filters_by_uri_and_cleans_up_once() {
     assert_eq!(on.received.lock().unwrap().len(), 1);
 }
 
-/// ts: subscribeMcpPushEvent handles custom events with cursor, data 32 KiB cap, and onClose
+/// main: subscribeMcpPushEvent handles custom events with cursor, data 32 KiB cap, and onClose
 #[tokio::test]
 async fn a_custom_event_resumes_from_its_cursor_bounds_its_data_and_reports_a_close() {
     let client = FakeMcpClient::new(json!({}));
@@ -324,7 +324,7 @@ async fn ending_a_custom_subscription_names_the_event() {
     );
 }
 
-/// ts: subscribeMcpPushEvent cleans up listeners if subscribe RPC rejects
+/// main: subscribeMcpPushEvent cleans up listeners if subscribe RPC rejects
 #[tokio::test]
 async fn a_refused_subscription_leaves_no_listener() {
     let refused = |_: Option<&Value>| Err(McpRpcFailure { code: None, message: "Unauthorized subscription".into() });
@@ -343,7 +343,7 @@ async fn a_refused_subscription_leaves_no_listener() {
     assert_eq!(passive.received.lock().unwrap().len(), 1);
 }
 
-/// ts: createListMcpEventsTool returns list_mcp_events AgentTool inspecting only connected servers
+/// main: createListMcpEventsTool returns list_mcp_events AgentTool inspecting only connected servers
 #[tokio::test]
 async fn the_agent_lists_the_events_of_connected_servers_only() {
     use aiden_schedule::mcp_push::events_tool::{ConnectedMcpServer, list_connected_mcp_events};
