@@ -182,6 +182,8 @@ pub struct TranscriptUi {
     pub copied: Option<(String, f64)>,
     /// Activity disclosures the reader chose (`None`: the automatic choice).
     pub activity_choice: BTreeMap<String, bool>,
+    /// Open live command output panels, by [`crate::command_output_panel::panel_key`].
+    pub command_outputs: BTreeMap<String, crate::command_output_panel::CommandOutputPanelUi>,
     /// Sticky-header collapse & focus-return state per activity section (`useStickySectionCollapse`).
     pub sticky_sections: BTreeMap<String, crate::sticky::StickySectionCollapse>,
     /// Code blocks showing their drawing: (document key, block index).
@@ -366,6 +368,7 @@ impl Default for TranscriptUi {
             unfolded: BTreeSet::new(),
             copied: None,
             activity_choice: BTreeMap::new(),
+            command_outputs: BTreeMap::new(),
             sticky_sections: BTreeMap::new(),
             code_previews: BTreeSet::new(),
             images: BTreeMap::new(),
@@ -471,7 +474,27 @@ impl TranscriptUi {
         self.unfolded.contains(key)
             || self.activity_choice.keys().any(|k| own(k))
             || self.reasoning.keys().any(|k| own(k))
+            || self.command_outputs.keys().any(|k| own(k))
             || self.code_previews.iter().any(|(doc, _)| own(doc))
+    }
+
+    /// Closes the command output panels of rows that left. The Cards work trace goes when it
+    /// closes, with every panel in it.
+    pub(crate) fn retain_command_outputs(&mut self, keep: impl Fn(&String) -> bool) {
+        let trace = self.turn_deck.work_trace_open.as_deref().map(crate::turn_deck::trace_feed_key);
+        self.command_outputs.retain(|k, _| match &trace {
+            Some(trace) if k.starts_with(trace.as_str()) => true,
+            _ => keep(k) && !crate::turn_deck::is_trace_key(k),
+        });
+    }
+
+    /// The next frame of the live output subscription `id`. `false` when its panel is closed.
+    pub fn apply_command_output_frame(
+        &mut self,
+        id: u64,
+        frame: &aiden_shared::command_output::CommandOutputFrame,
+    ) -> bool {
+        self.command_outputs.values_mut().any(|panel| panel.apply(id, frame))
     }
 
     /// A reasoning row's disclosure state.
