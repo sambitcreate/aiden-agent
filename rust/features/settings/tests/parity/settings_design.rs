@@ -7,7 +7,7 @@ use aiden_settings_core::{SETTINGS_PAGES, SectionSet, SettingsCapabilities, Sett
 use crate::{a11y_node, mount_shell};
 
 /// The level-1 headings' names in the a11y tree.
-fn h1_names(v: &serde_json::Value, out: &mut Vec<String>) {
+pub fn h1_names(v: &serde_json::Value, out: &mut Vec<String>) {
     let role = v.get("role").and_then(serde_json::Value::as_str).unwrap_or_default();
     let level = v.get("level").and_then(serde_json::Value::as_u64);
     if role == "heading" && level == Some(1) {
@@ -90,5 +90,19 @@ fn connectors_providers_and_skills_settings_render_their_title_inside_the_shared
         let mut h1 = Vec::new();
         h1_names(&heading, &mut h1);
         assert_eq!(h1, [expected_title], "{expected_title} heading renders its title in settings-page-heading");
+    }
+}
+
+/// rust-only: settingsDescriptions names the host computer from the requested noun and platform default
+#[test]
+fn settings_descriptions_name_the_host_computer() {
+    use aiden_core::Platform;
+    use aiden_settings_core::copy::settings_description;
+    for section in [SettingsSection::RemoteAccess, SettingsSection::Storage] {
+        assert!(settings_description(section, Platform::MacOs).contains("this Mac"), "{section:?}");
+        assert!(settings_description(section, Platform::Linux).contains("this computer"), "{section:?}");
+    }
+    for section in [SettingsSection::Providers, SettingsSection::Websearch] {
+        assert_eq!(settings_description(section, Platform::MacOs), settings_description(section, Platform::Linux));
     }
 }

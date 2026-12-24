@@ -35,6 +35,7 @@ fn reviewer_list() -> SubagentAgentsListView {
             model: None,
             effort: None,
             tools: Vec::new(),
+            capabilities: Vec::new(),
             memory_enabled: false,
             prompt_body: None,
             error: None,

@@ -94,7 +94,7 @@ pub fn field_set_with(
 
 /// The card behind a `FieldSet` and a `SettingsDisclosure`: `rounded-card bg-well`, or on
 /// settings pages radius 16, the 72% popover fill and control elevation (`.settings-card`).
-fn card_chrome(card: El, chrome: Chrome, p: &Pal) -> El {
+pub(super) fn card_chrome(card: El, chrome: Chrome, p: &Pal) -> El {
     match chrome {
         Chrome::Default => card.radius(RADII.card).fill(p.well),
         Chrome::Settings => {
@@ -260,7 +260,7 @@ pub fn field_row_button_tx<S: 'static>(
         // `inline-flex shrink-0 items-center gap-1.5 text-small text-secondary`.
         r = r.child(row().items_center().gap(6.0).child(tr));
     }
-    r.on_press(press)
+    r.on_press(press).press_on_return()
 }
 
 /// `FieldRowButton`'s `data-shape`.
@@ -272,7 +272,7 @@ pub enum DisclosureVariant {
     /// Standalone settings card (`mb(28.0)`, `min_h(56.0)`, `t.large_plain`).
     #[default]
     Card,
-    /// Nested disclosure inside a card, dialog, or sheet (`min_h(44.0)`, `t.small_strong`, hairline).
+    /// Nested disclosure inside a card, dialog, or sheet (`min_h(44.0)`, `t.small`, hairline).
     Inset,
 }
 
@@ -407,7 +407,7 @@ pub fn settings_disclosure_with<S: 'static>(
     t: &Type,
 ) -> El {
     let inset = extras.variant == DisclosureVariant::Inset;
-    let title_font = if inset { t.small_strong } else { t.large_plain };
+    let title_font = if inset { t.small } else { t.large_plain };
     let mut title_row = row().items_center().gap(8.0).child(text(title.to_owned()).font(title_font).color(p.text));
     let mut name = title.to_owned();
     if let Some((b, color)) = badge {
@@ -447,7 +447,6 @@ pub fn settings_disclosure_with<S: 'static>(
             .items_center()
             .min_h(min_h)
             .pl(16.0)
-            .pr(8.0)
             .py(py)
             .gap(12.0)
             .corners(if inset {
@@ -463,11 +462,12 @@ pub fn settings_disclosure_with<S: 'static>(
         if let Some(trailing) = extras.trailing {
             trigger = trigger.child(row().items_center().child(trailing));
         }
-        let trigger = trigger.on_press(toggle);
+        // A `<summary>` toggles on Return as well as Space.
+        let trigger = trigger.on_press(toggle).press_on_return();
         row()
             .w_full()
             .items_center()
-            .gap(8.0)
+            .gap(12.0)
             .pr(16.0)
             .corners(if inset {
                 [0.0; 4]
@@ -504,7 +504,7 @@ pub fn settings_disclosure_with<S: 'static>(
         if let Some(trailing) = extras.trailing {
             trigger = trigger.child(row().items_center().child(trailing));
         }
-        trigger.child(chevron).on_press(toggle)
+        trigger.child(chevron).on_press(toggle).press_on_return()
     };
 
     let mut content = col().w_full();

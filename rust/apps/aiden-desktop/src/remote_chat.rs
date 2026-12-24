@@ -38,6 +38,7 @@ use aiden_peer::hosts::remote_stream_translator::{RemoteRunStatus, RemoteRunView
 use aiden_peer::hosts::remote_turn_selection::{RemoteTurnPick, RemoteTurnSelection, resolve_remote_turn_selection};
 use aiden_shared::provider_failure::ProviderFailureAction;
 use aiden_shell_core::route::Route;
+use aiden_slash::catalog::SkillInvocationV1;
 use aiden_transcript_core::effects::{ForkPosition, TranscriptEffect};
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::field::{Focus, input_submitting};
@@ -53,6 +54,7 @@ mod empty;
 pub mod hold;
 mod lineage;
 pub mod queue;
+pub mod skills;
 pub use empty::{REMOTE_CHAT_RETRY_KEY, empty_state, empty_state_fingerprint};
 use lineage::{current_lineage, feed_row_lineage, holds_send, lineage_view, mapped_lineage};
 
@@ -148,6 +150,7 @@ pub struct RemoteChatUi {
     pub rename_focused: bool,
     models: Arc<Mutex<BTreeMap<String, ModelsRead>>>,
     context: Arc<Mutex<ContextRead>>,
+    skills: skills::HostSkills,
     /// The fork's lineage with its summary (`useRemoteForkLineage`).
     lineage: Arc<Mutex<LineageQuery>>,
     images: Arc<RemoteImageLoader>,
@@ -277,6 +280,9 @@ pub fn refresh(app: &mut App) {
     // The host's models (`hostQueryKeys.models`), read when it lets this computer start chats.
     if caps.contains(&HostChatCapability::CreateChat) && online {
         read_models(app, &host_id, &adapter);
+    }
+    if caps.contains(&HostChatCapability::Skills) && online {
+        skills::read(app, &key, &chat_id, &adapter);
     }
     let models = lock(&app.peers.remote_ui.models).get(&host_id).cloned().unwrap_or_default();
 
@@ -722,7 +728,7 @@ pub fn send(app: &mut App, draft: &SubmittedDraft, mode: SendMode) -> Option<Res
             if crate::turns::queue::queued_count(app, &key) == 0 && crate::turns::queue::paused(app, &key) {
                 crate::turns::queue::resume(app, &key);
             }
-            send_turn(app, &draft.text, &draft.attachments)
+            send_turn(app, &draft.text, &draft.attachments, draft.skill.as_ref().map(|skill| skill.invocation.clone()))
         }
     };
     refresh(app);
@@ -730,7 +736,12 @@ pub fn send(app: &mut App, draft: &SubmittedDraft, mode: SendMode) -> Option<Res
 }
 
 /// A typed send, a queued one and Try again: a fenced new turn on the host.
-fn send_turn(app: &mut App, text: &str, attachments: &[aiden_protocol::Attachment]) -> Result<(), String> {
+fn send_turn(
+    app: &mut App,
+    text: &str,
+    attachments: &[aiden_protocol::Attachment],
+    skill: Option<SkillInvocationV1>,
+) -> Result<(), String> {
     let Some((host_id, chat_id, _, _, ctrl)) = open_binding(app) else {
         return Err("That computer isn't connected.".to_owned());
     };
@@ -746,7 +757,7 @@ fn send_turn(app: &mut App, text: &str, attachments: &[aiden_protocol::Attachmen
             .send_fenced_turn(
                 Some(&key),
                 || async {
-                    remote_composer_send_turn(Some(&ctrl), &label, &text, uploads, None, extras)
+                    remote_composer_send_turn(Some(&ctrl), &label, &text, uploads, skill, extras)
                         .await
                         .map(|receipt| receipt.map(|r| r.stream_id))
                 },
@@ -884,7 +895,7 @@ pub fn provider_failure_action(app: &mut App, action: ProviderFailureAction) -> 
     };
     let Some(text) = follow_up else { return true };
     app.peers.remote_ui.failure_busy = true;
-    if let Err(err) = send_turn(app, text, &[]) {
+    if let Err(err) = send_turn(app, text, &[], None) {
         app.toast_error_now(if err.is_empty() { "Couldn't try that again." } else { &err }, None);
     }
     app.peers.remote_ui.failure_busy = false;

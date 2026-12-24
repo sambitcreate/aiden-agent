@@ -160,7 +160,7 @@ fn desktop_pairs_with_second_loopback_host_and_opens_remote_routes() {
 
     // 5. Clean up host B listener.
     drop(app);
-    host_b.stop_and_settle(&host_rt);
+    host_b.stop_and_settle(host_rt.handle());
 }
 
 /// NOTE O-peers2: the Add device sheet finds the other computer through the real LAN browse
@@ -263,5 +263,5 @@ fn lan_discovery_finds_the_other_computer_and_a_connection_request_shows_its_mat
 
     responder.shutdown().ok();
     drop(app);
-    host_b.stop_and_settle(&host_rt);
+    host_b.stop_and_settle(host_rt.handle());
 }

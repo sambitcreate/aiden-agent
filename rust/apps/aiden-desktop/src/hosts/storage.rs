@@ -104,6 +104,17 @@ impl Default for DesktopStorage {
     }
 }
 
+impl DesktopStorage {
+    /// `storageUsageService.shutdown()`: the quit waits for the item being deleted and no other
+    /// one starts. `None` when Settings → Storage was never opened.
+    pub(crate) fn end_cleanup(&mut self) -> Option<aiden_kernel::TeardownWork> {
+        let (service, runtime) = (self.service.take()?, self.runtime.clone()?);
+        // This thread is quitting and answers no more: whatever the cleanup asked it is dropped.
+        (self.tx, self.rx) = channel();
+        Some(Box::new(move || runtime.block_on(service.shutdown())))
+    }
+}
+
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }

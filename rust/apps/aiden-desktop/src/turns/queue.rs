@@ -22,9 +22,12 @@ use aiden_composer_core::queue::{
     SettleOutcome, SteerDraftOutcome, can_steer_queued_message, committed_run_input_notice, late_steer_queued_notice,
     steer_rejection_message,
 };
+use aiden_feature_composer::ComposerHost as _;
 use aiden_generation_core::contracts::RunInputMode;
 use aiden_kernel::AppFeedback;
 use aiden_protocol::Attachment;
+use aiden_slash::catalog::{SkillInvocationV1, parse_skill_invocation_v1};
+use aiden_slash::core::SelectedSkillInvocation;
 
 use crate::app::App;
 
@@ -462,15 +465,23 @@ pub fn tick(app: &mut App) -> bool {
             app.turns.next_grabbed_elements = row.grabbed_elements.clone().unwrap_or_default();
             app.turns.next_input_source = row.options.as_ref().and_then(|o| o.input_source.clone());
             app.turns.next_visualize = row.options.as_ref().and_then(|o| o.visualize) == Some(true);
-            match app.start_turn_with(&chat_id, &row.text, row.attachments.clone()) {
-                Ok(()) => {
+            let sent = queued_skill(&row).and_then(|skill| {
+                let skill = skill.map(|invocation| SelectedSkillInvocation {
+                    workspace_id: app.skill_workspace_id().unwrap_or_default(),
+                    invocation,
+                });
+                app.start_turn_with_skill(&chat_id, &row.text, row.attachments.clone(), skill.clone()).map(|()| skill)
+            });
+            match sent {
+                Ok(skill) => {
                     app.queue.queue(&chat_id).settle(&row.id, SettleOutcome::Sent);
                     if app.transcript.chat_id == chat_id {
                         app.reload_transcript();
                     }
-                    app.record_submitted_prompt(&chat_id, None);
+                    app.record_submitted_prompt(&chat_id, skill);
                 }
                 Err(error) => {
+                    app.turns.next_visualize = false; // a missing skill refuses the send before the turn takes it
                     app.queue.queue(&chat_id).settle(&row.id, SettleOutcome::Failed);
                     app.turns.turn_errors.entry(chat_id.clone()).or_insert(error);
                 }
@@ -488,6 +499,12 @@ pub fn tick(app: &mut App) -> bool {
         changed = true;
     }
     changed
+}
+
+/// The skill a queued message was written with. It is looked up again when the message goes out, so
+/// one that is gone by then refuses the send and the message stays queued.
+pub fn queued_skill(row: &QueuedChatMessage) -> Result<Option<SkillInvocationV1>, String> {
+    row.skill_invocation.as_ref().map(parse_skill_invocation_v1).transpose().map_err(|error| error.message)
 }
 
 /// Drops all queue state for a deleted chat so a pending tick or retry never recreates it.

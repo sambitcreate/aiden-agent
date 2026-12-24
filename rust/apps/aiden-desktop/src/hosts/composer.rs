@@ -615,6 +615,9 @@ impl ComposerHost for App {
         }
         self.composer_snap.active_workspace_id.clone().or_else(|| self.workspaces.first().map(|w| w.id.clone()))
     }
+    fn host_skills(&self) -> Option<aiden_feature_composer::HostSkillCatalog> {
+        crate::remote_chat::skills::host_skills(self)
+    }
     fn skill_catalog(&self) -> Vec<aiden_slash::catalog::SkillCatalogEntry> {
         let Some(ws_id) = ComposerHost::skill_workspace_id(self) else {
             return Vec::new();
@@ -1221,6 +1224,7 @@ fn queue_draft(app: &mut App, draft: SubmittedDraft) -> Result<(), String> {
     let row = QueuedChatMessage {
         attachments: draft.attachments,
         grabbed_elements,
+        skill_invocation: draft.skill.map(|skill| skill.invocation.to_value()),
         options,
         ..QueuedChatMessage::text(app.env.ids.uuid(), draft.text)
     };

@@ -346,7 +346,7 @@ fn overview_view<H: SettingsHost + 'static>(host: &H, snapshot: &WebSearchSnapsh
     );
 
     // Page `<h1>` is owned by `SettingsPage` (#1137); keep an `<h2>` tab content header.
-    let heading = text("Web Search").role("heading").level(2).label("Web Search").font(t.settings_group).color(p.text);
+    let heading = text("Web Search").role("heading").level(2).label("Web Search").font(t.heading2).color(p.text);
     let intro = styled(
         "Search current information in attended conversations. No startup or background search occurs.",
         Step::Small,
@@ -766,7 +766,7 @@ fn routing_options_section<H: SettingsHost + 'static>(host: &H, snapshot: &WebSe
                             .justify_center()
                             .radius(RADII.pill)
                             .fill(p.control)
-                            .child(text(format!("{}", index + 1)).font(t.small_strong).color(p.text3)),
+                            .child(text(format!("{}", index + 1)).font(t.small).color(p.text3)),
                     )
                     .child(
                         col()
@@ -1001,6 +1001,7 @@ fn routing_options_section<H: SettingsHost + 'static>(host: &H, snapshot: &WebSe
                     let option_text = format!("{} · {}", pr.label, cost_label(pr.cost_class));
                     let snap_clone = snapshot.clone();
                     let pr_id = pr.id.clone();
+                    let chosen = pr.id == *provider_id;
                     listbox = listbox.child(
                         row()
                             .key(format!("ws-fixed-opt-{}", pr.id))
@@ -1016,7 +1017,9 @@ fn routing_options_section<H: SettingsHost + 'static>(host: &H, snapshot: &WebSe
                             .child(styled(option_text, Step::Small, Ink::Primary, p, t))
                             .on_press(move |s: &mut H| {
                                 s.settings_ui_mut().web_search.fixed_provider_select_open = false;
-                                apply_fixed_selection(s, &snap_clone, &pr_id);
+                                if !chosen {
+                                    apply_fixed_selection(s, &snap_clone, &pr_id);
+                                }
                             }),
                     );
                 }
@@ -1255,10 +1258,10 @@ fn provider_browser_view<H: SettingsHost + 'static>(host: &H, snapshot: &WebSear
             text("Browse providers")
                 .key(BROWSER_HEADING_KEY)
                 .role("heading")
-                .level(1)
+                .level(2)
                 .label("Browse providers")
                 .focusable(true)
-                .font(t.settings_h1)
+                .font(t.heading2)
                 .color(p.text),
         )
         .child(
@@ -1579,10 +1582,10 @@ fn provider_detail_view<H: SettingsHost + 'static>(
             text(provider.label.clone())
                 .key(DETAIL_HEADING_KEY)
                 .role("heading")
-                .level(1)
+                .level(2)
                 .label(provider.label.clone())
                 .focusable(true)
-                .font(t.settings_h1)
+                .font(t.heading2)
                 .color(p.text),
         )
         .child(

@@ -273,7 +273,7 @@ pub fn command_list<S: 'static>(
     let (select, hover, prefix, p, t) = (handlers.select.clone(), handlers.hover.clone(), key.to_owned(), *p, *t);
     let build = move |_: &S, i: usize| -> El {
         match &rows[i] {
-            ListRow::Heading(g) => text(g.clone()).font(t.small_strong).color(p.text3).px(8.0).pt(8.0).pb(4.0),
+            ListRow::Heading(g) => text(g.clone()).font(t.small).color(p.text3).px(8.0).pt(8.0).pb(4.0),
             ListRow::Item { index, id, label, disabled, on } => {
                 let mut item = row()
                     .key(format!("{prefix}-{id}"))

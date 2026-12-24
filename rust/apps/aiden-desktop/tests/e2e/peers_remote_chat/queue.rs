@@ -6,6 +6,8 @@
 use aiden_e2e::AppHarness;
 use aiden_json::Value;
 
+use crate::chat_message_queue::{pick_skill, save_skill};
+
 use super::{launch, paired_chat, remote_chat_id, wait_both};
 
 fn queued(app: &AppHarness) -> Vec<String> {
@@ -168,4 +170,44 @@ fn another_macs_queue_pauses_on_stop_and_its_rows_can_be_edited_steered_and_dele
         assert_eq!(aiden_desktop::turns::queue::queued_count(s, &key), 0, "nothing waits for a deleted chat");
         assert!(!aiden_desktop::turns::queue::paused(s, &key));
     });
+}
+
+/// `useHostSkills` and `queueMessage`'s `skillInvocation` (renderer/main/remote-chat-view.tsx:622):
+/// the palette lists the other Mac's skills, and typed and queued messages both go out with theirs.
+#[test]
+fn a_message_for_another_macs_chat_goes_out_with_that_macs_skill() {
+    let _remote_ports = aiden_e2e::hold_remote_port_range();
+    let mut mac_b = launch("Studio project");
+    let mut mac_a = launch("Laptop project");
+    save_skill(&mut mac_a, "Laptop only", "This never leaves the laptop.");
+    save_skill(&mut mac_b, "Studio notes", "Write it as release notes, newest first.");
+    paired_chat(&mut mac_a, &mut mac_b);
+    let with_skill = |b: &AppHarness, text: &str| {
+        let calls = b.provider.requests();
+        let calls = calls.iter().map(|request| aiden_json::to_string(&request.body));
+        calls.filter(|body| body.contains("newest first") && body.contains(text)).count()
+    };
+    wait_both(&mut mac_a, &mut mac_b, "Mac B's skills", |a, _| {
+        aiden_desktop::remote_chat::skills::host_skills(a.state()).is_some_and(|host| {
+            host.skills.iter().any(|skill| skill.name == "Studio notes")
+                && host.skills.iter().all(|skill| skill.name != "Laptop only")
+        })
+    });
+
+    mac_b.provider.hold_completions();
+    pick_skill(&mut mac_a, "Studio notes");
+    mac_a.send("Describe the parser fix");
+    wait_both(&mut mac_a, &mut mac_b, "the typed message on Mac B", |a, b| {
+        with_skill(b, "Describe the parser fix") == 1 && a.state().composer_snap.steer_available
+    });
+    pick_skill(&mut mac_a, "Studio notes");
+    queue_from_composer(&mut mac_a, &mut mac_b, "Then the lexer");
+    assert_eq!(with_skill(&mac_b, "Then the lexer"), 0, "it waits for the run");
+    mac_b.provider.release_completions();
+    wait_both(&mut mac_a, &mut mac_b, "the queued message on Mac B", |a, b| {
+        with_skill(b, "Then the lexer") == 1 && queued(a).is_empty()
+    });
+    let chat = mac_b.state().services.chats.get(&remote_chat_id(&mac_a)).unwrap().expect("the chat");
+    let chat = aiden_json::to_string(&Value::Object(chat));
+    assert_eq!(chat.matches("Studio notes").count(), 2, "both messages say which skill they used: {chat}");
 }

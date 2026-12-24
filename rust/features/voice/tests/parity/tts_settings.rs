@@ -37,7 +37,14 @@ fn default_host() -> Host {
 fn mount(host: Host) -> Harness<Host> {
     fn view(h: &Host, _cx: &mut rune::Cx<Host>) -> rune::El {
         let (p, t) = test_look();
-        tts_settings_view(&h.state, |s: &mut Host| &mut s.state, |s: &mut Host, action| s.actions.push(action), &p, &t)
+        tts_settings_view(
+            &h.state,
+            |s: &mut Host| &mut s.state,
+            |s: &mut Host, action| s.actions.push(action),
+            &crate::motion(),
+            &p,
+            &t,
+        )
     }
     Harness::mount(host, view, (960.0, 1200.0), true)
 }
@@ -83,6 +90,68 @@ fn preview_is_unavailable_until_read_aloud_is_enabled_and_connected_but_stop_alw
     // Active preview keeps the options fold open so Stop preview stays immediately reachable.
     assert!(!is_disabled(&h_act, "tts-preview-button"));
     assert!(has_text(&h_act, "Stop preview"));
+}
+
+/// The shared `Select`: Escape and a click outside close the list, arrows walk it, Return chooses,
+/// and choosing the model already in use saves nothing.
+#[test]
+fn the_speech_model_list_takes_the_keys_and_saves_only_a_change() {
+    const TRIGGER: &str = "tts-model-select";
+    let mut h = mount(default_host());
+    let shown = |h: &Harness<Host>| h.all_by_role("option").len();
+    let open = |h: &mut Harness<Host>| {
+        h.focus(TRIGGER);
+        h.press("Enter");
+        h.settle();
+        assert!(shown(h) > 1);
+    };
+    open(&mut h);
+    h.press("Escape");
+    h.settle();
+    assert_eq!(shown(&h), 0, "Escape closes it");
+    open(&mut h);
+    h.click_at(956.0, 1196.0);
+    h.settle();
+    assert_eq!(shown(&h), 0, "a click outside closes it");
+    open(&mut h);
+    let current = h.by_role("option", "Gemini 3.8 Flash TTS").expect("the chosen model");
+    h.click_node(&current);
+    h.settle();
+    assert_eq!(shown(&h), 0);
+    assert!(h.state().actions.is_empty(), "{:?}", h.state().actions);
+    open(&mut h);
+    // Opening starts on the chosen model.
+    h.press("ArrowDown");
+    h.press("Enter");
+    h.settle();
+    assert!(matches!(h.state().actions.as_slice(), [TtsSettingsAction::Patch(patch)] if patch.model.is_some()));
+}
+
+/// A preview that could not play says so once.
+#[test]
+fn a_preview_that_failed_says_so_once() {
+    let mut host = default_host();
+    host.state.preview_error = Some("The voice service is busy.".into());
+    let h = mount(host);
+    assert_eq!(h.all_by_role("alert").len(), 1);
+    assert!(has_text(&h, "The voice service is busy."));
+}
+
+/// The options fold a preview opened stays open once the preview ends (`SettingsDisclosure`).
+#[test]
+fn the_options_fold_stays_open_when_the_preview_that_opened_it_ends() {
+    let mut host = default_host();
+    host.state.snapshot.as_mut().unwrap().settings.enabled = false;
+    host.state.preview_active = true;
+    host.state.sync_folds();
+    let mut h = mount(host);
+    assert!(h.by_key("tts-preview-button").is_some());
+    h.update(|host, _| {
+        host.state.preview_active = false;
+        host.state.sync_folds();
+    });
+    h.settle();
+    assert!(h.by_key("tts-preview-button").is_some(), "still open");
 }
 
 /// ts: the delivery note is bounded and saves on blur only when it changed
@@ -218,6 +287,71 @@ fn each_setup_and_reading_switch_is_named_by_its_row_and_saves_its_own_setting()
             }),
         ]
     );
+}
+
+fn disabled_host() -> Host {
+    let mut host = default_host();
+    host.state.snapshot.as_mut().unwrap().settings.enabled = false;
+    host
+}
+
+/// Whether the node `key` sits inside the fold's body.
+fn in_fold(h: &Harness<Host>, fold: &str, key: &str) -> bool {
+    h.by_key(key).is_some_and(|n| n.info.path.contains(&format!("/{fold}-body")))
+}
+
+/// rust-only: when Read aloud is disabled, secondary controls fold while Cloud processing and Clear generated audio stay visible
+#[test]
+fn when_read_aloud_is_disabled_secondary_controls_fold_while_cloud_processing_and_clear_stay_visible() {
+    let mut h = mount(disabled_host());
+    assert!(has_text(&h, "Voice and model options"));
+    assert!(!crate::fold_open(&h, "tts-disabled-options-fold"));
+    for text in ["Cloud processing", "Clear generated audio"] {
+        assert!(has_text(&h, text), "{text}");
+    }
+    click_key(&mut h, "tts-disabled-options-fold");
+    assert!(crate::fold_open(&h, "tts-disabled-options-fold"));
+    assert!(h.by_role("combobox", "Speech model").is_some());
+}
+
+/// rust-only: when Read aloud is off and setup is needed, the key source stays outside the fold
+#[test]
+fn when_read_aloud_is_off_and_setup_is_needed_the_key_source_stays_outside_the_fold() {
+    let mut host = disabled_host();
+    let snapshot = host.state.snapshot.as_mut().unwrap();
+    snapshot.credential_ready = false;
+    snapshot.credential_source_label = String::new();
+    let h = mount(host);
+    assert!(h.by_role("combobox", "Google API key source").is_some());
+    assert!(!crate::fold_open(&h, "tts-disabled-options-fold"));
+    assert!(!in_fold(&h, "tts-disabled-options-fold", "tts-credential-source"));
+    assert!(has_text(&h, "Needs setup"));
+    assert!(has_text(&h, "Saved Google key · Gemini 3.8 Flash TTS · Default (Kore) · Neutral"));
+}
+
+/// rust-only: a preview error stays outside the collapsed Voice and model options fold
+#[test]
+fn a_preview_error_stays_outside_the_collapsed_voice_and_model_options_fold() {
+    let mut host = disabled_host();
+    host.state.preview_error = Some("Voice unavailable.".into());
+    let h = mount(host);
+    let alerts = h.all_by_role("alert");
+    assert_eq!(alerts.len(), 1);
+    assert!(!alerts[0].info.path.contains("tts-disabled-options-fold"), "{}", alerts[0].info.path);
+    assert!(has_text(&h, "Voice unavailable."));
+}
+
+/// rust-only: when Read aloud is enabled, Delivery & code reading folds behind a live summary and Speech model exposes an InfoHint
+#[test]
+fn when_read_aloud_is_enabled_delivery_folds_behind_a_live_summary_and_speech_model_has_a_hint() {
+    let mut h = mount(default_host());
+    assert!(has_text(&h, "No note · Inline code on · Code blocks off"));
+    assert!(!crate::fold_open(&h, "tts-delivery-code-fold"));
+    let hint = h.by_role("button", "About speech model").expect("About speech model");
+    h.click_node(&hint);
+    h.settle();
+    assert_eq!(h.all_by_role("tooltip").len(), 1);
+    assert!(has_text(&h, "Flash-Lite is faster"));
 }
 
 /// Each `Select` opens its options and saves the chosen one; picking the current one saves nothing.

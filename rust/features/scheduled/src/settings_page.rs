@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use aiden_schedule::trigger::format_scheduled_task_trigger_label;
-use aiden_schedule::types::{ScheduledRunResult, ScheduledTaskMode, ScheduledTaskPermission};
+use aiden_schedule::types::{ScheduledRunResult, ScheduledTask, ScheduledTaskMode, ScheduledTaskPermission};
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
@@ -11,12 +11,15 @@ use aiden_ui::components::field::{Focus, SelectSize, input, select_trigger};
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogLayer, MenuEntry, MenuHandlers, MenuItem, alert_dialog, dialog_footer, menu,
 };
+use aiden_ui::components::save_banner::{SaveBanner, settings_save_banner};
 use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_set};
 use aiden_ui::pal::Tone;
 use aiden_ui::shape::ShapeExt;
 use rune::{El, TextEdit, Tx, col, el, icon, row, text};
 
-use crate::host::{KeepAwakeStatusView, ScheduledLook, ScheduledSettingsHost};
+use crate::host::{
+    KeepAwakeStatusView, ScheduledLook, ScheduledSettingChange, ScheduledSettingsHost, ScheduledSettingsPageState,
+};
 use crate::task_view::format_one_shot_schedule;
 
 /// `KEEP_AWAKE_REASON_KINDS` with `REASON_LABELS`, in order (the labels live in
@@ -60,12 +63,13 @@ fn timezone_access<H: ScheduledSettingsHost>(h: &mut H) -> &mut TextEdit {
     &mut h.scheduled_settings_state_mut().timezone_edit
 }
 
-/// `onBlur`: save a changed, non-empty zone.
+/// `commitTimezone`: save a changed zone, and say so when there is none to save.
 fn commit_timezone<H: ScheduledSettingsHost>(h: &mut H) {
-    let st = h.scheduled_settings_state();
+    let st = h.scheduled_settings_state_mut();
     let next = st.timezone_edit.text.trim().to_owned();
+    st.timezone_empty = next.is_empty();
     if !next.is_empty() && next != st.settings.default_timezone {
-        h.scheduled_settings_set_timezone(next);
+        ScheduledSettingChange::Timezone(next).save(h);
     }
 }
 
@@ -107,8 +111,10 @@ fn small_select<H: ScheduledSettingsHost>(
         t,
     ));
     if open {
-        let entries: Vec<MenuEntry> =
-            options.iter().map(|(v, l)| MenuEntry::Radio { item: MenuItem::new(v, l), checked: *v == value }).collect();
+        let entries: Vec<MenuEntry> = options
+            .iter()
+            .map(|(v, l)| MenuEntry::Option { item: MenuItem::new(v, l), checked: *v == value })
+            .collect();
         control = control.child(menu(
             &format!("{key}-menu"),
             key,
@@ -186,6 +192,24 @@ pub fn page<H: ScheduledSettingsHost>(host: &H, look: &ScheduledLook) -> El {
         );
     }
 
+    if let Some(failed) = &st.save_error {
+        let change = failed.change.clone();
+        root = root.child(settings_save_banner(
+            "scheduled-settings-save-banner",
+            &SaveBanner {
+                title: aiden_settings_core::DEFAULT_SAVE_ERROR_TITLE,
+                error: &failed.message,
+                can_retry: true,
+                retrying: st.saving,
+                mb: 0.0,
+            },
+            move |h: &mut H, _tx| change.clone().save(h),
+            |h: &mut H, _tx| h.scheduled_settings_state_mut().save_error = None,
+            p,
+            t,
+        ));
+    }
+
     let enabled = val.enabled;
     let default_notify = val.default_notify;
     let keep_awake = val.keep_awake_while_working;
@@ -208,7 +232,7 @@ pub fn page<H: ScheduledSettingsHost>(host: &H, look: &ScheduledLook) -> El {
         &st.timezone_edit,
         timezone_access::<H>,
         "America/New_York",
-        (false, disabled),
+        (st.timezone_empty, disabled),
         Focus { focused: st.timezone_focused, set: timezone_focus::<H> },
         p,
         t,
@@ -222,6 +246,21 @@ pub fn page<H: ScheduledSettingsHost>(host: &H, look: &ScheduledLook) -> El {
         }
         false
     });
+    let mut timezone_control = col().w_full().gap(4.0).child(timezone_input);
+    let typed = st.timezone_edit.text.trim();
+    if st.timezone_empty && typed.is_empty() {
+        timezone_control = timezone_control.child(
+            text("Enter an IANA timezone such as America/New_York.")
+                .key("sched-timezone-feedback")
+                .role("alert")
+                .font(t.small)
+                .color(red.ink)
+                .wrap(),
+        );
+    } else if !typed.is_empty() && typed != val.default_timezone {
+        timezone_control =
+            timezone_control.child(text("Press Enter or leave the field to save.").font(t.small).color(p.text3).wrap());
+    }
 
     let background = vec![
         field(
@@ -233,7 +272,7 @@ pub fn page<H: ScheduledSettingsHost>(host: &H, look: &ScheduledLook) -> El {
                 "Enable scheduled tasks",
                 enabled,
                 disabled,
-                move |h| h.scheduled_settings_set_enabled(!enabled),
+                move |h| ScheduledSettingChange::Enabled(!enabled).save(h),
                 p,
             ),
             FieldLayout::Trailing,
@@ -253,11 +292,12 @@ pub fn page<H: ScheduledSettingsHost>(host: &H, look: &ScheduledLook) -> El {
                 disabled,
                 host,
                 |h, v| {
-                    h.scheduled_settings_set_mode(if v == "script" {
+                    ScheduledSettingChange::Mode(if v == "script" {
                         ScheduledTaskMode::Script
                     } else {
                         ScheduledTaskMode::Llm
-                    });
+                    })
+                    .save(h);
                 },
                 look,
             ),
@@ -278,11 +318,12 @@ pub fn page<H: ScheduledSettingsHost>(host: &H, look: &ScheduledLook) -> El {
                 disabled,
                 host,
                 |h, v| {
-                    h.scheduled_settings_set_permission(if v == "full" {
+                    ScheduledSettingChange::Permission(if v == "full" {
                         ScheduledTaskPermission::Full
                     } else {
                         ScheduledTaskPermission::ReadOnly
-                    });
+                    })
+                    .save(h);
                 },
                 look,
             ),
@@ -303,7 +344,7 @@ pub fn page<H: ScheduledSettingsHost>(host: &H, look: &ScheduledLook) -> El {
                     "Enable connector access for new scheduled tasks",
                     mcp_on,
                     disabled || st.mcp_unavailable || mcp_count == 0,
-                    move |h| h.scheduled_settings_set_default_mcp(!mcp_on),
+                    move |h| ScheduledSettingChange::DefaultMcp(!mcp_on).save(h),
                     p,
                 ))
                 .child(text(mcp_text).key("sched-default-mcp-count").font(t.small).color(if st.mcp_unavailable {
@@ -325,7 +366,7 @@ pub fn page<H: ScheduledSettingsHost>(host: &H, look: &ScheduledLook) -> El {
                 "Notify for new scheduled tasks",
                 default_notify,
                 disabled,
-                move |h| h.scheduled_settings_set_default_notify(!default_notify),
+                move |h| ScheduledSettingChange::DefaultNotify(!default_notify).save(h),
                 p,
             ),
             FieldLayout::Trailing,
@@ -337,7 +378,7 @@ pub fn page<H: ScheduledSettingsHost>(host: &H, look: &ScheduledLook) -> El {
             "sched-timezone-row",
             "Default timezone",
             Some("An IANA timezone such as America/New_York."),
-            timezone_input,
+            timezone_control,
             FieldLayout::Split,
             Chrome::Settings,
             p,
@@ -412,30 +453,30 @@ pub fn page<H: ScheduledSettingsHost>(host: &H, look: &ScheduledLook) -> El {
                     "Keep this computer awake while Aiden works",
                     keep_awake,
                     disabled,
-                    move |h| h.scheduled_settings_set_keep_awake(!keep_awake),
+                    move |h| ScheduledSettingChange::KeepAwake(!keep_awake).save(h),
                     p,
                 )),
         );
-        if keep_awake {
-            let for_routines = st.settings.keep_awake_for_bot_routines;
-            away.push(field(
-                "sched-keep-awake-routines-row",
+    }
+    if st.keep_awake.supported && keep_awake {
+        let for_routines = val.keep_awake_for_bot_routines;
+        away.push(field(
+            "sched-keep-awake-bot-routines-row",
+            "Keep awake for upcoming Bot routines",
+            Some("When plugged in, hold idle sleep within an hour of a scheduled Bot routine so recurring briefings run on time."),
+            trailing_switch::<H>(
+                "sched-keep-awake-bot-routines",
                 "Keep awake for upcoming Bot routines",
-                Some("When plugged in, hold idle sleep within an hour of a scheduled Bot routine so recurring briefings run on time."),
-                trailing_switch::<H>(
-                    "sched-keep-awake-routines",
-                    "Keep awake for upcoming Bot routines",
-                    for_routines,
-                    disabled,
-                    move |h| h.scheduled_settings_set_keep_awake_for_bot_routines(!for_routines),
-                    p,
-                ),
-                FieldLayout::Trailing,
-                Chrome::Settings,
+                for_routines,
+                disabled,
+                move |h| ScheduledSettingChange::KeepAwakeForBotRoutines(!for_routines).save(h),
                 p,
-                t,
-            ));
-        }
+            ),
+            FieldLayout::Trailing,
+            Chrome::Settings,
+            p,
+            t,
+        ));
     }
     away.push(field(
         "sched-check-backs-row",
@@ -446,7 +487,7 @@ pub fn page<H: ScheduledSettingsHost>(host: &H, look: &ScheduledLook) -> El {
             "Let chats check back later",
             check_backs,
             disabled,
-            move |h| h.scheduled_settings_set_check_backs(!check_backs),
+            move |h| ScheduledSettingChange::CheckBacks(!check_backs).save(h),
             p,
         ),
         FieldLayout::Trailing,
@@ -541,11 +582,18 @@ pub fn page<H: ScheduledSettingsHost>(host: &H, look: &ScheduledLook) -> El {
     root
 }
 
+/// The task whose removal the page asks about, while that task exists.
+#[must_use]
+pub fn removing_task(state: &ScheduledSettingsPageState) -> Option<&ScheduledTask> {
+    let id = state.removing_task_id.as_ref()?;
+    state.tasks.iter().find(|task| &task.id == id)
+}
+
 /// The Current tasks delete confirmation, mounted above the window by the desktop.
 pub fn overlays<H: ScheduledSettingsHost>(host: &H, look: &ScheduledLook) -> Vec<El> {
     let (p, t) = (&look.p, &look.t);
     let st = host.scheduled_settings_state();
-    let Some(task) = st.removing_task_id.as_ref().and_then(|id| st.tasks.iter().find(|task| &task.id == id)) else {
+    let Some(task) = removing_task(st) else {
         return Vec::new();
     };
     let description = format!("“{}” and its run history will be removed.", task.name);

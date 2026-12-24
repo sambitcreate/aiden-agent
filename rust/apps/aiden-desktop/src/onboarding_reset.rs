@@ -118,6 +118,7 @@ impl OnboardingResetLifecycle for Reset<'_> {
     fn arm_relaunch(&mut self) {
         // `app.relaunch()` and `app.quit()` are one request in Rune: it quits, then starts Aiden
         // again with the same arguments once this process is gone.
+        self.s.services.quit.commit();
         self.tx.relaunch();
     }
 

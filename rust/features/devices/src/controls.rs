@@ -138,7 +138,7 @@ pub(crate) fn drawer_select<H: DevicesHost>(host: &H, select: &DrawerSelect<'_>,
         let entries: Vec<MenuEntry> = select
             .options
             .iter()
-            .map(|(value, label)| MenuEntry::Radio {
+            .map(|(value, label)| MenuEntry::Option {
                 item: MenuItem::new(value, label),
                 checked: select.value == Some(*value),
             })

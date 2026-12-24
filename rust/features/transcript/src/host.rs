@@ -285,6 +285,16 @@ pub trait TranscriptActions {
     }
     /// Start Read Aloud on the eligible latest assistant response.
     fn read_aloud_play(&mut self, _message_id: &str, _tx: &mut Tx) {}
+    /// Opens a panel on the output of the running (or lately finished) command `tool_call_id` of
+    /// generation `stream_id` (`chat:command-output:subscribe`). Frames that follow go to
+    /// [`TranscriptUi::apply_command_output_frame`].
+    fn subscribe_command_output(
+        &mut self,
+        _stream_id: &str,
+        _tool_call_id: &str,
+    ) -> crate::command_output_panel::CommandOutputSubscription {
+        crate::command_output_panel::CommandOutputSubscription::unavailable()
+    }
     /// Pause active Read Aloud playback.
     fn read_aloud_pause(&mut self, _tx: &mut Tx) {}
     /// Resume paused Read Aloud playback.

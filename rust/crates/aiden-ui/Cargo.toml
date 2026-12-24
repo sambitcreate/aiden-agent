@@ -13,6 +13,7 @@ aiden-core.workspace = true
 aiden-icons.workspace = true
 aiden-theme.workspace = true
 aiden-shell-core.workspace = true
+icu_normalizer.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

@@ -529,7 +529,7 @@ fn editor_menu(s: &App) -> Option<El> {
         .on_key(move |s: &mut App, ev, tx| {
             let rows: Vec<MenuNav<'_>> = nav_labels.iter().map(|l| MenuNav::new(l, false)).collect();
             let Some(menu_state) = &mut s.editor_menu else { return false };
-            match menu_state.key(&mut s.shell.layers, &ev.key, &rows) {
+            match menu_state.key(&mut s.shell.layers, &ev.key, &rows, tx.clock() * 1000.0) {
                 MenuKey::Ignored => false,
                 MenuKey::Moved => {
                     if let Some(id) = s.editor_menu.as_ref().and_then(|m| m.highlighted).and_then(|i| ids.get(i)) {
@@ -1078,6 +1078,8 @@ fn presentation_overlay(s: &App) -> Option<El> {
 
 /// The window.
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
+    // Every control is a `<button>` in main, which Return presses as Space does.
+    cx.press_on_return();
     let cx: &Cx<App> = cx;
     let dark = cx.system_dark();
     crate::kernel_features::observe_system(
@@ -1327,6 +1329,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let settings_look = aiden_feature_settings::Look::applied(&s.applied, s.applied.reduce_motion)
         .with_system_and_tier(cx.system_contrast(), cx.render_tier());
     if let Some(d) = aiden_feature_settings::memory::delete_dialog(s, &settings_look) {
+        root = root.child(layer(d));
+    }
+    for d in crate::hosts::voice::voice_speech_overlays(s, &settings_look) {
         root = root.child(layer(d));
     }
     if let Some(d) = crate::profile_page::overlay(s) {

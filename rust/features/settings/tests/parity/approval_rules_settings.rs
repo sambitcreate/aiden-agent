@@ -21,7 +21,7 @@ use aiden_shared::tool_approval_scope::{
 use rune::{Cx, El, col};
 use serde_json::json;
 
-use crate::{states, text_under};
+use crate::{has_text, states, text_under};
 
 fn sample_rows() -> Vec<ApprovalRuleRow> {
     vec![
@@ -134,6 +134,7 @@ fn rows_land_in_their_group_with_who_they_answer_for_and_the_mac_s_grants_read_a
     let h = mount_rules(base_host());
     let allow = h.by_key(group_key("Always allow")).expect("Always allow");
     assert!(text_under(&h, &allow).contains("Gmail"));
+    assert!(text_under(&h, &allow).contains("Added Nov 1, 2026"));
     assert!(text_under(&h, &allow).contains("Site · Only for Ada"));
 
     let ask = h.by_key(group_key("Always ask")).expect("Always ask");
@@ -304,17 +305,16 @@ fn the_trust_links_open_their_pages_and_the_locked_note_is_always_there() {
     let mut h = mount_rules(host);
 
     // #1134/#1140: Also decides what runs folds behind a disclosure and includes Bot messaging (M8).
-    assert!(h.click("approval-rules-trust-links"));
-    h.settle();
-    let open_hooks = h.by_role("button", "Open Hooks").expect("Open Hooks");
-    assert!(h.click(open_hooks.key()));
-    h.settle();
-    let open_devices = h.by_role("button", "Open Paired devices").expect("Open Paired devices");
-    assert!(h.click(open_devices.key()));
-    h.settle();
-    let open_bots = h.by_role("button", "Open Bot messaging").expect("Open Bot messaging");
-    assert!(h.click(open_bots.key()));
-    h.settle();
+    // Each link leaves the page, so the fold is closed again for the next one
+    // (settings-view.tsx mounts one section at a time).
+    for name in ["Open Hooks", "Open Paired devices", "Open Bot messaging"] {
+        assert!(!is_open(&h, "approval-rules-trust-links"));
+        assert!(h.click("approval-rules-trust-links"));
+        h.settle();
+        let link = h.by_role("button", name).expect(name);
+        assert!(h.click(link.key()));
+        h.settle();
+    }
     assert_eq!(h.state().approval_rules_calls, vec!["open hooks", "open remoteAccess", "open bots"]);
     assert!(crate::has_text(
         &h,
@@ -496,4 +496,162 @@ fn block_on_a_bot_s_site_allowance_asks_first_because_it_blocks_the_whole_site()
     // Ask needs no warning: it narrows nothing.
     click_radio_in(&mut h, "Decision for calendar.example", "Ask");
     assert_eq!(h.state().approval_rules_calls, vec!["decide calendar.example block", "decide calendar.example ask"]);
+}
+
+/// The fold keyed `key` is open (closed content stays mounted, so its rows say nothing).
+fn is_open(h: &Harness<FakeSettingsHost>, key: &str) -> bool {
+    states(h, key).iter().any(|s| s == "expanded")
+}
+
+/// The rule's row is dimmed.
+fn dimmed(h: &Harness<FakeSettingsHost>, title: &str) -> bool {
+    let row = h.by_role("group", title).unwrap_or_else(|| panic!("no row {title}"));
+    h.elements().into_iter().find(|e| e.path == row.info.path).is_some_and(|e| e.opacity < 0.9)
+}
+
+/// rust-only: in Never ask only Block rules apply: Blocked stays expanded while inert groups fold and dim their rows
+#[test]
+fn in_never_ask_only_block_rules_apply_blocked_stays_expanded_while_inert_groups_fold_and_dim_their_rows() {
+    let mut host = base_host();
+    let never = aiden_json::Value::from(json!({ "approvalMode": "never" }));
+    host = host.with_settings(&never);
+    let mut h = mount_rules(host);
+    assert!(has_text(&h, "In Never ask, only Block rules apply."));
+    assert!(has_text(&h, "bank.example"));
+    assert!(!is_open(&h, group_key("Always allow")));
+    assert!(!is_open(&h, group_key("Always ask")));
+    assert!(has_text(&h, "2 rules · Not applied in Never ask"));
+    assert!(has_text(&h, "1 rule · Not applied in Never ask"));
+    assert!(h.click(group_key("Always allow")));
+    assert!(h.click(group_key("Always ask")));
+    h.settle();
+    assert!(dimmed(&h, "Gmail"));
+    assert!(!dimmed(&h, "Book a flight"), "Do it myself still hands the step to the person in Never ask");
+    assert!(!dimmed(&h, "bank.example"));
+    assert!(!dimmed(&h, "Run commands"));
+}
+
+/// rust-only: in Never ask an empty Blocked group stays visible while populated inert groups fold
+#[test]
+fn in_never_ask_an_empty_blocked_group_stays_visible_while_populated_inert_groups_fold() {
+    let never = aiden_json::Value::from(json!({ "approvalMode": "never" }));
+    let mut host = base_host().with_settings(&never);
+    host.approval_rules_rows = Some(sample_rows().into_iter().take(1).collect());
+    let mut h = mount_rules(host);
+    assert!(has_text(&h, "Add a rule to stop something in every mode"));
+    assert!(has_text(&h, "1 rule · Not applied in Never ask"));
+    assert!(!is_open(&h, group_key("Always allow")));
+    assert!(h.click(group_key("Always allow")));
+    h.settle();
+    assert!(is_open(&h, group_key("Always allow")));
+    assert!(has_text(&h, "Gmail"));
+    let add = h.by_role("button", "Add a rule to Blocked").expect("Blocked's Add rule");
+    assert!(h.click(add.key()));
+    assert_eq!(h.state().approval_rules_calls, ["add block"]);
+}
+
+/// rust-only: with zero standing rules, Rules and Also decides what runs start collapsed while the locked note stays visible
+#[test]
+fn with_zero_standing_rules_rules_and_also_decides_what_runs_start_collapsed_while_the_locked_note_stays_visible() {
+    let mut host = base_host();
+    host.capabilities.bots = Some(true);
+    host.approval_rules_rows = Some(Vec::new());
+    let mut h = mount_rules(host);
+    assert!(has_text(&h, "No standing rules yet · Add allow, ask, or block rules"));
+    assert!(!is_open(&h, "approval-rules-empty-fold"));
+    assert!(has_text(&h, "Hooks, Approved folders, Paired devices, and Bot messaging"));
+    assert!(!is_open(&h, "approval-rules-trust-links"));
+    assert!(has_text(&h, "Passwords and two-factor codes always come to you, in every mode."));
+
+    // Add rule in the fold's header opens the add dialog without opening the fold.
+    let add = h.by_role("button", "Add rule").expect("the header's Add rule");
+    assert!(h.click(add.key()));
+    h.settle();
+    assert_eq!(h.state().approval_rules_calls, ["add ask"]);
+    assert!(h.state().ui.approval_rules.adding.is_some());
+    h.update(|s, _| s.ui.approval_rules.close_add());
+    h.settle();
+    assert!(!is_open(&h, "approval-rules-empty-fold"));
+
+    for link in ["Open Hooks", "Open Bot messaging", "Open Paired devices"] {
+        assert!(h.click("approval-rules-trust-links"));
+        h.settle();
+        let open = h.by_role("button", link).expect(link);
+        assert!(h.click(open.key()));
+        h.settle();
+    }
+    assert_eq!(h.state().approval_rules_calls, ["add ask", "open hooks", "open bots", "open remoteAccess"]);
+}
+
+/// rust-only: when some rule groups are populated, populated groups stay expanded and empty groups fold behind a compact disclosure
+#[test]
+fn when_some_rule_groups_are_populated_populated_groups_stay_expanded_and_empty_groups_fold_behind_a_compact_disclosure()
+ {
+    let mut host = base_host();
+    host.approval_rules_rows = Some(sample_rows().into_iter().take(1).collect());
+    let mut h = mount_rules(host);
+    assert!(has_text(&h, "Gmail"));
+    assert!(h.by_key(group_key("Always ask")).is_none());
+    assert!(h.by_key(group_key("Blocked")).is_none());
+    assert!(has_text(&h, "Always ask, Blocked · No rules yet"));
+    assert!(!is_open(&h, "approval-rules-other-groups-fold"));
+    assert!(h.click("approval-rules-other-groups-fold"));
+    h.settle();
+    let add = h.by_role("button", "Add a rule to Blocked").expect("Blocked's Add rule");
+    assert!(h.click(add.key()));
+    assert_eq!(h.state().approval_rules_calls, ["add block"]);
+}
+
+/// rust-only: the Bot messaging trust link is hidden where Bots are unavailable
+#[test]
+fn the_bot_messaging_trust_link_is_hidden_where_bots_are_unavailable() {
+    let mut host = base_host();
+    host.capabilities.bots = Some(false);
+    let mut h = mount_rules(host);
+    assert!(has_text(&h, "Hooks, Approved folders, and Paired devices"));
+    assert!(h.click("approval-rules-trust-links"));
+    h.settle();
+    assert!(h.by_role("button", "Open Hooks").is_some());
+    assert!(h.by_role("button", "Open Bot messaging").is_none());
+}
+
+/// rust-only: adding the first rule from the header defaults to Ask and returns focus to the new group's Add rule trigger
+#[test]
+fn adding_the_first_rule_from_the_header_defaults_to_ask_and_returns_focus_to_the_new_group_s_add_rule_trigger() {
+    let mut host = base_host();
+    host.approval_rules_rows = Some(Vec::new());
+    host.approval_rules_picker_options = Some(vec![ApprovalRulePickerOption {
+        target: ApprovalRuleTarget::Tool { tool: "browser_click".into() },
+        label: "Click on web pages".into(),
+        group: "Aiden".into(),
+        description: None,
+    }]);
+    // The new rule comes back with the next read of the list, in its group.
+    host.approval_rules_added_row = Some(ApprovalRuleRow {
+        group: ApprovalRuleRowGroup::Ask,
+        title: "Click on web pages".into(),
+        kind: "Tool".into(),
+        ..sample_rows().remove(0)
+    });
+    let mut h = mount_rules(host);
+    let trigger = h.by_role("button", "Add rule").expect("the header's Add rule");
+    h.focus(trigger.key());
+    h.press("Enter");
+    h.settle();
+    let option = h.by_role("option", "Click on web pages").expect("the tool");
+    assert!(h.click(option.key()));
+    h.settle();
+    let decision = h.by_role("radiogroup", "Decision").expect("the decision");
+    let on: Vec<_> = nodes_under(&h, &decision, "radio")
+        .into_iter()
+        .filter(|r| states(&h, r.key()).iter().any(|s| s == "checked"))
+        .filter_map(|r| r.name().map(str::to_owned))
+        .collect();
+    assert_eq!(on, ["Ask"]);
+    assert!(h.click(&format!("{ADD_DIALOG_KEY}-confirm")));
+    h.settle();
+    assert!(h.by_role("dialog", "Add rule").is_none());
+    assert_eq!(h.state().approval_rules_added[0].decision, ApprovalRuleDecision::Ask);
+    let group_trigger = h.by_role("button", "Add a rule to Always ask").expect("the new group's Add rule");
+    assert_eq!(h.focused().as_deref(), Some(group_trigger.key()));
 }

@@ -9,8 +9,15 @@
 )]
 
 mod serve_parity {
-    pub mod bot_routine_turns;
-    pub mod bot_routines;
+    pub mod bot {
+        pub mod cut_short;
+        pub mod outside_words;
+        pub mod planning;
+        pub mod queue;
+        pub mod routine_hooks;
+        pub mod routine_turns;
+        pub mod routines;
+    }
     pub mod bots_and_subagents;
     pub mod cli_admin_and_credentials;
     mod connector_app_tools;

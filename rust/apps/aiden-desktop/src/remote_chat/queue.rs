@@ -37,6 +37,7 @@ pub fn composer_queue_id(app: &App) -> String {
 pub(super) fn add(app: &mut App, key: &str, draft: &SubmittedDraft) -> Result<(), String> {
     let row = QueuedChatMessage {
         attachments: draft.attachments.clone(),
+        skill_invocation: draft.skill.as_ref().map(|skill| skill.invocation.to_value()),
         ..QueuedChatMessage::text(app.env.ids.uuid(), draft.text.clone())
     };
     queue::queue_row(app, key, row).map_err(|error| error.to_string())
@@ -65,7 +66,7 @@ pub(super) fn drain(app: &mut App) -> bool {
         return false;
     }
     let Some(next) = queue::claim(app, &key) else { return false };
-    let sent = send_turn(app, &next.text, &next.attachments);
+    let sent = queue::queued_skill(&next).and_then(|skill| send_turn(app, &next.text, &next.attachments, skill));
     // A refused send stays queued, paused, for the person to resume or delete.
     queue::settle(app, &key, &next.id, if sent.is_ok() { SettleOutcome::Sent } else { SettleOutcome::Failed });
     if let Err(error) = sent {

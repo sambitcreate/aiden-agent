@@ -57,7 +57,7 @@ fn fill(app: &mut AppHarness, key: &str, value: &str) {
 
 fn choose(app: &mut AppHarness, select: &str, option: &str) {
     app.click_role("combobox", select);
-    app.click_role("menuitemradio", option);
+    app.click_role("option", option);
 }
 
 fn save(app: &mut AppHarness, button: &str) {
@@ -313,11 +313,11 @@ fn a_mcp_push_event_is_chosen_from_what_the_connected_server_offers() {
     app.wait_until("the server's events", |a| a.role("combobox", "Advertised MCP events").is_some());
     app.click_role("combobox", "Advertised MCP events");
     let note = app
-        .all("menuitemradio")
+        .all("option")
         .into_iter()
         .find_map(|node| node.name().filter(|name| name.contains("fixture://notes/today")).map(str::to_owned))
         .expect("the server's note is offered");
-    app.click_role("menuitemradio", &note);
+    app.click_role("option", &note);
     let filter = "return input.event ? { wake: { prompt: 'The note changed' } } : {};";
     fill(&mut app, "sched-editor-mcp-filter", filter);
     app.click_button("Test filter");

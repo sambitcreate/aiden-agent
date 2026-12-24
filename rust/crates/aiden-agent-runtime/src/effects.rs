@@ -24,7 +24,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use aiden_core::Clock;
@@ -963,6 +963,13 @@ pub struct EffectStoreOptions {
     pub before_commit: Option<CommitHook>,
 }
 
+/// The start-up thread that publishes the receipts of finished operations.
+struct ReceiptCatchUp {
+    thread: std::thread::JoinHandle<()>,
+    /// Read before each operation.
+    stop: Arc<AtomicBool>,
+}
+
 /// `PiRuntimeEffectStore`: process-owned durable effect evidence for foreground and child runs.
 /// It stores replay arguments only for explicitly safe tools and never retries an effect by
 /// itself; whether an operation resumes remains a harness policy decision.
@@ -975,7 +982,7 @@ pub struct EffectStore {
     workflow_evidence: Arc<WorkflowEvidenceStore>,
     /// Interim evidence files the profile already had its own version of: only cleaned up.
     interim_evidence: Mutex<Option<(Arc<PiVerificationStore>, WorkflowEvidenceStore)>>,
-    receipt_catch_up: Mutex<Option<std::thread::JoinHandle<()>>>,
+    receipt_catch_up: Mutex<Option<ReceiptCatchUp>>,
     startup: Mutex<Startup>,
     wake: Condvar,
     /// A terminal write that could not be published: same-process unknown evidence.
@@ -1035,10 +1042,23 @@ impl EffectStore {
 
     /// Wait for any startup verification-receipt catch-up to finish; failures are absorbed.
     pub fn settle_verification_receipts(&self) {
-        let handle = lock(&self.receipt_catch_up).take();
-        if let Some(h) = handle {
-            drop(h.join());
+        let catch_up = lock(&self.receipt_catch_up).take();
+        if let Some(catch_up) = catch_up {
+            drop(catch_up.thread.join());
         }
+    }
+
+    /// `close()`: checkpoint the journal, give freed pages back and close its files. Later writes
+    /// are refused until [`Self::initialize`] runs again. The start-up receipts are not waited for:
+    /// their thread ends before its next operation, and the next launch publishes what is left.
+    pub fn close(&self) {
+        if let Some(catch_up) = lock(&self.receipt_catch_up).take() {
+            catch_up.stop.store(true, Ordering::SeqCst);
+        }
+        // Refuse new work first. A quarantined store stays refused.
+        lock(&self.startup).initialized = false;
+        let journal = lock(&self.journal).take();
+        drop(journal);
     }
 
     fn publish_operation_verification(verification: &PiVerificationStore, finished: &Operation) {
@@ -1199,12 +1219,14 @@ impl EffectStore {
         *lock(&self.journal) = Some(journal);
         if !pending.is_empty() {
             let verification = Arc::clone(&self.verification);
-            if let Ok(handle) = std::thread::Builder::new().name("aiden-verification-catchup".into()).spawn(move || {
-                for operation in &pending {
+            let stop = Arc::new(AtomicBool::new(false));
+            let stopped = Arc::clone(&stop);
+            if let Ok(thread) = std::thread::Builder::new().name("aiden-verification-catchup".into()).spawn(move || {
+                for operation in pending.iter().take_while(|_| !stopped.load(Ordering::SeqCst)) {
                     Self::publish_operation_verification(&verification, operation);
                 }
             }) {
-                *lock(&self.receipt_catch_up) = Some(handle);
+                *lock(&self.receipt_catch_up) = Some(ReceiptCatchUp { thread, stop });
             }
         }
         Ok(())

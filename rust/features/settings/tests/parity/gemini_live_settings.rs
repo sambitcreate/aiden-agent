@@ -1,6 +1,8 @@
 //! port-of: renderer/components/settings/gemini-live-settings.test.tsx
 
-use aiden_feature_live::settings::{AidenLiveSettingsAction, AidenLiveSettingsPageState, aiden_live_settings_page};
+use aiden_feature_live::settings::{
+    AidenLiveSettingsAction, AidenLiveSettingsPageState, LiveAudioDevice, LiveAudioDevices, aiden_live_settings_page,
+};
 use aiden_feature_scheduled::host::{ScheduledLook, ScheduledSettingsHost, ScheduledSettingsPageState};
 use aiden_feature_scheduled::settings_page as scheduled_settings_page;
 use aiden_feature_settings::Look;
@@ -76,11 +78,16 @@ fn view(s: &LiveSettingsTestApp, _cx: &mut Cx<LiveSettingsTestApp>) -> El {
         &s.live,
         |app: &mut LiveSettingsTestApp| &mut app.live,
         |app: &mut LiveSettingsTestApp, action| {
-            if matches!(action, AidenLiveSettingsAction::RequestMicrophone) {
-                app.live.microphone = Some("granted".to_owned());
+            match &action {
+                AidenLiveSettingsAction::RequestMicrophone => app.live.microphone = Some("granted".to_owned()),
+                AidenLiveSettingsAction::SetVoiceApprovals(on) => app.live.voice_approvals = *on,
+                AidenLiveSettingsAction::SetAudioDevices(devices) => app.live.audio.value = devices.clone(),
+                _ => {}
             }
+            app.live.sync_folds();
             app.actions.push(action);
         },
+        None,
         &look.m,
         &look.p,
         &look.t,
@@ -97,6 +104,11 @@ fn mount(mut live: AidenLiveSettingsPageState, with_scheduled_tasks: bool) -> Ha
     live.live_reason = "missing-provider".to_owned();
     live.computer_use_ready = false;
     live.computer_use_detail = "Computer Use is off.".to_owned();
+    mount_page(live, with_scheduled_tasks)
+}
+
+fn mount_page(mut live: AidenLiveSettingsPageState, with_scheduled_tasks: bool) -> Harness<LiveSettingsTestApp> {
+    live.sync_folds();
     let app = LiveSettingsTestApp {
         live,
         scheduled: ScheduledSettingsPageState::default(),
@@ -224,4 +236,191 @@ fn scheduled_tasks_reads_on_on_a_fresh_install_and_follows_the_scheduled_tasks_s
     let text_after = text_under(&h, &row_after);
     assert!(text_after.contains("Off"), "got: {text_after}");
     assert!(!text_after.contains(" On"), "got: {text_after}");
+}
+
+fn granted() -> AidenLiveSettingsPageState {
+    AidenLiveSettingsPageState {
+        gemini_live_supported: true,
+        microphone: Some("granted".to_owned()),
+        ..AidenLiveSettingsPageState::default()
+    }
+}
+
+fn device(kind: &str, id: &str, label: &str) -> LiveAudioDevice {
+    LiveAudioDevice { kind: kind.to_owned(), device_id: id.to_owned(), label: label.to_owned() }
+}
+
+/// The page with these saved devices and this listing (`None` while it runs).
+fn mount_audio(input: &str, output: &str, devices: Option<Vec<LiveAudioDevice>>) -> Harness<LiveSettingsTestApp> {
+    let mut live = granted();
+    live.audio.value = LiveAudioDevices { input: input.to_owned(), output: output.to_owned() };
+    live.audio.devices = devices;
+    mount(live, false)
+}
+
+/// `<details open>` of the fold named `title`, and what its summary row says.
+fn fold(h: &Harness<LiveSettingsTestApp>, title: &str) -> (bool, String) {
+    let summary = h
+        .elements()
+        .into_iter()
+        .find(|e| e.role == "button" && !e.inert && e.label.as_deref().is_some_and(|l| l.starts_with(title)))
+        .map(|info| Node { info })
+        .unwrap_or_else(|| panic!("the {title} fold"));
+    let open = states(h, summary.key()).iter().any(|s| s == "expanded");
+    (open, text_under(h, &summary))
+}
+
+/// rust-only: Live readiness folds with a Ready badge when required checks pass, and opens when attention is needed
+#[test]
+fn live_readiness_folds_with_a_ready_badge_when_required_checks_pass_and_opens_when_attention_is_needed() {
+    let ready = AidenLiveSettingsPageState {
+        live_loaded: true,
+        live_available: true,
+        live_reason: "available".to_owned(),
+        live_model: Some("gemini-2.5-flash-native-audio".to_owned()),
+        // Computer Use is optional: without it the fold still reads Ready.
+        computer_use_supported: true,
+        ..granted()
+    };
+    let (open, summary) = fold(&mount_page(ready.clone(), false), "Live readiness");
+    assert!(!open);
+    assert!(summary.contains("Ready"), "got: {summary}");
+    assert!(
+        summary.contains("gemini-2.5-flash-native-audio · Microphone ready · Screen access optional"),
+        "got: {summary}"
+    );
+
+    let (open, summary) = fold(&mount(granted(), false), "Live readiness");
+    assert!(open);
+    assert!(summary.contains("Needs attention"), "got: {summary}");
+    assert!(summary.contains("Google Live model needed · Microphone ready"), "got: {summary}");
+
+    let (open, summary) = fold(&mount_page(AidenLiveSettingsPageState::default(), false), "Live readiness");
+    assert!(!open, "nothing is known to be wrong yet");
+    assert!(summary.contains("Checking Google Live model and microphone…"), "got: {summary}");
+
+    let unasked = AidenLiveSettingsPageState { microphone: Some("unknown".to_owned()), ..ready.clone() };
+    let (_, summary) = fold(&mount_page(unasked, false), "Live readiness");
+    assert!(summary.contains("Not checked") && summary.contains("Microphone not checked"), "got: {summary}");
+    let denied = AidenLiveSettingsPageState { microphone: Some("denied".to_owned()), ..ready };
+    let (_, summary) = fold(&mount_page(denied, false), "Live readiness");
+    assert!(summary.contains("Microphone needs attention"), "got: {summary}");
+}
+
+/// rust-only: Permissions consolidates chat, voice approval, and app control switches, while Audio devices and Voice and look fold
+#[test]
+fn permissions_consolidates_the_switches_while_audio_devices_and_voice_and_look_fold() {
+    let mut h = mount_audio("default", "default", Some(Vec::new()));
+    let permissions = h.by_key("aiden-live-permissions").expect("the Permissions group");
+    let nested = format!("{}/", permissions.info.path);
+    for name in ["Let Live use the open chat", "Answer approvals by voice", "Let Live move through Aiden"] {
+        let switch = h.by_role("switch", name).expect(name);
+        assert!(switch.info.path.starts_with(&nested), "{name} sits in Permissions");
+    }
+    assert!(has_text(&h, "Allow and deny phrases in 11 languages"));
+    let approvals = h.by_role("switch", "Answer approvals by voice").expect("the switch");
+    assert!(h.click(approvals.key()));
+    h.settle();
+    assert!(!has_text(&h, "Allow and deny phrases in 11 languages"));
+
+    let (open, summary) = fold(&h, "Audio devices");
+    assert!(!open && summary.contains("Input: System default · Output: System default"), "got: {summary}");
+    let (open, summary) = fold(&h, "Voice and look");
+    assert!(!open && summary.contains("Puck · 1× · Spectrum"), "got: {summary}");
+}
+
+/// rust-only: Audio devices opens automatically when listing audio devices fails
+#[test]
+fn audio_devices_opens_automatically_when_listing_audio_devices_fails() {
+    let mut live = granted();
+    live.audio.devices = Some(Vec::new());
+    live.audio.error = Some("Could not list audio devices. Check microphone permission, then refresh.".to_owned());
+    let h = mount(live, false);
+    assert!(fold(&h, "Audio devices").0);
+    let alert = h.all_by_role("alert").pop().expect("the alert");
+    let details = h.by_key("live-audio-group").expect("the fold");
+    assert!(!alert.info.path.starts_with(&format!("{}/", details.info.path)), "the alert stays outside the fold");
+}
+
+/// rust-only: Audio devices stays folded without a false alarm while enumeration settles
+#[test]
+fn audio_devices_stays_folded_without_a_false_alarm_while_enumeration_settles() {
+    let mut h = mount_audio("fixture-mic", "default", None);
+    let (open, summary) = fold(&h, "Audio devices");
+    assert!(!open && !summary.contains("Needs attention"), "got: {summary}");
+    assert!(summary.contains("Input: Checking device… · Output: System default"), "got: {summary}");
+
+    h.update(|s, _| {
+        s.live.audio.devices = Some(vec![device("audioinput", "fixture-mic", "Fixture mic")]);
+        s.live.sync_folds();
+    });
+    h.settle();
+    let (open, summary) = fold(&h, "Audio devices");
+    assert!(!open && !summary.contains("Needs attention"), "got: {summary}");
+    assert!(summary.contains("Input: Fixture mic · Output: System default"), "got: {summary}");
+}
+
+/// rust-only: Audio devices treats hidden device IDs as permission-limited instead of unavailable
+#[test]
+fn audio_devices_treats_hidden_device_ids_as_permission_limited_instead_of_unavailable() {
+    let h = mount_audio("fixture-mic", "default", Some(vec![device("audioinput", "", "")]));
+    let (open, summary) = fold(&h, "Audio devices");
+    assert!(!open && !summary.contains("Needs attention"), "got: {summary}");
+    assert!(summary.contains("Input: Saved device · Output: System default"), "got: {summary}");
+    assert!(has_text(&h, "Device names aren’t available"));
+}
+
+/// rust-only: Audio devices opens with attention when only system-default output is supported
+#[test]
+fn audio_devices_opens_with_attention_when_only_system_default_output_is_supported() {
+    let mut live = granted();
+    live.audio.value.output = "fixture-speaker".to_owned();
+    live.audio.devices = Some(vec![device("audiooutput", "fixture-speaker", "Fixture speaker")]);
+    live.audio.output_supported = false;
+    let mut h = mount(live, false);
+    let (open, summary) = fold(&h, "Audio devices");
+    assert!(open && summary.contains("Needs attention"), "got: {summary}");
+    assert!(summary.contains("Input: System default · Output: System default only"), "got: {summary}");
+    let output = h.by_role("combobox", "Live output device").expect("the output select");
+    assert!(text_under(&h, &output).contains("System default only"));
+    assert!(has_text(&h, "This runtime supports system-default output only."));
+
+    assert!(h.click(output.key()));
+    h.settle();
+    assert!(h.click("live-audio-output-menu-default"));
+    h.settle();
+    let (open, summary) = fold(&h, "Audio devices");
+    assert!(!summary.contains("Needs attention"), "got: {summary}");
+    assert!(open, "the group stays open under the person's hand");
+}
+
+/// rust-only: a devicechange failure after Audio devices is closed still shows its alert outside the fold
+#[test]
+fn a_devicechange_failure_after_audio_devices_is_closed_still_shows_its_alert_outside_the_fold() {
+    let mut h = mount_audio("default", "default", Some(Vec::new()));
+    for open in [true, false] {
+        assert!(h.click("live-audio-group"));
+        h.settle();
+        assert_eq!(fold(&h, "Audio devices").0, open);
+    }
+    h.update(|s, _| {
+        s.live.audio.error =
+            Some("Could not list audio devices. Check microphone permission, then refresh.".to_owned());
+        s.live.sync_folds();
+    });
+    h.settle();
+    let alert = h.all_by_role("alert").pop().expect("the alert");
+    assert!(text_under(&h, &alert).contains("Could not list audio devices"));
+    assert!(!fold(&h, "Audio devices").0, "a fold the person closed stays closed");
+}
+
+/// rust-only: Live audio device pickers expose the selected device name in a keyboard-focus Tooltip
+#[test]
+fn live_audio_device_pickers_expose_the_selected_device_name_in_a_tooltip() {
+    let mut h = mount_audio("default", "default", Some(Vec::new()));
+    assert!(h.click("live-audio-group"));
+    h.settle();
+    // Rune draws `help` as the element's tooltip and tells a screen reader the same words.
+    let select = h.by_role("combobox", "Live input device").expect("the input select");
+    assert_eq!(select.info.help.as_deref(), Some("System default"));
 }

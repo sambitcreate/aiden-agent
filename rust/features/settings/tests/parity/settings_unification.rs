@@ -595,6 +595,34 @@ fn settings_search_shows_nested_tabs_and_anchors_with_keyboard_listbox_and_live_
     assert!(has_text(&h, "Paired devices & local apps"));
 }
 
+/// rust-only: main's sidebar list takes its keys from `useRovingRows`
+/// (`renderer/components/settings/settings-sidebar.tsx`, `renderer/lib/roving-rows.ts`).
+#[test]
+fn the_sidebar_list_moves_by_arrows_ends_and_first_letters() {
+    let mut h = Harness::mount(merged_host(SettingsSection::Providers), shell_view, (1200.0, 1200.0), false);
+    h.settle();
+    let at = |h: &Harness<FakeSettingsHost>, page: SettingsPageId| {
+        assert!(h.focused().is_some_and(|k| k.ends_with(&nav_key(page))), "{page:?}: {:?}", h.focused());
+    };
+    h.focus(&nav_key(SettingsPageId::Models));
+    h.press("ArrowDown");
+    at(&h, SettingsPageId::Subagents);
+    h.press("End");
+    at(&h, SettingsPageId::StorageAbout);
+    h.press("Home");
+    at(&h, SettingsPageId::Models);
+    // One letter steps past the current row; a longer query stays on a row it still names.
+    h.press("s");
+    at(&h, SettingsPageId::Subagents);
+    h.press("k");
+    at(&h, SettingsPageId::SkillsConnectors);
+    assert_eq!(h.state().settings_ui().section, SettingsSection::Providers, "moving opens nothing");
+    h.press("End");
+    h.press("Space");
+    h.settle();
+    assert_eq!(h.state().settings_ui().section, SettingsSection::Storage);
+}
+
 #[test]
 fn compact_sidebar_selection_closes_drawer_and_focuses_page_heading() {
     let mut host = merged_host(SettingsSection::Providers);

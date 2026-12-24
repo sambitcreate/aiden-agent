@@ -82,7 +82,7 @@ fn fixed_tokens(request: &Value) -> usize {
     (system + request.get("tools").map_or(0, |tools| aiden_json::to_string(tools).len())) / 4
 }
 
-/// On a 65 536-token window compaction starts above 49 152 tokens. One ~19 000-token message fits;
+/// On a 65 536-token window compaction starts above 49 152 tokens. One ~22 500-token message fits;
 /// two don't. The kept tail alone would hold both, so the older one moves into the summary and the
 /// newer one stays word for word.
 #[test]
@@ -90,7 +90,7 @@ fn a_chat_filled_by_two_long_messages_compacts_and_keeps_the_newer_one() {
     const THRESHOLD_TOKENS: usize = 49_152;
     let mut app = launched();
     save_context_length(&mut app, 65_536);
-    let (first, second) = (notes("First", 76_000), notes("Second", 76_000));
+    let (first, second) = (notes("First", 90_000), notes("Second", 90_000));
     app.send(&first);
     app.wait_until("the reply", |a| {
         !chat_requests(a).is_empty() && a.has_text_containing(E2E_ASSISTANT_RESPONSE) && a.state().turns.live.is_empty()
@@ -205,12 +205,12 @@ fn a_saved_model_reserve_triggers_automatic_compaction_without_a_restart() {
     );
 
     // Fake LM Studio model has a 32 768-token window (default threshold 24 576 after feasibility
-    // clamp; default preflight budget 24 577). Reserving 15 000 with keepRecentTokens=1 000 leaves
-    // a 17 768-token input budget (comfortably above the workspace's active static prompt/tools,
-    // yet below the ~22 000-token chat), so the next turn compacts automatically without restart.
+    // clamp; default preflight budget 24 577). Reserving 20 000 with keepRecentTokens=1 000 leaves
+    // a 12 768-token input budget (comfortably above the ~7 000 tokens of prompt and declared
+    // tools, yet below the ~17 000-token chat), so the next turn compacts automatically without restart.
     let patch = json!({
         "compactionModelOverrides": {
-            model_key: { "reserveTokens": 15_000, "keepRecentTokens": 1_000 }
+            model_key: { "reserveTokens": 20_000, "keepRecentTokens": 1_000 }
         }
     });
     app.h.update(move |s, _| {

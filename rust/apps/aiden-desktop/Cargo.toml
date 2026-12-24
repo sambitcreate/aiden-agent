@@ -123,7 +123,7 @@ serde_json.workspace = true
 base64.workspace = true
 image.workspace = true
 zeroize.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["signal"] }
 tokio-util.workspace = true
 futures-util.workspace = true
 async-trait.workspace = true

@@ -24,16 +24,17 @@ use aiden_ui::components::controls::switch;
 use aiden_ui::components::field::{Focus, ListSearch, SelectSize, input_submitting, select_trigger};
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, MenuEntry, MenuHandlers, MenuItem,
-    alert_dialog, dialog, dialog_footer, info_hint_content, info_hint_trigger, menu,
+    alert_dialog, dialog, dialog_footer, menu,
 };
-use aiden_ui::components::settings::FieldLayout;
+use aiden_ui::components::settings::{Chrome, FieldLayout};
+use aiden_ui::components::skeleton::page_skeleton;
 use aiden_ui::components::text::{BadgeColor, badge, badge_icon, callout};
 use aiden_ui::pal::Tone;
 use rune::{El, Key, TextEdit, Tx, col, el, icon, row, text};
 
 use crate::Look;
 use crate::host::{SettingsHost, computer_noun};
-use crate::widgets::{field, settings_group};
+use crate::widgets::{field, info_hint, settings_group};
 
 /// Element keys.
 pub const PAGE_KEY: &str = "image-generation-settings-page";
@@ -214,8 +215,8 @@ enum OpenMenu {
 
 /// The Add model by ID form.
 #[derive(Clone, Debug, PartialEq)]
-struct AddModelUi {
-    dialog: DialogState,
+pub(crate) struct AddModelUi {
+    pub(crate) dialog: DialogState,
     provider: ImageGenerationProviderId,
     id: TextEdit,
     id_focused: bool,
@@ -266,14 +267,13 @@ pub struct ImageGenerationSettingsUi {
     overlapped: bool,
     key_notices: BTreeMap<ImageGenerationProviderId, Notice>,
     fetch_notices: BTreeMap<ImageGenerationProviderId, Notice>,
-    setup: DialogState,
+    pub(crate) setup: DialogState,
     setup_provider: ImageGenerationProviderId,
     replacing: bool,
     key_draft: TextEdit,
     key_focused: bool,
-    confirm_remove: DialogState,
-    add: AddModelUi,
-    hint_open: bool,
+    pub(crate) confirm_remove: DialogState,
+    pub(crate) add: AddModelUi,
     open_menu: Option<OpenMenu>,
     highlight: Option<usize>,
     query: TextEdit,
@@ -307,7 +307,6 @@ impl Default for ImageGenerationSettingsUi {
             key_focused: false,
             confirm_remove: DialogState::new(),
             add: AddModelUi::default(),
-            hint_open: false,
             open_menu: None,
             highlight: None,
             query: TextEdit::new(""),
@@ -886,11 +885,11 @@ fn default_model_group<H: SettingsHost + 'static>(host: &H, state: &ImageGenerat
         (None, None) => "Automatic".to_owned(),
     };
     let mut entries =
-        vec![MenuEntry::Radio { item: MenuItem::new(AUTOMATIC, "Automatic"), checked: current.is_none() }];
+        vec![MenuEntry::Option { item: MenuItem::new(AUTOMATIC, "Automatic"), checked: current.is_none() }];
     if let Some(current) = current.filter(|_| unavailable) {
         let name = model.map_or(current.id.as_str(), |m| m.name.as_str());
         let item = MenuItem::new(&value, &format!("{name} (unavailable)")).disabled(true);
-        entries.push(MenuEntry::Radio { item, checked: true });
+        entries.push(MenuEntry::Option { item, checked: true });
     }
     for model in state.models.iter().filter(|m| available(m)) {
         let key = model_key(model.provider, &model.id);
@@ -899,7 +898,7 @@ fn default_model_group<H: SettingsHost + 'static>(host: &H, state: &ImageGenerat
         if let Some(logo) = model_mark(model) {
             item = item.icon(&logo.icon);
         }
-        entries.push(MenuEntry::Radio { item, checked });
+        entries.push(MenuEntry::Option { item, checked });
     }
     let trigger = select_trigger(
         DEFAULT_MODEL_KEY,
@@ -1165,7 +1164,13 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let root = col().key(PAGE_KEY).w_full();
     let Some(state) = &page.state else {
         if !page.load_error {
-            return root.child(skeleton("Loading Image Generation settings", look));
+            return root.child(page_skeleton(
+                "image-generation-loading",
+                "Loading Image Generation settings",
+                &[3, 2],
+                Chrome::Settings,
+                p,
+            ));
         }
         return root.child(
             row()
@@ -1182,49 +1187,17 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         );
     };
     let now = host.now_ms();
-    let hint = info_hint_trigger(KEYS_HINT_KEY, "separate image keys", page.hint_open, p).on_press(|h: &mut H| {
-        let page = ui_mut(h);
-        page.hint_open = !page.hint_open;
-    });
+    let hint = info_hint(
+        host,
+        KEYS_HINT_KEY,
+        "separate image keys",
+        "Images use their own keys, stored encrypted on this device. Chat keys never make images, and image keys never run chats.",
+        look,
+    );
     let rows = state.providers.iter().map(|provider| provider_row::<H>(state, provider, now, look)).collect();
-    let mut root = root
-        .child(settings_group("image-generation-providers-group", "Providers", Some(hint), rows, look))
+    root.child(settings_group("image-generation-providers-group", "Providers", Some(hint), rows, look))
         .child(default_model_group(host, state, look))
-        .child(models_group(host, look));
-    if page.hint_open {
-        root = root.child(info_hint_content(
-            "image-generation-keys-hint-tip",
-            KEYS_HINT_KEY,
-            "Images use their own keys, stored encrypted on this device. Chat keys never make images, and image keys never run chats.",
-            &look.m,
-            p,
-            t,
-        ));
-    }
-    root
-}
-
-/// `BotPageSkeleton` with the page's three providers and two fields.
-fn skeleton(label: &str, look: &Look) -> El {
-    let p = &look.p;
-    let bar = |w: f32, h: f32| el().size(w, h).radius(RADII.pill).fill(p.control);
-    let mut root = col().role("status").label(label.to_owned()).w_full().gap(16.0);
-    for rows in [3, 2] {
-        let mut card = col().w_full().radius(RADII.card).fill(p.well).padding(12.0).gap(8.0);
-        for _ in 0..rows {
-            card = card.child(
-                row()
-                    .w_full()
-                    .items_center()
-                    .gap(12.0)
-                    .min_h(40.0)
-                    .child(col().grow(1.0).gap(6.0).child(bar(128.0, 12.0)).child(bar(224.0, 10.0)))
-                    .child(el().size(96.0, 28.0).radius(RADII.control).fill(p.control)),
-            );
-        }
-        root = root.child(col().w_full().gap(8.0).child(bar(112.0, 14.0)).child(card));
-    }
-    root
+        .child(models_group(host, look))
 }
 
 /// The page's dialogs, drawn over the whole window.
@@ -1473,7 +1446,7 @@ fn add_dialog<H: SettingsHost + 'static>(host: &H, look: &Look, viewport: (f32, 
     let add = &page.add;
     let busy = page.locked(&Lock::Add);
     let provider = add.provider;
-    let entry = |label: &str, value: &str, checked| MenuEntry::Radio { item: MenuItem::new(value, label), checked };
+    let entry = |label: &str, value: &str, checked| MenuEntry::Option { item: MenuItem::new(value, label), checked };
     let select = |which: OpenMenu, key: &'static str, label: &str, shown: &str| {
         let open = page.open_menu == Some(which);
         let toggle = move |h: &mut H| toggle_menu(h, which);

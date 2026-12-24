@@ -78,7 +78,8 @@ pub use harness::{
     Durability, EffectBinding, FailureReason, FaultReporter, FaultSource, HarnessExtras, HarnessFault, HarnessOptions,
     HostFaultKind, JournalErrorCallback, NoCallbacks, OutcomeKind, QueueKind, QueueOptions, QueueReceipt,
     QueueRejection, RetryEvent, RunCallbacks, RunExtras, RunInput, RunOptions, RuntimeHarness, SteeringReceiptEvent,
-    SteeringReceiptObserver, StopEvent, TerminalOutcome, UndeliveredQueuedMessages, explicit_host_fault_error,
+    SteeringReceiptObserver, StopEvent, TerminalOutcome, UndeliveredQueuedMessages, WeakRuntimeHarness,
+    explicit_host_fault_error,
 };
 pub use harness_contributions::{
     ExtensionContribution, PiAgentRuntimeExtensionRegistry, PromptTemplateResource, RegistryDisposer,

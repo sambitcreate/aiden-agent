@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, reason = "tests fail loudly on missing elements")]
 
 mod activity_feed;
+mod activity_feed_command_output;
 mod aiden_ui_block;
 mod artifacts_panel;
 mod ask_user_question_recap;

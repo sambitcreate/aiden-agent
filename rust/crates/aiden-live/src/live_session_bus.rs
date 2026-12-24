@@ -228,6 +228,14 @@ impl LiveSessionBus {
         state.fence_listeners.retain(|(i, _)| *i != id);
     }
 
+    /// Lets go of every listener, tool handler and the session's transport. They hold the parts of
+    /// Live that hold this bus, so a closing app calls it last.
+    pub fn close(&self) {
+        let closed = std::mem::take(&mut *self.state.lock().unwrap_or_else(|e| e.into_inner()));
+        // Outside the lock: a dropped part may use the bus.
+        drop(closed);
+    }
+
     /// Latest voice input id seen so far.
     pub fn latest_voice_input_id(&self) -> u64 {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).last_voice_input_id

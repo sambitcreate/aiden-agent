@@ -79,8 +79,9 @@ pub const LIST_ITEM_GAP: f32 = 6.0;
 /// Blockquote `border-l-2` and `pl-3.5`.
 pub const QUOTE_RULE: f32 = 2.0;
 pub const QUOTE_PAD: f32 = 14.0;
-/// Inline code: `text-[0.9em]`, `px-1.5`, `rounded-md`.
-pub const INLINE_CODE_SCALE: f32 = 0.9;
+/// Inline code: `px-1.5`, `rounded-md`. Its size is the code size setting, not the class's
+/// `text-[0.9em]`: the unlayered `:where(code)` rule (`renderer/styles.css:397-400`) wins over the
+/// utilities layer.
 pub const INLINE_CODE_PAD: f32 = 6.0;
 /// `pre p-3`.
 pub const CODE_PAD: f32 = 12.0;
@@ -90,6 +91,11 @@ pub const CODE_PAD: f32 = 12.0;
 /// `CODE_PAD - CODE_FRAME_BORDER`, so the code sits `CODE_PAD` from the card's edge as in React
 /// (exact at the 2x contract, where the 0.5 pt border is one device pixel).
 pub const CODE_FRAME_BORDER: f32 = 0.5;
+/// `[&_td]:py-1` and `[&_td]:border-b`: rune-kit draws a table's rules 0.5 pt high
+/// (`markdown/table/rows.rs`), a CSS border is 1 px. The other half point goes to the padding, so
+/// that a row is as high as in React.
+pub const TABLE_CELL_PAD_Y: f32 = 4.0 + (1.0 - TABLE_RULE) / 2.0;
+const TABLE_RULE: f32 = 0.5;
 /// Heading sizes in em: h1 1.22, h2 1.12, h3+ 1.
 pub const HEADING_EM: [f32; 3] = [1.22, 1.12, 1.0];
 /// Heading margins `mt-6/mt-5/mt-4`, `mb-2/mb-2/mb-1.5`.
@@ -143,12 +149,13 @@ impl MarkdownTheme {
         let diagram_note_border = p.support[2].fill.alpha(if p.dark { 0.45 } else { 0.35 });
         let mut style = MarkdownStyle::neutral(p.dark)
             .text(p.text)
-            .muted(p.text2)
+            // List markers; `::marker` takes the item's own colour.
+            .muted(p.text)
             .link(p.accent_text)
             .link_underline(p.accent_text)
             .inline_code_bg(p.well)
             .inline_code_text(p.text)
-            .inline_code_font(INLINE_CODE_SCALE, self.ty.code.weight)
+            .inline_code_font(self.ty.code.size / body.size, self.ty.code.weight)
             .inline_code_pad(INLINE_CODE_PAD)
             .code_block(p.well, p.well)
             .code_block_padding(CODE_PAD, CODE_PAD)
@@ -167,11 +174,14 @@ impl MarkdownTheme {
             .table_outline(None)
             .table_header_fill(CLEAR)
             .table_header_rule(p.separator)
-            .table_header_weight(600.0)
+            // `<th>` keeps the browser's bold and the reply's colour.
+            .table_header_weight(700.0)
+            .table_header_text(p.text)
             .table_rules(p.separator.alpha(p.separator.a * 0.5))
-            .table_cell_padding(8.0, 4.0)
+            .table_cell_padding(8.0, TABLE_CELL_PAD_Y)
             .body_font(body)
             .heading_color(p.text)
+            .lead_heading_margin(true)
             .strong_weight(600.0)
             .prose_width(body.size * PROSE_MEASURE_EM)
             .diagram(diagram_node, p.separator, p.text2)

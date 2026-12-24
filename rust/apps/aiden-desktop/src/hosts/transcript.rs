@@ -84,6 +84,15 @@ impl TranscriptActions for App {
         }
     }
 
+    fn subscribe_command_output(
+        &mut self,
+        stream_id: &str,
+        tool_call_id: &str,
+    ) -> aiden_feature_transcript::command_output_panel::CommandOutputSubscription {
+        let turn_shown = self.turns.live.values().any(|live| live.stream_id.as_deref() == Some(stream_id));
+        self.services.command_output.subscribe(stream_id, tool_call_id, turn_shown)
+    }
+
     fn link_opener_effect(&mut self, effect: aiden_browser::link_opener::LinkOpenerEffect, tx: &mut Tx) {
         use aiden_browser::link_opener::LinkOpenerEffect;
         match effect {

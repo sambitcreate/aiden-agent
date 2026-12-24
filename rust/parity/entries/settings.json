@@ -118,7 +118,18 @@
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "a7aed114fd70e8c11cc20d9e4c79e5f4b83bfadf28ad2211b5e47b6cd40e60b3"
-    }
+    },
+    "excludedCases": [
+      {
+        "title": "the Approval model setting says the actions it reviews are sent to that model",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "coveredBy": [
+          "aiden_feature_settings::parity::approval_mode_settings::the_approval_model_data_sharing_note_stays_visible_outside_the_closed_advanced_fold"
+        ],
+        "reason": "main v0.74 (f50cd3847e, approval-mode-settings.test.tsx) moved the note out of the Approval model row, above the closed Advanced fold. The replacement case runs under its new title."
+      }
+    ]
   },
   {
     "ts": "renderer/components/settings/settings-design.test.tsx",

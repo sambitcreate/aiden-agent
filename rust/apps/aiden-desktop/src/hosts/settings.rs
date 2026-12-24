@@ -27,7 +27,7 @@ fn map_settings_write<T>(
 }
 
 fn restart_refusal(app: &App) -> Option<aiden_updater::AppUpdateRestartRefusal> {
-    if app.environment_ui.git_busy {
+    if app.environment_ui.git_busy || crate::create_images::is_closing(app) || app.services.quit.is_committed() {
         Some(aiden_updater::AppUpdateRestartRefusal::Busy)
     } else if !app.services.updater.capabilities().app_updates {
         Some(aiden_updater::AppUpdateRestartRefusal::Unavailable)
@@ -135,10 +135,6 @@ impl SettingsHost for App {
         App::viewport(self).0
     }
     fn leave_settings(&mut self, _tx: &mut Tx) {
-        aiden_feature_settings::appearance::flush(self);
-        aiden_feature_settings::remote_access::close_open_pairing(self);
-        self.settings_ui.mcp.unmount();
-        self.settings_ui.saves.clear();
         if self.history_index > 0 {
             self.traverse_history(-1);
         } else {
@@ -189,6 +185,8 @@ impl SettingsHost for App {
         }
         self.reload_settings();
         self.broadcast_notification(crate::shell_wiring::SETTINGS_CHANGED_CHANNEL, patch);
+        super::voice::settings_saved(self, patch);
+        crate::live::settings_saved(self, patch);
         self.sync();
         partial.map_or(Ok(()), Err)
     }
@@ -449,11 +447,16 @@ impl SettingsHost for App {
         self.start_crash_capture().map_err(|_| "Aiden could not enable local crash capture.".to_owned())
     }
     fn settings_navigated(&mut self, location: SettingsLocation) {
+        visit::entered(self, location.section);
         if location.section == aiden_settings_core::SettingsSection::About {
             self.refresh_diagnostics();
         }
         if location.section == aiden_settings_core::SettingsSection::Voice {
             self.voice_ui = super::voice::hydrate_voice_ui(self);
+            super::voice::clear_missing_model(self);
+        }
+        if location.section == aiden_settings_core::SettingsSection::GeminiLive {
+            self.live.settings_page.reset_folds();
         }
         if location.section == aiden_settings_core::SettingsSection::Providers {
             crate::foundation_models::check_status(self);
@@ -1226,10 +1229,14 @@ impl SettingsHost for App {
         })
     }
 
-    fn hooks_run_log(&self, hook_id: &str) -> Option<Vec<aiden_hooks::types::HookRunRecord>> {
+    fn hooks_overview_error(&self) -> Option<String> {
+        run_hooks_async(self.hook_handlers().handle("hooks:list", &[])).err()
+    }
+
+    fn hooks_run_log(&self, hook_id: &str) -> Option<Result<Vec<aiden_hooks::types::HookRunRecord>, String>> {
         let handlers = self.hook_handlers();
-        let value = run_hooks_async(handlers.handle("hooks:runLog", &[serde_json::json!(hook_id)])).ok()?;
-        serde_json::from_value(value).ok()
+        let log = run_hooks_async(handlers.handle("hooks:runLog", &[serde_json::json!(hook_id)]));
+        Some(log.and_then(|value| serde_json::from_value(value).map_err(|error| error.to_string())))
     }
 
     fn hooks_set_paused(&mut self, paused: bool) -> Result<(), String> {
@@ -1241,8 +1248,9 @@ impl SettingsHost for App {
     fn hooks_set_enabled(&mut self, id: &str, enabled: bool) -> Result<(), String> {
         crate::chat_hooks::invalidate_overview();
         let handlers = self.hook_handlers();
-        run_hooks_async(handlers.handle("hooks:setEnabled", &[serde_json::json!(id), serde_json::json!(enabled)]))
-            .map(|_| ())
+        let found =
+            run_hooks_async(handlers.handle("hooks:setEnabled", &[serde_json::json!(id), serde_json::json!(enabled)]))?;
+        if found == serde_json::Value::Bool(true) { Ok(()) } else { Err("Hook not found.".to_owned()) }
     }
 
     fn hooks_approve_digest(&mut self, id: &str, digest: &str) -> Result<(), String> {
@@ -1251,14 +1259,13 @@ impl SettingsHost for App {
         let value = run_hooks_async(
             handlers.handle("hooks:approveDigest", &[serde_json::json!(id), serde_json::json!(digest)]),
         )?;
-        hook_handler_ok(&value)
+        super::settings_hooks::accepted(&value)
     }
 
     fn hooks_approve_proposal(&mut self, id: &str) -> Result<(), String> {
         crate::chat_hooks::invalidate_overview();
-        let handlers = self.hook_handlers();
-        let value = run_hooks_async(handlers.handle("hooks:approveProposal", &[serde_json::json!(id)]))?;
-        hook_handler_ok(&value)
+        let value = run_hooks_async(self.hook_handlers().handle("hooks:approveProposal", &[serde_json::json!(id)]))?;
+        super::settings_hooks::accepted(&value)
     }
 
     fn hooks_reject_proposal(&mut self, id: &str) -> Result<(), String> {
@@ -1268,7 +1275,7 @@ impl SettingsHost for App {
         Ok(())
     }
 
-    fn hooks_save(&mut self, input: aiden_feature_settings::hooks::SaveHookInput) -> Result<(), String> {
+    fn hooks_save(&mut self, input: aiden_feature_settings::hooks::SaveHookInput) -> Result<Option<String>, String> {
         crate::chat_hooks::invalidate_overview();
         let scope = match input.scope {
             aiden_hooks::HookScope::Global => serde_json::json!({ "kind": "global" }),
@@ -1305,22 +1312,28 @@ impl SettingsHost for App {
         }
         let handlers = self.hook_handlers();
         let value = run_hooks_async(handlers.handle("hooks:save", &[serde_json::Value::Object(req)]))?;
-        hook_handler_ok(&value)
+        super::settings_hooks::accepted(&value)?;
+        Ok(value.pointer("/value/name").and_then(serde_json::Value::as_str).map(str::to_owned))
     }
 
-    fn hooks_test(&mut self, id: &str, digest: &str) -> Result<aiden_hooks::HookTestResult, String> {
-        let handlers = self.hook_handlers();
-        match run_hooks_async(handlers.test_saved(id, digest))? {
-            Ok(res) => Ok(res),
-            Err(reason) => Err(reason),
-        }
+    fn hooks_test(&mut self, id: &str, digest: &str, result: aiden_feature_settings::hooks::HookTestSlot) {
+        let (handlers, wake) = (self.hook_handlers(), self.services.wake.clone());
+        let (id, digest) = (id.to_owned(), digest.to_owned());
+        // The command runs for up to its timeout, so never on the window's thread.
+        std::thread::spawn(move || {
+            result.finish(run_hooks_async(handlers.test_saved(&id, &digest)).and_then(|run| run));
+            wake.wake();
+        });
+    }
+
+    fn settings_utc_offset_ms(&self, utc_ms: i64) -> i64 {
+        crate::create_images::local_offset_ms(utc_ms)
     }
 
     fn hooks_delete(&mut self, id: &str) -> Result<(), String> {
         crate::chat_hooks::invalidate_overview();
-        let handlers = self.hook_handlers();
-        let value = run_hooks_async(handlers.handle("hooks:delete", &[serde_json::json!(id)]))?;
-        hook_handler_ok(&value)
+        let value = run_hooks_async(self.hook_handlers().handle("hooks:delete", &[serde_json::json!(id)]))?;
+        super::settings_hooks::accepted(&value)
     }
 
     fn computer_use_status(&self) -> Option<Result<aiden_computer_use::platform::ComputerUseStatus, String>> {
@@ -1693,43 +1706,6 @@ impl SettingsHost for App {
     }
 }
 
-impl App {
-    fn hook_handlers(&self) -> aiden_hooks::HookHandlers {
-        let service = self.hooks.clone();
-        let workspaces: Vec<aiden_hooks::HooksWorkspaceLabel> = self
-            .workspaces
-            .iter()
-            .filter_map(|w| {
-                let root = w.folder_path.as_ref()?;
-                if w.no_workspace || w.managed_worktree {
-                    return None;
-                }
-                Some(aiden_hooks::HooksWorkspaceLabel { workspace_root: root.clone(), name: w.name.clone() })
-            })
-            .collect();
-        let mut env = std::collections::BTreeMap::new();
-        if let Some(v) = self.env.env_snapshot.get("AIDEN_HOOKS") {
-            env.insert("AIDEN_HOOKS".to_owned(), v.to_owned());
-        }
-        aiden_hooks::HookHandlers::new(aiden_hooks::HookHandlerDeps {
-            service: std::sync::Arc::new(move || Some(service.clone())),
-            workspaces: std::sync::Arc::new(move || workspaces.clone()),
-            broadcast: std::sync::Arc::new(|_| crate::chat_hooks::invalidate_overview()),
-            env,
-            hooks_supported: std::sync::Arc::new(hooks_supported),
-            require_sender: std::sync::Arc::new(|| Ok(())),
-        })
-    }
-}
-
-fn hook_handler_ok(value: &serde_json::Value) -> Result<(), String> {
-    if value.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
-        Ok(())
-    } else {
-        Err(value.get("reason").and_then(serde_json::Value::as_str).unwrap_or("Invalid hooks request.").to_owned())
-    }
-}
-
 pub(crate) fn run_hooks_async<F: std::future::Future>(fut: F) -> F::Output {
     // NOTE R-misc3: `block_in_place` panics on a current-thread runtime; only a multi-thread
     // worker may block in place, anything else runs the future on its own runtime.
@@ -1958,6 +1934,9 @@ fn memory_facts(app: &App, workspace_id: &str) -> Result<Vec<MemoryFactView>, St
     })
 }
 
+mod post_exit_update;
+pub(crate) mod visit;
+
 /// Settings → Subagents backends on the desktop (NOTE R-subui).
 ///
 /// - Agent memory is the real profile-side bounded `MEMORY.md` store
@@ -2087,6 +2066,7 @@ pub(crate) mod subagent_settings {
             model: def.as_ref().and_then(|d| d.model.clone()),
             effort: def.as_ref().and_then(|d| d.effort.clone()),
             tools: def.as_ref().and_then(|d| d.tools.clone()).unwrap_or_default(),
+            capabilities: def.as_ref().and_then(|d| d.capabilities.as_ref()).map(|c| c.declared()).unwrap_or_default(),
             memory_enabled: def.as_ref().and_then(|d| d.memory_enabled).unwrap_or(false),
             prompt_body: def.as_ref().map(|d| d.prompt_body.clone()),
             error: entry.error,
@@ -2322,7 +2302,7 @@ pub(crate) mod subagent_settings {
 pub mod desktop_updater {
     use std::io::Write;
     use std::path::PathBuf;
-    use std::sync::{Arc, Mutex, mpsc};
+    use std::sync::{Arc, mpsc};
 
     use aiden_providers::http::{FetchError, FetchRequest, FetchResponse, HttpFetch, UreqFetch};
     use aiden_updater::{
@@ -2332,88 +2312,13 @@ pub mod desktop_updater {
     };
     use url::Url;
 
+    pub use super::post_exit_update::PostExitUpdateSlot;
     use crate::app::{AppEvent, AppPaths, LaunchEnv, UiEvent, UiSender};
 
     const MAX_REDIRECTS: usize = 10;
     const DOWNLOAD_CHUNK_BYTES: u64 = 512 * 1024;
     const MAX_PER_CHUNK_TIMEOUT_MS: u64 = 15_000;
     const MAX_SINGLE_RESPONSE_BYTES: usize = 512 * 1024 * 1024;
-
-    /// Action executed in `main.rs` ONLY AFTER `rune_app(...).run()` completes protected shutdown
-    /// and `ProfileLease` (`<userData>/aiden-rust.lock`) has been released.
-    enum PostExitUpdateAction {
-        InstallAndRelaunch(AppUpdateService),
-        InstallOnly(AppUpdateService),
-        RelaunchExecutable(PathBuf),
-        Custom(Box<dyn FnOnce() + Send>),
-    }
-
-    /// Shared slot bridging [`crate::app::App`] and `main.rs` so update installation and relaunch
-    /// never race against the live process's `ProfileLease`.
-    #[derive(Clone, Default)]
-    pub struct PostExitUpdateSlot {
-        inner: Arc<Mutex<Option<PostExitUpdateAction>>>,
-    }
-
-    impl PostExitUpdateSlot {
-        /// Empty slot.
-        pub fn new() -> Self {
-            Self::default()
-        }
-
-        /// Whether a post-exit install/relaunch action is already armed.
-        pub fn is_armed(&self) -> bool {
-            self.inner.lock().unwrap_or_else(|e| e.into_inner()).is_some()
-        }
-
-        /// Arm macOS/AppImage install + relaunch after lease release ("Update and restart").
-        pub fn arm_install_and_relaunch(&self, service: AppUpdateService) {
-            *self.inner.lock().unwrap_or_else(|e| e.into_inner()) =
-                Some(PostExitUpdateAction::InstallAndRelaunch(service));
-        }
-
-        /// Arm quiet macOS/AppImage install without relaunch after lease release (ordinary quit).
-        pub fn arm_install_only(&self, service: AppUpdateService) {
-            *self.inner.lock().unwrap_or_else(|e| e.into_inner()) = Some(PostExitUpdateAction::InstallOnly(service));
-        }
-
-        /// Arm relaunch of an already-upgraded executable (Linux DEB/RPM after `pkexec` succeeded).
-        pub fn arm_relaunch_executable(&self, executable: PathBuf) {
-            *self.inner.lock().unwrap_or_else(|e| e.into_inner()) =
-                Some(PostExitUpdateAction::RelaunchExecutable(executable));
-        }
-
-        /// Arm a custom post-exit callback (used by tests verifying lease-release ordering).
-        pub fn arm_custom(&self, action: Box<dyn FnOnce() + Send>) {
-            *self.inner.lock().unwrap_or_else(|e| e.into_inner()) = Some(PostExitUpdateAction::Custom(action));
-        }
-
-        /// Execute the armed post-exit action once `ProfileLease` has been dropped.
-        pub fn run_after_lease_release(&self) -> bool {
-            let action = self.inner.lock().unwrap_or_else(|e| e.into_inner()).take();
-            match action {
-                Some(PostExitUpdateAction::InstallAndRelaunch(service)) => {
-                    let _ = service.install_update_with_relaunch(true);
-                    true
-                }
-                Some(PostExitUpdateAction::InstallOnly(service)) => {
-                    let _ = service.install_downloaded_update_without_relaunch();
-                    true
-                }
-                Some(PostExitUpdateAction::RelaunchExecutable(executable)) => {
-                    if !executable.as_os_str().is_empty() {
-                        drop(std::process::Command::new(executable).spawn());
-                    }
-                    true
-                }
-                Some(PostExitUpdateAction::Custom(action)) => {
-                    action();
-                    true
-                }
-                None => false,
-            }
-        }
-    }
 
     /// Production HTTPS update transport backed by `UreqFetch` (`aiden-net-trust` ring TLS +
     /// OS/WebPKI roots, no proxy leaks) with manual redirect validation, prompt `CancellationToken`
@@ -2732,118 +2637,7 @@ pub mod desktop_updater {
 }
 
 #[cfg(test)]
-mod custom_agent_tests {
-    //! port-of: main/services/subagents/subagent-custom-agents.test.ts
-    use super::subagent_settings::{agents_approve, agents_list, agents_revoke};
-    use crate::app::App;
-    use crate::launch::{bootstrap, launch_env, test_profile};
-    use aiden_core::{EnvSnapshot, Platform};
-    use aiden_feature_settings::subagents::{
-        AgentApprovalStatus, AgentSource, ApproveCustomAgentRequest, RevokeCustomAgentRequest,
-    };
-
-    const AGENT_MD: &str = "---\nname: security-reviewer\ndescription: Audits authentication and trust boundaries.\nbaseRole: reviewer\n---\n\nFocus strictly on authorization checks, input validation, and TOCTOU races.\n";
-
-    fn test_app(root: &std::path::Path) -> App {
-        let paths = test_profile(root);
-        bootstrap(&paths).expect("bootstrap profile");
-        App::new(paths, launch_env(&EnvSnapshot::default(), Platform::MacOs, (1280.0, 800.0)))
-    }
-
-    /// ts: validates IPC arguments strictly and enforces requireSender on subagents:agents:* channels
-    ///
-    /// The Rune settings host calls `agents_list` / `agents_approve` / `agents_revoke` in-process
-    /// with typed requests: there is no IPC sender to authorize and no JSON object that could
-    /// carry an unknown key, so those two TS rejections have no Rust input to exercise.
-    #[test]
-    fn validates_ipc_arguments_strictly_and_enforces_require_sender_on_subagents_agents_channels() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let app = test_app(dir.path());
-
-        let listed = agents_list(&app);
-        assert_eq!(listed.agents.len(), 4);
-
-        // Reject invalid digest, user+workspaceId mismatch, and project missing workspaceId.
-        let approve = |source, workspace_id: Option<&str>, expected_digest: &str| ApproveCustomAgentRequest {
-            source,
-            relative_path: "a.md".to_owned(),
-            expected_digest: expected_digest.to_owned(),
-            workspace_id: workspace_id.map(str::to_owned),
-        };
-        assert!(agents_approve(&app, &approve(AgentSource::Project, None, &"a".repeat(64))).is_err());
-        assert!(agents_approve(&app, &approve(AgentSource::User, Some("ws-1"), &"a".repeat(64))).is_err());
-        assert!(agents_approve(&app, &approve(AgentSource::User, None, "not-a-sha256")).is_err());
-    }
-
-    #[test]
-    fn a_project_custom_agent_waits_for_digest_approval_reads_changed_after_an_edit_and_can_be_revoked() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let app = test_app(dir.path());
-        let workspace = app.workspaces.iter().find(|w| w.folder_path.is_some()).expect("a workspace with a folder");
-        let workspace_id = workspace.id.clone();
-        let agents_dir =
-            std::path::PathBuf::from(workspace.folder_path.clone().expect("folder")).join(".aiden").join("agents");
-        std::fs::create_dir_all(&agents_dir).expect("agents dir");
-        let agent_file = agents_dir.join("security-reviewer.md");
-        std::fs::write(&agent_file, AGENT_MD).expect("agent file");
-
-        let custom = |app: &App| {
-            let view = agents_list(app);
-            assert_eq!(view.agents.iter().filter(|a| a.source == AgentSource::Builtin).count(), 4);
-            view.agents.into_iter().find(|a| a.source == AgentSource::Project).expect("project agent listed")
-        };
-        let listed = custom(&app);
-        assert_eq!(listed.name, "security-reviewer");
-        assert_eq!(listed.base_role, "reviewer");
-        assert_eq!(listed.id, format!("project:{workspace_id}:security-reviewer.md"));
-        assert_eq!(listed.workspace_id.as_deref(), Some(workspace_id.as_str()));
-        assert_eq!(listed.status, AgentApprovalStatus::WaitingForApproval);
-        let digest = listed.digest.clone().expect("digest");
-
-        let approve = |source, workspace_id: Option<&str>, expected_digest: &str| ApproveCustomAgentRequest {
-            source,
-            relative_path: "security-reviewer.md".to_owned(),
-            expected_digest: expected_digest.to_owned(),
-            workspace_id: workspace_id.map(str::to_owned),
-        };
-        // The handler's strict argument checks reject before any disk work.
-        for req in [
-            approve(AgentSource::Project, None, &digest),
-            approve(AgentSource::User, Some(&workspace_id), &digest),
-            approve(AgentSource::Project, Some(&workspace_id), "not-a-sha256"),
-        ] {
-            assert_eq!(agents_approve(&app, &req), Err("Invalid custom subagent settings request.".to_owned()));
-        }
-        assert_eq!(
-            agents_approve(&app, &approve(AgentSource::Project, Some("no-such-workspace"), &digest)),
-            Err("Project custom agent approval requires a valid configured workspace.".to_owned())
-        );
-        // A stale digest is refused and leaves the agent waiting.
-        assert!(agents_approve(&app, &approve(AgentSource::Project, Some(&workspace_id), &"a".repeat(64))).is_err());
-        assert_eq!(custom(&app).status, AgentApprovalStatus::WaitingForApproval);
-
-        agents_approve(&app, &approve(AgentSource::Project, Some(&workspace_id), &digest)).expect("approve");
-        assert_eq!(custom(&app).status, AgentApprovalStatus::Approved);
-
-        // Editing the file after approval reads as changed, not approved.
-        std::fs::write(&agent_file, AGENT_MD.replace("TOCTOU races", "races")).expect("edit agent");
-        assert_eq!(custom(&app).status, AgentApprovalStatus::Changed);
-        std::fs::write(&agent_file, AGENT_MD).expect("restore agent");
-        assert_eq!(custom(&app).status, AgentApprovalStatus::Approved);
-
-        agents_revoke(
-            &app,
-            &RevokeCustomAgentRequest {
-                source: AgentSource::Project,
-                relative_path: "security-reviewer.md".to_owned(),
-                digest: Some(digest),
-                workspace_id: Some(workspace_id.clone()),
-            },
-        )
-        .expect("revoke");
-        assert_eq!(custom(&app).status, AgentApprovalStatus::WaitingForApproval);
-    }
-}
+mod custom_agent_tests;
 
 #[cfg(test)]
 mod desktop_updater_tests {

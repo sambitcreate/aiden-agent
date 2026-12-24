@@ -114,3 +114,26 @@ fn an_expired_cooldown_is_shown_as_active_again_without_a_refresh_from_main() {
         entry("a", "Key", Some(Cooldown { reason: CooldownReason::Quota, until: NOW - 1, consecutive_failures: 1 }));
     assert_eq!(web_search_key_pool_entry_status(&expired, NOW), ("Active".to_owned(), BadgeColor::Green));
 }
+
+/// rust-only: key pool actions expose keyboard focus tooltips without native title and hide decorative icons
+#[test]
+fn key_pool_actions_say_what_they_do_and_keep_their_own_names() {
+    let h = mount(vec![
+        entry(
+            "primary",
+            "Personal",
+            Some(Cooldown { reason: CooldownReason::Quota, until: NOW + 45_000, consecutive_failures: 1 }),
+        ),
+        entry("backup", "Backup", None),
+    ]);
+    for (name, says) in [
+        ("Retry Personal now", "Clear the cooldown so the next search may use this key"),
+        ("Move Personal up", "Move up"),
+        ("Move Personal down", "Move down"),
+        ("Remove Personal", "Remove key"),
+    ] {
+        let button = h.by_role("button", name).unwrap_or_else(|| panic!("{name}"));
+        assert_eq!(crate::field(&h, button.key(), "description").as_deref(), Some(says), "{name}");
+    }
+    assert!(button_disabled(&h, "Move Personal up"));
+}

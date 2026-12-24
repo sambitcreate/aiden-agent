@@ -16,6 +16,7 @@ pub mod chat;
 pub mod code_block;
 pub mod highlight;
 pub mod images;
+mod margins;
 pub mod math;
 pub mod mermaid;
 pub mod strings;

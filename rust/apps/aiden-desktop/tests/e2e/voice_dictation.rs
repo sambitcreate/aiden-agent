@@ -12,19 +12,21 @@ use std::sync::{Arc, Mutex};
 
 use aiden_desktop::providers::services::install_memory_keyring_for_test;
 use aiden_e2e::{AppHarness, Options, read_json};
-use aiden_feature_settings::shell::CONTENT_KEY;
 use aiden_feature_voice::pill::DictationPillStage;
 use aiden_json::{Value, json};
 use aiden_voice::paste::{PasteDeliveryResult, PasteDeps, PasteTransactionError, paste_transcript};
 
 fn reveal(app: &mut AppHarness, key: &str) {
-    let Some(node) = app.h.by_key(key) else { return };
-    let (_, y) = node.center();
-    let (_, height) = app.options().viewport;
-    if y > height - 160.0 || y < 60.0 {
-        app.h.wheel(CONTENT_KEY, -(y - height / 2.0));
-        app.pump();
-    }
+    let target = key.to_owned();
+    app.h.update(move |_, tx| tx.scroll_into_view(target));
+    app.pump();
+    app.h.settle();
+}
+
+/// Clicks a control by key once it is in view and takes clicks.
+fn click_revealed(app: &mut AppHarness, key: &str) {
+    reveal(app, key);
+    app.click_key(key);
 }
 
 /// The Settings sidebar lists the Voice section by name.
@@ -273,36 +275,33 @@ fn voice_and_speech_settings_persist_preferences_dictionary_and_vocabulary() {
     reveal(&mut app, "voice-speech-page");
 
     // On-device voice section renders curated catalog on Manage Models (no network).
-    reveal(&mut app, "local-manage-models");
-    assert!(app.h.click("local-manage-models"));
+    click_revealed(&mut app, "local-manage-models");
     app.pump();
     assert!(app.h.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("Parakeet TDT 0.6B v3"))));
-    assert!(app.h.click("local-models-back"));
+    click_revealed(&mut app, "local-models-back");
     app.pump();
 
     // Toggle Trim silence off (under Engine performance disclosure, `#1136`) and Play sounds on -> persists to settings.json.
-    reveal(&mut app, "local-voice-performance-fold");
-    assert!(app.h.click("local-voice-performance-fold"));
+    click_revealed(&mut app, "local-voice-performance-fold");
     app.h.settle();
-    reveal(&mut app, "switch-trim-silence");
-    assert!(app.h.click("switch-trim-silence"));
+    click_revealed(&mut app, "switch-trim-silence");
     app.pump();
 
-    reveal(&mut app, "switch-sounds");
-    assert!(app.h.click("switch-sounds"));
+    // Play sounds is under the capture fold (main's dictation-shortcut-settings.tsx).
+    click_revealed(&mut app, "dictation-capture-options-fold");
+    app.h.settle();
+    click_revealed(&mut app, "switch-sounds");
     app.pump();
 
     // Expand Vocabulary & replacements disclosure (`#1136`), then add custom dictionary rule and vocabulary term.
-    reveal(&mut app, "dictation-vocabulary-group");
-    assert!(app.h.click("dictation-vocabulary-group"));
+    click_revealed(&mut app, "dictation-vocabulary-group");
     app.h.settle();
     app.h.update(|s, _| {
         s.voice_ui.dictionary.heard = rune::TextEdit::new("aiden");
         s.voice_ui.dictionary.replacement = rune::TextEdit::new("Aiden");
     });
     app.pump();
-    reveal(&mut app, "dict-add");
-    assert!(app.h.click("dict-add"));
+    click_revealed(&mut app, "dict-add");
     app.pump();
 
     // Add custom vocabulary term "Kubernetes".
@@ -310,8 +309,7 @@ fn voice_and_speech_settings_persist_preferences_dictionary_and_vocabulary() {
         s.voice_ui.vocabulary.draft = rune::TextEdit::new("Kubernetes");
     });
     app.pump();
-    reveal(&mut app, "vocab-add");
-    assert!(app.h.click("vocab-add"));
+    click_revealed(&mut app, "vocab-add");
     app.pump();
 
     // Verify persistence on disk in settings.json.
@@ -712,6 +710,24 @@ fn history_clear_all_asks_then_deletes_everything() {
     assert!(app.h.by_key("history-clear-dialog").is_none(), "the confirmation closes after clearing");
     let index = read_json(&app.paths().user_data.join("dictation-history").join("index.json"));
     assert_eq!(index.get("entries").and_then(Value::as_array).map(Vec::len), Some(0));
+}
+
+/// rust-only: opening Dictation history that can't be read says so, and Close closes the sheet
+#[test]
+fn opening_dictation_history_that_cant_be_read_says_so() {
+    install_memory_keyring_for_test();
+    let mut app = AppHarness::launch(Options::default());
+    app.finish_lm_studio_onboarding();
+    let folder = app.paths().user_data.join("dictation-history");
+    std::fs::remove_dir_all(&folder).ok();
+    std::fs::write(&folder, b"not a folder").unwrap();
+    open_history_sheet(&mut app);
+    app.wait_until("the failure", |a| {
+        a.state().live_toasts().iter().any(|t| t == "Aiden couldn’t read dictation history.")
+    });
+    assert!(app.has_text("No dictations yet"));
+    app.click_key("history-cancel");
+    app.wait_until("the sheet closes", |a| a.h.by_key("dictation-history-sheet").is_none());
 }
 
 /// With Dictation sounds on, a dictation plays the pill's cues in order: Start once the

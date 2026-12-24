@@ -1034,7 +1034,7 @@ impl App {
     /// come back unless it lost access (`workspaceApplicationService.update`).
     pub fn set_workspace_permission(&mut self, workspace_id: &str, permission: &str) {
         if let Err(error) = self.update_workspace_permission(workspace_id, permission) {
-            self.toast_error_now("Couldn't change this workspace's access.", Some(&error));
+            self.toast_error_now("Couldn't change access.", Some(&error));
         }
     }
 
@@ -3037,7 +3037,7 @@ impl aiden_feature_settings::approvals::WorkspaceApprovalHost for App {
             Err(err) => Err(err),
         };
         if let Err(err) = saved {
-            self.toast_error_now("This workspace's approvals could not be saved.", Some(&err));
+            self.toast_error_now(aiden_feature_settings::approvals::workspace_save_failure(&patch), Some(&err));
         }
     }
 
@@ -3115,10 +3115,11 @@ impl App {
             }
         });
         self.close_workspace_settings();
-        self.settings_ui.mcp.unmount();
-        self.settings_ui.section = section;
-        self.settings_ui.workspace_return = return_ctx;
         App::navigate(self, aiden_shell_core::route::Route::Settings { section: Some(section.id().to_owned()) });
+        // Arriving starts a visit with no way back but the app; this one leads back to the dialog.
+        if matches!(self.route(), aiden_shell_core::route::Route::Settings { .. }) {
+            self.settings_ui.workspace_return = return_ctx;
+        }
     }
 
     /// Closes the Workspace settings dialog.
@@ -3220,10 +3221,8 @@ impl aiden_feature_settings::workspace_settings::WorkspaceMemoryHost for App {
             != Some(false)
     }
     fn set_workspace_memory_enabled(&mut self, enabled: bool) {
-        let Some(ws_id) = self.workspace_settings_target_id() else {
-            return;
-        };
-        drop(aiden_feature_settings::SettingsHost::set_workspace_memory_enabled(self, &ws_id, enabled));
+        let failure = "Couldn't change memory for this workspace.";
+        self.save_workspace_field("memoryEnabled", Some(Value::Bool(enabled)), failure);
     }
     fn open_memory_settings(&mut self, _tx: &mut Tx) {
         use aiden_feature_settings::workspace_settings::WorkspaceSettingsTab;
@@ -3327,6 +3326,7 @@ impl aiden_feature_settings::workspace_settings::WorkspaceSettingsHost for App {
                 let failing = line.as_ref().is_some_and(|l| l.tone == aiden_mcp::preset_state::McpLiveTone::Red);
                 aiden_feature_settings::workspace_settings::WorkspaceConnectorItem {
                     id: server.id,
+                    preset_id: server.preset_id,
                     name: server.name,
                     enabled: server.enabled,
                     exposure: Some(server.exposure.as_str().to_owned()),

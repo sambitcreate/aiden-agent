@@ -399,8 +399,11 @@ fn paired_computer_load_and_removal_failures_preserve_context_and_offer_recovery
     app.click_role("menuitem", "Forget…");
     app.wait_until("Forget alertdialog", |a| a.role("alertdialog", "Forget Recovery computer?").is_some());
     app.click_button("Forget");
+    // main toasts it (`peer-hosts-settings.tsx:287`), over the open dialog.
     app.wait_until("exact removal failure visible", |a| {
-        a.has_text_containing("The saved connection could not be removed")
+        let toasts = &a.state().toasts;
+        let titles = toasts.placements().into_iter().filter_map(|placement| toasts.spec(placement.id));
+        titles.into_iter().any(|toast| toast.title.contains("The saved connection could not be removed"))
     });
     assert!(
         app.role("alertdialog", "Forget Recovery computer?").is_some(),

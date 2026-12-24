@@ -18,8 +18,10 @@ pub mod handlers;
 mod health;
 pub mod issues;
 mod learning;
+mod linked_work;
 pub mod live;
 pub mod panel;
+mod peer_tool_host;
 pub mod peers;
 pub mod pending_changes;
 pub mod remote;
@@ -30,6 +32,7 @@ pub mod sidebar;
 mod spending;
 mod started_chats;
 pub mod starter;
+mod startup;
 pub mod tools;
 pub mod ui;
 
@@ -204,6 +207,13 @@ impl DesktopBots {
     /// Attach desktop's live `PiRuntime` once `App::start` initializes it.
     pub fn set_pi_runtime(&self, pi: PiRuntime) {
         self.runtime.set_pi_runtime(pi);
+    }
+
+    /// Lets go of what `App::start` attached (`crate::quit`). Unlike [`Self::shutdown`] it also runs
+    /// for a simulated crash: it writes nothing.
+    pub fn detach(&self) {
+        drop(locked(&self.tokio_handle).take());
+        self.runtime.detach();
     }
 
     /// Clean shutdown on app quit: tear down live projection disposer and extension handles.

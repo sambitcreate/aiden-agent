@@ -538,9 +538,6 @@ pub struct McpSettingsUi {
     /// New records whose sign-in save was still pending when their dialog closed: removed once
     /// that save settles (`discardSignInRecord` in the save's `finally`).
     pub pending_discard: BTreeSet<String>,
-    /// The page heading's and the Directory's `InfoHint`s.
-    pub heading_hint_open: bool,
-    pub directory_hint_open: bool,
 }
 
 impl McpSettingsUi {
@@ -621,6 +618,13 @@ impl McpSettingsUi {
             }
         });
     }
+}
+
+/// Closes whichever dialog is open. A sign-in that is still going is cancelled.
+pub(crate) fn close_dialogs(host: &mut dyn crate::SettingsHost) {
+    view::close_custom_editor(host);
+    view::close_preset_setup(host);
+    drop((view::close_remove_dialog(host), view::close_disable_dialog(host)));
 }
 
 /// Helper to summarize a server's `McpStatusView` for toasts.

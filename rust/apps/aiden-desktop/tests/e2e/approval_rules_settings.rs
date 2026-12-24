@@ -78,7 +78,7 @@ fn settings_approvals_approval_model_menu_save() {
     app.wait_until("Approval model menu", |a| a.h.by_key("approvals-model-menu").is_some());
     let model_item = app
         .h
-        .all_by_role("menuitemradio")
+        .all_by_role("option")
         .into_iter()
         .find(|n| n.name().is_some_and(|name| name != "The chat's model"))
         .expect("connected model choice");

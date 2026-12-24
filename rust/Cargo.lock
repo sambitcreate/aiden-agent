@@ -1546,6 +1546,7 @@ name = "aiden-feature-voice"
 version = "0.1.0"
 dependencies = [
  "aiden-icons",
+ "aiden-limits",
  "aiden-rune-test",
  "aiden-theme",
  "aiden-tts",
@@ -2525,7 +2526,6 @@ dependencies = [
  "aiden-theme",
  "aiden-transcript-core",
  "aiden-ui",
- "icu_normalizer",
  "pretty_assertions",
  "rune",
  "rune-core",
@@ -2866,6 +2866,7 @@ dependencies = [
  "aiden-shell-core",
  "aiden-testkit",
  "aiden-theme",
+ "icu_normalizer",
  "pretty_assertions",
  "rune",
  "rune-core",

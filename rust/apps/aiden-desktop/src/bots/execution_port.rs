@@ -1021,6 +1021,21 @@ impl BotExecutionPort for DesktopBotExecutionPort {
         })
     }
 
+    fn replied(
+        &self,
+        _bot_id: String,
+        claim: BotExecutionClaim,
+        task_id: String,
+        message: AssistantMessage,
+    ) -> BoxFuture<Result<(), String>> {
+        let runtime = self.deps.peers.get().and_then(Weak::upgrade);
+        Box::pin(async move {
+            let Some(runtime) = runtime else { return Ok(()) };
+            let observe = move || DesktopBotPeersService::shared(&runtime).observe_reply(&claim, task_id, &message);
+            tokio::task::spawn_blocking(observe).await.map_err(|error| error.to_string())?
+        })
+    }
+
     fn dismissed(&self, bot_id: String, claim: BotExecutionClaim) -> BoxFuture<Result<(), String>> {
         let issues = self.deps.execution_issues();
         Box::pin(async move {

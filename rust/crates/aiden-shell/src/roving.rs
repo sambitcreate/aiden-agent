@@ -8,6 +8,8 @@
 //! build, and [`RovingState`] keeps what the hook kept in closures: the preferred stop, how the
 //! person arrived, and the typeahead query.
 
+use aiden_ui::typeahead::Typeahead;
+pub use aiden_ui::typeahead::{fold, typeahead_match};
 use rune::{Key, KeyEvent};
 
 /// How long a typeahead query lasts after its last letter.
@@ -76,40 +78,7 @@ pub struct RovingState {
     preferred: Option<String>,
     arrival: Arrival,
     typeahead: bool,
-    query: String,
-    /// When the query's last letter came, in ms on the window clock.
-    query_at: f64,
-}
-
-/// TS `fold`: NFD without combining marks, lower case, whitespace collapsed and trimmed.
-pub fn fold(text: &str) -> String {
-    let decomposed = icu_normalizer::DecomposingNormalizerBorrowed::new_nfd().normalize(text);
-    let stripped: String = decomposed.chars().filter(|c| !is_mark(*c)).collect();
-    let lower = stripped.to_lowercase();
-    lower.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// `\p{M}` for the marks NFD leaves after a base letter.
-fn is_mark(c: char) -> bool {
-    matches!(c as u32,
-        0x0300..=0x036F | 0x0483..=0x0489 | 0x0591..=0x05BD | 0x0610..=0x061A | 0x064B..=0x065F
-        | 0x0E31 | 0x0E34..=0x0E3A | 0x0E47..=0x0E4E
-        | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0x3099..=0x309A | 0xFE20..=0xFE2F)
-}
-
-/// TS `typeaheadMatch`: the index of the label `query` lands on, searching from the row after
-/// `current` for a first letter and from `current` for a longer query, wrapping round. Repeating
-/// one letter steps through the labels that start with it, unless a label starts with the repeat.
-pub fn typeahead_match(labels: &[String], current: Option<usize>, query: &str) -> Option<usize> {
-    let folded = fold(query);
-    let first = folded.chars().next()?;
-    let starts: Vec<String> = labels.iter().map(|l| fold(l)).collect();
-    let repeated = folded.chars().count() > 1 && folded.chars().all(|c| c == first);
-    let search = if repeated && !starts.iter().any(|l| l.starts_with(&folded)) { first.to_string() } else { folded };
-    let current = current.map_or(-1, |c| c as isize);
-    let from = if search.chars().count() == 1 { current + 1 } else { current.max(0) };
-    let count = starts.len() as isize;
-    (0..count).map(|offset| ((from + offset) % count) as usize).find(|i| starts[*i].starts_with(&search))
+    query: Typeahead,
 }
 
 impl RovingState {
@@ -217,20 +186,13 @@ impl RovingState {
 
     fn typeahead(&mut self, items: &[RovingItem], index: usize, ev: &KeyEvent, now_ms: f64) -> Option<RovingAction> {
         let Key::Text(text) = &ev.key else { return None };
-        if !self.typeahead || text.chars().count() != 1 {
+        if !self.typeahead {
             return None;
-        }
-        if now_ms - self.query_at >= TYPEAHEAD_TIMEOUT_MS {
-            self.query.clear();
         }
         // Space continues a query ("New p") and otherwise presses the row.
-        if text == " " && self.query.is_empty() {
-            return None;
-        }
-        self.query.push_str(text);
-        self.query_at = now_ms;
-        let labels: Vec<String> = items.iter().map(|i| i.label.clone()).collect();
-        Some(match typeahead_match(&labels, Some(index), &self.query) {
+        let query = self.query.push(text, now_ms, TYPEAHEAD_TIMEOUT_MS)?;
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+        Some(match typeahead_match(&labels, Some(index), query) {
             Some(i) => RovingAction::Focus(items[i].key.clone()),
             None => RovingAction::Consumed,
         })

@@ -890,6 +890,20 @@ impl SubagentControlMainV2 {
         *self.background.lock().await = Some(bridge);
     }
 
+    /// Lets go of every installed handler and bridge. They hold the host that holds this plane, so
+    /// a closing host calls it once its runs have ended.
+    pub fn detach_host(&self) {
+        fn take<T>(slot: &Mutex<Option<T>>) -> Option<T> {
+            slot.try_lock().ok().and_then(|mut slot| slot.take())
+        }
+        drop((take(&self.retry_handler), take(&self.background), take(&self.fg_worktree_discard)));
+        let detach =
+            std::mem::take(&mut *self.detach_handlers.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        drop(detach);
+        let entries = self.registry.entries.try_lock().map(|mut entries| std::mem::take(&mut *entries)).ok();
+        drop(entries);
+    }
+
     pub async fn install_foreground_worktree_discard(&self, handler: ForegroundWorktreeDiscardHandler) {
         *self.fg_worktree_discard.lock().await = Some(handler);
     }

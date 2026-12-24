@@ -4360,6 +4360,8 @@ pub trait BackgroundSubagentsPort: Send + Sync {
         &self,
         chat_id: &str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>>;
+    /// Stops every background subagent, waiting up to `grace_ms` for them (`shutdown`).
+    fn shutdown(&self, grace_ms: u64) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>;
 }
 
 /// Removes persisted Bot subagent history under `<agentDir>/bot-subagent-history/<sha256(chat_id)>`
@@ -4593,6 +4595,10 @@ impl DaemonChats {
     }
 
     /// Installs a HookService (approved workspace/global hooks).
+    pub(crate) fn hook_service(&self) -> Option<Arc<HookService>> {
+        lock(&self.hook_service).clone()
+    }
+
     pub fn set_hook_service(&self, service: Arc<HookService>) {
         *lock(&self.hook_service) = Some(service);
     }
@@ -5086,6 +5092,10 @@ impl DaemonChats {
         }
         let ids = self.turns.close_intake();
         self.admission.release_all();
+        let background = lock(&self.background_subagents).clone();
+        if let Some(background) = background {
+            background.shutdown(3_000).await;
+        }
         for id in &ids {
             self.cancel_chat(id, "application_shutdown").await;
         }

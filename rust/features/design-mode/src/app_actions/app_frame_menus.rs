@@ -432,15 +432,12 @@ pub fn device_button_labels(viewport: AppViewport, compact: bool) -> (String, St
     (spoken, visible)
 }
 
-/// Metadata for keyboard navigation inside `AppDeviceMenu` (parallel to [`device_menu_entries`]).
-fn device_menu_nav_meta() -> Vec<(Option<String>, String, bool)> {
-    let mut rows = vec![(None, "Viewport".to_owned(), false)];
-    for device in APP_DEVICE_NAMES {
-        rows.push((Some(device.as_str().to_owned()), device.preset().label.to_owned(), true));
+/// The id of the menu's row `idx`.
+fn device_menu_id(entries: &[MenuEntry], idx: usize) -> Option<&str> {
+    match entries.get(idx)? {
+        MenuEntry::Radio { item, .. } | MenuEntry::Item(item) => Some(&item.id),
+        _ => None,
     }
-    rows.push((None, String::new(), false));
-    rows.push((Some("custom".to_owned()), "Custom…".to_owned(), true));
-    rows
 }
 
 #[allow(clippy::too_many_arguments, reason = "device menu keyboard dispatcher")]
@@ -455,20 +452,19 @@ fn handle_device_menu_key<S: 'static>(
     on_viewport: fn(&mut S, AppViewport, &mut Tx),
     tx: &mut Tx,
 ) -> bool {
-    let meta = device_menu_nav_meta();
-    let nav_refs: Vec<MenuNav<'_>> = meta.iter().map(|(_, lbl, ok)| MenuNav::new(lbl, !*ok)).collect();
+    let entries = device_menu_entries(viewport);
     let st = access(s);
-    match st.menu.key(&mut st.layers, key, &nav_refs) {
+    match st.menu.key(&mut st.layers, key, &MenuNav::of(&entries), tx.clock() * 1000.0) {
         MenuKey::Moved => {
             if let Some(idx) = st.menu.highlighted
-                && let Some((Some(id), _, _)) = meta.get(idx)
+                && let Some(id) = device_menu_id(&entries, idx)
             {
                 tx.focus(format!("{menu_key}-{id}"), true);
             }
             true
         }
         MenuKey::Activate(idx) => {
-            if let Some((Some(id), _, _)) = meta.get(idx) {
+            if let Some(id) = device_menu_id(&entries, idx) {
                 if id == "custom" {
                     access(s).open_custom(prefix, viewport, tx);
                 } else if let Some(device) = AppDevice::parse(id) {
@@ -547,15 +543,14 @@ pub fn app_device_menu<S: 'static>(
             let open_index = match &ev.key {
                 Key::Down | Key::Enter => Some(1usize),
                 Key::Text(ch) if ch == " " => Some(1usize),
-                Key::Up => Some(device_menu_nav_meta().len().saturating_sub(1)),
+                Key::Up => Some(device_menu_entries(viewport).len().saturating_sub(1)),
                 _ => None,
             };
             if let Some(idx) = open_index {
-                let meta = device_menu_nav_meta();
                 let st = access(s);
                 st.set_menu_open(true, false);
                 st.menu.highlighted = Some(idx);
-                if let Some((Some(id), _, _)) = meta.get(idx) {
+                if let Some(id) = device_menu_id(&device_menu_entries(viewport), idx) {
                     tx.focus(format!("{m_trig}-{id}"), true);
                 }
                 return true;
@@ -1280,7 +1275,7 @@ pub fn app_more_menu<S: 'static>(
                     let nav_refs: Vec<MenuNav<'_>> =
                         nav_owned.iter().map(|(_, lbl, dis, _, _)| MenuNav::new(lbl, *dis)).collect();
                     let st = access(s);
-                    let res = st.menu.key(&mut st.layers, &ev.key, &nav_refs);
+                    let res = st.menu.key(&mut st.layers, &ev.key, &nav_refs, tx.clock() * 1000.0);
                     match res {
                         MenuKey::Moved => {
                             st.close_sub();
@@ -1959,7 +1954,7 @@ fn render_more_submenu<S: 'static>(
             let nav_refs: Vec<MenuNav<'_>> =
                 nav_owned.iter().map(|(id, lbl)| MenuNav::new(lbl, id.is_none())).collect();
             let st = access(s);
-            match st.sub_menu.key(&mut st.layers, &ev.key, &nav_refs) {
+            match st.sub_menu.key(&mut st.layers, &ev.key, &nav_refs, tx.clock() * 1000.0) {
                 MenuKey::Moved => {
                     if let Some(idx) = st.sub_menu.highlighted
                         && let Some((Some(id), _)) = nav_owned.get(idx)
