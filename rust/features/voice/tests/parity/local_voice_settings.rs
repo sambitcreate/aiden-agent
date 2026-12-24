@@ -1,7 +1,7 @@
 //! port-of: renderer/components/settings/local-voice-settings.test.tsx
 
 use aiden_feature_voice::local_voice::{
-    LocalVoiceAction, LocalVoiceModelView, LocalVoiceSettingsState, local_voice_settings_view,
+    LocalVoiceAction, LocalVoiceBanners, LocalVoiceModelView, LocalVoiceSettingsState, local_voice_settings_view,
 };
 use aiden_rune_test::Harness;
 use aiden_voice::local_speech::catalog::{
@@ -36,7 +36,15 @@ struct Host {
 
 fn view(s: &Host, _: &mut Cx<Host>) -> El {
     let (p, t) = test_look();
-    local_voice_settings_view(&s.state, |h: &mut Host| &mut h.state, apply, &p, &t)
+    local_voice_settings_view(
+        &s.state,
+        |h: &mut Host| &mut h.state,
+        apply,
+        LocalVoiceBanners::default(),
+        &crate::motion(),
+        &p,
+        &t,
+    )
 }
 
 fn apply(h: &mut Host, action: LocalVoiceAction) {
@@ -132,6 +140,59 @@ fn free_memory_when_idle_defaults_to_10_minutes() {
     let name = format!("{:?} {:?}", trigger.info.label, trigger.info.text);
     assert!(name.contains("Unload the on-device model") || has_text(&h, "Unload the on-device model"));
     assert!(has_text(&h, "After 10 minutes"));
+}
+
+/// ts: Engine performance folds preload, idle unload, and trim silence behind a live summary
+#[test]
+fn engine_performance_folds_preload_idle_unload_and_trim_silence_behind_a_live_summary() {
+    let mut h = mount(None, default_catalog(), false);
+    assert!(has_text(&h, "Preload on · Unload after 10m · Trim silence on"));
+    assert!(!crate::fold_open(&h, "local-voice-performance-fold"));
+    click_key(&mut h, "local-voice-performance-fold");
+    assert!(crate::fold_open(&h, "local-voice-performance-fold"));
+    click_key(&mut h, "switch-local-preload");
+    assert!(has_text(&h, "Preload off · Unload after 10m · Trim silence on"));
+    click_key(&mut h, "switch-trim-silence");
+    assert!(has_text(&h, "Preload off · Unload after 10m · Trim silence off"));
+    for (minutes, words) in [(0, "Never unload"), (60, "Unload after 1h")] {
+        h.update(move |s, _| s.state.idle_unload_minutes = minutes);
+        h.settle();
+        assert!(has_text(&h, words), "{words}");
+    }
+}
+
+/// ts: Engine performance rows expose accessible InfoHint triggers
+#[test]
+fn engine_performance_rows_expose_accessible_info_hint_triggers() {
+    let mut h = mount(None, default_catalog(), false);
+    click_key(&mut h, "local-voice-performance-fold");
+    for topic in ["loading in advance", "freeing memory when idle", "trim silence"] {
+        let trigger = h.by_role("button", &format!("About {topic}")).unwrap_or_else(|| panic!("About {topic}"));
+        h.click_node(&trigger);
+        h.settle();
+        assert_eq!(h.all_by_role("tooltip").len(), 1, "{topic}");
+        h.click_node(&trigger);
+        h.settle();
+        assert!(h.all_by_role("tooltip").is_empty(), "{topic} closes");
+    }
+}
+
+/// A faster build's download shows its progress and can be cancelled
+/// (`FasterModelOffer`, `local-voice-settings.tsx`).
+#[test]
+fn a_faster_build_download_shows_its_progress_and_cancels() {
+    let mut h = mount(Some("parakeet-v3"), catalog(&["parakeet-v3"], true), true);
+    h.update(|s, _| {
+        s.state.downloading.push("parakeet-v3-metal".into());
+        s.state.progress.insert(
+            "parakeet-v3-metal".into(),
+            aiden_feature_voice::local_voice::ModelDownloadProgressView { percentage: 42, ..Default::default() },
+        );
+    });
+    h.settle();
+    assert!(has_text(&h, "Downloading… 42%"));
+    click_key(&mut h, "local-cancel-metal");
+    assert_eq!(h.state().patches, [LocalVoiceAction::CancelDownload("parakeet-v3-metal".into())]);
 }
 
 /// ts: off Apple silicon, Parakeet v3 has no faster build to offer

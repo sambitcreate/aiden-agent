@@ -8,9 +8,12 @@ use aiden_tts::{
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
 use aiden_ui::components::field::{MIN_FIELD_W, SelectSize, select_trigger};
-use aiden_ui::components::settings::{Chrome, DisclosureOpenState, FieldLayout, field, field_set, settings_disclosure};
+use aiden_ui::components::overlay::info_hint;
+use aiden_ui::components::settings::{
+    Chrome, DisclosureOpenState, FieldLayout, field, field_set, field_with, settings_disclosure,
+};
 use aiden_ui::pal::Tone;
-use aiden_ui::{Pal, Type};
+use aiden_ui::{Motion, Pal, Type};
 use rune::{El, TextEdit, col, icon, row, text, text_input};
 
 /// Settings snapshot projected from main (`TtsSettingsSnapshot`).
@@ -54,6 +57,8 @@ pub struct TtsSettingsState {
     pub delivery_fold: DisclosureOpenState,
     /// Disclosure fold for "Voice and model options" when Read aloud is off (`#1136`).
     pub disabled_options_fold: DisclosureOpenState,
+    /// The key of the open `InfoHint`.
+    pub open_hint: Option<&'static str>,
 }
 
 impl Default for TtsSettingsState {
@@ -74,6 +79,7 @@ impl Default for TtsSettingsState {
             computer_noun: "computer",
             delivery_fold: DisclosureOpenState::default(),
             disabled_options_fold: DisclosureOpenState::default(),
+            open_hint: None,
         }
     }
 }
@@ -257,6 +263,7 @@ pub fn tts_settings_view<S: 'static>(
     state: &TtsSettingsState,
     access: impl Fn(&mut S) -> &mut TtsSettingsState + Copy + 'static,
     on_action: impl Fn(&mut S, TtsSettingsAction) + Clone + 'static,
+    m: &Motion,
     p: &Pal,
     t: &Type,
 ) -> El {
@@ -475,10 +482,21 @@ pub fn tts_settings_view<S: 'static>(
     // Speech model (in Setup when enabled; folded into Voice and model options when disabled)
     let cb_model = on_action.clone();
     let model_now = settings.model;
-    let speech_model_row = field(
+    let model_hint = info_hint(
+        "tts-model-hint",
+        "speech model",
+        "Flash is quality-oriented for natural speech. Flash-Lite is faster and lower cost for everyday reading.",
+        state.open_hint,
+        move |s: &mut S| &mut access(s).open_hint,
+        m,
+        p,
+        t,
+    );
+    let speech_model_row = field_with(
         "tts-field-model",
         "Speech model",
-        Some("Flash is quality-oriented; Flash-Lite is the lower-cost alternative."),
+        Some(model_hint),
+        Some("Choose between higher quality and lower cost."),
         tts_select(
             TtsSelect::Model,
             "tts-model-select",
@@ -795,8 +813,16 @@ pub fn tts_settings_view<S: 'static>(
         if reading_now.inline_code { "on" } else { "off" },
         if reading_now.fenced_code { "on" } else { "off" },
     );
-    let disabled_options_summary =
-        format!("{} · {} · {}", model_label(model_now), current_voice_label, preset_label(preset_now));
+    let disabled_options_summary = format!(
+        "{} · {} · {} · {}",
+        match settings.credential_source {
+            TtsCredentialSource::SavedGoogle => "Saved Google key",
+            TtsCredentialSource::Dedicated => "Dedicated key",
+        },
+        model_label(model_now),
+        current_voice_label,
+        preset_label(preset_now)
+    );
 
     let mut root = col().key("tts-settings-root").w_full().child(field_set(
         "tts-group-setup",

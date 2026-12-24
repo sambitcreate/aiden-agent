@@ -341,7 +341,6 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     if let Some(error) = &host.settings_ui().appearance.save_error {
         page = page.child(banner::<H>(error, look));
     }
-    page = page.children(crate::save_banner::save_banner::<H>(host, "appearance", 18.0, look));
     // `<QuickChatSettings />` sits between the chat group and the Linux Window group.
     page = page
         .child(theme_section(host, &config, look))

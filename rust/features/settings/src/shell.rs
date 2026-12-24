@@ -15,6 +15,7 @@ use aiden_settings_core::section::{
     page_for, settings_location, settings_tab_for, settings_tab_label,
 };
 use aiden_settings_core::{SETTINGS_GROUPS, SettingsPage, SettingsPageId, SettingsSection};
+use aiden_shell::roving::{Arrival, RovingAction, RovingItem};
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::field::{Focus, ListSearch};
@@ -696,12 +697,17 @@ fn sidebar_body<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             nav = nav.child(listbox);
         }
     } else {
-        let nav_order: Rc<[SettingsPageId]> = SETTINGS_GROUPS
+        let nav_order: Rc<[RovingItem]> = SETTINGS_GROUPS
             .iter()
-            .flat_map(|g| rows.iter().filter(move |r| r.page.group == *g).map(|r| r.page.id))
+            .flat_map(|g| rows.iter().filter(move |r| r.page.group == *g))
+            .map(|r| RovingItem::new(nav_key(r.page.id), r.page.title).current(active == Some(r.page.id)))
             .collect();
-        let mut groups_col = col().w_full().gap(14.0).focus_group();
-        let mut flat_idx = 0usize;
+        let mut groups_col =
+            col().w_full().gap(14.0).focus_group().on_focus_within_change(|s: &mut H, inside: bool, _tx: &mut Tx| {
+                if !inside {
+                    s.settings_ui_mut().nav_roving.focus_out();
+                }
+            });
         for group in SETTINGS_GROUPS {
             let items: Vec<&NavRow> = rows.iter().filter(|r| r.page.group == group).collect();
             if items.is_empty() {
@@ -710,8 +716,7 @@ fn sidebar_body<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             let mut list = col().w_full().gap(2.0);
             for item in items {
                 let selected = active == Some(item.page.id);
-                list = list.child(nav_row::<H>(item, selected, flat_idx, nav_order.clone(), look));
-                flat_idx += 1;
+                list = list.child(nav_row::<H>(item, selected, nav_order.clone(), look));
             }
             groups_col = groups_col.child(
                 col()
@@ -753,17 +758,12 @@ fn sidebar_body<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     )
 }
 
-fn nav_row<H: SettingsHost + 'static>(
-    item: &NavRow,
-    selected: bool,
-    index: usize,
-    nav_order: Rc<[SettingsPageId]>,
-    look: &Look,
-) -> El {
+fn nav_row<H: SettingsHost + 'static>(item: &NavRow, selected: bool, nav_order: Rc<[RovingItem]>, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let target = item.target;
+    let (key, focused_key) = (nav_key(item.page.id), nav_key(item.page.id));
     let mut r = row()
-        .key(nav_key(item.page.id))
+        .key(key.clone())
         .role("button")
         .label(item.page.title)
         .focus_selected(selected)
@@ -782,21 +782,30 @@ fn nav_row<H: SettingsHost + 'static>(
         .no_focus_ring()
         .child(icon(nav_icon(item.page.id), 18.0).color(p.text2))
         .child(text(item.page.title).font(t.regular).color(p.text).truncate().min_w(0.0))
-        .on_press(move |s: &mut H, tx: &mut Tx| select_from_sidebar(s, target, tx))
-        .on_key(move |_s: &mut H, ev: &rune::KeyEvent, tx: &mut Tx| {
-            let n = nav_order.len();
-            if n == 0 || ev.mods.cmd || ev.mods.ctrl || ev.mods.alt {
-                return false;
+        .on_press(move |s: &mut H, tx: &mut Tx| {
+            if !tx.focus_visible() {
+                s.settings_ui_mut().nav_roving.pointer_down();
             }
-            let next = match ev.key {
-                Key::Down => (index + 1) % n,
-                Key::Up => (index + n - 1) % n,
-                Key::Home => 0,
-                Key::End => n - 1,
-                _ => return false,
-            };
-            tx.focus(nav_key(nav_order[next]), true);
-            true
+            select_from_sidebar(s, target, tx);
+        })
+        .on_focus_change(move |s: &mut H, on: bool, tx: &mut Tx| {
+            if on {
+                let modality = tx.focus_visible().then_some(Arrival::Keyboard);
+                s.settings_ui_mut().nav_roving.focus_in(&focused_key, modality);
+            }
+        })
+        // `useRovingRows`: arrows stop at the ends, Home and End jump, letters find a page.
+        .on_key(move |s: &mut H, ev: &rune::KeyEvent, tx: &mut Tx| {
+            let now = tx.clock() * 1_000.0;
+            match s.settings_ui_mut().nav_roving.key(&nav_order, &key, ev, false, now) {
+                RovingAction::Ignored | RovingAction::Toggle(_) => false,
+                RovingAction::Consumed => true,
+                RovingAction::Focus(next) => {
+                    tx.scroll_into_view(next.clone());
+                    tx.focus(next, true);
+                    true
+                }
+            }
         });
     if selected {
         r = r.current(rune::Current::Page);

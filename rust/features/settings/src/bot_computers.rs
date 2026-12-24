@@ -724,7 +724,7 @@ fn render_status<H: SettingsHost + 'static>(host: &H, status: &BotComputersStatu
     page_col
 }
 
-/// Render Settings → Computers & VMs → Bot computers.
+/// Render Settings → Devices & Bots → Bot computers.
 pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     // Without the Bot computers capability, ask the host for NOTHING.

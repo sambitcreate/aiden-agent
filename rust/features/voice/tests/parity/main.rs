@@ -18,10 +18,28 @@ mod voice_settings;
 
 use aiden_rune_test::Harness;
 use aiden_theme::Scheme;
-use aiden_ui::{Pal, Type};
+use aiden_ui::{Motion, Pal, Type};
 
 pub fn test_look() -> (Pal, Type) {
     (Pal::fallback(Scheme::Dark), Type::at(14.0, 13.0))
+}
+
+pub fn motion() -> Motion {
+    Motion::new(false)
+}
+
+/// The save banner the host draws over a section whose save failed.
+pub fn save_banner(failure: Option<&'static str>) -> Option<rune::El> {
+    use aiden_ui::components::save_banner::{SaveBanner, settings_save_banner};
+    let (p, t) = test_look();
+    let banner =
+        SaveBanner { title: "Changes could not be saved", error: failure?, can_retry: true, retrying: false, mb: 0.0 };
+    Some(settings_save_banner("save-banner", &banner, |_: &mut (), _| {}, |_: &mut (), _| {}, &p, &t))
+}
+
+/// `summary.closest("details").open`.
+pub fn fold_open<S: 'static>(h: &Harness<S>, key: &str) -> bool {
+    states(h, key).iter().any(|s| s == "expanded")
 }
 
 pub fn has_text<S: 'static>(h: &Harness<S>, needle: &str) -> bool {

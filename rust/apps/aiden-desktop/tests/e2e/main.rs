@@ -136,6 +136,7 @@ mod scheduled_webhooks;
 mod search_and_read_ranges;
 mod session_end_on_delete;
 mod settings_connectors;
+mod settings_save_banners;
 mod settings_simulator_ssh_hosts;
 mod settings_unification;
 // NOTE H2F-desktop-settings-onboarding-wire: joined desktop ports for simulator-settings.test.tsx.
@@ -337,8 +338,8 @@ mod studio_foundation;
 mod subagent_custom_agent_background;
 mod subagent_custom_agent_tools;
 mod subagent_escalation;
-mod subagent_model_selection;
 mod subagent_mcp_tools;
+mod subagent_model_selection;
 mod subagent_nested_delegation;
 mod subagent_outbound_approval;
 mod subagent_turn_audience;

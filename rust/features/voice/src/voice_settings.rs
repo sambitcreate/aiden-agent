@@ -5,16 +5,13 @@ use aiden_icons::lucide;
 use aiden_tts::{VoiceTask, effective_language, effective_task, normalize_language_intent};
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
-use aiden_ui::components::controls::{ChoiceCard, radio_cards};
 use aiden_ui::components::field::{SelectSize, select_trigger};
 use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_set};
-use aiden_ui::components::text::BadgeColor;
-use aiden_ui::pal::Tone;
 use aiden_ui::{Pal, Type};
 use aiden_voice::budget::{VoiceSetupReason, settings_setup_message};
 use aiden_voice::local_speech::catalog::{SpeechModelSpec, speech_model};
 use aiden_voice::transcription::{GEMINI_VOICE_MODELS, OPENAI_VOICE_MODELS};
-use rune::{El, col, el, icon, row, text};
+use rune::{El, col, icon, row, text};
 
 /// `CLOUD_LANGUAGES`: languages offered for cloud transcription; both providers detect others.
 pub const CLOUD_LANGUAGES: [&str; 17] =
@@ -190,8 +187,6 @@ pub struct VoiceInputSettingsState {
     pub gemini_scope: String,
     /// The disclosure's error line.
     pub gemini_error: Option<String>,
-    /// The last failed save (`toast.error`), shown as an alert row.
-    pub error: Option<String>,
 }
 
 impl Default for VoiceInputSettingsState {
@@ -215,22 +210,24 @@ impl Default for VoiceInputSettingsState {
             gemini_disclosure_open: false,
             gemini_scope: TRANSCRIPTION_ONLY.to_owned(),
             gemini_error: None,
-            error: None,
         }
     }
 }
 
-const TRANSCRIPTION_ONLY: &str = "transcription_only";
-const MODELS_AND_TRANSCRIPTION: &str = "models_and_transcription";
+pub(crate) const TRANSCRIPTION_ONLY: &str = "transcription_only";
+pub(crate) const MODELS_AND_TRANSCRIPTION: &str = "models_and_transcription";
 
-/// `savePreference` failure copy, by preference.
-pub const PROVIDER_SAVE_FAILED: &str = "Aiden couldn’t change where your voice is processed.";
-/// See [`PROVIDER_SAVE_FAILED`].
-pub const LANGUAGE_SAVE_FAILED: &str = "Aiden couldn’t change the voice language.";
-/// See [`PROVIDER_SAVE_FAILED`].
-pub const TRANSLATE_SAVE_FAILED: &str = "Aiden couldn’t change translation to English.";
-/// See [`PROVIDER_SAVE_FAILED`].
-pub const MODEL_SAVE_FAILED: &str = "Aiden couldn’t change the transcription model.";
+/// The failed-save copy of `action` (`savePreference`), or `None` when it saves no setting.
+#[must_use]
+pub fn save_failure(action: &VoiceInputAction) -> Option<&'static str> {
+    match action {
+        VoiceInputAction::SetProvider(_) => Some("Aiden couldn’t change where your voice is processed."),
+        VoiceInputAction::SetCloudModel(_) => Some("Aiden couldn’t change the transcription model."),
+        VoiceInputAction::SetLanguage(_) => Some("Aiden couldn’t change the voice language."),
+        VoiceInputAction::SetTranslateToEnglish(_) => Some("Aiden couldn’t change translation to English."),
+        VoiceInputAction::ConfirmGeminiVoiceSetup { .. } | VoiceInputAction::StartGoogleApiKeySetup { .. } => None,
+    }
+}
 
 impl VoiceInputSettingsState {
     /// What dictation uses now: the explicit choice, else the automatic answer.
@@ -289,16 +286,6 @@ impl VoiceInputSettingsState {
             (c, name)
         }));
         out
-    }
-
-    /// Record a failed save (`toast.error(failure)`).
-    pub fn fail_save(&mut self, failure: &str) {
-        self.error = Some(failure.to_owned());
-    }
-
-    /// Record a failed provider save.
-    pub fn fail_provider_save(&mut self) {
-        self.fail_save(PROVIDER_SAVE_FAILED);
     }
 
     fn automatic_caption(&self) -> Option<String> {
@@ -435,15 +422,6 @@ pub fn voice_input_settings_view<S: 'static>(
     t: &Type,
 ) -> El {
     let mut rows = Vec::new();
-    if let Some(err) = &state.error {
-        rows.push(
-            col()
-                .px(16.0)
-                .py(8.0)
-                .child(text(err.clone()).key("voice-error").role("alert").font(t.small).color(p.status(Tone::Red).ink)),
-        );
-    }
-
     let provider = state.provider().map(str::to_owned);
     let is_cloud = matches!(provider.as_deref(), Some("openai" | "gemini"));
 
@@ -486,7 +464,6 @@ pub fn voice_input_settings_view<S: 'static>(
             let choice = choice_from_value(value);
             let st = access(s);
             st.provider_open = false;
-            st.error = None;
             if choice == VoiceProviderChoice::Gemini {
                 // `openGeminiSetup`: the disclosure first; nothing is saved yet.
                 st.gemini_scope =
@@ -591,7 +568,6 @@ pub fn voice_input_settings_view<S: 'static>(
         move |s: &mut S, value: &str| {
             let st = access(s);
             st.language_open = false;
-            st.error = None;
             cb_language(s, VoiceInputAction::SetLanguage(value.to_owned()));
         },
         p,
@@ -623,7 +599,6 @@ pub fn voice_input_settings_view<S: 'static>(
             "Translate to English",
             checked,
             move |s: &mut S| {
-                access(s).error = None;
                 cb(s, VoiceInputAction::SetTranslateToEnglish(!checked));
             },
             p,
@@ -674,7 +649,6 @@ pub fn voice_input_settings_view<S: 'static>(
                 move |s: &mut S, value: &str| {
                     let st = access(s);
                     st.cloud_model_open = false;
-                    st.error = None;
                     cb_model(s, VoiceInputAction::SetCloudModel(value.to_owned()));
                 },
                 p,
@@ -687,11 +661,7 @@ pub fn voice_input_settings_view<S: 'static>(
         ));
     }
 
-    let mut page = col().child(field_set("voice-input-settings", "Use your voice", None, rows, Chrome::Settings, p, t));
-    if state.gemini_disclosure_open {
-        page = page.child(gemini_voice_setup_dialog(state, access, on_action, p, t));
-    }
-    page
+    field_set("voice-input-settings", "Use your voice", None, rows, Chrome::Settings, p, t)
 }
 
 fn choice_value(choice: VoiceProviderChoice) -> &'static str {
@@ -710,143 +680,4 @@ fn choice_from_value(value: &str) -> VoiceProviderChoice {
         "gemini" => VoiceProviderChoice::Gemini,
         _ => VoiceProviderChoice::Auto,
     }
-}
-
-/// `GeminiVoiceSetupDialog` (activating voice): access choice, privacy, key status.
-fn gemini_voice_setup_dialog<S: 'static>(
-    state: &VoiceInputSettingsState,
-    access: impl Fn(&mut S) -> &mut VoiceInputSettingsState + Copy + 'static,
-    on_action: impl Fn(&mut S, VoiceInputAction) + Clone + 'static,
-    p: &Pal,
-    t: &Type,
-) -> El {
-    let has_key = state.google_has_key;
-    let cards = [
-        ChoiceCard {
-            value: TRANSCRIPTION_ONLY.to_owned(),
-            title: "Transcription only".to_owned(),
-            description: "Use Gemini for Voice and Dictation. Google models stay out of new model pickers; existing chats keep their pinned model.".to_owned(),
-            badge: Some(("Recommended".to_owned(), BadgeColor::Blue)),
-        },
-        ChoiceCard {
-            value: MODELS_AND_TRANSCRIPTION.to_owned(),
-            title: "Models + transcription".to_owned(),
-            description: "Use Gemini for voice and add Google chat models throughout Aiden.".to_owned(),
-            badge: None,
-        },
-    ];
-    let scope_group = radio_cards(
-        "gemini-access",
-        "Gemini access",
-        &cards,
-        &state.gemini_scope,
-        move |s: &mut S, v: &str| access(s).gemini_scope = v.to_owned(),
-        p,
-        t,
-    );
-    let permissions = if state.accessibility_paste {
-        "Accessibility is optional and used only to paste into another app; without it Aiden copies the transcript. Gemini does not need Screen Recording."
-    } else if state.linux_paste {
-        "Aiden pastes into another app with a keystroke tool such as xdotool or ydotool, and copies the transcript when none works."
-    } else {
-        "Aiden copies the transcript to the clipboard so you can paste it into another app."
-    };
-    let item = |lead: &str, rest: String| {
-        row()
-            .gap(4.0)
-            .child(text(lead.to_owned()).font(t.small_strong).color(p.text))
-            .child(text(rest).font(t.small).color(p.text2).wrap().grow(1.0))
-    };
-    let privacy = col()
-        .key("gemini-privacy")
-        .radius(aiden_theme::generated::RADII.card)
-        .fill(p.well)
-        .padding(12.0)
-        .gap(8.0)
-        .child(text("Privacy & device access").role("heading").font(t.small_strong).color(p.text))
-        .child(item("Cloud audio.", "Aiden streams your recording to Google. If Live transcription fails, Aiden uploads the saved recording only after you approve a retry that may incur another Gemini charge.".to_owned()))
-        .child(item("API key.", "Stored encrypted on this device and used for Gemini voice plus any existing chat already pinned to Google.".to_owned()))
-        .child(item("System permissions.", format!("Microphone is required to record. {permissions}")));
-    let cb_manage = on_action.clone();
-    let mut key_row = row().items_center().justify_between().gap(12.0).child(
-        text(if has_key { "A Google API key is configured." } else { "A Google API key is required next." })
-            .font(t.small)
-            .color(if has_key { p.text2 } else { p.text3 }),
-    );
-    if has_key {
-        key_row = key_row.child(
-            Button::new("gemini-update-key", "Update API key")
-                .variant(Variant::Transparent)
-                .size(Size::Small)
-                .on_press(move |s: &mut S, _tx| {
-                    let st = access(s);
-                    st.gemini_disclosure_open = false;
-                    let scope = st.gemini_scope.clone();
-                    cb_manage(s, VoiceInputAction::StartGoogleApiKeySetup { scope });
-                })
-                .build(p, t),
-        );
-    }
-    let mut body = col().gap(16.0).child(scope_group).child(privacy).child(key_row);
-    if let Some(err) = &state.gemini_error {
-        body = body.child(text(err.clone()).role("alert").font(t.small).color(p.status(Tone::Red).ink));
-    }
-    let cb_confirm = on_action;
-    let footer = row()
-        .justify_end()
-        .gap(8.0)
-        .child(
-            Button::new("gemini-disclosure-cancel", "Cancel")
-                .variant(Variant::Transparent)
-                .on_press(move |s: &mut S, _tx| access(s).gemini_disclosure_open = false)
-                .build(p, t),
-        )
-        .child(
-            Button::new("gemini-disclosure-confirm", if has_key { "Use Gemini" } else { "Continue to API key" })
-                .variant(Variant::Accent)
-                .on_press(move |s: &mut S, _tx| {
-                    let st = access(s);
-                    let scope = st.gemini_scope.clone();
-                    // `confirmGeminiSetup`: with a key the dialog stays until the save lands.
-                    if has_key {
-                        cb_confirm(s, VoiceInputAction::ConfirmGeminiVoiceSetup { scope });
-                    } else {
-                        st.gemini_disclosure_open = false;
-                        cb_confirm(s, VoiceInputAction::StartGoogleApiKeySetup { scope });
-                    }
-                })
-                .build(p, t),
-        );
-    let card = crate::with_shadows(
-        col()
-            .key("gemini-disclosure-dialog")
-            .role("dialog")
-            .label("Use Google Gemini for voice?")
-            .w(480.0)
-            .max_w(520.0)
-            .radius(aiden_theme::generated::RADII.dialog)
-            .fill(p.popover)
-            .border(1.0, p.border_field)
-            .px(24.0)
-            .py(20.0)
-            .child(text("Use Google Gemini for voice?").role("heading").font(t.heading2).color(p.text))
-            .child(
-                text(
-                    "Choose exactly where Gemini appears, then review what leaves this device. You can change this later.",
-                )
-                .font(t.regular)
-                .color(p.text2)
-                .mt(6.0)
-                .wrap(),
-            )
-            .child(body.mt(16.0))
-            .child(footer.mt(20.0)),
-        p.elevation.modal,
-    );
-    el().key("gemini-disclosure-overlay")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .items_center()
-        .justify_center()
-        .paint_order(60)
-        .child(card)
 }

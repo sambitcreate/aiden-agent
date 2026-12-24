@@ -7,10 +7,13 @@ use aiden_ui::FocusExt;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
 use aiden_ui::components::field::{SelectSize, select_trigger};
-use aiden_ui::components::settings::{Chrome, DisclosureOpenState, FieldLayout, field, field_set, settings_disclosure};
+use aiden_ui::components::overlay::info_hint;
+use aiden_ui::components::settings::{
+    Chrome, DisclosureOpenState, FieldLayout, field, field_set, field_with, settings_disclosure,
+};
 use aiden_ui::components::text::{BadgeColor, badge, callout};
 use aiden_ui::pal::Tone;
-use aiden_ui::{Pal, ShapeExt, Type};
+use aiden_ui::{Motion, Pal, ShapeExt, Type};
 use rune::{El, col, el, icon, row, text, text_input};
 
 /// `motion-safe:animate-spin`: one linear turn a second (held still under Reduce Motion).
@@ -174,6 +177,8 @@ pub struct LocalVoiceSettingsState {
     pub deleting: Vec<String>,
     /// Disclosure fold for "Engine performance" (`#1136`).
     pub performance_fold: DisclosureOpenState,
+    /// The key of the open `InfoHint`.
+    pub open_hint: Option<&'static str>,
 }
 
 impl Default for LocalVoiceSettingsState {
@@ -194,6 +199,7 @@ impl Default for LocalVoiceSettingsState {
             confirm_delete: None,
             deleting: Vec::new(),
             performance_fold: DisclosureOpenState::default(),
+            open_hint: None,
         }
     }
 }
@@ -254,18 +260,61 @@ pub fn idle_unload_label(minutes: u32) -> String {
     }
 }
 
+/// `idleUnloadSummary`: the Engine performance summary's words.
+fn idle_unload_summary(minutes: u32) -> String {
+    match minutes {
+        0 => "Never unload".to_owned(),
+        60 => "Unload after 1h".to_owned(),
+        m => format!("Unload after {m}m"),
+    }
+}
+
+/// The section's save banners, drawn by the host from its settings saves.
+#[derive(Default)]
+pub struct LocalVoiceBanners {
+    /// Over the On-device engine group.
+    pub section: Option<El>,
+    /// Over the model manager's search.
+    pub manager: Option<El>,
+}
+
+/// The failed-save copy of `action`, or `None` when it saves no setting.
+#[must_use]
+pub fn save_failure(action: &LocalVoiceAction) -> Option<&'static str> {
+    match action {
+        LocalVoiceAction::SelectModel(_) => Some("Couldn’t switch the on-device speech model."),
+        LocalVoiceAction::SetTrimSilence(_) => Some("Aiden couldn’t change silence trimming."),
+        LocalVoiceAction::SetPreload(_) => Some("Aiden couldn’t change when the on-device model loads."),
+        LocalVoiceAction::SetIdleUnloadMinutes(_) => Some("Aiden couldn’t change when the on-device model unloads."),
+        LocalVoiceAction::DownloadModel { select_after: true, .. } => {
+            Some("Aiden couldn’t switch to the faster on-device model.")
+        }
+        LocalVoiceAction::DownloadModel { .. }
+        | LocalVoiceAction::DeleteModel(_)
+        | LocalVoiceAction::CancelDownload(_) => None,
+    }
+}
+
+/// The failed save that clears a chosen model no longer installed.
+pub const CLEAR_MISSING_MODEL_FAILED: &str = "Aiden couldn’t clear the missing speech model selection.";
+
 /// Render the On-device engine section (`LocalVoiceSettings`), or the model manager.
 #[allow(clippy::too_many_lines)]
 pub fn local_voice_settings_view<S: 'static>(
     state: &LocalVoiceSettingsState,
     access: impl Fn(&mut S) -> &mut LocalVoiceSettingsState + Copy + 'static,
     on_action: impl Fn(&mut S, LocalVoiceAction) + Clone + 'static,
+    banners: LocalVoiceBanners,
+    m: &Motion,
     p: &Pal,
     t: &Type,
 ) -> El {
     if state.manager_open {
-        return model_manager_view(state, access, on_action, p, t);
+        return model_manager_view(state, access, on_action, banners.manager, p, t);
     }
+    let hint = |key: &'static str, topic: &str, body: &str| {
+        Some(info_hint(key, topic, body, state.open_hint, move |s: &mut S| &mut access(s).open_hint, m, p, t))
+    };
     let mut rows = Vec::new();
 
     // EngineStatus.
@@ -322,12 +371,26 @@ pub fn local_voice_settings_view<S: 'static>(
     }
     if let Some(faster) = state.faster() {
         let control = if state.downloading.contains(&faster.id) {
-            text("Downloading…").font(t.small).color(p.text2)
+            let percentage = state.progress.get(&faster.id).map_or(0, |progress| progress.percentage);
+            let id = faster.id.clone();
+            let cb = on_action.clone();
+            row()
+                .items_center()
+                .gap(8.0)
+                .child(text(format!("Downloading… {percentage}%")).font(t.small).color(p.text2))
+                .child(
+                    Button::new("local-cancel-metal", "Cancel")
+                        .variant(Variant::Transparent)
+                        .size(Size::Small)
+                        .on_press(move |s: &mut S, _tx| cb(s, LocalVoiceAction::CancelDownload(id.clone())))
+                        .build(p, t),
+                )
         } else {
             let id = faster.id.clone();
             let select_after = state.active().is_some();
             let cb = on_action.clone();
             Button::new("local-download-metal", "Download and Use")
+                .icon(&lucide::DOWNLOAD)
                 .variant(Variant::Filled)
                 .size(Size::Small)
                 .on_press(move |s: &mut S, _tx| {
@@ -368,12 +431,15 @@ pub fn local_voice_settings_view<S: 'static>(
 
     // LoadInAdvance.
     let cb_pre = on_action.clone();
-    perf_rows.push(field(
+    perf_rows.push(field_with(
         "local-preload-field",
         "Load in advance",
-        Some(
+        hint(
+            "local-preload-hint",
+            "loading in advance",
             "Loads the model when Aiden starts and when you choose one, so the first dictation starts instantly. Off loads it when you start dictating.",
         ),
+        Some("Preload the active model for faster first dictation."),
         switch(
             "switch-local-preload",
             "Load in advance",
@@ -458,13 +524,18 @@ pub fn local_voice_settings_view<S: 'static>(
         }
         idle = idle.child(menu);
     }
-    perf_rows.push(field(
+    perf_rows.push(field_with(
         "local-idle-unload-field",
         "Free memory when idle",
+        hint(
+            "local-idle-unload-hint",
+            "freeing memory when idle",
+            "Unloads an idle model to free memory. It reloads automatically when you dictate.",
+        ),
         Some(if minutes == 0 {
-            "The model stays loaded after first use for the fastest start. It is loaded again automatically when you dictate."
+            "Keeps the model loaded after first use."
         } else {
-            "Unloads the model after this long without dictation. It is loaded again automatically when you press the shortcut or start the mic."
+            "Unloads the idle model to free memory."
         }),
         idle,
         FieldLayout::Trailing,
@@ -475,10 +546,15 @@ pub fn local_voice_settings_view<S: 'static>(
 
     // TrimSilence.
     let cb_trim = on_action;
-    perf_rows.push(field(
+    perf_rows.push(field_with(
         "local-trim-silence-field",
         "Trim silence",
-        Some("Skips silence and splits long recordings so every model can transcribe them."),
+        hint(
+            "local-trim-silence-hint",
+            "trim silence",
+            "Skips leading and trailing silence and splits long recordings so every on-device model can transcribe them reliably.",
+        ),
+        Some("Skip silence and split long recordings automatically."),
         switch(
             "switch-trim-silence",
             "Trim silence",
@@ -498,9 +574,9 @@ pub fn local_voice_settings_view<S: 'static>(
     ));
 
     let perf_summary = format!(
-        "Load in advance {} · Idle unload: {} · Trim silence {}",
+        "Preload {} · {} · Trim silence {}",
         if state.preload { "on" } else { "off" },
-        idle_unload_label(minutes),
+        idle_unload_summary(minutes),
         if state.trim_silence { "on" } else { "off" },
     );
     let perf_open = state.performance_fold.is_open(false, false);
@@ -508,6 +584,7 @@ pub fn local_voice_settings_view<S: 'static>(
     col()
         .key("local-voice-root")
         .w_full()
+        .children(banners.section)
         .child(field_set("local-voice-settings", "On-device engine", None, rows, Chrome::Settings, p, t))
         .child(settings_disclosure(
             "local-voice-performance-fold",
@@ -575,6 +652,7 @@ fn model_manager_view<S: 'static>(
     state: &LocalVoiceSettingsState,
     access: impl Fn(&mut S) -> &mut LocalVoiceSettingsState + Copy + 'static,
     on_action: impl Fn(&mut S, LocalVoiceAction) + Clone + 'static,
+    banner: Option<El>,
     p: &Pal,
     t: &Type,
 ) -> El {
@@ -808,7 +886,7 @@ fn model_manager_view<S: 'static>(
         .child(
             col()
                 .gap(4.0)
-                .child(text("Transcription models").role("heading").level(1).font(t.heading1).color(p.text))
+                .child(text("Transcription models").role("heading").level(2).font(t.heading2).color(p.text))
                 .child(
                     text(
                         "Download and manage on-device models. Everything runs locally — no audio leaves your device.",
@@ -818,6 +896,7 @@ fn model_manager_view<S: 'static>(
                     .wrap(),
                 ),
         )
+        .children(banner)
         .child(search);
     for (heading, models) in [("Downloaded Models", downloaded), ("Available to Download", available)] {
         if models.is_empty() {
@@ -836,66 +915,6 @@ fn model_manager_view<S: 'static>(
             format!("No models match “{}”.", state.query.text)
         };
         page = page.child(text(message).key("local-models-empty").font(t.small).color(p.text3));
-    }
-    if let Some(model) = state.confirm_delete.as_ref().and_then(|id| state.models.iter().find(|m| &m.id == id)) {
-        let id = model.id.clone();
-        let cb = on_action;
-        let dialog_card = crate::with_shadows(
-            col()
-                .key("model-delete-dialog")
-                .role("alertdialog")
-                .label("Delete this model?")
-                .w(420.0)
-                .max_w(460.0)
-                .px(20.0)
-                .py(16.0)
-                .radius(aiden_theme::generated::RADII.dialog)
-                .fill(p.popover)
-                .border(1.0, p.border_field)
-                .child(text("Delete this model?").font(t.strong_plain).color(p.text))
-                .child(
-                    text(format!(
-                        "“{}” will be removed from this device. You can download it again later.",
-                        model.name
-                    ))
-                    .font(t.small)
-                    .color(p.text2)
-                    .mt(4.0)
-                    .wrap(),
-                )
-                .child(
-                    row()
-                        .gap(8.0)
-                        .mt(14.0)
-                        .justify_end()
-                        .child(
-                            Button::new("model-delete-cancel", "Cancel")
-                                .variant(Variant::Filled)
-                                .size(Size::Small)
-                                .on_press(move |s: &mut S, _tx| access(s).confirm_delete = None)
-                                .build(p, t),
-                        )
-                        .child(
-                            Button::new("model-delete-confirm", "Delete")
-                                .variant(Variant::Destructive)
-                                .size(Size::Small)
-                                .on_press(move |s: &mut S, _tx| {
-                                    access(s).confirm_delete = None;
-                                    cb(s, LocalVoiceAction::DeleteModel(id.clone()));
-                                })
-                                .build(p, t),
-                        ),
-                ),
-            p.elevation.modal,
-        );
-        page = page.child(
-            el().key("model-delete-overlay")
-                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .items_center()
-                .justify_center()
-                .paint_order(60)
-                .child(dialog_card),
-        );
     }
     page
 }

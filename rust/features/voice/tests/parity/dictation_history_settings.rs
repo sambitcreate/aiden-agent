@@ -198,6 +198,23 @@ fn history_controls_hide_the_recording_and_list_rows_while_history_is_off() {
     assert!(has_text(&h, "New dictations aren’t saved"));
 }
 
+/// ts: Keep recordings states what each option keeps in its visible line
+#[test]
+fn keep_recordings_states_what_each_option_keeps_in_its_visible_line() {
+    let mut host = Host::default();
+    host.state.retention = DictationHistoryRetention::SevenDays;
+    host.state.audio = DictationHistoryAudioPolicy::Failed;
+    let mut h = Harness::mount(host, controls_view, (800.0, 600.0), false);
+    h.settle();
+    let row = text_content(&h, "history-audio-field").expect("Keep recordings row");
+    assert!(
+        row.contains(
+            "Failed only keeps the audio of failed dictations so you can retry them. All keeps every recording, up to 1 GB."
+        ),
+        "{row}"
+    );
+}
+
 // Component tests (not TS ports): React's row actions and "Clear all…" from
 // `dictation-history-settings.tsx`, which its test file doesn't exercise.
 

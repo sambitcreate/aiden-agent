@@ -83,9 +83,80 @@ impl KeepAwakeStatusView {
     }
 }
 
+/// One change of Settings → Scheduled tasks (`Partial<ScheduledTaskSettings>`): what the banner's
+/// Retry saves again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScheduledSettingChange {
+    Enabled(bool),
+    Mode(ScheduledTaskMode),
+    Permission(ScheduledTaskPermission),
+    DefaultMcp(bool),
+    DefaultNotify(bool),
+    Timezone(String),
+    KeepAwake(bool),
+    KeepAwakeForBotRoutines(bool),
+    CheckBacks(bool),
+}
+
+impl ScheduledSettingChange {
+    /// `scheduledSaveFailure`.
+    #[must_use]
+    pub const fn failure(&self) -> &'static str {
+        match self {
+            Self::Enabled(_) => "Couldn’t change whether scheduled tasks are enabled.",
+            Self::Mode(_) => "Couldn’t change the default task mode.",
+            Self::Permission(_) | Self::DefaultMcp(true) => "Couldn’t change the default permission.",
+            Self::DefaultMcp(false) => "Couldn’t change default connector access.",
+            Self::DefaultNotify(_) => "Couldn’t change scheduled task notifications.",
+            Self::Timezone(_) => "Couldn’t save the default timezone.",
+            Self::KeepAwake(_) => "Couldn’t change whether Aiden keeps this computer awake.",
+            Self::CheckBacks(_) => "Couldn’t change whether chats can check back.",
+            Self::KeepAwakeForBotRoutines(_) => "Couldn’t update scheduled task settings.",
+        }
+    }
+
+    /// Saves the change through `host`, replacing whatever failed before.
+    pub fn save<H: ScheduledSettingsHost>(self, host: &mut H) {
+        host.scheduled_settings_state_mut().save_error = None;
+        match self {
+            Self::Enabled(on) => host.scheduled_settings_set_enabled(on),
+            Self::Mode(mode) => host.scheduled_settings_set_mode(mode),
+            Self::Permission(permission) => host.scheduled_settings_set_permission(permission),
+            Self::DefaultMcp(on) => host.scheduled_settings_set_default_mcp(on),
+            Self::DefaultNotify(on) => host.scheduled_settings_set_default_notify(on),
+            Self::Timezone(zone) => host.scheduled_settings_set_timezone(zone),
+            Self::KeepAwake(on) => host.scheduled_settings_set_keep_awake(on),
+            Self::KeepAwakeForBotRoutines(on) => host.scheduled_settings_set_keep_awake_for_bot_routines(on),
+            Self::CheckBacks(on) => host.scheduled_settings_set_check_backs(on),
+        }
+    }
+}
+
+/// A change that did not save, and what the banner says about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduledSaveError {
+    pub message: String,
+    pub change: ScheduledSettingChange,
+}
+
+impl ScheduledSaveError {
+    /// The authored failure followed by the host's own reason.
+    #[must_use]
+    pub fn new(change: ScheduledSettingChange, cause: &str) -> Self {
+        let (failure, cause) = (change.failure(), cause.trim());
+        let message =
+            if cause.is_empty() || cause == failure { failure.to_owned() } else { format!("{failure} {cause}") };
+        Self { message, change }
+    }
+}
+
 /// Interactive UI state for Settings → Scheduled tasks.
 #[derive(Clone)]
 pub struct ScheduledSettingsPageState {
+    /// `saveError`: the change that did not save, shown in the page's banner.
+    pub save_error: Option<ScheduledSaveError>,
+    /// `timezoneError`: the Default timezone was left empty.
+    pub timezone_empty: bool,
     pub settings: ScheduledTaskSettings,
     pub tasks: Vec<ScheduledTask>,
     pub enabled_mcp_count: usize,
@@ -127,6 +198,8 @@ impl Default for ScheduledSettingsPageState {
         let timezone_draft = settings.default_timezone.clone();
         let timezone_edit = rune::TextEdit::new(timezone_draft.clone());
         Self {
+            save_error: None,
+            timezone_empty: false,
             settings,
             tasks: Vec::new(),
             enabled_mcp_count: 0,

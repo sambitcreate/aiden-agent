@@ -234,8 +234,16 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         })
         .build(p, t);
 
-    let heading =
-        row().key("settings-skills-heading").w_full().items_center().justify_end().mb(16.0).child(heading_action);
+    let heading = row()
+        .key("settings-skills-heading")
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(16.0)
+        .px(4.0)
+        .mb(20.0)
+        .child(text("Skills").role("heading").level(2).label("Skills").font(t.heading2).color(p.text))
+        .child(heading_action);
 
     let mut global_switch = controls::switch(
         SKILLS_GLOBAL_SWITCH_KEY,
@@ -272,8 +280,8 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         .key(SKILLS_PAGE_KEY)
         .w_full()
         .min_w(0.0)
-        .children(save_banner::<H>(host, SAVE_SCOPE, 16.0, look))
         .child(heading)
+        .children(save_banner::<H>(host, SAVE_SCOPE, 16.0, look))
         .child(global_group);
 
     if !globally_enabled {

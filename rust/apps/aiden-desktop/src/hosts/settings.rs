@@ -189,6 +189,8 @@ impl SettingsHost for App {
         }
         self.reload_settings();
         self.broadcast_notification(crate::shell_wiring::SETTINGS_CHANGED_CHANNEL, patch);
+        super::voice::settings_saved(self, patch);
+        crate::live::settings_saved(self, patch);
         self.sync();
         partial.map_or(Ok(()), Err)
     }
@@ -454,6 +456,10 @@ impl SettingsHost for App {
         }
         if location.section == aiden_settings_core::SettingsSection::Voice {
             self.voice_ui = super::voice::hydrate_voice_ui(self);
+            super::voice::clear_missing_model(self);
+        }
+        if location.section == aiden_settings_core::SettingsSection::GeminiLive {
+            self.live.settings_page.reset_folds();
         }
         if location.section == aiden_settings_core::SettingsSection::Providers {
             crate::foundation_models::check_status(self);

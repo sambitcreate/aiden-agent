@@ -1266,6 +1266,32 @@ pub fn info_hint_content(key: &str, anchor: &str, body: &str, m: &Motion, p: &Pa
     popup_motion(content, PopupMotion::Popover(Side::Bottom), m)
 }
 
+/// An `InfoHint`: the "About <topic>" button, with `body` in its popover while `open` names `key`.
+/// One slot per page keeps a single hint open, as leaving one React hint for another does.
+#[allow(clippy::too_many_arguments, reason = "the React props plus the page's hint slot")]
+pub fn info_hint<S: 'static>(
+    key: &'static str,
+    topic: &str,
+    body: &str,
+    open: Option<&'static str>,
+    slot: impl Fn(&mut S) -> &mut Option<&'static str> + 'static,
+    m: &Motion,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let open = open == Some(key);
+    let tip = format!("{key}-tip");
+    let trigger = info_hint_trigger_for(key, topic, Some(&tip), open, p).on_press(move |s: &mut S| {
+        let slot = slot(s);
+        *slot = if *slot == Some(key) { None } else { Some(key) };
+    });
+    let mut wrap = row().items_center().child(trigger);
+    if open {
+        wrap = wrap.child(info_hint_content(&tip, key, body, m, p, t));
+    }
+    wrap
+}
+
 /// One-shot return-focus target (`ProviderEditorFocusTarget` in `provider-editor-focus.ts`).
 /// Capturing every open path and consuming on close prevents an earlier Configure button from
 /// stealing focus after a later Add-provider flow; detached controls are never focused.

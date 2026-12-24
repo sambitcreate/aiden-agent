@@ -15,21 +15,25 @@ use std::rc::Rc;
 use aiden_json::{Object, Value};
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::controls::{Choice, progress, radio_dot, switch};
+use aiden_ui::components::controls::{progress, radio_dot, switch};
 use aiden_ui::components::field::{SelectSize, select_trigger};
 use aiden_ui::components::marks::memory_card_icon;
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, MenuEntry, MenuHandlers, MenuItem,
     alert_dialog, dialog, dialog_footer, menu,
 };
-use aiden_ui::components::settings::{Chrome, DisclosureOpenState, FieldLayout, settings_disclosure};
+use aiden_ui::components::settings::{
+    Chrome, DisclosureOpenState, FieldLayout, SettingsDisclosureExtras, settings_disclosure, settings_disclosure_with,
+};
 use aiden_ui::components::text::{BadgeColor, badge, callout, empty_state};
 use aiden_ui::pal::Tone;
 use rune::{El, TextEdit, Tx, col, row, text, text_input};
 
 use crate::Look;
 use crate::host::SettingsHost;
-use crate::widgets::{field, settings_group, settings_group_described};
+use crate::widgets::{
+    disclosure_description, field, field_with_hint, info_hint, settings_group, settings_group_described,
+};
 
 // ── Shared data models (mirroring renderer/shared/subagent-agents.ts & subagent-watchdog.ts) ──
 
@@ -307,7 +311,9 @@ pub struct SubagentsSettingsUi {
     pub roles_fold: DisclosureOpenState,
     pub allowed_fold: DisclosureOpenState,
     pub advanced_fold: DisclosureOpenState,
-    pub advanced_open: bool,
+    pub guidance_fold: DisclosureOpenState,
+    /// The open InfoHint's key on the Subagents tabs.
+    pub open_hint: Option<&'static str>,
     pub alias_key_input: TextEdit,
     pub alias_value_input: TextEdit,
     pub alias_error: Option<String>,
@@ -363,7 +369,8 @@ impl Default for SubagentsSettingsUi {
             roles_fold: DisclosureOpenState::default(),
             allowed_fold: DisclosureOpenState::default(),
             advanced_fold: DisclosureOpenState::default(),
-            advanced_open: false,
+            guidance_fold: DisclosureOpenState::default(),
+            open_hint: None,
             alias_key_input: TextEdit::new(""),
             alias_value_input: TextEdit::new(""),
             alias_error: None,
@@ -881,6 +888,22 @@ pub(crate) fn host_viewport(host: &dyn SettingsHost) -> (f32, f32) {
 
 // ── Tab 1: Settings → Subagents → Models & Scope ──
 
+/// `roleOverrideStats`: how many roles and approved custom agents carry a real override
+/// (`cleanOverride`), and how many of those are locked.
+fn override_stats(current: &Object, approved_custom: &[SubagentAgentItem]) -> (usize, usize) {
+    let builtin = BUILTIN_ROLES.iter().map(|(id, _, _)| ("roles", *id));
+    let custom = approved_custom.iter().map(|agent| ("customAgents", agent.name.as_str()));
+    let (mut overrides, mut locked) = (0, 0);
+    for (map, name) in builtin.chain(custom) {
+        let Some(entry) = current.get(map).and_then(|v| v.get(name)).and_then(Value::as_object) else { continue };
+        let set = |key: &str| entry.get(key).and_then(Value::as_str).is_some_and(|v| !v.is_empty());
+        let is_locked = entry.get("locked").and_then(Value::as_bool) == Some(true);
+        overrides += usize::from(set("model") || set("effort") || is_locked);
+        locked += usize::from(is_locked);
+    }
+    (overrides, locked)
+}
+
 pub fn models_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let ui = &host.settings_ui().subagents;
@@ -1080,34 +1103,40 @@ pub fn models_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 .child(override_controls("customAgents", &agent.name, &agent.name)),
         );
     }
-    let role_override_count = BUILTIN_ROLES
-        .iter()
-        .filter(|(id, _, _)| {
-            current.get("roles").and_then(|v| v.get(id)).and_then(Value::as_object).is_some_and(|o| !o.is_empty())
-        })
-        .count()
-        + approved_custom
-            .iter()
-            .filter(|a| {
-                current
-                    .get("customAgents")
-                    .and_then(|v| v.get(a.name.as_str()))
-                    .and_then(Value::as_object)
-                    .is_some_and(|o| !o.is_empty())
-            })
-            .count();
+    let (role_override_count, role_locked_count) = override_stats(&current, &approved_custom);
     let roles_summary = if role_override_count == 0 {
-        "All inherit default".to_owned()
+        "Using defaults".to_owned()
     } else {
-        format!("{role_override_count} customized")
+        let noun = if role_override_count == 1 { "override" } else { "overrides" };
+        let mut summary = format!("{role_override_count} {noun}");
+        if role_locked_count > 0 {
+            summary.push_str(&format!(" · {role_locked_count} locked"));
+        }
+        summary
     };
     let roles_default_open = role_override_count > 0;
     let roles_open = ui.roles_fold.is_open(roles_default_open, false);
-    let roles_group = settings_disclosure(
+    let roles_hint = info_hint::<H>(
+        "subagent-model-lock-hint",
+        "model lock",
+        "Lock prevents the parent chat from overriding a role’s configured model. Subagents always run with the locked choice.",
+        ui.open_hint,
+        |h| &mut h.settings_ui_mut().subagents.open_hint,
+        look,
+    );
+    let roles_group = settings_disclosure_with(
         "subagent-models-roles",
         "Role and agent overrides",
         Some(&roles_summary),
         None,
+        SettingsDisclosureExtras {
+            description: Some(disclosure_description(
+                "Override the model, effort, or lock for built-in roles and custom agents.",
+                Some(roles_hint),
+                look,
+            )),
+            ..SettingsDisclosureExtras::default()
+        },
         roles_open,
         col().w_full().children(role_rows),
         move |h: &mut H| {
@@ -1185,7 +1214,7 @@ pub fn models_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             .child(radio_card(
                 "selected",
                 "Only matching patterns",
-                "Limit subagents to explicit model globs (such as anthropic/claude-*), “inherit”, or “slider”.",
+                "Limit subagents to explicit model globs, “inherit”, or “slider”.",
                 scope_mode == "selected",
             )),
     );
@@ -1339,10 +1368,19 @@ pub fn models_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         allowed_rows.push(pattern_block);
     }
 
-    allowed_rows.push(field(
+    let strict_hint = info_hint::<H>(
+        "subagent-strict-mode-hint",
+        "strict mode",
+        "Blocks any subagent whose resolved model falls outside the allowed list, including an inherited chat model. No silent fallback occurs.",
+        ui.open_hint,
+        |h| &mut h.settings_ui_mut().subagents.open_hint,
+        look,
+    );
+    allowed_rows.push(field_with_hint(
         "subagent-strict-mode",
         "Strict mode",
-        Some("Fail closed whenever a subagent’s resolved model — including an inherited chat model — falls outside the allowed list, with no silent fallback."),
+        Some("Fail closed when a subagent’s resolved model is outside the allowed list."),
+        Some(strict_hint),
         switch(
             "subagent-strict-mode-switch",
             "Strict mode",
@@ -1375,26 +1413,41 @@ pub fn models_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         FieldLayout::Trailing,
         look,
     ));
-    let allowed_summary = if scope_mode == "selected" {
+    let mut allowed_parts: Vec<String> = ui.pattern_error.iter().cloned().collect();
+    if scope_mode == "selected" {
         let count = scope_patterns.len();
-        let base = if count == 0 {
-            "Selected patterns (none)".to_owned()
-        } else {
-            format!("{count} {}", if count == 1 { "pattern" } else { "patterns" })
-        };
-        if strict_mode { format!("{base} · Strict") } else { base }
-    } else if strict_mode {
-        "All connected models · Strict".to_owned()
+        allowed_parts.push("Only matching patterns".to_owned());
+        allowed_parts.push(format!("{count} {}", if count == 1 { "pattern" } else { "patterns" }));
     } else {
-        "All connected models".to_owned()
-    };
+        allowed_parts.push("All connected models".to_owned());
+    }
+    if strict_mode {
+        allowed_parts.push("Strict mode".to_owned());
+    }
+    let allowed_summary = allowed_parts.join(" · ");
     let allowed_default_open = scope_mode == "selected" || strict_mode;
     let allowed_open = ui.allowed_fold.is_open(allowed_default_open, false);
-    let allowed_group = settings_disclosure(
+    let allowed_hint = info_hint::<H>(
+        "subagent-allowed-patterns-hint",
+        "allowed model patterns",
+        "Use * wildcards like anthropic/claude-* to match provider/model IDs. Add inherit for the chat’s model or slider for the model slider.",
+        ui.open_hint,
+        |h| &mut h.settings_ui_mut().subagents.open_hint,
+        look,
+    );
+    let allowed_group = settings_disclosure_with(
         "subagent-models-allowed",
         "Allowed models",
         Some(&allowed_summary),
         None,
+        SettingsDisclosureExtras {
+            description: Some(disclosure_description(
+                "Choose which connected models subagents are allowed to use.",
+                Some(allowed_hint),
+                look,
+            )),
+            ..SettingsDisclosureExtras::default()
+        },
         allowed_open,
         col().w_full().children(allowed_rows),
         move |h: &mut H| {
@@ -1405,17 +1458,16 @@ pub fn models_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         t,
     );
 
-    // Advanced (`SettingsDisclosure title="Advanced" summary={advancedSummary} defaultOpen={false}`)
-    let mut summary_parts = vec![
-        if verify_enabled { "Verification on" } else { "Verification off" }.to_owned(),
-        if auto_resume { "Auto-resume on" } else { "Auto-resume off" }.to_owned(),
-    ];
+    // `advancedSummary`: an alias error comes first, so a folded card still shows it.
+    let mut summary_parts: Vec<String> = ui.alias_error.iter().cloned().collect();
+    summary_parts.push(if verify_enabled { "Verification on" } else { "Verification off" }.to_owned());
+    summary_parts.push(if auto_resume { "Auto-resume on" } else { "Auto-resume off" }.to_owned());
     if alias_count > 0 {
         summary_parts.push(format!("{alias_count} alias {}", if alias_count == 1 { "rule" } else { "rules" }));
     }
     let advanced_summary = summary_parts.join(" · ");
     let advanced_default_open = !verify_enabled || !auto_resume || alias_count > 0;
-    let advanced_is_open = ui.advanced_open || ui.advanced_fold.is_open(advanced_default_open, false);
+    let advanced_is_open = ui.advanced_fold.is_open(advanced_default_open, false);
     let mut adv_body = col().w_full();
     if advanced_is_open {
         adv_body = adv_body.child(field(
@@ -1653,8 +1705,7 @@ pub fn models_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         advanced_is_open,
         adv_body,
         move |h: &mut H| {
-            let next = h.settings_ui_mut().subagents.advanced_fold.toggle(advanced_default_open, false);
-            h.settings_ui_mut().subagents.advanced_open = next;
+            h.settings_ui_mut().subagents.advanced_fold.toggle(advanced_default_open, false);
         },
         Chrome::Settings,
         p,
@@ -1664,7 +1715,6 @@ pub fn models_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     col()
         .key("subagent-models-page")
         .w_full()
-        .gap(24.0)
         .child(defaults_group)
         .child(roles_group)
         .child(allowed_group)
@@ -1837,24 +1887,24 @@ pub fn agents_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let data = host.subagent_agents_list();
     let ui = &host.settings_ui().subagents;
 
-    let mut page = col().key("subagent-agents-page").w_full().gap(24.0);
+    let mut page = col().key("subagent-agents-page").w_full();
     if !data.enabled {
-        page = page.child(callout(
-            "Custom Markdown subagents are disabled for this launch (`AIDEN_SUBAGENT_CUSTOM_AGENTS_ENABLED=0`).",
-            None,
-            Some(Tone::Warning),
-            p,
-            t,
-        ));
+        page = page.child(
+            callout(
+                "Custom Markdown subagents are disabled for this launch (`AIDEN_SUBAGENT_CUSTOM_AGENTS_ENABLED=0`).",
+                None,
+                Some(Tone::Warning),
+                p,
+                t,
+            )
+            .mb(28.0),
+        );
     }
     if let Some(err) = &data.trust_store_error {
-        page = page.child(callout(
-            format!("The custom agent trust store could not be loaded: {err}"),
-            None,
-            Some(Tone::Red),
-            p,
-            t,
-        ));
+        page = page.child(
+            callout(format!("The custom agent trust store could not be loaded: {err}"), None, Some(Tone::Red), p, t)
+                .mb(28.0),
+        );
     }
 
     let builtins: Vec<&SubagentAgentItem> = data.agents.iter().filter(|a| a.source == AgentSource::Builtin).collect();
@@ -2711,7 +2761,3 @@ fn agent_detail_sheet<H: SettingsHost + 'static>(host: &H, agent: &SubagentAgent
 
     wrapper
 }
-
-/// Silence unused import warning when Choice is not needed directly.
-#[allow(dead_code)]
-fn _keep_choice_import(_: Choice) {}

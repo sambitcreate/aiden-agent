@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use aiden_core::Platform;
+use aiden_feature_scheduled::host::{ScheduledSaveError, ScheduledSettingChange};
 use aiden_feature_scheduled::{
     KeepAwakeStatusView, ScheduledFilterTab, ScheduledLook, ScheduledSettingsHost, ScheduledSettingsPageState,
     ScheduledViewHost, ScheduledViewState,
@@ -176,44 +177,52 @@ impl ScheduledSettingsHost for App {
 
     /// The kill switch (`scheduledTasksEnabled`): saved, then the scheduler stops or re-arms.
     fn scheduled_settings_set_enabled(&mut self, enabled: bool) {
-        if save_scheduled_settings(self, "scheduledTasksEnabled", Some(Value::Bool(enabled))) {
+        let patch = [("scheduledTasksEnabled", Some(Value::Bool(enabled)))];
+        if save_scheduled_settings(self, ScheduledSettingChange::Enabled(enabled), patch) {
             self.scheduled.settings_state.settings.enabled = enabled;
             crate::schedule_runtime::set_globally_enabled(self, enabled);
         }
     }
 
     fn scheduled_settings_set_mode(&mut self, mode: ScheduledTaskMode) {
-        if save_scheduled_settings(self, "scheduledDefaultMode", Some(Value::from(mode.as_str()))) {
+        let patch = [("scheduledDefaultMode", Some(Value::from(mode.as_str())))];
+        if save_scheduled_settings(self, ScheduledSettingChange::Mode(mode), patch) {
             self.scheduled.settings_state.settings.default_mode = mode;
         }
     }
 
+    /// Read-only takes connector access away in the same save.
     fn scheduled_settings_set_permission(&mut self, permission: ScheduledTaskPermission) {
-        if save_scheduled_settings(self, "scheduledDefaultPermission", Some(Value::from(permission.as_str()))) {
-            self.scheduled.settings_state.settings.default_permission = permission;
-            if permission == ScheduledTaskPermission::ReadOnly
-                && self.scheduled.settings_state.settings.default_mcp_enabled
-                && save_scheduled_settings(self, "scheduledDefaultMcpEnabled", Some(Value::Bool(false)))
-            {
-                self.scheduled.settings_state.settings.default_mcp_enabled = false;
-            }
+        let mut patch = vec![("scheduledDefaultPermission", Some(Value::from(permission.as_str())))];
+        let read_only = permission == ScheduledTaskPermission::ReadOnly;
+        if read_only {
+            patch.push(("scheduledDefaultMcpEnabled", Some(Value::Bool(false))));
+        }
+        if save_scheduled_settings(self, ScheduledSettingChange::Permission(permission), patch) {
+            let settings = &mut self.scheduled.settings_state.settings;
+            settings.default_permission = permission;
+            settings.default_mcp_enabled &= !read_only;
         }
     }
 
+    /// Connector access needs Full, saved together with it.
     fn scheduled_settings_set_default_mcp(&mut self, enabled: bool) {
-        if save_scheduled_settings(self, "scheduledDefaultMcpEnabled", Some(Value::Bool(enabled))) {
-            self.scheduled.settings_state.settings.default_mcp_enabled = enabled;
-            if enabled
-                && self.scheduled.settings_state.settings.default_permission != ScheduledTaskPermission::Full
-                && save_scheduled_settings(self, "scheduledDefaultPermission", Some(Value::from("full")))
-            {
-                self.scheduled.settings_state.settings.default_permission = ScheduledTaskPermission::Full;
+        let mut patch = vec![("scheduledDefaultMcpEnabled", Some(Value::Bool(enabled)))];
+        if enabled {
+            patch.push(("scheduledDefaultPermission", Some(Value::from("full"))));
+        }
+        if save_scheduled_settings(self, ScheduledSettingChange::DefaultMcp(enabled), patch) {
+            let settings = &mut self.scheduled.settings_state.settings;
+            settings.default_mcp_enabled = enabled;
+            if enabled {
+                settings.default_permission = ScheduledTaskPermission::Full;
             }
         }
     }
 
     fn scheduled_settings_set_default_notify(&mut self, enabled: bool) {
-        if save_scheduled_settings(self, "scheduledDefaultNotify", Some(Value::Bool(enabled))) {
+        let patch = [("scheduledDefaultNotify", Some(Value::Bool(enabled)))];
+        if save_scheduled_settings(self, ScheduledSettingChange::DefaultNotify(enabled), patch) {
             self.scheduled.settings_state.settings.default_notify = enabled;
         }
     }
@@ -221,27 +230,33 @@ impl ScheduledSettingsHost for App {
     /// `defaultTimezone` is validated (`validateTimezone`) before it is saved.
     fn scheduled_settings_set_timezone(&mut self, tz: String) {
         self.scheduled.settings_state.timezone_draft = tz.clone();
+        let change = ScheduledSettingChange::Timezone(tz.clone());
         match aiden_schedule::validate_timezone(&tz) {
             Ok(valid) => {
-                if save_scheduled_settings(self, "scheduledDefaultTimezone", Some(Value::from(valid.as_str()))) {
+                let patch = [("scheduledDefaultTimezone", Some(Value::from(valid.as_str())))];
+                if save_scheduled_settings(self, change, patch) {
                     self.scheduled.settings_state.settings.default_timezone = valid;
-                    self.scheduled.settings_state.error = None;
                 }
             }
-            Err(error) => self.scheduled.settings_state.error = Some(error),
+            Err(error) => {
+                self.scheduled.settings_state.save_error = Some(ScheduledSaveError::new(change, &error));
+            }
         }
     }
 
     fn scheduled_settings_set_check_backs(&mut self, enabled: bool) {
         // NOTE R-github: saves `settings.chatCheckBacks`; off cancels every pending check-back.
-        crate::github_pr::chat_check_backs_switched(self, enabled);
+        if let Err(error) = crate::github_pr::chat_check_backs_switched(self, enabled) {
+            let change = ScheduledSettingChange::CheckBacks(enabled);
+            self.scheduled.settings_state.save_error = Some(ScheduledSaveError::new(change, &error));
+        }
         self.scheduled.settings_state.settings.chat_check_backs = self.github_pr.chat_check_backs;
     }
 
     /// On is the default, so only `false` is stored; turning it back on clears the key.
     fn scheduled_settings_set_keep_awake(&mut self, enabled: bool) {
-        let value = (!enabled).then_some(Value::Bool(false));
-        if save_scheduled_settings(self, "keepAwakeWhileWorking", value) {
+        let patch = [("keepAwakeWhileWorking", (!enabled).then_some(Value::Bool(false)))];
+        if save_scheduled_settings(self, ScheduledSettingChange::KeepAwake(enabled), patch) {
             self.scheduled.settings_state.settings.keep_awake_while_working = enabled;
             self.scheduled.settings_state.keep_awake.enabled = enabled;
             self.github_pr.keep_awake_while_working = enabled;
@@ -249,6 +264,15 @@ impl ScheduledSettingsHost for App {
             // not at the next settings re-read, so the row can report the hold that follows.
             self.keep_awake.set_enabled(enabled);
             crate::keep_awake::refresh_view(self);
+        }
+    }
+
+    /// Off is the default, so only `true` is stored.
+    fn scheduled_settings_set_keep_awake_for_bot_routines(&mut self, enabled: bool) {
+        let patch = [("keepAwakeForBotRoutines", enabled.then_some(Value::Bool(true)))];
+        if save_scheduled_settings(self, ScheduledSettingChange::KeepAwakeForBotRoutines(enabled), patch) {
+            self.scheduled.settings_state.settings.keep_awake_for_bot_routines = enabled;
+            self.keep_awake.refresh();
         }
     }
 
@@ -282,6 +306,7 @@ pub(crate) fn load_scheduled_settings(app: &mut App) {
     state.default_mcp_enabled = get("scheduledDefaultMcpEnabled").and_then(Value::as_bool) == Some(true);
     state.default_notify = get("scheduledDefaultNotify").and_then(Value::as_bool) != Some(false);
     state.keep_awake_while_working = get("keepAwakeWhileWorking").and_then(Value::as_bool) != Some(false);
+    state.keep_awake_for_bot_routines = get("keepAwakeForBotRoutines").and_then(Value::as_bool) == Some(true);
     state.default_timezone = get("scheduledDefaultTimezone")
         .and_then(Value::as_str)
         .map(str::to_owned)
@@ -301,32 +326,39 @@ pub(crate) fn load_scheduled_settings(app: &mut App) {
     }
 }
 
-/// `configStore.setSettings(scheduledSettingsPatch(input))`: `Some` sets the key, `None` clears it.
-fn save_scheduled_settings(app: &mut App, key: &str, value: Option<Value>) -> bool {
+/// `configStore.setSettings(scheduledSettingsPatch(input))`: `Some` sets a key, `None` clears it, all
+/// in one write. A failure stays in the page's banner, which can save `change` again.
+fn save_scheduled_settings(
+    app: &mut App,
+    change: ScheduledSettingChange,
+    patch: impl IntoIterator<Item = (&'static str, Option<Value>)>,
+) -> bool {
     let stores = &app.services.stores;
-    let saved = match value {
-        Some(value) => {
-            let mut patch = aiden_json::Object::new();
-            patch.insert(key, value);
-            stores.patch_settings(patch).map_err(|error| error.to_string())
-        }
-        None if stores.writable() => stores
+    let saved = if stores.writable() {
+        stores
             .settings
             .mutate(|document| {
-                if let Some(settings) =
-                    document.as_object_mut().and_then(|root| root.get_mut("settings")).and_then(Value::as_object_mut)
-                {
-                    settings.remove(key);
+                let Some(root) = document.as_object_mut() else { return Ok(()) };
+                if root.get("settings").and_then(Value::as_object).is_none() {
+                    root.insert("settings", Value::Object(aiden_json::Object::new()));
+                }
+                let Some(settings) = root.get_mut("settings").and_then(Value::as_object_mut) else { return Ok(()) };
+                for (key, value) in patch {
+                    match value {
+                        Some(value) => settings.insert(key, value),
+                        None => settings.remove(key),
+                    };
                 }
                 Ok(())
             })
-            .map_err(|error| error.to_string()),
-        None => Err(aiden_config::SettingsWriteError::ReadOnly.to_string()),
+            .map_err(|error| error.to_string())
+    } else {
+        Err(aiden_config::SettingsWriteError::ReadOnly.to_string())
     };
     match saved {
         Ok(()) => true,
         Err(error) => {
-            app.toast_error_now(&error, None);
+            app.scheduled.settings_state.save_error = Some(ScheduledSaveError::new(change, &error));
             false
         }
     }
@@ -569,6 +601,10 @@ impl ScheduledViewHost for App {
     fn scheduled_enable_all(&mut self) {
         self.scheduled.view_state.enabling_all = true;
         ScheduledSettingsHost::scheduled_settings_set_enabled(self, true);
+        // The Scheduled view has no banner of its own.
+        if let Some(failed) = self.scheduled.settings_state.save_error.take() {
+            self.toast_error_now(&failed.message, None);
+        }
         self.scheduled.view_state.enabling_all = false;
         sync_scheduled_view_inputs(self);
     }

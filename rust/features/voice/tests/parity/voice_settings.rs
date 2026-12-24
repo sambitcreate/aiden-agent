@@ -1,12 +1,16 @@
 //! port-of: renderer/components/settings/voice-settings.test.tsx
 
+use aiden_feature_voice::dialogs::gemini_setup_dialog;
 use aiden_feature_voice::voice_settings::{
-    ResolvedVoiceProvider, VoiceInputAction, VoiceInputSettingsState, VoiceProviderChoice, voice_input_settings_view,
+    ResolvedVoiceProvider, VoiceInputAction, VoiceInputSettingsState, VoiceProviderChoice, save_failure,
+    voice_input_settings_view,
 };
 use aiden_rune_test::Harness;
 use rune::{Cx, El};
 
 use crate::{has_text, is_checked, is_disabled, test_look};
+
+const VIEWPORT: (f32, f32) = (900.0, 1400.0);
 
 /// The page over a settings store: actions apply like `settings:set` does, unless saves fail.
 #[derive(Default)]
@@ -14,17 +18,22 @@ pub(crate) struct Host {
     pub(crate) state: VoiceInputSettingsState,
     actions: Vec<VoiceInputAction>,
     fail_save: bool,
+    failure: Option<&'static str>,
 }
 
 fn view(s: &Host, _: &mut Cx<Host>) -> El {
     let (p, t) = test_look();
-    voice_input_settings_view(&s.state, |h: &mut Host| &mut h.state, apply, &p, &t)
+    let dialog = gemini_setup_dialog(&s.state, |h: &mut Host| &mut h.state, apply, VIEWPORT, &crate::motion(), &p, &t);
+    rune::col()
+        .children(crate::save_banner(s.failure))
+        .child(voice_input_settings_view(&s.state, |h: &mut Host| &mut h.state, apply, &p, &t))
+        .children(dialog)
 }
 
 fn apply(h: &mut Host, action: VoiceInputAction) {
     h.actions.push(action.clone());
     if h.fail_save {
-        h.state.fail_provider_save();
+        h.failure = save_failure(&action);
         return;
     }
     match action {
@@ -50,7 +59,7 @@ fn cloud_ready(provider: &str) -> ResolvedVoiceProvider {
 }
 
 pub(crate) fn mount(state: VoiceInputSettingsState) -> Harness<Host> {
-    let mut h = Harness::mount(Host { state, ..Host::default() }, view, (900.0, 1400.0), false);
+    let mut h = Harness::mount(Host { state, ..Host::default() }, view, VIEWPORT, false);
     h.settle();
     h
 }
@@ -362,4 +371,39 @@ fn gemini_without_a_key_starts_google_key_setup_before_saving_voice() {
         [VoiceInputAction::StartGoogleApiKeySetup { scope: "transcription_only".into() }],
         "key setup starts first; setGeminiVoiceSetup waits for the key"
     );
+}
+
+/// ts: VoiceSettings folds Vocabulary behind a SettingsDisclosure with saved counts and keeps Custom words InfoHint
+#[test]
+fn voice_settings_folds_vocabulary_behind_saved_counts_and_keeps_the_custom_words_hint() {
+    use aiden_feature_voice::{VoiceSaveBanners, VoiceSpeechPageState, voice_speech_page_view};
+    fn page(s: &VoiceSpeechPageState, _: &mut Cx<VoiceSpeechPageState>) -> El {
+        let (p, t) = test_look();
+        voice_speech_page_view(
+            s,
+            |s: &mut VoiceSpeechPageState| s,
+            |_: &mut VoiceSpeechPageState, _| {},
+            VoiceSaveBanners::default(),
+            &crate::motion(),
+            &p,
+            &t,
+        )
+    }
+    let mut h = Harness::mount(VoiceSpeechPageState::default(), page, (900.0, 2400.0), false);
+    h.settle();
+    assert!(has_text(&h, "0 custom words · 0 replacements"));
+    assert!(!crate::fold_open(&h, "dictation-vocabulary-group"));
+    assert!(h.click("dictation-vocabulary-group"));
+    h.settle();
+    assert!(crate::fold_open(&h, "dictation-vocabulary-group"));
+    assert!(h.by_role("button", "About custom words").is_some());
+
+    h.update(|s, _| {
+        s.vocabulary.terms = vec!["Kubernetes".into()];
+        s.dictionary.entries = [("aiden", "Aiden"), ("k8s", "Kubernetes")]
+            .map(|(from, to)| aiden_voice::dictionary::DictationDictionaryEntry { from: from.into(), to: to.into() })
+            .to_vec();
+    });
+    h.settle();
+    assert!(has_text(&h, "1 custom word · 2 replacements"));
 }

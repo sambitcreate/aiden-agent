@@ -118,19 +118,20 @@ fn an_upgraded_install_sees_what_changed_once_got_it_hides_it_for_good() {
     assert!(h.by_role("note", "What changed").is_none());
 }
 
-/// ts: the Approval model setting says the actions it reviews are sent to that model
+/// ts: the Approval model data-sharing note stays visible outside the closed Advanced fold
 #[test]
-fn the_approval_model_setting_says_the_actions_it_reviews_are_sent_to_that_model() {
-    let mut h = mount_approvals(host(json!({ "approvalModeOrigin": "fresh" })));
-    // #1134: Advanced folds by default when legacy routines is off.
-    assert!(h.click(ADVANCED_GROUP_KEY));
-    h.settle();
-    assert!(
-        crate::texts(&h).iter().any(|t| t.contains(
-            "Each action it reviews is sent to this model, with typed text, passwords and card details left out."
-        )),
-        "Approval model description must disclose what is sent"
-    );
+fn the_approval_model_data_sharing_note_stays_visible_outside_the_closed_advanced_fold() {
+    let h = mount_approvals(host(json!({ "approvalModeOrigin": "fresh" })));
+    let note = h
+        .elements()
+        .into_iter()
+        .find(|e| {
+            e.text.as_deref().is_some_and(|t| {
+                t.contains("In Auto, each action it reviews is sent to the approval model, with typed text, passwords and card details left out.")
+            })
+        })
+        .expect("the note");
+    assert!(!note.path.contains(ADVANCED_GROUP_KEY), "{}", note.path);
 }
 
 /// ts: Chats can start other chats is on by default under Advanced, saves childChats, and is absent where the desktop can't run it
@@ -163,6 +164,25 @@ fn chats_can_start_other_chats_is_on_by_default_under_advanced_saves_child_chats
     assert!(h_other.click(ADVANCED_GROUP_KEY));
     h_other.settle();
     assert!(h_other.by_role("switch", "Chats can start other chats").is_none());
+}
+
+/// Rust-only: the `InfoHint`s of `approval-mode-settings.tsx`; opening one closes the other.
+#[test]
+fn the_hints_say_what_the_modes_and_the_advanced_switches_leave_out() {
+    let mut h = mount_approvals(host(json!({ "approvalMode": "ask", "botRoutinesGoAhead": true })));
+    for (topic, says) in [
+        ("approval modes", "Every Bot and workspace follows this, unless a workspace has its own"),
+        ("approval model", "it uses the chat's or Bot's own model so nothing goes elsewhere."),
+        ("chats starting other chats", "Started chats can't do more than the chat that started them."),
+        ("routines going ahead", "Once off, it can't be turned back on; use Never ask instead."),
+    ] {
+        assert!(!has_text(&h, says), "{topic} starts closed");
+        let trigger = h.by_role("button", &format!("About {topic}")).unwrap_or_else(|| panic!("{topic}"));
+        assert!(h.click(trigger.key()));
+        h.settle();
+        assert!(has_text(&h, says), "{topic}");
+        assert_eq!(h.all_by_role("tooltip").len(), 1);
+    }
 }
 
 /// ts: the routines switch appears only for someone who had it on, and only turns off

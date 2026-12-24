@@ -1188,41 +1188,35 @@ pub fn apply_event(app: &mut App, event: GitHubEvent) -> bool {
 }
 
 /// Settings → Scheduled tasks → "Let chats check back later" changed (TS `chatCheckBacksSwitched`).
-pub fn chat_check_backs_switched(app: &mut App, enabled: bool) {
+pub fn chat_check_backs_switched(app: &mut App, enabled: bool) -> Result<(), String> {
     // TS `scheduledSettingsPatch`: on is the default, so only `false` is stored; turning it
     // back on clears the key.
-    let saved = if enabled {
+    if enabled {
         let stores = &app.services.stores;
-        if stores.writable() {
-            stores
-                .settings
-                .mutate(|document| {
-                    if let Some(settings) = document
-                        .as_object_mut()
-                        .and_then(|root| root.get_mut("settings"))
-                        .and_then(Value::as_object_mut)
-                    {
-                        settings.remove("chatCheckBacks");
-                    }
-                    Ok(())
-                })
-                .map_err(|error| error.to_string())
-        } else {
-            Err(aiden_config::SettingsWriteError::ReadOnly.to_string())
+        if !stores.writable() {
+            return Err(aiden_config::SettingsWriteError::ReadOnly.to_string());
         }
+        stores
+            .settings
+            .mutate(|document| {
+                if let Some(settings) =
+                    document.as_object_mut().and_then(|root| root.get_mut("settings")).and_then(Value::as_object_mut)
+                {
+                    settings.remove("chatCheckBacks");
+                }
+                Ok(())
+            })
+            .map_err(|error| error.to_string())?;
     } else {
         let mut patch = aiden_json::Object::new();
         patch.insert("chatCheckBacks", Value::Bool(false));
-        app.services.stores.patch_settings(patch).map_err(|error| error.to_string())
-    };
-    if let Err(error) = saved {
-        app.toast_error_now(&error, None);
-        return;
+        app.services.stores.patch_settings(patch).map_err(|error| error.to_string())?;
     }
     app.github_pr.chat_check_backs = enabled;
     if !enabled {
         app.services.github.check_backs.cancel_all();
     }
+    Ok(())
 }
 
 /// `settings.chatCheckBacks` as saved (Settings → Scheduled tasks shows it).

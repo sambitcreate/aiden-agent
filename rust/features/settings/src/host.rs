@@ -258,6 +258,8 @@ pub struct SettingsUi {
     pub search_active_index: usize,
     /// Trimmed query that [`Self::search_active_index`] belongs to; index resets when query changes.
     pub search_active_query: String,
+    /// The sidebar list's roving focus and typeahead (`useRovingRows`).
+    pub nav_roving: aiden_shell::roving::RovingState,
     /// Per-page inline save queues and failure states (`UI-10`, #1141).
     pub saves: BTreeMap<String, crate::save_banner::SettingsSaveState>,
     /// Return bridge back to Workspace settings (`Back to <workspace>`, #1134).
@@ -313,6 +315,7 @@ impl SettingsUi {
             search_focused: false,
             search_active_index: 0,
             search_active_query: String::new(),
+            nav_roving: aiden_shell::roving::RovingState::new(),
             saves: BTreeMap::new(),
             workspace_return: None,
             split: SplitView::with_limits(SidebarLimits::APP, collapsed, width, viewport_w),

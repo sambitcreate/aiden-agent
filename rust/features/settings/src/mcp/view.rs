@@ -689,7 +689,7 @@ fn page_heading_with_hint<H: SettingsHost + 'static>(host: &H, actions: El, look
     let mut title_row = row()
         .items_center()
         .gap(6.0)
-        .child(text("Connectors").role("heading").level(2).label("Connectors").font(t.settings_group).color(p.text))
+        .child(text("Connectors").role("heading").level(2).label("Connectors").font(t.heading2).color(p.text))
         .child(info_hint_trigger(MCP_HEADING_HINT_KEY, "connectors", open, p).on_press(|h: &mut H| {
             let mcp = &mut h.settings_ui_mut().mcp;
             mcp.heading_hint_open = !mcp.heading_hint_open;

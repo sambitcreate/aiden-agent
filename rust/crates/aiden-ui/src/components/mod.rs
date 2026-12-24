@@ -10,6 +10,7 @@ pub mod data;
 pub mod field;
 pub mod marks;
 pub mod overlay;
+pub mod save_banner;
 pub mod settings;
 pub mod shell;
 pub mod text;

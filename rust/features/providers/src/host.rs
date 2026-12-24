@@ -428,6 +428,10 @@ pub trait ProvidersHost: AppEnv + AppFeedback {
     }
     /// Persist a new `settings.chatTitleProviderId`.
     fn set_chat_title_provider_id(&mut self, _value: &str) {}
+    /// The banner over Advanced while a title provider choice did not save.
+    fn title_provider_save_banner(&self) -> Option<rune::El> {
+        None
+    }
     /// Asks for an icon file; the app answers with [`crate::dialogs::artwork_chosen`].
     fn choose_provider_artwork(&mut self, _tx: &mut rune::Tx) {}
     /// A custom provider's artwork as pixels, when it can be drawn.

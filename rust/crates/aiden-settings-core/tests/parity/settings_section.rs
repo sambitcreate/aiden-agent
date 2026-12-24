@@ -69,7 +69,7 @@ fn bot_computers_only_on_apple_silicon() {
     assert!(!ids(&caps(true, true, false, true, true)).contains(&S::BotComputers));
     assert!(ids(&caps(true, true, true, true, true)).contains(&S::BotComputers));
     let d = destination(S::BotComputers);
-    for term in ["virtual machine", "vm", "lume", "macos", "bot computer"] {
+    for term in ["virtual machine", "vm", "lume", "linux", "debian", "bot computer"] {
         assert!(destination_matches(d, term, ""), "{term}");
     }
     assert_eq!(parse_settings_section("botComputers"), Some(S::BotComputers));

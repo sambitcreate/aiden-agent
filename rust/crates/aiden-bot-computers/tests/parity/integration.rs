@@ -465,7 +465,7 @@ async fn bot_computer_full_lifecycle_from_give_to_delete() {
     let world = World::new(4).await;
     let vm = bot_computer_vm_name(BOT).unwrap();
     let run = async {
-        // Settings → Computers & VMs → Bot computers → Set up was already done: ready.
+        // Settings → Devices & Bots → Bot computers → Set up was already done: ready.
         let status: BotComputersStatus =
             serde_json::from_value(world.invoke(channels::STATUS, &[]).await.unwrap()).unwrap();
         assert!(matches!(status.setup, aiden_bot_computers::shared::BotComputerSetupState::Ready { .. }));

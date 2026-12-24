@@ -1,12 +1,14 @@
 //! Dictation custom vocabulary settings (`renderer/components/settings/dictation-vocabulary-settings.tsx`).
 
+use aiden_icons::lucide;
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::settings::{Chrome, FieldLayout, field};
-use aiden_ui::{Pal, Type};
+use aiden_ui::components::overlay::info_hint;
+use aiden_ui::components::settings::{Chrome, FieldLayout, field_with};
+use aiden_ui::{Motion, Pal, Type};
 use aiden_voice::vocabulary::{DictationVocabularyEdit, add_dictation_vocabulary_term};
 use rune::{El, TextEdit, col, row, text, text_input};
 
-/// The failed save (`toast.error`).
+/// The failed save (its save banner).
 pub const VOCABULARY_SAVE_FAILED: &str = "Aiden couldn’t save the custom words.";
 
 /// State for the Custom words row.
@@ -24,6 +26,8 @@ pub struct DictationVocabularyState {
     pub saving: bool,
     /// Whether the save in flight came from Add (a landed add clears the draft).
     pub pending_add: bool,
+    /// The key of the open `InfoHint`.
+    pub open_hint: Option<&'static str>,
 }
 
 impl DictationVocabularyState {
@@ -75,6 +79,7 @@ pub fn dictation_vocabulary_view<S: 'static>(
     state: &DictationVocabularyState,
     access: impl Fn(&mut S) -> &mut DictationVocabularyState + Copy + 'static,
     on_save: impl Fn(&mut S, Vec<String>) + Clone + 'static,
+    m: &Motion,
     p: &Pal,
     t: &Type,
 ) -> El {
@@ -89,6 +94,7 @@ pub fn dictation_vocabulary_view<S: 'static>(
     };
     let submit_btn = submit.clone();
     let add_btn = Button::new("vocab-add", "Add")
+        .icon(&lucide::PLUS)
         .variant(Variant::Filled)
         .disabled(!can_add)
         .on_press(move |s: &mut S, _tx| submit_btn(s))
@@ -153,8 +159,9 @@ pub fn dictation_vocabulary_view<S: 'static>(
         let mut list = row().key("vocab-list").role("list").label("Custom words").gap(6.0).flex_wrap().mt(4.0);
         for (idx, term) in state.terms.iter().enumerate() {
             let on_rem = on_save.clone();
-            let rem_btn = Button::new(format!("vocab-remove-{idx}"), "×")
-                .aria_label(format!("Remove {term}"))
+            let rem_btn = Button::new(format!("vocab-remove-{idx}"), format!("Remove {term}"))
+                .icon(&lucide::X)
+                .icon_only()
                 .variant(Variant::Transparent)
                 .size(Size::Small)
                 .disabled(state.saving)
@@ -182,9 +189,20 @@ pub fn dictation_vocabulary_view<S: 'static>(
         body = body.child(list);
     }
 
-    field(
+    let hint = info_hint(
+        "dictation-vocabulary-hint",
+        "custom words",
+        "OpenAI, Gemini and the Parakeet v3 Metal, Parakeet Unified and Nemotron on-device models listen for these words. Other on-device models ignore them, but replacements still apply.",
+        state.open_hint,
+        move |s: &mut S| &mut access(s).open_hint,
+        m,
+        p,
+        t,
+    );
+    field_with(
         "dictation-vocabulary",
         "Custom words",
+        Some(hint),
         Some("Names and terms dictation should listen for. Replacement spellings are added automatically."),
         body,
         FieldLayout::Vertical,

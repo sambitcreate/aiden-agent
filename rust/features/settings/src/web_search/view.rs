@@ -346,7 +346,7 @@ fn overview_view<H: SettingsHost + 'static>(host: &H, snapshot: &WebSearchSnapsh
     );
 
     // Page `<h1>` is owned by `SettingsPage` (#1137); keep an `<h2>` tab content header.
-    let heading = text("Web Search").role("heading").level(2).label("Web Search").font(t.settings_group).color(p.text);
+    let heading = text("Web Search").role("heading").level(2).label("Web Search").font(t.heading2).color(p.text);
     let intro = styled(
         "Search current information in attended conversations. No startup or background search occurs.",
         Step::Small,
@@ -1255,10 +1255,10 @@ fn provider_browser_view<H: SettingsHost + 'static>(host: &H, snapshot: &WebSear
             text("Browse providers")
                 .key(BROWSER_HEADING_KEY)
                 .role("heading")
-                .level(1)
+                .level(2)
                 .label("Browse providers")
                 .focusable(true)
-                .font(t.settings_h1)
+                .font(t.heading2)
                 .color(p.text),
         )
         .child(
@@ -1579,10 +1579,10 @@ fn provider_detail_view<H: SettingsHost + 'static>(
             text(provider.label.clone())
                 .key(DETAIL_HEADING_KEY)
                 .role("heading")
-                .level(1)
+                .level(2)
                 .label(provider.label.clone())
                 .focusable(true)
-                .font(t.settings_h1)
+                .font(t.heading2)
                 .color(p.text),
         )
         .child(

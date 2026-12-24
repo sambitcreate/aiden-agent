@@ -147,7 +147,13 @@ fn request_mac_permissions(host: &mut dyn SettingsHost) {
 
 fn set_always_allow(host: &mut dyn SettingsHost, next: bool) {
     let patch = json!({ "computerUseAlwaysAllow": next });
-    let _ = save_patch(host, SAVE_SCOPE, patch, "Couldn’t change Always allow.", SaveOptions::non_optimistic());
+    let _ = save_patch(
+        host,
+        SAVE_SCOPE,
+        patch,
+        "Couldn’t change Always allow Computer Use.",
+        SaveOptions::non_optimistic(),
+    );
 }
 
 fn reset_chat_grants(host: &mut dyn SettingsHost) {

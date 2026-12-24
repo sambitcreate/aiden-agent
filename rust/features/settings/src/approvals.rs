@@ -13,8 +13,8 @@ use aiden_json::{Object, Value};
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::{radio_dot, switch};
-use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, info_hint_trigger, menu};
-use aiden_ui::components::settings::{Chrome, FieldLayout, FieldSetHead, settings_disclosure};
+use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, menu};
+use aiden_ui::components::settings::{Chrome, FieldLayout, settings_disclosure};
 use aiden_ui::{FocusExt, Pal};
 use rune::{El, Tx, col, row, text};
 
@@ -27,7 +27,7 @@ use crate::widgets::{option_key, roving};
 pub mod copy {
     pub const WHAT_CHANGED: &str = "What changed";
     pub const GOT_IT: &str = "Got it";
-    pub const GOT_IT_FAILED: &str = "Couldn't save that.";
+    pub const GOT_IT_FAILED: &str = "Couldn’t dismiss the approval changes note.";
     pub const CHANGE_FAILED: &str = "Couldn't change approvals.";
     pub const WHEN_AIDEN_ASKS: &str = "When Aiden asks";
     pub const HINT_TOPIC: &str = "approval modes";
@@ -38,18 +38,23 @@ pub mod copy {
     pub const SECURITY_NOTE: &str = "Passwords and two-factor codes always come to you, in every mode. Purchases and money do too, except in Never ask. No rule can change that.";
     pub const ADVANCED: &str = "Advanced";
     pub const APPROVAL_MODEL: &str = "Approval model";
-    pub const APPROVAL_MODEL_DESCRIPTION: &str = "The model Auto asks before an action runs. By default it's the chat's own model, or for a Bot the Bot's own model, so nothing goes anywhere the chat or Bot wasn't already using. Each action it reviews is sent to this model, with typed text, passwords and card details left out.";
+    pub const APPROVAL_MODEL_HINT: &str = "The model Auto asks before an action runs. By default it uses the chat's or Bot's own model so nothing goes elsewhere.";
     pub const CHAT_MODEL_LABEL: &str = "The chat's model";
     pub const APPROVAL_MODEL_FAILED: &str = "Couldn't change the approval model.";
     pub const CHILD_CHATS: &str = "Chats can start other chats";
-    pub const CHILD_CHATS_DESCRIPTION: &str = "A chat can hand parts of a task to new chats in its workspace and follow them. Started chats can't do more than the chat that started them, and their approvals still come to you.";
+    pub const CHILD_CHATS_DESCRIPTION: &str =
+        "A chat can start follow-up chats in its workspace; their approvals still come to you.";
+    pub const CHILD_CHATS_HINT: &str = "Started chats can't do more than the chat that started them.";
     pub const CHILD_CHATS_FAILED: &str = "Couldn't change whether chats can start other chats.";
     pub const BOT_MESSAGING: &str = "Bot messaging";
     pub const BOT_MESSAGING_DESCRIPTION: &str = "Bots can ask each other for help and bring the answer back to their chat. Each Bot can still be turned off in its own Settings tab.";
-    pub const BOT_MESSAGING_FAILED: &str = "Couldn't change Bot messaging.";
+    pub const BOT_MESSAGING_FAILED: &str = "Couldn’t change Bot messaging.";
     pub const LEGACY_ROUTINES_LABEL: &str = "Routines go ahead without asking";
     pub const LEGACY_ROUTINES_ARIA: &str = "Let routines go ahead without asking";
-    pub const LEGACY_ROUTINES_DESCRIPTION: &str = "An older setting you turned on: routines run Ask first steps and connected-app changes without your OK. Once off, it can't be turned back on; use Never ask instead.";
+    pub const LEGACY_ROUTINES_DESCRIPTION: &str =
+        "Routines run Ask first steps and connected-app changes without asking.";
+    pub const LEGACY_ROUTINES_HINT: &str =
+        "An older setting you turned on. Once off, it can't be turned back on; use Never ask instead.";
     pub const LEGACY_ROUTINES_FAILED: &str = "Couldn't change how routines handle these steps.";
     pub const WORKSPACE_APPROVALS: &str = "Approvals";
     pub const WORKSPACE_APPROVALS_LABEL: &str = "Approvals in this workspace";
@@ -180,12 +185,17 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         notes = notes.child(text(copy::AUTO_NEEDS_MODEL).key(AUTO_NOTE_KEY).font(t.small).color(p.text2).wrap());
     }
     let rows = vec![col().w_full().child(mode_group(host, current, computer, look)).child(notes)];
-    let head =
-        FieldSetHead { hint: Some(info_hint_trigger("approvals-hint", copy::HINT_TOPIC, false, p)), action: None };
-    page.child(crate::widgets::settings_group("approvals-when", copy::WHEN_AIDEN_ASKS, head.hint, rows, look))
+    let hint = hint(host, "approvals-hint", copy::HINT_TOPIC, copy::HINT, look);
+    page.child(crate::widgets::settings_group("approvals-when", copy::WHEN_AIDEN_ASKS, Some(hint), rows, look))
         .child(crate::approval_rules::section_without_locked_note(host, look))
         .child(advanced_group(host, look))
         .child(crate::approval_rules::approval_locked_callout(look))
+}
+
+/// One of the page's `InfoHint`s.
+fn hint<H: SettingsHost + 'static>(host: &H, key: &'static str, topic: &str, body: &str, look: &Look) -> El {
+    let open = host.settings_ui().approval_rules.open_hint;
+    crate::widgets::info_hint::<H>(key, topic, body, open, |s| &mut s.settings_ui_mut().approval_rules.open_hint, look)
 }
 
 /// The `Advanced` group (`approval-mode-settings.tsx`): Approval model, Bot messaging, Chats can
@@ -275,10 +285,11 @@ fn advanced_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             t,
         ));
     }
-    let approval_model_row = crate::widgets::field(
+    let approval_model_row = crate::widgets::field_with_hint(
         "approvals-model-field",
         copy::APPROVAL_MODEL,
-        Some(copy::APPROVAL_MODEL_DESCRIPTION),
+        None,
+        Some(hint(host, "approvals-model-hint", "approval model", copy::APPROVAL_MODEL_HINT, look)),
         control,
         FieldLayout::Split,
         look,
@@ -293,10 +304,11 @@ fn advanced_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         if loading {
             toggle = toggle.disabled(true).opacity(aiden_ui::components::DISABLED_OPACITY);
         }
-        rows.push(crate::widgets::field(
+        rows.push(crate::widgets::field_with_hint(
             "approvals-child-chats-field",
             copy::CHILD_CHATS,
             Some(copy::CHILD_CHATS_DESCRIPTION),
+            Some(hint(host, "approvals-child-chats-hint", "chats starting other chats", copy::CHILD_CHATS_HINT, look)),
             toggle,
             FieldLayout::Trailing,
             look,
@@ -306,10 +318,17 @@ fn advanced_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     if legacy_routines {
         let toggle =
             switch(LEGACY_ROUTINES_KEY, copy::LEGACY_ROUTINES_ARIA, true, |s: &mut H| disable_legacy_routines(s), p);
-        rows.push(crate::widgets::field(
+        rows.push(crate::widgets::field_with_hint(
             "approvals-legacy-routines-field",
             copy::LEGACY_ROUTINES_LABEL,
             Some(copy::LEGACY_ROUTINES_DESCRIPTION),
+            Some(hint(
+                host,
+                "approvals-legacy-routines-hint",
+                "routines going ahead",
+                copy::LEGACY_ROUTINES_HINT,
+                look,
+            )),
             toggle,
             FieldLayout::Trailing,
             look,

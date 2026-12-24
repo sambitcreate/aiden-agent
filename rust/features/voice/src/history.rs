@@ -157,7 +157,7 @@ impl Default for DictationHistoryState {
     }
 }
 
-/// The failed preference save (`toast.error`).
+/// The failed preference save (its save banner).
 pub const HISTORY_SETTINGS_SAVE_FAILED: &str = "Aiden couldn’t change dictation history settings.";
 
 #[allow(clippy::too_many_arguments)]

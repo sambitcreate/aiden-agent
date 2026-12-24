@@ -18,7 +18,7 @@ use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::{ChoiceCard, radio_cards, switch};
 use aiden_ui::components::field::{SelectSize, hover_border, select_trigger};
-use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, info_hint_content, info_hint_trigger, menu};
+use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, menu};
 use aiden_ui::components::settings::{Chrome, FieldLayout, settings_disclosure};
 use aiden_ui::components::text::callout;
 use aiden_ui::pal::Tone;
@@ -414,17 +414,8 @@ fn hint_button<H: SettingsHost + 'static>(
     body: &'static str,
     look: &Look,
 ) -> El {
-    let (p, t) = (&look.p, &look.t);
-    let open = host.settings_ui().limits.open_hint == Some(key);
-    let trigger = info_hint_trigger(key, topic, open, p).on_press(move |s: &mut H| {
-        let slot = &mut s.settings_ui_mut().limits.open_hint;
-        *slot = if *slot == Some(key) { None } else { Some(key) };
-    });
-    let mut wrap = row().items_center().child(trigger);
-    if open {
-        wrap = wrap.child(info_hint_content(&format!("{key}-tip"), key, body, &look.m, p, t));
-    }
-    wrap
+    let open = host.settings_ui().limits.open_hint;
+    crate::widgets::info_hint::<H>(key, topic, body, open, |s| &mut s.settings_ui_mut().limits.open_hint, look)
 }
 
 #[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
@@ -509,7 +500,7 @@ fn automatic_compaction_group<H: SettingsHost + 'static>(host: &H, settings: &Ob
                 s,
                 LimitsSaveLane::CompactionEngine,
                 aiden_json::json!({ "compactionEngine": next.as_str() }),
-                "Couldn't update automatic compaction.",
+                "Couldn’t change the automatic compaction engine.",
             );
         },
         p,
@@ -561,7 +552,7 @@ fn prompt_cache_groups<H: SettingsHost + 'static>(host: &H, settings: &Object, l
                 s,
                 LimitsSaveLane::CacheWarming,
                 aiden_json::json!({ "cacheWarmingEnabled": !warming }),
-                "Couldn’t update cache warming.",
+                "Couldn’t change prompt cache warming.",
             );
         },
         p,
@@ -608,7 +599,7 @@ fn prompt_cache_groups<H: SettingsHost + 'static>(host: &H, settings: &Object, l
                 s,
                 LimitsSaveLane::CacheHour,
                 aiden_json::json!({ "longPromptCacheRetention": !keeps_hour }),
-                "Couldn’t update how long caches are kept.",
+                "Couldn’t change cache retention.",
             );
         },
         p,
@@ -1026,17 +1017,21 @@ fn spending_amount_select<H: SettingsHost + 'static>(
             tx.focus(key, true);
             let mut next = limits;
             let parsed = if id == "none" { None } else { id.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0) };
-            match which {
-                SpendingField::Chat => next.chat_usd = parsed,
-                SpendingField::BotMonth => next.bot_month_usd = parsed,
-                SpendingField::RoutineRun => next.routine_run_usd = parsed,
-            }
-            start_save(
-                s,
-                LimitsSaveLane::Limits,
-                aiden_json::json!({ "spendingLimits": next.to_value() }),
-                "Couldn’t change the spending limit.",
-            );
+            let failure = match which {
+                SpendingField::Chat => {
+                    next.chat_usd = parsed;
+                    "Couldn’t change the spending limit for each chat."
+                }
+                SpendingField::BotMonth => {
+                    next.bot_month_usd = parsed;
+                    "Couldn’t change the spending limit for each Bot per month."
+                }
+                SpendingField::RoutineRun => {
+                    next.routine_run_usd = parsed;
+                    "Couldn’t change the spending limit for each routine run."
+                }
+            };
+            start_save(s, LimitsSaveLane::Limits, aiden_json::json!({ "spendingLimits": next.to_value() }), failure);
         }),
         look,
     )

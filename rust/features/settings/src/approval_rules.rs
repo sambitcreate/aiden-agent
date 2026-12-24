@@ -76,6 +76,8 @@ pub struct ApprovalRulesUi {
     pub row_menu_highlight: Option<usize>,
     /// Whether the "About what you allowed" InfoHint tooltip is open.
     pub mac_hint_open: bool,
+    /// The key of the Approvals page's open `InfoHint`.
+    pub open_hint: Option<&'static str>,
     /// Disclosure fold states (`#1134`).
     pub empty_rules_fold: DisclosureOpenState,
     pub other_groups_fold: DisclosureOpenState,
@@ -99,6 +101,7 @@ impl Default for ApprovalRulesUi {
             open_row_menu: None,
             row_menu_highlight: None,
             mac_hint_open: false,
+            open_hint: None,
             empty_rules_fold: DisclosureOpenState::default(),
             other_groups_fold: DisclosureOpenState::default(),
             inert_allow_fold: DisclosureOpenState::default(),

@@ -291,7 +291,9 @@ fn advanced<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
         p,
         t,
     );
-    let mut body = col().child(custom);
+    let mut body = col()
+        .children(host.title_provider_save_banner().map(|banner| col().mx(16.0).mt(12.0).child(banner)))
+        .child(custom);
     let supported = host.apple_foundation_models_supported();
     if supported && let Some(status) = &ui.foundation_models {
         body = body.child(crate::foundation_models::card::<H>(ui, status, look));
@@ -450,12 +452,25 @@ pub fn providers_page<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
     let mut page = col().key("providers-settings").w_full().gap(24.0);
     // `SettingsPage` owns the single `<h1>` ("Models & Providers", #1137); keep the provider
     // connections `InfoHint` accessible on the Providers tab without drawing a second `<h1>`.
+    let (list, loading, failed) = match host.provider_list() {
+        ProvidersLoad::Loading => (&[][..], true, false),
+        ProvidersLoad::Failed => (&[][..], false, true),
+        ProvidersLoad::Ready(list) => (list, false, false),
+    };
+    let (configured, custom, _) = connections(list);
+    let has_connections = !configured.is_empty() || !custom.is_empty() || ui.codex.has_connection();
     let heading = row()
         .key("providers-heading")
         .mx(4.0)
         .items_center()
         .gap(6.0)
-        .child(text("Provider connections").font(t.small).color(p.text2))
+        .child(
+            text(if has_connections { "Your connections" } else { "Connections" })
+                .role("heading")
+                .level(2)
+                .font(t.settings_group)
+                .color(p.text),
+        )
         .child(
             info_hint_trigger(HINT_KEY, "provider connections", hint_open, p)
                 .on_press(|s: &mut H| s.providers_ui_mut().hint.click())
@@ -477,11 +492,6 @@ pub fn providers_page<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
                 .on_key(|s: &mut H, ev, _| s.providers_ui_mut().hint.key(&ev.key)),
         );
     page = page.child(heading);
-    let (list, loading, failed) = match host.provider_list() {
-        ProvidersLoad::Loading => (&[][..], true, false),
-        ProvidersLoad::Failed => (&[][..], false, true),
-        ProvidersLoad::Ready(list) => (list, false, false),
-    };
     // `useCodexProviderStatus()`: the ChatGPT sign-in is a query of its own.
     let codex = &ui.codex;
     let loading = loading || (codex.status.is_none() && !codex.status_failed && codex.checking.is_some());
@@ -501,13 +511,6 @@ pub fn providers_page<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
                         })
                         .build(p, t),
                 ),
-        );
-    }
-    let (configured, custom, _) = connections(list);
-    let has_connections = !configured.is_empty() || !custom.is_empty() || codex.has_connection();
-    if has_connections {
-        page = page.child(
-            text("Your connections").role("heading").level(2).mx(4.0).mb(12.0).font(t.settings_group).color(p.text),
         );
     }
     if codex.visible() {

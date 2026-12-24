@@ -1,9 +1,10 @@
 //! port-of: renderer/components/settings/scheduled-tasks-settings.test.tsx
 
 use aiden_feature_scheduled::host::{
-    KeepAwakeStatusView, ScheduledLook, ScheduledSettingsHost, ScheduledSettingsPageState,
+    KeepAwakeStatusView, ScheduledLook, ScheduledSaveError, ScheduledSettingChange, ScheduledSettingsHost,
+    ScheduledSettingsPageState,
 };
-use aiden_feature_scheduled::settings_page::{keep_awake_status_line, page};
+use aiden_feature_scheduled::settings_page::{TIMEZONE_KEY, keep_awake_status_line, page};
 use aiden_rune_test::Harness;
 use aiden_schedule::types::{ScheduledTaskMode, ScheduledTaskPermission};
 use aiden_ui::{Pal, Type};
@@ -11,6 +12,8 @@ use aiden_ui::{Pal, Type};
 struct MockSettingsHost {
     state: ScheduledSettingsPageState,
     patches: Vec<String>,
+    /// Why the next Default timezone save fails.
+    refuses: Option<&'static str>,
 }
 
 impl MockSettingsHost {
@@ -18,6 +21,7 @@ impl MockSettingsHost {
         Self {
             state: ScheduledSettingsPageState { keep_awake, ..ScheduledSettingsPageState::default() },
             patches: Vec::new(),
+            refuses: None,
         }
     }
 }
@@ -52,6 +56,11 @@ impl ScheduledSettingsHost for MockSettingsHost {
         self.state.settings.default_notify = enabled;
     }
     fn scheduled_settings_set_timezone(&mut self, tz: String) {
+        self.patches.push(format!("timezone:{tz}"));
+        if let Some(cause) = self.refuses.take() {
+            self.state.save_error = Some(ScheduledSaveError::new(ScheduledSettingChange::Timezone(tz), cause));
+            return;
+        }
         self.state.settings.default_timezone = tz;
     }
     fn scheduled_settings_set_check_backs(&mut self, enabled: bool) {
@@ -133,4 +142,57 @@ fn a_host_that_cant_keep_itself_awake_shows_no_keep_awake_row() {
     let h = mount(KeepAwakeStatusView { supported: false, ..KeepAwakeStatusView::default() });
     assert!(has_text(&h, "Background execution"));
     assert!(h.by_role("group", KEEP_AWAKE).is_none());
+}
+
+/// Types `zone` into Default timezone and leaves the field.
+fn set_timezone(h: &mut Harness<MockSettingsHost>, zone: &str) {
+    h.focus(TIMEZONE_KEY);
+    h.settle();
+    h.update(|s, _| s.state.timezone_edit = rune::TextEdit::new(zone.to_owned()));
+    h.press("Enter");
+    h.settle();
+}
+
+/// ts: clearing Default timezone shows inline validation feedback and valid changes save cleanly
+#[test]
+fn clearing_default_timezone_shows_inline_validation_feedback_and_valid_changes_save_cleanly() {
+    let mut h = mount(KeepAwakeStatusView::default());
+    h.update(|s, _| s.state.settings.default_timezone = "UTC".to_owned());
+    set_timezone(&mut h, "   ");
+    let alert = h.all_by_role("alert").pop().expect("the validation feedback");
+    assert!(crate::support::subtree_texts(&h, alert.key()).iter().any(|t| t.contains("Enter an IANA timezone")));
+    assert!(h.state().patches.is_empty());
+
+    set_timezone(&mut h, "America/New_York");
+    assert_eq!(h.state().patches, ["timezone:America/New_York"]);
+    assert!(h.all_by_role("alert").is_empty());
+    assert!(!has_text(&h, "Saved"), "settings saves do not add a success label");
+}
+
+/// Rust-only: `scheduled-tasks-settings.tsx`' routine row hangs off the keep-awake switch.
+#[test]
+fn keeping_awake_for_bot_routines_is_offered_only_while_aiden_may_keep_the_computer_awake() {
+    const ROUTINES: &str = "Keep awake for upcoming Bot routines";
+    let mut h = mount(KeepAwakeStatusView::default());
+    assert!(!crate::support::is_checked(&h, "switch", ROUTINES));
+    crate::support::click_named(&mut h, "switch", ROUTINES);
+    assert!(crate::support::is_checked(&h, "switch", ROUTINES));
+    crate::support::click_named(&mut h, "switch", KEEP_AWAKE);
+    assert!(h.by_role("switch", ROUTINES).is_none());
+}
+
+/// Rust-only: the page's `SettingsSaveBanner`, which the React suite only covers through the app.
+#[test]
+fn a_change_that_does_not_save_waits_in_the_banner_for_retry() {
+    let mut h = mount(KeepAwakeStatusView::default());
+    h.update(|s, _| {
+        s.state.settings.default_timezone = "UTC".to_owned();
+        s.refuses = Some("Disk full");
+    });
+    set_timezone(&mut h, "Europe/Paris");
+    assert!(has_text(&h, "Couldn’t save the default timezone. Disk full"));
+    crate::support::click_named(&mut h, "button", "Retry");
+    assert_eq!(h.state().patches, ["timezone:Europe/Paris", "timezone:Europe/Paris"]);
+    assert_eq!(h.state().state.settings.default_timezone, "Europe/Paris");
+    assert!(h.all_by_role("alert").is_empty());
 }

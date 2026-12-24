@@ -1074,6 +1074,8 @@ fn presentation_overlay(s: &App) -> Option<El> {
 
 /// The window.
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
+    // Every control is a `<button>` in main, which Return presses as Space does.
+    cx.press_on_return();
     let cx: &Cx<App> = cx;
     let dark = cx.system_dark();
     crate::kernel_features::observe_system(
@@ -1323,6 +1325,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let settings_look = aiden_feature_settings::Look::applied(&s.applied, s.applied.reduce_motion)
         .with_system_and_tier(cx.system_contrast(), cx.render_tier());
     if let Some(d) = aiden_feature_settings::memory::delete_dialog(s, &settings_look) {
+        root = root.child(layer(d));
+    }
+    for d in crate::hosts::voice::voice_speech_overlays(s, &settings_look) {
         root = root.child(layer(d));
     }
     if let Some(d) = crate::profile_page::overlay(s) {

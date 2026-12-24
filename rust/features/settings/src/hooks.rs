@@ -182,7 +182,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         .items_center()
         .justify_between()
         .gap(16.0)
-        .child(text("Hooks").role("heading").level(2).label("Hooks").font(t.settings_group).color(p.text))
+        .child(text("Hooks").role("heading").level(2).label("Hooks").font(t.heading2).color(p.text))
         .child(
             Button::<H>::new("hooks-add-open", "Add hook")
                 .variant(Variant::Filled)
