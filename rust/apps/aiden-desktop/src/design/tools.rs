@@ -612,6 +612,40 @@ impl AgentTool for DesignAppAgentTool {
     }
 }
 
+impl DesktopDesignRuntime {
+    /// Closes the open pages, their network policy and the file watchers. Nothing is written.
+    pub(super) fn close_pages(&self) {
+        let app_status = self._unsub_app_status.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(unsubscribe) = app_status {
+            unsubscribe();
+        }
+        let board_status = self._unsub_board_status.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(unsubscribe) = board_status {
+            unsubscribe();
+        }
+        self.page_broker.dispose();
+        self.file_watcher.clear_all();
+        self.design_md_watcher.close_all();
+        self.app_save_watcher.close_all();
+        self.grants.revoke_all();
+        self.component_snapshots.dispose();
+    }
+
+    /// Lets go of what refers back to this runtime (`crate::quit`): the open pages, the boards, and
+    /// the canvas tools held back for each chat, whose mode switch reaches the chat service.
+    /// `shutdown` did the first two already, unless this is a crash. The window is gone too, so
+    /// its unanswered consent cards close: a waiting card and its window hold each other.
+    pub fn detach(&self) {
+        if let Some(window) = self.primary_owner() {
+            window.invalidate();
+        }
+        self.close_pages();
+        self.board_servers.dispose();
+        let held = std::mem::take(&mut *self.held_canvas_tools.lock().unwrap_or_else(PoisonError::into_inner));
+        drop(held);
+    }
+}
+
 // ── Public builders for Wave I3-C2 (`turns/tools.rs`) ──
 
 /// Builds the full live Design Mode tool set for a chat turn:

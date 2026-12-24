@@ -193,6 +193,24 @@ struct LoopbackSocket {
     core: Arc<RuntimeCore>,
 }
 
+/// A socket nobody holds ends its connection, as a browser does for a page that is gone.
+impl Drop for LoopbackSocket {
+    fn drop(&mut self) {
+        let shared = self.shared.borrow();
+        shared.cancel.store(true, Ordering::SeqCst);
+        hang_up(&shared.writer);
+    }
+}
+
+/// Ends the connection and gives back this side's descriptor. The worker holds a clone, whose read
+/// returns at once; it closes that one as it ends.
+fn hang_up(writer: &Mutex<Option<TcpStream>>) {
+    let stream = writer.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some(stream) = stream {
+        let _ignored = stream.shutdown(Shutdown::Both);
+    }
+}
+
 impl StreamSocket for LoopbackSocket {
     fn ready_state(&self) -> i32 {
         self.shared.borrow().ready_state
@@ -231,9 +249,7 @@ impl StreamSocket for LoopbackSocket {
         // A browser socket reports its close even when the page closed it. The client relies on that
         // to reconnect after an error on an open socket.
         self.core.push(RuntimeEvent::SocketClosed { socket_id: id, code: 1006, reason: String::new() });
-        if let Some(stream) = writer.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
-            let _ignored = stream.shutdown(Shutdown::Both);
-        }
+        hang_up(&writer);
     }
 
     fn set_on_open(&mut self, handler: Option<crate::client::stream_runtime::OpenHandler>) {
@@ -355,9 +371,10 @@ impl RuntimeState {
         self.inner.borrow_mut().sockets.insert(id, Rc::downgrade(&shared));
         let core = self.core.clone();
         let url = url.to_string();
-        let spawned = std::thread::Builder::new()
-            .name("loopback-stream-socket".to_string())
-            .spawn(move || run_socket_worker(core, id, url, cancel, writer));
+        let spawned = std::thread::Builder::new().name("loopback-stream-socket".to_string()).spawn(move || {
+            run_socket_worker(&core, id, &url, &cancel, &writer);
+            hang_up(&writer);
+        });
         if let Err(_error) = spawned {
             self.core.push(RuntimeEvent::SocketError { socket_id: id });
         }
@@ -456,13 +473,16 @@ impl RuntimeState {
                 let shared = self.socket_shared(socket_id);
                 self.inner.borrow_mut().sockets.remove(&socket_id);
                 let Some(shared) = shared else { return };
-                let handler = {
+                // A closed socket calls nothing again, so it lets go of what its handlers hold: once
+                // unborrowed, because dropping one may drop the socket itself.
+                let (handler, _retired) = {
                     let mut shared = shared.borrow_mut();
                     if std::mem::replace(&mut shared.close_reported, true) {
                         return;
                     }
                     shared.ready_state = 3;
-                    shared.on_close.clone()
+                    let retired = (shared.on_open.take(), shared.on_message.take(), shared.on_error.take());
+                    (shared.on_close.take(), retired)
                 };
                 if let Some(handler) = handler {
                     handler(code, reason);
@@ -702,16 +722,16 @@ struct WsFrame {
 }
 
 fn run_socket_worker(
-    core: Arc<RuntimeCore>,
+    core: &RuntimeCore,
     socket_id: u64,
-    url: String,
-    cancel: Arc<AtomicBool>,
-    writer: Arc<Mutex<Option<TcpStream>>>,
+    url: &str,
+    cancel: &AtomicBool,
+    writer: &Mutex<Option<TcpStream>>,
 ) {
     if cancel.load(Ordering::SeqCst) {
         return;
     }
-    let (mut stream, leftover) = match connect_websocket(&url, &cancel, &writer) {
+    let (mut stream, leftover) = match connect_websocket(url, cancel, writer) {
         Ok(connection) => connection,
         Err(_error) => {
             if !cancel.load(Ordering::SeqCst) {
@@ -794,12 +814,12 @@ fn run_socket_worker(
                     } else {
                         String::new()
                     };
-                    let _ignored = send_masked_frame(&writer, 0x8, &[]);
+                    let _ignored = send_masked_frame(writer, 0x8, &[]);
                     core.push(RuntimeEvent::SocketClosed { socket_id, code, reason });
                     return;
                 }
                 0x9 => {
-                    let _ignored = send_masked_frame(&writer, 0xa, &frame.payload);
+                    let _ignored = send_masked_frame(writer, 0xa, &frame.payload);
                 }
                 0xa => {}
                 _ => {
@@ -843,7 +863,7 @@ fn run_socket_worker(
 fn connect_websocket(
     url: &str,
     cancel: &AtomicBool,
-    writer: &Arc<Mutex<Option<TcpStream>>>,
+    writer: &Mutex<Option<TcpStream>>,
 ) -> Result<(TcpStream, Vec<u8>), String> {
     let rest = url
         .strip_prefix("ws://")
@@ -962,7 +982,7 @@ fn parse_frame(buffer: &mut Vec<u8>) -> Result<Option<WsFrame>, String> {
     Ok(Some(WsFrame { fin, opcode, payload }))
 }
 
-fn send_masked_frame(writer: &Arc<Mutex<Option<TcpStream>>>, opcode: u8, payload: &[u8]) -> Result<(), String> {
+fn send_masked_frame(writer: &Mutex<Option<TcpStream>>, opcode: u8, payload: &[u8]) -> Result<(), String> {
     let mut guard = writer.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(stream) = guard.as_mut() else {
         return Err("Input socket is not connected".to_string());

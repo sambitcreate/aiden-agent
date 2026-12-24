@@ -218,7 +218,7 @@ pub fn rename_chat_with_apple(app: &mut App, chat_id: &str) {
         app.toast_now(ToastKind::Info, &state.detail, None);
         return;
     }
-    let titles = app.services.titles.get().cloned().unwrap_or_else(|| {
+    let titles = app.services.titles.get().unwrap_or_else(|| {
         let runtime = crate::turns::generation::PiRuntime::new(
             app.env.clock.clone(),
             app.services.providers.clone(),

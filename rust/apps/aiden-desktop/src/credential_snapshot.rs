@@ -202,6 +202,8 @@ pub fn install(
     let safe_config = Arc::clone(&config);
     let read_stores = Arc::clone(&stores);
     let reload_stores = Arc::clone(&stores);
+    // Weak: the manager holds the provider sign-in, which holds this snapshot and its listener.
+    let mcp = Arc::downgrade(&mcp);
     let last_read = std::sync::Mutex::new(None);
     let reload = Arc::new(LastSafeSnapshotReload::new(
         move || safe_config.portable_config_safe_for_credential_reconciliation(false).unwrap_or(false),
@@ -209,7 +211,9 @@ pub fn install(
         move || reload_stores.portable.reload().unwrap_or(false),
         move |previous, current| {
             reconcile_external_provider_credentials(&previous.providers, &current.providers, &key_store);
-            reconcile_external_mcp_credentials(&previous.mcp_servers, &current.mcp_servers, &key_store, &mcp);
+            if let Some(mcp) = mcp.upgrade() {
+                reconcile_external_mcp_credentials(&previous.mcp_servers, &current.mcp_servers, &key_store, &mcp);
+            }
         },
     ));
     snapshot.set_listener(move || reload.sync_current().map_err(|error| CredentialSnapshotError(error.to_string())));

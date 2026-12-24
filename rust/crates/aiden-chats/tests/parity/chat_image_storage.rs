@@ -870,3 +870,23 @@ fn writes_metadata_mutations_and_reference_reads_read_zero_stored_image_files_wh
         Some(PNG)
     );
 }
+
+/// Rust only: quitting drops the planned sweep (main's timer is unref'd), and the marker stays for
+/// the next launch.
+#[test]
+fn stopping_the_sweeper_drops_the_planned_sweep_and_keeps_its_marker() {
+    let dir = Scratch::new("aiden-chat-images-");
+    let timers = Arc::new(crate::support::ManualTimer::default());
+    let options =
+        ChatStoreOptions { image_sweep_delay_ms: Some(20), image_timer: Some(timers.clone()), ..Default::default() };
+    let store = ChatStore::new(dir.path(), options);
+    let chat_id = id(&store.create(NewChat::default()).unwrap());
+    let message = json!({ "role": "user", "content": "Look", "attachments": [image("photo")] });
+    store.append_message(&chat_id, &message, AppendMeta::default()).unwrap();
+    store.remove(&chat_id).unwrap();
+    assert_eq!(timers.live().len(), 1);
+
+    store.sweeper().stop();
+    assert!(timers.live().is_empty());
+    assert!(dir.join(CHAT_IMAGES_DIRECTORY).join(".sweep-needed").exists());
+}

@@ -223,7 +223,7 @@ impl aiden_agent_core::StreamFn for DesktopChildStream {
         &self,
         request: aiden_agent_core::StreamRequest,
     ) -> Result<aiden_agent_core::AssistantEventStream, aiden_agent_core::AgentError> {
-        let Some(pi) = self.runtime.pi_runtime.get().cloned() else {
+        let Some(pi) = self.runtime.pi_runtime.get() else {
             return Err(aiden_agent_core::AgentError::new("Model runtime is not ready."));
         };
         // The request's system head (prompt + declared tool deltas) becomes the isolated
@@ -943,9 +943,7 @@ fn pi_watchdog_caller(
     Arc::new(move |req, signal| {
         let runtime = Arc::clone(&runtime);
         Box::pin(async move {
-            let Some(pi) = runtime.pi_runtime.get().cloned() else {
-                return Err("Model runtime is not ready.".to_owned());
-            };
+            let pi = runtime.pi_runtime.get().ok_or("Model runtime is not ready.")?;
             let messages = vec![Message::User(UserMessage {
                 content: MessageContent::Text(req.user_prompt),
                 timestamp: runtime.subagent_tools.now_ms() as f64,
@@ -1645,7 +1643,7 @@ impl SupervisorHooks for DesktopSupervisorHooks {
                     // TS `registry.create(spec)`: the child is a Pi runtime harness with its own
                     // in-memory session, compaction and context transform.
                     let built = (|| {
-                        let pi = runtime.pi_runtime.get().cloned().ok_or("Model runtime is not ready.")?;
+                        let pi = runtime.pi_runtime.get().ok_or("Model runtime is not ready.")?;
                         let model: aiden_pi_ai::Model =
                             serde_json::from_value(pi.child_model_value(&provider_id, &model_id)?)
                                 .map_err(|_| "The helper's model could not be resolved.".to_owned())?;
@@ -2377,31 +2375,36 @@ pub(super) fn generation_supervisor(
 ) -> Arc<SubagentSupervisor> {
     // Scoped to this app's runtime: ids repeat across app instances in one process.
     let key = format!("{:p}\0{chat_id}\0{generation_id}", Arc::as_ptr(runtime));
-    {
-        let mut list = supervisors().lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, s)) = list.iter().find(|(k, _)| *k == key) {
-            Arc::clone(s)
-        } else {
-            let s = new_supervisor(
-                Arc::clone(runtime),
-                SupervisorScope {
-                    chat_id: chat_id.to_owned(),
-                    workspace_id: workspace_id.to_owned(),
-                    workspace_root,
-                    generation_id: generation_id.to_owned(),
-                    provider_id: String::new(),
-                    model_id: String::new(),
-                },
-                SubagentExecutionModeV2::Foreground,
-                runtime.turn_context(chat_id),
-            );
-            list.push((key, Arc::clone(&s)));
-            if list.len() > MAX_LIVE_SUPERVISORS {
-                list.remove(0);
-            }
-            s
+    let mut list = supervisors().lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, s)) = list.iter().find(|(k, _)| *k == key) {
+        Arc::clone(s)
+    } else {
+        let s = new_supervisor(
+            Arc::clone(runtime),
+            SupervisorScope {
+                chat_id: chat_id.to_owned(),
+                workspace_id: workspace_id.to_owned(),
+                workspace_root,
+                generation_id: generation_id.to_owned(),
+                provider_id: String::new(),
+                model_id: String::new(),
+            },
+            SubagentExecutionModeV2::Foreground,
+            runtime.turn_context(chat_id),
+        );
+        list.push((key, Arc::clone(&s)));
+        if list.len() > MAX_LIVE_SUPERVISORS {
+            list.remove(0);
         }
+        s
     }
+}
+
+/// Quit: lets go of this app's supervisors and their run records, which hold its services.
+pub(super) fn release_supervisors(runtime: &DesktopSubagentRuntime) {
+    let app = format!("{:p}\0", std::ptr::from_ref(runtime));
+    supervisors().lock().unwrap_or_else(PoisonError::into_inner).retain(|(k, _)| !k.starts_with(&app));
+    foreground_persistences().lock().unwrap_or_else(PoisonError::into_inner).retain(|(k, _)| !k.starts_with(&app));
 }
 
 /// An approved custom agent resolved at launch (TS `resolveCustomAgent` +

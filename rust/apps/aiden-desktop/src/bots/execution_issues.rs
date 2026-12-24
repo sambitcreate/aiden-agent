@@ -2,7 +2,7 @@
 //! them, and the hooks the Bot execution service calls (`executionIssues` in
 //! `bot-runtime/bot-session-main.ts`).
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use aiden_bot_runtime::bot_execution::{BotExecutionBlockedCallback, BotExecutionProviderErrorCallback};
 use aiden_bot_runtime::bot_execution_issues::{
@@ -12,10 +12,13 @@ use aiden_bot_runtime::bot_execution_issues::{
 use aiden_bot_runtime::bot_session_service::{BotSessionService, BotSessionState};
 use aiden_bots::delivery::{BotDeliveryClass, BotDeliveryFunnel, BotDeliveryInput};
 
+use crate::quit::LateSlot;
+
 use super::tools::{BackgroundTimerRegistry, DesktopBotServices, DesktopBotToolContext};
 
 /// The Bot services, filled in after the execution service that reports to them exists.
-pub(super) type ServicesSlot = Arc<OnceLock<(DesktopBotToolContext, Arc<DesktopBotServices>)>>;
+/// Emptied on quit: the services hold that execution service in turn.
+pub(super) type ServicesSlot = Arc<LateSlot<(DesktopBotToolContext, Arc<DesktopBotServices>)>>;
 
 /// Tells the issue service that a run is blocked.
 pub(super) fn execution_blocked(slot: &ServicesSlot) -> BotExecutionBlockedCallback {

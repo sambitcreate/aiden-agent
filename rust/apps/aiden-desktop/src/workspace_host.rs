@@ -10,7 +10,7 @@
 use std::collections::HashSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use aiden_approvals::approval_rules::ApprovalRuleOwner;
@@ -64,7 +64,7 @@ pub struct WorkspaceRuntime {
     pub analytics: Arc<aiden_analytics::service::AnalyticsService>,
     /// `chatApplicationService`, set once the app's stores exist; a replaced folder's chats learn
     /// where they run now through it.
-    pub chat_application: OnceLock<ChatApplicationService<DesktopChatApplicationDeps>>,
+    pub chat_application: crate::quit::LateSlot<ChatApplicationService<DesktopChatApplicationDeps>>,
 }
 
 /// [`WorkspaceHost`] over the desktop's profile.
