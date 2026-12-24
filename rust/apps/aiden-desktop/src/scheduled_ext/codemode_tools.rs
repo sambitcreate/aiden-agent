@@ -142,9 +142,14 @@ impl PrecheckRunnerPort for DesktopPrecheckRunner {
             };
         };
         let mcp_ids = task.mcp_server_ids.as_deref().unwrap_or(&[]);
-        let (tools, executor) =
-            build_desktop_codemode_tools(&self.stores, &self.mcp, task.workspace_id.as_deref(), task.permission, mcp_ids)
-                .await;
+        let (tools, executor) = build_desktop_codemode_tools(
+            &self.stores,
+            &self.mcp,
+            task.workspace_id.as_deref(),
+            task.permission,
+            mcp_ids,
+        )
+        .await;
         run_scheduled_codemode_check(ScheduledCodemodeRunOptions {
             code: pre.code.clone(),
             binding: task.precheck_binding.clone(),
@@ -177,11 +182,8 @@ pub fn install_precheck_runner(
     mcp: &Arc<McpManager>,
     user_data: &Path,
 ) {
-    let runner = Arc::new(DesktopPrecheckRunner {
-        store: Arc::clone(store),
-        stores: Arc::clone(stores),
-        mcp: Arc::clone(mcp),
-    });
+    let runner =
+        Arc::new(DesktopPrecheckRunner { store: Arc::clone(store), stores: Arc::clone(stores), mcp: Arc::clone(mcp) });
     let state_store = Arc::new(PrecheckStateStore::at_user_data(user_data.to_path_buf()));
     execution.set_precheck_runner(runner, state_store);
 }
@@ -246,7 +248,8 @@ pub async fn test_desktop_codemode(
     input: AppTestCodemodeInput,
 ) -> Result<ScheduledTaskCodemodeTestResult, String> {
     let mcp_ids = input.mcp_server_ids.as_deref().unwrap_or(&[]);
-    let (tools, executor) = build_desktop_codemode_tools(stores, mcp, input.workspace_id.as_deref(), input.permission, mcp_ids).await;
+    let (tools, executor) =
+        build_desktop_codemode_tools(stores, mcp, input.workspace_id.as_deref(), input.permission, mcp_ids).await;
     let now_ms = SystemClock::new().now_ms();
     Ok(test_scheduled_codemode_check(ScheduledCodemodeRunOptions {
         code: input.code,

@@ -11,7 +11,9 @@ use aiden_config::stores::PortableConfigStores;
 use aiden_core::Clock;
 use aiden_json::Value as AidenValue;
 use aiden_mcp::rpc::{CallOptions, McpClient, McpErrorKind, McpRequester as _};
-use aiden_schedule::codemode::{ScheduledCodemodeEventInput, ScheduledCodemodeOutcome, ScheduledCodemodeRunOptions, run_scheduled_codemode_check};
+use aiden_schedule::codemode::{
+    ScheduledCodemodeEventInput, ScheduledCodemodeOutcome, ScheduledCodemodeRunOptions, run_scheduled_codemode_check,
+};
 use aiden_schedule::codemode_triggers::{
     TransactionalTriggerState, TriggerWakeAdmission, codemode_watch_interval_ms, format_codemode_wake_payload,
     format_mcp_event_payload, wake_delivered,
@@ -401,9 +403,10 @@ pub async fn drive_watches_and_mcp_push(ctx: WatchAndPushContext) {
                     let ms = codemode_watch_interval_ms(t).unwrap_or_else(|| u64::from(*every_minutes).max(1) * 60_000);
                     (ms, serde_json::to_string(&task.trigger).unwrap_or_default())
                 }
-                Some(ScheduledTaskTrigger::Connector { every_minutes, .. }) => {
-                    (u64::from(*every_minutes).max(1) * 60_000, serde_json::to_string(&task.trigger).unwrap_or_default())
-                }
+                Some(ScheduledTaskTrigger::Connector { every_minutes, .. }) => (
+                    u64::from(*every_minutes).max(1) * 60_000,
+                    serde_json::to_string(&task.trigger).unwrap_or_default(),
+                ),
                 _ => continue,
             };
             if !task.enabled || task.bot_id.is_some() {

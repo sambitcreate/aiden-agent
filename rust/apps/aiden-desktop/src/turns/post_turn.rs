@@ -14,6 +14,7 @@ use aiden_chat_orchestration::{
 };
 use aiden_json::{Object, Value};
 use aiden_shell::host::LoadState;
+use aiden_subagents::supervisor::SUBAGENT_TRANSCRIPT_TURN_END_WAIT_MS;
 
 use crate::app::{App, AppEvent, Services, UiEvent};
 use crate::app_proposals::WindowTask;
@@ -74,9 +75,10 @@ pub(super) fn publish_terminal_run_event(
 /// [`Services::post_turn_settlement`] queue so turn settlement is not blocked by disk cleanup,
 /// HTML artifact commit, design-canvas placement, or subagent transcript flushing.
 ///
-/// Fast artifact cleanup/commit tasks are queued ahead of `subagent-transcript-flush` (which can
-/// take up to 5 s) and wake the window when they settle so image-recovery state never flashes a
-/// stale banner or blocks a quick follow-up message.
+/// The window waits for the artifact tasks in [`image_recovery_state`], so a small task behind them
+/// wakes it once they settled, also when one was given up on.
+///
+/// [`image_recovery_state`]: super::recovery::image_recovery_state
 pub(super) fn enqueue_post_turn_side_effects(
     app: &App,
     chat_id: &str,
@@ -89,16 +91,21 @@ pub(super) fn enqueue_post_turn_side_effects(
 
     if !displayed_images.is_empty() {
         let store = Arc::clone(&app.services.display_image_artifacts);
-        let wake = app.services.wake.clone();
         let cid = chat_id.to_owned();
         let ids: Vec<String> = displayed_images.iter().map(|img| img.artifact.attachment.id.clone()).collect();
         queue.enqueue_sync(
             chat_id,
             DISPLAY_IMAGE_CLEANUP_LABEL,
+            move || store.remove(&cid, &ids).map_err(|error| error.to_string()),
+            opts,
+        );
+        let wake = app.services.wake.clone();
+        queue.enqueue_sync(
+            chat_id,
+            "wake-window",
             move || {
-                let res = store.remove(&cid, &ids).map_err(|e| format!("display-image cleanup: {e}"));
                 wake.wake();
-                res
+                Ok(())
             },
             opts,
         );
@@ -106,7 +113,6 @@ pub(super) fn enqueue_post_turn_side_effects(
 
     if !presented_html_visuals.is_empty() {
         let store = Arc::clone(app.services.extensions.generative_ui_artifacts());
-        let wake = app.services.wake.clone();
         let cid = chat_id.to_owned();
         let media_ids: Vec<String> = presented_html_visuals.iter().map(|item| item.artifact.media_id.clone()).collect();
         queue.enqueue_sync(
@@ -114,9 +120,7 @@ pub(super) fn enqueue_post_turn_side_effects(
             "generative-ui-artifact-commit",
             move || {
                 let refs: Vec<&str> = media_ids.iter().map(String::as_str).collect();
-                let res = store.commit(&cid, &refs).map_err(|e| format!("html artifact commit: {e}"));
-                wake.wake();
-                res
+                store.commit(&cid, &refs).map_err(|error| error.to_string())
             },
             opts,
         );
@@ -219,7 +223,7 @@ pub(super) fn enqueue_post_turn_side_effects(
                 let sups = sups.clone();
                 Box::pin(async move {
                     for sup in &sups {
-                        sup.flush_transcripts_only(Some(5_000)).await;
+                        sup.flush_transcripts_only(Some(SUBAGENT_TRANSCRIPT_TURN_END_WAIT_MS)).await;
                     }
                     Ok(())
                 })
@@ -229,9 +233,9 @@ pub(super) fn enqueue_post_turn_side_effects(
     }
 }
 
-/// Applies a settled turn delta to the sidebar list and open transcript in O(1) using
-/// [`aiden_chats::apply_chat_turn_settlement`] when possible, falling back to `reload_chats` /
-/// `reload_transcript` on missing cache or any fail-closed rejection (`#1165`).
+/// Shows a settled turn in the sidebar and the open transcript without listing every chat or making
+/// the chat's other messages again. Anything the settlement does not fit falls back to
+/// `reload_chats` / `reload_transcript` (`#1165`).
 pub(super) fn apply_settled_turn_to_window(
     app: &mut App,
     chat_id: &str,
@@ -283,13 +287,37 @@ pub(super) fn apply_settled_turn_to_window(
     }
 }
 
+/// `drainPostTurnSettlement`'s warning: the caller goes on either way.
+fn note_drain(chat_id: &str, drained: bool) {
+    if !drained {
+        eprintln!(
+            "aiden: queued post-turn settlement for chat {chat_id} did not finish within \
+             {DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS}ms; continuing."
+        );
+    }
+}
+
+/// Waits for `chat_id`'s queued post-turn work before the chat is moved or deleted
+/// (`drainPostTurnSettlement`).
+pub(crate) async fn drain(queue: &PostTurnSettlementQueue, chat_id: &str) {
+    note_drain(chat_id, queue.drain_chat(chat_id, Some(DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS)).await);
+}
+
+/// [`drain`] for a caller without an async context.
+pub(crate) fn drain_blocking(queue: &PostTurnSettlementQueue, chat_id: &str) {
+    note_drain(chat_id, queue.drain_chat_blocking(chat_id, Some(DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS)));
+}
+
 /// Drains queued display-image artifact cleanup for `chat_id` without waiting behind slower
 /// post-turn tasks (such as subagent transcript flushes) queued afterwards.
 pub(crate) fn drain_image_cleanup(services: &Services, chat_id: &str) {
-    let _drained = services.post_turn_settlement.drain_label_blocking(
+    note_drain(
         chat_id,
-        DISPLAY_IMAGE_CLEANUP_LABEL,
-        Some(DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS),
+        services.post_turn_settlement.drain_label_blocking(
+            chat_id,
+            DISPLAY_IMAGE_CLEANUP_LABEL,
+            Some(DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS),
+        ),
     );
 }
 
@@ -309,7 +337,7 @@ pub(crate) fn run_after_drain(app: &App, chat_id: &str, finish: impl FnOnce(&mut
     let ui = app.services.ui.clone();
     let cid = chat_id.to_owned();
     bg.runtime.spawn(async move {
-        let _drained = queue.drain_chat(&cid, Some(DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS)).await;
+        drain(&queue, &cid).await;
         ui.send(UiEvent::App(AppEvent::WindowTask(WindowTask::from_fn(finish))));
     });
     true
@@ -367,15 +395,15 @@ fn finish_delete_chat_entry(app: &mut App, id: &str) -> Result<(), String> {
 pub(crate) fn before_remote_delete(
     queue: Arc<PostTurnSettlementQueue>,
 ) -> aiden_remote_server::chat_deletion::OnChatDeleted {
-    Arc::new(move |chat_id: &str| {
-        let _drained = queue.drain_chat_blocking(chat_id, Some(DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS));
-    })
+    Arc::new(move |chat_id: &str| drain_blocking(&queue, chat_id))
 }
 
 /// Flushes pending post-turn settlement tasks and any coalesced `index.json` rewrite during clean
 /// app shutdown (`main/shutdown-budgets.ts`, origin/main `#1165`).
 pub(crate) fn shutdown(services: &Services) {
-    let _flushed = services.post_turn_settlement.flush_all_blocking(Some(DEFAULT_POST_TURN_SHUTDOWN_TIMEOUT_MS));
+    if !services.post_turn_settlement.flush_all_blocking(Some(DEFAULT_POST_TURN_SHUTDOWN_TIMEOUT_MS)) {
+        eprintln!("aiden: quit before every chat's post-turn work finished");
+    }
     if let Err(error) = services.chats.flush_index() {
         eprintln!("aiden: could not flush coalesced chat index on shutdown: {error}");
     }
@@ -383,244 +411,225 @@ pub(crate) fn shutdown(services: &Services) {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use aiden_chat_orchestration::PostTurnSettlementTaskOptions;
+    use aiden_chats::chat_artifacts::{ChatImageArtifact, ChatImageAttachment};
+    use aiden_chats::store::{AppendMeta, NewChat};
     use aiden_fake_provider::FakeProvider;
-    use aiden_json::{Object, Value, json};
+    use aiden_json::json;
+    use aiden_remote_host::host_runs::HostRunRead;
+    use aiden_remote_server::chat_deletion::GatedChats;
     use aiden_remote_server::chats::ChatBackend as _;
+    use aiden_remote_server::run_records::RunRecordOrigin;
     use tokio::sync::Notify;
 
-    use super::{
-        DISPLAY_IMAGE_CLEANUP_LABEL, apply_settled_turn_to_window, delete_chat_entry, publish_terminal_run_event,
-        shutdown,
-    };
+    use super::*;
     use crate::turns::recovery::{guard_image_recovery_send, image_recovery_state};
+    use crate::turns::tests::test_app_prepared;
 
-    #[test]
-    fn desktop_app_wires_post_turn_settlement_drain_shutdown_and_delta_done_event() {
-        let provider = FakeProvider::start();
-        let (mut app, _dir) = super::super::tests::test_app_prepared(&provider, |_| {});
-        let chat = app
-            .services
+    const PNG: &str =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL2aQAAAABJRU5ErkJggg==";
+
+    fn create_chat(app: &App) -> Object {
+        app.services
             .chats
-            .create(aiden_chats::CreateChatInput {
+            .create(NewChat {
                 title: Some("Settlement test".to_owned()),
-                workspace_id: None,
                 provider_id: Some("fake-lm".to_owned()),
                 model: Some("fake-model".to_owned()),
-                ..Default::default()
+                ..NewChat::default()
             })
-            .unwrap();
-        let chat_id = chat.get("id").and_then(Value::as_str).unwrap().to_owned();
-        app.reload_chats();
-        app.transcript.chat_id = chat_id.clone();
-        app.reload_transcript();
-        let prev_rev = chat.get("summaryRevision").and_then(Value::as_str).map(str::to_owned);
+            .unwrap()
+    }
 
-        let assistant_msg = json!({
-            "id": "a_settled_1",
-            "role": "assistant",
-            "content": "Done!",
-            "createdAt": 1_767_225_600_100.0
-        });
-        let persisted =
-            app.services.chats.append_message(&chat_id, &assistant_msg, aiden_chats::AppendMeta::default()).unwrap();
-
-        // 1. Constant-size delta settlement published on terminal chat:done run record.
-        let settlement =
-            aiden_chats::chat_turn_settlement_for_renderer(&persisted, assistant_msg.as_object(), prev_rev.as_deref());
-        let stream_id = "stream_post_turn_1";
-        app.services.run_records.begin(stream_id, &chat_id, aiden_remote_host::streams::HostRunOrigin::Renderer);
-        let seen_done = Arc::new(std::sync::Mutex::new(None::<Object>));
-        let seen_c = Arc::clone(&seen_done);
-        let _sub = app.services.run_records.subscribe(
-            stream_id,
-            Arc::new(move |event| {
-                if event.event_type == "done" {
-                    *seen_c.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(event.payload.clone());
-                }
-            }),
-        );
-        publish_terminal_run_event(&app.services, &chat_id, Some(stream_id), false, false, Some(&settlement));
-        let payload = seen_done
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-            .expect("terminal done event must be projected from constant-size settlement");
-        assert_eq!(payload.get("messageId").and_then(Value::as_str), Some("a_settled_1"));
-
-        // 2. O(1) settlement merge updates sidebar + open transcript without calling reload_chats().
-        let list_calls_before = app.palette_faults.chats_list_calls;
-        apply_settled_turn_to_window(&mut app, &chat_id, Some(&settlement));
-        assert_eq!(
-            app.palette_faults.chats_list_calls, list_calls_before,
-            "normal turn settlement must merge in-place without rescanning all chats"
-        );
-        assert!(
-            app.transcript.messages.iter().any(|m| m.id == "a_settled_1"),
-            "open transcript must include the settled assistant message via apply_chat_turn_settlement"
-        );
-
-        // 3. Per-chat FIFO queue drains through ChatApplicationService on delete and flushes index on shutdown.
-        let ran = Arc::new(AtomicUsize::new(0));
-        let ran_c = Arc::clone(&ran);
-        app.services.post_turn_settlement.enqueue_sync(
-            &chat_id,
-            "test-deferred-cleanup",
-            move || {
-                ran_c.fetch_add(1, Ordering::SeqCst);
-                Ok(())
-            },
-            PostTurnSettlementTaskOptions::default(),
-        );
-        delete_chat_entry(&mut app, &chat_id).unwrap();
-        assert_eq!(ran.load(Ordering::SeqCst), 1, "delete_chat_entry must drain queued post-turn work");
-
-        shutdown(&app.services);
-        let index_path = app.paths.user_data.join("chats").join("index.json");
-        assert!(index_path.is_file(), "shutdown must flush coalesced index.json to disk");
+    fn text(object: &Object, key: &str) -> String {
+        object.get(key).and_then(Value::as_str).unwrap().to_owned()
     }
 
     #[test]
-    fn image_reply_then_quick_message_does_not_show_spurious_recovery_or_block_behind_subagent_flush() {
-        let provider = FakeProvider::start();
-        let (app, _dir) = super::super::tests::test_app_prepared(&provider, |_| {});
-        let chat = app
-            .services
-            .chats
-            .create(aiden_chats::CreateChatInput { title: Some("Image reply".to_owned()), ..Default::default() })
-            .unwrap();
-        let chat_id = chat.get("id").and_then(Value::as_str).unwrap().to_owned();
+    fn a_settled_turn_publishes_a_delta_joins_the_window_and_is_drained_on_delete_and_quit() {
+        let provider = FakeProvider::start().expect("fake provider");
+        let (mut app, _dir) = test_app_prepared(&provider, |_| {});
+        let chat = create_chat(&app);
+        let chat_id = text(&chat, "id");
+        app.reload_chats();
+        app.transcript.chat_id.clone_from(&chat_id);
+        app.reload_transcript();
+        let question = json!({ "id": "u_1", "role": "user", "content": "Ready?", "createdAt": 1_767_225_600_000.0 });
+        let asked = app.services.chats.append_message(&chat_id, &question, AppendMeta::default()).unwrap();
+        app.reload_transcript();
+        let reply = json!({ "id": "a_1", "role": "assistant", "content": "Done!", "createdAt": 1_767_225_600_100.0 });
+        let persisted = app.services.chats.append_message(&chat_id, &reply, AppendMeta::default()).unwrap();
+        let before = text(&asked, "summaryRevision");
+        let settlement = aiden_chats::chat_turn_settlement_for_renderer(&persisted, reply.as_object(), Some(&before));
 
-        // Stage a real display-image artifact on disk, as display_image does during a turn.
-        let staged = app
-            .services
-            .display_image_artifacts
-            .stage(&chat_id, "img_1", "chart.png", "image/png", &[0x89, 0x50, 0x4E, 0x47])
-            .unwrap();
-        assert!(app.services.display_image_artifacts.has_pending(&chat_id).unwrap());
+        // 1. The run's journal ends with the saved reply's id, taken from the delta.
+        app.services.run_records.begin("stream_1", &chat_id, RunRecordOrigin::Renderer);
+        publish_terminal_run_event(&app.services, &chat_id, Some("stream_1"), false, false, Some(&settlement));
+        let journal = Arc::clone(app.services.run_records.journal().expect("the Remote journal"));
+        let HostRunRead::Events { events, .. } = journal.read("stream_1", 0.0, None, false).unwrap() else {
+            panic!("a short run keeps every event")
+        };
+        let done = events.last().expect("a terminal event");
+        assert!(done.terminal);
+        assert_eq!(done.payload.get("messageId").and_then(Value::as_str), Some("a_1"));
 
-        // Hold cleanup briefly, then enqueue a slow subagent-transcript-flush AFTER it.
-        let release_cleanup = Arc::new(Notify::new());
-        let rc = Arc::clone(&release_cleanup);
-        let store = Arc::clone(&app.services.display_image_artifacts);
-        let cid = chat_id.clone();
-        let aid = staged.attachment.id.clone();
-        app.services.post_turn_settlement.enqueue(
-            &chat_id,
+        // 2. The sidebar row and the open transcript take the reply without listing every chat.
+        let lists = app.palette_faults.chats_list_calls;
+        apply_settled_turn_to_window(&mut app, &chat_id, Some(&settlement));
+        assert_eq!(app.palette_faults.chats_list_calls, lists, "a settled turn lists no chats");
+        let shown = |app: &App| app.transcript.messages.iter().map(|message| message.id.clone()).collect::<Vec<_>>();
+        assert_eq!(shown(&app), ["u_1", "a_1"]);
+        let at = |chat: &Object| chat.get("updatedAt").and_then(Value::as_f64).unwrap();
+        let row = app.sidebar.chats.iter().find(|row| row.id == chat_id).expect("the chat's row");
+        assert_eq!(row.last_activity_at, at(&persisted));
+        app.reload_transcript();
+        assert_eq!(shown(&app), ["u_1", "a_1"], "the saved chat says the same");
+
+        // 3. A settlement that skips a message it never saw reads the chat again instead.
+        let missed = json!({ "id": "u_2", "role": "user", "content": "And?", "createdAt": 1_767_225_600_200.0 });
+        let missed = app.services.chats.append_message(&chat_id, &missed, AppendMeta::default()).unwrap();
+        let next = json!({ "id": "a_2", "role": "assistant", "content": "Yes.", "createdAt": 1_767_225_600_300.0 });
+        let persisted = app.services.chats.append_message(&chat_id, &next, AppendMeta::default()).unwrap();
+        let revision = text(&missed, "summaryRevision");
+        let settlement = aiden_chats::chat_turn_settlement_for_renderer(&persisted, next.as_object(), Some(&revision));
+        apply_settled_turn_to_window(&mut app, &chat_id, Some(&settlement));
+        assert_eq!(shown(&app), ["u_1", "a_1", "u_2", "a_2"]);
+
+        // 4. Quit waits for queued work and writes the index; deleting does the queued work first.
+        let ran = Arc::new(AtomicUsize::new(0));
+        let queue_work = |app: &App| {
+            let ran = Arc::clone(&ran);
+            app.services.post_turn_settlement.enqueue_sync(
+                chat_id.as_str(),
+                "test-deferred-cleanup",
+                move || {
+                    std::thread::sleep(Duration::from_millis(20));
+                    ran.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                },
+                PostTurnSettlementTaskOptions::default(),
+            );
+        };
+        queue_work(&app);
+        shutdown(&app.services);
+        assert_eq!(ran.load(Ordering::SeqCst), 1, "quit drains queued post-turn work");
+        let index = std::fs::read_to_string(app.paths.user_data.join("chats").join("index.json")).unwrap();
+        assert!(index.contains(&text(&persisted, "summaryRevision")), "quit writes the coalesced index: {index}");
+        queue_work(&app);
+        app.chat_application().remove(&chat_id, &Default::default()).unwrap();
+        assert_eq!(ran.load(Ordering::SeqCst), 2, "a delete drains queued post-turn work");
+        assert!(app.services.chats.get(&chat_id).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_quick_message_after_an_image_reply_waits_for_the_image_cleanup_only() {
+        let provider = FakeProvider::start().expect("fake provider");
+        let (app, _dir) = test_app_prepared(&provider, |_| {});
+        let chat_id = text(&create_chat(&app), "id");
+        let queue = &app.services.post_turn_settlement;
+        // `display_image` staged a picture during the turn.
+        let stage = |id: &str| {
+            let attachment = ChatImageAttachment {
+                id: id.to_owned(),
+                name: "chart.png".to_owned(),
+                mime_type: "image/png".to_owned(),
+                size: 70,
+                data: PNG.to_owned(),
+            };
+            let artifact = ChatImageArtifact { attachment };
+            app.services
+                .display_image_artifacts
+                .stage(&chat_id, "gen-1", Some("fake-model"), &artifact, 1)
+                .expect("stage the picture");
+        };
+        stage("img_1");
+        assert!(image_recovery_state(&app, &chat_id).pending, "a staged picture nobody cleans up needs recovery");
+
+        // Its cleanup waits, and a transcript flush waits behind it.
+        let release = Arc::new(Notify::new());
+        let (gate, store, cid) =
+            (Arc::clone(&release), Arc::clone(&app.services.display_image_artifacts), chat_id.clone());
+        queue.enqueue(
+            chat_id.as_str(),
             DISPLAY_IMAGE_CLEANUP_LABEL,
             Arc::new(move || {
-                let rc = Arc::clone(&rc);
-                let store = Arc::clone(&store);
-                let cid = cid.clone();
-                let aid = aid.clone();
+                let (gate, store, cid) = (Arc::clone(&gate), Arc::clone(&store), cid.clone());
                 Box::pin(async move {
-                    rc.notified().await;
-                    store.remove(&cid, &[aid]).map_err(|e| e.to_string())
+                    gate.notified().await;
+                    store.remove(&cid, &["img_1".to_owned()]).map_err(|error| error.to_string())
                 })
             }),
             PostTurnSettlementTaskOptions::default(),
         );
-        let subagent_done = Arc::new(AtomicBool::new(false));
-        let sd = Arc::clone(&subagent_done);
-        let hold_subagent = Arc::new(Notify::new());
-        let hs = Arc::clone(&hold_subagent);
-        app.services.post_turn_settlement.enqueue(
-            &chat_id,
+        let (flushed, hold) = (Arc::new(AtomicBool::new(false)), Arc::new(Notify::new()));
+        let (done, gate) = (Arc::clone(&flushed), Arc::clone(&hold));
+        queue.enqueue(
+            chat_id.as_str(),
             "subagent-transcript-flush",
             Arc::new(move || {
-                let hs = Arc::clone(&hs);
-                let sd = Arc::clone(&sd);
+                let (done, gate) = (Arc::clone(&done), Arc::clone(&gate));
                 Box::pin(async move {
-                    hs.notified().await;
-                    sd.store(true, Ordering::SeqCst);
+                    gate.notified().await;
+                    done.store(true, Ordering::SeqCst);
                     Ok(())
                 })
             }),
             PostTurnSettlementTaskOptions::default(),
         );
-
-        // 1. UI render check while cleanup is queued must NOT flash a recovery error.
-        let ui_state = image_recovery_state(&app, &chat_id);
-        assert!(!ui_state.pending, "queued image cleanup must not show spurious recovery pending banner");
-
-        // 2. Release cleanup (while subagent flush remains held!) and immediately guard a quick next send.
-        release_cleanup.notify_one();
-        let guard_result = guard_image_recovery_send(&app, &chat_id);
-        assert!(guard_result.is_ok(), "quick next message must succeed once image cleanup drains: {guard_result:?}");
-        assert!(
-            !subagent_done.load(Ordering::SeqCst),
-            "image send guard must not block waiting for unrelated subagent-transcript-flush"
-        );
+        assert!(!image_recovery_state(&app, &chat_id).pending, "a queued cleanup is no recovery error");
+        release.notify_one();
+        guard_image_recovery_send(&app, &chat_id).expect("the next message goes out once the cleanup is done");
+        assert!(!flushed.load(Ordering::SeqCst), "it does not wait for the transcript flush");
         assert!(!app.services.display_image_artifacts.has_pending(&chat_id).unwrap());
+        hold.notify_one();
 
-        hold_subagent.notify_one();
+        // A cleanup that was given up on is a recovery error again.
+        stage("img_2");
+        queue.enqueue_sync(
+            chat_id.as_str(),
+            DISPLAY_IMAGE_CLEANUP_LABEL,
+            || Err("the disk is full".to_owned()),
+            PostTurnSettlementTaskOptions { max_retries: Some(0) },
+        );
+        assert!(guard_image_recovery_send(&app, &chat_id).is_err());
+        assert!(image_recovery_state(&app, &chat_id).pending);
         shutdown(&app.services);
     }
 
     #[test]
-    fn paired_phone_delete_drains_queued_post_turn_writes_before_removing_chat() {
-        let provider = FakeProvider::start();
-        let (app, _dir) = super::super::tests::test_app_prepared(&provider, |_| {});
-        let chat = app
-            .services
-            .chats
-            .create(aiden_chats::CreateChatInput { title: Some("Phone delete test".to_owned()), ..Default::default() })
-            .unwrap();
-        let chat_id = chat.get("id").and_then(Value::as_str).unwrap().to_owned();
-        let rev = chat.get("summaryRevision").and_then(Value::as_str).unwrap().to_owned();
-
-        let order = Arc::new(std::sync::Mutex::new(Vec::<&'static str>::new()));
-        let order_write = Arc::clone(&order);
-        let chat_still_exists_during_write = Arc::new(AtomicBool::new(false));
-        let exists_c = Arc::clone(&chat_still_exists_during_write);
-        let store_c = Arc::clone(&app.services.chats);
-        let cid = chat_id.clone();
-
+    fn a_paired_phones_delete_waits_for_queued_work_that_still_reads_the_chat() {
+        let provider = FakeProvider::start().expect("fake provider");
+        let (app, _dir) = test_app_prepared(&provider, |_| {});
+        let chat = create_chat(&app);
+        let (chat_id, revision) = (text(&chat, "id"), text(&chat, "summaryRevision"));
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let (log, store, cid) = (Arc::clone(&order), Arc::clone(&app.services.chats), chat_id.clone());
         app.services.post_turn_settlement.enqueue(
-            &chat_id,
+            chat_id.as_str(),
             "deferred-post-turn-write",
             Arc::new(move || {
-                let order_write = Arc::clone(&order_write);
-                let exists_c = Arc::clone(&exists_c);
-                let store_c = Arc::clone(&store_c);
-                let cid = cid.clone();
+                let (log, store, cid) = (Arc::clone(&log), Arc::clone(&store), cid.clone());
                 Box::pin(async move {
                     tokio::time::sleep(Duration::from_millis(30)).await;
-                    let present = store_c.get(&cid).ok().flatten().is_some();
-                    exists_c.store(present, Ordering::SeqCst);
-                    order_write.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push("post_turn_write");
+                    let present = store.get(&cid).is_ok_and(|chat| chat.is_some());
+                    log.lock().unwrap().push(if present { "work with the chat" } else { "work without the chat" });
                     Ok(())
                 })
             }),
             PostTurnSettlementTaskOptions::default(),
         );
-
-        let queue = Arc::clone(&app.services.post_turn_settlement);
-        let order_del = Arc::clone(&order);
-        let gated = aiden_remote_server::chat_deletion::GatedChats::new(
-            Arc::clone(&app.services.chats),
+        let log = Arc::clone(&order);
+        let gated = GatedChats::new(
+            app.services.chats.clone(),
             Arc::clone(&app.services.deleting_chats),
-            Arc::new(move |_| {
-                order_del.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push("on_deleted");
-            }),
+            Arc::new(move |_| log.lock().unwrap().push("deleted")),
         )
-        .with_before_delete(Arc::new(move |id: &str| {
-            let _drained = queue.drain_chat_blocking(id, Some(5_000));
-        }));
-
-        gated.remove(&chat_id, &rev).expect("paired phone delete must succeed");
-        assert!(
-            chat_still_exists_during_write.load(Ordering::SeqCst),
-            "queued post-turn write must complete before the chat is deleted from ChatStore"
-        );
-        assert_eq!(
-            *order.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
-            vec!["post_turn_write", "on_deleted"]
-        );
+        .with_before_delete(before_remote_delete(Arc::clone(&app.services.post_turn_settlement)));
+        gated.remove(&chat_id, &revision).expect("the phone deletes the chat");
+        assert_eq!(*order.lock().unwrap(), ["work with the chat", "deleted"]);
         assert!(app.services.chats.get(&chat_id).unwrap().is_none());
     }
 }

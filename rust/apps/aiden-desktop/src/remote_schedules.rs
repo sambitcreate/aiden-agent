@@ -307,12 +307,7 @@ impl ScheduledTaskAppDeps for DesktopScheduleAppDeps {
         input: aiden_schedule::application::AppTestCodemodeInput,
     ) -> Result<aiden_schedule::trigger::ScheduledTaskCodemodeTestResult, String> {
         let scheduler = self.scheduler()?;
-        crate::scheduled_ext::codemode_tools::test_desktop_codemode(
-            &scheduler.stores,
-            &scheduler.mcp,
-            input,
-        )
-        .await
+        crate::scheduled_ext::codemode_tools::test_desktop_codemode(&scheduler.stores, &scheduler.mcp, input).await
     }
 }
 

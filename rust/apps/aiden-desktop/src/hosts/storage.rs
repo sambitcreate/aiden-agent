@@ -251,10 +251,7 @@ impl StorageServiceDependencies for DesktopStorageDeps {
         assert_still_safe: AssertStillSafe<'_>,
     ) -> Result<(), StorageServiceError> {
         assert_still_safe().map_err(in_use)?;
-        let _drained = self
-            .post_turn_settlement
-            .drain_chat(chat_id, Some(aiden_chat_orchestration::DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS))
-            .await;
+        crate::turns::post_turn::drain(&self.post_turn_settlement, chat_id).await;
         assert_still_safe().map_err(in_use)?;
         self.on_ui(UiRequest::RemoveChat(chat_id.to_owned())).await
     }

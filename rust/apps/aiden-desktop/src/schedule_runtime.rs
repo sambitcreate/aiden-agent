@@ -728,7 +728,12 @@ impl aiden_schedule::triggers_runtime::TriggerRuntimeDeps for DesktopTriggerDeps
         now_ms: i64,
     ) -> aiden_schedule::codemode::ScheduledCodemodeOutcome {
         crate::scheduled_ext::codemode_tools::run_desktop_codemode_watch(
-            &self.stores, &self.mcp, task, state, runs, now_ms,
+            &self.stores,
+            &self.mcp,
+            task,
+            state,
+            runs,
+            now_ms,
         )
         .await
     }
