@@ -156,8 +156,10 @@ pub async fn drive_timers_with_sleep_and_digest(
             let _ = ui.try_send(UiEvent::App(AppEvent::Scheduled(ScheduleUiEvent::FlushDeferredNotifications)));
         }
 
-        let wall_delay =
-            core.next_wall_clock_delay_ms(now_after).map(Duration::from_millis).unwrap_or(DEFAULT_IDLE_TIMER_TICK);
+        let wall_delay = core
+            .next_wall_clock_delay_ms(now_after)
+            .map(Duration::from_millis)
+            .unwrap_or(DEFAULT_IDLE_TIMER_TICK);
         let delay = match digest_delay {
             Some(0) => wall_delay.min(Duration::from_millis(250)),
             Some(ms) => wall_delay.min(Duration::from_millis(ms)),
@@ -238,10 +240,15 @@ pub fn deliver_digest_notification(app: &mut App) {
         return;
     };
     if app.env.redirect.is_none() {
-        use aiden_remote_host::pairing_requests::{PairingRequestNotificationContent, PairingRequestNotifierSystem};
+        use aiden_remote_host::pairing_requests::{
+            PairingRequestNotificationContent, PairingRequestNotifierSystem,
+        };
         let system = crate::notifications::SystemNotifications::new();
         if system.is_supported() {
-            let content = PairingRequestNotificationContent { title: digest.title.clone(), body: digest.body.clone() };
+            let content = PairingRequestNotificationContent {
+                title: digest.title.clone(),
+                body: digest.body.clone(),
+            };
             let _shown = system.notify(&content, Arc::new(|| {}));
         }
     }
