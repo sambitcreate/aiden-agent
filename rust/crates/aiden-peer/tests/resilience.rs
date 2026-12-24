@@ -500,8 +500,11 @@ impl PeerHostStorage for MemoryStorage {
     }
 }
 
+/// Each request's path and the `If-None-Match` it carried.
+type EtagCalls = Arc<Mutex<Vec<(String, Option<String>)>>>;
+
 struct EtagFakeClient {
-    calls: Arc<Mutex<Vec<(String, Option<String>)>>>,
+    calls: EtagCalls,
     etag: Arc<Mutex<String>>,
     payload: Arc<Mutex<Value>>,
 }

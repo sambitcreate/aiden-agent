@@ -523,12 +523,11 @@ impl FoundationModelsHelper {
     /// `disposeFoundationModelsConnection()`: cancels every running request and refuses new ones.
     /// The helper stops it starts are tracked before it returns.
     pub fn dispose(&self) {
-        let active = {
-            let mut registry = lock(&self.0.registry);
-            registry.disposing = true;
-            std::mem::take(&mut registry.active)
-        };
-        for request in active {
+        // The lock is held to the end: an ending `run` takes it before it removes its exchange
+        // folder, which would lose the recorded PID before `terminate` has read it.
+        let mut registry = lock(&self.0.registry);
+        registry.disposing = true;
+        for request in std::mem::take(&mut registry.active) {
             request.events.send(Event::Disposed).ok();
             request.terminate(&self.0);
             request.exchange.remove();

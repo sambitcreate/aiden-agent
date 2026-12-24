@@ -92,9 +92,7 @@ impl ChatGenerationControl for DesktopGenerationControl {
     }
 
     fn drain_post_turn_settlement(&self, chat_id: &str) {
-        let _drained = self
-            .post_turn_settlement
-            .drain_chat_blocking(chat_id, Some(aiden_chat_orchestration::DEFAULT_POST_TURN_DRAIN_TIMEOUT_MS));
+        crate::turns::post_turn::drain_blocking(&self.post_turn_settlement, chat_id);
     }
 }
 

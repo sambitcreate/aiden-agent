@@ -2599,7 +2599,13 @@ mod tests {
                 .update_runtime(&saved.id, Some(Some(now_ms + 5 * 60_000)), None, None, None)
                 .expect("set next_run_at");
             runtime.rearm_routine_preflight().expect("rearm preflight");
-            tokio::time::sleep(Duration::from_millis(120)).await;
+            // The checks run on their own thread, so a busy machine may take longer than a moment.
+            for _ in 0..500 {
+                if runtime.services.health_reports.get(&bot.id).is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
             assert!(
                 runtime.services.health_reports.get(&bot.id).is_some(),
                 "routine preflight must run health check and store report"
