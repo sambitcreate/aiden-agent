@@ -119,11 +119,20 @@ impl ActiveBotTurns {
 
     /// Returns once `bot_id` runs no turn.
     pub(crate) async fn idle(&self, bot_id: &str) {
+        self.until(|state| !state.turns.contains_key(bot_id)).await;
+    }
+
+    /// Returns once no Bot runs a turn.
+    pub(crate) async fn all_ended(&self) {
+        self.until(|state| state.turns.is_empty()).await;
+    }
+
+    async fn until(&self, done: impl Fn(&State) -> bool) {
         loop {
             let ended = self.ended.notified();
             tokio::pin!(ended);
             ended.as_mut().enable();
-            if !self.is_running(bot_id) {
+            if done(&self.state()) {
                 return;
             }
             ended.await;

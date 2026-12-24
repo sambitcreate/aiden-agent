@@ -117,7 +117,7 @@ mod provider_artwork;
 mod provider_failure_actions;
 mod providers_settings;
 mod quick_view_cards;
-mod quitting_mid_turn;
+mod quitting;
 mod read_aloud;
 mod read_marks_and_ui_errors;
 mod remote_access_lifecycle;
@@ -251,8 +251,6 @@ mod browser_annotate;
 #[cfg(target_os = "macos")]
 mod browser_approval_recheck;
 mod browser_cancellation;
-#[cfg(target_os = "macos")]
-mod browser_engine_quit;
 mod browser_external_document;
 mod browser_favicon;
 #[cfg(target_os = "macos")]

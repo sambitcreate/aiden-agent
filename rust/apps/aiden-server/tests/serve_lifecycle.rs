@@ -13,6 +13,8 @@ mod mcp_groups;
 mod scheduled_watch;
 #[path = "serve_lifecycle/startup.rs"]
 mod startup;
+#[path = "serve_lifecycle/stopping.rs"]
+mod stopping;
 #[path = "serve_lifecycle/support.rs"]
 mod support;
 
