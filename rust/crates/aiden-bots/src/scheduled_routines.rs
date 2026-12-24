@@ -47,6 +47,12 @@ use crate::routine_recovery::RoutineClaimCheck;
 use crate::system_prompt::escape_prompt_text;
 use crate::types::is_path_safe_bot_capability_id;
 
+mod host;
+mod replay;
+
+pub use replay::PendingFireReplays;
+use replay::{from_real_trigger, replayed_fire};
+
 /// The event payload a routine reads, in characters (`BOT_ROUTINE_EVENT_LIMITS.payloadChars`).
 const EVENT_PAYLOAD_CHARS: usize = 4_000;
 
@@ -845,6 +851,11 @@ impl ScheduleStore {
             let _ = store.set_enabled(&id, enabled).await?;
             Ok(())
         })
+    }
+
+    /// Turn a routine off from inside its own failing run, which keeps only its own fire.
+    pub fn pause_after_failed_run(&self, id: &str, active_run_id: &str) -> Result<(), String> {
+        run_schedule_future(self.inner.pause_after_failed_run(id, active_run_id)).map(drop)
     }
 
     /// Update runtime fields (`next_run_at`, `last_run_at`, `last_result`, `last_error`) via `aiden-schedule`.
@@ -1981,19 +1992,7 @@ impl ScheduleExecutionPort for BotScheduleExecutionAdapter {
         trigger: RealScheduledRunTrigger,
     ) -> Result<RealScheduledRun, String> {
         let bot_task = from_real_task(task);
-        let bot_trigger = match trigger {
-            RealScheduledRunTrigger::Automatic { fire_time } => ScheduledRunTrigger::Automatic {
-                fire_time,
-                routine_timing: Some(BotRoutineTiming {
-                    scheduled_for: Some(fire_time),
-                    timezone: Some(bot_task.timezone.clone()),
-                }),
-            },
-            RealScheduledRunTrigger::Manual { key } => ScheduledRunTrigger::Manual { key },
-            RealScheduledRunTrigger::Event { event_id, source, payload } => {
-                ScheduledRunTrigger::Event { event_id, source, payload }
-            }
-        };
+        let bot_trigger = from_real_trigger(trigger, &bot_task.timezone);
         let signal = BotAbortSignal::new();
         self.signals.lock().unwrap_or_else(|e| e.into_inner()).insert(bot_task.id.clone(), signal.clone());
         let deps = self.deps.clone();
@@ -2025,28 +2024,6 @@ impl ScheduleExecutionPort for BotScheduleExecutionAdapter {
     }
 }
 
-/// The task and trigger a durable receipt replays: the frozen prompt and timing, as the same kind
-/// of fire it was claimed as.
-fn pending_fire(task: &ScheduledTask, pending: &PendingRoutineFire) -> (ScheduledTask, ScheduledRunTrigger) {
-    let mut task = task.clone();
-    if let Some(prompt) = &pending.prompt_snapshot {
-        task.prompt = Some(prompt.clone());
-    }
-    let trigger = if pending.retry {
-        ScheduledRunTrigger::Retry {
-            request_id: pending.request_id.clone(),
-            failed_run_id: pending.failed_run_id.clone().unwrap_or_default(),
-            attempt: pending.attempt.unwrap_or(1),
-            verified_tool_free: pending.verified_tool_free,
-            observe_only: pending.observe_only,
-            routine_timing: pending.routine_timing.clone(),
-        }
-    } else {
-        ScheduledRunTrigger::Automatic { fire_time: pending.fire_time, routine_timing: pending.routine_timing.clone() }
-    };
-    (task, trigger)
-}
-
 /// Core scheduler bound directly to [`RealScheduleServiceCore`] (`aiden-schedule`).
 #[derive(Clone)]
 pub struct ScheduleServiceCore {
@@ -2054,6 +2031,8 @@ pub struct ScheduleServiceCore {
     adapter: Arc<BotScheduleExecutionAdapter>,
     inner: Arc<RealScheduleServiceCore>,
     manual_running: Arc<Mutex<HashSet<String>>>,
+    /// The host's own runtime, when `inner` is the service it runs all its tasks with.
+    host: Option<tokio::runtime::Handle>,
 }
 
 impl ScheduleServiceCore {
@@ -2070,7 +2049,7 @@ impl ScheduleServiceCore {
             adapter.clone(),
             Arc::new(NoopScheduleEvents),
         ));
-        Self { deps, adapter, inner, manual_running: Arc::new(Mutex::new(HashSet::new())) }
+        Self { deps, adapter, inner, manual_running: Arc::new(Mutex::new(HashSet::new())), host: None }
     }
 
     /// Borrow the underlying real `aiden-schedule` service core.
@@ -2135,14 +2114,7 @@ impl ScheduleServiceCore {
         let _ = self.drain_completed_runs();
         let now = self.now();
         // 1. Recover all durable pending routine fires first.
-        for task in self.deps.store.list() {
-            for pending in task.pending_routine_fires.clone() {
-                let (effective_task, trigger) = pending_fire(&task, &pending);
-                if let Ok(run) = self.run_direct(&effective_task, Some(pending.request_id.clone()), Some(trigger)) {
-                    out.push(run);
-                }
-            }
-        }
+        out.extend(self.retry_pending());
         // 2. If a pre-receipt protected claim hook is wired, claim due Bot routines before `aiden-schedule`
         //    writes `pendingRoutineFires` so the protected claim strictly precedes the scheduler receipt.
         if self.deps.claim_routine_execution.is_some() {
@@ -2215,20 +2187,6 @@ impl ScheduleServiceCore {
         self.fire_due(&task, due)
     }
 
-    /// Retry pending fires for all tasks (used by periodic retry loop).
-    pub fn retry_pending(&self) -> Vec<ScheduledRun> {
-        let mut out = Vec::new();
-        for task in self.deps.store.list() {
-            for pending in task.pending_routine_fires.clone() {
-                let (effective_task, trigger) = pending_fire(&task, &pending);
-                if let Ok(run) = self.run_direct(&effective_task, Some(pending.request_id.clone()), Some(trigger)) {
-                    out.push(run);
-                }
-            }
-        }
-        out
-    }
-
     /// Save a task via the real `aiden-schedule` service.
     pub fn save(
         &self,
@@ -2273,6 +2231,10 @@ impl ScheduleServiceCore {
     pub fn start_now(&self, task: &ScheduledTask, run_id: String) -> Result<(), String> {
         if self.is_running(&task.id) {
             return Err("This scheduled task is already running.".into());
+        }
+        if let Some(host) = &self.host {
+            self.start_now_on(host, &task.id, run_id);
+            return Ok(());
         }
         let signal = BotAbortSignal::new();
         {

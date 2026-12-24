@@ -1,9 +1,8 @@
 //! Core scheduler service runtime (TS `main/services/schedule-service-core.ts`): one job per
 //! enabled timer task with an ownership token, `dispatch` (the running-slot reservation every run
 //! takes before its task lookup), the startup lifecycle (per-task read, read-failure quarantine,
-//! catch-up claim of exactly the missed fire), recording a failure outside the
-//! execution boundary, the global kill switch, per-task lifecycle serialization, workspace
-//! revocation/restoration and live-run cancellation settlement.
+//! catch-up claim of exactly the missed fire), recording a failure outside the execution boundary,
+//! the global kill switch, per-task lifecycle, workspace revocation and live-run cancellation.
 //!
 //! The owner drives the clock: its timer loop calls [`ScheduleServiceCore::process_due`] and
 //! [`ScheduleServiceCore::pump_catch_up`] (the catch-up queue's stagger timer).
@@ -20,6 +19,7 @@ use tokio::sync::{Mutex, watch};
 use crate::store::{ScheduleStore, scheduled_task_script_name};
 use crate::types::{ScheduledRun, ScheduledRunResult, ScheduledTask, ScheduledTaskInput};
 
+mod claimed_run;
 mod own_run;
 
 #[derive(Debug, Clone, Default)]

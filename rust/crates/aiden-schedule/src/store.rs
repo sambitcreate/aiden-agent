@@ -988,8 +988,14 @@ impl ScheduleStore {
         }
     }
 
-    /// TS `changeEnabled`: returns the changed task and the task before the change.
-    async fn change_enabled(&self, id: &str, enabled: bool) -> Result<(ScheduledTask, ScheduledTask), String> {
+    /// TS `changeEnabled`: returns the changed task and the task before the change. `only_retry` drops
+    /// every queued retry but that one (`clearRoutineRetriesExcept`).
+    async fn change_enabled(
+        &self,
+        id: &str,
+        enabled: bool,
+        only_retry: Option<&str>,
+    ) -> Result<(ScheduledTask, ScheduledTask), String> {
         self.refuse_if_kept_off(id).await?;
         if enabled {
             self.refuse_if_not_runnable(id).await?;
@@ -1006,6 +1012,15 @@ impl ScheduleStore {
                     task.completed_at = None;
                 }
                 task.enabled = enabled;
+                // A paused routine starts no queued retry; it only looks for the answer of one
+                // that already started (schedule-store-core.ts:1311-1316).
+                if let Some(kept) = only_retry {
+                    if let Some(fires) = task.pending_routine_fires.as_mut() {
+                        fires.retain(|fire| fire.retry.is_none() || fire.request_id == kept);
+                    }
+                } else if !enabled {
+                    task.pending_routine_fires = observe_queued_retries(task.pending_routine_fires.take());
+                }
                 task.next_run_at = compute_next_run_for_fields(
                     enabled,
                     task.trigger.is_some(),
@@ -1028,13 +1043,19 @@ impl ScheduleStore {
     }
 
     pub async fn set_enabled(&self, id: &str, enabled: bool) -> Result<ScheduledTask, String> {
-        Ok(self.change_enabled(id, enabled).await?.0)
+        Ok(self.change_enabled(id, enabled, None).await?.0)
+    }
+
+    /// TS `pauseAfterFailedRun`: a routine that keeps failing is turned off from inside its own run. Its
+    /// other queued retries go; `active_run_id` still has to settle.
+    pub async fn pause_after_failed_run(&self, id: &str, active_run_id: &str) -> Result<ScheduledTask, String> {
+        Ok(self.change_enabled(id, false, Some(active_run_id)).await?.0)
     }
 
     /// TS `pauseWithRollback`: pauses the task and returns it with the task before the pause, for
     /// [`ScheduleStore::restore_if_revision`].
     pub async fn pause_with_rollback(&self, id: &str) -> Result<(ScheduledTask, ScheduledTask), String> {
-        self.change_enabled(id, false).await
+        self.change_enabled(id, false, None).await
     }
 
     /// Persist a main-minted dedicated chat id BEFORE invoking `create`, avoiding orphaned chats.
