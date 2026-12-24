@@ -11,9 +11,9 @@ use aiden_core::Platform;
 use aiden_feature_settings::fake::{FakeSettingsHost, FakeToast};
 use aiden_feature_settings::mcp::{
     COMPOSIO_SERVICE_TOOL_NAME, McpAuthorizeResult, McpHostCall, McpMacAppStatusView, McpOAuthStatusView,
-    McpPendingEnvEntry, McpPendingLaunchApproval, McpProviderAuthHandlers, McpSaveOptions, McpShareableProviderView,
-    McpWatchInspectResult, mcp_oauth_metadata_field, mcp_oauth_metadata_field_error, mcp_provider_auth_fields,
-    mcp_shareable_providers, provider_connector_key_sharing, view,
+    McpPendingEnvEntry, McpPendingLaunchApproval, McpProbe, McpProviderAuthHandlers, McpSaveOptions,
+    McpShareableProviderView, McpWatchInspectResult, mcp_oauth_metadata_field, mcp_oauth_metadata_field_error,
+    mcp_provider_auth_fields, mcp_shareable_providers, provider_connector_key_sharing, view,
 };
 use aiden_feature_settings::{AppInfoState, Look, SettingsHost, SettingsUi, SidebarView, UsageDataStatus};
 use aiden_kernel::{AppEnv, AppFeedback, AppOverlays};
@@ -38,7 +38,7 @@ fn make_preset_server(preset: &ConnectorCatalogEntry) -> McpServer {
         .expect("preset server")
 }
 
-fn toast_msg(t: &FakeToast) -> &str {
+pub(super) fn toast_msg(t: &FakeToast) -> &str {
     match t {
         FakeToast::Info(s) | FakeToast::Success(s) | FakeToast::Error(s) => s.as_str(),
     }
@@ -66,7 +66,7 @@ fn local_server() -> McpServer {
     }
 }
 
-fn remote_server() -> McpServer {
+pub(super) fn remote_server() -> McpServer {
     McpServer {
         id: "mcp-remote".to_owned(),
         name: "Remote".to_owned(),
@@ -103,7 +103,7 @@ pub(super) fn preset_record(id: &str) -> McpPresetStateRecord {
 type SaveTransform = Box<dyn Fn(&McpServer) -> Result<McpServer, String>>;
 
 pub(super) struct McpTestHost {
-    inner: FakeSettingsHost,
+    pub(super) inner: FakeSettingsHost,
     on_mac: bool,
     pub(super) servers: Result<Vec<McpServer>, String>,
     pub(super) presets: Result<Vec<McpPresetStateRecord>, String>,
@@ -120,15 +120,18 @@ pub(super) struct McpTestHost {
     remove_errors: Vec<Option<String>>,
     authorize_pending: bool,
     authorize_result: Result<McpAuthorizeResult, String>,
-    test_draft_result: Result<McpStatusView, String>,
-    status_result: Result<McpStatusView, String>,
+    pub(super) test_draft_result: Result<McpStatusView, String>,
+    pub(super) status_result: Result<McpStatusView, String>,
+    /// The server has not answered yet: checks started now stay in `waiting`.
+    pub(super) unanswered: bool,
+    pub(super) waiting: Vec<McpProbe>,
     watch_pending: bool,
     watch_result: Result<McpWatchInspectResult, String>,
     // Call logs:
     pub(super) saved_calls: Vec<(McpServer, McpSaveOptions)>,
     remove_calls: Vec<String>,
     reconnect_calls: usize,
-    test_draft_calls: Vec<(McpServer, Option<String>)>,
+    pub(super) test_draft_calls: Vec<(McpServer, Option<String>)>,
     authorize_calls: Vec<McpServer>,
     cancel_authorize_calls: Vec<String>,
     sign_out_calls: Vec<String>,
@@ -175,6 +178,8 @@ impl Default for McpTestHost {
                 tools: vec!["a".to_owned(), "b".to_owned(), "c".to_owned()],
                 ..McpStatusView::default()
             }),
+            unanswered: false,
+            waiting: Vec::new(),
             watch_pending: false,
             watch_result: Ok(McpWatchInspectResult { message: "ok".to_owned() }),
             saved_calls: Vec::new(),
@@ -194,6 +199,16 @@ impl Default for McpTestHost {
             servers_load_calls: std::cell::RefCell::new(0),
             call_order: Vec::new(),
         }
+    }
+}
+
+impl McpTestHost {
+    fn answer(&mut self, probe: &McpProbe, result: Result<McpStatusView, String>) -> McpHostCall<McpStatusView> {
+        if self.unanswered {
+            self.waiting.push(probe.clone());
+            return McpHostCall::Pending;
+        }
+        McpHostCall::Ready(result)
     }
 }
 
@@ -385,12 +400,17 @@ impl SettingsHost for McpTestHost {
         self.reconnect_calls += 1;
         Ok(())
     }
-    fn mcp_status(&mut self, _server_id: &str) -> Result<McpStatusView, String> {
-        self.status_result.clone()
+    fn mcp_status(&mut self, _server_id: &str, probe: &McpProbe) -> McpHostCall<McpStatusView> {
+        self.answer(probe, self.status_result.clone())
     }
-    fn mcp_test_draft(&mut self, draft: &McpServer, api_key: Option<&str>) -> Result<McpStatusView, String> {
+    fn mcp_test_draft(
+        &mut self,
+        draft: &McpServer,
+        api_key: Option<&str>,
+        probe: &McpProbe,
+    ) -> McpHostCall<McpStatusView> {
         self.test_draft_calls.push((draft.clone(), api_key.map(str::to_owned)));
-        self.test_draft_result.clone()
+        self.answer(probe, self.test_draft_result.clone())
     }
     fn mcp_approve_launch(&mut self, server_id: &str, fingerprint: &str) -> Result<bool, String> {
         self.approve_launch_calls.push((server_id.to_owned(), fingerprint.to_owned()));
@@ -933,26 +953,6 @@ fn disabling_a_server_with_dependents_asks_first_and_only_then_saves_it_disabled
     assert!(!h.state().saved_calls[0].0.enabled);
 }
 
-/// ts: testing an edited server connects to the draft without saving it
-#[test]
-fn testing_an_edited_server_connects_to_the_draft_without_saving_it() {
-    let mut h = mount_mcp(McpTestHost::default());
-    open_advanced(&mut h, "mcp-files");
-    let edit = button_named(&h, "Edit Files").unwrap();
-    h.click(&edit);
-    h.update(|s, _| {
-        s.settings_ui_mut().mcp.editing.as_mut().unwrap().args = TextEdit::new("--draft");
-    });
-    let test_btn = button_named(&h, "Test connection").unwrap();
-    h.click(&test_btn);
-    assert_eq!(h.state().test_draft_calls.len(), 1);
-    assert_eq!(h.state().test_draft_calls[0].0.args, vec!["--draft"]);
-    let cancel = button_named(&h, "Cancel").unwrap();
-    h.click(&cancel);
-    assert!(h.state().settings_ui().mcp.editing.is_none());
-    assert_eq!(h.state().saved_calls.len(), 0);
-}
-
 /// ts: editing an existing server's connection warns that dependents need approval again
 #[test]
 fn editing_an_existing_servers_connection_warns_that_dependents_need_approval_again() {
@@ -1205,8 +1205,8 @@ fn a_failed_imcp_connection_test_adds_the_checks_that_usually_fix_it() {
         connected: false,
         tool_count: 0,
         tools: Vec::new(),
-        server_capabilities: None,
         error: Some("The MCP connection timed out after 10s.".to_owned()),
+        ..McpStatusView::default()
     });
     let mut h = mount_mcp(host);
     h.click(view::MCP_DIRECTORY_SHOW_ALL_KEY);
@@ -1583,27 +1583,6 @@ fn composio_keeps_its_one_service_allowance_when_its_enabled_operation_inventory
     });
     let sw = switch_named(&h, "Let the model use Composio").unwrap();
     assert!(is_checked(&h, &sw));
-    assert_eq!(h.state().saved_calls.len(), 0);
-}
-
-/// ts: before any discovery the Tools list can load tools with a connection test that saves nothing
-#[test]
-fn before_any_discovery_the_tools_list_can_load_tools_with_a_connection_test_that_saves_nothing() {
-    let mut host = McpTestHost::default();
-    host.tool_list = None;
-    host.test_draft_result = Ok(McpStatusView {
-        connected: true,
-        tool_count: 1,
-        tools: vec!["search".to_owned()],
-        server_capabilities: None,
-        error: None,
-    });
-    let mut h = mount_mcp(host);
-    open_connector(&mut h, "mcp-files");
-    let load = button_named(&h, "Load tools").unwrap();
-    h.click(&load);
-    assert!(switch_named(&h, "Let the model use search").is_some());
-    assert_eq!(h.state().test_draft_calls.len(), 1);
     assert_eq!(h.state().saved_calls.len(), 0);
 }
 

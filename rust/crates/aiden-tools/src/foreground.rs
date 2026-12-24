@@ -269,6 +269,23 @@ where
     let child = AbortSignal::new();
     let run = ForegroundRun { signal: child.clone(), clock: Arc::clone(&clock), deadline };
     let thread_run = run.clone();
+    // Attached before the operation starts, so no cancellation falls between the two. The
+    // operation's own signal is aborted from the listener itself, so a hook that cancels the
+    // caller cannot leave the operation running past its next checkpoint.
+    let gate = Arc::new(Gate::default());
+    let wake = Arc::clone(&gate);
+    let listener_signal = child.clone();
+    let listener = signal.map(move |signal| {
+        signal.add_listener(move || {
+            listener_signal.abort();
+            *wake.signalled.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+            wake.condvar.notify_all();
+        })
+    });
+    if signal.is_some_and(AbortSignal::aborted) {
+        child.abort();
+    }
+    let detached = child.clone();
     let spawned = std::thread::Builder::new().name("aiden-foreground-read".to_owned()).spawn(move || {
         let mut slot = slot;
         let outcome = catch_unwind(AssertUnwindSafe(|| operation(&thread_run)));
@@ -283,39 +300,35 @@ where
             slot.retained = true;
         }
         drop(slot);
-        tx.send(result).ok();
+        // The caller had already cancelled, so whatever the operation came to is not its result.
+        tx.send((result, detached.aborted())).ok();
     });
+    let forget_listener = || {
+        if let (Some(signal), Some(listener)) = (signal, listener) {
+            signal.remove_listener(listener);
+        }
+    };
     if spawned.is_err() {
+        forget_listener();
         return Settled::Done(Err(ForegroundOperationError::Tool(ToolError::new(FOREGROUND_BUSY))));
     }
 
     if signal.is_none() && deadline.is_none() {
         return match rx.recv() {
-            Ok(done) => Settled::Done(done),
+            Ok((done, _)) => Settled::Done(done),
             Err(_) => Settled::Cancelled,
         };
     }
-    let gate = Arc::new(Gate::default());
-    let wake = Arc::clone(&gate);
-    let listener_signal = child.clone();
-    let listener = signal.map(move |signal| {
-        signal.add_listener(move || {
-            // The operation's own signal is aborted from the listener itself, so a hook that
-            // cancels the caller cannot leave the operation running past its next checkpoint.
-            listener_signal.abort();
-            *wake.signalled.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
-            wake.condvar.notify_all();
-        })
-    });
     let settled = loop {
         match rx.try_recv() {
             // The operation saw the deadline first and gave up: still a deadline, not a cancellation.
-            Ok(Err(ForegroundOperationError::Tool(error)))
+            Ok((Err(ForegroundOperationError::Tool(error)), _))
                 if error.aborted && run.deadline_reached() && !signal.is_some_and(AbortSignal::aborted) =>
             {
                 break Settled::Deadline;
             }
-            Ok(done) => break Settled::Done(done),
+            Ok((_, true)) => break Settled::Cancelled,
+            Ok((done, false)) => break Settled::Done(done),
             Err(TryRecvError::Disconnected) => break Settled::Cancelled,
             Err(TryRecvError::Empty) => {}
         }
@@ -334,9 +347,7 @@ where
         let guard = gate.signalled.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let _unused = gate.condvar.wait_timeout(guard, wait);
     };
-    if let (Some(signal), Some(listener)) = (signal, listener) {
-        signal.remove_listener(listener);
-    }
+    forget_listener();
     settled
 }
 

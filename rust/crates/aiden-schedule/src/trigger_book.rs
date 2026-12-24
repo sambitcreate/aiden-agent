@@ -22,6 +22,9 @@ use crate::connector_trigger::TaskConnectorSource;
 use crate::trigger::{ConnectorWatchCondition, ScheduledTaskTrigger, ScheduledTaskWatchSource};
 use crate::types::{ScheduledTask, ScheduledTaskMode};
 
+mod codemode_state;
+pub use codemode_state::{CODEMODE_LAST_LOGS_MAX_BYTES, CodemodeStateCommit, CodemodeStateSnapshot};
+
 /// The bookkeeping file (`SCHEDULED_TASK_TRIGGERS_FILE`).
 pub const SCHEDULED_TASK_TRIGGERS_FILE: &str = "scheduled-task-triggers.json";
 /// One event's payload bound (`TASK_TRIGGER_PAYLOAD_CHARS`).
@@ -167,6 +170,18 @@ pub struct TriggerBook {
     /// Keys of log lines already written by a write that may be retried.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub applied_log_keys: Vec<String>,
+    /// JSON state kept across codemode watch and MCP event runs (up to 32 KiB).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codemode_state: Option<serde_json::Value>,
+    /// Finished codemode runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codemode_runs: Option<u64>,
+    /// The latest codemode run's logs (up to 4 KiB).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codemode_last_logs: Option<String>,
+    /// Where an `mcp_event` subscription resumes; `Some(None)` is a saved `null`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event_cursor: Option<Option<String>>,
 }
 
 /// A trigger task as the shared event core sees it (`TaskTriggerRoutine`).
@@ -191,6 +206,11 @@ pub struct TaskTriggerRoutine {
     /// Script checks that finished so far (`AIDEN_CHECK_RUNS`).
     pub check_runs: u64,
     pub connector_source: Option<TaskConnectorSource>,
+    /// The codemode fields change only through [`ScheduledTaskTriggerStore::commit_codemode_state`].
+    pub codemode_state: Option<serde_json::Value>,
+    pub codemode_runs: Option<u64>,
+    pub codemode_last_logs: Option<String>,
+    pub event_cursor: Option<Option<String>>,
 }
 
 /// A change the caller applies to one routine (`mutate`).
@@ -216,6 +236,10 @@ impl<T> Mutation<T> {
 /// Read-modify-write persistence for the bookkeeping document (`DataStore`).
 pub trait TriggerBookPersistence: Send + Sync {
     fn load(&self) -> serde_json::Value;
+    /// [`Self::load`] with a failed read reported, so a file that can't be read is never replaced.
+    fn try_load(&self) -> Result<serde_json::Value, String> {
+        Ok(self.load())
+    }
     fn save(&self, document: &serde_json::Value) -> Result<(), String>;
 }
 
@@ -291,6 +315,10 @@ impl TriggerBookPersistence for FileTriggerBookPersistence {
         self.data.load().unwrap_or_else(|_| empty_document())
     }
 
+    fn try_load(&self) -> Result<serde_json::Value, String> {
+        self.data.load().map_err(|error| error.to_string())
+    }
+
     fn save(&self, document: &serde_json::Value) -> Result<(), String> {
         self.data.save(document.clone(), &|| true).map_err(|error| error.to_string())
     }
@@ -322,12 +350,46 @@ pub struct ScheduledTaskTriggerStore {
     /// Link token hashes to task ids, kept from the saved bookkeeping so an unknown token is
     /// answered without reading the tasks or writing the file.
     token_index: Mutex<Option<HashMap<String, String>>>,
+    /// Quiet checks' timestamps not written yet, and when each book was last written.
+    quiet_checks: Mutex<HashMap<String, codemode_state::EphemeralCheck>>,
+    persisted_at: Mutex<HashMap<String, u64>>,
+}
+
+/// The document as stored, with its parsed books; fields this app doesn't know stay.
+struct StoredBooks {
+    document: serde_json::Map<String, serde_json::Value>,
+    books: BookDocument,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether two books differ in nothing but the watch's check times.
+fn same_quiet_book(before: &TriggerBook, after: &TriggerBook) -> bool {
+    let strip = |book: &TriggerBook| {
+        let mut book = book.clone();
+        if let Some(watch) = book.watch.as_mut() {
+            watch.last_check_at = None;
+            watch.next_check_at = None;
+        }
+        book
+    };
+    strip(before) == strip(after)
 }
 
 impl ScheduledTaskTriggerStore {
     /// Build the store over its persistence and the saved tasks.
     pub fn new(persistence: Arc<dyn TriggerBookPersistence>, tasks: Tasks, now: NowFn) -> Self {
-        Self { persistence, tasks, now, queue: tokio::sync::Mutex::new(()), token_index: Mutex::new(None) }
+        Self {
+            persistence,
+            tasks,
+            now,
+            queue: tokio::sync::Mutex::new(()),
+            token_index: Mutex::new(None),
+            quiet_checks: Mutex::default(),
+            persisted_at: Mutex::default(),
+        }
     }
 
     /// The task id a link token belongs to, from the in-memory index only (the file is read once,
@@ -409,15 +471,30 @@ impl ScheduledTaskTriggerStore {
         if !mutation.persist {
             return Ok(Some(mutation.result));
         }
-        let mut paused_fingerprint = None;
+        let mut fingerprint = None;
         if was_enabled && !routine.enabled {
             let reason = routine.watch.as_ref().and_then(|watch| watch.last_error.clone()).unwrap_or_default();
             let after_failures = routine.watch.as_ref().is_some_and(|watch| watch.failures >= 3);
             let paused_task = ScheduledTask { enabled: false, ..routine.task.clone() };
             self.tasks.pause(task_id, &reason, after_failures).await?;
-            paused_fingerprint = Some(fingerprint_of(&paused_task));
+            // The pause is part of this change: same revision, so the work it held stays tied to it.
+            fingerprint = Some(fingerprint_of(&paused_task));
         }
-        self.save_locked(&routines, paused_fingerprint.map(|fingerprint| (task_id, fingerprint))).await?;
+        let mut stored = self.stored()?;
+        let Some(base) = stored.books.get_mut(task_id) else { return Ok(Some(mutation.result)) };
+        let mut book = book_of(routine, base);
+        let paused = fingerprint.is_some();
+        if let Some(fingerprint) = fingerprint {
+            book.fingerprint = fingerprint;
+        }
+        let now = self.now_ms();
+        if !paused && self.keep_quiet_check(task_id, base, &book, now) {
+            return Ok(Some(mutation.result));
+        }
+        let watched = book.watch.is_some();
+        *base = book;
+        self.save_document(&stored)?;
+        self.wrote_book(task_id, watched.then_some(now));
         Ok(Some(mutation.result))
     }
 
@@ -429,16 +506,14 @@ impl ScheduledTaskTriggerStore {
         if !matches!(routine.task.trigger, Some(ScheduledTaskTrigger::Webhook { .. })) {
             return false;
         }
-        let mut document = book_document(&self.persistence.load());
-        let Some(mut book) = document.get(task_id).cloned() else { return false };
+        let Ok(mut stored) = self.stored() else { return false };
+        let Some(book) = stored.books.get_mut(task_id) else { return false };
         book.token_hash = token_hash;
         book.needs_new_link = false;
-        document.insert(task_id.to_owned(), book);
-        if self.save_document(&document).is_err() {
+        if self.save_document(&stored).is_err() {
             return false;
         }
-        let mut slot = self.token_index.lock().unwrap_or_else(PoisonError::into_inner);
-        *slot = Some(index_from(&book_document(&self.persistence.load())));
+        *lock(&self.token_index) = Some(index_from(&stored.books));
         true
     }
 
@@ -468,8 +543,8 @@ impl ScheduledTaskTriggerStore {
         options: AppendLogOptions,
     ) -> Result<(), String> {
         let _guard = self.queue.lock().await;
-        let mut document = book_document(&self.persistence.load());
-        let Some(mut book) = document.get(task_id).cloned() else { return Ok(()) };
+        let mut stored = self.stored()?;
+        let Some(book) = stored.books.get_mut(task_id) else { return Ok(()) };
         let keys = book.applied_log_keys.clone();
         if let Some(key) = &options.key {
             if keys.iter().any(|existing| existing == key) {
@@ -496,8 +571,7 @@ impl ScheduledTaskTriggerStore {
         if let Some(key) = options.key {
             book.applied_log_keys = keys.into_iter().chain(std::iter::once(key)).collect();
         }
-        document.insert(task_id.to_owned(), book);
-        self.save_document(&document)
+        self.save_document(&stored)
     }
 
     /// A save after Find sources binds the task's exact source. A new source starts over: a fresh
@@ -509,108 +583,106 @@ impl ScheduledTaskTriggerStore {
         if !matches!(routine.task.trigger, Some(ScheduledTaskTrigger::Connector { .. })) {
             return false;
         }
-        let mut document = book_document(&self.persistence.load());
-        let Some(mut book) = document.get(task_id).cloned() else { return false };
+        let Ok(mut stored) = self.stored() else { return false };
+        let Some(book) = stored.books.get_mut(task_id) else { return false };
         book.held = None;
         book.running.clear();
         book.connector = Some(source);
         book.watch = Some(WatchState { next_check_at: Some(self.now_ms()), ..WatchState::default() });
-        document.insert(task_id.to_owned(), book);
-        self.save_document(&document).is_ok()
+        if self.save_document(&stored).is_err() {
+            return false;
+        }
+        self.wrote_book(task_id, None);
+        true
     }
 
     /// One more finished script check, for `AIDEN_CHECK_RUNS` (`countCheckRun`).
     pub async fn count_check_run(&self, task_id: &str) {
         let _guard = self.queue.lock().await;
-        let mut document = book_document(&self.persistence.load());
-        let Some(mut book) = document.get(task_id).cloned() else { return };
+        let Ok(mut stored) = self.stored() else { return };
+        let Some(book) = stored.books.get_mut(task_id) else { return };
         book.check_runs = book.check_runs.saturating_add(1);
-        document.insert(task_id.to_owned(), book);
-        drop(self.save_document(&document));
+        drop(self.save_document(&stored));
     }
 
+    /// The document as it is on disk now.
+    fn stored(&self) -> Result<StoredBooks, String> {
+        let document = match self.persistence.try_load()? {
+            serde_json::Value::Object(document) => document,
+            _ => serde_json::Map::new(),
+        };
+        let books = books_in(&document);
+        Ok(StoredBooks { document, books })
+    }
+
+    /// Reconciles every trigger task's book with the saved tasks and drops what belongs to no task;
+    /// the file is written only when that changed something.
     async fn load_locked(&self) -> Result<Vec<TaskTriggerRoutine>, String> {
-        let stored = book_document(&self.persistence.load());
+        let mut stored = self.stored()?;
         let now = self.now_ms();
         let tasks: Vec<ScheduledTask> = self.tasks.list().await.into_iter().filter(is_trigger_task).collect();
+        let mut changed = stored.document.get("version").and_then(serde_json::Value::as_u64) != Some(1);
         let mut next = BookDocument::default();
         let mut routines = Vec::with_capacity(tasks.len());
         let mut released = Vec::new();
         for task in tasks {
-            let previous = stored.get(&task.id).cloned();
-            let book = reconcile_task_trigger_book(previous.as_ref(), &task, now);
-            if let Some(previous) = &previous
-                && previous.fingerprint != book.fingerprint
+            let previous = stored.books.get(&task.id);
+            let checked = previous.map(|book| self.with_quiet_check(&task.id, book));
+            let book = reconcile_task_trigger_book(checked.as_ref(), &task, now);
+            let kept = previous.filter(|previous| previous.fingerprint == book.fingerprint);
+            if let Some(previous) = previous
+                && kept.is_none()
             {
                 let before = parse_fingerprint(&previous.fingerprint);
                 let link_gone =
                     before.trigger_kind.as_deref() == Some("webhook") && book_kind(&task.trigger) != Some("webhook");
-                let script_gone = before.trigger_kind.as_deref() == Some("watch")
-                    && before.watch_source_type.as_deref() == Some("script")
-                    && !(book_kind(&task.trigger) == Some("watch")
-                        && matches!(
-                            task.trigger,
-                            Some(ScheduledTaskTrigger::Watch { source: ScheduledTaskWatchSource::Script { .. }, .. })
-                        ));
+                let script_gone = before.watch_source_type.as_deref() == Some("script")
+                    && !matches!(
+                        task.trigger,
+                        Some(ScheduledTaskTrigger::Watch { source: ScheduledTaskWatchSource::Script { .. }, .. })
+                    );
                 if link_gone || script_gone {
                     released.push(task.id.clone());
                 }
+                self.wrote_book(&task.id, None);
             }
-            next.insert(task.id.clone(), book.clone());
+            changed |= kept.is_none();
+            // Timestamps that are only in memory stay off the disk.
+            next.insert(task.id.clone(), kept.cloned().unwrap_or_else(|| book.clone()));
             routines.push(routine_of(task, &book));
         }
-        for (id, book) in stored.iter() {
-            if next.contains_key(id) {
-                continue;
-            }
+        let raw_ids = stored.document.get("tasks").and_then(serde_json::Value::as_object);
+        changed |= raw_ids.is_some_and(|tasks| tasks.keys().any(|id| !next.contains_key(id)));
+        for (id, book) in stored.books.iter().filter(|(id, _)| !next.contains_key(*id)) {
+            let before = parse_fingerprint(&book.fingerprint);
+            if before.trigger_kind.as_deref() == Some("webhook")
+                || before.watch_source_type.as_deref() == Some("script")
             {
-                let before = parse_fingerprint(&book.fingerprint);
-                if before.trigger_kind.as_deref() == Some("webhook")
-                    || (before.trigger_kind.as_deref() == Some("watch")
-                        && before.watch_source_type.as_deref() == Some("script"))
-                {
-                    released.push(id.clone());
-                }
+                released.push(id.clone());
             }
         }
-        *self.token_index.lock().unwrap_or_else(PoisonError::into_inner) = Some(index_from(&next));
-        self.save_document(&next).map_err(|error| error.to_string())?;
+        self.forget_quiet_checks(&next);
+        *lock(&self.token_index) = Some(index_from(&next));
+        if changed {
+            stored.books = next;
+            self.save_document(&stored)?;
+        }
         for id in released {
             self.tasks.released(&id);
         }
         Ok(routines)
     }
 
-    async fn save_locked(
-        &self,
-        routines: &[TaskTriggerRoutine],
-        fingerprint_override: Option<(&str, String)>,
-    ) -> Result<(), String> {
-        let base = book_document(&self.persistence.load());
-        let mut document = BookDocument::default();
-        for routine in routines {
-            let base_book = base.get(&routine.id).cloned().unwrap_or_else(|| TriggerBook {
-                fingerprint: fingerprint_of(&routine.task),
-                revision: routine.revision,
-                ..TriggerBook::default()
-            });
-            let mut book = book_of(routine, &base_book);
-            if let Some((id, fingerprint)) = &fingerprint_override
-                && *id == routine.id
-            {
-                book.fingerprint.clone_from(fingerprint);
-            }
-            document.insert(routine.id.clone(), book);
-        }
-        self.save_document(&document)
-    }
-
-    fn save_document(&self, document: &BookDocument) -> Result<(), String> {
-        let tasks = document
+    fn save_document(&self, stored: &StoredBooks) -> Result<(), String> {
+        let tasks = stored
+            .books
             .iter()
             .map(|(id, book)| (id.clone(), serde_json::to_value(book).unwrap_or_default()))
             .collect::<serde_json::Map<String, serde_json::Value>>();
-        self.persistence.save(&serde_json::json!({ "version": 1, "tasks": tasks }))
+        let mut document = stored.document.clone();
+        document.insert("version".to_owned(), 1.into());
+        document.insert("tasks".to_owned(), serde_json::Value::Object(tasks));
+        self.persistence.save(&serde_json::Value::Object(document))
     }
 }
 
@@ -635,6 +707,10 @@ type BookDocument = BTreeMap<String, TriggerBook>;
 
 /// The stored books (`books(draft)`), read only from the document's `tasks` object.
 fn book_document(document: &serde_json::Value) -> BookDocument {
+    document.as_object().map(books_in).unwrap_or_default()
+}
+
+fn books_in(document: &serde_json::Map<String, serde_json::Value>) -> BookDocument {
     let Some(tasks) = document.get("tasks").and_then(serde_json::Value::as_object) else {
         return BookDocument::new();
     };
@@ -656,7 +732,7 @@ fn book_kind(trigger: &Option<ScheduledTaskTrigger>) -> Option<&'static str> {
     }
 }
 
-/// `fingerprintOf`: the trigger, prompt, on/off state and reviewed script binding.
+/// `triggerFingerprint`: the trigger, prompt, on/off state, reviewed bindings and expiry.
 pub fn fingerprint_of(task: &ScheduledTask) -> String {
     let mut value = serde_json::Map::new();
     value.insert("trigger".into(), serde_json::to_value(&task.trigger).unwrap_or_default());
@@ -664,6 +740,12 @@ pub fn fingerprint_of(task: &ScheduledTask) -> String {
     value.insert("enabled".into(), serde_json::Value::Bool(task.enabled));
     if let Some(binding) = &task.script_binding {
         value.insert("scriptBinding".into(), serde_json::to_value(binding).unwrap_or_default());
+    }
+    if let Some(binding) = &task.codemode_binding {
+        value.insert("codemodeBinding".into(), serde_json::to_value(binding).unwrap_or_default());
+    }
+    if let Some(expires_at) = task.expires_at {
+        value.insert("expiresAt".into(), expires_at.into());
     }
     serde_json::Value::Object(value).to_string()
 }
@@ -725,6 +807,21 @@ fn source_key(trigger: Option<&ScheduledTaskTrigger>) -> String {
             serde_json::json!(["mcp_event", server_id, event, resource_uri, args, code]).to_string()
         }
         None => serde_json::Value::Null.to_string(),
+    }
+}
+
+fn is_codemode_watch(trigger: Option<&ScheduledTaskTrigger>) -> bool {
+    matches!(trigger, Some(ScheduledTaskTrigger::Watch { source: ScheduledTaskWatchSource::Codemode { .. }, .. }))
+}
+
+/// How often a trigger that checks does so (`watchIntervalMs`).
+pub fn watch_interval_ms(trigger: Option<&ScheduledTaskTrigger>) -> Option<u64> {
+    match trigger? {
+        ScheduledTaskTrigger::Watch { every_seconds: Some(seconds), .. } => Some(u64::from(*seconds) * 1_000),
+        ScheduledTaskTrigger::Watch { every_minutes, .. } | ScheduledTaskTrigger::Connector { every_minutes, .. } => {
+            Some(u64::from(*every_minutes) * 60_000)
+        }
+        _ => None,
     }
 }
 
@@ -794,23 +891,35 @@ pub fn reconcile_task_trigger_book(book: Option<&TriggerBook>, task: &ScheduledT
         if !keeps_connector {
             next.connector = None;
         }
+        let same_mcp_target = match (&task.trigger, before_trigger.as_ref()) {
+            (
+                Some(ScheduledTaskTrigger::McpEvent { server_id, event, resource_uri, .. }),
+                Some(ScheduledTaskTrigger::McpEvent {
+                    server_id: before_server,
+                    event: before_event,
+                    resource_uri: before_uri,
+                    ..
+                }),
+            ) => server_id == before_server && event == before_event && resource_uri == before_uri,
+            _ => false,
+        };
+        if !same_mcp_target {
+            next.event_cursor = None;
+        }
+        // An edited check of the same kind keeps its state.
+        if !same_mcp_target && !(is_codemode_watch(before_trigger.as_ref()) && is_codemode_watch(task.trigger.as_ref()))
+        {
+            next.codemode_state = None;
+            next.codemode_runs = None;
+            next.codemode_last_logs = None;
+        }
         return next;
     }
-    if let (
-        Some(ScheduledTaskTrigger::Watch { every_minutes, .. } | ScheduledTaskTrigger::Connector { every_minutes, .. }),
-        Some(ScheduledTaskTrigger::Watch { .. } | ScheduledTaskTrigger::Connector { .. }),
-    ) = (&task.trigger, before_trigger.as_ref())
+    if let (Some(before_every), Some(every)) =
+        (watch_interval_ms(before_trigger.as_ref()), watch_interval_ms(task.trigger.as_ref()))
+        && before_every != every
     {
-        let before_every = match before_trigger.as_ref() {
-            Some(
-                ScheduledTaskTrigger::Watch { every_minutes, .. }
-                | ScheduledTaskTrigger::Connector { every_minutes, .. },
-            ) => *every_minutes,
-            _ => *every_minutes,
-        };
-        if before_every != *every_minutes {
-            watch.next_check_at = Some(watch.last_check_at.unwrap_or(now) + u64::from(*every_minutes) * 60_000);
-        }
+        watch.next_check_at = Some(watch.last_check_at.unwrap_or(now) + every);
     }
     if before.enabled == Some(false) && task.enabled {
         watch.failures = 0;
@@ -859,6 +968,10 @@ fn routine_of(task: ScheduledTask, book: &TriggerBook) -> TaskTriggerRoutine {
         watch: book.watch.clone(),
         check_runs: book.check_runs,
         connector_source: book.connector.clone(),
+        codemode_state: book.codemode_state.clone(),
+        codemode_runs: book.codemode_runs,
+        codemode_last_logs: book.codemode_last_logs.clone(),
+        event_cursor: book.event_cursor.clone(),
         task,
     }
 }
@@ -899,6 +1012,10 @@ fn book_of(routine: &TaskTriggerRoutine, base: &TriggerBook) -> TriggerBook {
         connector: base.connector.clone(),
         needs_new_link: base.needs_new_link,
         applied_log_keys,
+        codemode_state: base.codemode_state.clone(),
+        codemode_runs: base.codemode_runs,
+        codemode_last_logs: base.codemode_last_logs.clone(),
+        event_cursor: base.event_cursor.clone(),
     }
 }
 
@@ -1131,6 +1248,11 @@ fn parse_book(value: &serde_json::Value) -> Option<TriggerBook> {
         connector: parse_connector_source(row.get("connector")),
         needs_new_link,
         applied_log_keys,
+        codemode_state: row.get("codemodeState").filter(|state| codemode_state::codemode_state_fits(state)).cloned(),
+        codemode_runs: finite(row.get("codemodeRuns")),
+        codemode_last_logs: text(row.get("codemodeLastLogs"))
+            .map(|logs| codemode_state::cap_utf8_bytes(logs, CODEMODE_LAST_LOGS_MAX_BYTES)),
+        event_cursor: codemode_state::parse_event_cursor(row.get("eventCursor")),
     })
 }
 

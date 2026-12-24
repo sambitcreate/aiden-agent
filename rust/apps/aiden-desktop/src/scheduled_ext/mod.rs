@@ -1,25 +1,19 @@
 //! Desktop extensions for scheduled tasks (`B-14` + `B-21`):
 //! - Post-sleep online-aware wake coordinator (`ScheduleResumeWake` wired to `online_signal`)
 //! - Scheduled notification gate (quiet hours + daily cap + morning digest)
-//! - QuickJS zero-token codemode check bridge (`aiden-agent-runtime::scheduled_codemode`).
+//! - JavaScript checks with the task's tools, and the trigger runtime's desktop ports.
 
-pub mod codemode_tools;
-pub mod mcp_push_driver;
+pub(crate) mod codemode_tools;
+pub(crate) mod mcp_push_driver;
+pub(crate) mod triggers;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
-use aiden_agent_runtime::scheduled_codemode::{
-    QuickJsCodemodeRequest, QuickJsCodemodeTool, QuickJsToolDispatcher, run_quickjs_codemode_script,
-};
 use aiden_core::Clock;
 use aiden_json::Value as AidenValue;
-use aiden_schedule::codemode::{
-    ScheduledCodemodeSandboxOutput, ScheduledCodemodeSandboxPort, ScheduledCodemodeSandboxRequest,
-    ScheduledCodemodeToolExecutor,
-};
 use aiden_schedule::notification_gate::{
     DEFAULT_SCHEDULED_DAILY_NOTIFICATION_LIMIT, NotificationGateAction, NotificationGatePolicy,
     ScheduledNotificationGate,
@@ -27,7 +21,6 @@ use aiden_schedule::notification_gate::{
 use aiden_schedule::resume_wake::{ResumeWakeConfig, ScheduleResumeWake};
 use aiden_schedule::service::ScheduleServiceCore;
 use aiden_schedule::types::{ScheduledTask, ScheduledTaskQuietHours};
-use async_trait::async_trait;
 use tokio::sync::Notify;
 
 use crate::app::{App, AppEvent, UiEvent, UiSender};
@@ -36,6 +29,22 @@ use crate::schedule_runtime::ScheduleUiEvent;
 /// Minimum wall-vs-monotonic clock jump indicating the OS slept across a timer wait.
 pub const SLEEP_GAP_THRESHOLD_MS: i64 = 5_000;
 const DEFAULT_IDLE_TIMER_TICK: Duration = Duration::from_secs(60);
+/// How often a waiting timer reads the clock.
+const CLOCK_POLL: Duration = Duration::from_millis(500);
+
+/// Waits until the clock has moved on by `delay`. Tokio's own timer stands still while the computer
+/// sleeps, so a long wait also reads the clock on the way.
+pub(crate) async fn wait_on_clock(clock: &dyn Clock, delay: Duration) {
+    let until = clock.now_ms().saturating_add(i64::try_from(delay.as_millis()).unwrap_or(i64::MAX));
+    let latest = tokio::time::Instant::now() + delay;
+    while clock.now_ms() < until {
+        let left = latest.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        tokio::time::sleep(left.min(CLOCK_POLL)).await;
+    }
+}
 
 static RESUME_WAKES: OnceLock<Mutex<HashMap<PathBuf, Arc<ScheduleResumeWake>>>> = OnceLock::new();
 static NOTIFICATION_GATES: OnceLock<Mutex<HashMap<PathBuf, ScheduledNotificationGate>>> = OnceLock::new();
@@ -46,16 +55,6 @@ fn wake_map() -> &'static Mutex<HashMap<PathBuf, Arc<ScheduleResumeWake>>> {
 
 fn gate_map() -> &'static Mutex<HashMap<PathBuf, ScheduledNotificationGate>> {
     NOTIFICATION_GATES.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// Suspend the active profile's scheduler and wake coordinator across OS sleep.
-pub fn handle_system_suspend(app: &App) {
-    if let Some(scheduler) = app.scheduled.runtime.scheduler.as_ref() {
-        scheduler.core.suspend();
-    }
-    if let Some(wake) = wake_map().lock().unwrap_or_else(PoisonError::into_inner).get(&app.paths.user_data).cloned() {
-        wake.suspend();
-    }
 }
 
 fn start_resume_wake(
@@ -88,16 +87,12 @@ fn start_resume_wake(
     wake.resume(handle);
 }
 
-/// Start (or restart) the online-aware post-sleep wake coordinator (`schedule-resume-wake.ts`):
-/// ensures the scheduler is marked suspended so overdue runs wait for 2 consecutive OS online
-/// reads (2 s poll, 120 s max) before calling `core.resume_scheduler()` and waking the timer loop.
+/// The computer woke or was unlocked, or its network changed (`onResumeOrUnlock`): once it has been
+/// online for two reads in a row (2 s apart, 120 s at most), what is due runs.
 pub fn handle_system_resume(app: &App) {
     let Some(scheduler) = app.scheduled.runtime.scheduler.clone() else {
         return;
     };
-    if !scheduler.core.is_suspended() {
-        scheduler.core.suspend();
-    }
     start_resume_wake(&app.paths.user_data, &scheduler.core, &scheduler.rearm, &scheduler.clock, &scheduler.handle);
 }
 
@@ -141,12 +136,11 @@ pub async fn drive_timers_with_sleep_and_digest(
         last_mono = now_mono;
 
         if wall_delta.saturating_sub(mono_delta) >= SLEEP_GAP_THRESHOLD_MS {
-            if !core.is_suspended() {
-                core.suspend();
-            }
+            // The computer slept: nothing that came due starts before the network is back.
+            core.suspend();
             start_resume_wake(&user_data, &core, &rearm, &clock, &handle);
         } else {
-            let _ = core.process_due(false).await;
+            drop(core.process_due(false).await);
             core.pump_catch_up(now_wall);
         }
 
@@ -156,17 +150,15 @@ pub async fn drive_timers_with_sleep_and_digest(
             let _ = ui.try_send(UiEvent::App(AppEvent::Scheduled(ScheduleUiEvent::FlushDeferredNotifications)));
         }
 
-        let wall_delay = core
-            .next_wall_clock_delay_ms(now_after)
-            .map(Duration::from_millis)
-            .unwrap_or(DEFAULT_IDLE_TIMER_TICK);
+        let wall_delay =
+            core.next_wall_clock_delay_ms(now_after).map(Duration::from_millis).unwrap_or(DEFAULT_IDLE_TIMER_TICK);
         let delay = match digest_delay {
             Some(0) => wall_delay.min(Duration::from_millis(250)),
             Some(ms) => wall_delay.min(Duration::from_millis(ms)),
             None => wall_delay,
         };
         tokio::select! {
-            () = tokio::time::sleep(delay) => {}
+            () = wait_on_clock(clock.as_ref(), delay) => {}
             () = rearm.notified() => {}
         }
     }
@@ -187,7 +179,7 @@ fn current_schedule_now_ms(app: &App) -> i64 {
 }
 
 /// Read quiet-hours + daily-cap policy from `settings.json` for `app`.
-pub fn notification_policy_for(app: &App, now_ms: i64) -> NotificationGatePolicy {
+pub fn notification_policy_for(app: &App) -> NotificationGatePolicy {
     let doc = app.services.stores.settings.load().ok();
     let settings = doc.as_ref().and_then(|d| d.get("settings"));
     let quiet_hours: Option<ScheduledTaskQuietHours> = settings
@@ -198,8 +190,7 @@ pub fn notification_policy_for(app: &App, now_ms: i64) -> NotificationGatePolicy
         .and_then(AidenValue::as_i64)
         .and_then(|n| u32::try_from(n).ok())
         .unwrap_or(DEFAULT_SCHEDULED_DAILY_NOTIFICATION_LIMIT);
-    let utc_offset_minutes = aiden_schedule::notification_gate::local_utc_offset_minutes(now_ms);
-    NotificationGatePolicy { quiet_hours, daily_limit, utc_offset_minutes }
+    NotificationGatePolicy { quiet_hours, daily_limit, time_zone: aiden_schedule::tz::system_timezone() }
 }
 
 /// Bounded delay (`<= 30 s`) until any deferred quiet-hours digest is due for `user_data`.
@@ -211,7 +202,7 @@ pub fn next_digest_delay_ms(user_data: &Path, now_ms: i64) -> Option<u64> {
 /// Gate a scheduled-task notification through quiet hours and the local-day cap.
 pub fn gate_notification(app: &App, task: &ScheduledTask, body: &str, chat_id: Option<&str>) -> NotificationGateAction {
     let now_ms = current_schedule_now_ms(app);
-    let policy = notification_policy_for(app, now_ms);
+    let policy = notification_policy_for(app);
     let action = {
         let mut map = gate_map().lock().unwrap_or_else(PoisonError::into_inner);
         let gate = map.entry(app.paths.user_data.clone()).or_default();
@@ -228,77 +219,20 @@ pub fn gate_notification(app: &App, task: &ScheduledTask, body: &str, chat_id: O
 /// Flush any deferred quiet-hours notifications for `app` if quiet hours have ended.
 pub fn flush_deferred_notifications(app: &App) -> Option<aiden_schedule::notification_gate::ScheduledDigestDelivery> {
     let now_ms = current_schedule_now_ms(app);
-    let policy = notification_policy_for(app, now_ms);
+    let policy = notification_policy_for(app);
     let mut map = gate_map().lock().unwrap_or_else(PoisonError::into_inner);
     let gate = map.get_mut(&app.paths.user_data)?;
     gate.flush_due(&policy, now_ms)
 }
 
-/// Flush and deliver any due quiet-hours morning digest notification on the UI thread.
+/// The quiet hours ended: one notification for everything they held (`onDigest`).
 pub fn deliver_digest_notification(app: &mut App) {
     let Some(digest) = flush_deferred_notifications(app) else {
         return;
     };
-    if app.env.redirect.is_none() {
-        use aiden_remote_host::pairing_requests::{
-            PairingRequestNotificationContent, PairingRequestNotifierSystem,
-        };
-        let system = crate::notifications::SystemNotifications::new();
-        if system.is_supported() {
-            let content = PairingRequestNotificationContent {
-                title: digest.title.clone(),
-                body: digest.body.clone(),
-            };
-            let _shown = system.notify(&content, Arc::new(|| {}));
-        }
-    }
-    app.scheduled.runtime.notifications.push((digest.title, digest.body));
+    let task = ScheduledTask { name: digest.title, notify: true, ..ScheduledTask::default() };
+    crate::schedule_runtime::deliver_notification(app, &task, &digest.body, digest.chat_id.as_deref());
 }
 
-/// QuickJS sandbox adapter implementing [`ScheduledCodemodeSandboxPort`] over `aiden-agent-runtime`.
-#[derive(Debug, Default)]
-pub struct QuickJsScheduledCodemodeSandbox;
-
-struct ExecutorBridge(Arc<dyn ScheduledCodemodeToolExecutor>);
-
-#[async_trait]
-impl QuickJsToolDispatcher for ExecutorBridge {
-    async fn call_tool(&self, name: &str, args: AidenValue) -> Result<AidenValue, String> {
-        let serde_args: serde_json::Value =
-            serde_json::from_str(&aiden_json::to_string(&args)).unwrap_or(serde_json::Value::Null);
-        let outcome = self.0.execute(name, serde_args).await?;
-        let text = serde_json::to_string(&outcome.value).map_err(|e| e.to_string())?;
-        aiden_json::parse(&text).map_err(|e| e.to_string())
-    }
-}
-
-#[async_trait]
-impl ScheduledCodemodeSandboxPort for QuickJsScheduledCodemodeSandbox {
-    async fn execute(
-        &self,
-        request: ScheduledCodemodeSandboxRequest,
-        executor: Arc<dyn ScheduledCodemodeToolExecutor>,
-    ) -> Result<ScheduledCodemodeSandboxOutput, String> {
-        let qjs_req = QuickJsCodemodeRequest {
-            wrapped_code: request.wrapped_code,
-            tools: request
-                .tools
-                .into_iter()
-                .map(|t| QuickJsCodemodeTool { name: t.name, description: t.description })
-                .collect(),
-            input_json: request.input_json,
-            timeout_ms: request.timeout_ms,
-            memory_limit_bytes: request.memory_limit_bytes,
-            max_tool_calls: request.max_tool_calls,
-        };
-        let out = run_quickjs_codemode_script(qjs_req, Arc::new(ExecutorBridge(executor))).await?;
-        let value = out.value.and_then(|v| serde_json::from_str::<serde_json::Value>(&aiden_json::to_string(&v)).ok());
-        Ok(ScheduledCodemodeSandboxOutput {
-            ok: out.ok,
-            value,
-            logs: out.logs,
-            tool_calls: out.tool_calls,
-            error: out.error,
-        })
-    }
-}
+#[cfg(test)]
+mod tests;

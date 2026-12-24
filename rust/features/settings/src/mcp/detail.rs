@@ -22,6 +22,7 @@ use aiden_ui::components::text::badge;
 use aiden_ui::pal::Tone;
 use rune::{El, Tx, col, el, row, text};
 
+use crate::mcp::probe::load_tools;
 use crate::mcp::view::{
     badge_color, connector_tile_key, open_remove_dialog, open_server_editor, save_access, toggle_server,
 };
@@ -444,35 +445,22 @@ fn tools_section<H: SettingsHost + 'static>(host: &H, server: &McpServer, disabl
 
     if inventory.is_none() && !composio {
         let server_for_load = server.clone();
+        let loading = ui.loading_tools.contains(&server.id);
         let mut box_el = col()
             .w_full()
             .gap(6.0)
             .child(text("Tools appear here once Aiden connects to this server.").font(t.small).color(p.text3).wrap())
             .child(
                 row().child(
-                    Button::new(format!("mcp-load-tools-{}", server.id), "Load tools")
-                        .variant(Variant::Filled)
-                        .size(Size::Small)
-                        .disabled(disabled)
-                        .on_press(move |h: &mut H, _tx| match h.mcp_test_draft(&server_for_load, None) {
-                            Ok(status) if status.connected => {
-                                let summaries = status
-                                    .tools
-                                    .into_iter()
-                                    .map(|name| McpToolSummary { name, title: None, read_only: None })
-                                    .collect();
-                                h.settings_ui_mut().mcp.tool_load_error.remove(&server_for_load.id);
-                                h.settings_ui_mut().mcp.loaded_tools.insert(server_for_load.id.clone(), summaries);
-                            }
-                            Ok(status) => {
-                                let err = status.error.unwrap_or_else(|| "Couldn’t connect to this server.".to_owned());
-                                h.settings_ui_mut().mcp.tool_load_error.insert(server_for_load.id.clone(), err);
-                            }
-                            Err(err) => {
-                                h.settings_ui_mut().mcp.tool_load_error.insert(server_for_load.id.clone(), err);
-                            }
-                        })
-                        .build(p, t),
+                    Button::new(
+                        format!("mcp-load-tools-{}", server.id),
+                        if loading { "Loading…" } else { "Load tools" },
+                    )
+                    .variant(Variant::Filled)
+                    .size(Size::Small)
+                    .disabled(disabled || loading)
+                    .on_press(move |h: &mut H, tx| load_tools(h, &server_for_load, tx))
+                    .build(p, t),
                 ),
             );
         if let Some(err) = ui.tool_load_error.get(&server.id) {

@@ -3,7 +3,7 @@
 //! call waits for its own "Allow once" card (`subagent-mcp-read-core.ts`, `mcp-mutation-broker`).
 //! The connector is a loopback service.
 
-use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario};
+use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario, ToolScenarioHandle};
 use aiden_json::{Object, Value};
 use aiden_mcp::server::{McpServer, McpTransport};
 
@@ -35,9 +35,47 @@ fn offered_tools(app: &AppHarness, marker: &str) -> Vec<String> {
         .collect()
 }
 
+/// Sends `prompt`, whose turn starts one helper on task `marker`, granted both tools, that calls
+/// `tools` in order.
+fn run_helper(app: &mut AppHarness, prompt: &str, marker: &str, tools: &[&str]) -> ToolScenarioHandle {
+    let child = app
+        .provider
+        .enqueue_tool_scenario(ToolScenario {
+            prompt: marker.to_owned(),
+            calls: tools
+                .iter()
+                .map(|tool| ScriptedCall { name: format!("mcp__notes__{tool}"), arguments: Object::new() })
+                .collect(),
+            final_text: "Helper done.".to_owned(),
+        })
+        .expect("enqueue child");
+    app.provider
+        .enqueue_tool_scenario(ToolScenario {
+            prompt: prompt.to_owned(),
+            calls: vec![ScriptedCall {
+                name: "subagent".to_owned(),
+                arguments: object(aiden_json::json!({
+                    "execution": "foreground",
+                    "capabilities": {
+                        "workspaceRead": false,
+                        "workspaceWrite": false,
+                        "web": false,
+                        "mcp": [{ "serverId": "notes", "tools": ["read_note"] }],
+                        "mcpMutations": [{ "serverId": "notes", "tools": ["write_note"] }],
+                    },
+                    "tasks": [{ "role": "scout", "label": "Notes", "task": marker }]
+                })),
+            }],
+            final_text: format!("Done: {prompt}"),
+        })
+        .expect("enqueue parent");
+    app.send_with_button(prompt);
+    child
+}
+
 /// rust-only: the granted read tool used to be lost when the same helper also got a mutating one
 #[test]
-fn a_helper_granted_read_and_mutating_connector_tools_can_call_both_after_each_is_allowed() {
+fn a_helper_granted_read_and_mutating_connector_tools_can_call_either_after_it_is_allowed() {
     let schema = aiden_json::json!({"type": "object", "properties": {}});
     let fake = FakeProviderMcpServer::start_serving(
         aiden_json::json!([
@@ -73,56 +111,34 @@ fn a_helper_granted_read_and_mutating_connector_tools_can_call_both_after_each_i
         )
         .expect("save mcpServers");
 
-    let marker = "E2E connector helper child";
-    let call = |name: &str| ScriptedCall { name: name.to_owned(), arguments: Object::new() };
-    let child = app
-        .provider
-        .enqueue_tool_scenario(ToolScenario {
-            prompt: marker.to_owned(),
-            calls: vec![call("mcp__notes__read_note"), call("mcp__notes__write_note")],
-            final_text: "Used both.".to_owned(),
-        })
-        .expect("enqueue child");
-    let prompt = "Update the notes with a helper.";
-    let capabilities = aiden_json::json!({
-        "workspaceRead": false,
-        "workspaceWrite": false,
-        "web": false,
-        "mcp": [{ "serverId": "notes", "tools": ["read_note"] }],
-        "mcpMutations": [{ "serverId": "notes", "tools": ["write_note"] }],
-    });
-    app.provider
-        .enqueue_tool_scenario(ToolScenario {
-            prompt: prompt.to_owned(),
-            calls: vec![ScriptedCall {
-                name: "subagent".to_owned(),
-                arguments: object(aiden_json::json!({
-                    "execution": "foreground",
-                    "capabilities": capabilities,
-                    "tasks": [{ "role": "scout", "label": "Update notes", "task": marker }]
-                })),
-            }],
-            final_text: "The helper finished.".to_owned(),
-        })
-        .expect("enqueue parent");
-    app.send_with_button(prompt);
-
+    // One helper reads, then tries to write: a foreground helper gets one outbound call
+    // (`maxNetworkOperations: 1`, main/services/subagents/subagent-foreground-persistence-v2.ts:405).
+    let reader = "E2E connector helper reader";
+    let read_child = run_helper(&mut app, "Read the notes with a helper.", reader, &["read_note", "write_note"]);
     app.wait_until("the read card", |a| {
         a.has_text_containing("read-only MCP tool notes:read_note") && a.button("Allow once").is_some()
     });
     assert!(fake.called_tools().is_empty(), "nothing is called before it is allowed");
     app.click_button("Allow once");
+    app.wait_until("the reader's turn settles", |a| a.has_text_containing("Done: Read the notes with a helper."));
+    assert!(read_child.state().error.is_none(), "{:?}", read_child.state().error);
+    assert_eq!(fake.called_tools(), vec!["read_note"], "the second outbound call is refused");
+
+    let writer = "E2E connector helper writer";
+    let write_child = run_helper(&mut app, "Update the notes with a helper.", writer, &["write_note"]);
     app.wait_until("the change card", |a| {
         a.has_text_containing("Mutate through notes:write_note") && a.button("Allow once").is_some()
     });
     assert_eq!(fake.called_tools(), vec!["read_note"]);
     app.click_button("Allow once");
-    app.wait_until("parent turn settles", |a| a.has_text_containing("The helper finished."));
-
-    assert!(child.state().error.is_none(), "{:?}", child.state().error);
+    app.wait_until("the writer's turn settles", |a| a.has_text_containing("Done: Update the notes with a helper."));
+    assert!(write_child.state().error.is_none(), "{:?}", write_child.state().error);
     assert_eq!(fake.called_tools(), vec!["read_note", "write_note"]);
-    let offered = offered_tools(&app, marker);
-    for tool in ["mcp__notes__read_note", "mcp__notes__write_note"] {
-        assert!(offered.iter().any(|name| name == tool), "{tool} is offered: {offered:?}");
+
+    for marker in [reader, writer] {
+        let offered = offered_tools(&app, marker);
+        for tool in ["mcp__notes__read_note", "mcp__notes__write_note"] {
+            assert!(offered.iter().any(|name| name == tool), "{tool} is offered to {marker}: {offered:?}");
+        }
     }
 }

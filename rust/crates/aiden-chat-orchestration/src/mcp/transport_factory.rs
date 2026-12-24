@@ -16,6 +16,7 @@ use aiden_mcp::server::{McpServer, McpTransport};
 use aiden_mcp::status_events::McpLiveStatusRegistry;
 use aiden_mcp::transport::{McpStdioTransportOptions, StdioTransport};
 
+use super::closing::StdioServers;
 use super::{ManagerCredentialDeps, provider_auth};
 
 /// Who a connection belongs to, and with it whose runtime secrets it registers.
@@ -35,6 +36,7 @@ pub(super) struct TransportFactory {
     pub(super) provider_auth: Option<Arc<provider_auth::McpProviderAuthService>>,
     pub(super) http_fetch: Arc<dyn McpFetch>,
     pub(super) status_registry: McpLiveStatusRegistry,
+    pub(super) stdio: Arc<StdioServers>,
 }
 
 impl TransportFactory {
@@ -50,13 +52,15 @@ impl TransportFactory {
             // `desktopStdioLaunch`: a Mac app connector runs through the trusted launcher, which
             // verifies the app's signed bundle even if the approved pathname was replaced.
             let launch = desktop_stdio_launch(resolved, imcp_launcher_path).map_err(McpError::io)?;
-            return Ok(StdioTransport::new(McpStdioTransportOptions {
+            let transport = StdioTransport::new(McpStdioTransportOptions {
                 command: launch.command,
                 args: launch.args,
                 env: launch.env,
                 environment: self.env.clone(),
                 ..McpStdioTransportOptions::default()
-            }));
+            });
+            self.stdio.add(&transport);
+            return Ok(transport);
         }
         let Some(url) = resolved.url.as_deref().filter(|url| !url.trim().is_empty()) else {
             return Err(McpError::io("This MCP server needs a URL."));

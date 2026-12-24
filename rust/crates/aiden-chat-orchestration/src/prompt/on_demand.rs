@@ -33,6 +33,7 @@ pub const ON_DEMAND_TOOL_NAMES: &[&str] = &[
     "schedule_task",
     "list_projects",
     "list_mcp_servers",
+    "list_mcp_events",
     "share_image",
     "workspace_artifact",
     "render_artifact",

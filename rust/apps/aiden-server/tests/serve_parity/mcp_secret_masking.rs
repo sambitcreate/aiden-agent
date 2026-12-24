@@ -28,7 +28,8 @@ async fn a_refused_mcp_connection_is_reported_without_the_header_secret_it_echoe
 
     let (pool, tools, report) = start_mcp_extension(tmp.path(), 5_000).await;
     assert!(tools.is_empty());
-    assert!(report.contains("team refused [REDACTED]"), "the cause stays readable: {report}");
+    // Diagnostics use the lower-case placeholder (main/shared/stderr-diagnostics.ts:35).
+    assert!(report.contains("team refused [redacted]"), "the cause stays readable: {report}");
     assert!(!report.contains(secret), "{report}");
     pool.close().await;
     server.close();

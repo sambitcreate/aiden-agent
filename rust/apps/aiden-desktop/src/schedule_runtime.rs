@@ -30,17 +30,18 @@ use aiden_config::PortableConfigStores;
 use aiden_core::Clock;
 use aiden_json::Value as JsonValue;
 use aiden_schedule::chat_delivery::{
-    AdmittedTaskTurn, AdmittedTurnHandle, AgentNoticeOutcome, AgentNoticePost, TaskRunChat, TaskRunChatDelivery,
-    TaskRunChatDeliveryDeps, TaskRunDeliveryOptions, TaskRunExecution, TaskRunOutcome,
+    AdmittedTaskTurn, AdmittedTurnHandle, AgentNoticeOutcome, AgentNoticePost, AgentNoticeTone, TaskRunChat,
+    TaskRunChatDelivery, TaskRunChatDeliveryDeps, TaskRunDeliveryOptions, TaskRunExecution, TaskRunOutcome,
 };
 use aiden_schedule::execution_policy::{ScheduledGenerationToolPolicy, scheduled_generation_tool_policy};
+use aiden_schedule::precheck::{PrecheckStateStore, TurnAdmitted};
 use aiden_schedule::service::{
     MANUAL_RUN_ID_PREFIX, ScheduleExecutionPort, ScheduleServiceCore, ScheduleServiceEvents,
     ScheduledRunTrigger as CoreRunTrigger, ServiceMutationOptions,
 };
 use aiden_schedule::tool::{
     SCHEDULE_TOOL_NAME, ScheduleTaskTool, ScheduleToolAccess, ScheduleToolDependencies, ToolAppSettings, ToolMcpServer,
-    ToolMcpServerAuthority, ToolMcpServerDetails, ToolModelSelection, ToolSelectionProvider, ToolWorkspace,
+    ToolMcpServerDetails, ToolModelSelection, ToolSelectionProvider, ToolWorkspace,
     prepare_standard_schedule_approval_in,
 };
 use aiden_schedule::{
@@ -53,6 +54,9 @@ use serde_json::{Value, json};
 use tokio::sync::{Notify, oneshot, watch};
 
 use crate::app::{App, AppEvent, UiEvent, UiSender};
+use crate::scheduled_ext::codemode_tools::DesktopChecks;
+use crate::scheduled_ext::mcp_push_driver::{WatchContext, drive_watches};
+use crate::scheduled_ext::triggers::{DesktopBookTasks, DesktopTriggerDeps, land_card};
 
 /// TS `waitForChatIdleWithin` polls; this build asks the UI thread at this cadence.
 const IDLE_POLL: Duration = Duration::from_millis(250);
@@ -92,6 +96,8 @@ pub(crate) struct SchedulerHandle {
     pub(crate) connectors: Arc<aiden_schedule::connector_trigger::TaskConnectorTriggers>,
     /// Wakes the watch driver to re-read the book (a bound source checks right away).
     pub(crate) trigger_rearm: Arc<Notify>,
+    /// Runs a check with its task's tools (**Test check**).
+    pub(crate) checks: Arc<DesktopChecks>,
 }
 
 fn scheduler_for_stores(stores: &PortableConfigStores) -> Option<Arc<SchedulerHandle>> {
@@ -222,8 +228,6 @@ pub enum ScheduleUiEvent {
     RunNowFailed { message: String },
     /// Quiet-hours morning digest is due: flush and deliver on the UI thread.
     FlushDeferredNotifications,
-    /// OS sleep/suspend signal: pause automatic scheduling until post-wake online check settles.
-    SystemSuspend,
 }
 
 impl std::fmt::Debug for ScheduleUiEvent {
@@ -240,13 +244,12 @@ impl std::fmt::Debug for ScheduleUiEvent {
             Self::Changed => "Changed",
             Self::RunNowFailed { .. } => "RunNowFailed",
             Self::FlushDeferredNotifications => "FlushDeferredNotifications",
-            Self::SystemSuspend => "SystemSuspend",
         };
         f.write_str(name)
     }
 }
 
-fn send(ui: &UiSender, event: ScheduleUiEvent) -> bool {
+pub(crate) fn send(ui: &UiSender, event: ScheduleUiEvent) -> bool {
     ui.try_send(UiEvent::App(AppEvent::Scheduled(event)))
 }
 
@@ -276,6 +279,8 @@ pub(crate) struct ScheduleRuntime {
     watch_driver: Option<tokio::task::JoinHandle<()>>,
     /// NOTE DS-trig: the runtime whose held timers and replayed receipts stop with the app.
     triggers: Option<Arc<aiden_schedule::triggers_runtime::ScheduledTaskTriggers>>,
+    /// Ends the runtime's word of MCP connections that open.
+    stop_listening: Option<Box<dyn FnOnce() + Send>>,
     /// NOTE H1-webhooks: the loopback link listener and its link secret/state ports.
     pub(crate) hooks: Option<Arc<crate::scheduled::TaskHookService>>,
     pending: HashMap<String, PendingTurn>,
@@ -295,8 +300,19 @@ impl ScheduleRuntime {
         if let Some(driver) = self.watch_driver.take() {
             driver.abort();
         }
+        if let Some(stop_listening) = self.stop_listening.take() {
+            stop_listening();
+        }
         if let Some(triggers) = self.triggers.take() {
+            // The servers are told in the background, from the scheduler's runtime.
+            let _runtime = self.scheduler.as_ref().map(|scheduler| scheduler.handle.enter());
             triggers.stop();
+            // `flushScheduledTaskTriggers` at quit: quiet checks still in memory reach the disk.
+            if let Some(scheduler) = &self.scheduler
+                && let Err(error) = block_on(&scheduler.handle, triggers.flush())
+            {
+                eprintln!("schedule: Could not save the task triggers' state: {error}");
+            }
         }
         // The port is free and no link answers after quit.
         if let Some(hooks) = self.hooks.take() {
@@ -375,31 +391,40 @@ pub(crate) fn start(app: &mut App, handle: tokio::runtime::Handle) {
         web_ready: web_search_ready_probe(app),
         cancels: Arc::default(),
     });
-    let execution = Arc::new(DesktopScheduleExecution::new(
-        ui.clone(),
+    let execution = Arc::new(DesktopScheduleExecution::new(ui.clone(), clock.clone(), app.env.ids.clone(), delivery));
+    let checks = Arc::new(DesktopChecks::new(
+        Arc::clone(&app.services.stores),
+        Arc::clone(&app.services.mcp),
         clock.clone(),
-        app.env.ids.clone(),
-        TaskRunChatDelivery::new(delivery.clone()),
-        delivery,
+        Arc::clone(&execution.deps.web_ready),
     ));
-    crate::scheduled_ext::codemode_tools::install_precheck_runner(
-        &execution.execution,
-        &store,
-        &app.services.stores,
-        &app.services.mcp,
-        &app.paths.user_data,
-    );
+    let precheck_states = PrecheckStateStore::at_user_data(app.paths.user_data.clone());
+    execution.execution.set_precheck_runner(checks.clone(), precheck_states.clone());
+    let watch_rearm = Arc::new(Notify::new());
+    let key_store = Arc::clone(&app.services.provider_services.key_store);
     let core = Arc::new(ScheduleServiceCore::new(
         Arc::clone(&store),
         execution.clone(),
-        Arc::new(DesktopScheduleEvents { ui: ui.clone() }),
+        Arc::new(DesktopScheduleEvents {
+            ui: ui.clone(),
+            handle: handle.clone(),
+            delivery: Arc::clone(&execution.delivery),
+            trigger_rearm: Arc::clone(&watch_rearm),
+            precheck_states,
+            key_store: Arc::clone(&key_store),
+        }),
     ));
+    checks.set_core(&core);
+    // Missed runs wait while the screen is locked (`setCatchUpDeferPolicy`; the real app only).
+    if app.env.redirect.is_none() {
+        core.set_catch_up_defer_policy(crate::online_signal::is_screen_locked);
+    }
     // NOTE(R-sched-D1): TS `verifyScriptBinding` — resuming a script task or script watch rechecks
     // its reviewed file in the task's project folder; without it the core fails closed.
     {
         let deps = Arc::clone(&execution.deps);
         core.set_script_verifier(Some(Arc::new(move |task: &aiden_schedule::types::ScheduledTask| {
-            let folder = deps.task_workspace_folder(task)?;
+            let folder = task_workspace_folder(&deps.stores, task)?;
             aiden_schedule::script::assert_scheduled_script_binding(
                 task.script_binding.as_ref(),
                 Some(folder.as_deref()),
@@ -428,8 +453,6 @@ pub(crate) fn start(app: &mut App, handle: tokio::runtime::Handle) {
         let clock = clock.clone();
         Arc::new(move || u64::try_from(clock.now_ms()).unwrap_or(0))
     };
-    let watch_rearm = Arc::new(Notify::new());
-    let key_store = Arc::clone(&app.services.provider_services.key_store);
     let book_tasks: Arc<dyn aiden_schedule::trigger_book::TriggerBookTasks> = Arc::new(DesktopBookTasks {
         store: Arc::clone(&store),
         ui: ui.clone(),
@@ -449,9 +472,9 @@ pub(crate) fn start(app: &mut App, handle: tokio::runtime::Handle) {
     let triggers_deps = Arc::new(DesktopTriggerDeps {
         core: Arc::clone(&core),
         store: Arc::clone(&store),
-        stores: Arc::clone(&app.services.stores),
+        checks: Arc::clone(&checks),
         mcp: Arc::clone(&app.services.mcp),
-        execution: Arc::clone(&execution),
+        delivery: Arc::clone(&execution.delivery),
         clock: clock.clone(),
         ui: ui.clone(),
         state_dir: state_dir.clone(),
@@ -479,19 +502,18 @@ pub(crate) fn start(app: &mut App, handle: tokio::runtime::Handle) {
         triggers: Arc::clone(&triggers),
         connectors,
         trigger_rearm: Arc::clone(&watch_rearm),
+        checks,
     });
-    let watch_driver = handle.spawn(crate::scheduled_ext::mcp_push_driver::drive_watches_and_mcp_push(
-        crate::scheduled_ext::mcp_push_driver::WatchAndPushContext {
-            triggers: Arc::clone(&triggers),
-            core: Arc::clone(&core),
-            store: Arc::clone(&scheduler.store),
-            stores: Arc::clone(&app.services.stores),
-            mcp: Arc::clone(&app.services.mcp),
-            clock: clock.clone(),
-            state_dir,
-            rearm: watch_rearm,
-        },
-    ));
+    // A connection that opens may carry a waiting task's events (`mcpManager.onConnected`).
+    let connected = Arc::clone(&watch_rearm);
+    let stop_listening = app.services.mcp.on_connected(Arc::new(move |_server_id| connected.notify_one()));
+    let watch_driver = handle.spawn(drive_watches(WatchContext {
+        triggers: Arc::clone(&triggers),
+        core: Arc::clone(&core),
+        store: Arc::clone(&scheduler.store),
+        clock: clock.clone(),
+        rearm: watch_rearm,
+    }));
     let driver = crate::scheduled_ext::spawn_timer_driver(app, &core, &rearm, &handle);
     lock(&SCHEDULERS).insert(app.paths.user_data.clone(), Arc::clone(&scheduler));
     let runtime = &mut app.scheduled.runtime;
@@ -501,294 +523,12 @@ pub(crate) fn start(app: &mut App, handle: tokio::runtime::Handle) {
     runtime.driver = Some(driver);
     runtime.watch_driver = Some(watch_driver);
     runtime.triggers = Some(triggers);
+    runtime.stop_listening = Some(Box::new(stop_listening));
     runtime.hooks = hooks;
     refresh_tasks(app);
 }
 
 // ── Watch triggers (`scheduled-task-triggers-main.ts`) ───────────────────────────────────────
-
-/// The watch triggers' ports: the schedule store, the run path every task run takes, the
-/// person-set or public-only page fetch, the reviewed script, and the private check state.
-struct DesktopTriggerDeps {
-    core: Arc<ScheduleServiceCore>,
-    store: Arc<ScheduleStore>,
-    stores: Arc<PortableConfigStores>,
-    mcp: Arc<aiden_chat_orchestration::mcp::McpManager>,
-    execution: Arc<DesktopScheduleExecution>,
-    clock: Arc<dyn Clock>,
-    ui: UiSender,
-    state_dir: PathBuf,
-    /// The connected-app Find sources/check module (`taskConnectorTriggers`).
-    connectors: Arc<aiden_schedule::connector_trigger::TaskConnectorTriggers>,
-    /// Encrypted key store holding each link's signing secret.
-    key_store: Arc<aiden_secrets::provider_keys::ProviderKeyStore>,
-}
-
-#[async_trait]
-impl aiden_schedule::triggers_runtime::TriggerRuntimeDeps for DesktopTriggerDeps {
-    async fn list_tasks(&self) -> Vec<ScheduledTask> {
-        self.store.list().await.into_iter().filter(|t| t.bot_id.is_none()).collect()
-    }
-
-    /// TS `pauseTask`: the task turns off with why.
-    async fn pause_task(&self, task_id: &str, reason: &str) -> Result<(), String> {
-        let last_error = if reason.is_empty() { "Paused.".to_owned() } else { format!("Paused: {reason}") };
-        let patch = aiden_schedule::store::RuntimePatch {
-            enabled: Some(false),
-            last_error: Some(Some(last_error.chars().take(4_096).collect())),
-            ..Default::default()
-        };
-        self.store.update_runtime(task_id, patch).await?;
-        send(&self.ui, ScheduleUiEvent::Changed);
-        Ok(())
-    }
-
-    /// TS `paused`: a failure card in the task's landing chat.
-    async fn notify_paused(&self, task: &ScheduledTask, error: &str, after_failures: bool) {
-        if after_failures {
-            let reason = if error.is_empty() { String::new() } else { format!(": {error}") };
-            let patch = aiden_schedule::store::RuntimePatch {
-                last_error: Some(Some(format!("Paused after 3 failed checks{reason}").chars().take(4_096).collect())),
-                ..Default::default()
-            };
-            drop(self.store.update_runtime(&task.id, patch).await);
-        }
-        let text = if after_failures {
-            let what = if matches!(&task.trigger, Some(aiden_schedule::trigger::ScheduledTaskTrigger::Connector { .. }))
-            {
-                "Check the connected app in Settings → Connectors"
-            } else {
-                "Check the address or script"
-            };
-            format!(
-                "Scheduled task \"{}\" was paused: its watch failed 3 times in a row{}. {what}, then turn the task back on.",
-                task.name,
-                if error.is_empty() { String::new() } else { format!(" ({error})") }
-            )
-        } else {
-            format!(
-                "Scheduled task \"{}\" was paused: {} Then turn the task back on.",
-                task.name,
-                if error.is_empty() { "its source couldn't be checked." } else { error }
-            )
-        };
-        if let Some(chat_id) = task.origin_chat_id.clone().or_else(|| task.chat_id.clone()) {
-            drop(
-                ask(&self.ui, |reply| ScheduleUiEvent::Append {
-                    chat_id,
-                    role: "assistant",
-                    content: text,
-                    notice: None,
-                    reply,
-                })
-                .await,
-            );
-        }
-        send(&self.ui, ScheduleUiEvent::Changed);
-    }
-
-    /// TS `dropped(task, card)`: the card lands in the task's chat (`recordInLandingChat`,
-    /// `mustSave`): a card that wasn't saved is an error, so a retries notice is tried again.
-    async fn dropped(&self, task: &ScheduledTask, summary: &str, text: &str) -> Result<(), String> {
-        let Some(chat_id) = task.origin_chat_id.clone().or_else(|| task.chat_id.clone()) else {
-            return Ok(());
-        };
-        let saved = ask(&self.ui, |reply| ScheduleUiEvent::Append {
-            chat_id,
-            role: "assistant",
-            content: format!("{summary}\n\n{text}"),
-            notice: None,
-            reply,
-        })
-        .await;
-        send(&self.ui, ScheduleUiEvent::Changed);
-        saved.unwrap_or_else(|| Err("The card couldn't be saved.".to_owned()))
-    }
-
-    /// TS `scheduleService.runEvent`: a watch fire runs through the same path as any run, while
-    /// scheduled tasks are on, and is recorded with the task's runs.
-    async fn run_event(
-        &self,
-        task_id: &str,
-        event: aiden_schedule::triggers_runtime::TriggerEvent,
-        run_id: &str,
-    ) -> Result<ScheduledRun, String> {
-        let trigger = CoreRunTrigger::Event { event_id: event.event_id, source: event.source, payload: event.payload };
-        let run = self.core.run_event(task_id, trigger, run_id).await.map_err(|error| match error {
-            aiden_schedule::service::DispatchError::Ineligible { message, .. } => {
-                format!("{INELIGIBLE_TRIGGER_ERROR}{message}")
-            }
-            other => other.message().to_owned(),
-        })?;
-        send(&self.ui, ScheduleUiEvent::Changed);
-        Ok(run)
-    }
-
-    /// Connected-app checks (`scheduled-task-connector-trigger.ts`): through the open connection
-    /// only, never connecting or signing in.
-    async fn connector_check(
-        &self,
-        task: &ScheduledTask,
-        source: Option<&aiden_schedule::connector_trigger::TaskConnectorSource>,
-        baseline: Option<&aiden_schedule::connector_trigger::ConnectorWatchBaseline>,
-    ) -> aiden_schedule::connector_trigger::ConnectorCheckOutcome {
-        self.connectors.check(task, source, baseline).await
-    }
-
-    /// TS `released`: a task that stopped being a script watch leaves no private check state;
-    /// a task that stopped being a link leaves no signing secret.
-    fn released(&self, task_id: &str) {
-        let file = self.state_dir.join(aiden_schedule::triggers_runtime::task_check_state_file_name(task_id));
-        drop(std::fs::remove_file(file));
-        drop(self.key_store.delete_key(&crate::scheduled::link_secret_key(task_id)));
-    }
-
-    /// A link's signing secret (`aiden-internal:task-hook:<taskId>`).
-    async fn link_secret(&self, task_id: &str) -> Option<String> {
-        self.key_store.get_key(&crate::scheduled::link_secret_key(task_id)).map(|value| value.to_string())
-    }
-
-    /// A link's log line or a drop changed: refresh the Scheduled view (`schedule:updated`).
-    fn changed(&self, _task_id: &str) {
-        send(&self.ui, ScheduleUiEvent::Changed);
-    }
-
-    fn on_error(&self, message: &str) {
-        eprintln!("schedule: {message}");
-    }
-
-    /// TS `markTaskNeedsSource`: a connected-app task that is on without a bound source says so.
-    async fn needs_source(&self, task_id: &str) {
-        if let Some(task) = self.store.get(task_id).await
-            && task.last_error.as_deref() != Some(aiden_schedule::trigger::TASK_CONNECTOR_NEEDS_SOURCE)
-        {
-            let patch = aiden_schedule::store::RuntimePatch {
-                enabled: None,
-                last_error: Some(Some(aiden_schedule::trigger::TASK_CONNECTOR_NEEDS_SOURCE.to_owned())),
-                ..Default::default()
-            };
-            drop(self.store.update_runtime(task_id, patch).await);
-            send(&self.ui, ScheduleUiEvent::Changed);
-        }
-    }
-
-    fn is_ineligible_error(&self, error: &str) -> bool {
-        error.starts_with(INELIGIBLE_TRIGGER_ERROR)
-    }
-
-    /// TS `fetchBotWatchUrl`: one GET; a watch Aiden proposed reaches only public addresses.
-    async fn fetch_url(&self, url: &str, public_only: bool) -> aiden_schedule::triggers_runtime::WatchFetchOutcome {
-        use aiden_schedule::triggers_runtime::WatchFetchOutcome;
-        use aiden_web::public_only::{PublicOnlyFetch, PublicOnlyFetchSurface};
-        let url = url.to_owned();
-        let fetched = tokio::task::spawn_blocking(move || {
-            let fetch = PublicOnlyFetch::new(PublicOnlyFetchSurface::Task);
-            let fetch = if public_only { fetch } else { fetch.with_is_private(Arc::new(|_| false)) };
-            fetch.get(&url)
-        })
-        .await;
-        match fetched {
-            Ok(Ok(response)) if (200..300).contains(&response.status) => WatchFetchOutcome::Ok(response.body),
-            Ok(Ok(response)) => WatchFetchOutcome::Err(format!("The page answered {}.", response.status)),
-            Ok(Err(error)) => WatchFetchOutcome::Err(error.to_string()),
-            Err(_) => WatchFetchOutcome::Err("The check did not finish.".to_owned()),
-        }
-    }
-
-    /// TS `resolveScript`: a script watch needs Full permission and its reviewed file, unchanged,
-    /// in the task's project folder.
-    async fn resolve_script(
-        &self,
-        task: &ScheduledTask,
-        script: &str,
-    ) -> Result<aiden_schedule::triggers_runtime::ResolvedWatchScript, String> {
-        if task.permission != ScheduledTaskPermission::Full {
-            return Err("A script watch needs Full permission.".to_owned());
-        }
-        let folder = self.execution.deps.task_workspace_folder(task)?;
-        aiden_schedule::script::assert_scheduled_script_binding(
-            task.script_binding.as_ref(),
-            Some(folder.as_deref()),
-            Some(script),
-        )?;
-        let binding =
-            task.script_binding.clone().ok_or_else(|| aiden_schedule::store::SCRIPT_REVIEW_REQUIRED.to_owned())?;
-        let path = PathBuf::from(&binding.file.path);
-        let cwd = folder.unwrap_or_else(|| path.parent().map(Path::to_path_buf).unwrap_or_default());
-        Ok(aiden_schedule::triggers_runtime::ResolvedWatchScript { path, cwd, binding: Some(binding) })
-    }
-
-    /// Off (the switch or a quit) closes every link and stops every check.
-    fn is_active(&self) -> bool {
-        self.core.try_is_active()
-    }
-
-    async fn check_state_dir(&self) -> PathBuf {
-        self.state_dir.clone()
-    }
-
-    fn now_ms(&self) -> u64 {
-        u64::try_from(self.clock.now_ms()).unwrap_or(0)
-    }
-
-    async fn run_codemode_watch(
-        &self,
-        task: &ScheduledTask,
-        state: Option<Value>,
-        runs: u64,
-        now_ms: i64,
-    ) -> aiden_schedule::codemode::ScheduledCodemodeOutcome {
-        crate::scheduled_ext::codemode_tools::run_desktop_codemode_watch(
-            &self.stores, &self.mcp, task, state, runs, now_ms,
-        )
-        .await
-    }
-
-    async fn complete_codemode_task(&self, task_id: &str, now_ms: i64) {
-        crate::scheduled_ext::codemode_tools::complete_desktop_codemode_task(&self.store, task_id, now_ms).await;
-    }
-}
-
-/// A run `run_event` refused because the task is gone, paused, off or has no trigger (TS
-/// `ScheduledTaskIneligible`): the event is dropped, never retried.
-const INELIGIBLE_TRIGGER_ERROR: &str = "ineligible:";
-
-/// The persisted trigger book's task half (`scheduled-task-triggers-main.ts`'s `triggerStore`).
-struct DesktopBookTasks {
-    store: Arc<ScheduleStore>,
-    ui: UiSender,
-    state_dir: PathBuf,
-    key_store: Arc<aiden_secrets::provider_keys::ProviderKeyStore>,
-}
-
-#[async_trait]
-impl aiden_schedule::trigger_book::TriggerBookTasks for DesktopBookTasks {
-    async fn list(&self) -> Vec<ScheduledTask> {
-        self.store.list().await
-    }
-
-    /// TS `pauseTask`: the task turns off with why (`Paused after 3 failed checks: …`).
-    async fn pause(&self, task_id: &str, reason: &str, after_failures: bool) -> Result<(), String> {
-        let prefix = if after_failures { "Paused after 3 failed checks" } else { "Paused" };
-        let last_error = if reason.is_empty() { format!("{prefix}.") } else { format!("{prefix}: {reason}") };
-        let patch = aiden_schedule::store::RuntimePatch {
-            enabled: Some(false),
-            last_error: Some(Some(last_error.chars().take(4_096).collect())),
-            ..Default::default()
-        };
-        self.store.update_runtime(task_id, patch).await?;
-        send(&self.ui, ScheduleUiEvent::Changed);
-        Ok(())
-    }
-
-    /// TS `released`: a task that stopped being a link or script task leaves no check state and
-    /// no link signing secret.
-    fn released(&self, task_id: &str) {
-        let file = self.state_dir.join(aiden_schedule::triggers_runtime::task_check_state_file_name(task_id));
-        drop(std::fs::remove_file(file));
-        drop(self.key_store.delete_key(&crate::scheduled::link_secret_key(task_id)));
-    }
-}
 
 /// The desktop ports behind Find sources and a connected-app check
 /// (`scheduled-task-connector-main.ts`): connections that are already open only.
@@ -1126,9 +866,6 @@ pub(crate) fn apply_ui_event(app: &mut App, event: ScheduleUiEvent) {
         }
         ScheduleUiEvent::Changed => {
             refresh_tasks(app);
-            if let Some(sched) = app.scheduled.runtime.scheduler.as_ref() {
-                sched.trigger_rearm.notify_one();
-            }
             // NOTE D-remote-d: `schedule:updated` also re-reads the settings the page shows (a
             // phone's keep-awake or settings change lands here).
             crate::hosts::scheduled::load_scheduled_settings(app);
@@ -1141,7 +878,6 @@ pub(crate) fn apply_ui_event(app: &mut App, event: ScheduleUiEvent) {
         }
         ScheduleUiEvent::RunNowFailed { message } => app.toast_error_now(&message, None),
         ScheduleUiEvent::FlushDeferredNotifications => crate::scheduled_ext::deliver_digest_notification(app),
-        ScheduleUiEvent::SystemSuspend => crate::scheduled_ext::handle_system_suspend(app),
     }
 }
 
@@ -1272,14 +1008,7 @@ fn start_turn(
         && let Some(bindings) = task.mcp_server_bindings.as_ref()
         && let Some(scheduler) = app.scheduled.runtime.scheduler.clone()
     {
-        let details = mcp_details_for(&scheduler.mcp);
-        // Matched in binding order; a bound server that is gone or switched off is left out, so the
-        // count no longer matches and the check fails.
-        let servers: Vec<ToolMcpServerDetails> = bindings
-            .iter()
-            .filter_map(|binding| details.iter().find(|d| d.server.id == binding.id && d.server.enabled).cloned())
-            .collect();
-        aiden_schedule::tool::assert_scheduled_mcp_server_bindings_for(&servers, bindings)?;
+        assert_mcp_bindings(&scheduler.mcp, bindings)?;
     }
     if let (Some(provider_id), Some(model)) = (task.provider_id.clone(), task.model.clone()) {
         app.scheduled.runtime.model_override = Some((
@@ -1362,13 +1091,17 @@ pub(crate) fn poll(app: &mut App) -> bool {
     !gone.is_empty()
 }
 
-/// TS `notify(task, body, chatId)`: `showScheduledNotification` with the delivery warning
-/// `schedule-execution.ts` logs (`logger.warn("schedule", "Scheduled notification ... failed.")`).
-fn show_run_notification(app: &mut App, task: &ScheduledTask, body: &str, chat_id: Option<&str>) {
+/// TS `notify(task, body, chatId)`: the quiet hours and daily limit decide first.
+pub(crate) fn show_run_notification(app: &mut App, task: &ScheduledTask, body: &str, chat_id: Option<&str>) {
     use aiden_schedule::notification_gate::NotificationGateAction::Deliver;
-    if !matches!(crate::scheduled_ext::gate_notification(app, task, body, chat_id), Deliver { .. }) {
-        return;
+    if matches!(crate::scheduled_ext::gate_notification(app, task, body, chat_id), Deliver { .. }) {
+        deliver_notification(app, task, body, chat_id);
     }
+}
+
+/// `deliverOsNotification`: `showScheduledNotification` with the delivery warning
+/// `schedule-execution.ts` logs (`logger.warn("schedule", "Scheduled notification ... failed.")`).
+pub(crate) fn deliver_notification(app: &mut App, task: &ScheduledTask, body: &str, chat_id: Option<&str>) {
     let deps = NotificationDeps { system: app.env.redirect.is_none(), shown: Vec::new().into() };
     aiden_schedule::notify_scheduled_run(task, body, chat_id, &deps, &|m: &str| eprintln!("schedule: {m}"));
     app.scheduled.runtime.notifications.extend(deps.shown.into_inner());
@@ -1425,11 +1158,41 @@ impl aiden_schedule::ScheduledNotificationDependencies for NotificationDeps {
 
 struct DesktopScheduleEvents {
     ui: UiSender,
+    handle: tokio::runtime::Handle,
+    delivery: Arc<TaskRunChatDelivery>,
+    trigger_rearm: Arc<Notify>,
+    precheck_states: PrecheckStateStore,
+    key_store: Arc<aiden_secrets::provider_keys::ProviderKeyStore>,
 }
 
 impl ScheduleServiceEvents for DesktopScheduleEvents {
-    fn broadcast(&self, _payload: Value) {
+    /// `schedule:updated`, and `rearmScheduledTaskTriggers(payload)`: a saved, removed or switched
+    /// task may start or stop a trigger's watch. A removed task keeps no link secret or check state.
+    fn broadcast(&self, payload: Value) {
+        if payload.get("removed") == Some(&json!(true))
+            && let Some(task_id) = payload.get("taskId").and_then(Value::as_str)
+        {
+            drop(self.key_store.delete_key(&crate::scheduled::link_secret_key(task_id)));
+            self.precheck_states.remove(task_id);
+        }
+        self.trigger_rearm.notify_one();
         send(&self.ui, ScheduleUiEvent::Changed);
+    }
+
+    /// TS `pausedAfterFailures`: one card where the task's runs land.
+    fn paused_after_failures(&self, task: &ScheduledTask, error: &str) {
+        let (delivery, task) = (Arc::clone(&self.delivery), task.clone());
+        let reason = if error.is_empty() { String::new() } else { format!(" ({error})") };
+        let text = format!(
+            "Scheduled task \"{}\" was paused: it failed 3 times in a row{reason}. Fix what's failing, then turn the task back on.",
+            task.name
+        );
+        drop(self.handle.spawn(async move {
+            let card = land_card(&delivery, &task, AgentNoticeTone::Failure, "Paused after 3 failed runs", text, false);
+            if let Err(error) = card.await {
+                eprintln!("schedule: Could not add a paused task's card to its chat: {error}");
+            }
+        }));
     }
 
     fn error(&self, message: &str) {
@@ -1448,18 +1211,14 @@ struct DesktopScheduleExecution {
     /// NOTE DS-sched: TS `createScheduleExecution` — one run per task at a time, the record, the
     /// `scheduled_task_ran` count, the notification and the `schedule:updated` broadcast.
     execution: aiden_schedule::ScheduledTaskExecution,
+    delivery: Arc<TaskRunChatDelivery>,
     deps: Arc<DeliveryDeps>,
 }
 
 impl DesktopScheduleExecution {
-    fn new(
-        ui: UiSender,
-        clock: Arc<dyn Clock>,
-        ids: Arc<dyn aiden_core::IdSource>,
-        delivery: TaskRunChatDelivery,
-        deps: Arc<DeliveryDeps>,
-    ) -> Self {
-        let port = Arc::new(DesktopRunDelivery { delivery });
+    fn new(ui: UiSender, clock: Arc<dyn Clock>, ids: Arc<dyn aiden_core::IdSource>, deps: Arc<DeliveryDeps>) -> Self {
+        let delivery = Arc::new(TaskRunChatDelivery::new(Arc::clone(&deps) as _));
+        let port = Arc::new(DesktopRunDelivery { delivery: Arc::clone(&delivery) });
         let sink = Arc::new(DesktopExecutionSink {
             ui: ui.clone(),
             clock: Arc::clone(&clock),
@@ -1468,7 +1227,7 @@ impl DesktopScheduleExecution {
         });
         let ids_for_run = Arc::clone(&ids);
         let execution = aiden_schedule::ScheduledTaskExecution::new(port, sink, Arc::new(move || ids_for_run.uuid()));
-        Self { ui, execution, deps }
+        Self { ui, execution, delivery, deps }
     }
 
     fn cancel_all(&self) {
@@ -1562,7 +1321,7 @@ impl DesktopScheduleExecution {
 
 /// TS `createTaskRunChatDelivery` as the run's delivery port.
 struct DesktopRunDelivery {
-    delivery: TaskRunChatDelivery,
+    delivery: Arc<TaskRunChatDelivery>,
 }
 
 #[async_trait]
@@ -1588,6 +1347,17 @@ impl aiden_schedule::execution::ScheduleExecutionSink for DesktopExecutionSink {
         // claimed fire in the same frame that makes the run visible on disk.
         let _ = send(&self.ui, ScheduleUiEvent::Changed);
         self.store.record_run(run).await
+    }
+
+    /// The run history refused the record: the task still says when it ran and how it went.
+    async fn record_outcome_only(&self, run: &ScheduledRun) {
+        let patch = aiden_schedule::store::RuntimePatch {
+            last_run_at: Some(Some(run.finished_at)),
+            last_result: Some(run.result),
+            last_error: Some(run.error.clone()),
+            ..Default::default()
+        };
+        drop(self.store.update_runtime(&run.task_id, patch).await);
     }
 
     fn broadcast_run(&self, task_id: &str, run: &ScheduledRun) {
@@ -1656,24 +1426,26 @@ fn workspace_record(stores: &PortableConfigStores, id: &str) -> Option<aiden_jso
         .cloned()
 }
 
-impl DeliveryDeps {
-    /// TS `assertTaskWorkspaceReady`: the folder a task's workspace still has.
-    fn task_workspace_folder(&self, task: &ScheduledTask) -> Result<Option<PathBuf>, String> {
-        let Some(id) = task.workspace_id.as_deref() else { return Ok(None) };
-        let record =
-            workspace_record(&self.stores, id).ok_or_else(|| "The task workspace no longer exists.".to_owned())?;
-        if record.get("permission").and_then(aiden_json::Value::as_str) == Some("none") {
-            return Err("The task workspace has No Access.".to_owned());
-        }
-        let folder = record.get("folderPath").and_then(aiden_json::Value::as_str).filter(|s| !s.is_empty());
-        match folder {
-            Some(folder) if !Path::new(folder).is_dir() => {
-                Err("The task workspace's folder is missing. Reconnect it, then try again.".to_owned())
-            }
-            other => Ok(other.map(PathBuf::from)),
-        }
+/// TS `assertTaskWorkspaceReady`: the folder a task's workspace still has.
+pub(crate) fn task_workspace_folder(
+    stores: &PortableConfigStores,
+    task: &ScheduledTask,
+) -> Result<Option<PathBuf>, String> {
+    let Some(id) = task.workspace_id.as_deref() else { return Ok(None) };
+    let record = workspace_record(stores, id).ok_or_else(|| "The task workspace no longer exists.".to_owned())?;
+    if record.get("permission").and_then(aiden_json::Value::as_str) == Some("none") {
+        return Err("The task workspace has No Access.".to_owned());
     }
+    let folder = record.get("folderPath").and_then(aiden_json::Value::as_str).filter(|s| !s.is_empty());
+    match folder {
+        Some(folder) if !Path::new(folder).is_dir() => {
+            Err("The task workspace's folder is missing. Reconnect it, then try again.".to_owned())
+        }
+        other => Ok(other.map(PathBuf::from)),
+    }
+}
 
+impl DeliveryDeps {
     fn cancel_for(&self, task_id: &str) -> Option<watch::Receiver<bool>> {
         lock(&self.cancels).get(task_id).map(watch::Sender::subscribe)
     }
@@ -1846,6 +1618,7 @@ impl TaskRunChatDeliveryDeps for DeliveryDeps {
         task: &ScheduledTask,
         chat_id: &str,
         event_text: Option<&str>,
+        admitted: &TurnAdmitted,
     ) -> Result<TaskRunExecution, String> {
         if task.mode == ScheduledTaskMode::Script {
             // TS `executeScript`: the chat says what happened.
@@ -1879,6 +1652,7 @@ impl TaskRunChatDeliveryDeps for DeliveryDeps {
             .run_turn(task, chat_id, prompt, None)
             .await?
             .ok_or_else(|| "The scheduled task's dedicated chat already has a turn in progress.".to_owned())?;
+        admitted.confirm().await.unwrap_or_else(|error| self.on_error(&error));
         let execution = finish_llm(task, finished, cancel.clone()).await?;
         if cancel.as_ref().is_some_and(|rx| *rx.borrow()) {
             self.wait_for_idle(chat_id, 60_000).await;
@@ -1899,7 +1673,7 @@ impl TaskRunChatDeliveryDeps for DeliveryDeps {
         if task.permission != ScheduledTaskPermission::Full {
             return Err("Script tasks require Full permission because scripts can change the system.".to_owned());
         }
-        let folder = self.task_workspace_folder(task)?;
+        let folder = task_workspace_folder(&self.stores, task)?;
         aiden_schedule::script::assert_scheduled_script_binding(
             task.script_binding.as_ref(),
             Some(folder.as_deref()),
@@ -2013,7 +1787,10 @@ impl TaskRunChatDeliveryDeps for DeliveryDeps {
     fn cadence(&self, task: &ScheduledTask) -> String {
         match &task.trigger {
             Some(trigger) => format_scheduled_task_trigger_label(trigger),
-            None => format_scheduled_task_cadence(&task.cron, &task.timezone),
+            None => match task.run_at {
+                Some(at) => format!("Once ({})", aiden_schedule::tz::format_local_datetime(at, &task.timezone)),
+                None => format_scheduled_task_cadence(&task.cron, &task.timezone),
+            },
         }
     }
 
@@ -2211,36 +1988,22 @@ fn chat_model_selection(stores: &PortableConfigStores, provider_id: String, mode
 
 /// `listMcpServerDetails`, less servers kept for some workspaces: a task that names one has no workspace.
 fn mcp_details_for(mcp: &aiden_chat_orchestration::mcp::McpManager) -> Vec<ToolMcpServerDetails> {
-    use aiden_mcp::exposure::McpExposure;
-    let mut servers = mcp.configured_servers();
-    servers.retain(|server| !server.is_workspace_only());
-    servers
-        .into_iter()
-        .map(|server| {
-            let authority = ToolMcpServerAuthority {
-                description: server.description.clone(),
-                args: (!server.args.is_empty()).then(|| server.args.clone()),
-                env: (!server.env.is_empty()).then(|| server.env.clone()),
-                headers: (!server.headers.is_empty()).then(|| server.headers.clone()),
-                oauth: server.oauth.then(|| json!(true)),
-                auth_server_metadata_url: server.auth_server_metadata_url.clone(),
-                oauth_client_id: server.oauth_client_id.clone(),
-                oauth_client_secret: server.oauth_client_secret.clone(),
-                auth_provider: server.auth_provider.clone(),
-                preset_id: server.preset_id.clone(),
-                exposure: Some(
-                    match server.exposure {
-                        McpExposure::Auto => "auto",
-                        McpExposure::Direct => "direct",
-                        McpExposure::Hidden => "hidden",
-                    }
-                    .to_owned(),
-                ),
-                hidden_tools: (!server.hidden_tools.is_empty()).then(|| server.hidden_tools.clone()),
-            };
-            ToolMcpServerDetails { server: tool_mcp_server(server), authority }
-        })
-        .collect()
+    let servers = mcp.configured_servers().into_iter().filter(|server| !server.is_workspace_only());
+    servers.map(aiden_chat_orchestration::scheduled_checks::mcp_binding_details).collect()
+}
+
+/// `assertScheduledMcpServerBindings` over the configured servers, matched in binding order: a bound
+/// server that is gone or switched off is left out, so the count no longer matches and it fails.
+pub(crate) fn assert_mcp_bindings(
+    mcp: &aiden_chat_orchestration::mcp::McpManager,
+    bindings: &[aiden_schedule::ScheduledMcpServerBinding],
+) -> Result<(), String> {
+    let details = mcp_details_for(mcp);
+    let servers: Vec<ToolMcpServerDetails> = bindings
+        .iter()
+        .filter_map(|binding| details.iter().find(|d| d.server.id == binding.id && d.server.enabled).cloned())
+        .collect();
+    aiden_schedule::tool::assert_scheduled_mcp_server_bindings_for(&servers, bindings)
 }
 
 pub(crate) fn uuid_like(now_ms: i64) -> String {
@@ -2250,29 +2013,8 @@ pub(crate) fn uuid_like(now_ms: i64) -> String {
     format!("{at:x}-{n:x}")
 }
 
-fn tool_mcp_server(server: aiden_mcp::server::McpServer) -> ToolMcpServer {
-    ToolMcpServer {
-        id: server.id,
-        name: server.name,
-        transport: match server.transport {
-            aiden_mcp::server::McpTransport::Stdio => "stdio".to_owned(),
-            aiden_mcp::server::McpTransport::Http => "http".to_owned(),
-        },
-        url: server.url,
-        command: server.command,
-        enabled: server.enabled,
-    }
-}
-
 fn mcp_servers(scheduler: &SchedulerHandle) -> Vec<ToolMcpServer> {
     mcp_details_for(&scheduler.mcp).into_iter().map(|details| details.server).collect()
-}
-
-/// TS `SCHEDULE_TOOL_DESCRIPTION` for the standard tool.
-const SCHEDULE_TOOL_DESCRIPTION: &str = "Manage Aiden scheduled tasks. Actions: create, update, list, pause, resume, remove, run_now. List tasks immediately before any existing-task action, then pass its exact id, taskName, and updatedAt revision so stale changes and runs fail closed. Create requires name and cron plus prompt for llm mode or script for script mode; an llm task can instead take a trigger (a URL or script watch, or a link) to run when something happens. Tasks default to read-only; use full only when the task clearly needs unattended writes or commands. Scheduled runs cannot call this tool.";
-
-fn schedule_tool_parameters() -> aiden_json::Value {
-    crate::scheduled_ext::codemode_tools::standard_schedule_tool_parameters()
 }
 
 /// What `scheduleTaskToolsForContext` reads for an ordinary desktop turn: the chat's workspace,
@@ -2358,8 +2100,41 @@ pub(crate) fn schedule_task_tool(
         }),
     );
     spec.label = "Scheduled Tasks".to_owned();
-    spec.description = SCHEDULE_TOOL_DESCRIPTION.to_owned();
-    spec.parameters = schedule_tool_parameters();
+    spec.description = aiden_schedule::tool_options::SCHEDULE_TOOL_DESCRIPTION.to_owned();
+    spec.parameters =
+        aiden_json::parse(&aiden_schedule::tool_options::schedule_tool_parameters().to_string()).unwrap_or_default();
+    Some(spec)
+}
+
+/// `createListMcpEventsTool`: what the connected servers this workspace uses can push. It never
+/// opens a connection.
+pub(crate) fn list_mcp_events_tool(
+    stores: &PortableConfigStores,
+    mcp: Arc<aiden_chat_orchestration::mcp::McpManager>,
+    disabled: Vec<String>,
+) -> Option<aiden_tools::seam::ToolSpec> {
+    use aiden_schedule::mcp_push::events_tool as events;
+    let handle = scheduler_for_stores(stores)?.handle.clone();
+    let mut spec = aiden_tools::seam::ToolSpec::new(
+        events::LIST_MCP_EVENTS_TOOL_NAME,
+        Arc::new(move |call, signal| {
+            let connected = mcp.configured_servers().into_iter().filter_map(|server| {
+                let offered = server.enabled && !disabled.contains(&server.id);
+                let client = offered.then(|| mcp.live_client_if_connected(&server.id)).flatten()?;
+                let client = Arc::new(crate::scheduled_ext::mcp_push_driver::McpClientPushAdapter(client));
+                Some(events::ConnectedMcpServer { id: server.id, name: server.name, client })
+            });
+            let args = to_serde(&call.arguments);
+            let listed = block_on(&handle, events::list_connected_mcp_events(&args, connected.collect()));
+            if signal.is_some_and(aiden_approvals::coordinator::AbortSignal::aborted) {
+                return Err(aiden_tools::seam::ToolError::new("Listing MCP events was cancelled."));
+            }
+            Ok(aiden_tools::seam::ToolResult::text(format!("{listed:#}")))
+        }),
+    );
+    spec.label = events::LIST_MCP_EVENTS_TOOL_LABEL.to_owned();
+    spec.description = events::LIST_MCP_EVENTS_TOOL_DESCRIPTION.to_owned();
+    spec.parameters = aiden_json::parse(&events::list_mcp_events_tool_parameters().to_string()).unwrap_or_default();
     Some(spec)
 }
 

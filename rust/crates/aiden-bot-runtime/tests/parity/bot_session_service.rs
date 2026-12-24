@@ -91,6 +91,8 @@ use crate::support::{
     child_arguments, faux_call, faux_text, faux_tool_use, kill_child, print_tag, spawn_child, wait_for_child_tag,
 };
 
+mod input_origin;
+mod quit_fence;
 mod stall_stop;
 
 pub(crate) type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -386,8 +388,7 @@ async fn stream_child_process() {
     let Some(arguments) = child_arguments(STREAM_CHILD) else { return };
     let profile = PathBuf::from(&arguments[0]);
     let stored = Arc::new(AtomicBool::new(false));
-    let stored_c = Arc::clone(&stored);
-    let record_profile = profile.clone();
+    let (stored_c, record_profile) = (Arc::clone(&stored), profile.clone());
     let streaming: Reply = Box::new(move |_, _| {
         let message = json!({
             "role": "assistant",
@@ -571,23 +572,6 @@ async fn the_same_request_id_twice_admits_one_user_message_and_reports_the_repea
     assert!(matches!(reply(&service, "bot:a", &first.submission_id).await, BotReplyOutcome::Completed { .. }));
     assert_eq!(entry_kinds(&service, "bot:a").await, vec!["pi.user", ASSISTANT_ENTRY_KIND]);
     assert_eq!(faux.calls(), 1);
-    service.shutdown().await.unwrap();
-}
-
-// rust-only: main's `bot-session-lifecycle-core.ts` closes with the app's quit fence, before the
-// session runtime's own shutdown.
-#[tokio::test]
-async fn a_committed_quit_refuses_new_messages_and_deletes_before_the_service_closes() {
-    let profile = tempfile::tempdir().unwrap();
-    let faux = Script::new(vec![say("never")]);
-    let service = Setup::new(&faux).open(profile.path());
-    let quit = aiden_core::QuitFence::new();
-    service.attach_quit_fence(quit.clone());
-    quit.commit();
-    let refused = service.send("bot:a", input("hello", "desk-1")).await.unwrap_err();
-    assert_eq!(refused, "The Bot runtime is shutting down.");
-    assert_eq!(service.delete_bot("bot:a").await.unwrap_err(), "The Bot runtime is shutting down.");
-    assert_eq!(faux.calls(), 0);
     service.shutdown().await.unwrap();
 }
 
@@ -1572,7 +1556,7 @@ async fn an_open_session_keeps_its_memory_snapshot_reopening_after_the_idle_clos
         let (memory, bot_id) = (Arc::clone(&memory), bot_id.to_owned());
         let registry = DurableRegistry::new();
         registry.on_before_request(Arc::new(move |_, mut request, _| {
-            let section = memory.snapshot(&bot_id).map(|loaded| render_bot_memory_section(&loaded, true));
+            let section = memory.snapshot(&bot_id).map(|loaded| render_bot_memory_section(&loaded, true, false));
             Box::pin(async move {
                 request.system_prompt = Some(section.map_err(|error| error.to_string())?);
                 Ok(request)

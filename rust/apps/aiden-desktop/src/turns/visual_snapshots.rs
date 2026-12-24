@@ -187,19 +187,19 @@ fn capture(
 }
 
 fn capture_html_preview(
-    chat_id: &str,
+    context: &VisualCaptureContext,
     visual_id: &str,
     title: &str,
     layout: Option<&str>,
     signal: &CancelSignal,
     artifacts: &GenerativeUiArtifactStore,
     browser: &BrowserService,
-    timeout_ms: u64,
 ) -> Result<Option<CapturedPreviewImage>, String> {
+    let timeout_ms = if context.preview { VISUAL_PREVIEW_TIMEOUT_MS } else { VISUAL_SNAPSHOT_TIMEOUT_MS };
     if signal.is_aborted() {
         return Ok(None);
     }
-    let Some(html) = artifacts.html_for(chat_id, visual_id).map_err(|e| e.to_string())? else {
+    let Some(html) = artifacts.html_for(&context.chat_id, visual_id).map_err(|e| e.to_string())? else {
         return Ok(None);
     };
     let wrap_opts = GenerativeUiWrapOptions { inline: true, bridge_nonce: None, still_image: true };
@@ -251,16 +251,9 @@ fn capture_preview(
                 errors: Vec::new(),
             }))
         }
-        SnapshotVisual::Html { visual_id, title, layout } => capture_html_preview(
-            &context.chat_id,
-            visual_id,
-            title,
-            layout.as_deref(),
-            signal,
-            artifacts,
-            browser,
-            if context.preview { VISUAL_PREVIEW_TIMEOUT_MS } else { VISUAL_SNAPSHOT_TIMEOUT_MS },
-        ),
+        SnapshotVisual::Html { visual_id, title, layout } => {
+            capture_html_preview(context, visual_id, title, layout.as_deref(), signal, artifacts, browser)
+        }
     }
 }
 

@@ -17,6 +17,7 @@ path = "src/main.rs"
 [dependencies]
 aiden-browser.workspace = true
 aiden-core.workspace = true
+aiden-fs.workspace = true
 aiden-json.workspace = true
 aiden-profile.workspace = true
 aiden-config.workspace = true

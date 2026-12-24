@@ -80,9 +80,12 @@ impl BotRoutineService {
         )?;
         if !existing.enabled
             && task.enabled
-            && let Some(ref cb) = self.deps.routine_resumed
+            && let Some(cb) = self.deps.routine_resumed.clone()
         {
-            cb(bot_id, &task.id).ok();
+            // Not on the calling Bot tool: settling the "Paused" card writes to the same Bot's
+            // session, which the running call can hold (scheduled-bot-routines.ts:1308-1314).
+            let (bot_id, routine_id) = (bot_id.to_owned(), task.id.clone());
+            std::thread::spawn(move || cb(&bot_id, &routine_id).ok());
         }
         if let Some(ref cb) = self.deps.notify_changed {
             cb(bot_id, &task.id, false);
