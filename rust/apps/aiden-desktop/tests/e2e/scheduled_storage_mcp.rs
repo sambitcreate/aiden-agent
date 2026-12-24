@@ -7,6 +7,8 @@ use aiden_core::Clock as _;
 use aiden_e2e::{AppHarness, Options};
 use aiden_feature_scheduled::{ScheduledSettingsHost, ScheduledViewHost};
 
+use crate::terminal::hosting::{host_terminals, is_running, open_terminal, show_workspace};
+
 #[test]
 fn settings_storage_measures_profile_and_reviews_cleanup() {
     let mut app = AppHarness::launch(Options::default().with_workspace("Storage E2E workspace"));
@@ -106,6 +108,42 @@ fn chat_ids(app: &AppHarness) -> Vec<String> {
         .collect()
 }
 
+/// A repository pushed to a remote, so a clean worktree has nothing unpushed.
+fn pushed_repository(app: &AppHarness) -> std::path::PathBuf {
+    let root = app.root().join("storage-git");
+    let (remote, repo) = (root.join("remote.git"), root.join("repo"));
+    std::fs::create_dir_all(&repo).expect("create repo");
+    git(&root, &["init", "--bare", &remote.to_string_lossy()]);
+    git(&repo, &["init"]);
+    std::fs::write(repo.join("README.md"), "storage e2e\n").expect("write readme");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "init"]);
+    git(&repo, &["remote", "add", "origin", &remote.to_string_lossy()]);
+    git(&repo, &["push", "-u", "origin", "main"]);
+    repo
+}
+
+/// rust-only: main counts only the terminals a window shows (terminal.ts:1417), so a clean-up can
+/// end shells that still run behind another workspace.
+#[test]
+fn storage_keeps_a_worktree_whose_terminal_runs_out_of_sight() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Website"));
+    app.finish_lm_studio_onboarding();
+    let repo = pushed_repository(&app);
+    let (worktree, _) = seed_managed_worktree(&mut app, &repo, "in-use");
+    app.h.update(|s, _| s.reload_workspaces());
+    host_terminals(&mut app);
+    show_workspace(&mut app, &worktree);
+    let shell = open_terminal(&mut app);
+    show_workspace(&mut app, aiden_e2e::E2E_WORKSPACE_ID);
+    app.wait_until("the drawer to close", |a| a.state().terminal.panes.is_empty());
+    assert!(is_running(shell));
+
+    open_storage(&mut app);
+    app.wait_until("the reason it is kept", |a| a.has_text_containing("A terminal is open in it"));
+    assert!(app.button("Remove in-use").is_none(), "it cannot be removed");
+}
+
 #[test]
 fn settings_storage_cleans_idle_chats_and_worktrees_but_keeps_protected_and_changed_ones() {
     let mut app = AppHarness::launch(Options::default().with_workspace("Storage cleanup workspace"));
@@ -121,18 +159,7 @@ fn settings_storage_cleans_idle_chats_and_worktrees_but_keeps_protected_and_chan
     std::fs::create_dir_all(&logs_dir).expect("create logs dir");
     std::fs::write(logs_dir.join("main.log"), "l".repeat(32 * 1024)).expect("write log");
 
-    // A repository pushed to a remote, so a clean worktree has nothing unpushed.
-    let root = app.root().join("storage-git");
-    let (remote, repo) = (root.join("remote.git"), root.join("repo"));
-    std::fs::create_dir_all(&repo).expect("create repo");
-    git(&root, &["init", "--bare", &remote.to_string_lossy()]);
-    git(&repo, &["init"]);
-    std::fs::write(repo.join("README.md"), "storage e2e\n").expect("write readme");
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "-m", "init"]);
-    git(&repo, &["remote", "add", "origin", &remote.to_string_lossy()]);
-    git(&repo, &["push", "-u", "origin", "main"]);
-
+    let repo = pushed_repository(&app);
     let (idle_id, idle_path) = seed_managed_worktree(&mut app, &repo, "idle-clean");
     let (changed_id, changed_path) = seed_managed_worktree(&mut app, &repo, "changes-later");
     let (dirty_id, dirty_path) = seed_managed_worktree(&mut app, &repo, "dirty");

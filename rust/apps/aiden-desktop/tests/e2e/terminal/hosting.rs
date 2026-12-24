@@ -46,7 +46,7 @@ pub(crate) fn host_terminals(app: &mut AppHarness) {
     app.pump();
 }
 
-fn show_workspace(app: &mut AppHarness, id: &str) {
+pub(crate) fn show_workspace(app: &mut AppHarness, id: &str) {
     let id = id.to_owned();
     app.h.update(move |s, _| {
         set_active_draft_workspace(s, &id);
