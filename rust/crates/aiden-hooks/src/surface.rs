@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use aiden_core::utf16_prefix;
 use async_trait::async_trait;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -146,6 +147,39 @@ pub fn observe_bot_routine_hooks(
         Some(key),
         None,
     );
+}
+
+/// Characters of a helper's summary a `SubagentStop` hook reads (`SUBAGENT_STOP_HOOK_SUMMARY_CHARS`).
+const SUBAGENT_STOP_SUMMARY_CHARS: usize = 8_000;
+
+/// A helper that ended.
+#[derive(Debug, Clone, Copy)]
+pub struct SubagentStop<'a> {
+    pub generation_id: &'a str,
+    pub run_id: &'a str,
+    pub role: &'a str,
+    pub label: &'a str,
+    pub status: &'a str,
+    pub summary: &'a str,
+}
+
+/// Runs the `SubagentStop` hooks for a helper that ended (`finishRun`, subagent-supervisor-core.ts:1246).
+/// The caller never waits for them.
+pub fn observe_subagent_stop(hooks: &SurfaceHooks, ended: &SubagentStop<'_>) {
+    let mut payload = HookPayload::new(HookEvent::SubagentStop, "", "");
+    payload.stop_hook_active = Some(false);
+    let summary = utf16_prefix(ended.summary, SUBAGENT_STOP_SUMMARY_CHARS);
+    payload.extra = [
+        ("agent_id", ended.run_id),
+        ("agent_type", ended.role),
+        ("aiden_label", ended.label),
+        ("aiden_status", ended.status),
+        ("last_assistant_message", summary),
+    ]
+    .map(|(key, value)| (key.to_owned(), Value::String(value.to_owned())))
+    .into();
+    let key = format!("SubagentStop:{}:{}", ended.generation_id, ended.run_id);
+    hooks.observe(HookEvent::SubagentStop, payload, Some(key), None);
 }
 
 struct UnavailableBotDispatcher {

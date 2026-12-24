@@ -1,5 +1,6 @@
 //! A Bot chat end to end through the real runtime: nothing here injects a snapshot.
 
+mod hooks;
 mod outside_content;
 mod peer_open_work;
 

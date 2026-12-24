@@ -1153,6 +1153,7 @@ mod full_assembly {
         rules: Option<Arc<dyn Fn() -> Result<Vec<BotRule>, String> + Send + Sync>>,
         page_rules: Option<Arc<dyn Fn() -> Result<Vec<ApprovalRule>, String> + Send + Sync>>,
         approval_mode: Option<Arc<dyn Fn() -> ApprovalMode + Send + Sync>>,
+        approval_mode_unreadable: bool,
         judge: Option<BotApprovalJudge>,
         routines_go_ahead: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
         bot_name: Option<String>,
@@ -1287,7 +1288,9 @@ mod full_assembly {
                     .clone()
                     .map(|read| Arc::new(move || Ok(read())) as Arc<dyn Fn() -> Result<bool, String> + Send + Sync>),
                 approval_mode: options.approval_mode.clone().map(|read| {
-                    Arc::new(move || Ok(read())) as Arc<dyn Fn() -> Result<ApprovalMode, String> + Send + Sync>
+                    let unreadable = options.approval_mode_unreadable;
+                    Arc::new(move || if unreadable { Err("EACCES: settings".to_owned()) } else { Ok(read()) })
+                        as Arc<dyn Fn() -> Result<ApprovalMode, String> + Send + Sync>
                 }),
                 plans: options.plans.clone(),
                 page_rules: options.page_rules.clone().map(|rules| {
@@ -5722,6 +5725,30 @@ mod full_assembly {
         assert_eq!(outcome.read, 0);
         assert_eq!(outcome.sent, 0);
         assert!(outcome.approvals.is_empty());
+    }
+
+    /// rust-only: an approval mode that can't be read stays at Ask, whatever the person set before
+    #[tokio::test]
+    async fn an_approval_mode_that_cannot_be_read_still_asks() {
+        for (unreadable, asked) in [(false, 0), (true, 1)] {
+            let send = counting(&send_tool());
+            let offered = Arc::clone(&send);
+            let fixture = Fixture::new(
+                full(&bot_home()),
+                FixtureOptions {
+                    candidates: Some(Arc::new(move |_| {
+                        vec![mcp_candidate(Arc::clone(&offered) as Arc<dyn AgentTool>)]
+                    })),
+                    approval_mode: Some(Arc::new(|| ApprovalMode::Never)),
+                    approval_mode_unreadable: unreadable,
+                    ..FixtureOptions::default()
+                },
+            );
+            let send = tool_invocation("send-1", &send_tool(), json!({ "text": "s" }));
+            let turn = TurnOptions { content: "go".to_owned(), ..TurnOptions::default() };
+            fixture.run_turn(turn, vec![tool_step(vec![send]), plain_step("done")]).await;
+            assert_eq!(fixture.approvals().len(), asked, "unreadable: {unreadable}");
+        }
     }
 
     /// ts: Auto: the judge passes a send the owner asked for, which runs with no card; it reads the request and the action

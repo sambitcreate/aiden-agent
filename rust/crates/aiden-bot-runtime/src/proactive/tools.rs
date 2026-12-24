@@ -33,7 +33,7 @@ use crate::bot_input_entry::{
 use crate::bot_owner_request::{EVENT_TRIGGER_BLOCK_MARKER, bot_run_started_by_owner};
 use crate::bot_session_service::BOT_NOTICE_ENTRY_KIND;
 use crate::bot_tool_policy::{BotToolFacts, bot_turn_of_request};
-use crate::durable_harness::{DurableConversation, EntryRecord, EntryScanOrder};
+use crate::durable_harness::{ANSWER_HOOK_INPUT_KEY, DurableConversation, EntryRecord, EntryScanOrder};
 use crate::tools::{BotToolCall, BotToolCandidate, BotToolReplay, arguments_to_serde, text_result, to_aiden};
 
 /// Callback returning pre-approved read-only connector action slugs for `(bot_id, task_id)`.
@@ -169,7 +169,9 @@ pub fn call_turn_read_outside(call: &BotToolCall) -> bool {
             if remaining.remove(&entry_id) && remaining.is_empty() {
                 break;
             }
-        } else if entry.kind == BOT_PERSON_INPUT_KIND || entry.kind == "pi.user" {
+        } else if (entry.kind == BOT_PERSON_INPUT_KIND || entry.kind == "pi.user")
+            && entry.data.as_ref().is_none_or(|data| data.get(ANSWER_HOOK_INPUT_KEY).is_none())
+        {
             break;
         }
     }
