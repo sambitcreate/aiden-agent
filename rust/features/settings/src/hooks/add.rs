@@ -209,7 +209,7 @@ fn form_row(label: &str, control: El, hint: Option<&str>, look: &Look) -> El {
         .w_full()
         .min_w(0.0)
         .gap(6.0)
-        .child(text(label.to_owned()).font(t.small_strong).color(p.text))
+        .child(text(label.to_owned()).font(t.small).color(p.text))
         .child(control);
     if let Some(hint) = hint {
         field = field.child(text(hint.to_owned()).font(t.small).color(p.text2).wrap());
@@ -432,7 +432,7 @@ pub(super) fn overlay<H: SettingsHost + 'static>(
                         .grow(1.0)
                         .w(0.0)
                         .min_w(0.0)
-                        .child(text("Block if the hook fails").font(t.small_strong).color(p.text))
+                        .child(text("Block if the hook fails").font(t.small).color(p.text))
                         .child(
                             text("If it crashes or times out, block the tool instead of letting it run.")
                                 .font(t.small)

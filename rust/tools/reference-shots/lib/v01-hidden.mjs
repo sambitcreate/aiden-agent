@@ -97,32 +97,25 @@ export const V04_LATER_SETTINGS_TABS = ["Telegram", "Text to Speech", "Aiden Liv
 
 /**
  * Settings pages v1.0 shows (`kernel_features` `PORTED_SETTINGS_SECTIONS` through
- * `available_settings_pages`): everything Electron has except Image Generation and the Bots
- * (bubbles) page, which the Rust desktop does not list. Both titles of a page that can be left
- * with one tab are here ("Computers & VMs"/"Computer Use"), because React renames it itself from
- * the stub's capabilities (`availableSettingsPages`); v1.0 hides no tab, so it renames nothing.
+ * `available_settings_pages`): every page of main's `SETTINGS_PAGES`
+ * (renderer/shared/settings-section.ts:582). A page that can be left with one tab is here with
+ * that tab's title too ("Devices & Bots"/"Computer Use"), because React renames it itself from the
+ * stub's capabilities (`availableSettingsPages`); v1.0 hides no tab, so it renames nothing.
  */
 export const V10_SETTINGS_PAGES = [
-  "Providers",
-  "Agent Slider",
-  "Context & Limits",
+  "Models & Providers",
   "Subagents",
-  "Skills",
-  "Connectors",
-  "Hooks",
-  "Web Search",
   "Memory",
-  "Approvals",
-  "Scheduled tasks",
-  "Computers & VMs",
-  "Computer Use",
-  "Simulator",
+  "Skills & Connectors",
+  "Web & Media",
   "Voice & Speech",
+  "Approvals & Automation",
+  "Devices & Bots",
+  "Computer Use",
   "Connections",
-  "Appearance",
-  "Keyboard shortcuts",
-  "Storage",
-  "About",
+  "Preferences",
+  "Experiments",
+  "Storage & About",
 ];
 
 /** Slash commands v0.1/v0.2 run (`V0_1_ACTIVE_COMMANDS` in aiden-slash `catalog.rs`). */
@@ -319,7 +312,7 @@ export function installV01Hidden({ milestone, shard, settingsPages, slashCommand
             : {};
     const renamed = new Set(Object.values(renames));
     for (const nav of all("nav[aria-label='Settings']")) {
-      for (const button of all("button", nav)) {
+      for (const button of all("button:not([role=option])", nav)) {
         const labelEl = button.lastElementChild ?? button;
         const title = text(labelEl);
         if (!allowedPages.has(title) && !renamed.has(title)) {

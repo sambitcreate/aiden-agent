@@ -167,7 +167,7 @@ pub fn web_search_key_pool_list<S: 'static>(
             .justify_center()
             .radius(RADII.pill)
             .fill(p.popover)
-            .child(text(format!("{}", index + 1)).font(t.small_strong).color(p.text3));
+            .child(text(format!("{}", index + 1)).font(t.small).color(p.text3));
 
         let label_block = row()
             .grow(1.0)

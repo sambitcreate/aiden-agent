@@ -1013,9 +1013,13 @@ fn select_field<H: SettingsHost + 'static>(
         t,
     );
     // `SelectTrigger` is `w-full`: it fills the field's control column; Inline visuals' trigger
-    // is `w-44 max-w-full` (176 px) at the column's end.
-    let trigger =
-        if which == OpenSelect::InlineVisuals { trigger.w(176.0).min_w(0.0).shrink() } else { trigger.w_full() };
+    // is `w-44 max-w-full` (176 px) at the column's end, and the links row wraps its own in a
+    // `<div>`, which is as wide as the value (links-settings.tsx:79).
+    let trigger = match which {
+        OpenSelect::InlineVisuals => trigger.w(176.0).min_w(0.0).shrink(),
+        OpenSelect::BrowserLinkOpening => trigger,
+        _ => trigger.w_full(),
+    };
     let mut control = row().w_full().justify_end().child(trigger);
     if which == OpenSelect::BrowserLinkOpening {
         let reduced = look.m.reduced;
@@ -1244,6 +1248,13 @@ fn chat_width_section<H: SettingsHost + 'static>(host: &H, config: &AppearanceCo
         .child(group)
 }
 
+/// `oklch(from var(--support-warning) max(l, 0.8) max(c, 0.15) h / 0.8)`: light schemes darken the
+/// tone for text, so the waiting bar lifts it back to an amber (settings.css:606).
+fn waiting_amber(tone: rune::Color) -> rune::Color {
+    let [l, a, b, _] = tone.to_oklab();
+    rune::oklcha(l.max(0.8), a.hypot(b).max(0.15), b.atan2(a).to_degrees(), 0.8)
+}
+
 /// The v0.1 sidebar views (Inbox is not in v0.1).
 pub const SIDEBAR_VIEWS: [(SidebarView, &str); 2] =
     [(SidebarView::Projects, copy::BY_WORKSPACE), (SidebarView::Recent, copy::RECENT_ONLY)];
@@ -1288,17 +1299,17 @@ fn sidebar_section<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 vec![group_label(true), indented(), indented(), group_label(false), indented()]
             }
             // `<b/> <i data-waiting/> <b/> <i/> <i/>`: a section led by the waiting row, tinted
-            // amber (`--support-warning` at 80 %, 7 tall, 112 % wide from -6 %), then a quieter one.
-            // `i:nth-of-type(even)` counts the waiting bar, so the last plain row is the even one.
+            // amber ([`waiting_amber`], 7 tall, 112 % wide from -6 %), then a quieter one.
+            // `i:nth-of-type(even)` counts the waiting bar, so the first plain row is the even one.
             SidebarView::Inbox => vec![
                 group_label(true),
                 row()
                     .w_full()
                     .justify_center()
-                    .child(el().h(7.0).w_frac(1.12).radius(99.0).fill(p.support[2].fill.alpha(0.8))),
+                    .child(el().h(7.0).w_frac(1.12).radius(99.0).fill(waiting_amber(p.support[2].fill))),
                 group_label(false),
-                item(0.88),
                 item(0.72),
+                item(0.88),
             ],
             SidebarView::Recent => vec![item(0.88), item(0.72), item(0.88), item(0.72), item(0.88)],
         };

@@ -16,7 +16,7 @@ use aiden_ui::components::controls::{radio_dot, switch};
 use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, menu};
 use aiden_ui::components::settings::{Chrome, FieldLayout, settings_disclosure};
 use aiden_ui::{FocusExt, Pal};
-use rune::{El, Tx, col, row, text};
+use rune::{El, Tx, col, el, row, text};
 
 use crate::Look;
 use crate::host::{SettingsHost, computer_noun};
@@ -146,13 +146,20 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         look,
     ));
     if shows_changes(host) {
-        let mut list = col().gap(4.0).pl(20.0);
+        // `list-disc pl-5`: the disc hangs in the 20 px indent, beside the first line.
+        let mut list = col().gap(4.0);
         for item in copy::changes(computer, current.label()) {
             list = list.child(
                 row()
-                    .gap(8.0)
                     .items_start()
-                    .child(text("•").font(t.small).color(p.text2))
+                    .child(
+                        row()
+                            .w(20.0)
+                            .h(t.small.line_height)
+                            .items_center()
+                            .pl(4.75)
+                            .child(el().size(4.5, 4.5).radius(99.0).fill(p.text2)),
+                    )
                     .child(text(item).font(t.small).color(p.text2).wrap().min_w(0.0).grow(1.0)),
             );
         }

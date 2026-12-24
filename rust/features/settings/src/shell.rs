@@ -59,6 +59,9 @@ const HEADER_BAND: f32 = 52.0;
 /// `scrollbar-gutter: stable` with `scrollbar-width: thin`: the reserved gutter Chromium leaves
 /// in a `ScrollArea` (11 on macOS, 10 on Linux).
 const SCROLL_GUTTER: f32 = aiden_ui::components::shell::SCROLLBAR_GUTTER;
+
+/// `.scroll-edge-mask`: how far a clipped top or bottom edge fades (styles.css:805).
+const SCROLL_FADE: f32 = 14.0;
 /// Shared split storage keys (`storageKey="aiden-agent"` in `settings-view.tsx` and `chat-layout.tsx`).
 pub const SIDEBAR_WIDTH_KEY: &str = "aiden-agent.sidebar-width";
 pub const SIDEBAR_COLLAPSED_KEY: &str = "aiden-agent.sidebar-collapsed";
@@ -689,12 +692,8 @@ fn sidebar_body<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                     .child(list),
             );
         }
-        if hits_in_listbox {
-            if let Some(row_hits) = listbox_hits {
-                listbox = listbox.child(row_hits);
-            }
-            nav = nav.child(listbox);
-        }
+        // Main keeps the listbox while a search matches nothing (settings-sidebar.tsx:266).
+        nav = nav.child(listbox.children(listbox_hits));
     } else {
         let nav_order: Rc<[RovingItem]> = SETTINGS_GROUPS
             .iter()
@@ -735,25 +734,23 @@ fn sidebar_body<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     }
 
     col().key("settings-sidebar").w_full().h_full().child(row().h(HEADER_BAND).w_full()).child(
-        col()
-            .key(SIDEBAR_SCROLL_KEY)
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .scroll(ScrollSpec { stick_bottom: false })
-            .pr(SCROLL_GUTTER)
-            .child(
-                col()
-                    .w_full()
-                    .px(10.0)
-                    .pb(12.0)
-                    .child(back)
-                    .child(header)
-                    .child(search)
-                    .child(live_region)
-                    .child(nav)
-                    .children(trailing_hits),
-            ),
+        p.apply_scroll_edge_fade(
+            col().key(SIDEBAR_SCROLL_KEY).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }),
+            SCROLL_FADE,
+        )
+        .pr(SCROLL_GUTTER)
+        .child(
+            col()
+                .w_full()
+                .px(10.0)
+                .pb(12.0)
+                .child(back)
+                .child(header)
+                .child(search)
+                .child(live_region)
+                .child(nav)
+                .children(trailing_hits),
+        ),
     )
 }
 
@@ -973,12 +970,12 @@ pub fn content<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             .color(p.text)
             .truncate(),
     );
-    let scroll = col()
-        .key(CONTENT_KEY)
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec { stick_bottom: false })
+    let scroll = look
+        .p
+        .apply_scroll_edge_fade(
+            col().key(CONTENT_KEY).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }),
+            SCROLL_FADE,
+        )
         .pr(SCROLL_GUTTER)
         .child(col().w_full().items_center().child(col().w_full().max_w(1024.0).px(20.0).py(24.0).child(body)));
     col().w_full().h_full().child(header).child(scroll)

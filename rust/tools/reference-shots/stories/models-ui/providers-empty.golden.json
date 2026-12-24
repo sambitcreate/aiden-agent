@@ -19,11 +19,11 @@
       "rune": "providers-settings"
     },
     "heading": {
-      "selector": ".providers-settings > .settings-page-heading",
+      "selector": ".providers-settings > .settings-group-header",
       "rune": "providers-heading"
     },
     "title": {
-      "selector": ".providers-settings > .settings-page-heading h1",
+      "selector": ".providers-settings > .settings-group-header h2",
       "rune": "providers-title",
       "text": true
     },

@@ -1062,8 +1062,7 @@ pub fn menu<S: 'static>(
     for (i, entry) in entries.iter().enumerate() {
         let item = match entry {
             MenuEntry::Label(l) => {
-                content =
-                    content.child(text(l.clone()).role("label").font(t.small_strong).color(p.text3).px(8.0).py(6.0));
+                content = content.child(text(l.clone()).role("label").font(t.small).color(p.text3).px(8.0).py(6.0));
                 continue;
             }
             MenuEntry::Separator => {

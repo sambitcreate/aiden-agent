@@ -272,7 +272,7 @@ pub enum DisclosureVariant {
     /// Standalone settings card (`mb(28.0)`, `min_h(56.0)`, `t.large_plain`).
     #[default]
     Card,
-    /// Nested disclosure inside a card, dialog, or sheet (`min_h(44.0)`, `t.small_strong`, hairline).
+    /// Nested disclosure inside a card, dialog, or sheet (`min_h(44.0)`, `t.small`, hairline).
     Inset,
 }
 
@@ -407,7 +407,7 @@ pub fn settings_disclosure_with<S: 'static>(
     t: &Type,
 ) -> El {
     let inset = extras.variant == DisclosureVariant::Inset;
-    let title_font = if inset { t.small_strong } else { t.large_plain };
+    let title_font = if inset { t.small } else { t.large_plain };
     let mut title_row = row().items_center().gap(8.0).child(text(title.to_owned()).font(title_font).color(p.text));
     let mut name = title.to_owned();
     if let Some((b, color)) = badge {
@@ -447,7 +447,6 @@ pub fn settings_disclosure_with<S: 'static>(
             .items_center()
             .min_h(min_h)
             .pl(16.0)
-            .pr(8.0)
             .py(py)
             .gap(12.0)
             .corners(if inset {
@@ -468,7 +467,7 @@ pub fn settings_disclosure_with<S: 'static>(
         row()
             .w_full()
             .items_center()
-            .gap(8.0)
+            .gap(12.0)
             .pr(16.0)
             .corners(if inset {
                 [0.0; 4]

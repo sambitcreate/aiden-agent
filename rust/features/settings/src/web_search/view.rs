@@ -766,7 +766,7 @@ fn routing_options_section<H: SettingsHost + 'static>(host: &H, snapshot: &WebSe
                             .justify_center()
                             .radius(RADII.pill)
                             .fill(p.control)
-                            .child(text(format!("{}", index + 1)).font(t.small_strong).color(p.text3)),
+                            .child(text(format!("{}", index + 1)).font(t.small).color(p.text3)),
                     )
                     .child(
                         col()

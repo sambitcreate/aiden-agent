@@ -181,6 +181,22 @@ fn keeping_awake_for_bot_routines_is_offered_only_while_aiden_may_keep_the_compu
     assert!(h.by_role("switch", ROUTINES).is_none());
 }
 
+/// ts: a timezone change made while another scheduled save is in flight queues instead of being dropped
+///
+/// A save is one synchronous write here, so there is nothing to wait for; what holds is main's
+/// outcome: both changes are saved, in order, and neither undoes the other.
+#[test]
+fn a_timezone_typed_right_after_another_change_is_saved_as_well() {
+    let mut h = mount(KeepAwakeStatusView::default());
+    h.update(|s, _| s.state.settings.default_timezone = "UTC".to_owned());
+    crate::support::click_named(&mut h, "switch", "Enable scheduled tasks");
+    set_timezone(&mut h, "America/New_York");
+    assert_eq!(h.state().patches, ["enabled:false", "timezone:America/New_York"]);
+    assert!(!crate::support::is_checked(&h, "switch", "Enable scheduled tasks"));
+    assert_eq!(h.state().state.settings.default_timezone, "America/New_York");
+    assert!(h.all_by_role("alert").is_empty());
+}
+
 /// Rust-only: the page's `SettingsSaveBanner`, which the React suite only covers through the app.
 #[test]
 fn a_change_that_does_not_save_waits_in_the_banner_for_retry() {

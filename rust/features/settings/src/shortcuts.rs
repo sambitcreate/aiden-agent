@@ -8,12 +8,11 @@ use aiden_keymap::{
     BUILT_IN_KEYS, BuiltInKey, COMMANDS, CommandCategory, CommandDefinition, CommandId, KeyboardPlatform,
     aria_key_shortcut_for_platform, pretty_accelerator_for_platform,
 };
-use aiden_ui::FocusExt;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
 use aiden_ui::components::field::{Focus, ListSearch};
 use aiden_ui::components::text::{BadgeColor, badge, kbd};
-use rune::{El, Key, KeyEvent, Tx, col, icon, row, text};
+use rune::{El, Key, KeyEvent, Tx, col, row, text};
 
 use crate::Look;
 use crate::host::{GlobalShortcutState, SettingsHost, ShortcutMutation};
@@ -424,30 +423,21 @@ fn shortcut_row<H: SettingsHost + 'static>(host: &H, command: &CommandDefinition
     } else {
         format!("Change shortcut for {}", command.title)
     };
-    let recorder = row()
-        .key(record_key(id))
-        .role("button")
-        .label(record_label)
-        .focusable(true)
-        .focus_default(p)
-        .items_center()
-        .justify_center()
-        .gap(8.0)
-        .min_w(112.0)
-        .h(28.0)
-        .px(10.0)
-        .radius(aiden_theme::generated::RADII.button)
-        .fill(if recording { p.list_selection } else { p.control })
-        .hover_fill(p.list_hover)
-        .child(icon(&aiden_icons::lucide::KEYBOARD, 16.0).color(p.text2))
-        .child(text(if recording { copy::PRESS_KEYS.to_owned() } else { pretty }).font(t.button).color(p.text))
-        .on_press(move |s: &mut H| {
+    // `<Button size="small" variant={recording ? "accent" : "filled"}>` (shortcut-settings.tsx:109).
+    let recorder = Button::new(record_key(id), if recording { copy::PRESS_KEYS.to_owned() } else { pretty })
+        .aria_label(record_label)
+        .variant(if recording { Variant::Accent } else { Variant::Filled })
+        .size(Size::Small)
+        .icon(&aiden_icons::lucide::KEYBOARD)
+        .on_press(move |s: &mut H, _tx: &mut Tx| {
             if s.settings_ui().shortcut_editor.saving {
                 return;
             }
             let cur = s.settings_ui().shortcut_editor.recording;
             set_recording(s, if cur == Some(id) { None } else { Some(id) });
         })
+        .build(p, t)
+        .min_w(112.0)
         .on_focus_change(move |s: &mut H, focused: bool, _tx: &mut Tx| {
             if !focused && s.settings_ui().shortcut_editor.recording == Some(id) {
                 set_recording(s, None);
