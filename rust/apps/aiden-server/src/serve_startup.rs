@@ -211,7 +211,9 @@ use tokio::sync::OnceCell;
 use tokio::time::{Instant, sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
-use crate::active_bot_turns::{ActiveBotTurns, already_running};
+use crate::active_bot_turns::{
+    ActiveBotTurns, BotTurnInput, ResumedTurn, already_running, check_can_start, request_of_submission,
+};
 use crate::daemon_turns::{
     BackgroundSubagentsPort, CliModelRuntime, CliModelStreamFn, DaemonApprovalDecision, DaemonBotRuntime, DaemonChats,
     DaemonTurnOwnerClient, DaemonTurnStartParams, ResolvedCliRuntime, ScheduledInferenceOptions,
@@ -4234,9 +4236,12 @@ impl DurableBotToolExecutor {
         if from_codemode {
             bot_script_may_call(name)?;
         }
+        if let Some(refusal) = self.routine_context.as_ref().and_then(|turn| turn.refusal(name)) {
+            return Ok((refusal, true));
+        }
         (self.admission.revalidate_before_effect)()?;
 
-        // Built-in Bot memory tools (safe, always available to durable Bots).
+        // Built-in Bot memory tools.
         if name == "bot_memory" {
             let action = args.get("action").and_then(Value::as_str).unwrap_or("view");
             return match action {
@@ -5923,9 +5928,16 @@ impl CliBots {
                 text,
             );
             let req_id = format!("botreply:{msg_id}:{}", chain_depth + 1);
-            let reply =
-                Box::pin(self.send_durable_with_depth(&to_bot_id, &framed, Some(&req_id), None, None, chain_depth + 1))
-                    .await?;
+            let reply = Box::pin(self.send_durable_input(
+                &to_bot_id,
+                BotTurnInput {
+                    text: &framed,
+                    request_id: Some(&req_id),
+                    chain_depth: chain_depth + 1,
+                    ..BotTurnInput::default()
+                },
+            ))
+            .await?;
             return Ok(json!({
                 "id": msg_id,
                 "fromBotId": from_bot_id,
@@ -6150,31 +6162,11 @@ impl CliBots {
         request_id: Option<&str>,
         attachments: Option<Vec<Value>>,
     ) -> Result<Value, String> {
-        self.send_durable_with_depth(bot_id, text, request_id, attachments, None, 0).await
+        self.send_durable_input(bot_id, BotTurnInput { text, request_id, attachments, ..BotTurnInput::default() }).await
     }
 
-    async fn send_durable_turn(
-        &self,
-        bot_id: &str,
-        text: &str,
-        request_id: Option<&str>,
-        external_cancel: Option<CancellationToken>,
-    ) -> Result<Value, String> {
-        if !self.is_durable_active() {
-            return Err("Run bots enable-durable, then restart the daemon.".to_owned());
-        }
-        self.send_durable_with_depth(bot_id, text, request_id, None, external_cancel, 0).await
-    }
-
-    async fn send_durable_with_depth(
-        &self,
-        bot_id: &str,
-        text: &str,
-        request_id: Option<&str>,
-        attachments: Option<Vec<Value>>,
-        external_cancel: Option<CancellationToken>,
-        chain_depth: u32,
-    ) -> Result<Value, String> {
+    async fn send_durable_input(&self, bot_id: &str, input: BotTurnInput<'_>) -> Result<Value, String> {
+        let BotTurnInput { text, request_id, attachments, cancel: external_cancel, chain_depth, resume } = input;
         if self.is_paused(bot_id)? {
             return Err(format!("paused_by_person: Bot {bot_id} is paused."));
         }
@@ -6188,9 +6180,7 @@ impl CliBots {
         }
 
         let mut session = self.read_durable_session(bot_id)?;
-        if session.get("status").and_then(Value::as_str) == Some("interrupted") {
-            return Err("Bot turn was interrupted. Resume or dismiss before sending a new message.".to_owned());
-        }
+        check_can_start(&session, bot_id, resume.as_ref())?;
         if let Some(req_id) = request_id
             && session
                 .get("completedRequestIds")
@@ -6207,19 +6197,21 @@ impl CliBots {
         // Refuse immediately if the Bot has no explicitly bound model (never fall back silently).
         let _ = self.resolve_bound_bot_model(bot_id, &bot)?;
 
-        let submission_id = request_id
+        let submission_id = resume
+            .as_ref()
+            .map(|turn| turn.submission_id)
+            .or(request_id)
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| format!("sub_{}", &uuid::Uuid::new_v4().to_string().replace('-', "")[..12]));
         let cancel = external_cancel.map_or_else(CancellationToken::new, |t| t.child_token());
         let running = self.active_durable_turns.begin(bot_id, &submission_id, &cancel)?;
         // Again: the turn that just ended wrote its entries after the read above.
         session = self.read_durable_session(bot_id)?;
-        if session.get("status").and_then(Value::as_str) == Some("interrupted") {
-            return Err("Bot turn was interrupted. Resume or dismiss before sending a new message.".to_owned());
-        }
+        check_can_start(&session, bot_id, resume.as_ref())?;
 
         if let Some(obj) = session.as_object_mut() {
             obj.insert("status".to_owned(), Value::String("running".to_owned()));
+            obj.insert("interruptedSubmission".to_owned(), Value::Null);
             obj.insert("runningSubmission".to_owned(), Value::String(submission_id.clone()));
             obj.insert("runningText".to_owned(), Value::String(text.to_owned()));
         }
@@ -6278,7 +6270,8 @@ impl CliBots {
                     } else {
                         entries.extend(outcome.turn_entries);
                     }
-                    if let Some(req_id) = request_id {
+                    let resumed_by = resume.as_ref().and_then(|turn| turn.request_id);
+                    for req_id in request_id.into_iter().chain(resumed_by) {
                         let done = obj
                             .entry("completedRequestIds")
                             .or_insert_with(|| json!([]))
@@ -6372,7 +6365,7 @@ impl CliBots {
         if self.is_paused(bot_id)? {
             return Err(format!("paused_by_person: Bot {bot_id} is paused."));
         }
-        let mut session = self.read_durable_session(bot_id)?;
+        let session = self.read_durable_session(bot_id)?;
         if let Some(req_id) = request_id
             && session
                 .get("completedRequestIds")
@@ -6381,23 +6374,17 @@ impl CliBots {
         {
             return Ok(json!({ "deduped": true, "status": "completed", "requestId": req_id, "session": session }));
         }
-        if session.get("status").and_then(Value::as_str) != Some("interrupted") {
-            return Err(format!("Bot {bot_id} has no interrupted turn to resume."));
-        }
-        let prev_text = session
+        let text = session
             .get("runningText")
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or("Continue from where you were interrupted.")
-            .to_owned();
-        if let Some(obj) = session.as_object_mut() {
-            obj.insert("status".to_owned(), Value::String("idle".to_owned()));
-            obj.insert("interruptedSubmission".to_owned(), Value::Null);
-            obj.remove("runningText");
-            obj.remove("pendingApproval");
-        }
-        self.write_durable_session(bot_id, &session)?;
-        self.send_durable(bot_id, &prev_text, request_id, None).await
+            .unwrap_or("Continue from where you were interrupted.");
+        let submission_id = session.get("interruptedSubmission").and_then(Value::as_str).unwrap_or_default();
+        // The same input goes on, so a routine stays a routine: its approved reads, run limit and refusals.
+        let (input_id, chain_depth) = request_of_submission(submission_id);
+        let resume = Some(ResumedTurn { submission_id, request_id });
+        let input = BotTurnInput { text, request_id: input_id, chain_depth, resume, ..BotTurnInput::default() };
+        self.send_durable_input(bot_id, input).await
     }
 
     async fn execute_durable_turn(
@@ -7417,25 +7404,26 @@ impl CliBots {
                         return Err(pro::CLI_ROUTINE_DURABLE_REQUIRED.to_owned());
                     }
                     let started = SystemClock::new().now_ms();
-                    let by_hand = matches!(trigger, ScheduledRunTrigger::Manual { .. });
-                    let rid = pro::cli_bot_routine_request_id(&task.id, &trigger, started, run_id.as_deref());
                     let bot_id = task.bot_id.as_deref().ok_or_else(|| "Routine task is missing botId.".to_owned())?;
-                    let skipped = |reason: &str| {
-                        Ok(pro::skipped_cli_bot_routine_run(task.id.clone(), rid.clone(), started, by_hand, reason))
+                    let fire = pro::CliRoutineFire {
+                        run_id: pro::cli_bot_routine_request_id(&task.id, &trigger, started, run_id.as_deref()),
+                        task_id: task.id.clone(),
+                        started_at: started,
+                        by_hand: matches!(trigger, ScheduledRunTrigger::Manual { .. }),
                     };
                     // A fire waits its turn behind the Bot's running one: main's executor sends it
                     // without `ifIdle`, so it queues (scheduled-bot-routines.ts:501-513).
                     let sent = loop {
                         tokio::select! {
                             () = bots.active_durable_turns.idle(bot_id) => {}
-                            () = cancel.cancelled() => return Err("Routine was cancelled.".to_owned()),
+                            () = cancel.cancelled() => return Ok(fire.cancelled()),
                         }
                         if bots.is_paused(bot_id)? {
-                            return skipped("paused_by_person");
+                            return Ok(fire.skipped("paused_by_person"));
                         }
                         let session = bots.read_durable_session(bot_id)?;
                         if session.get("status").and_then(Value::as_str) == Some("interrupted") {
-                            return skipped("bot_paused");
+                            return Ok(fire.skipped("bot_paused"));
                         }
                         let prompt = pro::compose_cli_bot_routine_prompt(
                             &bots.agent_dir,
@@ -7443,18 +7431,24 @@ impl CliBots {
                             &task.id,
                             task.prompt.as_deref().unwrap_or(""),
                         );
-                        let sent = bots.send_durable_turn(bot_id, &prompt, Some(&rid), Some(cancel.clone())).await;
+                        let sent = bots
+                            .send_durable_input(
+                                bot_id,
+                                BotTurnInput {
+                                    text: &prompt,
+                                    request_id: Some(&fire.run_id),
+                                    cancel: Some(cancel.clone()),
+                                    ..BotTurnInput::default()
+                                },
+                            )
+                            .await;
                         // Another waiting turn can start first; this fire then waits for that one too.
                         if sent.as_ref().err() != Some(&already_running(bot_id)) {
                             break sent;
                         }
                     };
-                    if sent.as_ref().is_ok_and(|val| val.get("deduped").and_then(Value::as_bool) == Some(true)) {
-                        return skipped("duplicate");
-                    }
-                    let outcome = sent.map(|val| val.get("reply").and_then(Value::as_str).unwrap_or("").to_owned());
-                    let finished = SystemClock::new().now_ms();
-                    Ok(pro::finalize_cli_bot_routine_outcome(task.id, rid, started, finished, by_hand, outcome))
+                    let paused = bots.is_paused(bot_id).unwrap_or(false);
+                    Ok(fire.finish(sent, cancel.is_cancelled(), paused))
                 })
             },
         )
