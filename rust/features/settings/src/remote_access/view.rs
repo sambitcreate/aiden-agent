@@ -522,7 +522,7 @@ fn device_row<H: SettingsHost + 'static>(
 pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let (p, t, m) = (&look.p, &look.t, &look.m);
     if host.remote_access_loading() {
-        return col().key(REMOTE_PAGE_KEY).w_full().child(text("Checking Remote Access").font(t.small).color(p.text2));
+        return super::live_poll::loading_view(p);
     }
     let snapshot = match host.remote_access_snapshot() {
         Some(Ok(snap)) => snap,

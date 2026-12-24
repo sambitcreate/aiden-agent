@@ -13,6 +13,7 @@ pub mod overlay;
 pub mod save_banner;
 pub mod settings;
 pub mod shell;
+pub mod skeleton;
 pub mod text;
 pub mod toast_view;
 pub mod usage_data_sheet;

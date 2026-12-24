@@ -648,3 +648,33 @@ fn a_selects_list_is_a_listbox_the_keys_walk() {
     assert_eq!(h.state().chosen.as_deref(), Some("Hourly"));
     assert!(!h.state().open);
 }
+
+/// `BotPageSkeleton` (bot-page-shell.tsx:63-94): a named status whose bars breathe while the page
+/// loads, and hold still at full strength under Reduce Motion.
+#[test]
+fn a_page_skeleton_is_a_named_status_whose_bars_breathe_unless_motion_is_reduced() {
+    use aiden_ui::components::skeleton::{page_skeleton, pulsing};
+    let mut h = Harness::mount(
+        (),
+        |(): &(), _| {
+            let (p, _) = kit();
+            root(vec![
+                page_skeleton("sk", "Loading connections", &[2, 2], Chrome::Settings, &p),
+                pulsing(rune::el().key("bar").size(40.0, 10.0).fill(p.control)),
+            ])
+        },
+        (640.0, 480.0),
+        false,
+    );
+    assert!(h.by_role("status", "Loading connections").is_some());
+    // Two groups of two 64 pt rows, a 14 pt title bar 12 pt above each, 28 pt between them.
+    let height = h.by_key("sk").expect("skeleton").info.rect[3];
+    assert!((height - (2.0 * (14.0 + 12.0 + 128.0) + 28.0)).abs() < 0.5, "height {height}");
+
+    let strength = |h: &Harness<()>| h.by_key("bar").expect("bar").info.opacity;
+    h.advance(1000.0);
+    let low = strength(&h);
+    assert!((low - 0.5).abs() < 0.05, "half strength mid-breath: {low}");
+    h.advance(1000.0);
+    assert!(strength(&h) > 0.95, "full strength again");
+}

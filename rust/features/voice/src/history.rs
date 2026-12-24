@@ -7,6 +7,7 @@ use aiden_limits::dates::medium_date_time;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::field::{SelectSize, select_trigger};
 use aiden_ui::components::settings::{Chrome, FieldLayout, field, field_set};
+use aiden_ui::components::skeleton::pulsing;
 use aiden_ui::{Pal, Type};
 use aiden_voice::history::{
     DictationHistoryAudioPolicy, DictationHistoryItem, DictationHistoryProvider, DictationHistoryRetention,
@@ -369,8 +370,9 @@ pub fn dictation_history_list<S: 'static>(
 ) -> El {
     let Some(items) = &state.items else {
         // Row-shaped placeholders while the first read is in flight.
-        let bar =
-            |max: f32, h: f32| el().w_full().max_w(max).h(h).radius(aiden_theme::generated::RADII.pill).fill(p.control);
+        let bar = |max: f32, h: f32| {
+            pulsing(el().w_full().max_w(max).h(h).radius(aiden_theme::generated::RADII.pill).fill(p.control))
+        };
         return col()
             .key("history-loading")
             .role("status")

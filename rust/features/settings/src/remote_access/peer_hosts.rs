@@ -16,6 +16,7 @@ use aiden_ui::components::overlay::{
     alert_dialog, dialog, dialog_footer, menu, menu_trigger,
 };
 use aiden_ui::components::settings::FieldLayout;
+use aiden_ui::components::skeleton::pulsing;
 use aiden_ui::components::text::{BadgeColor, badge, empty_state};
 use aiden_ui::pal::Tone;
 use rune::{El, TextEdit, Tx, col, el, icon, row, text};
@@ -1057,10 +1058,10 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             col()
                 .role("status")
                 .label("Loading paired computers")
-                .gap(8.0)
+                .gap(10.0)
                 .padding(16.0)
-                .child(el().w(176.0).h(16.0).radius(4.0).fill(p.control))
-                .child(el().w(256.0).h(12.0).radius(4.0).fill(p.control)),
+                .child(pulsing(el().w(176.0).h(16.0).radius(RADII.xs).fill(p.control)))
+                .child(pulsing(el().w(256.0).h(12.0).radius(RADII.xs).fill(p.control.alpha(p.control.a * 0.7)))),
         );
     } else {
         match list_res {

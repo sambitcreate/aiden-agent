@@ -1,9 +1,23 @@
 //! The Remote Access page's live poll and what it does when a phone finishes pairing.
 
-use rune::Tx;
+use aiden_ui::Pal;
+use aiden_ui::components::settings::Chrome;
+use aiden_ui::components::skeleton::page_skeleton;
+use rune::{El, Tx, col};
 
-use super::view::sync_remote_snapshot;
+use super::view::{REMOTE_PAGE_KEY, sync_remote_snapshot};
 use crate::SettingsHost;
+
+/// The page before its first `remote:get` answers.
+pub(super) fn loading_view(p: &Pal) -> El {
+    col().key(REMOTE_PAGE_KEY).w_full().child(page_skeleton(
+        "remote-access-loading",
+        "Checking Remote Access",
+        &[2, 2],
+        Chrome::Settings,
+        p,
+    ))
+}
 
 /// Drives the page's live `remote:get` poll (`aidenRemoteSettingsQueryOptions(true)`, mounted
 /// while Settings → Remote Access is on screen): mounting fetches at once, then every

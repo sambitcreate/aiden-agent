@@ -12,9 +12,11 @@ use aiden_icons::lucide;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::overlay::{DialogFrame, DialogLayer, DialogSize, DialogState, dialog};
+use aiden_ui::components::settings::Chrome;
+use aiden_ui::components::skeleton::page_skeleton;
 use aiden_ui::components::text::{Ink, Step, callout, empty_state, styled};
 use aiden_ui::pal::Tone;
-use rune::{Align, El, Side, Tx, col, el, row, text};
+use rune::{Align, El, Side, Tx, col, el, row};
 
 use crate::Look;
 use crate::bots_view::{
@@ -633,42 +635,6 @@ impl<H: BotsHomeHost> BotsHomeMachine<H> {
 // Rune views
 // ---------------------------------------------------------------------------
 
-/// Group-card skeleton (`BotPageSkeleton`): a status named `label`.
-pub fn bot_page_skeleton(label: &str, groups: &[usize], p: &aiden_ui::Pal, t: &aiden_ui::Type) -> El {
-    let mut root = col()
-        .key(format!("bot-page-skeleton-{}", label.replace(' ', "-")))
-        .role("status")
-        .label(label.to_owned())
-        .gap(16.0)
-        .w_full();
-    for (group_index, rows) in groups.iter().enumerate() {
-        let mut group = col().key(format!("skeleton-group-{group_index}")).gap(8.0);
-        group = group.child(el().h(14.0).w(112.0).radius(RADII.pill).fill(p.control));
-        let mut card =
-            col().key(format!("skeleton-card-{group_index}")).radius(RADII.card).fill(p.well).padding(12.0).gap(8.0);
-        for row_index in 0..*rows {
-            let spans = col()
-                .gap(6.0)
-                .grow(1.0)
-                .child(el().h(12.0).w(128.0).radius(RADII.pill).fill(p.control))
-                .child(el().h(10.0).w(224.0).radius(RADII.pill).fill(p.control));
-            card = card.child(
-                row()
-                    .key(format!("skeleton-row-{group_index}-{row_index}"))
-                    .items_center()
-                    .gap(12.0)
-                    .min_h(40.0)
-                    .child(spans)
-                    .child(el().h(28.0).w(96.0).radius(RADII.control).fill(p.control)),
-            );
-        }
-        group = group.child(card);
-        root = root.child(group);
-    }
-    root = root.child(text(format!("{label}…")).font(t.small).color(p.text3).a11y_hidden());
-    root
-}
-
 fn create_flow_dialog<H: BotsHomeHost + 'static>(p: &aiden_ui::Pal, t: &aiden_ui::Type) -> El {
     let close = Button::<BotsHomeMachine<H>>::new("bot-create-close", "Close")
         .variant(Variant::Transparent)
@@ -713,11 +679,12 @@ fn templates_dialog<H: BotsHomeHost + 'static>(p: &aiden_ui::Pal, t: &aiden_ui::
 fn index_view<H: BotsHomeHost + 'static>(machine: &BotsHomeMachine<H>, p: &aiden_ui::Pal, t: &aiden_ui::Type) -> El {
     let creating = machine.creating || machine.templates_open;
     if machine.has_bots() && !creating {
-        return col().key("bots-index-opening").padding(20.0).w_full().child(bot_page_skeleton(
+        return col().key("bots-index-opening").padding(20.0).w_full().child(page_skeleton(
+            "bots-opening-skeleton",
             "Opening your Bot",
             &[3],
+            Chrome::Default,
             p,
-            t,
         ));
     }
     let create_button = Button::<BotsHomeMachine<H>>::new("bots-toolbar-create", "Create")
@@ -778,9 +745,9 @@ fn index_view<H: BotsHomeHost + 'static>(machine: &BotsHomeMachine<H>, p: &aiden
             }
             box_el
         }
-        BotsQueryStatus::Loading if machine.bots_data.is_none() => {
-            col().key("bots-index-loading").child(bot_page_skeleton("Loading Bots", &[3], p, t))
-        }
+        BotsQueryStatus::Loading if machine.bots_data.is_none() => col()
+            .key("bots-index-loading")
+            .child(page_skeleton("bots-loading-skeleton", "Loading Bots", &[3], Chrome::Default, p)),
         _ => {
             let actions = row()
                 .flex_wrap()
@@ -860,7 +827,7 @@ fn bot_page_view<H: BotsHomeHost + 'static>(machine: &BotsHomeMachine<H>, p: &ai
                 t,
             )));
             if machine.page_bot_loading && machine.page_bot.is_none() {
-                page = page.child(bot_page_skeleton("Loading Bot", &[3, 2], p, t));
+                page = page.child(page_skeleton("bot-loading-skeleton", "Loading Bot", &[3, 2], Chrome::Default, p));
             } else if let Some(bot) = &machine.page_bot {
                 page = page.child(styled(format!("{}, {}", title, bot.name), Step::Strong, Ink::Primary, p, t));
             } else {
@@ -881,7 +848,7 @@ fn bot_page_view<H: BotsHomeHost + 'static>(machine: &BotsHomeMachine<H>, p: &ai
             page
         }
         _ => {
-            page = page.child(bot_page_skeleton("Loading Bot", &[3, 2], p, t));
+            page = page.child(page_skeleton("bot-loading-skeleton", "Loading Bot", &[3, 2], Chrome::Default, p));
             page
         }
     }

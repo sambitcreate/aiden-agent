@@ -17,14 +17,14 @@ use aiden_hooks::{
     HookListing, HookScope, HookScopeGroup, HookStatus, HooksOverview, HooksWorkspaceLabel, group_hooks_by_scope,
     hook_needs_approval, hook_scope_label, hook_switch_available, hook_switch_on,
 };
-use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls;
 use aiden_ui::components::overlay::{AlertFrame, DialogActions, DialogLayer, DialogState, alert_dialog, dialog_footer};
-use aiden_ui::components::settings::FieldLayout;
+use aiden_ui::components::settings::{Chrome, FieldLayout};
+use aiden_ui::components::skeleton::page_skeleton;
 use aiden_ui::components::text::empty_state;
 use aiden_ui::pal::Tone;
-use rune::{El, Tx, col, el, row, text};
+use rune::{El, Tx, col, row, text};
 
 use crate::Look;
 use crate::host::{SettingsHost, computer_noun};
@@ -60,26 +60,6 @@ fn report_failure(host: &mut dyn SettingsHost, result: Result<(), String>, fallb
     if let Err(error) = result {
         host.toast_error(&message_or(error, fallback), None);
     }
-}
-
-/// `BotPageSkeleton` with two groups, of two and three rows.
-fn skeleton(look: &Look) -> El {
-    let p = &look.p;
-    let bar = |w: f32, h: f32| el().size(w, h).radius(RADII.pill).fill(p.control);
-    let groups = [2, 3].map(|rows| {
-        let card =
-            col().w_full().radius(RADII.card).fill(p.well).padding(12.0).gap(8.0).children((0..rows).map(|_| {
-                row()
-                    .w_full()
-                    .items_center()
-                    .gap(12.0)
-                    .min_h(40.0)
-                    .child(col().grow(1.0).gap(6.0).child(bar(128.0, 12.0)).child(bar(224.0, 10.0)))
-                    .child(el().size(96.0, 28.0).radius(RADII.control).fill(p.control))
-            }));
-        col().w_full().gap(8.0).child(bar(112.0, 14.0)).child(card)
-    });
-    col().key("hooks-loading").role("status").label("Reading your hooks").w_full().gap(16.0).children(groups)
 }
 
 /// `HooksHeading`: the tab's content header, with Add hook trailing it.
@@ -125,7 +105,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                         look,
                     )
                 }
-                None => skeleton(look),
+                None => page_skeleton("hooks-loading", "Reading your hooks", &[2, 3], Chrome::Settings, &look.p),
             });
         }
     };

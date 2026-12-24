@@ -9,6 +9,7 @@ use aiden_ui::FocusExt;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::overlay::{info_hint_content, info_hint_trigger};
 use aiden_ui::components::settings::{Chrome, settings_card_fill, settings_disclosure};
+use aiden_ui::components::skeleton::page_skeleton;
 use aiden_ui::components::text::{BadgeColor, badge_icon, separator};
 use aiden_ui::{Pal, Type};
 use rune::{El, Tx, col, el, icon, row, text};
@@ -497,7 +498,7 @@ pub fn providers_page<H: ProvidersHost + 'static>(host: &H, look: &Look) -> El {
     let loading = loading || (codex.status.is_none() && !codex.status_failed && codex.checking.is_some());
     let failed = failed || codex.status_failed;
     if loading {
-        page = page.child(col().role("status").label("Loading connections").child(card(p).h(120.0)));
+        page = page.child(page_skeleton("providers-loading", "Loading connections", &[2, 2], Chrome::Settings, p));
     } else if failed {
         page = page.child(
             settings_card(row().role("alert").items_center().gap(8.0).padding(16.0), p)

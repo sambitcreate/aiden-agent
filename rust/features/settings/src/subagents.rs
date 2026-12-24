@@ -9,6 +9,8 @@
 //! Zero models.dev calls, zero brain icons (`memory_card_icon` only), borderless radio cards,
 //! and digest-pinned approval dialogs using only `aiden-theme` / `aiden-ui` tokens and components.
 
+mod frontmatter;
+
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -82,6 +84,8 @@ pub struct SubagentAgentItem {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub tools: Vec<String>,
+    /// The capability flags the agent file sets, by front-matter name.
+    pub capabilities: Vec<(&'static str, bool)>,
     pub memory_enabled: bool,
     pub prompt_body: Option<String>,
     pub error: Option<String>,
@@ -129,6 +133,7 @@ pub fn default_builtin_agents() -> Vec<SubagentAgentItem> {
         model: None,
         effort: None,
         tools: Vec::new(),
+        capabilities: Vec::new(),
         memory_enabled: false,
         prompt_body: None,
         error: None,
@@ -1729,40 +1734,6 @@ fn agent_status_badge(item: &SubagentAgentItem) -> (BadgeColor, &'static str) {
     }
 }
 
-fn frontmatter_summary(item: &SubagentAgentItem) -> String {
-    let mut lines = vec![
-        format!("name: {}", item.name),
-        format!("baseRole: {}", item.base_role),
-        format!(
-            "source: {}{}",
-            item.source.as_str(),
-            item.relative_path.as_deref().map_or_else(String::new, |p| format!(" ({p})"))
-        ),
-    ];
-    if !item.description.is_empty() {
-        lines.push(format!("description: {}", item.description));
-    }
-    if let Some(max_turns) = item.max_turns {
-        lines.push(format!("maxTurns: {max_turns}"));
-    }
-    if let Some(ctx) = &item.default_context {
-        lines.push(format!("defaultContext: {ctx}"));
-    }
-    if let Some(model) = &item.model {
-        lines.push(format!("model: {model}"));
-    }
-    if let Some(effort) = &item.effort {
-        lines.push(format!("effort: {effort}"));
-    }
-    if !item.tools.is_empty() {
-        lines.push(format!("tools: [{}]", item.tools.join(", ")));
-    }
-    if let Some(digest) = &item.digest {
-        lines.push(format!("sha256: {digest}"));
-    }
-    lines.join("\n")
-}
-
 fn agent_row<H: SettingsHost + 'static>(item: &SubagentAgentItem, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let (badge_color, badge_label) = agent_status_badge(item);
@@ -2000,7 +1971,7 @@ pub fn agents_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 .color(p.text2)
                 .wrap(),
             )
-            .child(code_well("Parsed frontmatter & SHA-256 digest", &frontmatter_summary(item), look))
+            .child(code_well("Parsed frontmatter & SHA-256 digest", &frontmatter::summary(item), look))
             .child(code_well("Custom agent prompt body", item.prompt_body.as_deref().unwrap_or(""), look));
         let dlg_state = DialogState::default();
         let footer = dialog_footer::<H>(

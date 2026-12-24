@@ -12,6 +12,7 @@ use aiden_ui::components::overlay::info_hint;
 use aiden_ui::components::settings::{
     Chrome, DisclosureOpenState, FieldLayout, field, field_set, field_with, settings_disclosure,
 };
+use aiden_ui::components::skeleton::page_skeleton;
 use aiden_ui::pal::Tone;
 use aiden_ui::{Motion, Pal, Type};
 use rune::{El, TextEdit, col, icon, row, text, text_input};
@@ -269,12 +270,13 @@ pub fn tts_settings_view<S: 'static>(
 ) -> El {
     let Some(snapshot) = &state.snapshot else {
         if !state.load_error {
-            return col()
-                .key("tts-settings-loading")
-                .w_full()
-                .py(12.0)
-                .label("Loading Text to Speech settings")
-                .child(text("Loading Text to Speech settings").font(t.small).color(p.text3));
+            return page_skeleton(
+                "tts-settings-loading",
+                "Loading Text to Speech settings",
+                &[3, 2],
+                Chrome::Settings,
+                p,
+            );
         }
         let cb_retry = on_action;
         return row()

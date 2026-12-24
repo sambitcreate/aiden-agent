@@ -26,7 +26,8 @@ use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, MenuEntry, MenuHandlers, MenuItem,
     alert_dialog, dialog, dialog_footer, menu,
 };
-use aiden_ui::components::settings::FieldLayout;
+use aiden_ui::components::settings::{Chrome, FieldLayout};
+use aiden_ui::components::skeleton::page_skeleton;
 use aiden_ui::components::text::{BadgeColor, badge, badge_icon, callout};
 use aiden_ui::pal::Tone;
 use rune::{El, Key, TextEdit, Tx, col, el, icon, row, text};
@@ -1163,7 +1164,13 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let root = col().key(PAGE_KEY).w_full();
     let Some(state) = &page.state else {
         if !page.load_error {
-            return root.child(skeleton("Loading Image Generation settings", look));
+            return root.child(page_skeleton(
+                "image-generation-loading",
+                "Loading Image Generation settings",
+                &[3, 2],
+                Chrome::Settings,
+                p,
+            ));
         }
         return root.child(
             row()
@@ -1191,29 +1198,6 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     root.child(settings_group("image-generation-providers-group", "Providers", Some(hint), rows, look))
         .child(default_model_group(host, state, look))
         .child(models_group(host, look))
-}
-
-/// `BotPageSkeleton` with the page's three providers and two fields.
-fn skeleton(label: &str, look: &Look) -> El {
-    let p = &look.p;
-    let bar = |w: f32, h: f32| el().size(w, h).radius(RADII.pill).fill(p.control);
-    let mut root = col().role("status").label(label.to_owned()).w_full().gap(16.0);
-    for rows in [3, 2] {
-        let mut card = col().w_full().radius(RADII.card).fill(p.well).padding(12.0).gap(8.0);
-        for _ in 0..rows {
-            card = card.child(
-                row()
-                    .w_full()
-                    .items_center()
-                    .gap(12.0)
-                    .min_h(40.0)
-                    .child(col().grow(1.0).gap(6.0).child(bar(128.0, 12.0)).child(bar(224.0, 10.0)))
-                    .child(el().size(96.0, 28.0).radius(RADII.control).fill(p.control)),
-            );
-        }
-        root = root.child(col().w_full().gap(8.0).child(bar(112.0, 14.0)).child(card));
-    }
-    root
 }
 
 /// The page's dialogs, drawn over the whole window.

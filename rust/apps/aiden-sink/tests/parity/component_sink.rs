@@ -29,6 +29,8 @@ const NOT_IN_SINK: &[(&str, &str)] = &[
     ("settings::settings_disclosure_with", "the settings fold, with its optional slots filled"),
     ("shell::scroll_area", "the chat scroller, which needs a sized window pane"),
     ("shell::scroll_area_rows", "part of the chat scroller"),
+    ("skeleton::page_skeleton", "a whole page's loading placeholder, shown in Settings and Bots"),
+    ("skeleton::pulsing", "the breathing motion of a loading placeholder; it draws nothing of its own"),
     ("text::badge_icon", "the badge, with its icon inside; the sink draws the icon beside it"),
     ("toast_view::toaster_at", "the toaster, offset for a window with a title bar"),
     ("usage_data_sheet::usage_data_sheet", "a whole sheet with its own data, shown in Settings"),

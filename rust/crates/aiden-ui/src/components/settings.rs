@@ -94,7 +94,7 @@ pub fn field_set_with(
 
 /// The card behind a `FieldSet` and a `SettingsDisclosure`: `rounded-card bg-well`, or on
 /// settings pages radius 16, the 72% popover fill and control elevation (`.settings-card`).
-fn card_chrome(card: El, chrome: Chrome, p: &Pal) -> El {
+pub(super) fn card_chrome(card: El, chrome: Chrome, p: &Pal) -> El {
     match chrome {
         Chrome::Default => card.radius(RADII.card).fill(p.well),
         Chrome::Settings => {
