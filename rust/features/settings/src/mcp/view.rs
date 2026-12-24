@@ -24,7 +24,7 @@ use aiden_ui::components::data::disclosure;
 use aiden_ui::components::field::{Density, Focus, ListSearch, SelectSize, input, select_trigger, textarea};
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, MenuEntry, MenuHandlers, MenuItem, alert_dialog,
-    dialog, dialog_footer, info_hint_content, info_hint_trigger, menu,
+    dialog, dialog_footer, menu,
 };
 use aiden_ui::components::settings::{FieldLayout, settings_card_fill};
 use aiden_ui::components::text::{BadgeColor, badge};
@@ -38,7 +38,7 @@ use crate::mcp::{
     format_test_status_toast, mcp_oauth_metadata_field, mcp_oauth_metadata_field_error, mcp_preset_icon,
     mcp_provider_auth_fields, mcp_shareable_providers, new_secret_value, provider_connection,
 };
-use crate::widgets::field;
+use crate::widgets::{field, info_hint};
 use crate::{Look, SettingsHost};
 
 pub const MCP_PAGE_KEY: &str = "settings-mcp-page";
@@ -604,28 +604,17 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     }
 
     let dir_heading = if list.is_empty() { "Add a connector" } else { "Add more" };
-    let mut directory_title = row()
+    let directory_title = row()
         .items_center()
         .gap(6.0)
         .child(text(dir_heading).role("heading").level(2).label(dir_heading).font(t.large_strong).color(p.text))
-        .child(
-            info_hint_trigger(MCP_DIRECTORY_HINT_KEY, "the connector directory", ui.directory_hint_open, p).on_press(
-                |h: &mut H| {
-                    let mcp = &mut h.settings_ui_mut().mcp;
-                    mcp.directory_hint_open = !mcp.directory_hint_open;
-                },
-            ),
-        );
-    if ui.directory_hint_open {
-        directory_title = directory_title.child(info_hint_content(
-            "mcp-directory-hint-content",
+        .child(info_hint(
+            host,
             MCP_DIRECTORY_HINT_KEY,
+            "the connector directory",
             "Hosted connectors sign in with your account or use an API key. Aiden stores it encrypted on this device and sends it only to that service.\n\nNeed something else? Add a custom connector for any MCP server.",
-            &look.m,
-            p,
-            t,
+            look,
         ));
-    }
 
     let mut directory = col()
         .key("mcp-directory-section")
@@ -685,25 +674,17 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
 /// less); the title block takes the free width.
 fn page_heading_with_hint<H: SettingsHost + 'static>(host: &H, actions: El, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
-    let open = host.settings_ui().mcp.heading_hint_open;
-    let mut title_row = row()
+    let title_row = row()
         .items_center()
         .gap(6.0)
         .child(text("Connectors").role("heading").level(2).label("Connectors").font(t.heading2).color(p.text))
-        .child(info_hint_trigger(MCP_HEADING_HINT_KEY, "connectors", open, p).on_press(|h: &mut H| {
-            let mcp = &mut h.settings_ui_mut().mcp;
-            mcp.heading_hint_open = !mcp.heading_hint_open;
-        }));
-    if open {
-        title_row = title_row.child(info_hint_content(
-            "mcp-heading-hint-content",
+        .child(info_hint(
+            host,
             MCP_HEADING_HINT_KEY,
+            "connectors",
             "Enabled connectors give the assistant their tools. Tool inputs are sent to that service.\n\nFolder access in a workspace is a separate permission.",
-            &look.m,
-            p,
-            t,
+            look,
         ));
-    }
     let title_block = col().grow(1.0).min_w(0.0).child(title_row).child(
         text("Connect apps and tool servers the assistant can use.")
             .font(t.small.lh(t.small.size * 1.5))

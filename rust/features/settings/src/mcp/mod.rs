@@ -529,9 +529,6 @@ pub struct McpSettingsUi {
     /// New records whose sign-in save was still pending when their dialog closed: removed once
     /// that save settles (`discardSignInRecord` in the save's `finally`).
     pub pending_discard: BTreeSet<String>,
-    /// The page heading's and the Directory's `InfoHint`s.
-    pub heading_hint_open: bool,
-    pub directory_hint_open: bool,
 }
 
 impl McpSettingsUi {

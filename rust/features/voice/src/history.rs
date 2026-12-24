@@ -14,6 +14,13 @@ use aiden_voice::history::{
 };
 use rune::{El, col, el, icon, row, text};
 
+/// `<Star className="fill-current" />`: lucide's star, filled.
+static STAR_FILLED: rune::Icon = rune::Icon {
+    name: "star-filled",
+    view: 24.0,
+    body: r#"<g fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z"/></g>"#,
+};
+
 /// Catalog entry pair `(id, display_name)` for resolving model names in history.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelDisplayEntry {
@@ -361,12 +368,15 @@ pub fn dictation_history_list<S: 'static>(
     t: &Type,
 ) -> El {
     let Some(items) = &state.items else {
+        // Row-shaped placeholders while the first read is in flight.
+        let bar =
+            |max: f32, h: f32| el().w_full().max_w(max).h(h).radius(aiden_theme::generated::RADII.pill).fill(p.control);
         return col()
             .key("history-loading")
             .role("status")
             .label("Loading dictation history")
-            .padding(16.0)
-            .child(text("Loading dictation history…").font(t.small).color(p.text2));
+            .gap(4.0)
+            .children((0..3).map(|_| col().padding(12.0).gap(8.0).child(bar(192.0, 10.0)).child(bar(448.0, 12.0))));
     };
 
     if items.is_empty() {
@@ -385,7 +395,7 @@ pub fn dictation_history_list<S: 'static>(
             );
     }
 
-    let mut list = col().key("history-list").role("list").label("Dictation history").gap(8.0);
+    let mut list = col().key("history-list").role("list").label("Dictation history").gap(4.0);
 
     for item in items {
         let busy = state.busy_ids.contains(&item.id);
@@ -429,8 +439,8 @@ pub fn dictation_history_list<S: 'static>(
                 .icon_only()
                 .variant(Variant::Transparent)
                 .size(Size::Small)
-                // `text-secondary hover:text-primary`.
-                .tint(p.text2)
+                // `text-secondary hover:text-primary`; a kept entry's star is primary.
+                .tint(if matches!(act, DictationHistoryAction::Star(_, false)) { p.text } else { p.text2 })
                 .hover_tint(p.text)
                 .disabled(busy && !matches!(act, DictationHistoryAction::Copy(_) | DictationHistoryAction::Play(_)))
                 .on_press(move |s: &mut S, _tx| cb(s, act.clone()))
@@ -455,11 +465,9 @@ pub fn dictation_history_list<S: 'static>(
                 .child(action("play", [play; 2], glyph, DictationHistoryAction::Play(id())));
         }
         let star = if item.starred { ["Unstar"; 2] } else { ["Star", "Star to keep it until you delete it"] };
+        let glyph = if item.starred { &STAR_FILLED } else { &lucide::STAR };
         actions = actions
-            .child(
-                action("star", star, &lucide::STAR, DictationHistoryAction::Star(id(), !item.starred))
-                    .checked(item.starred),
-            )
+            .child(action("star", star, glyph, DictationHistoryAction::Star(id(), !item.starred)).checked(item.starred))
             .child(action("del", ["Delete"; 2], &lucide::TRASH_2, DictationHistoryAction::Delete(id())));
 
         let mut row_el = col()
@@ -471,6 +479,7 @@ pub fn dictation_history_list<S: 'static>(
             .pr(6.0)
             .py(8.0)
             .radius(aiden_theme::generated::RADII.control)
+            .hover_fill(p.list_hover)
             .child(row().items_center().gap(12.0).child(head).child(el().grow(1.0)).child(actions));
         if !words.is_empty() {
             row_el = row_el.child(text(words.clone()).font(t.small).color(p.text).max_lines(3).wrap().selectable(true));

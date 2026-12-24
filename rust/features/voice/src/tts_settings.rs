@@ -58,7 +58,7 @@ pub struct TtsSettingsState {
     /// Disclosure fold for "Voice and model options" when Read aloud is off (`#1136`).
     pub disabled_options_fold: DisclosureOpenState,
     /// The key of the open `InfoHint`.
-    pub open_hint: Option<&'static str>,
+    pub open_hint: aiden_ui::info_hint::OpenHint,
 }
 
 impl Default for TtsSettingsState {
@@ -79,7 +79,7 @@ impl Default for TtsSettingsState {
             computer_noun: "computer",
             delivery_fold: DisclosureOpenState::default(),
             disabled_options_fold: DisclosureOpenState::default(),
-            open_hint: None,
+            open_hint: aiden_ui::info_hint::OpenHint::default(),
         }
     }
 }
@@ -486,7 +486,7 @@ pub fn tts_settings_view<S: 'static>(
         "tts-model-hint",
         "speech model",
         "Flash is quality-oriented for natural speech. Flash-Lite is faster and lower cost for everyday reading.",
-        state.open_hint,
+        &state.open_hint,
         move |s: &mut S| &mut access(s).open_hint,
         m,
         p,

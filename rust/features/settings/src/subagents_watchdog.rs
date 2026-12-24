@@ -29,12 +29,6 @@ use crate::widgets::{disclosure_description, field, field_with_hint, info_hint, 
 /// The workspace guidance fold (`SettingsDisclosure title="Workspace WATCHDOG.md guidance"`).
 pub const GUIDANCE_KEY: &str = "watchdog-guidance";
 
-/// The InfoHints of this tab share the Subagents pages' one open slot.
-fn hint<H: SettingsHost + 'static>(host: &H, key: &'static str, topic: &str, body: &str, look: &Look) -> El {
-    let open = host.settings_ui().subagents.open_hint;
-    info_hint::<H>(key, topic, body, open, |h| &mut h.settings_ui_mut().subagents.open_hint, look)
-}
-
 /// `guidanceCounts`: how many files are approved, waiting, changed on disk and invalid.
 #[derive(Clone, Copy, Default)]
 struct GuidanceCounts {
@@ -198,7 +192,7 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     }
 
     // 1. Deterministic verification
-    let deterministic_hint = hint(
+    let deterministic_hint = info_hint(
         host,
         "watchdog-deterministic-hint",
         "deterministic verification",
@@ -448,7 +442,7 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             ));
         }
 
-        let fail_closed_hint = hint(
+        let fail_closed_hint = info_hint(
             host,
             "watchdog-fail-closed-hint",
             "fail-closed behavior",
@@ -485,7 +479,7 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         ));
     }
 
-    let second_model_hint = hint(
+    let second_model_hint = info_hint(
         host,
         "watchdog-second-model-hint",
         "second-model watchdog",
@@ -522,7 +516,7 @@ pub fn watchdog_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     } else {
         col().w_full().children(review.into_iter().map(|item| guidance_row::<H>(item, look)))
     };
-    let digest_hint = hint(
+    let digest_hint = info_hint(
         host,
         "watchdog-digest-hint",
         "WATCHDOG.md digest approval",

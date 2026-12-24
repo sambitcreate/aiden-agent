@@ -3,8 +3,9 @@
 //! (`model-manager-view.tsx`), and Dictation history with its two confirmations
 //! (`dictation-history-settings.tsx`).
 
+use aiden_icons::lucide::{AUDIO_LINES, KEY_ROUND, MIC_VOCAL, SHIELD_CHECK};
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::controls::{ChoiceCard, radio_cards};
+use aiden_ui::components::controls::{ChoiceCard, radio_cards_with_icons};
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, alert_dialog, dialog, dialog_footer,
 };
@@ -12,7 +13,7 @@ use aiden_ui::components::text::BadgeColor;
 use aiden_ui::pal::Tone;
 use aiden_ui::{Motion, Pal, Type};
 use aiden_voice::history::DictationHistoryRetention;
-use rune::{El, Tx, col, row, text};
+use rune::{El, Tx, col, icon, row, text};
 
 use crate::history::{
     DictationHistoryAction, DictationHistoryState, dictation_history_list, dictation_history_summary,
@@ -314,10 +315,11 @@ pub fn gemini_setup_dialog<S: 'static>(
             badge: None,
         },
     ];
-    let scope_group = radio_cards(
+    let scope_group = radio_cards_with_icons(
         "gemini-access",
         "Gemini access",
         &cards,
+        &[&MIC_VOCAL, &AUDIO_LINES],
         &state.gemini_scope,
         move |s: &mut S, v: &str| access(s).gemini_scope = v.to_owned(),
         p,
@@ -330,11 +332,14 @@ pub fn gemini_setup_dialog<S: 'static>(
     } else {
         "Aiden copies the transcript to the clipboard so you can paste it into another app."
     };
-    let item = |lead: &str, rest: String| {
-        row()
-            .gap(4.0)
-            .child(text(lead.to_owned()).font(t.small_strong).color(p.text))
-            .child(text(rest).font(t.small).color(p.text2).wrap().grow(1.0))
+    let item = |glyph: &'static rune::Icon, lead: &'static str, rest: String| {
+        row().items_start().gap(8.0).child(icon(glyph, 14.0).color(p.text2).mt(2.0).a11y_hidden()).child(
+            col()
+                .min_w(0.0)
+                .grow(1.0)
+                .child(text(lead).font(t.small_strong).color(p.text))
+                .child(text(rest).font(t.small).color(p.text2).wrap()),
+        )
     };
     let privacy = col()
         .key("gemini-privacy")
@@ -343,9 +348,9 @@ pub fn gemini_setup_dialog<S: 'static>(
         .padding(12.0)
         .gap(8.0)
         .child(text("Privacy & device access").role("heading").font(t.small_strong).color(p.text))
-        .child(item("Cloud audio.", "Aiden streams your recording to Google. If Live transcription fails, Aiden uploads the saved recording only after you approve a retry that may incur another Gemini charge.".to_owned()))
-        .child(item("API key.", "Stored encrypted on this device and used for Gemini voice plus any existing chat already pinned to Google.".to_owned()))
-        .child(item("System permissions.", format!("Microphone is required to record. {permissions}")));
+        .child(item(&MIC_VOCAL, "Cloud audio.", "Aiden streams your recording to Google. If Live transcription fails, Aiden uploads the saved recording only after you approve a retry that may incur another Gemini charge.".to_owned()))
+        .child(item(&KEY_ROUND, "API key.", "Stored encrypted on this device and used for Gemini voice plus any existing chat already pinned to Google.".to_owned()))
+        .child(item(&SHIELD_CHECK, "System permissions.", format!("Microphone is required to record. {permissions}")));
     let cb_manage = on_action.clone();
     let mut key_row = row().items_center().justify_between().gap(12.0).child(
         text(if has_key { "A Google API key is configured." } else { "A Google API key is required next." })

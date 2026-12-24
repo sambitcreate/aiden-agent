@@ -6,7 +6,7 @@ use aiden_feature_settings::remote_access::{
     RemoteApprovedRootView, RemoteBeginPairingResult, RemoteConnectionMode, RemoteDeviceView,
     RemotePairingBootstrapView, RemotePairingStatusState, RemotePairingStatusView, RemotePairingTransport,
     RemoteSettingsSnapshot, RemoteSetupReview, RemoteStatusView, RemoteTakeoverReview, close_open_pairing,
-    page as remote_access_page, setup_review, sync_remote_snapshot, view,
+    page as remote_access_page, setup_review, sync_remote_snapshot, tick_live_poll, view,
 };
 use aiden_feature_settings::{Look, SettingsHost, SettingsUi};
 use aiden_kernel::{AppEnv, AppFeedback, AppOverlays};
@@ -518,6 +518,34 @@ fn a_consumed_code_hides_the_setup_code_then_a_connected_device_closes_pairing_a
     assert!(h.state().toasts.iter().any(|t| t == "Sam's iPhone connected."));
     assert!(h.by_key("remote-device-device-1").is_some());
     assert!(!rendered_surface(&h).contains(PAIRING_SECRET));
+}
+
+/// rust-only: main's remote-access-settings.tsx:452-461 (the row that connected takes focus and is highlighted for 3 s)
+#[test]
+fn a_device_that_connects_takes_focus_and_stays_highlighted_for_three_seconds() {
+    let mut h = mount_remote(RemoteTestHost::new(default_snapshot()));
+    open_pairing_dialog(&mut h);
+    let tick = |h: &mut Harness<RemoteTestHost>, now: u64| {
+        let mut due = None;
+        h.update(|s, tx| due = tick_live_poll(s, true, now, tx).1);
+        due
+    };
+    h.update(|s, _| {
+        s.snapshot.pairing = Some(RemotePairingStatusView {
+            session_id: "pairing-1".to_owned(),
+            state: RemotePairingStatusState::Finishing,
+            device_id: Some("device-1".to_owned()),
+        });
+        s.snapshot.devices = vec![default_device()];
+    });
+    let due = tick(&mut h, 10_000);
+    assert!(due.is_some_and(|due| due <= 13_000));
+    assert_eq!(h.focused().as_deref(), Some("remote-device-device-1"));
+    let highlighted = |h: &Harness<RemoteTestHost>| h.state().settings_ui().remote.highlighted_device_id.clone();
+    tick(&mut h, 12_900);
+    assert_eq!(highlighted(&h).as_deref(), Some("device-1"));
+    tick(&mut h, 13_000);
+    assert_eq!(highlighted(&h), None);
 }
 
 /// ts: a failed pairing offers a fresh code on the same transport

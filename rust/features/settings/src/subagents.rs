@@ -312,8 +312,6 @@ pub struct SubagentsSettingsUi {
     pub allowed_fold: DisclosureOpenState,
     pub advanced_fold: DisclosureOpenState,
     pub guidance_fold: DisclosureOpenState,
-    /// The open InfoHint's key on the Subagents tabs.
-    pub open_hint: Option<&'static str>,
     pub alias_key_input: TextEdit,
     pub alias_value_input: TextEdit,
     pub alias_error: Option<String>,
@@ -370,7 +368,6 @@ impl Default for SubagentsSettingsUi {
             allowed_fold: DisclosureOpenState::default(),
             advanced_fold: DisclosureOpenState::default(),
             guidance_fold: DisclosureOpenState::default(),
-            open_hint: None,
             alias_key_input: TextEdit::new(""),
             alias_value_input: TextEdit::new(""),
             alias_error: None,
@@ -1116,12 +1113,11 @@ pub fn models_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     };
     let roles_default_open = role_override_count > 0;
     let roles_open = ui.roles_fold.is_open(roles_default_open, false);
-    let roles_hint = info_hint::<H>(
+    let roles_hint = info_hint(
+        host,
         "subagent-model-lock-hint",
         "model lock",
         "Lock prevents the parent chat from overriding a role’s configured model. Subagents always run with the locked choice.",
-        ui.open_hint,
-        |h| &mut h.settings_ui_mut().subagents.open_hint,
         look,
     );
     let roles_group = settings_disclosure_with(
@@ -1368,12 +1364,11 @@ pub fn models_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         allowed_rows.push(pattern_block);
     }
 
-    let strict_hint = info_hint::<H>(
+    let strict_hint = info_hint(
+        host,
         "subagent-strict-mode-hint",
         "strict mode",
         "Blocks any subagent whose resolved model falls outside the allowed list, including an inherited chat model. No silent fallback occurs.",
-        ui.open_hint,
-        |h| &mut h.settings_ui_mut().subagents.open_hint,
         look,
     );
     allowed_rows.push(field_with_hint(
@@ -1427,12 +1422,11 @@ pub fn models_page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let allowed_summary = allowed_parts.join(" · ");
     let allowed_default_open = scope_mode == "selected" || strict_mode;
     let allowed_open = ui.allowed_fold.is_open(allowed_default_open, false);
-    let allowed_hint = info_hint::<H>(
+    let allowed_hint = info_hint(
+        host,
         "subagent-allowed-patterns-hint",
         "allowed model patterns",
         "Use * wildcards like anthropic/claude-* to match provider/model IDs. Add inherit for the chat’s model or slider for the model slider.",
-        ui.open_hint,
-        |h| &mut h.settings_ui_mut().subagents.open_hint,
         look,
     );
     let allowed_group = settings_disclosure_with(

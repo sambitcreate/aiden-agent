@@ -333,13 +333,43 @@ pub fn radio_cards_with_disabled<S: 'static>(
     p: &Pal,
     t: &Type,
 ) -> El {
-    let select: Select<S> = Rc::new(select);
+    cards_group(key, label, cards, &[], value, disabled_values, Rc::new(select), p, t)
+}
+
+/// [`radio_cards`] with a glyph on a control tile after each card's dot, as the Gemini access
+/// choices have.
+#[allow(clippy::too_many_arguments, reason = "additive companion to radio_cards")]
+pub fn radio_cards_with_icons<S: 'static>(
+    key: &str,
+    label: &str,
+    cards: &[ChoiceCard],
+    glyphs: &[&'static rune::Icon],
+    value: &str,
+    select: impl Fn(&mut S, &str) + 'static,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    cards_group(key, label, cards, glyphs, value, &[], Rc::new(select), p, t)
+}
+
+#[allow(clippy::too_many_arguments, reason = "every radio card variant's arguments")]
+fn cards_group<S: 'static>(
+    key: &str,
+    label: &str,
+    cards: &[ChoiceCard],
+    glyphs: &[&'static rune::Icon],
+    value: &str,
+    disabled_values: &[&str],
+    select: Select<S>,
+    p: &Pal,
+    t: &Type,
+) -> El {
     let group: Rc<str> = key.into();
     let enabled_values: Rc<[String]> =
         cards.iter().filter(|c| !disabled_values.contains(&c.value.as_str())).map(|c| c.value.clone()).collect();
     let mut g = col().key(key.to_owned()).role("radiogroup").label(label.to_owned()).w_full().gap(4.0).focus_group();
     let mut enabled_idx = 0usize;
-    for c in cards {
+    for (index, c) in cards.iter().enumerate() {
         let checked = c.value == value;
         let disabled = disabled_values.contains(&c.value.as_str());
         let sel = select.clone();
@@ -365,7 +395,16 @@ pub fn radio_cards_with_disabled<S: 'static>(
             .py(12.0)
             .radius(RADII.card)
             .fill(if checked { p.list_selection } else { p.well })
-            .child(radio_dot(checked, p).mt(2.0))
+            .child(radio_dot(checked, p).mt(if glyphs.is_empty() { 2.0 } else { 8.0 }))
+            .children(glyphs.get(index).map(|glyph| {
+                el().size(32.0, 32.0)
+                    .items_center()
+                    .justify_center()
+                    .radius(RADII.control)
+                    .fill(p.control)
+                    .a11y_hidden()
+                    .child(rune::icon(glyph, 16.0).color(p.text2))
+            }))
             .child(
                 col()
                     .grow(1.0)

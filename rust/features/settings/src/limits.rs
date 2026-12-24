@@ -26,7 +26,7 @@ use rune::{El, TextEdit, Tx, col, el, row, text, text_input};
 
 use crate::Look;
 use crate::host::{SettingsHost, computer_noun};
-use crate::widgets::{field, settings_group};
+use crate::widgets::{field, info_hint, settings_group};
 
 /// The page body's key.
 pub const PAGE_KEY: &str = "settings-limits-page";
@@ -122,8 +122,6 @@ pub struct LimitsUi {
     pub open_menu: Option<&'static str>,
     /// Highlighted row inside the open select dropdown menu.
     pub menu_highlight: Option<usize>,
-    /// Which InfoHint tooltip on the page is open (`COMPACTION_HINT_KEY`, `USAGE_HINT_KEY`, `SPENDING_HINT_KEY`).
-    pub open_hint: Option<&'static str>,
     /// Serialized limits save queue: `(patch, failure_message)` waiting after the active save.
     pub limits_queue: Vec<(Value, String)>,
     /// Whether a `Limits` lane save is currently in flight.
@@ -407,17 +405,6 @@ pub fn sync_disclosure(host: &mut dyn SettingsHost) {
     }
 }
 
-fn hint_button<H: SettingsHost + 'static>(
-    host: &H,
-    key: &'static str,
-    topic: &'static str,
-    body: &'static str,
-    look: &Look,
-) -> El {
-    let open = host.settings_ui().limits.open_hint;
-    crate::widgets::info_hint::<H>(key, topic, body, open, |s| &mut s.settings_ui_mut().limits.open_hint, look)
-}
-
 #[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
 fn budget_input<H: SettingsHost + 'static>(
     key: &'static str,
@@ -506,7 +493,7 @@ fn automatic_compaction_group<H: SettingsHost + 'static>(host: &H, settings: &Ob
         p,
         t,
     ));
-    let hint = hint_button(
+    let hint = info_hint(
         host,
         COMPACTION_HINT_KEY,
         "automatic compaction",
@@ -942,7 +929,7 @@ fn usage_limits_group<H: SettingsHost + 'static>(host: &H, settings: &Object, lo
         }),
         look,
     );
-    let hint = hint_button(
+    let hint = info_hint(
         host,
         USAGE_HINT_KEY,
         "usage limits",
@@ -1093,7 +1080,7 @@ fn spending_limits_group<H: SettingsHost + 'static>(host: &H, settings: &Object,
             }),
             look,
         );
-        let hint = hint_button(
+        let hint = info_hint(
             host,
             SPENDING_HINT_KEY,
             "spending limits",

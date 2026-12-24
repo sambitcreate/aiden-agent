@@ -3,6 +3,7 @@
 //! approval sheet (`remote-pairing-request-sheet.tsx`, `remote-connection-requests-field.tsx`).
 
 pub mod lifecycle;
+mod live_poll;
 pub mod peer_hosts;
 pub mod polling;
 pub mod request_sheet;
@@ -22,6 +23,7 @@ pub use lifecycle::{
     group_remote_devices, local_computer_noun, remote_connection_summary, remote_device_type_label,
     remote_pairing_presentation, this_computer_label,
 };
+pub use live_poll::tick_live_poll;
 pub use peer_hosts::{
     PEER_ADD_DEVICE_BTN_KEY, PEER_ADD_SHEET_KEY, PEER_HOSTS_PAGE_KEY, PEER_LINK_INPUT_KEY, PEER_RENAME_INPUT_KEY,
     PEER_SETUP_ADDRESS_KEY, PEER_SETUP_CODE_KEY, PeerAddDeviceStep, PeerAddRetryTarget, PeerHostsUi, PickedPeerDevice,
@@ -36,7 +38,7 @@ pub use request_sheet::{
     format_countdown, format_pairing_match_code, next_pairing_request, pairing_request_overlay,
     pairing_request_seconds_left, pairing_request_sheet_body, parse_iso_timestamp_ms, sync_pairing_request_sheet,
 };
-pub use view::{close_open_pairing, page, sync_remote_snapshot, tick_live_poll};
+pub use view::{close_open_pairing, page, sync_remote_snapshot};
 
 /// Approved folder root (`AidenRemoteApprovedRootView`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,7 +188,10 @@ pub struct RemoteAccessUi {
     pub pairing_qr: Option<rune::Image>,
     pub observed_pairing_session: Option<String>,
     pub completed_pairing_device_id: Option<String>,
+    /// The device that just connected: its row takes focus and is highlighted for three seconds.
     pub highlighted_device_id: Option<String>,
+    /// When the highlight ends (epoch ms); unset until the row has been shown.
+    pub highlight_until_ms: Option<u64>,
     pub revoke_device: Option<RemoteDeviceView>,
     pub revoke_dialog: DialogState,
     pub remove_root_id: Option<String>,
@@ -198,7 +203,6 @@ pub struct RemoteAccessUi {
     pub display_name_draft: TextEdit,
     pub display_name_focused: bool,
     pub display_name_synced_from: Option<String>,
-    pub security_hint_open: bool,
     pub computer_disclosure_open: bool,
     pub connection_disclosure: DisclosureOpenState,
     pub workspace_disclosure_open: bool,
@@ -241,6 +245,7 @@ impl Default for RemoteAccessUi {
             observed_pairing_session: None,
             completed_pairing_device_id: None,
             highlighted_device_id: None,
+            highlight_until_ms: None,
             revoke_device: None,
             revoke_dialog: DialogState::default(),
             remove_root_id: None,
@@ -252,7 +257,6 @@ impl Default for RemoteAccessUi {
             display_name_draft: TextEdit::new(""),
             display_name_focused: false,
             display_name_synced_from: None,
-            security_hint_open: false,
             computer_disclosure_open: false,
             connection_disclosure: DisclosureOpenState::default(),
             workspace_disclosure_open: false,

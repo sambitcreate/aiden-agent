@@ -324,8 +324,7 @@ pub(crate) fn enter_section(host: &mut dyn SettingsHost, section: SettingsSectio
     ui.reveal.clear();
     ui.open_select = None;
     ui.memory_workspace_menu_open = false;
-    ui.memory_global_hint_open = false;
-    ui.memory_workspaces_hint_open = false;
+    ui.open_hint.close();
     if section == SettingsSection::Limits {
         // `SettingsDisclosure defaultOpen`: saved model budgets open the form on mount.
         crate::limits::sync_disclosure(host);

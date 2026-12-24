@@ -39,7 +39,7 @@ Write user-facing paths with page titles: `Settings → Voice & Speech → Text 
 
 ## InfoHint rules
 
-`InfoHint` (`renderer/components/ui-info-hint.tsx`, `aiden-ui` `info_hint.rs`) explains one thing in at most two short sentences. Its trigger meets a 24×24 target size (`size-6`), exposes `aria-expanded` and `aria-describedby` while open, uses a 300ms hover-close grace window, and ignores covered-layer hovers, dialog focus restoration, and IME-composing Escape presses. Its panel is narrow, and focus stays on the trigger and closes on blur, so a link or button inside it can't be reached by keyboard.
+`InfoHint` (`renderer/components/ui-info-hint.tsx`, `aiden-ui` `info_hint.rs`) explains one thing in at most two short sentences. Its trigger meets a 24×24 target size (`size-6`), exposes `aria-expanded` and `aria-describedby` while open, opens after the pointer rests on it for 250ms or when it takes focus, stays pinned after a click, Return or Space until the next press, Escape or blur, uses a 300ms hover-close grace window, and ignores covered-layer hovers, dialog focus restoration, and IME-composing Escape presses. Its panel is narrow, and focus stays on the trigger and closes on blur, so a link or button inside it can't be reached by keyboard.
 
 | Content | Where it goes |
 |---|---|

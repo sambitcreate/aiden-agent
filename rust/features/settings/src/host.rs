@@ -186,8 +186,6 @@ pub struct AboutUi {
     pub diagnostics_delete: DialogState,
     /// "Enable local crash capture?" is open.
     pub diagnostics_crash: DialogState,
-    /// The Crash capture InfoHint is open.
-    pub crash_hint_open: bool,
     /// `confirmReset`: "Reset profile, providers and preferences?" is open.
     pub reset: DialogState,
     /// `resetting`: the data is cleared and the app is on its way to a restart.
@@ -279,8 +277,8 @@ pub struct SettingsUi {
     pub memory_workspace: Option<String>,
     pub memory_pending_delete: Option<MemoryDeleteTarget>,
     pub memory_workspace_menu_open: bool,
-    pub memory_global_hint_open: bool,
-    pub memory_workspaces_hint_open: bool,
+    /// The page's open `InfoHint`.
+    pub open_hint: aiden_ui::info_hint::OpenHint,
     pub approval_model_menu_open: bool,
     pub approval_model_menu_highlight: Option<usize>,
     /// Sub-page UI states.
@@ -332,8 +330,7 @@ impl SettingsUi {
             memory_workspace: None,
             memory_pending_delete: None,
             memory_workspace_menu_open: false,
-            memory_global_hint_open: false,
-            memory_workspaces_hint_open: false,
+            open_hint: aiden_ui::info_hint::OpenHint::default(),
             approval_model_menu_open: false,
             approval_model_menu_highlight: None,
             approval_rules: crate::approval_rules::ApprovalRulesUi::default(),

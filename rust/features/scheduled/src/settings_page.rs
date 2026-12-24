@@ -108,8 +108,10 @@ fn small_select<H: ScheduledSettingsHost>(
         t,
     ));
     if open {
-        let entries: Vec<MenuEntry> =
-            options.iter().map(|(v, l)| MenuEntry::Radio { item: MenuItem::new(v, l), checked: *v == value }).collect();
+        let entries: Vec<MenuEntry> = options
+            .iter()
+            .map(|(v, l)| MenuEntry::Option { item: MenuItem::new(v, l), checked: *v == value })
+            .collect();
         control = control.child(menu(
             &format!("{key}-menu"),
             key,

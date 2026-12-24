@@ -7,7 +7,7 @@ use aiden_theme::{Rgba, ShadowSpec};
 use aiden_ui::Pal;
 use rune::{El, Key, KeyEvent, Tx, col, el, text};
 
-use crate::Look;
+use crate::{Look, SettingsHost};
 
 /// `.settings-page-heading`: margin 0 4 26; `h1` at `clamp(20, s·1.85, 32)`, 600, −0.025em,
 /// line height 1.25; the description `text-small`, secondary, line height 1.5, 6 below.
@@ -316,20 +316,19 @@ pub fn field_responsive(
         .gap(SETTINGS.row_gap)
 }
 
-/// Where a page keeps the key of its open [`info_hint`].
-pub type HintSlot<S> = fn(&mut S) -> &mut Option<&'static str>;
-
-/// An `InfoHint`: the "About <topic>" button, with `body` in its popover while `open` names `key`.
-/// One slot per page keeps a single hint open, as leaving one React hint for another does.
-pub fn info_hint<S: 'static>(
-    key: &'static str,
-    topic: &str,
-    body: &str,
-    open: Option<&'static str>,
-    slot: HintSlot<S>,
-    look: &Look,
-) -> El {
-    aiden_ui::components::overlay::info_hint(key, topic, body, open, slot, &look.m, &look.p, &look.t)
+/// An `InfoHint`: the "About <topic>" button, with `body` in its popover while it is open.
+/// Settings keeps one hint open at a time.
+pub fn info_hint<H: SettingsHost + 'static>(host: &H, key: &str, topic: &str, body: &str, look: &Look) -> El {
+    aiden_ui::components::overlay::info_hint(
+        key,
+        topic,
+        body,
+        &host.settings_ui().open_hint,
+        |h: &mut H| &mut h.settings_ui_mut().open_hint,
+        &look.m,
+        &look.p,
+        &look.t,
+    )
 }
 
 /// `SettingsDisclosure`'s `description` with an `InfoHint` after its text.

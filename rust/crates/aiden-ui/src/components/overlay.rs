@@ -13,6 +13,7 @@ use rune::{Align, El, HasPopup, Icon, Key, KeyEvent, ScrollSpec, Side, Transitio
 use crate::components::button::{Button, Variant as ButtonVariant};
 use crate::focus::FocusExt;
 use crate::focus_return::{ClosingFocus, return_closing_focus};
+use crate::info_hint::{CLOSE_DELAY_MS, OPEN_DELAY_MS, OpenHint};
 use crate::layers::{EscapeKey, LayerId, LayerKind, LayerSlot, LayerStack};
 use crate::modality::{ModalityKey, ModalityTracker};
 use crate::motion::Motion;
@@ -1304,40 +1305,45 @@ pub fn info_hint_content(key: &str, anchor: &str, body: &str, m: &Motion, p: &Pa
     popup_motion(content, PopupMotion::Popover(Side::Bottom), m)
 }
 
-/// An `InfoHint`: the "About <topic>" button, with `body` in its popover while `open` names `key`.
-/// One slot per page keeps a single hint open, as leaving one React hint for another does. Enter
-/// and Space open it like a click, and Escape closes it.
+/// An `InfoHint`: the "About <topic>" button, with `body` in its popover while `open` holds `key`.
+/// It opens when the pointer rests on it or the keyboard reaches it; a click, Return or Space
+/// pins it, and Escape closes it.
 #[allow(clippy::too_many_arguments, reason = "the React props plus the page's hint slot")]
 pub fn info_hint<S: 'static>(
-    key: &'static str,
+    key: &str,
     topic: &str,
     body: &str,
-    open: Option<&'static str>,
-    slot: impl Fn(&mut S) -> &mut Option<&'static str> + 'static,
+    open: &OpenHint,
+    slot: impl Fn(&mut S) -> &mut OpenHint + 'static,
     m: &Motion,
     p: &Pal,
     t: &Type,
 ) -> El {
-    let open = open == Some(key);
+    let shown = open.is_open(key);
     let tip = format!("{key}-tip");
-    let slot = std::rc::Rc::new(slot);
-    let pressed = slot.clone();
-    let trigger = info_hint_trigger_for(key, topic, Some(&tip), open, p)
-        .on_press(move |s: &mut S| {
-            let slot = pressed(s);
-            *slot = if *slot == Some(key) { None } else { Some(key) };
-        })
+    let slot = Rc::new(slot);
+    let id: Rc<str> = key.into();
+    let on = |act: fn(&mut OpenHint, &str, bool)| {
+        let (slot, id) = (slot.clone(), id.clone());
+        move |s: &mut S, on: bool, _: &mut Tx| act(slot(s), &id, on)
+    };
+    let (press, escape) = ((slot.clone(), id.clone()), (slot.clone(), id.clone()));
+    let trigger = info_hint_trigger_for(key, topic, Some(&tip), shown, p)
+        .on_press(move |s: &mut S| press.0(s).press(&press.1))
         .press_on_return()
+        .on_focus_change(on(OpenHint::focus))
         // Escape closes the open hint and goes no further, as Radix's popover does.
         .on_key(move |s: &mut S, ev, _tx: &mut Tx| {
-            if ev.key != Key::Escape || *slot(s) != Some(key) {
-                return false;
-            }
-            *slot(s) = None;
-            true
+            ev.key == Key::Escape && escape.0(s).is_open(&escape.1) && escape.0(s).close()
         });
-    let mut wrap = row().items_center().child(trigger);
-    if open {
+    let delay = |ms: f64| std::time::Duration::from_millis(ms as u64);
+    let mut wrap = row()
+        .key(format!("{key}-hint"))
+        .items_center()
+        .on_hover_change(on(OpenHint::hover))
+        .hover_delays(delay(OPEN_DELAY_MS), delay(CLOSE_DELAY_MS))
+        .child(trigger);
+    if shown {
         wrap = wrap.child(info_hint_content(&tip, key, body, m, p, t));
     }
     wrap

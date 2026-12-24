@@ -24,7 +24,7 @@ use aiden_ui::components::controls::switch;
 use aiden_ui::components::field::{Focus, ListSearch, SelectSize, input_submitting, select_trigger};
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, MenuEntry, MenuHandlers, MenuItem,
-    alert_dialog, dialog, dialog_footer, info_hint_content, info_hint_trigger, menu,
+    alert_dialog, dialog, dialog_footer, menu,
 };
 use aiden_ui::components::settings::FieldLayout;
 use aiden_ui::components::text::{BadgeColor, badge, badge_icon, callout};
@@ -33,7 +33,7 @@ use rune::{El, Key, TextEdit, Tx, col, el, icon, row, text};
 
 use crate::Look;
 use crate::host::{SettingsHost, computer_noun};
-use crate::widgets::{field, settings_group};
+use crate::widgets::{field, info_hint, settings_group};
 
 /// Element keys.
 pub const PAGE_KEY: &str = "image-generation-settings-page";
@@ -273,7 +273,6 @@ pub struct ImageGenerationSettingsUi {
     key_focused: bool,
     confirm_remove: DialogState,
     add: AddModelUi,
-    hint_open: bool,
     open_menu: Option<OpenMenu>,
     highlight: Option<usize>,
     query: TextEdit,
@@ -307,7 +306,6 @@ impl Default for ImageGenerationSettingsUi {
             key_focused: false,
             confirm_remove: DialogState::new(),
             add: AddModelUi::default(),
-            hint_open: false,
             open_menu: None,
             highlight: None,
             query: TextEdit::new(""),
@@ -1182,26 +1180,17 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         );
     };
     let now = host.now_ms();
-    let hint = info_hint_trigger(KEYS_HINT_KEY, "separate image keys", page.hint_open, p).on_press(|h: &mut H| {
-        let page = ui_mut(h);
-        page.hint_open = !page.hint_open;
-    });
+    let hint = info_hint(
+        host,
+        KEYS_HINT_KEY,
+        "separate image keys",
+        "Images use their own keys, stored encrypted on this device. Chat keys never make images, and image keys never run chats.",
+        look,
+    );
     let rows = state.providers.iter().map(|provider| provider_row::<H>(state, provider, now, look)).collect();
-    let mut root = root
-        .child(settings_group("image-generation-providers-group", "Providers", Some(hint), rows, look))
+    root.child(settings_group("image-generation-providers-group", "Providers", Some(hint), rows, look))
         .child(default_model_group(host, state, look))
-        .child(models_group(host, look));
-    if page.hint_open {
-        root = root.child(info_hint_content(
-            "image-generation-keys-hint-tip",
-            KEYS_HINT_KEY,
-            "Images use their own keys, stored encrypted on this device. Chat keys never make images, and image keys never run chats.",
-            &look.m,
-            p,
-            t,
-        ));
-    }
-    root
+        .child(models_group(host, look))
 }
 
 /// `BotPageSkeleton` with the page's three providers and two fields.

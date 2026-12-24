@@ -178,7 +178,7 @@ pub struct LocalVoiceSettingsState {
     /// Disclosure fold for "Engine performance" (`#1136`).
     pub performance_fold: DisclosureOpenState,
     /// The key of the open `InfoHint`.
-    pub open_hint: Option<&'static str>,
+    pub open_hint: aiden_ui::info_hint::OpenHint,
 }
 
 impl Default for LocalVoiceSettingsState {
@@ -199,7 +199,7 @@ impl Default for LocalVoiceSettingsState {
             confirm_delete: None,
             deleting: Vec::new(),
             performance_fold: DisclosureOpenState::default(),
-            open_hint: None,
+            open_hint: aiden_ui::info_hint::OpenHint::default(),
         }
     }
 }
@@ -313,7 +313,7 @@ pub fn local_voice_settings_view<S: 'static>(
         return model_manager_view(state, access, on_action, banners.manager, p, t);
     }
     let hint = |key: &'static str, topic: &str, body: &str| {
-        Some(info_hint(key, topic, body, state.open_hint, move |s: &mut S| &mut access(s).open_hint, m, p, t))
+        Some(info_hint(key, topic, body, &state.open_hint, move |s: &mut S| &mut access(s).open_hint, m, p, t))
     };
     let mut rows = Vec::new();
 

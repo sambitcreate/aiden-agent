@@ -21,7 +21,7 @@ use rune::{El, Tx, col, row, text};
 use crate::Look;
 use crate::host::{SettingsHost, computer_noun};
 use crate::widgets::SelectValue;
-use crate::widgets::{option_key, roving};
+use crate::widgets::{info_hint, option_key, roving};
 
 /// The page's copy, verbatim.
 pub mod copy {
@@ -185,17 +185,11 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         notes = notes.child(text(copy::AUTO_NEEDS_MODEL).key(AUTO_NOTE_KEY).font(t.small).color(p.text2).wrap());
     }
     let rows = vec![col().w_full().child(mode_group(host, current, computer, look)).child(notes)];
-    let hint = hint(host, "approvals-hint", copy::HINT_TOPIC, copy::HINT, look);
+    let hint = info_hint(host, "approvals-hint", copy::HINT_TOPIC, copy::HINT, look);
     page.child(crate::widgets::settings_group("approvals-when", copy::WHEN_AIDEN_ASKS, Some(hint), rows, look))
         .child(crate::approval_rules::section_without_locked_note(host, look))
         .child(advanced_group(host, look))
         .child(crate::approval_rules::approval_locked_callout(look))
-}
-
-/// One of the page's `InfoHint`s.
-fn hint<H: SettingsHost + 'static>(host: &H, key: &'static str, topic: &str, body: &str, look: &Look) -> El {
-    let open = host.settings_ui().approval_rules.open_hint;
-    crate::widgets::info_hint::<H>(key, topic, body, open, |s| &mut s.settings_ui_mut().approval_rules.open_hint, look)
 }
 
 /// The `Advanced` group (`approval-mode-settings.tsx`): Approval model, Bot messaging, Chats can
@@ -233,21 +227,21 @@ fn advanced_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     }
     let mut control = row().child(trigger);
     if open {
-        let mut entries = vec![MenuEntry::Radio {
+        let mut entries = vec![MenuEntry::Option {
             item: MenuItem::new("chat", copy::CHAT_MODEL_LABEL),
             checked: stored_model.is_none(),
         }];
         for (pid, label, m) in &choices {
             let id = format!("{pid}::{m}");
             let checked = stored_model.as_ref().is_some_and(|(sp, sm)| sp == pid && sm == m);
-            entries.push(MenuEntry::Radio { item: MenuItem::new(&id, &format!("{label} · {m}")), checked });
+            entries.push(MenuEntry::Option { item: MenuItem::new(&id, &format!("{label} · {m}")), checked });
         }
         // A stored model no provider lists any more stays selectable as `<model> (unavailable)`.
         if let Some((sp, sm)) = &stored_model
             && !choices.iter().any(|(pid, _, m)| pid == sp && m == sm)
         {
             let id = format!("{sp}::{sm}");
-            entries.push(MenuEntry::Radio { item: MenuItem::new(&id, &format!("{sm} (unavailable)")), checked: true });
+            entries.push(MenuEntry::Option { item: MenuItem::new(&id, &format!("{sm} (unavailable)")), checked: true });
         }
         let current_choice = stored_model.as_ref().map(|(sp, sm)| format!("{sp}::{sm}"));
         control = control.child(menu(
@@ -289,7 +283,7 @@ fn advanced_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         "approvals-model-field",
         copy::APPROVAL_MODEL,
         None,
-        Some(hint(host, "approvals-model-hint", "approval model", copy::APPROVAL_MODEL_HINT, look)),
+        Some(info_hint(host, "approvals-model-hint", "approval model", copy::APPROVAL_MODEL_HINT, look)),
         control,
         FieldLayout::Split,
         look,
@@ -308,7 +302,13 @@ fn advanced_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             "approvals-child-chats-field",
             copy::CHILD_CHATS,
             Some(copy::CHILD_CHATS_DESCRIPTION),
-            Some(hint(host, "approvals-child-chats-hint", "chats starting other chats", copy::CHILD_CHATS_HINT, look)),
+            Some(info_hint(
+                host,
+                "approvals-child-chats-hint",
+                "chats starting other chats",
+                copy::CHILD_CHATS_HINT,
+                look,
+            )),
             toggle,
             FieldLayout::Trailing,
             look,
@@ -331,7 +331,7 @@ fn advanced_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             "approvals-legacy-routines-field",
             copy::LEGACY_ROUTINES_LABEL,
             Some(copy::LEGACY_ROUTINES_DESCRIPTION),
-            Some(hint(
+            Some(info_hint(
                 host,
                 "approvals-legacy-routines-hint",
                 "routines going ahead",

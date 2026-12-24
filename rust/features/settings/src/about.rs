@@ -5,9 +5,7 @@
 
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
-use aiden_ui::components::overlay::{
-    AlertFrame, DialogActions, DialogLayer, alert_dialog, dialog_footer, info_hint_content, info_hint_trigger,
-};
+use aiden_ui::components::overlay::{AlertFrame, DialogActions, DialogLayer, alert_dialog, dialog_footer};
 use aiden_ui::components::settings::FieldLayout;
 use aiden_ui::components::usage_data_sheet::{UsageDataSheetProps, usage_data_sheet};
 use aiden_updater::{
@@ -18,6 +16,7 @@ use rune::{El, Tx, col, el, icon, row, text};
 
 use crate::Look;
 use crate::host::{AppInfoState, DiagnosticsAction, DiagnosticsStatusView, SettingsHost};
+use crate::widgets::info_hint;
 
 /// The page's copy, verbatim.
 pub mod copy {
@@ -120,7 +119,6 @@ pub const WHATS_SENT_DIALOG_KEY: &str = "about-usage-whats-sent-dialog";
 pub const WHATS_SENT_CLOSE_KEY: &str = "about-usage-whats-sent-dialog-cancel";
 pub const DIAGNOSTICS_KEY: &str = "about-diagnostics";
 pub const CRASH_CAPTURE_KEY: &str = "about-diagnostics-crash-capture";
-pub const CRASH_HINT_KEY: &str = "about-diagnostics-crash-hint-tip";
 pub const DIAGNOSTICS_EVIDENCE_KEY: &str = "about-diagnostics-evidence";
 pub const REVEAL_KEY: &str = "about-diagnostics-reveal";
 pub const EXPORT_KEY: &str = "about-diagnostics-export";
@@ -443,23 +441,7 @@ fn diagnostics_group<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         FieldLayout::Split,
         look,
     );
-    let crash_hint_open = host.settings_ui().about.crash_hint_open;
-    let mut hint = row().items_center().child(
-        info_hint_trigger("about-diagnostics-crash-hint", "crash capture", crash_hint_open, p).on_press(|s: &mut H| {
-            let slot = &mut s.settings_ui_mut().about.crash_hint_open;
-            *slot = !*slot;
-        }),
-    );
-    if crash_hint_open {
-        hint = hint.child(info_hint_content(
-            CRASH_HINT_KEY,
-            "about-diagnostics-crash-hint",
-            copy::CRASH_CAPTURE_HINT,
-            &look.m,
-            p,
-            t,
-        ));
-    }
+    let hint = info_hint(host, "about-diagnostics-crash-hint", "crash capture", copy::CRASH_CAPTURE_HINT, look);
     let capturing = status.as_ref().is_some_and(|status| status.crash_capture_active);
     let crash_capture = crate::widgets::field_with_hint(
         CRASH_CAPTURE_KEY,

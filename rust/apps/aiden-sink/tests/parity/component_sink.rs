@@ -14,6 +14,7 @@ use aiden_theme::{AppearanceConfig, Scheme};
 /// Shared primitives the sink leaves out on purpose. Anything else `aiden_ui::components` exports
 /// as an element must appear in the sink, so a new primitive fails here until it gets a case.
 const NOT_IN_SINK: &[(&str, &str)] = &[
+    ("controls::radio_cards_with_icons", "the choice cards, with a glyph; the Gemini access dialogs show them"),
     ("controls::segmented_whole", "the segmented control, laid out for a scrolling strip"),
     ("field::Focus", "wires focus onto a text entry; it draws nothing of its own"),
     ("field::input_submitting", "the input, with a Return handler"),

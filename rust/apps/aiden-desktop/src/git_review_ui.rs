@@ -1300,7 +1300,7 @@ pub fn push_dialog(s: &App) -> El {
             let entries: Vec<MenuEntry> = capability
                 .remotes
                 .iter()
-                .map(|remote| MenuEntry::Radio {
+                .map(|remote| MenuEntry::Option {
                     item: MenuItem::new(remote, remote),
                     checked: *remote == s.git.push_remote,
                 })
@@ -1812,7 +1812,7 @@ pub fn pr_create_dialog(s: &App) -> El {
         let entries: Vec<MenuEntry> = ui
             .base_options
             .iter()
-            .map(|name| MenuEntry::Radio { item: MenuItem::new(name, name), checked: *name == ui.base })
+            .map(|name| MenuEntry::Option { item: MenuItem::new(name, name), checked: *name == ui.base })
             .collect();
         base_field = base_field.child(menu(
             &format!("{PR_CREATE_BASE_KEY}-menu"),

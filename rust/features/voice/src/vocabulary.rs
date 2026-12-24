@@ -27,7 +27,7 @@ pub struct DictationVocabularyState {
     /// Whether the save in flight came from Add (a landed add clears the draft).
     pub pending_add: bool,
     /// The key of the open `InfoHint`.
-    pub open_hint: Option<&'static str>,
+    pub open_hint: aiden_ui::info_hint::OpenHint,
 }
 
 impl DictationVocabularyState {
@@ -193,7 +193,7 @@ pub fn dictation_vocabulary_view<S: 'static>(
         "dictation-vocabulary-hint",
         "custom words",
         "OpenAI, Gemini and the Parakeet v3 Metal, Parakeet Unified and Nemotron on-device models listen for these words. Other on-device models ignore them, but replacements still apply.",
-        state.open_hint,
+        &state.open_hint,
         move |s: &mut S| &mut access(s).open_hint,
         m,
         p,

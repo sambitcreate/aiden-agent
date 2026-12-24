@@ -1,6 +1,6 @@
 //! port-of: renderer/components/ui-info-hint.test.tsx
 
-use aiden_ui::info_hint::{HintFocus, InfoHintState};
+use aiden_ui::info_hint::{HintFocus, InfoHintState, OpenHint};
 use rune::Key;
 
 /// ts: the hint button is named after its topic and starts closed
@@ -184,4 +184,75 @@ fn info_hint_respects_covered_restoring_focus_and_ime_composing() {
     hint.outside_press();
     assert!(!hint.is_open());
     assert_eq!(hint.focus(), HintFocus::Trigger);
+}
+
+/// Two hints of one page and a button after them.
+fn page() -> aiden_rune_test::Harness<OpenHint> {
+    aiden_rune_test::Harness::mount(
+        OpenHint::default(),
+        |s: &OpenHint, _| {
+            let p = aiden_ui::Pal::fallback(aiden_theme::Scheme::Light);
+            let m = aiden_ui::Motion::new(true);
+            let t = aiden_ui::Type::at(14.0, 13.0);
+            let hint = |key: &'static str, body: &str| {
+                aiden_ui::components::overlay::info_hint(key, key, body, s, |s: &mut OpenHint| s, &m, &p, &t)
+            };
+            rune::row()
+                .gap(40.0)
+                .padding(20.0)
+                .child(hint("first", "First body"))
+                .child(hint("second", "Second body"))
+                .child(rune::text("Next").key("next").role("button").focusable(true).on_press(|_: &mut OpenHint| {}))
+        },
+        (600.0, 300.0),
+        false,
+    )
+}
+
+/// rust-only: through the rendered button, resting the pointer opens the hint after a delay and leaving closes it after a grace
+#[test]
+fn resting_the_pointer_opens_the_hint_after_a_delay_and_leaving_closes_it_after_a_grace() {
+    let mut h = page();
+    assert!(h.hover("first"));
+    h.advance(200.0);
+    assert!(h.by_key("first-tip").is_none(), "a passing pointer opens nothing");
+    h.advance(100.0);
+    assert!(h.by_key("first-tip").is_some());
+    h.hover_at(590.0, 290.0);
+    h.advance(250.0);
+    assert!(h.by_key("first-tip").is_some(), "the grace lets the pointer come back");
+    h.advance(100.0);
+    assert!(h.by_key("first-tip").is_none());
+}
+
+/// rust-only: through the rendered button, a pinned hint ignores the pointer leaving
+#[test]
+fn a_clicked_hint_ignores_the_pointer_leaving_and_closes_on_the_next_press() {
+    let mut h = page();
+    assert!(h.click("first"));
+    h.hover_at(590.0, 290.0);
+    h.advance(1_000.0);
+    assert!(h.by_key("first-tip").is_some());
+    assert!(h.click("first"));
+    assert!(h.by_key("first-tip").is_none());
+    assert!(h.click("first"));
+    assert!(h.click("next"));
+    assert!(h.by_key("first-tip").is_none(), "a press elsewhere closes it");
+}
+
+/// rust-only: through the rendered button, keyboard focus opens the hint without moving focus, and moving on closes it
+#[test]
+fn reaching_a_hint_by_keyboard_opens_it_and_moving_on_closes_it() {
+    let mut h = page();
+    h.press("Tab");
+    assert_eq!(h.focused().as_deref(), Some("first"));
+    assert!(h.by_key("first-tip").is_some());
+    h.press("Escape");
+    assert!(h.by_key("first-tip").is_none());
+    assert_eq!(h.focused().as_deref(), Some("first"));
+    h.press("Tab");
+    assert!(h.by_key("second-tip").is_some());
+    h.press("Tab");
+    assert_eq!(h.focused().as_deref(), Some("next"));
+    assert!(h.by_key("second-tip").is_none());
 }

@@ -8,7 +8,7 @@ use aiden_ui::components::controls::{ChoiceCard, radio_cards, switch};
 use aiden_ui::components::field::{Focus, SelectSize, input, select_trigger};
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, MenuEntry, MenuHandlers, MenuItem, alert_dialog,
-    dialog, dialog_footer, info_hint_content, info_hint_trigger, menu,
+    dialog, dialog_footer, menu,
 };
 use aiden_ui::components::settings::{
     Chrome, DisclosureVariant, FieldLayout, FieldSetHead, SettingsDisclosureExtras, field_set_with,
@@ -19,6 +19,7 @@ use aiden_ui::pal::Tone;
 use rune::{El, TextEdit, Tx, col, el, icon, row, text};
 
 use super::setup_review;
+use crate::remote_access::live_poll::device_row_key;
 use crate::remote_access::{
     PairingBadgeTone, RemoteBeginPairingResult, RemoteConnectionMode, RemoteDeviceView, RemotePairingBootstrapView,
     RemotePairingLifecycle, RemotePairingTransport, RemoteSetupReview, RemoteStatusView,
@@ -26,7 +27,7 @@ use crate::remote_access::{
     group_remote_devices, local_computer_noun, pairing_request_seconds_left, remote_connection_summary,
     remote_device_type_label, remote_pairing_presentation, render_pairing_qr, this_computer_label,
 };
-use crate::widgets::{field, settings_group};
+use crate::widgets::{field, info_hint, settings_group};
 use crate::{Look, SettingsHost};
 
 pub const REMOTE_PAGE_KEY: &str = "settings-remote-access-page";
@@ -281,34 +282,6 @@ pub fn close_open_pairing(host: &mut dyn SettingsHost) {
     }
 }
 
-/// Drives the page's live `remote:get` poll (`aidenRemoteSettingsQueryOptions(true)`, mounted
-/// while Settings → Remote Access is on screen): mounting fetches at once, then every
-/// `AIDEN_REMOTE_LIVE_POLL_MS`; each fetch re-reads the host and re-runs
-/// [`sync_remote_snapshot`] so a finished, replaced or closed pairing window settles. Returns
-/// whether a fetch ran and when the next one is due (epoch ms).
-pub fn tick_live_poll(host: &mut dyn SettingsHost, on_page: bool, now_ms: u64) -> (bool, Option<u64>) {
-    let activity = crate::remote_access::WindowActivity::active();
-    let ui = &mut host.settings_ui_mut().remote;
-    let before = ui.poller.fetches();
-    if on_page && !ui.live_poll_mounted {
-        ui.live_poll_mounted = true;
-        ui.poller.mount(true, now_ms, activity);
-    } else if !on_page && ui.live_poll_mounted {
-        ui.live_poll_mounted = false;
-        ui.poller.unmount(true, now_ms, activity);
-    }
-    if ui.live_poll_mounted {
-        ui.poller.tick(now_ms, activity);
-    }
-    let fetched = ui.poller.fetches() != before;
-    let due = if ui.live_poll_mounted { ui.poller.next_due_ms() } else { None };
-    if fetched {
-        host.remote_refresh();
-        sync_remote_snapshot(host);
-    }
-    (fetched, due)
-}
-
 /// Synchronizes transient Remote Access UI state against the latest snapshot (mirrors the
 /// React `useEffect`s for `displayNameDraft`, `takeoverReview`, and `pairingLifecycle`).
 pub fn sync_remote_snapshot(host: &mut dyn SettingsHost) {
@@ -368,7 +341,7 @@ pub fn sync_remote_snapshot(host: &mut dyn SettingsHost) {
                         ui.pairing = None;
                         ui.pairing_qr = None;
                         ui.pairing_dialog.open = false;
-                        ui.highlighted_device_id = Some(device.id);
+                        (ui.highlighted_device_id, ui.highlight_until_ms) = (Some(device.id), None);
                         close_session = Some(pairing.pairing_session_id);
                         toast_msg = Some((true, format!("{} connected.", device.name)));
                     }
@@ -510,7 +483,10 @@ fn device_row<H: SettingsHost + 'static>(
         _ => badge("Previous", BadgeColor::Gray, false, p, t),
     };
     let mut r = row()
-        .key(format!("remote-device-{}", device.id))
+        .key(device_row_key(&device.id))
+        .focusable(true)
+        .tab_index(-1)
+        .no_focus_ring()
         .w_full()
         .items_center()
         .gap(12.0)
@@ -706,11 +682,10 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     );
 
     // 2. This Mac / computer settings disclosure
-    let hint_trigger = info_hint_trigger(SECURITY_HINT_KEY, "Remote Access security", ui.security_hint_open, p)
-        .on_press(|s: &mut H| {
-            let ui = &mut s.settings_ui_mut().remote;
-            ui.security_hint_open = !ui.security_hint_open;
-        });
+    let security = format!(
+        "Aiden On The Go uses only the capabilities and folders approved on this {host_label}. Provider keys never leave Aiden."
+    );
+    let hint = info_hint(host, SECURITY_HINT_KEY, "Remote Access security", &security, look);
     let summary_badge_color = if status.running {
         BadgeColor::Green
     } else if status.error.is_some() {
@@ -737,49 +712,34 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     if enable_disabled {
         enable_sw = enable_sw.disabled(true).opacity(0.45);
     }
-    let enable_row = {
-        let mut label_row = row()
-            .items_center()
-            .gap(6.0)
-            .child(text(this_computer_label(platform)).font(t.regular).color(p.text))
-            .child(hint_trigger);
-        if ui.security_hint_open {
-            let hint_copy = format!(
-                "Aiden On The Go uses only the capabilities and folders approved on this {host_label}. Provider keys never leave Aiden."
-            );
-            label_row = label_row.child(info_hint_content(
-                "remote-security-hint-content",
-                SECURITY_HINT_KEY,
-                &hint_copy,
-                m,
-                p,
-                t,
-            ));
-        }
-        row()
-            .key("remote-enable-row")
-            .w_full()
-            .items_center()
-            .px(16.0)
-            .py(12.0)
-            .gap(16.0)
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(2.0)
-                    .child(label_row)
-                    .child(text("Connect Aiden On The Go while Aiden is running.").font(t.small).color(p.text2).wrap()),
-            )
-            .child(
-                row()
-                    .items_center()
-                    .justify_end()
-                    .gap(8.0)
-                    .child(badge(summary.clone(), summary_badge_color, false, p, t))
-                    .child(enable_sw),
-            )
-    };
+    let enable_row =
+        {
+            let label_row = row()
+                .items_center()
+                .gap(6.0)
+                .child(text(this_computer_label(platform)).font(t.regular).color(p.text))
+                .child(hint);
+            row()
+                .key("remote-enable-row")
+                .w_full()
+                .items_center()
+                .px(16.0)
+                .py(12.0)
+                .gap(16.0)
+                .child(
+                    col().grow(1.0).min_w(0.0).gap(2.0).child(label_row).child(
+                        text("Connect Aiden On The Go while Aiden is running.").font(t.small).color(p.text2).wrap(),
+                    ),
+                )
+                .child(
+                    row()
+                        .items_center()
+                        .justify_end()
+                        .gap(8.0)
+                        .child(badge(summary.clone(), summary_badge_color, false, p, t))
+                        .child(enable_sw),
+                )
+        };
 
     let identity_suffix = if snapshot.instance_id.len() >= 6 {
         &snapshot.instance_id[snapshot.instance_id.len() - 6..]
