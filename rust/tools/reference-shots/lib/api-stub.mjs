@@ -33,8 +33,17 @@ export function readFixture(shard, story, { required = false } = {}) {
 
 /** The init-script argument for one story and variant. `desktopHost`: answer as the real macOS app. */
 export function stubOptions({ fixture, storageKey, appearance, strict = true, desktopHost = false }) {
-  const defaults = desktopHost ? { ...IPC_DEFAULTS, "app:getInfo": DESKTOP_APP_INFO } : IPC_DEFAULTS;
-  return { fixture, defaults, storageKey, appearance, strict };
+  if (!desktopHost) return { fixture, defaults: IPC_DEFAULTS, storageKey, appearance, strict };
+  const defaults = { ...IPC_DEFAULTS, "app:getInfo": DESKTOP_APP_INFO };
+  // The app's settings hold the same onboarding record that `app:getOnboardingState` answers
+  // (chat-pane.tsx:4761 reads its outcome from there).
+  const settings = {
+    onboarding: IPC_DEFAULTS["app:getOnboardingState"],
+    ...(fixture.channels?.["settings:get"] ?? IPC_DEFAULTS["settings:get"]),
+  };
+  // Main answers a save with the whole settings, which replace the ones the page read.
+  const channels = { "settings:set": settings, ...fixture.channels, "settings:get": settings };
+  return { fixture: { ...fixture, channels }, defaults, storageKey, appearance, strict };
 }
 
 /** The init script body: runs in the page, so it only uses its own argument. */

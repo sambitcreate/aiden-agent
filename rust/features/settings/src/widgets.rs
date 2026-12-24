@@ -343,3 +343,10 @@ pub fn disclosure_description(copy: &str, hint: Option<El>, look: &Look) -> El {
     }
     line
 }
+
+/// `oklch(from var(--support-warning) max(l, 0.8) max(c, 0.15) h / 0.8)`: light schemes darken the
+/// tone for text, so the waiting bar lifts it back to an amber (settings.css:606).
+pub(crate) fn waiting_amber(tone: rune::Color) -> rune::Color {
+    let [l, a, b, _] = tone.to_oklab();
+    rune::oklcha(l.max(0.8), a.hypot(b).max(0.15), b.atan2(a).to_degrees(), 0.8)
+}

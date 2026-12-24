@@ -1248,13 +1248,6 @@ fn chat_width_section<H: SettingsHost + 'static>(host: &H, config: &AppearanceCo
         .child(group)
 }
 
-/// `oklch(from var(--support-warning) max(l, 0.8) max(c, 0.15) h / 0.8)`: light schemes darken the
-/// tone for text, so the waiting bar lifts it back to an amber (settings.css:606).
-fn waiting_amber(tone: rune::Color) -> rune::Color {
-    let [l, a, b, _] = tone.to_oklab();
-    rune::oklcha(l.max(0.8), a.hypot(b).max(0.15), b.atan2(a).to_degrees(), 0.8)
-}
-
 /// The v0.1 sidebar views (Inbox is not in v0.1).
 pub const SIDEBAR_VIEWS: [(SidebarView, &str); 2] =
     [(SidebarView::Projects, copy::BY_WORKSPACE), (SidebarView::Recent, copy::RECENT_ONLY)];
@@ -1299,14 +1292,13 @@ fn sidebar_section<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 vec![group_label(true), indented(), indented(), group_label(false), indented()]
             }
             // `<b/> <i data-waiting/> <b/> <i/> <i/>`: a section led by the waiting row, tinted
-            // amber ([`waiting_amber`], 7 tall, 112 % wide from -6 %), then a quieter one.
+            // amber ([`crate::widgets::waiting_amber`], 7 tall, 112 % wide from -6 %), then a quieter one.
             // `i:nth-of-type(even)` counts the waiting bar, so the first plain row is the even one.
             SidebarView::Inbox => vec![
                 group_label(true),
-                row()
-                    .w_full()
-                    .justify_center()
-                    .child(el().h(7.0).w_frac(1.12).radius(99.0).fill(waiting_amber(p.support[2].fill))),
+                row().w_full().justify_center().child(
+                    el().h(7.0).w_frac(1.12).radius(99.0).fill(crate::widgets::waiting_amber(p.support[2].fill)),
+                ),
                 group_label(false),
                 item(0.72),
                 item(0.88),

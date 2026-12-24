@@ -1266,8 +1266,7 @@ impl SettingsHost for App {
 
     fn hooks_approve_proposal(&mut self, id: &str) -> Result<(), String> {
         crate::chat_hooks::invalidate_overview();
-        let handlers = self.hook_handlers();
-        let value = run_hooks_async(handlers.handle("hooks:approveProposal", &[serde_json::json!(id)]))?;
+        let value = run_hooks_async(self.hook_handlers().handle("hooks:approveProposal", &[serde_json::json!(id)]))?;
         super::settings_hooks::accepted(&value)
     }
 
@@ -1335,8 +1334,7 @@ impl SettingsHost for App {
 
     fn hooks_delete(&mut self, id: &str) -> Result<(), String> {
         crate::chat_hooks::invalidate_overview();
-        let handlers = self.hook_handlers();
-        let value = run_hooks_async(handlers.handle("hooks:delete", &[serde_json::json!(id)]))?;
+        let value = run_hooks_async(self.hook_handlers().handle("hooks:delete", &[serde_json::json!(id)]))?;
         super::settings_hooks::accepted(&value)
     }
 

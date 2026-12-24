@@ -181,7 +181,8 @@ fn keeping_awake_for_bot_routines_is_offered_only_while_aiden_may_keep_the_compu
     assert!(h.by_role("switch", ROUTINES).is_none());
 }
 
-/// ts: a timezone change made while another scheduled save is in flight queues instead of being dropped
+/// Rust-only: main's "a timezone change made while another scheduled save is in flight queues
+/// instead of being dropped" (`scheduled-tasks-settings.test.tsx:120`), which came after v0.72.
 ///
 /// A save is one synchronous write here, so there is nothing to wait for; what holds is main's
 /// outcome: both changes are saved, in order, and neither undoes the other.
