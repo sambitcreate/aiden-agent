@@ -3,7 +3,6 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use serde_json::Value;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
@@ -23,50 +22,8 @@ pub(crate) fn already_running(bot_id: &str) -> String {
     format!("Bot {bot_id} already has a running turn.")
 }
 
-/// One input for a Bot's durable conversation.
-#[derive(Default)]
-pub(crate) struct BotTurnInput<'a> {
-    pub(crate) text: &'a str,
-    /// Says who sent it: a routine's fire, another Bot's message, or else the person.
-    pub(crate) request_id: Option<&'a str>,
-    pub(crate) attachments: Option<Vec<Value>>,
-    pub(crate) cancel: Option<CancellationToken>,
-    /// How many Bot messages led here.
-    pub(crate) chain_depth: u32,
-    /// The Resume that runs an interrupted turn again.
-    pub(crate) resume: Option<ResumedTurn<'a>>,
-}
-
-/// The interrupted turn a Resume runs again, as the same input (bot-session-service.ts:1579).
-pub(crate) struct ResumedTurn<'a> {
-    pub(crate) submission_id: &'a str,
-    /// The Resume's own id, which only keeps a repeated Resume from running twice.
-    pub(crate) request_id: Option<&'a str>,
-}
-
-/// Refuses a new input while an interrupted turn waits, and a Resume when that turn is gone.
-pub(crate) fn check_can_start(session: &Value, bot_id: &str, resume: Option<&ResumedTurn<'_>>) -> Result<(), String> {
-    let field = |key: &str| session.get(key).and_then(Value::as_str);
-    let interrupted = field("status") == Some("interrupted");
-    match resume {
-        None if interrupted => Err(WAITS_FOR_RESUME.to_owned()),
-        Some(turn) if !interrupted || field("interruptedSubmission") != Some(turn.submission_id) => {
-            Err(format!("Bot {bot_id} has no interrupted turn to resume."))
-        }
-        _ => Ok(()),
-    }
-}
-
-/// Why a Bot takes no new input while an interrupted turn waits.
+/// Why a Bot takes no routine or Bot message while an interrupted turn waits.
 pub(crate) const WAITS_FOR_RESUME: &str = "Bot turn was interrupted. Resume or dismiss before sending a new message.";
-
-/// The request id behind a saved submission id, and how many Bot messages led to it. An input sent
-/// with no request id has a `sub_` id made here.
-pub(crate) fn request_of_submission(submission_id: &str) -> (Option<&str>, u32) {
-    let request_id = Some(submission_id).filter(|id| !id.starts_with("sub_"));
-    let depth = request_id.and_then(|id| id.strip_prefix("botreply:")?.rsplit_once(':')?.1.parse().ok());
-    (request_id, depth.unwrap_or(0))
-}
 
 /// Which Bots are running a turn.
 #[derive(Clone, Default)]
@@ -115,6 +72,24 @@ impl ActiveBotTurns {
 
     pub(crate) fn is_running(&self, bot_id: &str) -> bool {
         self.state().turns.contains_key(bot_id)
+    }
+
+    /// Whether this computer is stopping its turns.
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.state().stopped
+    }
+
+    /// Returns once no Bot runs a turn.
+    pub(crate) async fn all_idle(&self) {
+        loop {
+            let ended = self.ended.notified();
+            tokio::pin!(ended);
+            ended.as_mut().enable();
+            if self.state().turns.is_empty() {
+                return;
+            }
+            ended.await;
+        }
     }
 
     /// Returns once `bot_id` runs no turn.

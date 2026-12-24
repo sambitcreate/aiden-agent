@@ -2153,7 +2153,10 @@ async fn durable_cli_bot_migration_preserves_history_dedupes_across_restart_and_
     let before_reopen = requests.lock().unwrap().len();
     let bots4 = open_live_bots(&dir, daemon).await;
     assert_eq!(bots4.durable_session_snapshot(&bot_id).await.unwrap()["status"].as_str(), Some("interrupted"));
-    assert!(bots4.send_durable(&bot_id, "Routine while interrupted", Some("paused-fire"), None).await.is_err());
+    // A routine never takes over an interrupted turn, unlike the person's next message
+    // (parity.test.mjs:8240-8262, bot-session-service.ts:1369, 1452).
+    let fire = Some("routine:task-1:paused-fire");
+    assert!(bots4.send_durable(&bot_id, "Routine while interrupted", fire, None).await.is_err());
     assert_eq!(bots4.durable_session_snapshot(&bot_id).await.unwrap()["status"].as_str(), Some("interrupted"));
     let d1 = bots4.dismiss_durable(&bot_id, Some("dismiss-once")).await.unwrap();
     assert_eq!(d1["dismissed"].as_bool(), Some(true));

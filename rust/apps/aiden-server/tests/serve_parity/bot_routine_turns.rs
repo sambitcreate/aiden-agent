@@ -110,7 +110,7 @@ impl Host {
     fn scheduler(&self) -> Arc<CliScheduler> {
         atomic_json(&self.dir.join("schedules.json"), &json!({ "version": 1, "tasks": [self.task()] })).unwrap();
         let scheduler = CliScheduler::open(self.dir.clone());
-        scheduler.set_bot_routine_executor(self.bots.bot_routine_executor());
+        self.bots.attach_scheduler(&scheduler);
         scheduler
     }
 
@@ -159,16 +159,18 @@ async fn a_routine_cut_short_is_never_recorded_as_done() {
         let runs = scheduler.store.runs(TASK, 5).await;
         assert_eq!(runs.len(), 1, "{how}: {runs:?}");
         let expected = match how {
-            "pause" => (ScheduledRunResult::Skipped, None, Some("paused_by_person"), None),
+            "pause" => (ScheduledRunResult::Skipped, None, Some("paused_by_person")),
             "stop" => {
                 let error = "The Bot was interrupted while working on this routine.";
-                (ScheduledRunResult::Error, Some(error), None, None)
+                (ScheduledRunResult::Error, Some(error), None)
             }
-            _ => (ScheduledRunResult::Blocked, Some("Routine was cancelled."), None, Some(true)),
+            _ => (ScheduledRunResult::Blocked, Some("Routine was cancelled."), None),
         };
         let run = &runs[0];
-        let recorded = (run.result, run.error.as_deref(), run.skip_reason.as_deref(), run.cancelled);
+        let recorded = (run.result, run.error.as_deref(), run.skip_reason.as_deref());
         assert_eq!(recorded, expected, "{how}");
+        // Only chat tasks are marked cancelled (schedule-execution.ts:983-984).
+        assert_eq!(run.cancelled, None, "{how}");
         assert_eq!(run.output, "", "{how}");
         assert_eq!(host.asked(), 1, "{how}: nothing else reached the model");
         host.close().await;
@@ -242,7 +244,12 @@ async fn a_resumed_routine_is_still_that_routine() {
     let running = tokio::spawn(fire());
     host.wait_asked(1).await;
     let _ = host.bots.command(&["stop".into(), host.bot_id.clone()]).await.unwrap();
-    assert_eq!(running.await.unwrap().unwrap().result, ScheduledRunResult::Error);
+    // The run isn't over until the person resumes or dismisses it (scheduled-bot-routines.ts:571-574).
+    let stopped = running.await.unwrap().unwrap();
+    assert_eq!(
+        (stopped.result, stopped.error.as_deref()),
+        (ScheduledRunResult::Blocked, Some("The Bot turn is waiting for Resume."))
+    );
 
     // The run already spent its limit, so Resume is refused and the turn keeps waiting.
     let run_id = format!("routine:{TASK}:1700000000000");

@@ -70,6 +70,8 @@ use aiden_bots::mcp_inventory::{
 };
 use aiden_bots::mutation_gate::BotMutationGate;
 use aiden_bots::pause_store::{BotPauseOrigin, BotPauseStore, BotPauseStoreOptions};
+use aiden_bots::proactive::{BotWaitStore, BotWaitStoreOptions};
+use aiden_bots::routine_notes::BotRoutineNotesStore;
 use aiden_bots::runtime_authority::{
     BotRuntimeChatPolicyStamp, BotRuntimeEffectiveAuthority, BotRuntimeFileAuthority, BotRuntimeFileAuthorityMode,
     BotRuntimeManagedHomeAuthority, BotRuntimeMcpToolAuthority, BotRuntimePolicyStamp, BotRuntimeProviderAuthority,
@@ -174,9 +176,7 @@ use aiden_schedule::remote_schedules::{
 use aiden_schedule::script::{
     ScriptLookupInput, assert_scheduled_script_binding, bind_scheduled_script, list_scheduled_scripts,
 };
-use aiden_schedule::service::{
-    ScheduleExecutionPort, ScheduleServiceCore, ScheduledRunTrigger, ServiceMutationOptions,
-};
+use aiden_schedule::service::{ScheduleExecutionPort, ScheduleServiceCore, ServiceMutationOptions};
 use aiden_schedule::settings::{ScheduledSettingsPatch, scheduled_settings_patch, scheduled_settings_value};
 use aiden_schedule::store::{ScheduleStore, scheduled_task_script_name};
 use aiden_schedule::task_file::ScheduleHost;
@@ -212,9 +212,8 @@ use tokio::sync::OnceCell;
 use tokio::time::{Instant, sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
-use crate::active_bot_turns::{
-    ActiveBotTurns, BotTurnInput, ResumedTurn, already_running, check_can_start, request_of_submission,
-};
+use crate::active_bot_turns::ActiveBotTurns;
+use crate::bot_sessions::{BotInput, BotSessions};
 use crate::daemon_turns::{
     BackgroundSubagentsPort, CliModelRuntime, CliModelStreamFn, DaemonApprovalDecision, DaemonBotRuntime, DaemonChats,
     DaemonTurnOwnerClient, DaemonTurnStartParams, ResolvedCliRuntime, delete_cli_bot_subagent_history, record_usages,
@@ -243,6 +242,12 @@ use crate::serve_lifetime::{
 use crate::serve_parity::bots_and_subagents::{CliBotAvatars, CliBotSpending};
 use crate::serve_parity::daemon_hooks_remote::daemon_approval_summary;
 use crate::serve_parity::mcp_and_oauth::{CliMcpPool, McpAgentToolHandle};
+
+mod bot_routine_host;
+mod bot_turn_run;
+mod bot_turns;
+
+use bot_routine_host::{BotTurnRoutineTools, CliRoutineHost};
 
 /// Usage string for `aiden serve` (`SERVE_USAGE` in `serve-command.ts`).
 pub const SERVE_USAGE: &str =
@@ -1167,7 +1172,7 @@ fn format_rfc3339_ms(ms: i64) -> String {
         .unwrap_or_else(|| "1970-01-01T00:00:00Z".to_owned())
 }
 
-fn ensure_private_dir_0700(dir: &Path) -> Result<(), String> {
+pub(crate) fn ensure_private_dir_0700(dir: &Path) -> Result<(), String> {
     if dir.exists() {
         let meta = fs::symlink_metadata(dir).map_err(|e| format!("Cannot inspect {}: {e}", dir.display()))?;
         if meta.file_type().is_symlink() || !meta.is_dir() {
@@ -1181,6 +1186,22 @@ fn ensure_private_dir_0700(dir: &Path) -> Result<(), String> {
     builder.create(dir).map_err(|e| format!("Cannot create {}: {e}", dir.display()))?;
     drop(fs::set_permissions(dir, fs::Permissions::from_mode(0o700)));
     Ok(())
+}
+
+/// Whether a Bot's grant names its access itself instead of leaving it to the Bot's access policy.
+fn is_explicit_grant(grant: &Value) -> bool {
+    const NAMED: [&str; 9] = [
+        "anchorGeneration",
+        "updatedAt",
+        "shell",
+        "botHome",
+        "fullMac",
+        "approvedLocations",
+        "approvalRequired",
+        "approvalTools",
+        "readOnly",
+    ];
+    NAMED.iter().any(|name| grant.get(name).is_some())
 }
 
 struct ExclusiveLockGuard(fs::File);
@@ -1945,6 +1966,10 @@ pub struct CliScheduler {
     pub(crate) watches: Arc<CliWatches>,
     ticker_cancel: CancellationToken,
     ticker_handle: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// What each Bot routine wrote down for its next run.
+    pub(crate) bot_notes: BotRoutineNotesStore,
+    /// What each Bot waits for.
+    pub(crate) bot_waits: BotWaitStore,
     env: EnvSnapshot,
     stderr: OutputSink,
 }
@@ -1993,6 +2018,10 @@ impl CliScheduler {
         let warn_to = Arc::clone(&stderr);
         let warn = Arc::new(move |message: &str| warn_to(&format!("{message}\n")));
         let watches = CliWatches::new(&service, Arc::clone(&store), checks, warn);
+        let (notes_dir, waits_dir) = (agent_dir.clone(), agent_dir.clone());
+        let bot_notes =
+            BotRoutineNotesStore::new(Arc::new(move || notes_dir.clone()), Arc::new(|| SystemClock::new().now_ms()));
+        let bot_waits = BotWaitStore::new(BotWaitStoreOptions::new(move || waits_dir.clone()));
         Arc::new(Self {
             agent_dir,
             store,
@@ -2002,6 +2031,8 @@ impl CliScheduler {
             watches,
             ticker_cancel: CancellationToken::new(),
             ticker_handle: Mutex::new(None),
+            bot_notes,
+            bot_waits,
             env,
             stderr,
         })
@@ -2035,6 +2066,36 @@ impl CliScheduler {
     /// Cancels an active scheduled run for `task_id`, returning whether one was active.
     pub fn cancel_running(&self, task_id: &str) -> bool {
         self.execution.cancel(task_id)
+    }
+
+    pub(crate) fn is_running(&self, task_id: &str) -> bool {
+        self.service.try_is_running(task_id)
+    }
+
+    /// Runs `replay` for a fire the task claimed before, unless the task runs now or scheduling is off.
+    pub(crate) async fn replay_claimed<F>(
+        &self,
+        task_id: &str,
+        replay: impl FnOnce(CancellationToken) -> F + Send + 'static,
+    ) -> Option<F::Output>
+    where
+        F: std::future::Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        let (execution, id) = (Arc::clone(&self.execution), task_id.to_owned());
+        self.service.replay_claimed(task_id, async move { execution.cancellable(&id, replay).await }).await
+    }
+
+    /// Removes a task. A Bot routine's notes and waits go with it.
+    pub(crate) async fn remove(&self, id: &str, expected_updated_at: Option<i64>) -> Result<(), String> {
+        let bot_id = self.store.get(id).await.and_then(|task| task.bot_id);
+        let options = ServiceMutationOptions { expected_updated_at, ..ServiceMutationOptions::default() };
+        self.service.remove(id, options).await?;
+        if let Some(bot_id) = bot_id {
+            self.bot_waits.clear_for_routine(&bot_id, id)?;
+            self.bot_notes.clear(&bot_id, id)?;
+        }
+        Ok(())
     }
 
     /// Starts the scheduler ticker and immediately fires any jobs already due.
@@ -2272,7 +2333,7 @@ impl CliScheduler {
             }
             "remove" => {
                 let id = value.filter(|s| !s.is_empty()).ok_or_else(|| SCHEDULE_USAGE.to_owned())?;
-                self.service.remove(id, ServiceMutationOptions::default()).await?;
+                self.remove(id, None).await?;
                 Ok(json!({ "removed": id }))
             }
             "pause" => {
@@ -3443,34 +3504,6 @@ where
     )
 }
 
-struct DurableTurnParams<'a> {
-    bot_id: &'a str,
-    bot: &'a Value,
-    grant: &'a Value,
-    session: &'a Value,
-    user_text: &'a str,
-    attachments: Option<&'a [Value]>,
-    request_id: Option<&'a str>,
-    chain_depth: u32,
-    cancel: &'a CancellationToken,
-}
-
-struct DurableTurnOutcome {
-    reply_text: String,
-    turn_entries: Vec<Value>,
-}
-
-struct DurableTurnError {
-    message: String,
-    partial_entries: Vec<Value>,
-}
-
-impl From<String> for DurableTurnError {
-    fn from(message: String) -> Self {
-        Self { message, partial_entries: Vec::new() }
-    }
-}
-
 #[derive(Debug, Clone)]
 struct PendingBotApproval {
     wait_id: String,
@@ -3764,9 +3797,9 @@ struct DurableBotToolExecutor {
     clock: Arc<dyn aiden_core::Clock>,
     pending_approvals: Arc<Mutex<HashMap<String, PendingBotApproval>>>,
     signals: CliBotSignals,
-    session_event_tx: tokio::sync::broadcast::Sender<(String, Value)>,
-    session_path: PathBuf,
-    pauses: Arc<BotPauseStore>,
+    sessions: BotSessions,
+    submission_id: String,
+    routine_tools: Option<BotTurnRoutineTools>,
     memory_file: PathBuf,
     admitted_specs: Vec<ToolSpec>,
     admitted_mcp: Vec<(McpAgentToolHandle, BotRuntimeMcpToolAuthority)>,
@@ -3783,27 +3816,18 @@ struct DurableBotToolExecutor {
 }
 
 impl DurableBotToolExecutor {
-    fn emit_session_status(&self, status: &str, pending_approval: Option<Value>) {
-        if let Ok(Some(mut doc)) = read_json::<Value>(&self.session_path)
-            && let Some(obj) = doc.as_object_mut()
-        {
-            obj.insert("status".to_owned(), Value::String(status.to_owned()));
-            match pending_approval {
-                Some(pa) => {
-                    obj.insert("pendingApproval".to_owned(), pa);
-                }
-                None => {
-                    obj.remove("pendingApproval");
-                }
+    /// Shows what the turn waits for. A turn that ended meanwhile shows nothing.
+    fn show_waiting(&self, pending: Option<Value>) {
+        let shown = self.sessions.update(&self.bot_id, |session| {
+            if session.running() == Some(&self.submission_id) {
+                session.wait_for_approval(pending);
             }
-            let _ignored = atomic_json(&self.session_path, &doc);
-            let paused = self.pauses.get(&self.bot_id).ok().flatten();
-            let state = if paused.is_some() { "unavailable".to_owned() } else { status.to_owned() };
-            if let Some(o) = doc.as_object_mut() {
-                o.insert("state".to_owned(), Value::String(state));
-            }
-            let _ignored = self.session_event_tx.send((self.bot_id.clone(), doc));
+            Ok::<_, String>(())
+        });
+        if let Err(error) = shown {
+            eprintln!("aiden: Bot {} could not show its approval: {error}", self.bot_id);
         }
+        self.sessions.emit(&self.bot_id);
     }
 
     fn requires_approval(&self, tool_name: &str, is_mcp: bool) -> bool {
@@ -3848,23 +3872,20 @@ impl DurableBotToolExecutor {
             );
         }
         self.signals.set_needs_you(&self.bot_id, true).await;
-        self.emit_session_status(
-            "waiting_approval",
-            Some(json!({ "waitId": wait_id, "summary": summary, "createdAt": created_at })),
-        );
+        self.show_waiting(Some(json!({ "waitId": wait_id, "summary": summary, "createdAt": created_at })));
 
         let decision = tokio::select! {
             () = cancel.cancelled() => {
                 self.pending_approvals.lock().unwrap_or_else(PoisonError::into_inner).remove(&wait_id);
                 self.signals.set_needs_you(&self.bot_id, false).await;
-                self.emit_session_status("running", None);
+                self.show_waiting(None);
                 return Err("Bot turn interrupted while waiting for approval.".to_owned());
             }
             res = rx => res.unwrap_or(false),
         };
         self.pending_approvals.lock().unwrap_or_else(PoisonError::into_inner).remove(&wait_id);
         self.signals.set_needs_you(&self.bot_id, false).await;
-        self.emit_session_status("running", None);
+        self.show_waiting(None);
         Ok(decision)
     }
 
@@ -3878,6 +3899,10 @@ impl DurableBotToolExecutor {
     ) -> Result<(String, bool), String> {
         if from_codemode {
             bot_script_may_call(name)?;
+        }
+        if let Some(tools) = self.routine_tools.as_ref().filter(|_| BotTurnRoutineTools::owns(name)) {
+            (self.admission.revalidate_before_effect)()?;
+            return tools.call(call_id, name, args, cancel).await;
         }
         if let Some(refusal) = self.routine_context.as_ref().and_then(|turn| turn.refusal(name)) {
             return Ok((refusal, true));
@@ -3896,6 +3921,10 @@ impl DurableBotToolExecutor {
                         aiden_bots::memory::MemoryScanResult::Blocked(_)
                     ) {
                         return Ok((aiden_bots::memory::BOT_MEMORY_BLOCKED_MESSAGE.to_owned(), true));
+                    }
+                    let plans = self.routine_tools.as_ref().map(BotTurnRoutineTools::names).unwrap_or_default();
+                    if crate::bot_routines_proactive::usable_memory(content, &plans) != content {
+                        return Ok((aiden_bots::memory::BOT_MEMORY_REACH_OUT_CLAIM_ERROR.to_owned(), true));
                     }
                     if let Some(parent) = self.memory_file.parent() {
                         ensure_private_dir_0700(parent)?;
@@ -4275,7 +4304,11 @@ pub struct CliBots {
     chat_store: Arc<ChatStore>,
     active_durable_turns: ActiveBotTurns,
     pending_approvals: Arc<Mutex<HashMap<String, PendingBotApproval>>>,
-    session_event_tx: tokio::sync::broadcast::Sender<(String, Value)>,
+    sessions: BotSessions,
+    /// Runs the Bots' routines once a scheduler is attached.
+    routine_host: Mutex<Option<Arc<CliRoutineHost>>>,
+    /// Ends the server's own Bot work.
+    stopping: CancellationToken,
     device_sse_cancels: Arc<Mutex<HashMap<String, Vec<CancellationToken>>>>,
     initialized: OnceCell<()>,
 }
@@ -4680,7 +4713,8 @@ impl CliBots {
         let spending = CliBotSpending::new(agent_dir);
         let avatars = CliBotAvatars::new(agent_dir);
         let initially_durable = matches!(read_durable_bot_marker(agent_dir), Ok(Some(ref s)) if s == "enabled");
-        let (session_event_tx, _) = tokio::sync::broadcast::channel(128);
+        let active_durable_turns = ActiveBotTurns::default();
+        let sessions = BotSessions::new(agent_dir, Arc::clone(&pauses), active_durable_turns.clone());
 
         let this = Self {
             agent_dir: agent_dir.to_path_buf(),
@@ -4699,9 +4733,11 @@ impl CliBots {
             inventory_leases,
             daemon_chats,
             chat_store,
-            active_durable_turns: ActiveBotTurns::default(),
+            active_durable_turns,
             pending_approvals: Arc::default(),
-            session_event_tx,
+            sessions,
+            routine_host: Mutex::default(),
+            stopping: CancellationToken::new(),
             device_sse_cancels: Arc::default(),
             initialized: OnceCell::new(),
         };
@@ -4750,10 +4786,6 @@ impl CliBots {
 
     fn bot_memory_file(&self, bot_id: &str) -> PathBuf {
         self.agent_dir.join("bots").join(bot_id).join("memory.md")
-    }
-
-    fn durable_session_path(&self, bot_id: &str) -> PathBuf {
-        self.agent_dir.join("bot-service").join("sessions").join(format!("{bot_id}.json"))
     }
 
     fn mcp_config_fingerprint(&self) -> String {
@@ -5321,19 +5353,17 @@ impl CliBots {
 
     /// Deletes a Bot, stops its active turns, forgets pause/avatar/grants/session, bumps anchor,
     /// and purges Bot-to-Bot messages.
-    pub async fn delete_bot(&self, bot_id: &str) -> Result<(), String> {
+    pub async fn delete_bot(self: &Arc<Self>, bot_id: &str) -> Result<(), String> {
+        self.forget_routines(bot_id).await?;
         let _ = self.stop_bot_active_turns(bot_id).await;
+        drop(timeout(Duration::from_secs(10), self.active_durable_turns.idle(bot_id)).await);
         let _ignored = self.bot_store.delete(bot_id);
         let _ignored = self.capability_store.delete_bot_authority(bot_id);
         let _ignored = self.managed_workspace.delete_home(bot_id);
         let _ignored = self.pauses.forget_bot(bot_id);
         let _ignored = self.avatars.delete_bot(bot_id);
-        crate::bot_routines_proactive::forget_cli_bot_waits(&self.agent_dir, bot_id);
         let _ignored = self.bump_anchor();
-        let session_path = self.durable_session_path(bot_id);
-        if session_path.exists() {
-            let _ignored = fs::remove_file(&session_path);
-        }
+        self.sessions.forget(bot_id);
         if let Ok(Some(mut grants)) = read_json::<Value>(&self.grants_file())
             && let Some(obj) = grants.as_object_mut()
         {
@@ -5361,16 +5391,7 @@ impl CliBots {
         }
         let rec = self.pauses.pause(bot_id, by).map_err(|e| e.to_string())?;
         let interrupted = self.stop_bot_active_turns(bot_id).await;
-        if let Some(ref sub_id) = interrupted
-            && let Ok(mut doc) = self.read_durable_session(bot_id)
-            && let Some(obj) = doc.as_object_mut()
-        {
-            obj.insert("status".to_owned(), Value::String("interrupted".to_owned()));
-            obj.insert("interruptedSubmission".to_owned(), Value::String(sub_id.clone()));
-            obj.insert("runningSubmission".to_owned(), Value::Null);
-            let _ignored = self.write_durable_session(bot_id, &doc);
-        }
-        self.emit_remote_snapshot(bot_id);
+        self.sessions.pause_changed();
         self.signals.set_needs_you(bot_id, false).await;
         let mut out = json!({
             "botId": bot_id,
@@ -5386,9 +5407,11 @@ impl CliBots {
 
     /// Unpauses `bot_id`. An interrupted durable turn remains `"interrupted"` waiting for an
     /// explicit `resume`.
-    pub async fn unpause_bot(&self, bot_id: &str) -> Result<Value, String> {
+    pub async fn unpause_bot(self: &Arc<Self>, bot_id: &str) -> Result<Value, String> {
         let cleared = self.pauses.unpause(bot_id).map_err(|e| e.to_string())?;
-        self.emit_remote_snapshot(bot_id);
+        self.sessions.pause_changed();
+        self.sessions.emit(bot_id);
+        self.answer_queued(bot_id);
         self.signals.set_needs_you(bot_id, false).await;
         Ok(json!({
             "botId": bot_id,
@@ -5490,7 +5513,7 @@ impl CliBots {
     /// Sends a Bot-to-Bot message (`message_bot` tool), enforcing global & per-Bot switches,
     /// pauses, spending limits, recipient existence, self-message refusal, and max 3-hop depth.
     pub async fn send_bot_message(
-        &self,
+        self: &Arc<Self>,
         from_bot_id: &str,
         to_bot_ref: &str,
         text: &str,
@@ -5571,16 +5594,16 @@ impl CliBots {
                 text,
             );
             let req_id = format!("botreply:{msg_id}:{}", chain_depth + 1);
-            let reply = Box::pin(self.send_durable_input(
-                &to_bot_id,
-                BotTurnInput {
-                    text: &framed,
-                    request_id: Some(&req_id),
-                    chain_depth: chain_depth + 1,
-                    ..BotTurnInput::default()
-                },
-            ))
-            .await?;
+            let mut input = BotInput::new(&framed, Some(&req_id), self.clock.now_ms());
+            input.chain_depth = chain_depth + 1;
+            input.data = Some(json!({
+                "kind": "request",
+                "deliveryId": msg_id,
+                "botId": from_bot_id,
+                "botName": sender.get("name").and_then(Value::as_str).unwrap_or(from_bot_id),
+                "text": text,
+            }));
+            let reply = Box::pin(self.send_and_wait(&to_bot_id, input, true)).await?;
             return Ok(json!({
                 "id": msg_id,
                 "fromBotId": from_bot_id,
@@ -5597,80 +5620,6 @@ impl CliBots {
             "text": text,
             "message": record,
         }))
-    }
-
-    fn read_durable_session(&self, bot_id: &str) -> Result<Value, String> {
-        let path = self.durable_session_path(bot_id);
-        let default = json!({
-            "version": 1,
-            "botId": bot_id,
-            "status": "idle",
-            "runningSubmission": Value::Null,
-            "interruptedSubmission": Value::Null,
-            "entries": [],
-            "completedRequestIds": [],
-        });
-        let mut doc = read_json::<Value>(&path)?.unwrap_or(default);
-        // Crash recovery: if a previous process died with a running submission, surface `"interrupted"`.
-        if !self.active_durable_turns.is_running(bot_id)
-            && let Some(running) = doc.get("runningSubmission").and_then(Value::as_str).map(ToOwned::to_owned)
-            && let Some(obj) = doc.as_object_mut()
-        {
-            obj.insert("status".to_owned(), Value::String("interrupted".to_owned()));
-            obj.insert("interruptedSubmission".to_owned(), Value::String(running));
-            obj.insert("runningSubmission".to_owned(), Value::Null);
-            let _ignored = self.write_durable_session(bot_id, &doc);
-        }
-        Ok(doc)
-    }
-
-    fn write_durable_session(&self, bot_id: &str, doc: &Value) -> Result<(), String> {
-        let path = self.durable_session_path(bot_id);
-        if let Some(parent) = path.parent() {
-            ensure_private_dir_0700(parent)?;
-        }
-        atomic_json(&path, doc)?;
-        #[cfg(unix)]
-        {
-            let _ignored = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-        }
-        Ok(())
-    }
-
-    /// Returns the durable session snapshot for `bot_id` (including pause state).
-    pub async fn durable_session_snapshot(&self, bot_id: &str) -> Result<Value, String> {
-        let mut doc = self.read_durable_session(bot_id)?;
-        let paused = self.pauses.get(bot_id).map_err(|e| e.to_string())?;
-        let state = if paused.is_some() {
-            "unavailable".to_owned()
-        } else {
-            doc.get("status").and_then(Value::as_str).unwrap_or("idle").to_owned()
-        };
-        if let Some(obj) = doc.as_object_mut() {
-            obj.insert("state".to_owned(), Value::String(state));
-            if let Some(pause) = paused {
-                obj.insert("paused".to_owned(), json!({ "since": pause.since, "by": pause.by.as_str() }));
-            }
-        }
-        Ok(doc)
-    }
-
-    fn emit_remote_snapshot(&self, bot_id: &str) {
-        if let Ok(mut doc) = self.read_durable_session(bot_id) {
-            let paused = self.pauses.get(bot_id).ok().flatten();
-            let state = if paused.is_some() {
-                "unavailable".to_owned()
-            } else {
-                doc.get("status").and_then(Value::as_str).unwrap_or("idle").to_owned()
-            };
-            if let Some(obj) = doc.as_object_mut() {
-                obj.insert("state".to_owned(), Value::String(state));
-                if let Some(pause) = paused {
-                    obj.insert("paused".to_owned(), json!({ "since": pause.since, "by": pause.by.as_str() }));
-                }
-            }
-            let _ignored = self.session_event_tx.send((bot_id.to_owned(), doc));
-        }
     }
 
     /// Closes all open `/api/aiden/v1/bots/{id}/session/events` SSE streams belonging to `device_id`.
@@ -5795,1225 +5744,6 @@ impl CliBots {
         entry.get("type").and_then(Value::as_str).map(ToOwned::to_owned)
     }
 
-    /// Sends one user turn to a durable Bot, preserving full conversation history (including
-    /// intermediate tool-call & tool-result turns), real authority-gated capabilities, spending
-    /// enforcement, pending approvals, usage recording, and refusing unbound models.
-    pub async fn send_durable(
-        &self,
-        bot_id: &str,
-        text: &str,
-        request_id: Option<&str>,
-        attachments: Option<Vec<Value>>,
-    ) -> Result<Value, String> {
-        self.send_durable_input(bot_id, BotTurnInput { text, request_id, attachments, ..BotTurnInput::default() }).await
-    }
-
-    async fn send_durable_input(&self, bot_id: &str, input: BotTurnInput<'_>) -> Result<Value, String> {
-        let BotTurnInput { text, request_id, attachments, cancel: external_cancel, chain_depth, resume } = input;
-        if self.is_paused(bot_id)? {
-            return Err(format!("paused_by_person: Bot {bot_id} is paused."));
-        }
-        let bot = self.get_bot(bot_id)?.ok_or_else(|| "This Bot no longer exists.".to_owned())?;
-        let grant = self.verify_bot_authority(bot_id)?;
-        let run_id_for_spend = request_id.filter(|rid| rid.starts_with("routine:"));
-        if let Some(refusal) =
-            self.spending.refusal(bot_id, bot.get("name").and_then(Value::as_str), run_id_for_spend)?
-        {
-            return Err(refusal);
-        }
-
-        let mut session = self.read_durable_session(bot_id)?;
-        check_can_start(&session, bot_id, resume.as_ref())?;
-        if let Some(req_id) = request_id
-            && session
-                .get("completedRequestIds")
-                .and_then(Value::as_array)
-                .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(req_id)))
-        {
-            return Ok(json!({
-                "deduped": true,
-                "requestId": req_id,
-                "session": session,
-            }));
-        }
-
-        // Refuse immediately if the Bot has no explicitly bound model (never fall back silently).
-        let _ = self.resolve_bound_bot_model(bot_id, &bot)?;
-
-        let submission_id = resume
-            .as_ref()
-            .map(|turn| turn.submission_id)
-            .or(request_id)
-            .map(ToOwned::to_owned)
-            .unwrap_or_else(|| format!("sub_{}", &uuid::Uuid::new_v4().to_string().replace('-', "")[..12]));
-        let cancel = external_cancel.map_or_else(CancellationToken::new, |t| t.child_token());
-        let running = self.active_durable_turns.begin(bot_id, &submission_id, &cancel)?;
-        // Again: the turn that just ended wrote its entries after the read above.
-        session = self.read_durable_session(bot_id)?;
-        check_can_start(&session, bot_id, resume.as_ref())?;
-
-        if let Some(obj) = session.as_object_mut() {
-            obj.insert("status".to_owned(), Value::String("running".to_owned()));
-            obj.insert("interruptedSubmission".to_owned(), Value::Null);
-            obj.insert("runningSubmission".to_owned(), Value::String(submission_id.clone()));
-            obj.insert("runningText".to_owned(), Value::String(text.to_owned()));
-        }
-        self.write_durable_session(bot_id, &session)?;
-        self.emit_remote_snapshot(bot_id);
-
-        let run_res = self
-            .execute_durable_turn(DurableTurnParams {
-                bot_id,
-                bot: &bot,
-                grant: &grant,
-                session: &session,
-                user_text: text,
-                attachments: attachments.as_deref(),
-                request_id,
-                chain_depth,
-                cancel: &cancel,
-            })
-            .await;
-
-        match run_res {
-            Ok(outcome) => {
-                let mut updated = self.read_durable_session(bot_id)?;
-                let ts = self.clock.now_ms();
-                if let Some(obj) = updated.as_object_mut() {
-                    obj.insert("status".to_owned(), Value::String("idle".to_owned()));
-                    obj.insert("runningSubmission".to_owned(), Value::Null);
-                    obj.insert("interruptedSubmission".to_owned(), Value::Null);
-                    obj.remove("runningText");
-                    obj.remove("pendingApproval");
-                    let entries = obj
-                        .entry("entries")
-                        .or_insert_with(|| json!([]))
-                        .as_array_mut()
-                        .ok_or_else(|| "Invalid entries array".to_owned())?;
-                    let mut user_entry = json!({
-                        "id": format!("msg_{}", &uuid::Uuid::new_v4().to_string().replace('-', "")[..12]),
-                        "role": "user",
-                        "content": text,
-                        "createdAt": ts,
-                    });
-                    if let Some(atts) = attachments
-                        && !atts.is_empty()
-                        && let Some(uobj) = user_entry.as_object_mut()
-                    {
-                        uobj.insert("attachments".to_owned(), Value::Array(atts));
-                    }
-                    entries.push(user_entry);
-                    if outcome.turn_entries.is_empty() {
-                        entries.push(json!({
-                            "id": format!("msg_{}", &uuid::Uuid::new_v4().to_string().replace('-', "")[..12]),
-                            "role": "assistant",
-                            "content": outcome.reply_text,
-                            "createdAt": ts,
-                        }));
-                    } else {
-                        entries.extend(outcome.turn_entries);
-                    }
-                    let resumed_by = resume.as_ref().and_then(|turn| turn.request_id);
-                    for req_id in request_id.into_iter().chain(resumed_by) {
-                        let done = obj
-                            .entry("completedRequestIds")
-                            .or_insert_with(|| json!([]))
-                            .as_array_mut()
-                            .ok_or_else(|| "Invalid completedRequestIds".to_owned())?;
-                        if !done.iter().any(|v| v.as_str() == Some(req_id)) {
-                            done.push(Value::String(req_id.to_owned()));
-                        }
-                    }
-                }
-                self.write_durable_session(bot_id, &updated)?;
-                drop(running);
-                self.signals.record_activity(bot_id, ts, json!({ "kind": "completed" })).await;
-                self.emit_remote_snapshot(bot_id);
-                Ok(json!({
-                    "status": "completed",
-                    "kind": "completed",
-                    "deduped": false,
-                    "submissionId": submission_id,
-                    "reply": outcome.reply_text,
-                    "requestId": request_id,
-                    "session": updated,
-                }))
-            }
-            Err(turn_err) => {
-                let mut updated = self.read_durable_session(bot_id)?;
-                let was_cancelled = cancel.is_cancelled();
-                let ts = self.clock.now_ms();
-                if let Some(obj) = updated.as_object_mut() {
-                    obj.insert("runningSubmission".to_owned(), Value::Null);
-                    obj.remove("pendingApproval");
-                    if was_cancelled {
-                        obj.insert("status".to_owned(), Value::String("interrupted".to_owned()));
-                        obj.insert("interruptedSubmission".to_owned(), Value::String(submission_id.clone()));
-                    } else {
-                        obj.insert("status".to_owned(), Value::String("idle".to_owned()));
-                        obj.remove("runningText");
-                        if !turn_err.partial_entries.is_empty()
-                            && let Some(entries) = obj.entry("entries").or_insert_with(|| json!([])).as_array_mut()
-                        {
-                            let mut user_entry = json!({
-                                "id": format!("msg_{}", &uuid::Uuid::new_v4().to_string().replace('-', "")[..12]),
-                                "role": "user",
-                                "content": text,
-                                "createdAt": ts,
-                            });
-                            if let Some(atts) = attachments
-                                && !atts.is_empty()
-                                && let Some(uobj) = user_entry.as_object_mut()
-                            {
-                                uobj.insert("attachments".to_owned(), Value::Array(atts));
-                            }
-                            entries.push(user_entry);
-                            entries.extend(turn_err.partial_entries);
-                        }
-                    }
-                }
-                let _ignored = self.write_durable_session(bot_id, &updated);
-                drop(running);
-                self.emit_remote_snapshot(bot_id);
-                if was_cancelled {
-                    return Ok(json!({
-                        "status": "interrupted",
-                        "kind": "interrupted",
-                        "submissionId": submission_id,
-                        "session": updated,
-                    }));
-                }
-                Err(turn_err.message)
-            }
-        }
-    }
-
-    /// Dismisses an interrupted durable Bot turn idempotently without invoking the provider.
-    pub async fn dismiss_durable(&self, bot_id: &str, request_id: Option<&str>) -> Result<Value, String> {
-        let mut session = self.read_durable_session(bot_id)?;
-        if let Some(obj) = session.as_object_mut() {
-            obj.insert("status".to_owned(), Value::String("idle".to_owned()));
-            obj.insert("interruptedSubmission".to_owned(), Value::Null);
-            obj.insert("runningSubmission".to_owned(), Value::Null);
-            obj.remove("runningText");
-            obj.remove("pendingApproval");
-        }
-        self.write_durable_session(bot_id, &session)?;
-        self.emit_remote_snapshot(bot_id);
-        Ok(json!({ "botId": bot_id, "dismissed": true, "requestId": request_id, "session": session }))
-    }
-
-    /// Resumes an interrupted durable Bot turn once unpaused.
-    pub async fn resume_durable(&self, bot_id: &str, request_id: Option<&str>) -> Result<Value, String> {
-        if self.is_paused(bot_id)? {
-            return Err(format!("paused_by_person: Bot {bot_id} is paused."));
-        }
-        let session = self.read_durable_session(bot_id)?;
-        if let Some(req_id) = request_id
-            && session
-                .get("completedRequestIds")
-                .and_then(Value::as_array)
-                .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(req_id)))
-        {
-            return Ok(json!({ "deduped": true, "status": "completed", "requestId": req_id, "session": session }));
-        }
-        let text = session
-            .get("runningText")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("Continue from where you were interrupted.");
-        let submission_id = session.get("interruptedSubmission").and_then(Value::as_str).unwrap_or_default();
-        // The same input goes on, so a routine stays a routine: its approved reads, run limit and refusals.
-        let (input_id, chain_depth) = request_of_submission(submission_id);
-        let resume = Some(ResumedTurn { submission_id, request_id });
-        let input = BotTurnInput { text, request_id: input_id, chain_depth, resume, ..BotTurnInput::default() };
-        self.send_durable_input(bot_id, input).await
-    }
-
-    async fn execute_durable_turn(
-        &self,
-        params: DurableTurnParams<'_>,
-    ) -> Result<DurableTurnOutcome, DurableTurnError> {
-        let DurableTurnParams { bot_id, bot, grant, session, user_text, attachments, request_id, chain_depth, cancel } =
-            params;
-        let (provider_id, model_id, resolved) = self.resolve_bound_bot_model(bot_id, bot)?;
-        let bot_name = bot.get("name").and_then(Value::as_str);
-        let instructions = bot.get("instructions").and_then(Value::as_str).unwrap_or("");
-        let memory_text = self.view_memory(bot_id);
-        let run_id_for_spend = request_id.filter(|rid| rid.starts_with("routine:"));
-        let is_local_model = matches!(provider_id.as_str(), "ollama" | "lmstudio");
-        let auth_type = self.provider_auth_type(&provider_id);
-
-        // 1. Assemble strictly verified authority grants (file locations, shell, MCP, skills,
-        //    web_search, vision, subagents, approvals). NEVER fall back to ungranted write/shell!
-        let has_explicit_grant = grant.get("anchorGeneration").is_some()
-            || grant.get("updatedAt").is_some()
-            || grant.get("shell").is_some()
-            || grant.get("botHome").is_some()
-            || grant.get("fullMac").is_some()
-            || grant.get("approvedLocations").is_some()
-            || grant.get("approvalRequired").is_some()
-            || grant.get("approvalTools").is_some()
-            || grant.get("readOnly").is_some();
-        let policy = self.capability_store.get_bot_policy(bot_id).ok();
-        let policy_binding = self.capability_store.get_bot_binding(bot_id).ok().flatten();
-        let policy_custom = policy.as_ref().and_then(|p| p.custom.as_ref());
-        let read_only = grant.get("readOnly").and_then(Value::as_bool).unwrap_or(false);
-        let allowed_tools: Option<HashSet<String>> = bot
-            .get("allowedTools")
-            .and_then(Value::as_array)
-            .map(|arr| arr.iter().filter_map(|v| v.as_str().map(ToOwned::to_owned)).collect())
-            .filter(|set: &HashSet<String>| !set.is_empty());
-
-        // Shell is NEVER enabled unless explicitly granted!
-        let shell_enabled = match grant.get("shell") {
-            Some(Value::Bool(v)) => *v,
-            Some(Value::Object(obj)) => obj.get("enabled").and_then(Value::as_bool).unwrap_or(false),
-            _ => !has_explicit_grant && policy_custom.is_some_and(|c| c.shell_enabled),
-        };
-
-        let bot_home_dir = self.bot_workspace_dir(bot_id);
-        let mut locations: Vec<BotFileToolLocation> = Vec::new();
-        let mut seen_location_ids: HashSet<String> = HashSet::new();
-        let mut seen_location_roots: HashSet<PathBuf> = HashSet::new();
-
-        let bot_home_granted = match grant.get("botHome").and_then(Value::as_bool) {
-            Some(v) => v,
-            None if has_explicit_grant => false,
-            None => {
-                if policy.as_ref().is_some_and(|p| p.access_mode == "custom") {
-                    policy_custom.is_some_and(|c| c.file_scope_ids.iter().any(|id| id == "builtin.bot_home.v1"))
-                } else {
-                    bot.get("accessMode").and_then(Value::as_str) != Some("none")
-                }
-            }
-        };
-        if bot_home_granted {
-            ensure_private_dir_0700(&bot_home_dir)?;
-            let canonical_home = fs::canonicalize(&bot_home_dir).unwrap_or_else(|_| bot_home_dir.clone());
-            let home_id = pin_dir_identity(&canonical_home);
-            seen_location_ids.insert("builtin.bot_home.v1".to_owned());
-            seen_location_roots.insert(canonical_home.clone());
-            locations.push(BotFileToolLocation {
-                id: "builtin.bot_home.v1".to_owned(),
-                label: "Bot folder".to_owned(),
-                root: canonical_home,
-                expected_identity: home_id,
-                access: Some(if read_only { BotFileToolAccess::Read } else { BotFileToolAccess::Write }),
-            });
-        }
-
-        let full_mac_granted = match grant.get("fullMac").and_then(Value::as_bool) {
-            Some(v) => v,
-            None => {
-                !has_explicit_grant
-                    && policy_custom.is_some_and(|c| c.file_scope_ids.iter().any(|id| id == "builtin.full_mac.v1"))
-            }
-        };
-        if full_mac_granted {
-            let root = PathBuf::from("/");
-            if seen_location_ids.insert("builtin.full_mac.v1".to_owned()) && seen_location_roots.insert(root.clone()) {
-                locations.push(BotFileToolLocation {
-                    id: "builtin.full_mac.v1".to_owned(),
-                    label: "This computer".to_owned(),
-                    root,
-                    expected_identity: None,
-                    access: Some(if read_only { BotFileToolAccess::Read } else { BotFileToolAccess::Write }),
-                });
-            }
-        }
-
-        // Explicitly granted external folders (each verified & pinned to its live device/inode).
-        if let Some(folders) = grant.get("folders").and_then(Value::as_array) {
-            for (idx, folder) in folders.iter().enumerate() {
-                let (path_str, folder_ro, label_opt, id_opt) = match folder {
-                    Value::String(s) => (Some(s.as_str()), read_only, None, None),
-                    Value::Object(obj) => {
-                        let p = obj.get("path").and_then(Value::as_str);
-                        let ro = read_only
-                            || obj.get("readOnly").and_then(Value::as_bool).unwrap_or(false)
-                            || obj.get("access").and_then(Value::as_str) == Some("read");
-                        let lbl = obj.get("label").and_then(Value::as_str);
-                        let fid = obj.get("id").and_then(Value::as_str);
-                        (p, ro, lbl, fid)
-                    }
-                    _ => (None, read_only, None, None),
-                };
-                let Some(p) = path_str.filter(|s| !s.trim().is_empty()) else {
-                    continue;
-                };
-                let canonical = fs::canonicalize(p).map_err(|_| format!("Granted Bot folder is unavailable: {p}"))?;
-                let loc_id = id_opt.map(ToOwned::to_owned).unwrap_or_else(|| format!("folder.{idx}"));
-                if seen_location_ids.insert(loc_id.clone()) && seen_location_roots.insert(canonical.clone()) {
-                    locations.push(BotFileToolLocation {
-                        id: loc_id,
-                        label: label_opt.unwrap_or("Granted folder").to_owned(),
-                        root: canonical.clone(),
-                        expected_identity: pin_dir_identity(&canonical),
-                        access: Some(if folder_ro { BotFileToolAccess::Read } else { BotFileToolAccess::Write }),
-                    });
-                }
-            }
-        }
-
-        // Approved locations from remote.json (verified against stored device/inode identity and
-        // `scopeFingerprint` covering `{device, inode, policyRevision}`).
-        let mut approved_loc_ids: Vec<String> = Vec::new();
-        let mut expected_loc_fingerprints: HashMap<String, String> = HashMap::new();
-        if let Some(binding) = policy_binding.as_ref() {
-            for scope in &binding.file_scopes {
-                expected_loc_fingerprints.insert(scope.source_id.clone(), scope.scope_fingerprint.clone());
-            }
-        }
-        if let Some(fps) = grant.get("approvedLocationFingerprints").and_then(Value::as_object) {
-            for (loc_id, fp_val) in fps {
-                if let Some(fp) = fp_val.as_str() {
-                    expected_loc_fingerprints.insert(loc_id.clone(), fp.to_owned());
-                }
-            }
-        }
-        if let Some(arr) = grant.get("approvedLocations").and_then(Value::as_array) {
-            for item in arr {
-                match item {
-                    Value::String(id) if !approved_loc_ids.contains(id) => approved_loc_ids.push(id.clone()),
-                    Value::Object(obj) => {
-                        if let Some(id) = obj.get("id").and_then(Value::as_str) {
-                            if !approved_loc_ids.iter().any(|existing| existing == id) {
-                                approved_loc_ids.push(id.to_owned());
-                            }
-                            if let Some(fp) = obj.get("scopeFingerprint").and_then(Value::as_str) {
-                                expected_loc_fingerprints.insert(id.to_owned(), fp.to_owned());
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if !has_explicit_grant && let Some(custom) = policy_custom {
-            for id in &custom.file_scope_ids {
-                if id != "builtin.bot_home.v1" && id != "builtin.full_mac.v1" && !approved_loc_ids.contains(id) {
-                    approved_loc_ids.push(id.clone());
-                }
-            }
-        }
-        if !approved_loc_ids.is_empty() {
-            let live_roots = read_live_approved_roots_from_disk(&self.agent_dir);
-            for loc_id in approved_loc_ids {
-                let candidate = live_roots
-                    .iter()
-                    .find(|item| item.get("id").and_then(Value::as_str) == Some(loc_id.as_str()))
-                    .ok_or_else(|| "The approved Bot folder is unavailable.".to_owned())?;
-                let root_path = candidate
-                    .get("path")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| "The approved Bot folder is unavailable.".to_owned())?;
-                let canonical =
-                    fs::canonicalize(root_path).map_err(|_| "The approved Bot folder is unavailable.".to_owned())?;
-                let actual_id =
-                    pin_dir_identity(&canonical).ok_or_else(|| "The approved Bot folder changed.".to_owned())?;
-                if let (Some(exp_dev), Some(exp_ino)) = (
-                    candidate
-                        .get("device")
-                        .and_then(|v| v.as_str().map(ToOwned::to_owned).or_else(|| v.as_u64().map(|n| n.to_string()))),
-                    candidate
-                        .get("inode")
-                        .and_then(|v| v.as_str().map(ToOwned::to_owned).or_else(|| v.as_u64().map(|n| n.to_string()))),
-                ) && (actual_id.device != exp_dev || actual_id.inode != exp_ino)
-                {
-                    return Err("The approved Bot folder changed.".to_owned().into());
-                }
-                let live_fp = approved_root_scope_fingerprint(candidate, Some(&actual_id));
-                match expected_loc_fingerprints.get(&loc_id) {
-                    Some(expected_fp) if expected_fp == &live_fp => {}
-                    _ => return Err("The approved Bot folder changed.".to_owned().into()),
-                }
-                let label = candidate.get("label").and_then(Value::as_str).unwrap_or(&loc_id).to_owned();
-                if seen_location_ids.insert(loc_id.clone()) && seen_location_roots.insert(canonical.clone()) {
-                    locations.push(BotFileToolLocation {
-                        id: loc_id,
-                        label,
-                        root: canonical,
-                        expected_identity: Some(actual_id),
-                        access: Some(if read_only { BotFileToolAccess::Read } else { BotFileToolAccess::Write }),
-                    });
-                }
-            }
-        }
-
-        // Build real Bot file tools strictly over granted locations (NEVER ungranted fallback!).
-        let working_dir = locations.first().map(|l| l.root.clone()).unwrap_or_else(|| bot_home_dir.clone());
-        let protected_agent_dir = self.agent_dir.clone();
-        let protected_bot_home = bot_home_dir.clone();
-        let mut admitted_specs: Vec<ToolSpec> = if let Some((default_location, additional)) = locations.split_first() {
-            build_bot_file_tools(BotFileToolRouterOptions {
-                default_location: default_location.clone(),
-                additional_locations: additional.to_vec(),
-                late_location: None,
-                late_locations: Vec::new(),
-                protected_roots: Some(Arc::new(move || {
-                    vec![BotFileToolProtectedRoot::WithExceptions {
-                        root: protected_agent_dir.clone(),
-                        except: vec![protected_bot_home.clone()],
-                    }]
-                })),
-                temporary_private_roots: None,
-                on_write: None,
-            })?
-        } else {
-            Vec::new()
-        };
-
-        // Add `run_command` ONLY when shell is explicitly granted (`authority.shell.enabled`).
-        if shell_enabled {
-            ensure_private_dir_0700(&working_dir)?;
-            let env_pairs: Vec<(String, String)> = self.env.iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
-            let coding = build_pinned_coding_tools(
-                &working_dir,
-                CodingToolsOptions::new(env_pairs, Arc::clone(&self.clock)),
-                None,
-            )
-            .map_err(|e| e.message)?;
-            if let Some(run_cmd) = coding.into_iter().find(|t| t.name == "run_command") {
-                admitted_specs.push(run_cmd);
-            }
-        }
-        if let Some(ref allow) = allowed_tools {
-            admitted_specs.retain(|t| allow.contains(&t.name));
-        }
-
-        // 2. Schema-fenced MCP tools (ONLY granted servers, NEVER synthetic schemas, NEVER ungranted servers).
-        let mut granted_mcp_ids: HashSet<String> = grant
-            .get("mcpServers")
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(|v| v.as_str().map(ToOwned::to_owned)).collect())
-            .unwrap_or_default();
-        if let Some(custom) = policy_custom {
-            for mcp_id in &custom.connection_ids {
-                granted_mcp_ids.insert(mcp_id.clone());
-            }
-        }
-        let custom_tool_allowlist: HashSet<String> = grant
-            .get("customTools")
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(|v| v.as_str().map(ToOwned::to_owned)).collect())
-            .unwrap_or_default();
-        // 2. Fail-closed schema-fenced MCP tools: admit ONLY tools that have a stored grant in
-        //    `mcpToolGrants` (or bound policy connections) AND whose live descriptor still matches
-        //    that stored grant. Never derive grant facts from the live descriptor at admission!
-        let mut stored_mcp_tool_grants: HashMap<(String, String), BotRuntimeMcpToolAuthority> = HashMap::new();
-        let mut stored_unscoped_mcp_grants: Vec<BotRuntimeMcpToolAuthority> = Vec::new();
-        if let Some(binding) = policy_binding.as_ref() {
-            for conn in &binding.connections {
-                for tool in &conn.tools {
-                    stored_mcp_tool_grants.insert(
-                        (conn.source_id.clone(), tool.name.clone()),
-                        BotRuntimeMcpToolAuthority {
-                            tool_id: tool.exact_fingerprint.clone(),
-                            name: tool.name.clone(),
-                            effect: tool.effect.clone(),
-                            input_schema_fingerprint: tool.input_schema_fingerprint.clone(),
-                            output_schema_fingerprint: tool.output_schema_fingerprint.clone(),
-                            effect_fingerprint: tool.effect_fingerprint.clone(),
-                            exact_fingerprint: tool.exact_fingerprint.clone(),
-                        },
-                    );
-                }
-            }
-        }
-        match grant.get("mcpToolGrants") {
-            Some(Value::Object(by_server)) => {
-                for (srv_id, entry) in by_server {
-                    match entry {
-                        Value::Object(by_tool) => {
-                            for (tool_name, v) in by_tool {
-                                if let Ok(auth) = serde_json::from_value::<BotRuntimeMcpToolAuthority>(v.clone()) {
-                                    stored_mcp_tool_grants.insert((srv_id.clone(), tool_name.clone()), auth);
-                                }
-                            }
-                        }
-                        Value::Array(arr) => {
-                            for v in arr {
-                                if let Ok(auth) = serde_json::from_value::<BotRuntimeMcpToolAuthority>(v.clone()) {
-                                    stored_mcp_tool_grants.insert((srv_id.clone(), auth.name.clone()), auth);
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            Some(Value::Array(arr)) => {
-                for v in arr {
-                    if let Ok(auth) = serde_json::from_value::<BotRuntimeMcpToolAuthority>(v.clone()) {
-                        if let Some(srv_id) = v.get("serverId").and_then(Value::as_str) {
-                            stored_mcp_tool_grants.insert((srv_id.to_owned(), auth.name.clone()), auth);
-                        } else {
-                            stored_unscoped_mcp_grants.push(auth);
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-
-        let mcp_pool = CliMcpPool::new(&self.agent_dir);
-        let mut admitted_mcp: Vec<(McpAgentToolHandle, BotRuntimeMcpToolAuthority)> = Vec::new();
-        if !granted_mcp_ids.is_empty()
-            && (!stored_mcp_tool_grants.is_empty() || !stored_unscoped_mcp_grants.is_empty())
-            && let Ok(servers) = mcp_pool.list_servers().await
-        {
-            for srv in servers {
-                let sid = srv.get("id").and_then(Value::as_str).unwrap_or("");
-                if !granted_mcp_ids.contains(sid) {
-                    continue;
-                }
-                if let Ok(handles) = mcp_pool.agent_tools(&srv).await {
-                    for handle in handles {
-                        let stored_grant = stored_mcp_tool_grants
-                            .get(&(sid.to_owned(), handle.remote_descriptor.name.clone()))
-                            .or_else(|| {
-                                stored_unscoped_mcp_grants.iter().find(|g| g.name == handle.remote_descriptor.name)
-                            })
-                            .cloned();
-                        let Some(stored_facts) = stored_grant else {
-                            continue;
-                        };
-                        if !bot_mcp_live_tool_matches_grant(&stored_facts, Some(&handle.remote_descriptor)) {
-                            continue;
-                        }
-                        if !custom_tool_allowlist.is_empty()
-                            && !custom_tool_allowlist.contains(&handle.name)
-                            && !custom_tool_allowlist.contains(&handle.remote_descriptor.name)
-                        {
-                            continue;
-                        }
-                        admitted_mcp.push((handle, stored_facts));
-                    }
-                }
-            }
-        }
-
-        // 3. Granted skills (verified at turn start and re-verified on invocation).
-        let mut granted_skill_ids: HashSet<String> = grant
-            .get("skills")
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(|v| v.as_str().map(ToOwned::to_owned)).collect())
-            .unwrap_or_default();
-        if let Some(custom) = policy_custom {
-            for sid in &custom.skill_ids {
-                granted_skill_ids.insert(sid.clone());
-            }
-        }
-        let mut admitted_skills: Vec<DurableBotSkill> = Vec::new();
-        if !granted_skill_ids.is_empty() {
-            let home_dir = aiden_profile::home_dir(&self.env).unwrap_or_else(|| self.agent_dir.clone());
-            let ws_opt = bot_home_dir.exists().then_some(bot_home_dir.as_path());
-            let discovered = aiden_skills::discover_skill_candidates_in(
-                ws_opt,
-                &home_dir,
-                &self.agent_dir,
-                &aiden_skills::NoSkillDiscoveryHooks,
-            )
-            .await;
-            for skill in discovered {
-                if skill.model_invocable == Some(false) {
-                    continue;
-                }
-                if !granted_skill_ids.contains(&skill.name) && !granted_skill_ids.contains(&skill.path) {
-                    continue;
-                }
-                let mut h = Sha256::new();
-                h.update(skill.path.as_bytes());
-                let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
-                admitted_skills.push(DurableBotSkill {
-                    tool_name: format!("skill_{}", &hex[..24]),
-                    label: sanitize_bot_capability_public_text(&skill.name, 80, "skill"),
-                    description: sanitize_bot_capability_public_text(&skill.description, 240, ""),
-                    instructions: skill.instructions,
-                    path: PathBuf::from(skill.path),
-                });
-            }
-        }
-
-        // 4. Web search (strictly when granted).
-        let mut web_search_granted = grant.get("webSearch").and_then(Value::as_bool).unwrap_or(false);
-        if self.capability_store.get_bot_web_search_enabled(bot_id).unwrap_or(false) {
-            web_search_granted = true;
-        }
-        if let Some(custom) = policy_custom
-            && custom.other_capability_ids.iter().any(|id| id == "web" || id.contains("web_search"))
-        {
-            web_search_granted = true;
-        }
-        let ws_env_pairs: Vec<(String, String)> = self.env.iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
-        let web_search_tool = if web_search_granted {
-            serve_web_search_tool(&self.agent_dir.join("web-search.json"), &ws_env_pairs)
-        } else {
-            None
-        };
-
-        // 5. Vision analysis tool (strictly when a vision provider/model is granted).
-        let vision_grant: Option<(String, String)> = grant
-            .get("visionProvider")
-            .and_then(Value::as_object)
-            .and_then(|vp| {
-                let p = vp.get("sourceProviderId").or_else(|| vp.get("providerId")).and_then(Value::as_str)?.trim();
-                let m = vp
-                    .get("sourceModelId")
-                    .or_else(|| vp.get("modelId"))
-                    .or_else(|| vp.get("model"))
-                    .and_then(Value::as_str)?
-                    .trim();
-                (!p.is_empty() && !m.is_empty()).then(|| (p.to_owned(), m.to_owned()))
-            })
-            .or_else(|| {
-                self.capability_store.get_bot_vision_model_authority(bot_id).ok().flatten().and_then(|v| {
-                    let p = v.binding.source_provider_id.trim();
-                    let m = v.binding.source_model_id.trim();
-                    (!p.is_empty() && !m.is_empty()).then(|| (p.to_owned(), m.to_owned()))
-                })
-            });
-
-        // 6. Live Bot subagent tool (strictly when subagents capability is granted; shares ONE
-        //    60-minute clock across every helper call in this turn!).
-        let subagents_granted = grant.get("subagents").and_then(Value::as_bool).unwrap_or(false)
-            || policy_custom
-                .is_some_and(|c| c.other_capability_ids.iter().any(|id| id == "subagents" || id.contains("subagent")));
-        let revalidator = self.make_authority_revalidator(bot_id);
-        let admission = build_durable_bot_admission(
-            bot_id,
-            &working_dir,
-            &provider_id,
-            &model_id,
-            shell_enabled,
-            bot_home_granted,
-            policy.as_ref().map_or("custom", |p| p.access_mode.as_str()),
-            Arc::clone(&revalidator),
-        );
-        let subagent_tool: Option<Arc<BotSubagentTool>> = if subagents_granted {
-            let read_child_tools: Vec<AssembledChildTool> = admitted_specs
-                .iter()
-                .filter(|s| SUBAGENT_READ_TOOL_NAMES.contains(&s.name.as_str()))
-                .map(|s| {
-                    let spec = s.clone();
-                    let adm = admission.clone();
-                    AssembledChildTool {
-                        name: spec.name.clone(),
-                        label: spec.name.clone(),
-                        description: spec.description.clone(),
-                        parameters: aiden_json_to_serde(&spec.parameters),
-                        execute: Arc::new(move |call_id: String, args| {
-                            let spec = spec.clone();
-                            let adm = adm.clone();
-                            Box::pin(async move {
-                                let out = execute_spec_tool_protected(
-                                    &spec,
-                                    &adm,
-                                    &call_id,
-                                    &args,
-                                    &CancellationToken::new(),
-                                )
-                                .await?;
-                                Ok(AgentToolResult { content: vec![Content::text(out)], ..AgentToolResult::default() })
-                            })
-                        }),
-                    }
-                })
-                .collect();
-            let stream_fn: Arc<dyn aiden_agent_core::StreamFn> = Arc::new(CliModelStreamFn::new(resolved.clone()));
-            let reval_c = Arc::clone(&revalidator);
-            let env_map: HashMap<String, String> = self.env.iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
-            Some(Arc::new(create_bot_subagent_tool(
-                Arc::clone(&self.clock),
-                self.agent_dir.clone(),
-                working_dir.clone(),
-                provider_id.clone(),
-                model_id.clone(),
-                Some(resolved.model.clone()),
-                Some(stream_fn),
-                read_child_tools,
-                move || reval_c(),
-                env_map,
-            )))
-        } else {
-            None
-        };
-
-        // 7. Approval gating configuration (MCP always asks; write/edit/shell ask when configured).
-        let approval_required_all_writes = grant.get("approvalRequired").and_then(Value::as_bool).unwrap_or(false)
-            || grant.get("writeApproval").and_then(Value::as_bool).unwrap_or(false)
-            || grant.get("approvalMode").and_then(Value::as_str) == Some("ask")
-            || bot.get("approvalRequired").and_then(Value::as_bool).unwrap_or(false)
-            || bot.get("approvalMode").and_then(Value::as_str) == Some("ask");
-        let approval_required_shell =
-            approval_required_all_writes || grant.get("shellApproval").and_then(Value::as_bool).unwrap_or(false);
-        let approval_tools: HashSet<String> = grant
-            .get("approvalTools")
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(|v| v.as_str().map(ToOwned::to_owned)).collect())
-            .unwrap_or_default();
-
-        // Collect turn + session image attachments for vision tool & image-capable models.
-        let mut all_attachments: Vec<Value> = Vec::new();
-        if let Some(entries) = session.get("entries").and_then(Value::as_array) {
-            for e in entries {
-                if let Some(atts) = e.get("attachments").and_then(Value::as_array) {
-                    all_attachments.extend(atts.iter().cloned());
-                }
-            }
-        }
-        if let Some(atts) = attachments {
-            all_attachments.extend(atts.iter().cloned());
-        }
-
-        let messaging_can_send = self.global_bot_messaging_enabled()
-            && bot
-                .get("messagesOtherBots")
-                .and_then(Value::as_bool)
-                .or_else(|| bot.get("botMessaging").and_then(|bm| bm.get("send")).and_then(Value::as_bool))
-                .unwrap_or(true);
-
-        let executor = Arc::new(DurableBotToolExecutor {
-            bot_id: bot_id.to_owned(),
-            agent_dir: self.agent_dir.clone(),
-            env: self.env.clone(),
-            clock: Arc::clone(&self.clock),
-            pending_approvals: Arc::clone(&self.pending_approvals),
-            signals: self.signals.clone(),
-            session_event_tx: self.session_event_tx.clone(),
-            session_path: self.durable_session_path(bot_id),
-            pauses: Arc::clone(&self.pauses),
-            memory_file: self.bot_memory_file(bot_id),
-            admitted_specs: admitted_specs.clone(),
-            admitted_mcp: admitted_mcp.clone(),
-            admitted_skills: admitted_skills.clone(),
-            web_search_tool: web_search_tool.clone(),
-            vision_grant: vision_grant.clone(),
-            subagent_tool: subagent_tool.clone(),
-            attachments: all_attachments,
-            approval_required_all_writes,
-            approval_required_shell,
-            approval_tools,
-            routine_context: crate::bot_routines_proactive::resolve_cli_routine_turn_context(
-                &self.agent_dir,
-                bot_id,
-                request_id,
-            ),
-            admission: admission.clone(),
-        });
-
-        // 8. Real sandboxed QuickJS `codemode` tool (`create_pi_codemode_tool`), offered ONLY when
-        //    not explicitly disabled AND the Bot has at least one codemode-callable granted tool!
-        let codemode_callable_count = admitted_specs.iter().filter(|s| bot_script_may_call(&s.name).is_ok()).count()
-            + admitted_mcp.len()
-            + usize::from(web_search_tool.is_some());
-        let codemode_enabled =
-            grant.get("codemode").and_then(Value::as_bool) != Some(false) && codemode_callable_count > 0;
-        let codemode_tool: Option<Arc<dyn AgentTool>> = if codemode_enabled {
-            Some(create_pi_codemode_tool(Arc::new(DurableBotCodemodeHost {
-                executor: Arc::clone(&executor),
-                cancel: cancel.clone(),
-            })))
-        } else {
-            None
-        };
-
-        // 9. Build provider-agnostic `aiden_pi_ai::Tool` declarations strictly from admitted tools.
-        let mut declared_tools: Vec<Tool> = Vec::new();
-        for spec in &admitted_specs {
-            declared_tools.push(Tool {
-                name: spec.name.clone(),
-                description: spec.description.clone(),
-                parameters: spec.parameters.clone(),
-                constrained_sampling: None,
-            });
-        }
-        if let Some(ref cm) = codemode_tool {
-            declared_tools.push(Tool {
-                name: cm.name().to_owned(),
-                description: cm.description().to_owned(),
-                parameters: cm.parameters().clone(),
-                constrained_sampling: None,
-            });
-        }
-        if let Some(ref ws_tool) = web_search_tool {
-            declared_tools.push(Tool {
-                name: ws_tool.name.clone(),
-                description: ws_tool.description.clone(),
-                parameters: ws_tool.parameters.clone(),
-                constrained_sampling: None,
-            });
-        }
-        for (handle, _) in &admitted_mcp {
-            declared_tools.push(Tool {
-                name: handle.name.clone(),
-                description: handle.remote_descriptor.description.clone().unwrap_or_else(|| handle.label.clone()),
-                parameters: serde_to_aiden_json(&handle.parameters),
-                constrained_sampling: None,
-            });
-        }
-        for skill in &admitted_skills {
-            declared_tools.push(Tool {
-                name: skill.tool_name.clone(),
-                description: format!("{}: {}", skill.label, skill.description),
-                parameters: aiden_json::json!({ "type": "object", "properties": {} }),
-                constrained_sampling: None,
-            });
-        }
-        if vision_grant.is_some() {
-            declared_tools.push(Tool {
-                name: "analyze_image".to_owned(),
-                description: "Analyze an image attachment from this Bot conversation using the granted vision model."
-                    .to_owned(),
-                parameters: aiden_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "prompt": { "type": "string" },
-                        "attachmentIndex": { "type": "integer", "minimum": 0 }
-                    },
-                    "required": ["prompt"]
-                }),
-                constrained_sampling: None,
-            });
-        }
-        if subagent_tool.is_some() {
-            declared_tools.push(Tool {
-                name: "subagents".to_owned(),
-                description: "Delegate a read-only investigation helper sharing this turn's 60-minute budget."
-                    .to_owned(),
-                parameters: aiden_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "prompt": { "type": "string" },
-                        "task": { "type": "string" }
-                    }
-                }),
-                constrained_sampling: None,
-            });
-        }
-        declared_tools.push(Tool {
-            name: "bot_memory".to_owned(),
-            description: "View or update this Bot's durable markdown memory.".to_owned(),
-            parameters: aiden_json::json!({
-                "type": "object",
-                "properties": {
-                    "action": { "type": "string", "enum": ["view", "write"] },
-                    "content": { "type": "string" }
-                },
-                "required": ["action"]
-            }),
-            constrained_sampling: None,
-        });
-        declared_tools.push(Tool {
-            name: "bot_recall".to_owned(),
-            description: "Search this Bot's durable memory.".to_owned(),
-            parameters: aiden_json::json!({
-                "type": "object",
-                "properties": { "query": { "type": "string" } },
-                "required": ["query"]
-            }),
-            constrained_sampling: None,
-        });
-        if messaging_can_send {
-            declared_tools.push(Tool {
-                name: "message_bot".to_owned(),
-                description: "Send a message to another Bot.".to_owned(),
-                parameters: aiden_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "toBotId": { "type": "string" },
-                        "text": { "type": "string" }
-                    },
-                    "required": ["toBotId", "text"]
-                }),
-                constrained_sampling: None,
-            });
-        }
-
-        // 10. Reconstruct full conversation history (preserving user, assistant + toolCalls, and
-        //     toolResult entries!) for multi-provider `aiden_pi_ai::Context`.
-        let name = bot.get("name").and_then(Value::as_str).unwrap_or(bot_id);
-        let system_prompt =
-            crate::bot_routines_proactive::durable_bot_system_prompt(name, instructions, &working_dir, &memory_text);
-
-        let supports_images = resolved.model.input.iter().any(|i| i == "image");
-        let mut messages: Vec<Message> = Vec::new();
-        if let Some(entries) = session.get("entries").and_then(Value::as_array) {
-            for e in entries {
-                if let Some(msg) =
-                    session_entry_to_pi_message(e, &provider_id, &model_id, &resolved.model.api, supports_images)
-                {
-                    messages.push(msg);
-                }
-            }
-        }
-        let now_f64 = self.clock.now_ms() as f64;
-        messages.push(build_user_pi_message(user_text, attachments, supports_images, now_f64));
-
-        // 11. Run multi-provider agent turn loop via `ResolvedCliRuntime::stream_simple` (supports
-        //     OpenAI Completions, OpenAI Responses, Anthropic Messages, Google, and OAuth/Codex!),
-        //     recording spending after EVERY request and usage for the entire turn!
-        let mut produced: Vec<AssistantMessage> = Vec::new();
-        let mut turn_entries: Vec<Value> = Vec::new();
-        let mut final_text = String::new();
-
-        let turn_result: Result<DurableTurnOutcome, DurableTurnError> = async {
-            for _round in 0..16 {
-                if cancel.is_cancelled() {
-                    return Err("Bot turn interrupted.".to_owned().into());
-                }
-                // Re-verify authority & spending BEFORE every provider request!
-                let _ = self.verify_bot_authority(bot_id)?;
-                if self.is_paused(bot_id)? {
-                    return Err(format!("paused_by_person: Bot {bot_id} is paused.").into());
-                }
-                if let Some(refusal) = self.spending.refusal(bot_id, bot_name, run_id_for_spend)? {
-                    return Err(refusal.into());
-                }
-
-                // Resolve fresh credentials/runtime for this round (handles live OAuth refresh).
-                let (_, _, round_resolved) = self.resolve_bound_bot_model(bot_id, bot)?;
-                let context = Context {
-                    system_prompt: Some(system_prompt.clone()),
-                    messages: messages.clone(),
-                    tools: (!declared_tools.is_empty()).then(|| declared_tools.clone()),
-                };
-                let opts =
-                    SimpleStreamOptions { api_key: round_resolved.api_key.clone(), ..SimpleStreamOptions::default() };
-                let abort = AbortHandle::new();
-                let abort_c = abort.clone();
-                let cancel_req = cancel.clone();
-                let cancel_watch = tokio::spawn(async move {
-                    cancel_req.cancelled().await;
-                    abort_c.abort();
-                });
-                let model_for_cost = round_resolved.model.clone();
-                let msg = tokio::task::spawn_blocking(move || {
-                    round_resolved.stream_simple(&context, &opts, abort, None, None)
-                })
-                .await
-                .map_err(|e| e.to_string())??;
-                cancel_watch.abort();
-                produced.push(msg.clone());
-
-                // Record spending after EVERY completed provider request!
-                let cost_usd = compute_bot_message_cost_usd(&msg, &model_for_cost);
-                if msg.stop_reason != StopReason::Aborted {
-                    self.spending.record_request(
-                        bot_id,
-                        run_id_for_spend,
-                        cost_usd,
-                        is_local_model,
-                        auth_type.as_deref(),
-                    )?;
-                }
-
-                if msg.stop_reason == StopReason::Aborted || cancel.is_cancelled() {
-                    return Err("Bot turn interrupted.".to_owned().into());
-                }
-                if msg.stop_reason == StopReason::Error {
-                    return Err(msg.error_message.unwrap_or_else(|| "Bot model request failed.".to_owned()).into());
-                }
-
-                let mut round_text = String::new();
-                let mut calls: Vec<ToolCall> = Vec::new();
-                let mut thinking_blocks: Vec<Value> = Vec::new();
-                for block in &msg.content {
-                    match block {
-                        Content::Text(tb) if !tb.text.is_empty() => {
-                            if !round_text.is_empty() {
-                                round_text.push('\n');
-                            }
-                            round_text.push_str(&tb.text);
-                        }
-                        Content::Thinking(th) => {
-                            let mut th_obj = Map::new();
-                            th_obj.insert("thinking".to_owned(), Value::String(th.thinking.clone()));
-                            if let Some(ref sig) = th.thinking_signature {
-                                th_obj.insert("thinkingSignature".to_owned(), Value::String(sig.clone()));
-                            }
-                            if let Some(redacted) = th.redacted {
-                                th_obj.insert("redacted".to_owned(), Value::Bool(redacted));
-                            }
-                            thinking_blocks.push(Value::Object(th_obj));
-                        }
-                        Content::ToolCall(tc) => calls.push(tc.clone()),
-                        _ => {}
-                    }
-                }
-                if !round_text.is_empty() {
-                    if !final_text.is_empty() {
-                        final_text.push('\n');
-                    }
-                    final_text.push_str(&round_text);
-                }
-
-                let entry_ts = self.clock.now_ms();
-                let mut assistant_entry = json!({
-                    "id": format!("msg_{}", &uuid::Uuid::new_v4().to_string().replace('-', "")[..12]),
-                    "role": "assistant",
-                    "content": round_text,
-                    "createdAt": entry_ts,
-                });
-                if let Some(aobj) = assistant_entry.as_object_mut() {
-                    if !msg.content.is_empty()
-                        && let Ok(serialized_blocks) = serde_json::to_value(&msg.content)
-                    {
-                        aobj.insert("contentBlocks".to_owned(), serialized_blocks);
-                    }
-                    if !thinking_blocks.is_empty() {
-                        aobj.insert("thinkingBlocks".to_owned(), Value::Array(thinking_blocks));
-                    }
-                    if !calls.is_empty() {
-                        let calls_val: Vec<Value> = calls
-                            .iter()
-                            .map(|tc| {
-                                let mut tc_obj = Map::new();
-                                tc_obj.insert("id".to_owned(), Value::String(tc.id.clone()));
-                                tc_obj.insert("name".to_owned(), Value::String(tc.name.clone()));
-                                tc_obj.insert(
-                                    "arguments".to_owned(),
-                                    aiden_json_to_serde(&aiden_json::Value::Object(tc.arguments.clone())),
-                                );
-                                if let Some(ref sig) = tc.thought_signature {
-                                    tc_obj.insert("thoughtSignature".to_owned(), Value::String(sig.clone()));
-                                }
-                                if let Some(ref ns) = tc.namespace {
-                                    tc_obj.insert("namespace".to_owned(), Value::String(ns.clone()));
-                                }
-                                Value::Object(tc_obj)
-                            })
-                            .collect();
-                        aobj.insert("toolCalls".to_owned(), Value::Array(calls_val));
-                    }
-                }
-                turn_entries.push(assistant_entry);
-                messages.push(Message::Assistant(msg));
-
-                if calls.is_empty() {
-                    return Ok(DurableTurnOutcome { reply_text: final_text, turn_entries });
-                }
-
-                for tc in calls {
-                    if cancel.is_cancelled() {
-                        return Err("Bot turn interrupted.".to_owned().into());
-                    }
-                    let parsed_args = aiden_json_to_serde(&aiden_json::Value::Object(tc.arguments.clone()));
-                    let (output, is_error) = if tc.name == "codemode" {
-                        if let Some(ref cm) = codemode_tool {
-                            (revalidator)()?;
-                            let sig = CancelSignal::new();
-                            let sig_c = sig.clone();
-                            let cancel_c = cancel.clone();
-                            let w = tokio::spawn(async move {
-                                cancel_c.cancelled().await;
-                                sig_c.cancel();
-                            });
-                            let res = cm.execute(&tc.id, tc.arguments.clone(), sig, ToolUpdates::new()).await;
-                            w.abort();
-                            match res {
-                                Ok(r) => (r.first_text().unwrap_or("").to_owned(), r.is_error.unwrap_or(false)),
-                                Err(e) => (format!("Error: {}", e.0), true),
-                            }
-                        } else {
-                            ("Error: Tool codemode is not granted to this Bot.".to_owned(), true)
-                        }
-                    } else if tc.name == "message_bot" {
-                        if !messaging_can_send {
-                            ("Error: Tool message_bot is not granted to this Bot.".to_owned(), true)
-                        } else {
-                            (revalidator)()?;
-                            let to = parsed_args
-                                .get("toBotId")
-                                .or_else(|| parsed_args.get("bot"))
-                                .and_then(Value::as_str)
-                                .unwrap_or("");
-                            let msg_txt = parsed_args
-                                .get("text")
-                                .or_else(|| parsed_args.get("message"))
-                                .and_then(Value::as_str)
-                                .unwrap_or("");
-                            match self.send_bot_message(bot_id, to, msg_txt, chain_depth, true).await {
-                                Ok(v) => {
-                                    let reply_body = v
-                                        .get("reply")
-                                        .and_then(|r| r.get("reply"))
-                                        .and_then(Value::as_str)
-                                        .unwrap_or("");
-                                    (format!("<bot_reply from=\"{to}\">{reply_body}</bot_reply>"), false)
-                                }
-                                Err(e) => (format!("Error: {e}"), true),
-                            }
-                        }
-                    } else {
-                        match executor.execute_tool(&tc.id, &tc.name, &parsed_args, false, cancel).await {
-                            Ok((text, err_flag)) => (text, err_flag),
-                            Err(e) => {
-                                if cancel.is_cancelled() {
-                                    return Err(e.into());
-                                }
-                                (format!("Error: {e}"), true)
-                            }
-                        }
-                    };
-
-                    let tr_ts = self.clock.now_ms();
-                    turn_entries.push(json!({
-                        "id": format!("msg_{}", &uuid::Uuid::new_v4().to_string().replace('-', "")[..12]),
-                        "role": "toolResult",
-                        "toolCallId": tc.id,
-                        "toolName": tc.name,
-                        "content": output,
-                        "isError": is_error,
-                        "createdAt": tr_ts,
-                    }));
-                    messages.push(Message::ToolResult(ToolResultMessage {
-                        tool_call_id: tc.id,
-                        tool_name: tc.name,
-                        content: vec![Content::text(output)],
-                        details: None,
-                        is_error,
-                        timestamp: tr_ts as f64,
-                    }));
-                }
-            }
-            Err(DurableTurnError {
-                message: "Bot turn exceeded tool-round limit (16 rounds).".to_owned(),
-                partial_entries: turn_entries,
-            })
-        }
-        .await;
-
-        mcp_pool.close().await;
-
-        // Always record usage for every model request made during this durable Bot turn!
-        if !produced.is_empty() {
-            let dir = self.agent_dir.clone();
-            let _ignored = tokio::task::spawn_blocking(move || record_usages(&dir, "chat", &produced)).await;
-        }
-
-        turn_result
-    }
-
-    async fn stop_bot_active_turns(&self, bot_id: &str) -> Option<String> {
-        let interrupted = self.active_durable_turns.cancel(bot_id);
-        if let Ok(chats) = self.chat_store.list(None) {
-            let bot_chat_ids: Vec<String> = chats
-                .iter()
-                .filter(|c| c.get("botId").and_then(aiden_json::Value::as_str) == Some(bot_id))
-                .filter_map(|c| c.get("id").and_then(aiden_json::Value::as_str).map(str::to_owned))
-                .collect();
-            for cid in &bot_chat_ids {
-                self.daemon_chats.cancel_chat(cid, "user_stop").await;
-            }
-            for cid in &bot_chat_ids {
-                let _ = self.daemon_chats.wait_for_chat_idle(cid).await;
-            }
-        }
-        interrupted
-    }
-
     /// Builds a [`DaemonBotRuntime`] for legacy Bot chat turns on [`DaemonChats`].
     pub fn daemon_bot_runtime(self: &Arc<Self>) -> DaemonBotRuntime {
         let bots = Arc::clone(self);
@@ -7031,70 +5761,6 @@ impl CliBots {
                 })
             }),
         }
-    }
-
-    pub fn bot_routine_executor(self: &Arc<Self>) -> CliBotRoutineExecutorFn {
-        let bots = Arc::clone(self);
-        Arc::new(
-            move |task: ScheduledTask,
-                  run_id: Option<String>,
-                  trigger: ScheduledRunTrigger,
-                  cancel: CancellationToken| {
-                let bots = Arc::clone(&bots);
-                Box::pin(async move {
-                    use crate::bot_routines_proactive as pro;
-                    if !bots.is_durable_enabled() {
-                        return Err(pro::CLI_ROUTINE_DURABLE_REQUIRED.to_owned());
-                    }
-                    let started = SystemClock::new().now_ms();
-                    let bot_id = task.bot_id.as_deref().ok_or_else(|| "Routine task is missing botId.".to_owned())?;
-                    let fire = pro::CliRoutineFire {
-                        run_id: pro::cli_bot_routine_request_id(&task.id, &trigger, started, run_id.as_deref()),
-                        task_id: task.id.clone(),
-                        started_at: started,
-                        by_hand: matches!(trigger, ScheduledRunTrigger::Manual { .. }),
-                    };
-                    // A fire waits its turn behind the Bot's running one: main's executor sends it
-                    // without `ifIdle`, so it queues (scheduled-bot-routines.ts:501-513).
-                    let sent = loop {
-                        tokio::select! {
-                            () = bots.active_durable_turns.idle(bot_id) => {}
-                            () = cancel.cancelled() => return Ok(fire.cancelled()),
-                        }
-                        if bots.is_paused(bot_id)? {
-                            return Ok(fire.skipped("paused_by_person"));
-                        }
-                        let session = bots.read_durable_session(bot_id)?;
-                        if session.get("status").and_then(Value::as_str) == Some("interrupted") {
-                            return Ok(fire.skipped("bot_paused"));
-                        }
-                        let prompt = pro::compose_cli_bot_routine_prompt(
-                            &bots.agent_dir,
-                            bot_id,
-                            &task.id,
-                            task.prompt.as_deref().unwrap_or(""),
-                        );
-                        let sent = bots
-                            .send_durable_input(
-                                bot_id,
-                                BotTurnInput {
-                                    text: &prompt,
-                                    request_id: Some(&fire.run_id),
-                                    cancel: Some(cancel.clone()),
-                                    ..BotTurnInput::default()
-                                },
-                            )
-                            .await;
-                        // Another waiting turn can start first; this fire then waits for that one too.
-                        if sent.as_ref().err() != Some(&already_running(bot_id)) {
-                            break sent;
-                        }
-                    };
-                    let paused = bots.is_paused(bot_id).unwrap_or(false);
-                    Ok(fire.finish(sent, cancel.is_cancelled(), paused))
-                })
-            },
-        )
     }
 
     fn chat_bots_port(self: &Arc<Self>) -> ChatBots {
@@ -7194,6 +5860,7 @@ impl CliBots {
 
     /// Stops all active durable Bot turns, pending approvals, and SSE streams.
     pub async fn stop(&self) {
+        self.stopping.cancel();
         self.active_durable_turns.stop();
         let sse_cancels: Vec<CancellationToken> = self
             .device_sse_cancels
@@ -7214,10 +5881,12 @@ impl CliBots {
         }
         self.inventory_leases
             .invalidate(aiden_bots::runtime_inventory_lease::BotRuntimeInventoryMutation::InventoryChanged);
+        // Each stopped turn saves how far it got.
+        drop(timeout(Duration::from_secs(5), self.active_durable_turns.all_idle()).await);
     }
 
     /// Executes a `bots <subcommand>` control operation.
-    pub async fn command(&self, args: &[String]) -> Result<Value, String> {
+    pub async fn command(self: &Arc<Self>, args: &[String]) -> Result<Value, String> {
         let action = args.first().map_or("list", String::as_str);
         let id = args.get(1).map(String::as_str);
         let input_arg = args.get(2).map(String::as_str);
@@ -7682,7 +6351,7 @@ impl RemoteBotSessionHost for CliRemoteBotSessionHost {
     ) -> BoxFut<'a, HostResult<Box<dyn SseCursor>>> {
         Box::pin(async move {
             admit()?;
-            let rx = self.bots.session_event_tx.subscribe();
+            let rx = self.bots.sessions.subscribe();
             let snap = self.bots.durable_session_snapshot(bot_id).await.map_err(HostError::msg)?;
             let cancel = CancellationToken::new();
             self.bots
@@ -8436,17 +7105,7 @@ pub(crate) fn build_cli_remote_schedule_port(
             'life1: 'async_trait,
             Self: 'async_trait,
         {
-            Box::pin(async move {
-                let bot_id = self.scheduler.store.get(id).await.and_then(|task| task.bot_id);
-                self.scheduler
-                    .service
-                    .remove(id, ServiceMutationOptions { expected_updated_at, ..Default::default() })
-                    .await?;
-                if let Some(bot_id) = bot_id {
-                    crate::bot_routines_proactive::clear_cli_bot_routine_state(&self.agent_dir, &bot_id, id);
-                }
-                Ok(())
-            })
+            Box::pin(async move { self.scheduler.remove(id, expected_updated_at).await })
         }
 
         fn pause_task<'life0, 'life1, 'async_trait>(
@@ -10353,6 +9012,7 @@ impl CliRemote {
         };
         bots.ensure_init().await?;
         daemon_chats.set_bots(bots.daemon_bot_runtime());
+        bots.attach_scheduler(&scheduler);
         let notice_poster: Arc<dyn aiden_subagents::background_runtime::NoticePoster> = Arc::new(CliChatNoticePoster {
             chat_store: Arc::clone(&daemon_chats.chat_store),
             deletion: Arc::clone(&daemon_chats.deletion),
@@ -11492,7 +10152,7 @@ async fn serve_owned(
 
     let bots = Arc::new(CliBots::create(agent_dir, Arc::clone(&chats), env)?);
     chats.set_bots(bots.daemon_bot_runtime());
-    scheduler.set_bot_routine_executor(bots.bot_routine_executor());
+    bots.attach_scheduler(&scheduler);
 
     let mut remote: Option<Arc<CliRemote>> = None;
     let socket_path = daemon_socket(agent_dir);
@@ -11617,6 +10277,7 @@ async fn serve_owned(
 
         // 5. Start scheduler after control socket binds (matching TS serve.ts:121-123).
         scheduler.start().await?;
+        bots.recover();
         if shutdown.is_cancelled() {
             return Ok(());
         }

@@ -1,26 +1,18 @@
-//! Proactive Bot routines support for `aiden serve` (`packages/cli/src/{bot-durable,bots,schedules}.ts`).
-//!
-//! Enriches CLI Bot routine runs with saved `routine_notes` + matching `waits.json` entries and
-//! `[SILENT]` instructions, collapses `[SILENT]` / `routine_no_update` turns to
-//! [`ScheduledRunResult::Silent`], and cleans up routine waits/notes on removal or Bot deletion.
+//! What a routine's turn may do on `aiden serve`, and what every durable Bot is told
+//! (`packages/cli/src/{bot-durable,bots,schedules}.ts`).
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 
 use aiden_bots::ingress::{bot_ingress_allows_tool, bot_ingress_refusal, bot_turn_attended};
 use aiden_bots::mcp_inventory::{BotMcpRemoteTool, bot_composio_service_descriptor};
 use aiden_bots::memory::tool::with_bot_memory_ingress;
-use aiden_bots::proactive::{
-    BotWaitStore, BotWaitStoreOptions, RoutineApprovedReadContext, render_active_bot_waits,
-    routine_approved_read_call_allowed,
-};
-use aiden_bots::routine_notes::BotRoutineNotesStore;
-use aiden_schedule::bot_routine::{bot_routine_message, is_silent_bot_routine_reply};
+use aiden_bots::memory::{BotMemoryTarget, bot_memory_claims_no_reach_out};
+use aiden_bots::proactive::{RoutineApprovedReadContext, routine_approved_read_call_allowed};
 use aiden_schedule::service::ScheduledRunTrigger;
-use aiden_schedule::types::{ScheduledRun, ScheduledRunResult, ScheduledTask};
+use aiden_schedule::types::ScheduledTask;
 use serde_json::Value;
-
-use crate::active_bot_turns::WAITS_FOR_RESUME;
 
 /// Unattended routine MCP refusal message (mirrors `packages/cli/src/bot-durable.ts:606`).
 pub const CLI_ROUTINE_APPROVAL_REFUSED: &str =
@@ -74,7 +66,7 @@ pub fn cli_bot_routine_request_id(
     format!("routine:{task_id}:{fire_time}")
 }
 
-fn routine_task_id_from_request(request_id: &str) -> Option<&str> {
+pub(crate) fn routine_task_id_from_request(request_id: &str) -> Option<&str> {
     let rest = request_id.strip_prefix("routine:")?;
     if rest.starts_with("chatdone:") {
         return None;
@@ -90,7 +82,7 @@ fn read_task_approved_read_actions(agent_dir: &Path, bot_id: &str, task_id: &str
     let tasks: Vec<ScheduledTask> = serde_json::from_value(tasks_val.clone()).ok()?;
     tasks
         .into_iter()
-        .find(|task| task.id == task_id && task.bot_id.as_deref() == Some(bot_id))
+        .find(|task| task.id == task_id && task.bot_id.as_deref() == Some(bot_id) && task.wake_up.is_none())
         .and_then(|task| task.approved_read_actions)
 }
 
@@ -141,7 +133,13 @@ pub fn check_cli_routine_mcp_call(
 
 /// The system prompt of a durable Bot turn (`packages/cli/src/bots.ts:711-716`, then
 /// `bot-durable.ts:385-389`), followed by the Bot's memory.
-pub fn durable_bot_system_prompt(name: &str, instructions: &str, working_dir: &Path, memory: &str) -> String {
+pub fn durable_bot_system_prompt(
+    name: &str,
+    instructions: &str,
+    working_dir: &Path,
+    memory: &str,
+    offered: &HashSet<String>,
+) -> String {
     let mut parts = vec![
         format!(
             "You are {name}. Follow these Bot instructions within the granted tools and access:\n{}",
@@ -151,8 +149,7 @@ pub fn durable_bot_system_prompt(name: &str, instructions: &str, working_dir: &P
             "Working directory: {}. Use only the offered tools within their granted locations.",
             working_dir.display()
         ),
-        // The server offers its Bots no `routines` tool.
-        aiden_bots::system_prompt::bot_routine_guidance(&std::collections::HashSet::new()),
+        aiden_bots::system_prompt::bot_routine_guidance(offered),
     ];
     if !memory.trim().is_empty() {
         parts.push(format!("Bot memory:\n{}", memory.trim()));
@@ -160,124 +157,18 @@ pub fn durable_bot_system_prompt(name: &str, instructions: &str, working_dir: &P
     parts.join("\n\n")
 }
 
-/// Build the full prompt sent to a CLI Bot routine turn (notes + open waits + `[SILENT]` rule).
-pub fn compose_cli_bot_routine_prompt(agent_dir: &Path, bot_id: &str, routine_id: &str, raw_prompt: &str) -> String {
-    let dir_for_notes = agent_dir.to_path_buf();
-    let notes_store = BotRoutineNotesStore::new(
-        Arc::new(move || dir_for_notes.clone()),
-        Arc::new(|| aiden_core::Clock::now_ms(&aiden_core::SystemClock::new())),
-    );
-    let notes = notes_store.render(bot_id, routine_id).unwrap_or_default();
-
-    let dir_for_waits = agent_dir.to_path_buf();
-    let wait_store = BotWaitStore::new(BotWaitStoreOptions::new(move || dir_for_waits.clone()));
-    let waits = wait_store
-        .matching_for_routine(bot_id, routine_id)
-        .map(|records| render_active_bot_waits(&records))
-        .unwrap_or_default();
-
-    let prefix = [notes, waits].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n");
-    bot_routine_message(raw_prompt, &prefix, "")
-}
-
-/// One fire of a Bot routine, and the run each way it ends is recorded as.
-pub struct CliRoutineFire {
-    pub task_id: String,
-    pub run_id: String,
-    pub started_at: i64,
-    pub by_hand: bool,
-}
-
-impl CliRoutineFire {
-    fn ended(self, result: ScheduledRunResult) -> ScheduledRun {
-        ScheduledRun {
-            id: self.run_id,
-            task_id: self.task_id,
-            started_at: self.started_at,
-            finished_at: aiden_core::Clock::now_ms(&aiden_core::SystemClock::new()),
-            result,
-            output: String::new(),
-            error: None,
-            chat_id: None,
-            cancelled: None,
-            skip_reason: None,
-            by_hand: self.by_hand.then_some(true),
-        }
+/// A Bot's memory without the lines that say it can't write first, when this turn lets it plan
+/// routines (`renderBotMemorySection` with `canSchedule`).
+pub fn usable_memory(memory: &str, offered: &HashSet<String>) -> String {
+    if !offered.contains(aiden_bots::system_prompt::BOT_ROUTINES_TOOL_NAME) {
+        return memory.to_owned();
     }
-
-    /// The Bot is paused, waits for Resume, or already ran this fire (`paused_by_person`,
-    /// `bot_paused`, `duplicate`; scheduled-bot-routines.ts:443-453, 535-537).
-    pub fn skipped(self, reason: &str) -> ScheduledRun {
-        ScheduledRun { skip_reason: Some(reason.to_owned()), ..self.ended(ScheduledRunResult::Skipped) }
-    }
-
-    /// The person stopped the run itself (scheduled-bot-routines.ts:730-733).
-    pub fn cancelled(self) -> ScheduledRun {
-        ScheduledRun {
-            error: Some("Routine was cancelled.".to_owned()),
-            cancelled: Some(true),
-            ..self.ended(ScheduledRunResult::Blocked)
-        }
-    }
-
-    /// What the Bot's turn came to. A turn that was cut short never counts as done
-    /// (scheduled-bot-routines.ts:512-516, 566-589).
-    pub fn finish(self, sent: Result<Value, String>, cancelled: bool, paused: bool) -> ScheduledRun {
-        let failed =
-            |fire: Self, error: String| ScheduledRun { error: Some(error), ..fire.ended(ScheduledRunResult::Error) };
-        let answer = match sent {
-            Ok(answer) => answer,
-            Err(_) if cancelled => return self.cancelled(),
-            // Paused or interrupted between the state check and the send.
-            Err(error) if error.starts_with("paused_by_person:") => return self.skipped("paused_by_person"),
-            Err(error) if error == WAITS_FOR_RESUME => return self.skipped("bot_paused"),
-            Err(error) => return failed(self, error),
-        };
-        if answer.get("deduped").and_then(Value::as_bool) == Some(true) {
-            return self.skipped("duplicate");
-        }
-        if answer.get("status").and_then(Value::as_str) == Some("interrupted") {
-            if cancelled {
-                return self.cancelled();
-            }
-            // The person paused the Bot mid-run on purpose, so nothing failed.
-            if paused {
-                return self.skipped("paused_by_person");
-            }
-            return failed(self, "The Bot was interrupted while working on this routine.".to_owned());
-        }
-        let reply = answer.get("reply").and_then(Value::as_str).unwrap_or_default();
-        if is_silent_bot_routine_reply(reply) {
-            return self.ended(ScheduledRunResult::Silent);
-        }
-        ScheduledRun { output: reply.to_owned(), ..self.ended(ScheduledRunResult::Success) }
-    }
-}
-
-/// Clean up persisted routine waits and notes when a Bot routine is removed in `aiden serve`.
-pub fn clear_cli_bot_routine_state(agent_dir: &Path, bot_id: &str, routine_id: &str) {
-    let dir_for_waits = agent_dir.to_path_buf();
-    let waits = BotWaitStore::new(BotWaitStoreOptions::new(move || dir_for_waits.clone()));
-    waits.clear_for_routine(bot_id, routine_id).ok();
-
-    let dir_for_notes = agent_dir.to_path_buf();
-    let notes = BotRoutineNotesStore::new(
-        Arc::new(move || dir_for_notes.clone()),
-        Arc::new(|| aiden_core::Clock::now_ms(&aiden_core::SystemClock::new())),
-    );
-    notes.clear(bot_id, routine_id).ok();
-}
-
-/// Fence and delete persisted waits when a Bot is deleted in `aiden serve`.
-pub fn forget_cli_bot_waits(agent_dir: &Path, bot_id: &str) {
-    let dir_for_waits = agent_dir.to_path_buf();
-    let waits = BotWaitStore::new(BotWaitStoreOptions::new(move || dir_for_waits.clone()));
-    waits.forget_bot(bot_id).ok();
+    let kept = |line: &&str| !bot_memory_claims_no_reach_out(line, BotMemoryTarget::Memory);
+    memory.split_inclusive('\n').filter(kept).collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use aiden_bots::proactive::CreateBotWaitInput;
     use tempfile::tempdir;
 
     use super::*;
@@ -305,44 +196,9 @@ mod tests {
     }
 
     #[test]
-    fn cli_bot_routine_prompt_silence_and_cleanup() {
-        let dir = tempdir().unwrap();
-        let root = dir.path().to_path_buf();
-        let wait_store = BotWaitStore::new(BotWaitStoreOptions::new({
-            let root = root.clone();
-            move || root.clone()
-        }));
-        wait_store
-            .open(
-                "bot:cli",
-                CreateBotWaitInput {
-                    note: "Watch PR #42".to_owned(),
-                    routine_id: Some("r1".to_owned()),
-                    ttl_hours: Some(24.0),
-                },
-            )
-            .unwrap();
-
-        let composed = compose_cli_bot_routine_prompt(&root, "bot:cli", "r1", "Check PR status.");
-        assert!(composed.contains("<open_waits>"));
-        assert!(composed.contains("Watch PR #42"));
-        assert!(composed.contains("[SILENT]"));
-
-        let fire =
-            || CliRoutineFire { task_id: "r1".to_owned(), run_id: "run-1".to_owned(), started_at: 10, by_hand: false };
-        let silent = fire().finish(Ok(serde_json::json!({ "reply": "[SILENT]" })), false, false);
-        assert_eq!((silent.result, silent.output.as_str()), (ScheduledRunResult::Silent, ""));
-
-        // Cleanup removes waits bound to routine r1, and forget_cli_bot_waits removes Bot waits.
-        clear_cli_bot_routine_state(&root, "bot:cli", "r1");
-        assert!(wait_store.list("bot:cli").unwrap().is_empty());
-        wait_store
-            .open(
-                "bot:cli",
-                CreateBotWaitInput { note: "General wait".to_owned(), routine_id: None, ttl_hours: Some(24.0) },
-            )
-            .unwrap();
-        forget_cli_bot_waits(&root, "bot:cli");
-        assert!(wait_store.list("bot:cli").unwrap().is_empty());
+    fn old_notes_never_say_a_bot_that_plans_routines_cannot() {
+        let memory = "- Likes tea.\n- I can't message you first.\n";
+        assert_eq!(usable_memory(memory, &HashSet::new()), memory);
+        assert_eq!(usable_memory(memory, &HashSet::from(["routines".to_owned()])), "- Likes tea.\n");
     }
 }

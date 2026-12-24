@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use aiden_bots::pause_store::BotPauseOrigin;
 use aiden_server::daemon_turns::DaemonChats;
 use aiden_server::serve_parity::state::atomic_json;
-use aiden_server::serve_startup::{LegacyBotChatFence, enable_cli_durable_bots};
+use aiden_server::serve_startup::{CliScheduler, LegacyBotChatFence, enable_cli_durable_bots};
 use serde_json::{Value, json};
 
 use crate::serve_parity::bots_and_subagents::{mutable_http_mcp_server, open_live_bots};
@@ -107,19 +107,20 @@ async fn serve_bot_routines_enforce_durable_mode_routine_run_id_spending_and_una
     atomic_json(&dir.join("schedules.json"), &json!({ "tasks": [&routine_task] })).unwrap();
 
     // M5: Without durable mode enabled, `aiden serve` refuses to run the Bot routine.
+    legacy_bots.attach_scheduler(&CliScheduler::open(dir.clone()));
     let legacy_exec = legacy_bots.bot_routine_executor();
-    let non_durable_err = legacy_exec(
+    let refused = legacy_exec(
         routine_task.clone(),
         None,
-        ScheduledRunTrigger::Automatic { fire_time: 1_700_000_000_000 },
+        ScheduledRunTrigger::Automatic { fire_time: 1_699_999_000_000 },
         tokio_util::sync::CancellationToken::new(),
     )
     .await
-    .unwrap_err();
-    assert!(
-        non_durable_err.contains("Durable Bot routines are not available"),
-        "expected durable-mode refusal, got: {non_durable_err}"
-    );
+    .unwrap();
+    // The refusal is the run's error (schedules.ts:653, scheduled-bot-routines.ts:726-760).
+    let error = refused.error.as_deref().unwrap_or_default();
+    assert_eq!(refused.result, ScheduledRunResult::Error);
+    assert!(error.contains("Durable Bot routines are not available"), "{error}");
     assert!(requests.lock().unwrap().is_empty(), "refused non-durable routine must never call the LLM");
     legacy_bots.stop().await;
 
@@ -132,6 +133,7 @@ async fn serve_bot_routines_enforce_durable_mode_routine_run_id_spending_and_una
 
     // B2: Unattended routine allows approved read (`srv-cal:list_events`) immediately and refuses
     // unapproved (`srv-cal:delete_event`) immediately without waiting for approval.
+    bots.attach_scheduler(&CliScheduler::open(dir.clone()));
     let exec = bots.bot_routine_executor();
     let run = tokio::time::timeout(
         std::time::Duration::from_secs(10),
@@ -269,6 +271,8 @@ async fn a_serve_routine_fire_waits_for_the_bots_running_turn() {
         prompt: Some("Write the digest.".to_owned()),
         ..ScheduledTask::default()
     };
+    atomic_json(&dir.join("schedules.json"), &json!({ "tasks": [&task] })).unwrap();
+    bots.attach_scheduler(&CliScheduler::open(dir.clone()));
     let fire = |fire_time: i64, cancel: &CancellationToken| {
         tokio::spawn(bots.bot_routine_executor()(
             task.clone(),

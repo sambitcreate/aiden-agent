@@ -4587,6 +4587,10 @@ impl DaemonChats {
     }
 
     /// Installs a HookService (approved workspace/global hooks).
+    pub(crate) fn hook_service(&self) -> Option<Arc<HookService>> {
+        lock(&self.hook_service).clone()
+    }
+
     pub fn set_hook_service(&self, service: Arc<HookService>) {
         *lock(&self.hook_service) = Some(service);
     }
