@@ -33,6 +33,7 @@ pub enum Reply {
 pub struct Host {
     pub dir: PathBuf,
     pub bots: Arc<CliBots>,
+    pub daemon: Arc<DaemonChats>,
     pub bot_id: String,
     replies: Arc<Mutex<VecDeque<Reply>>>,
     pub asked: Arc<Mutex<Vec<String>>>,
@@ -63,9 +64,9 @@ impl Host {
         write_models_json_for(dir, "cli-test", "openai-completions", &model.base_url(), "test");
         let daemon = DaemonChats::new(dir);
         let _ = enable_cli_durable_bots(dir, &daemon, &LegacyBotChatFence::new(), 500).await.unwrap();
-        let bots = open_live_bots(dir, daemon).await;
+        let bots = open_live_bots(dir, Arc::clone(&daemon)).await;
         bots.acknowledge_notice(true).unwrap();
-        let mut host = Self { dir: dir.to_owned(), bots, bot_id: String::new(), replies, asked, model };
+        let mut host = Self { dir: dir.to_owned(), bots, daemon, bot_id: String::new(), replies, asked, model };
         host.bot_id = host.add_bot("Ada").await;
         host
     }

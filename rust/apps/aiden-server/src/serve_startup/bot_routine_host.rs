@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, PoisonError, Weak};
 use std::time::Duration;
 
+use aiden_analytics::feature_reports::report_bot_routine_ran;
 use aiden_bot_runtime::bot_routines_tool::BotRoutineServicePort;
 use aiden_bots::capability::abort::BotAbortSignal;
 use aiden_bots::proactive::{BotWaitStore, RoutineNoUpdateTracker};
@@ -13,10 +14,11 @@ use aiden_bots::routine_proposals::{
     BotRoutineProposalService, BotRoutineProposalServiceDeps, ProposalConversationEntry,
 };
 use aiden_bots::scheduled_routines::{
-    BotRoutineExecutor, BotRoutineExecutorDeps, BotRoutineExecutorPorts, BotRoutineService, BotRoutineServiceDeps,
-    PendingFireReplays, ScheduleServiceCore, ScheduleStore,
+    BotRoutineExecutor, BotRoutineExecutorDeps, BotRoutineExecutorPorts, BotRoutineHookEvent, BotRoutineService,
+    BotRoutineServiceDeps, PendingFireReplays, ScheduleServiceCore, ScheduleStore,
 };
 use aiden_bots::wake_ups::{BotWakeUpDependencies, BotWakeUps};
+use aiden_hooks::observe_bot_routine_hooks;
 use aiden_schedule::service::ScheduledRunTrigger;
 use aiden_schedule::types::{PendingRoutineFire, ScheduledRun, ScheduledTask};
 use serde_json::Value;
@@ -27,7 +29,6 @@ use crate::bot_routines_proactive::{CLI_ROUTINE_DURABLE_REQUIRED, cli_bot_routin
 use crate::bot_sessions::display_entry;
 use crate::serve_hosts::CliBotRoutineExecutorFn;
 
-mod hooks;
 mod ports;
 mod tools;
 
@@ -147,10 +148,11 @@ impl CliRoutineHost {
             after_run: None,
             hook_dispatch: Some(Arc::new(move |event| {
                 if let Some(bots) = port_hooks.upgrade() {
-                    hooks::routine_ran(&bots, &hook_runtime, &event);
+                    let _on_runtime = hook_runtime.enter();
+                    routine_ran(&bots, &event);
                 }
             })),
-            analytics: None,
+            analytics: Some(Arc::new(|ran| report_bot_routine_ran(&ran.trigger, &ran.result))),
             broadcast: None,
             now: Some(now),
         });
@@ -326,4 +328,16 @@ impl CliBots {
         let scheduler = CliScheduler::open(self.agent_dir.clone());
         CliRoutineHost::new(self, &scheduler).forget_bot(bot_id).await
     }
+}
+
+/// The hooks a person set for this Bot's routines. What they print goes to the server's log
+/// (bots.ts:791).
+fn routine_ran(bots: &CliBots, ran: &BotRoutineHookEvent) {
+    let Some(service) = bots.daemon_chats.hook_service() else { return };
+    observe_bot_routine_hooks(&service, &ran.event, &ran.cwd, &ran.payload, |bot_id, lines| {
+        for line in lines {
+            let line: String = line.replace(['\r', '\n'], " ").chars().take(500).collect();
+            eprintln!("aiden: Bot {bot_id} routine hook: {line}");
+        }
+    });
 }

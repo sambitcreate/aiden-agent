@@ -14,7 +14,7 @@ use aiden_bots::scheduled_routines::{
     BotRoutineExecutorPorts, BotRoutineSendError, BotRoutineSendRequest, BotRoutineSendResult,
     BotRoutineSubmissionOutcome, BotSessionState,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::CliBots;
 use crate::bot_sessions::{BotInput, NOTICE_KIND, Submission, display_entry};
@@ -186,7 +186,7 @@ impl BotRoutineExecutorPorts for CliRoutinePorts {
     }
 
     fn hook_cwd(&self, bot_id: &str) -> Option<String> {
-        let home = self.bots().ok()?.managed_workspace.resolve(bot_id).ok()?;
-        serde_json::to_value(home.home_path).ok().as_ref().and_then(Value::as_str).map(ToOwned::to_owned)
+        // The folder the Bot's own turns work in.
+        Some(self.bots().ok()?.bot_workspace_dir(bot_id).to_string_lossy().into_owned())
     }
 }

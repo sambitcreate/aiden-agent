@@ -1218,7 +1218,7 @@ pub struct BotRoutineHookEvent {
 pub struct BotRoutineAnalyticsEvent {
     /// `"bot_routine_ran"`.
     pub event: String,
-    /// `"manual" | "automatic" | "event" | "retry" | "catch_up"`.
+    /// `"manual" | "automatic" | "retry" | "catch_up"`, or the source of an event.
     pub trigger: String,
     /// `"success" | "failed"`.
     pub result: String,
@@ -1851,15 +1851,16 @@ impl BotRoutineExecutor {
             }
         };
 
+        let asked_run_id = options.run_id;
         let run_id = if outcome.reason.as_deref() == Some("duplicate") || outcome.uncertain {
             String::new()
         } else if durable_fire(&trigger) || matches!(trigger, ScheduledRunTrigger::CatchUp { .. }) {
             request_id.clone()
         } else {
-            options.run_id.unwrap_or_default()
+            asked_run_id.clone().unwrap_or_default()
         };
 
-        let run = self.deps.store.record_run(ScheduledRun {
+        let mut run = ScheduledRun {
             id: run_id,
             task_id: task.id.clone(),
             chat_id: None,
@@ -1873,14 +1874,27 @@ impl BotRoutineExecutor {
             failure: outcome.failure.clone(),
             claim_check: outcome.claim_check.clone(),
             fingerprint,
-        })?;
+        };
+        match self.deps.store.record_run(run.clone()) {
+            Ok(recorded) => run = recorded,
+            Err(error) => {
+                // The person still hears about a run that could not be written down.
+                eprintln!("aiden: could not record a run of the routine {}: {error}", task.id);
+                if run.id.is_empty() {
+                    run.id = asked_run_id.unwrap_or_else(|| request_id.clone());
+                }
+            }
+        }
 
         if matches!(outcome.result.as_str(), "success" | "silent" | "error")
             && let Some(ref analytics) = self.deps.analytics
         {
             analytics(BotRoutineAnalyticsEvent {
                 event: "bot_routine_ran".into(),
-                trigger: trigger_kind(&trigger).into(),
+                trigger: match &trigger {
+                    ScheduledRunTrigger::Event { source, .. } => source.clone(),
+                    other => trigger_kind(other).to_owned(),
+                },
                 result: if outcome.result == "error" { "failed".into() } else { "success".into() },
             });
         }
@@ -1941,8 +1955,11 @@ impl BotRoutineExecutor {
             }
         }
 
-        if durable_fire(&trigger) && !outcome.uncertain {
-            let _ = (self.deps.store.settle_routine_fire(&task.id, &request_id)).ok();
+        if durable_fire(&trigger)
+            && !outcome.uncertain
+            && let Err(error) = self.deps.store.settle_routine_fire(&task.id, &request_id)
+        {
+            eprintln!("aiden: could not settle a run of the routine {}: {error}", task.id);
         }
         if let Some(ref bc) = self.deps.broadcast {
             bc(&task.id, bot_id, &run);
