@@ -52,6 +52,16 @@ stream, todo, btw, advisor, `display_image`, the `AGENTS.md` refresher). Each ru
 
 Logs carry only the route category, status class, latency and error code.
 
+## Run one task
+
+`aiden-server run --provider <id> --model <id> < task.md` works as
+[`aiden run`](../../../packages/cli/README.md#run-one-task) does, with these differences:
+
+- With `--json` a retried provider failure also prints `auto_retry_start` and `auto_retry_end`.
+- The version in the `--json` session header is that of the Rust journal, 4.
+- An `apiKey` in `models.json` can name a variable (`$NAME` or `${NAME}`), but not a command
+  (`!command`), and a provider's `headers` are not read yet.
+
 ## The Electron lease caveat
 
 Aiden Agent and `aiden-server` must never write the same profile at once:

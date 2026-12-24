@@ -64,8 +64,20 @@ fn env_from(pairs: &[(&str, &str)]) -> EnvSnapshot {
     EnvSnapshot::from_pairs(pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())))
 }
 
+/// Gives something that must not happen the time to happen.
 async fn settle() {
     tokio::time::sleep(Duration::from_millis(100)).await;
+}
+
+/// Waits until `done` holds. Starting reads the system's version and saves the install ID off the
+/// startup path, which takes as long as the computer needs.
+async fn until(what: &str, done: impl Fn() -> bool) {
+    let held = async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    assert!(tokio::time::timeout(Duration::from_secs(30), held).await.is_ok(), "{what}");
 }
 
 struct CapturedStderr {
@@ -278,6 +290,27 @@ impl Harness {
         let run = start_server_analytics(launch, &self.context);
         run.ready();
         run
+    }
+
+    /// The run has its client: it flushes once as soon as it does.
+    async fn up(&self) {
+        until("the server's analytics start", || self.calls().iter().any(|call| call == "flush")).await;
+    }
+
+    async fn reported(&self, count: usize) {
+        let reports = || self.sent().iter().filter(|m| m.event == "$exception").count();
+        until("the error is reported", || reports() >= count).await;
+        assert_eq!(reports(), count);
+    }
+
+    /// What a run sends for `error`. Each gets its own run, which sends the same error three times at most.
+    async fn report_alone(&self, error: ServerErrorValue) -> AnalyticsMessage {
+        let before = self.sent().iter().filter(|m| m.event == "$exception").count();
+        let run = self.started(ServerLaunch::Foreground);
+        report_server_rejection(error);
+        self.reported(before + 1).await;
+        run.finish().await;
+        self.sent().into_iter().rfind(|m| m.event == "$exception").unwrap()
     }
 
     fn stderr(&self) -> String {
@@ -723,7 +756,7 @@ async fn turning_it_off_from_another_process_stops_a_running_server_at_its_next_
     let _lock = GLOBAL_SEAM_LOCK.lock().await;
     let server = Harness::new(HarnessOpts { state: Some(allowed_state()), ..HarnessOpts::default() });
     let run = server.started(ServerLaunch::Foreground);
-    settle().await;
+    server.up().await;
     assert_eq!(event_names(&server.sent()), vec!["server_started"]);
     assert!(server.check_allow_send());
 
@@ -860,7 +893,7 @@ async fn events_shared_services_report_reach_the_server_s_client_before_and_afte
     let mut web_props = Object::new();
     web_props.insert("search_provider", "brave".into());
     report_analytics_event("web_search_used", Some(&web_props));
-    settle().await;
+    h.up().await;
     let mut conn_props = Object::new();
     conn_props.insert("preset_id", "github".into());
     conn_props.insert("transport", "http".into());
@@ -939,8 +972,8 @@ async fn a_failing_client_leaves_the_server_and_the_crash_path_as_they_were() {
         ..HarnessOpts::default()
     });
     let run = h.started(ServerLaunch::Foreground);
-    settle().await;
-    assert_eq!(h.crash_host.listener_count(), 0, "without waiting for the server to stop");
+    until("the crash path is as it was, without waiting for the server to stop", || h.crash_host.listener_count() == 0)
+        .await;
     run.finish().await;
 }
 
@@ -952,11 +985,11 @@ async fn an_uncaught_exception_is_sanitized_flushed_with_a_cap_then_rethrown() {
     let h = Harness::new(HarnessOpts {
         state: Some(allowed_state()),
         transport: Some(hanging),
-        crash_flush_cap_ms: Some(60),
+        crash_flush_cap_ms: Some(500),
         ..HarnessOpts::default()
     });
     let _run = h.started(ServerLaunch::Foreground);
-    settle().await;
+    h.up().await;
 
     let failure = ServerErrorValue::with_stack(
         "Error",
@@ -973,9 +1006,9 @@ async fn an_uncaught_exception_is_sanitized_flushed_with_a_cap_then_rethrown() {
         ),
         "uncaughtException",
     );
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    h.reported(1).await;
     assert!(h.rethrown.lock().unwrap().is_empty(), "the report still has time");
-    tokio::time::sleep(Duration::from_millis(90)).await;
+    until("the crash ends the process", || !h.rethrown.lock().unwrap().is_empty()).await;
     assert_eq!(*h.rethrown.lock().unwrap(), vec![failure], "the original error ends the process");
     assert_eq!(h.crash_host.listener_count(), 0, "the rethrow reaches default handling");
 
@@ -1012,7 +1045,7 @@ async fn a_crash_report_keeps_the_error_s_type_frames_and_code_and_never_its_mes
         ..HarnessOpts::default()
     });
     let _run = h.started(ServerLaunch::Foreground);
-    settle().await;
+    h.up().await;
 
     let cause = ServerErrorValue::with_stack(
         "Error",
@@ -1028,7 +1061,7 @@ async fn a_crash_report_keeps_the_error_s_type_frames_and_code_and_never_its_mes
     .with_cause(cause);
 
     h.crash_host.emit(unreadable, "uncaughtException");
-    tokio::time::sleep(Duration::from_millis(60)).await;
+    h.reported(1).await;
     let sent = h.sent();
     let crash = sent.last().unwrap();
     let list = crash.properties.get("$exception_list").and_then(Value::as_array).unwrap();
@@ -1044,7 +1077,7 @@ async fn a_crash_report_keeps_the_error_s_type_frames_and_code_and_never_its_mes
 
     let nested = Harness::new(HarnessOpts { state: Some(allowed_state()), ..HarnessOpts::default() });
     let nested_run = nested.started(ServerLaunch::Foreground);
-    settle().await;
+    nested.up().await;
     let outer = ServerErrorValue::with_stack(
         "Error",
         "could not save acme-merger-q3.md",
@@ -1059,13 +1092,13 @@ async fn a_crash_report_keeps_the_error_s_type_frames_and_code_and_never_its_mes
         .with_code("ENOSPC"),
     );
     report_server_rejection(outer);
-    settle().await;
+    nested.reported(1).await;
     assert_eq!(outgoing_exception_values(nested.sent().last().unwrap()), vec!["", "ENOSPC"]);
     nested_run.finish().await;
 
     let logged = Harness::new(HarnessOpts { state: Some(allowed_state()), ..HarnessOpts::default() });
     let logged_run = logged.started(ServerLaunch::Foreground);
-    settle().await;
+    logged.up().await;
     let reasons = [
         ServerErrorValue::NonError,
         ServerErrorValue::with_stack(
@@ -1089,7 +1122,7 @@ async fn a_crash_report_keeps_the_error_s_type_frames_and_code_and_never_its_mes
     for reason in reasons {
         report_server_rejection(reason);
     }
-    settle().await;
+    logged.reported(4).await;
     let logged_sent = logged.sent();
     let reports: Vec<&AnalyticsMessage> = logged_sent.iter().filter(|m| m.event == "$exception").collect();
     assert_eq!(reports.len(), 4);
@@ -1105,7 +1138,7 @@ async fn the_lines_of_a_crash_s_message_can_t_pose_as_frames_on_an_error_or_its_
     let _lock = GLOBAL_SEAM_LOCK.lock().await;
     let h = Harness::new(HarnessOpts { state: Some(allowed_state()), ..HarnessOpts::default() });
     let run = h.started(ServerLaunch::Foreground);
-    settle().await;
+    h.up().await;
 
     let real_frames = make_frame(&h.app_dir, "realFn", "chunks/real.js", 22, 4);
     let posing = |name: &str| {
@@ -1130,7 +1163,7 @@ async fn the_lines_of_a_crash_s_message_can_t_pose_as_frames_on_an_error_or_its_
     };
 
     report_server_rejection(failure);
-    settle().await;
+    h.reported(1).await;
     let posed = h.sent().last().unwrap().clone();
     let posed_json = aiden_json::to_string(&Value::Object(posed.properties.clone()));
     assert!(!posed_json.contains("acme_merger_q3"));
@@ -1138,7 +1171,7 @@ async fn the_lines_of_a_crash_s_message_can_t_pose_as_frames_on_an_error_or_its_
     assert!(!posed_json.contains("server.js"));
 
     report_server_rejection(plain);
-    settle().await;
+    h.reported(2).await;
     let plain_report = h.sent().last().unwrap().clone();
     assert_eq!(frames_of(&posed), frames_of(&plain_report), "only the error's real frames remain");
     run.finish().await;
@@ -1149,9 +1182,6 @@ async fn the_lines_of_a_crash_s_message_can_t_pose_as_frames_on_an_error_or_its_
 async fn a_stack_written_before_its_error_s_message_changed_sends_no_frames() {
     let _lock = GLOBAL_SEAM_LOCK.lock().await;
     let h = Harness::new(HarnessOpts { state: Some(allowed_state()), ..HarnessOpts::default() });
-    let run = h.started(ServerLaunch::Foreground);
-    settle().await;
-
     let real_frames = make_frame(&h.app_dir, "realFn", "chunks/real.js", 12, 3);
     let posing = |name: &str| {
         format!(
@@ -1179,12 +1209,10 @@ async fn a_stack_written_before_its_error_s_message_changed_sends_no_frames() {
             .collect()
     };
 
-    for (name, message) in
-        [("replaced_q3", "could not save"), ("emptied_q3", ""), ("shortened_q3", "save"), ("tail_q3", "failed")]
-    {
-        report_server_rejection(changed(name, message));
-        settle().await;
-        let last = h.sent().last().unwrap().clone();
+    let cases =
+        [("replaced_q3", "could not save"), ("emptied_q3", ""), ("shortened_q3", "save"), ("tail_q3", "failed")];
+    for (name, message) in cases {
+        let last = h.report_alone(changed(name, message)).await;
         assert_eq!(frames_of(&last), vec![0], "message now {message:?}");
         let json = aiden_json::to_string(&Value::Object(last.properties));
         assert!(!json.contains(name) && !json.contains("server.js"));
@@ -1200,18 +1228,14 @@ async fn a_stack_written_before_its_error_s_message_changed_sends_no_frames() {
         code: None,
         cause: None,
     };
-    report_server_rejection(cleared);
-    settle().await;
-    let last = h.sent().last().unwrap().clone();
+    let last = h.report_alone(cleared).await;
     assert_eq!(frames_of(&last), vec![0], "a message that opened on a new line leaves a header with a colon");
     let json = aiden_json::to_string(&Value::Object(last.properties));
     assert!(!json.contains("private_customer_name") && !json.contains("server.js"));
 
     let wrapper = ServerErrorValue::with_stack("Error", "save failed", &real_frames)
         .with_cause(changed("cause_q3", "could not save"));
-    report_server_rejection(wrapper);
-    settle().await;
-    let last = h.sent().last().unwrap().clone();
+    let last = h.report_alone(wrapper).await;
     assert_eq!(frames_of(&last)[1], 0, "a cause is held to the same rule");
     let json = aiden_json::to_string(&Value::Object(last.properties));
     assert!(!json.contains("cause_q3") && !json.contains("server.js"));
@@ -1229,12 +1253,9 @@ async fn a_stack_written_before_its_error_s_message_changed_sends_no_frames() {
         ServerErrorValue::with_stack("Error", "", &real_frames),
     ];
     for intact in intact_cases {
-        report_server_rejection(intact);
-        settle().await;
-        let last = h.sent().last().unwrap().clone();
+        let last = h.report_alone(intact).await;
         assert!(frames_of(&last)[0] > 0, "intact error keeps its frames");
     }
-    run.finish().await;
 }
 
 /// ts: a crash during the stop still ends the process with the crash, not a clean exit
@@ -1253,7 +1274,7 @@ async fn a_crash_during_the_stop_still_ends_the_process_with_the_crash_not_a_cle
         ..HarnessOpts::default()
     });
     let run = h.started(ServerLaunch::Foreground);
-    settle().await;
+    h.up().await;
 
     let finished = Arc::new(AtomicBool::new(false));
     let finish_task = {
@@ -1264,15 +1285,16 @@ async fn a_crash_during_the_stop_still_ends_the_process_with_the_crash_not_a_cle
             finished.store(true, Ordering::SeqCst);
         })
     };
-    // Let finish() enter shutdown before emitting the crash.
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    // finish() is in its shutdown before the crash.
+    until("the stop begins", || h.calls().iter().any(|call| call == "shutdown")).await;
     let failure = ServerErrorValue::with_stack(
         "Error",
         "failed while stopping",
         &make_frame(&h.app_dir, "stop", "chunks/server.js", 9, 1),
     );
     h.crash_host.emit(failure.clone(), "uncaughtException");
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    until("the crash ends the process", || !h.rethrown.lock().unwrap().is_empty()).await;
+    settle().await;
     assert_eq!(*h.rethrown.lock().unwrap(), vec![failure]);
     assert!(!finished.load(Ordering::SeqCst), "a normal exit must not overtake the crash's exit code");
     finish_task.abort();
@@ -1288,7 +1310,7 @@ async fn a_fatal_rejection_is_reported_as_one_and_a_stop_in_progress_waits_for_t
         ..HarnessOpts::default()
     });
     let run = h.started(ServerLaunch::Foreground);
-    settle().await;
+    h.up().await;
 
     h.crash_host.emit(
         ServerErrorValue::with_stack("Error", "rejected", &make_frame(&h.app_dir, "rej", "chunks/server.js", 5, 1)),
@@ -1303,7 +1325,8 @@ async fn a_fatal_rejection_is_reported_as_one_and_a_stop_in_progress_waits_for_t
             finished.store(true, Ordering::SeqCst);
         })
     };
-    tokio::time::sleep(Duration::from_millis(70)).await;
+    until("the rejection ends the process", || !h.rethrown.lock().unwrap().is_empty()).await;
+    settle().await;
     assert_eq!(h.sent().last().unwrap().properties.get("origin").and_then(Value::as_str), Some("unhandled_rejection"));
     assert_eq!(h.rethrown.lock().unwrap().len(), 1);
     assert!(!finished.load(Ordering::SeqCst), "a normal exit must not overtake the crash's exit code");
@@ -1320,7 +1343,7 @@ async fn when_another_listener_owns_uncaught_exceptions_the_process_keeps_runnin
         ..HarnessOpts::default()
     });
     let run = h.started(ServerLaunch::Foreground);
-    settle().await;
+    h.up().await;
     h.crash_host.on(Arc::new(|_, _| {}));
     h.crash_host.emit(
         ServerErrorValue::with_stack("Error", "survived", &make_frame(&h.app_dir, "ok", "chunks/server.js", 3, 1)),
@@ -1348,12 +1371,12 @@ async fn a_crash_loop_stops_reporting_for_the_day_instead_of_flooding_the_projec
         ..HarnessOpts::default()
     });
     let _run = h.started(ServerLaunch::Foreground);
-    settle().await;
+    h.up().await;
     h.crash_host.emit(
         ServerErrorValue::with_stack("Error", "loop", &make_frame(&h.app_dir, "boom", "chunks/server.js", 2, 1)),
         "uncaughtException",
     );
-    settle().await;
+    until("the crash ends the process", || !h.rethrown.lock().unwrap().is_empty()).await;
     let saved_text = std::fs::read_to_string(h.agent_dir.join(SERVER_CRASH_COUNT_FILE)).unwrap();
     let saved = aiden_json::parse(&saved_text).unwrap();
     assert_eq!(saved.get("count").and_then(Value::as_f64), Some(1.0));
@@ -1386,14 +1409,14 @@ async fn a_rejection_the_server_logged_and_survived_is_reported_as_an_error_not_
     let _lock = GLOBAL_SEAM_LOCK.lock().await;
     let h = Harness::new(HarnessOpts { state: Some(allowed_state()), ..HarnessOpts::default() });
     let run = h.started(ServerLaunch::Foreground);
-    settle().await;
+    h.up().await;
 
     report_server_rejection(ServerErrorValue::with_stack(
         "Error",
         "turn failed in /Users/jane/project",
         &make_frame(&h.app_dir, "turn", "chunks/server.js", 7, 2),
     ));
-    settle().await;
+    h.reported(1).await;
     let report = h.sent().last().unwrap().clone();
     assert_eq!(report.event, "$exception");
     assert_eq!(report.properties.get("level").and_then(Value::as_str), Some("error"));
@@ -1876,7 +1899,7 @@ async fn phone_paired_flows_from_pairing_service_into_server_analytics_and_detac
     let _lock = GLOBAL_SEAM_LOCK.lock().await;
     let h = Harness::new(HarnessOpts { state: Some(allowed_state()), ..HarnessOpts::default() });
     let run = h.started(ServerLaunch::Foreground);
-    settle().await;
+    h.up().await;
 
     let device = |id: &str, device_type: DeviceType, revoked_at: Option<i64>| DeviceProjection {
         id: id.into(),
@@ -2007,11 +2030,13 @@ async fn report_server_rejection_outside_tokio_waits_for_activation() {
     let _lock = GLOBAL_SEAM_LOCK.lock().await;
     let transport = Arc::new(FakeTransport::default());
     let transport_for_factory = Arc::clone(&transport);
+    let (activate, held) = mpsc::channel::<()>();
+    let held = Mutex::new(held);
     let h = Harness::new(HarnessOpts {
         state: Some(allowed_state()),
         transport: Some(Arc::clone(&transport)),
         create_transport: Some(Arc::new(move |_| {
-            wait_blocking(Duration::from_millis(60));
+            held.lock().unwrap().recv().unwrap();
             Ok(Arc::clone(&transport_for_factory) as Arc<dyn ServiceTransport>)
         })),
         ..HarnessOpts::default()
@@ -2027,9 +2052,10 @@ async fn report_server_rejection_outside_tokio_waits_for_activation() {
     })
     .join()
     .unwrap();
-    tokio::time::sleep(Duration::from_millis(140)).await;
+    assert!(transport.sent().is_empty(), "nothing is sent before the client is there");
+    activate.send(()).unwrap();
+    h.reported(1).await;
     run.finish().await;
-    assert!(transport.sent().iter().any(|m| m.event == "$exception"));
 }
 
 #[test]

@@ -21,7 +21,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::process::{Child, Command};
 
-use super::support::{MockProviderServer, StepFn, call_tool, hang_after, reject, reply, reply_at_context};
+use super::support::{MockProviderServer, StepFn, call_tool, fail, hang_after, reject, reply, reply_at_context};
 
 const MODEL: [&str; 4] = ["--provider", "fake", "--model", "plain"];
 const JSON: [&str; 5] = ["--provider", "fake", "--model", "plain", "--json"];
@@ -341,6 +341,33 @@ async fn json_prints_the_session_its_messages_and_one_final_result() {
         *lines.last().unwrap(),
         json!({ "type": "aiden_result", "status": "completed", "exitCode": 0, "text": "All done.", "usage": usage })
     );
+}
+
+/// rust-only: #1231: a passing provider failure is retried, which --json shows, and one that lasts fails the run
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_retries_a_passing_provider_failure_and_fails_on_a_lasting_one() {
+    let settings = json!({ "retry": { "maxRetries": 1, "baseDelayMs": 1 } });
+    let retries = |run: &Ended| -> Vec<(String, Value)> {
+        let records = run.lines();
+        let kinds =
+            records.iter().map(|line| (at(line, "type").as_str().unwrap().to_owned(), at(line, "success").clone()));
+        kinds.filter(|(kind, _)| kind.starts_with("auto_retry")).collect()
+    };
+    let started = ("auto_retry_start".to_owned(), Value::Null);
+
+    let passing = Sandbox::new(vec![fail("529 Overloaded", "Overloaded"), reply("It works.")]);
+    atomic_json(&passing.agent_dir.join("settings.json"), &settings).unwrap();
+    let run = passing.run(&JSON).await;
+    assert_eq!((run.code, run.last().1.as_str()), (Some(0), "completed"), "{}", run.stderr);
+    assert_eq!(retries(&run), [started.clone(), ("auto_retry_end".to_owned(), Value::Bool(true))]);
+    assert_eq!(passing.provider.request_bodies().len(), 2);
+
+    let lasting = Sandbox::new(vec![fail("529 Overloaded", "Overloaded"), fail("529 Overloaded", "Overloaded")]);
+    atomic_json(&lasting.agent_dir.join("settings.json"), &settings).unwrap();
+    let run = lasting.run(&JSON).await;
+    assert_eq!((run.code, run.last().2), (Some(1), 1));
+    assert_eq!(retries(&run), [started, ("auto_retry_end".to_owned(), Value::Bool(false))]);
+    assert_eq!(lasting.provider.request_bodies().len(), 2);
 }
 
 /// rust-only: #1231: a run that does not finish its answer exits 1 and says why
