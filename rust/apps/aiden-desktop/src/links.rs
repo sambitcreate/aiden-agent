@@ -21,10 +21,13 @@ pub fn parse_external(url: &str) -> Option<String> {
     matches!(parsed.scheme(), "http" | "https" | "mailto").then(|| parsed.as_str().to_owned())
 }
 
+/// Told when the file manager fails after `open` has already answered.
+type LateFailure = Box<dyn Fn(String) + Send + Sync>;
+
 /// The system opener (`open` on macOS, `xdg-open` on Linux).
 #[derive(Default)]
 pub struct SystemOpener {
-    late_failure: Arc<OnceLock<Box<dyn Fn(String) + Send + Sync>>>,
+    late_failure: Arc<OnceLock<LateFailure>>,
 }
 
 impl aiden_core::Opener for SystemOpener {
@@ -65,7 +68,7 @@ impl aiden_core::Opener for SystemOpener {
         Ok(())
     }
 
-    fn on_late_failure(&self, report: Box<dyn Fn(String) + Send + Sync>) {
+    fn on_late_failure(&self, report: LateFailure) {
         // One window answers for the launch's opener.
         self.late_failure.set(report).ok();
     }
