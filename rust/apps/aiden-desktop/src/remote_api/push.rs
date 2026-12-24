@@ -113,7 +113,7 @@ impl DesktopRemoteRuntime {
 #[cfg(test)]
 mod tests {
     use std::process::Command;
-    use std::sync::Mutex;
+    use std::sync::mpsc::{Sender, channel};
     use std::time::Duration;
 
     use aiden_bot_runtime::bot_handoffs::BotHandoffRequest;
@@ -136,28 +136,15 @@ mod tests {
     use crate::launch::{bootstrap, launch_env, test_profile};
 
     /// Stands in for the relay: what each alert says, opened with the phone's key.
-    #[derive(Default)]
-    struct Relay(Mutex<Vec<(String, String)>>);
+    struct Relay(Sender<(String, String)>);
 
     impl PushSender for Relay {
         fn send(&self, request: RelaySendRequest) -> BoxFut<'_, PushOutcome> {
             let body = request.to_value();
             let sealed = body.get("sealed").and_then(Value::as_str).expect("a sealed preview");
             let preview = open_push_preview(&[7; 32], request.kind(), sealed).expect("sealed for this phone");
-            lock(&self.0).push((preview.title, preview.body));
+            drop(self.0.send((preview.title, preview.body)));
             Box::pin(async { PushOutcome::Sent })
-        }
-    }
-
-    impl Relay {
-        /// The next alerts, `count` of them.
-        fn next(&self, count: usize) -> Vec<(String, String)> {
-            let deadline = std::time::Instant::now() + Duration::from_secs(10);
-            while lock(&self.0).len() < count {
-                assert!(std::time::Instant::now() < deadline, "no alert: {:?}", lock(&self.0));
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            std::mem::take(&mut *lock(&self.0))
         }
     }
 
@@ -205,8 +192,9 @@ mod tests {
         bootstrap(&paths).expect("bootstrap profile");
         let env = EnvSnapshot::from_pairs([("AIDEN_REMOTE_LOOPBACK_ONLY", "1")]);
         let mut app = App::new(paths, launch_env(&env, Platform::MacOs, (1280.0, 800.0)));
-        let relay = Arc::new(Relay::default());
-        app.services.remote.set_push_sender_for_test(relay.clone());
+        let (relay, alerts) = channel();
+        app.services.remote.set_push_sender_for_test(Arc::new(Relay(relay)));
+        let next = || alerts.recv_timeout(Duration::from_secs(10)).expect("an alert");
         app.start(Arc::new(|| {}));
         let runtime = &app.services.background.as_ref().expect("the app started").runtime;
         let remote = &app.services.remote;
@@ -252,7 +240,7 @@ mod tests {
             id
         };
         let phone = register("Test phone");
-        assert!(lock(&relay.0).is_empty(), "starting the app and registering a phone send nothing");
+        assert!(alerts.try_recv().is_err(), "starting the app and registering a phone send nothing");
 
         // A run of a chat, by its title.
         let chat = NewChat { title: Some("Build fix".into()), ..NewChat::default() };
@@ -263,21 +251,21 @@ mod tests {
             app.services.run_records.publish(id, "chat:done", &json!({}));
         };
         run("run-1");
-        assert_eq!(relay.next(1)[0].0, "Build fix");
+        assert_eq!(next().0, "Build fix");
 
         // A Bot's message, also while its chat is in front here, and a step only a person can do.
         let bots = &app.services.bots.runtime;
         let bot = bots.bot_store.create(&BotCreateInput::new("Scout", "Watch the release.")).expect("a Bot").id;
         bots.services.delivery_funnel.deliver(&message(&bot, "issue:1", "Sign in again.")).expect("delivered");
-        assert_eq!(relay.next(1), [("Scout".to_owned(), "Sign in again.".to_owned())]);
+        assert_eq!(next(), ("Scout".to_owned(), "Sign in again.".to_owned()));
         bots.services.set_window_focused(true);
         bots.services.set_chat_in_front(Some(&bot));
         bots.services.clear_recorded_banners();
         bots.services.delivery_funnel.deliver(&message(&bot, "issue:2", "Still waiting.")).expect("delivered");
         assert!(bots.services.recorded_banners().is_empty());
-        assert_eq!(relay.next(1), [("Scout".to_owned(), "Still waiting.".to_owned())]);
+        assert_eq!(next(), ("Scout".to_owned(), "Still waiting.".to_owned()));
         let waiting = bots.handoffs.request(handoff(&bot));
-        assert_eq!(relay.next(1), [("Scout".to_owned(), "A Bot needs you".to_owned())]);
+        assert_eq!(next(), ("Scout".to_owned(), "A Bot needs you".to_owned()));
         drop(waiting);
 
         // Off: nothing leaves this computer. On again: the next change does, and only that one.
@@ -285,18 +273,17 @@ mod tests {
         run("run-2");
         remote.set_enabled(runtime, true).expect("Remote Access on again");
         bots.services.delivery_funnel.deliver(&message(&bot, "issue:3", "Back.")).expect("delivered");
-        assert_eq!(relay.next(1), [("Scout".to_owned(), "Back.".to_owned())]);
+        assert_eq!(next(), ("Scout".to_owned(), "Back.".to_owned()));
 
         // A phone that is no longer paired hears nothing more; the other one does.
         register("New phone");
         remote.revoke_device(runtime, &phone).expect("revoked");
         bots.services.delivery_funnel.deliver(&message(&bot, "issue:4", "One phone.")).expect("delivered");
-        assert_eq!(relay.next(1), [("Scout".to_owned(), "One phone.".to_owned())]);
+        assert_eq!(next(), ("Scout".to_owned(), "One phone.".to_owned()));
 
         // Quitting ends it.
         remote.stop_and_settle(runtime.handle());
         run("run-3");
-        std::thread::sleep(Duration::from_millis(200));
-        assert!(lock(&relay.0).is_empty(), "{:?}", lock(&relay.0));
+        assert_eq!(alerts.recv_timeout(Duration::from_millis(200)).ok(), None);
     }
 }
