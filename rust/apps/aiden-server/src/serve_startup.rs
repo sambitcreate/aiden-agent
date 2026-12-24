@@ -246,9 +246,9 @@ use crate::serve_parity::daemon_hooks_remote::daemon_approval_summary;
 use crate::serve_parity::mcp_and_oauth::{CliMcpPool, McpAgentToolHandle};
 use crate::stopping::{self, Surfaces};
 
-mod bot_delivery;
 mod bot_turn_run;
 mod bot_turns;
+mod deliveries;
 mod routine_host;
 
 use routine_host::{BotTurnRoutineTools, CliRoutineHost};
@@ -4315,7 +4315,7 @@ pub struct CliBots {
     pending_approvals: Arc<Mutex<HashMap<String, PendingBotApproval>>>,
     sessions: BotSessions,
     /// What the Bots tell the person.
-    deliveries: Arc<bot_delivery::CliBotDeliveries>,
+    deliveries: Arc<deliveries::CliBotDeliveries>,
     /// Runs the Bots' routines once a scheduler is attached.
     routine_host: Mutex<Option<Arc<CliRoutineHost>>>,
     /// Ends the server's own Bot work.
@@ -4727,7 +4727,7 @@ impl CliBots {
         let active_durable_turns = ActiveBotTurns::default();
         let sessions = BotSessions::new(agent_dir, Arc::clone(&pauses), active_durable_turns.clone());
 
-        let deliveries = Arc::new(bot_delivery::CliBotDeliveries::new(agent_dir, &bot_store, Arc::clone(&clock) as _));
+        let deliveries = Arc::new(deliveries::CliBotDeliveries::new(agent_dir, &bot_store, Arc::clone(&clock) as _));
         let this = Self {
             agent_dir: agent_dir.to_path_buf(),
             env: env.clone(),
