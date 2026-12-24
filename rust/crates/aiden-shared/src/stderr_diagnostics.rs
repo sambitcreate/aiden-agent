@@ -112,6 +112,12 @@ fn open_private_key(text: &str) -> Option<(&str, &str)> {
     (!ends_private_key(after)).then_some((before, after))
 }
 
+/// Whether the line after this first line of a key has to show that it is one: a log line may name the
+/// format of a PuTTY key without holding one.
+fn key_is_unsure(before: &str, line: &str) -> bool {
+    !before.trim().is_empty() || line.to_ascii_lowercase().contains("putty")
+}
+
 const KEY_HEADERS: [&str; 9] = [
     "Proc-Type:",
     "DEK-Info:",
@@ -269,6 +275,7 @@ impl StderrDiagnosticFramer {
         let line = strip_ansi(raw);
         if self.discarding_named {
             if line.trim().is_empty() || line.starts_with([' ', '\t']) {
+                self.discarding_pem &= !ends_private_key(&line);
                 return;
             }
             self.discarding_named = false;
@@ -317,21 +324,52 @@ impl StderrDiagnosticFramer {
     fn continue_named(&mut self, line: String) {
         let blank = line.trim().is_empty();
         if self.named_is_block && !blank && !line.starts_with([' ', '\t']) {
-            self.emit_named();
-            self.start_record(line);
-        } else if !self.named.fits(&line, self.max_buffer_bytes) {
-            // The value itself is dropped.
-            self.discarding_named = self.named_is_block;
-            self.emit_named();
-        } else {
-            let next = if self.named_is_block { None } else { awaits_value(&line) };
-            self.named.push(line);
-            match next {
-                Some(is_block) => self.named_is_block = is_block,
-                None if !self.named_is_block && !blank => self.emit_named(),
-                None => {}
+            if open_private_key(&self.named.lines.join("\n")).is_some() {
+                // The key in the block is not over: this line decides if it goes on.
+                self.pem = std::mem::take(&mut self.named);
+                self.pem_unsure = true;
+                self.handle_line(&line);
+            } else {
+                self.emit_named();
+                self.start_record(line);
+            }
+            return;
+        }
+        if !self.named.fits(&line, self.max_buffer_bytes) {
+            self.cut_named(&line);
+            return;
+        }
+        if !self.named_is_block && !blank {
+            // A value of several lines stays one record with its name.
+            let depth = opens_multiline_block(&line);
+            if depth > 0 {
+                self.block = std::mem::take(&mut self.named);
+                self.block.depth = depth;
+                self.block.push(line);
+                return;
+            }
+            if let Some((before, _)) = open_private_key(&line) {
+                self.pem_unsure = key_is_unsure(before, &line);
+                self.pem = std::mem::take(&mut self.named);
+                self.pem.push(line);
+                return;
             }
         }
+        let next = if self.named_is_block { None } else { awaits_value(&line) };
+        self.named.push(line);
+        match next {
+            Some(is_block) => self.named_is_block = is_block,
+            None if !self.named_is_block && !blank => self.emit_named(),
+            None => {}
+        }
+    }
+
+    /// End a value that outgrew the bound: `line` and the rest of it are dropped, and so is the rest
+    /// of a private key that is open in it.
+    fn cut_named(&mut self, line: &str) {
+        self.discarding_pem = open_private_key(&format!("{}\n{line}", self.named.lines.join("\n"))).is_some();
+        self.discarding_named = self.named_is_block;
+        self.emit_named();
     }
 
     fn emit_named(&mut self) {
@@ -354,8 +392,7 @@ impl StderrDiagnosticFramer {
             && (before.trim().is_empty() || after.trim().is_empty())
         {
             if fits {
-                // A log line may name the format of a PuTTY key without holding one.
-                self.pem_unsure = !before.trim().is_empty() || line.to_ascii_lowercase().contains("putty");
+                self.pem_unsure = key_is_unsure(before, &line);
                 self.pem.push(line);
             } else {
                 self.emit(&line);
@@ -392,9 +429,9 @@ impl StderrDiagnosticFramer {
         }
         if self.named.is_open() {
             // The line in progress belongs to the value: drop it with the rest of the value.
-            self.discarding_named = self.named_is_block;
+            let line = strip_ansi(&self.partial);
+            self.cut_named(&line);
             self.discarding_line = true;
-            self.emit_named();
             self.keep_partial_tail();
             return;
         }
@@ -525,6 +562,47 @@ mod tests {
             let shown = records(&text, 256).join("\n");
             assert!(!shown.contains(secret) && shown.ends_with("host: a"), "{shown}");
         }
+        // A private key on the lines after its name, also one that outgrows the buffer.
+        let body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7Zp0xW3vN8mT2";
+        for (name, kind) in [
+            ("Private key:", "PRIVATE KEY"),
+            ("Using private key:", "RSA PRIVATE KEY"),
+            ("SSH_PRIVATE_KEY=", "OPENSSH PRIVATE KEY"),
+            ("privateKey:\n", "PRIVATE KEY"),
+            ("ssh_key: |\n ", "PRIVATE KEY"),
+            ("private_key:\nloaded", "PRIVATE KEY"),
+        ] {
+            for lines in [1, 3, 40] {
+                let text = format!(
+                    "{name}\n-----BEGIN {kind}-----\n{}{secret}\n-----END {kind}-----\nhost: a",
+                    format!("{body}\n").repeat(lines)
+                );
+                for (text, max) in [(text.clone(), DEFAULT_STDERR_MAX_BUFFER_BYTES), (text, 256)] {
+                    let shown = records(&text, max).join("\n");
+                    assert!(!shown.contains(body) && !shown.contains(secret), "{text}: {shown}");
+                    assert!(shown.ends_with("host: a"), "{text}: {shown}");
+                }
+            }
+        }
+        assert_eq!(
+            records(
+                &format!("Private key:\n-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\ndone"),
+                4096
+            ),
+            ["Private key:\n[redacted]", "done"]
+        );
+        // The first line of the key alone is longer than the buffer.
+        for name in ["Private key:", "private_key: |"] {
+            let text = format!(
+                "{name}\n  -----BEGIN PRIVATE KEY-----{}\n  {body}\n{body}\n  -----END PRIVATE KEY-----\nhost: a",
+                "a".repeat(900)
+            );
+            let shown = records(&text, 256).join("\n");
+            assert!(!shown.contains(body) && shown.ends_with("host: a"), "{shown}");
+        }
+        // An object after a credential's name is one record.
+        let shown = records(&format!("password:\n{{\n  \"value\": \"{secret}\"\n}}\nhost: a"), 4096);
+        assert!(shown.len() == 2 && shown[0].ends_with('}') && shown[1] == "host: a", "{shown:?}");
         // A sentence that names a key format, and a block nobody calls a credential.
         assert_eq!(
             records("PuTTY-User-Key-File-3: unsupported\nretrying\nnotes: |\n  one\nend", 4096),

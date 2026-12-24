@@ -902,20 +902,37 @@ impl McpManager {
         self.run_on_runtime(move || manager.admit_turn_tools(active, naming, window_ms))
     }
 
-    /// `inspectConfiguredMcpToolsForBotCatalog`: everything one server lists now, over its live
-    /// connection, for a Bot's catalog and grants. That includes a connector app's own tools, which
-    /// the model is never offered: the Bot needs a grant for them before its app may call them.
+    /// `inspectConfiguredMcpToolsForBotCatalog`: everything one server lists, for a Bot's catalog and
+    /// grants. That includes a connector app's own tools, which the model is never offered: the Bot
+    /// needs a grant for them before its app may call them.
+    ///
+    /// Like a turn, it takes the kept listing of a server that is not connected and refreshes that in
+    /// the background: a slow connector never holds up what reads the catalog. Each call is checked
+    /// against the live listing again.
     pub fn inspect_tools_for_bot_catalog(&self, server_id: &str) -> Result<Vec<McpAgentToolDescriptor>, McpError> {
         self.reconcile_for_admission().map_err(McpError::io)?;
-        let server = self.configured_servers().into_iter().find(|server| server.id == server_id && server.enabled);
+        let configured = self.configured_servers();
+        let server = configured.iter().find(|server| server.id == server_id && server.enabled);
         let server = server.ok_or_else(|| McpError::io("The MCP connection is no longer configured."))?;
         if server.auth_provider.is_some() {
             return Err(McpError::io("Provider-authenticated MCP is unavailable to Bots."));
         }
+        let naming = naming_servers(&configured, &[]);
         self.run_on_runtime(|| async {
-            let lease = self.leases.acquire(&server.id).map_err(McpError::io)?;
-            let catalog = self.live_catalog(&server, &self.live_reconnector(), &lease).await?;
+            let generation = self.clients.generation(server_id);
+            let failed_before = self.recent_failures.recent(server_id, generation).is_some();
+            let budget_ms = mcp_server_discovery_budget_ms(MCP_DISCOVERY_DEADLINES);
+            let label = format!("MCP server \"{}\"", server.name);
+            let found = race_deadline(self.discover_catalog(server, &naming), budget_ms, &label, None).await;
+            let (catalog, lease) = found.unwrap_or_else(Err).inspect_err(|error| {
+                if !failed_before {
+                    self.live_reconnector().record_failure(server_id, generation, error);
+                }
+            })?;
             lease.assert_current().map_err(McpError::io)?;
+            if catalog.client.is_some() {
+                self.recent_failures.clear(server_id);
+            }
             Ok(catalog.inventory.tools.iter().map(mcp_remote_tool_descriptor).collect())
         })
     }
@@ -1407,6 +1424,19 @@ impl McpManager {
         server: &McpServer,
         naming: &[McpToolNamingServer],
     ) -> Result<ServerTools, McpError> {
+        let (catalog, lease) = self.discover_catalog(server, naming).await?;
+        let from_cache = catalog.client.is_none();
+        let mut tools = self.live_reconnector().server_tools(server, naming, catalog, &lease);
+        tools.from_cache = from_cache;
+        Ok(tools)
+    }
+
+    /// One server's current listing, and the configuration it is good for.
+    async fn discover_catalog(
+        &self,
+        server: &McpServer,
+        naming: &[McpToolNamingServer],
+    ) -> Result<(ServerCatalog, McpConfigurationLease), McpError> {
         // A server that failed moments ago is not tried again yet, unless its last listing can still be
         // offered.
         if let Some((recent, _retry_in)) = self.recent_failures.recent(&server.id, self.clients.generation(&server.id))
@@ -1419,11 +1449,12 @@ impl McpManager {
         aiden_mcp::client_boundary::admit_connector_discovery(&ports).await
     }
 
-    async fn assemble_server(
+    /// The kept listing of a server that is not connected, refreshed in the background, or the live one.
+    async fn assemble_catalog(
         &self,
         server: &McpServer,
         naming: &[McpToolNamingServer],
-    ) -> Result<ServerTools, McpError> {
+    ) -> Result<(ServerCatalog, McpConfigurationLease), McpError> {
         self.assert_open()?;
         let reconnector = self.live_reconnector();
         let lease = self.leases.acquire(&server.id).map_err(McpError::io)?;
@@ -1439,17 +1470,14 @@ impl McpManager {
                 Err(error) => self.kept_catalog(server, started, &lease).ok().flatten().ok_or(error)?,
             },
         };
-        let from_cache = catalog.client.is_none();
-        if from_cache {
+        if catalog.client.is_none() {
             // Its last-known tools show in Settings before the refresh finishes.
             let public = public_tool_summaries(server, &catalog.inventory.tools);
             let resources = shows_resources(server, catalog.resources);
             self.status_registry.hydrate(&server.id, public.len(), resources, &public);
             self.refresh_in_background(server, naming, catalog.generation, &lease);
         }
-        let mut tools = reconnector.server_tools(server, naming, catalog, &lease);
-        tools.from_cache = from_cache;
-        Ok(tools)
+        Ok((catalog, lease))
     }
 
     async fn discover_turn_tools(
@@ -1955,7 +1983,9 @@ struct ServerDiscovery<'a> {
     lease: McpConfigurationLease,
 }
 
-impl aiden_mcp::client_boundary::ConnectorDiscoveryPorts<ServerTools> for ServerDiscovery<'_> {
+impl aiden_mcp::client_boundary::ConnectorDiscoveryPorts<(ServerCatalog, McpConfigurationLease)>
+    for ServerDiscovery<'_>
+{
     fn server_id(&self) -> &str {
         &self.server.id
     }
@@ -1973,12 +2003,12 @@ impl aiden_mcp::client_boundary::ConnectorDiscoveryPorts<ServerTools> for Server
         self.lease.assert_current().map_err(|_| McpError::io("This selected connector's configuration changed."))
     }
 
-    async fn run_existing(&self) -> Result<ServerTools, McpError> {
-        self.manager.assemble_server(self.server, self.naming).await
+    async fn run_existing(&self) -> Result<(ServerCatalog, McpConfigurationLease), McpError> {
+        self.manager.assemble_catalog(self.server, self.naming).await
     }
 
-    async fn normal_admission(&self) -> Result<ServerTools, McpError> {
-        self.manager.assemble_server(self.server, self.naming).await
+    async fn normal_admission(&self) -> Result<(ServerCatalog, McpConfigurationLease), McpError> {
+        self.manager.assemble_catalog(self.server, self.naming).await
     }
 }
 

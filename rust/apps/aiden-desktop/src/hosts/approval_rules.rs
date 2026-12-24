@@ -3,8 +3,8 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use aiden_approvals::approval_mode::{MacGrantClass, parse_approval_mode};
 use aiden_approvals::approval_rules::{
@@ -36,13 +36,22 @@ pub struct ApprovalRulesState {
     pub picker: Vec<ApprovalRulePickerOption>,
     /// A rule or allowance changed since `rows` was read.
     changed: Arc<AtomicBool>,
+    bot_allowed: Arc<BotAllowedRead>,
 }
 
 impl ApprovalRulesState {
     pub fn open(user_data: PathBuf, clock: Arc<dyn Clock>) -> Self {
         let store = Arc::new(file_approval_rule_store(move || user_data.clone(), move || clock.now_ms()));
         let book = Arc::new(ApprovalRuleBook::new(store));
-        Self { book, rows: Vec::new(), unreadable: false, error: None, picker: Vec::new(), changed: Arc::default() }
+        Self {
+            book,
+            rows: Vec::new(),
+            unreadable: false,
+            error: None,
+            picker: Vec::new(),
+            changed: Arc::default(),
+            bot_allowed: Arc::default(),
+        }
     }
 }
 
@@ -59,34 +68,104 @@ impl ExactRulePort for ExactRulesAdapter {
     }
 }
 
+/// What the Bots are allowed, as last read. Naming their folders asks every connector for its tools,
+/// which can take as long as one needs to start, so it is read off the window's thread.
+#[derive(Default)]
+struct BotAllowedRead(Mutex<BotAllowedState>);
+
+#[derive(Default)]
+struct BotAllowedState {
+    entries: Vec<BotAllowedEntry>,
+    /// Counts the requests: an answer to an older one is read again.
+    asked: u64,
+    reading: bool,
+    /// The entries changed since the page was drawn from them.
+    arrived: bool,
+}
+
+impl BotAllowedRead {
+    fn state(&self) -> MutexGuard<'_, BotAllowedState> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Reads the entries again in the background; [`poll`] draws them when they differ.
+    fn request(self: &Arc<Self>, bots: &Arc<DesktopBots>, wake: crate::app::WakeSlot) {
+        {
+            let mut state = self.state();
+            state.asked += 1;
+            if std::mem::replace(&mut state.reading, true) {
+                return;
+            }
+        }
+        let (read, bots) = (Arc::clone(self), Arc::clone(bots));
+        let work = move || {
+            loop {
+                let asked = read.state().asked;
+                let entries = read_bot_allowances(&bots);
+                let mut state = read.state();
+                if state.asked != asked {
+                    continue;
+                }
+                state.reading = false;
+                if state.entries == entries {
+                    return;
+                }
+                state.entries = entries;
+                state.arrived = true;
+                drop(state);
+                wake.wake();
+                return;
+            }
+        };
+        if let Err(error) = std::thread::Builder::new().name("aiden-bot-allowances".to_owned()).spawn(work) {
+            self.state().reading = false;
+            eprintln!("aiden-desktop: what the Bots are allowed could not be read: {error}");
+        }
+    }
+
+    /// Takes a removed entry away at once, and any answer read before that with it.
+    fn removed(&self, bot_id: &str, entry_id: &str) {
+        let mut state = self.state();
+        state.asked += 1;
+        state.entries.retain(|entry| entry.bot_id != bot_id || entry.id != entry_id);
+    }
+}
+
+fn read_bot_allowances(bots: &DesktopBots) -> Vec<BotAllowedEntry> {
+    match bots.allowances() {
+        Ok(entries) => entries
+            .into_iter()
+            .map(|entry| BotAllowedEntry {
+                folder: entry.kind == "folder",
+                id: entry.id,
+                bot_id: entry.bot_id,
+                what: entry.what,
+                created_at: entry.created_at,
+            })
+            .collect(),
+        Err(error) => {
+            eprintln!("aiden-desktop: what the Bots are allowed could not be read: {error}");
+            Vec::new()
+        }
+    }
+}
+
 /// What the Bots are allowed: remembered tools, sites and folders.
 struct BotAllowances {
     bots: Arc<DesktopBots>,
     rules: Arc<ToolApprovalRuleBook>,
+    read: Arc<BotAllowedRead>,
 }
 
 impl BotAllowedPort for BotAllowances {
     fn list(&self) -> Vec<BotAllowedEntry> {
-        match self.bots.allowances() {
-            Ok(entries) => entries
-                .into_iter()
-                .map(|entry| BotAllowedEntry {
-                    folder: entry.kind == "folder",
-                    id: entry.id,
-                    bot_id: entry.bot_id,
-                    what: entry.what,
-                    created_at: entry.created_at,
-                })
-                .collect(),
-            Err(error) => {
-                eprintln!("aiden-desktop: what the Bots are allowed could not be read: {error}");
-                Vec::new()
-            }
-        }
+        self.read.state().entries.clone()
     }
 
     fn remove(&self, bot_id: &str, entry_id: &str) -> Result<bool, String> {
-        self.bots.remove_allowance(bot_id, entry_id)
+        let removed = self.bots.remove_allowance(bot_id, entry_id)?;
+        self.read.removed(bot_id, entry_id);
+        Ok(removed)
     }
 
     fn targets(&self, bot_id: &str) -> Vec<BotAllowedTarget> {
@@ -262,8 +341,11 @@ fn build_page(app: &App) -> ApprovalRulesPage {
         book,
         workspace_exact: exact,
         bot_allowed: has_bots.then(|| {
-            Arc::new(BotAllowances { bots: Arc::clone(bots), rules: Arc::clone(&app.services.rules) })
-                as Arc<dyn BotAllowedPort>
+            Arc::new(BotAllowances {
+                bots: Arc::clone(bots),
+                rules: Arc::clone(&app.services.rules),
+                read: Arc::clone(&app.approval_rules.bot_allowed),
+            }) as Arc<dyn BotAllowedPort>
         }),
         bot_rules: has_bots
             .then(|| Arc::new(BotRulesAdapter(Arc::clone(&bots.runtime.rule_store))) as Arc<dyn BotRulesPort>),
@@ -306,21 +388,35 @@ pub fn follow(app: &App) {
 /// Lands those changes on the page. Returns whether it was read again.
 pub fn poll(app: &mut App) -> bool {
     let changed = app.approval_rules.changed.swap(false, Ordering::AcqRel);
+    let arrived = std::mem::take(&mut app.approval_rules.bot_allowed.state().arrived);
     if changed {
         refresh_cache(app);
+    } else if arrived {
+        read_page(app);
+    }
+    if changed || arrived {
         app.sync();
     }
-    changed
+    changed || arrived
 }
 
-/// Reloads the cached rows and picker options from disk.
+/// Reloads the cached rows and picker options from disk. What the Bots are allowed follows when it
+/// has been read ([`poll`]).
 pub fn refresh_cache(app: &mut App) {
+    let bots = &app.services.bots;
+    if bots.capabilities.bots {
+        app.approval_rules.bot_allowed.request(bots, app.services.wake.clone());
+    }
+    read_page(app);
+    app.approval_rules.error = None;
+}
+
+fn read_page(app: &mut App) {
     let page = build_page(app);
     let view = page.list();
     app.approval_rules.rows = view.rows;
     app.approval_rules.unreadable = view.unreadable;
     app.approval_rules.picker = page.picker();
-    app.approval_rules.error = None;
 }
 
 pub fn decide(app: &mut App, row: &ApprovalRuleRow, decision: ApprovalRuleDecision) {
