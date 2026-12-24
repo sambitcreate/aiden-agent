@@ -26,7 +26,7 @@ use crate::store_validation::{
     assert_trigger_shape, compute_next_run_for_fields, resolve_codemode_bindings, resolve_precheck,
     resolve_run_and_expiry,
 };
-use crate::task_file::{TASK_NEEDS_NEWER_APP, TaskFile};
+use crate::task_file::{ScheduleHost, TaskFile};
 use crate::trigger::{
     ScheduledTaskTrigger, ScheduledTaskWatchSource, TASK_CONNECTOR_NEEDS_SOURCE, validate_script_name,
 };
@@ -589,11 +589,15 @@ impl ScheduleStore {
         Self::open_with_now(profile_dir, system_now())
     }
 
-    /// [`ScheduleStore::open`] reading time from `now` (the desktop's launch clock), so task
-    /// revisions and `nextRunAt` follow the same clock the scheduler fires on.
+    /// [`ScheduleStore::open`] on the clock the scheduler fires on (the desktop's launch clock).
     pub fn open_with_now(profile_dir: &Path, now: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
+        Self::open_as(ScheduleHost::Desktop, profile_dir, now)
+    }
+
+    /// [`ScheduleStore::open`] for the program that will run the tasks.
+    pub fn open_as(host: ScheduleHost, profile_dir: &Path, now: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
         let runs = RunLedger::at(profile_dir, Arc::clone(&now));
-        Self::with_data(TaskFile::open(profile_dir, now()), runs, now)
+        Self::with_data(TaskFile::open(profile_dir, host, now()), runs, now)
     }
 
     /// Why the task file could not be read, in which case the store lists no tasks and refuses
@@ -709,12 +713,9 @@ impl ScheduleStore {
         }
     }
 
-    /// Refuse a change to when a task runs, or to what it runs, that only a newer app can honor.
-    async fn refuse_if_needs_newer_app(&self, id: &str) -> Result<(), String> {
-        if self.inner.lock().await.file.needs_newer_app(id) {
-            return Err(TASK_NEEDS_NEWER_APP.to_owned());
-        }
-        Ok(())
+    /// Refuse a change to a task this program can't run.
+    async fn refuse_if_kept_off(&self, id: &str) -> Result<(), String> {
+        self.inner.lock().await.file.kept_off(id).map_or(Ok(()), |reason| Err(reason.to_owned()))
     }
 
     /// TS `store.updateRuntime(id, patch)`: scheduler-owned fields only (`nextRunAt`, `enabled`,
@@ -735,7 +736,7 @@ impl ScheduleStore {
             gate.before_update_runtime(id).await?;
         }
         if patch.enabled == Some(true) {
-            self.refuse_if_needs_newer_app(id).await?;
+            self.refuse_if_kept_off(id).await?;
         }
         self.update_tasks(
             |draft, now_ms| {
@@ -870,7 +871,7 @@ impl ScheduleStore {
             return Err("Scheduled task save was cancelled.".to_owned());
         }
         if let Some(id) = input.id.as_deref() {
-            self.refuse_if_needs_newer_app(id).await?;
+            self.refuse_if_kept_off(id).await?;
         }
         // TS `resolveProviderId(input.providerId)` before the write: the stored task keeps the
         // protected alias, never the id the renderer sent.
@@ -980,7 +981,7 @@ impl ScheduleStore {
 
     /// TS `changeEnabled`: returns the changed task and the task before the change.
     async fn change_enabled(&self, id: &str, enabled: bool) -> Result<(ScheduledTask, ScheduledTask), String> {
-        self.refuse_if_needs_newer_app(id).await?;
+        self.refuse_if_kept_off(id).await?;
         self.update_tasks(
             |draft, now_ms| {
                 let Some(task) = draft.iter_mut().find(|t| t.id == id) else {

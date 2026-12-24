@@ -28,8 +28,19 @@ pub const SCHEDULE_TASKS_MAX_BYTES: u64 = 16 * 1024 * 1024;
 pub const TASK_NEEDS_NEWER_APP: &str = "This automation uses an option this version of Aiden can't run yet. It stays off here, and its saved settings are kept.";
 const TRIGGER_UNREADABLE: &str = "Needs attention: its trigger could not be read. Pick a schedule or a new trigger.";
 
-/// Top-level task options that decide when a task runs and that this app does not run end-to-end yet.
-const UNSUPPORTED_OPTIONS: [&str; 1] = ["precheck"];
+/// Shown on a task `aiden serve` has no way to start, and returned when it is edited or turned on there.
+pub const TASK_NEEDS_DESKTOP_APP: &str =
+    "This automation runs in the desktop app only. It stays off here, and its saved settings are kept.";
+
+/// The program that runs the tasks. A task it can't start stays off there, and unchanged on disk.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ScheduleHost {
+    #[default]
+    Desktop,
+    /// `aiden serve`: schedules, pre-checks and JavaScript watches, but none of the triggers that
+    /// need the desktop app's connectors, link receiver or page checks.
+    Server,
+}
 
 const FILE_OPTIONS: VersionedJsonOptions = VersionedJsonOptions {
     schema_version: 1,
@@ -51,7 +62,8 @@ struct TaskSource {
     known: Object,
     /// The task as loaded or last written.
     task: ScheduledTask,
-    needs_newer_app: bool,
+    /// Why this program can't run the task, whatever its owner chose.
+    kept_off: Option<&'static str>,
     /// The task and record the last write replaced, for a save that is undone.
     replaced: Option<(ScheduledTask, Object)>,
 }
@@ -59,6 +71,7 @@ struct TaskSource {
 /// The stored task records, and the file they came from (none for an in-memory store).
 #[derive(Default)]
 pub(crate) struct TaskFile {
+    host: ScheduleHost,
     file: Option<VersionedJsonFile>,
     sources: HashMap<String, TaskSource>,
     /// Stored records no task could be read from.
@@ -67,7 +80,7 @@ pub(crate) struct TaskFile {
 
 impl TaskFile {
     /// Read `<profile_dir>/schedules.json`.
-    pub(crate) fn open(profile_dir: &Path, now_ms: i64) -> (Self, Vec<ScheduledTask>) {
+    pub(crate) fn open(profile_dir: &Path, host: ScheduleHost, now_ms: i64) -> (Self, Vec<ScheduledTask>) {
         let path = profile_dir.join(SCHEDULE_TASKS_FILE);
         let (file, document) = VersionedJsonFile::open(&path, FILE_OPTIONS);
         if let Some(refusal) = file.refusal() {
@@ -80,7 +93,7 @@ impl TaskFile {
                 file.active_path().display()
             );
         }
-        let mut tasks = Self { file: Some(file), ..Self::default() };
+        let mut tasks = Self { host, file: Some(file), ..Self::default() };
         let loaded = tasks.adopt(document, now_ms);
         (tasks, loaded)
     }
@@ -91,7 +104,7 @@ impl TaskFile {
         self.unreadable.clear();
         let mut tasks = Vec::new();
         for value in document.and_then(|document| versioned_records(document, "tasks")).unwrap_or_default() {
-            match read_task(&value, now_ms) {
+            match read_task(&value, self.host, now_ms) {
                 Some((id, source)) if !self.sources.contains_key(&id) => {
                     tasks.push(source.task.clone());
                     self.sources.insert(id, source);
@@ -118,9 +131,9 @@ impl TaskFile {
         Some(self.adopt(document, now_ms))
     }
 
-    /// Whether only a newer app can run this task.
-    pub(crate) fn needs_newer_app(&self, id: &str) -> bool {
-        self.sources.get(id).is_some_and(|source| source.needs_newer_app)
+    /// Why this program can't run the task.
+    pub(crate) fn kept_off(&self, id: &str) -> Option<&'static str> {
+        self.sources.get(id).and_then(|source| source.kept_off)
     }
 
     /// Publish `tasks`.
@@ -143,17 +156,17 @@ impl TaskFile {
             let source = match previous.remove(&task.id) {
                 Some(source) if source.task == *task => source,
                 Some(source) => TaskSource {
-                    known: if source.needs_newer_app { source.known } else { known_fields(task)? },
+                    known: if source.kept_off.is_some() { source.known } else { known_fields(task)? },
                     record,
                     task: task.clone(),
-                    needs_newer_app: source.needs_newer_app,
+                    kept_off: source.kept_off,
                     replaced: Some((source.task, source.record)),
                 },
                 None => TaskSource {
                     known: known_fields(task)?,
                     record,
                     task: task.clone(),
-                    needs_newer_app: false,
+                    kept_off: None,
                     replaced: None,
                 },
             };
@@ -176,7 +189,7 @@ impl TaskFile {
             return Ok(record.clone());
         }
         // A task this app keeps off is compared as shown here, so "off" is never stored for it.
-        let before = if source.needs_newer_app { known_fields(&source.task)? } else { source.known.clone() };
+        let before = if source.kept_off.is_some() { known_fields(&source.task)? } else { source.known.clone() };
         let after = known_fields(task)?;
         let mut record = source.record.clone();
         for key in before.keys().filter(|key| !after.contains_key(key)) {
@@ -185,7 +198,7 @@ impl TaskFile {
         for (key, value) in after.iter().filter(|(key, value)| before.get(key) != Some(value)) {
             record.insert(key.clone(), value.clone());
         }
-        if !source.needs_newer_app && task.trigger.is_none() {
+        if source.kept_off.is_none() && task.trigger.is_none() {
             // A trigger that could not be read goes once the person saves the task another way.
             record.remove("trigger");
         }
@@ -204,23 +217,22 @@ fn known_fields(task: &ScheduledTask) -> Result<Object, String> {
     }
 }
 
-fn read_task(value: &Value, now_ms: i64) -> Option<(String, TaskSource)> {
+fn read_task(value: &Value, host: ScheduleHost, now_ms: i64) -> Option<(String, TaskSource)> {
     let record = value.as_object()?.clone();
-    let needs_newer_app = uses_unsupported_option(&record);
-    let mut trigger_error = None;
+    let kept_off = why_kept_off(&record, host);
+    let mut unreadable = None;
     let parsed = match aiden_json::from_value_ref::<ScheduledTask>(value) {
         Ok(task) => task,
         Err(_) => {
-            // Drop unreadable trigger/precheck so the task stays listed (off) while preserving disk bytes.
+            // Drop an unreadable trigger or pre-check so the task stays listed (off) while preserving disk bytes.
             let mut fallback = record.clone();
-            let removed_trigger = fallback.remove("trigger").is_some();
-            let removed_precheck = needs_newer_app && fallback.remove("precheck").is_some();
-            if !removed_trigger && !removed_precheck {
-                return None;
-            }
-            if removed_trigger && !needs_newer_app {
-                trigger_error = Some(TRIGGER_UNREADABLE);
-            }
+            let trigger = fallback.remove("trigger");
+            let precheck = fallback.remove("precheck");
+            unreadable = match (&trigger, &precheck) {
+                (None, None) => return None,
+                (Some(_), _) => Some(TRIGGER_UNREADABLE.to_owned()),
+                (None, Some(precheck)) => Some(precheck_problem(precheck)),
+            };
             aiden_json::from_value(Value::Object(fallback)).ok()?
         }
     };
@@ -230,34 +242,32 @@ fn read_task(value: &Value, now_ms: i64) -> Option<(String, TaskSource)> {
     let known = known_fields(&parsed).ok()?;
     let mut task = parsed;
     crate::bot_routine::sanitize_stored_bot_routine_read_scope(&mut task);
-    let problem = if needs_newer_app {
-        Some(TASK_NEEDS_NEWER_APP.to_owned())
-    } else if let Some(error) = trigger_error {
-        Some(error.to_owned())
-    } else {
-        check_stored_task(&task, now_ms)
-    };
+    let problem = kept_off.map(str::to_owned).or(unreadable).or_else(|| check_stored_task(&task, now_ms));
     if let Some(problem) = problem {
         task.enabled = false;
         task.next_run_at = None;
         task.last_error = Some(problem);
     }
     let id = task.id.clone();
-    Some((id, TaskSource { record, known, task, needs_newer_app, replaced: None }))
+    Some((id, TaskSource { record, known, task, kept_off, replaced: None }))
 }
 
-/// Whether the record decides when it runs with something this app does not run end-to-end yet.
-fn uses_unsupported_option(record: &Object) -> bool {
-    let set = |value: Option<&Value>| value.is_some_and(|value| !value.is_null());
-    if UNSUPPORTED_OPTIONS.iter().any(|option| set(record.get(option))) {
-        return true;
-    }
-    let Some(trigger) = record.get("trigger").filter(|trigger| trigger.is_object()) else { return false };
-    let kind = trigger.get("kind").and_then(Value::as_str);
+fn precheck_problem(precheck: &Value) -> String {
+    let precheck = serde_json::from_str(&aiden_json::to_string(precheck)).unwrap_or_default();
+    let error = crate::trigger::parse_scheduled_task_precheck(&precheck).err();
+    format!("Needs attention: {}", error.as_deref().unwrap_or("its pre-check could not be read."))
+}
+
+/// Why `host` can't start the task: what decides when it runs is unknown here, or belongs to the desktop app.
+fn why_kept_off(record: &Object, host: ScheduleHost) -> Option<&'static str> {
+    let trigger = record.get("trigger").filter(|trigger| trigger.is_object())?;
     let source = trigger.get("source").and_then(|source| source.get("type")).and_then(Value::as_str);
-    match kind {
-        Some("watch") => source.is_some_and(|source| !matches!(source, "url" | "script")),
-        Some("webhook" | "connector") => false,
-        _ => kind.is_some(),
+    match (trigger.get("kind").and_then(Value::as_str)?, source) {
+        ("watch", Some("codemode") | None) => None,
+        ("watch", Some("url" | "script")) | ("webhook" | "connector" | "mcp_event", _) => match host {
+            ScheduleHost::Desktop => None,
+            ScheduleHost::Server => Some(TASK_NEEDS_DESKTOP_APP),
+        },
+        _ => Some(TASK_NEEDS_NEWER_APP),
     }
 }

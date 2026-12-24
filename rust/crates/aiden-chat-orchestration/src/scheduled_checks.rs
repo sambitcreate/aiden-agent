@@ -11,16 +11,23 @@ use aiden_agent_runtime::codemode::{CodemodeToolOutcome, capture_mcp_script_resu
 use aiden_agent_runtime::scheduled_codemode::{
     QuickJsCodemodeRequest, QuickJsCodemodeTool, QuickJsToolDispatcher, run_quickjs_codemode_script,
 };
+use aiden_mcp::exposure::McpExposure;
+use aiden_mcp::server::{McpServer, McpTransport};
 use aiden_schedule::codemode::{
-    ScheduledCodemodeSandboxOutput, ScheduledCodemodeSandboxPort, ScheduledCodemodeSandboxRequest,
-    ScheduledCodemodeToolDef, ScheduledCodemodeToolExecutor, ScheduledCodemodeToolOutcome,
+    ScheduledCodemodeEventInput, ScheduledCodemodeOutcome, ScheduledCodemodeRunOptions, ScheduledCodemodeSandboxOutput,
+    ScheduledCodemodeSandboxPort, ScheduledCodemodeSandboxRequest, ScheduledCodemodeToolDef,
+    ScheduledCodemodeToolExecutor, ScheduledCodemodeToolOutcome, is_forbidden_scheduled_tool,
+    run_scheduled_codemode_check, test_scheduled_codemode_check,
 };
+use aiden_schedule::tool::{ToolMcpServer, ToolMcpServerAuthority, ToolMcpServerDetails};
+use aiden_schedule::trigger::ScheduledTaskCodemodeTestResult;
+use aiden_schedule::types::ScheduledCodemodeBinding;
 use async_trait::async_trait;
 use serde_json::Value;
 
 /// QuickJS behind [`ScheduledCodemodeSandboxPort`].
 #[derive(Debug, Default)]
-pub struct QuickJsCheckSandbox;
+struct QuickJsCheckSandbox;
 
 struct Dispatcher(Arc<dyn ScheduledCodemodeToolExecutor>);
 
@@ -60,10 +67,92 @@ impl ScheduledCodemodeSandboxPort for QuickJsCheckSandbox {
     }
 }
 
+/// One check: its code, what was approved about it, and what it starts from.
+#[derive(Debug, Default)]
+pub struct ScheduledCheck {
+    pub code: String,
+    pub binding: Option<ScheduledCodemodeBinding>,
+    pub args: Option<Value>,
+    pub state: Option<Value>,
+    pub now_ms: i64,
+    pub runs: u64,
+    pub event: Option<ScheduledCodemodeEventInput>,
+}
+
+impl ScheduledCheck {
+    fn with_tools(self, tools: Vec<Arc<dyn AgentTool>>) -> ScheduledCodemodeRunOptions {
+        let tools = CheckTools::new(tools.into_iter().filter(|tool| !is_forbidden_scheduled_tool(tool.name())));
+        ScheduledCodemodeRunOptions {
+            code: self.code,
+            binding: self.binding,
+            skip_binding_check: false,
+            args: self.args,
+            state: self.state.filter(|state| !state.is_null()),
+            now_ms: self.now_ms,
+            runs: self.runs,
+            event: self.event,
+            tools: tools.defs(),
+            executor: Arc::new(tools),
+            sandbox: Arc::new(QuickJsCheckSandbox),
+            timeout_ms: None,
+            memory_limit_bytes: None,
+            max_tool_calls: None,
+        }
+    }
+
+    /// `runScheduledCodemodeCheck`: only the code and tools that were approved, and only `tools`,
+    /// less the ones no check may have.
+    pub async fn run(self, tools: Vec<Arc<dyn AgentTool>>) -> ScheduledCodemodeOutcome {
+        run_scheduled_codemode_check(self.with_tools(tools)).await
+    }
+
+    /// `testScheduledCodemodeCheck`: a dry run of code nobody has approved yet.
+    pub async fn test(self, tools: Vec<Arc<dyn AgentTool>>) -> ScheduledTaskCodemodeTestResult {
+        test_scheduled_codemode_check(self.with_tools(tools)).await
+    }
+}
+
+/// A configured server as a scheduled task's approval sees it (`scheduledMcpServerBinding`'s input).
+pub fn mcp_binding_details(server: McpServer) -> ToolMcpServerDetails {
+    let authority = ToolMcpServerAuthority {
+        description: server.description,
+        args: (!server.args.is_empty()).then_some(server.args),
+        env: (!server.env.is_empty()).then_some(server.env),
+        headers: (!server.headers.is_empty()).then_some(server.headers),
+        oauth: server.oauth.then_some(Value::Bool(true)),
+        auth_server_metadata_url: server.auth_server_metadata_url,
+        oauth_client_id: server.oauth_client_id,
+        oauth_client_secret: server.oauth_client_secret,
+        auth_provider: server.auth_provider,
+        preset_id: server.preset_id,
+        exposure: Some(
+            match server.exposure {
+                McpExposure::Auto => "auto",
+                McpExposure::Direct => "direct",
+                McpExposure::Hidden => "hidden",
+            }
+            .to_owned(),
+        ),
+        hidden_tools: (!server.hidden_tools.is_empty()).then_some(server.hidden_tools),
+    };
+    let server = ToolMcpServer {
+        id: server.id,
+        name: server.name,
+        transport: match server.transport {
+            McpTransport::Stdio => "stdio".to_owned(),
+            McpTransport::Http => "http".to_owned(),
+        },
+        url: server.url,
+        command: server.command,
+        enabled: server.enabled,
+    };
+    ToolMcpServerDetails { server, authority }
+}
+
 /// The tools one check may call. A call resolves to `{content, structuredContent?, isError}`, a
 /// failed one included, exactly as in a chat's codemode.
 #[derive(Default)]
-pub struct CheckTools {
+struct CheckTools {
     tools: HashMap<String, Arc<dyn AgentTool>>,
     order: Vec<String>,
     cancel: CancelSignal,
@@ -71,7 +160,7 @@ pub struct CheckTools {
 }
 
 impl CheckTools {
-    pub fn new(tools: impl IntoIterator<Item = Arc<dyn AgentTool>>) -> Self {
+    fn new(tools: impl IntoIterator<Item = Arc<dyn AgentTool>>) -> Self {
         let mut all = Self::default();
         for tool in tools {
             let name = tool.name().to_owned();
@@ -83,7 +172,7 @@ impl CheckTools {
     }
 
     /// What the check's code is bound against.
-    pub fn defs(&self) -> Vec<ScheduledCodemodeToolDef> {
+    fn defs(&self) -> Vec<ScheduledCodemodeToolDef> {
         let tools = self.order.iter().filter_map(|name| self.tools.get(name));
         tools
             .map(|tool| ScheduledCodemodeToolDef {

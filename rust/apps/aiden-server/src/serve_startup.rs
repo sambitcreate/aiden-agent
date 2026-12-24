@@ -4,7 +4,7 @@
 //! pairing-display,tailscale-setup-message}.ts` and the startup/discovery helpers of `remote.ts`
 //! and `reachability.ts`).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
@@ -84,6 +84,7 @@ use aiden_bots::tool_authority::{
 use aiden_bots::types::{BotCreateInput, BotDefinition, BotUpdateInput};
 use aiden_bots::{BotStore, BotStoreOptions};
 use aiden_chat_orchestration::mcp::McpManager;
+use aiden_chat_orchestration::scheduled_checks::mcp_binding_details;
 use aiden_chats::read_markers::ChatReadMarkerStore;
 use aiden_chats::store::{ChatStore, Subscription as ChatSubscription};
 use aiden_chats::triage::{
@@ -171,14 +172,15 @@ use aiden_schedule::remote_schedules::{
     ResolvedRemoteModel, RevisionedSettings,
 };
 use aiden_schedule::script::{
-    BoundScriptRunOptions, ScriptLookupInput, assert_scheduled_script_binding, bind_scheduled_script,
-    list_scheduled_scripts, run_bound_scheduled_script,
+    ScriptLookupInput, assert_scheduled_script_binding, bind_scheduled_script, list_scheduled_scripts,
 };
 use aiden_schedule::service::{
-    ScheduleExecutionPort, ScheduleServiceCore, ScheduleServiceEvents, ScheduledRunTrigger, ServiceMutationOptions,
+    ScheduleExecutionPort, ScheduleServiceCore, ScheduledRunTrigger, ServiceMutationOptions,
 };
 use aiden_schedule::settings::{ScheduledSettingsPatch, scheduled_settings_patch};
 use aiden_schedule::store::{ScheduleStore, scheduled_task_script_name};
+use aiden_schedule::task_file::ScheduleHost;
+use aiden_schedule::tool::scheduled_mcp_server_binding_for;
 use aiden_schedule::types::{
     ScheduledRun, ScheduledRunResult, ScheduledTask, ScheduledTaskInput, ScheduledTaskMode, ScheduledTaskPermission,
     ScheduledTaskSettings,
@@ -213,10 +215,12 @@ use tokio_util::sync::CancellationToken;
 
 use crate::daemon_turns::{
     BackgroundSubagentsPort, CliModelRuntime, CliModelStreamFn, DaemonApprovalDecision, DaemonBotRuntime, DaemonChats,
-    DaemonTurnOwnerClient, DaemonTurnStartParams, ResolvedCliRuntime, ScheduledInferenceOptions,
-    ScheduledInferenceTask, delete_cli_bot_subagent_history, record_usages, run_scheduled_inference_with_options,
-    shared_cli_mcp_manager, usage_summary_for_range,
+    DaemonTurnOwnerClient, DaemonTurnStartParams, ResolvedCliRuntime, delete_cli_bot_subagent_history, record_usages,
+    usage_summary_for_range,
 };
+use crate::schedule_cli::execution::{CliScheduleEvents, CliScheduleExecution};
+use crate::schedule_cli::provider_fingerprint;
+use crate::schedule_cli::watches::CliWatches;
 use crate::serve_analytics::{
     ServerAnalyticsContext, ServerAnalyticsRun, ServerStderr, resolve_server_launch, show_server_notice_in_terminal,
     start_server_analytics,
@@ -224,8 +228,7 @@ use crate::serve_analytics::{
 use crate::serve_hosts::{
     CLI_APPS_TOKEN_STDERR_WARNING, CliAppsCommandOutput, CliBackgroundSubagents, CliBackgroundSubagentsOptions,
     CliBotRoutineExecutorFn, CliChatNoticePoster, CliChatProgressPort, CliRemoteQuestionChat, CliSubagentBudgets,
-    CliSubagentRunInput, UNATTENDED_FULL_ACCESS_REQUIRED, answer_cli_remote_agent_question,
-    load_cli_mcp_servers_for_pool, run_cli_subagent, workspace_folder_missing_message,
+    CliSubagentRunInput, answer_cli_remote_agent_question, load_cli_mcp_servers_for_pool, run_cli_subagent,
 };
 use crate::serve_lifetime::{
     ALLOWED_DAEMON_COMMANDS, CONTROL_COMMAND_TIMEOUT, CONTROL_IDLE_TIMEOUT, CONTROL_MAX_CLIENTS,
@@ -1400,13 +1403,13 @@ fn validate_access_tier(tier: &str) -> Result<&'static str, String> {
 /// `daemon_turns::CliWorkspace`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct CliWorkspaceRecord {
-    id: String,
-    name: String,
-    folder_path: String,
+pub(crate) struct CliWorkspaceRecord {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) folder_path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     canonical_path: Option<String>,
-    access: String,
+    pub(crate) access: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scratch: Option<bool>,
     #[serde(default)]
@@ -1468,7 +1471,7 @@ fn workspace_file(agent_dir: &Path) -> PathBuf {
     agent_dir.join("workspaces.json")
 }
 
-fn load_workspaces(agent_dir: &Path) -> Result<Vec<CliWorkspaceRecord>, String> {
+pub(crate) fn load_workspaces(agent_dir: &Path) -> Result<Vec<CliWorkspaceRecord>, String> {
     let records: Vec<CliWorkspaceRecord> = read_json(&workspace_file(agent_dir))?.unwrap_or_default();
     for rec in &records {
         validate_access_tier(&rec.access)?;
@@ -1483,7 +1486,7 @@ fn save_workspaces(agent_dir: &Path, workspaces: &[CliWorkspaceRecord]) -> Resul
     atomic_json(&workspace_file(agent_dir), workspaces)
 }
 
-fn canonical_folder_matches(folder_path: &str) -> bool {
+pub(crate) fn canonical_folder_matches(folder_path: &str) -> bool {
     if folder_path.is_empty() {
         return false;
     }
@@ -1922,388 +1925,9 @@ pub async fn workspace_admin_command(agent_dir: &Path, args: &[String], env: &En
 // Real CLI Scheduler (`packages/cli/src/schedules.ts`)
 // =================================================================================================
 
-struct CliScheduleEvents {
-    stderr: OutputSink,
-}
-
-impl ScheduleServiceEvents for CliScheduleEvents {
-    fn broadcast(&self, _payload: Value) {}
-
-    fn warn(&self, message: &str) {
-        (self.stderr)(&format!("{message}\n"));
-    }
-
-    fn error(&self, message: &str) {
-        (self.stderr)(&format!("{message}\n"));
-    }
-
-    fn error_with(&self, message: &str, cause: &str) {
-        (self.stderr)(&format!("{message} {cause}\n"));
-    }
-}
-
-struct CliScheduleExecution {
-    agent_dir: PathBuf,
-    store: Arc<ScheduleStore>,
-    active: Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>,
-    bot_routine_executor: Mutex<Option<CliBotRoutineExecutorFn>>,
-    mcp_manager: Mutex<Option<Arc<McpManager>>>,
-    wall_deadline: Mutex<Option<Duration>>,
-    env: EnvSnapshot,
-}
-
-impl Drop for CliScheduleExecution {
-    fn drop(&mut self) {
-        if let Some(mgr) = self.mcp_manager.lock().unwrap_or_else(PoisonError::into_inner).take() {
-            std::thread::spawn(move || drop(mgr));
-        }
-    }
-}
-
-impl CliScheduleExecution {
-    fn new(agent_dir: PathBuf, store: Arc<ScheduleStore>, env: EnvSnapshot) -> Self {
-        Self {
-            agent_dir,
-            store,
-            active: Mutex::new(HashMap::new()),
-            bot_routine_executor: Mutex::new(None),
-            mcp_manager: Mutex::new(None),
-            wall_deadline: Mutex::new(None),
-            env,
-        }
-    }
-
-    fn shared_mcp_manager(&self) -> Arc<McpManager> {
-        let mut guard = self.mcp_manager.lock().unwrap_or_else(PoisonError::into_inner);
-        Arc::clone(guard.get_or_insert_with(|| shared_cli_mcp_manager(&self.agent_dir, &self.env)))
-    }
-
-    fn set_bot_routine_executor(&self, executor: CliBotRoutineExecutorFn) {
-        *self.bot_routine_executor.lock().unwrap_or_else(PoisonError::into_inner) = Some(executor);
-    }
-
-    fn set_wall_deadline(&self, deadline: Duration) {
-        *self.wall_deadline.lock().unwrap_or_else(PoisonError::into_inner) = Some(deadline);
-    }
-
-    fn disconnect_mcp(&self) {
-        if let Some(mgr) = self.mcp_manager.lock().unwrap_or_else(PoisonError::into_inner).take() {
-            let ids: Vec<String> = mgr.configured_servers().into_iter().map(|s| s.id).collect();
-            for id in ids {
-                mgr.disconnect(&id);
-            }
-            drop(mgr);
-        }
-    }
-}
-
-impl ScheduleExecutionPort for CliScheduleExecution {
-    fn run<'life0, 'async_trait>(
-        &'life0 self,
-        task: ScheduledTask,
-        run_id: Option<String>,
-        trigger: ScheduledRunTrigger,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ScheduledRun, String>> + Send + 'async_trait>>
-    where
-        'life0: 'async_trait,
-        Self: 'async_trait,
-    {
-        Box::pin(async move {
-            let started_at = SystemClock::new().now_ms();
-            let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
-            self.active.lock().unwrap_or_else(PoisonError::into_inner).insert(task.id.clone(), cancel_tx);
-
-            // Durable Bot routines delegate to the attached Bot routine executor.
-            if task.bot_id.is_some() {
-                let bot_exec = self.bot_routine_executor.lock().unwrap_or_else(PoisonError::into_inner).clone();
-                if let Some(exec) = bot_exec {
-                    let cancel_tok = CancellationToken::new();
-                    let cancel_tok_c = cancel_tok.clone();
-                    let bridge = tokio::spawn(async move {
-                        if *cancel_rx.borrow() {
-                            cancel_tok_c.cancel();
-                            return;
-                        }
-                        while cancel_rx.changed().await.is_ok() {
-                            if *cancel_rx.borrow() {
-                                cancel_tok_c.cancel();
-                                break;
-                            }
-                        }
-                    });
-                    let by_hand = matches!(trigger, ScheduledRunTrigger::Manual { .. });
-                    let res = exec(task.clone(), run_id, trigger, cancel_tok).await;
-                    bridge.abort();
-                    self.active.lock().unwrap_or_else(PoisonError::into_inner).remove(&task.id);
-                    return match res {
-                        Ok(record) => self.store.record_run(record).await,
-                        Err(err) => {
-                            let finished_at = SystemClock::new().now_ms();
-                            self.store
-                                .record_run(ScheduledRun {
-                                    id: uuid::Uuid::new_v4().to_string(),
-                                    task_id: task.id.clone(),
-                                    started_at,
-                                    finished_at,
-                                    result: ScheduledRunResult::Error,
-                                    output: String::new(),
-                                    error: Some(err),
-                                    chat_id: None,
-                                    cancelled: None,
-                                    skip_reason: None,
-                                    by_hand: by_hand.then_some(true),
-                                })
-                                .await
-                        }
-                    };
-                }
-            }
-
-            let mut output = String::new();
-            let mut cancelled_run = false;
-            let mut precheck_event_text: Option<String> = None;
-            let mut pending_precheck: Option<crate::schedule_cli::CliPendingPrecheckCommit> = None;
-            if task.mode == ScheduledTaskMode::Llm && task.precheck.is_some() && task.trigger.is_none() {
-                let by_hand = matches!(trigger, ScheduledRunTrigger::Manual { .. });
-                let eff_run_id = run_id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-                let shared_mcp_for_pre =
-                    task.mcp_server_ids.as_ref().is_some_and(|ids| !ids.is_empty()).then(|| self.shared_mcp_manager());
-                match crate::schedule_cli::run_cli_cron_precheck(crate::schedule_cli::CliPrecheckRequest {
-                    agent_dir: &self.agent_dir,
-                    store: &self.store,
-                    task: &task,
-                    by_hand,
-                    run_id: &eff_run_id,
-                    started_at,
-                    env: &self.env,
-                    shared_mcp: shared_mcp_for_pre,
-                })
-                .await
-                {
-                    Ok(crate::schedule_cli::CliPrecheckStep::Proceed) => {}
-                    Ok(crate::schedule_cli::CliPrecheckStep::Recorded(recorded)) => {
-                        self.active.lock().unwrap_or_else(PoisonError::into_inner).remove(&task.id);
-                        return Ok(recorded);
-                    }
-                    Ok(crate::schedule_cli::CliPrecheckStep::Wake { event_text, commit }) => {
-                        precheck_event_text = Some(event_text);
-                        pending_precheck = Some(commit);
-                    }
-                    Err(err) => {
-                        self.active.lock().unwrap_or_else(PoisonError::into_inner).remove(&task.id);
-                        return Err(err);
-                    }
-                }
-            }
-            let exec_result: Result<(), String> = async {
-                let mcp_only_llm = task.mode == ScheduledTaskMode::Llm
-                    && task.workspace_id.as_deref().is_none_or(str::is_empty)
-                    && task.mcp_server_ids.as_ref().is_some_and(|ids| !ids.is_empty());
-                let workspace = if mcp_only_llm {
-                    None
-                } else {
-                    let workspaces = load_workspaces(&self.agent_dir)?;
-                    let ws_id = task.workspace_id.as_deref().unwrap_or("");
-                    let Some(workspace) = workspaces.into_iter().find(|w| w.id == ws_id) else {
-                        return Err("Register and select a workspace before running a schedule.".to_owned());
-                    };
-                    if workspace.access != "full" {
-                        return Err(UNATTENDED_FULL_ACCESS_REQUIRED.to_owned());
-                    }
-                    if !Path::new(&workspace.folder_path).is_dir() {
-                        return Err(workspace_folder_missing_message(&workspace.name));
-                    }
-                    if !canonical_folder_matches(&workspace.folder_path) {
-                        return Err(UNATTENDED_FULL_ACCESS_REQUIRED.to_owned());
-                    }
-                    Some(workspace)
-                };
-                match task.mode {
-                    ScheduledTaskMode::Script => {
-                        let Some(workspace) = workspace else {
-                            return Err("Register and select a workspace before running a schedule.".to_owned());
-                        };
-                        if task.permission != ScheduledTaskPermission::Full {
-                            return Err("Script schedules require explicit full permission.".to_owned());
-                        }
-                        let ws_path = PathBuf::from(&workspace.folder_path);
-                        assert_scheduled_script_binding(
-                            task.script_binding.as_ref(),
-                            Some(Some(ws_path.as_path())),
-                            task.script.as_deref(),
-                        )?;
-                        let mut env_map = BTreeMap::new();
-                        for (k, v) in self.env.iter() {
-                            env_map.insert(k.to_owned(), v.to_owned());
-                        }
-                        let res = run_bound_scheduled_script(
-                            task.script_binding.as_ref(),
-                            BoundScriptRunOptions {
-                                cwd: ws_path,
-                                timeout_ms: Some(300_000),
-                                output_limit: None,
-                                cancel: Some(cancel_rx),
-                                group_probe: None,
-                                env: env_map,
-                            },
-                            None::<fn() -> std::future::Ready<()>>,
-                        )
-                        .await?;
-                        if res.aborted {
-                            cancelled_run = true;
-                            output = res.stdout;
-                            return Err("Scheduled script was cancelled.".to_owned());
-                        }
-                        if res.exit_code != Some(0) || res.timed_out || res.output_limit_exceeded {
-                            let detail = if res.stderr.trim().is_empty() {
-                                "cancelled, timed out, or exceeded output budget"
-                            } else {
-                                res.stderr.trim()
-                            };
-                            return Err(format!("Scheduled script failed: {detail}"));
-                        }
-                        output = res.stdout;
-                        Ok(())
-                    }
-                    ScheduledTaskMode::Llm => {
-                        let mut effective_prompt = task.prompt.clone().unwrap_or_default();
-                        if let Some(ev) = precheck_event_text.take() {
-                            effective_prompt = if effective_prompt.is_empty() { ev } else { format!("{effective_prompt}\n\n{ev}") };
-                        }
-                        if let ScheduledRunTrigger::Event { ref payload, .. } = trigger
-                            && !payload.is_empty()
-                        {
-                            let fenced = aiden_schedule::precheck::fence_precheck_wake_data(payload);
-                            effective_prompt = if effective_prompt.is_empty() { fenced } else { format!("{effective_prompt}\n\n{fenced}") };
-                        }
-                        let provider_id = task.provider_id.as_deref().unwrap_or("").trim();
-                        let model = task.model.as_deref().unwrap_or("").trim();
-                        if provider_id.is_empty() || model.is_empty() {
-                            return Err("Select an explicit provider and model for unattended inference.".to_owned());
-                        }
-                        let cancel_tok = CancellationToken::new();
-                        let cancel_tok_c = cancel_tok.clone();
-                        let bridge = tokio::spawn(async move {
-                            if *cancel_rx.borrow() {
-                                cancel_tok_c.cancel();
-                                return;
-                            }
-                            while cancel_rx.changed().await.is_ok() {
-                                if *cancel_rx.borrow() {
-                                    cancel_tok_c.cancel();
-                                    break;
-                                }
-                            }
-                        });
-                        let permission = if workspace.is_none() {
-                            "none"
-                        } else {
-                            match task.permission {
-                                ScheduledTaskPermission::Full => "full",
-                                ScheduledTaskPermission::ReadOnly => "read-only",
-                            }
-                        };
-                        let inference_task = ScheduledInferenceTask {
-                            id: task.id.clone(),
-                            prompt: effective_prompt,
-                            provider_id: provider_id.to_owned(),
-                            model: model.to_owned(),
-                            permission: Some(permission.to_owned()),
-                            web_search_enabled: task.web_search_enabled,
-                            mcp_server_ids: task.mcp_server_ids.clone().unwrap_or_default(),
-                        };
-                        let wall_deadline = *self.wall_deadline.lock().unwrap_or_else(PoisonError::into_inner);
-                        let shared_mcp = (!inference_task.mcp_server_ids.is_empty()).then(|| self.shared_mcp_manager());
-                        let opts = ScheduledInferenceOptions { wall_deadline, shared_mcp };
-                        let ws_path_buf = workspace.as_ref().map(|w| PathBuf::from(&w.folder_path));
-                        let res = run_scheduled_inference_with_options(
-                            &self.agent_dir,
-                            ws_path_buf.as_deref(),
-                            &inference_task,
-                            &self.env,
-                            cancel_tok,
-                            opts,
-                            || Ok(()),
-                        )
-                        .await;
-                        bridge.abort();
-                        output = res?;
-                        if let Some(commit) = pending_precheck {
-                            commit.commit(SystemClock::new().now_ms()).await;
-                        }
-                        Ok(())
-                    }
-                }
-            }
-            .await;
-
-            self.active.lock().unwrap_or_else(PoisonError::into_inner).remove(&task.id);
-            let finished_at = SystemClock::new().now_ms();
-            let by_hand = matches!(trigger, ScheduledRunTrigger::Manual { .. });
-            let run_id = run_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-            let record = match exec_result {
-                Ok(()) => ScheduledRun {
-                    id: run_id,
-                    task_id: task.id.clone(),
-                    started_at,
-                    finished_at,
-                    result: ScheduledRunResult::Success,
-                    output,
-                    error: None,
-                    chat_id: None,
-                    cancelled: None,
-                    skip_reason: None,
-                    by_hand: by_hand.then_some(true),
-                },
-                Err(err) if cancelled_run => ScheduledRun {
-                    id: run_id,
-                    task_id: task.id.clone(),
-                    started_at,
-                    finished_at,
-                    result: ScheduledRunResult::Blocked,
-                    output,
-                    error: Some(err),
-                    chat_id: None,
-                    cancelled: Some(true),
-                    skip_reason: None,
-                    by_hand: by_hand.then_some(true),
-                },
-                Err(err) => ScheduledRun {
-                    id: run_id,
-                    task_id: task.id.clone(),
-                    started_at,
-                    finished_at,
-                    result: ScheduledRunResult::Error,
-                    output,
-                    error: Some(err),
-                    chat_id: None,
-                    cancelled: None,
-                    skip_reason: None,
-                    by_hand: by_hand.then_some(true),
-                },
-            };
-            self.store.record_run(record).await
-        })
-    }
-
-    fn cancel(&self, task_id: &str) -> bool {
-        if let Some(tx) = self.active.lock().unwrap_or_else(PoisonError::into_inner).get(task_id) {
-            tx.send(true).ok();
-            true
-        } else {
-            false
-        }
-    }
-
-    fn cancel_all(&self) {
-        for tx in self.active.lock().unwrap_or_else(PoisonError::into_inner).values() {
-            tx.send(true).ok();
-        }
-    }
-
-    fn runs_bot_routines(&self) -> bool {
-        self.bot_routine_executor.lock().unwrap_or_else(PoisonError::into_inner).is_some()
-    }
+/// The server's tasks. One only the desktop app can start stays off.
+fn open_schedules(agent_dir: &Path) -> ScheduleStore {
+    ScheduleStore::open_as(ScheduleHost::Server, agent_dir, Arc::new(|| SystemClock::new().now_ms()))
 }
 
 /// Unified CLI scheduler backed by `aiden-schedule`, `daemon_turns::run_scheduled_inference_with_options`,
@@ -2316,6 +1940,7 @@ pub struct CliScheduler {
     /// Core scheduling service.
     pub service: Arc<ScheduleServiceCore>,
     rearm: Arc<tokio::sync::Notify>,
+    pub(crate) watches: Arc<CliWatches>,
     ticker_cancel: CancellationToken,
     ticker_handle: Mutex<Option<tokio::task::JoinHandle<()>>>,
     env: EnvSnapshot,
@@ -2329,9 +1954,20 @@ impl CliScheduler {
 
     fn new(agent_dir: PathBuf, stderr: OutputSink, env: EnvSnapshot) -> Arc<Self> {
         protect_cli_hook_store(&agent_dir);
-        let store = Arc::new(ScheduleStore::open(&agent_dir));
-        let execution = Arc::new(CliScheduleExecution::new(agent_dir.clone(), Arc::clone(&store), env.clone()));
-        let events = Arc::new(CliScheduleEvents { stderr });
+        let store = Arc::new(open_schedules(&agent_dir));
+        let execution = Arc::new(CliScheduleExecution::new(
+            agent_dir.clone(),
+            Arc::clone(&store),
+            env.clone(),
+            Arc::clone(&stderr),
+        ));
+        let checks = Arc::clone(&execution.checks);
+        let rearm = Arc::new(tokio::sync::Notify::new());
+        let events = Arc::new(CliScheduleEvents {
+            stderr: Arc::clone(&stderr),
+            checks: Arc::clone(&checks),
+            rearm: Arc::clone(&rearm),
+        });
         let service = Arc::new(ScheduleServiceCore::new(
             Arc::clone(&store),
             Arc::clone(&execution) as Arc<dyn ScheduleExecutionPort>,
@@ -2348,15 +1984,18 @@ impl CliScheduler {
             let expected = scheduled_task_script_name(task);
             assert_scheduled_script_binding(task.script_binding.as_ref(), Some(folder.as_deref()), expected)
         })));
-        let rearm = Arc::new(tokio::sync::Notify::new());
         let wake_rearm = Arc::clone(&rearm);
         service.set_wake_notifier(Some(Arc::new(move || wake_rearm.notify_one())));
+        drop(execution.service.set(Arc::downgrade(&service)));
+        let warn = Arc::new(move |message: &str| stderr(&format!("{message}\n")));
+        let watches = CliWatches::new(&service, Arc::clone(&store), checks, warn);
         Arc::new(Self {
             agent_dir,
             store,
             execution,
             service,
             rearm,
+            watches,
             ticker_cancel: CancellationToken::new(),
             ticker_handle: Mutex::new(None),
             env,
@@ -2404,16 +2043,13 @@ impl CliScheduler {
         let now = SystemClock::new().now_ms();
         let _ = self.service.process_due(false).await;
         let _ = self.service.pump_catch_up(now);
-        let handle = tokio::spawn(crate::schedule_cli::drive_cli_wall_clock(
-            crate::schedule_cli::CliWallClockContext {
+        let handle =
+            tokio::spawn(crate::schedule_cli::drive_cli_wall_clock(crate::schedule_cli::CliWallClockContext {
                 service: Arc::clone(&self.service),
-                store: Arc::clone(&self.store),
-                agent_dir: self.agent_dir.clone(),
-                env: self.env.clone(),
+                watches: Arc::clone(&self.watches),
                 rearm: Arc::clone(&self.rearm),
                 cancel: self.ticker_cancel.clone(),
-            },
-        ));
+            }));
         *self.ticker_handle.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle);
         Ok(())
     }
@@ -2427,7 +2063,7 @@ impl CliScheduler {
         }
         self.service.stop_and_settle().await;
         let exec = Arc::clone(&self.execution);
-        drop(tokio::task::spawn_blocking(move || exec.disconnect_mcp()).await);
+        drop(tokio::task::spawn_blocking(move || exec.mcp.disconnect()).await);
     }
 
     async fn save_input(&self, mut input: ScheduledTaskInput, bind_from_disk: bool) -> Result<ScheduledTask, String> {
@@ -2471,13 +2107,22 @@ impl CliScheduler {
                 if input.enabled != Some(false) {
                     return Err("Enabled LLM schedules require an explicit provider and model.".to_owned());
                 }
-            } else if input.provider_fingerprint.is_none() {
-                let p = input.provider_id.as_deref().unwrap_or("");
-                let m = input.model.as_deref().unwrap_or("");
-                let digest = Sha256::digest(format!("{p}:{m}").as_bytes());
-                input.provider_fingerprint = Some(digest.iter().map(|b| format!("{b:02x}")).collect());
+            } else {
+                let provider = input.provider_id.as_deref().unwrap_or("").trim();
+                let model = input.model.as_deref().unwrap_or("").trim();
+                let fingerprint = provider_fingerprint(&self.agent_dir, &self.env, provider, model)?;
+                input.provider_fingerprint = Some(fingerprint);
             }
         }
+        // Approved as they are configured now; a later change stops the task.
+        let ids = input.mcp_server_ids.clone().unwrap_or_default();
+        let servers = if ids.is_empty() { Vec::new() } else { self.execution.mcp.shared().configured_servers() };
+        let bindings = ids.iter().map(|id| {
+            let server = servers.iter().find(|server| server.enabled && server.id == *id).cloned();
+            let server = server.ok_or("Choose an enabled scheduled MCP connection.")?;
+            Ok(scheduled_mcp_server_binding_for(&mcp_binding_details(server)))
+        });
+        input.mcp_server_bindings = Some(bindings.collect::<Result<Vec<_>, String>>()?);
         self.service.save(input, ServiceMutationOptions::default()).await
     }
 
@@ -2497,7 +2142,7 @@ impl CliScheduler {
         match action {
             "list" => {
                 let tasks = if self.agent_dir.join("schedules.json").exists() {
-                    ScheduleStore::open(&self.agent_dir).list().await
+                    open_schedules(&self.agent_dir).list().await
                 } else {
                     self.store.list().await
                 };
@@ -2613,12 +2258,10 @@ impl CliScheduler {
                 value.filter(|s| !s.is_empty()).ok_or("Provide a JSON file containing ScheduledTaskInput.")?,
             )),
             "test" => {
-                crate::schedule_cli::test_cli_task_codemode(
-                    &self.store,
-                    &self.agent_dir,
-                    value.filter(|s| !s.is_empty()).ok_or("Provide a task id.")?,
-                )
-                .await
+                let id = value.filter(|s| !s.is_empty()).ok_or("Provide a task id.")?;
+                let task = self.store.get(id).await.ok_or_else(|| format!("Scheduled task {id} not found."))?;
+                let tested = self.execution.checks.test(&task, SystemClock::new().now_ms()).await?;
+                serde_json::to_value(tested).map_err(|e| e.to_string())
             }
             "remove" => {
                 let id = value.filter(|s| !s.is_empty()).ok_or_else(|| SCHEDULE_USAGE.to_owned())?;

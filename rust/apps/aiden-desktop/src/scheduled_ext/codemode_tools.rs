@@ -7,39 +7,24 @@ use std::sync::{Arc, OnceLock, Weak};
 
 use aiden_agent_core::{AgentTool, SpecTool};
 use aiden_chat_orchestration::mcp::McpManager;
-use aiden_chat_orchestration::scheduled_checks::{CheckTools, QuickJsCheckSandbox};
+use aiden_chat_orchestration::scheduled_checks::ScheduledCheck;
 use aiden_config::PortableConfigStores;
 use aiden_core::{Clock, SystemClock};
 use aiden_schedule::application::AppTestCodemodeInput;
-use aiden_schedule::codemode::{
-    CodemodeAstScanResult, ScheduledCodemodeEventInput, ScheduledCodemodeOutcome, ScheduledCodemodeRunOptions,
-    is_forbidden_scheduled_tool, run_scheduled_codemode_check, scan_scheduled_codemode_ast,
-    test_scheduled_codemode_check,
-};
+use aiden_schedule::codemode::{CodemodeAstScanResult, ScheduledCodemodeOutcome, scan_scheduled_codemode_ast};
 use aiden_schedule::codemode_triggers::{CodemodeCheckRequest, TaskCompletion};
 use aiden_schedule::execution_policy::scheduled_generation_tool_policy;
 use aiden_schedule::precheck::{PrecheckRunnerPort, PrecheckStateRecord};
 use aiden_schedule::service::ScheduleServiceCore;
 use aiden_schedule::trigger::ScheduledTaskCodemodeTestResult;
-use aiden_schedule::types::{ScheduledCodemodeBinding, ScheduledMcpServerBinding, ScheduledTask};
+use aiden_schedule::types::{ScheduledMcpServerBinding, ScheduledTask};
 use aiden_schedule::{ScheduledTaskExecutionBoundary, assert_assistant_schedule_execution_boundary};
 use aiden_tools::coding::{APPROVAL_TOOL_NAMES, CodingToolsOptions, build_coding_tools};
 use async_trait::async_trait;
-use serde_json::Value;
 
 use crate::schedule_runtime::{assert_mcp_bindings, task_workspace_folder};
 
 type Tools = Vec<Arc<dyn AgentTool>>;
-
-/// `executeCodemodeCheck`'s input.
-struct Check {
-    code: String,
-    binding: Option<ScheduledCodemodeBinding>,
-    args: Option<Value>,
-    state: Value,
-    runs: u64,
-    event: Option<ScheduledCodemodeEventInput>,
-}
 
 /// Runs scheduled checks with this profile's folders and connectors.
 pub(crate) struct DesktopChecks {
@@ -72,7 +57,7 @@ async fn mcp_tools(
         if let Some(bindings) = &bindings {
             assert_mcp_bindings(&mcp, bindings)?;
         }
-        mcp.strict_tools(Some(&ids))
+        mcp.strict_tools(Some(&ids), None)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -119,39 +104,17 @@ impl DesktopChecks {
         {
             tools = mcp_tools(&self.mcp, ids, policy.mcp_server_bindings.clone()).await?;
         }
-        tools.retain(|tool| {
-            !policy.exclude_tool_names.contains(tool.name()) && !is_forbidden_scheduled_tool(tool.name())
-        });
+        tools.retain(|tool| !policy.exclude_tool_names.contains(tool.name()));
         Ok(tools)
     }
 
-    fn options(&self, check: Check, tools: Tools) -> ScheduledCodemodeRunOptions {
-        let tools = CheckTools::new(tools);
-        ScheduledCodemodeRunOptions {
-            code: check.code,
-            binding: check.binding,
-            skip_binding_check: false,
-            args: check.args,
-            state: Some(check.state).filter(|state| !state.is_null()),
-            now_ms: self.clock.now_ms(),
-            runs: check.runs,
-            event: check.event,
-            tools: tools.defs(),
-            executor: Arc::new(tools),
-            sandbox: Arc::new(QuickJsCheckSandbox),
-            timeout_ms: None,
-            memory_limit_bytes: None,
-            max_tool_calls: None,
-        }
-    }
-
-    async fn run(&self, task: &ScheduledTask, check: Check) -> ScheduledCodemodeOutcome {
+    async fn run(&self, task: &ScheduledTask, check: ScheduledCheck) -> ScheduledCodemodeOutcome {
         // Code that calls no tool needs none, so an offline connector can't stop it.
         let scan = scan_scheduled_codemode_ast(&check.code);
         let needs_none = matches!(&scan, CodemodeAstScanResult::Ok { tools, .. } if tools.is_empty());
         let tools = if needs_none { Ok(Vec::new()) } else { self.task_tools(task).await };
         match tools {
-            Ok(tools) => run_scheduled_codemode_check(self.options(check, tools)).await,
+            Ok(tools) => check.run(tools).await,
             Err(error) => ScheduledCodemodeOutcome::Err {
                 error,
                 unavailable: false,
@@ -166,7 +129,8 @@ impl DesktopChecks {
     pub(crate) async fn run_watch(&self, request: CodemodeCheckRequest) -> ScheduledCodemodeOutcome {
         let CodemodeCheckRequest { task, code, args, state, runs, event } = request;
         let binding = task.codemode_binding.clone();
-        self.run(&task, Check { code, binding, args, state: state.unwrap_or_default(), runs, event }).await
+        let now_ms = self.clock.now_ms();
+        self.run(&task, ScheduledCheck { code, binding, args, state, now_ms, runs, event }).await
     }
 
     /// **Test check** (`testCodemode`): the unsaved code with the chosen folder's or connectors'
@@ -177,21 +141,21 @@ impl DesktopChecks {
         folder: Option<&Path>,
     ) -> Result<ScheduledTaskCodemodeTestResult, String> {
         let ids = input.mcp_server_ids.unwrap_or_default();
-        let mut tools = match folder {
+        let tools = match folder {
             Some(folder) => workspace_tools(folder),
             None if ids.is_empty() => Vec::new(),
             None => mcp_tools(&self.mcp, ids, input.mcp_server_bindings).await?,
         };
-        tools.retain(|tool| !is_forbidden_scheduled_tool(tool.name()));
-        let check = Check {
+        let check = ScheduledCheck {
             code: input.code,
             binding: None,
             args: input.args,
-            state: input.state.unwrap_or_default(),
+            state: input.state,
+            now_ms: self.clock.now_ms(),
             runs: 0,
             event: input.event,
         };
-        Ok(test_scheduled_codemode_check(self.options(check, tools)).await)
+        Ok(check.test(tools).await)
     }
 }
 
@@ -201,11 +165,12 @@ impl PrecheckRunnerPort for DesktopChecks {
         let Some(precheck) = task.precheck.clone() else {
             return ScheduledCodemodeOutcome::unavailable("This task has no pre-check.");
         };
-        let check = Check {
+        let check = ScheduledCheck {
             code: precheck.code,
             binding: task.precheck_binding.clone(),
             args: precheck.args,
-            state: saved.state.clone(),
+            state: Some(saved.state.clone()),
+            now_ms: self.clock.now_ms(),
             runs: saved.runs,
             event: None,
         };

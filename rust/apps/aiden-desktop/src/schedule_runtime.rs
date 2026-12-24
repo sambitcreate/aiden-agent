@@ -1980,36 +1980,8 @@ fn chat_model_selection(stores: &PortableConfigStores, provider_id: String, mode
 
 /// `listMcpServerDetails`, less servers kept for some workspaces: a task that names one has no workspace.
 fn mcp_details_for(mcp: &aiden_chat_orchestration::mcp::McpManager) -> Vec<ToolMcpServerDetails> {
-    use aiden_mcp::exposure::McpExposure;
-    let mut servers = mcp.configured_servers();
-    servers.retain(|server| !server.is_workspace_only());
-    servers
-        .into_iter()
-        .map(|server| {
-            let authority = ToolMcpServerAuthority {
-                description: server.description.clone(),
-                args: (!server.args.is_empty()).then(|| server.args.clone()),
-                env: (!server.env.is_empty()).then(|| server.env.clone()),
-                headers: (!server.headers.is_empty()).then(|| server.headers.clone()),
-                oauth: server.oauth.then(|| json!(true)),
-                auth_server_metadata_url: server.auth_server_metadata_url.clone(),
-                oauth_client_id: server.oauth_client_id.clone(),
-                oauth_client_secret: server.oauth_client_secret.clone(),
-                auth_provider: server.auth_provider.clone(),
-                preset_id: server.preset_id.clone(),
-                exposure: Some(
-                    match server.exposure {
-                        McpExposure::Auto => "auto",
-                        McpExposure::Direct => "direct",
-                        McpExposure::Hidden => "hidden",
-                    }
-                    .to_owned(),
-                ),
-                hidden_tools: (!server.hidden_tools.is_empty()).then(|| server.hidden_tools.clone()),
-            };
-            ToolMcpServerDetails { server: tool_mcp_server(server), authority }
-        })
-        .collect()
+    let servers = mcp.configured_servers().into_iter().filter(|server| !server.is_workspace_only());
+    servers.map(aiden_chat_orchestration::scheduled_checks::mcp_binding_details).collect()
 }
 
 /// `assertScheduledMcpServerBindings` over the configured servers, matched in binding order: a bound
@@ -2031,20 +2003,6 @@ pub(crate) fn uuid_like(now_ms: i64) -> String {
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let at = now_ms.max(0);
     format!("{at:x}-{n:x}")
-}
-
-fn tool_mcp_server(server: aiden_mcp::server::McpServer) -> ToolMcpServer {
-    ToolMcpServer {
-        id: server.id,
-        name: server.name,
-        transport: match server.transport {
-            aiden_mcp::server::McpTransport::Stdio => "stdio".to_owned(),
-            aiden_mcp::server::McpTransport::Http => "http".to_owned(),
-        },
-        url: server.url,
-        command: server.command,
-        enabled: server.enabled,
-    }
 }
 
 fn mcp_servers(scheduler: &SchedulerHandle) -> Vec<ToolMcpServer> {

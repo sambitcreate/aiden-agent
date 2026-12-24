@@ -20,7 +20,7 @@ use tokio::sync::Notify;
 
 use crate::serve_parity::support::{FakeOAuthOptions, FakeOAuthServer, LoopbackServer, temp_dir};
 
-async fn http_mcp_server(tools: Vec<Value>) -> (LoopbackServer, Arc<std::sync::Mutex<Vec<Value>>>) {
+pub async fn http_mcp_server(tools: Vec<Value>) -> (LoopbackServer, Arc<std::sync::Mutex<Vec<Value>>>) {
     let reqs = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
     let reqs_c = Arc::clone(&reqs);
     let srv = LoopbackServer::start_sync(move |_m, _p, _h, body| {

@@ -1,0 +1,167 @@
+//! Pre-checks and **Test check** in `aiden serve`: the task's own JavaScript, with the tools it was
+//! approved for, before any model is asked (`packages/cli/src/schedules.ts`).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use aiden_schedule::types::{ScheduledRunResult, ScheduledTask, ScheduledTaskInput};
+use aiden_server::serve_startup::CliScheduler;
+use serde_json::{Value, json};
+
+use super::mcp_and_oauth::http_mcp_server;
+use super::support::{LoopbackServer, openai_sse_text, shared_log, temp_dir, write_models_json};
+
+/// A profile with one Full access workspace and a model that logs what it is asked.
+struct Server {
+    agent: PathBuf,
+    project: PathBuf,
+    scheduler: Arc<CliScheduler>,
+    asked: Arc<Mutex<Vec<Value>>>,
+    _model: LoopbackServer,
+}
+
+impl Server {
+    async fn start(root: &Path) -> Self {
+        let (agent, project) = (root.join("agent"), root.join("project"));
+        fs::create_dir_all(&agent).unwrap();
+        fs::create_dir_all(&project).unwrap();
+        let project = project.canonicalize().unwrap();
+        let workspaces = json!([{ "id": "ws", "name": "Project", "folderPath": project, "access": "full" }]);
+        fs::write(agent.join("workspaces.json"), workspaces.to_string()).unwrap();
+        let asked = shared_log();
+        let log = Arc::clone(&asked);
+        let model = LoopbackServer::start_sync(move |_, _, _, body| {
+            log.lock().unwrap().push(serde_json::from_str(&body).unwrap());
+            (200, "text/event-stream".into(), openai_sse_text("Looked into it", "stop"))
+        })
+        .await;
+        write_models_json(&agent, "cli-test", "openai-completions", &format!("{}/v1", model.base_url()));
+        let scheduler = CliScheduler::open(agent.clone());
+        Self { agent, project, scheduler, asked, _model: model }
+    }
+
+    /// Saves an hourly task as `aiden schedule save` does.
+    async fn save(&self, extra: Value) -> ScheduledTask {
+        let mut input = json!({
+            "name": "Hourly", "mode": "llm", "cron": "0 * * * *", "timezone": "UTC", "workspaceId": "ws",
+            "prompt": "Look into it.", "permission": "read-only", "providerId": "cli-test", "model": "test"
+        });
+        input.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let input: ScheduledTaskInput = serde_json::from_value(input).unwrap();
+        self.scheduler.save(input, false).await.unwrap()
+    }
+
+    fn state(&self) -> Value {
+        let text = fs::read_to_string(self.agent.join("schedule-codemode-state.json")).unwrap();
+        serde_json::from_str::<Value>(&text).unwrap()["entries"].take()
+    }
+
+    fn asked(&self) -> Vec<Value> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+/// The model is asked only when the check says so, and is told what it found as data.
+#[tokio::test]
+async fn a_pre_check_decides_whether_the_model_is_asked() {
+    let dir = temp_dir();
+    let server = Server::start(dir.path()).await;
+    let code = "const read = await tools.read_file({ path: 'signal.txt' }); \
+        const alert = JSON.stringify(read).includes('ALERT'); \
+        return { state: { alert }, ...(alert ? { wake: { prompt: 'ALERT was state ' + JSON.stringify(state) } } : {}) };";
+    let task = server.save(json!({ "precheck": { "code": code } })).await;
+
+    fs::write(server.project.join("signal.txt"), "all quiet").unwrap();
+    let quiet = server.scheduler.run_now(&task.id, None).await.unwrap();
+    assert_eq!(quiet.result, ScheduledRunResult::Silent, "{quiet:?}");
+    assert_eq!((quiet.output.as_str(), quiet.error.as_deref()), ("", None));
+    assert!(server.asked().is_empty());
+    assert_eq!(server.state()[&task.id]["state"], json!({ "alert": false }));
+
+    fs::write(server.project.join("signal.txt"), "ALERT").unwrap();
+    let woken = server.scheduler.run_now(&task.id, None).await.unwrap();
+    assert_eq!((woken.result, woken.output.as_str()), (ScheduledRunResult::Success, "Looked into it"), "{woken:?}");
+    let asked = server.asked();
+    assert_eq!(asked.len(), 1);
+    let messages = asked[0]["messages"].to_string();
+    assert!(messages.contains("Look into it.") && messages.contains("Pre-check output"), "{messages}");
+    assert_eq!(server.state()[&task.id]["state"], json!({ "alert": true }));
+    assert!(messages.contains("ALERT was state") && messages.contains("false"), "{messages}");
+    assert_eq!(server.state()[&task.id]["runs"], json!(2));
+
+    server.scheduler.service.remove(&task.id, Default::default()).await.unwrap();
+    assert_eq!(server.state(), json!({}), "a removed task leaves no state");
+}
+
+#[tokio::test]
+async fn a_pre_check_that_finishes_turns_its_task_off_and_a_failed_one_is_an_error() {
+    let dir = temp_dir();
+    let server = Server::start(dir.path()).await;
+    let done =
+        server.save(json!({ "precheck": { "code": "return { done: true, wake: { prompt: 'Last one.' } };" } })).await;
+    let run = server.scheduler.run_now(&done.id, None).await.unwrap();
+    assert_eq!(run.result, ScheduledRunResult::Success, "{run:?}");
+    let task = server.scheduler.store.get(&done.id).await.unwrap();
+    assert!(!task.enabled && task.completed_at.is_some());
+
+    let broken = server.save(json!({ "precheck": { "code": "throw new Error('no such page');" } })).await;
+    let run = server.scheduler.run_now(&broken.id, None).await.unwrap();
+    assert_eq!(run.result, ScheduledRunResult::Error);
+    assert!(run.error.unwrap().contains("no such page"));
+    assert_eq!(server.asked().len(), 1, "a failed check never asks the model");
+}
+
+/// A check may call the MCP servers its task was approved with, as they were approved.
+#[tokio::test]
+async fn a_check_uses_the_approved_mcp_servers_and_stops_when_one_changes() {
+    let dir = temp_dir();
+    let server = Server::start(dir.path()).await;
+    let tools = vec![json!({ "name": "status", "description": "Status", "inputSchema": { "type": "object" } })];
+    let (mcp, calls) = http_mcp_server(tools).await;
+    let config = |name: &str| {
+        json!([{
+            "id": "vis", "name": name, "transport": "http", "url": format!("{}/mcp", mcp.base_url()), "enabled": true
+        }])
+    };
+    let path = server.agent.join("aiden-mcp.json");
+    fs::write(&path, config("Vis").to_string()).unwrap();
+    let code = "const answer = await tools.vis__status({}); return { state: answer.content[0].text };";
+    let task = server
+        .save(
+            json!({ "workspaceId": null, "permission": "full", "mcpServerIds": ["vis"], "precheck": { "code": code } }),
+        )
+        .await;
+    assert_eq!(task.mcp_server_bindings.as_ref().unwrap().len(), 1);
+
+    let tested = server.scheduler.command(&["test".into(), task.id.clone()]).await.unwrap();
+    assert_eq!((&tested["ok"], &tested["nextState"]), (&json!(true), &json!("ok")), "{tested}");
+    assert!(!server.agent.join("schedule-codemode-state.json").exists(), "a dry run saves nothing");
+    let run = server.scheduler.run_now(&task.id, None).await.unwrap();
+    assert_eq!(run.result, ScheduledRunResult::Silent, "{run:?}");
+    let called =
+        |calls: &Mutex<Vec<Value>>| calls.lock().unwrap().iter().filter(|r| r["method"] == "tools/call").count();
+    assert_eq!(called(&calls), 2);
+
+    let mut moved = config("Vis");
+    moved[0]["url"] = json!(format!("{}/other", mcp.base_url()));
+    fs::write(&path, moved.to_string()).unwrap();
+    let run = server.scheduler.run_now(&task.id, None).await.unwrap();
+    assert_eq!(run.result, ScheduledRunResult::Error, "{run:?}");
+    assert_eq!(called(&calls), 2, "a server that changed since it was approved is not called");
+}
+
+/// `providerFingerprint`: a task keeps to the connection it was saved with.
+#[tokio::test]
+async fn a_changed_provider_connection_stops_the_task_until_it_is_saved_again() {
+    let dir = temp_dir();
+    let server = Server::start(dir.path()).await;
+    let task = server.save(json!({})).await;
+    assert_eq!(task.provider_fingerprint.as_ref().map(String::len), Some(64));
+    let other = LoopbackServer::start_sync(|_, _, _, _| (500, "text/plain".into(), String::new())).await;
+    write_models_json(&server.agent, "cli-test", "openai-completions", &format!("{}/v1", other.base_url()));
+    let run = server.scheduler.run_now(&task.id, None).await.unwrap();
+    assert_eq!(run.result, ScheduledRunResult::Error);
+    assert!(run.error.unwrap().contains("The scheduled provider connection changed."));
+    assert!(server.asked().is_empty());
+}

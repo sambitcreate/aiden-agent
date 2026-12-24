@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use aiden_schedule::run_ledger::{RunLedger, SCHEDULE_RUNS_DB_FILE, StoredRun, read_run_chat_ids, scheduled_chat_ids};
 use aiden_schedule::store::ScheduleStore;
-use aiden_schedule::task_file::TASK_NEEDS_NEWER_APP;
 use aiden_schedule::types::{ScheduledTaskInput, ScheduledTaskMode};
 use serde_json::{Value, json};
 
@@ -138,61 +137,78 @@ async fn a_file_from_a_newer_schema_stays_as_it_is() {
     assert_eq!(names, ["Mine"]);
 }
 
-#[tokio::test]
-async fn a_task_only_a_newer_app_can_run_stays_off_here_and_unchanged_on_disk() {
-    let dir = tempfile::tempdir().unwrap();
-    let options = [
-        json!({ "precheck": { "code": "return null;" } }),
-        json!({ "precheck": { "script": "check.sh" } }),
-        json!({ "trigger": { "kind": "future_event", "server": "s" } }),
-        json!({
-            "cron": "",
-            "trigger": { "kind": "mcp_event", "serverId": "github", "event": "notifications/resources/updated" }
-        }),
-        json!({
-            "cron": "",
-            "trigger": {
-                "kind": "watch",
-                "source": { "type": "codemode", "code": "return null;" },
-                "everyMinutes": 15
-            }
-        }),
-        json!({ "trigger": { "kind": "watch", "source": { "type": "future_watch" }, "everyMinutes": 15 } }),
-    ];
-    let tasks: Vec<Value> =
-        options.iter().enumerate().map(|(index, option)| task(&format!("task-{index}"), option.clone())).collect();
-    std::fs::write(dir.path().join("schedules.json"), json!({ "version": 1, "tasks": tasks }).to_string()).unwrap();
-
-    let store = open(dir.path());
-    for (index, original) in tasks.iter().enumerate() {
-        let id = format!("task-{index}");
-        let listed = store.get(&id).await.unwrap();
-        assert!(!listed.enabled, "{id}");
-        assert_eq!(listed.last_error.as_deref(), Some(TASK_NEEDS_NEWER_APP), "{id}");
-        assert_eq!(store.set_enabled(&id, true).await.unwrap_err(), TASK_NEEDS_NEWER_APP);
-        assert!(store.save(&renamed(&id, "Changed", "Report")).await.is_err(), "{id}");
-        // Another task's write must not store "off" for it.
-        store.save(&daily(&format!("Other {index}"))).await.unwrap();
-        assert_eq!(&stored_task(dir.path(), &id), original);
-    }
-    assert!(store.remove("task-0").await.unwrap());
+/// Every way a task can start that main v0.74 stores, and one no version has.
+fn starts() -> Vec<(&'static str, Value)> {
+    let watch =
+        |source: Value| json!({ "cron": "", "trigger": { "kind": "watch", "source": source, "everyMinutes": 15 } });
+    let labels = json!({ "providerLabel": "Mail", "accountLabel": "Work", "resourceLabel": "Inbox" });
+    vec![
+        ("one-shot", json!({ "cron": "", "runAt": NOW + 60_000 })),
+        ("expiring", json!({ "expiresAt": NOW + 60_000 })),
+        ("pre-check", json!({ "precheck": { "code": "return null;" } })),
+        ("codemode", watch(json!({ "type": "codemode", "code": "return null;" }))),
+        ("url", watch(json!({ "type": "url", "url": "https://example.com/status" }))),
+        ("webhook", json!({ "cron": "", "trigger": { "kind": "webhook", "gapMinutes": 5 } })),
+        (
+            "connector",
+            json!({ "cron": "", "trigger": {
+                "kind": "connector", "everyMinutes": 15, "source": labels,
+                "condition": { "kind": "email", "unreadOnly": true }
+            } }),
+        ),
+        (
+            "mcp-event",
+            json!({ "cron": "", "trigger": { "kind": "mcp_event", "serverId": "github", "event": "resource_updated" } }),
+        ),
+        ("future-kind", json!({ "trigger": { "kind": "future_event", "server": "s" } })),
+        ("future", watch(json!({ "type": "future_watch" }))),
+    ]
 }
 
+/// A task a program can't start is listed as off there with why, can't be turned on or edited there,
+/// and stays as it is on disk; every other task loads as it was saved.
 #[tokio::test]
-async fn supported_electron_v073_schedule_options_load_enabled() {
-    let dir = tempfile::tempdir().unwrap();
-    let options = [json!({ "cron": "", "runAt": NOW + 60_000 }), json!({ "expiresAt": NOW + 60_000 })];
-    let tasks: Vec<Value> =
-        options.iter().enumerate().map(|(index, option)| task(&format!("task-{index}"), option.clone())).collect();
-    std::fs::write(dir.path().join("schedules.json"), json!({ "version": 1, "tasks": tasks }).to_string()).unwrap();
-
-    let store = open(dir.path());
-    for index in 0..tasks.len() {
-        let id = format!("task-{index}");
-        let listed = store.get(&id).await.unwrap();
-        assert!(listed.enabled, "{id} should load enabled, got last_error={:?}", listed.last_error);
-        assert_eq!(listed.last_error, None, "{id}");
+async fn a_task_this_program_cannot_start_stays_off_there_and_unchanged_on_disk() {
+    use aiden_schedule::task_file::{ScheduleHost, TASK_NEEDS_DESKTOP_APP, TASK_NEEDS_NEWER_APP};
+    for host in [ScheduleHost::Desktop, ScheduleHost::Server] {
+        let dir = tempfile::tempdir().unwrap();
+        let tasks: Vec<Value> = starts().into_iter().map(|(id, start)| task(id, start)).collect();
+        std::fs::write(dir.path().join("schedules.json"), json!({ "version": 1, "tasks": tasks }).to_string()).unwrap();
+        let store = ScheduleStore::open_as(host, dir.path(), Arc::new(|| NOW));
+        for original in &tasks {
+            let id = original["id"].as_str().unwrap();
+            let listed = store.get(id).await.unwrap();
+            let reason = match (id, host) {
+                ("future" | "future-kind", _) => Some(TASK_NEEDS_NEWER_APP),
+                ("url" | "webhook" | "connector" | "mcp-event", ScheduleHost::Server) => Some(TASK_NEEDS_DESKTOP_APP),
+                _ => None,
+            };
+            assert_eq!((listed.enabled, listed.last_error.as_deref()), (reason.is_none(), reason), "{host:?} {id}");
+            if let Some(reason) = reason {
+                assert_eq!(store.set_enabled(id, true).await.unwrap_err(), reason);
+                assert_eq!(store.save(&renamed(id, "Changed", "Report")).await.unwrap_err(), reason);
+            }
+            // Another task's write must not store "off" for it.
+            store.save(&daily(&format!("Other {id}"))).await.unwrap();
+            assert_eq!(&stored_task(dir.path(), id), original, "{host:?}");
+        }
+        assert!(store.remove("future").await.unwrap());
     }
+}
+
+/// `normalizeStoredTask` (main's schedule-store-core.ts:1021).
+#[tokio::test]
+async fn a_task_whose_pre_check_cannot_be_read_is_listed_off_and_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let broken = task("task-1", json!({ "precheck": { "code": 7 } }));
+    std::fs::write(dir.path().join("schedules.json"), json!({ "version": 1, "tasks": [broken] }).to_string()).unwrap();
+    let store = open(dir.path());
+    let listed = store.get("task-1").await.unwrap();
+    assert!(!listed.enabled);
+    let problem = listed.last_error.unwrap();
+    assert!(problem.starts_with("Needs attention: "), "{problem}");
+    store.save(&daily("Other")).await.unwrap();
+    assert_eq!(stored_task(dir.path(), "task-1"), broken);
 }
 
 #[tokio::test]

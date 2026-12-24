@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use aiden_agent_core::AgentTool;
+use aiden_mcp::assistant::McpWorkspace;
 use aiden_mcp::discovery::{
     DiscoveryServer, MCP_DISCOVERY_DEADLINES, McpServerDiscoveryResult, Settled, mcp_server_discovery_budget_ms,
     merge_mcp_server_discovery, race_deadline,
@@ -56,15 +57,23 @@ impl McpManager {
 
     /// `collectMcpAgentTools(servers, { strict: true })` for an unattended check: every server in
     /// `scope` (`None` = every configured one) answers live, or the check has no tools at all.
-    /// Never served from a kept catalog.
-    pub fn strict_tools(&self, scope: Option<&[String]>) -> Result<Vec<Arc<dyn AgentTool>>, String> {
+    /// Never served from a kept catalog. `workspace_id` is the task's, for a server kept for some.
+    pub fn strict_tools(
+        &self,
+        scope: Option<&[String]>,
+        workspace_id: Option<&str>,
+    ) -> Result<Vec<Arc<dyn AgentTool>>, String> {
         self.reconcile_for_admission()?;
         let all = self.configured_servers();
-        let selected = aiden_mcp::selection::selected_mcp_servers(&all, scope, None)?;
-        if let Some(server) = selected.iter().find(|server| server.enabled && server.auth_provider.is_some()) {
-            return Err(format!("{} needs an attended workspace chat.", server.name));
+        let selected = aiden_mcp::selection::selected_mcp_servers(&all, scope, workspace_id)?;
+        // `admitMcpProviderAuthServers(…, strict)`.
+        if selected.iter().any(|server| server.auth_provider.is_some()) {
+            return Err(
+                "Provider-authenticated MCP servers need a workspace chat you have open in Aiden Agent.".to_owned()
+            );
         }
-        let Some((active, naming)) = self.turn_servers(scope, None, false) else { return Ok(Vec::new()) };
+        let workspace = workspace_id.map(|id| McpWorkspace { id: Some(id.to_owned()), disabled: Vec::new() });
+        let Some((active, naming)) = self.turn_servers(scope, workspace.as_ref(), false) else { return Ok(Vec::new()) };
         self.run_on_runtime(|| self.discover_strictly(&active, &naming)).map_err(|error| error.message().to_owned())
     }
 
