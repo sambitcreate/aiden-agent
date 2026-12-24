@@ -13,6 +13,7 @@ use aiden_agent_core::signal::CancelSignal;
 use aiden_agent_core::tool::{AgentTool, AgentToolResult, SpecTool, ToolFailure, ToolUpdates};
 use aiden_bot_runtime::bot_compaction::durable_to_memory_entry;
 use aiden_bot_runtime::bot_execution::bot_execution_runtime;
+use aiden_bot_runtime::bot_proactive_tools::entry_brings_outside_content;
 use aiden_bot_runtime::bot_session_service::BotSessionService;
 use aiden_bot_runtime::bot_tool_assembly::{
     BotImageAttachment, VisionAnalysisAuthority, VisionDependencies, image_attachments_from_entries, inspect_image_tool,
@@ -341,11 +342,7 @@ fn tool_result_names(entry: &EntryRecord) -> Vec<String> {
 }
 
 /// `updateBotCandidate`. Never replayed: a change applies once.
-pub fn update_bot_candidate(
-    bot_id: &str,
-    sessions: &BotSessionService,
-    service: &Arc<BotSettingsChangeService>,
-) -> BotToolCandidate {
+pub fn update_bot_candidate(bot_id: &str, service: &Arc<BotSettingsChangeService>) -> BotToolCandidate {
     let declaration = update_bot_tool_declaration();
     let shape = HostTool::declared(
         &declaration.name,
@@ -354,16 +351,15 @@ pub fn update_bot_candidate(
         to_aiden(&declaration.parameters),
         "update_bot needs its calling Bot conversation.",
     );
-    let (bot_id, sessions, service) = (bot_id.to_owned(), sessions.clone(), Arc::clone(service));
+    let (bot_id, service) = (bot_id.to_owned(), Arc::clone(service));
     BotToolCandidate::bound(Arc::new(shape.clone()), Some(BotToolReplay::Unsafe), move |call| {
-        let (bot_id, sessions, service) = (bot_id.clone(), sessions.clone(), Arc::clone(&service));
+        let (bot_id, service) = (bot_id.clone(), Arc::clone(&service));
         shape.running(move |_id, arguments, _signal| {
-            let (bot_id, sessions, service) = (bot_id.clone(), sessions.clone(), Arc::clone(&service));
+            let (bot_id, service) = (bot_id.clone(), Arc::clone(&service));
             let call = call.clone();
             async move {
                 // Read before leaving this task: the execution scope is task-local.
                 let scope = bot_execution_runtime().map(|runtime| vec![Some(runtime.claim().request_id.clone())]);
-                let conversation = conversation(&sessions, &bot_id, &call).await?;
                 let input = arguments_to_serde(&arguments);
                 let text = off_thread(move || {
                     let append = entry_appender(&call);
@@ -376,11 +372,16 @@ pub fn update_bot_candidate(
                         UpdateBotToolDeps { service: &service, owner_started: &owner_started },
                     );
                     let bound = UpdateBotToolCall {
+                        // The whole history, not the active context: a summary still says what a page said.
                         entries: &|| {
-                            let entries = conversation.all_entries().map_err(|e| e.to_string())?;
-                            Ok(entries
+                            let read = call.full_entries.as_ref().ok_or("This Bot conversation can't be read.")?;
+                            Ok(read()
+                                .map_err(|e| e.message().to_owned())?
                                 .iter()
-                                .map(|entry| UpdateBotToolEntry { tool_result_names: tool_result_names(entry) })
+                                .map(|entry| UpdateBotToolEntry {
+                                    tool_result_names: tool_result_names(entry),
+                                    outside_input: entry_brings_outside_content(entry),
+                                })
                                 .collect())
                         },
                         cancelled: &|| call.signal.aborted(),

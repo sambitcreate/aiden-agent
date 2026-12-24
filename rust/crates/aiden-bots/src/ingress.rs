@@ -233,7 +233,7 @@ pub fn bot_ingress_refusal_with_peer(name: &str, request_ids: &[Option<&str>], p
 const TAINT_SOURCE_TOOL_NAMES: [&str; 4] = ["computer", "computer_shell", "browser", "inspect_image"];
 
 /// `BOT_NON_TAINTING_TOOL_NAMES`, less the file tools.
-const NON_TAINTING_TOOL_NAMES: [&str; 13] = [
+const NON_TAINTING_TOOL_NAMES: [&str; 15] = [
     "bot_memory",
     "bot_recall",
     "tidy_memory",
@@ -247,6 +247,8 @@ const NON_TAINTING_TOOL_NAMES: [&str; 13] = [
     "propose_plan",
     "request_access",
     "update_bot",
+    "aiden_usage",
+    "bot_list_rules",
 ];
 
 /// `botHistoryToolTaints`: whether a tool result already in the history brought outside content,

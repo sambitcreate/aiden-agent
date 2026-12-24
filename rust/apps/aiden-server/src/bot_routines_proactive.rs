@@ -30,7 +30,8 @@ pub const CLI_ROUTINE_STEP_APPROVAL_REFUSED: &str =
 pub const CLI_ROUTINE_DURABLE_REQUIRED: &str =
     "Durable Bot routines are not available on this computer. Run `aiden bots enable-durable` first.";
 
-/// Routine turn context attached to `DurableBotToolExecutor` for unattended `routine:*` turns.
+/// Set on `DurableBotToolExecutor` for a turn no person started: a routine, or another Bot's message.
+/// Nobody answers an approval for it (`botTurnAttended`, bot-tool-policy.ts).
 #[derive(Debug, Clone)]
 pub struct CliRoutineTurnContext {
     pub task_id: Option<String>,
@@ -75,14 +76,15 @@ fn read_task_approved_read_actions(agent_dir: &Path, bot_id: &str, task_id: &str
         .and_then(|task| task.approved_read_actions)
 }
 
-/// Resolve routine turn context for `request_id`. Returns `None` for attended (non-routine) turns.
+/// The context for a turn no person started, or `None` for a message the person sent. Only a routine
+/// has approved reads; a turn started by another Bot has none.
 pub fn resolve_cli_routine_turn_context(
     agent_dir: &Path,
     bot_id: &str,
     request_id: Option<&str>,
 ) -> Option<CliRoutineTurnContext> {
     let req_id = request_id?;
-    if !req_id.starts_with("routine:") {
+    if !["routine:", "botreply:"].iter().any(|prefix| req_id.starts_with(prefix)) {
         return None;
     }
     let task_id = routine_task_id_from_request(req_id);
@@ -118,6 +120,27 @@ pub fn check_cli_routine_mcp_call(
     if allowed { Ok(()) } else { Err(CLI_ROUTINE_APPROVAL_REFUSED) }
 }
 
+/// The system prompt of a durable Bot turn (`packages/cli/src/bots.ts:711-716`, then
+/// `bot-durable.ts:385-389`), followed by the Bot's memory.
+pub fn durable_bot_system_prompt(name: &str, instructions: &str, working_dir: &Path, memory: &str) -> String {
+    let mut parts = vec![
+        format!(
+            "You are {name}. Follow these Bot instructions within the granted tools and access:\n{}",
+            instructions.trim()
+        ),
+        format!(
+            "Working directory: {}. Use only the offered tools within their granted locations.",
+            working_dir.display()
+        ),
+        // The server offers its Bots no `routines` tool.
+        aiden_bots::system_prompt::bot_routine_guidance(&std::collections::HashSet::new()),
+    ];
+    if !memory.trim().is_empty() {
+        parts.push(format!("Bot memory:\n{}", memory.trim()));
+    }
+    parts.join("\n\n")
+}
+
 /// Build the full prompt sent to a CLI Bot routine turn (notes + open waits + `[SILENT]` rule).
 pub fn compose_cli_bot_routine_prompt(agent_dir: &Path, bot_id: &str, routine_id: &str, raw_prompt: &str) -> String {
     let dir_for_notes = agent_dir.to_path_buf();
@@ -136,6 +159,30 @@ pub fn compose_cli_bot_routine_prompt(agent_dir: &Path, bot_id: &str, routine_id
 
     let prefix = [notes, waits].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n");
     bot_routine_message(raw_prompt, &prefix, "")
+}
+
+/// A fire that never reached the Bot: it is paused, waits for Resume, or already ran this fire
+/// (`paused_by_person`, `bot_paused`, `duplicate`; scheduled-bot-routines.ts:443-453, 535-537).
+pub fn skipped_cli_bot_routine_run(
+    task_id: String,
+    run_id: String,
+    started_at: i64,
+    by_hand: bool,
+    reason: &str,
+) -> ScheduledRun {
+    ScheduledRun {
+        id: run_id,
+        task_id,
+        started_at,
+        finished_at: started_at,
+        result: ScheduledRunResult::Skipped,
+        output: String::new(),
+        error: None,
+        chat_id: None,
+        cancelled: None,
+        skip_reason: Some(reason.to_owned()),
+        by_hand: by_hand.then_some(true),
+    }
 }
 
 /// Input to [`finalize_cli_bot_routine_run`].
@@ -257,6 +304,28 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+
+    #[test]
+    fn only_a_message_the_person_sent_waits_for_an_approval() {
+        let dir = tempdir().unwrap();
+        let task = ScheduledTask {
+            id: "r1".to_owned(),
+            bot_id: Some("bot:cli".to_owned()),
+            approved_read_actions: Some(vec!["cal:list_events".to_owned()]),
+            ..ScheduledTask::default()
+        };
+        std::fs::write(dir.path().join("schedules.json"), serde_json::json!({ "tasks": [task] }).to_string()).unwrap();
+        let context = |id: &str| resolve_cli_routine_turn_context(dir.path(), "bot:cli", Some(id));
+
+        assert!(context("5e8a3f5c-6f0f-4a55-9a53-9a3a1f7f0c11").is_none());
+        let routine = context("routine:r1:1700000000000").expect("nobody watches a routine");
+        assert_eq!(routine.approved_read_actions, Some(vec!["cal:list_events".to_owned()]));
+        let message = context("botreply:bmsg_1:1").expect("nobody watches a turn another Bot started");
+        assert_eq!(message.approved_read_actions, None);
+        // Another Bot's routine never lends its approved reads.
+        let other = resolve_cli_routine_turn_context(dir.path(), "bot:other", Some("routine:r1:1700000000000"));
+        assert_eq!(other.expect("still unattended").approved_read_actions, None);
+    }
 
     #[test]
     fn cli_bot_routine_prompt_silence_and_cleanup() {

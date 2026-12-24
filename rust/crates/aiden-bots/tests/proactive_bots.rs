@@ -63,7 +63,7 @@ fn bot_waits_store_lifecycle_ttl_limit_and_fencing() {
     assert_eq!(store.matching_for_routine("bot:one", "routine-other").unwrap().len(), 1);
 
     // Rendered waits escape XML tags and collapse newlines; bot_routine_prompt_of strips the block.
-    let rendered = render_active_bot_waits(&[bound.clone()]);
+    let rendered = render_active_bot_waits(std::slice::from_ref(&bound));
     assert!(rendered.starts_with(BOT_OPEN_WAITS_HEADER));
     assert!(rendered.contains("&lt;Alice&gt; about invoice"));
     assert!(!rendered.contains("<Alice>"));
