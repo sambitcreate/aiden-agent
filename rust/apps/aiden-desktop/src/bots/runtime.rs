@@ -2599,11 +2599,14 @@ mod tests {
                 .update_runtime(&saved.id, Some(Some(now_ms + 5 * 60_000)), None, None, None)
                 .expect("set next_run_at");
             runtime.rearm_routine_preflight().expect("rearm preflight");
-            tokio::time::sleep(Duration::from_millis(120)).await;
-            assert!(
-                runtime.services.health_reports.get(&bot.id).is_some(),
-                "routine preflight must run health check and store report"
-            );
+            // The timer runs the check on another task: wait for its report, not for a fixed time.
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while runtime.services.health_reports.get(&bot.id).is_none() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("routine preflight must run health check and store report");
             runtime.shutdown();
         });
     }

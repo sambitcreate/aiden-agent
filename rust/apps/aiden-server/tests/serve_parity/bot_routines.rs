@@ -216,3 +216,91 @@ async fn serve_bot_routines_enforce_durable_mode_routine_run_id_spending_and_una
     llm_srv.close();
     mcp_srv.close();
 }
+
+/// rust-only: a routine that fires while its Bot answers a message waits for that turn, then runs in
+/// the same conversation; a stop while it waits ends the fire without a turn
+#[tokio::test]
+async fn a_serve_routine_fire_waits_for_the_bots_running_turn() {
+    use aiden_schedule::service::ScheduledRunTrigger;
+    use aiden_schedule::types::{ScheduledRunResult, ScheduledTask, ScheduledTaskMode};
+    use tokio_util::sync::CancellationToken;
+
+    let tmp = temp_dir();
+    let dir = tmp.path().to_path_buf();
+    let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let (seen, gate) = (Arc::clone(&asked), Arc::clone(&release));
+    let llm_srv = LoopbackServer::start(move |_m, _p, _h, body| {
+        let (seen, gate) = (Arc::clone(&seen), Arc::clone(&gate));
+        async move {
+            let round = {
+                let mut seen = seen.lock().unwrap();
+                seen.push(body);
+                seen.len()
+            };
+            let reply = if round == 1 {
+                gate.acquire().await.unwrap().forget();
+                "Answered the message."
+            } else {
+                "Ran the routine."
+            };
+            (200, "text/event-stream".to_owned(), openai_sse_text(reply, "stop"))
+        }
+    })
+    .await;
+    write_models_json_for(&dir, "cli-test", "openai-completions", &llm_srv.base_url(), "test");
+
+    let daemon = DaemonChats::new(&dir);
+    let _ = enable_cli_durable_bots(&dir, &daemon, &LegacyBotChatFence::new(), 500).await.unwrap();
+    let bots = open_live_bots(&dir, daemon.clone()).await;
+    bots.acknowledge_notice(true).unwrap();
+    let bot = bots
+        .create_bot(&json!({ "name": "Busy", "instructions": "", "providerId": "cli-test", "model": "test" }))
+        .await
+        .unwrap();
+    let bot_id = bot["id"].as_str().unwrap().to_owned();
+    let task = ScheduledTask {
+        id: "r-busy".to_owned(),
+        name: "Digest".to_owned(),
+        mode: ScheduledTaskMode::Llm,
+        cron: "0 9 * * *".to_owned(),
+        timezone: "UTC".to_owned(),
+        bot_id: Some(bot_id.clone()),
+        prompt: Some("Write the digest.".to_owned()),
+        ..ScheduledTask::default()
+    };
+    let fire = |fire_time: i64, cancel: &CancellationToken| {
+        tokio::spawn(bots.bot_routine_executor()(
+            task.clone(),
+            None,
+            ScheduledRunTrigger::Automatic { fire_time },
+            cancel.clone(),
+        ))
+    };
+
+    let message = {
+        let (bots, bot_id) = (Arc::clone(&bots), bot_id.clone());
+        tokio::spawn(async move { bots.send_durable(&bot_id, "Hello", None, None).await })
+    };
+    while asked.lock().unwrap().is_empty() {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let stopped = CancellationToken::new();
+    let waiting = [fire(1_700_000_000_000, &CancellationToken::new()), fire(1_700_000_060_000, &stopped)];
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(waiting.iter().all(|fire| !fire.is_finished()), "both fires wait for the message's turn");
+    let [first, second] = waiting;
+    stopped.cancel();
+    assert_eq!(second.await.unwrap().unwrap_err(), "Routine was cancelled.");
+    release.add_permits(1);
+
+    message.await.unwrap().expect("the message is answered");
+    let run = first.await.unwrap().expect("the routine runs");
+    assert_eq!((run.result, run.output.as_str()), (ScheduledRunResult::Success, "Ran the routine."));
+    let asked = asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 2, "the stopped fire never reached the model");
+    assert!(asked[1].contains("Answered the message.") && asked[1].contains("Write the digest."), "{}", asked[1]);
+
+    bots.stop().await;
+    llm_srv.close();
+}

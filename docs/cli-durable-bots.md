@@ -33,7 +33,7 @@ For rollback, stop the daemon first, retain the whole profile, and move only `bo
 | Plan approval (`propose_plan`, `plan_step`, phase C) | Desktop and capability-gated paired phones | No plan tools, coverage or `bot:plans` capability |
 | Allow list (`bot:allowed`, phase D) | Desktop and capability-gated paired phones | Unavailable |
 | Bot memory tools, recall, person edits | Supported | Shared store and existing Remote endpoints |
-| Routines | Supported | Shared routine service/executor; a paused or interrupted Bot and a repeated fire are skipped |
+| Routines | Supported | Shared routine service/executor; a fire waits for the Bot's running turn; a paused or interrupted Bot and a repeated fire are skipped |
 | Pause and unpause (the person's switch) | Supported | `aiden bots pause` and `unpause` through the shared core and its pause file: a running turn is stopped and waits for Resume or Dismiss after unpause. Paired devices see a paused Bot as unavailable, and an open session stream hears the change at once. Devices can't pause or unpause a CLI Bot (those routes need `bot:handoffs`) |
 | Hand-offs, `sign_in`, Bot rules, Bot computers | Supported (Bot computers on Apple silicon only) | Unavailable; `bot:handoffs` is not advertised |
 | Starter presets | Supported | Shared crash-safe starter and creation-key store |

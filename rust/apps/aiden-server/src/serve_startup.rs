@@ -211,6 +211,7 @@ use tokio::sync::OnceCell;
 use tokio::time::{Instant, sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
+use crate::active_bot_turns::{ActiveBotTurns, already_running};
 use crate::daemon_turns::{
     BackgroundSubagentsPort, CliModelRuntime, CliModelStreamFn, DaemonApprovalDecision, DaemonBotRuntime, DaemonChats,
     DaemonTurnOwnerClient, DaemonTurnStartParams, ResolvedCliRuntime, ScheduledInferenceOptions,
@@ -3797,11 +3798,6 @@ where
     )
 }
 
-struct ActiveDurableTurn {
-    submission_id: String,
-    cancel: CancellationToken,
-}
-
 struct DurableTurnParams<'a> {
     bot_id: &'a str,
     bot: &'a Value,
@@ -4629,7 +4625,7 @@ pub struct CliBots {
     inventory_leases: Arc<BotRuntimeInventoryLeaseRegistry>,
     daemon_chats: Arc<DaemonChats>,
     chat_store: Arc<ChatStore>,
-    active_durable_turns: Arc<tokio::sync::Mutex<HashMap<String, ActiveDurableTurn>>>,
+    active_durable_turns: ActiveBotTurns,
     pending_approvals: Arc<Mutex<HashMap<String, PendingBotApproval>>>,
     session_event_tx: tokio::sync::broadcast::Sender<(String, Value)>,
     device_sse_cancels: Arc<Mutex<HashMap<String, Vec<CancellationToken>>>>,
@@ -5055,7 +5051,7 @@ impl CliBots {
             inventory_leases,
             daemon_chats,
             chat_store,
-            active_durable_turns: Arc::default(),
+            active_durable_turns: ActiveBotTurns::default(),
             pending_approvals: Arc::default(),
             session_event_tx,
             device_sse_cancels: Arc::default(),
@@ -5961,8 +5957,7 @@ impl CliBots {
         });
         let mut doc = read_json::<Value>(&path)?.unwrap_or(default);
         // Crash recovery: if a previous process died with a running submission, surface `"interrupted"`.
-        let in_memory_active = self.active_durable_turns.try_lock().is_ok_and(|m| m.contains_key(bot_id));
-        if !in_memory_active
+        if !self.active_durable_turns.is_running(bot_id)
             && let Some(running) = doc.get("runningSubmission").and_then(Value::as_str).map(ToOwned::to_owned)
             && let Some(obj) = doc.as_object_mut()
         {
@@ -6216,15 +6211,11 @@ impl CliBots {
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| format!("sub_{}", &uuid::Uuid::new_v4().to_string().replace('-', "")[..12]));
         let cancel = external_cancel.map_or_else(CancellationToken::new, |t| t.child_token());
-        {
-            let mut active = self.active_durable_turns.lock().await;
-            if active.contains_key(bot_id) {
-                return Err(format!("Bot {bot_id} already has a running turn."));
-            }
-            active.insert(
-                bot_id.to_owned(),
-                ActiveDurableTurn { submission_id: submission_id.clone(), cancel: cancel.clone() },
-            );
+        let running = self.active_durable_turns.begin(bot_id, &submission_id, &cancel)?;
+        // Again: the turn that just ended wrote its entries after the read above.
+        session = self.read_durable_session(bot_id)?;
+        if session.get("status").and_then(Value::as_str) == Some("interrupted") {
+            return Err("Bot turn was interrupted. Resume or dismiss before sending a new message.".to_owned());
         }
 
         if let Some(obj) = session.as_object_mut() {
@@ -6248,8 +6239,6 @@ impl CliBots {
                 cancel: &cancel,
             })
             .await;
-
-        self.active_durable_turns.lock().await.remove(bot_id);
 
         match run_res {
             Ok(outcome) => {
@@ -6301,6 +6290,7 @@ impl CliBots {
                     }
                 }
                 self.write_durable_session(bot_id, &updated)?;
+                drop(running);
                 self.signals.record_activity(bot_id, ts, json!({ "kind": "completed" })).await;
                 self.emit_remote_snapshot(bot_id);
                 Ok(json!({
@@ -6347,6 +6337,7 @@ impl CliBots {
                     }
                 }
                 let _ignored = self.write_durable_session(bot_id, &updated);
+                drop(running);
                 self.emit_remote_snapshot(bot_id);
                 if was_cancelled {
                     return Ok(json!({
@@ -7376,12 +7367,7 @@ impl CliBots {
     }
 
     async fn stop_bot_active_turns(&self, bot_id: &str) -> Option<String> {
-        let interrupted = if let Some(active) = self.active_durable_turns.lock().await.get(bot_id) {
-            active.cancel.cancel();
-            Some(active.submission_id.clone())
-        } else {
-            None
-        };
+        let interrupted = self.active_durable_turns.cancel(bot_id);
         if let Ok(chats) = self.chat_store.list(None) {
             let bot_chat_ids: Vec<String> = chats
                 .iter()
@@ -7437,20 +7423,32 @@ impl CliBots {
                     let skipped = |reason: &str| {
                         Ok(pro::skipped_cli_bot_routine_run(task.id.clone(), rid.clone(), started, by_hand, reason))
                     };
-                    if bots.is_paused(bot_id)? {
-                        return skipped("paused_by_person");
-                    }
-                    let session = bots.read_durable_session(bot_id)?;
-                    if session.get("status").and_then(Value::as_str) == Some("interrupted") {
-                        return skipped("bot_paused");
-                    }
-                    let prompt = pro::compose_cli_bot_routine_prompt(
-                        &bots.agent_dir,
-                        bot_id,
-                        &task.id,
-                        task.prompt.as_deref().unwrap_or(""),
-                    );
-                    let sent = bots.send_durable_turn(bot_id, &prompt, Some(&rid), Some(cancel)).await;
+                    // A fire waits its turn behind the Bot's running one: main's executor sends it
+                    // without `ifIdle`, so it queues (scheduled-bot-routines.ts:501-513).
+                    let sent = loop {
+                        tokio::select! {
+                            () = bots.active_durable_turns.idle(bot_id) => {}
+                            () = cancel.cancelled() => return Err("Routine was cancelled.".to_owned()),
+                        }
+                        if bots.is_paused(bot_id)? {
+                            return skipped("paused_by_person");
+                        }
+                        let session = bots.read_durable_session(bot_id)?;
+                        if session.get("status").and_then(Value::as_str) == Some("interrupted") {
+                            return skipped("bot_paused");
+                        }
+                        let prompt = pro::compose_cli_bot_routine_prompt(
+                            &bots.agent_dir,
+                            bot_id,
+                            &task.id,
+                            task.prompt.as_deref().unwrap_or(""),
+                        );
+                        let sent = bots.send_durable_turn(bot_id, &prompt, Some(&rid), Some(cancel.clone())).await;
+                        // Another waiting turn can start first; this fire then waits for that one too.
+                        if sent.as_ref().err() != Some(&already_running(bot_id)) {
+                            break sent;
+                        }
+                    };
                     if sent.as_ref().is_ok_and(|val| val.get("deduped").and_then(Value::as_bool) == Some(true)) {
                         return skipped("duplicate");
                     }
@@ -7559,10 +7557,7 @@ impl CliBots {
 
     /// Stops all active durable Bot turns, pending approvals, and SSE streams.
     pub async fn stop(&self) {
-        let turns: Vec<ActiveDurableTurn> = self.active_durable_turns.lock().await.drain().map(|(_, t)| t).collect();
-        for t in turns {
-            t.cancel.cancel();
-        }
+        self.active_durable_turns.stop();
         let sse_cancels: Vec<CancellationToken> = self
             .device_sse_cancels
             .lock()
