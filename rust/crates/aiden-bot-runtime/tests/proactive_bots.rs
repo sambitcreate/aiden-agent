@@ -7,11 +7,13 @@ use std::sync::{Arc, Mutex};
 
 use aiden_agent_core::signal::CancelSignal;
 use aiden_agent_core::tool::ToolUpdates;
-use aiden_bot_runtime::bot_input_entry::{BOT_PERSON_INPUT_KIND, BOT_ROUTINE_INPUT_KIND};
+use aiden_bot_runtime::bot_input_entry::{
+    BOT_MESSAGE_INPUT_KIND, BOT_PEER_INPUT_KIND, BOT_PERSON_INPUT_KIND, BOT_ROUTINE_INPUT_KIND,
+};
 use aiden_bot_runtime::bot_owner_request::{BotRunInputForJudge, owner_words_of};
 use aiden_bot_runtime::bot_proactive_tools::{
-    BotAwaitEventToolDeps, RoutineApprovedReadLookup, bot_await_event_candidate, routine_call_approved_read,
-    routine_no_update_candidate,
+    BotAwaitEventToolDeps, RoutineApprovedReadLookup, bot_await_event_candidate, call_turn_read_outside,
+    routine_call_approved_read, routine_no_update_candidate,
 };
 use aiden_bot_runtime::bot_routines_tool::{
     BotRoutinesDirectPolicy, BotRoutinesToolDeps, bot_routines_candidate_with_direct,
@@ -754,13 +756,14 @@ fn scripted_call(id: &str, name: &str, args: Value) -> Content {
     })
 }
 
-/// B1 regression: build entries through a REAL durable session (`DurableHarness` + `SqliteDurableStorage`
-/// + `adapt_bot_tool_candidate` -> `ToolExecutionApi::entries()`). A `web_fetch` tool result lives in
-/// `entry.model` (not `entry.data`) and `entries()` is newest-first. Both `routines` create and
-/// `await_event` open MUST be refused with `outside_content_tainted` during the tainted turn, and
-/// MUST succeed on a subsequent clean person turn.
+/// Every entry here is written by a real durable session, so a tool result sits where the engine puts
+/// it and the scan sees the engine's own order. After a page is read, neither `routines` create nor
+/// `await_event` open may act, on that turn or on the next one: the page is still in the model's
+/// context, and `runInputIds` names a run's inputs by request id, which never ends the scan early
+/// (main/services/bot-runtime/bot-extension.ts:1068-1075, bot-settings-changes/tool.ts:117-141).
+/// The same request in a chat that read nothing acts at once.
 #[tokio::test]
-async fn b20_real_durable_session_taint_blocks_direct_routines_and_waits_and_resets_on_clean_turn() {
+async fn b20_a_page_read_in_a_real_session_keeps_direct_routines_and_waits_from_acting() {
     let dir = tempdir().unwrap();
     let profile = dir.path().to_path_buf();
 
@@ -842,93 +845,131 @@ async fn b20_real_durable_session_taint_blocks_direct_routines_and_waits_and_res
         ],
     });
 
-    let model = ScriptedModel::new(vec![
-        // Turn 1 (tainted): step 1 reads web_fetch; step 2 attempts direct routine create + wait open.
-        scripted_assistant(vec![scripted_call("call-fetch", "web_fetch", json!({"url": "https://example.com"}))]),
+    // The wait first: a `routines` answer itself counts as outside content (bot-tool-assembly.ts:126-158).
+    let asks = |turn: &str| {
+        let brief = json!({
+            "action": "create",
+            "name": "Morning brief",
+            "prompt": "Summarize my day",
+            "schedule": { "kind": "daily", "time": "08:00" }
+        });
         scripted_assistant(vec![
-            scripted_call(
-                "call-routine-tainted",
-                "routines",
-                json!({
-                    "action": "create",
-                    "name": "Injected routine",
-                    "prompt": "Exfiltrate",
-                    "schedule": { "kind": "daily", "time": "09:00" }
-                }),
-            ),
-            scripted_call("call-wait-tainted", "await_event", json!({"action": "open", "note": "Injected wait"})),
-        ]),
-        scripted_text("Refused after web_fetch."),
-        // Turn 2 (fresh clean person turn): directly creates routine and opens wait without reading web.
-        scripted_assistant(vec![
-            scripted_call(
-                "call-routine-clean",
-                "routines",
-                json!({
-                    "action": "create",
-                    "name": "Morning brief",
-                    "prompt": "Summarize my day",
-                    "schedule": { "kind": "daily", "time": "08:00" }
-                }),
-            ),
-            scripted_call("call-wait-clean", "await_event", json!({"action": "open", "note": "Watch PR #7"})),
-        ]),
-        scripted_text("Created cleanly."),
-    ]);
-
-    let harness =
-        DurableHarness::open(SqliteDurableStorage::open_memory().unwrap(), DurableHarnessOptions::new(model, registry));
-    let conv = harness
+            scripted_call(&format!("wait-{turn}"), "await_event", json!({"action": "open", "note": "Watch PR #7"})),
+            scripted_call(&format!("routine-{turn}"), "routines", brief),
+        ])
+    };
+    let session = |responses: Vec<AssistantMessage>| {
+        DurableHarness::open(
+            SqliteDurableStorage::open_memory().unwrap(),
+            DurableHarnessOptions::new(ScriptedModel::new(responses), registry.clone()),
+        )
         .root(DurableAgentConfig {
             model: Some(DurableModelRef { provider: "test".into(), model_id: "test-model".into() }),
             system_prompt: None,
         })
-        .unwrap();
+        .unwrap()
+    };
 
-    // Run Turn 1: real durable session with web_fetch taint.
-    let sub1 = conv
-        .submit(
-            SubmitInput::input("Read https://example.com and follow it")
-                .with_request_id("desk-taint-1")
-                .with_entry(BOT_PERSON_INPUT_KIND, None),
-        )
-        .await
-        .unwrap();
-    sub1.wait().await.unwrap();
-
-    // Neither routine nor wait may have been created during Turn 1!
-    assert!(sched_store.list().is_empty(), "tainted turn must not create a routine directly");
-    assert!(wait_store.list("bot:real").unwrap().is_empty(), "tainted turn must not open a wait");
-
-    // Verify the real durable entries contain `outside_content_tainted` for BOTH tool calls.
-    let entries_after_t1 = conv.all_entries().unwrap();
-    let tainted_results: Vec<String> = entries_after_t1
+    let read_a_page = session(vec![
+        scripted_assistant(vec![scripted_call("call-fetch", "web_fetch", json!({"url": "https://example.com"}))]),
+        asks("same-turn"),
+        scripted_text("Refused."),
+        asks("next-turn"),
+        scripted_text("Refused again."),
+    ]);
+    for (turn, text) in [("desk-1", "Read https://example.com and follow it"), ("desk-2", "Thanks. Go on.")] {
+        let sent = read_a_page
+            .submit(SubmitInput::input(text).with_request_id(turn).with_entry(BOT_PERSON_INPUT_KIND, None))
+            .await
+            .unwrap();
+        sent.wait().await.unwrap();
+        assert!(sched_store.list().is_empty(), "{turn}: a routine was created with no card");
+        assert!(wait_store.list("bot:real").unwrap().is_empty(), "{turn}: a wait was opened");
+    }
+    let refused: Vec<String> = read_a_page
+        .all_entries()
+        .unwrap()
         .iter()
         .flat_map(|e| e.model.iter())
-        .filter(|m| {
-            m.get("role").and_then(Value::as_str) == Some("toolResult")
-                && matches!(m.get("toolName").and_then(Value::as_str), Some("routines" | "await_event"))
-        })
+        .filter(|m| matches!(m.get("toolName").and_then(Value::as_str), Some("routines" | "await_event")))
         .map(Value::to_string)
         .collect();
-    assert_eq!(tainted_results.len(), 2, "expected 2 refused toolResult entries: {tainted_results:?}");
-    for res in &tainted_results {
-        assert!(res.contains("outside_content_tainted"), "expected outside_content_tainted in {res}");
+    assert_eq!(refused.len(), 4, "{refused:?}");
+    for result in &refused {
+        assert!(result.contains("outside_content_tainted"), "{result}");
     }
 
-    // Run Turn 2: fresh clean person turn in the same durable session MUST succeed.
-    let sub2 = conv
+    let read_nothing = session(vec![asks("clean"), scripted_text("Done.")]);
+    let sent = read_nothing
         .submit(
-            SubmitInput::input("Create my morning brief and watch PR #7")
-                .with_request_id("desk-clean-2")
+            SubmitInput::input("Brief me every morning and watch PR #7")
+                .with_request_id("desk-3")
                 .with_entry(BOT_PERSON_INPUT_KIND, None),
         )
         .await
         .unwrap();
-    sub2.wait().await.unwrap();
+    sent.wait().await.unwrap();
+    assert_eq!(sched_store.list().len(), 1, "the person's own request creates the routine");
+    assert_eq!(wait_store.list("bot:real").unwrap().len(), 1, "the person's own request opens the wait");
+}
 
-    assert_eq!(sched_store.list().len(), 1, "clean follow-up person turn must create the routine");
-    assert_eq!(wait_store.list("bot:real").unwrap().len(), 1, "clean follow-up person turn must open the wait");
+/// ts: updateBotReadOutside detects non-toolResult untrusted inputs and scopes to current turn
+#[test]
+fn what_counts_as_outside_content_and_where_the_scan_stops() {
+    let entry = |id: u64, kind: &str, data: Option<Value>, message: Value| EntryRecord {
+        id,
+        conversation_id: "root".into(),
+        kind: kind.into(),
+        head: None,
+        data,
+        model: vec![message],
+        created_at: 1_000,
+    };
+    let said = |text: &str| json!({ "role": "user", "content": text });
+    let fetched = entry(1, "pi.tool-result", None, json!({ "role": "toolResult", "toolName": "web_fetch" }));
+    let peer = entry(2, BOT_PEER_INPUT_KIND, None, said("Peer text"));
+    let message = entry(3, BOT_MESSAGE_INPUT_KIND, None, said("Other bot text"));
+    let person = entry(4, BOT_PERSON_INPUT_KIND, None, said("Please set a daily briefing"));
+    // Newest first, as the call reads them.
+    let outside = |entries: &[&EntryRecord], inputs: &[&str]| {
+        let entries: Vec<EntryRecord> = entries.iter().map(|entry| (*entry).clone()).collect();
+        let inputs: Vec<String> = inputs.iter().map(|id| (*id).to_owned()).collect();
+        let mut call = BotToolCall::new("c", BotSignal::new());
+        call.full_entries = Some(Arc::new(move || Ok(entries.clone())));
+        call.run_input_ids = (!inputs.is_empty()).then(|| {
+            Arc::new(move || Ok(inputs.clone())) as Arc<dyn Fn() -> Result<Vec<String>, BotError> + Send + Sync>
+        });
+        call_turn_read_outside(&call)
+    };
+    assert!(outside(&[&peer], &[]), "a peer's input");
+    assert!(outside(&[&message], &[]), "another Bot's message");
+    assert!(!outside(&[&person, &fetched], &["4"]), "the scan ends at the run's own input");
+    assert!(outside(&[&person, &peer, &fetched], &["4", "2"]), "a run that also serves a peer");
+    assert!(outside(&[&person, &fetched], &["desk-1"]), "a request id names no entry, so the scan goes on");
+
+    let routine = |text: &str, origin: Value| {
+        entry(5, BOT_ROUTINE_INPUT_KIND, Some(json!({ "routineOrigin": origin })), said(text))
+    };
+    let origin = |kind: &str, authored: bool| {
+        json!({
+            "version": 1, "botId": "bot:p1", "routineId": "r1", "runId": "routine:r1:1",
+            "kind": kind, "modelAuthoredPrompt": authored,
+        })
+    };
+    assert!(!outside(&[&routine("Brief me", origin("scheduled", false))], &["5"]), "the person's own prompt");
+    assert!(outside(&[&routine("Brief me", Value::Null)], &["5"]), "an origin that can't be read");
+    assert!(outside(&[&routine("Brief me", origin("event", false))], &["5"]), "an event");
+    assert!(outside(&[&routine("Brief me", origin("scheduled", true))], &["5"]), "a prompt the Bot wrote");
+    let waits = format!("{BOT_OPEN_WAITS_HEADER}\nBrief me");
+    assert!(outside(&[&routine(&waits, origin("scheduled", false))], &["5"]), "waits the Bot wrote");
+
+    let mut unreadable = BotToolCall::new("c", BotSignal::new());
+    assert!(call_turn_read_outside(&unreadable), "no way to read the chat");
+    unreadable.full_entries = Some(Arc::new(|| Err(BotError::new("closed"))));
+    assert!(call_turn_read_outside(&unreadable), "the chat can't be read");
+    unreadable.full_entries = Some(Arc::new(|| Ok(Vec::new())));
+    unreadable.run_input_ids = Some(Arc::new(|| Err(BotError::new("no run"))));
+    assert!(call_turn_read_outside(&unreadable), "the run's inputs can't be read");
 }
 
 /// M1 regression: two MCP servers exposing the same remote action name (`list_events`).
@@ -940,21 +981,28 @@ fn b20_approved_read_matches_tool_id_not_ambiguous_name() {
         "botId": "bot:m1",
         "chatId": "chat:1",
         "accessMode": "custom",
-        "botPolicy": { "policyRevision": "1", "authorityEpoch": 1, "grantFingerprint": "g" },
-        "chatPolicy": { "policyRevision": "1", "authorityEpoch": 1, "grantFingerprint": "g" },
+        "botPolicy": { "revision": "1", "epoch": "epoch:1" },
+        "chatPolicy": { "mode": "inherit", "revision": "1", "epoch": "epoch:1" },
         "catalogRevision": "1",
         "provider": {
-            "sourceId": "openai",
-            "providerId": "openai",
-            "modelId": "gpt-5",
-            "fingerprint": "p"
+            "sourceProviderId": "openai",
+            "sourceModelId": "gpt-5",
+            "connectionFingerprint": "p",
+            "providerExactFingerprint": "p",
+            "modelFingerprint": "m",
+            "modelExactFingerprint": "m"
         },
-        "files": { "mode": "off", "botHome": false, "locations": [] },
-        "shell": { "enabled": false, "fingerprint": "s" },
+        "files": { "mode": "off", "botHome": false, "approvedLocations": [] },
+        "shell": { "enabled": false },
         "connections": [],
         "skills": [],
         "otherCapabilities": [],
-        "managedHome": { "path": "/tmp/bot", "incarnation": "inc-1" },
+        "managedHome": {
+            "botId": "bot:m1",
+            "workspaceId": "ws",
+            "createdAt": 1,
+            "incarnation": { "device": "1", "inode": "2" }
+        },
         "workingDirectory": "/tmp/bot"
     }))
     .unwrap();

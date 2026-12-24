@@ -96,6 +96,8 @@ pub fn update_bot_tool_declaration() -> ToolDeclaration {
 pub struct UpdateBotToolEntry {
     /// The tool each `toolResult` message of the entry came from.
     pub tool_result_names: Vec<String>,
+    /// Whether the entry is an input the person alone did not write: another Bot, a peer, an event.
+    pub outside_input: bool,
 }
 
 /// The calling conversation.
@@ -111,7 +113,9 @@ pub struct UpdateBotToolCall<'a> {
 /// `updateBotReadOutside`.
 pub fn update_bot_read_outside(call: &UpdateBotToolCall<'_>) -> bool {
     (call.entries)().map_or(true, |entries| {
-        entries.iter().flat_map(|entry| &entry.tool_result_names).any(|name| bot_history_tool_taints(name))
+        entries.iter().any(|entry| {
+            entry.outside_input || entry.tool_result_names.iter().any(|name| bot_history_tool_taints(name))
+        })
     })
 }
 
