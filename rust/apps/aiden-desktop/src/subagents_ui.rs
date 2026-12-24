@@ -665,8 +665,12 @@ impl DesktopSubagentRuntime {
     /// aborted first would be saved as failed.
     pub fn interrupt_background_runs(&self, handle: &tokio::runtime::Handle) {
         let Some(host) = supervisor_bridge::background_host::existing_host(self) else { return };
+        let runs = host.coordinator();
         let (done, settled) = std::sync::mpsc::channel();
-        handle.spawn(async move { done.send(host.shutdown(BACKGROUND_RUN_GRACE_MS).await).unwrap_or_default() });
+        handle.spawn(async move {
+            let clean = runs.shutdown_bounded(BACKGROUND_RUN_GRACE_MS).await;
+            done.send(clean).unwrap_or_default();
+        });
         if settled.recv_timeout(BACKGROUND_RUN_BUDGET) != Ok(true) {
             eprintln!("aiden: background subagents did not settle before Aiden quit");
         }

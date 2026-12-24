@@ -1625,12 +1625,7 @@ impl ClientInner {
         };
         let on_message = self.repeat1(move |inner, message| inner.on_ios_message(ws_id, message));
         let on_close = self.repeat2(move |inner, code, reason| inner.on_ios_socket_close(ws_id, code, reason));
-        let on_error = {
-            // The socket keeps this handler, so a strong reference would keep both for good.
-            let ws = Rc::downgrade(&ws);
-            let opened = opened.clone();
-            self.repeat0(move |inner| inner.on_socket_error(ws_id, &ws, &opened))
-        };
+        let on_error = self.error_handler(ws_id, Rc::downgrade(&ws), opened);
         {
             let mut socket = ws.borrow_mut();
             socket.set_on_open(Some(on_open));
@@ -1712,6 +1707,11 @@ impl ClientInner {
         self.schedule_retry(RetryChannel::Input, RetryAction::ConnectInput);
     }
 
+    /// The socket keeps this handler, so a strong reference to it would keep both for good.
+    fn error_handler(&self, id: u64, ws: Weak<RefCell<dyn StreamSocket>>, opened: Rc<Cell<bool>>) -> Rc<dyn Fn()> {
+        self.repeat0(move |inner| inner.on_socket_error(id, &ws, &opened))
+    }
+
     fn on_socket_error(&mut self, ws_id: u64, ws: &Weak<RefCell<dyn StreamSocket>>, opened: &Rc<Cell<bool>>) {
         if let Some(ws) = ws.upgrade() {
             (ws.borrow_mut()).set_on_error(None);
@@ -1747,12 +1747,7 @@ impl ClientInner {
         };
         let on_message = self.repeat1(move |inner, message| inner.on_android_message(ws_id, message));
         let on_close = self.repeat2(move |inner, code, reason| inner.on_android_socket_close(ws_id, code, reason));
-        let on_error = {
-            // The socket keeps this handler, so a strong reference would keep both for good.
-            let ws = Rc::downgrade(&ws);
-            let opened = opened.clone();
-            self.repeat0(move |inner| inner.on_socket_error(ws_id, &ws, &opened))
-        };
+        let on_error = self.error_handler(ws_id, Rc::downgrade(&ws), opened);
         {
             let mut socket = ws.borrow_mut();
             socket.set_on_open(Some(on_open));

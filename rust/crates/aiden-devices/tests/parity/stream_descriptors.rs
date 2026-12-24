@@ -185,7 +185,7 @@ fn run_child(test: &str) {
 
 #[test]
 fn a_refused_input_socket_gives_its_descriptor_back_before_the_next_try() {
-    run_child("lib_device_stream_descriptors::refused_input_child");
+    run_child("stream_descriptors::refused_input_child");
 }
 
 #[test]
@@ -197,7 +197,7 @@ fn refused_input_child() {
 
 #[test]
 fn an_android_socket_the_hub_closes_without_an_error_gives_its_descriptor_back() {
-    run_child("lib_device_stream_descriptors::closed_android_child");
+    run_child("stream_descriptors::closed_android_child");
 }
 
 #[test]

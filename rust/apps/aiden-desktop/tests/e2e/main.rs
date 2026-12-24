@@ -155,7 +155,6 @@ mod quick_chat_approval;
 mod subagent_background;
 mod subagent_helper_chat;
 mod subagent_pill;
-mod subagent_quit;
 mod subagent_workflows;
 mod svg_code_preview;
 mod terminal;

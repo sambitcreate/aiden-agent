@@ -1348,12 +1348,6 @@ impl DesktopBackgroundHost {
         }
     }
 
-    /// TS `shutdown(graceMs)`: saves every live run as interrupted and stops its child. False when
-    /// that took longer than the grace.
-    pub(crate) async fn shutdown(&self, grace_ms: u64) -> bool {
-        self.coordinator.shutdown_bounded(grace_ms).await
-    }
-
     /// Aborts every live background child. After a crash the next launch marks their records
     /// interrupted.
     pub(crate) fn abort_children_for_shutdown(&self) {

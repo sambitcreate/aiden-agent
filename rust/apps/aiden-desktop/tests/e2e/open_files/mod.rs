@@ -5,6 +5,8 @@
 //! file descriptor". The check runs in a child process of its own: descriptors belong to the
 //! whole process, and the other tests here open theirs at the same time.
 
+mod helpers_at_quit;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
