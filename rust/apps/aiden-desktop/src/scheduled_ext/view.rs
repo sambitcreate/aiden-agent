@@ -8,7 +8,7 @@ use std::sync::Arc;
 use aiden_feature_scheduled::editor::{CodemodeTarget, EditorAction};
 use aiden_feature_scheduled::host::{ScheduledBotRoutineItem, ScheduledViewHost as _};
 use aiden_schedule::application::AppTestCodemodeInput;
-use aiden_schedule::types::ScheduledTask;
+use aiden_schedule::types::{ScheduledRun, ScheduledRunResult, ScheduledTask};
 use aiden_ui::toast::ToastKind;
 
 use crate::app::App;
@@ -46,6 +46,83 @@ fn bot_routine_items(app: &App, routines: &[ScheduledTask]) -> Vec<ScheduledBotR
         }));
     }
     items
+}
+
+/// A **Run now** the window started and has not heard the end of.
+pub(crate) struct StartedRun {
+    run_id: String,
+    task_id: String,
+    name: String,
+}
+
+/// `runNow`: one at a time, and the task stays busy until its run ends.
+pub(crate) fn run_now(app: &mut App, task_id: String, updated_at: Option<i64>) {
+    if app.scheduled.view_state.busy_task_id.is_some() {
+        return;
+    }
+    match crate::scheduled_handlers::schedule_run_now(app, &task_id, updated_at) {
+        Ok(run) => {
+            let tasks = &app.scheduled.view_state.tasks;
+            let name = tasks.iter().find(|task| task.id == task_id).map(|task| task.name.clone()).unwrap_or_default();
+            app.scheduled.view_state.busy_task_id = Some(task_id.clone());
+            app.scheduled.runtime.started_runs.push(StartedRun { run_id: run.id, task_id, name });
+            refresh_tasks(app);
+        }
+        Err(error) => app.toast_error_now(&error, None),
+    }
+}
+
+/// How a **Run now** ended (`scheduled-tasks-view.tsx` `runNow`). Another device's run only says so
+/// here when it could not start.
+pub(crate) fn run_now_ended(app: &mut App, run_id: &str, result: Result<ScheduledRun, String>) {
+    let started = &mut app.scheduled.runtime.started_runs;
+    let Some(StartedRun { task_id, name, .. }) =
+        started.iter().position(|run| run.run_id == run_id).map(|index| started.remove(index))
+    else {
+        if let Err(message) = result {
+            app.toast_error_now(&message, None);
+        }
+        return;
+    };
+    if app.scheduled.view_state.busy_task_id.as_ref() == Some(&task_id) {
+        app.scheduled.view_state.busy_task_id = None;
+    }
+    refresh_tasks(app);
+    match result {
+        Ok(run) => match run.result {
+            ScheduledRunResult::Success => app.toast_now(ToastKind::Success, &format!("{name} finished."), None),
+            ScheduledRunResult::Silent => {
+                app.toast_now(ToastKind::Info, &format!("{name} finished with no output."), None);
+            }
+            ScheduledRunResult::Skipped if !run.output.is_empty() => app.toast_now(ToastKind::Info, &run.output, None),
+            ScheduledRunResult::Skipped => app.toast_now(ToastKind::Info, &format!("{name} was skipped."), None),
+            ScheduledRunResult::Error | ScheduledRunResult::Blocked => {
+                app.toast_error_now(&run.error.unwrap_or_else(|| format!("{name} did not complete.")), None);
+            }
+        },
+        Err(message) => app.toast_error_now(&message, None),
+    }
+}
+
+/// `scheduleApi.scripts(workspaceId)`: the scripts the open editor's task may run; none for a
+/// workspace that gives Aiden no access to its files.
+pub(crate) fn load_editor_scripts(app: &mut App) {
+    let Some(workspace_id) = app.scheduled.view_state.editor.as_ref().map(|ed| ed.draft.workspace_id.clone()) else {
+        return;
+    };
+    let asked = workspace_id.clone();
+    in_background(
+        app,
+        |scheduler| async move { scheduler.app.scripts(asked.as_deref()).await },
+        move |app, scripts| {
+            // The editor may have closed or moved to another workspace since.
+            if let Some(ed) =
+                app.scheduled.view_state.editor.as_mut().filter(|ed| ed.draft.workspace_id == workspace_id)
+            {
+                ed.scripts = scripts.unwrap_or_default();
+            }
+        },
+    );
 }
 
 /// Runs `work` off the UI thread and hands its answer to `land` on it.

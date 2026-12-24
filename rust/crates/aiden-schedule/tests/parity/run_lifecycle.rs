@@ -118,6 +118,43 @@ async fn a_run_left_alone_turns_its_task_off_for_good() {
     assert!(core.job(&task.id).is_none(), "it doesn't fire again");
 }
 
+/// A watch's `done` answers the task it checked: one edited meanwhile stays on and armed
+/// (`completeTask(taskId, reason, expectedUpdatedAt)`).
+#[tokio::test]
+async fn a_check_that_is_done_finishes_only_the_task_it_checked() {
+    let store = Arc::new(ScheduleStore::in_memory(Some(Arc::new(|| NOW))));
+    let exec = Arc::new(Finishing {
+        core: OnceLock::new(),
+        started: Semaphore::new(0),
+        gate: Semaphore::new(0),
+        completed: Mutex::default(),
+    });
+    let core = Arc::new(ScheduleServiceCore::new(store.clone(), exec, Arc::new(NoopScheduleEvents)));
+    let input = ScheduledTaskInput {
+        name: "Daily".into(),
+        mode: Some(ScheduledTaskMode::Llm),
+        cron: "0 9 * * *".into(),
+        timezone: Some("UTC".into()),
+        prompt: Some("Summarize.".into()),
+        ..ScheduledTaskInput::default()
+    };
+    let checked = store.save(&input).await.unwrap();
+    core.start().await.unwrap();
+    let edit = ScheduledTaskInput { id: Some(checked.id.clone()), name: "Daily digest".into(), ..input };
+    let edited = core.save(edit, ServiceMutationOptions::default()).await.unwrap();
+    assert_ne!(edited.updated_at, checked.updated_at);
+
+    assert_eq!(core.complete_task(&checked.id, Some("done"), Some(checked.updated_at)).await, Ok(false));
+    let kept = store.get(&checked.id).await.unwrap();
+    assert!(kept.enabled && kept.completed_at.is_none(), "{kept:?}");
+    assert!(core.job(&checked.id).is_some() && core.next_wall_clock_delay_ms(NOW).is_some(), "it still fires");
+
+    assert_eq!(core.complete_task(&checked.id, Some("done"), Some(edited.updated_at)).await, Ok(true));
+    let finished = store.get(&checked.id).await.unwrap();
+    assert!(!finished.enabled && finished.completed_at == Some(NOW), "{finished:?}");
+    assert!(core.job(&checked.id).is_none(), "it doesn't fire again");
+}
+
 /// Main arms no timer while catch-up is deferred (`pump` returns on `shouldDefer`); a wake time in
 /// the past would make the timer loop scan ten times a second for as long as the screen is locked.
 #[test]

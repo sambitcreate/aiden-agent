@@ -224,8 +224,8 @@ pub enum ScheduleUiEvent {
     Notify { task: Box<ScheduledTask>, body: String, chat_id: Option<String> },
     /// `schedule:updated`: refresh the views.
     Changed,
-    /// A Run now the scheduler refused.
-    RunNowFailed { message: String },
+    /// A Run now ended, or the scheduler refused it.
+    RunNowEnded { run_id: String, result: Box<Result<ScheduledRun, String>> },
     /// Quiet-hours morning digest is due: flush and deliver on the UI thread.
     FlushDeferredNotifications,
     /// What the Scheduled view waited for came back.
@@ -244,7 +244,7 @@ impl std::fmt::Debug for ScheduleUiEvent {
             Self::Finished { .. } => "Finished",
             Self::Notify { .. } => "Notify",
             Self::Changed => "Changed",
-            Self::RunNowFailed { .. } => "RunNowFailed",
+            Self::RunNowEnded { .. } => "RunNowEnded",
             Self::FlushDeferredNotifications => "FlushDeferredNotifications",
             Self::View(_) => "View",
         };
@@ -285,6 +285,8 @@ pub(crate) struct ScheduleRuntime {
     /// NOTE H1-webhooks: the loopback link listener and its link secret/state ports.
     pub(crate) hooks: Option<Arc<crate::scheduled::TaskHookService>>,
     pending: HashMap<String, PendingTurn>,
+    /// The **Run now**s the window waits to hear the end of.
+    pub(crate) started_runs: Vec<crate::scheduled_ext::view::StartedRun>,
     model_override: Option<(String, aiden_feature_models::ModelSelection)>,
     /// Notifications shown for finished runs (`title`, `body`), newest last.
     pub(crate) notifications: Vec<(String, String)>,
@@ -858,7 +860,9 @@ pub(crate) fn apply_ui_event(app: &mut App, event: ScheduleUiEvent) {
         ScheduleUiEvent::Notify { task, body, chat_id } => {
             show_run_notification(app, &task, &body, chat_id.as_deref());
         }
-        ScheduleUiEvent::RunNowFailed { message } => app.toast_error_now(&message, None),
+        ScheduleUiEvent::RunNowEnded { run_id, result } => {
+            crate::scheduled_ext::view::run_now_ended(app, &run_id, *result);
+        }
         ScheduleUiEvent::FlushDeferredNotifications => crate::scheduled_ext::deliver_digest_notification(app),
         ScheduleUiEvent::View(land) => {
             land(app);

@@ -2613,6 +2613,7 @@ impl App {
         // NOTE O-browser6: BrowserSettings' profile-name / default-size fields follow the state.
         self.sync_browser_settings_fields();
         crate::dock_badge::sync_inbox(self);
+        crate::hosts::scheduled::sync_connector_count(self);
         self.sync_bot_inbox_rows();
         self.expand_active_workspaces(open.as_deref());
         self.sidebar.open_chat =
@@ -3523,7 +3524,7 @@ impl App {
             crate::hosts::scheduled::sync_scheduled_view_inputs(self);
             crate::hosts::scheduled::refresh_selected_link_state(self);
         } else {
-            crate::hosts::scheduled::forget_revealed_link(self);
+            crate::hosts::scheduled::leave_scheduled_view(self);
         }
         crate::profile_page::sync_route(self);
         crate::remote_chat::hold::follow_route(self);

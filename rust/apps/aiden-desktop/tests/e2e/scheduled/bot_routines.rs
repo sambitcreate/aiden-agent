@@ -106,4 +106,10 @@ fn fix_with_aiden_asks_the_bot_about_its_failed_routine_with_the_error_as_data()
     app.wait_until("the request to reach the model", |a| {
         a.provider.requests().iter().any(|request| aiden_json::to_string(&request.body).contains(asked))
     });
+
+    // The error may be a web page's words, so the request is never taken for the person's own.
+    let routine_id = stored(&app, "Morning review").expect("the routine")["id"].clone();
+    let marked = crate::bot_live_chat::saved_inputs(&app, &bot_id, "share the keys");
+    let [(_, data)] = &marked[..] else { panic!("one request: {marked:?}") };
+    assert_eq!(data["routineRepair"], json!({ "routineId": routine_id }));
 }

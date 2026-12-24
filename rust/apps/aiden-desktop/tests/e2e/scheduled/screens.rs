@@ -4,7 +4,7 @@
 
 use aiden_e2e::{AppHarness, Options};
 use aiden_feature_scheduled::ScheduledViewHost as _;
-use aiden_feature_scheduled::editor::format_datetime_input;
+use aiden_feature_scheduled::editor::{EditorAction, EditorSelect, NO_WORKSPACE, format_datetime_input};
 use serde_json::{Value, json};
 
 use crate::scheduled_storage_mcp::{recorded_runs, run_field, save_scheduled_task, scheduled_snap, stored_tasks};
@@ -141,6 +141,7 @@ fn a_pre_check_and_an_end_are_set_up_tested_and_kept_by_a_later_edit() {
     app.wait_until("the quiet run", |a| {
         recorded_runs(a, &id).iter().any(|run| run_field(run, "result") == Some("silent"))
     });
+    app.wait_until("how it ended", |a| a.has_text("Morning digest finished with no output."));
 
     app.click_button("Actions for Morning digest");
     app.click_role("menuitem", "Edit");
@@ -159,6 +160,101 @@ fn a_pre_check_and_an_end_are_set_up_tested_and_kept_by_a_later_edit() {
     save(&mut app, "Save task");
     let saved = stored(&app, "Digest").expect("the saved task");
     assert!(saved.get("precheck").is_none() && saved.get("expiresAt").is_none(), "{saved}");
+}
+
+/// A task made in a chat posts there until **Use its own chat** (`scheduled-tasks-view.tsx:717-730`).
+#[test]
+fn a_task_made_in_a_chat_says_where_it_posts_and_can_move_to_its_own_chat() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Issues E2E"));
+    app.finish_lm_studio_onboarding();
+    let extra = json!({ "cron": "0 9 * * *", "prompt": "Summarize the issues.", "post_in_chat": true });
+    super::propose(&mut app, "Issue digest", &extra, "Summarize the issues.");
+    let origin = stored(&app, "Issue digest").expect("the task")["originChatId"].clone();
+    assert!(origin.as_str().is_some_and(|id| !id.is_empty()), "the task posts in the chat it was made in");
+
+    open_scheduled(&mut app);
+    app.click_button("Actions for Issue digest");
+    app.click_role("menuitem", "Edit");
+    app.wait_until("where it posts", |a| a.h.by_key("sched-editor-posts-in").is_some());
+    assert!(app.has_text_containing("Posts in "));
+    app.h.update(|_, tx| tx.scroll_into_view("sched-editor-posts-in"));
+    app.pump();
+    scheduled_snap(&mut app, "scheduled-editor-posts-in-chat");
+    app.click_button("Use its own chat");
+    let said = "Issue digest will run in its own chat.";
+    app.wait_until("the change", |a| a.state().live_toasts().iter().any(|toast| toast == said));
+    scheduled_snap(&mut app, "scheduled-editor-own-chat");
+    assert!(stored(&app, "Issue digest").expect("the task").get("originChatId").is_none());
+    assert!(!app.has_text_containing("Posts in "));
+
+    // The editor goes on from the changed task, so saving it still works.
+    fill(&mut app, "sched-editor-name", "Issues");
+    save(&mut app, "Save task");
+    assert!(stored(&app, "Issues").expect("the renamed task").get("originChatId").is_none());
+}
+
+/// Settings → Scheduled tasks counts the connectors that are on (`scheduled-tasks-settings.tsx:121`).
+#[test]
+fn connector_access_for_new_tasks_can_be_turned_on_once_a_connector_is_on() {
+    let mut app = AppHarness::launch(Options::default());
+    app.finish_lm_studio_onboarding();
+    crate::mcp_turn::add_fixture_server(&app, &[]);
+    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::ScheduledTasks);
+    assert!(app.has_text("1 enabled connector"));
+    app.click_role("switch", "Enable connector access for new scheduled tasks");
+    let saved = settings(&app);
+    assert_eq!(
+        (&saved["scheduledDefaultMcpEnabled"], &saved["scheduledDefaultPermission"]),
+        (&json!(true), &json!("full"))
+    );
+}
+
+/// Writes `name` into the open workspace's `.aiden/scripts`.
+fn add_script(app: &AppHarness, name: &str) {
+    let folder = app.workspace_dir().join(".aiden").join("scripts");
+    std::fs::create_dir_all(&folder).expect("the scripts folder");
+    std::fs::write(folder.join(name), "echo ok\n").expect("a script");
+}
+
+fn listed(app: &AppHarness) -> Vec<String> {
+    app.state().scheduled_view_state().editor.as_ref().expect("the editor").scripts.clone()
+}
+
+/// The script list is read when the editor opens and when what it depends on changes, not on every
+/// key and pointer move (`scheduled-task-editor.tsx:1428-1447`).
+#[test]
+fn the_editor_lists_a_workspaces_scripts_again_only_when_the_workspace_changes() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Scripts").with_workspace_permission("full"));
+    app.finish_lm_studio_onboarding();
+    add_script(&app, "check.sh");
+    open_scheduled(&mut app);
+    new_task(&mut app, "Checker", "");
+    app.wait_until("the scripts", |a| listed(a) == ["check.sh"]);
+    let workspace = app.state().scheduled_view_state().editor.as_ref().and_then(|ed| ed.draft.workspace_id.clone());
+    let workspace = workspace.expect("the open workspace");
+
+    add_script(&app, "other.sh");
+    app.h.update(|s, _| s.scheduled_editor_action(EditorAction::Highlight(Some(0))));
+    app.fill("sched-editor-name", "Script checker");
+    assert_eq!(listed(&app), ["check.sh"], "moving over a menu and typing read no folder");
+    for (id, scripts) in [(NO_WORKSPACE, &[][..]), (workspace.as_str(), &["check.sh", "other.sh"][..])] {
+        let action = EditorAction::Choose(EditorSelect::Workspace, id.to_owned());
+        app.h.update(|s, _| s.scheduled_editor_action(action.clone()));
+        app.wait_until("the other workspace's scripts", |a| listed(a) == scripts);
+    }
+}
+
+/// `schedule:scripts` refuses a workspace that gives Aiden no access to its files.
+#[test]
+fn the_editor_names_no_scripts_of_a_workspace_without_access() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Private").with_workspace_permission("none"));
+    app.finish_lm_studio_onboarding();
+    add_script(&app, "secret-check.sh");
+    open_scheduled(&mut app);
+    new_task(&mut app, "Checker", "");
+    app.click_button("Run script");
+    app.wait_until("the reason", |a| a.has_text_containing("No scripts found for this workspace."));
+    assert!(!app.has_text_containing("secret-check.sh"));
 }
 
 #[test]

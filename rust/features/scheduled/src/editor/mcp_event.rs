@@ -16,10 +16,11 @@ use super::controls::{
 use super::review::editor_submit;
 use super::{CodemodeTarget, EditorSelect, ScheduledEditorState, load_mcp_events};
 use crate::host::{ScheduledLook, ScheduledViewHost};
-use crate::task_view::VisibleMcpServerChoice;
+use crate::task_view::EditorMcpServer;
 
-/// The servers to choose from: each usable one, plus the task's own even when it is gone.
-fn server_options(servers: &[VisibleMcpServerChoice], server_id: &str) -> Vec<Opt> {
+/// The servers to choose from: each enabled one, a hidden one too, plus the task's own even when it
+/// is off or gone.
+fn server_options(servers: &[EditorMcpServer], server_id: &str) -> Vec<Opt> {
     let mut options: Vec<Opt> = servers
         .iter()
         .filter(|server| server.enabled || server.id == server_id)
@@ -46,7 +47,7 @@ fn event_label(event: &McpPushEventDescriptor) -> String {
 pub(super) fn mcp_event_fields<H: ScheduledViewHost>(
     ed: &ScheduledEditorState,
     trigger: &ScheduledTaskTrigger,
-    servers: &[VisibleMcpServerChoice],
+    servers: &[EditorMcpServer],
     look: &ScheduledLook,
 ) -> Vec<El> {
     let (p, t) = (&look.p, &look.t);

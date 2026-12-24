@@ -958,6 +958,9 @@ fn a_scheduled_run_whose_approved_mcp_server_changed_fails_before_it_starts() {
         )
     );
     assert!(!prompt_was_sent(&app, prompt), "the prompt never reached the model");
+    app.wait_until("the person to hear why", |a| {
+        a.has_text_containing("An approved MCP server changed after this automation was confirmed.")
+    });
 }
 
 /// rust-only: the task editor lists no connector that is limited to some workspaces.

@@ -2,6 +2,8 @@
 
 mod outside_content;
 
+pub(crate) use outside_content::saved_inputs;
+
 use std::fs;
 
 use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario};

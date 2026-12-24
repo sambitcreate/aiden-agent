@@ -197,12 +197,13 @@ pub(crate) fn schedule_resume(app: &App, id: &str, updated_at: Option<i64>) -> R
     })
 }
 
-/// `schedule:runNow`: the run is admitted now and answers at once; the run lands in its chat.
-pub(crate) fn schedule_run_now(app: &App, id: &str, updated_at: Option<i64>) -> Result<(), String> {
+/// `schedule:runNow`: answers at once with the run's id; `ScheduleUiEvent::RunNowEnded` says how it
+/// ended.
+pub(crate) fn schedule_run_now(app: &App, id: &str, updated_at: Option<i64>) -> Result<ScheduledRun, String> {
     let id = id.to_owned();
     with_service(app, move |scheduler| async move {
         let revision = id_with_revision(&scheduler.app, &id, updated_at).await?;
-        scheduler.app.run_now(&id, None, Some(&revision)).await.map(|_: ScheduledRun| ())
+        scheduler.app.run_now(&id, None, Some(&revision)).await
     })
 }
 
@@ -227,10 +228,4 @@ pub(crate) fn schedule_prepare_script(
         app,
         move |scheduler| async move { scheduler.app.prepare_script(&script, workspace_id.as_deref()).await },
     )
-}
-
-/// `schedule:scripts`: the inventory a task in `workspace_id` may run.
-pub(crate) fn schedule_scripts(app: &App, workspace_id: Option<&str>) -> Result<Vec<String>, String> {
-    let workspace_id = workspace_id.map(str::to_owned);
-    with_service(app, move |scheduler| async move { scheduler.app.scripts(workspace_id.as_deref()).await })
 }

@@ -456,10 +456,6 @@ pub trait ScheduledViewHost: 'static {
     fn scheduled_preview(&self, cron: &str, timezone: &str) -> Result<Vec<i64>, String> {
         aiden_schedule::cron::next_scheduled_runs(cron, timezone, 3, self.scheduled_now_ms())
     }
-    /// Scripts in the workspace and global `.aiden/scripts` folders (`schedule:scripts`).
-    fn scheduled_scripts(&self, _workspace_id: Option<&str>) -> Vec<String> {
-        Vec::new()
-    }
     /// Binds a script for review (`schedule:prepareScript`): the main-owned selection and its
     /// location label.
     fn scheduled_prepare_script(

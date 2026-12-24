@@ -3,7 +3,7 @@
 //! `scheduled-task-view.ts` at v0.74).
 
 use aiden_feature_scheduled::editor::{
-    CodemodeTarget, EditorAction, EditorSelect, format_datetime_input, parse_datetime_input,
+    CodemodeTarget, EditorAction, EditorSelect, ScheduledEditorState, format_datetime_input, parse_datetime_input,
 };
 use aiden_feature_scheduled::host::{ScheduledBotRoutineItem, ScheduledFilterTab, ScheduledViewHost};
 use aiden_feature_scheduled::task_view::{
@@ -401,6 +401,88 @@ fn a_task_whose_mcp_server_is_gone_still_names_it() {
     let h = editor(initial.clone());
     assert!(has_text(&h, "Unavailable connector (gone)"));
     assert_eq!(effective(&h).trigger, initial.trigger, "arguments the form does not show are kept");
+}
+
+/// `mcpServers.filter((server) => server.enabled || server.id === trigger.serverId)`: a hidden
+/// connector is still a connector (`scheduled-task-editor.tsx:651-661`).
+#[test]
+fn a_push_event_task_on_a_hidden_connector_shows_its_name() {
+    let mut initial = draft();
+    initial.trigger = Some(Some(ScheduledTaskTrigger::McpEvent {
+        server_id: "calendar".to_owned(),
+        event: "ping".to_owned(),
+        resource_uri: None,
+        args: None,
+        code: None,
+    }));
+    let mut h = editor(initial);
+    h.update(|s, _| {
+        s.state.mcp_servers.push(EditorMcpServer {
+            id: "calendar".to_owned(),
+            name: "Team calendar".to_owned(),
+            enabled: true,
+            hidden: true,
+        });
+    });
+    h.settle();
+    assert!(has_text(&h, "Team calendar"));
+    assert!(!has_text_containing(&h, "Unavailable connector"));
+    choose(&mut h, "MCP event server", "Linear");
+    click_named(&mut h, "combobox", "MCP event server");
+    assert!(h.by_role("menuitemradio", "Team calendar").is_some(), "it can be picked again");
+    assert!(h.by_role("menuitemradio", "Old").is_none(), "a connector that is off can't");
+}
+
+/// Radix calls `onValueChange` only for another value, so the chosen option can be pressed safely.
+#[test]
+fn picking_the_chosen_option_again_keeps_what_was_filled_in() {
+    let watch = |source: ScheduledTaskWatchSource| {
+        let mut initial = draft();
+        initial.trigger = Some(Some(ScheduledTaskTrigger::Watch {
+            source,
+            every_minutes: 15,
+            every_seconds: None,
+            agent_proposed: None,
+        }));
+        mount_editor(initial, |host| {
+            host.now = NOW;
+            host.state.settings = Some(ScheduledTaskSettings::default());
+            host.state.editor = Some(ScheduledEditorState {
+                scripts: vec!["first.sh".to_owned(), "second.sh".to_owned()],
+                ..ScheduledEditorState::default()
+            });
+        })
+    };
+    for (option, source) in [
+        ("A web address", ScheduledTaskWatchSource::Url { url: "https://example.com/feed".to_owned() }),
+        ("A project script", ScheduledTaskWatchSource::Script { script: "second.sh".to_owned() }),
+        (
+            "JS check (Codemode)",
+            ScheduledTaskWatchSource::Codemode { code: "return {};".to_owned(), args: Some(json!({ "threshold": 5 })) },
+        ),
+    ] {
+        let mut h = watch(source);
+        let before = effective(&h).trigger;
+        choose(&mut h, "What the task checks", option);
+        assert_eq!(effective(&h).trigger, before, "{option}");
+        assert!(h.by_role("menuitemradio", option).is_none(), "the list closes");
+    }
+
+    let mut initial = draft();
+    initial.trigger = Some(Some(ScheduledTaskTrigger::McpEvent {
+        server_id: "linear".to_owned(),
+        event: "ping".to_owned(),
+        resource_uri: None,
+        args: None,
+        code: None,
+    }));
+    let mut h = editor(initial);
+    h.update(|s, _| s.events_answer = Some(Ok(Vec::new())));
+    click_named(&mut h, "button", "Load events");
+    let loaded = "No advertised push events found for this server. Enter the event name below.";
+    assert!(has_text(&h, loaded));
+    choose(&mut h, "MCP event server", "Linear");
+    assert!(has_text(&h, loaded), "the loaded events stay");
 }
 
 #[test]

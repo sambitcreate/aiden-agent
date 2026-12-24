@@ -9,7 +9,7 @@ use std::sync::Arc;
 use aiden_bot_runtime::bot_handoffs::BotHandoffAnswerOutcome;
 use aiden_bot_runtime::bot_questions::BotQuestionAnswerOutcome;
 use aiden_bot_runtime::bot_resume_operations::BotResumeOperationOptions;
-use aiden_bot_runtime::bot_session_service::BotInputAttachment;
+use aiden_bot_runtime::bot_session_service::{BotInputAttachment, BotRoutineRepairInput, BotSendInput};
 use aiden_bots::application_service::{AppBotAccessUpdate, UpdateBotAccessInput};
 use aiden_bots::capability::shared::{BotCapabilityOption, BotCustomSelection, BotFileScopeKind, BotFileScopeOption};
 use aiden_bots::plans::model::BotPlanDecision;
@@ -2309,8 +2309,12 @@ fn handle_bot_routines_action(app: &mut App, action: BotRoutinesAction) {
                 let error = routine.last_error.as_deref();
                 let prompt =
                     aiden_feature_scheduled::task_view::build_fix_bot_routine_prompt(&id, &routine.name, error);
-                let mut request = aiden_bot_runtime::bot_session_service::BotSendInput::new(prompt);
-                request.request_id = Some(format!("fix-{id}-{}", app.env.ids.uuid()));
+                // The routine's name and error are not the person's words, so the Bot can't act on them
+                // as if they were.
+                let repair = BotRoutineRepairInput { routine_id: id.clone() };
+                let mut request = BotSendInput::new(prompt);
+                request.request_id = Some(repair.request_id(&app.env.ids.uuid()));
+                request.routine_repair = Some(repair);
                 app.services.bots.fix_routine_async(&routine.bot_id, id, request, done);
             }
         }

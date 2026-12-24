@@ -222,7 +222,7 @@ pub(super) fn edit_form<H: ScheduledViewHost>(host: &H, ed: &ScheduledEditorStat
         Some(t @ ScheduledTaskTrigger::Connector { .. }) => when.extend(connector_fields::<H>(ed, t, look)),
         Some(t @ ScheduledTaskTrigger::Webhook { .. }) => when.extend(link_fields::<H>(ed, t, look)),
         Some(t @ ScheduledTaskTrigger::McpEvent { .. }) => {
-            when.extend(mcp_event_fields::<H>(ed, t, &choices.visible_mcp_servers, look));
+            when.extend(mcp_event_fields::<H>(ed, t, &st.mcp_servers, look));
         }
         None => when.extend(schedule_fields(host, ed, &d, &schedule, &preview, look)),
     }

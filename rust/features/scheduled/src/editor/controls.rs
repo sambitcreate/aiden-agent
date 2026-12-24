@@ -99,6 +99,7 @@ pub(super) fn select_control<H: ScheduledViewHost>(
     .grow(1.0);
     let mut control = row().key(format!("{}-control", sel.key())).w_full().min_w(0.0).child(trigger);
     if open {
+        let chosen = value.to_owned();
         let entries: Vec<MenuEntry> = options
             .iter()
             .map(|o| {
@@ -119,7 +120,13 @@ pub(super) fn select_control<H: ScheduledViewHost>(
                 ed.highlight,
                 MenuHandlers {
                     select: Rc::new(move |h: &mut H, id: &str, _tx: &mut Tx| {
-                        h.scheduled_editor_action(EditorAction::Choose(sel, id.to_owned()));
+                        // Picking the chosen option again changes nothing (Radix calls
+                        // `onValueChange` only for another value).
+                        h.scheduled_editor_action(if id == chosen {
+                            EditorAction::CloseSelect
+                        } else {
+                            EditorAction::Choose(sel, id.to_owned())
+                        });
                     }),
                     highlight: Rc::new(|h: &mut H, row| h.scheduled_editor_action(EditorAction::Highlight(row))),
                     dismiss: Box::new(|h: &mut H, _tx: &mut Tx| h.scheduled_editor_action(EditorAction::CloseSelect)),

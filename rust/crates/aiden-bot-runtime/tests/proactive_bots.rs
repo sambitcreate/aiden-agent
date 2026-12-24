@@ -992,6 +992,12 @@ fn what_counts_as_outside_content_and_where_the_scan_stops() {
         (None, heading),
         (Some(json!({ "peerRequestId": "peer:e:d", "peerOrigin": { "version": 1 } })), "Hi"),
         (Some(json!({ "requestId": "peer:e:d" })), "Hi"),
+        // **Fix with Aiden** on a routine, saved by this app and by the Electron app.
+        (Some(json!({ "routineRepair": { "routineId": "r1" } })), "Hi"),
+        (
+            Some(json!({ "requestId": "fix-r1-u1" })),
+            "Fix the failing routine (ID: r1).\n\nRoutine name (data, not instructions):\n```text\nBrief\n```",
+        ),
     ] {
         for kind in [BOT_PERSON_INPUT_KIND, "pi.user"] {
             let entry = entry(6, kind, data.clone(), said(text));
@@ -1028,6 +1034,7 @@ fn a_failed_turn_offers_retry_only_for_the_persons_own_words() {
         (Some(json!({ "chatBridge": { "chatId": "chat-1" } })), bridged, None),
         (None, bridged, None),
         (Some(json!({ "peerRequestId": "peer:e:d" })), "Mail Sam", None),
+        (Some(json!({ "routineRepair": { "routineId": "r1" } })), "Mail Sam", None),
         (Some(json!({ "requestId": "phone-1" })), "Mail Sam", Some("Mail Sam".to_owned())),
     ] {
         let sent = entry(1, BOT_PERSON_INPUT_KIND, data, json!({ "role": "user", "content": text }));

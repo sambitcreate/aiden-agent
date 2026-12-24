@@ -67,8 +67,15 @@ fn a_pre_check_decides_whether_a_run_asks_the_model() {
     let id = propose(&mut app, "Signal report", &extra, "signal.txt");
 
     let run = id.clone();
-    app.h.update(|s, _| s.scheduled_run_now(run.clone()));
-    app.wait_until("the quiet run", |a| recorded_runs(a, &id).len() == 1);
+    app.h.update(|s, _| {
+        s.scheduled_run_now(run.clone());
+        assert_eq!(s.scheduled_view_state().busy_task_id.as_ref(), Some(&run), "the task is busy until its run ends");
+        s.scheduled_pause_task(run.clone());
+        assert!(s.scheduled_view_state().tasks[0].enabled, "nothing else changes a task meanwhile");
+    });
+    app.wait_until("how the run ended", |a| a.has_text("Signal report finished with no output."));
+    assert_eq!(app.state().scheduled_view_state().busy_task_id, None);
+    assert_eq!(recorded_runs(&app, &id).len(), 1);
     assert_eq!(run_field(&recorded_runs(&app, &id)[0], "result"), Some("silent"));
     assert_eq!(asked(&app, "Pre-check output"), 0, "a quiet pre-check asks no model");
     app.wait_until("the list to show the quiet run", |a| {
@@ -82,6 +89,7 @@ fn a_pre_check_decides_whether_a_run_asks_the_model() {
     app.wait_until("the woken run", |a| {
         recorded_runs(a, &id).iter().any(|run| run_field(run, "result") == Some("success"))
     });
+    app.wait_until("how it ended", |a| a.has_text("Signal report finished."));
     assert!(asked(&app, "signal.txt says ALERT") > 0, "the model is told what the pre-check found");
 }
 
