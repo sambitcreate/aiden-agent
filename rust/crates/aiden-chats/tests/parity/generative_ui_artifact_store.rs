@@ -347,7 +347,7 @@ fn store_with_visual(
     store
 }
 
-/// ts: a visual's settled height is kept beside it and survives a restart
+/// rust-only: v0.74's `generative-ui-artifact-store.test.ts:265`, a visual's settled height is kept beside it and survives a restart
 #[test]
 fn a_visual_s_settled_height_is_kept_beside_it_and_survives_a_restart() {
     let dir = tempfile::tempdir().unwrap();
@@ -363,7 +363,7 @@ fn a_visual_s_settled_height_is_kept_beside_it_and_survives_a_restart() {
     assert_eq!(reopened.height_for("chat-1", "media-1"), Some(512));
 }
 
-/// ts: only a height the frame could measure, for a visual the chat holds, is kept
+/// rust-only: v0.74's `generative-ui-artifact-store.test.ts:295`, only a height the frame could measure, for a visual the chat holds, is kept
 #[test]
 fn only_a_height_the_frame_could_measure_for_a_visual_the_chat_holds_is_kept() {
     let dir = tempfile::tempdir().unwrap();
@@ -377,7 +377,7 @@ fn only_a_height_the_frame_could_measure_for_a_visual_the_chat_holds_is_kept() {
     assert_eq!(store.height_for("chat-2", "media-1"), None);
 }
 
-/// ts: heights from before this release, an unreadable file or a newer shape never block visuals
+/// rust-only: v0.74's `generative-ui-artifact-store.test.ts:307`, heights from before this release, an unreadable file or a newer shape never block visuals
 #[test]
 fn heights_from_before_this_release_an_unreadable_file_or_a_newer_shape_never_block_visuals() {
     let dir = tempfile::tempdir().unwrap();
@@ -404,7 +404,7 @@ fn heights_from_before_this_release_an_unreadable_file_or_a_newer_shape_never_bl
     assert_eq!(newer.height_for("chat-1", "media-2"), None);
 }
 
-/// ts: a visual whose height keeps changing rewrites the file at most once every 5 s
+/// rust-only: v0.74's `generative-ui-artifact-store.test.ts:341`, a visual whose height keeps changing rewrites the file at most once every 5 s
 #[test]
 fn a_visual_s_height_throttles_rewrites_to_five_seconds_and_follows_delete_and_copy() {
     let dir = tempfile::tempdir().unwrap();
