@@ -1,8 +1,6 @@
 //! The connector reads a person approves for a Bot's routine, in the Routines tab's editor
 //! (`renderer/main/bots/bot-routine-editor.tsx:130-389`).
 
-#![allow(clippy::unwrap_used, clippy::expect_used)]
-
 use aiden_bots::application_service::CreateBotApplicationInput;
 use aiden_bots::types::BotCreateInput;
 use aiden_desktop::bots::panel::BotPanelPart;
