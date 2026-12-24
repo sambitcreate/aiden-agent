@@ -964,6 +964,9 @@ pub struct DesktopBotRuntime {
     /// The Bots a paired computer lists, while Remote Access holds them.
     pub(super) remote_feed: OnceLock<Weak<RemoteBotFeed>>,
     live_intents_disposer: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// The message recovery a launch starts, until quitting waits for it.
+    startup: Mutex<Option<std::thread::JoinHandle<()>>>,
+    quit: std::sync::OnceLock<aiden_core::QuitFence>,
     pub event_routines: BotEventRoutineStore,
     pub bot_computers: Arc<DesktopBotComputers>,
     pub services: Arc<DesktopBotServices>,
@@ -1857,6 +1860,8 @@ impl DesktopBotRuntime {
             live_run_starts,
             starter: OnceLock::new(),
             remote_feed: OnceLock::new(),
+            startup: Mutex::default(),
+            quit: std::sync::OnceLock::new(),
             live_intents_disposer: Mutex::new(Some(Box::new(move || {
                 disposer();
                 live_card_stops.into_iter().for_each(|stop| stop());
@@ -1984,8 +1989,25 @@ impl DesktopBotRuntime {
         if self.tool_ctx.host_env.set(env).is_ok() {
             let lifecycle = Arc::clone(&self.services.message_lifecycle);
             // Recovery reads every open delivery; it must not hold up launch.
-            drop(std::thread::Builder::new().name("aiden-bot-messages".to_owned()).spawn(move || lifecycle.start()));
+            let quit = self.quit.get().cloned().unwrap_or_default();
+            let started = std::thread::Builder::new().name("aiden-bot-messages".to_owned()).spawn(move || {
+                if !quit.is_committed() {
+                    lifecycle.start();
+                }
+            });
+            *locked(&self.startup) = started.ok();
         }
+    }
+
+    /// Shares the app's quit fence, so no Bot turn starts once quitting is final.
+    pub fn attach_quit_fence(&self, quit: aiden_core::QuitFence) {
+        self.execution.attach_quit_fence(quit.clone());
+        self.quit.set(quit).ok();
+    }
+
+    /// `drainBotStartupForShutdown`: the startup still under way, to wait for before the Bots close.
+    pub fn take_startup(&self) -> Option<std::thread::JoinHandle<()>> {
+        locked(&self.startup).take()
     }
 
     /// Attach desktop's shared OAuth/secret-aware [`McpManager`] to both Bot services and catalog.

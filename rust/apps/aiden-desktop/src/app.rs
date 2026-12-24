@@ -297,35 +297,23 @@ pub struct Background {
 pub const SHUTDOWN_GENERATION_GRACE_MS: u64 =
     aiden_subagents::child_runtime::DEFAULT_SUBAGENT_CANCELLATION_GRACE_MS + 1_000;
 
-/// How long quitting waits for connectors to close (`SHUTDOWN_BUDGET_MS.mcpServers`).
-const MCP_SHUTDOWN_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
-
 impl Drop for Background {
+    /// A clean quit has ended all of this in order already (`kernel_features::teardown`), so here
+    /// it finds nothing. After a simulated crash it only lets go of what would outlive the app.
     fn drop(&mut self) {
         self.foundation_models.dispose();
         if let Some(codex) = &self.codex {
             codex.shutdown();
         }
-        // Shut down owed turns before waiting on live runs (TS `llmClient.abortAll()`), so no
-        // queued/owed turn begins while the app is tearing down.
         self.service.shut_down_owed_turns();
-        if !self.suppress_graceful_shutdown.load(std::sync::atomic::Ordering::SeqCst) {
-            let grace = std::time::Duration::from_millis(SHUTDOWN_GENERATION_GRACE_MS);
-            if !self.runtime.block_on(self.service.shutdown(grace)) {
-                eprintln!("aiden: a reply did not settle before Aiden quit");
-            }
-            self.runtime.block_on(self.antigravity.shutdown());
-        }
         // Abort any remaining stalled provider HTTP/SSE streams (side calls, watchdogs, timed-out
         // turns, or simulated hard-crash teardown) before dropping the tokio runtime.
         self.stream_shutdown.abort_all();
-        self.computer_use.shutdown();
-        self.remote.stop_and_settle(&self.runtime);
-        // `mcpManager.closeAllWithin(2_000)`: nothing that still holds the manager can connect again.
-        if !self.mcp.shutdown_within(MCP_SHUTDOWN_BUDGET) {
-            eprintln!("aiden: MCP servers did not close within the shutdown budget");
+        if self.suppress_graceful_shutdown.load(std::sync::atomic::Ordering::SeqCst) {
+            self.computer_use.shutdown();
+            self.remote.stop_and_settle(self.runtime.handle());
+            self.foundation_models.settle_stops();
         }
-        self.foundation_models.settle_stops();
     }
 }
 
@@ -409,6 +397,8 @@ pub struct Services {
     pub events: Receiver<UiEvent>,
     pub admission: ChatTurnAdmission,
     pub post_turn_settlement: Arc<aiden_chat_orchestration::PostTurnSettlementQueue>,
+    /// Set once quitting is final: no reply, Bot turn or lazy service starts after that.
+    pub quit: aiden_core::QuitFence,
     pub background: Option<Background>,
     pub pi_runtime: Option<PiRuntime>,
     /// `forkSummaryService`: summarizes a fork's source after the cut (set in `start`).
@@ -1208,6 +1198,7 @@ impl Services {
             admission: ChatTurnAdmission::new(ChatTurnAdmissionOptions::default()),
             post_turn_settlement: crate::turns::post_turn::new_queue(),
             background: None,
+            quit: aiden_core::QuitFence::new(),
             pi_runtime: None,
             fork_summaries: Arc::default(),
             interrupted_waits,
@@ -2040,6 +2031,7 @@ impl App {
         s.btw.set_pi_runtime(pi_runtime.clone());
         s.subagents.set_pi_runtime(pi_runtime.clone());
         s.bots.set_pi_runtime(pi_runtime.clone());
+        s.bots.runtime.attach_quit_fence(s.quit.clone());
         s.bots.runtime.attach_host(
             crate::bots::tools::BotHostEnv { home: self.paths.home.clone(), child_env: self.env.child_env.clone() },
             Arc::clone(&s.remote),
@@ -2130,6 +2122,7 @@ impl App {
         )
         .with_chat_store(s.chats.clone())
         .with_is_chat_deleting(Arc::new(move |chat_id| deleting_chats.is_deleting(chat_id)))
+        .with_quit_fence(s.quit.clone())
         .with_owed_turn_host(Arc::new(DesktopOwedTurnHost {
             ui: s.ui.clone(),
             deleting_chats: s.deleting_chats.clone(),
@@ -3915,7 +3908,7 @@ impl App {
                 }
                 AppEvent::UpdaterQuitForUpdate => {
                     self.update_quit_requested = true;
-                    tx.quit();
+                    crate::kernel_features::teardown::quit(self, tx);
                 }
                 AppEvent::UpdaterDialog(dialog) => {
                     self.toast_now(ToastKind::Info, &dialog.title, Some(&dialog.message));
@@ -4687,33 +4680,16 @@ impl Drop for App {
         self.services.extensions.begin_quit();
         // NOTE O-subcore6: no background subagent child outlives the app (TS quit shutdown).
         self.services.subagents.abort_background_children_for_shutdown();
-        // Electron's guest pages die with the app; the CEF engine is a separate process, so the
-        // app ends it on every exit (a crash included) instead of leaving it running.
-        self.services.browser.engine().shutdown();
         self.services.bots.bubbles.close_all_overlays();
         // A simulated hard crash (`relaunch_after_crash`) skips every graceful step, including the
         // analytics run marker, so the next launch reports the unclean exit.
         if self.suppress_graceful_shutdown.load(std::sync::atomic::Ordering::SeqCst) {
+            // Electron's guest pages die with the app; the CEF engine is a separate process, so the
+            // app ends it on every exit (a crash included) instead of leaving it running.
+            self.services.browser.engine().shutdown();
             return;
         }
-        // A clean quit flushes what analytics queued, then clears the run marker so the next
-        // launch is not reported as a crash (`markCleanExit` is the last synchronous step).
-        aiden_agent_runtime::cache_warming::stop_all_pi_cache_warmers();
-        self.keep_awake.stop();
-        self.dictation.pill.stop_following();
-        // While the background runtime can still end them: goal checks, then background jobs.
-        self.goals.shutdown_checks();
-        // NOTE Review-H1-live-2: Live lets go of the microphone, its capture file and its session.
-        self.live.shutdown();
-        // NOTE H2H-desktop-bots-mount: tear down Bot live projection disposer and bubbles.
-        self.services.bots.shutdown();
-        // `browserService.shutdown()` on quit: its file previews stop too.
-        self.services.browser_files.shutdown();
-        self.services.github.shutdown();
-        // Before the studio asset store closes: the last Images edit, then the runs and their ledger.
-        crate::turns::post_turn::shutdown(&self.services);
-        crate::create_images::shutdown(self);
-        self.services.design.shutdown();
+        crate::kernel_features::teardown::run(self);
         if tokio::runtime::Handle::try_current().is_ok() {
             let artifacts = Arc::clone(&self.services.artifacts);
             let browser = Arc::clone(&self.services.browser);
@@ -4732,8 +4708,7 @@ impl Drop for App {
                 drop((artifacts, browser, mcp, design_rt));
             }));
         }
-        self.services.updater.dispose();
-        self.services.analytics.shutdown(None);
+        // `markCleanExit`: the last step, so a quit that was cut short counts as a crash.
         self.services.analytics.mark_clean_exit();
         // On an ordinary quit (not an explicit "Update and restart"), arm quiet post-exit install
         // for macOS / AppImage (NEVER Linux DEB/RPM) so `main.rs` swaps only after `ProfileLease`

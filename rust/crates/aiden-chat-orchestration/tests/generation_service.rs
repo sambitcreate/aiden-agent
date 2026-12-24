@@ -11,12 +11,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use aiden_agent_core::AgentTool;
-use aiden_agent_runtime::effects::EffectStore;
+use aiden_agent_runtime::effects::{EffectStore, OperationState};
 use aiden_agent_runtime::session::MemorySession;
 use aiden_agent_runtime::{CompactionAppend, RuntimeExtension, SessionError, SessionPort};
 use aiden_agent_testkit::{
-    FakeLimits, FakeTool, FauxModel, FauxStep, TEST_EPOCH_MS, clock, error_reply, ids, llm_text, memory_session, reply,
-    text_reply, tool_reply,
+    FakeLimits, FakeSpending, FakeTool, FauxModel, FauxStep, TEST_EPOCH_MS, clock, error_reply, ids, llm_text,
+    memory_session, reply, text_reply, tool_reply,
 };
 use aiden_approvals::coordinator::{ApprovalOutcome as GateOutcome, tool_approval_block_reason};
 use aiden_approvals::rules::{SCOPED_APPROVAL_OFFER, ToolApprovalRuleTarget, WorkspaceApprovalIdentity};
@@ -36,7 +36,8 @@ use aiden_core::QuitFence;
 use aiden_generation_core::contracts::{
     AgentCommand, AgentCommandError, ApprovalDecision, ApprovalOutcome, GenerationEnd, GenerationEvent,
     GenerationEventBody, GenerationOwner, GenerationOwnerKind, LimitNotice, MemoryFact, MemoryFactsPort, MemoryScope,
-    PortError, StartReceipt, StartTurnParams, StatusPhase, ToolPhase, UsageLimitWaitView, UsageOwner,
+    PortError, SpendingPort, StartReceipt, StartTurnParams, StatusPhase, ToolPhase, TurnUsageRecord,
+    UsageLimitWaitView, UsageOwner, UsagePort,
 };
 use aiden_json::{JsString, Object, Value, json};
 use aiden_mcp::identity::{McpAgentTool, McpAgentToolIdentity, ToolDiscoveryMetadata};
@@ -162,6 +163,11 @@ struct Rig {
 }
 
 fn rig(steps: Vec<FauxStep>, tools: Vec<Arc<dyn AgentTool>>) -> Rig {
+    accounted_rig(steps, tools, None)
+}
+
+/// [`rig`], recording each run's usage in `usage`.
+fn accounted_rig(steps: Vec<FauxStep>, tools: Vec<Arc<dyn AgentTool>>, usage: Option<Arc<dyn UsagePort>>) -> Rig {
     let model = FauxModel::new(steps);
     let (tx, events) = mpsc::unbounded_channel();
     let data = tempfile::tempdir().unwrap();
@@ -174,8 +180,8 @@ fn rig(steps: Vec<FauxStep>, tools: Vec<Arc<dyn AgentTool>>) -> Rig {
         approvals: Arc::new(AskForCommands),
         rules: Some(Arc::new(open_rule_book(data.path(), clock(), ids()))),
         limits: limits.clone(),
-        usage: None,
-        spending: None,
+        spending: usage.as_ref().map(|_| Arc::new(FakeSpending::default()) as Arc<dyn SpendingPort>),
+        usage,
         sessions: Arc::new(Sessions::default()),
         sink: Arc::new(Sink(tx)),
         provider_retry: ProviderRetry::default(),
@@ -477,6 +483,83 @@ async fn no_reply_starts_once_the_app_is_quitting() {
     assert!(rig.service.live_turns().is_empty());
     assert!(rig.service.shutdown(grace).await);
     assert_eq!(rig.start("s3", "chat-1", "still too late").await, refused);
+}
+
+/// `cancel(id, "application_shutdown")`: the reply a quit cuts off says so, keeps what it had
+/// written, and is recorded as cancelled on its timeline.
+#[tokio::test(start_paused = true)]
+async fn a_reply_the_quit_cut_off_settles_with_its_text_and_says_why() {
+    let mut rig = rig(vec![FauxStep::Hang("Half an ans".to_owned())], Vec::new());
+    rig.start("s1", "chat-1", "first").await.unwrap();
+    rig.until(|b| matches!(b, GenerationEventBody::Delta { delta, .. } if !delta.as_ref().is_empty())).await;
+    assert!(rig.service.shutdown(std::time::Duration::from_secs(5)).await);
+    let (_, end) = rig.until_end().await;
+    assert_eq!(content(&end), "Half an ans");
+    assert!(end.cancelled);
+    assert_eq!(end.cancellation_origin, Some(GenerationCancellationOrigin::ApplicationShutdown));
+    let timeline = end.timeline_snapshot.unwrap();
+    assert_eq!(timeline.get("status").and_then(Value::as_str), Some("cancelled"));
+    assert_eq!(timeline.get("cancellationOrigin").and_then(Value::as_str), Some("application_shutdown"));
+}
+
+/// `llm-client.ts` `cancel`: only the reply the quit itself cut off is recorded as interrupted. One
+/// already stopped keeps its reason, so the next launch does not offer to resume it.
+#[tokio::test(start_paused = true)]
+async fn quitting_while_a_stopped_reply_unwinds_keeps_the_first_stop() {
+    let hang = |text: &str| FauxStep::Hang(text.to_owned());
+    let mut rig = rig(vec![hang("Stopped"), hang("Cut off")], Vec::new());
+    let data = tempfile::tempdir().unwrap();
+    let effects = Arc::new(EffectStore::open(data.path(), clock()));
+    effects.initialize().unwrap();
+    rig.service = rig.service.clone().with_effect_store(effects.clone());
+    for (stream, chat) in [("s1", "chat-1"), ("s2", "chat-2")] {
+        rig.start(stream, chat, "go").await.unwrap();
+        rig.until(|b| matches!(b, GenerationEventBody::Delta { delta, .. } if !delta.as_ref().is_empty())).await;
+    }
+
+    // Nothing runs between the two: the stopped reply is still unwinding when the quit comes.
+    rig.service.cancel_for_workspace_change("s1");
+    assert!(rig.service.shutdown(std::time::Duration::from_secs(5)).await);
+
+    let mut origins = [rig.until_end().await.1.cancellation_origin, rig.until_end().await.1.cancellation_origin];
+    origins.sort_by_key(|origin| *origin == Some(GenerationCancellationOrigin::ApplicationShutdown));
+    assert_eq!(
+        origins,
+        [
+            Some(GenerationCancellationOrigin::WorkspaceAuthorityChange),
+            Some(GenerationCancellationOrigin::ApplicationShutdown)
+        ]
+    );
+    let state = |chat: &str| effects.operations_by_chat(chat).unwrap().last().unwrap().state;
+    assert_eq!(state("chat-1"), OperationState::AppCancelled);
+    assert_eq!(state("chat-2"), OperationState::Interrupted);
+}
+
+/// Stops the run while it records its usage: after the model finished, before the turn settles.
+#[derive(Default)]
+struct StopWhileSettling(std::sync::OnceLock<GenerationService>);
+impl UsagePort for StopWhileSettling {
+    fn record_turn(&self, _record: &TurnUsageRecord) -> Result<(), PortError> {
+        if let Some(service) = self.0.get() {
+            service.cancel_for_workspace_change("s1");
+        }
+        Ok(())
+    }
+}
+
+/// `wasCancelled = runtimeOutcome.kind === "app_cancelled" || cancelRequested` (llm-client.ts).
+#[tokio::test(start_paused = true)]
+async fn a_stop_accepted_as_the_turn_settles_records_the_turn_as_stopped() {
+    let stopper = Arc::new(StopWhileSettling::default());
+    let mut rig = accounted_rig(vec![text("All of it.")], Vec::new(), Some(stopper.clone()));
+    assert!(stopper.0.set(rig.service.clone()).is_ok());
+    rig.start("s1", "chat-1", "first").await.unwrap();
+    let (_, end) = rig.until_end().await;
+    assert_eq!(content(&end), "All of it.");
+    assert!(end.cancelled);
+    assert_eq!(end.cancellation_origin, Some(GenerationCancellationOrigin::WorkspaceAuthorityChange));
+    let timeline = end.timeline_snapshot.unwrap();
+    assert_eq!(timeline.get("status").and_then(Value::as_str), Some("cancelled"));
 }
 
 /// Shutting the service down closes it even when no app shares a fence with it.

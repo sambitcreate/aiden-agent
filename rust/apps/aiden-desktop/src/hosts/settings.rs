@@ -2387,6 +2387,11 @@ pub mod desktop_updater {
             *self.inner.lock().unwrap_or_else(|e| e.into_inner()) = Some(PostExitUpdateAction::Custom(action));
         }
 
+        /// Forget the armed action: the quit it belonged to was cancelled.
+        pub fn withdraw(&self) {
+            *self.inner.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+
         /// Execute the armed post-exit action once `ProfileLease` has been dropped.
         pub fn run_after_lease_release(&self) -> bool {
             let action = self.inner.lock().unwrap_or_else(|e| e.into_inner()).take();

@@ -49,6 +49,7 @@ use aiden_chat_orchestration::generation::start::{
     ChatGenerationStartDependencies, ChatGenerationStartParams, ChatTitleStartInput, desktop_chat_execution_options,
     start_generation_and_maybe_title,
 };
+use aiden_chat_orchestration::interrupted_wait::interrupted_wait_settled;
 use aiden_chat_orchestration::pending_attention::{
     ChatPendingAttention, ChatPendingAttentionSources, GoalNeedsYou, InterruptedRunWaits, LiveRunAttention,
     PendingAttentionRecorder, dismiss_detached_attention, live_run_attention, parse_pending_attention_ids,
@@ -72,8 +73,8 @@ use aiden_feature_composer::WorkspaceEntry;
 use aiden_generation_core::compaction::CompactionEngine;
 pub use aiden_generation_core::contracts::RunInputMode;
 use aiden_generation_core::contracts::{
-    AgentCommand, AgentCommandError, ApprovalDecision, CancelOrigin, GenerationEvent, GenerationEventBody, LimitNotice,
-    StartReceipt, StartTurnParams, StatusPhase, ToolPhase,
+    AgentCommand, AgentCommandError, ApprovalDecision, ApprovalOutcome, CancelOrigin, GenerationEvent,
+    GenerationEventBody, LimitNotice, StartReceipt, StartTurnParams, StatusPhase, ToolPhase,
 };
 use aiden_generation_core::timeline::GenerationTimelineProjector;
 use aiden_json::{JsString, Object, Value};
@@ -493,6 +494,7 @@ struct DesktopGenerationStart {
     refusal: std::sync::Mutex<Option<String>>,
     /// `chatTitleService` (`None` until the background services start: the seed title stays).
     titles: Option<aiden_chat_orchestration::title::ChatTitleService>,
+    quit: aiden_core::QuitFence,
     /// `configStore`: a prepared skill is checked against the saved switch once more.
     stores: Arc<aiden_config::PortableConfigStores>,
 }
@@ -568,7 +570,7 @@ impl ChatGenerationStartDependencies for DesktopGenerationStart {
         // `chatTitleService.startForFirstTurn`: `AppendMeta::auto_title` seeded the title from
         // the first user text; the model's title replaces that seed on the service's own thread
         // (up to `TITLE_TIMEOUT_MS`), so the window never waits for it.
-        if let Some(titles) = &self.titles {
+        if let Some(titles) = self.titles.as_ref().filter(|_| !self.quit.is_committed()) {
             titles.start_for_first_turn(&input.chat_id, &input.provider_id, &input.model);
         }
     }
@@ -1501,6 +1503,7 @@ impl App {
             on_turn_accepted: Arc::clone(&options.on_turn_accepted),
             refusal: std::sync::Mutex::default(),
             titles: self.services.titles.get().cloned(),
+            quit: self.services.quit.clone(),
             stores: Arc::clone(&self.services.stores),
         };
         let start_params = ChatGenerationStartParams {
@@ -1874,6 +1877,7 @@ impl App {
             on_turn_accepted: Arc::clone(&options.on_turn_accepted),
             refusal: std::sync::Mutex::default(),
             titles: self.services.titles.get().cloned(),
+            quit: self.services.quit.clone(),
             stores: Arc::clone(&self.services.stores),
         };
         let start_params = ChatGenerationStartParams {
@@ -2215,10 +2219,14 @@ impl App {
                     }),
                 );
             }
-            GenerationEventBody::ApprovalWithdrawn { approval_id, .. } => {
+            GenerationEventBody::ApprovalWithdrawn { approval_id, outcome } => {
                 self.turns.approval_owners.remove(&approval_id);
-                // `interruptedWaitSettled`: a withdrawn card is settled, so it is not offered again.
-                self.services.interrupted_waits.forget(&approval_id, None);
+                // A withdrawn card is settled, so it is not offered again, unless the quit withdrew
+                // it: the next launch offers that one.
+                let by_person = matches!(outcome, ApprovalOutcome::Allowed | ApprovalOutcome::Denied);
+                if interrupted_wait_settled(by_person, false, self.services.quit.is_committed()) {
+                    self.services.interrupted_waits.forget(&approval_id, None);
+                }
                 self.services.run_records.resolve_attention(&approval_id);
                 let approvals = self.approvals_of(&chat_id);
                 approvals.withdraw(&approval_id);
@@ -2391,9 +2399,9 @@ impl App {
     /// failed assistant message and its timeline go into `chats/<id>.json` once. Busy, limit and
     /// ownership refusals never began an initialization, so they write nothing.
     fn persist_initialization_failure(&self, chat_id: &str, error: &AgentCommandError) -> bool {
-        if !matches!(error, AgentCommandError::Failed(_)) {
-            return false;
-        }
+        let AgentCommandError::Failed(message) = error else { return false };
+        // Quitting cancelled the start; nothing failed.
+        let quitting = message == aiden_chat_orchestration::service::QUITTING;
         let Some(live) = self.turns.live.get(chat_id) else { return false };
         let Some(stream_id) = live.stream_id.clone() else { return false };
         let provider_id = live.provider_id.clone();
@@ -2413,8 +2421,12 @@ impl App {
                 stream_id,
                 provider_id,
                 model,
-                status: InitializationTerminalStatus::Failed,
-                cancellation_origin: None,
+                status: if quitting {
+                    InitializationTerminalStatus::Cancelled
+                } else {
+                    InitializationTerminalStatus::Failed
+                },
+                cancellation_origin: quitting.then_some(GenerationCancellationOrigin::ApplicationShutdown),
                 // The caller still holds the stream's live turn: this start owns the chat until
                 // the terminal write lands, as TS's `isCurrent` registration check does.
                 is_current: Arc::new(|| true),
@@ -2496,7 +2508,9 @@ pub fn apply_event(s: &mut App, event: Event) {
         Event::Approved { approval_id, settled } => {
             // The gate settled the card (the person answered, or another responder won): either
             // way `interruptedWaitSettled` drops its saved wait and the run no longer waits on it.
-            s.services.interrupted_waits.forget(&approval_id, None);
+            if interrupted_wait_settled(settled, false, s.services.quit.is_committed()) {
+                s.services.interrupted_waits.forget(&approval_id, None);
+            }
             s.services.run_records.resolve_attention(&approval_id);
             if settled {
                 s.note_workspace_allow(&approval_id);

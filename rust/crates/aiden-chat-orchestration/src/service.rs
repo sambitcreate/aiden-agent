@@ -1340,16 +1340,24 @@ impl GenerationService {
         }
     }
 
-    /// Marks every live foreground run as interrupted for a graceful app quit (`abortAll`).
+    /// Marks every live foreground run as interrupted for a graceful app quit (`abortAll`), except
+    /// one the person had already stopped: that one stays theirs and is not offered for resume.
     /// Shuts down owed turns before aborting live harnesses so no queued/owed turn starts during
     /// teardown, stops idle cache warmers, and closes pending approval waits. No reply starts
     /// afterwards.
     pub fn abort_all_for_shutdown(&self) {
         lock(&self.0.quit).commit();
         self.shut_down_owed_turns();
-        let harnesses: Vec<_> = lock(&self.0.live).values().map(|entry| entry.harness.clone()).collect();
-        for harness in harnesses {
-            harness.abort_for_shutdown();
+        let stops: Vec<_> = lock(&self.0.live)
+            .values()
+            .map(|entry| (entry.harness.clone(), entry.stop(GenerationCancellationOrigin::ApplicationShutdown)))
+            .collect();
+        for (harness, first) in stops {
+            if first {
+                harness.abort_for_shutdown();
+            } else {
+                harness.abort();
+            }
         }
         aiden_agent_runtime::cache_warming::stop_all_pi_cache_warmers();
         let pending: Vec<_> = lock(&self.0.approvals).drain().collect();
@@ -1376,13 +1384,19 @@ impl GenerationService {
     /// Stops `stream_id` because its workspace's access, folder or record is changing
     /// (`cancelGeneration(id, "workspace-authority-change")`), whoever owns it.
     pub fn cancel_for_workspace_change(&self, stream_id: &str) {
+        self.cancel_as_host(stream_id, GenerationCancellationOrigin::WorkspaceAuthorityChange);
+    }
+
+    /// Stops a scheduled run's `stream_id` because its task was cancelled, or its scheduler stopped
+    /// (`cancelGeneration(id, "scheduled_task_cancel")`).
+    pub fn cancel_for_scheduled_task(&self, stream_id: &str) {
+        self.cancel_as_host(stream_id, GenerationCancellationOrigin::ScheduledTaskCancel);
+    }
+
+    fn cancel_as_host(&self, stream_id: &str, origin: GenerationCancellationOrigin) {
         let owner = lock(&self.0.live).get(stream_id).map(|live| live.owner.clone());
         if let Some(owner) = owner {
-            self.cancel(
-                stream_id,
-                &owner,
-                CancelOrigin::Lifecycle(GenerationCancellationOrigin::WorkspaceAuthorityChange),
-            );
+            self.cancel(stream_id, &owner, CancelOrigin::Lifecycle(origin));
         }
     }
 
@@ -2370,15 +2384,21 @@ impl GenerationService {
         let late_guidance = undelivered.as_mut().and_then(|u| u.late.take());
         let undelivered_guidance = undelivered.as_ref().and_then(|u| queued_guidance_text(&u.messages));
         let accumulated = projector.accumulated();
-        let cancelled = outcome.kind == OutcomeKind::AppCancelled;
+        let emergency_error = (outcome.kind == OutcomeKind::Completed)
+            .then(|| generation_emergency_user_error(Some(&context_transform.take_last_emergency_projection())))
+            .flatten();
         let recorded_origin = live.as_ref().and_then(|l| *lock(&l.cancellation));
+        // `wasCancelled`: a Stop accepted after the model finished, but before the turn settled,
+        // still stopped the turn. A failure is reported as one either way.
+        let stopped_late = outcome.kind == OutcomeKind::Completed && emergency_error.is_none();
+        let cancelled = outcome.kind == OutcomeKind::AppCancelled || (stopped_late && recorded_origin.is_some());
         let origin = cancelled.then(|| recorded_origin.unwrap_or(GenerationCancellationOrigin::UserStop));
         let origin_wire =
             origin.and_then(|o| aiden_json::to_value(&o).ok()).and_then(|v| v.as_str().map(str::to_owned));
         let status = match outcome.kind {
-            OutcomeKind::Completed => "completed",
-            OutcomeKind::AppCancelled => "cancelled",
-            OutcomeKind::ProviderFailed(_) | OutcomeKind::HostFailed(_) => "failed",
+            _ if cancelled => "cancelled",
+            OutcomeKind::Completed if emergency_error.is_none() => "completed",
+            _ => "failed",
         };
         let (timeline, snapshot, steps) = projector.finish_timeline(status, origin_wire.as_deref());
         let empty_output = live.as_ref().is_some_and(|entry| {
@@ -2404,16 +2424,13 @@ impl GenerationService {
             public_tool_call_ids: Some(public_tool_call_ids),
             ..GenerationEnd::default()
         };
-        let emergency_error = (outcome.kind == OutcomeKind::Completed)
-            .then(|| generation_emergency_user_error(Some(&context_transform.take_last_emergency_projection())))
-            .flatten();
         // `decideGenerationTerminal`: the closed copy, never the provider's raw error body (that
         // stays in diagnostics); a completed run with nothing visible is an empty response.
         let body = match outcome.kind {
             OutcomeKind::Completed if emergency_error.is_some() => {
                 GenerationEventBody::Error { message: emergency_error.unwrap_or_default().to_owned(), end }
             }
-            OutcomeKind::Completed if accumulated.full.trim().is_empty() && steps == 0 => {
+            OutcomeKind::Completed if !cancelled && accumulated.full.trim().is_empty() && steps == 0 => {
                 GenerationEventBody::Error { message: EMPTY_RESPONSE.to_owned(), end }
             }
             OutcomeKind::Completed | OutcomeKind::AppCancelled => GenerationEventBody::Done(end),

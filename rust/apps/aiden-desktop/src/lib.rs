@@ -293,7 +293,9 @@ pub fn rune_app(init: impl FnOnce() -> App + 'static, state: &MainWindowState) -
         .on_close_request(|s, tx| s.handle_close_request(tx))
         // The Dock's Quit, logout and shutdown ask what the menu's Quit asks (`before-quit`).
         .on_quit_request(|s, tx| {
-            if s.update_quit_requested || create_images::may_close(s, create_images::CloseRequest::Quit, tx) {
+            if (s.update_quit_requested || create_images::may_close(s, create_images::CloseRequest::Quit, tx))
+                && kernel_features::teardown::commit_quit(s)
+            {
                 rune::QuitResponse::Quit
             } else {
                 rune::QuitResponse::Defer

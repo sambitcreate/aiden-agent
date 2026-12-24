@@ -545,7 +545,7 @@ impl DesktopRemoteHost {
     }
 
     /// Stops listeners and Bonjour cleanly on quit.
-    pub fn stop_and_settle(&self, runtime: &tokio::runtime::Runtime) {
+    pub fn stop_and_settle(&self, runtime: &tokio::runtime::Handle) {
         // NOTE R-sched-B: the MCP server stops first, as TS `stopAidenRemoteServiceAndSettle`.
         let mcp = self.mcp_host.lock().unwrap_or_else(PoisonError::into_inner).clone();
         if let Some(mcp) = mcp {

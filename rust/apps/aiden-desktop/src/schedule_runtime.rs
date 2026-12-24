@@ -288,9 +288,38 @@ pub(crate) struct ScheduleRuntime {
     user_data: Option<PathBuf>,
 }
 
+/// How long quitting waits for the triggers' last state (`SHUTDOWN_BUDGET_MS.scheduledTriggers`).
+const TRIGGER_FLUSH_BUDGET: std::time::Duration = std::time::Duration::from_millis(1_500);
+
 impl ScheduleRuntime {
-    /// Stops the timer and cancels every run (TS `scheduleService.stop()` at quit).
-    pub(crate) fn stop(&mut self) {
+    /// Quitting: no task starts any more and every run is told to stop, its turn through
+    /// `stop_turn` (`scheduleService.stop()` and `stopScheduledTaskTriggers()` in
+    /// `cleanupApplication`). The runs still record how they ended ([`Self::settle_runs`]).
+    pub(crate) fn begin_quit(&mut self, stop_turn: impl Fn(&str)) {
+        self.stop_starting();
+        for pending in self.pending.values() {
+            stop_turn(&pending.stream_id);
+        }
+        if let Some(scheduler) = &self.scheduler {
+            scheduler.core.stop_now();
+        }
+    }
+
+    /// `scheduleService.stopAndSettle()`: hears when every cancelled run has recorded its end.
+    /// `None` when no scheduler ran.
+    pub(crate) fn settle_runs(&self) -> Option<oneshot::Receiver<()>> {
+        let scheduler = self.scheduler.as_ref()?;
+        let core = Arc::clone(&scheduler.core);
+        let (settled, done) = oneshot::channel();
+        drop(scheduler.handle.spawn(async move {
+            core.stop_and_settle().await;
+            settled.send(()).ok();
+        }));
+        Some(done)
+    }
+
+    /// Nothing below starts another run: the timer, the watches and the task links.
+    fn stop_starting(&mut self) {
         if let Some(driver) = self.driver.take() {
             driver.abort();
         }
@@ -306,16 +335,24 @@ impl ScheduleRuntime {
             let _runtime = self.scheduler.as_ref().map(|scheduler| scheduler.handle.enter());
             triggers.stop();
             // `flushScheduledTaskTriggers` at quit: quiet checks still in memory reach the disk.
-            if let Some(scheduler) = &self.scheduler
-                && let Err(error) = block_on(&scheduler.handle, triggers.flush())
-            {
-                eprintln!("schedule: Could not save the task triggers' state: {error}");
+            if let Some(scheduler) = &self.scheduler {
+                let flush = async { tokio::time::timeout(TRIGGER_FLUSH_BUDGET, triggers.flush()).await };
+                match block_on(&scheduler.handle, flush) {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => eprintln!("schedule: Could not save the task triggers' state: {error}"),
+                    Err(_) => eprintln!("schedule: Could not save the task triggers' state in time"),
+                }
             }
         }
         // The port is free and no link answers after quit.
         if let Some(hooks) = self.hooks.take() {
             hooks.listener.stop();
         }
+    }
+
+    /// Stops the timer and cancels every run without waiting for them.
+    pub(crate) fn stop(&mut self) {
+        self.stop_starting();
         if let Some(scheduler) = self.scheduler.take() {
             let core = Arc::clone(&scheduler.core);
             drop(scheduler.handle.spawn(async move { core.stop().await }));
@@ -834,15 +871,12 @@ pub(crate) fn apply_ui_event(app: &mut App, event: ScheduleUiEvent) {
             let _closed = reply.send(!busy);
         }
         ScheduleUiEvent::Cancel { task_id } => {
-            let chats: Vec<String> = app
-                .scheduled
-                .runtime
-                .pending
-                .iter()
-                .filter(|(_, p)| p.task_id == task_id)
-                .map(|(chat, _)| chat.clone())
-                .collect();
-            for chat_id in chats {
+            let turns = app.scheduled.runtime.turns_of(&task_id);
+            for (chat_id, stream_id) in turns {
+                // The first reason is the one that counts (`llmClient.cancel(id, "scheduled_task_cancel")`).
+                if let Some(background) = &app.services.background {
+                    background.service.cancel_for_scheduled_task(&stream_id);
+                }
                 app.cancel_chat_turn(&chat_id);
             }
         }

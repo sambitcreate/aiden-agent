@@ -117,6 +117,7 @@ mod provider_artwork;
 mod provider_failure_actions;
 mod providers_settings;
 mod quick_view_cards;
+mod quitting_mid_turn;
 mod read_aloud;
 mod read_marks_and_ui_errors;
 mod remote_access_lifecycle;

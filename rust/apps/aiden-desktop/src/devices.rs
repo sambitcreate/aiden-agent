@@ -2587,10 +2587,13 @@ impl DesktopDevicesState {
     }
 }
 
-impl Drop for DesktopDevicesState {
-    /// App quit: the hub, the agent daemon, SSH tunnels and recorders end with the app.
-    fn drop(&mut self) {
-        self.mailbox.closing.store(true, Ordering::SeqCst);
+impl DesktopDevicesState {
+    /// App quit: the hub, the agent daemon, SSH tunnels and recorders end with the app. Returns
+    /// the wait for them, bounded by [`QUIT_TIMEOUT`]; a second call has nothing left to end.
+    pub fn begin_shutdown(&mut self) -> Option<aiden_kernel::TeardownWork> {
+        if self.mailbox.closing.swap(true, Ordering::SeqCst) {
+            return None;
+        }
         self.stop_feeds();
         for (_, stream) in self.streams.drain() {
             stream.stop.store(true, Ordering::SeqCst);
@@ -2615,16 +2618,27 @@ impl Drop for DesktopDevicesState {
             }));
             wait
         });
-        let left = || QUIT_TIMEOUT.saturating_sub(clock.monotonic().saturating_sub(started));
-        let service_stopped = wait.recv_timeout(left()).is_ok();
-        let recorders_stopped = recorders.as_ref().is_none_or(|wait| wait.recv_timeout(left()).is_ok());
-        if !(service_stopped && recorders_stopped) {
-            self.host.interrupt();
-            let _ = aiden_devices::local_device_host::terminate_running_device_commands();
-        }
-        // The command a recorder waited behind has ended now, so its own stop can still run.
-        if let Some(wait) = recorders.filter(|_| !recorders_stopped) {
-            let _ignored = wait.recv_timeout(RECORDER_STOP_GRACE);
+        let host = Arc::clone(&self.host);
+        Some(Box::new(move || {
+            let left = || QUIT_TIMEOUT.saturating_sub(clock.monotonic().saturating_sub(started));
+            let service_stopped = wait.recv_timeout(left()).is_ok();
+            let recorders_stopped = recorders.as_ref().is_none_or(|wait| wait.recv_timeout(left()).is_ok());
+            if !(service_stopped && recorders_stopped) {
+                host.interrupt();
+                let _ = aiden_devices::local_device_host::terminate_running_device_commands();
+            }
+            // The command a recorder waited behind has ended now, so its own stop can still run.
+            if let Some(wait) = recorders.filter(|_| !recorders_stopped) {
+                let _ignored = wait.recv_timeout(RECORDER_STOP_GRACE);
+            }
+        }))
+    }
+}
+
+impl Drop for DesktopDevicesState {
+    fn drop(&mut self) {
+        if let Some(wait) = self.begin_shutdown() {
+            wait();
         }
     }
 }
