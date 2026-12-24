@@ -295,8 +295,6 @@ rust/features/design-mode/tests/nodes/app_node.rs 2838
 rust/features/live/src/live_ribbon.rs 1890
 rust/features/models/src/slider_settings.rs 1529
 rust/features/providers/src/dialogs.rs 1904
-rust/features/scheduled/src/editor.rs 2369
-rust/features/scheduled/src/task_view.rs 1642
 rust/features/settings/src/image_generation.rs 1623
 rust/features/settings/src/mcp/view.rs 3068
 rust/features/settings/src/remote_access/view.rs 1884

@@ -15,7 +15,8 @@ use tokio::sync::watch;
 
 use crate::codemode::{ScheduledCodemodeEventInput, ScheduledCodemodeOutcome};
 use crate::codemode_triggers::{
-    CodemodeCheckRequest, SettledCheck, TaskCompletion, aborted, format_codemode_wake_payload, format_mcp_event_payload,
+    CodemodeCheckRequest, SettledCheck, TaskCompletion, aborted, format_codemode_wake_payload,
+    format_mcp_event_payload, watch_definition,
 };
 use crate::mcp_push::{McpPushEventEnvelope, McpPushEventSubscription, ScheduledTaskMcpEvent};
 use crate::trigger::ScheduledTaskTrigger;
@@ -127,10 +128,12 @@ impl Inner {
         }
     }
 
-    async fn expire_mcp_task(&self, task_id: &str) {
-        self.unsubscribe_mcp_task(task_id).await;
-        self.complete(task_id, TaskCompletion::Expired).await;
-        self.deps.changed(task_id);
+    /// The stream of a task that was edited just now stays: the edit may have moved its end.
+    async fn expire_mcp_task(&self, routine: &TaskTriggerRoutine) {
+        if self.complete(&routine.id, TaskCompletion::Expired, routine.task.updated_at).await {
+            self.unsubscribe_mcp_task(&routine.id).await;
+        }
+        self.deps.changed(&routine.id);
     }
 
     /// `armMcpExpiryTimer`: waits in short slices, so a sleeping computer or a moved clock can't
@@ -141,9 +144,16 @@ impl Inner {
             if entry.is_aborted() || !inner.mcp_events.is_current(&task_id, &entry) {
                 return;
             }
-            if inner.deps.now_ms() >= expires_at {
-                inner.expire_mcp_task(&task_id).await;
-            } else {
+            let now = inner.deps.now_ms();
+            if now < expires_at {
+                inner.arm_mcp_expiry(task_id, entry, expires_at);
+                return;
+            }
+            // A new end doesn't open the stream again, so this may be the task's old one.
+            let Some(routine) = inner.store.list(&task_id).await else { return };
+            if is_expired(&routine, now) {
+                inner.expire_mcp_task(&routine).await;
+            } else if let Some(expires_at) = routine.task.expires_at.and_then(|at| u64::try_from(at).ok()) {
                 inner.arm_mcp_expiry(task_id, entry, expires_at);
             }
         });
@@ -166,7 +176,7 @@ impl Inner {
                 return Ok(());
             }
             if is_expired(&routine, now) {
-                self.expire_mcp_task(&routine.id).await;
+                self.expire_mcp_task(&routine).await;
             } else {
                 wanted.push(routine);
             }
@@ -326,7 +336,7 @@ impl Inner {
         }
         let now = self.deps.now_ms();
         if is_expired(&routine, now) {
-            self.expire_mcp_task(task_id).await;
+            self.expire_mcp_task(&routine).await;
             return Ok(());
         }
         let revision = routine.revision;
@@ -398,6 +408,7 @@ impl Inner {
             }
         }
         let settled = SettledCheck {
+            checked: watch_definition(&routine.task),
             revision,
             epoch,
             checked_at: now,

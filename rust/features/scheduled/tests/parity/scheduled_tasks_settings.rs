@@ -62,6 +62,10 @@ impl ScheduledSettingsHost for MockSettingsHost {
         self.state.keep_awake.enabled = enabled;
         self.patches.push(format!("keepAwake:{enabled}"));
     }
+    fn scheduled_settings_set_keep_awake_for_bot_routines(&mut self, enabled: bool) {
+        self.state.settings.keep_awake_for_bot_routines = enabled;
+        self.patches.push(format!("keepAwakeForBotRoutines:{enabled}"));
+    }
     fn scheduled_settings_open_tasks_view(&mut self) {}
     fn scheduled_settings_retry(&mut self) {}
 }
@@ -133,4 +137,25 @@ fn a_host_that_cant_keep_itself_awake_shows_no_keep_awake_row() {
     let h = mount(KeepAwakeStatusView { supported: false, ..KeepAwakeStatusView::default() });
     assert!(has_text(&h, "Background execution"));
     assert!(h.by_role("group", KEEP_AWAKE).is_none());
+}
+
+/// main: renderer/components/settings/scheduled-tasks-settings.tsx:322-338
+#[test]
+fn keep_awake_for_bot_routines_shows_only_while_keep_awake_is_on() {
+    let label = "Keep awake for upcoming Bot routines";
+    let mut h = Harness::mount(MockSettingsHost::new(KeepAwakeStatusView::default()), view, (900.0, 1600.0), false);
+    h.settle();
+    assert!(!h.state().state.settings.keep_awake_for_bot_routines, "off until it is chosen");
+    crate::support::click_named(&mut h, "switch", label);
+    assert_eq!(h.state().patches, ["keepAwakeForBotRoutines:true"]);
+    assert!(crate::support::is_checked(&h, "switch", label));
+
+    crate::support::click_named(&mut h, "switch", "Keep this computer awake while Aiden works");
+    assert!(h.by_role("switch", label).is_none(), "it does nothing without the main switch");
+    h.update(|s, _| {
+        s.state.settings.keep_awake_while_working = true;
+        s.state.keep_awake.supported = false;
+    });
+    h.settle();
+    assert!(h.by_role("switch", label).is_none(), "nor on a computer that can't be kept awake");
 }

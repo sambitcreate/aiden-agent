@@ -224,10 +224,12 @@ pub enum ScheduleUiEvent {
     Notify { task: Box<ScheduledTask>, body: String, chat_id: Option<String> },
     /// `schedule:updated`: refresh the views.
     Changed,
-    /// A Run now the scheduler refused.
-    RunNowFailed { message: String },
+    /// A Run now ended, or the scheduler refused it.
+    RunNowEnded { run_id: String, result: Box<Result<ScheduledRun, String>> },
     /// Quiet-hours morning digest is due: flush and deliver on the UI thread.
     FlushDeferredNotifications,
+    /// What the Scheduled view waited for came back.
+    View(Box<dyn FnOnce(&mut App) + Send>),
 }
 
 impl std::fmt::Debug for ScheduleUiEvent {
@@ -242,8 +244,9 @@ impl std::fmt::Debug for ScheduleUiEvent {
             Self::Finished { .. } => "Finished",
             Self::Notify { .. } => "Notify",
             Self::Changed => "Changed",
-            Self::RunNowFailed { .. } => "RunNowFailed",
+            Self::RunNowEnded { .. } => "RunNowEnded",
             Self::FlushDeferredNotifications => "FlushDeferredNotifications",
+            Self::View(_) => "View",
         };
         f.write_str(name)
     }
@@ -282,6 +285,8 @@ pub(crate) struct ScheduleRuntime {
     /// NOTE H1-webhooks: the loopback link listener and its link secret/state ports.
     pub(crate) hooks: Option<Arc<crate::scheduled::TaskHookService>>,
     pending: HashMap<String, PendingTurn>,
+    /// The **Run now**s the window waits to hear the end of.
+    pub(crate) started_runs: Vec<crate::scheduled_ext::view::StartedRun>,
     model_override: Option<(String, aiden_feature_models::ModelSelection)>,
     /// Notifications shown for finished runs (`title`, `body`), newest last.
     pub(crate) notifications: Vec<(String, String)>,
@@ -512,7 +517,7 @@ pub(crate) fn start(app: &mut App, handle: tokio::runtime::Handle) {
     runtime.triggers = Some(triggers);
     runtime.stop_listening = Some(Box::new(stop_listening));
     runtime.hooks = hooks;
-    refresh_tasks(app);
+    crate::scheduled_ext::view::refresh_tasks(app);
 }
 
 // ── Watch triggers (`scheduled-task-triggers-main.ts`) ───────────────────────────────────────
@@ -779,14 +784,6 @@ fn sha256_text(text: &str) -> String {
     aiden_fs::sha256::sha256_hex(text.as_bytes())
 }
 
-/// Re-reads the task list into the Scheduled view and Settings → Scheduled tasks.
-pub(crate) fn refresh_tasks(app: &mut App) {
-    let store = Arc::clone(&app.scheduled.schedule_store);
-    let tasks = app.scheduled.run_async(store.list());
-    app.scheduled.view_state.tasks = tasks.clone();
-    app.scheduled.settings_state.tasks = tasks;
-}
-
 /// The kill switch (`setGlobalEnabled`): off cancels every run and disarms the timers; on re-arms
 /// them from now (a fire missed while off is not caught up, as TS `rescheduleAll`).
 pub(crate) fn set_globally_enabled(app: &mut App, enabled: bool) {
@@ -798,7 +795,7 @@ pub(crate) fn set_globally_enabled(app: &mut App, enabled: bool) {
     }
     // The timer looks at the re-armed jobs now rather than on its next tick.
     scheduler.rearm.notify_one();
-    refresh_tasks(app);
+    crate::scheduled_ext::view::refresh_tasks(app);
 }
 
 /// Saves, pauses, resumes or removes through the service so the timer follows the change.
@@ -847,12 +844,12 @@ pub(crate) fn apply_ui_event(app: &mut App, event: ScheduleUiEvent) {
             }
         }
         ScheduleUiEvent::Finished { .. } => {
-            refresh_tasks(app);
+            crate::scheduled_ext::view::refresh_tasks(app);
             app.reload_chats();
             app.sync();
         }
         ScheduleUiEvent::Changed => {
-            refresh_tasks(app);
+            crate::scheduled_ext::view::refresh_tasks(app);
             // NOTE D-remote-d: `schedule:updated` also re-reads the settings the page shows (a
             // phone's keep-awake or settings change lands here).
             crate::hosts::scheduled::load_scheduled_settings(app);
@@ -863,8 +860,14 @@ pub(crate) fn apply_ui_event(app: &mut App, event: ScheduleUiEvent) {
         ScheduleUiEvent::Notify { task, body, chat_id } => {
             show_run_notification(app, &task, &body, chat_id.as_deref());
         }
-        ScheduleUiEvent::RunNowFailed { message } => app.toast_error_now(&message, None),
+        ScheduleUiEvent::RunNowEnded { run_id, result } => {
+            crate::scheduled_ext::view::run_now_ended(app, &run_id, *result);
+        }
         ScheduleUiEvent::FlushDeferredNotifications => crate::scheduled_ext::deliver_digest_notification(app),
+        ScheduleUiEvent::View(land) => {
+            land(app);
+            app.sync();
+        }
     }
 }
 

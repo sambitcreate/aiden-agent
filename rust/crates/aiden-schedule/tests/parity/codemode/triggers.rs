@@ -36,6 +36,8 @@ struct Deps {
     answers: Mutex<VecDeque<RunAnswer>>,
     delivered: Mutex<Vec<(String, TriggerEvent, String)>>,
     completed: Mutex<Vec<(String, TaskCompletion)>>,
+    /// A person's save that lands just before the task would be turned off.
+    edit_before_completion: Mutex<Option<fn(&mut ScheduledTask)>>,
     paused: Mutex<Vec<(String, String, bool)>>,
     errors: Mutex<Vec<String>>,
     clients: Vec<(&'static str, Arc<FakeMcpClient>)>,
@@ -111,10 +113,16 @@ impl TriggerRuntimeDeps for Deps {
         self.seen.lock().unwrap().push((check.task.id.clone(), check.state.clone(), check.runs));
         (self.check)(&check)
     }
-    async fn complete_task(&self, task_id: &str, reason: TaskCompletion) -> Result<(), String> {
+    async fn complete_task(&self, task_id: &str, reason: TaskCompletion, updated_at: i64) -> Result<bool, String> {
+        if let Some(edit) = self.edit_before_completion.lock().unwrap().take() {
+            self.change(task_id, edit);
+        }
+        if self.tasks.lock().unwrap().iter().any(|task| task.id == task_id && task.updated_at != updated_at) {
+            return Ok(false);
+        }
         self.completed.lock().unwrap().push((task_id.to_owned(), reason));
         self.change(task_id, |task| task.enabled = false);
-        Ok(())
+        Ok(true)
     }
     async fn subscribe_mcp_event(
         &self,
@@ -162,6 +170,7 @@ impl Harness {
             answers: Mutex::default(),
             delivered: Mutex::default(),
             completed: Mutex::default(),
+            edit_before_completion: Mutex::default(),
             paused: Mutex::default(),
             errors: Mutex::default(),
             clients,
@@ -369,6 +378,58 @@ async fn a_task_changed_while_it_is_checked_keeps_neither_state_nor_wake() {
     *deps.lock().unwrap() = None;
 }
 
+/// A check that ended the task must not turn off what the person saved at that moment. main does
+/// (`completeTask` gets no `updatedAt`, `main/services/scheduled-task-triggers-main.ts:130`).
+#[tokio::test]
+async fn a_finished_check_leaves_a_task_edited_at_the_same_moment_on() {
+    let client = event_client();
+    let filtered = task("mcp", mcp_event("srv", "alert.fired", Some("filter()")));
+    let h = Harness::new(vec![task("cm", codemode(None)), filtered], vec![("srv", Arc::clone(&client))], |_| {
+        checked(None, None, true)
+    });
+    h.triggers.start().await;
+    let on = |h: &Harness, id: &str| h.deps.tasks.lock().unwrap().iter().any(|task| task.id == id && task.enabled);
+
+    // The edit is one the trigger book does not see as a new trigger.
+    *h.deps.edit_before_completion.lock().unwrap() = Some(|task| task.model = Some("another".into()));
+    h.advance(60_000);
+    h.fire_timers().await;
+    assert!(on(&h, "cm"));
+    // It is still watched: the next check, on the task as it is now, ends it.
+    h.advance(60_000);
+    h.fire_timers().await;
+    assert!(!on(&h, "cm"));
+
+    *h.deps.edit_before_completion.lock().unwrap() = Some(|task| task.name = "Renamed".into());
+    client.notify("alert.fired", json!({ "id": "one" }));
+    h.triggers.idle().await;
+    assert!(on(&h, "mcp"));
+    assert_ne!(client.listeners(), (0, 0), "it keeps listening");
+    client.notify("alert.fired", json!({ "id": "two" }));
+    h.triggers.idle().await;
+    assert!(!on(&h, "mcp"));
+    assert_eq!(client.listeners(), (0, 0));
+}
+
+/// The same while the check runs: "done" was about the old end date.
+#[tokio::test]
+async fn a_task_given_a_new_end_while_it_is_checked_is_not_done() {
+    let deps: Arc<Mutex<Option<Arc<Deps>>>> = Arc::default();
+    let shared = Arc::clone(&deps);
+    let h = Harness::new(vec![task("cm", codemode(None))], vec![], move |_| {
+        if let Some(deps) = shared.lock().unwrap().take() {
+            deps.change("cm", |task| task.expires_at = Some(NOW as i64 + 3_600_000));
+        }
+        checked(None, None, true)
+    });
+    *deps.lock().unwrap() = Some(Arc::clone(&h.deps));
+    h.triggers.start().await;
+    assert_eq!(h.triggers.check_now("cm").await, WatchCheckOutcome::NoChange);
+    assert!(h.deps.completed.lock().unwrap().is_empty());
+    assert_eq!(h.triggers.check_now("cm").await, WatchCheckOutcome::NoChange);
+    assert_eq!(h.deps.completed.lock().unwrap().len(), 1);
+}
+
 fn event_client() -> Arc<FakeMcpClient> {
     let client = FakeMcpClient::new(json!({}));
     client.answers("events/subscribe", |_| Ok(json!({ "subscriptionId": "sub" })));
@@ -476,6 +537,22 @@ async fn an_mcp_event_task_ends_at_its_deadline() {
     }
     assert_eq!(*h.deps.completed.lock().unwrap(), [("mcp".to_owned(), TaskCompletion::Expired)]);
     assert_eq!(client.listeners(), (0, 0));
+}
+
+/// The stream stays open when only the end changes, so its timer must follow the new end.
+#[tokio::test]
+async fn an_mcp_event_task_given_a_later_end_keeps_listening_until_then() {
+    let client = event_client();
+    let mut waiting = task("mcp", mcp_event("srv", "alert.fired", None));
+    waiting.expires_at = Some(NOW as i64 + 45_000);
+    let h = Harness::new(vec![waiting], vec![("srv", Arc::clone(&client))], |_| panic!("no filter"));
+    h.triggers.start().await;
+    h.deps.change("mcp", |task| task.expires_at = Some(NOW as i64 + 100_000));
+    for (wait, over) in [(30_000, 0), (15_000, 0), (30_000, 0), (24_000, 0), (1_000, 1)] {
+        h.advance(wait);
+        h.fire_timers().await;
+        assert_eq!(h.deps.completed.lock().unwrap().len(), over);
+    }
 }
 
 /// `enqueueMcpEvent`: at most 8 wait, and a newer notice about one resource replaces the older one.

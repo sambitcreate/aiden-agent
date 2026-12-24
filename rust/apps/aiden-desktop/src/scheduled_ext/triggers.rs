@@ -251,8 +251,13 @@ impl aiden_schedule::triggers_runtime::TriggerRuntimeDeps for DesktopTriggerDeps
     }
 
     /// TS `completeTask` (`scheduleService.completeTask`).
-    async fn complete_task(&self, task_id: &str, reason: TaskCompletion) -> Result<(), String> {
-        self.core.complete_task(task_id, Some(reason.as_str()), None).await
+    async fn complete_task(
+        &self,
+        task_id: &str,
+        reason: TaskCompletion,
+        expected_updated_at: i64,
+    ) -> Result<bool, String> {
+        self.core.complete_task(task_id, Some(reason.as_str()), Some(expected_updated_at)).await
     }
 
     /// TS `subscribeMcpEvent`: through an open connection only, held open while the task listens.
