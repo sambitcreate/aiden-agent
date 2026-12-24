@@ -83,6 +83,33 @@ fn add_fixture_connector(app: &mut AppHarness, bin: &Path) {
     app.wait_until("dialog to close", |a| a.role("dialog", "Add custom connector").is_none());
 }
 
+/// `mcpApi.testDraft` and `reconnect` are asynchronous in Electron, so a server that does not answer
+/// never holds up the window.
+// rust-only
+#[test]
+fn a_server_that_never_answers_does_not_freeze_the_window() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Connectors E2E"));
+    app.resize((1280.0, 900.0));
+    app.finish_lm_studio_onboarding();
+    open_connectors(&mut app);
+    app.click_role("button", "Add custom connector");
+    app.wait_until("Add custom connector dialog", |a| a.role("dialog", "Add custom connector").is_some());
+    app.fill("mcp-editor-name", "Silent");
+    app.fill("mcp-editor-command", "/bin/sh");
+    // Says nothing for four seconds, then goes away.
+    app.fill("mcp-editor-args", "-c\nsleep 4");
+
+    app.click_role("button", "Test connection");
+    assert!(app.is_disabled("button", "Connecting…"), "the press returns while the server says nothing");
+    // The dialog still saves while the test runs.
+    app.click_role("button", "Save");
+    app.wait_until("dialog to close", |a| a.role("dialog", "Add custom connector").is_none());
+    assert!(app.state().live_toasts().is_empty(), "the test is still running");
+    app.wait_until("the test's result", |a| !a.state().live_toasts().is_empty());
+    let toasts = app.state().live_toasts();
+    assert!(toasts[0].starts_with("Connection failed: "), "{toasts:?}");
+}
+
 /// ts: adds a custom local connector and shows its live status and tools
 #[test]
 fn adds_a_custom_local_connector_and_shows_its_live_status_and_tools() {
@@ -177,13 +204,9 @@ fn an_open_launch_review_does_not_hold_up_changes_to_other_connectors() {
     app.wait_until("Enable Docs switch checked", |a| a.has_state("switch", "Enable Docs", "checked"));
 }
 
-/// ts: Composio metadata and Calendar read checks are separate explicit Settings actions with one allowance
-#[test]
-fn composio_metadata_and_calendar_read_checks_are_separate_explicit_settings_actions_with_one_allowance() {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    let mut app = AppHarness::launch(Options::default().with_workspace("Composio Watch E2E"));
+/// The app with the real Composio preset saved.
+fn composio_app(workspace: &str) -> AppHarness {
+    let mut app = AppHarness::launch(Options::default().with_workspace(workspace));
     app.resize((1280.0, 900.0));
     app.finish_lm_studio_onboarding();
 
@@ -217,6 +240,44 @@ fn composio_metadata_and_calendar_read_checks_are_separate_explicit_settings_act
 
     let mut app = app.relaunch();
     app.resize((1280.0, 900.0));
+    app
+}
+
+/// `mcp:inspectComposioWatch` is asynchronous in Electron too: Composio may take its time.
+// rust-only
+#[test]
+fn a_slow_composio_check_does_not_freeze_the_window() {
+    let mut app = composio_app("Composio Slow E2E");
+    let (answer, answers) = std::sync::mpsc::channel::<String>();
+    let answers = std::sync::Mutex::new(answers);
+    app.state().services.bots.runtime.set_composio_watch_inspector(Some(std::sync::Arc::new(move |_calendar_read| {
+        let answers = answers.lock().expect("answers");
+        answers.recv_timeout(std::time::Duration::from_secs(20)).map_err(|error| error.to_string())
+    })));
+    open_connectors(&mut app);
+    app.wait_until("Composio tile", |a| a.starting_with("button", "Composio").is_some());
+    app.click_starting("button", "Composio");
+    app.wait_until("Composio tools list", |a| a.role("list", "Composio tools").is_some());
+
+    for (check, checking, found) in [
+        ("Check watch support", "Checking watch support…", "Watch schemas inspected."),
+        ("Check Calendar reads", "Checking Calendar reads…", "Calendar read check passed."),
+    ] {
+        app.click_role("button", check);
+        assert!(app.is_disabled("button", checking), "the window shows the check while Composio takes its time");
+        assert!(!app.has_text_containing(found));
+        answer.send(found.to_owned()).expect("the check is waiting");
+        app.wait_until(found, |a| a.has_text_containing(found) && a.button(check).is_some());
+    }
+}
+
+/// ts: Composio metadata and Calendar read checks are separate explicit Settings actions with one allowance
+#[test]
+fn composio_metadata_and_calendar_read_checks_are_separate_explicit_settings_actions_with_one_allowance() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let mut app = composio_app("Composio Watch E2E");
 
     let checks = Arc::new(AtomicUsize::new(0));
     let reads = Arc::new(AtomicUsize::new(0));

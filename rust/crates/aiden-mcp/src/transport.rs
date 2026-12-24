@@ -27,6 +27,10 @@ use crate::transport_stderr::{ServerStderr, StderrRecordObserver};
 
 /// The grace period used between close stages (`DEFAULT_CLOSE_GRACE_MS`).
 pub const DEFAULT_CLOSE_GRACE_MS: u64 = 2_000;
+
+/// How long a server gets to exit on its own after stdin closes, before it is sent SIGTERM (Pi's
+/// `STDIN_CLOSE_GRACE_MS`).
+const STDIN_CLOSE_GRACE_MS: u64 = 500;
 const SURVIVOR_POLL: Duration = Duration::from_millis(1_000);
 const KILL_CONFIRM: Duration = Duration::from_millis(2_000);
 const PUBLISH_BOUND: Duration = Duration::from_millis(2_000);
@@ -185,7 +189,8 @@ pub struct McpStdioTransportOptions {
     pub cwd: Option<String>,
     /// Maximum bytes in one newline-delimited message.
     pub max_buffer_size: Option<usize>,
-    /// Wait after closing stdin, and again after SIGTERM, before escalating.
+    /// Wait after SIGTERM, and again after SIGKILL (`closeTimeoutMs`). The server first gets 500 ms
+    /// (or this long, if shorter) to exit once its stdin closes.
     pub close_grace_ms: Option<u64>,
     /// Sees each redacted stderr record. The server never inherits Aiden's own stderr.
     pub on_stderr_record: Option<StderrRecordObserver>,
@@ -654,20 +659,16 @@ impl Transport for StdioTransport {
                 (state.stdin.take(), state.exited.subscribe())
             };
             drop(stdin);
-            let settled = tokio::time::timeout(Duration::from_millis(2 * self.grace_ms()), wait_exited(exited.clone()))
-                .await
-                .is_ok();
-            if !settled {
-                let record = self.state.lock().unwrap_or_else(PoisonError::into_inner).record.clone();
-                if let Some(pid) = self.pid() {
-                    let skip = record.as_ref().is_some_and(|record| {
-                        record.leader_exited && record.survivors.is_empty() && !self.options.custom_group_probe
-                    });
-                    if !skip {
-                        signal_group(pid, Signal::Kill);
-                    }
+            // Pi's `StdioTransport.close`: a server that stays after its stdin closes is asked to stop
+            // so it can clean up, and killed only when it ignores that.
+            let grace_ms = self.grace_ms();
+            let mut stopped = exits_within(&exited, grace_ms.min(STDIN_CLOSE_GRACE_MS)).await;
+            for signal in [Signal::Term, Signal::Kill] {
+                if stopped {
+                    break;
                 }
-                tokio::time::timeout(Duration::from_millis(self.grace_ms()), wait_exited(exited)).await.ok();
+                self.signal_group_if_ours(signal);
+                stopped = exits_within(&exited, grace_ms).await;
             }
             self.reap_group().await;
             // The server's last words are reported before the close is.
@@ -687,6 +688,30 @@ impl Transport for StdioTransport {
 }
 
 impl StdioTransport {
+    /// Signals the server's group, unless it was reaped, is no longer registered as ours, or its
+    /// leader exited and left nothing behind: its PGID may then belong to someone else.
+    fn signal_group_if_ours(&self, signal: Signal) {
+        if self.reaped.load(Ordering::SeqCst) {
+            return;
+        }
+        let (pid, record) = {
+            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            (state.pid, state.record.clone())
+        };
+        let Some(pid) = pid else { return };
+        let gone = record.is_some_and(|record| {
+            record.leader_exited && record.survivors.is_empty() && !self.options.custom_group_probe
+        });
+        if !gone && groups().lock().unwrap_or_else(PoisonError::into_inner).contains_key(&pid) {
+            signal_group(pid, signal);
+        }
+    }
+
+    /// Kills whatever is left of the server at once, for an app that cannot wait for [`Transport::close`].
+    pub fn kill_now(&self) {
+        self.signal_group_if_ours(Signal::Kill);
+    }
+
     fn wait_for_exit(&self, mut child: Child, transport_fds: Vec<i32>) {
         let Some(transport) = self.self_ref() else { return };
         tokio::spawn(async move {
@@ -726,6 +751,10 @@ async fn observe_pre_exit_members_off_thread(transport: &Arc<StdioTransport>) {
     blocking(move || transport.observe_pre_exit_members()).await;
 }
 
+async fn exits_within(exited: &watch::Receiver<bool>, ms: u64) -> bool {
+    tokio::time::timeout(Duration::from_millis(ms), wait_exited(exited.clone())).await.is_ok()
+}
+
 async fn wait_exited(mut exited: watch::Receiver<bool>) {
     exited.wait_for(|exited| *exited).await.ok();
 }
@@ -735,19 +764,7 @@ impl Drop for StdioTransport {
     /// group this transport already reaped, or one no longer registered as ours, is never
     /// signalled: its PGID may now belong to someone else.
     fn drop(&mut self) {
-        if self.reaped.load(Ordering::SeqCst) {
-            return;
-        }
-        if let Ok(state) = self.state.lock()
-            && let Some(pid) = state.pid
-        {
-            let registered = groups().lock().unwrap_or_else(PoisonError::into_inner).contains_key(&pid);
-            let record = state.record.as_ref();
-            let skip = record.is_some_and(|record| record.leader_exited && record.survivors.is_empty());
-            if registered && !skip {
-                signal_group(pid, Signal::Term);
-            }
-        }
+        self.signal_group_if_ours(Signal::Term);
     }
 }
 

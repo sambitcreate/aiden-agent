@@ -389,7 +389,7 @@ impl BotChat {
             let mem = Arc::clone(&mem_for_sec);
             Box::pin(async move {
                 let snap = mem.snapshot(BOT_ID).map_err(|e| e.to_string())?;
-                Ok(render_bot_memory_section(&snap, memory_offered))
+                Ok(render_bot_memory_section(&snap, memory_offered, false))
             })
         }));
 

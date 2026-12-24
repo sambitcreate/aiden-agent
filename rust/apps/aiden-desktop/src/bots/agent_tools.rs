@@ -13,7 +13,7 @@ use aiden_agent_core::signal::CancelSignal;
 use aiden_agent_core::tool::{AgentTool, AgentToolResult, SpecTool, ToolFailure, ToolUpdates};
 use aiden_bot_runtime::bot_compaction::durable_to_memory_entry;
 use aiden_bot_runtime::bot_execution::bot_execution_runtime;
-use aiden_bot_runtime::bot_proactive_tools::entry_brings_outside_content;
+use aiden_bot_runtime::bot_proactive_tools::{entry_brings_outside_content, extract_user_text};
 use aiden_bot_runtime::bot_session_service::BotSessionService;
 use aiden_bot_runtime::bot_tool_assembly::{
     BotImageAttachment, VisionAnalysisAuthority, VisionDependencies, image_attachments_from_entries, inspect_image_tool,
@@ -304,6 +304,7 @@ fn open_work(
         .map(|entry| BotToolCallEntry {
             id: entry.id,
             first_message_role: first_message_role(&entry),
+            text: extract_user_text(&entry.model),
             kind: entry.kind,
             data: entry.data,
         })

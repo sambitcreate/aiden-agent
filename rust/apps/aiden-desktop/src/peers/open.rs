@@ -124,6 +124,22 @@ fn end(
 }
 
 impl DesktopPeersHost {
+    /// Takes over what the device scan and the paired computers' connections published since the
+    /// last frame (`remote:peer-discovery` and `remote:peer-host-state`, which settings listens to in
+    /// `peer-hosts-settings.tsx:62`). Returns whether the window must draw again.
+    pub(super) fn apply_published(&mut self) -> bool {
+        let discovery = lock(&self.discovery_state).clone();
+        let scan_moved = discovery != self.cached_discovery;
+        self.cached_discovery = discovery;
+        let statuses = self.live_statuses();
+        let hosts_moved = statuses != self.cached_statuses;
+        if hosts_moved {
+            self.sidebar.set_statuses(&statuses);
+            self.cached_statuses = statuses;
+        }
+        scan_moved || hosts_moved
+    }
+
     /// Opens `/host/<host_id>/chat/<chat_id>`'s session in place of the one that is open.
     pub fn open_remote_chat(&mut self, host_id: &str, chat_id: &str) {
         let opened = self.prepare_remote_chat(host_id, chat_id);
@@ -250,10 +266,16 @@ impl DesktopPeersHost {
 
     /// Makes `opened` the window's remote chat and ends the one before it.
     pub(crate) fn adopt_remote_chat(&mut self, opened: OpenedRemoteChat) {
-        end(self.active_session.take(), std::mem::take(&mut self.session_cleanups));
+        self.close_remote_chat();
         self.active_session = opened.session;
         self.session_cleanups = opened.cleanups;
         self.active_chat = Some(opened.snapshot);
+    }
+
+    /// Ends the window's remote chat, if one is open. Its transcript stays among the recent ones.
+    pub(crate) fn close_remote_chat(&mut self) {
+        end(self.active_session.take(), std::mem::take(&mut self.session_cleanups));
+        self.active_chat = None;
     }
 }
 

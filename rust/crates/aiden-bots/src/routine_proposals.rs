@@ -342,6 +342,25 @@ pub enum BotRoutineWithdrawResult {
     },
 }
 
+/// How a waiting card ends.
+enum CardAnswer {
+    /// The person added the routine.
+    Accepted { routine_id: String },
+    /// Turned down by the person, or by the host on their behalf.
+    Dismissed { reason: Option<String>, by_host: bool },
+    /// A newer card took its place.
+    Replaced { by: String },
+}
+
+impl CardAnswer {
+    fn status(&self) -> &'static str {
+        match self {
+            Self::Accepted { .. } => "accepted",
+            Self::Dismissed { .. } | Self::Replaced { .. } => "dismissed",
+        }
+    }
+}
+
 /// Parsed respond input (`BotRoutineProposalRespondInput`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BotRoutineProposalRespondInput {
@@ -689,41 +708,34 @@ impl BotRoutineProposalService {
         Ok(None)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn settle_quietly(
         &self,
         bot_id: &str,
         records: &mut [BotRoutineProposalRecord],
         index: usize,
-        status: &str,
-        routine_id: Option<String>,
-        decline_reason: Option<String>,
-        settled_by: Option<String>,
-        superseded_by: Option<String>,
+        answer: CardAnswer,
         append: &dyn Fn(&str, Value) -> Result<(), String>,
     ) -> Result<BotRoutineProposalRecord, String> {
-        let proposal_id = records[index].proposal_id.clone();
-        let mut status_data = json!({ "proposalId": proposal_id, "status": status });
-        if let Some(ref rid) = routine_id {
-            status_data["routineId"] = json!(rid);
-        }
-        if status == "dismissed"
-            && let Some(ref sup) = superseded_by
-        {
-            status_data["supersededBy"] = json!(sup);
+        let status = answer.status();
+        let mut status_data = json!({ "proposalId": records[index].proposal_id, "status": status });
+        match &answer {
+            CardAnswer::Accepted { routine_id } => status_data["routineId"] = json!(routine_id),
+            CardAnswer::Replaced { by } => status_data["supersededBy"] = json!(by),
+            CardAnswer::Dismissed { .. } => {}
         }
         append(BOT_ROUTINE_PROPOSAL_STATUS_ENTRY_KIND, status_data)?;
 
+        let (routine_id, decline_reason, by_host, superseded_by) = match answer {
+            CardAnswer::Accepted { routine_id } => (Some(routine_id), None, false, None),
+            CardAnswer::Dismissed { reason, by_host } => (None, reason, by_host, None),
+            CardAnswer::Replaced { by } => (None, None, true, Some(by)),
+        };
         let rec = &mut records[index];
         rec.status = status.to_owned();
         rec.routine_id = routine_id;
-        rec.decline_reason = if status == "dismissed" { decline_reason } else { None };
-        rec.settled_by = if status == "dismissed" && (settled_by.is_some() || superseded_by.is_some()) {
-            Some("host".into())
-        } else {
-            None
-        };
-        rec.superseded_by = if status == "dismissed" { superseded_by } else { None };
+        rec.decline_reason = decline_reason;
+        rec.settled_by = by_host.then(|| "host".into());
+        rec.superseded_by = superseded_by;
         rec.decided_at = Some((self.deps.now)());
         let next = rec.clone();
         self.save(bot_id, records)?;
@@ -731,34 +743,19 @@ impl BotRoutineProposalService {
     }
 
     /// Settles a card and tells the app, unless another card replaced it.
-    #[allow(clippy::too_many_arguments)]
     fn settle(
         &self,
         bot_id: &str,
         records: &mut [BotRoutineProposalRecord],
         index: usize,
-        status: &str,
-        routine_id: Option<String>,
-        decline_reason: Option<String>,
-        settled_by: Option<String>,
-        superseded_by: Option<String>,
+        answer: CardAnswer,
         append: &dyn Fn(&str, Value) -> Result<(), String>,
     ) -> Result<BotRoutineProposalRecord, String> {
-        let settled = self.settle_quietly(
-            bot_id,
-            records,
-            index,
-            status,
-            routine_id,
-            decline_reason,
-            settled_by,
-            superseded_by,
-            append,
-        )?;
+        let settled = self.settle_quietly(bot_id, records, index, answer, append)?;
         if settled.superseded_by.is_none()
             && let Some(ref cb) = self.deps.on_settled
         {
-            cb(bot_id, &settled.proposal_id, status);
+            cb(bot_id, &settled.proposal_id, &settled.status);
         }
         Ok(settled)
     }
@@ -794,17 +791,7 @@ impl BotRoutineProposalService {
         for rep in replacements {
             let Some(ref target_id) = rep.revises else { continue };
             if let Some(idx) = records.iter().position(|r| r.proposal_id == *target_id && r.status == "pending") {
-                self.settle(
-                    bot_id,
-                    records,
-                    idx,
-                    "dismissed",
-                    None,
-                    None,
-                    Some("host".into()),
-                    Some(rep.proposal_id.clone()),
-                    append,
-                )?;
+                self.settle(bot_id, records, idx, CardAnswer::Replaced { by: rep.proposal_id.clone() }, append)?;
                 if let Some(ref cb) = self.deps.on_revised {
                     cb(bot_id, target_id, &rep.entry_data());
                 }
@@ -826,7 +813,7 @@ impl BotRoutineProposalService {
             }
             let pid = records[idx].proposal_id.clone();
             if let Some(created) = self.created_from(bot_id, &pid)? {
-                self.settle(bot_id, records, idx, "accepted", Some(created.id), None, None, None, append)?;
+                self.settle(bot_id, records, idx, CardAnswer::Accepted { routine_id: created.id }, append)?;
             }
         }
         self.finish_revisions(bot_id, records, append, entries)?;
@@ -1109,17 +1096,7 @@ impl BotRoutineProposalService {
             r.revision_shown = Some(true);
         }
         self.save(bot_id, &recs)?;
-        self.settle(
-            bot_id,
-            &mut recs,
-            idx,
-            "dismissed",
-            None,
-            None,
-            Some("host".into()),
-            Some(new_pid.clone()),
-            append,
-        )?;
+        self.settle(bot_id, &mut recs, idx, CardAnswer::Replaced { by: new_pid.clone() }, append)?;
         if let Some(ref cb) = self.deps.on_revised {
             cb(bot_id, &old_id, &proposal);
         }
@@ -1166,10 +1143,10 @@ impl BotRoutineProposalService {
         }
         // An Add routine cut short after it saved the routine is an answer, not a card to take back.
         if let Some(created) = self.created_from(bot_id, &wanted)? {
-            self.settle_quietly(bot_id, &mut recs, idx, "accepted", Some(created.id), None, None, None, append)?;
+            self.settle_quietly(bot_id, &mut recs, idx, CardAnswer::Accepted { routine_id: created.id }, append)?;
             return refused("not_pending", "That suggestion was already accepted and cannot be withdrawn.");
         }
-        self.settle_quietly(bot_id, &mut recs, idx, "dismissed", None, None, Some("host".into()), None, append)?;
+        self.settle_quietly(bot_id, &mut recs, idx, CardAnswer::Dismissed { reason: None, by_host: true }, append)?;
         Ok(BotRoutineWithdrawResult::Ok { proposal_id: wanted })
     }
 
@@ -1195,7 +1172,7 @@ impl BotRoutineProposalService {
         }
         if let Some(created) = self.created_from(&input.bot_id, &pid)? {
             let settled =
-                self.settle(&input.bot_id, &mut recs, idx, "accepted", Some(created.id), None, None, None, &append)?;
+                self.settle(&input.bot_id, &mut recs, idx, CardAnswer::Accepted { routine_id: created.id }, &append)?;
             return Ok(BotRoutineProposalRespondResult {
                 status: "accepted".into(),
                 routine_id: settled.routine_id,
@@ -1231,11 +1208,7 @@ impl BotRoutineProposalService {
                 &input.bot_id,
                 &mut recs,
                 idx,
-                "dismissed",
-                None,
-                input.reason,
-                input.settled_by,
-                None,
+                CardAnswer::Dismissed { reason: input.reason, by_host: input.settled_by.is_some() },
                 &append,
             )?;
             return Ok(BotRoutineProposalRespondResult {
@@ -1254,11 +1227,7 @@ impl BotRoutineProposalService {
                     &input.bot_id,
                     &mut recs,
                     idx,
-                    "accepted",
-                    Some(created.id),
-                    None,
-                    None,
-                    None,
+                    CardAnswer::Accepted { routine_id: created.id },
                     &append,
                 )?;
                 Ok(BotRoutineProposalRespondResult {
@@ -1273,11 +1242,7 @@ impl BotRoutineProposalService {
                     &input.bot_id,
                     &mut recs,
                     idx,
-                    "accepted",
-                    Some(created.id),
-                    None,
-                    None,
-                    None,
+                    CardAnswer::Accepted { routine_id: created.id },
                     &append,
                 )?;
                 Ok(BotRoutineProposalRespondResult {

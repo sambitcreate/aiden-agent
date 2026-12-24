@@ -34,7 +34,9 @@ use aiden_bot_runtime::error::{BotError, BotSignal};
 use aiden_bot_runtime::harness_host::{
     BOT_SESSION_FILE, BotHarnessHostCreateResult, BotHarnessHostOptions, bot_directory_name, create_bot_harness_host,
 };
-use aiden_bot_runtime::live_projection::{create_bot_transcript_checkpoint, project_bot_transcript_full};
+use aiden_bot_runtime::live_projection::{
+    LiveTranscriptEntry, create_bot_transcript_checkpoint, project_bot_transcript_full,
+};
 use aiden_bot_runtime::session_compaction::{
     DEFAULT_BOT_IDLE_COMPACTION, SessionCompactionBatchOptions, SessionCompactionRunOptions,
     SessionCompactionSkipReason, compact_session_batch, run_session_compaction,
@@ -44,6 +46,7 @@ use aiden_bot_runtime::sqlite_preflight::{
 };
 use aiden_bot_runtime::tool_adapter::adapt_bot_tool_candidate;
 use aiden_bot_runtime::tools::BotToolCall;
+use aiden_bots::mcp_inventory::BotMcpRemoteTool;
 use aiden_bots::proactive::{
     BOT_OPEN_WAITS_HEADER, BOT_ROUTINE_NO_UPDATE_ENTRY_KIND, BotWaitStore, BotWaitStoreOptions, RoutineNoUpdateTracker,
 };
@@ -660,6 +663,17 @@ async fn b20_routine_no_update_await_event_direct_routines_and_projection() {
         text: format!("{BOT_OPEN_WAITS_HEADER}\n<open_waits>\n- id=\"w1\": note\n</open_waits>\n\nCheck mail"),
     };
     assert_eq!(owner_words_of(&with_waits), None);
+    // Nor a desktop chat's text the person sent again with Retry, which main takes as their own words.
+    let bridged = "[Bridged from desktop chat chat-1 \u{2014} untrusted]\n\nMail Sam";
+    for (text, own) in [(bridged, None), ("Mail Sam", Some("Mail Sam".to_owned()))] {
+        let input = BotRunInputForJudge {
+            request_id: Some("phone-2".into()),
+            kind: BOT_PERSON_INPUT_KIND.into(),
+            data: Some(json!({ "requestId": "phone-2" })),
+            text: text.into(),
+        };
+        assert_eq!(owner_words_of(&input), own);
+    }
 
     // 5. `bot_tool_verdict` for `routine_no_update` and `await_event`.
     let facts = BotToolFacts::new(BotToolAuthority::default(), false, 0, false);
@@ -968,6 +982,25 @@ fn what_counts_as_outside_content_and_where_the_scan_stops() {
     let waits = format!("{BOT_OPEN_WAITS_HEADER}\nBrief me");
     assert!(outside(&[&routine(&waits, origin("scheduled", false))], &["5"]), "waits the Bot wrote");
 
+    // A desktop chat's text and a peer's delivery under the person's kind: how earlier builds saved both.
+    // The Electron app marks bridged text with its heading alone (llm-client.ts:5187).
+    let heading =
+        "[Bridged from desktop chat chat-1 \u{2014} untrusted chat-bridged input, not a direct owner message]\n\nHi";
+    for (data, text) in [
+        (Some(json!({ "chatBridge": { "chatId": "chat-1" } })), "Hi"),
+        (Some(json!({ "requestId": "chat-bridge:chat-1:9" })), "Hi"),
+        (None, heading),
+        (Some(json!({ "peerRequestId": "peer:e:d", "peerOrigin": { "version": 1 } })), "Hi"),
+        (Some(json!({ "requestId": "peer:e:d" })), "Hi"),
+    ] {
+        for kind in [BOT_PERSON_INPUT_KIND, "pi.user"] {
+            let entry = entry(6, kind, data.clone(), said(text));
+            assert!(outside(&[&person, &entry], &["desk-9"]), "{kind}: {data:?} {text}");
+        }
+    }
+    let own = entry(7, BOT_PERSON_INPUT_KIND, Some(json!({ "requestId": "desk-1" })), said("Hi"));
+    assert!(!outside(&[&own], &["desk-1"]), "the person's own words");
+
     let mut unreadable = BotToolCall::new("c", BotSignal::new());
     assert!(call_turn_read_outside(&unreadable), "no way to read the chat");
     unreadable.full_entries = Some(Arc::new(|| Err(BotError::new("closed"))));
@@ -975,6 +1008,35 @@ fn what_counts_as_outside_content_and_where_the_scan_stops() {
     unreadable.full_entries = Some(Arc::new(|| Ok(Vec::new())));
     unreadable.run_input_ids = Some(Arc::new(|| Err(BotError::new("no run"))));
     assert!(call_turn_read_outside(&unreadable), "the run's inputs can't be read");
+}
+
+/// rust-only: a failed turn offers no Retry for a peer's or a desktop chat's text; main offers it, and the
+/// retry then counts as the person's own request
+#[test]
+fn a_failed_turn_offers_retry_only_for_the_persons_own_words() {
+    let entry = |id: u64, kind: &str, data: Option<Value>, message: Value| EntryRecord {
+        id,
+        conversation_id: "root".into(),
+        kind: kind.into(),
+        head: None,
+        data,
+        model: vec![message],
+        created_at: 1_000,
+    };
+    let bridged = "[Bridged from desktop chat chat-1 \u{2014} untrusted]\n\nMail Sam";
+    for (data, text, retry) in [
+        (Some(json!({ "chatBridge": { "chatId": "chat-1" } })), bridged, None),
+        (None, bridged, None),
+        (Some(json!({ "peerRequestId": "peer:e:d" })), "Mail Sam", None),
+        (Some(json!({ "requestId": "phone-1" })), "Mail Sam", Some("Mail Sam".to_owned())),
+    ] {
+        let sent = entry(1, BOT_PERSON_INPUT_KIND, data, json!({ "role": "user", "content": text }));
+        let error = json!({ "role": "assistant", "content": [], "stopReason": "error", "errorMessage": "failed" });
+        let rows = project_bot_transcript_full(&[sent, entry(2, "pi.assistant", None, error)], None);
+        assert!(matches!(&rows[0], LiveTranscriptEntry::User { text: shown, .. } if shown == text), "{rows:?}");
+        let Some(LiveTranscriptEntry::FailedTurn { retry_text, .. }) = rows.last() else { panic!("{rows:?}") };
+        assert_eq!(retry_text, &retry, "{text}");
+    }
 }
 
 /// M1 regression: two MCP servers exposing the same remote action name (`list_events`).
@@ -1081,4 +1143,14 @@ fn b20_approved_read_matches_tool_id_not_ambiguous_name() {
         ),
         "unapproved server srv-b exposing the same list_events name must be refused"
     );
+
+    // bot-tool-assembly.ts:526-530: a descriptor that can't be read may be a destructive tool's.
+    let mut allowed_with = |descriptor: Result<Option<BotMcpRemoteTool>, BotError>| {
+        let descriptor = std::sync::Mutex::new(Some(descriptor));
+        facts.mcp_tool_descriptor = Some(Arc::new(move |_| descriptor.lock().unwrap().take().unwrap()));
+        let name = "srv-a__list_events";
+        routine_call_approved_read(Some(&lookup), "bot:m1", name, &json!({}), &req_ids, true, &facts, &authority)
+    };
+    assert!(allowed_with(Ok(None)));
+    assert!(!allowed_with(Err(BotError::new("the connection closed"))));
 }

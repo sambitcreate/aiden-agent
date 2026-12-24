@@ -894,6 +894,9 @@ impl McpSettingsControls {
             tools: status.tools,
             server_capabilities: status.server_capabilities,
             error: status.error,
+            authorized: status.authorized,
+            needs_sign_in: status.needs_sign_in,
+            has_session: status.has_session,
         })
     }
 

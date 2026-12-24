@@ -16,6 +16,7 @@ use std::time::Duration;
 use aiden_core::{Clock, SystemClock};
 use serde_json::Value;
 
+use crate::open_work::provenance::input_holds_others_words;
 use crate::system_prompt::escape_prompt_text;
 
 use super::files::{memory_limit, serialize_entries, used_chars};
@@ -588,14 +589,15 @@ fn step_of(entry: &EntryRecord) -> Option<Step> {
     }
     let role = entry.first_message()?.role;
     if super::transcript::is_bot_input_entry_kind(&entry.kind) && role == MessageRole::User {
-        let unattended = entry.kind == BOT_PEER_INPUT_KIND;
-        let peer_request_id = if unattended {
-            match &entry.data {
-                Some(EntryData::PeerInput { peer_request_id }) => peer_request_id.clone(),
-                _ => None,
-            }
-        } else {
-            None
+        let data = match &entry.data {
+            Some(EntryData::Json(data)) => Some(data),
+            _ => None,
+        };
+        let text = entry.first_message().map(text_of).unwrap_or_default();
+        let unattended = entry.kind == BOT_PEER_INPUT_KIND || input_holds_others_words(data, &text);
+        let peer_request_id = match &entry.data {
+            Some(EntryData::PeerInput { peer_request_id }) => peer_request_id.clone(),
+            _ => data.and_then(|data| data.get("peerRequestId")).and_then(Value::as_str).map(str::to_owned),
         };
         return Some(Step::Input {
             id: entry.id.clone(),

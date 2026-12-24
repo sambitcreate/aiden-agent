@@ -5507,10 +5507,8 @@ mod full_assembly {
             call_id: "call-1".to_owned(),
             args: json!({ "action": "click" }),
             request_ids: Some(vec![Some(request_id)]),
-            has_routine_inputs: options.routine.then(|| {
-                let check: BotAsyncBool = Arc::new(|| Box::pin(async { Ok(true) }));
-                check
-            }),
+            has_routine_inputs: options.routine.then(|| -> BotAsyncBool { Arc::new(|| Box::pin(async { Ok(true) })) }),
+            outside_input: Some(Arc::new(|| Box::pin(async { Ok(false) }))),
             owner_request: Some(Arc::new(move || {
                 let value = owner_request.clone();
                 Box::pin(async move { Ok(value.clone()) })

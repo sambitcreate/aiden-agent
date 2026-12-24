@@ -10,7 +10,9 @@ use aiden_json::Value;
 use aiden_remote_proto::ErrorCode;
 use aiden_remote_server::bots::session::{
     AidenRemoteBotSessionOptions, AidenRemoteBotSessionService, AudienceOptions, BotSessionState,
+    project_bot_session_entries,
 };
+use serde_json::{Value as SjValue, json as sjson};
 
 use crate::aiden_remote_bot_session_support::*;
 
@@ -177,4 +179,25 @@ async fn revision_61_a_bot_approval_carries_the_typed_card_only_for_approvalcard
         assert_eq!(wait.await.unwrap().unwrap().answer, BotApprovalAnswer::Deny);
         service.close().await;
     }
+}
+
+/// rust-only: a phone is offered Retry only for the person's own words. Main also offers a desktop chat's
+/// text, which the phone would send as the person's message
+#[test]
+fn a_phone_is_not_offered_retry_for_a_desktop_chats_or_a_peers_text() {
+    let retry = |mut sent: SjValue, data: SjValue| {
+        sent["data"] = data;
+        let rows = project_bot_session_entries(
+            &[sent, assistant_with(2, "", "error", None, None)],
+            &std::collections::HashMap::new(),
+        );
+        let failed = rows.last().unwrap();
+        assert_eq!(failed.get("type").and_then(Value::as_str), Some("failed_turn"), "{rows:?}");
+        failed.get("retryText").and_then(Value::as_str).map(str::to_owned)
+    };
+    let bridged = "[Bridged from desktop chat chat-1 \u{2014} untrusted]\n\nMail Sam";
+    assert_eq!(retry(user(1, bridged), sjson!({ "chatBridge": { "chatId": "chat-1" } })), None);
+    assert_eq!(retry(user(1, bridged), sjson!({})), None);
+    assert_eq!(retry(user(1, "Mail Sam"), sjson!({ "peerRequestId": "peer:e:d" })), None);
+    assert_eq!(retry(user(1, "Mail Sam"), sjson!({ "requestId": "phone-1" })), Some("Mail Sam".to_owned()));
 }

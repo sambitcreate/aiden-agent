@@ -8,6 +8,7 @@ use aiden_chat_orchestration::mcp::McpManager;
 use aiden_chat_orchestration::scheduled_checks::ScheduledCheck;
 use aiden_core::EnvSnapshot;
 use aiden_mcp::server::McpServer;
+use aiden_mcp::status_events::McpLiveState;
 use aiden_schedule::codemode::{ScheduledCodemodeOutcome, create_scheduled_codemode_binding};
 use serde_json::json;
 
@@ -37,6 +38,8 @@ fn a_check_gets_every_server_it_names_or_no_tools_at_all() {
     let tools = |scope: &[&str], workspace: Option<&str>| mcp.strict_tools(Some(&ids(scope)), workspace);
     assert_eq!(names(&tools(&[SERVER_ID], None).unwrap()), ["remote__lookup"]);
     assert!(tools(&[SERVER_ID, "gone"], None).is_err(), "one server that can't answer leaves the check without tools");
+    let failed = mcp.status_registry().get("gone").expect("a status");
+    assert_eq!(failed.state, Some(McpLiveState::Failed), "the failure shows in Settings: {failed:?}");
     assert!(tools(&["unknown"], None).is_err());
     assert_eq!(names(&tools(&["kept"], Some("ws-1")).unwrap()), ["kept__lookup"]);
     assert!(tools(&["kept"], None).is_err(), "kept for a workspace");

@@ -174,4 +174,5 @@ pub fn text_under<S>(h: &Harness<S>, node: &aiden_rune_test::Node) -> String {
         .join(" ")
 }
 mod connections_settings;
+mod connector_checks;
 mod sidebar_view_picker;

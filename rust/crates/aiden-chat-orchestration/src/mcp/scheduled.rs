@@ -85,15 +85,21 @@ impl McpManager {
         let budget_ms = mcp_server_discovery_budget_ms(MCP_DISCOVERY_DEADLINES);
         let attempts = servers.iter().map(|server| async move {
             self.recent_failures.clear(&server.id);
+            let generation = self.clients.generation(&server.id);
             let live = async {
                 self.ensure_connected(server).await?;
                 let tools = self.discover_server(server, naming).await?;
                 if tools.from_cache { Err(McpError::io("The MCP connection was superseded.")) } else { Ok(tools) }
             };
-            match race_deadline(live, budget_ms, &format!("MCP server \"{}\"", server.name), None).await {
+            let result = match race_deadline(live, budget_ms, &format!("MCP server \"{}\"", server.name), None).await {
                 Ok(result) => result,
                 Err(error) => Err(error),
+            };
+            // `discoverMcpServer` remembers and shows a strict failure like any other.
+            if let Err(error) = &result {
+                self.live_reconnector().record_failure(&server.id, generation, error);
             }
+            result
         });
         let mut executables = std::collections::HashMap::new();
         let mut settled = Vec::new();

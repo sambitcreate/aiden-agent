@@ -110,7 +110,7 @@ impl QueueState {
         }
     }
 
-    fn queue(&mut self, chat_id: &str) -> &mut queue::ChatMessageQueue {
+    pub(crate) fn queue(&mut self, chat_id: &str) -> &mut queue::ChatMessageQueue {
         self.known.insert(chat_id.to_owned());
         self.queues.queue(chat_id)
     }
@@ -312,7 +312,7 @@ pub fn queue_row(app: &mut App, chat_id: &str, row: QueuedChatMessage) -> Result
 
 /// Deletes a queued row (`queue.remove`).
 pub fn remove(app: &mut App, id: &str) {
-    let chat_id = app.composer_chat_id();
+    let chat_id = crate::remote_chat::queue::composer_queue_id(app);
     app.queue.queue(&chat_id).remove(id);
     if app.composer.queued_editing_id.as_deref() == Some(id) {
         app.composer.queued_editing_id = None;
@@ -496,6 +496,39 @@ pub fn forget_chat(app: &mut App, chat_id: &str) {
     app.queue.paused_chats.remove(chat_id);
     app.queue.observed_live.remove(chat_id);
     app.queue.pending_steers.retain(|p| p.chat_id != chat_id);
+}
+
+/// [`forget_chat`] for every chat whose key starts with `prefix` (a forgotten computer's chats).
+pub fn forget_chats_starting(app: &mut App, prefix: &str) {
+    let gone: Vec<String> = app.queue.known.iter().filter(|key| key.starts_with(prefix)).cloned().collect();
+    for key in gone {
+        forget_chat(app, &key);
+    }
+}
+
+/// Drops a chat's queue once nothing watches it and it holds nothing (`unobserved`): no rows, no
+/// pause, nothing in flight.
+pub fn release_if_idle(app: &mut App, chat_id: &str) {
+    if app.queue.queues.contains(chat_id) && app.queue.queue(chat_id).snapshot().holds_nothing() {
+        forget_chat(app, chat_id);
+    }
+}
+
+/// Claims the next row to send (`queue.claim`), for a chat that another computer runs.
+pub fn claim(app: &mut App, chat_id: &str) -> Option<QueuedChatMessage> {
+    app.queue.queue(chat_id).claim()
+}
+
+/// Settles a claimed row (`queue.settle`): a failed send keeps it and pauses the queue.
+pub fn settle(app: &mut App, chat_id: &str, id: &str, outcome: SettleOutcome) {
+    app.queue.queue(chat_id).settle(id, outcome);
+    changed(app, chat_id);
+}
+
+/// Shows a queue that was changed directly.
+pub fn changed(app: &mut App, chat_id: &str) {
+    app.queue.refresh_paused(chat_id);
+    app.sync();
 }
 
 /// Settles a claimed queued row after main's run-input admission finishes.
