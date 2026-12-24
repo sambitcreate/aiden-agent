@@ -9219,8 +9219,8 @@ impl CliRemote {
                 Ok(aiden_json_to_serde(&st.to_value()))
             }
             "devices" => {
-                let doc = self.state.snapshot().await.map_err(|e| e.to_string())?;
-                Ok(aiden_json_to_serde(&doc.to_value()).get("devices").cloned().unwrap_or_else(|| json!([])))
+                let devices = self.state.list_devices().await.map_err(|e| e.to_string())?;
+                Ok(Value::Array(devices.iter().map(|device| aiden_json_to_serde(&device.to_value())).collect()))
             }
             "revoke" => {
                 let Some(id) = value.filter(|s| !s.is_empty()) else {

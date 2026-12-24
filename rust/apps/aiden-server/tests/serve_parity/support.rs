@@ -28,6 +28,24 @@ pub fn temp_dir() -> TempDir {
     dir
 }
 
+/// Runs the shipped `aiden-server` binary over a private agent folder and a throwaway HOME.
+pub fn run_real_aiden_binary(agent_dir: &Path, cwd: &Path, args: &[&str]) -> std::process::Output {
+    let home = agent_dir.parent().unwrap_or(agent_dir).join("home");
+    drop(std::fs::create_dir_all(&home));
+    std::process::Command::new(env!("CARGO_BIN_EXE_aiden-server"))
+        .args(args)
+        .current_dir(cwd)
+        .env("HOME", &home)
+        .env("AIDEN_CODING_AGENT_DIR", agent_dir)
+        .env("PI_OFFLINE", "1")
+        .env("AIDEN_ANALYTICS", "0")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .expect("spawn real aiden-server binary")
+}
+
 /// Deterministic test clock implementing `aiden_core::Clock` (no production clock-mutation methods).
 #[derive(Clone)]
 pub struct ManualClock {

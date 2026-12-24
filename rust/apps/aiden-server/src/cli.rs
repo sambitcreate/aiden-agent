@@ -22,7 +22,6 @@ use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use aiden_core::{Clock as _, EnvSnapshot, Platform, RandomIds, SystemClock};
-use aiden_git::{ExecPlatform, GitExecutableResolver, GitService, GitServiceOptions};
 use aiden_json::Value;
 use aiden_profile::{HostProbe, LeaseError, LockOwner, ProfileLease, RealHost, RuntimeProfileInput};
 use aiden_providers::discovery::{DiscoveryProvider, ModelDiscovery};
@@ -59,6 +58,7 @@ use crate::serve_lifetime::{
 };
 use crate::serve_parity::credentials::CliProviderCredentials;
 use crate::serve_parity::mcp_and_oauth::mcp_command_with_warnings;
+use crate::serve_parity::providers_and_config::worktrees::cli_git_service;
 use crate::serve_parity::providers_and_config::{
     CliAppControls, CliSpeech, catalog_command, import_providers, migrate_cli_azure_config, read_aiden_help,
     worktree_command,
@@ -990,17 +990,7 @@ fn run_git_command(cwd: &Path, rest: &[String], env: &EnvSnapshot) -> Result<ser
         return Err(GIT_USAGE.to_owned());
     }
     let action = rest.first().map_or("status", String::as_str);
-    let clock = Arc::new(SystemClock::new());
-    let platform = if cfg!(target_os = "macos") { ExecPlatform::Darwin } else { ExecPlatform::Linux };
-    let git = GitService::new(GitServiceOptions {
-        git_binary: None,
-        max_buffer_bytes: None,
-        read_timeout_ms: None,
-        env: env.clone(),
-        platform,
-        clock: clock.clone(),
-        resolver: Arc::new(GitExecutableResolver::system(clock)),
-    });
+    let git = cli_git_service(env);
     match action {
         "status" => aiden_to_serde(&git.info(cwd, None).map_err(|e| e.to_string())?.to_value()),
         "review" => aiden_to_serde(&git.review(cwd, None).map_err(|e| e.to_string())?.to_value()),
@@ -1215,7 +1205,7 @@ async fn dispatch_v06(agent_dir: &Path, cwd: &Path, argv: &[String], env: &EnvSn
             Ok(0)
         }
         "worktree" => {
-            let val = worktree_command(agent_dir, cwd, rest)?;
+            let val = worktree_command(agent_dir, cwd, rest, env)?;
             write_pretty_serde(&val)?;
             Ok(0)
         }

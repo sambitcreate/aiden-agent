@@ -11,7 +11,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -1105,7 +1104,13 @@ pub mod providers_and_config {
     use super::state::{JsonStore, acquire_lease, atomic_json, http_request, read_json_value};
     use super::*;
 
+    mod models_config;
+    mod provider_import;
+    pub(crate) mod worktrees;
+
     pub use aiden_pi_ai::catalog::{PI_DEFAULT_MODEL_PER_PROVIDER, pi_default_model_for};
+    pub use provider_import::import_providers;
+    pub use worktrees::worktree_command;
 
     /// Fixed models.dev catalog URL (credential-free, no redirects).
     pub const MODELS_DEV_URL: &str = "https://models.dev/api.json";
@@ -1184,31 +1189,6 @@ pub mod providers_and_config {
             }
             _ => Err("Usage: catalog models-dev status | fetch".to_owned()),
         }
-    }
-
-    /// Validates and atomically imports `models.json` without touching the previous file on error.
-    ///
-    /// # Errors
-    /// Returns an error if the provider configuration fails schema validation.
-    pub async fn import_providers(agent_dir: &Path, input: &Value) -> Result<Value, String> {
-        let providers = input
-            .get("providers")
-            .and_then(Value::as_object)
-            .ok_or_else(|| "Provider configuration must have a providers object.".to_owned())?;
-        for (id, entry) in providers {
-            let obj = entry.as_object().ok_or_else(|| format!("Provider {id} must be an object."))?;
-            if let Some(models) = obj.get("models")
-                && !models.is_array()
-            {
-                return Err(format!("Provider {id} models must be an array."));
-            }
-        }
-        let target = agent_dir.join("models.json");
-        let lease = acquire_lease(&target, None)?;
-        let res = atomic_json(&target, input);
-        drop(lease);
-        res?;
-        Ok(input.clone())
     }
 
     /// Migrates legacy `azure-openai-responses` provider keys in `models.json`, `settings.json`,
@@ -1709,78 +1689,6 @@ pub mod providers_and_config {
 
         /// Stops the isolated speech worker cleanly.
         pub async fn stop(&self) {}
-    }
-
-    /// Creates, lists, and removes managed git worktrees under `<agentDir>/worktrees/` via real `git`.
-    ///
-    /// # Errors
-    /// Returns an error if git fails or a removal target is outside Aiden's managed worktree root.
-    pub fn worktree_command(agent_dir: &Path, cwd: &Path, args: &[String]) -> Result<Value, String> {
-        let action = args.first().map(String::as_str).unwrap_or("list");
-        let root = agent_dir.join("worktrees");
-        fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-        let canonical_root = fs::canonicalize(&root).map_err(|e| e.to_string())?;
-        let git = |git_args: &[&str]| -> Result<String, String> {
-            let out = Command::new("git")
-                .args(git_args)
-                .current_dir(cwd)
-                .output()
-                .map_err(|e| format!("Failed to run git: {e}"))?;
-            if !out.status.success() {
-                return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
-            }
-            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-        };
-        match action {
-            "create" => {
-                let branch = args
-                    .get(1)
-                    .map(String::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .ok_or_else(|| "Usage: worktree create <branch>".to_owned())?;
-                let slug = branch.replace(['/', ' '], "-");
-                let wt_path = canonical_root.join(format!("{slug}-{}", &uuid::Uuid::new_v4().to_string()[..8]));
-                let wt_str = wt_path.to_string_lossy().into_owned();
-                let _ignored = git(&["worktree", "add", "-b", branch, &wt_str])?;
-                let real = fs::canonicalize(&wt_path).unwrap_or(wt_path);
-                Ok(json!({ "path": real.to_string_lossy(), "branch": branch }))
-            }
-            "list" => {
-                let raw = git(&["worktree", "list", "--porcelain"])?;
-                let mut entries = Vec::new();
-                for block in raw.split("\n\n") {
-                    let mut path = None;
-                    let mut branch = None;
-                    for line in block.lines() {
-                        if let Some(p) = line.strip_prefix("worktree ") {
-                            path = Some(p.trim().to_owned());
-                        } else if let Some(b) = line.strip_prefix("branch refs/heads/") {
-                            branch = Some(b.trim().to_owned());
-                        }
-                    }
-                    if let Some(p) = path
-                        && let Ok(real) = fs::canonicalize(&p)
-                        && real.starts_with(&canonical_root)
-                        && real != canonical_root
-                    {
-                        entries.push(json!({ "path": real.to_string_lossy(), "branch": branch }));
-                    }
-                }
-                Ok(Value::Array(entries))
-            }
-            "remove" => {
-                let target =
-                    args.get(1).map(String::as_str).ok_or_else(|| "Usage: worktree remove <path>".to_owned())?;
-                let real = fs::canonicalize(target).map_err(|e| format!("Worktree path not found: {e}"))?;
-                if !real.starts_with(&canonical_root) || real == canonical_root {
-                    return Err("Refusing to remove a worktree outside Aiden's managed worktree directory.".to_owned());
-                }
-                let target_str = real.to_string_lossy().into_owned();
-                let _ignored = git(&["worktree", "remove", "--force", &target_str])?;
-                Ok(json!({ "removed": target }))
-            }
-            _ => Err("Usage: worktree create <branch> | list | remove <path>".to_owned()),
-        }
     }
 }
 
