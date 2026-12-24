@@ -302,8 +302,9 @@ pub trait PromptSource: Send + Sync {
 pub enum CommandRunEvent<'a> {
     /// The call runs now; the timeline shows it as `tool_call_id`.
     Started { raw_tool_call_id: &'a str, tool_call_id: &'a str },
-    /// The call ended, however it did.
-    Finished { raw_tool_call_id: &'a str },
+    /// The call ended, however it did. `ran` is false when its tool was never called: the person
+    /// said no, a hook refused it, or its arguments were cut off.
+    Finished { raw_tool_call_id: &'a str, ran: bool },
     /// The turn ended; nothing of it runs any more.
     TurnEnded,
 }
@@ -3312,11 +3313,13 @@ impl AgentListener for Projector {
                 }
                 self.emit(GenerationEventBody::Tool { phase: ToolPhase::Call, tool_name: tool_name.clone() });
             }
-            AgentEvent::ToolExecutionEnd { tool_call_id, tool_name, is_error, result, .. } => {
+            AgentEvent::ToolExecutionEnd { tool_call_id, tool_name, is_error, result, duration_ms } => {
                 if tool_name == "run_command"
                     && let Some(chat_id) = self.chat_id()
                 {
-                    let finished = CommandRunEvent::Finished { raw_tool_call_id: tool_call_id };
+                    // Only a tool that was called has a duration.
+                    let finished =
+                        CommandRunEvent::Finished { raw_tool_call_id: tool_call_id, ran: duration_ms.is_some() };
                     self.prompts.on_command_run(chat_id, &self.stream_id, finished);
                 }
                 if *is_error && let Some(chat_id) = self.chat_id() {

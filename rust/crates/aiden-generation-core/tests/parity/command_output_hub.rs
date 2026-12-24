@@ -362,3 +362,61 @@ fn frames_and_a_new_panel_show_the_same_tail() {
         }
     }
 }
+
+// rust-only: a real defect of main (llm-client.ts begins at `tool_execution_start`, before the
+// approval, and finishes at the end of any call), so a denied command "finished with no output".
+#[test]
+fn a_command_that_never_ran_is_unavailable() {
+    let hub = CommandOutputHub::default();
+    let panel = Panel::default();
+    hub.begin("s", "call-1");
+    hub.subscribe("s", "call-1", panel.subscriber("sub-1"), true);
+    hub.never_ran("s", "call-1");
+    assert_eq!(panel.seen(), [(Unavailable, String::new(), false, true)]);
+    // The turn goes on: a panel opened now does not wait for the command.
+    let late = hub.subscribe("s", "call-1", Panel::default().subscriber("late"), true);
+    assert_eq!((late.status, late.finished), (CommandOutputStatus::Unavailable, true));
+    assert_eq!(hub.stats(), stats(0, 0, 0));
+
+    // A call whose end nobody announced, because the turn stopped while its approval waited.
+    hub.begin("s", "call-2");
+    hub.begin("s", "call-3");
+    hub.append("s", "call-3", Stdout, "printed\n", 0);
+    hub.release_stream("s");
+    let look = |id: &str| hub.subscribe("s", id, Panel::default().subscriber("look"), false).status;
+    assert_eq!((look("call-2"), look("call-3")), (CommandOutputStatus::Unavailable, CommandOutputStatus::Finished));
+
+    // One that ran and printed nothing did finish.
+    hub.begin("s", "call-4");
+    hub.finish("s", "call-4");
+    assert_eq!(look("call-4"), CommandOutputStatus::Finished);
+}
+
+// rust-only: a real defect of main: a secret at the cut of a line over 64 Ki characters.
+#[test]
+fn a_secret_in_a_long_line_never_reaches_a_panel() {
+    let secret = "\"access_token\":\"q7Zp0xW3SecretValueAbCdEfGhIjKlMnOpQrStUvWxYz0123456789\"";
+    for shift in 0..secret.len() {
+        let filler: String = "{\"id\":12},".chars().cycle().take(81_920 - shift).collect();
+        let line = format!("{filler}{secret},{}\n", "\"next\":12,".repeat(2_000));
+        let hub = CommandOutputHub::default();
+        let panel = Panel::default();
+        hub.begin("s", "call-1");
+        let snapshot = hub.subscribe("s", "call-1", panel.subscriber("sub-1"), false);
+        let mut state =
+            apply_command_output_snapshot(&initial_command_output_view_state(), &snapshot, MAX_COMMAND_TAIL_BYTES);
+        for (step, at) in (0..line.len()).step_by(8192).enumerate() {
+            let now = step as u64 * 1_000;
+            hub.append("s", "call-1", Stdout, &line[at..line.len().min(at + 8192)], now);
+            hub.flush_due(now + 500);
+        }
+        hub.finish("s", "call-1");
+        for frame in panel.frames() {
+            state = apply_command_output_frame(&state, &frame, MAX_COMMAND_TAIL_BYTES);
+        }
+        assert!(state.text.contains("\"access_token\":[REDACTED],\"next\""), "shift {shift}");
+        assert!(panel.frames().iter().all(|frame| !frame.text.contains("0123456789")), "shift {shift}");
+        let late = hub.subscribe("s", "call-1", Panel::default().subscriber("late"), false);
+        assert_eq!(late.text, state.text);
+    }
+}

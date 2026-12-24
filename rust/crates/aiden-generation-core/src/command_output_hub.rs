@@ -5,7 +5,7 @@
 //! sends nothing. Output is redacted here, before anything shortens or shows it, and never leaves
 //! this process: it is not part of a chat, a journal or Aiden Remote.
 //!
-//! Three differences from main:
+//! Four differences from main:
 //!
 //! - Each stream (stdout, stderr) has its own redactor, and its unfinished line stands after the
 //!   finished ones. Main joins both streams first, so a late change of a stdout line can remove
@@ -14,6 +14,8 @@
 //!   prints byte by byte is not redacted byte by byte.
 //! - Nothing starts a new entry but [`CommandOutputHub::begin`]. Main starts one for a late piece
 //!   of an evicted command, with a new redactor that no longer knows it is inside a private key.
+//! - A command that never ran ([`CommandOutputHub::never_ran`]) is unavailable. Main finishes it as
+//!   if it had ended without output.
 //!
 //! The hub has no clock and no timer: [`CommandOutputHub::append`] says when
 //! [`CommandOutputHub::flush_due`] must run.
@@ -30,7 +32,7 @@ use aiden_shared::command_output::{
 pub const MAX_LIVE_COMMANDS: usize = 64;
 /// Most finished commands kept for a late look (`MAX_FINISHED_COMMANDS`).
 pub const MAX_FINISHED_COMMANDS: usize = 16;
-/// Most evicted commands remembered by name (`MAX_EVICTED_KEYS`).
+/// Most commands without output remembered by name (`MAX_EVICTED_KEYS`).
 pub const MAX_EVICTED_KEYS: usize = 256;
 /// Time between two frames of one panel (`COMMAND_OUTPUT_APPEND_INTERVAL_MS`).
 pub const COMMAND_OUTPUT_APPEND_INTERVAL_MS: u64 = 100;
@@ -116,6 +118,7 @@ struct Entry {
     /// Raw pieces in the order they arrived, not redacted yet.
     pending: Vec<(CommandOutputStream, String)>,
     pending_bytes: usize,
+    printed: bool,
     redactors: [CommandOutputRedactor; 2],
     /// Finished, redacted lines, without the `dropped` bytes before them.
     lines: String,
@@ -129,6 +132,7 @@ impl Entry {
             used,
             pending: Vec::new(),
             pending_bytes: 0,
+            printed: false,
             redactors: [CommandOutputRedactor::new(), CommandOutputRedactor::new()],
             lines: String::new(),
             dropped: 0,
@@ -136,6 +140,7 @@ impl Entry {
     }
 
     fn push(&mut self, stream: CommandOutputStream, text: &str) {
+        self.printed = true;
         self.pending_bytes += text.len();
         match self.pending.last_mut() {
             Some((last, pending)) if *last == stream => pending.push_str(text),
@@ -236,7 +241,8 @@ struct Inner {
     live: Vec<Entry>,
     /// Least recently used first.
     finished: VecDeque<Finished>,
-    evicted: VecDeque<Key>,
+    /// Commands whose output is not here, and why: evicted, or it never ran.
+    gone: VecDeque<(Key, CommandOutputStatus)>,
     subscriptions: Vec<Subscription>,
 }
 
@@ -248,10 +254,10 @@ impl Inner {
         Some(at)
     }
 
-    fn remember_evicted(&mut self, key: Key) {
-        self.evicted.push_back(key);
-        while self.evicted.len() > self.options.max_evicted_keys {
-            self.evicted.pop_front();
+    fn remember_gone(&mut self, key: Key, why: CommandOutputStatus) {
+        self.gone.push_back((key, why));
+        while self.gone.len() > self.options.max_evicted_keys {
+            self.gone.pop_front();
         }
     }
 
@@ -282,10 +288,17 @@ impl Inner {
         self.finished.push_back(Finished { key: entry.key, text, truncated });
         while self.finished.len() > options.max_finished_commands {
             if let Some(oldest) = self.finished.pop_front() {
-                self.remember_evicted(oldest.key);
+                self.remember_gone(oldest.key, CommandOutputStatus::Evicted);
             }
         }
         deliveries
+    }
+
+    fn never_ran(&mut self, stream_id: &str, tool_call_id: &str) -> Deliveries {
+        self.live.retain(|entry| !entry.key.is(stream_id, tool_call_id));
+        let key = Key { stream_id: stream_id.to_owned(), tool_call_id: tool_call_id.to_owned() };
+        self.remember_gone(key, CommandOutputStatus::Unavailable);
+        self.settle_subscriptions(|key| key.is(stream_id, tool_call_id), unavailable)
     }
 }
 
@@ -339,7 +352,7 @@ impl CommandOutputHub {
             return;
         }
         inner.finished.retain(|entry| !entry.key.is(stream_id, tool_call_id));
-        inner.evicted.retain(|key| !key.is(stream_id, tool_call_id));
+        inner.gone.retain(|(key, _)| !key.is(stream_id, tool_call_id));
         let key = Key { stream_id: stream_id.to_owned(), tool_call_id: tool_call_id.to_owned() };
         let used = inner.uses;
         inner.live.push(Entry::new(key, used));
@@ -353,7 +366,7 @@ impl CommandOutputHub {
                 |key| *key == entry.key,
                 |sub| Some(sub.key.frame(CommandOutputFrameKind::Evicted, String::new(), gone, true)),
             ));
-            inner.remember_evicted(entry.key);
+            inner.remember_gone(entry.key, CommandOutputStatus::Evicted);
         }
         deliver(deliveries);
     }
@@ -421,18 +434,30 @@ impl CommandOutputHub {
         deliver(inner.finish(stream_id, tool_call_id));
     }
 
+    /// The call ended before its command ran: the person said no, a hook refused it, or its
+    /// arguments were cut off.
+    pub fn never_ran(&self, stream_id: &str, tool_call_id: &str) {
+        let mut inner = self.lock();
+        deliver(inner.never_ran(stream_id, tool_call_id));
+    }
+
     /// The generation ended (`releaseStream`): nothing of it is live or waited for any more.
     pub fn release_stream(&self, stream_id: &str) {
         let mut inner = self.lock();
-        let live: Vec<String> = inner
+        let live: Vec<(String, bool)> = inner
             .live
             .iter()
             .filter(|entry| entry.key.stream_id == stream_id)
-            .map(|entry| entry.key.tool_call_id.clone())
+            .map(|entry| (entry.key.tool_call_id.clone(), entry.printed))
             .collect();
         let mut deliveries = Deliveries::new();
-        for tool_call_id in live {
-            deliveries.extend(inner.finish(stream_id, &tool_call_id));
+        for (tool_call_id, printed) in live {
+            // Its end was never announced. Without output nobody knows whether it ran at all.
+            deliveries.extend(if printed {
+                inner.finish(stream_id, &tool_call_id)
+            } else {
+                inner.never_ran(stream_id, &tool_call_id)
+            });
         }
         deliveries.extend(inner.settle_subscriptions(|key| key.stream_id == stream_id, unavailable));
         deliver(deliveries);
@@ -462,8 +487,8 @@ impl CommandOutputHub {
         }
         let live = inner.live(stream_id, tool_call_id);
         if live.is_none() {
-            if inner.evicted.iter().any(|key| key.is(stream_id, tool_call_id)) {
-                return ended(CommandOutputStatus::Evicted, String::new(), false);
+            if let Some((_, why)) = inner.gone.iter().find(|(key, _)| key.is(stream_id, tool_call_id)) {
+                return ended(*why, String::new(), false);
             }
             if !may_begin {
                 return ended(CommandOutputStatus::Unavailable, String::new(), false);

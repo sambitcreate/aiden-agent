@@ -1677,6 +1677,7 @@ impl RuntimeHarness {
             });
         };
 
+        let mut duration_ms = None; // none, as everywhere, for a call whose tool never ran
         macro_rules! finish_nested {
             ($result:expr, $is_error:expr, $recorded_args:expr) => {{
                 let res: AgentToolResult = $result;
@@ -1688,7 +1689,7 @@ impl RuntimeHarness {
                         tool_name: name.to_owned(),
                         result: res.clone(),
                         is_error: err,
-                        duration_ms: Some(0.0),
+                        duration_ms,
                     },
                     &signal,
                 )
@@ -1826,16 +1827,15 @@ impl RuntimeHarness {
         }
 
         // 2. Execute tool inside MCP script-result capture scope
-        let (exec_outcome, captured_script) = capture_mcp_script_result(async {
+        duration_ms = Some(0.0);
+        let (outcome, captured_script) = capture_mcp_script_result(async {
             match tool.execute(&nested_id, call_obj.clone(), signal.clone(), ToolUpdates::new()).await {
                 Ok(res) => CodemodeToolOutcome { is_error: res.is_error == Some(true), result: res },
                 Err(ToolFailure(msg)) => CodemodeToolOutcome { result: AgentToolResult::text(msg), is_error: true },
             }
         })
         .await;
-
-        let mut result = exec_outcome.result;
-        let mut is_error = exec_outcome.is_error;
+        let CodemodeToolOutcome { mut result, mut is_error } = outcome;
 
         // 3. finish_effect (terminal durability)
         let after_ctx = AfterToolCallContext {

@@ -91,6 +91,11 @@ pub const CODE_PAD: f32 = 12.0;
 /// `CODE_PAD - CODE_FRAME_BORDER`, so the code sits `CODE_PAD` from the card's edge as in React
 /// (exact at the 2x contract, where the 0.5 pt border is one device pixel).
 pub const CODE_FRAME_BORDER: f32 = 0.5;
+/// `[&_td]:py-1` and `[&_td]:border-b`: rune-kit draws a table's rules 0.5 pt high
+/// (`markdown/table/rows.rs`), a CSS border is 1 px. The other half point goes to the padding, so
+/// that a row is as high as in React.
+pub const TABLE_CELL_PAD_Y: f32 = 4.0 + (1.0 - TABLE_RULE) / 2.0;
+const TABLE_RULE: f32 = 0.5;
 /// Heading sizes in em: h1 1.22, h2 1.12, h3+ 1.
 pub const HEADING_EM: [f32; 3] = [1.22, 1.12, 1.0];
 /// Heading margins `mt-6/mt-5/mt-4`, `mb-2/mb-2/mb-1.5`.
@@ -173,7 +178,7 @@ impl MarkdownTheme {
             .table_header_weight(700.0)
             .table_header_text(p.text)
             .table_rules(p.separator.alpha(p.separator.a * 0.5))
-            .table_cell_padding(8.0, 4.0)
+            .table_cell_padding(8.0, TABLE_CELL_PAD_Y)
             .body_font(body)
             .heading_color(p.text)
             .lead_heading_margin(true)

@@ -1,5 +1,6 @@
 //! rust-only: the cases of `main/shared/command-output-redaction.test.ts` as of main #1157.
 
+use aiden_core::{Clock as _, SystemClock};
 use aiden_shared::command_output::{CommandOutputRedactor, MAX_OPEN_LINE_CHARS, redact_command_output_line};
 
 /// What a reader shows after these pieces: the finished lines, then the open one.
@@ -72,6 +73,14 @@ fn a_private_key_is_masked_in_any_pieces_and_without_its_end() {
     ]);
     assert_eq!(split, "before\n[REDACTED PRIVATE KEY]\nafter\n");
 
+    // A second key behind the first one, on the line that ends it.
+    let pair =
+        "-----BEGIN PRIVATE KEY-----\nMIIEow\n-----END PRIVATE KEY----- between -----BEGIN PRIVATE KEY-----MIIEow";
+    let end = "\nMIIEow\n-----END PRIVATE KEY-----\nafter\n";
+    let shown = "[REDACTED PRIVATE KEY]\n between [REDACTED PRIVATE KEY]\nafter\n";
+    assert_eq!(run_stream(&[pair, end]), shown);
+    assert_eq!(run_stream(&[&(pair.to_owned() + end)]), shown);
+
     let unclosed = run_stream(&[
         "cat ~/.ssh/id_rsa | head -n 4\n",
         "-----BEGIN RSA PRIVATE KEY-----\n",
@@ -103,12 +112,23 @@ fn a_value_is_masked_to_its_end() {
             "curl -H \"Authorization: Token q7Zp0xW3\" https://a.test/x",
             "curl -H \"Authorization: [REDACTED]\" https://a.test/x",
         ),
-        ("{\\\"db_password\\\":\\\"q7Zp0xW3\\\"}", "{\\\"db_password\\\":[REDACTED]"),
+        ("{\\\"db_password\\\":\\\"q7 Zp0xW3\\\",\\\"a\\\":1}", "{\\\"db_password\\\":[REDACTED],\\\"a\\\":1}"),
+        ("{\"cookie\":\"a=q7Zp; b=0xW3\",\"a\":1}", "{\"cookie\":[REDACTED],\"a\":1}"),
+        ("{\\\"cookie\\\":\\\"a=q7Zp; b=0xW3\\\"}", "{\\\"cookie\\\":[REDACTED]}"),
+        ("'set-cookie': [ 'a=q7Zp; Path=/', 'b=0xW3' ], etag: 1", "'set-cookie': [REDACTED], etag: 1"),
+        ("curl -H \"Authorization: Token q7Zp0xW3", "curl -H \"Authorization: [REDACTED]"),
+        ("[\"DB_PASSWORD=q7 Zp,0xW3\",\"A=1\"]", "[\"DB_PASSWORD=[REDACTED]\",\"A=1\"]"),
         ("FOO=1 DB_PASSWORD=q7Zp0xW3 npm test", "FOO=1 DB_PASSWORD=[REDACTED] npm test"),
         ("--db-password=q7Zp0xW3 --page=2", "--db-password=[REDACTED] --page=2"),
     ] {
         assert_eq!(redact_command_output_line(line), expected);
         assert_eq!(redact_command_output_line(expected), expected, "idempotent");
+    }
+    // The rest of the line belongs to the value when the assignment is the first thing on it.
+    for lead in ["+", "-", "> ", "- ", ".env:3:", ".env:", "config/.env-3-", "db.", "ENV ", "set ", "declare -x "] {
+        let expected = format!("{lead}DB_PASSWORD=[REDACTED]");
+        assert_eq!(redact_command_output_line(&format!("{lead}DB_PASSWORD=q7,Zp 0xW3")), expected);
+        assert_eq!(redact_command_output_line(&expected), expected, "idempotent");
     }
     let long = format!("{}_PASSWORD=q7Zp0xW3", "A".repeat(80));
     assert_eq!(redact_command_output_line(&long), format!("{}_PASSWORD=[REDACTED]", "A".repeat(80)));
@@ -140,9 +160,11 @@ fn a_line_without_an_end_is_redacted_whole_up_to_the_limit() {
     assert_eq!(redactor.push(&format!("{filler} DB_PASSWORD=q7Zp")), "");
     assert_eq!(redactor.push("0xW3"), "");
     assert_eq!(redactor.open_line(), format!("{filler} DB_PASSWORD=[REDACTED]"));
+    // Past the limit the first part is handed out, and the last words wait for what follows.
     let done = redactor.push(&format!(" {}", "x".repeat(60)));
-    assert_eq!(done, format!("{filler} DB_PASSWORD=[REDACTED] {}", "x".repeat(60)));
-    assert_eq!(redactor.open_line(), "");
+    assert!(done.len() > filler.len() / 2 && done.len() < filler.len(), "{}", done.len());
+    assert_eq!(done.clone() + redactor.open_line(), format!("{filler} DB_PASSWORD=[REDACTED] {}", "x".repeat(60)));
+    assert_eq!(done + &redactor.push("next\n"), format!("{filler} DB_PASSWORD=[REDACTED] {}next\n", "x".repeat(60)));
     assert_eq!(redactor.push("next\n"), "next\n");
 
     let mut key = CommandOutputRedactor::new();
@@ -151,4 +173,138 @@ fn a_line_without_an_end_is_redacted_whole_up_to_the_limit() {
     assert_eq!(key.push(&"B".repeat(MAX_OPEN_LINE_CHARS)), "");
     assert_eq!(key.push("-----END PRIVATE "), "");
     assert_eq!(key.push("KEY-----after\n"), "after\n");
+}
+
+/// A line of `filler` characters, cut by the limit, then `secret` and `after`, in pieces of 8 KiB.
+fn cut_line(filler: usize, secret: &str, after: &str) -> String {
+    let filler: String = "{\"id\":12},".chars().cycle().take(filler - 1).chain([' ']).collect();
+    let line = format!("{filler}{secret}{after}");
+    let pieces: Vec<&str> = (0..line.len()).step_by(8192).map(|at| &line[at..line.len().min(at + 8192)]).collect();
+    run_stream(&pieces)[filler.len()..].to_owned()
+}
+
+// rust-only: a real defect of main (command-output-redaction.ts, `openLineRaw = ""` over
+// MAX_OPEN_LINE_CHARS): the part of a secret behind the cut is shown.
+#[test]
+fn a_secret_at_the_cut_of_a_long_line_stays_masked() {
+    let after = format!(",\"next\":1{}\nend\n", " z".repeat(8_000));
+    // The piece that passes the limit ends here.
+    let cut = 9 * 8192;
+    for (secret, shown) in [
+        ("\"access_token\":\"q7Zp0xW3SecretValueAbCdEfGhIjKl\"", "\"access_token\":[REDACTED]"),
+        ("\"password\":\"q7 Zp0x, W3rest;of secret\"", "\"password\":[REDACTED]"),
+        (" ghp_1234567890abcdef123456", " [REDACTED]"),
+        ("Bearer q7Zp0xW3SecretValue", "Bearer [REDACTED]"),
+        ("-----BEGIN RSA PRIVATE KEY-----MIIEowKeyBody-----END RSA PRIVATE KEY-----", "[REDACTED PRIVATE KEY]"),
+        ("https://user:q7Zp0xW3@host.test/", "https://***@host.test/"),
+    ] {
+        for inside in 0..=secret.len() {
+            let text = cut_line(cut - inside, secret, &after);
+            assert_eq!(text, format!("{shown}{after}"), "{inside} characters of {secret} before the cut");
+        }
+    }
+}
+
+// rust-only: the masked value itself is longer than what is kept.
+#[test]
+fn a_long_value_stays_masked_behind_the_cut() {
+    let words = "q7Zp 0xW3; ".repeat(20_000);
+    // A header ends with its line, and so does an `env` print.
+    for name in ["Cookie: ", "DB_PASSWORD=", "x -H \"Authorization: "] {
+        let line = format!("{name}{words}");
+        let pieces: Vec<&str> = (0..line.len()).step_by(8192).map(|at| &line[at..line.len().min(at + 8192)]).collect();
+        assert_eq!(run_stream(&[&pieces[..], &["0xW3\nnext\n"]].concat()), format!("{name}[REDACTED]\nnext\n"));
+    }
+    // A key that starts in the hidden part still hides the lines after it.
+    let line = format!("Cookie: {words}");
+    let shown = run_stream(&[&line, "-----BEGIN PRIVATE ", "KEY-----\nMIIEow\n-----END PRIVATE KEY-----\nnext\n"]);
+    assert_eq!(shown, "Cookie: [REDACTED]\nnext\n");
+    // A word without an end is no secret, and is not held back for ever.
+    let mut redactor = CommandOutputRedactor::new();
+    let done: usize = (0..40).map(|_| redactor.push(&"A".repeat(8192)).len()).sum();
+    assert_eq!(done + redactor.open_line().len(), 40 * 8192);
+    assert!(redactor.open_line().len() <= MAX_OPEN_LINE_CHARS);
+}
+
+// rust-only: main's pattern is linear for this text; the first Rust version read the rest of the
+// line again for every name on it.
+#[test]
+fn a_long_line_is_redacted_in_linear_time() {
+    let clock = SystemClock::new();
+    let time = |unit: &str, bytes: usize| {
+        let text = unit.repeat(bytes / unit.len()) + "\n";
+        // One line in one piece, so that the limit of an open line does not hide the growth.
+        let best = (0..5).map(|_| {
+            let started = clock.monotonic();
+            let shown = run_stream(&[&text]);
+            assert!(!shown.contains("q7Zp"), "{unit}");
+            clock.monotonic().saturating_sub(started)
+        });
+        best.min().unwrap()
+    };
+    for unit in [
+        "{\"id\":12,\"token\":\"q7Zp0xW3\"},",
+        "\"cookie:q7Zp",
+        "\"cookie\":\"q7Zp; b\",",
+        " --token=q7Zp",
+        "token=, ",
+        "a:token=,",
+        "'token=\"q7Zp",
+        "token:[q7Zp",
+        "\\\"password\\\":\\\"q7Zp\\\",",
+        "-----BEGIN PRIVATE KEY-----q7Zp-----END PRIVATE KEY-----",
+    ] {
+        let (small, large) = (time(unit, 64 * 1024), time(unit, 512 * 1024));
+        // Eight times the text; quadratic work would take 64 times as long.
+        assert!(large < small * 24, "{unit}: {small:?} then {large:?}");
+    }
+}
+
+// rust-only: where a line is cut changes nothing of what is shown.
+#[test]
+fn a_long_line_in_pieces_shows_the_same_as_in_one_piece() {
+    let parts = [
+        "{\"id\":12}",
+        ",",
+        " ",
+        "abc",
+        "é漢",
+        "[",
+        "]",
+        ";",
+        "\r",
+        "x=1 ",
+        "\"token\":\"q7Zp0xW3\"",
+        " password=q7Zp ",
+        " --token=q7Zp,",
+        " Bearer q7Zp0xW3Secret ",
+        " ghp_q7Zp567890abcdef123456 ",
+        "\\\"secret\\\":\\\"q7Zp x\\\"",
+        " https://u:q7Zp@h/ ",
+        " \"password\": [\"q7Zp\", \"q7Zp\"] ",
+        "-----BEGIN PRIVATE KEY-----q7Zp-----END PRIVATE KEY-----",
+    ];
+    // Any fixed sequence that does not repeat itself soon.
+    let mut seed = 12_345_u64;
+    let mut next = |below: usize| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        ((seed >> 33) as usize) % below
+    };
+    for _ in 0..8 {
+        let mut line = String::new();
+        while line.len() < 150_000 {
+            line.push_str(parts[next(parts.len())]);
+        }
+        line.push('\n');
+        let mut pieces = Vec::new();
+        let mut rest = line.as_str();
+        while !rest.is_empty() {
+            let (piece, after) = rest.split_at(rest.floor_char_boundary(4 + next(20_000)));
+            pieces.push(piece);
+            rest = after;
+        }
+        let shown = run_stream(&pieces);
+        assert!(!shown.contains("q7Zp"));
+        assert!(shown == run_stream(&[&line]), "{} pieces", pieces.len());
+    }
 }

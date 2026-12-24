@@ -24,6 +24,14 @@ fn files_with(dir: &Path, words: &str, found: &mut Vec<String>) {
     }
 }
 
+fn run_command(command: &str, description: &str) -> ScriptedCall {
+    let arguments: Object = [("command", command), ("description", description)]
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), value.into()))
+        .collect();
+    ScriptedCall { name: "run_command".to_owned(), arguments }
+}
+
 #[test]
 fn a_running_command_shows_its_redacted_output_in_an_open_panel_and_nowhere_else() {
     let options = Options::default().with_workspace("Command output workspace").with_workspace_permission("full");
@@ -35,15 +43,11 @@ fn a_running_command_shows_its_redacted_output_in_an_open_panel_and_nowhere_else
         printf 'DB_PASSWORD=%s,%s;%s\\n' q7 Zp 0xW3; printf 'on stderr\\n' >&2; \
         i=0; while [ ! -e go ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done; \
         printf \"step-$((n+1))-of-3\\n\"";
-    let arguments: Object = [("command", script), ("description", "Run the long check")]
-        .into_iter()
-        .map(|(name, value)| (name.to_owned(), value.into()))
-        .collect();
     let scenario = app
         .provider
         .enqueue_tool_scenario(ToolScenario {
             prompt: "Run the long check.".to_owned(),
-            calls: vec![ScriptedCall { name: "run_command".to_owned(), arguments }],
+            calls: vec![run_command(script, "Run the long check")],
             final_text: "The long check passed.".to_owned(),
         })
         .expect("enqueue the scenario");
@@ -92,4 +96,42 @@ fn a_running_command_shows_its_redacted_output_in_an_open_panel_and_nowhere_else
         !path.contains("/pi-compaction-sessions/") && !path.contains("/pi-verification-evidence-blobs/")
     });
     assert_eq!(saved, Vec::<String>::new(), "live output is not saved");
+}
+
+// Main says "Command finished with no output." (llm-client.ts begins the output when the call
+// starts, before it asks the person).
+#[test]
+fn a_denied_command_does_not_say_that_it_finished() {
+    let options = Options::default().with_workspace("Command output workspace").with_workspace_permission("ask");
+    let mut app = AppHarness::launch(options);
+    app.finish_lm_studio_onboarding();
+    app.h.update(|s, _| {
+        // Onboarding gave this workspace its own mode; it follows the Ask mode below again.
+        let own = aiden_feature_composer::ComposerApprovalsPatch { approval_mode: Some(None), permission: None };
+        aiden_feature_composer::ComposerHost::change_workspace_approvals(s, own).expect("no mode of its own");
+        s.services.settings.set(&aiden_json::json!({ "approvalMode": "ask" })).expect("Ask mode saved");
+    });
+    app.pump();
+    app.provider
+        .enqueue_tool_scenario(ToolScenario {
+            prompt: "Make the marker.".to_owned(),
+            calls: vec![run_command("touch marker", "Make the marker")],
+            final_text: "Left it.".to_owned(),
+        })
+        .expect("enqueue the scenario");
+    app.send("Make the marker.");
+    app.wait_until("the approval card", |a| a.button("Deny").is_some());
+    app.click_button("Deny");
+    app.wait_for_reply("Left it.");
+    assert!(!app.workspace_dir().join("marker").exists());
+
+    if app.button(SHOW).is_none() {
+        let steps = app.h.elements().into_iter().filter(|e| e.role == "button" && e.expanded == Some(false));
+        let steps = steps.filter_map(|e| e.label.or(e.text)).find(|name| name.contains("command"));
+        app.click_button(&steps.expect("the reply's steps"));
+    }
+    app.wait_until("the denied command's own row", |a| a.button(SHOW).is_some());
+    app.click_button(SHOW);
+    app.wait_until("the panel", |a| a.has_text_containing("Output is no longer available."));
+    assert!(!app.has_text_containing("Command finished with no output."));
 }

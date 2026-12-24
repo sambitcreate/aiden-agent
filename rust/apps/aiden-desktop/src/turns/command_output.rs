@@ -91,9 +91,10 @@ impl LiveCommandOutput {
                 state.calls.insert((chat_id.to_owned(), raw_tool_call_id.to_owned()), call);
                 self.hub.begin(stream_id, tool_call_id);
             }
-            CommandRunEvent::Finished { raw_tool_call_id } => {
+            CommandRunEvent::Finished { raw_tool_call_id, ran } => {
                 if let Some(call) = state.calls.remove(&(chat_id.to_owned(), raw_tool_call_id.to_owned())) {
-                    self.hub.finish(&call.stream_id, &call.tool_call_id);
+                    let end = if ran { CommandOutputHub::finish } else { CommandOutputHub::never_ran };
+                    end(&self.hub, &call.stream_id, &call.tool_call_id);
                 }
             }
             CommandRunEvent::TurnEnded => {
@@ -231,7 +232,7 @@ mod tests {
         let shown = frame(&events, panel.id);
         assert_eq!((shown.kind, shown.text.as_str()), (CommandOutputFrameKind::Append, "DB_PASSWORD=[REDACTED]\n"));
 
-        live.on_command_run("a", "stream-a", CommandRunEvent::Finished { raw_tool_call_id: "call_0" });
+        live.on_command_run("a", "stream-a", CommandRunEvent::Finished { raw_tool_call_id: "call_0", ran: true });
         assert!(frame(&events, panel.id).finished);
         assert_eq!(live.subscribe("stream-a", "call-1", false).snapshot.text, "DB_PASSWORD=[REDACTED]\n");
         assert!(events.try_recv().is_err());
@@ -266,7 +267,7 @@ mod tests {
         drop(panel);
         assert_eq!(live.hub.stats().subscribers, 0);
         live.observer("a")("raw", ShellOutputStream::Stderr, "late\n");
-        live.on_command_run("a", "stream-a", CommandRunEvent::Finished { raw_tool_call_id: "raw" });
+        live.on_command_run("a", "stream-a", CommandRunEvent::Finished { raw_tool_call_id: "raw", ran: true });
         assert!(events.try_recv().is_err());
     }
 

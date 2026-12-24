@@ -91,6 +91,12 @@ pub fn panel_key(feed_key: &str, step_id: &str) -> String {
     format!("{feed_key}-trail-{step_id}-output")
 }
 
+/// The panel's scrolling box. It has a key of its own, because a notice may appear above it while a
+/// person reads: a box known by its place would start at the top again.
+pub fn scroll_key(feed_key: &str, step_id: &str) -> String {
+    format!("{}-scroll", panel_key(feed_key, step_id))
+}
+
 /// The panel's text (`data-testid="command-output-text"`).
 pub fn text_key(feed_key: &str, step_id: &str) -> String {
     format!("{}-text", panel_key(feed_key, step_id))
@@ -157,9 +163,15 @@ pub(crate) fn panel(feed_key: &str, step_id: &str, output: &CommandOutputViewSta
     if output.status == CommandOutputStatus::Evicted {
         panel = panel.child(notice(OUTPUT_EVICTED));
     }
-    let shown =
-        if output.text.is_empty() { empty_command_output_label(output).to_owned() } else { output.text.clone() };
+    let shown = if output.text.is_empty() {
+        empty_command_output_label(output).to_owned()
+    } else {
+        // As in a browser's `<pre>`, the line break that ends the output starts no line of its own.
+        let text = output.text.as_str();
+        text.strip_suffix("\r\n").or_else(|| text.strip_suffix('\n')).unwrap_or(text).to_owned()
+    };
     let mono = rune::TextStyle { size: t.mini.size, line_height: t.mini.line_height, ..t.code };
     let body = text(shown).key(text_key(feed_key, step_id)).font(mono).color(p.text2).wrap().selectable(true);
-    panel.child(col().scroll(ScrollSpec::default()).max_h(OUTPUT_MAX_H).min_w(0.0).w_full().child(body))
+    let key = scroll_key(feed_key, step_id);
+    panel.child(col().key(key).scroll(ScrollSpec::default()).max_h(OUTPUT_MAX_H).min_w(0.0).w_full().child(body))
 }

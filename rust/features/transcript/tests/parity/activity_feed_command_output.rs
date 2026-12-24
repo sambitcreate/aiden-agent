@@ -2,7 +2,7 @@
 //! #1157 (the others are in `activity_feed.rs`), plus what Rust has to check itself: panels close with their row, and only a panel's own row draws again.
 
 use aiden_feature_transcript::activity_feed::{self, FeedModel, FeedSlots};
-use aiden_feature_transcript::command_output_panel::{panel_key, text_key, toggle_key};
+use aiden_feature_transcript::command_output_panel::{panel_key, scroll_key, text_key, toggle_key};
 use aiden_feature_transcript::fakes::FakeHost;
 use aiden_protocol::GenerationTimeline;
 use aiden_rune_test::Harness;
@@ -67,6 +67,8 @@ fn frame(kind: CommandOutputFrameKind, text: &str) -> CommandOutputFrame {
     }
 }
 
+/// The text as it is drawn: without the line break that ends it (main's `<pre>`,
+/// `renderer/components/activity-feed.tsx:190-197`, gives that one no line).
 fn shown(h: &Harness<Feeds>, feed: &str) -> Option<String> {
     h.by_key(&text_key(feed, "tool-1")).and_then(|n| n.info.text.clone()).map(|t| clean(&t))
 }
@@ -98,7 +100,7 @@ fn only_a_command_with_a_public_id_offers_its_output() {
 fn a_panel_follows_its_command_until_it_closes() {
     let mut h = mount(answering(CommandOutputStatus::Live, "initial\n"), command("running", json!({})));
     h.click(&toggle_key("feed-a", "tool-1"));
-    assert_eq!(shown(&h, "feed-a").as_deref(), Some("initial\n"));
+    assert_eq!(shown(&h, "feed-a").as_deref(), Some("initial"));
     assert_eq!(h.state().host.command_output_subscribes, [("generation-1".to_owned(), "call-1".to_owned())]);
 
     let chunk = "a".repeat(20 * 1024);
@@ -112,7 +114,7 @@ fn a_panel_follows_its_command_until_it_closes() {
         }
     });
     let text = shown(&h, "feed-a").unwrap();
-    assert!(text.len() <= MAX_COMMAND_TAIL_BYTES && text.ends_with("-3\n"));
+    assert!(text.len() <= MAX_COMMAND_TAIL_BYTES && text.ends_with("-3"));
     assert!(says(&h, "Showing latest output (truncated)"));
 
     h.update(|s, _| {
@@ -137,8 +139,8 @@ fn two_panels_of_one_command_keep_their_own_frames() {
         s.host.ui.apply_command_output_frame(1, &frame(CommandOutputFrameKind::Append, "only-a\n"));
         s.host.ui.apply_command_output_frame(2, &frame(CommandOutputFrameKind::Append, "only-b\n"));
     });
-    assert_eq!(shown(&h, "feed-a").as_deref(), Some("hello\nonly-a\n"));
-    assert_eq!(shown(&h, "feed-b").as_deref(), Some("hello\nonly-b\n"));
+    assert_eq!(shown(&h, "feed-a").as_deref(), Some("hello\nonly-a"));
+    assert_eq!(shown(&h, "feed-b").as_deref(), Some("hello\nonly-b"));
 }
 
 // rust-only: main's "command output panel distinguishes unavailable, finished-empty, and live-empty states"
@@ -169,7 +171,7 @@ fn a_late_frame_of_a_closed_panel_changes_nothing() {
         assert!(!s.host.ui.apply_command_output_frame(1, &frame(CommandOutputFrameKind::Append, "late\n")));
         assert!(s.host.ui.apply_command_output_frame(2, &frame(CommandOutputFrameKind::Append, "next\n")));
     });
-    assert_eq!(shown(&h, "feed-a").as_deref(), Some("now\nnext\n"));
+    assert_eq!(shown(&h, "feed-a").as_deref(), Some("now\nnext"));
 }
 
 /// A settled chat with one command in its reply.
@@ -184,6 +186,84 @@ fn settled_chat() -> FakeHost {
     host.command_outputs
         .insert(("generation-1".into(), "call-1".into()), snapshot(CommandOutputStatus::Live, "first\n"));
     host
+}
+
+// rust-only: main's `<pre>` keeps its place among its siblings when a notice comes in above it.
+#[test]
+fn a_notice_does_not_move_a_reader_of_the_output() {
+    let lines = |from: usize| (from..from + 200).map(|i| format!("line {i}\n")).collect::<String>();
+    for (kind, truncated, notice) in [
+        (CommandOutputFrameKind::Append, true, "Showing latest output (truncated)"),
+        (CommandOutputFrameKind::Evicted, false, "Live output buffer was evicted."),
+    ] {
+        let mut h = mount(answering(CommandOutputStatus::Live, &lines(0)), command("running", json!({})));
+        h.click(&toggle_key("feed-a", "tool-1"));
+        h.settle();
+        // How far the text is scrolled in its box, wherever the box is.
+        let offset = |h: &Harness<Feeds>| {
+            let top = |key: String| h.by_key(&key).expect("the open panel").info.rect[1];
+            top(scroll_key("feed-a", "tool-1")) - top(text_key("feed-a", "tool-1"))
+        };
+        assert_eq!(offset(&h), 0.0);
+        assert!(h.wheel(&scroll_key("feed-a", "tool-1"), -600.0));
+        h.settle();
+        let scrolled = offset(&h);
+        assert!(scrolled > 300.0, "{scrolled}");
+        h.update(|s, _| {
+            let text = if truncated { "more\n" } else { "" };
+            s.host.ui.apply_command_output_frame(1, &CommandOutputFrame { truncated, ..frame(kind, text) });
+        });
+        h.settle();
+        assert!(says(&h, notice));
+        assert_eq!(offset(&h), scrolled, "{notice}");
+    }
+}
+
+// rust-only: a browser gives the line break that ends a `<pre>`'s text no line of its own.
+#[test]
+fn the_last_line_break_draws_no_empty_line() {
+    let height = |text: &str| {
+        let mut h = mount(answering(CommandOutputStatus::Finished, text), command("completed", json!({})));
+        h.click(&toggle_key("feed-a", "tool-1"));
+        h.by_key(&text_key("feed-a", "tool-1")).expect("the open panel").info.rect[3]
+    };
+    let line = height("a");
+    assert!(line > 0.0);
+    assert_eq!(height("a\n"), line);
+    assert_eq!(height("a\r\n"), line);
+    assert_eq!(height("\n"), line);
+    assert_eq!(height("a\nb\n"), 2.0 * line);
+    assert_eq!(height("a\n\n"), 2.0 * line, "only one is left out");
+}
+
+// rust-only: no redraw of the whole chat for a command's output (`stamp_cache.rs`).
+#[test]
+fn a_frame_draws_only_its_own_row_again() {
+    let mut host = settled_chat();
+    let reply = |id: &str| {
+        json!({ "id": id, "role": "assistant", "content": "Done.", "createdAt": 4,
+                "timeline": command("completed", json!({ "detail": "npm test" })) })
+    };
+    host.snapshot.messages.extend(crate::support::messages(json!([
+        { "id": "user-2", "role": "user", "content": "Again", "createdAt": 3 },
+        reply("assistant-2"),
+    ])));
+    // Each settled row asks for its fork summary once when it is built, and nothing else does.
+    host.fork_summary_fp = Some(1);
+    let mut h = mount_chat(host);
+    press(&mut h, "Show command output");
+    change(&mut h, |_| {});
+    let builds = |h: &crate::support::H| h.state().fork_summary_calls.get();
+    let settled = builds(&h);
+    change(&mut h, |_| {});
+    assert_eq!(builds(&h), settled, "a frame without news builds no row");
+    for step in 1..=3 {
+        change(&mut h, |s| {
+            assert!(s.ui.apply_command_output_frame(1, &frame(CommandOutputFrameKind::Append, "next\n")));
+        });
+        assert_eq!(builds(&h), settled + step, "one row for each frame");
+    }
+    assert!(crate::support::all_text(&h).contains("first\nnext\nnext\nnext"), "{}", crate::support::all_text(&h));
 }
 
 // rust-only: a settled row reuses its elements until its stamp changes (`stamp_cache.rs`).
