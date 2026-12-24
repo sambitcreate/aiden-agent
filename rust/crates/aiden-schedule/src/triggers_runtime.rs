@@ -8,6 +8,8 @@
 //! when one arrives inside the gap. A connected-app check goes through
 //! [`crate::connector_trigger`]; it never connects, signs in or reconnects anything.
 
+mod drop_card;
+
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -36,6 +38,7 @@ use crate::trigger_book::{
     WatchState, is_trigger_task,
 };
 use crate::types::{ScheduledRun, ScheduledRunResult, ScheduledScriptBinding, ScheduledTask};
+use drop_card::{DropReason, drop_card};
 
 pub use crate::trigger_book::{MemoryTriggerBookPersistence, hash_task_link_token};
 
@@ -1774,37 +1777,6 @@ async fn run_once(inner: &Inner, routine: &crate::trigger_book::TaskTriggerRouti
                 }
             }
         }
-    }
-}
-
-/// Why a held change was dropped (`heldDropped`'s reason).
-#[derive(Clone, Copy)]
-enum DropReason {
-    DailyLimit,
-    Retries,
-}
-
-/// `heldDropped`'s card, word for word (a watch holds "the change").
-fn drop_card(task: &ScheduledTask, reason: DropReason) -> (String, String) {
-    let link = matches!(task.trigger, Some(ScheduledTaskTrigger::Webhook { .. }));
-    let (what, were) = if link { ("the calls", "were") } else { ("the change", "was") };
-    match reason {
-        DropReason::DailyLimit => (
-            format!("Today's {TRIGGER_PER_DAY_LIMIT} runs were used up"),
-            format!(
-                "Scheduled task \"{}\" already ran {TRIGGER_PER_DAY_LIMIT} times today, so {what} it was holding {were} dropped. It runs again tomorrow.",
-                task.name
-            ),
-        ),
-        DropReason::Retries => (
-            "Couldn't deliver, dropped".to_owned(),
-            format!(
-                "Scheduled task \"{}\" tried {} times but couldn't deliver (its chat was busy or out of task runs, or the run couldn't start), so {what} it was holding {were} dropped. It runs again on the next {}.",
-                task.name,
-                TASK_TRIGGER_RETRIES + 1,
-                if link { "call" } else { "change" }
-            ),
-        ),
     }
 }
 

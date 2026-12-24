@@ -6,9 +6,12 @@
 mod aiden_remote_approval_schedule;
 mod aiden_remote_schedules;
 mod automation_runtime_contract;
-mod codemode_checks;
-mod codemode_scan;
-mod codemode_triggers;
+mod codemode {
+    mod checks;
+    mod scan;
+    mod triggers;
+}
+mod link_filters;
 mod mcp_push_and_gate;
 mod mcp_push_events;
 mod precheck_runs;
@@ -21,12 +24,12 @@ mod schedule_script;
 mod schedule_service_core;
 mod schedule_store;
 mod schedule_tool;
-mod schedule_tool_enhancements;
 mod scheduled_chat_creation;
 mod scheduled_settings_core;
 mod scheduled_task_application_service;
 mod scheduled_task_triggers;
 mod scheduled_tasks_parse;
 mod shared_storage;
+mod tool_options;
 mod wall_clock;
 mod workspace_schedule_restoration;

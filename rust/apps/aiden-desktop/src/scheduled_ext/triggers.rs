@@ -263,6 +263,15 @@ impl aiden_schedule::triggers_runtime::TriggerRuntimeDeps for DesktopTriggerDeps
         let clock = Arc::clone(&self.clock);
         subscribe_open_connection(&self.mcp, subscribe, Arc::new(move || clock.now_ms())).await
     }
+
+    /// On the app's clock, so a JavaScript check that came due while the computer slept runs at once.
+    fn set_timer(&self, run: Box<dyn FnOnce() + Send>, ms: u64) {
+        let clock = Arc::clone(&self.clock);
+        tokio::spawn(async move {
+            super::wait_on_clock(clock.as_ref(), std::time::Duration::from_millis(ms)).await;
+            run();
+        });
+    }
 }
 
 /// A run `run_event` refused because the task is gone, paused, off or has no trigger (TS

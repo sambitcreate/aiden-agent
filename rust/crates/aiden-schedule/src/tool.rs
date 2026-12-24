@@ -7,6 +7,8 @@
 //! (`list_scheduled_tasks`, the create-only Assistant `schedule_task`,
 //! `edit_automation`) are in [`crate::assistant_tool`].
 
+mod approval;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -23,7 +25,6 @@ use crate::guard::{
 };
 use crate::presentation::format_scheduled_task_cadence;
 use crate::store::SCRIPT_REVIEW_REQUIRED;
-use crate::tool_approval::{SavedTiming, standard_approval_summary};
 use crate::tool_options::normalize_trigger_input;
 use crate::trigger::{
     ScheduledTaskTrigger, ScheduledTaskWatchSource, format_scheduled_task_trigger_label, is_private_watch_address,
@@ -34,8 +35,8 @@ use crate::types::{
     ScheduledTaskMode, ScheduledTaskPermission,
 };
 use crate::tz::{system_timezone, validate_timezone};
-
-pub use crate::tool_approval::summarize_schedule_tool_call;
+pub use approval::summarize_schedule_tool_call;
+use approval::{SavedTiming, standard_approval_summary};
 
 pub const SCHEDULE_TOOL_NAME: &str = "schedule_task";
 pub const LIST_SCHEDULED_TASKS_TOOL_NAME: &str = "list_scheduled_tasks";

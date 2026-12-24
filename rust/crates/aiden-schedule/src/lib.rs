@@ -41,7 +41,6 @@ pub mod store;
 pub mod store_validation;
 pub mod task_file;
 pub mod tool;
-mod tool_approval;
 pub mod tool_options;
 pub mod trigger;
 pub mod trigger_book;

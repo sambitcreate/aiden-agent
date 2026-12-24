@@ -198,7 +198,7 @@ pub(crate) async fn drive_watches(ctx: WatchContext) {
         let wait = next_due_at
             .map_or(WATCH_IDLE_TICK, |due| Duration::from_millis(due.saturating_sub(now)).min(WATCH_IDLE_TICK));
         tokio::select! {
-            () = tokio::time::sleep(wait) => {}
+            () = super::wait_on_clock(ctx.clock.as_ref(), wait) => {}
             () = ctx.rearm.notified() => {
                 ctx.triggers.rearm().await;
                 armed.clear();

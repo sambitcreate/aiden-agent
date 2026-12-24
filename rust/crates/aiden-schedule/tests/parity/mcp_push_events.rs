@@ -342,3 +342,33 @@ async fn a_refused_subscription_leaves_no_listener() {
     silent.notify("notifications/custom", json!({ "n": 1 }));
     assert_eq!(passive.received.lock().unwrap().len(), 1);
 }
+
+/// ts: createListMcpEventsTool returns list_mcp_events AgentTool inspecting only connected servers
+#[tokio::test]
+async fn the_agent_lists_the_events_of_connected_servers_only() {
+    use aiden_schedule::mcp_push::events_tool::{ConnectedMcpServer, list_connected_mcp_events};
+    let alpha = FakeMcpClient::new(json!({ "tools": { "listChanged": true } }));
+    let beta = FakeMcpClient::new(json!({ "resources": { "subscribe": true } }));
+    beta.answers("resources/list", |_| Ok(json!({ "resources": [{ "uri": "db://orders", "name": "Orders" }] })));
+    let connected = || {
+        let server = |id: &str, name: &str, client: &Arc<FakeMcpClient>| ConnectedMcpServer {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            client: Arc::clone(client) as _,
+        };
+        vec![server("alpha", "Alpha", &alpha), server("beta", "Beta", &beta)]
+    };
+    let all = list_connected_mcp_events(&json!({}), connected()).await;
+    assert_eq!(
+        all["servers"],
+        json!([{ "serverId": "alpha", "name": "Alpha" }, { "serverId": "beta", "name": "Beta" }])
+    );
+    assert_eq!(all["events"].as_array().unwrap().len(), 2);
+    assert_eq!(all["events"][0]["event"], "notifications/tools/list_changed");
+    assert_eq!(all["events"][1]["resourceUri"], "db://orders");
+    let one = list_connected_mcp_events(&json!({ "serverId": " beta " }), connected()).await;
+    assert_eq!(one["events"].as_array().unwrap().len(), 1);
+    assert_eq!(one["events"][0]["serverId"], "beta");
+    let missing = list_connected_mcp_events(&json!({ "serverId": "gamma" }), connected()).await;
+    assert_eq!((&missing["connected"], &missing["events"]), (&json!(false), &json!([])));
+}

@@ -41,7 +41,7 @@ async fn the_server_checks_a_javascript_watch_and_wakes_its_task() {
     let ws_id = ws["id"].as_str().unwrap();
     parse_cli_json(&sandbox.run_cli(&["workspace", "access", ws_id, "full"], None));
 
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+    let now = aiden_core::Clock::now_ms(&aiden_core::SystemClock::new());
     let file = sandbox.root_path.join("watch.json");
     let code = "const build = JSON.stringify(await tools.read_file({ path: 'build.txt' })); \
         return build.includes('BROKEN') ? { state: { told: true }, done: true, wake: { prompt: 'build.txt says BROKEN' } } : null;";

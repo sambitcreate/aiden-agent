@@ -183,7 +183,7 @@ async fn no_watch_runs_while_scheduling_is_off_or_after_the_server_stops() {
     assert!(server.watches.running().await.is_empty(), "scheduling has not started");
     server.service.start().await.expect("start");
     server.watches.sync().await;
-    assert_eq!(server.watches.running().await, [task.id.clone()]);
+    assert_eq!(server.watches.running().await, std::slice::from_ref(&task.id));
     server.service.set_global_enabled(false).await.expect("off");
     server.watches.sync().await;
     assert!(server.watches.running().await.is_empty());

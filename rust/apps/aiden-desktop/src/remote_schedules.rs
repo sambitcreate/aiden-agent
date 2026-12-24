@@ -232,6 +232,9 @@ impl ScheduledTaskAppDeps for DesktopScheduleAppDeps {
         if let Some(keep_awake) = patch.keep_awake_while_working {
             set.push(("keepAwakeWhileWorking", keep_awake.map(JsonValue::from)));
         }
+        if let Some(keep_awake) = patch.keep_awake_for_bot_routines {
+            set.push(("keepAwakeForBotRoutines", keep_awake.map(JsonValue::from)));
+        }
         if let Some(timezone) = patch.scheduled_default_timezone {
             set.push(("scheduledDefaultTimezone", Some(timezone.as_str().into())));
         }

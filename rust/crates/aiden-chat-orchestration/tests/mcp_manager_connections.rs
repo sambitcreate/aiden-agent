@@ -21,6 +21,8 @@ use aiden_mcp::server::{McpServer, McpTransport};
 use aiden_mcp::status_events::McpLiveState;
 use tokio::sync::watch;
 
+#[path = "mcp_manager/scheduled_checks.rs"]
+mod scheduled_checks;
 #[path = "mcp_manager/tool_catalogs.rs"]
 mod tool_catalogs;
 

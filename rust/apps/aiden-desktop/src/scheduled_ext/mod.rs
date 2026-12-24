@@ -29,6 +29,22 @@ use crate::schedule_runtime::ScheduleUiEvent;
 /// Minimum wall-vs-monotonic clock jump indicating the OS slept across a timer wait.
 pub const SLEEP_GAP_THRESHOLD_MS: i64 = 5_000;
 const DEFAULT_IDLE_TIMER_TICK: Duration = Duration::from_secs(60);
+/// How often a waiting timer reads the clock.
+const CLOCK_POLL: Duration = Duration::from_millis(500);
+
+/// Waits until the clock has moved on by `delay`. Tokio's own timer stands still while the computer
+/// sleeps, so a long wait also reads the clock on the way.
+pub(crate) async fn wait_on_clock(clock: &dyn Clock, delay: Duration) {
+    let until = clock.now_ms().saturating_add(i64::try_from(delay.as_millis()).unwrap_or(i64::MAX));
+    let latest = tokio::time::Instant::now() + delay;
+    while clock.now_ms() < until {
+        let left = latest.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        tokio::time::sleep(left.min(CLOCK_POLL)).await;
+    }
+}
 
 static RESUME_WAKES: OnceLock<Mutex<HashMap<PathBuf, Arc<ScheduleResumeWake>>>> = OnceLock::new();
 static NOTIFICATION_GATES: OnceLock<Mutex<HashMap<PathBuf, ScheduledNotificationGate>>> = OnceLock::new();
@@ -124,7 +140,7 @@ pub async fn drive_timers_with_sleep_and_digest(
             core.suspend();
             start_resume_wake(&user_data, &core, &rearm, &clock, &handle);
         } else {
-            let _ = core.process_due(false).await;
+            drop(core.process_due(false).await);
             core.pump_catch_up(now_wall);
         }
 
@@ -142,7 +158,7 @@ pub async fn drive_timers_with_sleep_and_digest(
             None => wall_delay,
         };
         tokio::select! {
-            () = tokio::time::sleep(delay) => {}
+            () = wait_on_clock(clock.as_ref(), delay) => {}
             () = rearm.notified() => {}
         }
     }
@@ -217,3 +233,6 @@ pub fn deliver_digest_notification(app: &mut App) {
     let task = ScheduledTask { name: digest.title, notify: true, ..ScheduledTask::default() };
     crate::schedule_runtime::deliver_notification(app, &task, &digest.body, digest.chat_id.as_deref());
 }
+
+#[cfg(test)]
+mod tests;

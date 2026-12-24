@@ -299,11 +299,13 @@ impl ScheduledTaskApplicationService {
         expected_revision: Option<&str>,
     ) -> Result<ScheduledTask, String> {
         let _guard = self.lifecycle_lock.lock().await;
-        let expected_updated_at = if let Some(id) = input.id.as_deref() {
-            let existing = self.get_generic_task(id).await?;
-            Self::verify_revision(&existing, expected_revision)?
-        } else {
-            None
+        let existing = match input.id.as_deref() {
+            Some(id) => Some(self.get_generic_task(id).await?),
+            None => None,
+        };
+        let expected_updated_at = match &existing {
+            Some(existing) => Self::verify_revision(existing, expected_revision)?,
+            None => None,
         };
 
         // TS `validateInput`: a project or MCP servers, a workspace that exists and allows local
@@ -325,16 +327,21 @@ impl ScheduledTaskApplicationService {
         if let Some(Some(ScheduledTaskTrigger::McpEvent { server_id, .. })) = &input.trigger {
             validate_mcp_selection(&self.deps.list_mcp_servers().await, std::slice::from_ref(server_id))?;
         }
-        if let Some(Some(trigger)) = &input.trigger
-            && let Some(code) = trigger_codemode_code(Some(trigger))
-        {
-            let now = aiden_core::Clock::now_ms(&aiden_core::SystemClock::new());
-            input.codemode_binding = Some(create_scheduled_codemode_binding(code, now)?);
-        }
-        if let Some(Some(precheck)) = &input.precheck {
-            let now = aiden_core::Clock::now_ms(&aiden_core::SystemClock::new());
-            input.precheck_binding = Some(create_scheduled_codemode_binding(&precheck.code, now)?);
-        }
+        // The code a saved task runs is approved as it is now, never as the caller says it was.
+        let now = aiden_core::Clock::now_ms(&aiden_core::SystemClock::new());
+        let approve = |code: Option<&str>| code.map(|code| create_scheduled_codemode_binding(code, now)).transpose();
+        let trigger = match &input.trigger {
+            Some(trigger) => trigger.as_ref(),
+            None => existing.as_ref().and_then(|existing| existing.trigger.as_ref()),
+        };
+        let precheck = match &input.precheck {
+            Some(precheck) => precheck.as_ref(),
+            None => existing.as_ref().and_then(|existing| existing.precheck.as_ref()),
+        };
+        let codemode_binding = approve(trigger_codemode_code(trigger))?;
+        let precheck_binding = approve(precheck.map(|precheck| precheck.code.as_str()))?;
+        input.codemode_binding = codemode_binding;
+        input.precheck_binding = precheck_binding;
         if let Some(script_name) = task_script_name(&input).map(str::to_string) {
             let available = self.deps.list_scripts(input.workspace_id.as_deref()).await?;
             if !available.iter().any(|s| s == &script_name) {

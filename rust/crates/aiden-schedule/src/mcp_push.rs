@@ -3,6 +3,8 @@
 //! and experimental `events/list` streams, and maintain live subscriptions normalized into bounded
 //! `McpPushEventEnvelope` records (`<= 32 KiB`). Never opens new MCP connections.
 
+pub mod events_tool;
+
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -31,7 +33,6 @@ const MAX_CURSOR_CHARS: usize = 512;
 const MAX_EVENT_ID_CHARS: usize = 180;
 const JSON_RPC_METHOD_NOT_FOUND: i64 = -32601;
 
-pub const LIST_MCP_EVENTS_TOOL_NAME: &str = "list_mcp_events";
 pub const RESOURCE_UPDATED_NOTIFICATION: &str = "notifications/resources/updated";
 pub const CUSTOM_EVENT_DELIVER_NOTIFICATION: &str = "notifications/events/deliver";
 pub const LIST_CHANGED_NOTIFICATIONS: &[&str] =
@@ -261,41 +262,36 @@ pub async fn list_mcp_push_events(
         });
     }
 
-    // 3. Experimental `events/list` (silently ignore method-not-found).
-    match client.request("events/list", Some(json!({})), REQUEST_TIMEOUT).await {
-        Ok(result) => {
-            let list = result.get("events").and_then(Value::as_array).cloned().unwrap_or_default();
-            let mut count = 0usize;
-            for item in list {
-                if count >= MCP_PUSH_EVENTS_MAX_CUSTOM {
-                    break;
-                }
-                let Some(obj) = item.as_object() else { continue };
-                let event_name = non_blank(&item, "event").or_else(|| non_blank(&item, "name"));
-                let Some(event_name) = event_name.map(str::trim) else { continue };
-                let description = obj
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned);
-                let args_schema =
-                    ["argsSchema", "inputSchema"].iter().find_map(|key| obj.get(*key)?.as_object()).cloned();
-                add(McpPushEventDescriptor {
-                    server_id: server_id.to_owned(),
-                    event: event_name.to_owned(),
-                    kind: McpPushEventKind::Custom,
-                    description,
-                    resource_uri: None,
-                    resource_name: None,
-                    args_schema,
-                    requires_resource_uri: None,
-                });
-                count += 1;
+    // 3. Experimental `events/list`: a server without it still offers what was found above.
+    if let Ok(result) = client.request("events/list", Some(json!({})), REQUEST_TIMEOUT).await {
+        let list = result.get("events").and_then(Value::as_array).cloned().unwrap_or_default();
+        let mut count = 0usize;
+        for item in list {
+            if count >= MCP_PUSH_EVENTS_MAX_CUSTOM {
+                break;
             }
+            let Some(obj) = item.as_object() else { continue };
+            let event_name = non_blank(&item, "event").or_else(|| non_blank(&item, "name"));
+            let Some(event_name) = event_name.map(str::trim) else { continue };
+            let description = obj
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let args_schema = ["argsSchema", "inputSchema"].iter().find_map(|key| obj.get(*key)?.as_object()).cloned();
+            add(McpPushEventDescriptor {
+                server_id: server_id.to_owned(),
+                event: event_name.to_owned(),
+                kind: McpPushEventKind::Custom,
+                description,
+                resource_uri: None,
+                resource_name: None,
+                args_schema,
+                requires_resource_uri: None,
+            });
+            count += 1;
         }
-        // An experimental method a server doesn't have hides nothing found above.
-        Err(_) => {}
     }
 
     Ok(descriptors)
@@ -507,13 +503,15 @@ pub async fn subscribe_mcp_push_event(
     }
 }
 
+type NotificationHandler = Box<dyn Fn(&Shared, &Value) + Send + Sync>;
+
 async fn attach(
     shared: &Arc<Shared>,
     client: &dyn McpLiveClientLike,
     trigger: &ScheduledTaskMcpEvent,
     cursor: Option<String>,
 ) -> Result<SubscribedMode, McpRpcFailure> {
-    let listen = |method: &str, on: Box<dyn Fn(&Shared, &Value) + Send + Sync>| {
+    let listen = |method: &str, on: NotificationHandler| {
         let listener = Arc::clone(shared);
         shared.keep(client.on_notification(method, Arc::new(move |params: Value| on(&listener, &params))));
     };

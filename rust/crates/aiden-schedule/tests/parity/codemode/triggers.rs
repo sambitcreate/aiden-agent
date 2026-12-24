@@ -26,6 +26,8 @@ const NOW: u64 = 1_800_000_000_000;
 type Check = Box<dyn Fn(&CodemodeCheckRequest) -> ScheduledCodemodeOutcome + Send + Sync>;
 type RunAnswer = Result<(ScheduledRunResult, Option<&'static str>), String>;
 
+type Timer = Box<dyn FnOnce() + Send>;
+
 struct Deps {
     clock: AtomicU64,
     tasks: Mutex<Vec<ScheduledTask>>,
@@ -38,7 +40,7 @@ struct Deps {
     errors: Mutex<Vec<String>>,
     clients: Vec<(&'static str, Arc<FakeMcpClient>)>,
     cursors: Mutex<Vec<(String, Option<String>)>>,
-    timers: Mutex<Vec<(u64, Box<dyn FnOnce() + Send>)>>,
+    timers: Mutex<Vec<(u64, Timer)>>,
 }
 
 impl Deps {

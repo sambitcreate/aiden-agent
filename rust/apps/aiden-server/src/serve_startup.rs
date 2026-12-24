@@ -2041,7 +2041,7 @@ impl CliScheduler {
             .unwrap_or(true);
         self.service.start_with_settings(async move { Ok(enabled) }).await?;
         let now = SystemClock::new().now_ms();
-        let _ = self.service.process_due(false).await;
+        drop(self.service.process_due(false).await);
         let _ = self.service.pump_catch_up(now);
         let handle =
             tokio::spawn(crate::schedule_cli::drive_cli_wall_clock(crate::schedule_cli::CliWallClockContext {

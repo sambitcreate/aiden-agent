@@ -117,6 +117,12 @@ impl ScheduledTaskAppDeps for MockAppDeps {
             script: input.script,
             script_binding: input.script_binding,
             trigger: input.trigger.flatten(),
+            precheck: match input.precheck {
+                Some(precheck) => precheck,
+                None => existing.as_ref().and_then(|task| task.precheck.clone()),
+            },
+            codemode_binding: input.codemode_binding,
+            precheck_binding: input.precheck_binding,
             permission: input.permission.unwrap_or(ScheduledTaskPermission::ReadOnly),
             mcp_server_ids: input.mcp_server_ids,
             notify: input.notify.unwrap_or(true),
@@ -604,4 +610,43 @@ async fn a_workspace_without_local_access_lists_binds_and_runs_no_scripts() {
     );
     assert!(deps.saved_options.lock().unwrap().is_empty(), "nothing was saved");
     svc.save(in_workspace("workspace-1"), None, None).await.expect("a workspace with local access saves");
+}
+
+/// `scheduled-task-application-service.ts:294-312`: the code a task runs is approved as it is when
+/// it is saved, whatever binding the caller sends, and a task without code has none.
+#[tokio::test]
+async fn saving_approves_the_code_as_it_is_and_ignores_the_callers_binding() {
+    use aiden_schedule::codemode::create_scheduled_codemode_binding;
+    use aiden_schedule::trigger::ScheduledTaskCodemodePrecheck;
+    let tmp = TempDir::new().unwrap();
+    let deps = Arc::new(MockAppDeps::new(vec![], tmp.path().to_path_buf(), tmp.path().join("home")));
+    let svc = ScheduledTaskApplicationService::new(deps);
+    let forged = create_scheduled_codemode_binding("return { wake: { prompt: 'x' } };", 1).unwrap();
+    let code = "return null;";
+    let input = ScheduledTaskInput {
+        precheck: Some(Some(ScheduledTaskCodemodePrecheck { code: code.to_owned(), args: None })),
+        precheck_binding: Some(forged.clone()),
+        codemode_binding: Some(forged.clone()),
+        ..llm_input("Checked")
+    };
+    let saved = svc.save(input, None, None).await.unwrap();
+    let approved = create_scheduled_codemode_binding(code, 1).unwrap().digest;
+    assert_eq!(saved.precheck_binding.as_ref().map(|binding| &binding.digest), Some(&approved));
+    assert!(saved.codemode_binding.is_none());
+
+    // An edit that leaves the pre-check alone still approves what is saved.
+    let rename = ScheduledTaskInput {
+        id: Some(saved.id.clone()),
+        precheck_binding: Some(forged.clone()),
+        ..llm_input("Renamed")
+    };
+    let renamed = svc.save(rename, None, None).await.unwrap();
+    assert_eq!(renamed.precheck_binding.map(|binding| binding.digest), Some(approved));
+    let cleared = ScheduledTaskInput {
+        id: Some(saved.id),
+        precheck: Some(None),
+        precheck_binding: Some(forged),
+        ..llm_input("Plain")
+    };
+    assert!(svc.save(cleared, None, None).await.unwrap().precheck_binding.is_none());
 }

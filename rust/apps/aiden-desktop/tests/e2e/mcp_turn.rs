@@ -39,12 +39,8 @@ fn fixture_bin() -> PathBuf {
     candidate
 }
 
-#[test]
-fn mcp_stdio_fixture_tool_reaches_desktop_turn_lazily() {
-    let bin = fixture_bin();
-    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
-    app.finish_lm_studio_onboarding();
-
+/// Saves the fixture as the connector `mcp-fixture` and approves its launch on this device.
+pub(crate) fn add_fixture_server(app: &AppHarness, args: &[&str]) {
     // "Always visible" (`exposure: direct`): the workspace chat runs in the codemode lane, where an
     // Auto server's tools are deferred behind codemode / tool_search (covered by
     // `codemode_turn.rs`); a direct server's tool is declared to the provider at turn start.
@@ -52,14 +48,12 @@ fn mcp_stdio_fixture_tool_reaches_desktop_turn_lazily() {
         id: "mcp-fixture".to_owned(),
         name: "Fixture".to_owned(),
         transport: McpTransport::Stdio,
-        command: Some(bin.to_string_lossy().into_owned()),
-        args: Vec::new(),
+        command: Some(fixture_bin().to_string_lossy().into_owned()),
+        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
         enabled: true,
         exposure: aiden_mcp::exposure::McpExposure::Direct,
         ..McpServer::default()
     };
-
-    // Save the server to portable config and approve its stdio launch on this device.
     let approvals_path = app.state().paths.user_data.join("mcp-stdio-approvals.json");
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
     rt.block_on(async {
@@ -81,6 +75,14 @@ fn mcp_stdio_fixture_tool_reaches_desktop_turn_lazily() {
             None,
         )
         .expect("save mcpServers");
+}
+
+#[test]
+fn mcp_stdio_fixture_tool_reaches_desktop_turn_lazily() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+    app.finish_lm_studio_onboarding();
+
+    add_fixture_server(&app, &[]);
 
     // Listing configured servers after app launch must NOT start the stdio process.
     assert_eq!(app.state().services.mcp.configured_servers().len(), 1);
