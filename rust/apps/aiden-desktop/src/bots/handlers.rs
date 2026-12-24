@@ -66,12 +66,12 @@ use aiden_bots::routine_models::{
 };
 use aiden_bots::routine_proposals::parse_bot_routine_proposal_respond;
 use aiden_bots::scheduled_routines::{
-    BotRoutineCreateInput, BotRoutineDeleteInput, BotRoutineRunNowInput, BotRoutineUpdateInput,
+    BotRoutineDeleteInput, BotRoutineRunNowInput, parse_approved_reads_field, parse_bot_routine_create,
+    parse_bot_routine_update,
 };
 use aiden_bots::types::BotDefinition;
 use aiden_core::{Clock as _, Platform};
 use aiden_json::{Value, json};
-use aiden_schedule::types::BotRoutineSchedule;
 use aiden_shared::bots::access_requests::BotAccessChoice as SharedAccessChoice;
 use aiden_shared::bots::issues::{BotIssue as SharedBotIssue, BotIssueAction as SharedBotIssueAction, bot_issue_of};
 use async_trait::async_trait;
@@ -803,26 +803,12 @@ fn build_extra_bot_handlers(runtime: &Arc<DesktopBotRuntime>) -> BotHandlerRegis
             Arc::new(move |_owner, input| {
                 let rt = Arc::clone(&rt);
                 Box::pin(async move {
-                    let bot_id = extract_bot_id(&input)?;
-                    let name = require_string_field(&input, "name")?;
-                    let prompt = require_string_field(&input, "prompt")?;
-                    let schedule_val = input.get("schedule").ok_or_else(|| "Missing schedule.".to_owned())?;
-                    let schedule: BotRoutineSchedule =
-                        serde_json::from_value(to_serde_value(schedule_val)).map_err(|e| e.to_string())?;
-                    let timezone = input.get("timezone").and_then(Value::as_str).map(str::to_owned);
-                    let enabled = input.get("enabled").and_then(Value::as_bool);
+                    let input = to_serde_value(&input);
+                    let routine = parse_bot_routine_create(&input)?;
+                    let approved_reads = parse_approved_reads_field(&input)?;
                     let host = host_for_profile(&rt.profile_dir)
                         .ok_or_else(|| "Routines are still starting. Try again.".to_owned())?;
-                    let created = host.routines().create(BotRoutineCreateInput {
-                        bot_id: bot_id.clone(),
-                        name: name.clone(),
-                        schedule,
-                        prompt,
-                        timezone,
-                        source_proposal_id: None,
-                        wake_up: None,
-                        enabled,
-                    })?;
+                    let created = host.routines().create_with_reads(routine, approved_reads)?;
                     drop(rt.rearm_routine_preflight());
                     Ok(from_serde_value(&serde_json::to_value(&created).map_err(|e| e.to_string())?))
                 })
@@ -838,41 +824,12 @@ fn build_extra_bot_handlers(runtime: &Arc<DesktopBotRuntime>) -> BotHandlerRegis
             Arc::new(move |_owner, input| {
                 let rt = Arc::clone(&rt);
                 Box::pin(async move {
-                    let bot_id = extract_bot_id(&input)?;
-                    let id = input
-                        .get("id")
-                        .or_else(|| input.get("routineId"))
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned)
-                        .ok_or_else(|| "Missing routine id.".to_owned())?;
-                    let expected_updated_at = input
-                        .get("expectedUpdatedAt")
-                        .and_then(Value::as_i64)
-                        .ok_or_else(|| "Missing expectedUpdatedAt.".to_owned())?;
-                    let name = input.get("name").and_then(Value::as_str).map(str::to_owned);
-                    let prompt = input.get("prompt").and_then(Value::as_str).map(str::to_owned);
-                    let timezone = input.get("timezone").and_then(Value::as_str).map(str::to_owned);
-                    let enabled = input.get("enabled").and_then(Value::as_bool);
-                    let schedule = match input.get("schedule") {
-                        Some(val) if !val.is_null() => {
-                            Some(serde_json::from_value(to_serde_value(val)).map_err(|e| e.to_string())?)
-                        }
-                        _ => None,
-                    };
+                    let input = to_serde_value(&input);
+                    let update = parse_bot_routine_update(&input)?;
+                    let approved_reads = parse_approved_reads_field(&input)?;
                     let host = host_for_profile(&rt.profile_dir)
                         .ok_or_else(|| "Routines are still starting. Try again.".to_owned())?;
-                    let updated = host.routines().update(BotRoutineUpdateInput {
-                        bot_id,
-                        id,
-                        expected_updated_at,
-                        name,
-                        schedule,
-                        prompt,
-                        timezone,
-                        enabled,
-                    })?;
+                    let updated = host.routines().update_with_reads(update, approved_reads)?;
                     drop(rt.rearm_routine_preflight());
                     Ok(from_serde_value(&serde_json::to_value(&updated).map_err(|e| e.to_string())?))
                 })

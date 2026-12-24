@@ -4471,7 +4471,7 @@ impl BotToolAssemblySources for DesktopBotToolSources {
                 profile_dir: self.ctx.profile_dir.clone(),
                 schedule_store: Arc::clone(&self.ctx.schedule_store),
             }),
-            None,
+            self.services.peer_host(),
         ));
         tools.push(update_bot_candidate(bot_id, &self.services.settings_changes));
 
@@ -5274,6 +5274,14 @@ pub(super) mod tests {
                 kind: request.kind,
                 at: 42,
             })
+        }
+
+        async fn open_work_origin(
+            &self,
+            _: &str,
+            _: &aiden_bot_runtime::tools::BotToolCall,
+        ) -> Result<aiden_bots::open_work::store::BotOpenWorkOrigin, String> {
+            Err("No peer started this run.".to_owned())
         }
     }
 

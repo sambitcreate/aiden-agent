@@ -943,7 +943,7 @@ fn show(app: &mut App, part: BotPanelPart, mut value: Value) -> Result<(), Strin
         BotPanelPart::PeerCatalog => app.bots_ui.peers_manager.catalog = Some(read(&value)?),
         BotPanelPart::EventRoutines => app.bots_ui.event_routines = read(&value)?,
         BotPanelPart::Routines => {
-            // A routine whose schedule could not be read has nothing to show here.
+            // One record this app can't read leaves the rest on screen.
             app.bots_ui.routines = read_list::<Value>(value.get("routines"))?
                 .into_iter()
                 .filter_map(|routine| serde_json::from_value(routine).ok())

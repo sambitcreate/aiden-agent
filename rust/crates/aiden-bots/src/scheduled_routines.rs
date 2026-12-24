@@ -2522,10 +2522,18 @@ fn parse_non_neg_int(value: &Value, label: &str) -> Result<i64, String> {
         .ok_or_else(|| format!("Invalid {label}."))
 }
 
-/// Strictly parse routine create IPC payload (`parseBotRoutineCreate`).
+/// The connector reads a person approves for a routine in its editor's request; `None` when the
+/// request doesn't change them.
+pub fn parse_approved_reads_field(request: &Value) -> Result<Option<Vec<String>>, String> {
+    let Some(value) = request.get("approvedReadActions") else { return Ok(None) };
+    Ok(Some(crate::proactive::parse_bot_routine_approved_read_actions(Some(value))?.unwrap_or_default()))
+}
+
+/// Strictly parse routine create IPC payload (`parseBotRoutineCreate`), less its approved reads
+/// ([`parse_approved_reads_field`]).
 pub fn parse_bot_routine_create(value: &Value) -> Result<BotRoutineCreateInput, String> {
     let obj = value.as_object().ok_or("Invalid routine.")?;
-    check_allowed_keys(obj, &["botId", "name", "schedule", "prompt"], &["timezone"], "routine")?;
+    check_allowed_keys(obj, &["botId", "name", "schedule", "prompt"], &["timezone", "approvedReadActions"], "routine")?;
     let timezone = match obj.get("timezone") {
         Some(v) => Some(parse_text(v, "routine timezone", 120)?),
         None => None,
@@ -2542,13 +2550,14 @@ pub fn parse_bot_routine_create(value: &Value) -> Result<BotRoutineCreateInput, 
     })
 }
 
-/// Strictly parse routine update IPC payload (`parseBotRoutineUpdate`).
+/// Strictly parse routine update IPC payload (`parseBotRoutineUpdate`), less its approved reads
+/// ([`parse_approved_reads_field`]).
 pub fn parse_bot_routine_update(value: &Value) -> Result<BotRoutineUpdateInput, String> {
     let obj = value.as_object().ok_or("Invalid routine update.")?;
     check_allowed_keys(
         obj,
         &["botId", "id", "expectedUpdatedAt"],
-        &["name", "schedule", "prompt", "timezone", "enabled"],
+        &["name", "schedule", "prompt", "timezone", "enabled", "approvedReadActions"],
         "routine update",
     )?;
     let expected_updated_at = parse_non_neg_int(&obj["expectedUpdatedAt"], "routine revision")?;
@@ -2688,6 +2697,15 @@ impl BotRoutineService {
 
     /// Create a new routine (`create`).
     pub fn create(&self, input: BotRoutineCreateInput) -> Result<BotRoutine, String> {
+        self.create_with_reads(input, None)
+    }
+
+    /// Creates a routine with the connector reads the person approves for its unattended runs.
+    pub fn create_with_reads(
+        &self,
+        input: BotRoutineCreateInput,
+        approved_read_actions: Option<Vec<String>>,
+    ) -> Result<BotRoutine, String> {
         self.require_bot(&input.bot_id)?;
         if let Some(ref pid) = input.source_proposal_id
             && let Some(existing) = self.find_by_source_proposal(&input.bot_id, pid)
@@ -2707,6 +2725,7 @@ impl BotRoutineService {
                 routine_schedule: Some(input.schedule),
                 source_proposal_id: input.source_proposal_id,
                 wake_up: input.wake_up,
+                approved_read_actions,
                 enabled: input.enabled,
                 ..Default::default()
             },
@@ -2720,6 +2739,16 @@ impl BotRoutineService {
 
     /// Update an existing routine (`update`).
     pub fn update(&self, input: BotRoutineUpdateInput) -> Result<BotRoutine, String> {
+        self.update_with_reads(input, None)
+    }
+
+    /// Updates a routine and, when given, replaces the connector reads the person approved for it. A
+    /// rewritten message without them drops the ones that were approved.
+    pub fn update_with_reads(
+        &self,
+        input: BotRoutineUpdateInput,
+        approved_read_actions: Option<Vec<String>>,
+    ) -> Result<BotRoutine, String> {
         self.require_bot(&input.bot_id)?;
         let existing = self.owned(&input.bot_id, &input.id)?;
         if existing.updated_at != input.expected_updated_at {
@@ -2740,6 +2769,7 @@ impl BotRoutineService {
                 source_proposal_id: existing.source_proposal_id.clone(),
                 wake_up: existing.wake_up.clone(),
                 model_authored_prompt: prompt_edited.then_some(false),
+                approved_read_actions,
                 enabled: input.enabled,
                 ..Default::default()
             },

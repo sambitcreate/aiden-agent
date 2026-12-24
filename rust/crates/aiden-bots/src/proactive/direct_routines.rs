@@ -120,36 +120,4 @@ impl BotRoutineService {
             .then_some(task.approved_read_actions)
             .flatten()
     }
-
-    /// Update a routine's person-approved read-only connector action slugs.
-    pub fn set_approved_read_actions(
-        &self,
-        bot_id: &str,
-        id: &str,
-        actions: Vec<String>,
-    ) -> Result<BotRoutine, String> {
-        self.require_bot(bot_id)?;
-        let existing = self.owned(bot_id, id)?;
-        let task = self.deps.scheduler.save(
-            ScheduledTaskSaveInput {
-                id: Some(existing.id.clone()),
-                name: existing.name.clone(),
-                mode: "llm".into(),
-                cron: existing.cron.clone(),
-                timezone: Some(existing.timezone.clone()),
-                prompt: existing.prompt.clone(),
-                permission: Some("read-only".into()),
-                bot_id: existing.bot_id.clone(),
-                routine_schedule: existing.routine_schedule.clone(),
-                approved_read_actions: Some(actions),
-                enabled: Some(existing.enabled),
-                ..Default::default()
-            },
-            Some(existing.updated_at),
-        )?;
-        if let Some(ref cb) = self.deps.notify_changed {
-            cb(bot_id, &task.id, false);
-        }
-        Ok(project_bot_routine(&task, self.now()))
-    }
 }
