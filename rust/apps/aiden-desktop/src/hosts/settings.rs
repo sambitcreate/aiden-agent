@@ -462,6 +462,7 @@ impl SettingsHost for App {
             crate::foundation_models::check_status(self);
             aiden_feature_providers::codex::refresh_status(self);
         }
+        super::scheduled::sync_connector_count(self);
         crate::providers::codex_sign_in::track_surface(self);
         crate::tts::track_settings(self);
     }

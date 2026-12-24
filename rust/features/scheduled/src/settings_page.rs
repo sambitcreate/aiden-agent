@@ -18,6 +18,7 @@ use aiden_ui::shape::ShapeExt;
 use rune::{El, TextEdit, Tx, col, el, icon, row, text};
 
 use crate::host::{KeepAwakeStatusView, ScheduledLook, ScheduledSettingChange, ScheduledSettingsHost};
+use crate::task_view::format_one_shot_schedule;
 
 /// `KEEP_AWAKE_REASON_KINDS` with `REASON_LABELS`, in order (the labels live in
 /// `aiden-keep-awake`; this constant keeps the page's order visible).
@@ -524,7 +525,12 @@ pub fn page<H: ScheduledSettingsHost>(host: &H, look: &ScheduledLook) -> El {
                 p.text3
             };
             let subtitle = if task.enabled {
-                task.trigger.as_ref().map_or_else(|| task.cron.clone(), format_scheduled_task_trigger_label)
+                match (&task.trigger, task.run_at) {
+                    (Some(trigger), _) => format_scheduled_task_trigger_label(trigger),
+                    // A one-shot has no cron to show.
+                    (None, Some(at)) => format_one_shot_schedule(at, &task.timezone),
+                    (None, None) => task.cron.clone(),
+                }
             } else {
                 "Paused".to_owned()
             };

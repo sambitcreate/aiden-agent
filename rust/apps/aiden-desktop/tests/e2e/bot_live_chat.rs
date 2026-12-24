@@ -2,6 +2,8 @@
 
 mod outside_content;
 
+pub(crate) use outside_content::saved_inputs;
+
 use std::fs;
 
 use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario};
@@ -10,7 +12,7 @@ use aiden_json::Value;
 const QUESTION: &str = "What should I cook tonight?";
 const ANSWER: &str = "Lemon chicken with rice.";
 
-fn create_bot(app: &mut AppHarness, name: &str) -> String {
+pub(crate) fn create_bot(app: &mut AppHarness, name: &str) -> String {
     app.click_role("button", "Bots");
     app.wait_until("Bots navigation", |a| a.role("navigation", "Bots").is_some());
     app.click_role("button", "Create");

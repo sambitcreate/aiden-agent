@@ -175,8 +175,8 @@ pub trait TriggerRuntimeDeps: Send + Sync {
         let _ = check;
         ScheduledCodemodeOutcome::unavailable("Codemode checks aren't available here.")
     }
-    /// Marks an expired or self-completed task as completed and off (`completeTask`).
-    async fn complete_task(&self, task_id: &str, reason: TaskCompletion) -> Result<(), String>;
+    /// `completeTask`, dropped after an edit since `updated_at`. Answers whether the task is over.
+    async fn complete_task(&self, task_id: &str, reason: TaskCompletion, updated_at: i64) -> Result<bool, String>;
     /// Opens a push event stream on an MCP server that is already connected, or `None`
     /// (`subscribeMcpEvent`).
     async fn subscribe_mcp_event(

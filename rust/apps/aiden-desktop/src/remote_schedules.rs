@@ -142,11 +142,10 @@ impl ScheduledTaskAppDeps for DesktopScheduleAppDeps {
         };
         let core = Arc::clone(&scheduler.core);
         let ui = self.ui.clone();
-        let task_id = task.id.clone();
+        let (task_id, started) = (task.id.clone(), run_id.clone());
         drop(scheduler.handle.spawn(async move {
-            if let Err(message) = core.run_now(&task_id, mutation).await {
-                ui.try_send(UiEvent::App(AppEvent::Scheduled(ScheduleUiEvent::RunNowFailed { message })));
-            }
+            let result = Box::new(core.run_now(&task_id, mutation).await);
+            ui.try_send(UiEvent::App(AppEvent::Scheduled(ScheduleUiEvent::RunNowEnded { run_id: started, result })));
             ui.try_send(UiEvent::App(AppEvent::Scheduled(ScheduleUiEvent::Changed)));
         }));
         Ok(ScheduledRun::started(task, run_id, scheduler.store.now_ms()))

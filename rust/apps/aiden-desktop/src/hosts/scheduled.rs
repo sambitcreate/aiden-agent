@@ -4,19 +4,22 @@
 //! - Settings → Connections → Apps using Aiden (`aiden-mcp-server` + `aiden-feature-scheduled::mcp_apps_page`)
 //! - Scheduled tasks view & editor (`aiden-schedule` + `aiden-feature-scheduled::task_view`)
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use aiden_core::Platform;
-use aiden_feature_scheduled::host::{ScheduledSaveError, ScheduledSettingChange};
+use aiden_feature_scheduled::editor::CodemodeTarget;
+use aiden_feature_scheduled::host::{ScheduledBotRoutineItem, ScheduledSaveError, ScheduledSettingChange};
 use aiden_feature_scheduled::{
     KeepAwakeStatusView, ScheduledFilterTab, ScheduledLook, ScheduledSettingsHost, ScheduledSettingsPageState,
     ScheduledViewHost, ScheduledViewState,
 };
 use aiden_json::Value;
 use aiden_schedule::ScheduleStore;
-use aiden_schedule::types::{ScheduledTaskMode, ScheduledTaskPermission};
+use aiden_schedule::application::AppTestCodemodeInput;
+use aiden_schedule::trigger::{ScheduledTaskTrigger, ScheduledTaskWatchSource};
+use aiden_schedule::types::{ScheduledTaskMode, ScheduledTaskPermission, ScheduledTaskQuietHours};
 use aiden_settings_core::SettingsSection;
+use aiden_shell_core::route::Route;
 use rune::El;
 
 use crate::app::{App, AppPaths};
@@ -72,11 +75,7 @@ impl DesktopScheduledState {
     }
 
     pub(crate) fn attach_runtime(&mut self, handle: tokio::runtime::Handle) {
-        self.runtime_handle = Some(handle.clone());
-        let store = self.schedule_store.clone();
-        let tasks = tokio::task::block_in_place(|| handle.block_on(store.list()));
-        self.view_state.tasks = tasks.clone();
-        self.settings_state.tasks = tasks;
+        self.runtime_handle = Some(handle);
     }
 
     pub(crate) fn run_async<F, T>(&self, fut: F) -> T
@@ -104,10 +103,12 @@ pub(crate) const SCHEDULED_PATH: &str = "/scheduled";
 /// Re-reads the selected link task's link state and recent calls (`schedule:updated`).
 pub(crate) fn refresh_selected_link_state(app: &mut App) {
     let Some(task_id) = app.scheduled.view_state.selected_task_id.clone() else { return };
-    let is_webhook = app.scheduled.view_state.tasks.iter().any(|task| {
-        task.id == task_id
-            && matches!(task.trigger, Some(aiden_schedule::trigger::ScheduledTaskTrigger::Webhook { .. }))
-    });
+    let is_webhook = app
+        .scheduled
+        .view_state
+        .tasks
+        .iter()
+        .any(|task| task.id == task_id && matches!(task.trigger, Some(ScheduledTaskTrigger::Webhook { .. })));
     if !is_webhook {
         return;
     }
@@ -116,17 +117,19 @@ pub(crate) fn refresh_selected_link_state(app: &mut App) {
     }
 }
 
-/// Leaving the Scheduled view ends the one showing of a new link and its signing secret.
-pub(crate) fn forget_revealed_link(app: &mut App) {
+/// Leaving the Scheduled view ends the one showing of a new link and its signing secret, and the
+/// busy mark of a run that goes on (its end still says so in a toast).
+pub(crate) fn leave_scheduled_view(app: &mut App) {
     let st = &mut app.scheduled.view_state;
     st.link_revealed = None;
     st.link_error = None;
+    st.busy_task_id = None;
 }
 
 /// NOTE R-sched-A2: open the Scheduled view (sidebar, Go → Scheduled, `scheduled.open`, Settings).
 pub(crate) fn open_scheduled_view(app: &mut App) {
     sync_scheduled_view_inputs(app);
-    app.navigate(aiden_shell_core::route::Route::parse(SCHEDULED_PATH));
+    app.navigate(Route::parse(SCHEDULED_PATH));
 }
 
 /// NOTE R-sched-A2: the Scheduled view's look at the window size.
@@ -267,12 +270,13 @@ impl ScheduledSettingsHost for App {
         }
     }
 
-    /// Off is the default, so only `true` is stored.
+    /// Off is the default, so only `true` is stored; turning it back off clears the key.
     fn scheduled_settings_set_keep_awake_for_bot_routines(&mut self, enabled: bool) {
         let patch = [("keepAwakeForBotRoutines", enabled.then_some(Value::Bool(true)))];
         if save_scheduled_settings(self, ScheduledSettingChange::KeepAwakeForBotRoutines(enabled), patch) {
             self.scheduled.settings_state.settings.keep_awake_for_bot_routines = enabled;
             self.keep_awake.refresh();
+            crate::keep_awake::refresh_view(self);
         }
     }
 
@@ -292,29 +296,15 @@ impl ScheduledSettingsHost for App {
 pub(crate) fn load_scheduled_settings(app: &mut App) {
     let doc = app.services.stores.settings.load().ok();
     let settings = doc.as_ref().and_then(|d| d.get("settings"));
-    let get = |key: &str| settings.and_then(|s| s.get(key));
-    let state = &mut app.scheduled.settings_state.settings;
-    state.enabled = get("scheduledTasksEnabled").and_then(Value::as_bool) != Some(false);
-    state.default_mode = match get("scheduledDefaultMode").and_then(Value::as_str) {
-        Some("script") => ScheduledTaskMode::Script,
-        _ => ScheduledTaskMode::Llm,
-    };
-    state.default_permission = match get("scheduledDefaultPermission").and_then(Value::as_str) {
-        Some("full") => ScheduledTaskPermission::Full,
-        _ => ScheduledTaskPermission::ReadOnly,
-    };
-    state.default_mcp_enabled = get("scheduledDefaultMcpEnabled").and_then(Value::as_bool) == Some(true);
-    state.default_notify = get("scheduledDefaultNotify").and_then(Value::as_bool) != Some(false);
-    state.keep_awake_while_working = get("keepAwakeWhileWorking").and_then(Value::as_bool) != Some(false);
-    state.keep_awake_for_bot_routines = get("keepAwakeForBotRoutines").and_then(Value::as_bool) == Some(true);
-    state.default_timezone = get("scheduledDefaultTimezone")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .unwrap_or_else(aiden_schedule::system_timezone);
-    let tz = state.default_timezone.clone();
-    let keep_awake = state.keep_awake_while_working;
-    app.scheduled.settings_state.timezone_draft = tz;
-    app.scheduled.settings_state.keep_awake.enabled = keep_awake;
+    let loaded = aiden_schedule::settings::scheduled_settings_value(|key| {
+        serde_json::from_str(&aiden_json::to_string(settings?.get(key)?)).ok()
+    });
+    let state = &mut app.scheduled.settings_state;
+    state.timezone_draft.clone_from(&loaded.default_timezone);
+    state.keep_awake.enabled = loaded.keep_awake_while_working;
+    // The check-backs switch follows the setting its own page reads.
+    let chat_check_backs = state.settings.chat_check_backs;
+    state.settings = aiden_schedule::types::ScheduledTaskSettings { chat_check_backs, ..loaded };
     // Wire the real Bot routine events, connector watches and Bot routines at launch, and keep
     // the remote task-link webhook port pointed at the running scheduler's trigger book.
     let _ = crate::bots::routine_events::ensure_desktop_bot_routines(app);
@@ -323,6 +313,14 @@ pub(crate) fn load_scheduled_settings(app: &mut App) {
             &app.paths.user_data,
             Arc::clone(&scheduler.triggers),
         );
+    }
+}
+
+/// `useMcpServers()` on Settings → Scheduled tasks: how many connectors are on.
+pub(crate) fn sync_connector_count(app: &mut App) {
+    if app.settings_ui.section == SettingsSection::ScheduledTasks && matches!(app.route(), Route::Settings { .. }) {
+        let on = app.services.mcp.configured_servers().iter().filter(|server| server.enabled).count();
+        app.scheduled.settings_state.enabled_mcp_count = on;
     }
 }
 
@@ -375,7 +373,7 @@ fn finish_task_change(app: &mut App, result: Option<Result<(), String>>) {
         None => app.toast_error_now("Aiden is still starting. Try again in a moment.", None),
         Some(Ok(())) => {}
     }
-    crate::schedule_runtime::refresh_tasks(app);
+    crate::scheduled_ext::view::refresh_tasks(app);
 }
 
 /// NOTE R-sched-A2: what the Scheduled view and its editor read from the rest of the app: the
@@ -385,6 +383,7 @@ pub(crate) fn sync_scheduled_view_inputs(app: &mut App) {
     use aiden_feature_scheduled::task_view::{
         EditorMcpServer, EditorProvider, EditorWorkspace, ProviderModelSelection,
     };
+    crate::scheduled_ext::view::refresh_tasks(app);
     let workspaces = app
         .workspaces
         .iter()
@@ -459,29 +458,14 @@ pub(crate) fn sync_scheduled_view_inputs(app: &mut App) {
     st.settings = Some(settings);
 }
 
-/// The scripts a task in `workspace_id` may run (`schedule:scripts`).
-fn list_scripts(app: &App, workspace_id: Option<&str>) -> Vec<String> {
-    let root = workspace_root(app, workspace_id);
-    aiden_schedule::script::list_scheduled_scripts(root.as_deref(), Some(app.paths.home.as_path())).unwrap_or_default()
-}
-
-fn workspace_root(app: &App, workspace_id: Option<&str>) -> Option<PathBuf> {
-    let id = workspace_id?;
-    app.workspaces
-        .iter()
-        .find(|w| w.id == id)
-        .and_then(|w| w.folder_path.as_deref().filter(|p| !p.is_empty()).map(PathBuf::from))
-}
-
-/// The editor's script list follows its mode, trigger and workspace.
-fn refresh_editor_scripts(app: &mut App) {
-    let Some(ws) = app.scheduled.view_state.editor.as_ref().map(|ed| ed.draft.workspace_id.clone()) else {
-        return;
-    };
-    let scripts = list_scripts(app, ws.as_deref());
-    if let Some(ed) = app.scheduled.view_state.editor.as_mut() {
-        ed.scripts = scripts;
-    }
+/// What the editor's script list follows: the task's workspace, and whether it runs a script.
+fn editor_script_scope(app: &App) -> Option<(Option<String>, bool)> {
+    let ed = app.scheduled.view_state.editor.as_ref()?;
+    let watches_script = matches!(
+        ed.draft.trigger,
+        Some(Some(ScheduledTaskTrigger::Watch { source: ScheduledTaskWatchSource::Script { .. }, .. }))
+    );
+    Some((ed.draft.workspace_id.clone(), watches_script || ed.draft.mode == Some(ScheduledTaskMode::Script)))
 }
 
 /// The revision the view last read for `task_id` (`expectedUpdatedAt` on a lifecycle call).
@@ -507,24 +491,20 @@ impl ScheduledViewHost for App {
     fn scheduled_open_new(&mut self) {
         sync_scheduled_view_inputs(self);
         aiden_feature_scheduled::editor::open_new(&mut self.scheduled.view_state);
-        refresh_editor_scripts(self);
+        crate::scheduled_ext::view::load_editor_scripts(self);
     }
 
     fn scheduled_open_edit(&mut self, task_id: String) {
         sync_scheduled_view_inputs(self);
         aiden_feature_scheduled::editor::open_edit(&mut self.scheduled.view_state, &task_id);
-        let origin = self
-            .scheduled
-            .view_state
-            .tasks
-            .iter()
-            .find(|t| t.id == task_id)
-            .and_then(|t| t.origin_chat_id.clone().filter(|origin| t.chat_id.as_ref() == Some(origin)));
-        let title = origin.and_then(|chat| self.known_titles.get(&chat).cloned());
+        let origin =
+            self.scheduled.view_state.tasks.iter().find(|t| t.id == task_id).and_then(|t| t.origin_chat_id.as_ref());
+        let title = origin
+            .map(|chat| self.known_titles.get(chat).cloned().unwrap_or_else(|| "the chat it was made in".to_owned()));
         if let Some(ed) = self.scheduled.view_state.editor.as_mut() {
             ed.posts_in_chat_title = title;
         }
-        refresh_editor_scripts(self);
+        crate::scheduled_ext::view::load_editor_scripts(self);
     }
 
     /// `requestAssistantAutomationComposer`: Aiden drafts the automation in a new chat (the
@@ -540,6 +520,9 @@ impl ScheduledViewHost for App {
     /// NOTE DS-sched: through `schedule:pause` (`main/handlers/scheduled-tasks.ts`), which checks
     /// the exact revision the view saw before it commits.
     fn scheduled_pause_task(&mut self, task_id: String) {
+        if self.scheduled.view_state.busy_task_id.is_some() {
+            return;
+        }
         let updated_at = self.scheduled_task_updated_at(&task_id);
         let result = crate::scheduled_handlers::schedule_pause(self, &task_id, updated_at).map(drop);
         finish_task_change(self, Some(result));
@@ -548,6 +531,9 @@ impl ScheduledViewHost for App {
     /// NOTE R-sched-A1: a task turned back on is armed for its next time and starts a new
     /// failure streak.
     fn scheduled_resume_task(&mut self, task_id: String) {
+        if self.scheduled.view_state.busy_task_id.is_some() {
+            return;
+        }
         let updated_at = self.scheduled_task_updated_at(&task_id);
         let result = crate::scheduled_handlers::schedule_resume(self, &task_id, updated_at).map(drop);
         finish_task_change(self, Some(result));
@@ -557,10 +543,7 @@ impl ScheduledViewHost for App {
     /// NOTE DS-sched: through `schedule:runNow`, so a stale view cannot run a changed task.
     fn scheduled_run_now(&mut self, task_id: String) {
         let updated_at = self.scheduled_task_updated_at(&task_id);
-        match crate::scheduled_handlers::schedule_run_now(self, &task_id, updated_at) {
-            Ok(()) => crate::schedule_runtime::refresh_tasks(self),
-            Err(error) => self.toast_error_now(&error, None),
-        }
+        crate::scheduled_ext::view::run_now(self, task_id, updated_at);
     }
 
     /// `scheduleApi.useOwnChat`: later runs post into the task's own chat (the editor's opened task
@@ -581,7 +564,9 @@ impl ScheduledViewHost for App {
                     ed.opened_updated_at = Some(task.updated_at);
                     ed.initial.origin_chat_id = None;
                 }
-                crate::schedule_runtime::refresh_tasks(self);
+                crate::scheduled_ext::view::refresh_tasks(self);
+                let said = format!("{} will run in its own chat.", task.name);
+                self.toast_now(aiden_ui::toast::ToastKind::Success, &said, None);
                 Ok(())
             }
             Err(error) => Err(error),
@@ -595,10 +580,14 @@ impl ScheduledViewHost for App {
     }
 
     fn scheduled_open_chat(&mut self, task_id: String) {
-        let chat = self.scheduled.view_state.tasks.iter().find(|t| t.id == task_id).and_then(|t| t.chat_id.clone());
-        match chat {
-            Some(chat_id) => self.navigate(aiden_shell_core::route::Route::Chat { chat_id }),
-            None => self.toast_error_now("This task hasn’t run yet, so it has no chat.", None),
+        let task = self.scheduled.view_state.tasks.iter().find(|t| t.id == task_id);
+        match task.and_then(|t| t.origin_chat_id.clone().or_else(|| t.chat_id.clone())) {
+            Some(chat_id) => self.navigate(Route::Chat { chat_id }),
+            None => self.toast_now(
+                aiden_ui::toast::ToastKind::Info,
+                "Run this task once to create its dedicated chat.",
+                None,
+            ),
         }
     }
 
@@ -617,18 +606,17 @@ impl ScheduledViewHost for App {
         self.scheduled.view_state.tasks_error = None;
         self.scheduled.view_state.settings_error = None;
         load_scheduled_settings(self);
-        crate::schedule_runtime::refresh_tasks(self);
+        crate::scheduled_ext::view::refresh_tasks(self);
         sync_scheduled_view_inputs(self);
     }
 
     fn scheduled_editor_action(&mut self, action: aiden_feature_scheduled::editor::EditorAction) {
-        aiden_feature_scheduled::editor::apply(&mut self.scheduled.view_state, action);
-        refresh_editor_scripts(self);
-    }
-
-    fn scheduled_scripts(&self, workspace_id: Option<&str>) -> Vec<String> {
-        // `schedule:scripts` refuses a workspace without script access; the editor shows none then.
-        crate::scheduled_handlers::schedule_scripts(self, workspace_id).unwrap_or_default()
+        let now = self.scheduled_now_ms();
+        let listed_for = editor_script_scope(self);
+        aiden_feature_scheduled::editor::apply(&mut self.scheduled.view_state, now, action);
+        if editor_script_scope(self) != listed_for {
+            crate::scheduled_ext::view::load_editor_scripts(self);
+        }
     }
 
     /// `scheduleApi.prepareScript`: bind the reviewed file; the binding rides on the draft so the
@@ -682,34 +670,47 @@ impl ScheduledViewHost for App {
         })
     }
 
-    /// `schedule:testCodemode`: a dry run with the draft's own folder or connectors.
-    fn scheduled_test_codemode(
-        &mut self,
-        code: &str,
-        args: Option<&serde_json::Value>,
-        permission: ScheduledTaskPermission,
-        workspace_id: Option<&str>,
-        mcp_server_ids: Option<&[String]>,
-    ) -> Result<aiden_schedule::trigger::ScheduledTaskCodemodeTestResult, String> {
-        let input = aiden_schedule::application::AppTestCodemodeInput {
-            code: code.to_owned(),
-            args: args.cloned(),
-            state: None,
-            event: None,
-            workspace_id: workspace_id.map(str::to_owned),
-            mcp_server_ids: mcp_server_ids.map(<[String]>::to_vec),
-            mcp_server_bindings: None,
-            permission,
-        };
-        crate::scheduled_handlers::schedule_test_codemode(self, input)
+    fn scheduled_start_codemode_test(&mut self, target: CodemodeTarget, run: u64, input: AppTestCodemodeInput) {
+        crate::scheduled_ext::view::start_codemode_test(self, target, run, input);
     }
 
-    /// `schedule:mcpEvents`: what an already-connected server can push.
-    fn scheduled_list_mcp_events(
-        &mut self,
-        server_id: &str,
-    ) -> Result<Vec<aiden_schedule::mcp_push::McpPushEventDescriptor>, String> {
-        crate::scheduled_handlers::schedule_mcp_events(self, server_id)
+    fn scheduled_start_mcp_events(&mut self, run: u64, server_id: String) {
+        crate::scheduled_ext::view::start_mcp_events(self, run, server_id);
+    }
+
+    /// `scheduleApi.settings({ quietHours, dailyNotificationLimit })`.
+    fn scheduled_save_notification_settings(&mut self, quiet_hours: ScheduledTaskQuietHours, limit: u32) -> bool {
+        let mut quiet = aiden_json::Object::new();
+        quiet.insert("enabled", quiet_hours.enabled.into());
+        quiet.insert("start", quiet_hours.start.as_str().into());
+        quiet.insert("end", quiet_hours.end.as_str().into());
+        let mut patch = aiden_json::Object::new();
+        patch.insert("scheduledQuietHours", Value::Object(quiet));
+        patch.insert("scheduledDailyNotificationLimit", Value::from(f64::from(limit)));
+        if let Err(error) = self.services.stores.patch_settings(patch) {
+            self.toast_error_now(&error.to_string(), None);
+            return false;
+        }
+        load_scheduled_settings(self);
+        self.scheduled.view_state.settings = Some(self.scheduled.settings_state.settings.clone());
+        // Quiet hours that were just turned off let go of what they held now.
+        if let Some(scheduler) = self.scheduled.runtime.scheduler.as_ref() {
+            scheduler.rearm.notify_one();
+        }
+        self.toast_now(aiden_ui::toast::ToastKind::Success, "Notification settings saved.", None);
+        true
+    }
+
+    fn scheduled_run_bot_routine(&mut self, routine: &ScheduledBotRoutineItem) {
+        crate::scheduled_ext::view::run_bot_routine(self, routine);
+    }
+
+    fn scheduled_toggle_bot_routine(&mut self, routine: &ScheduledBotRoutineItem, enabled: bool) {
+        crate::scheduled_ext::view::toggle_bot_routine(self, routine, enabled);
+    }
+
+    fn scheduled_open_bot(&mut self, bot_id: &str) {
+        self.open_bot_route(bot_id);
     }
 
     fn scheduled_now_ms(&self) -> i64 {
@@ -740,7 +741,7 @@ impl ScheduledViewHost for App {
         match result {
             Ok(_) => {
                 self.scheduled.view_state.editor = None;
-                crate::schedule_runtime::refresh_tasks(self);
+                crate::scheduled_ext::view::refresh_tasks(self);
                 self.toast_now(
                     aiden_ui::toast::ToastKind::Success,
                     if editing { "Scheduled task updated." } else { "Scheduled task created." },

@@ -26,19 +26,30 @@ pub const BOT_PEER_REQUEST_PREFIX: &str = "peer:";
 pub const BOT_CHAT_BRIDGE_INPUT_KEY: &str = "chatBridge";
 /// How the host opens every message a desktop chat sends a Bot, in both apps.
 pub const BOT_CHAT_BRIDGE_HEADING: &str = "[Bridged from desktop chat ";
+/// Entry data key naming the failed routine **Fix with Aiden** asks about (`{ "routineId": ... }`):
+/// Aiden wrote the text around the routine's name and last error, which may be anybody's words.
+/// Rust only, like [`BOT_CHAT_BRIDGE_INPUT_KEY`].
+pub const BOT_ROUTINE_REPAIR_INPUT_KEY: &str = "routineRepair";
+/// How that request opens, in both apps (`buildFixBotRoutinePrompt`).
+pub const BOT_ROUTINE_REPAIR_HEADING: &str = "Fix the failing routine (ID: ";
 
-/// Whether an input holds a paired Bot's or a desktop chat's words, whatever kind it was saved as.
+/// Whether an input holds a paired Bot's, a desktop chat's or a failed run's words, whatever kind it
+/// was saved as.
 ///
-/// Earlier builds saved both under the person's kind. A peer delivery still has its peer data. The
-/// Electron app marks bridged text with nothing but its fixed heading.
+/// Earlier builds saved them all under the person's kind. A peer delivery still has its peer data.
+/// The Electron app marks bridged text and repair requests with nothing but their fixed heading.
 pub fn input_holds_others_words(data: Option<&Value>, text: &str) -> bool {
     let field = |key: &str| data.and_then(|data| data.get(key)).filter(|value| !value.is_null());
     let request_id = field("requestId").and_then(Value::as_str).unwrap_or_default();
-    ["peerOrigin", "peerRequestId", BOT_CHAT_BRIDGE_INPUT_KEY].iter().any(|key| field(key).is_some())
+    ["peerOrigin", "peerRequestId", BOT_CHAT_BRIDGE_INPUT_KEY, BOT_ROUTINE_REPAIR_INPUT_KEY]
+        .iter()
+        .any(|key| field(key).is_some())
         || [BOT_PEER_REQUEST_PREFIX, crate::messages::shared::BOT_CHAT_BRIDGE_REQUEST_PREFIX]
             .iter()
             .any(|prefix| request_id.starts_with(prefix))
-        || text.trim_start().starts_with(BOT_CHAT_BRIDGE_HEADING)
+        || [BOT_CHAT_BRIDGE_HEADING, BOT_ROUTINE_REPAIR_HEADING]
+            .iter()
+            .any(|heading| text.trim_start().starts_with(heading))
 }
 
 /// What Retry on a failed turn sends again as the person's message: nothing for a blank input or

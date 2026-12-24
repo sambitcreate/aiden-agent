@@ -37,6 +37,7 @@ fn make_adv(platform: &str) -> BotAdvancedState {
         global_bot_messaging_enabled: true,
         accepts_bot_messages: true,
         messages_other_bots: true,
+        global_schedules_enabled: true,
         chat_places_summary: "Nowhere yet".to_owned(),
         avatar: BotAvatarSpec::default(),
         renaming: false,
@@ -136,6 +137,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
                 }
                 st.bot_updates.push(format!("dailyLimit:{}", st.adv.interruptions.daily_limit));
             }
+            BotAdvancedAction::EnableGlobalSchedules => st.adv.global_schedules_enabled = true,
             BotAdvancedAction::OpenQuietHours => st.quiet_hours_opened = true,
             BotAdvancedAction::ToggleBotMessaging(on) => {
                 st.adv.accepts_bot_messages = on;
@@ -456,4 +458,16 @@ fn the_approvals_row_opens_settings_approvals_where_every_bots_rules_live() {
     h.click("ba-approvals-btn");
     h.settle();
     assert_eq!(h.state().navigated_settings.as_deref(), Some("approvals"));
+}
+
+/// main: `bot-advanced.tsx` shows "Turn on Scheduled tasks" only while the app-wide switch is off.
+#[test]
+fn scheduled_tasks_turned_off_for_the_app_can_be_turned_on_from_the_bot() {
+    let mut adv = make_adv("darwin");
+    adv.global_schedules_enabled = false;
+    let mut h = mount_with(make_state(adv), view);
+    assert!(has_role_name(&h, "button", "Turn on Scheduled tasks"));
+    assert!(h.click("ba-enable-schedules"));
+    h.settle();
+    assert!(!has_role_name(&h, "button", "Turn on Scheduled tasks"));
 }

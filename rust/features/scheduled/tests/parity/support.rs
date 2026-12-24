@@ -1,13 +1,19 @@
 //! Shared fakes for the Scheduled parity tests: a view host that records saves the way the
 //! React tests' `onSave` and IPC fakes do, and small tree queries.
 
-use aiden_feature_scheduled::editor::{ConnectorSourceList, PreparedScript, ScheduledEditorState};
+use aiden_feature_scheduled::editor::{
+    CodemodeTarget, ConnectorSourceList, EditorAction, PreparedScript, ScheduledEditorState,
+};
 use aiden_feature_scheduled::host::{
-    ScheduledLook, ScheduledViewHost, ScheduledViewState, TaskLinkRevealView, TaskLinkStateView,
+    ScheduledBotRoutineItem, ScheduledLook, ScheduledViewHost, ScheduledViewState, TaskLinkRevealView,
+    TaskLinkStateView,
 };
 use aiden_feature_scheduled::task_view::render_scheduled_tasks_view_with_overlays;
 use aiden_rune_test::Harness;
-use aiden_schedule::types::ScheduledTaskInput;
+use aiden_schedule::application::AppTestCodemodeInput;
+use aiden_schedule::mcp_push::McpPushEventDescriptor;
+use aiden_schedule::trigger::ScheduledTaskCodemodeTestResult;
+use aiden_schedule::types::{ScheduledTaskInput, ScheduledTaskQuietHours};
 use aiden_ui::{Pal, Type};
 use rune::{Cx, El};
 
@@ -48,6 +54,18 @@ pub struct MockView {
     pub link_reveal_error: Option<String>,
     pub link_state_calls: usize,
     pub rotated: Vec<String>,
+    /// `schedule:testCodemode`: what each call sent, and the answer (none leaves it running).
+    pub dry_runs: Vec<(CodemodeTarget, u64, AppTestCodemodeInput)>,
+    pub dry_run_answer: Option<Result<ScheduledTaskCodemodeTestResult, String>>,
+    /// `schedule:mcpEvents`: the servers asked, and the answer.
+    pub event_loads: Vec<String>,
+    pub events_answer: Option<Result<Vec<McpPushEventDescriptor>, String>>,
+    /// `scheduleApi.settings({ quietHours, dailyNotificationLimit })`.
+    pub notification_saves: Vec<(ScheduledTaskQuietHours, u32)>,
+    pub notification_save_fails: bool,
+    pub routine_runs: Vec<(String, i64)>,
+    pub routine_toggles: Vec<(String, bool)>,
+    pub opened_bots: Vec<String>,
 }
 
 impl ScheduledViewHost for MockView {
@@ -125,6 +143,31 @@ impl ScheduledViewHost for MockView {
     }
     fn scheduled_now_ms(&self) -> i64 {
         self.now
+    }
+    fn scheduled_start_codemode_test(&mut self, target: CodemodeTarget, run: u64, input: AppTestCodemodeInput) {
+        self.dry_runs.push((target, run, input));
+        if let Some(result) = self.dry_run_answer.clone() {
+            self.scheduled_editor_action(EditorAction::CodemodeTested { target, run, result: Box::new(result) });
+        }
+    }
+    fn scheduled_start_mcp_events(&mut self, run: u64, server_id: String) {
+        self.event_loads.push(server_id);
+        if let Some(result) = self.events_answer.clone() {
+            self.scheduled_editor_action(EditorAction::McpEventsLoaded { run, result });
+        }
+    }
+    fn scheduled_save_notification_settings(&mut self, quiet_hours: ScheduledTaskQuietHours, daily_limit: u32) -> bool {
+        self.notification_saves.push((quiet_hours, daily_limit));
+        !self.notification_save_fails
+    }
+    fn scheduled_run_bot_routine(&mut self, routine: &ScheduledBotRoutineItem) {
+        self.routine_runs.push((routine.routine_id.clone(), routine.updated_at));
+    }
+    fn scheduled_toggle_bot_routine(&mut self, routine: &ScheduledBotRoutineItem, enabled: bool) {
+        self.routine_toggles.push((routine.routine_id.clone(), enabled));
+    }
+    fn scheduled_open_bot(&mut self, bot_id: &str) {
+        self.opened_bots.push(bot_id.to_owned());
     }
 }
 
@@ -223,4 +266,24 @@ pub fn subtree_texts<S>(h: &Harness<S>, key: &str) -> Vec<String> {
         })
         .filter_map(|e| e.text)
         .collect()
+}
+
+/// Replaces the text of the field keyed `key`, as `fireEvent.change` does.
+pub fn fill<S: 'static>(h: &mut Harness<S>, key: &str, value: &str) {
+    assert!(h.by_key(key).is_some(), "no field {key}");
+    h.focus(key);
+    h.settle();
+    h.press("cmd+a");
+    if value.is_empty() {
+        h.press("backspace");
+    } else {
+        h.type_text(value);
+    }
+    h.settle();
+}
+
+/// Opens the select named `label` and picks the option named `option`.
+pub fn choose(h: &mut Harness<MockView>, label: &str, option: &str) {
+    click_named(h, "combobox", label);
+    click_named(h, "option", option);
 }

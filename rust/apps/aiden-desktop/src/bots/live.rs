@@ -76,6 +76,11 @@ pub enum BotUiOutcome {
         card: BotCard,
         result: Result<String, String>,
     },
+    /// The request to fix a failed routine reached its Bot: what to say about it.
+    FixRoutine {
+        routine_id: String,
+        result: Result<String, String>,
+    },
     /// The answer to a suggested routine.
     Proposal {
         bot_id: String,
@@ -415,6 +420,13 @@ fn land(app: &mut App, outcome: BotUiOutcome) {
                     }
                 }
                 app.bots_ui.chat_pane.on_card_result(&card, result);
+            }
+        }
+        BotUiOutcome::FixRoutine { routine_id, result } => {
+            app.bots_ui.fixing_routines.remove(&routine_id);
+            match result {
+                Ok(done) => app.toast_now(aiden_ui::toast::ToastKind::Success, &done, None),
+                Err(error) => app.toast_error_now(&error, None),
             }
         }
         BotUiOutcome::Proposal { bot_id, proposal_id, decision, reason, result } => {

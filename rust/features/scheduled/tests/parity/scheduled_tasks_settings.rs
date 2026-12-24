@@ -12,7 +12,7 @@ use aiden_ui::{Pal, Type};
 struct MockSettingsHost {
     state: ScheduledSettingsPageState,
     patches: Vec<String>,
-    /// Why the next Default timezone save fails.
+    /// Why the next Default timezone or Bot routine keep-awake save fails.
     refuses: Option<&'static str>,
 }
 
@@ -70,6 +70,15 @@ impl ScheduledSettingsHost for MockSettingsHost {
         self.state.settings.keep_awake_while_working = enabled;
         self.state.keep_awake.enabled = enabled;
         self.patches.push(format!("keepAwake:{enabled}"));
+    }
+    fn scheduled_settings_set_keep_awake_for_bot_routines(&mut self, enabled: bool) {
+        self.patches.push(format!("keepAwakeForBotRoutines:{enabled}"));
+        if let Some(cause) = self.refuses.take() {
+            let change = ScheduledSettingChange::KeepAwakeForBotRoutines(enabled);
+            self.state.save_error = Some(ScheduledSaveError::new(change, cause));
+            return;
+        }
+        self.state.settings.keep_awake_for_bot_routines = enabled;
     }
     fn scheduled_settings_open_tasks_view(&mut self) {}
     fn scheduled_settings_retry(&mut self) {}
@@ -169,18 +178,6 @@ fn clearing_default_timezone_shows_inline_validation_feedback_and_valid_changes_
     assert!(!has_text(&h, "Saved"), "settings saves do not add a success label");
 }
 
-/// Rust-only: `scheduled-tasks-settings.tsx`' routine row hangs off the keep-awake switch.
-#[test]
-fn keeping_awake_for_bot_routines_is_offered_only_while_aiden_may_keep_the_computer_awake() {
-    const ROUTINES: &str = "Keep awake for upcoming Bot routines";
-    let mut h = mount(KeepAwakeStatusView::default());
-    assert!(!crate::support::is_checked(&h, "switch", ROUTINES));
-    crate::support::click_named(&mut h, "switch", ROUTINES);
-    assert!(crate::support::is_checked(&h, "switch", ROUTINES));
-    crate::support::click_named(&mut h, "switch", KEEP_AWAKE);
-    assert!(h.by_role("switch", ROUTINES).is_none());
-}
-
 /// Rust-only: main's "a timezone change made while another scheduled save is in flight queues
 /// instead of being dropped" (`scheduled-tasks-settings.test.tsx:120`), which came after v0.72.
 ///
@@ -211,5 +208,41 @@ fn a_change_that_does_not_save_waits_in_the_banner_for_retry() {
     crate::support::click_named(&mut h, "button", "Retry");
     assert_eq!(h.state().patches, ["timezone:Europe/Paris", "timezone:Europe/Paris"]);
     assert_eq!(h.state().state.settings.default_timezone, "Europe/Paris");
+    assert!(h.all_by_role("alert").is_empty());
+}
+
+/// main: renderer/components/settings/scheduled-tasks-settings.tsx:322-338
+#[test]
+fn keep_awake_for_bot_routines_shows_only_while_keep_awake_is_on() {
+    let label = "Keep awake for upcoming Bot routines";
+    let mut h = mount(KeepAwakeStatusView::default());
+    assert!(!h.state().state.settings.keep_awake_for_bot_routines, "off until it is chosen");
+    crate::support::click_named(&mut h, "switch", label);
+    assert_eq!(h.state().patches, ["keepAwakeForBotRoutines:true"]);
+    assert!(crate::support::is_checked(&h, "switch", label));
+
+    crate::support::click_named(&mut h, "switch", "Keep this computer awake while Aiden works");
+    assert!(h.by_role("switch", label).is_none(), "it does nothing without the main switch");
+    h.update(|s, _| {
+        s.state.settings.keep_awake_while_working = true;
+        s.state.keep_awake.supported = false;
+    });
+    h.settle();
+    assert!(h.by_role("switch", label).is_none(), "nor on a computer that can't be kept awake");
+}
+
+/// The routine switch retries as itself: main's `SettingsSaveBanner` saves the failed patch again
+/// (scheduled-tasks-settings.tsx:91-95).
+#[test]
+fn a_bot_routine_keep_awake_change_that_does_not_save_can_be_retried() {
+    const ROUTINES: &str = "Keep awake for upcoming Bot routines";
+    let mut h = mount(KeepAwakeStatusView::default());
+    h.update(|s, _| s.refuses = Some("Disk full"));
+    crate::support::click_named(&mut h, "switch", ROUTINES);
+    assert!(has_text(&h, "Couldn’t update scheduled task settings. Disk full"));
+    assert!(!crate::support::is_checked(&h, "switch", ROUTINES));
+    crate::support::click_named(&mut h, "button", "Retry");
+    assert_eq!(h.state().patches, ["keepAwakeForBotRoutines:true", "keepAwakeForBotRoutines:true"]);
+    assert!(crate::support::is_checked(&h, "switch", ROUTINES));
     assert!(h.all_by_role("alert").is_empty());
 }

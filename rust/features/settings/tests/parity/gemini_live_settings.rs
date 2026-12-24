@@ -59,6 +59,10 @@ impl ScheduledSettingsHost for LiveSettingsTestApp {
         self.scheduled.keep_awake.enabled = enabled;
     }
 
+    fn scheduled_settings_set_keep_awake_for_bot_routines(&mut self, enabled: bool) {
+        self.scheduled.settings.keep_awake_for_bot_routines = enabled;
+    }
+
     fn scheduled_settings_open_tasks_view(&mut self) {}
     fn scheduled_settings_retry(&mut self) {}
 }
