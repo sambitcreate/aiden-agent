@@ -856,8 +856,8 @@ mod tests {
             self.folder.sync_directory()
         }
         fn close(&self) -> BoxStorageFuture<'_, ()> {
-            let _: Result<(), _> = self.reached.send(());
-            let _: Result<(), _> = self.held.lock().expect("the gate").recv();
+            self.reached.send(()).expect("the test waits");
+            self.held.lock().expect("the gate").recv().unwrap_or_default();
             self.folder.close()
         }
     }

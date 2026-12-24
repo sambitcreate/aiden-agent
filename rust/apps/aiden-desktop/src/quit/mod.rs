@@ -122,7 +122,7 @@ mod tests {
         let (started, running) = std::sync::mpsc::channel();
         runtime.spawn(async move {
             started.send(()).expect("the test waits");
-            let _: Result<(), _> = held.recv();
+            held.recv().unwrap_or_default();
         });
         running.recv().expect("the task runs");
         let (ended, wait) = std::sync::mpsc::channel();

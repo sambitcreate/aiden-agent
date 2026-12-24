@@ -111,6 +111,13 @@ SQLite stores and stops the worker threads. Rules that keep a closed app from le
   invalidates its window owner.
 - `quit::release` also runs after a crash in tests, where no service was shut down first, so it may
   not rely on the quit steps before it or on an entered tokio runtime.
+- A socket's handlers hold the socket weakly, and closing it drops its stream: `shutdown()` alone
+  keeps the descriptor.
+- What a helper reports is queued for the run store when it is published, not when the window
+  handles the event, because a closing app handles no more events.
+- Every wait in the quit has main's budget (`main/shutdown-budgets.ts`). Work that can hang in a file
+  or a lock runs on its own thread, which is left behind when the budget is spent. The last subagent
+  flush and the store's close share one 3 s budget.
 - A kept `tokio::runtime::Handle` keeps that runtime's kqueue and socket descriptors open after the
   runtime itself is dropped.
 
