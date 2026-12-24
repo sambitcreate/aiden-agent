@@ -282,10 +282,16 @@ fn a_remote_chat_is_renamed_forked_edited_in_a_fork_and_deleted_on_its_host_from
         a.has_text("Answer 24") && a.state().peers.remote_ui.pane.as_ref().is_some_and(|p| p.transcript.has_older)
     });
     assert!(!mac_a.has_text("Plan the release from the laptop"), "the chat's first prompt is above the window");
+    // Only the rows near the viewport are drawn, and the topmost can be a reply without its prompt.
+    let prompts: std::collections::BTreeSet<String> = mac_a
+        .all("text")
+        .iter()
+        .filter_map(|n| n.name().filter(|name| name.starts_with("Prompt ")).map(str::to_owned))
+        .collect();
     assert_eq!(
         buttons_named(&mac_a, "Edit in fork").len(),
-        buttons_named(&mac_a, "Fork from here").len(),
-        "every prompt in the window, the oldest included, offers Edit in fork"
+        prompts.len(),
+        "every prompt drawn offers Edit in fork: {prompts:?}"
     );
     assert!(!buttons_named(&mac_a, "Edit in fork").is_empty());
     let fork_key = buttons_named(&mac_a, "Fork from here").remove(0).info.key.clone().expect("Fork from here key");

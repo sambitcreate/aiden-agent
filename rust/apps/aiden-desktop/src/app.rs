@@ -3506,7 +3506,7 @@ impl App {
             crate::hosts::scheduled::forget_revealed_link(self);
         }
         crate::profile_page::sync_route(self);
-        crate::remote_chat::hold::ensure_open(self);
+        crate::remote_chat::hold::follow_route(self);
         self.sync();
     }
 

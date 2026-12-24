@@ -138,7 +138,9 @@ fn a_paired_mac_starts_a_chat_that_runs_on_the_other_mac_and_follows_its_reply()
     let route = mac_a.state().route().path();
     assert!(route.starts_with(&format!("/host/{host_id}/chat/")), "Mac A shows the remote chat: {route}");
 
-    // A follow-up in the open remote chat also runs on Mac B.
+    // A follow-up in the open remote chat also runs on Mac B. Its reply waits until the chat is no
+    // longer open here: a reply that lands in an open chat is read at once (`remote-chat-session.ts:318`).
+    mac_b.provider.hold_completions();
     mac_a.send("And the changelog too");
     wait_both(&mut mac_a, &mut mac_b, "the follow-up reaches Mac B", |_, b| {
         b.provider.requests().iter().any(|r| aiden_json::to_string(&r.body).contains("And the changelog too"))
@@ -183,6 +185,7 @@ fn a_paired_mac_starts_a_chat_that_runs_on_the_other_mac_and_follows_its_reply()
     wait_both(&mut mac_a, &mut mac_b, "the outline lists Mac B's chat again", |a, _| {
         a.all("button").iter().any(|n| n.info.label.as_deref().is_some_and(|l| l.contains(&format!(" {marker}"))))
     });
+    mac_b.provider.release_completions();
     // The outline first repaints the row it cached before Settings, which can still read "Working"; the next
     // re-read brings the finished turn, so wait for that state and not only for the row.
     let unread = format!("{marker} Unread");

@@ -16,9 +16,8 @@ use aiden_composer_core::context_pressure::{ChatContextPressure, ContextPressure
 use aiden_composer_core::queue::QueuedChatMessage;
 use aiden_feature_composer::{ComposerSlot, SendMode, SubmittedDraft};
 use aiden_feature_peers::remote_chat_view::{
-    RemoteChatLineageView, RemoteChatViewHandlers, RemoteChatViewSnapshot, remote_chat_dock_with_cause,
-    remote_chat_header, remote_composer_line, remote_composer_send_turn, remote_composer_submit_input,
-    remote_fork_error_message,
+    RemoteChatViewHandlers, RemoteChatViewSnapshot, remote_chat_dock_with_cause, remote_chat_header,
+    remote_composer_line, remote_composer_send_turn, remote_composer_submit_input, remote_fork_error_message,
 };
 use aiden_feature_peers::remote_fork_lineage::RemoteForkLineage;
 use aiden_feature_transcript::{AttachmentImage, FailureActions, TranscriptSnapshot};
@@ -32,7 +31,7 @@ use aiden_peer::hosts::host_chat_adapter::{
 };
 use aiden_peer::hosts::host_resources::{HostModelCatalog, HostModelChoice};
 use aiden_peer::hosts::remote_chat_session::RemoteChatSession;
-use aiden_peer::hosts::remote_host_adapter::{RemoteHostAdapter, map_host_fork_lineage};
+use aiden_peer::hosts::remote_host_adapter::RemoteHostAdapter;
 use aiden_peer::hosts::remote_images::{RemoteImageLoader, wanted_remote_images, with_remote_image_data};
 use aiden_peer::hosts::remote_queue_fence::{RemoteQueueFenceRun, RemoteQueueFenceView, remote_queue_fence_holds};
 use aiden_peer::hosts::remote_stream_translator::{RemoteRunStatus, RemoteRunView, remote_run_transcript};
@@ -52,7 +51,9 @@ use rune::{El, Tx, col};
 
 mod empty;
 pub mod hold;
+mod lineage;
 pub use empty::{REMOTE_CHAT_RETRY_KEY, empty_state, empty_state_fingerprint};
+use lineage::{current_lineage, feed_row_lineage, holds_send, lineage_view, mapped_lineage};
 
 use crate::app::App;
 use crate::peers::{PeerRoute, active_peer_route};
@@ -236,24 +237,6 @@ fn row_revision(row: Option<&Value>) -> Option<String> {
     row?.get("revision").and_then(Value::as_str).map(str::to_owned)
 }
 
-/// `feedRowLineage`: a feed row's lineage, or nothing when the row carries none or a malformed one.
-fn feed_row_lineage(row: Option<&Value>) -> Option<Value> {
-    let forked = row?.get("forkedFrom")?;
-    if forked.is_null() {
-        return None;
-    }
-    mapped_lineage(&serde_json::Value::from(forked))
-}
-
-/// `mapHostForkLineage` on a host's (serde) value, as this window's JSON.
-fn mapped_lineage(value: &serde_json::Value) -> Option<Value> {
-    map_host_fork_lineage(value).ok().map(Value::from)
-}
-
-fn holds_send(lineage: Option<&Value>) -> bool {
-    aiden_chats::contracts::fork_summary_holds_send(lineage)
-}
-
 /// `remoteQueueFenceHolds` for the open chat: a turn this window started keeps the queue until
 /// its run settles, even before the host's stream reaches this computer.
 fn fence_holds(app: &App, key: &str, run: &RemoteRunView, row: Option<&Value>) -> bool {
@@ -266,14 +249,6 @@ fn fence_holds(app: &App, key: &str, run: &RemoteRunView, row: Option<&Value>) -
             now: app.now(),
         },
     )
-}
-
-/// The lineage the pane shows: the chat's own read once it answered, else the feed row's.
-fn current_lineage(app: &App, _key: &str, row: Option<&Value>) -> Option<Value> {
-    let listed = feed_row_lineage(row);
-    let messages_window = open_binding(app)
-        .is_some_and(|(_, _, adapter, _, _)| adapter.capabilities().contains(&HostChatCapability::MessagesWindow));
-    lock(&app.peers.remote_ui.lineage).forked_from(listed.as_ref(), messages_window)
 }
 
 /// Re-reads everything the pane shows from the session, control, feed and background reads, and
@@ -309,17 +284,7 @@ pub fn refresh(app: &mut App) {
     let title = summary.as_ref().map(row_title).unwrap_or_else(|| "Remote chat".to_owned());
     read_lineage(app, &adapter, &key, &chat_id, summary.as_ref());
     let forked_from = current_lineage(app, &key, summary.as_ref());
-    let lineage = forked_from.as_ref().map(|lineage| {
-        let source_id = lineage.get("chatId").and_then(Value::as_str).map(str::to_owned);
-        let source = source_id.and_then(|id| feed_row(app, &host_id, &id).map(|row| (id, row_title(&row))));
-        RemoteChatLineageView {
-            label: match &source {
-                Some((_, title)) => aiden_transcript_core::chat_copy_view::forked_from_label(Some(title)),
-                None => "Forked from another chat".to_owned(),
-            },
-            source_chat_id: source.map(|(id, _)| id),
-        }
-    });
+    let lineage = lineage_view(app, &host_id, forked_from.as_ref());
 
     // The next turn's model and effort (`resolveRemoteTurnSelection`).
     let pick = app.peers.turn_picks.get(&key);
@@ -440,15 +405,21 @@ pub fn refresh(app: &mut App) {
     app.peers.remote_ui.selection = Some(selection);
 }
 
+/// Forgets the session [`listen`] follows. A later session can have the address of this one.
+fn stop_listening(app: &mut App) {
+    for cleanup in app.peers.remote_ui.listeners.drain(..) {
+        cleanup();
+    }
+    app.peers.remote_ui.bound_session = 0;
+}
+
 /// The pane re-projects whenever the open session or its control publishes.
 fn listen(app: &mut App, session: &Arc<RemoteChatSession>, ctrl: &Arc<ChatSessionControl>) {
     let id = Arc::as_ptr(session) as usize;
     if app.peers.remote_ui.bound_session == id {
         return;
     }
-    for cleanup in app.peers.remote_ui.listeners.drain(..) {
-        cleanup();
-    }
+    stop_listening(app);
     app.peers.remote_ui.bound_session = id;
     let on_session = wake(app);
     let on_control = wake(app);
@@ -641,15 +612,16 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     switched || dirty || feed_moved || before != app.peers.remote_ui.queue.len()
 }
 
-/// Whether the open chat's feed row moved since the last [`refresh`], or its lineage now holds or
-/// releases Send (a pending fork summary).
+/// Whether the open chat's feed row moved since the last [`refresh`], the chat it was forked from
+/// was renamed or left the feed, or its lineage now holds or releases Send (a pending fork summary).
 fn feed_moved(app: &App) -> bool {
     let Some((host_id, chat_id, ..)) = open_binding(app) else { return false };
     let row = feed_row(app, &host_id, &chat_id);
+    let lineage = current_lineage(app, &chat_key(&host_id, &chat_id), row.as_ref());
     let ui = &app.peers.remote_ui;
     row_revision(row.as_ref()) != ui.feed_revision
-        || holds_send(current_lineage(app, &chat_key(&host_id, &chat_id), row.as_ref()).as_ref())
-            != ui.composer_summary_hold
+        || holds_send(lineage.as_ref()) != ui.composer_summary_hold
+        || ui.pane.as_ref().is_some_and(|pane| pane.lineage != lineage_view(app, &host_id, lineage.as_ref()))
 }
 
 /// The composer on a remote chat (`RemoteChatPane`'s `Composer` props). Called at the end of

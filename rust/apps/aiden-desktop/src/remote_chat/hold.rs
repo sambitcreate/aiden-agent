@@ -12,7 +12,7 @@ use std::time::Duration;
 use aiden_shell_core::route::Route;
 use rune::Tx;
 
-use super::{open_binding, refresh};
+use super::{open_binding, refresh, stop_listening};
 use crate::app::App;
 use crate::navigation_queue::NavIntent;
 use crate::peers::open::OpenedRemoteChat;
@@ -140,13 +140,22 @@ fn apply_prefill(app: &mut App, prefill: Option<String>) {
     }
 }
 
-/// Opens the session of the remote chat the window just navigated to, when nothing did: Back,
-/// Forward and links change the route without going through [`open`].
-pub(crate) fn ensure_open(app: &mut App) {
-    if let Some(PeerRoute::Chat { host_id, chat_id }) = active_peer_route(app)
-        && !app.peers.has_opened(&host_id, &chat_id)
-    {
-        app.peers.open_remote_chat(&host_id, &chat_id);
+/// The window's remote session follows its route. Back, Forward and links change the route without
+/// going through [`open`], so the chat they show opens here. A chat that is no longer shown ends
+/// its session, as unmounting its view does in main (`useRemoteChatSession`,
+/// `remote-chat-view.tsx:1437`): one left running would mark replies nobody saw as read on the
+/// other computer.
+pub(crate) fn follow_route(app: &mut App) {
+    match active_peer_route(app) {
+        Some(PeerRoute::Chat { host_id, chat_id }) => {
+            if !app.peers.has_opened(&host_id, &chat_id) {
+                app.peers.open_remote_chat(&host_id, &chat_id);
+            }
+        }
+        _ => {
+            app.peers.close_remote_chat();
+            stop_listening(app);
+        }
     }
 }
 
