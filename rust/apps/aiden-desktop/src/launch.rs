@@ -332,9 +332,10 @@ mod tests {
         ] {
             assert!(is_tiling_window_manager(&launched(&[session])), "{} is lost at launch", session.0);
         }
-        let bus = "unix:path=/run/user/1000/bus,guid=1;tcp:host=example";
-        let address = aiden_secrets::linux_session_bus_address(&launched(&[("DBUS_SESSION_BUS_ADDRESS", bus)]));
-        assert_eq!(address.as_deref(), Some("unix:path=/run/user/1000/bus,guid=1"));
+        let bus = "unix:path=/run/user/1000/bus,guid=0123456789abcdef0123456789abcdef";
+        let listed = format!("tcp:host=example;{bus}");
+        let address = aiden_secrets::linux_session_bus_address(&launched(&[("DBUS_SESSION_BUS_ADDRESS", &listed)]));
+        assert_eq!(address.as_deref(), Some(bus));
         // A desktop Chromium knows needs no choice; the person's own choice always reaches the keyring.
         let argv = ["aiden-agent".to_owned(), "--password-store=gnome-libsecret".to_owned()];
         let hyprland = launched(&[("XDG_CURRENT_DESKTOP", "Hyprland")]);
