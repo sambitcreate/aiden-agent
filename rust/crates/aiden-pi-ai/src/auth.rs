@@ -63,16 +63,22 @@ pub fn refresh_request(url: &str, refresh_token: &str) -> HttpRequest {
     }
 }
 
+/// What a refused token request may say of the answer: `; error=<code>` for the OAuth `error` code, or
+/// nothing. The rest of the answer can hold tokens.
+pub fn refused_token_code(body: &str) -> String {
+    let answer = aiden_json::parse(body).ok();
+    let code = answer.as_ref().and_then(|answer| answer.get("error")).and_then(Value::as_str);
+    let named = |code: &&str| code.len() <= 64 && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+    code.filter(named).map(|code| format!("; error={code}")).unwrap_or_default()
+}
+
 /// Turn the token endpoint's answer into a credential. `now_ms` is `Date.now()`.
 ///
 /// Pi copies the answer into its errors (`dist/auth/oauth/anthropic.js`). An answer can hold the new
 /// tokens, and the error is shown and logged, so here an error names at most the OAuth `error` code.
 pub fn parse_refresh_response(url: &str, status: u16, body: &str, now_ms: f64) -> Result<OAuthCredential, String> {
     if !(200..300).contains(&status) {
-        let answer = aiden_json::parse(body).ok();
-        let code = answer.as_ref().and_then(|answer| answer.get("error")).and_then(Value::as_str);
-        let named = |code: &&str| code.len() <= 64 && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
-        let code = code.filter(named).map(|code| format!("; error={code}")).unwrap_or_default();
+        let code = refused_token_code(body);
         let inner = format!("HTTP request failed. status={status}; url={url}{code}");
         return Err(format!("Anthropic token refresh request failed. url={url}; details=Error: {inner}"));
     }

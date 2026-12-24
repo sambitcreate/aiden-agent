@@ -17,6 +17,7 @@ use crate::bot_routine::{
     validate_bot_routine_schedule,
 };
 use crate::cron::assert_chat_task_cadence;
+use crate::failure_text::mask_failure_text;
 use crate::guard::{
     ASSISTANT_SCHEDULE_EXECUTION_PROFILE, ScheduledTaskExecutionBoundary, assert_assistant_schedule_execution_boundary,
     assert_safe_scheduled_prompt, validate_scheduled_mcp_server_ids,
@@ -40,6 +41,10 @@ mod chats;
 
 const STORED_OUTPUT_LIMIT: usize = 64 * 1024;
 const STORED_ERROR_LIMIT: usize = 4 * 1024;
+
+fn stored_error(error: &str) -> String {
+    mask_failure_text(error).chars().take(STORED_ERROR_LIMIT).collect()
+}
 
 /// A write-ahead hook run before a Bot routine fire claim is published (`beforePublish`).
 pub type RoutineClaimHook<'a> = &'a (dyn Fn(&ScheduledTask) -> Result<(), String> + Send + Sync);
@@ -762,7 +767,7 @@ impl ScheduleStore {
                     task.last_result = Some(result);
                 }
                 if let Some(error) = patch.last_error.clone() {
-                    task.last_error = error.map(|e| e.chars().take(STORED_ERROR_LIMIT).collect());
+                    task.last_error = error.map(|e| stored_error(&e));
                 }
                 if let Some(at) = patch.last_run_at {
                     task.last_run_at = at;
@@ -1298,9 +1303,7 @@ impl ScheduleStore {
         is_current: &(dyn Fn() -> bool + Sync),
     ) -> Result<ScheduledRun, String> {
         run.output = run.output.chars().take(STORED_OUTPUT_LIMIT).collect();
-        if let Some(err) = &mut run.error {
-            *err = err.chars().take(STORED_ERROR_LIMIT).collect();
-        }
+        run.error = run.error.as_deref().map(stored_error);
         let valid_reason = run.result == ScheduledRunResult::Skipped
             && run.skip_reason.as_deref().is_some_and(|reason| {
                 matches!(

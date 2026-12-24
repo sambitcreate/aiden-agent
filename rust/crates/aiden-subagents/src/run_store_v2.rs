@@ -871,6 +871,12 @@ pub fn validate_mutable_subagent_run_database_v2(db: &MutableSubagentRunDatabase
 
 /// Parses and validates a V2 database from a `serde_json::Value`.
 pub fn parse_mutable_subagent_run_database_v2(value: &serde_json::Value) -> Option<MutableSubagentRunDatabaseV2> {
+    let parsed = parse_v2_records(value)?;
+    validate_mutable_subagent_run_database_v2(&parsed)?;
+    Some(parsed)
+}
+
+fn parse_v2_records(value: &serde_json::Value) -> Option<MutableSubagentRunDatabaseV2> {
     // TS `value.approvals.map(parseDurableSubagentApprovalV2)` / `value.effects.map(parseDurableSubagentEffectV2)`:
     // every persisted record must pass the strict record parser (exact keys, safe ids, digests).
     let records_parse = |key: &str, parse: fn(&serde_json::Value) -> bool| {
@@ -881,9 +887,7 @@ pub fn parse_mutable_subagent_run_database_v2(value: &serde_json::Value) -> Opti
     {
         return None;
     }
-    let parsed: MutableSubagentRunDatabaseV2 = serde_json::from_value(value.clone()).ok()?;
-    validate_mutable_subagent_run_database_v2(&parsed)?;
-    Some(parsed)
+    serde_json::from_value(value.clone()).ok()
 }
 
 /// Alias matching `parseSubagentRunDatabaseV2`.
@@ -892,18 +896,14 @@ pub fn parse_subagent_run_database_v2(value: &serde_json::Value) -> Option<Mutab
 }
 
 fn parse_durable_v2_bytes(bytes: &[u8]) -> Result<MutableSubagentRunDatabaseV2, SubagentRunStoreError> {
-    let raw = std::str::from_utf8(bytes).map_err(|_| {
-        SubagentRunStoreError("Subagent V2 storage contains unreadable evidence and was preserved.".to_owned())
-    })?;
-    if raw.len() > MAX_SUBAGENT_RUN_STORE_BYTES || assert_unique_json_object_keys(raw).is_err() {
-        return Err(SubagentRunStoreError(
-            "Subagent V2 storage contains unreadable evidence and was preserved.".to_owned(),
-        ));
-    }
-    let val: serde_json::Value = serde_json::from_str(raw).map_err(|_| {
-        SubagentRunStoreError("Subagent V2 storage contains unreadable evidence and was preserved.".to_owned())
-    })?;
-    parse_mutable_subagent_run_database_v2(&val).ok_or_else(|| {
+    let parse = || {
+        let raw = std::str::from_utf8(bytes).ok().filter(|raw| raw.len() <= MAX_SUBAGENT_RUN_STORE_BYTES)?;
+        assert_unique_json_object_keys(raw).ok()?;
+        let mut parsed = parse_v2_records(&serde_json::from_str(raw).ok()?)?;
+        crate::stored_text::filter_saved_text(&mut parsed);
+        validate_mutable_subagent_run_database_v2(&parsed).map(|()| parsed)
+    };
+    parse().ok_or_else(|| {
         SubagentRunStoreError("Subagent V2 storage contains unreadable evidence and was preserved.".to_owned())
     })
 }

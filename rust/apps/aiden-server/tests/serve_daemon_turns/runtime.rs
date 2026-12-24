@@ -583,6 +583,83 @@ fn bundled_chatgpt_oauth_module_loads_and_rejects_missing_installation_identity_
     assert!(exchanged.contains("code_verifier="), "{exchanged}");
 }
 
+/// A token endpoint that answers one request with a refusal that repeats a token.
+fn refusing_token_endpoint() -> (String, std::thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://127.0.0.1:{}/oauth/token", listener.local_addr().unwrap().port());
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
+        let mut raw = Vec::new();
+        let mut buf = [0u8; 4096];
+        // The body's last parameter.
+        while !String::from_utf8_lossy(&raw).contains("&resource=") {
+            match stream.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => raw.extend_from_slice(&buf[..n]),
+            }
+        }
+        let payload = r#"{"error":"invalid_grant","error_description":"used","refresh_token":"zq7Wm-invented-41xK"}"#;
+        let head = "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nConnection: close";
+        let answer = format!("{head}\r\nContent-Length: {}\r\n\r\n{payload}", payload.len());
+        stream.write_all(answer.as_bytes()).unwrap();
+    });
+    (url, server)
+}
+
+/// rust-only: a refused token answer can hold tokens, so sign-in and refresh say only the status and the
+/// OAuth error code.
+#[tokio::test]
+async fn a_refused_chatgpt_sign_in_or_refresh_says_the_code_and_not_the_answer() {
+    use aiden_core::EnvSnapshot;
+    use aiden_server::daemon_turns::{CliProviderAuth, ProviderAuthPort as _};
+    use aiden_server::serve_parity::credentials::CliProviderCredentials;
+
+    let (token_url, server) = refusing_token_endpoint();
+    let cfg = OpenAiChatGptOAuthConfig {
+        authorize_url: "https://auth.openai.com/api/accounts/authorize".to_owned(),
+        token_url,
+        resource: "https://api.openai.com/v1".to_owned(),
+        redirect_uri: "http://127.0.0.1:1455/auth/callback".to_owned(),
+    };
+    let state = Arc::new(Mutex::new(String::new()));
+    let state_prompt = Arc::clone(&state);
+    let refused = openai_chatgpt_oauth_login_with_config(
+        Some("11111111-2222-4333-8444-555555555555"),
+        &cfg,
+        move || {
+            let state = state_prompt.lock().unwrap().clone();
+            Ok(format!("http://127.0.0.1:1455/auth/callback?code=auth_code_9&state={state}&client_id=issued_cid"))
+        },
+        move |auth_url| {
+            let parsed = url::Url::parse(auth_url).map_err(|e| e.to_string())?;
+            let sent = parsed.query_pairs().find(|(name, _)| name == "state");
+            *state.lock().unwrap() = sent.map(|(_, value)| value.into_owned()).unwrap_or_default();
+            Ok(())
+        },
+    )
+    .unwrap_err();
+    server.join().unwrap();
+    assert_eq!(refused, "OpenAI OAuth token request failed (400); error=invalid_grant");
+
+    let (token_url, server) = refusing_token_endpoint();
+    let tmp = tempfile::tempdir().unwrap();
+    CliProviderCredentials::new(tmp.path().join("auth.json"))
+        .modify("openai-codex", move |_| {
+            Ok(Some(serde_json::json!({
+                "type": "oauth", "access": "acc_old", "refresh": "ref_old", "expires": 1_000.0,
+                "clientId": "issued_cid", "tokenUrl": token_url
+            })))
+        })
+        .await
+        .unwrap();
+    let auth = CliProviderAuth::new(tmp.path(), EnvSnapshot::from_pairs(Vec::<(String, String)>::new()));
+    let resolved = tokio::task::spawn_blocking(move || auth.resolve_api_key("openai-codex", None)).await.unwrap();
+    server.join().unwrap();
+    let refused = resolved.unwrap_err().to_string();
+    assert_eq!(refused, "OAuth token refresh failed for openai-codex (HTTP 400); error=invalid_grant");
+}
+
 /// ts: built CLI transport rejects excessive encodings and remains usable
 #[test]
 fn built_cli_transport_rejects_excessive_encodings_and_remains_usable() {

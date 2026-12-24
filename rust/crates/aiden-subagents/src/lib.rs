@@ -50,6 +50,7 @@ pub mod run_store_core;
 pub mod run_store_io;
 pub mod run_store_v2;
 pub mod safe_text;
+mod stored_text;
 pub mod structured_output;
 pub mod subagent_tool;
 pub mod supervisor;

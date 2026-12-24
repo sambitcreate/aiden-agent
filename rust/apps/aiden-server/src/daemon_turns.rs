@@ -1010,7 +1010,10 @@ pub fn openai_chatgpt_oauth_login_with_config(
     let mut body = response.into_body();
     let text = body.read_to_string().map_err(|e| format!("OpenAI OAuth token response unreadable: {e}"))?;
     if !(200..300).contains(&status) {
-        return Err(format!("OpenAI OAuth token request failed ({status}): {text}"));
+        return Err(format!(
+            "OpenAI OAuth token request failed ({status}){}",
+            aiden_pi_ai::auth::refused_token_code(&text)
+        ));
     }
     let parsed = aiden_json::parse(&text).map_err(|e| format!("OpenAI OAuth token response invalid JSON: {e}"))?;
     let obj = parsed.as_object().ok_or_else(|| "OpenAI OAuth token response must be an object".to_owned())?;
@@ -2409,7 +2412,10 @@ fn refresh_oauth_credential_http(
     let text =
         body.read_to_string().map_err(|e| format!("OAuth token refresh response unreadable for {provider_id}: {e}"))?;
     if !(200..300).contains(&status) {
-        return Err(format!("OAuth token refresh failed for {provider_id} (HTTP {status}): {text}"));
+        return Err(format!(
+            "OAuth token refresh failed for {provider_id} (HTTP {status}){}",
+            aiden_pi_ai::auth::refused_token_code(&text)
+        ));
     }
     let parsed = aiden_json::parse(&text)
         .map_err(|e| format!("OAuth token refresh response invalid JSON for {provider_id}: {e}"))?;

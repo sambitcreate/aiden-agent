@@ -1506,7 +1506,7 @@ impl ScheduleServiceCore {
         if !is_current() {
             return;
         }
-        let now = self.store.now_ms();
+        let (now, cause) = (self.store.now_ms(), &*crate::failure_text::mask_failure_text(cause));
         let run = ScheduledRun {
             id: uuid::Uuid::new_v4().to_string(),
             task_id: task.id.clone(),

@@ -18,6 +18,7 @@ pub mod connector_trigger;
 pub mod cron;
 pub mod execution;
 pub mod execution_policy;
+pub mod failure_text;
 pub mod guard;
 pub mod link_listener;
 pub mod link_trigger;

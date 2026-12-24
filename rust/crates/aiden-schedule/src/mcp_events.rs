@@ -18,6 +18,7 @@ use crate::codemode_triggers::{
     CodemodeCheckRequest, SettledCheck, TaskCompletion, aborted, format_codemode_wake_payload,
     format_mcp_event_payload, watch_definition,
 };
+use crate::failure_text::mask_failure_text;
 use crate::mcp_push::{McpPushEventEnvelope, McpPushEventSubscription, ScheduledTaskMcpEvent};
 use crate::trigger::ScheduledTaskTrigger;
 use crate::trigger_book::{CodemodeStateCommit, TaskTriggerRoutine};
@@ -387,6 +388,7 @@ impl Inner {
         let (state, done, logs) = match outcome {
             ScheduledCodemodeOutcome::Err { unavailable: true, .. } => return Ok(()),
             ScheduledCodemodeOutcome::Err { error, logs, .. } => {
+                let error = mask_failure_text(&error);
                 let failed = self.record_codemode_failure(task_id, revision, now, None, &error, logs).await?;
                 let Some((paused, task)) = failed else { return Ok(()) };
                 if paused {

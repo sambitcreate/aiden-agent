@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use aiden_bots::routine_trigger::BotRoutineTrigger;
+use aiden_schedule::failure_text::mask_failure_text;
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::dispatcher::{BotRoutineEvent, BotRoutineEventOutcome, EventEmitPort, RunGrant};
@@ -269,7 +270,7 @@ fn decide(
             let pause = pause || failures >= BOT_WATCH_FAILURE_PAUSE;
             let watch = BotWatchState {
                 failures,
-                last_error: Some(slice_utf16(&error, 200)),
+                last_error: Some(slice_utf16(&mask_failure_text(&error), 200)),
                 last_result: Some("error".to_owned()),
                 last_check_at: Some(checked_at),
                 next_check_at: Some(next_check_at),
@@ -430,7 +431,8 @@ impl WatchInner {
         epoch: u64,
     ) -> Result<(), String> {
         let this = self.clone();
-        let (event_id, revision, reason) = (pending.event_id.clone(), pending.revision, slice_utf16(error, 200));
+        let error = mask_failure_text(error);
+        let (event_id, revision, reason) = (pending.event_id.clone(), pending.revision, slice_utf16(&error, 200));
         let paused = self
             .change(routine, move |fresh| {
                 let owed = fresh.watch.as_ref().and_then(|watch| watch.pending.as_ref());
@@ -457,7 +459,7 @@ impl WatchInner {
         if let Some(paused) = paused
             && self.live(epoch)
         {
-            (self.deps.paused)(paused, error.to_owned()).await?;
+            (self.deps.paused)(paused, error).await?;
         }
         Ok(())
     }
