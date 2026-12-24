@@ -16,9 +16,10 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
+use aiden_analytics::feature_reports::report_bot_routine_ran;
 use aiden_bot_handlers::bot_event_routines::BotEventRoutineHostPort;
 use aiden_bot_routine_events::after_run::{EventRoutineAfterRunPorts, event_routine_after_run};
 use aiden_bot_routine_events::composio_calendar_host::{ComposioCalendarHostPorts, create_composio_calendar_host};
@@ -99,10 +100,11 @@ use aiden_bots::routine_recovery::{
 use aiden_bots::runtime_authority::BotRuntimeAuthorityAdmission;
 use aiden_bots::scheduled_routines::{
     BotRoutineCatchUp, BotRoutineCatchUpTrigger, BotRoutineDeliveryInput, BotRoutineExecutionClaimInput,
-    BotRoutineExecutor, BotRoutineExecutorDeps, BotRoutineExecutorPorts, BotRoutineRunOptions, BotRoutineSendError,
-    BotRoutineSendRequest, BotRoutineSendResult as RoutineSendResult, BotRoutineService, BotRoutineServiceDeps,
-    BotRoutineSubmissionOutcome, BotSessionState as RoutineSessionState, PendingRoutineFire, ScheduleServiceCore,
-    ScheduleServiceCoreDeps, ScheduleStore as BotScheduleStore, ScheduledRun, ScheduledRunTrigger, ScheduledTask,
+    BotRoutineExecutor, BotRoutineExecutorDeps, BotRoutineExecutorPorts, BotRoutineHookEvent, BotRoutineRunOptions,
+    BotRoutineSendError, BotRoutineSendRequest, BotRoutineSendResult as RoutineSendResult, BotRoutineService,
+    BotRoutineServiceDeps, BotRoutineSubmissionOutcome, BotSessionState as RoutineSessionState, PendingFireReplays,
+    PendingRoutineFire, ScheduleServiceCore, ScheduleServiceCoreDeps, ScheduleStore as BotScheduleStore, ScheduledRun,
+    ScheduledRunTrigger, ScheduledTask,
 };
 use aiden_bots::wake_ups::{BotWakeUpDependencies, BotWakeUps, WakeUpToolOutput, execute_wake_up_tool};
 use aiden_chat_orchestration::mcp::controls::McpSecretStore;
@@ -133,6 +135,7 @@ use crate::app::{App, UiSender};
 use crate::bots::connector_transport::{DesktopCredentialDeps, build_mcp_transport};
 use crate::bots::execution_port::DESKTOP_AUDIENCE_ID;
 use crate::bots::runtime::DesktopBotRuntime;
+use crate::quit::LateSlot;
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -1425,10 +1428,26 @@ pub struct DesktopRoutineEventsDeps {
     pub resolve_issue: ResolveIssueFn,
     pub deliver: Arc<dyn Fn(BotDeliveryInput) -> Result<BotDeliveryOutcome, String> + Send + Sync>,
     pub on_changed: Arc<dyn Fn(&str) + Send + Sync>,
+    /// The person's hooks, for `RoutineRun` and `RoutineFailed`.
+    pub hooks: Option<aiden_hooks::HookService>,
     pub secrets: Option<Arc<dyn McpSecretStore>>,
     pub approvals: Option<Arc<aiden_mcp::approvals::McpStdioApprovalStore>>,
     pub environment: EnvSnapshot,
     pub enabled: bool,
+}
+
+/// Runs a Bot's routine hooks; what they print goes to the log, never to the Bot
+/// (scheduled-bot-routines-main.ts:149-154).
+fn routine_hooks(
+    hooks: aiden_hooks::HookService,
+    handle: tokio::runtime::Handle,
+) -> Arc<dyn Fn(BotRoutineHookEvent) + Send + Sync> {
+    Arc::new(move |ran| {
+        let _on_runtime = handle.enter();
+        aiden_hooks::observe_bot_routine_hooks(&hooks, &ran.event, &ran.cwd, &ran.payload, |bot_id, lines| {
+            eprintln!("aiden: Bot {bot_id} routine hook messages: {}", lines.join("\n"));
+        });
+    })
 }
 
 fn recovery_run_of(run: ScheduledRun) -> RecoveryScheduledRun {
@@ -1562,6 +1581,10 @@ pub struct DesktopBotEventRoutinesHost {
     webhook: Arc<BotWebhookHandler>,
     notifications: BotNotificationFeed,
     signals: Arc<HostSignals>,
+    /// The runner's and the dispatcher's way back to the parts built after them; emptied on
+    /// shutdown, or the three would keep each other.
+    folders_slot: Arc<LateSlot<BotFolderWatches>>,
+    connector_service_slot: Arc<LateSlot<Arc<BotConnectorWatchService>>>,
     driver: Mutex<Option<std::thread::JoinHandle<()>>>,
     stopped: Arc<AtomicBool>,
     enabled: bool,
@@ -1659,7 +1682,7 @@ impl DesktopBotEventRoutinesHost {
             },
             pause_after_failed_run: {
                 let store = Arc::clone(&schedule_store);
-                Arc::new(move |task_id: &str, _run_id: &str| store.set_enabled(task_id, false))
+                Arc::new(move |task_id: &str, run_id: &str| store.pause_after_failed_run(task_id, run_id))
             },
             raise_issue: Arc::clone(&raise_issue),
             resolve_issue: Arc::clone(&resolve_issue),
@@ -1788,13 +1811,13 @@ impl DesktopBotEventRoutinesHost {
             ports: Arc::new(move || Ok(Arc::clone(&ports_for_executor) as Arc<dyn BotRoutineExecutorPorts>)),
             deliver: Some(deliver_for_executor),
             after_run: Some(after_run_executor),
-            hook_dispatch: None,
-            analytics: None,
+            hook_dispatch: deps.hooks.map(|hooks| routine_hooks(hooks, handle.clone())),
+            analytics: Some(Arc::new(|ran| report_bot_routine_ran(&ran.trigger, &ran.result))),
             broadcast: Some(broadcast_for_executor),
             now: Some(Arc::clone(&now_fn)),
         });
 
-        let folders_slot: Arc<OnceLock<BotFolderWatches>> = Arc::default();
+        let folders_slot: Arc<LateSlot<BotFolderWatches>> = Arc::default();
         let runner = create_bot_event_runner(BotEventRunnerDependencies {
             execute: {
                 let executor = executor.clone();
@@ -1897,7 +1920,7 @@ impl DesktopBotEventRoutinesHost {
             None => (None, None),
         };
 
-        let connector_service_slot: Arc<OnceLock<Arc<BotConnectorWatchService>>> = Arc::default();
+        let connector_service_slot: Arc<LateSlot<Arc<BotConnectorWatchService>>> = Arc::default();
 
         let dispatcher = create_bot_routine_event_dispatcher(BotRoutineEventDispatcherDependencies {
             store: Arc::new(event_routines.clone()),
@@ -2435,7 +2458,7 @@ impl DesktopBotEventRoutinesHost {
             retain_source: None,
             with_bot_mutation: with_bot_mutation.clone(),
         }));
-        drop(connector_service_slot.set(Arc::clone(&connector_service)));
+        connector_service_slot.set(Arc::clone(&connector_service));
 
         // Real watch coordinator (connector, URL, script), folder watches, dispatcher, webhook.
         let watches = create_bot_watches(BotWatchDependencies {
@@ -2679,7 +2702,7 @@ impl DesktopBotEventRoutinesHost {
             set_timer: Arc::clone(&set_timer),
             realpath: None,
         });
-        drop(folders_slot.set(folders.clone()));
+        folders_slot.set(folders.clone());
 
         let webhook = Arc::new(create_bot_webhook_handler(event_routines.clone(), Arc::clone(&dispatcher_emit), {
             let now = Arc::clone(&now_fn);
@@ -2742,6 +2765,8 @@ impl DesktopBotEventRoutinesHost {
             webhook,
             notifications,
             signals,
+            folders_slot,
+            connector_service_slot,
             driver: Mutex::new(None),
             stopped: Arc::new(AtomicBool::new(false)),
             enabled,
@@ -2940,6 +2965,7 @@ impl DesktopBotEventRoutinesHost {
             resolve_issue,
             deliver: deliver_closure,
             on_changed,
+            hooks: Some(app.hooks.clone()),
             secrets: Some(secrets),
             approvals: Some(approvals),
             environment,
@@ -3116,6 +3142,8 @@ impl DesktopBotEventRoutinesHost {
         self.watches.dispose();
         self.dispatcher.dispose();
         self.runner.abort_all();
+        self.folders_slot.clear();
+        self.connector_service_slot.clear();
     }
 
     async fn drive(self: Arc<Self>) {
@@ -3124,17 +3152,8 @@ impl DesktopBotEventRoutinesHost {
         self.connector_service.resume();
         self.rearm().await;
         // Accepted fires left over from a crash are replayed from their durable receipts.
-        {
-            let core = self.routine_core.clone();
-            let host_for_error = Arc::clone(&self);
-            drop(
-                tokio::task::spawn_blocking(move || {
-                    drop(core.retry_pending());
-                    let _ = &host_for_error;
-                })
-                .await,
-            );
-        }
+        let replays = Arc::new(Mutex::new(PendingFireReplays::default()));
+        self.replay_claimed_fires(&replays).await;
         let mut last_rearm = self.clock.now_ms();
         let mut tick = tokio::time::interval(Duration::from_millis(500));
         loop {
@@ -3150,6 +3169,7 @@ impl DesktopBotEventRoutinesHost {
                 last_rearm = self.clock.now_ms();
             }
             self.fire_due_routines().await;
+            self.replay_claimed_fires(&replays).await;
             self.observe_session_states().await;
         }
     }
@@ -3160,7 +3180,6 @@ impl DesktopBotEventRoutinesHost {
         }
         let now = self.clock.now_ms();
         let tasks = self.schedule_store.list();
-        let mut pending_due = false;
         for task in tasks {
             if task.bot_id.is_none() {
                 continue;
@@ -3182,19 +3201,16 @@ impl DesktopBotEventRoutinesHost {
                     .await,
                 );
             }
-            if task.pending_routine_fires.iter().any(|pending| pending.retry && pending.fire_time <= now) {
-                pending_due = true;
-            }
         }
-        if pending_due {
-            let core = self.routine_core.clone();
-            drop(
-                tokio::task::spawn_blocking(move || {
-                    drop(core.retry_pending());
-                })
-                .await,
-            );
+    }
+
+    /// Queued retries that came due, and fires whose outcome is still unknown.
+    async fn replay_claimed_fires(&self, replays: &Arc<Mutex<PendingFireReplays>>) {
+        if !self.enabled {
+            return;
         }
+        let (core, replays) = (self.routine_core.clone(), Arc::clone(replays));
+        drop(tokio::task::spawn_blocking(move || drop(core.replay_due(&mut locked(&replays)))).await);
     }
 
     async fn observe_session_states(&self) {
@@ -3223,7 +3239,7 @@ impl DesktopBotEventRoutinesHost {
 
 static HOSTS: std::sync::LazyLock<Mutex<HashMap<PathBuf, Weak<DesktopBotEventRoutinesHost>>>> =
     std::sync::LazyLock::new(Default::default);
-static TASK_TRIGGERS: std::sync::LazyLock<Mutex<HashMap<PathBuf, Arc<ScheduledTaskTriggers>>>> =
+static TASK_TRIGGERS: std::sync::LazyLock<Mutex<HashMap<PathBuf, Weak<ScheduledTaskTriggers>>>> =
     std::sync::LazyLock::new(Default::default);
 
 fn register_host(profile_dir: &Path, host: &Arc<DesktopBotEventRoutinesHost>) {
@@ -3237,14 +3253,14 @@ pub fn host_for_profile(profile_dir: &Path) -> Option<Arc<DesktopBotEventRoutine
 }
 
 /// Records the running task trigger book for the remote task-link webhook port.
-pub fn register_task_webhook_triggers(profile_dir: &Path, triggers: Arc<ScheduledTaskTriggers>) {
-    locked(&TASK_TRIGGERS).insert(profile_dir.to_path_buf(), triggers);
+fn register_task_webhook_triggers(profile_dir: &Path, triggers: &Arc<ScheduledTaskTriggers>) {
+    locked(&TASK_TRIGGERS).insert(profile_dir.to_path_buf(), Arc::downgrade(triggers));
 }
 
 /// Build the production host once for `app` (called from `hosts/scheduled.rs` at launch).
 pub fn ensure_desktop_bot_routines(app: &mut App) -> Option<Arc<DesktopBotEventRoutinesHost>> {
     if let Some(scheduler) = app.scheduled.runtime.scheduler.as_ref() {
-        register_task_webhook_triggers(&app.paths.user_data, Arc::clone(&scheduler.triggers));
+        register_task_webhook_triggers(&app.paths.user_data, &scheduler.triggers);
     }
     if let Some(existing) = host_for_profile(&app.paths.user_data) {
         app.scheduled.bot_routines = Some(Arc::clone(&existing));
@@ -3339,7 +3355,7 @@ impl DesktopTaskWebhookPort {
     fn triggers(&self) -> Option<Arc<ScheduledTaskTriggers>> {
         self.triggers.clone().or_else(|| {
             let profile_dir = self.profile_dir.as_ref()?;
-            locked(&TASK_TRIGGERS).get(profile_dir).cloned()
+            locked(&TASK_TRIGGERS).get(profile_dir)?.upgrade()
         })
     }
 }
@@ -3638,6 +3654,7 @@ mod tests {
             resolve_issue,
             deliver,
             on_changed: Arc::new(|_| {}),
+            hooks: None,
             secrets: None,
             approvals: None,
             environment: EnvSnapshot::empty(),

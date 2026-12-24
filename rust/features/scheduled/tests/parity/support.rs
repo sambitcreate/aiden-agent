@@ -285,5 +285,5 @@ pub fn fill<S: 'static>(h: &mut Harness<S>, key: &str, value: &str) {
 /// Opens the select named `label` and picks the option named `option`.
 pub fn choose(h: &mut Harness<MockView>, label: &str, option: &str) {
     click_named(h, "combobox", label);
-    click_named(h, "menuitemradio", option);
+    click_named(h, "option", option);
 }

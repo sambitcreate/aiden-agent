@@ -200,6 +200,9 @@ pub fn project_run_content_notification(
     context: &RunProjectionContext<'_>,
 ) -> RunContentProjection {
     match channel {
+        // Live command output is for an open panel of this computer's window only. No Rust sender
+        // uses this channel; one that did must not reach a journal or a phone.
+        "chat:command-output" => RunContentProjection::Ignored,
         "chat:delta" => {
             if payload.get("reset").and_then(Value::as_bool) == Some(true) {
                 let next = context.last_sequence + 2;

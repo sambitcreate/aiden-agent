@@ -11,10 +11,14 @@ use aiden_feature_settings::appearance::{
     BUSY_SEND_KEY, COLLAPSE_KEY, CONTEXT_USAGE_KEY, INLINE_VISUALS_KEY, MODE_GROUP_KEY, THEME_GROUP_KEY,
     WIDTH_GROUP_KEY, WORK_DETAILS_KEY,
 };
-use aiden_feature_settings::shell::{CONTENT_KEY, SIDEBAR_SCROLL_KEY};
+use aiden_feature_settings::shell::{CONTENT_KEY, SIDEBAR_SCROLL_KEY, nav_key};
 use aiden_feature_transcript::list::{SCROLL_KEY, STACK_KEY};
 use aiden_json::{Object, Value};
+use aiden_settings_core::{SettingsPageId, SettingsSection};
 use aiden_theme::WorkspacePathFormat;
+
+mod leaving;
+mod save_banners;
 
 /// The ten theme presets, in grid order (`PRESETS`).
 const PRESETS: [&str; 10] =
@@ -57,7 +61,7 @@ fn keyed(app: &AppHarness, role: &str, prefix: &str) -> Vec<aiden_rune_test::Nod
 
 /// Brings `key` into the window by wheeling the Settings content, as Playwright scrolls a control
 /// into view before clicking it.
-fn reveal(app: &mut AppHarness, key: &str) {
+pub(crate) fn reveal(app: &mut AppHarness, key: &str) {
     let Some(node) = app.h.by_key(key) else { return };
     let (_, y) = node.center();
     let (_, height) = app.options().viewport;
@@ -74,7 +78,7 @@ fn fill_revealed(app: &mut AppHarness, key: &str, text: &str) {
 }
 
 /// Clicks a control by key after revealing it.
-fn click_revealed(app: &mut AppHarness, key: &str) {
+pub(crate) fn click_revealed(app: &mut AppHarness, key: &str) {
     reveal(app, key);
     app.click_key(key);
 }
@@ -677,8 +681,8 @@ fn usage_and_spending_limit_groups_render_and_persist() {
     // Changing Usage limit wait hours saves to settings.
     reveal(&mut app, aiden_desktop::limits_settings::WAIT_HOURS_KEY);
     app.click_key(aiden_desktop::limits_settings::WAIT_HOURS_KEY);
-    app.wait_until("wait hours menu open", |a| a.role("menuitemradio", "Up to 12 hours").is_some());
-    app.click_role("menuitemradio", "Up to 12 hours");
+    app.wait_until("wait hours menu open", |a| a.role("option", "Up to 12 hours").is_some());
+    app.click_role("option", "Up to 12 hours");
     app.wait_until("wait hours updated", |a| {
         combobox_shows(a, aiden_desktop::limits_settings::WAIT_HOURS_KEY, "Up to 12 hours")
     });
@@ -714,8 +718,8 @@ fn usage_and_spending_limit_groups_render_and_persist() {
     // Pick "$10.00" for Each chat and verify persistence.
     reveal(&mut app, aiden_desktop::limits_settings::CHAT_LIMIT_KEY);
     app.click_key(aiden_desktop::limits_settings::CHAT_LIMIT_KEY);
-    app.wait_until("chat limit menu open", |a| a.role("menuitemradio", "$10.00").is_some());
-    app.click_role("menuitemradio", "$10.00");
+    app.wait_until("chat limit menu open", |a| a.role("option", "$10.00").is_some());
+    app.click_role("option", "$10.00");
     app.wait_until("chat limit updated", |a| {
         combobox_shows(a, aiden_desktop::limits_settings::CHAT_LIMIT_KEY, "$10.00")
     });
@@ -848,8 +852,8 @@ fn inline_visuals_preference_is_chosen_in_appearance_and_survives_relaunch() {
     assert_eq!(select_shows(&app, INLINE_VISUALS_KEY).as_deref(), Some("Automatic"));
 
     click_revealed(&mut app, INLINE_VISUALS_KEY);
-    app.wait_until("Inline visuals options", |a| a.role("menuitemradio", "Off").is_some());
-    app.click_role("menuitemradio", "Off");
+    app.wait_until("Inline visuals options", |a| a.role("option", "Off").is_some());
+    app.click_role("option", "Off");
     app.wait_until("Inline visuals shows Off", |a| select_shows(a, INLINE_VISUALS_KEY).as_deref() == Some("Off"));
     wait_for_saved(&mut app, "inlineVisuals saved as off", |saved| {
         saved.get("inlineVisuals").and_then(Value::as_str) == Some("off")
@@ -901,7 +905,9 @@ fn live_audio_selectors_keep_long_labels_and_chevrons_inside_their_bounds() {
         use aiden_feature_live::settings::{LiveAudioDevice, LiveAudioDevices};
         s.live.settings_page.audio.value =
             LiveAudioDevices { input: "fixture-mic".to_owned(), output: "fixture-speaker".to_owned() };
-        s.live.settings_page.audio.devices = vec![
+        // Chromium can choose a speaker (`setSinkId`), so the long name shows.
+        s.live.settings_page.audio.output_supported = true;
+        s.live.settings_page.audio.devices = Some(vec![
             LiveAudioDevice {
                 device_id: "fixture-mic".to_owned(),
                 kind: "audioinput".to_owned(),
@@ -912,7 +918,7 @@ fn live_audio_selectors_keep_long_labels_and_chevrons_inside_their_bounds() {
                 kind: "audiooutput".to_owned(),
                 label: "MacBook Pro Speakers (Built-in) with a deliberately very long device name".to_owned(),
             },
-        ];
+        ]);
     });
     app.click_button("Settings");
     app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
@@ -951,6 +957,46 @@ fn live_audio_selectors_keep_long_labels_and_chevrons_inside_their_bounds() {
             }
         }
     }
+}
+
+/// rust-only: Aiden Live's audio settings say when the test sound or a saved device choice fails
+#[test]
+fn aiden_lives_audio_settings_say_when_the_test_sound_or_a_saved_choice_fails() {
+    use aiden_feature_live::settings::LiveAudioDevice;
+    let mut app = launched();
+    let user_data = app.paths().user_data.clone();
+    // Files where folders go: no sound is written, so none is played, and no choice is saved.
+    std::fs::remove_dir_all(user_data.join("live")).ok();
+    std::fs::write(user_data.join("live"), b"").unwrap();
+    app.h.update(|s, _| {
+        s.live.settings_page.audio.devices = Some(vec![LiveAudioDevice {
+            device_id: "fixture-mic".to_owned(),
+            kind: "audioinput".to_owned(),
+            label: "Desk microphone".to_owned(),
+        }]);
+    });
+    app.click_button("Settings");
+    app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
+    app.click_button("Voice & Speech");
+    app.wait_until("Aiden Live tab", |a| a.role("tab", "Aiden Live").is_some());
+    app.click_role("tab", "Aiden Live");
+    app.wait_until("Audio devices fold", |a| a.starting_with("button", "Audio devices").is_some());
+    click_revealed(&mut app, "live-audio-group");
+    app.h.settle();
+    click_revealed(&mut app, "live-audio-test");
+    app.wait_until("the test sound failure", |a| {
+        a.has_text("Could not play the test sound. Reconnect your speaker or choose System default.")
+    });
+    assert!(app.role("button", "Test speaker").is_some(), "it can be tried again");
+
+    let layout = user_data.join(aiden_desktop::ui_state::RUST_UI_STATE_FILE);
+    std::fs::remove_file(&layout).ok();
+    std::fs::create_dir_all(layout.join("taken")).unwrap();
+    click_revealed(&mut app, "live-audio-input-select");
+    app.h.settle();
+    app.click_role("option", "Desk microphone");
+    app.wait_until("the save failure", |a| a.has_text("Could not save the audio device selection. Try again."));
+    assert_eq!(app.state().live.settings_page.audio.value.input, "default", "the saved choice still shows");
 }
 
 /// ts: the Bot messaging switch persists through the real settings handler
@@ -1020,13 +1066,19 @@ fn a_live_device_choice_stays_out_of_settings_and_survives_relaunch() {
     app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
     app.click_button("Voice & Speech");
     app.click_role("tab", "Aiden Live");
+    // Main's Audio devices fold (`live-voice-settings.tsx`, #1136) holds the two selects.
+    app.wait_until("Audio devices fold", |a| a.starting_with("button", "Audio devices").is_some());
+    click_revealed(&mut app, "live-audio-group");
+    app.h.settle();
     app.wait_until("Live input device", |a| a.role("combobox", "Live input device").is_some());
     let input = app.role("combobox", "Live input device").and_then(|n| n.info.key).expect("the input select");
-    assert!(combobox_shows(&app, &input, "Selected device unavailable"), "the saved choice is read back");
+    // No device names itself here, so the choice is kept without claiming it is gone
+    // (`live-audio-settings.tsx:48-55`).
+    assert!(combobox_shows(&app, &input, "Saved device"), "the saved choice is read back");
 
     click_revealed(&mut app, &input);
-    app.wait_until("the device list", |a| a.role("menuitemradio", "System default").is_some());
-    app.click_role("menuitemradio", "System default");
+    app.wait_until("the device list", |a| a.role("option", "System default").is_some());
+    app.click_role("option", "System default");
     app.wait_until("System default chosen", |a| combobox_shows(a, &input, "System default"));
     assert_eq!(ui_state(&app).get(KEY).and_then(Value::as_str), Some(r#"{"input":"default","output":"default"}"#));
     let settings = aiden_e2e::read_optional_json(&app.paths().user_data.join("settings.json")).unwrap_or(Value::Null);
@@ -1100,6 +1152,25 @@ fn settings_search_opens_the_tab_that_matched_the_links_row_on_appearance_and_bo
     app.wait_until("Bot messaging in viewport", |a| in_viewport(a, "switch", "Bot messaging"));
 }
 
+/// Rust-only: the sidebar's keys (`renderer/lib/roving-rows.ts`): letters find a page, and Return
+/// opens it as a click would.
+#[test]
+fn the_settings_sidebar_opens_a_page_from_the_keyboard() {
+    use aiden_feature_settings::SettingsHost as _;
+
+    let mut app = launched();
+    app.click_button("Settings");
+    app.wait_until("Settings navigation", |a| a.role("navigation", "Settings").is_some());
+    app.h.focus(&nav_key(SettingsPageId::Models));
+    for key in ["ArrowDown", "s", "k"] {
+        app.press(key);
+    }
+    assert_eq!(app.state().settings_ui().section, SettingsSection::Providers, "moving opens nothing");
+    app.press("Enter");
+    app.wait_until("Skills & Connectors", |a| a.role("heading", "Skills & Connectors").is_some());
+    assert_eq!(app.state().settings_ui().section, SettingsSection::Skills);
+}
+
 /// Every indexed row opens in the real app: its page draws the row (or, while its state hides
 /// it, the row's stand-in), any disclosure around it opens, and the light lands on it in view.
 /// A renamed row key or a row that moved to another page fails here.
@@ -1123,7 +1194,8 @@ fn every_searchable_setting_opens_lit_and_in_view() {
     };
     let lit_on = |app: &AppHarness, key: &str| {
         let wash = find(app, &reveal::wash_key(app.state()));
-        wash.zip(find(app, key)).is_some_and(|(wash, row)| {
+        // A closed disclosure keeps its rows laid out but inert.
+        wash.zip(find(app, key).filter(|row| !row.inert)).is_some_and(|(wash, row)| {
             let mut sides = wash.rect.iter().zip(row.rect);
             sides.all(|(a, b)| (a - b).abs() < 1.0)
         })

@@ -124,7 +124,10 @@ const SECTIONS: [(&str, &[&str]); 8] = [
     ("Text", &["text"]),
     ("Inputs", &["input", "textarea", "select", "list-search"]),
     ("Choices", &["switch", "checkbox", "radio", "radio-choice-card", "segmented-tabs", "slider-progress"]),
-    ("Status", &["badge", "badge-compact", "status", "callout", "empty-state-stat", "marks", "error-view"]),
+    (
+        "Status",
+        &["badge", "badge-compact", "status", "callout", "composer-banners", "empty-state-stat", "marks", "error-view"],
+    ),
     (
         "Overlays",
         &["tooltip-hint-hovercard", "popover", "popover-anchor", "dropdown-menu", "context-menu", "dialog", "toasts"],
@@ -149,6 +152,7 @@ pub const COVERS: &[(&str, &[&str])] = &[
     ("badge", &["text::badge"]),
     ("status", &["text::status"]),
     ("callout", &["text::callout"]),
+    ("composer-banners", &["banner_stack::ComposerBanner", "banner_stack::banner_notice_text"]),
     ("empty-state-stat", &["text::empty_state", "data::stat"]),
     ("marks", &["marks::memory_card_icon"]),
     ("error-view", &["text::error_view"]),

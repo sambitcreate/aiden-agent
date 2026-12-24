@@ -37,6 +37,19 @@ impl Inner {
 }
 
 impl Live {
+    /// Records why the run ends and stops what works ahead for it. The first Stop is the one that
+    /// counts; returns whether this was it. The caller aborts the harness, without the live map.
+    pub(super) fn stop(&self, origin: GenerationCancellationOrigin) -> bool {
+        // `stopCacheWarming()` and `chatPromptGenerationStopped(chatId)`: nothing keeps the
+        // stopped chat's cache warm or writes its next summary.
+        self.cache.stop();
+        aiden_compaction::precompute::chat_prompt_generation_stopped(&self.chat_id);
+        let mut cancellation = lock(&self.cancellation);
+        let first = cancellation.is_none();
+        cancellation.get_or_insert(origin);
+        first
+    }
+
     /// `canSuppressEmptyUserStop`: whether the settled run shows nothing and its Stop asked for
     /// the prompt back. Images, visuals and subagents each come from a tool call, which the
     /// timeline already shows, so the window need not be asked for them here.
@@ -86,19 +99,12 @@ impl GenerationService {
             if origin.is_user_stop() && &entry.owner != owner {
                 return;
             }
-            // First writer wins, and only the Stop that ended the run may take its prompt back.
-            let mut cancellation = lock(&entry.cancellation);
-            if cancellation.is_none() {
-                *cancellation = Some(resolved_origin);
+            // Only the Stop that ended the run may take its prompt back.
+            if entry.stop(resolved_origin) {
                 let asked =
                     origin == CancelOrigin::UserStopTakeBack && entry.owner.kind == GenerationOwnerKind::Renderer;
                 entry.take_back.asked.store(asked, Ordering::SeqCst);
             }
-            drop(cancellation);
-            // `stopCacheWarming()` and `chatPromptGenerationStopped(chatId)`: nothing keeps the
-            // stopped chat's cache warm or writes its next summary.
-            entry.cache.stop();
-            aiden_compaction::precompute::chat_prompt_generation_stopped(&entry.chat_id);
             entry.harness.clone()
         };
         if let Some(owed) = lock(&self.0.owed_turns).clone() {

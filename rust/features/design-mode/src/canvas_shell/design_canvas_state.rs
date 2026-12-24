@@ -2884,12 +2884,10 @@ impl DesignCanvasShell {
         }
         self.pending_focus = None;
         if let CanvasFocusResolution::Fit(ids) = decision {
-            self.fitted_ids = ids.clone();
-            if !ids.is_empty() {
-                self.fit_view(Some(&ids));
-                if req.select {
-                    self.selection = ids.into_iter().collect();
-                }
+            // No ids fits the whole page. Never past 100 %: a single note should not fill the canvas.
+            self.fit_view_up_to(Some(&ids), 1.0);
+            if req.select && !ids.is_empty() {
+                self.selection = ids.into_iter().collect();
             }
         }
     }
@@ -3359,6 +3357,10 @@ impl DesignCanvasShell {
 
     /// Fits all visible frames (or `ids` when non-empty) inside the current viewport.
     pub fn fit_view(&mut self, ids: Option<&[String]>) {
+        self.fit_view_up_to(ids, CANVAS_MAX_ZOOM);
+    }
+
+    fn fit_view_up_to(&mut self, ids: Option<&[String]>, max_zoom: f64) {
         let Some(doc) = self.shown_doc() else {
             return;
         };
@@ -3386,7 +3388,7 @@ impl DesignCanvasShell {
         let pad = 64.0;
         let avail_w = (self.view_size.0 - pad * 2.0).max(1.0);
         let avail_h = (self.view_size.1 - pad * 2.0).max(1.0);
-        let zoom = (avail_w / bw).min(avail_h / bh).clamp(CANVAS_MIN_ZOOM, CANVAS_MAX_ZOOM);
+        let zoom = (avail_w / bw).min(avail_h / bh).clamp(CANVAS_MIN_ZOOM, max_zoom);
         let vx = (self.view_size.0 - bw * zoom) / 2.0 - min_x * zoom;
         let vy = (self.view_size.1 - bh * zoom) / 2.0 - min_y * zoom;
         self.viewport = DesignViewport { x: vx, y: vy, zoom };

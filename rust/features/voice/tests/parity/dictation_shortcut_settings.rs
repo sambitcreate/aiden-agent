@@ -1,8 +1,8 @@
 //! port-of: renderer/components/settings/dictation-shortcut-settings.test.tsx
 
 use aiden_feature_voice::shortcut::{
-    DictationShortcutCapabilities, DictationShortcutPatch, DictationShortcutState, LinuxPasteToolStatus,
-    dictation_shortcut_view,
+    DictationShortcutBanners, DictationShortcutCapabilities, DictationShortcutPatch, DictationShortcutState,
+    LinuxPasteToolStatus, dictation_shortcut_view, save_failure,
 };
 use aiden_rune_test::Harness;
 use aiden_voice::preferences::{DictationActivationMode, DictationLinuxPasteMethod};
@@ -19,11 +19,13 @@ struct Host {
     gated: bool,
     pending: Vec<DictationShortcutPatch>,
     save_fails: bool,
+    failure: Option<&'static str>,
 }
 
 fn view(s: &Host, _: &mut Cx<Host>) -> El {
     let (p, t) = test_look();
-    dictation_shortcut_view(&s.state, |h: &mut Host| &mut h.state, on_patch, &p, &t)
+    let banners = DictationShortcutBanners { section: crate::save_banner(s.failure), linux_paste: None };
+    dictation_shortcut_view(&s.state, |h: &mut Host| &mut h.state, on_patch, banners, &crate::motion(), &p, &t)
 }
 
 fn on_patch(h: &mut Host, patch: DictationShortcutPatch) {
@@ -39,11 +41,10 @@ fn on_patch(h: &mut Host, patch: DictationShortcutPatch) {
 fn land(h: &mut Host, patch: DictationShortcutPatch) {
     let st = &mut h.state;
     if h.save_fails {
-        match patch {
-            DictationShortcutPatch::ActivationMode(_) => st.fail_behavior_save(),
-            DictationShortcutPatch::LinuxPasteMethod(_) => st.fail_paste_method_save(),
-            _ => st.fail_switch_save(),
-        }
+        // `useSettingsSave` rolls the optimistic value back and keeps the failure for its banner.
+        st.activation_mode = DictationActivationMode::Toggle;
+        (st.behavior_busy, st.paste_busy) = (false, false);
+        h.failure = save_failure(&patch);
         return;
     }
     match patch {
@@ -145,9 +146,9 @@ fn choosing_a_behavior_saves_it_and_the_description_follows() {
     assert!(has_text(&h, HYBRID));
 }
 
-/// ts: while a behavior saves, focus stays on the selector and a second choice waits
+/// rust-only: while a behavior saves, focus stays on the selector and a second choice queues after it
 #[test]
-fn while_a_behavior_saves_focus_stays_on_the_selector_and_a_second_choice_waits() {
+fn while_a_behavior_saves_focus_stays_on_the_selector_and_a_second_choice_queues_after_it() {
     let mut h = mount(caps(|c| c.dictation_hold_to_talk = true), |_| {}, None);
     h.update(|s, _| s.gated = true);
 
@@ -156,12 +157,18 @@ fn while_a_behavior_saves_focus_stays_on_the_selector_and_a_second_choice_waits(
     assert!(h.focused().is_some_and(|k| k.ends_with("shortcut-behavior-trigger")), "focus: {:?}", h.focused());
 
     choose(&mut h, "shortcut-behavior-trigger", "Hold to dictate");
-    assert_eq!(h.state().saves.len(), 1);
-
     finish_save(&mut h);
     assert!(!busy(&h, "shortcut-behavior-trigger"));
-    assert!(shows_mode(&h, "Tap or hold"));
-    assert_eq!(h.state().state.activation_mode, DictationActivationMode::Hybrid);
+    assert_eq!(
+        h.state().saves,
+        [
+            DictationShortcutPatch::ActivationMode(DictationActivationMode::Hybrid),
+            DictationShortcutPatch::ActivationMode(DictationActivationMode::Hold)
+        ]
+    );
+    assert!(shows_mode(&h, "Hold to dictate"));
+    assert_eq!(h.state().state.activation_mode, DictationActivationMode::Hold);
+    assert!(h.focused().is_some_and(|k| k.ends_with("shortcut-behavior-trigger")), "focus: {:?}", h.focused());
 }
 
 /// rust-only: on Linux a hold behavior waits for the desktop's permission dialog. Press to toggle
@@ -217,7 +224,7 @@ fn a_failed_switch_save_says_so_without_blaming_hold_shortcuts() {
     let node = h.by_role("switch", "Play sounds").expect("Play sounds switch");
     h.click_node(&node);
     h.settle();
-    assert!(has_text(&h, "Couldn’t change dictation settings."));
+    assert!(has_text(&h, "Couldn’t change dictation sounds."));
     assert!(!has_text(&h, "hold shortcuts"));
     assert!(!h.state().state.sounds);
 }
@@ -316,13 +323,41 @@ fn a_malformed_tool_status_reads_as_unchecked_rather_than_claiming_a_tool() {
     assert!(has_text(&h, "None found"));
 }
 
+/// rust-only: choosing Super+V saves super-v and describes Omarchy universal paste
 #[test]
-fn choosing_super_v_saves_omarchy_paste_method() {
+fn choosing_super_v_saves_super_v_and_describes_omarchy_universal_paste() {
     let mut h = mount(linux_caps(), |_| {}, Some(tool_status("wayland", "wlroots", &["wtype"], Some("wtype"), None)));
     choose(&mut h, "linux-paste-trigger", "Super+V");
     assert_eq!(
         h.state().saves.first(),
         Some(&DictationShortcutPatch::LinuxPasteMethod(DictationLinuxPasteMethod::SuperV))
     );
-    assert!(has_text(&h, "Omarchy"));
+    assert_eq!(DictationLinuxPasteMethod::SuperV.as_str(), "super-v");
+    assert!(has_text(
+        &h,
+        "Puts the transcript on the clipboard, presses Super+V (Omarchy universal paste), then puts your previous clipboard text back."
+    ));
+}
+
+/// rust-only: Capture options folds Stop after silence and Play sounds behind a live summary while cleanup stays visible
+#[test]
+fn capture_options_folds_silence_and_sounds_behind_a_live_summary_while_cleanup_stays_visible() {
+    let mut h = mount(caps(|_| {}), |s| s.cleanup = true, None);
+    assert!(has_text(&h, "Silence stop off · Sounds off"));
+    assert!(!crate::fold_open(&h, "dictation-capture-options-fold"));
+    let cleanup = h.by_role("switch", "Clean up transcript").expect("Clean up transcript");
+    assert!(!cleanup.info.path.contains("dictation-capture-options-fold"));
+    assert!(has_text(&h, "That sends the transcript to the model"));
+
+    assert!(h.click("dictation-capture-options-fold"));
+    h.settle();
+    assert!(crate::fold_open(&h, "dictation-capture-options-fold"));
+    for (name, summary) in
+        [("Stop after silence", "Silence stop on · Sounds off"), ("Play sounds", "Silence stop on · Sounds on")]
+    {
+        let node = h.by_role("switch", name).expect(name);
+        h.click_node(&node);
+        h.settle();
+        assert!(has_text(&h, summary), "{summary}");
+    }
 }

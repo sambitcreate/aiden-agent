@@ -904,12 +904,6 @@ pub fn settings_tab_for(tabs: &[SettingsSection], section: SettingsSection) -> S
     tabs.first().copied().unwrap_or(section)
 }
 
-/// [`settings_tab_for`] taking a [`SettingsPage`].
-#[must_use]
-pub fn settings_tab_for_page(page: &SettingsPage, section: SettingsSection) -> SettingsSection {
-    settings_tab_for(&page.tabs, section)
-}
-
 /// `settingsTabLabel`.
 #[must_use]
 pub fn settings_tab_label(section: SettingsSection) -> &'static str {

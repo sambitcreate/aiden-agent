@@ -787,6 +787,39 @@ fn revising_a_waiting_card_replaces_it_without_taking_another_slot_and_only_a_wa
     assert!(matches!(rev_settled, BotRoutineReviseResult::Err { code, .. } if code == "not_pending"));
 }
 
+/// rust-only: a card remembers on disk whether it was written after outside content, and rewriting one
+/// never makes it clean: the Bot may have copied the old text (DECISIONS item 33). A file Electron wrote
+/// says nothing about it, which is not clean
+#[test]
+fn a_card_written_after_outside_content_never_becomes_clean() {
+    let f = ProposalFixture::new(false);
+    let read = |read_outside, name: &str| BotRoutineProposalInput { read_outside, ..f.daily_input(name) };
+    for (before, after, kept) in [
+        (Some(false), Some(false), Some(false)),
+        (Some(false), Some(true), Some(true)),
+        (Some(true), Some(false), Some(true)),
+        (None, Some(false), None),
+    ] {
+        let first = match f.service.propose("bot-1", read(before, "First")).unwrap() {
+            BotRoutineProposeResult::Ok { proposal } => proposal.proposal_id,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(f.service.pending("bot-1").unwrap()[0].read_outside, before);
+        let revised = f.service.revise("bot-1", &first, read(after, "Second")).unwrap();
+        assert!(matches!(revised, BotRoutineReviseResult::Ok { .. }), "{revised:?}");
+        let folder = aiden_bots::issues::store::bot_session_directory(f.tmp.path(), "bot-1").unwrap();
+        let raw = fs::read_to_string(folder.join(BOT_ROUTINE_PROPOSALS_FILE)).unwrap();
+        let saved: Value = serde_json::from_str(&raw).unwrap();
+        let on_disk = saved["proposals"].as_array().unwrap().last().unwrap().get("readOutside").cloned();
+        assert_eq!(on_disk, kept.map(Value::Bool), "{before:?} then {after:?}");
+        let pending = f.service.pending("bot-1").unwrap();
+        assert_eq!((pending.len(), pending[0].read_outside), (1, kept), "{before:?} then {after:?}");
+        f.accept(&pending[0].proposal_id);
+        assert_eq!(f.service.recent_decisions("bot-1").unwrap()[0].read_outside, kept);
+        f.st.clock.fetch_add(86_400_000, Ordering::SeqCst);
+    }
+}
+
 /// ts: an event routine an interrupted Add routine already made settles its card as accepted, with no second link
 #[test]
 fn an_event_routine_an_interrupted_add_routine_already_made_settles_its_card_as_accepted_with_no_second_link() {

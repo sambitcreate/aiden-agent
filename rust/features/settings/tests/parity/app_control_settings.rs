@@ -49,6 +49,10 @@ fn changing_the_policy_saves_it() {
         text_under(&h, &trigger)
     );
     h.click(POLICY_TRIGGER_KEY);
+    let current = h.by_role("option", "Safe controls").expect("Safe controls option");
+    h.click(current.key());
+    assert!(h.state().settings_saves.is_empty(), "the policy already chosen");
+    h.click(POLICY_TRIGGER_KEY);
     let ask_opt = h.by_role("option", "Ask every time").expect("Ask every time option");
     h.click(ask_opt.key());
 
@@ -104,4 +108,23 @@ fn paired_device_controls_turn_off_without_a_confirmation() {
         !states(&h, REMOTE_SWITCH_KEY).iter().any(|s| s == "checked"),
         "switch is unchecked immediately without confirmation"
     );
+}
+
+/// rust-only: a failed policy save keeps the previous state and names the setting and cause
+#[test]
+fn a_failed_policy_save_keeps_the_previous_state_and_names_the_setting_and_cause() {
+    let mut h = mount_app_controls(Object::new());
+    h.update(|s, _| s.fail_settings_save = true);
+    h.click(POLICY_TRIGGER_KEY);
+    let ask = h.by_role("option", "Ask every time").expect("Ask every time option");
+    h.click(ask.key());
+    h.settle();
+
+    let alert = h.all_by_role("alert").into_iter().next().expect("the save banner");
+    let says = text_under(&h, &alert);
+    assert!(says.contains("Agent app actions policy"), "{says}");
+    assert!(says.contains("disk full"), "{says}");
+    // A security setting must not show the new value before the host confirms it.
+    let trigger = h.by_role("combobox", "Agent app actions").expect("the policy");
+    assert!(text_under(&h, &trigger).contains("Safe controls"));
 }

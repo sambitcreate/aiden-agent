@@ -615,7 +615,18 @@
     "portedAgainst": {
       "commit": "c72afd766",
       "sha256": "8f9ec55b7004344eadb65bae163c9df7bc48dffdfca3a8f305407b3d3e7c4d12"
-    }
+    },
+    "excludedCases": [
+      {
+        "title": "while a behavior saves, focus stays on the selector and a second choice waits",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "coveredBy": [
+          "aiden_feature_voice::parity::dictation_shortcut_settings::while_a_behavior_saves_focus_stays_on_the_selector_and_a_second_choice_queues_after_it"
+        ],
+        "reason": "main v0.74 (f50cd3847e, dictation-shortcut-settings.test.tsx) saves the second choice after the first instead of refusing it. The replacement case runs under its new title."
+      }
+    ]
   },
   {
     "ts": "renderer/components/settings/dictation-vocabulary-settings.test.tsx",
@@ -755,7 +766,18 @@
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "aee51d9a6323f15d01dfd725b2a3eb6c0a71560c463e1b33e321e1ef09e386d5"
-    }
+    },
+    "excludedCases": [
+      {
+        "title": "turning it off saves the setting and hides the phrase list",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "coveredBy": [
+          "aiden_feature_live::parity::live_voice_approval_settings::turning_it_off_saves_the_setting"
+        ],
+        "reason": "main v0.74 (f50cd3847e, live-voice-approval-settings.test.tsx) no longer lists the phrases on the page; the switch and its save stay. The replacement case runs under its new title."
+      }
+    ]
   },
   {
     "ts": "renderer/components/settings/local-voice-settings.test.tsx",

@@ -24,6 +24,7 @@ pub mod fake;
 pub mod hooks;
 pub mod host;
 pub mod image_generation;
+mod leave;
 pub mod limits;
 pub mod mcp;
 pub mod memory;
@@ -51,6 +52,7 @@ pub use host::{
     MemoryFactView, MemoryWorkspaceSwitchView, MemoryWorkspaceView, OpenSelect, SettingsHost, SettingsUi,
     ShortcutEditorUi, ShortcutMutation, SidebarView, UsageDataStatus,
 };
+pub use leave::leave_section;
 pub use registry::PageRegistry;
 pub use shell::view;
 pub use skills::{ConfiguredSkillView, DiscoveredSkillView, SkillEditorUi, SkillsUi};

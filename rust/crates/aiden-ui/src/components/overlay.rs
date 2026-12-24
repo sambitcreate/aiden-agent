@@ -5,18 +5,21 @@
 //! [`PopoverState`]); `sync` joins or leaves the app's [`LayerStack`] so custom layers know what
 //! covers them. Escape reaches overlays first ([`route_escape`]), then uncovered custom layers.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use aiden_theme::generated::{RADII, Z};
-use rune::{Align, El, HasPopup, Icon, Key, ScrollSpec, Side, Transition, Tx, col, el, icon, row, text};
+use rune::{Align, El, HasPopup, Icon, Key, KeyEvent, ScrollSpec, Side, Transition, Tx, col, el, icon, row, text};
 
 use crate::components::button::{Button, Variant as ButtonVariant};
 use crate::focus::FocusExt;
 use crate::focus_return::{ClosingFocus, return_closing_focus};
+use crate::info_hint::{CLOSE_DELAY_MS, OPEN_DELAY_MS, OpenHint};
 use crate::layers::{EscapeKey, LayerId, LayerKind, LayerSlot, LayerStack};
 use crate::modality::{ModalityKey, ModalityTracker};
 use crate::motion::Motion;
 use crate::pal::Pal;
+use crate::typeahead::{MENU_TYPEAHEAD_MS, Typeahead, typeahead_match};
 use crate::typo::Type;
 
 fn shadows(e: El, p: &Pal, layers: &[aiden_theme::ShadowSpec]) -> El {
@@ -175,6 +178,8 @@ pub struct MenuState {
     pub modality: ModalityTracker,
     /// Where focus goes when the menu closes without an item moving it.
     pub closing: ClosingFocus,
+    /// The letters typed so far.
+    typed: Typeahead,
     slot: LayerSlot,
 }
 
@@ -191,22 +196,29 @@ pub enum MenuKey {
     Kept,
 }
 
-/// One menu row as [`MenuState::key`] sees it: its label (typeahead) and whether keys skip it.
-/// Labels and separators are passed as disabled.
+/// One menu row as [`MenuState::key`] sees it: its label (typeahead), whether keys skip it and
+/// whether it is the choice already made. Labels and separators are passed as disabled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MenuNav<'a> {
     pub label: &'a str,
     pub disabled: bool,
+    pub chosen: bool,
 }
 
 impl<'a> MenuNav<'a> {
     pub fn new(label: &'a str, disabled: bool) -> Self {
-        Self { label, disabled }
+        Self { label, disabled, chosen: false }
+    }
+
+    /// Enter on the choice already made only closes the menu.
+    #[must_use]
+    pub fn chosen(self, chosen: bool) -> Self {
+        Self { chosen, ..self }
     }
 
     /// The rows of `entries`, in order.
     pub fn of(entries: &'a [MenuEntry]) -> Vec<MenuNav<'a>> {
-        entries.iter().map(|e| MenuNav { label: e.label(), disabled: !e.navigable() }).collect()
+        entries.iter().map(|e| MenuNav::new(e.label(), !e.navigable()).chosen(e.chosen())).collect()
     }
 }
 
@@ -240,6 +252,7 @@ impl MenuState {
         }
         self.open = open;
         self.highlighted = if open && highlight_first { Some(0) } else { None };
+        self.typed.clear();
         self.slot.sync(layers, open, LayerKind::Menu, None, false);
     }
 
@@ -270,9 +283,10 @@ impl MenuState {
     }
 
     /// Radix's menu keys over `rows` (disabled rows skipped): arrows stop at the ends unless
-    /// `loop_`, Home/End jump, Enter/Space activate, Escape closes, Tab is kept, and a printable
-    /// character moves to the next enabled row whose label starts with it (typeahead).
-    pub fn key(&mut self, layers: &mut LayerStack, key: &Key, rows: &[MenuNav<'_>]) -> MenuKey {
+    /// `loop_`, Home/End jump, Enter/Space activate, Escape closes, Tab is kept, and letters typed
+    /// within a second of each other move to the enabled row whose label starts with them. `now_ms`
+    /// is the window clock.
+    pub fn key(&mut self, layers: &mut LayerStack, key: &Key, rows: &[MenuNav<'_>], now_ms: f64) -> MenuKey {
         if !self.open {
             return MenuKey::Ignored;
         }
@@ -321,23 +335,19 @@ impl MenuState {
                 self.highlighted = step(None, false);
                 MenuKey::Moved
             }
-            Key::Enter => self.activate(layers, enabled),
-            Key::Text(t) if t == " " => self.activate(layers, enabled),
+            Key::Enter => self.activate(layers, rows),
             Key::Text(t) => {
-                let mut chars = t.chars();
-                let (Some(c), None) = (chars.next(), chars.next()) else { return MenuKey::Ignored };
-                if c.is_whitespace() || c.is_control() || count == 0 {
-                    return MenuKey::Ignored;
-                }
-                let starts =
-                    |i: usize| rows[i].label.chars().next().is_some_and(|l| l.to_lowercase().eq(c.to_lowercase()));
-                // Radix's typeahead searches from the row after the highlight and wraps.
-                let from = self.highlighted.map_or(0, |h| h + 1);
-                match (0..count).map(|k| (from + k) % count).find(|i| enabled(*i) && starts(*i)) {
+                let Some(query) = self.typed.push(t, now_ms, MENU_TYPEAHEAD_MS) else {
+                    return if t == " " { self.activate(layers, rows) } else { MenuKey::Ignored };
+                };
+                let labels: Vec<&str> = rows.iter().map(|row| if row.disabled { "" } else { row.label }).collect();
+                match typeahead_match(&labels, self.highlighted, query) {
                     Some(i) => {
                         self.highlighted = Some(i);
                         MenuKey::Moved
                     }
+                    // A space inside a typed name never presses the row.
+                    None if t == " " => MenuKey::Kept,
                     None => MenuKey::Ignored,
                 }
             }
@@ -350,11 +360,11 @@ impl MenuState {
         }
     }
 
-    fn activate(&mut self, layers: &mut LayerStack, enabled: impl Fn(usize) -> bool) -> MenuKey {
-        match self.highlighted {
-            Some(i) if enabled(i) => {
+    fn activate(&mut self, layers: &mut LayerStack, rows: &[MenuNav<'_>]) -> MenuKey {
+        match self.highlighted.and_then(|i| Some((i, rows.get(i)?))) {
+            Some((i, row)) if !row.disabled => {
                 self.set_open(layers, false, false);
-                MenuKey::Activate(i)
+                if row.chosen { MenuKey::Closed } else { MenuKey::Activate(i) }
             }
             _ => MenuKey::Ignored,
         }
@@ -909,6 +919,9 @@ pub enum MenuEntry {
     Checkbox { item: MenuItem, checked: bool, sublabel: Option<String> },
     /// `DropdownMenuRadioItem`: `pl 28`, a 14 pt check at left 8 when selected.
     Radio { item: MenuItem, checked: bool },
+    /// `SelectItem`: drawn as a radio row, but an `option` of a `listbox`, the popup a
+    /// `SelectTrigger` says it opens.
+    Option { item: MenuItem, checked: bool },
     /// `DropdownMenuSubTrigger`: a row with a 14 pt tertiary chevron; highlighted while `open`.
     Sub { item: MenuItem, open: bool },
 }
@@ -923,6 +936,7 @@ impl MenuEntry {
             MenuEntry::Item(i)
             | MenuEntry::Checkbox { item: i, .. }
             | MenuEntry::Radio { item: i, .. }
+            | MenuEntry::Option { item: i, .. }
             | MenuEntry::Sub { item: i, .. } => Some(i),
             MenuEntry::Label(_) | MenuEntry::Separator => None,
         }
@@ -940,6 +954,11 @@ impl MenuEntry {
     /// Whether keys can highlight it.
     pub fn navigable(&self) -> bool {
         self.row_item().is_some_and(|i| !i.disabled)
+    }
+
+    /// Whether it is the choice already made: choosing it again only closes the menu.
+    pub fn chosen(&self) -> bool {
+        matches!(self, MenuEntry::Option { checked: true, .. } | MenuEntry::Radio { checked: true, .. })
     }
 }
 
@@ -995,10 +1014,52 @@ fn returning_dismiss<S: 'static>(
     })
 }
 
+thread_local! {
+    /// The letters typed into the open [`menu`] and its key. Its key handler is made anew by every
+    /// build, so they are kept here; only one menu takes keys at a time.
+    static TYPED: RefCell<(String, Typeahead)> = const { RefCell::new((String::new(), Typeahead::new())) };
+}
+
+/// Radix's arrows, Home, End and typeahead inside an open [`menu`]: the highlight and focus move
+/// together, starting at a list's checked option. A menu that keeps its own [`MenuState`] sets
+/// its own handler over this one.
+fn walk_rows<S: 'static>(
+    key: &str,
+    entries: &[MenuEntry],
+    highlighted: Option<usize>,
+    highlight: super::RowHandler<S>,
+) -> impl Fn(&mut S, &KeyEvent, &mut Tx) -> bool + 'static {
+    let key = key.to_owned();
+    let entries = entries.to_vec();
+    let from = highlighted
+        .or_else(|| entries.iter().position(|entry| matches!(entry, MenuEntry::Option { checked: true, .. })));
+    move |s, ev, tx| {
+        if ev.mods.cmd || ev.mods.alt || ev.mods.ctrl {
+            return false;
+        }
+        let typed = TYPED.take();
+        let typed = if typed.0 == key { typed.1 } else { Typeahead::default() };
+        let mut state = MenuState { open: true, highlighted: from, typed, ..MenuState::default() };
+        let outcome = state.key(&mut LayerStack::default(), &ev.key, &MenuNav::of(&entries), tx.clock() * 1000.0);
+        TYPED.set((key.clone(), std::mem::take(&mut state.typed)));
+        match outcome {
+            MenuKey::Moved => {}
+            MenuKey::Kept => return matches!(ev.key, Key::Text(_)),
+            _ => return false,
+        }
+        if let Some((row, item)) = state.highlighted.and_then(|row| Some((row, entries.get(row)?.row_item()?))) {
+            highlight(s, Some(row));
+            tx.focus(format!("{key}-{}", item.id), true);
+        }
+        true
+    }
+}
+
 /// Menu content: `min-w 192 radius popover popover fill p 4 shadow-popover`; items `min-h 28
 /// radius 8 px 8 py 4 gap 8`. One highlight, from keys and the pointer alike: `fill-accent`
 /// with its foreground ink (red rows: `fill-danger`). `color="red"` rows draw `--support-red`,
-/// `status-red` rows `--status-red`.
+/// `status-red` rows `--status-red`. Choosing the option or radio row already checked only closes
+/// the menu: a `Select`'s `onValueChange` runs on a change, and a radio row chosen again changes nothing.
 #[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
 pub fn menu<S: 'static>(
     key: &str,
@@ -1011,23 +1072,25 @@ pub fn menu<S: 'static>(
     t: &Type,
 ) -> El {
     let MenuHandlers { select, highlight, dismiss } = handlers;
-    let dismiss = returning_dismiss(anchor, ClosingFocus::default(), dismiss);
+    let dismiss = Rc::new(returning_dismiss(anchor, ClosingFocus::default(), dismiss));
+    let close = dismiss.clone();
+    let role = if entries.iter().any(|entry| matches!(entry, MenuEntry::Option { .. })) { "listbox" } else { "menu" };
     let mut content = col()
         .key(key.to_owned())
-        .role("menu")
+        .role(role)
         .min_w(192.0)
         .radius(RADII.popover)
         .fill(p.popover)
         .padding(4.0)
         .anchored(anchor.to_owned(), Side::Bottom, Align::Start, 6.0)
         .raise()
+        .on_key(walk_rows(key, entries, highlighted, highlight.clone()))
         .modal_tx(true, move |s: &mut S, tx: &mut Tx| dismiss(s, tx));
     content = shadows(content, p, p.elevation.popover);
     for (i, entry) in entries.iter().enumerate() {
         let item = match entry {
             MenuEntry::Label(l) => {
-                content =
-                    content.child(text(l.clone()).role("label").font(t.small_strong).color(p.text3).px(8.0).py(6.0));
+                content = content.child(text(l.clone()).role("label").font(t.small).color(p.text3).px(8.0).py(6.0));
                 continue;
             }
             MenuEntry::Separator => {
@@ -1037,6 +1100,7 @@ pub fn menu<S: 'static>(
             MenuEntry::Item(item)
             | MenuEntry::Checkbox { item, .. }
             | MenuEntry::Radio { item, .. }
+            | MenuEntry::Option { item, .. }
             | MenuEntry::Sub { item, .. } => item,
         };
         let open_sub = matches!(entry, MenuEntry::Sub { open: true, .. });
@@ -1055,6 +1119,7 @@ pub fn menu<S: 'static>(
         let (role, checked, indicator) = match entry {
             MenuEntry::Checkbox { checked, .. } => ("menuitemcheckbox", Some(*checked), true),
             MenuEntry::Radio { checked, .. } => ("menuitemradio", Some(*checked), true),
+            MenuEntry::Option { checked, .. } => ("option", Some(*checked), true),
             _ => ("menuitem", None, false),
         };
         let mut row_el = row()
@@ -1131,9 +1196,15 @@ pub fn menu<S: 'static>(
             let sel = select.clone();
             let id = item.id.clone();
             let hi = highlight.clone();
-            row_el = row_el.on_press(move |s: &mut S, tx: &mut Tx| sel(s, &id, tx)).on_hover_change(
-                move |s: &mut S, inside: bool, _tx: &mut Tx| hi(s, if inside { Some(i) } else { None }),
-            );
+            let chosen = entry.chosen();
+            let close = close.clone();
+            // Radix rows press on Return as well as Space.
+            row_el = row_el
+                .on_press(move |s: &mut S, tx: &mut Tx| if chosen { close(s, tx) } else { sel(s, &id, tx) })
+                .press_on_return()
+                .on_hover_change(move |s: &mut S, inside: bool, _tx: &mut Tx| {
+                    hi(s, if inside { Some(i) } else { None });
+                });
         }
         content = content.child(row_el);
     }
@@ -1264,6 +1335,48 @@ pub fn info_hint_content(key: &str, anchor: &str, body: &str, m: &Motion, p: &Pa
         p.elevation.popover,
     );
     popup_motion(content, PopupMotion::Popover(Side::Bottom), m)
+}
+
+/// An `InfoHint`: the "About <topic>" button, with `body` in its popover while `open` holds `key`.
+/// It opens when the pointer rests on it or the keyboard reaches it; a click, Return or Space
+/// pins it, and Escape closes it.
+pub fn info_hint<S: 'static>(
+    key: &str,
+    (topic, body): (&str, &str),
+    open: &OpenHint,
+    slot: impl Fn(&mut S) -> &mut OpenHint + 'static,
+    m: &Motion,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let shown = open.is_open(key);
+    let tip = format!("{key}-tip");
+    let slot = Rc::new(slot);
+    let id: Rc<str> = key.into();
+    let on = |act: fn(&mut OpenHint, &str, bool)| {
+        let (slot, id) = (slot.clone(), id.clone());
+        move |s: &mut S, on: bool, _: &mut Tx| act(slot(s), &id, on)
+    };
+    let (press, escape) = ((slot.clone(), id.clone()), (slot.clone(), id.clone()));
+    let trigger = info_hint_trigger_for(key, topic, Some(&tip), shown, p)
+        .on_press(move |s: &mut S| press.0(s).press(&press.1))
+        .press_on_return()
+        .on_focus_change(on(OpenHint::focus))
+        // Escape closes the open hint and goes no further, as Radix's popover does.
+        .on_key(move |s: &mut S, ev, _tx: &mut Tx| {
+            ev.key == Key::Escape && escape.0(s).is_open(&escape.1) && escape.0(s).close()
+        });
+    let delay = |ms: f64| std::time::Duration::from_millis(ms as u64);
+    let mut wrap = row()
+        .key(format!("{key}-hint"))
+        .items_center()
+        .on_hover_change(on(OpenHint::hover))
+        .hover_delays(delay(OPEN_DELAY_MS), delay(CLOSE_DELAY_MS))
+        .child(trigger);
+    if shown {
+        wrap = wrap.child(info_hint_content(&tip, key, body, m, p, t));
+    }
+    wrap
 }
 
 /// One-shot return-focus target (`ProviderEditorFocusTarget` in `provider-editor-focus.ts`).

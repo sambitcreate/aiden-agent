@@ -743,6 +743,12 @@ impl DesktopBotCatalog {
         self.inventory_leases.invalidate(BotRuntimeInventoryMutation::ProviderConfiguration);
     }
 
+    /// Lets go of the attached MCP manager (`crate::quit`).
+    pub fn detach(&self) {
+        let manager = self.mcp_manager.lock().unwrap_or_else(PoisonError::into_inner).take();
+        drop(manager);
+    }
+
     /// Observe discovered skill files so edits invalidate Bot runtime inventory leases.
     pub fn watch_skill_files(&self, files: &[PathBuf]) {
         self.skill_watcher.watch_skill_files(files);

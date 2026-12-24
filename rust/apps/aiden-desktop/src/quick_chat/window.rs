@@ -213,6 +213,12 @@ impl QuickChatBridge {
         self.lock().runtime = Some(runtime);
     }
 
+    /// Lets go of the main app's services (`crate::quit`).
+    pub fn detach_runtime(&self) {
+        let runtime = self.lock().runtime.take();
+        drop(runtime);
+    }
+
     /// Attaches the live Rune window handles once `rune_app` creates both windows.
     pub fn attach_handles(
         &self,

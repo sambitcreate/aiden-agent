@@ -7,7 +7,7 @@ use aiden_theme::{Rgba, ShadowSpec};
 use aiden_ui::Pal;
 use rune::{El, Key, KeyEvent, Tx, col, el, text};
 
-use crate::Look;
+use crate::{Look, SettingsHost};
 
 /// `.settings-page-heading`: margin 0 4 26; `h1` at `clamp(20, s·1.85, 32)`, 600, −0.025em,
 /// line height 1.25; the description `text-small`, secondary, line height 1.5, 6 below.
@@ -72,6 +72,16 @@ pub fn shadowed_clip(clipped: El, radius: f32, p: &Pal, layers: &[ShadowSpec]) -
 
 /// Selects a radio value.
 pub type SelectValue<S> = Rc<dyn Fn(&mut S, &str, &mut Tx)>;
+
+/// The `SelectValue` of a group that shows `current`: choosing the value already chosen does nothing.
+pub(crate) fn on_change<S: 'static>(current: &str, choose: impl Fn(&mut S, &str) + 'static) -> SelectValue<S> {
+    let current = current.to_owned();
+    Rc::new(move |s: &mut S, value: &str, _tx: &mut Tx| {
+        if value != current {
+            choose(s, value);
+        }
+    })
+}
 /// Opens a Settings section.
 pub type SelectSection<S> = Rc<dyn Fn(&mut S, aiden_settings_core::SettingsSection, &mut Tx)>;
 
@@ -314,4 +324,38 @@ pub fn field_responsive(
         .py(12.0)
         .min_h(64.0)
         .gap(SETTINGS.row_gap)
+}
+
+/// An `InfoHint`: the "About <topic>" button, with `body` in its popover while it is open.
+/// Settings keeps one hint open at a time.
+pub fn info_hint<H: SettingsHost + 'static>(host: &H, key: &str, topic: &str, body: &str, look: &Look) -> El {
+    aiden_ui::components::overlay::info_hint(
+        key,
+        (topic, body),
+        &host.settings_ui().open_hint,
+        |h: &mut H| &mut h.settings_ui_mut().open_hint,
+        &look.m,
+        &look.p,
+        &look.t,
+    )
+}
+
+/// `SettingsDisclosure`'s `description` with an `InfoHint` after its text.
+pub fn disclosure_description(copy: &str, hint: Option<El>, look: &Look) -> El {
+    let mut line = rune::row()
+        .w_full()
+        .items_center()
+        .gap(6.0)
+        .child(text(copy.to_owned()).font(look.t.small).color(look.p.text2).min_w(0.0).wrap());
+    if let Some(hint) = hint {
+        line = line.child(hint);
+    }
+    line
+}
+
+/// `oklch(from var(--support-warning) max(l, 0.8) max(c, 0.15) h / 0.8)`: light schemes darken the
+/// tone for text, so the waiting bar lifts it back to an amber (settings.css:606).
+pub(crate) fn waiting_amber(tone: rune::Color) -> rune::Color {
+    let [l, a, b, _] = tone.to_oklab();
+    rune::oklcha(l.max(0.8), a.hypot(b).max(0.15), b.atan2(a).to_degrees(), 0.8)
 }

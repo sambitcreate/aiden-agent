@@ -221,6 +221,7 @@ fn aiden_asks_to_open_design_mode_on_a_card_and_not_now_holds_for_the_rest_of_th
     let results = results_text(&entered);
     assert!(results.contains("entered"), "{results}");
     assert!(results.contains("placed"), "{results}");
+    assert!(results.contains("requested"), "the open canvas is asked to show the note: {results}");
     app.wait_until("the note on the canvas", |a| frame(a, "Pricing directions").is_some());
     // canvas_focus brings the new note into view, with room around it.
     app.wait_until("the note in view", |a| stands_clear_of_the_edges(a, "Pricing directions"));

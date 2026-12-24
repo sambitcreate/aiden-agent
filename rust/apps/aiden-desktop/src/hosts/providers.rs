@@ -9,6 +9,9 @@ use rune::El;
 
 use crate::app::App;
 
+/// The Advanced fold's save controller (`titleProviderSave`).
+const TITLE_PROVIDER_SAVES: &str = "chat-title-provider";
+
 /// The Providers page in Settings (`aiden_feature_providers::providers_page` over the app).
 pub(super) fn providers_page(s: &App, _section: SettingsSection, look: &Look) -> El {
     let look = aiden_feature_providers::Look { p: look.p, t: look.t, m: look.m };
@@ -24,9 +27,14 @@ pub(super) fn with_disclosures(mut registry: PageRegistry<App>) -> PageRegistry<
             s.voice_ui.tts.delivery_fold.set_open(true);
             s.voice_ui.tts.disabled_options_fold.set_open(true);
         })
+        .register_disclosure("tts-disabled-options-fold", |s| s.voice_ui.tts.disabled_options_fold.set_open(true))
         .register_disclosure("dictation-vocabulary-group", |s| {
             s.voice_ui.vocabulary_fold.set_open(true);
         })
+        .register_disclosure("local-voice-performance-fold", |s| s.voice_ui.local_voice.performance_fold.set_open(true))
+        .register_disclosure("dictation-capture-options-fold", |s| s.voice_ui.shortcut.capture_fold.set_open(true))
+        .register_disclosure("aiden-live-readiness", |s| s.live.settings_page.readiness_fold.set_open(true))
+        .register_disclosure("live-voice-and-look", |s| s.live.settings_page.voice_and_look.fold.set_open(true))
         .register_disclosure("live-audio-group", |s| {
             s.live.settings_page.audio_fold.set_open(true);
         });
@@ -130,10 +138,17 @@ impl ProvidersHost for App {
         Some(self.settings.as_ref().and_then(|s| s.chat_title_provider_id.as_deref()).unwrap_or("automatic"))
     }
     fn set_chat_title_provider_id(&mut self, value: &str) {
-        let patch = aiden_json::json!({ "chatTitleProviderId": value });
-        if let Ok(next) = self.services.settings.set(&patch) {
-            self.settings = Some(next.settings);
-        }
+        aiden_feature_settings::save_banner::save_patch(
+            self,
+            TITLE_PROVIDER_SAVES,
+            aiden_json::json!({ "chatTitleProviderId": value }),
+            "Couldn't save the chat title provider.",
+            aiden_feature_settings::save_banner::SaveOptions::default(),
+        );
+    }
+    fn title_provider_save_banner(&self) -> Option<rune::El> {
+        let look = aiden_feature_settings::SettingsHost::settings_look(self);
+        aiden_feature_settings::save_banner::save_banner(self, TITLE_PROVIDER_SAVES, 28.0, &look)
     }
     fn open_external(&mut self, url: &str) -> Result<(), String> {
         crate::links::open_external(self, url)

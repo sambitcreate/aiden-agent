@@ -15,6 +15,7 @@ use aiden_settings_core::section::{
     page_for, settings_location, settings_tab_for, settings_tab_label,
 };
 use aiden_settings_core::{SETTINGS_GROUPS, SettingsPage, SettingsPageId, SettingsSection};
+use aiden_shell::roving::{Arrival, RovingAction, RovingItem};
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::field::{Focus, ListSearch};
@@ -58,6 +59,9 @@ const HEADER_BAND: f32 = 52.0;
 /// `scrollbar-gutter: stable` with `scrollbar-width: thin`: the reserved gutter Chromium leaves
 /// in a `ScrollArea` (11 on macOS, 10 on Linux).
 const SCROLL_GUTTER: f32 = aiden_ui::components::shell::SCROLLBAR_GUTTER;
+
+/// `.scroll-edge-mask`: how far a clipped top or bottom edge fades (styles.css:805).
+const SCROLL_FADE: f32 = 14.0;
 /// Shared split storage keys (`storageKey="aiden-agent"` in `settings-view.tsx` and `chat-layout.tsx`).
 pub const SIDEBAR_WIDTH_KEY: &str = "aiden-agent.sidebar-width";
 pub const SIDEBAR_COLLAPSED_KEY: &str = "aiden-agent.sidebar-collapsed";
@@ -289,42 +293,25 @@ pub fn select_from_sidebar(host: &mut dyn SettingsHost, section: SettingsSection
     }
 }
 
-/// [`open_section`] without moving the content, for a jump that scrolls to a row itself.
-pub(crate) fn enter_section(host: &mut dyn SettingsHost, section: SettingsSection) {
+/// Opens `section` without moving the content: what [`open_section`], a jump to a row and a
+/// navigation to a Settings route share. The section that was open is left first.
+pub fn enter_section(host: &mut dyn SettingsHost, section: SettingsSection) {
     let location: SettingsLocation = settings_location(section, true, host.now_ms());
-    if host.settings_ui().section == SettingsSection::Appearance && section != SettingsSection::Appearance {
-        // Leaving Appearance with unsaved edits saves them at once.
-        crate::appearance::flush(host);
+    if host.settings_ui().section == section {
+        let ui = host.settings_ui_mut();
+        // Choosing Connectors again returns to its overview (`#1073` M3).
+        ui.mcp.unmount();
+        ui.workspace_return = None;
+        ui.reveal.clear();
+        ui.open_select = None;
+        ui.memory_workspace_menu_open = false;
+        ui.open_hint.close();
+    } else {
+        crate::leave_section(host);
     }
-    if host.settings_ui().section == SettingsSection::RemoteAccess && section != SettingsSection::RemoteAccess {
-        // Unmounting / leaving Remote Access closes any open pairing window.
-        crate::remote_access::close_open_pairing(host);
-    }
-    if host.settings_ui().section == SettingsSection::Shortcut && section != SettingsSection::Shortcut {
-        // Unmounting / leaving Keyboard shortcuts releases recorder suspension.
-        crate::shortcuts::release_recording(host);
-    }
-    if host.settings_ui().section == SettingsSection::ImageGeneration && section != SettingsSection::ImageGeneration {
-        // Unmounting / leaving Image Generation drops a typed provider key.
-        crate::image_generation::leave(host);
-    }
-    if host.settings_ui().section == SettingsSection::Mcp || section == SettingsSection::Mcp {
-        // Leaving or re-selecting Connectors returns to the Connectors overview (`#1073` M3).
-        host.settings_ui_mut().mcp.unmount();
-    }
-    let prev_section = host.settings_ui().section;
     let ui = host.settings_ui_mut();
     ui.section = section;
     ui.anchor = location.anchor;
-    ui.workspace_return = None;
-    if section != prev_section {
-        ui.saves.clear();
-    }
-    ui.reveal.clear();
-    ui.open_select = None;
-    ui.memory_workspace_menu_open = false;
-    ui.memory_global_hint_open = false;
-    ui.memory_workspaces_hint_open = false;
     if section == SettingsSection::Limits {
         // `SettingsDisclosure defaultOpen`: saved model budgets open the form on mount.
         crate::limits::sync_disclosure(host);
@@ -587,10 +574,7 @@ fn sidebar_body<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         .child(text(back_label).font(t.regular).color(p.text2).truncate().min_w(0.0))
         .on_press(|s: &mut H, tx: &mut Tx| {
             let return_ctx = s.settings_ui_mut().workspace_return.take();
-            s.settings_ui_mut().saves.clear();
-            if s.settings_ui().section == SettingsSection::Shortcut {
-                crate::shortcuts::release_recording(s);
-            }
+            crate::leave_section(s);
             s.leave_settings(tx);
             if let Some(ctx) = return_ctx {
                 s.reopen_workspace_settings(ctx, tx);
@@ -689,19 +673,20 @@ fn sidebar_body<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                     .child(list),
             );
         }
-        if hits_in_listbox {
-            if let Some(row_hits) = listbox_hits {
-                listbox = listbox.child(row_hits);
-            }
-            nav = nav.child(listbox);
-        }
+        // Main keeps the listbox while a search matches nothing (settings-sidebar.tsx:266).
+        nav = nav.child(listbox.children(listbox_hits));
     } else {
-        let nav_order: Rc<[SettingsPageId]> = SETTINGS_GROUPS
+        let nav_order: Rc<[RovingItem]> = SETTINGS_GROUPS
             .iter()
-            .flat_map(|g| rows.iter().filter(move |r| r.page.group == *g).map(|r| r.page.id))
+            .flat_map(|g| rows.iter().filter(move |r| r.page.group == *g))
+            .map(|r| RovingItem::new(nav_key(r.page.id), r.page.title).current(active == Some(r.page.id)))
             .collect();
-        let mut groups_col = col().w_full().gap(14.0).focus_group();
-        let mut flat_idx = 0usize;
+        let mut groups_col =
+            col().w_full().gap(14.0).focus_group().on_focus_within_change(|s: &mut H, inside: bool, _tx: &mut Tx| {
+                if !inside {
+                    s.settings_ui_mut().nav_roving.focus_out();
+                }
+            });
         for group in SETTINGS_GROUPS {
             let items: Vec<&NavRow> = rows.iter().filter(|r| r.page.group == group).collect();
             if items.is_empty() {
@@ -710,8 +695,7 @@ fn sidebar_body<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             let mut list = col().w_full().gap(2.0);
             for item in items {
                 let selected = active == Some(item.page.id);
-                list = list.child(nav_row::<H>(item, selected, flat_idx, nav_order.clone(), look));
-                flat_idx += 1;
+                list = list.child(nav_row::<H>(item, selected, nav_order.clone(), look));
             }
             groups_col = groups_col.child(
                 col()
@@ -731,39 +715,32 @@ fn sidebar_body<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     }
 
     col().key("settings-sidebar").w_full().h_full().child(row().h(HEADER_BAND).w_full()).child(
-        col()
-            .key(SIDEBAR_SCROLL_KEY)
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .scroll(ScrollSpec { stick_bottom: false })
-            .pr(SCROLL_GUTTER)
-            .child(
-                col()
-                    .w_full()
-                    .px(10.0)
-                    .pb(12.0)
-                    .child(back)
-                    .child(header)
-                    .child(search)
-                    .child(live_region)
-                    .child(nav)
-                    .children(trailing_hits),
-            ),
+        p.apply_scroll_edge_fade(
+            col().key(SIDEBAR_SCROLL_KEY).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }),
+            SCROLL_FADE,
+        )
+        .pr(SCROLL_GUTTER)
+        .child(
+            col()
+                .w_full()
+                .px(10.0)
+                .pb(12.0)
+                .child(back)
+                .child(header)
+                .child(search)
+                .child(live_region)
+                .child(nav)
+                .children(trailing_hits),
+        ),
     )
 }
 
-fn nav_row<H: SettingsHost + 'static>(
-    item: &NavRow,
-    selected: bool,
-    index: usize,
-    nav_order: Rc<[SettingsPageId]>,
-    look: &Look,
-) -> El {
+fn nav_row<H: SettingsHost + 'static>(item: &NavRow, selected: bool, nav_order: Rc<[RovingItem]>, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     let target = item.target;
+    let (key, focused_key) = (nav_key(item.page.id), nav_key(item.page.id));
     let mut r = row()
-        .key(nav_key(item.page.id))
+        .key(key.clone())
         .role("button")
         .label(item.page.title)
         .focus_selected(selected)
@@ -782,21 +759,30 @@ fn nav_row<H: SettingsHost + 'static>(
         .no_focus_ring()
         .child(icon(nav_icon(item.page.id), 18.0).color(p.text2))
         .child(text(item.page.title).font(t.regular).color(p.text).truncate().min_w(0.0))
-        .on_press(move |s: &mut H, tx: &mut Tx| select_from_sidebar(s, target, tx))
-        .on_key(move |_s: &mut H, ev: &rune::KeyEvent, tx: &mut Tx| {
-            let n = nav_order.len();
-            if n == 0 || ev.mods.cmd || ev.mods.ctrl || ev.mods.alt {
-                return false;
+        .on_press(move |s: &mut H, tx: &mut Tx| {
+            if !tx.focus_visible() {
+                s.settings_ui_mut().nav_roving.pointer_down();
             }
-            let next = match ev.key {
-                Key::Down => (index + 1) % n,
-                Key::Up => (index + n - 1) % n,
-                Key::Home => 0,
-                Key::End => n - 1,
-                _ => return false,
-            };
-            tx.focus(nav_key(nav_order[next]), true);
-            true
+            select_from_sidebar(s, target, tx);
+        })
+        .on_focus_change(move |s: &mut H, on: bool, tx: &mut Tx| {
+            if on {
+                let modality = tx.focus_visible().then_some(Arrival::Keyboard);
+                s.settings_ui_mut().nav_roving.focus_in(&focused_key, modality);
+            }
+        })
+        // `useRovingRows`: arrows stop at the ends, Home and End jump, letters find a page.
+        .on_key(move |s: &mut H, ev: &rune::KeyEvent, tx: &mut Tx| {
+            let now = tx.clock() * 1_000.0;
+            match s.settings_ui_mut().nav_roving.key(&nav_order, &key, ev, false, now) {
+                RovingAction::Ignored | RovingAction::Toggle(_) => false,
+                RovingAction::Consumed => true,
+                RovingAction::Focus(next) => {
+                    tx.scroll_into_view(next.clone());
+                    tx.focus(next, true);
+                    true
+                }
+            }
         });
     if selected {
         r = r.current(rune::Current::Page);
@@ -965,12 +951,12 @@ pub fn content<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             .color(p.text)
             .truncate(),
     );
-    let scroll = col()
-        .key(CONTENT_KEY)
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec { stick_bottom: false })
+    let scroll = look
+        .p
+        .apply_scroll_edge_fade(
+            col().key(CONTENT_KEY).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: false }),
+            SCROLL_FADE,
+        )
         .pr(SCROLL_GUTTER)
         .child(col().w_full().items_center().child(col().w_full().max_w(1024.0).px(20.0).py(24.0).child(body)));
     col().w_full().h_full().child(header).child(scroll)

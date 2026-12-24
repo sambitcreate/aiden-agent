@@ -222,8 +222,8 @@ fn a_javascript_watch_checks_every_fifteen_seconds_only_while_the_task_has_an_en
     assert_eq!(effective(&h).trigger, codemode("return {};", 15, None));
 
     click_named(&mut h, "combobox", "How often to check");
-    assert!(is_disabled(&h, "menuitemradio", "15 seconds (requires Stop automatically)"));
-    click_named(&mut h, "menuitemradio", "1 min");
+    assert!(is_disabled(&h, "option", "15 seconds (requires Stop automatically)"));
+    click_named(&mut h, "option", "1 min");
     assert_eq!(effective(&h).trigger, codemode("return {};", 1, None));
 
     fill(&mut h, "sched-editor-expires", &local(NOW + 6 * HOUR));
@@ -336,8 +336,8 @@ fn a_mcp_push_event_task_loads_the_servers_events_and_saves_the_chosen_one() {
     }
     assert!(is_disabled(&h, "button", "Review task"), "an event is needed");
     click_named(&mut h, "combobox", "MCP event server");
-    assert!(h.by_role("menuitemradio", "Old").is_none(), "a disabled server can't be chosen");
-    click_named(&mut h, "menuitemradio", "Linear");
+    assert!(h.by_role("option", "Old").is_none(), "a disabled server can't be chosen");
+    click_named(&mut h, "option", "Linear");
 
     click_named(&mut h, "button", "Load events");
     assert_eq!(h.state().event_loads, ["linear"]);
@@ -429,8 +429,8 @@ fn a_push_event_task_on_a_hidden_connector_shows_its_name() {
     assert!(!has_text_containing(&h, "Unavailable connector"));
     choose(&mut h, "MCP event server", "Linear");
     click_named(&mut h, "combobox", "MCP event server");
-    assert!(h.by_role("menuitemradio", "Team calendar").is_some(), "it can be picked again");
-    assert!(h.by_role("menuitemradio", "Old").is_none(), "a connector that is off can't");
+    assert!(h.by_role("option", "Team calendar").is_some(), "it can be picked again");
+    assert!(h.by_role("option", "Old").is_none(), "a connector that is off can't");
 }
 
 /// Radix calls `onValueChange` only for another value, so the chosen option can be pressed safely.
@@ -465,7 +465,7 @@ fn picking_the_chosen_option_again_keeps_what_was_filled_in() {
         let before = effective(&h).trigger;
         choose(&mut h, "What the task checks", option);
         assert_eq!(effective(&h).trigger, before, "{option}");
-        assert!(h.by_role("menuitemradio", option).is_none(), "the list closes");
+        assert!(h.by_role("option", option).is_none(), "the list closes");
     }
 
     let mut initial = draft();
@@ -532,13 +532,13 @@ fn the_time_zone_list_offers_the_zones_this_computer_knows() {
         let [_, y, _, height] = h.by_key("sched-editor-timezone-menu").expect("the list").info.rect;
         y + height
     };
-    let node = h.by_role("menuitemradio", &last).expect("the last zone");
+    let node = h.by_role("option", &last).expect("the last zone");
     assert!(node.center().1 > bottom(&h), "a long list");
     assert!(h.wheel("sched-editor-timezone-menu", -100_000.0));
     h.settle();
-    let shown = h.by_role("menuitemradio", &last).expect("the last zone").center().1;
+    let shown = h.by_role("option", &last).expect("the last zone").center().1;
     assert!(shown < bottom(&h), "scrolled into view: {shown}");
-    click_named(&mut h, "menuitemradio", &last);
+    click_named(&mut h, "option", &last);
     assert_eq!(effective(&h).timezone, Some(last));
 }
 

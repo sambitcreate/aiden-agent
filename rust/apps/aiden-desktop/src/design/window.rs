@@ -601,8 +601,8 @@ impl DesktopDesignPane {
                 DesignUiEvent::PlaceAppRouteReply { req_id, reply } => {
                     self.shell.deliver_place_app_route_reply(req_id, reply);
                 }
-                DesignUiEvent::FocusRequested(req) if req.chat_id == self.shell.chat_id => {
-                    self.shell.receive_focus(CanvasFocusRequest {
+                DesignUiEvent::FocusRequested(req) => {
+                    let request = CanvasFocusRequest {
                         ids: req.frame_ids,
                         page_id: Some(req.page_id),
                         focus_id: req.focus_id,
@@ -610,9 +610,14 @@ impl DesktopDesignPane {
                         select: false,
                         keep_focus: false,
                         at: self.shell.sync.now_ms,
-                    });
+                    };
+                    if req.chat_id == self.shell.chat_id {
+                        self.shell.receive_focus(request);
+                    } else {
+                        // Kept until that chat's canvas opens (`useCanvasFocusRequests`).
+                        self.shell.focus_store.record(req.chat_id, request);
+                    }
                 }
-                DesignUiEvent::FocusRequested(_) => {}
                 DesignUiEvent::BakeTweaksReply { req_id, reply } => {
                     self.shell.deliver_bake_tweaks_reply(req_id, reply);
                 }

@@ -1,7 +1,7 @@
 //! port-of: renderer/components/scheduled-task-connector-fields.test.tsx
 //!
 //! `ConnectorTriggerFields` renders inside the editor's "When should it run?" set; Select options
-//! are `menuitemradio` rows in Rune.
+//! are the rows of a list box, `option`.
 
 use aiden_feature_scheduled::editor::{ConnectorSourceChoice, ConnectorSourceList};
 use aiden_feature_scheduled::task_view::{connector_trigger_ready, new_connector_trigger};
@@ -75,10 +75,10 @@ fn nothing_is_listed_until_find_sources_a_picked_mailbox_becomes_the_tasks_choic
     click_named(&mut h, "button", "Find sources");
     click_named(&mut h, "combobox", "Connected source");
     assert!(
-        !h.all_by_role("menuitemradio").iter().any(|n| n.name().is_some_and(|name| name.contains("Composio Calendar"))),
+        !h.all_by_role("option").iter().any(|n| n.name().is_some_and(|name| name.contains("Composio Calendar"))),
         "only mailboxes are offered for mail"
     );
-    click_named(&mut h, "menuitemradio", "iMCP Mail · me@example.test · Inbox");
+    click_named(&mut h, "option", "iMCP Mail · me@example.test · Inbox");
     assert_eq!(h.state().sources_calls, 1);
     assert!(has_text(&h, "Composio isn't connected yet."));
     let ScheduledTaskTrigger::Connector { source_choice_id, source, .. } = latest(&h) else {
@@ -119,7 +119,7 @@ fn an_edit_keeps_the_saved_source_until_the_watch_switches_between_mail_and_cale
     assert!(connector_trigger_ready(&latest(&h), saved_trigger(&h).as_ref()), "changing a filter keeps the source");
 
     click_named(&mut h, "combobox", "What the task watches");
-    click_named(&mut h, "menuitemradio", "Upcoming calendar events");
+    click_named(&mut h, "option", "Upcoming calendar events");
     let ScheduledTaskTrigger::Connector { condition, .. } = latest(&h) else {
         panic!("a connector trigger");
     };

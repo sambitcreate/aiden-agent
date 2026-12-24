@@ -158,9 +158,19 @@ fn open_disclosure<H: SettingsHost>(host: &mut H, key: &str) {
     let ui = host.settings_ui_mut();
     match key {
         crate::limits::BUDGETS_KEY => ui.limits.budgets_open = Some(true),
-        "subagent-models-advanced" => ui.subagents.advanced_open = true,
+        "subagent-models-roles" => ui.subagents.roles_fold.set_open(true),
+        "subagent-models-allowed" => ui.subagents.allowed_fold.set_open(true),
+        "subagent-models-advanced" => ui.subagents.advanced_fold.set_open(true),
+        crate::subagents_watchdog::GUIDANCE_KEY => ui.subagents.guidance_fold.set_open(true),
+        crate::approvals::ADVANCED_GROUP_KEY => ui.approval_rules.advanced_fold.set_open(true),
+        "approval-rules-trust-links" => ui.approval_rules.trust_links_fold.set_open(true),
+        // One fold holds every group while no rule stands; another holds the empty ones after.
+        "approval-rules-empty-fold" => {
+            ui.approval_rules.empty_rules_fold.set_open(true);
+            ui.approval_rules.other_groups_fold.set_open(true);
+        }
         "remote-computer-disclosure" => ui.remote.computer_disclosure_open = true,
-        "remote-connection-disclosure" => ui.remote.connection_disclosure_open = true,
+        "remote-connection-disclosure" => ui.remote.connection_disclosure.set_open(true),
         "remote-workspace-disclosure" => ui.remote.workspace_disclosure_open = true,
         _ => {}
     }

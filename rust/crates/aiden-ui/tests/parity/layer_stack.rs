@@ -181,7 +181,7 @@ fn an_uncontrolled_menu_is_on_the_stack_only_while_open() {
     assert!(!l.has_open());
     menu.set_open(&mut l, true, true);
     assert!(l.has_open_kind(LayerKind::Menu));
-    let _ = menu.key(&mut l, &Key::Escape, &[aiden_ui::components::overlay::MenuNav::new("", false)]);
+    let _ = menu.key(&mut l, &Key::Escape, &[aiden_ui::components::overlay::MenuNav::new("", false)], 0.0);
     assert!(!menu.open);
     assert!(!l.has_open());
 }
@@ -226,7 +226,7 @@ fn a_controlled_menu_hears_each_open_change_once_and_joins_the_stack_while_open(
     menu.set_open(&mut l, true, true);
     menu.set_open(&mut l, true, true);
     assert!(l.has_open_kind(LayerKind::Menu));
-    let _ = menu.key(&mut l, &Key::Escape, &[aiden_ui::components::overlay::MenuNav::new("", false)]);
+    let _ = menu.key(&mut l, &Key::Escape, &[aiden_ui::components::overlay::MenuNav::new("", false)], 0.0);
     assert_eq!(menu.changes, [true, false]);
     assert!(!l.has_open());
 }
@@ -261,6 +261,6 @@ fn a_context_menu_joins_the_stack_while_open() {
     // A secondary click opens it at the pointer.
     menu.set_open(&mut l, true, false);
     assert!(l.has_open_kind(LayerKind::Menu));
-    let _ = menu.key(&mut l, &Key::Escape, &[aiden_ui::components::overlay::MenuNav::new("", false)]);
+    let _ = menu.key(&mut l, &Key::Escape, &[aiden_ui::components::overlay::MenuNav::new("", false)], 0.0);
     assert!(!l.has_open());
 }

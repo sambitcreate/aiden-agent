@@ -1,9 +1,10 @@
 //! port-of: renderer/components/settings/scheduled-tasks-settings.test.tsx
 
 use aiden_feature_scheduled::host::{
-    KeepAwakeStatusView, ScheduledLook, ScheduledSettingsHost, ScheduledSettingsPageState,
+    KeepAwakeStatusView, ScheduledLook, ScheduledSaveError, ScheduledSettingChange, ScheduledSettingsHost,
+    ScheduledSettingsPageState,
 };
-use aiden_feature_scheduled::settings_page::{keep_awake_status_line, page};
+use aiden_feature_scheduled::settings_page::{TIMEZONE_KEY, keep_awake_status_line, page};
 use aiden_rune_test::Harness;
 use aiden_schedule::types::{ScheduledTaskMode, ScheduledTaskPermission};
 use aiden_ui::{Pal, Type};
@@ -11,6 +12,8 @@ use aiden_ui::{Pal, Type};
 struct MockSettingsHost {
     state: ScheduledSettingsPageState,
     patches: Vec<String>,
+    /// Why the next Default timezone or Bot routine keep-awake save fails.
+    refuses: Option<&'static str>,
 }
 
 impl MockSettingsHost {
@@ -18,6 +21,7 @@ impl MockSettingsHost {
         Self {
             state: ScheduledSettingsPageState { keep_awake, ..ScheduledSettingsPageState::default() },
             patches: Vec::new(),
+            refuses: None,
         }
     }
 }
@@ -52,6 +56,11 @@ impl ScheduledSettingsHost for MockSettingsHost {
         self.state.settings.default_notify = enabled;
     }
     fn scheduled_settings_set_timezone(&mut self, tz: String) {
+        self.patches.push(format!("timezone:{tz}"));
+        if let Some(cause) = self.refuses.take() {
+            self.state.save_error = Some(ScheduledSaveError::new(ScheduledSettingChange::Timezone(tz), cause));
+            return;
+        }
         self.state.settings.default_timezone = tz;
     }
     fn scheduled_settings_set_check_backs(&mut self, enabled: bool) {
@@ -63,8 +72,13 @@ impl ScheduledSettingsHost for MockSettingsHost {
         self.patches.push(format!("keepAwake:{enabled}"));
     }
     fn scheduled_settings_set_keep_awake_for_bot_routines(&mut self, enabled: bool) {
-        self.state.settings.keep_awake_for_bot_routines = enabled;
         self.patches.push(format!("keepAwakeForBotRoutines:{enabled}"));
+        if let Some(cause) = self.refuses.take() {
+            let change = ScheduledSettingChange::KeepAwakeForBotRoutines(enabled);
+            self.state.save_error = Some(ScheduledSaveError::new(change, cause));
+            return;
+        }
+        self.state.settings.keep_awake_for_bot_routines = enabled;
     }
     fn scheduled_settings_open_tasks_view(&mut self) {}
     fn scheduled_settings_retry(&mut self) {}
@@ -139,12 +153,69 @@ fn a_host_that_cant_keep_itself_awake_shows_no_keep_awake_row() {
     assert!(h.by_role("group", KEEP_AWAKE).is_none());
 }
 
+/// Types `zone` into Default timezone and leaves the field.
+fn set_timezone(h: &mut Harness<MockSettingsHost>, zone: &str) {
+    h.focus(TIMEZONE_KEY);
+    h.settle();
+    h.update(|s, _| s.state.timezone_edit = rune::TextEdit::new(zone.to_owned()));
+    h.press("Enter");
+    h.settle();
+}
+
+/// rust-only: clearing Default timezone shows inline validation feedback and valid changes save cleanly
+#[test]
+fn clearing_default_timezone_shows_inline_validation_feedback_and_valid_changes_save_cleanly() {
+    let mut h = mount(KeepAwakeStatusView::default());
+    h.update(|s, _| s.state.settings.default_timezone = "UTC".to_owned());
+    set_timezone(&mut h, "   ");
+    let alert = h.all_by_role("alert").pop().expect("the validation feedback");
+    assert!(crate::support::subtree_texts(&h, alert.key()).iter().any(|t| t.contains("Enter an IANA timezone")));
+    assert!(h.state().patches.is_empty());
+
+    set_timezone(&mut h, "America/New_York");
+    assert_eq!(h.state().patches, ["timezone:America/New_York"]);
+    assert!(h.all_by_role("alert").is_empty());
+    assert!(!has_text(&h, "Saved"), "settings saves do not add a success label");
+}
+
+/// Rust-only: main's "a timezone change made while another scheduled save is in flight queues
+/// instead of being dropped" (`scheduled-tasks-settings.test.tsx:120`), which came after v0.72.
+///
+/// A save is one synchronous write here, so there is nothing to wait for; what holds is main's
+/// outcome: both changes are saved, in order, and neither undoes the other.
+#[test]
+fn a_timezone_typed_right_after_another_change_is_saved_as_well() {
+    let mut h = mount(KeepAwakeStatusView::default());
+    h.update(|s, _| s.state.settings.default_timezone = "UTC".to_owned());
+    crate::support::click_named(&mut h, "switch", "Enable scheduled tasks");
+    set_timezone(&mut h, "America/New_York");
+    assert_eq!(h.state().patches, ["enabled:false", "timezone:America/New_York"]);
+    assert!(!crate::support::is_checked(&h, "switch", "Enable scheduled tasks"));
+    assert_eq!(h.state().state.settings.default_timezone, "America/New_York");
+    assert!(h.all_by_role("alert").is_empty());
+}
+
+/// Rust-only: the page's `SettingsSaveBanner`, which the React suite only covers through the app.
+#[test]
+fn a_change_that_does_not_save_waits_in_the_banner_for_retry() {
+    let mut h = mount(KeepAwakeStatusView::default());
+    h.update(|s, _| {
+        s.state.settings.default_timezone = "UTC".to_owned();
+        s.refuses = Some("Disk full");
+    });
+    set_timezone(&mut h, "Europe/Paris");
+    assert!(has_text(&h, "Couldn’t save the default timezone. Disk full"));
+    crate::support::click_named(&mut h, "button", "Retry");
+    assert_eq!(h.state().patches, ["timezone:Europe/Paris", "timezone:Europe/Paris"]);
+    assert_eq!(h.state().state.settings.default_timezone, "Europe/Paris");
+    assert!(h.all_by_role("alert").is_empty());
+}
+
 /// main: renderer/components/settings/scheduled-tasks-settings.tsx:322-338
 #[test]
 fn keep_awake_for_bot_routines_shows_only_while_keep_awake_is_on() {
     let label = "Keep awake for upcoming Bot routines";
-    let mut h = Harness::mount(MockSettingsHost::new(KeepAwakeStatusView::default()), view, (900.0, 1600.0), false);
-    h.settle();
+    let mut h = mount(KeepAwakeStatusView::default());
     assert!(!h.state().state.settings.keep_awake_for_bot_routines, "off until it is chosen");
     crate::support::click_named(&mut h, "switch", label);
     assert_eq!(h.state().patches, ["keepAwakeForBotRoutines:true"]);
@@ -158,4 +229,20 @@ fn keep_awake_for_bot_routines_shows_only_while_keep_awake_is_on() {
     });
     h.settle();
     assert!(h.by_role("switch", label).is_none(), "nor on a computer that can't be kept awake");
+}
+
+/// The routine switch retries as itself: main's `SettingsSaveBanner` saves the failed patch again
+/// (scheduled-tasks-settings.tsx:91-95).
+#[test]
+fn a_bot_routine_keep_awake_change_that_does_not_save_can_be_retried() {
+    const ROUTINES: &str = "Keep awake for upcoming Bot routines";
+    let mut h = mount(KeepAwakeStatusView::default());
+    h.update(|s, _| s.refuses = Some("Disk full"));
+    crate::support::click_named(&mut h, "switch", ROUTINES);
+    assert!(has_text(&h, "Couldn’t update scheduled task settings. Disk full"));
+    assert!(!crate::support::is_checked(&h, "switch", ROUTINES));
+    crate::support::click_named(&mut h, "button", "Retry");
+    assert_eq!(h.state().patches, ["keepAwakeForBotRoutines:true", "keepAwakeForBotRoutines:true"]);
+    assert!(crate::support::is_checked(&h, "switch", ROUTINES));
+    assert!(h.all_by_role("alert").is_empty());
 }

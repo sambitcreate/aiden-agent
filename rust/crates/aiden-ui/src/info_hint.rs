@@ -198,3 +198,63 @@ impl InfoHintState {
         }
     }
 }
+
+/// Which of a page's hints is open. One slot per page: opening one closes the other, as leaving
+/// one React hint for another does. The view supplies the hover delays.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OpenHint {
+    open: Option<String>,
+    pinned: bool,
+    focused: Option<String>,
+}
+
+impl OpenHint {
+    /// Whether the hint `key` shows.
+    pub fn is_open(&self, key: &str) -> bool {
+        self.open.as_deref() == Some(key)
+    }
+
+    fn show(&mut self, key: &str, pinned: bool) {
+        self.pinned = pinned || (self.pinned && self.is_open(key));
+        self.open = Some(key.to_owned());
+    }
+
+    /// Closes the open hint; `false` when none was open.
+    pub fn close(&mut self) -> bool {
+        self.pinned = false;
+        self.open.take().is_some()
+    }
+
+    /// A click, Return or Space: pins the hint open, and closes a pinned one.
+    pub fn press(&mut self, key: &str) {
+        if self.is_open(key) && self.pinned {
+            self.close();
+        } else {
+            self.show(key, true);
+        }
+    }
+
+    /// The pointer rested on the hint, or has been away from it for the grace.
+    pub fn hover(&mut self, key: &str, over: bool) {
+        if over {
+            self.show(key, false);
+        } else if self.is_open(key) && !self.pinned && self.focused.as_deref() != Some(key) {
+            self.close();
+        }
+    }
+
+    /// The button took or lost focus.
+    pub fn focus(&mut self, key: &str, on: bool) {
+        if on {
+            self.focused = Some(key.to_owned());
+            self.show(key, false);
+            return;
+        }
+        if self.focused.as_deref() == Some(key) {
+            self.focused = None;
+        }
+        if self.is_open(key) {
+            self.close();
+        }
+    }
+}

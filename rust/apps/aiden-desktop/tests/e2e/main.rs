@@ -46,6 +46,8 @@ mod chat_titles;
 mod chat_top_bar;
 mod chat_top_bar_presence;
 mod codex_sign_in;
+#[path = "command/output_live.rs"]
+mod command_output_live;
 mod command_palette;
 mod command_palette_contract;
 mod command_palette_modes;
@@ -105,6 +107,7 @@ mod navigation_queue;
 mod no_workspace_chat;
 mod notice_delivery_wake;
 mod onboarding_lmstudio;
+mod open_files;
 mod owed_turn_approval;
 mod peer_project_clone;
 mod peer_project_clone_stop;
@@ -117,6 +120,7 @@ mod provider_artwork;
 mod provider_failure_actions;
 mod providers_settings;
 mod quick_view_cards;
+mod quitting;
 mod read_aloud;
 mod read_marks_and_ui_errors;
 mod remote_access_lifecycle;
@@ -250,8 +254,6 @@ mod browser_annotate;
 #[cfg(target_os = "macos")]
 mod browser_approval_recheck;
 mod browser_cancellation;
-#[cfg(target_os = "macos")]
-mod browser_engine_quit;
 mod browser_external_document;
 mod browser_favicon;
 #[cfg(target_os = "macos")]

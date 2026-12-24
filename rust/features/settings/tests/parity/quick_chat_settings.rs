@@ -65,3 +65,19 @@ fn quick_chat_settings_reflects_stored_quick_chat_default_persistence_and_keep_o
         h.by_role("switch", "Keep mini-modal open when clicking outside").expect("keep open on blur switch");
     assert!(!states(&h, KEEP_OPEN_KEY).iter().any(|s| s == "checked"), "stored false keeps switch unchecked");
 }
+
+/// Rust-only: Quick Chat's own `SettingsSaveBanner`, which its React suite leaves to the app.
+#[test]
+fn a_quick_chat_change_that_does_not_save_waits_in_its_banner_for_retry() {
+    let mut h = mount_quick_chat_settings(Object::new());
+    h.update(|s, _| s.fail_settings_save = true);
+    assert!(h.click(KEEP_OPEN_KEY));
+    h.settle();
+    assert!(crate::has_text(&h, "Couldn’t change whether Quick Chat stays open when clicking outside. disk full"));
+    h.update(|s, _| s.fail_settings_save = false);
+    let retry = h.by_role("button", "Retry").expect("Retry");
+    assert!(h.click(retry.key()));
+    h.settle();
+    assert_eq!(h.state().settings_saves, [json!({ "quickChatKeepOpenOnBlur": false })]);
+    assert!(h.by_role("button", "Retry").is_none());
+}

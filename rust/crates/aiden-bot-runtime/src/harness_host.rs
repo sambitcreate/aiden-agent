@@ -1097,6 +1097,18 @@ impl BotHarnessHost {
         &self.inner.bots_dir
     }
 
+    /// Lets go of every open harness and the profile lock without closing them, as a crash would:
+    /// nothing is written, and a run in progress is found interrupted by the next open.
+    pub fn abandon(&self) {
+        self.inner.shut_down.store(true, Ordering::SeqCst);
+        self.inner.shutdown_cancel.cancel();
+        let open = std::mem::take(&mut *self.inner.open.lock().unwrap_or_else(|e| e.into_inner()));
+        for timer in open.into_values().filter_map(|entry| entry.idle_timer) {
+            timer.abort();
+        }
+        drop(self.inner.lock.lock().unwrap_or_else(|e| e.into_inner()).take());
+    }
+
     /// Close all open harnesses and release the profile lock.
     pub async fn shutdown(&self) -> Result<(), BotHarnessHostError> {
         self.inner.shut_down.store(true, Ordering::SeqCst);

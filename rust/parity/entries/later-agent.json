@@ -1962,7 +1962,7 @@
     "rust": [
       "rust/crates/aiden-chat-orchestration/tests/parity/on_demand_tools.rs"
     ],
-    "reason": "14/14 cases ported. aiden_chat_orchestration::prompt::on_demand (OnDemandTools, create_on_demand_tools, prepare/initial_tools/declared_names, on_demand_declared_names, apply_design_canvas_on_demand_summaries, withheld_until_loaded) drives chat prompt assembly; desktop turns/generation.rs and aiden-server runtime.rs pass allowOnDemandTools = !preparedBotContext (true) like llm-client.ts, and as in chat-prompt-assembly.ts the controller engages only when codemode is declared, so it stays inert on the real run path until codemode (plan section 10 v0.4 \"codemode, MCP in the loop\"). Design-canvas on-demand helpers (apply_design_canvas_on_demand_summaries, withheld_until_loaded) have their production consumers in Wave I2 (aiden-design-canvas) and Wave I3 (aiden-desktop wiring); Wave I2 gate item: run the design-canvas tool-list parity case over the real createDesignCanvasTools in aiden-design-canvas and drop the duplicate DESIGN_CANVAS_*_TOOL_NAMES constants.",
+    "reason": "14/14 cases ported, plus main v0.74's drawing-tool case. Workspace chat turns hold tools back behind load_tools through aiden_chat_orchestration::prompt::on_demand_turn, in the desktop app and in aiden serve; aiden_desktop e2e automation_runtime_contract::a_held_back_tool_is_declared_once_loaded_and_stays_for_the_next_message drives it through the app. apply_design_canvas_on_demand_summaries and withheld_until_loaded serve the design canvas tools.",
     "portedAgainst": {
       "commit": "262ece632",
       "sha256": "80da2ebe1b06bf19354720b4372b17dbb8d92c2e65cd4b2d3089ac7b73a63730"

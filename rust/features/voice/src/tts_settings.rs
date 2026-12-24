@@ -1,17 +1,22 @@
 //! Text to Speech (Read aloud) settings (`renderer/components/settings/tts-settings.tsx`).
 
-use aiden_icons::lucide;
 use aiden_tts::{
     TTS_LIMITS, TtsCredentialSource, TtsDeliveryPreferences, TtsDeliveryPreset, TtsModelId, TtsReadingPreferences,
     TtsSelectedVoice, TtsSettingsPatch, TtsSettingsV1, TtsVoiceKind, TtsVoiceSummary,
 };
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
-use aiden_ui::components::field::{MIN_FIELD_W, SelectSize, select_trigger};
-use aiden_ui::components::settings::{Chrome, DisclosureOpenState, FieldLayout, field, field_set, settings_disclosure};
+use aiden_ui::components::field::MIN_FIELD_W;
+use aiden_ui::components::overlay::info_hint;
+use aiden_ui::components::settings::{
+    Chrome, DisclosureOpenState, FieldLayout, field, field_set, field_with, settings_disclosure,
+};
+use aiden_ui::components::skeleton::page_skeleton;
 use aiden_ui::pal::Tone;
-use aiden_ui::{Pal, Type};
-use rune::{El, TextEdit, col, icon, row, text, text_input};
+use aiden_ui::{Motion, Pal, Type};
+use rune::{El, TextEdit, col, row, text, text_input};
+
+use crate::select::{OpenSelect, SelectProps, select};
 
 /// Settings snapshot projected from main (`TtsSettingsSnapshot`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,15 +25,6 @@ pub struct TtsSettingsSnapshotView {
     pub settings_revision: String,
     pub credential_ready: bool,
     pub credential_source_label: String,
-}
-
-/// The `Select` whose listbox is open.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TtsSelect {
-    CredentialSource,
-    Model,
-    Voice,
-    DeliveryStyle,
 }
 
 /// `DEFAULT_VOICE`: the option that clears the chosen voice.
@@ -47,13 +43,15 @@ pub struct TtsSettingsState {
     pub delivery_note_focused: bool,
     pub preview_active: bool,
     pub preview_error: Option<String>,
-    pub open_select: Option<TtsSelect>,
+    pub open_select: OpenSelect,
     /// `localComputerNoun(platform)`: "Mac" on macOS, "computer" elsewhere.
     pub computer_noun: &'static str,
     /// Disclosure fold for "Delivery & code reading" when Read aloud is on (`#1136`).
     pub delivery_fold: DisclosureOpenState,
     /// Disclosure fold for "Voice and model options" when Read aloud is off (`#1136`).
     pub disabled_options_fold: DisclosureOpenState,
+    /// The key of the open `InfoHint`.
+    pub open_hint: aiden_ui::info_hint::OpenHint,
 }
 
 impl Default for TtsSettingsState {
@@ -70,10 +68,11 @@ impl Default for TtsSettingsState {
             delivery_note_focused: false,
             preview_active: false,
             preview_error: None,
-            open_select: None,
+            open_select: OpenSelect::default(),
             computer_noun: "computer",
             delivery_fold: DisclosureOpenState::default(),
             disabled_options_fold: DisclosureOpenState::default(),
+            open_hint: aiden_ui::info_hint::OpenHint::default(),
         }
     }
 }
@@ -90,6 +89,16 @@ impl TtsSettingsState {
             delivery: Some(TtsDeliveryPreferences { preset: snap.settings.delivery.preset, note: bounded }),
             ..TtsSettingsPatch::default()
         })
+    }
+
+    /// Records which folds opened by themselves, so a fold stays open once its reason is gone
+    /// (`SettingsDisclosure defaultOpen`). Call it when the snapshot or the preview changes.
+    pub fn sync_folds(&mut self) {
+        // The fold is on the page only while read aloud is off.
+        match &self.snapshot {
+            Some(snapshot) if snapshot.settings.enabled => self.disabled_options_fold.reset(),
+            _ => self.disabled_options_fold.sync_default(self.preview_active, false),
+        }
     }
 
     /// Update the draft delivery note, clamping to `TTS_LIMITS.delivery_note_max_chars`.
@@ -158,85 +167,6 @@ fn preset_label(preset: TtsDeliveryPreset) -> &'static str {
     }
 }
 
-/// A `Select` row's control: the trigger plus its open listbox.
-#[allow(clippy::too_many_arguments, reason = "mirrors the React props one to one")]
-fn tts_select<S: 'static>(
-    which: TtsSelect,
-    key: &str,
-    label: &str,
-    value: &str,
-    width: f32,
-    (open, disabled): (bool, bool),
-    access: impl Fn(&mut S) -> &mut TtsSettingsState + Copy + 'static,
-    options: Vec<(String, String, bool)>,
-    choose: impl Fn(&mut S, &str) + Clone + 'static,
-    p: &Pal,
-    t: &Type,
-) -> El {
-    let open = open && !disabled;
-    let trigger = select_trigger(
-        key,
-        label,
-        value,
-        open,
-        (SelectSize::Small, disabled),
-        move |s: &mut S| {
-            let state = access(s);
-            state.open_select = if state.open_select == Some(which) { None } else { Some(which) };
-        },
-        p,
-        t,
-    )
-    .w(width);
-    let mut control = col().gap(4.0).child(trigger);
-    if open {
-        let mut menu = crate::with_shadows(
-            col()
-                .key(format!("{key}-menu"))
-                .role("listbox")
-                .label(label.to_owned())
-                .gap(2.0)
-                .padding(4.0)
-                .min_w(width.max(180.0))
-                .radius(aiden_theme::generated::RADII.popover)
-                .fill(p.popover)
-                .border(1.0, p.border_field)
-                .anchored(key.to_owned(), rune::Side::Bottom, rune::Align::End, 4.0)
-                .raise(),
-            p.elevation.popover,
-        );
-        for (option, option_label, selected) in options {
-            let choose = choose.clone();
-            let mut opt = row()
-                .key(format!("{key}-opt-{option}"))
-                .role("option")
-                .label(option_label.clone())
-                .checked(selected)
-                .focusable(true)
-                .items_center()
-                .justify_between()
-                .gap(8.0)
-                .px(8.0)
-                .py(6.0)
-                .radius(aiden_theme::generated::RADII.control)
-                .hover_fill(p.list_hover)
-                .on_press(move |s: &mut S| {
-                    access(s).open_select = None;
-                    if !selected {
-                        choose(s, &option);
-                    }
-                })
-                .child(text(option_label).font(t.small).color(p.text));
-            if selected {
-                opt = opt.child(icon(&lucide::CHECK, 14.0).color(p.accent).a11y_hidden());
-            }
-            menu = menu.child(opt);
-        }
-        control = control.child(menu);
-    }
-    control
-}
-
 fn input_shell(key: &str, input: El, focused: bool, p: &Pal) -> El {
     let fill = if focused { p.control } else { p.input };
     row()
@@ -257,17 +187,19 @@ pub fn tts_settings_view<S: 'static>(
     state: &TtsSettingsState,
     access: impl Fn(&mut S) -> &mut TtsSettingsState + Copy + 'static,
     on_action: impl Fn(&mut S, TtsSettingsAction) + Clone + 'static,
+    m: &Motion,
     p: &Pal,
     t: &Type,
 ) -> El {
     let Some(snapshot) = &state.snapshot else {
         if !state.load_error {
-            return col()
-                .key("tts-settings-loading")
-                .w_full()
-                .py(12.0)
-                .label("Loading Text to Speech settings")
-                .child(text("Loading Text to Speech settings").font(t.small).color(p.text3));
+            return page_skeleton(
+                "tts-settings-loading",
+                "Loading Text to Speech settings",
+                &[3, 2],
+                Chrome::Settings,
+                p,
+            );
         }
         let cb_retry = on_action;
         return row()
@@ -345,18 +277,25 @@ pub fn tts_settings_view<S: 'static>(
         "tts-field-credential-source",
         "Google API key",
         Some("Reuse your saved Google provider key, or save a dedicated key used only for speech."),
-        tts_select(
-            TtsSelect::CredentialSource,
-            "tts-credential-source",
-            "Google API key source",
-            cred_label(source),
-            224.0,
-            (state.open_select == Some(TtsSelect::CredentialSource), saving),
-            access,
-            [("saved-google", TtsCredentialSource::SavedGoogle), ("dedicated", TtsCredentialSource::Dedicated)]
+        select(
+            SelectProps {
+                key: "tts-credential-source",
+                list: "tts-credential-source-opt",
+                label: "Google API key source",
+                value: cred_label(source),
+                width: Some(224.0),
+                disabled: saving,
+                busy: false,
+                options: [
+                    ("saved-google", TtsCredentialSource::SavedGoogle),
+                    ("dedicated", TtsCredentialSource::Dedicated),
+                ]
                 .into_iter()
                 .map(|(value, option)| (value.to_owned(), cred_label(option).to_owned(), option == source))
                 .collect(),
+            },
+            state.open_select,
+            move |s: &mut S| &mut access(s).open_select,
             move |s: &mut S, value: &str| {
                 let credential_source = match value {
                     "dedicated" => TtsCredentialSource::Dedicated,
@@ -370,6 +309,7 @@ pub fn tts_settings_view<S: 'static>(
                     }),
                 );
             },
+            m,
             p,
             t,
         ),
@@ -475,19 +415,39 @@ pub fn tts_settings_view<S: 'static>(
     // Speech model (in Setup when enabled; folded into Voice and model options when disabled)
     let cb_model = on_action.clone();
     let model_now = settings.model;
-    let speech_model_row = field(
+    let model_hint = info_hint(
+        "tts-model-hint",
+        (
+            "speech model",
+            "Flash is quality-oriented for natural speech. Flash-Lite is faster and lower cost for everyday reading.",
+        ),
+        &state.open_hint,
+        move |s: &mut S| &mut access(s).open_hint,
+        m,
+        p,
+        t,
+    );
+    let speech_model_row = field_with(
         "tts-field-model",
         "Speech model",
-        Some("Flash is quality-oriented; Flash-Lite is the lower-cost alternative."),
-        tts_select(
-            TtsSelect::Model,
-            "tts-model-select",
-            "Speech model",
-            model_label(model_now),
-            224.0,
-            (state.open_select == Some(TtsSelect::Model), saving),
-            access,
-            MODELS.iter().map(|m| (m.as_str().to_owned(), model_label(*m).to_owned(), *m == model_now)).collect(),
+        Some(model_hint),
+        Some("Choose between higher quality and lower cost."),
+        select(
+            SelectProps {
+                key: "tts-model-select",
+                list: "tts-model-select-opt",
+                label: "Speech model",
+                value: model_label(model_now),
+                width: Some(224.0),
+                disabled: saving,
+                busy: false,
+                options: MODELS
+                    .iter()
+                    .map(|m| (m.as_str().to_owned(), model_label(*m).to_owned(), *m == model_now))
+                    .collect(),
+            },
+            state.open_select,
+            move |s: &mut S| &mut access(s).open_select,
             move |s: &mut S, value: &str| {
                 if let Some(model) = MODELS.iter().copied().find(|m| m.as_str() == value) {
                     cb_model(
@@ -499,6 +459,7 @@ pub fn tts_settings_view<S: 'static>(
                     );
                 }
             },
+            m,
             p,
             t,
         ),
@@ -540,19 +501,23 @@ pub fn tts_settings_view<S: 'static>(
     let preview_active = state.preview_active;
     let cb_preview = on_action.clone();
 
-    let mut voice_control = col().gap(8.0).child(
+    let voice_control = col().gap(8.0).child(
         row()
             .items_center()
             .gap(8.0)
-            .child(tts_select(
-                TtsSelect::Voice,
-                "tts-voice-select",
-                "Read aloud voice",
-                &current_voice_label,
-                176.0,
-                (state.open_select == Some(TtsSelect::Voice), saving),
-                access,
-                voice_options,
+            .child(select(
+                SelectProps {
+                    key: "tts-voice-select",
+                    list: "tts-voice-select-opt",
+                    label: "Read aloud voice",
+                    value: &current_voice_label,
+                    width: Some(176.0),
+                    disabled: saving,
+                    busy: false,
+                    options: voice_options,
+                },
+                state.open_select,
+                move |s: &mut S| &mut access(s).open_select,
                 move |s: &mut S, value: &str| {
                     let selected = (value != DEFAULT_VOICE)
                         .then(|| TtsSelectedVoice { kind: TtsVoiceKind::Prebuilt, local_voice_id: value.to_owned() });
@@ -564,6 +529,7 @@ pub fn tts_settings_view<S: 'static>(
                         }),
                     );
                 },
+                m,
                 p,
                 t,
             ))
@@ -582,11 +548,6 @@ pub fn tts_settings_view<S: 'static>(
                     .build(p, t),
             ),
     );
-    if let Some(err_msg) = &state.preview_error {
-        voice_control = voice_control.child(
-            text(err_msg.clone()).key("tts-preview-error").font(t.small).color(p.status(Tone::Red).ink).role("alert"),
-        );
-    }
     primary_voice_rows.push(field(
         "tts-field-voice",
         "Voice",
@@ -606,15 +567,22 @@ pub fn tts_settings_view<S: 'static>(
         "tts-field-delivery-style",
         "Delivery style",
         Some("A short preset applied as the speech style instruction."),
-        tts_select(
-            TtsSelect::DeliveryStyle,
-            "tts-delivery-style-select",
-            "Delivery style",
-            preset_label(preset_now),
-            176.0,
-            (state.open_select == Some(TtsSelect::DeliveryStyle), saving),
-            access,
-            PRESETS.iter().map(|(v, o)| ((*v).to_owned(), preset_label(*o).to_owned(), *o == preset_now)).collect(),
+        select(
+            SelectProps {
+                key: "tts-delivery-style-select",
+                list: "tts-delivery-style-select-opt",
+                label: "Delivery style",
+                value: preset_label(preset_now),
+                width: Some(176.0),
+                disabled: saving,
+                busy: false,
+                options: PRESETS
+                    .iter()
+                    .map(|(v, o)| ((*v).to_owned(), preset_label(*o).to_owned(), *o == preset_now))
+                    .collect(),
+            },
+            state.open_select,
+            move |s: &mut S| &mut access(s).open_select,
             move |s: &mut S, value: &str| {
                 if let Some((_, preset)) = PRESETS.iter().find(|(v, _)| *v == value) {
                     cb_preset(
@@ -626,6 +594,7 @@ pub fn tts_settings_view<S: 'static>(
                     );
                 }
             },
+            m,
             p,
             t,
         ),
@@ -795,8 +764,16 @@ pub fn tts_settings_view<S: 'static>(
         if reading_now.inline_code { "on" } else { "off" },
         if reading_now.fenced_code { "on" } else { "off" },
     );
-    let disabled_options_summary =
-        format!("{} · {} · {}", model_label(model_now), current_voice_label, preset_label(preset_now));
+    let disabled_options_summary = format!(
+        "{} · {} · {} · {}",
+        match settings.credential_source {
+            TtsCredentialSource::SavedGoogle => "Saved Google key",
+            TtsCredentialSource::Dedicated => "Dedicated key",
+        },
+        model_label(model_now),
+        current_voice_label,
+        preset_label(preset_now)
+    );
 
     let mut root = col().key("tts-settings-root").w_full().child(field_set(
         "tts-group-setup",
@@ -860,15 +837,9 @@ pub fn tts_settings_view<S: 'static>(
         ));
     }
     if let Some(err_msg) = &state.preview_error {
-        root = root.child(
-            col().px(16.0).mb(28.0).child(
-                text(err_msg.clone())
-                    .key("tts-preview-error-banner")
-                    .font(t.small)
-                    .color(p.status(Tone::Red).ink)
-                    .role("alert"),
-            ),
-        );
+        root = root.child(col().px(16.0).mb(28.0).child(
+            text(err_msg.clone()).key("tts-preview-error").font(t.small).color(p.status(Tone::Red).ink).role("alert"),
+        ));
     }
     root.child(field_set(
         "tts-group-privacy-storage",

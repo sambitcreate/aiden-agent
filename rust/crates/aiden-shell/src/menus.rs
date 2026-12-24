@@ -22,6 +22,7 @@ pub fn entry_ids(entries: &[MenuEntry]) -> Vec<Option<String>> {
             MenuEntry::Item(i)
             | MenuEntry::Checkbox { item: i, .. }
             | MenuEntry::Radio { item: i, .. }
+            | MenuEntry::Option { item: i, .. }
             | MenuEntry::Sub { item: i, .. } => Some(i.id.clone()),
             MenuEntry::Label(_) | MenuEntry::Separator => None,
         })
@@ -107,8 +108,7 @@ pub fn shell_menu_nested<H: ShellUiAccess>(
 ) -> El {
     let subs: Rc<Vec<bool>> = Rc::new(entries.iter().map(|e| matches!(e, MenuEntry::Sub { .. })).collect());
     let ids = Rc::new(entry_ids(&entries));
-    let nav_labels: Rc<Vec<(String, bool)>> =
-        Rc::new(entries.iter().map(|e| (e.label().to_owned(), !e.navigable())).collect());
+    let entries = Rc::new(entries);
     let highlighted = wiring.highlighted.unwrap_or(s.ui().menu_state.highlighted);
     let return_target = s.ui().menu_return.clone().unwrap_or_else(|| trigger.to_owned());
     let pick = select.clone();
@@ -157,9 +157,9 @@ pub fn shell_menu_nested<H: ShellUiAccess>(
             }
             _ => {}
         }
-        let rows: Vec<MenuNav<'_>> = nav_labels.iter().map(|(l, d)| MenuNav::new(l, *d)).collect();
+        let rows = MenuNav::of(&entries);
         let ui = s.ui_mut();
-        match ui.menu_state.key(&mut ui.layers, &ev.key, &rows) {
+        match ui.menu_state.key(&mut ui.layers, &ev.key, &rows, tx.clock() * 1000.0) {
             MenuKey::Ignored => false,
             MenuKey::Moved => {
                 if let Some(Some(id)) = ui.menu_state.highlighted.and_then(|i| ids.get(i)) {

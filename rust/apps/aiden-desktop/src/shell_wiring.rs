@@ -489,10 +489,13 @@ impl App {
 
     /// The close itself, once nothing holds it.
     pub(crate) fn finish_close_request(&mut self, tx: &mut rune::Tx) -> rune::CloseResponse {
-        if self.shell_cores.window.destroyed || !self.shell_cores.lifecycle_check.try_begin() {
+        let kind = if self.keeps_running_on_close() { CloseKind::Window } else { CloseKind::Quit };
+        if self.shell_cores.window.destroyed
+            || (kind == CloseKind::Quit && !crate::kernel_features::teardown::commit_quit(self))
+            || !self.shell_cores.lifecycle_check.try_begin()
+        {
             return rune::CloseResponse::Defer;
         }
-        let kind = if self.keeps_running_on_close() { CloseKind::Window } else { CloseKind::Quit };
         let clock = Arc::clone(&self.env.clock);
         let effects = self.shell_cores.close_flow.step(CloseEvent::Request(kind), &[], &*clock);
         let mut response = rune::CloseResponse::Defer;
@@ -544,7 +547,7 @@ impl App {
         if should_show_linux_background_tray(&LinuxBackgroundTrayInput {
             platform: self.env.platform,
             background_service_running: self.services.remote.keeps_application_alive(),
-            shutting_down: self.update_quit_requested,
+            shutting_down: self.update_quit_requested || self.services.quit.is_committed(),
             remaining_windows_auxiliary: Vec::new(),
         }) {
             self.shell_cores.background_tray.show();

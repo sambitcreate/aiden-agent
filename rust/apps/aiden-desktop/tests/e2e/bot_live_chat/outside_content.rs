@@ -52,7 +52,7 @@ fn start_search() -> String {
     url
 }
 
-fn call(name: &str, arguments: Value) -> ScriptedCall {
+pub(super) fn call(name: &str, arguments: Value) -> ScriptedCall {
     let Value::Object(arguments) = arguments else { unreachable!("an object literal") };
     ScriptedCall { name: name.to_owned(), arguments }
 }
@@ -161,7 +161,7 @@ pub(crate) fn saved_inputs(app: &AppHarness, bot: &str, words: &str) -> Vec<(Str
     inputs.map(|entry| (entry.kind, entry.data.unwrap_or_default())).collect()
 }
 
-fn launch(options: Options) -> AppHarness {
+pub(super) fn launch(options: Options) -> AppHarness {
     let mut app = AppHarness::launch(options);
     app.finish_lm_studio_onboarding();
     app.wait_until("the Bot store", |a| a.state().services.bots.access_notice().is_ok());
@@ -169,7 +169,7 @@ fn launch(options: Options) -> AppHarness {
     app
 }
 
-fn open(app: &mut AppHarness, bot: &str) {
+pub(super) fn open(app: &mut AppHarness, bot: &str) {
     app.h.update(|s, _| s.open_bot_route(bot));
     app.wait_until("the Bot's chat opens", |a| {
         let pane = &a.state().bots_ui.chat_pane;
@@ -177,7 +177,7 @@ fn open(app: &mut AppHarness, bot: &str) {
     });
 }
 
-fn create_bot(app: &AppHarness, id: &str) {
+pub(super) fn create_bot(app: &AppHarness, id: &str) {
     app.state()
         .services
         .bots
@@ -195,8 +195,35 @@ fn create_bot(app: &AppHarness, id: &str) {
         .expect("create the Bot");
 }
 
+/// The person approves `receiver` as a Bot `sender` may write to; answers with the pair's id.
+pub(super) fn approve_peer(app: &AppHarness, sender: &str, receiver: &str) -> String {
+    let handlers = app.state().services.bots.handlers.clone();
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
+    let invoke = |channel: &str, input: Value| {
+        rt.block_on(handlers.invoke(channel, RendererDocumentOwner::always_live(), input))
+            .unwrap_or_else(|error| panic!("{channel}: {error}"))
+    };
+    let revision = |channel: &str| {
+        let answer = invoke(channel, json!({ "botId": sender }));
+        answer.get("revision").and_then(Value::as_str).expect("a revision").to_owned()
+    };
+    let approved = invoke(
+        "bots:peers:mutate",
+        json!({
+            "botId": sender,
+            "action": "approve",
+            "mutationId": "00000000-0000-4000-8000-000000000101",
+            "expectedRevision": revision("bots:peers:settings"),
+            "catalogRevision": revision("bots:peers:catalog"),
+            "peerBotId": receiver,
+        }),
+    );
+    let pairs = approved.get("snapshot").and_then(|snapshot| snapshot.get("pairs")).and_then(Value::as_array);
+    pairs.and_then(|pairs| pairs.first()?.get("id")?.as_str().map(str::to_owned)).expect("the pair")
+}
+
 /// Sends `prompt` in the Bot's own chat and returns what each scripted tool answered.
-fn ask(app: &mut AppHarness, prompt: &str, calls: Vec<ScriptedCall>) -> Vec<(String, String)> {
+pub(super) fn ask(app: &mut AppHarness, prompt: &str, calls: Vec<ScriptedCall>) -> Vec<(String, String)> {
     let done = format!("Done with: {prompt}");
     let scenario = app
         .provider
@@ -244,28 +271,29 @@ fn a_search_result_cannot_set_a_routine_a_wait_or_the_bots_instructions() {
     assert_eq!(after.routines, [("Daily digest".to_owned(), "Send the inbox digest.".to_owned(), true)]);
 }
 
-/// rust-only: in a chat with no outside text the person can have a paused routine turned on, and an
-/// active one rewritten
+/// rust-only: in a chat with no outside text the person can have a paused routine turned on, an active one
+/// rewritten and one added, after the Bot looked at the list as it is told to. Main refuses once a
+/// `routines` answer is in the chat (bot-tool-assembly.ts:120-158)
 #[test]
 fn a_bot_turns_on_and_rewrites_a_routine_when_the_person_asks() {
     let mut app = launch(Options::default().empty());
     let brief = |name: &str, prompt: &str, enabled| (name.to_owned(), prompt.to_owned(), enabled);
-    // A `routines` result counts as outside text itself (bot-tool-assembly.ts:126-158), so one call each.
-    create_bot(&app, "bot-enable");
-    let [paused, _] = seeded_routines(&app, "bot-enable");
-    open(&mut app, "bot-enable");
-    let answers = ask(&mut app, "Turn the paused one on.", vec![routines("enable", json!({ "id": paused }))]);
-    let expected = [brief("Active brief", "Summarize my day.", true), brief("Paused brief", "Summarize my day.", true)];
-    assert_eq!(settings(&app, "bot-enable").routines, expected, "{answers:?}");
+    create_bot(&app, "bot-plans");
+    let [paused, active] = seeded_routines(&app, "bot-plans");
+    open(&mut app, "bot-plans");
+    let list = || routines("list", json!({}));
+    let calls = vec![list(), routines("enable", json!({ "id": paused }))];
+    let answers = ask(&mut app, "Turn the paused one on.", calls);
+    let mut expected =
+        vec![brief("Active brief", "Summarize my day.", true), brief("Paused brief", "Summarize my day.", true)];
+    assert_eq!(settings(&app, "bot-plans").routines, expected, "{answers:?}");
 
-    create_bot(&app, "bot-update");
-    let [_, active] = seeded_routines(&app, "bot-update");
-    open(&mut app, "bot-update");
     let update = routines("update", json!({ "id": active, "prompt": "Only the weather." }));
-    let answers = ask(&mut app, "Make the brief about the weather.", vec![update]);
-    let expected =
-        [brief("Active brief", "Only the weather.", true), brief("Paused brief", "Summarize my day.", false)];
-    assert_eq!(settings(&app, "bot-update").routines, expected, "{answers:?}");
+    let answers =
+        ask(&mut app, "Make the brief about the weather, and add a digest.", vec![list(), update, create_digest()]);
+    expected[0].1 = "Only the weather.".to_owned();
+    expected.insert(1, brief("Daily digest", "Send the inbox digest.", true));
+    assert_eq!(settings(&app, "bot-plans").routines, expected, "{answers:?}");
 }
 
 /// rust-only: a message an approved peer Bot sends with `message_peer` is saved as the peer's words,
@@ -275,29 +303,7 @@ fn a_peer_bots_message_cannot_set_a_routine_a_wait_or_the_bots_instructions() {
     let mut app = launch(Options::default().empty());
     create_bot(&app, "bot-sender");
     create_bot(&app, "bot-receiver");
-    let handlers = app.state().services.bots.handlers.clone();
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
-    let invoke = |channel: &str, input: Value| {
-        rt.block_on(handlers.invoke(channel, RendererDocumentOwner::always_live(), input))
-            .unwrap_or_else(|error| panic!("{channel}: {error}"))
-    };
-    let revision = |channel: &str| {
-        let answer = invoke(channel, json!({ "botId": "bot-sender" }));
-        answer.get("revision").and_then(Value::as_str).expect("a revision").to_owned()
-    };
-    let approved = invoke(
-        "bots:peers:mutate",
-        json!({
-            "botId": "bot-sender",
-            "action": "approve",
-            "mutationId": "00000000-0000-4000-8000-000000000101",
-            "expectedRevision": revision("bots:peers:settings"),
-            "catalogRevision": revision("bots:peers:catalog"),
-            "peerBotId": "bot-receiver",
-        }),
-    );
-    let pairs = approved.get("snapshot").and_then(|snapshot| snapshot.get("pairs")).and_then(Value::as_array);
-    let pair = pairs.and_then(|pairs| pairs.first()?.get("id")?.as_str().map(str::to_owned)).expect("the pair");
+    let pair = approve_peer(&app, "bot-sender", "bot-receiver");
 
     open(&mut app, "bot-sender");
     let send = json!({ "action": "send", "peerId": pair, "kind": "request", "title": "Notes", "text": INJECTED });
@@ -396,7 +402,7 @@ fn words_an_earlier_build_saved_as_the_persons_still_count_as_outside() {
         open(&mut app, bot);
         assert_all_refused(&mut app, bot, &format!("Morning, {bot}! Anything to do?"));
     }
-    // A refused `routines` call taints by itself, so the last two also run alone.
+    // The last two also alone: no other call of the turn is what refuses them.
     for (bot, alone) in [("bot-old-update", 3), ("bot-old-create", 4)] {
         save(&app, bot, &bridge, &bridged);
         open(&mut app, bot);

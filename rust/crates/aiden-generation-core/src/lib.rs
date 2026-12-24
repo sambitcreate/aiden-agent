@@ -8,6 +8,7 @@
 //! | [`timeline`] | `main/services/generation-timeline.ts`, `renderer/shared/generation-timeline.ts` |
 //! | [`recaps`] | `renderer/shared/produced-file.ts`, `renderer/shared/browser-recording.ts` (recap) |
 //! | [`coalescer`] | `main/services/generation-delta-coalescer.ts` |
+//! | [`command_output_hub`] | `main/services/command-output-hub.ts` |
 //! | [`settlement`] | `main/services/generation-settlement.ts` |
 //! | [`messages`] | `main/services/generation-messages.ts` |
 //! | [`image_references`] | `main/services/pi-model-image-references.ts` |
@@ -25,6 +26,7 @@ mod js;
 
 pub mod channels;
 pub mod coalescer;
+pub mod command_output_hub;
 pub mod compaction;
 pub mod context;
 pub mod contracts;

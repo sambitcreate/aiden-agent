@@ -537,3 +537,34 @@ fn a_new_journal_can_be_opened_from_several_places_at_once() {
         assert_eq!(opened(dir.path(), 2_000).database().unwrap(), EffectDatabase::default());
     }
 }
+
+/// `close()` (`pi-runtime-effect-store.ts:1021`): the SQLite files close even while another part of
+/// the app still holds the store, later writes are refused, and the journal opens again whole.
+#[test]
+fn closing_the_store_releases_its_files_and_keeps_the_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(opened(dir.path(), 1_000));
+    let still_held = Arc::clone(&store);
+    let first = run("one", "chat-1");
+    finished_call(&store, &first, "effect-1");
+    let sidecars = ["-wal", "-shm"].map(|end| dir.path().join(format!("{EFFECTS_DB_FILE}{end}")));
+    assert!(sidecars.iter().all(|file| file.exists()), "an open journal keeps its write-ahead log");
+
+    store.close();
+    // SQLite deletes both when the last connection closes.
+    assert!(!sidecars.iter().any(|file| file.exists()), "the journal is closed");
+    assert!(
+        still_held.start_operation(&run("two", "chat-1")).unwrap_err().to_string().contains("not initialized"),
+        "a closed store takes no work"
+    );
+    store.close();
+
+    store.initialize().unwrap();
+    let kept = store.database().unwrap().effects;
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(
+        (kept[0].effect_id.as_str(), kept[0].state),
+        ("effect-1", EffectState::Completed),
+        "the finished call is still recorded"
+    );
+}

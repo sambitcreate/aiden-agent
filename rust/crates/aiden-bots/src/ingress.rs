@@ -233,7 +233,7 @@ pub fn bot_ingress_refusal_with_peer(name: &str, request_ids: &[Option<&str>], p
 const TAINT_SOURCE_TOOL_NAMES: [&str; 4] = ["computer", "computer_shell", "browser", "inspect_image"];
 
 /// `BOT_NON_TAINTING_TOOL_NAMES`, less the file tools.
-const NON_TAINTING_TOOL_NAMES: [&str; 15] = [
+const NON_TAINTING_TOOL_NAMES: [&str; 16] = [
     "bot_memory",
     "bot_recall",
     "tidy_memory",
@@ -249,10 +249,14 @@ const NON_TAINTING_TOOL_NAMES: [&str; 15] = [
     "update_bot",
     "aiden_usage",
     "bot_list_rules",
+    // Judged by what the answer says: `routines_answer_brings_outside_words`.
+    "routines",
 ];
 
 /// `botHistoryToolTaints`: whether a tool result already in the history brought outside content,
-/// judged from the name alone. Anything not known to be harmless counts.
+/// judged from the name alone. Anything not known to be harmless counts. Unlike main, `routines` does
+/// not: who has the answer itself must also ask
+/// [`crate::proactive::routines_answer_brings_outside_words`].
 pub fn bot_history_tool_taints(tool_name: &str) -> bool {
     aiden_approvals::tool_classes::brings_outside_content(tool_name)
         || TAINT_SOURCE_TOOL_NAMES.contains(&tool_name)
@@ -318,13 +322,13 @@ mod tests {
         );
     }
 
-    /// Rust-only: anything not known to be harmless taints, `open_work` and `routines` included.
+    /// Rust-only: anything not known to be harmless taints, `open_work` included.
     #[test]
     fn a_result_taints_unless_it_is_known_to_be_harmless() {
-        for name in ["web_fetch", "github__get_issue", "open_work", "routines", "computer_shell", "something_new"] {
+        for name in ["web_fetch", "github__get_issue", "open_work", "computer_shell", "something_new"] {
             assert!(bot_history_tool_taints(name), "{name}");
         }
-        for name in ["update_bot", "bot_memory", "read_file", "propose_plan"] {
+        for name in ["update_bot", "bot_memory", "read_file", "propose_plan", "routines"] {
             assert!(!bot_history_tool_taints(name), "{name}");
         }
     }

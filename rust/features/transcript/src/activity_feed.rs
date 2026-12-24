@@ -1,8 +1,11 @@
 //! `ActivityFeed` (`renderer/components/activity-feed.tsx`): a three-row ticker while a turn
 //! runs, one deterministic summary once it settles, expandable to the flat trail.
 
+use std::collections::BTreeMap;
+
 use aiden_markdown::MarkdownTheme;
 use aiden_protocol::{AgentStep, AgentStepStatus, GenerationTimeline, GenerationTimelineStatus};
+use aiden_shared::command_output::is_valid_command_tool_call_id;
 use aiden_transcript_core::steps::{
     ActivityLine, ActivityTone, activity_issue_count, activity_line, activity_line_text, is_compact_context_only,
     is_stopped_by_user, summarize_activity,
@@ -11,6 +14,7 @@ use aiden_transcript_core::work_details::{WorkDetailsMode, work_details_open};
 use aiden_ui::pal::Tone;
 use rune::{El, LiveRegion, col, icon, row, text};
 
+use crate::command_output_panel::{self, CommandOutputPanelUi};
 use crate::host::TranscriptHost;
 use crate::shimmer::{estimate_width, shimmer_over, shimmer_running};
 
@@ -40,6 +44,15 @@ pub fn compact_line_count(value: f64) -> String {
     }
 }
 
+/// The command whose live output a trail row can show (`canInspectOutput`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandRef {
+    /// The generation that runs it.
+    pub stream_id: String,
+    /// Its public call id.
+    pub tool_call_id: String,
+}
+
 /// One rendered line of the feed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LineModel {
@@ -51,6 +64,8 @@ pub struct LineModel {
     pub produced: Option<(String, String)>,
     /// The row shimmers (a running call, or one still writing its arguments).
     pub active: bool,
+    /// A `run_command` call's output can be looked at.
+    pub command: Option<CommandRef>,
 }
 
 impl LineModel {
@@ -75,7 +90,17 @@ impl LineModel {
             }
             AgentStep::Thinking(thinking) => (None, None, thinking.finished_at.is_none()),
         };
-        Self { id: step.id().to_owned(), line, changes, produced, active }
+        let command = match step {
+            AgentStep::Tool(tool)
+                if tool.tool_name == "run_command"
+                    && !timeline.generation_id.is_empty()
+                    && is_valid_command_tool_call_id(&tool.tool_call_id) =>
+            {
+                Some(CommandRef { stream_id: timeline.generation_id.clone(), tool_call_id: tool.tool_call_id.clone() })
+            }
+            _ => None,
+        };
+        Self { id: step.id().to_owned(), line, changes, produced, active, command }
     }
 
     /// `activityLineText`.
@@ -289,35 +314,35 @@ pub fn disclosure_open(
     Some(choice.unwrap_or(attention || work_details_open(mode, eligible)))
 }
 
+/// What a feed draws besides its model; the default is a plain feed.
+#[derive(Clone, Copy, Default)]
+pub struct FeedSlots<'a> {
+    /// Find-in-chat painting over the lines, labels and notices a reader can see; a shimmer's
+    /// duplicate copy is painted once, through its base line.
+    pub find: Option<&'a crate::chat_find_bar::FindPaint<'a>>,
+    /// The scrollport's sticky top inset (`--scroll-area-sticky-top`, the measured toolbar
+    /// height): the disclosure header sticks just below the overlaid toolbar.
+    pub sticky_top: f32,
+    /// Live drawn-rect handles (`El::drawn_rect_into`) that report pre-collapse geometry.
+    pub sticky_lives: Option<&'a crate::ui::StickyLives>,
+    /// The open command output panels. Without them no row offers its output.
+    pub command_outputs: Option<&'a BTreeMap<String, CommandOutputPanelUi>>,
+}
+
 /// The feed for `timeline`, keyed `key`; the disclosure choice lives in the host's UI state.
 pub fn view<H: TranscriptHost + 'static>(key: &str, model: &FeedModel, paused: bool, theme: &MarkdownTheme) -> El {
-    view_with_find_and_sticky::<H>(key, model, paused, theme, None, 0.0, None)
+    view_with_slots::<H>(key, model, paused, theme, &FeedSlots::default())
 }
 
-/// [`view`] with Find-in-chat painting over the lines, labels and notices a reader can see; a
-/// shimmer's duplicate copy is painted once, through its base line.
-pub fn view_with_find<H: TranscriptHost + 'static>(
+/// [`view`] with everything the transcript draws into it.
+pub fn view_with_slots<H: TranscriptHost + 'static>(
     key: &str,
     model: &FeedModel,
     paused: bool,
     theme: &MarkdownTheme,
-    find: Option<&crate::chat_find_bar::FindPaint<'_>>,
+    slots: &FeedSlots<'_>,
 ) -> El {
-    view_with_find_and_sticky::<H>(key, model, paused, theme, find, 0.0, None)
-}
-
-/// [`view_with_find`] with the scrollport's sticky top inset (`--scroll-area-sticky-top`, the
-/// measured toolbar height) and optional live drawn-rect handles (`El::drawn_rect_into`) so the
-/// disclosure header sticks just below the overlaid toolbar and reports pre-collapse geometry.
-pub fn view_with_find_and_sticky<H: TranscriptHost + 'static>(
-    key: &str,
-    model: &FeedModel,
-    paused: bool,
-    theme: &MarkdownTheme,
-    find: Option<&crate::chat_find_bar::FindPaint<'_>>,
-    sticky_top: f32,
-    sticky_lives: Option<&crate::ui::StickyLives>,
-) -> El {
+    let FeedSlots { find, sticky_top, sticky_lives, command_outputs } = *slots;
     let p = &theme.pal;
     let t = &theme.ty;
     let (header_content, header_label, is_ticker): (El, Option<String>, bool) = match &model.header {
@@ -446,13 +471,22 @@ pub fn view_with_find_and_sticky<H: TranscriptHost + 'static>(
         if !model.trail.is_empty() {
             let mut list = col().role("list");
             for m in &model.trail {
-                list = list.child(row().role("listitem").min_h(20.0).py(1.0).child(step_line(
-                    &format!("{key}-trail-{}", m.id),
-                    m,
-                    theme,
-                    true,
-                    find,
-                )));
+                let line = step_line(&format!("{key}-trail-{}", m.id), m, theme, true, find);
+                let item = match m.command.as_ref().zip(command_outputs) {
+                    None => row().min_h(20.0).py(1.0).child(line),
+                    Some((command, panels)) => {
+                        let open = panels.get(&command_output_panel::panel_key(key, &m.id));
+                        let toggle = command_output_panel::toggle::<H>(key, &m.id, command, open.is_some(), theme);
+                        let head = row().min_w(0.0).items_start().gap(4.0).child(toggle).child(line);
+                        let mut item = col().min_w(0.0).min_h(20.0).py(1.0).child(head);
+                        if let Some(open) = open {
+                            let panel = command_output_panel::panel(key, &m.id, &open.output, theme);
+                            item = item.child(crate::chat_find_bar::painted(find, panel));
+                        }
+                        item
+                    }
+                };
+                list = list.child(item.role("listitem"));
             }
             body = body.child(list);
         }

@@ -5,10 +5,10 @@ use std::rc::Rc;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::{ChoiceCard, radio_cards, switch};
-use aiden_ui::components::field::{Focus, SelectSize, input, select_trigger};
+use aiden_ui::components::field::{Focus, SelectSize, input_submitting, select_trigger};
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogFrame, DialogLayer, DialogSize, MenuEntry, MenuHandlers, MenuItem, alert_dialog,
-    dialog, dialog_footer, info_hint_content, info_hint_trigger, menu,
+    dialog, dialog_footer, menu,
 };
 use aiden_ui::components::settings::{
     Chrome, DisclosureVariant, FieldLayout, FieldSetHead, SettingsDisclosureExtras, field_set_with,
@@ -18,6 +18,8 @@ use aiden_ui::components::text::{BadgeColor, badge};
 use aiden_ui::pal::Tone;
 use rune::{El, TextEdit, Tx, col, el, icon, row, text};
 
+use super::setup_review;
+use crate::remote_access::live_poll::device_row_key;
 use crate::remote_access::{
     PairingBadgeTone, RemoteBeginPairingResult, RemoteConnectionMode, RemoteDeviceView, RemotePairingBootstrapView,
     RemotePairingLifecycle, RemotePairingTransport, RemoteSetupReview, RemoteStatusView,
@@ -25,7 +27,7 @@ use crate::remote_access::{
     group_remote_devices, local_computer_noun, pairing_request_seconds_left, remote_connection_summary,
     remote_device_type_label, remote_pairing_presentation, render_pairing_qr, this_computer_label,
 };
-use crate::widgets::{field, settings_group};
+use crate::widgets::{field, info_hint, settings_group};
 use crate::{Look, SettingsHost};
 
 pub const REMOTE_PAGE_KEY: &str = "settings-remote-access-page";
@@ -67,6 +69,38 @@ pub fn pairing_verification_code(pairing: &RemotePairingBootstrapView) -> String
     let start = len.saturating_sub(9);
     let end = len - 1;
     chars[start..end].iter().collect::<String>().to_ascii_uppercase()
+}
+
+/// `technicalNeedsAttention` and its badge: the saved port is taken, or an enabled Tailscale route
+/// conflicts, or is the only method and can't be used.
+fn technical_attention(status: &RemoteStatusView) -> (bool, Option<(&'static str, BadgeColor)>) {
+    if status.error_code.as_deref() == Some("remote_port_in_use") {
+        return (true, Some(("Port in use", BadgeColor::Red)));
+    }
+    let conflict = !matches!(status.tailscale_route_state.as_str(), "available" | "owned" | "unavailable");
+    let blocking = status.connection_mode == RemoteConnectionMode::Tailscale
+        && (status.tailscale_route_state == "unavailable" || status.tailscale_error_code.is_some());
+    if !status.enabled || status.connection_mode == RemoteConnectionMode::Lan || !(conflict || blocking) {
+        return (false, None);
+    }
+    let red = matches!(status.tailscale_route_state.as_str(), "funnel_conflict" | "unrelated_conflict");
+    (true, Some(("Needs attention", if red { BadgeColor::Red } else { BadgeColor::Warning })))
+}
+
+/// `pairingTransportChoices`.
+pub(super) fn pairing_transport_choices(host_label: &str) -> Vec<ChoiceCard> {
+    [
+        ("tailscale", "Tailscale", format!("Away from home · Uses Tailscale on your {host_label} and phone.")),
+        ("lan", "Local Network", "On the same Wi-Fi · No Tailscale needed.".to_owned()),
+    ]
+    .into_iter()
+    .map(|(value, title, description)| ChoiceCard {
+        value: value.to_owned(),
+        title: title.to_owned(),
+        description,
+        badge: None,
+    })
+    .collect()
 }
 
 /// `connectionModeLabel`.
@@ -208,7 +242,7 @@ pub fn friendly_tailscale_error(raw: &str, host_label: &str) -> String {
     }
     if message.contains("tailscale_not_installed") {
         return format!(
-            "Install Tailscale on this {host_label} and your phone, then sign in to the same private network. You can also choose On the same Wi-Fi."
+            "Install Tailscale on this {host_label} and your phone, then sign in to the same private network. You can also choose Local Network."
         );
     }
     if message.contains("tailscale_not_connected") {
@@ -246,34 +280,6 @@ pub fn close_open_pairing(host: &mut dyn SettingsHost) {
     if let Some(id) = session_id {
         drop(host.remote_close_pairing(&id));
     }
-}
-
-/// Drives the page's live `remote:get` poll (`aidenRemoteSettingsQueryOptions(true)`, mounted
-/// while Settings → Remote Access is on screen): mounting fetches at once, then every
-/// `AIDEN_REMOTE_LIVE_POLL_MS`; each fetch re-reads the host and re-runs
-/// [`sync_remote_snapshot`] so a finished, replaced or closed pairing window settles. Returns
-/// whether a fetch ran and when the next one is due (epoch ms).
-pub fn tick_live_poll(host: &mut dyn SettingsHost, on_page: bool, now_ms: u64) -> (bool, Option<u64>) {
-    let activity = crate::remote_access::WindowActivity::active();
-    let ui = &mut host.settings_ui_mut().remote;
-    let before = ui.poller.fetches();
-    if on_page && !ui.live_poll_mounted {
-        ui.live_poll_mounted = true;
-        ui.poller.mount(true, now_ms, activity);
-    } else if !on_page && ui.live_poll_mounted {
-        ui.live_poll_mounted = false;
-        ui.poller.unmount(true, now_ms, activity);
-    }
-    if ui.live_poll_mounted {
-        ui.poller.tick(now_ms, activity);
-    }
-    let fetched = ui.poller.fetches() != before;
-    let due = if ui.live_poll_mounted { ui.poller.next_due_ms() } else { None };
-    if fetched {
-        host.remote_refresh();
-        sync_remote_snapshot(host);
-    }
-    (fetched, due)
 }
 
 /// Synchronizes transient Remote Access UI state against the latest snapshot (mirrors the
@@ -335,7 +341,7 @@ pub fn sync_remote_snapshot(host: &mut dyn SettingsHost) {
                         ui.pairing = None;
                         ui.pairing_qr = None;
                         ui.pairing_dialog.open = false;
-                        ui.highlighted_device_id = Some(device.id);
+                        (ui.highlighted_device_id, ui.highlight_until_ms) = (Some(device.id), None);
                         close_session = Some(pairing.pairing_session_id);
                         toast_msg = Some((true, format!("{} connected.", device.name)));
                     }
@@ -360,7 +366,24 @@ pub fn sync_remote_snapshot(host: &mut dyn SettingsHost) {
     }
 }
 
-fn begin_pairing(
+/// Closes the pairing window the person dismissed; it stays open, and says so, when this computer
+/// couldn't stop taking the code.
+fn dismiss_pairing(host: &mut dyn SettingsHost) {
+    let ui = &host.settings_ui().remote;
+    if ui.busy.is_some() {
+        return;
+    }
+    let Some(id) = ui.pairing.as_ref().map(|pairing| pairing.pairing_session_id.clone()) else { return };
+    if host.remote_close_pairing(&id).is_err() {
+        host.toast_error("Aiden couldn't close this pairing window.", None);
+        return;
+    }
+    let ui = &mut host.settings_ui_mut().remote;
+    (ui.pairing, ui.pairing_qr, ui.observed_pairing_session) = (None, None, None);
+    ui.pairing_dialog.open = false;
+}
+
+pub(super) fn begin_pairing(
     host: &mut dyn SettingsHost,
     transport: RemotePairingTransport,
     review: Option<RemoteSetupReview>,
@@ -388,6 +411,9 @@ fn begin_pairing(
         }
         Ok(RemoteBeginPairingResult::Bootstrap(bootstrap)) => {
             let qr = render_pairing_qr(&bootstrap.qr_payload);
+            if qr.is_none() {
+                host.toast_error("Aiden couldn't draw the pairing code.", None);
+            }
             let ui = &mut host.settings_ui_mut().remote;
             ui.observed_pairing_session = Some(bootstrap.pairing_session_id.clone());
             ui.pairing_qr = qr;
@@ -402,42 +428,6 @@ fn begin_pairing(
             false
         }
     }
-}
-
-fn friendly_timestamp(timestamp_ms: i64) -> String {
-    if timestamp_ms <= 0 {
-        return "recently".to_owned();
-    }
-    let secs = timestamp_ms.div_euclid(1_000);
-    let days = secs.div_euclid(86_400);
-    let rem = secs.rem_euclid(86_400);
-    let hour = rem / 3_600;
-    let minute = (rem % 3_600) / 60;
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = (yoe as i64) + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    let month = match m {
-        1 => "Jan",
-        2 => "Feb",
-        3 => "Mar",
-        4 => "Apr",
-        5 => "May",
-        6 => "Jun",
-        7 => "Jul",
-        8 => "Aug",
-        9 => "Sep",
-        10 => "Oct",
-        11 => "Nov",
-        _ => "Dec",
-    };
-    format!("{month} {d}, {year}, {hour:02}:{minute:02}")
 }
 
 fn display_name_access<H: SettingsHost>(host: &mut H) -> &mut TextEdit {
@@ -466,6 +456,7 @@ fn set_display_name_focus(host: &mut dyn SettingsHost, on: bool) {
 }
 
 fn device_row<H: SettingsHost + 'static>(
+    host: &H,
     device: &RemoteDeviceView,
     state: &'static str,
     highlighted: bool,
@@ -479,7 +470,11 @@ fn device_row<H: SettingsHost + 'static>(
         format!("{} · Finishing connection", remote_device_type_label(&device.device_type))
     } else {
         let verb = if state == "previous" { "Removed" } else { "Last seen" };
-        format!("{} · {verb} {}", remote_device_type_label(&device.device_type), friendly_timestamp(timestamp))
+        format!(
+            "{} · {verb} {}",
+            remote_device_type_label(&device.device_type),
+            aiden_limits::dates::medium_date_time(timestamp, host.settings_utc_offset_ms(timestamp))
+        )
     };
     let status_badge = match state {
         "active" => badge("Active", BadgeColor::Green, false, p, t),
@@ -488,7 +483,10 @@ fn device_row<H: SettingsHost + 'static>(
         _ => badge("Previous", BadgeColor::Gray, false, p, t),
     };
     let mut r = row()
-        .key(format!("remote-device-{}", device.id))
+        .key(device_row_key(&device.id))
+        .focusable(true)
+        .tab_index(-1)
+        .no_focus_ring()
         .w_full()
         .items_center()
         .gap(12.0)
@@ -524,7 +522,7 @@ fn device_row<H: SettingsHost + 'static>(
 pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let (p, t, m) = (&look.p, &look.t, &look.m);
     if host.remote_access_loading() {
-        return col().key(REMOTE_PAGE_KEY).w_full().child(text("Checking Remote Access").font(t.small).color(p.text2));
+        return super::live_poll::loading_view(p);
     }
     let snapshot = match host.remote_access_snapshot() {
         Some(Ok(snap)) => snap,
@@ -598,30 +596,18 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     };
 
     let selected_transport = ui.setup_transport.unwrap_or(match status.connection_mode {
-        RemoteConnectionMode::Lan => RemotePairingTransport::Lan,
-        RemoteConnectionMode::Tailscale | RemoteConnectionMode::Both => RemotePairingTransport::Tailscale,
+        RemoteConnectionMode::Tailscale => RemotePairingTransport::Tailscale,
+        RemoteConnectionMode::Lan | RemoteConnectionMode::Both => RemotePairingTransport::Lan,
     });
     let selected_ready = match selected_transport {
         RemotePairingTransport::Lan => can_pair_lan,
         RemotePairingTransport::Tailscale => can_pair_tailscale,
     };
-    let has_saved_connection = !snapshot.devices.is_empty();
+    let has_paired_device = !groups.active.is_empty() || !groups.inactive.is_empty();
+    let (technical_needs_attention, technical_badge) = technical_attention(status);
 
     // 1. Phone setup group
-    let setup_cards = vec![
-        ChoiceCard {
-            value: "tailscale".to_owned(),
-            title: "Away from home".to_owned(),
-            description: format!("Uses Tailscale on your {host_label} and phone."),
-            badge: None,
-        },
-        ChoiceCard {
-            value: "lan".to_owned(),
-            title: "On the same Wi-Fi".to_owned(),
-            description: "No Tailscale needed. Use the same local network.".to_owned(),
-            badge: None,
-        },
-    ];
+    let setup_cards = pairing_transport_choices(host_label);
     let radios = radio_cards(
         TRANSPORT_RADIO_KEY,
         "Where will you use Aiden?",
@@ -639,16 +625,9 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         p,
         t,
     );
-    let snap_instance = snapshot.instance_id.clone();
-    let snap_enabled = status.enabled;
-    let snap_mode = status.connection_mode;
-    let connect_label = if busy == Some("pairing") {
-        "Preparing connection…"
-    } else if has_saved_connection {
-        "Add device"
-    } else {
-        "Connect a device"
-    };
+    let setup_review = setup_review::review_of(&snapshot, selected_transport);
+    let review_for_connect = setup_review.clone();
+    let connect_label = if busy == Some("pairing") { "Preparing connection…" } else { "Connect a device" };
     let connect_btn = Button::new(CONNECT_BUTTON_KEY, connect_label)
         .size(Size::Small)
         .variant(Variant::Accent)
@@ -659,19 +638,13 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 let _ = begin_pairing(s, selected_transport, None);
                 return;
             }
-            let ui = &mut s.settings_ui_mut().remote;
-            ui.setup_error = None;
-            ui.setup_review = Some(RemoteSetupReview {
-                transport: selected_transport,
-                instance_id: snap_instance.clone(),
-                enabled: snap_enabled,
-                connection_mode: snap_mode,
-            });
-            ui.setup_review_dialog.open = true;
+            setup_review::open(s, review_for_connect.clone());
         })
         .build(p, t);
     let mut step1_body = col().w_full().gap(12.0).child(radios).child(row().child(connect_btn));
-    if let Some(ref err) = ui.setup_error {
+    if let Some(ref err) = ui.setup_error
+        && ui.setup_review.is_none()
+    {
         step1_body = step1_body.child(
             col()
                 .key("remote-setup-error")
@@ -709,11 +682,10 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     );
 
     // 2. This Mac / computer settings disclosure
-    let hint_trigger = info_hint_trigger(SECURITY_HINT_KEY, "Remote Access security", ui.security_hint_open, p)
-        .on_press(|s: &mut H| {
-            let ui = &mut s.settings_ui_mut().remote;
-            ui.security_hint_open = !ui.security_hint_open;
-        });
+    let security = format!(
+        "Aiden On The Go uses only the capabilities and folders approved on this {host_label}. Provider keys never leave Aiden."
+    );
+    let hint = info_hint(host, SECURITY_HINT_KEY, "Remote Access security", &security, look);
     let summary_badge_color = if status.running {
         BadgeColor::Green
     } else if status.error.is_some() {
@@ -740,49 +712,34 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     if enable_disabled {
         enable_sw = enable_sw.disabled(true).opacity(0.45);
     }
-    let enable_row = {
-        let mut label_row = row()
-            .items_center()
-            .gap(6.0)
-            .child(text(this_computer_label(platform)).font(t.regular).color(p.text))
-            .child(hint_trigger);
-        if ui.security_hint_open {
-            let hint_copy = format!(
-                "Aiden On The Go uses only the capabilities and folders approved on this {host_label}. Provider keys never leave Aiden."
-            );
-            label_row = label_row.child(info_hint_content(
-                "remote-security-hint-content",
-                SECURITY_HINT_KEY,
-                &hint_copy,
-                m,
-                p,
-                t,
-            ));
-        }
-        row()
-            .key("remote-enable-row")
-            .w_full()
-            .items_center()
-            .px(16.0)
-            .py(12.0)
-            .gap(16.0)
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(2.0)
-                    .child(label_row)
-                    .child(text("Connect Aiden On The Go while Aiden is running.").font(t.small).color(p.text2).wrap()),
-            )
-            .child(
-                row()
-                    .items_center()
-                    .justify_end()
-                    .gap(8.0)
-                    .child(badge(summary.clone(), summary_badge_color, false, p, t))
-                    .child(enable_sw),
-            )
-    };
+    let enable_row =
+        {
+            let label_row = row()
+                .items_center()
+                .gap(6.0)
+                .child(text(this_computer_label(platform)).font(t.regular).color(p.text))
+                .child(hint);
+            row()
+                .key("remote-enable-row")
+                .w_full()
+                .items_center()
+                .px(16.0)
+                .py(12.0)
+                .gap(16.0)
+                .child(
+                    col().grow(1.0).min_w(0.0).gap(2.0).child(label_row).child(
+                        text("Connect Aiden On The Go while Aiden is running.").font(t.small).color(p.text2).wrap(),
+                    ),
+                )
+                .child(
+                    row()
+                        .items_center()
+                        .justify_end()
+                        .gap(8.0)
+                        .child(badge(summary.clone(), summary_badge_color, false, p, t))
+                        .child(enable_sw),
+                )
+        };
 
     let identity_suffix = if snapshot.instance_id.len() >= 6 {
         &snapshot.instance_id[snapshot.instance_id.len() - 6..]
@@ -801,7 +758,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     } else {
         TextEdit::new(&snapshot.display_name)
     };
-    let name_input = input(
+    let name_input = input_submitting(
         DISPLAY_NAME_INPUT_KEY,
         "Computer display name",
         &display_name_edit,
@@ -809,6 +766,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         "",
         (false, busy.is_some()),
         Focus { focused: ui.display_name_focused, set: |h: &mut H, on| set_display_name_focus(h, on) },
+        Some(super::save_display_name::<H>),
         p,
         t,
     )
@@ -817,14 +775,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let save_name_btn = Button::new(DISPLAY_NAME_SAVE_KEY, "Save")
         .size(Size::Small)
         .disabled(save_disabled)
-        .on_press(move |s: &mut H, _tx: &mut Tx| {
-            let name = s.settings_ui().remote.display_name_draft.text.clone();
-            if let Err(err) = s.remote_set_display_name(&name) {
-                s.toast_error(&err, None);
-            } else {
-                s.settings_ui_mut().remote.display_name_synced_from = Some(name);
-            }
-        })
+        .on_press(super::save_display_name::<H>)
         .build(p, t);
     // 1. Top master switch + Connection method card (`#1132`)
     let mode_trigger = select_trigger(
@@ -836,6 +787,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         |s: &mut H| {
             let ui = &mut s.settings_ui_mut().remote;
             if ui.busy.is_none() {
+                ui.menu_highlight = None;
                 ui.connection_mode_menu_open = !ui.connection_mode_menu_open;
             }
         },
@@ -843,16 +795,19 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         t,
     );
     let mode_control = if ui.connection_mode_menu_open {
-        let entries = vec![
-            MenuEntry::item(MenuItem::new("lan", "Local Network")),
-            MenuEntry::item(MenuItem::new("tailscale", "Tailscale")),
-            MenuEntry::item(MenuItem::new("both", "Local Network + Tailscale")),
-        ];
+        let entries: Vec<MenuEntry> =
+            [RemoteConnectionMode::Lan, RemoteConnectionMode::Tailscale, RemoteConnectionMode::Both]
+                .into_iter()
+                .map(|mode| MenuEntry::Option {
+                    item: MenuItem::new(mode.as_str(), connection_mode_label(mode)),
+                    checked: mode == status.connection_mode,
+                })
+                .collect();
         let popup = menu(
             "remote-connection-mode-menu",
             CONNECTION_MODE_SELECT_KEY,
             &entries,
-            None,
+            ui.menu_highlight,
             MenuHandlers {
                 select: Rc::new(|s: &mut H, id: &str, _tx: &mut Tx| {
                     s.settings_ui_mut().remote.connection_mode_menu_open = false;
@@ -862,7 +817,9 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                         s.toast_error(&err, None);
                     }
                 }),
-                highlight: Rc::new(|_s: &mut H, _idx: Option<usize>| {}),
+                highlight: Rc::new(|s: &mut H, idx: Option<usize>| {
+                    s.settings_ui_mut().remote.menu_highlight = idx;
+                }),
                 dismiss: Box::new(|s: &mut H, _tx: &mut Tx| {
                     s.settings_ui_mut().remote.connection_mode_menu_open = false;
                 }),
@@ -943,30 +900,33 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         t,
     );
 
-    // 3. Mobile devices card (header `Add a device` action after first pairing, `#1132`)
+    // 3. Mobile devices card (header `Add device` action once a device is paired)
     let mut device_rows: Vec<El> = Vec::new();
-    let add_device_header_action = if has_saved_connection {
+    let add_device_header_action = if has_paired_device {
         let add_control = if available_transports.len() <= 1 {
             let single = available_transports.first().copied();
-            Button::new(ADD_DEVICE_BUTTON_KEY, "Add a device")
-                .size(Size::Small)
-                .variant(Variant::Accent)
-                .icon(&aiden_icons::lucide::PLUS)
-                .disabled(single.is_none() || busy.is_some())
-                .on_press(move |s: &mut H, _tx: &mut Tx| {
-                    if let Some(tr) = single {
-                        let _ = begin_pairing(s, tr, None);
-                    }
-                })
-                .build(p, t)
-        } else {
-            let trigger = Button::new(ADD_DEVICE_BUTTON_KEY, "Add a device")
+            Button::new(ADD_DEVICE_BUTTON_KEY, "Add device")
                 .size(Size::Small)
                 .variant(Variant::Accent)
                 .icon(&aiden_icons::lucide::PLUS)
                 .disabled(busy.is_some())
+                .on_press(move |s: &mut H, _tx: &mut Tx| match single {
+                    Some(tr) => {
+                        let _ = begin_pairing(s, tr, None);
+                    }
+                    None => setup_review::open(s, setup_review.clone()),
+                })
+                .build(p, t)
+        } else {
+            let trigger = Button::new(ADD_DEVICE_BUTTON_KEY, "Add device")
+                .size(Size::Small)
+                .variant(Variant::Accent)
+                .icon(&aiden_icons::lucide::PLUS)
+                .trailing_icon(&aiden_icons::lucide::CHEVRON_DOWN)
+                .disabled(busy.is_some())
                 .on_press(|s: &mut H, _tx: &mut Tx| {
                     let ui = &mut s.settings_ui_mut().remote;
+                    ui.menu_highlight = None;
                     ui.add_device_menu_open = !ui.add_device_menu_open;
                 })
                 .build(p, t);
@@ -979,7 +939,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                     "remote-add-device-menu",
                     ADD_DEVICE_BUTTON_KEY,
                     &entries,
-                    None,
+                    ui.menu_highlight,
                     MenuHandlers {
                         select: Rc::new(|s: &mut H, id: &str, _tx: &mut Tx| {
                             s.settings_ui_mut().remote.add_device_menu_open = false;
@@ -990,7 +950,9 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                             };
                             let _ = begin_pairing(s, tr, None);
                         }),
-                        highlight: Rc::new(|_s: &mut H, _idx: Option<usize>| {}),
+                        highlight: Rc::new(|s: &mut H, idx: Option<usize>| {
+                            s.settings_ui_mut().remote.menu_highlight = idx;
+                        }),
                         dismiss: Box::new(|s: &mut H, _tx: &mut Tx| {
                             s.settings_ui_mut().remote.add_device_menu_open = false;
                         }),
@@ -1018,7 +980,8 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         );
     } else {
         for dev in &groups.active {
-            device_rows.push(device_row::<H>(
+            device_rows.push(device_row(
+                host,
                 dev,
                 "active",
                 ui.highlighted_device_id.as_deref() == Some(dev.id.as_str()),
@@ -1027,7 +990,8 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             ));
         }
         for dev in &groups.pending {
-            device_rows.push(device_row::<H>(
+            device_rows.push(device_row(
+                host,
                 dev,
                 "pending",
                 ui.highlighted_device_id.as_deref() == Some(dev.id.as_str()),
@@ -1036,7 +1000,8 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             ));
         }
         for dev in &groups.inactive {
-            device_rows.push(device_row::<H>(
+            device_rows.push(device_row(
+                host,
                 dev,
                 "inactive",
                 ui.highlighted_device_id.as_deref() == Some(dev.id.as_str()),
@@ -1049,7 +1014,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         let count_str = groups.previous.len().to_string();
         let prev_body = col()
             .w_full()
-            .children(groups.previous.iter().map(|dev| device_row::<H>(dev, "previous", false, false, look)));
+            .children(groups.previous.iter().map(|dev| device_row(host, dev, "previous", false, false, look)));
         device_rows.push(settings_disclosure_with(
             PREVIOUS_DEVICES_KEY,
             "Previous connections",
@@ -1139,13 +1104,11 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                         .build(p, t),
                 ),
         );
-    } else if let Some(ref err) = status.error {
-        tech_callout = tech_callout.child(text(err.clone()).font(t.small).color(p.text2).wrap());
     }
 
     let mut technical_rows = col().w_full().child(field(
         "remote-technical-details-row",
-        "Technical details",
+        "Local service",
         Some(&format!("Private API port {}. Aiden keeps this port stable after a successful start.", status.lan_port)),
         tech_callout,
         FieldLayout::Vertical,
@@ -1258,12 +1221,11 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
         CONNECTION_DISCLOSURE_KEY,
         "Technical details",
         Some(&format!("{} · {connection_summary}", connection_mode_label(status.connection_mode))),
-        None,
-        ui.connection_disclosure_open,
+        technical_badge,
+        ui.connection_disclosure.is_open(technical_needs_attention, true),
         technical_rows,
-        |s: &mut H| {
-            let ui = &mut s.settings_ui_mut().remote;
-            ui.connection_disclosure_open = !ui.connection_disclosure_open;
+        move |s: &mut H| {
+            s.settings_ui_mut().remote.connection_disclosure.toggle(technical_needs_attention, true);
         },
         Chrome::Settings,
         p,
@@ -1358,7 +1320,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     );
 
     let mut root = col().key(REMOTE_PAGE_KEY).w_full().child(master_group);
-    if !has_saved_connection {
+    if !has_paired_device {
         root = root.child(phone_setup);
     }
     root =
@@ -1367,119 +1329,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let viewport = (host.viewport_width().max(600.0), host.settings_viewport_height());
 
     // Modal 1: Guided setup review dialog
-    if let Some(ref review) = ui.setup_review {
-        let review_clone = review.clone();
-        let review_desc = if review.transport == RemotePairingTransport::Tailscale {
-            "Aiden will turn on phone access, prepare its private connection through Tailscale, and show a one-time code."
-                .to_owned()
-        } else {
-            format!(
-                "Aiden will turn on phone access over your local network and show a one-time code. Your phone and {host_label} need to be on the same network."
-            )
-        };
-        let folders_copy = if snapshot.approved_roots.is_empty() {
-            "No additional folders approved for browsing.".to_owned()
-        } else {
-            snapshot.approved_roots.iter().map(|r| r.label.as_str()).collect::<Vec<_>>().join(", ")
-        };
-        let mut body = col()
-            .w_full()
-            .gap(12.0)
-            .child(
-                text(format!(
-                    "Paired devices can use the workspaces and capabilities this {host_label} allows. Your AI keys stay on this {host_label}; requests still go to the AI service you choose."
-                ))
-                .font(t.small)
-                .color(p.text2)
-                .wrap(),
-            )
-            .child(
-                text("Keep Aiden running. Remove a device’s access here at any time. Closing the code window stops pairing; phone access stays on until you turn it off.")
-                    .font(t.small)
-                    .color(p.text2)
-                    .wrap(),
-            )
-            .child(
-                col()
-                    .w_full()
-                    .gap(8.0)
-                    .child(text("Review folder browsing access").font(t.small).color(p.text))
-                    .child(
-                        text(format!(
-                            "{folders_copy} Existing permitted workspaces{} stay unchanged.",
-                            if bots_enabled { " and Bot access" } else { "" }
-                        ))
-                        .font(t.small)
-                        .color(p.text2)
-                        .wrap(),
-                    ),
-            );
-        if let Some(ref err) = ui.setup_error {
-            body = body.child(
-                col()
-                    .role("alert")
-                    .w_full()
-                    .radius(RADII.card)
-                    .fill(p.status(Tone::Red).surface)
-                    .padding(12.0)
-                    .child(text(err.clone()).font(t.small).color(p.text).wrap()),
-            );
-        }
-        let footer = dialog_footer(
-            DialogActions {
-                key: SETUP_REVIEW_DIALOG_KEY,
-                cancel_label: Some("Cancel"),
-                confirm_label: Some(if busy == Some("pairing") {
-                    "Preparing connection…"
-                } else {
-                    "Enable and show code"
-                }),
-                confirm_hidden: false,
-                confirm_disabled: busy.is_some(),
-                confirm_destructive: false,
-                on_cancel: Box::new(|s: &mut H, _tx: &mut Tx| {
-                    let ui = &mut s.settings_ui_mut().remote;
-                    if ui.busy.is_none() {
-                        ui.setup_review = None;
-                        ui.setup_review_dialog.open = false;
-                    }
-                }),
-                on_confirm: Box::new(move |s: &mut H, _tx: &mut Tx| {
-                    if begin_pairing(s, review_clone.transport, Some(review_clone.clone())) {
-                        let ui = &mut s.settings_ui_mut().remote;
-                        ui.setup_review = None;
-                        ui.setup_review_dialog.open = false;
-                    }
-                }),
-            },
-            &ui.setup_review_dialog,
-            p,
-            t,
-        );
-        root = root.child(dialog(
-            DialogFrame {
-                key: SETUP_REVIEW_DIALOG_KEY,
-                title: &format!("Connect your phone to this {host_label}?"),
-                description: Some(&review_desc),
-                size: DialogSize::Default,
-                layer: DialogLayer::Modal,
-                viewport,
-            },
-            &ui.setup_review_dialog,
-            body,
-            Some(footer),
-            |s: &mut H, _tx: &mut Tx| {
-                let ui = &mut s.settings_ui_mut().remote;
-                if ui.busy.is_none() {
-                    ui.setup_review = None;
-                    ui.setup_review_dialog.open = false;
-                }
-            },
-            m,
-            p,
-            t,
-        ));
-    }
+    root = root.children(setup_review::overlay(host, &snapshot, viewport, look));
 
     // Modal 2: Pairing QR & setup code dialog
     if let Some(ref pairing) = ui.pairing {
@@ -1594,6 +1444,9 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             format!("Select this discovered {host_label}, then enter the setup code on your phone or tablet.")
         };
         let code_card = col()
+            .key("remote-pairing-manual-code")
+            .role("group")
+            .label("Manual pairing setup code")
             .w_full()
             .radius(RADII.control)
             .fill(p.well)
@@ -1630,7 +1483,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
                 confirm_disabled: busy.is_some(),
                 confirm_destructive: false,
                 on_cancel: Box::new(|s: &mut H, _tx: &mut Tx| {
-                    close_open_pairing(s);
+                    dismiss_pairing(s);
                 }),
                 on_confirm: Box::new(move |s: &mut H, _tx: &mut Tx| {
                     let _ = begin_pairing(s, pairing_transport, None);
@@ -1652,9 +1505,7 @@ pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
             &ui.pairing_dialog,
             body,
             Some(footer),
-            |s: &mut H, _tx: &mut Tx| {
-                close_open_pairing(s);
-            },
+            |s: &mut H, _tx: &mut Tx| dismiss_pairing(s),
             m,
             p,
             t,

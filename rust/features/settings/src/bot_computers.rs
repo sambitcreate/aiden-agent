@@ -14,8 +14,7 @@ use aiden_theme::generated::{RADII, SETTINGS};
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::progress;
 use aiden_ui::components::overlay::{
-    DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, dialog, dialog_footer, info_hint_content,
-    info_hint_trigger,
+    DialogActions, DialogFrame, DialogLayer, DialogSize, DialogState, dialog, dialog_footer,
 };
 use aiden_ui::components::settings::FieldLayout;
 use aiden_ui::components::text::callout;
@@ -24,7 +23,7 @@ use rune::{El, LiveRegion, Tx, col, el, icon, row, text};
 
 use crate::Look;
 use crate::host::SettingsHost;
-use crate::widgets::{field, field_with_hint, option_key, settings_group};
+use crate::widgets::{field, field_with_hint, info_hint, option_key, settings_group};
 
 /// Element keys for the Bot computers settings page.
 pub const PAGE_KEY: &str = "bot-computers-settings-page";
@@ -90,8 +89,6 @@ fn idle_label(minutes: u32) -> String {
 pub struct BotComputersSettingsUi {
     /// Confirmation dialog for Remove everything.
     pub confirm_remove: DialogState,
-    /// Whether the running-limit `InfoHint` popover is open.
-    pub running_limit_hint_open: bool,
     /// Whether the max-running select menu is open.
     pub max_running_menu_open: bool,
     /// Whether the idle-stop select menu is open.
@@ -385,7 +382,14 @@ fn select_menu_list<H: SettingsHost + 'static>(key: &str, items: Vec<SelectMenuI
             .fill(if selected { p.control } else { aiden_ui::pal::CLEAR })
             .hover_fill(p.control)
             .child(text(label).font(t.small).color(p.text))
-            .on_press(move |h: &mut H| action(h));
+            .on_press(move |h: &mut H| {
+                if selected {
+                    let ui = &mut h.settings_ui_mut().bot_computers;
+                    (ui.max_running_menu_open, ui.idle_stop_menu_open) = (false, false);
+                } else {
+                    action(h);
+                }
+            });
         list = list.child(btn);
     }
     list
@@ -562,11 +566,13 @@ fn render_status<H: SettingsHost + 'static>(host: &H, status: &BotComputersStatu
             max_control = max_control.child(select_menu_list("bot-computers-max-running-menu", items, look));
         }
 
-        let hint_trigger = info_hint_trigger(RUNNING_LIMIT_HINT_KEY, "running limit", ui.running_limit_hint_open, p)
-            .on_press(|h: &mut H| {
-                let open = &mut h.settings_ui_mut().bot_computers.running_limit_hint_open;
-                *open = !*open;
-            });
+        let hint = info_hint(
+            host,
+            RUNNING_LIMIT_HINT_KEY,
+            "running limit",
+            "At the limit, the computer used longest ago stops, or the next Bot waits its turn.",
+            look,
+        );
 
         let mut idle_control = col().items_end().child(select_button(
             IDLE_STOP_SELECT_KEY,
@@ -607,7 +613,7 @@ fn render_status<H: SettingsHost + 'static>(host: &H, status: &BotComputersStatu
                 "bot-computers-max-running-field",
                 "Computers running at once",
                 Some(&running_desc),
-                Some(hint_trigger),
+                Some(hint),
                 max_control,
                 FieldLayout::Trailing,
                 look,
@@ -622,16 +628,6 @@ fn render_status<H: SettingsHost + 'static>(host: &H, status: &BotComputersStatu
             ),
         ];
         page_col = page_col.child(settings_group("bot-computers-running-group", "Running", None, running_fields, look));
-        if ui.running_limit_hint_open {
-            page_col = page_col.child(info_hint_content(
-                "bot-computers-running-limit-hint-tip",
-                RUNNING_LIMIT_HINT_KEY,
-                "At the limit, the computer used longest ago stops, or the next Bot waits its turn.",
-                &look.m,
-                p,
-                t,
-            ));
-        }
     }
 
     if show_storage {
@@ -724,7 +720,7 @@ fn render_status<H: SettingsHost + 'static>(host: &H, status: &BotComputersStatu
     page_col
 }
 
-/// Render Settings → Computers & VMs → Bot computers.
+/// Render Settings → Devices & Bots → Bot computers.
 pub fn page<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     let (p, t) = (&look.p, &look.t);
     // Without the Bot computers capability, ask the host for NOTHING.

@@ -11,6 +11,7 @@ pub mod live_ribbon;
 pub mod live_screen_source_picker;
 pub mod live_session;
 pub mod settings;
+pub mod settings_fields;
 pub mod wave_island;
 
 pub use composer_live_button::{
@@ -34,7 +35,4 @@ pub use live_ribbon::{
     live_ribbon_wave, measure_live_ribbon_footprint, place_live_ribbon, ribbon_view,
 };
 pub use live_screen_source_picker::{LiveScreenSource, live_screen_source_picker};
-pub use settings::{
-    AidenLiveSettings, LiveChatAccessSettings, LiveVoiceApprovalSettings, live_chat_access_settings_view,
-    live_voice_approval_settings_view, live_voice_language_list,
-};
+pub use settings::AidenLiveSettings;

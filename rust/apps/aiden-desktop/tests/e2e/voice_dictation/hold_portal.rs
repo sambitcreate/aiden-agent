@@ -219,6 +219,12 @@ fn press_to_toggle_takes_the_desktops_question_back() {
     let dir = tempfile::tempdir().expect("temp dir");
     let mut app = launched(dir.path(), "echo '{\"type\":\"bound\",\"triggerDescription\":\"\"}'\nread -r _");
     ask_to_hold(&mut app, dir.path());
+    assert_eq!(shown_mode(&app), DictationActivationMode::Hold);
+    // The page still shows the question after a visit elsewhere.
+    app.click_button("Memory");
+    app.click_button("Voice & Speech");
+    app.wait_until("the shortcut behavior", |app| app.h.by_key(BEHAVIOR).is_some());
+    assert_eq!(shown_mode(&app), DictationActivationMode::Hold);
     choose(&mut app, "mode-opt-toggle");
     assert!(!app.state().voice_ui.shortcut.behavior_busy);
     app.wait_until("the toggle is back", |app| app.state().menu.is_registered(CHORD));
@@ -268,6 +274,14 @@ fn a_desktop_that_says_no_leaves_the_toggle_as_it_was() {
     let mut app = launched(dir.path(), "echo '{\"type\":\"error\",\"code\":\"cancelled\"}'\nexit 2");
     choose_hold(&mut app, dir.path());
     assert!(app.state().menu.is_registered(CHORD));
+    assert_ne!(saved_mode(&app).as_deref(), Some("hold"));
+    assert_eq!(shown_mode(&app), DictationActivationMode::Toggle);
+
+    // Retry asks the desktop again; it does not save Hold by itself.
+    std::fs::remove_file(dir.path().join("args")).expect("forget the first question");
+    app.click_button("Retry");
+    app.wait_until("the desktop is asked again", |_| dir.path().join("args").exists());
+    app.wait_until("the second answer", |app| !app.state().voice_ui.shortcut.behavior_busy);
     assert_ne!(saved_mode(&app).as_deref(), Some("hold"));
 }
 

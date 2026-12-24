@@ -13,9 +13,8 @@ use aiden_feature_live::live_session::{
     aiden_live_mark_view, assistant_live_hud, assistant_live_mark_state, assistant_live_setup_dialog,
     assistant_live_transcript_follows_latest, live_dock_status_view, live_dock_surfaces,
 };
-use aiden_feature_live::settings::{
-    AidenLiveSwitchPatch, LiveAudioSettingsState, aiden_live_switches_view, live_audio_device_fields,
-};
+use aiden_feature_live::settings::{LiveAudioSettingsState, live_audio_device_fields};
+use aiden_feature_live::settings_fields::{AidenLiveSwitchPatch, aiden_live_switches};
 use aiden_live::assistant_live_controller::{
     AssistantLiveCaption, AssistantLiveMicrophonePermission, AssistantLiveView, ComputerUsePermissions,
     LiveCaptionDirection,
@@ -547,15 +546,7 @@ struct Switches {
 
 fn switches_view(s: &Switches, _: &mut Cx<Switches>) -> El {
     let (p, t) = test_look();
-    aiden_live_switches_view(
-        s.enabled,
-        s.visible,
-        false,
-        |s: &mut Switches| (&mut s.enabled, &mut s.visible),
-        |_, _: AidenLiveSwitchPatch| {},
-        &p,
-        &t,
-    )
+    aiden_live_switches(s.enabled, s.visible, false, |_: &mut Switches, _: AidenLiveSwitchPatch| {}, &p, &t)
 }
 
 /// ts: Live settings offer the button switch only while Aiden Live is on

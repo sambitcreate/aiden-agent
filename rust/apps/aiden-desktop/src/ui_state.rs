@@ -69,6 +69,14 @@ pub fn persist(s: &mut App, key: &str, value: &str) {
     write(s, state);
 }
 
+/// Saves one preference the person set; `false` when it could not be written, for a caller that
+/// says so in place.
+pub(crate) fn try_persist(s: &App, key: &str, value: &str) -> bool {
+    let mut state = load(s);
+    state.insert(key.to_owned(), Value::from(value));
+    write_state(s, state)
+}
+
 /// Saves one value under `user_data` from code that does not hold the window's state. Best-effort:
 /// nothing the person set depends on it.
 pub(crate) fn persist_to(user_data: &std::path::Path, key: &str, value: &str) {
@@ -114,12 +122,16 @@ pub(crate) fn replace_if_changed(s: &mut App, before: &Object, state: Object) {
 }
 
 fn write(s: &mut App, state: Object) {
+    if !write_state(s, state) {
+        s.toast_error_now("Your layout could not be saved.", None);
+    }
+}
+
+fn write_state(s: &App, state: Object) -> bool {
     let path = s.paths.user_data.join(RUST_UI_STATE_FILE);
     crate::write_guard::check(&path, &s.paths);
     let options = WriteJson { space: Some(2), trailing_newline: true, write: WriteAtomic::default() };
-    if write_json_atomic(&path, &Value::Object(state), options).is_err() {
-        s.toast_error_now("Your layout could not be saved.", None);
-    }
+    write_json_atomic(&path, &Value::Object(state), options).is_ok()
 }
 
 /// Saves the window's bounds (`main-window-state.json`).

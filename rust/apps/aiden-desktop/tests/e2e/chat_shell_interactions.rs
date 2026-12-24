@@ -107,6 +107,9 @@ fn menu_row_icon_colors(app: &AppHarness, row_key: &str) -> Vec<rune::Color> {
         .collect()
 }
 
+mod held_modifier;
+use held_modifier::send_primary_modifier_hold;
+
 fn primary_mods() -> rune::Mods {
     if Platform::current() == Platform::MacOs {
         rune::Mods { cmd: true, ..rune::Mods::default() }
@@ -117,24 +120,6 @@ fn primary_mods() -> rune::Mods {
 
 fn press_fn(app: &mut AppHarness, n: u8, shift: bool) {
     app.h.rt.key(rune::KeyEvent { key: rune::Key::Function(n), mods: rune::Mods { shift, ..rune::Mods::default() } });
-    app.pump();
-}
-
-fn send_primary_modifier_hold(app: &mut AppHarness, pressed: bool) {
-    let key = if Platform::current() == Platform::MacOs {
-        rune::PhysicalKeyCode::SuperLeft
-    } else {
-        rune::PhysicalKeyCode::ControlLeft
-    };
-    let mods = if pressed { primary_mods() } else { rune::Mods::default() };
-    app.h.rt.physical_input(rune::PhysicalInput::Key {
-        key,
-        mods,
-        pressed,
-        repeat: false,
-        text: None,
-        consumed_mods: rune::Mods::default(),
-    });
     app.pump();
 }
 

@@ -12,7 +12,7 @@ use aiden_ui::components::controls;
 use aiden_ui::components::field::{SelectSize, select_trigger};
 use aiden_ui::components::overlay::{MenuEntry, MenuHandlers, MenuItem, menu};
 use aiden_ui::components::settings::FieldLayout;
-use rune::{El, Tx, row};
+use rune::{El, Tx, col, row};
 
 use crate::Look;
 use crate::host::{OpenSelect, SettingsHost};
@@ -32,7 +32,8 @@ pub mod copy {
         "Where new floating Quick Chats start. Temporary chats stay out of your sidebar until you save or attach them.";
     pub const KEEP_OPEN_LABEL: &str = "Keep mini-modal open when clicking outside";
     pub const KEEP_OPEN_DESC: &str = "Once you send a message in Quick Chat, keep the floating conversation pinned on screen while you switch to other apps. Press Escape or the close button to hide it.";
-    pub const SAVE_ERROR: &str = "Could not save Quick Chat setting.";
+    pub const MODE_SAVE_ERROR: &str = "Couldn’t change the default Quick Chat mode.";
+    pub const KEEP_OPEN_SAVE_ERROR: &str = "Couldn’t change whether Quick Chat stays open when clicking outside.";
 
     pub fn default_mode_description(shortcut_label: Option<&str>) -> String {
         match shortcut_label {
@@ -77,6 +78,9 @@ pub fn persistence_options() -> Vec<(&'static str, &'static str)> {
     QUICK_CHAT_DEFAULT_PERSISTENCE_VALUES.iter().map(|&v| (v, persistence_label(v))).collect()
 }
 
+/// The card's save banner.
+const SAVES: &str = "quick-chat";
+
 /// Persist a `quickChatDefaultPersistence` change through the shared inline save banner.
 pub fn save_default_persistence<H: SettingsHost>(host: &mut H, value: &str) {
     if !QUICK_CHAT_DEFAULT_PERSISTENCE_VALUES.contains(&value) || value == current_default_persistence(host) {
@@ -84,9 +88,9 @@ pub fn save_default_persistence<H: SettingsHost>(host: &mut H, value: &str) {
     }
     let _ = crate::save_banner::save_patch(
         host,
-        "appearance",
+        SAVES,
         json!({ "quickChatDefaultPersistence": value }),
-        copy::SAVE_ERROR,
+        copy::MODE_SAVE_ERROR,
         crate::save_banner::SaveOptions::default(),
     );
 }
@@ -95,9 +99,9 @@ pub fn save_default_persistence<H: SettingsHost>(host: &mut H, value: &str) {
 pub fn save_keep_open_on_blur(host: &mut dyn SettingsHost, checked: bool) {
     let _ = crate::save_banner::save_patch(
         host,
-        "appearance",
+        SAVES,
         json!({ "quickChatKeepOpenOnBlur": checked }),
-        copy::SAVE_ERROR,
+        copy::KEEP_OPEN_SAVE_ERROR,
         crate::save_banner::SaveOptions::default(),
     );
 }
@@ -138,7 +142,7 @@ pub fn section<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
     if is_open {
         let entries: Vec<MenuEntry> = persistence_options()
             .into_iter()
-            .map(|(id, label)| MenuEntry::Radio { item: MenuItem::new(id, label), checked: id == default_persistence })
+            .map(|(id, label)| MenuEntry::Option { item: MenuItem::new(id, label), checked: id == default_persistence })
             .collect();
         mode_control = mode_control.child(menu(
             &format!("{MODE_KEY}-menu"),
@@ -197,5 +201,11 @@ pub fn section<H: SettingsHost + 'static>(host: &H, look: &Look) -> El {
 
     // `<QuickChatSettings />` is a plain `FieldSet` (`mb-7`); React adds no top margin between the
     // Chat group and this card, so neither does the port.
-    settings_group(GROUP_KEY, copy::TITLE, None, vec![mode_row, blur_row], look)
+    col().w_full().children(crate::save_banner::save_banner::<H>(host, SAVES, 28.0, look)).child(settings_group(
+        GROUP_KEY,
+        copy::TITLE,
+        None,
+        vec![mode_row, blur_row],
+        look,
+    ))
 }

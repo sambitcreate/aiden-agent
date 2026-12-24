@@ -85,6 +85,7 @@ pub mod remote_chat;
 pub use providers::onboarding;
 pub mod quick_chat;
 pub mod quick_view;
+pub mod quit;
 pub mod read_marks;
 pub mod remote_access;
 pub mod remote_api;
@@ -294,7 +295,9 @@ pub fn rune_app(init: impl FnOnce() -> App + 'static, state: &MainWindowState) -
         .on_close_request(|s, tx| s.handle_close_request(tx))
         // The Dock's Quit, logout and shutdown ask what the menu's Quit asks (`before-quit`).
         .on_quit_request(|s, tx| {
-            if s.update_quit_requested || create_images::may_close(s, create_images::CloseRequest::Quit, tx) {
+            if (s.services.quit.is_committed() || create_images::may_close(s, create_images::CloseRequest::Quit, tx))
+                && kernel_features::teardown::commit_quit(s)
+            {
                 s.shell_cores.background_tray.hide();
                 rune::QuitResponse::Quit
             } else {

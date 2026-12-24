@@ -67,7 +67,7 @@ fn choose_option(h: &mut Harness<FakeSettingsHost>, trigger_name: &str, option_n
     assert!(h.click(trigger.key()));
     h.settle();
     let opt = h
-        .all_by_role("menuitemradio")
+        .all_by_role("option")
         .into_iter()
         .find(|n| n.name() == Some(option_name))
         .unwrap_or_else(|| panic!("missing menu option {option_name}"));
@@ -497,4 +497,75 @@ fn the_warming_note_sits_with_warming_and_the_hour_long_cache_is_its_own_group()
     assert!(inside(&hour, &hour_group) && !inside(&hour, &warming_group));
     assert!(text_under(&h, &warming_group).contains("refreshes at most three times"));
     assert!(!text_under(&h, &hour_group).contains("refreshes at most three times"));
+}
+
+fn only_alert(h: &Harness<FakeSettingsHost>) -> String {
+    let alerts = h.all_by_role("alert");
+    assert_eq!(alerts.len(), 1, "one banner for the page");
+    text_under(h, &alerts[0])
+}
+
+/// rust-only: a failed usage limit save rolls back and renders an inline retry banner
+#[test]
+fn a_failed_usage_limit_save_rolls_back_and_renders_an_inline_retry_banner() {
+    let mut h = mount_with_held_controls(base_host(json!({})));
+    choose_option(&mut h, "Longest wait for a usage limit", "Up to 1 hour");
+    fail_held(&mut h, 0);
+    let says = only_alert(&h);
+    assert!(says.contains("Changes could not be saved"), "{says}");
+    assert!(says.contains("Couldn’t change how long Aiden waits"), "{says}");
+
+    let retry = h.by_role("button", "Retry").expect("Retry");
+    assert!(h.click(retry.key()));
+    h.settle();
+    // Retry saves at once, so nothing new is held.
+    assert_eq!(saves(&h), [json!({ "usageLimitWaitHours": 1 })]);
+    assert!(h.all_by_role("alert").is_empty());
+    assert!(combobox_text(&h, "Longest wait for a usage limit").contains("Up to 1 hour"));
+}
+
+/// rust-only: failures across Context & Limits groups coalesce into one banner and Retry replays all of them
+#[test]
+fn failures_across_context_and_limits_groups_coalesce_into_one_banner_and_retry_replays_all_of_them() {
+    let mut h = mount_with_held_controls(base_host(json!({ "compactionEngine": "llm" })));
+    let vcc = vcc_radio_key(&h);
+    assert!(h.click(&vcc));
+    h.settle();
+    choose_option(&mut h, "Longest wait for a usage limit", "Up to 1 hour");
+    assert_eq!(h.state().held_limits_saves.len(), 2);
+    fail_held(&mut h, 0);
+    fail_held(&mut h, 1);
+
+    let says = only_alert(&h);
+    assert!(says.contains("automatic compaction engine"), "{says}");
+    assert!(says.contains("how long Aiden waits"), "{says}");
+    assert!(!is_checked(&h, &vcc));
+    assert!(combobox_text(&h, "Longest wait for a usage limit").contains("Up to 6 hours"));
+
+    let retry = h.by_role("button", "Retry").expect("Retry");
+    assert!(h.click(retry.key()));
+    h.settle();
+    assert_eq!(saves(&h), [json!({ "compactionEngine": "vcc" }), json!({ "usageLimitWaitHours": 1 })]);
+    assert!(h.all_by_role("alert").is_empty());
+    assert!(is_checked(&h, &vcc));
+    assert!(combobox_text(&h, "Longest wait for a usage limit").contains("Up to 1 hour"));
+}
+
+// rust-only: React unmounts the page with its open select.
+#[test]
+fn an_open_menu_closes_with_the_page() {
+    // Tall enough to show the whole page, so the click reaches the field.
+    let mut h =
+        Harness::mount(base_host(json!({})), |s, cx| aiden_feature_settings::view(s, cx), (1280.0, 2600.0), false);
+    let trigger = h.by_role("combobox", "Longest wait for a usage limit").expect("wait trigger");
+    assert!(h.click(trigger.key()));
+    h.settle();
+    assert!(!h.all_by_role("option").is_empty(), "the menu is open");
+    for section in [SettingsSection::Memory, SettingsSection::Limits] {
+        h.update(|s, tx| aiden_feature_settings::shell::open_section(s, section, tx));
+        h.settle();
+    }
+    assert!(h.by_role("combobox", "Longest wait for a usage limit").is_some());
+    assert!(h.all_by_role("option").is_empty(), "it does not come back open");
+    assert_eq!(h.state().ui.limits.menu_highlight, None);
 }
