@@ -272,9 +272,10 @@ impl Limits {
         }
         let last_saved = Mutex::new(saved_json);
         let store_for_save = Arc::clone(&usage_limits_store);
-        let gate_for_save = gate.clone();
+        let gate_for_save = gate.downgrade();
         drop(gate.on_change(move || {
-            let entries = gate_for_save.snapshot();
+            let Some(gate) = gate_for_save.upgrade() else { return };
+            let entries = gate.snapshot();
             let json = serialize_entries(&entries);
             let mut prev = last_saved.lock().unwrap_or_else(PoisonError::into_inner);
             if json == *prev {
@@ -481,6 +482,18 @@ mod tests {
         ));
         let limits = Limits::open(&user_data, stores.clone(), clock, Arc::new(SequentialIds::new(10, 1)));
         (limits, stores)
+    }
+
+    /// The gate saves its own changes; the listener that does so must not keep the gate, or a
+    /// closed app leaves its usage-limit timer thread behind.
+    #[test]
+    fn dropped_limits_free_the_gate_they_listen_to() {
+        let temp = TempDir::new().unwrap();
+        let (limits, _) = open_test_limits(temp.path(), Arc::new(FakeClock::new(1_767_225_600_000)));
+        let gate = limits.gate.downgrade();
+        assert!(gate.upgrade().is_some());
+        drop(limits);
+        assert!(gate.upgrade().is_none(), "the gate still holds itself");
     }
 
     #[test]

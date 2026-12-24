@@ -20,7 +20,7 @@ use aiden_agent_runtime::{
     Accounting, AppendEach, BeforeQueuedUser, CompletionRequest, ContinueEvent, Durability, EffectBinding,
     HarnessExtras, HarnessOptions, HostFaultKind, ModelRuntimePort, OutcomeKind, QueueOptions,
     QueueReceipt as RuntimeQueueReceipt, QueueRejection, RetryEvent, RunCallbacks, RunExtras, RunInput, RunOptions,
-    RuntimeHarness, SessionPort, TerminalOutcome,
+    RuntimeHarness, SessionPort, TerminalOutcome, WeakRuntimeHarness,
 };
 use aiden_approvals::coordinator::{ApprovalOutcome as GateOutcome, tool_approval_block_reason};
 use aiden_approvals::rules::{RuleMatch, ToolApprovalRuleBook, ToolApprovalRuleTarget};
@@ -1640,7 +1640,7 @@ impl GenerationService {
             deps.tools.mcp_turn(&params.chat_id, &turn_tools)
         };
         tools.extend(mcp_turn.tools.iter().filter(|tool| !unattended_turn.excludes(tool.name())).cloned());
-        let codemode_harness_slot: Arc<Mutex<Option<RuntimeHarness>>> = Arc::new(Mutex::new(None));
+        let codemode_harness_slot: Arc<Mutex<Option<WeakRuntimeHarness>>> = Arc::new(Mutex::new(None));
         let has_deferred_mcp = mcp_turn.tools.iter().any(|tool| {
             tool.codemode() == Some(true)
                 && !tool.always_declared()
@@ -2048,7 +2048,7 @@ impl GenerationService {
         if on_demand.is_some() {
             harness.set_declared_tools(first_tools);
         }
-        *lock(&codemode_harness_slot) = Some(harness.clone());
+        *lock(&codemode_harness_slot) = Some(harness.downgrade());
         let accepts_images = model.accepts_images();
         let show_local =
             lock(&self.0.show_local_model_reasoning).clone().map_or(deps.show_local_model_reasoning, |probe| probe());

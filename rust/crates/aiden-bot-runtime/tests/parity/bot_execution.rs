@@ -6,7 +6,7 @@ mod error_summary;
 
 mod full_turn_parity {
     mod provider_errors;
-
+    mod release;
     use std::collections::{HashMap, HashSet, VecDeque};
     use std::future::Future;
     use std::path::{Path, PathBuf};

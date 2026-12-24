@@ -57,6 +57,13 @@ impl DesktopSubagentModelPolicies {
         };
     }
 
+    /// Lets go of every chat's binding (`crate::quit`): each reaches the model runtime, and through
+    /// it the services that own these policies.
+    pub fn clear(&self) {
+        let bindings = std::mem::take(&mut *self.bindings.lock().unwrap_or_else(PoisonError::into_inner));
+        drop(bindings);
+    }
+
     /// The chat's current binding, if its turn built one.
     pub fn get(&self, chat_id: &str) -> Option<Arc<DesktopSubagentModelBinding>> {
         self.bindings.lock().unwrap_or_else(PoisonError::into_inner).get(chat_id).cloned()

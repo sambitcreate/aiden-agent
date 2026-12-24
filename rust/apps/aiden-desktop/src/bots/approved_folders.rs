@@ -17,6 +17,7 @@ use aiden_remote_host::state::StateRegistry;
 use super::file_access::stored_root_objects;
 use super::peers::{peer_runtime, run_sync};
 use super::tools::BotHostEnv;
+use crate::quit::LateSlot;
 use crate::remote_access::DesktopRemoteHost;
 
 fn refused(error: impl ToString) -> BotApplicationError {
@@ -28,7 +29,7 @@ pub struct DesktopApprovedFolders {
     user_data: PathBuf,
     config_dir: PathBuf,
     host_env: Arc<OnceLock<BotHostEnv>>,
-    remote: Arc<OnceLock<Arc<DesktopRemoteHost>>>,
+    remote: Arc<LateSlot<Arc<DesktopRemoteHost>>>,
     journal: Arc<FileBotFolderGrantJournal>,
 }
 
@@ -37,7 +38,7 @@ impl DesktopApprovedFolders {
         user_data: &Path,
         config_dir: &Path,
         host_env: Arc<OnceLock<BotHostEnv>>,
-        remote: Arc<OnceLock<Arc<DesktopRemoteHost>>>,
+        remote: Arc<LateSlot<Arc<DesktopRemoteHost>>>,
     ) -> Self {
         Self {
             user_data: user_data.to_path_buf(),
@@ -174,11 +175,13 @@ mod tests {
     fn a_folder_allowed_for_good_is_saved_for_bots_and_only_its_own_grant_removes_it() {
         let (tmp, app) = test_app();
         let host_env = BotHostEnv { home: tmp.path().to_path_buf(), child_env: Vec::new() };
+        let remote: Arc<LateSlot<Arc<DesktopRemoteHost>>> = Arc::default();
+        remote.set(Arc::clone(&app.services.remote));
         let folders = DesktopApprovedFolders::new(
             &tmp.path().join("user-data"),
             &tmp.path().join("config"),
             Arc::new(OnceLock::from(host_env)),
-            Arc::new(OnceLock::from(Arc::clone(&app.services.remote))),
+            remote,
         );
         let folder = tmp.path().join("Reports");
         std::fs::create_dir_all(&folder).expect("folder");

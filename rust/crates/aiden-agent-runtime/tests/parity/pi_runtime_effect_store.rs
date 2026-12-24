@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use aiden_agent_core::AgentMessage;
@@ -1061,6 +1061,55 @@ fn reconciliation_fences_receipt_catch_up_items_that_have_not_been_published_yet
     let deleted_scope = aiden_agent_runtime::verification::verification_run_scope(&deleted.run_id, &deleted.session_id);
     assert_eq!(restarted.verification().list(&kept.chat_id, &kept_scope).unwrap().len(), 1);
     assert_eq!(restarted.verification().list(&deleted.chat_id, &deleted_scope).unwrap().len(), 0);
+}
+
+/// rust-only: quitting right after opening Aiden used to wait for every receipt of the last week.
+#[test]
+fn closing_the_store_does_not_wait_for_receipt_catch_up_and_ends_it_before_its_next_operation() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = make_store_at(dir.path(), 1_000);
+    first.initialize().unwrap();
+    first.verification().set_interceptor(Some(Arc::new(|_, _, _| Err("receipt publication failed".into()))));
+    for id in ["one", "two", "three"] {
+        first.start_operation(&operation(id, "chat-1")).unwrap();
+        first.finish_operation(id, OperationState::Completed).unwrap();
+    }
+    drop(first);
+
+    let store = make_store_at(dir.path(), 2_000);
+    let gate = Arc::new(Gate::new());
+    let checks = Arc::new(AtomicUsize::new(0));
+    let (held, checked) = (Arc::clone(&gate), Arc::clone(&checks));
+    store.verification().set_interceptor(Some(Arc::new(move |_, _, _| {
+        checked.fetch_add(1, Ordering::SeqCst);
+        held.enter();
+        Ok(())
+    })));
+    store.initialize().unwrap();
+    gate.wait_entered();
+    let (closed, wait) = std::sync::mpsc::channel();
+    let closing = std::thread::spawn(move || {
+        store.close();
+        closed.send(()).unwrap();
+        drop(store);
+    });
+    let returned = wait.recv_timeout(std::time::Duration::from_secs(20));
+    gate.release();
+    closing.join().unwrap();
+    assert!(returned.is_ok(), "close() waited for the receipt catch-up");
+    // `checks` is shared with the check alone, which the thread keeps until it ends.
+    wait_until(|| Arc::strong_count(&checks) == 1);
+    assert_eq!(checks.load(Ordering::SeqCst), 1, "it published nothing after the close");
+
+    // The next launch publishes the rest.
+    let next = make_store_at(dir.path(), 3_000);
+    next.initialize().unwrap();
+    next.settle_verification_receipts();
+    for id in ["one", "two", "three"] {
+        let input = operation(id, "chat-1");
+        let scope = aiden_agent_runtime::verification::verification_run_scope(&input.run_id, &input.session_id);
+        assert!(!next.verification().list(&input.chat_id, &scope).unwrap().is_empty(), "{id}");
+    }
 }
 
 /// ts: unreadable verification receipts never block startup or fail a finished run

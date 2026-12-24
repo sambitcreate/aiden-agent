@@ -468,3 +468,25 @@ fn the_journal_counts_only_admitted_events_and_leaves_its_observer_free() {
     assert_eq!(counts[0].get("area").and_then(Value::as_str), Some("app"));
     assert_eq!(counts[0].get("failed"), Some(&Value::from(1)));
 }
+
+/// The writer thread ends with the last clone: a closed app leaves none behind.
+#[test]
+fn the_last_clone_stops_the_writer() {
+    struct Watched {
+        _alive: Arc<()>,
+    }
+    impl HealthFaults for Watched {}
+
+    let root = TempRoot::new();
+    let alive = Arc::new(());
+    let health = health_with_faults(
+        &root.path().join("diagnostic-health.json"),
+        Arc::new(Watched { _alive: Arc::clone(&alive) }),
+    );
+    let clone = health.clone();
+    drop(health);
+    assert_eq!(Arc::strong_count(&alive), 2, "a clone is still in use");
+    drop(clone);
+    // Dropping the last clone joins the writer, which held the other reference to the state.
+    assert_eq!(Arc::strong_count(&alive), 1, "the writer thread is gone");
+}
