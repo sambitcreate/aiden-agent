@@ -450,6 +450,7 @@ fn toasts(s: &App, cx: &Cx<App>) -> Option<El> {
                 && !crate::hosts::models::slider_toast_action(s, action)
                 && !aiden_feature_settings::subagents::toast_action(s, action)
                 && !crate::browser_recording_ui::toast_action(s, action)
+                && !crate::github_pr::toast_action(s, action)
                 && !crate::live::toast_action(s, action)
                 && !crate::create_images::toast_action(s, action, tx)
             {
@@ -1312,7 +1313,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
     // NOTE R-git: Environment → Review's Commit and Push dialogs (`git-commit-dialog.tsx`,
     // `git-push-dialog.tsx`, portaled above the docked tools panel).
-    for d in crate::git_review_ui::dialogs(s) {
+    for d in crate::git_review_ui::dialogs(s).into_iter().chain(crate::github_pr::dialogs(s)) {
         root = root.child(layer(d));
     }
     // The composer's "Retry Gemini transcription?" question (`composer.tsx`).

@@ -82,6 +82,8 @@ pub struct FakeHost {
     pub chat_view_style: aiden_theme::ChatViewStyle,
     /// Review focus requests recorded from TurnDeck OutcomeShelf (`(focus_path, highlight_paths)`).
     pub review_focus_requests: Vec<(Option<String>, Vec<String>)>,
+    /// How often the Artifacts tab was asked for.
+    pub artifacts_opened: usize,
     /// Saved interactive state updates from native visuals `(message_id, visual_id, state)`.
     pub saved_visual_states: Vec<(String, String, BTreeMap<String, serde_json::Value>)>,
     /// Exported HTML visuals `(media_id, title)`.
@@ -272,6 +274,9 @@ impl TranscriptActions for FakeHost {
     }
     fn subagent_follow_up_enabled(&self) -> bool {
         self.subagent_follow_up
+    }
+    fn open_artifacts(&mut self, _tx: &mut Tx) {
+        self.artifacts_opened += 1;
     }
     fn open_review_focus(&mut self, focus_path: Option<&str>, highlight_paths: &[String], _tx: &mut Tx) {
         self.review_focus_requests.push((focus_path.map(str::to_owned), highlight_paths.to_vec()));

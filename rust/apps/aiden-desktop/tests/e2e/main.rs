@@ -334,6 +334,7 @@ mod quick_view_component_cards;
 mod quick_view_section;
 mod recovery_copy;
 mod retained_regions;
+mod review_links;
 mod settings_model_picker;
 mod shell_regions;
 mod studio_foundation;

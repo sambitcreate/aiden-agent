@@ -10,9 +10,10 @@ use aiden_protocol::{AgentStep, AgentStepStatus, AgentToolStep, Attachment, Atta
 
 use crate::activity::{ActivityMark, AgentActivity, AgentActivityPhase};
 use crate::presentation::{PresentationRow, assistant_presentation_rows, live_assistant_presentation_rows};
-use crate::steps::activity_issue_count;
+use crate::steps::{activity_issue_count, is_stopped_by_user};
+use crate::subagent_view::{SubagentViewState, snapshot_fields};
 use crate::timeline::latest_active_agent_step;
-use aiden_subagents::wire::SubagentMessageReferenceV1;
+use aiden_subagents::wire::{SubagentMessageReferenceV1, SubagentRunSnapshot};
 
 /// Tools whose completed executions represent workspace file mutations.
 pub const FILE_MUTATION_TOOLS: &[&str] = &["write_file", "edit_file", "delete_file", "move_file"];
@@ -83,7 +84,7 @@ pub enum TurnOutcome {
     Diff { files: Vec<TurnDiffFile>, total_additions: u32, total_deletions: u32 },
     Image { attachment: Attachment, index: usize },
     File { attachment: Attachment },
-    Recording { recording_id: String, title: String, step_id: String },
+    Recording { recording_id: String, duration_ms: Option<f64>, step_id: String },
     Artifact { title: String, step_id: String },
     Subagent { count: usize, needs_attention: usize, run_ids: Vec<String>, label: String },
     Check { count: usize, title: String, duration_ms: Option<f64> },
@@ -241,27 +242,38 @@ fn is_search_read_tool(name: &str) -> bool {
     lower.contains("web_fetch") || lower.contains("vcc_recall")
 }
 
-/// Distills a turn's timeline, attachments, and subagent reference into a compact,
-/// priority-ordered list of [`TurnOutcome`] items in a single pass.
+/// Distills a turn's timeline, attachments, helper runs and subagent reference into a compact,
+/// priority-ordered list of [`TurnOutcome`] items in a single pass. `subagents` are the runs whose
+/// state this computer still knows; `subagent_reference` is what the reply stored.
 #[must_use]
 pub fn derive_turn_outcomes(
     timeline: Option<&GenerationTimeline>,
     attachments: &[Attachment],
+    subagents: &[SubagentRunSnapshot],
     subagent_reference: Option<&SubagentMessageReferenceV1>,
 ) -> Vec<TurnOutcome> {
     let mut outcomes = Vec::new();
+    let claim_check = timeline.and_then(|tl| tl.claim_check.as_ref());
     let mut issue_ids: Vec<String> = Vec::new();
+    for id in claim_check.map(|check| check.step_ids.as_slice()).unwrap_or_default() {
+        if !issue_ids.contains(id) {
+            issue_ids.push(id.clone());
+        }
+    }
     let mut diff_order: Vec<String> = Vec::new();
     let mut diff_map: BTreeMap<String, TurnDiffFile> = BTreeMap::new();
-    let mut recordings: Vec<(String, String, String)> = Vec::new();
+    let mut recordings: Vec<(String, Option<f64>, String)> = Vec::new();
     let mut artifacts: Vec<(String, String)> = Vec::new();
+    let mut seen_artifacts: BTreeSet<String> = BTreeSet::new();
     let mut checks: Vec<(String, Option<f64>)> = Vec::new();
 
     if let Some(tl) = timeline {
         for step in &tl.steps {
             let AgentStep::Tool(tool) = step else { continue };
-            if matches!(tool.status, AgentStepStatus::Failed | AgentStepStatus::Blocked)
-                && !tool.stopped_by_user.unwrap_or(false)
+            // A cancel the person did not ask for is as much an issue as a failure.
+            let unexpected_cancel = tool.status == AgentStepStatus::Cancelled && !is_stopped_by_user(tl, step);
+            if (matches!(tool.status, AgentStepStatus::Failed | AgentStepStatus::Blocked) || unexpected_cancel)
+                && !issue_ids.contains(&tool.id)
             {
                 issue_ids.push(tool.id.clone());
             }
@@ -296,13 +308,16 @@ pub fn derive_turn_outcomes(
             if let Some(rec) = tool.extra.get("recording")
                 && let Some(rec_id) = rec.get("id").and_then(|v| v.as_str())
             {
-                let title = rec.get("title").and_then(|v| v.as_str()).unwrap_or("Browser recording").to_owned();
-                recordings.push((rec_id.to_owned(), title, tool.id.clone()));
+                let duration_ms = rec.get("durationMs").and_then(|v| v.as_f64());
+                recordings.push((rec_id.to_owned(), duration_ms, tool.id.clone()));
             }
 
             if is_workspace_artifact_mutation(tool) {
-                let title = tool.detail.as_deref().filter(|d| !d.trim().is_empty()).unwrap_or(tool.label.as_str());
-                artifacts.push((title.to_owned(), tool.id.clone()));
+                let detail = tool.detail.as_deref().map(str::trim).filter(|d| !d.is_empty());
+                let title = detail.unwrap_or(tool.label.as_str());
+                if seen_artifacts.insert(title.to_lowercase()) {
+                    artifacts.push((title.to_owned(), tool.id.clone()));
+                }
             }
 
             if is_verification_command(tool) {
@@ -321,7 +336,8 @@ pub fn derive_turn_outcomes(
 
     // Priority 0 — Issues (failed/blocked steps or claim check).
     let issue_count = timeline.map_or(issue_ids.len(), |tl| activity_issue_count(tl).max(issue_ids.len()));
-    if issue_count > 0 {
+    if issue_count > 0 || claim_check.is_some() {
+        let issue_count = issue_count.max(1);
         let label = if issue_count == 1 { "1 issue".to_owned() } else { format!("{issue_count} issues") };
         outcomes.push(TurnOutcome::Issue { count: issue_count, label, step_ids: issue_ids });
     }
@@ -334,9 +350,9 @@ pub fn derive_turn_outcomes(
         outcomes.push(TurnOutcome::Diff { files, total_additions, total_deletions });
     }
 
-    // Priority 2 — Images & non-image files (excluding grabbed element thumbnails).
+    // Priority 2 — Images & other files in the order they were attached (excluding grabbed element
+    // thumbnails).
     let mut image_index = 0usize;
-    let mut non_images: Vec<Attachment> = Vec::new();
     for att in attachments {
         if aiden_shared::browser_element_grab::is_grabbed_element_thumbnail_id(&att.id) {
             continue;
@@ -345,16 +361,13 @@ pub fn derive_turn_outcomes(
             outcomes.push(TurnOutcome::Image { attachment: att.clone(), index: image_index });
             image_index += 1;
         } else {
-            non_images.push(att.clone());
+            outcomes.push(TurnOutcome::File { attachment: att.clone() });
         }
-    }
-    for att in non_images {
-        outcomes.push(TurnOutcome::File { attachment: att });
     }
 
     // Priority 3 — Browser recordings.
-    for (recording_id, title, step_id) in recordings {
-        outcomes.push(TurnOutcome::Recording { recording_id, title, step_id });
+    for (recording_id, duration_ms, step_id) in recordings {
+        outcomes.push(TurnOutcome::Recording { recording_id, duration_ms, step_id });
     }
 
     // Priority 4 — Workspace artifacts.
@@ -362,30 +375,26 @@ pub fn derive_turn_outcomes(
         outcomes.push(TurnOutcome::Artifact { title, step_id });
     }
 
-    // Priority 5 — Subagent / scout runs.
-    if let Some(reference) = subagent_reference
-        && !reference.run_ids.is_empty()
-    {
-        let mut seen = BTreeSet::new();
-        let mut run_ids = Vec::new();
-        for id in &reference.run_ids {
-            if seen.insert(id.clone()) {
-                run_ids.push(id.clone());
-            }
-        }
+    // Priority 5 — Helper runs: the known runs, then the ones only the reply remembers.
+    let live_runs = subagents.iter().map(snapshot_fields);
+    let needs_attention = live_runs.clone().filter(|run| run.state == SubagentViewState::NeedsAttention).count();
+    let stored_ids = subagent_reference.map(|reference| reference.run_ids.as_slice()).unwrap_or_default();
+    let mut seen_runs = BTreeSet::new();
+    let run_ids: Vec<String> = live_runs
+        .map(|run| run.run_id)
+        .chain(stored_ids.iter().map(String::as_str))
+        .filter(|id| seen_runs.insert(*id))
+        .map(str::to_owned)
+        .collect();
+    if !run_ids.is_empty() {
         let label = if run_ids.len() == 1 {
-            reference
-                .items
-                .as_deref()
-                .and_then(|items| items.first())
-                .map(|item| item.label.trim())
-                .filter(|s| !s.is_empty())
-                .unwrap_or("1 scout")
-                .to_owned()
+            let live = subagents.first().map(|run| snapshot_fields(run).label);
+            let stored = || Some(subagent_reference?.items.as_deref()?.first()?.label.as_str());
+            live.or_else(stored).unwrap_or("1 scout").to_owned()
         } else {
             format!("{} scouts", run_ids.len())
         };
-        outcomes.push(TurnOutcome::Subagent { count: run_ids.len(), needs_attention: 0, run_ids, label });
+        outcomes.push(TurnOutcome::Subagent { count: run_ids.len(), needs_attention, run_ids, label });
     }
 
     // Priority 6 — Passing verification commands (collapsed to 1 outcome).
@@ -749,6 +758,9 @@ pub fn extract_final_answer(
 }
 
 #[cfg(test)]
+mod outcome_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use aiden_protocol::{GenerationTimelineStatus, JsString, LineChanges};
@@ -822,7 +834,7 @@ mod tests {
             AgentStep::Tool(edit_a),
             AgentStep::Tool(fail),
         ]);
-        let outcomes = derive_turn_outcomes(Some(&tl), &[], None);
+        let outcomes = derive_turn_outcomes(Some(&tl), &[], &[], None);
         assert!(matches!(outcomes[0], TurnOutcome::Issue { count: 1, .. }));
         match &outcomes[1] {
             TurnOutcome::Diff { files, total_additions, total_deletions } => {

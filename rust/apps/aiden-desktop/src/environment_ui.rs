@@ -2352,7 +2352,7 @@ fn environment_view(s: &App, active: EnvironmentTab, p: &Pal, t: &Type, reduced:
     match active {
         EnvironmentTab::NewTab => launcher_view(s, p, t, reduced),
         EnvironmentTab::Files => files_tab_body(s),
-        EnvironmentTab::Review => review_tab_body(s),
+        EnvironmentTab::Review => crate::git_review_ui::review_tab_body(s),
         EnvironmentTab::Browser => tabpanel("environment-browser-panel").child(aiden_feature_browser::browser_panel(s)),
         EnvironmentTab::Context => context_tab_body(s, p, t),
         EnvironmentTab::Terminal => tabpanel("environment-terminal-panel")
@@ -2595,38 +2595,6 @@ fn context_tab_body(s: &App, p: &Pal, t: &Type) -> El {
         .min_h(0.0)
         .padding(16.0)
         .child(aiden_feature_composer::chat_context_panel(details.as_ref(), p, t))
-}
-
-fn review_tab_body(s: &App) -> El {
-    let (p, t, _) = kit(s);
-    let sub = s.environment_ui.review_subtab;
-    let changes = Button::<App>::new("review-subtab-changes", "Changes")
-        .variant(if sub == ReviewSubtab::Changes { Variant::Filled } else { Variant::Bar })
-        .size(Size::Small)
-        .on_press(|s: &mut App, _| s.set_review_mode(ReviewSubtab::Changes))
-        .build(&p, &t)
-        .role("tab")
-        .focus_selected(sub == ReviewSubtab::Changes);
-    let compare = Button::<App>::new("review-subtab-compare", "Compare")
-        .variant(if sub == ReviewSubtab::Compare { Variant::Filled } else { Variant::Bar })
-        .size(Size::Small)
-        .on_press(|s: &mut App, _| s.set_review_mode(ReviewSubtab::Compare))
-        .build(&p, &t)
-        .role("tab")
-        .focus_selected(sub == ReviewSubtab::Compare);
-    col()
-        .key("environment-review-panel")
-        .role("tabpanel")
-        .label(if sub == ReviewSubtab::Compare { "Compare" } else { "Changes" })
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .gap(8.0)
-        .padding(12.0)
-        .child(row().role("tablist").label("Review mode").gap(4.0).child(changes).child(compare))
-        // NOTE D-gitmut: the reviewed change list, frozen diffs and Compare rendering
-        // (`review-panel.tsx`).
-        .child(crate::git_review_ui::review_body(s))
 }
 
 fn quick_view_surface(s: &App, cx: &rune::Cx<App>, vw: f32) -> El {
