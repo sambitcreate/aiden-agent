@@ -169,7 +169,7 @@ use aiden_schedule::application::{
 use aiden_schedule::cron::next_scheduled_runs;
 use aiden_schedule::remote_schedules::{
     AidenRemoteScheduleService, PreparedScriptSelection, RemoteMcpServerItem, RemoteScheduleAppPort,
-    ResolvedRemoteModel, RevisionedSettings,
+    ResolvedRemoteModel, RevisionedSettings, remote_keep_awake_revision, remote_scheduled_settings_revision,
 };
 use aiden_schedule::script::{
     ScriptLookupInput, assert_scheduled_script_binding, bind_scheduled_script, list_scheduled_scripts,
@@ -177,13 +177,12 @@ use aiden_schedule::script::{
 use aiden_schedule::service::{
     ScheduleExecutionPort, ScheduleServiceCore, ScheduledRunTrigger, ServiceMutationOptions,
 };
-use aiden_schedule::settings::{ScheduledSettingsPatch, scheduled_settings_patch};
+use aiden_schedule::settings::{ScheduledSettingsPatch, scheduled_settings_patch, scheduled_settings_value};
 use aiden_schedule::store::{ScheduleStore, scheduled_task_script_name};
 use aiden_schedule::task_file::ScheduleHost;
 use aiden_schedule::tool::scheduled_mcp_server_binding_for;
 use aiden_schedule::types::{
-    ScheduledRun, ScheduledRunResult, ScheduledTask, ScheduledTaskInput, ScheduledTaskMode, ScheduledTaskPermission,
-    ScheduledTaskSettings,
+    ScheduledRun, ScheduledRunResult, ScheduledTask, ScheduledTaskInput, ScheduledTaskMode, ScheduledTaskSettings,
 };
 use aiden_schedule::tz::{system_timezone, validate_timezone};
 use aiden_shared::tool_approval_scope::ToolApprovalScope;
@@ -1518,7 +1517,7 @@ type WorkspaceCancelFn = Arc<dyn Fn(String) -> BoxFut<'static, ()> + Send + Sync
 
 /// Live CLI workspace registry wired to generation cancellation and schedule revocation/restoration.
 #[derive(Clone)]
-struct CliWorkspaceRuntime {
+pub(crate) struct CliWorkspaceRuntime {
     agent_dir: PathBuf,
     cancel_generation: WorkspaceCancelFn,
     cancel_schedules: WorkspaceCancelFn,
@@ -1537,7 +1536,7 @@ impl CliWorkspaceRuntime {
         Self { agent_dir, cancel_generation, cancel_schedules, resume_schedules, before_workspace_mutation }
     }
 
-    fn offline(agent_dir: PathBuf) -> Self {
+    pub(crate) fn offline(agent_dir: PathBuf) -> Self {
         let noop: WorkspaceCancelFn = Arc::new(|_| Box::pin(async {}));
         Self::new(agent_dir, Arc::clone(&noop), Arc::clone(&noop), noop, None)
     }
@@ -1945,6 +1944,7 @@ pub struct CliScheduler {
     ticker_cancel: CancellationToken,
     ticker_handle: Mutex<Option<tokio::task::JoinHandle<()>>>,
     env: EnvSnapshot,
+    stderr: OutputSink,
 }
 
 impl CliScheduler {
@@ -1988,7 +1988,8 @@ impl CliScheduler {
         let wake_rearm = Arc::clone(&rearm);
         service.set_wake_notifier(Some(Arc::new(move || wake_rearm.notify_one())));
         drop(execution.service.set(Arc::downgrade(&service)));
-        let warn = Arc::new(move |message: &str| stderr(&format!("{message}\n")));
+        let warn_to = Arc::clone(&stderr);
+        let warn = Arc::new(move |message: &str| warn_to(&format!("{message}\n")));
         let watches = CliWatches::new(&service, Arc::clone(&store), checks, warn);
         Arc::new(Self {
             agent_dir,
@@ -2000,6 +2001,7 @@ impl CliScheduler {
             ticker_cancel: CancellationToken::new(),
             ticker_handle: Mutex::new(None),
             env,
+            stderr,
         })
     }
 
@@ -2015,7 +2017,7 @@ impl CliScheduler {
 
     /// Saves a scheduled task after enforcing CLI script binding and explicit-model guards.
     pub async fn save(&self, input: ScheduledTaskInput, bind_from_disk: bool) -> Result<ScheduledTask, String> {
-        self.save_input(input, bind_from_disk).await
+        self.save_input(input, bind_from_disk, None).await
     }
 
     /// Runs `task_id` immediately, recording the run result in [`Self::store`].
@@ -2067,10 +2069,16 @@ impl CliScheduler {
         drop(tokio::task::spawn_blocking(move || exec.mcp.disconnect()).await);
     }
 
-    async fn save_input(&self, mut input: ScheduledTaskInput, bind_from_disk: bool) -> Result<ScheduledTask, String> {
+    pub(crate) async fn save_input(
+        &self,
+        mut input: ScheduledTaskInput,
+        bind_from_disk: bool,
+        expected_updated_at: Option<i64>,
+    ) -> Result<ScheduledTask, String> {
+        let options = ServiceMutationOptions { expected_updated_at, ..ServiceMutationOptions::default() };
         crate::schedule_cli::prepare_cli_save_input(&mut input)?;
         if input.bot_id.is_some() {
-            return self.service.save(input, ServiceMutationOptions::default()).await;
+            return self.service.save(input, options).await;
         }
         if input.mode == Some(ScheduledTaskMode::Script) {
             if input.permission != Some(aiden_schedule::types::ScheduledTaskPermission::Full) {
@@ -2124,7 +2132,7 @@ impl CliScheduler {
             Ok(scheduled_mcp_server_binding_for(&mcp_binding_details(server)))
         });
         input.mcp_server_bindings = Some(bindings.collect::<Result<Vec<_>, String>>()?);
-        self.service.save(input, ServiceMutationOptions::default()).await
+        self.service.save(input, options).await
     }
 
     /// Executes a `remote <subcommand>` control operation.
@@ -2247,12 +2255,8 @@ impl CliScheduler {
                 serde_json::to_value(runs).map_err(|e| e.to_string())
             }
             "save" => {
-                let mut input: ScheduledTaskInput =
-                    require_json_file(value, "Provide a JSON file containing ScheduledTaskInput.")?;
-                input.script_binding = None;
-                input.codemode_binding = None;
-                input.precheck_binding = None;
-                let saved = self.save_input(input, true).await?;
+                let input = crate::schedule_cli::read_cli_task_file(value)?;
+                let saved = self.save_input(input, true, None).await?;
                 serde_json::to_value(saved).map_err(|e| e.to_string())
             }
             "validate" => Ok(crate::schedule_cli::validate_cli_task_file(
@@ -8334,7 +8338,7 @@ impl aiden_remote_host::memory_settings::MemorySettingsStore for CliMemorySettin
     }
 }
 
-fn build_cli_remote_schedule_port(
+pub(crate) fn build_cli_remote_schedule_port(
     scheduler: Arc<CliScheduler>,
     workspaces: Arc<CliWorkspaceRuntime>,
     agent_dir: PathBuf,
@@ -8354,36 +8358,7 @@ fn build_cli_remote_schedule_port(
         fn read_settings_sync(&self) -> ScheduledTaskSettings {
             let raw =
                 read_json::<Value>(&self.agent_dir.join("aiden.json")).ok().flatten().unwrap_or_else(|| json!({}));
-            let mut settings = ScheduledTaskSettings::default();
-            if let Some(enabled) = raw.get("scheduledTasksEnabled").and_then(Value::as_bool) {
-                settings.enabled = enabled;
-            }
-            if let Some(mode) =
-                raw.get("scheduledDefaultMode").and_then(Value::as_str).and_then(ScheduledTaskMode::parse)
-            {
-                settings.default_mode = mode;
-            }
-            if let Some(perm) =
-                raw.get("scheduledDefaultPermission").and_then(Value::as_str).and_then(ScheduledTaskPermission::parse)
-            {
-                settings.default_permission = perm;
-            }
-            if let Some(mcp) = raw.get("scheduledDefaultMcpEnabled").and_then(Value::as_bool) {
-                settings.default_mcp_enabled = mcp;
-            }
-            if let Some(notify) = raw.get("scheduledDefaultNotify").and_then(Value::as_bool) {
-                settings.default_notify = notify;
-            }
-            if let Some(tz) = raw.get("scheduledTasksTimezone").and_then(Value::as_str) {
-                settings.default_timezone = tz.to_owned();
-            }
-            if let Some(ka) = raw.get("scheduledTasksKeepAwake").and_then(Value::as_bool) {
-                settings.keep_awake_while_working = ka;
-            }
-            if let Some(cb) = raw.get("chatCheckBacksEnabled").and_then(Value::as_bool) {
-                settings.chat_check_backs = cb;
-            }
-            settings
+            scheduled_settings_value(|key| raw.get(key).cloned())
         }
     }
 
@@ -8448,13 +8423,13 @@ fn build_cli_remote_schedule_port(
         fn save_task<'life0, 'async_trait>(
             &'life0 self,
             input: ScheduledTaskInput,
-            _expected_updated_at: Option<i64>,
+            expected_updated_at: Option<i64>,
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ScheduledTask, String>> + Send + 'async_trait>>
         where
             'life0: 'async_trait,
             Self: 'async_trait,
         {
-            Box::pin(async move { self.scheduler.save_input(input, false).await })
+            Box::pin(async move { self.scheduler.save_input(input, false, expected_updated_at).await })
         }
 
         fn remove_task<'life0, 'life1, 'async_trait>(
@@ -8527,10 +8502,20 @@ fn build_cli_remote_schedule_port(
             Self: 'async_trait,
         {
             Box::pin(async move {
-                self.scheduler
-                    .service
-                    .run_now(id, ServiceMutationOptions { run_id: options.run_id, ..Default::default() })
-                    .await
+                let LifecycleSaveOptions { expected_updated_at, run_id } = options;
+                let mutation = ServiceMutationOptions { expected_updated_at, run_id, ..Default::default() };
+                let Some(run_id) = mutation.run_id.clone() else {
+                    return self.scheduler.service.run_now(id, mutation).await;
+                };
+                // A caller with its own run id is answered at once and reads the run's result later.
+                let task = self.scheduler.store.get(id).await.ok_or("Scheduled task not found.")?;
+                let (scheduler, id) = (Arc::clone(&self.scheduler), id.to_owned());
+                tokio::spawn(async move {
+                    if let Err(error) = scheduler.service.run_now(&id, mutation).await {
+                        (scheduler.stderr)(&format!("aiden: scheduled task {id} did not run: {error}\n"));
+                    }
+                });
+                Ok(ScheduledRun::started(task, run_id, SystemClock::new().now_ms()))
             })
         }
 
@@ -8568,46 +8553,19 @@ fn build_cli_remote_schedule_port(
             Self: 'async_trait,
         {
             Box::pin(async move {
-                let mut next = self.read_settings_sync();
-                if let Some(v) = patch.scheduled_tasks_enabled {
-                    next.enabled = v;
-                }
-                if let Some(v) = patch.scheduled_default_mode {
-                    next.default_mode = v;
-                }
-                if let Some(v) = patch.scheduled_default_permission {
-                    next.default_permission = v;
-                }
-                if let Some(v) = patch.scheduled_default_mcp_enabled {
-                    next.default_mcp_enabled = v;
-                }
-                if let Some(v) = patch.scheduled_default_notify {
-                    next.default_notify = v;
-                }
-                if let Some(v) = patch.scheduled_default_timezone {
-                    next.default_timezone = v;
-                }
-                if let Some(v) = patch.keep_awake_while_working {
-                    next.keep_awake_while_working = v.unwrap_or(true);
-                }
-                if let Some(v) = patch.chat_check_backs {
-                    next.chat_check_backs = v.unwrap_or(true);
-                }
                 let path = self.agent_dir.join("aiden.json");
                 let mut raw = read_json::<Value>(&path)?.unwrap_or_else(|| json!({}));
                 let Some(obj) = raw.as_object_mut() else {
                     return Err("aiden.json must be a JSON object.".to_owned());
                 };
-                obj.insert("scheduledTasksEnabled".to_owned(), json!(next.enabled));
-                obj.insert("scheduledDefaultMode".to_owned(), json!(next.default_mode.as_str()));
-                obj.insert("scheduledDefaultPermission".to_owned(), json!(next.default_permission.as_str()));
-                obj.insert("scheduledDefaultMcpEnabled".to_owned(), json!(next.default_mcp_enabled));
-                obj.insert("scheduledDefaultNotify".to_owned(), json!(next.default_notify));
-                obj.insert("scheduledTasksTimezone".to_owned(), json!(next.default_timezone));
-                obj.insert("scheduledTasksKeepAwake".to_owned(), json!(next.keep_awake_while_working));
-                obj.insert("chatCheckBacksEnabled".to_owned(), json!(next.chat_check_backs));
+                for (key, value) in patch.stored() {
+                    match value {
+                        Some(value) => drop(obj.insert(key.to_owned(), value)),
+                        None => drop(obj.remove(key)),
+                    }
+                }
                 atomic_json(&path, &raw)?;
-                Ok(next)
+                Ok(self.read_settings_sync())
             })
         }
 
@@ -8706,7 +8664,7 @@ fn build_cli_remote_schedule_port(
 
         fn save<'life0, 'life1, 'async_trait>(
             &'life0 self,
-            input: ScheduledTaskInput,
+            mut input: ScheduledTaskInput,
             expected_revision: Option<&'life1 str>,
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ScheduledTask, String>> + Send + 'async_trait>>
         where
@@ -8714,7 +8672,10 @@ fn build_cli_remote_schedule_port(
             'life1: 'async_trait,
             Self: 'async_trait,
         {
-            Box::pin(async move { self.app.save(input, None, expected_revision).await })
+            Box::pin(async move {
+                let selection = input.script_selection.take();
+                self.app.save(input, selection.as_deref(), expected_revision).await
+            })
         }
 
         fn remove<'life0, 'life1, 'life2, 'async_trait>(
@@ -8854,7 +8815,7 @@ fn build_cli_remote_schedule_port(
             &'life0 self,
             expected_revision: &'life1 str,
             patch: Map<String, Value>,
-            _keep_awake_revision: bool,
+            keep_awake_revision: bool,
         ) -> std::pin::Pin<
             Box<dyn std::future::Future<Output = Result<RevisionedSettings, String>> + Send + 'async_trait>,
         >
@@ -8864,8 +8825,10 @@ fn build_cli_remote_schedule_port(
             Self: 'async_trait,
         {
             Box::pin(async move {
+                let revision_of =
+                    if keep_awake_revision { remote_keep_awake_revision } else { remote_scheduled_settings_revision };
                 let parsed = scheduled_settings_patch(&patch, validate_timezone)?;
-                self.app.update_settings(expected_revision, parsed).await
+                self.app.update_settings(expected_revision, parsed, revision_of).await
             })
         }
 

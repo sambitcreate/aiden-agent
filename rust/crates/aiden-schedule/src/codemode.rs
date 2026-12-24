@@ -17,6 +17,7 @@ use crate::trigger::{
 };
 use crate::types::ScheduledCodemodeBinding;
 
+mod early_errors;
 mod scan;
 
 pub use scan::scan_scheduled_codemode_ast;

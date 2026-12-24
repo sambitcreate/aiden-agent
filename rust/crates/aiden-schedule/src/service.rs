@@ -5,9 +5,8 @@
 //! execution boundary, the global kill switch, per-task lifecycle serialization, workspace
 //! revocation/restoration and live-run cancellation settlement.
 //!
-//! The owner drives the clock: the desktop's and `aiden serve`'s timer loops call
-//! [`ScheduleServiceCore::process_due`] and [`ScheduleServiceCore::pump_catch_up`] (the catch-up
-//! queue's stagger timer).
+//! The owner drives the clock: its timer loop calls [`ScheduleServiceCore::process_due`] and
+//! [`ScheduleServiceCore::pump_catch_up`] (the catch-up queue's stagger timer).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -20,6 +19,8 @@ use tokio::sync::{Mutex, watch};
 
 use crate::store::{ScheduleStore, scheduled_task_script_name};
 use crate::types::{ScheduledRun, ScheduledRunResult, ScheduledTask, ScheduledTaskInput};
+
+mod own_run;
 
 #[derive(Debug, Clone, Default)]
 pub struct ServiceMutationOptions {
@@ -34,9 +35,8 @@ impl ServiceMutationOptions {
     }
 }
 
-/// TS `ScheduledRunTrigger` (the chat-task kinds; Bot routine kinds are v0.5): what started a run.
-/// An automatic run carries the exact fire time it claimed; a manual run its own key; an event
-/// run what a trigger saw happen (untrusted data for the model).
+/// TS `ScheduledRunTrigger`: what started a run. An automatic run carries the exact fire time it
+/// claimed; a manual run its own key; an event run what a trigger saw (untrusted for the model).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScheduledRunTrigger {
     Automatic { fire_time: i64 },
@@ -238,9 +238,9 @@ impl<T> CatchUpAdmission<T> {
         }
     }
 
-    /// When the stagger lets the next entry start (`None`: nothing is waiting on the stagger).
+    /// When the stagger lets the next entry start (`None`: nothing waits on the stagger; deferred work waits for a pump).
     pub fn next_start_at(&self) -> Option<i64> {
-        if self.pending.is_empty() || self.active >= self.concurrency {
+        if self.pending.is_empty() || self.active >= self.concurrency || (self.should_defer)() {
             return None;
         }
         self.last_start_at.map(|at| at + self.stagger_ms)

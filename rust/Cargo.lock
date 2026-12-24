@@ -2322,6 +2322,7 @@ dependencies = [
  "oxc_span",
  "pretty_assertions",
  "regex",
+ "rquickjs",
  "rusqlite",
  "serde",
  "serde_json",

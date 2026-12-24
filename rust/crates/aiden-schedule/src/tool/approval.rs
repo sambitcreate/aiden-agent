@@ -326,7 +326,11 @@ impl CodemodeReview {
         names.join(", ")
     }
 
-    /// `buildCodemodeApprovalPrompt`: the task's own prompt, then the check it adds.
+    /// `buildCodemodeApprovalPrompt`: the check, then the task's own prompt.
+    ///
+    /// Main puts the prompt first, so a long prompt pushed the code off the card, and off a phone's
+    /// first 2,000 characters. The code comes first here, whole as long as it fits; what is left
+    /// out of either says so.
     pub(crate) fn approval_prompt(&self, own: &str) -> String {
         let digest = self.digest.as_deref().map(|digest| format!("\nSHA-256: {}", slice_utf16(digest, 16)));
         let header = format!(
@@ -335,36 +339,50 @@ impl CodemodeReview {
             self.tools(120),
             digest.unwrap_or_default()
         );
-        let room = PROMPT_LIMIT.saturating_sub(js_len(own) + js_len(&header) + 64);
-        let limit = room.clamp(120, 2_000);
-        let mut preview = safe_multiline_text(&self.code, limit);
-        if preview.is_empty() {
-            preview = "(empty)".to_owned();
-        }
-        let length = js_len(&self.code);
-        let cut = if length > limit { format!("\n... [truncated — {length} chars total]") } else { String::new() };
-        let combined = format!("{own}\n\n{header}{preview}{cut}");
-        let combined = combined.trim();
-        if js_len(combined) <= PROMPT_LIMIT {
-            return combined.to_owned();
-        }
-        slice_utf16(combined, PROMPT_LIMIT).trim_end().to_owned()
+        let own = own.trim();
+        let room = PROMPT_LIMIT.saturating_sub(js_len(&header) + js_len(OWN_PROMPT_HEADER));
+        let check = shown_within(&visible_code(&self.code), room.saturating_sub(js_len(own).min(OWN_PROMPT_ROOM)));
+        let own = shown_within(own, room.saturating_sub(js_len(&check)));
+        if own.is_empty() { format!("{header}{check}") } else { format!("{header}{check}{OWN_PROMPT_HEADER}{own}") }
     }
 }
 
-/// `safeApprovalMultilineText`: text without the characters that could disguise it.
-fn safe_multiline_text(value: &str, limit: usize) -> String {
-    let safe: String = value
-        .chars()
-        .filter(|&ch| {
-            matches!(ch, '\t' | '\n' | '\r')
-                || !(matches!(ch, '\u{0}'..='\u{1f}' | '\u{7f}'..='\u{9f}' | '\u{61c}' | '\u{200e}' | '\u{200f}')
-                    || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2028}' | '\u{2029}' | '\u{2066}'..='\u{2069}'))
-        })
-        .collect();
-    let safe = safe.trim();
-    if js_len(safe) <= limit {
-        return safe.to_owned();
+const OWN_PROMPT_HEADER: &str = "\n\n[Prompt]\n";
+/// Kept for the task's own prompt however long its check is.
+const OWN_PROMPT_ROOM: usize = 2_000;
+
+/// The start of `text`, and how much there is when that isn't all of it.
+fn shown_within(text: &str, limit: usize) -> String {
+    let length = js_len(text);
+    if length <= limit {
+        return text.to_owned();
     }
-    format!("{}…", slice_utf16(safe, limit.saturating_sub(1)).trim_end())
+    let note = format!("\n... [truncated — {length} chars total]");
+    format!("{}{note}", slice_utf16(text, limit.saturating_sub(js_len(&note))).trim_end())
+}
+
+/// Code as JavaScript reads it: every line end is one here too, so nothing after it looks like part
+/// of a comment, and a character that shows nothing or reorders the text around it is spelled out.
+fn visible_code(code: &str) -> String {
+    let mut shown = String::with_capacity(code.len());
+    let mut previous = '\0';
+    for ch in code.chars() {
+        match ch {
+            '\n' if previous == '\r' => {}
+            '\n' | '\r' | '\u{2028}' | '\u{2029}' => shown.push('\n'),
+            '\t' => shown.push(ch),
+            '\u{0}'..='\u{1f}'
+            | '\u{7f}'..='\u{9f}'
+            | '\u{ad}'
+            | '\u{61c}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{feff}' => shown.push_str(&format!("\\u{{{:x}}}", u32::from(ch))),
+            _ => shown.push(ch),
+        }
+        previous = ch;
+    }
+    let shown = shown.trim();
+    if shown.is_empty() { "(empty)".to_owned() } else { shown.to_owned() }
 }

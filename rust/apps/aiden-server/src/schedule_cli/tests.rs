@@ -1,12 +1,14 @@
 use std::path::Path;
 
-use aiden_schedule::types::{ScheduledRunResult, ScheduledTask};
+use aiden_schedule::types::{ScheduledRun, ScheduledRunResult, ScheduledTask};
 use tokio_util::sync::CancellationToken;
 
 use super::state::{CODEMODE_STATE_FILE, SavedCheck};
 use super::watches::Next;
 use super::*;
 use crate::serve_startup::CliScheduler;
+
+mod remote;
 
 const NOW: i64 = 1_780_000_000_000;
 
@@ -172,6 +174,114 @@ async fn a_wake_that_reaches_no_model_is_refunded_and_forgets_its_state() {
     for key in ["state", "lastWakeAt", "runsToday"] {
         assert!(record.get(key).is_none(), "{key}: {record}");
     }
+}
+
+/// Main v0.74's packages/cli/src/schedules.ts:916-1055 applies what the old code returned.
+#[tokio::test]
+async fn a_watch_edited_during_its_check_drops_what_the_old_code_found() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let server = server(dir.path());
+    server.service.start().await.expect("start");
+    const SLOW: &str = "const end = Date.now() + 1500; while (Date.now() < end) {} ";
+    let wake = "return { done: true, state: { old: true }, wake: { prompt: 'Old news.' } };";
+    let quiet = "return { done: true, state: { old: true } };";
+    for (found, mut failures) in [(wake, 0), (quiet, 0), ("throw new Error('old code');", 2)] {
+        let task = watch(&server, &format!("{SLOW}{found}")).await;
+        let cancel = CancellationToken::new();
+        let check = server.watches.tick(&task.id, &mut failures, &cancel);
+        let edit = async {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let input = json!({
+                "id": task.id, "name": "Watch", "mode": "llm", "cron": "", "timezone": "UTC", "workspaceId": "ws",
+                "prompt": "Look into it.", "permission": "read-only",
+                "trigger": { "kind": "watch", "source": { "type": "codemode", "code": "return null;" }, "everyMinutes": 15 }
+            });
+            let mut input: ScheduledTaskInput = serde_json::from_value(input).expect("input");
+            prepare_cli_save_input(&mut input).expect("prepare");
+            server.store.save(&input).await.expect("edit")
+        };
+        let (next, edited) = tokio::join!(check, edit);
+        assert_eq!(next.expect("check"), Next::Again, "{found}");
+        let now = server.store.get(&task.id).await.expect("task");
+        assert!(now.enabled && now.completed_at.is_none(), "{found}");
+        assert_eq!(now.updated_at, edited.updated_at, "{found}");
+        assert!(server.store.runs(&task.id, 10).await.is_empty(), "{found}");
+        assert_eq!(CliCodemodeState::open(dir.path()).saved(&task.id), SavedCheck::default(), "{found}");
+    }
+}
+
+/// A new definition starts a new timer: same interval, other code.
+#[tokio::test]
+async fn an_edited_watch_starts_again() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let server = server(dir.path());
+    server.service.start().await.expect("start");
+    let task = watch(&server, "return null;").await;
+    server.watches.sync().await;
+    let first = server.watches.timer(&task.id).await;
+    let mut run = ScheduledRun::started(task.clone(), "run".to_owned(), NOW);
+    run.result = ScheduledRunResult::Error;
+    server.store.record_run(run).await.expect("record");
+    server.watches.sync().await;
+    assert_eq!(server.watches.timer(&task.id).await, first, "a run is not an edit");
+    let edited = ScheduledTask { prompt: Some("Look closer.".to_owned()), ..task.clone() };
+    let input = serde_json::from_value(serde_json::to_value(edited).expect("JSON")).expect("input");
+    server.store.save(&input).await.expect("edit");
+    server.watches.sync().await;
+    assert_ne!(server.watches.timer(&task.id).await, first);
+}
+
+/// `save` and `validate` read what runs without a model alike, and nothing they refuse is saved.
+#[tokio::test]
+async fn save_refuses_the_task_files_that_validate_refuses() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let server = server(dir.path());
+    let file = dir.path().join("task.json");
+    let watch = |extra: Value| {
+        let mut trigger = json!({ "kind": "watch", "source": { "type": "codemode", "code": "return null;" } });
+        trigger.as_object_mut().expect("object").extend(extra.as_object().expect("object").clone());
+        json!({ "trigger": trigger, "cron": "" })
+    };
+    let cases = [
+        ("a minute watch", watch(json!({ "everyMinutes": 1 })), true),
+        ("too rare", watch(json!({ "everyMinutes": 5000 })), false),
+        ("too often", watch(json!({ "everyMinutes": 1, "everySeconds": 1 })), false),
+        ("an unknown trigger key", watch(json!({ "everyMinutes": 1, "every": 5 })), false),
+        ("a pre-check", json!({ "precheck": { "code": "return null;" } }), true),
+        ("an unknown pre-check key", json!({ "precheck": { "code": "return null;", "extra": 1 } }), false),
+    ];
+    for (name, extra, accepted) in cases {
+        let mut task = json!({
+            "name": name, "mode": "llm", "cron": "0 9 * * *", "timezone": "UTC", "workspaceId": "ws",
+            "prompt": "Look.", "permission": "read-only", "enabled": false
+        });
+        task.as_object_mut().expect("object").extend(extra.as_object().expect("object").clone());
+        std::fs::write(&file, task.to_string()).expect("write");
+        let path = file.to_string_lossy().into_owned();
+        let valid = server.command(&["validate".to_owned(), path.clone()]).await.expect("validate");
+        assert_eq!(valid["valid"], json!(accepted), "{name}: {valid}");
+        let saved = server.command(&["save".to_owned(), path]).await;
+        if accepted {
+            saved.expect(name);
+        } else {
+            assert_eq!(saved.expect_err(name), valid["error"].as_str().expect("why"), "{name}");
+        }
+    }
+    assert_eq!(server.store.list().await.len(), 2);
+}
+
+/// An edit of a task that was removed meanwhile does not bring it back.
+#[tokio::test]
+async fn saving_a_removed_tasks_file_does_not_create_it_again() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let server = server(dir.path());
+    let task = watch(&server, "return null;").await;
+    let file = dir.path().join("task.json");
+    std::fs::write(&file, serde_json::to_string(&task).expect("JSON")).expect("write");
+    server.command(&["remove".to_owned(), task.id.clone()]).await.expect("remove");
+    let saved = server.command(&["save".to_owned(), file.to_string_lossy().into_owned()]).await;
+    assert!(saved.is_err(), "{saved:?}");
+    assert!(server.store.list().await.is_empty());
 }
 
 #[tokio::test]

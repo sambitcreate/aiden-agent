@@ -16,6 +16,7 @@ mod mcp_push_and_gate;
 mod mcp_push_events;
 mod precheck_runs;
 mod project_tool;
+mod run_lifecycle;
 mod schedule_chat_delivery;
 mod schedule_execution_tool_policy;
 mod schedule_guard;

@@ -10,6 +10,7 @@ use oxc_allocator::Allocator;
 use oxc_parser::{ParseOptions, Parser};
 use oxc_span::SourceType;
 
+use super::early_errors::first_early_error;
 use super::{AstLocation, CodemodeAstScanResult, is_forbidden_scheduled_tool, sha256_hex};
 use crate::trigger::CODEMODE_MAX_CODE_CHARS;
 
@@ -427,6 +428,11 @@ fn location_at(code: &str, offset: usize) -> AstLocation {
     AstLocation { line, column: utf16_len(&before[line_start..]) }
 }
 
+fn syntax_error(problem: &str, at: Option<AstLocation>) -> (String, Option<AstLocation>) {
+    let place = at.as_ref().map(|at| format!(" ({}:{})", at.line, at.column)).unwrap_or_default();
+    (format!("Codemode check syntax error: {problem}{place}"), at)
+}
+
 fn scan_tree(code: &str) -> Result<Vec<String>, (String, Option<AstLocation>)> {
     let allocator = Allocator::default();
     // Module goal for top-level `await`; checks run in strict mode, as a module does. `return`
@@ -440,15 +446,17 @@ fn scan_tree(code: &str) -> Result<Vec<String>, (String, Option<AstLocation>)> {
         .parse();
     if let Some(problem) = parsed.diagnostics.first() {
         let at = problem.labels.as_ref().first().map(|label| location_at(code, label.offset() as usize));
-        let place = at.as_ref().map(|at| format!(" ({}:{})", at.line, at.column)).unwrap_or_default();
-        return Err((format!("Codemode check syntax error: {}{place}", problem.message), at));
+        return Err(syntax_error(&problem.message, at));
     }
     let program = aiden_json::parse_with_max_depth(&parsed.program.to_estree_json(false, false), MAX_TREE_DEPTH)
         .map_err(|_| (TOO_DEEP.to_owned(), None))?;
     let mut scanner = Scanner::default();
-    match scanner.walk(Some(&program)) {
-        Ok(()) => Ok(scanner.tools),
-        Err(rejection) => Err((rejection.message, rejection.start.map(|start| location_at(code, start)))),
+    if let Err(rejection) = scanner.walk(Some(&program)) {
+        return Err((rejection.message, rejection.start.map(|start| location_at(code, start))));
+    }
+    match first_early_error(code) {
+        None => Ok(scanner.tools),
+        Some((problem, at)) => Err(syntax_error(&problem, at)),
     }
 }
 

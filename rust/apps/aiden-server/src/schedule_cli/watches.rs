@@ -12,6 +12,7 @@ use aiden_schedule::service::{ScheduleServiceCore, ScheduledRunTrigger, ServiceM
 use aiden_schedule::store::ScheduleStore;
 use aiden_schedule::types::{ScheduledRun, ScheduledRunResult, ScheduledTask};
 use base64::Engine as _;
+use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
@@ -23,6 +24,7 @@ const FAILURES_TO_PAUSE: u32 = 3;
 
 struct Watch {
     interval_ms: u64,
+    definition: Value,
     cancel: CancellationToken,
     timer: tokio::task::JoinHandle<()>,
 }
@@ -54,6 +56,22 @@ fn watch_interval_ms(task: &ScheduledTask) -> Option<u64> {
     codemode_watch_interval_ms(trigger)
 }
 
+/// What a watch checks and may do about it. Runs change the rest of a task's record, so its
+/// revision can't say whether a person edited it.
+fn definition(task: &ScheduledTask) -> Value {
+    json!([
+        task.trigger,
+        task.codemode_binding.as_ref().map(|binding| &binding.digest),
+        task.prompt,
+        task.expires_at,
+        task.workspace_id,
+        task.permission,
+        task.provider_id,
+        task.model,
+        task.mcp_server_ids,
+    ])
+}
+
 /// What one check means for its watch.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Next {
@@ -79,25 +97,28 @@ impl CliWatches {
         if service.is_active().await && service.is_globally_enabled().await {
             for task in self.store.list().await {
                 if let Some(interval) = watch_interval_ms(&task) {
-                    due.insert(task.id, interval);
+                    due.insert(task.id.clone(), (interval, definition(&task)));
                 }
             }
         }
         let mut watches = self.watches.lock().await;
         watches.retain(|id, watch| {
-            let kept = !watch.timer.is_finished() && due.get(id) == Some(&watch.interval_ms);
+            let kept = !watch.timer.is_finished()
+                && due.get(id).is_some_and(|(interval, definition)| {
+                    *interval == watch.interval_ms && *definition == watch.definition
+                });
             if !kept {
                 watch.cancel.cancel();
             }
             kept
         });
-        for (id, interval_ms) in due {
+        for (id, (interval_ms, definition)) in due {
             if watches.contains_key(&id) {
                 continue;
             }
             let cancel = CancellationToken::new();
             let timer = tokio::spawn(Arc::clone(self).watch(id.clone(), interval_ms, cancel.clone()));
-            watches.insert(id, Watch { interval_ms, cancel, timer });
+            watches.insert(id, Watch { interval_ms, definition, cancel, timer });
         }
     }
 
@@ -113,6 +134,11 @@ impl CliWatches {
         self.watches.lock().await.keys().cloned().collect()
     }
 
+    #[cfg(test)]
+    pub(super) async fn timer(&self, task_id: &str) -> Option<tokio::task::Id> {
+        self.watches.lock().await.get(task_id).map(|watch| watch.timer.id())
+    }
+
     async fn watch(self: Arc<Self>, task_id: String, interval_ms: u64, cancel: CancellationToken) {
         let mut failures = 0;
         loop {
@@ -126,6 +152,13 @@ impl CliWatches {
                 Err(error) => (self.warn)(&format!("aiden: codemode watch {task_id} failed: {error}")),
             }
         }
+    }
+
+    /// The task as it is now, unless it was edited, turned off or removed since `checked` was read:
+    /// what an old check found says nothing about what the task is now, so it is dropped.
+    async fn unedited(&self, checked: &ScheduledTask) -> Option<ScheduledTask> {
+        let task = self.store.get(&checked.id).await?;
+        (watch_interval_ms(&task).is_some() && definition(&task) == definition(checked)).then_some(task)
     }
 
     async fn record_failure(&self, task_id: &str, started_at: i64, error: String) {
@@ -170,6 +203,9 @@ impl CliWatches {
         if cancel.is_cancelled() {
             return Ok(Next::Stop);
         }
+        if self.unedited(&task).await.is_none() {
+            return Ok(Next::Again);
+        }
         let (prompt, done) = match &outcome {
             ScheduledCodemodeOutcome::Err { error, unavailable: true, .. } => {
                 (self.warn)(&format!("aiden: codemode watch {task_id} skipped: {error}"));
@@ -181,7 +217,9 @@ impl CliWatches {
                 if *failures < FAILURES_TO_PAUSE {
                     return Ok(Next::Again);
                 }
-                service.pause(task_id, ServiceMutationOptions::default()).await?;
+                let Some(current) = self.unedited(&task).await else { return Ok(Next::Again) };
+                let expected_updated_at = Some(current.updated_at);
+                service.pause(task_id, ServiceMutationOptions { expected_updated_at, ..Default::default() }).await?;
                 return Ok(Next::Stop);
             }
             ScheduledCodemodeOutcome::Ok { woke, wake_prompt, done, .. } => {
@@ -200,9 +238,10 @@ impl CliWatches {
                 return Ok(Next::Again);
             }
         }
+        let Some(current) = self.unedited(&task).await else { return Ok(Next::Again) };
         self.checks.commit(task_id, &outcome, now_ms())?;
         if done {
-            service.complete_task(task_id, Some("done"), None).await?;
+            service.complete_task(task_id, Some("done"), Some(current.updated_at)).await?;
             return Ok(Next::Stop);
         }
         Ok(Next::Again)

@@ -71,3 +71,13 @@ A scheduled chat task's missed time runs once when Aiden starts or the computer 
 ## Storage
 
 The trigger lives on the task in `schedules.json`. Bookkeeping (seen changes, the held change or batch, accepted changes not yet run, the watch's last result and failure count, a connected app's exact source and its baseline, a link's token hash and call log) is in `<userData>/scheduled-task-triggers.json`, script state files are in `<userData>/scheduled-task-check-state/`, and a signed link's secret is in the encrypted key store under `aiden-internal:task-hook:<taskId>`. The secret and a script's state file are removed when the task stops being a link or script task, or is deleted.
+
+## Rust app
+
+The Rust desktop app and its `aiden serve` follow this page, with these differences:
+
+- The approval card shows a check's code first and the task's own prompt after it, so a long prompt can't push the code off the card or off a phone. Line ends that only JavaScript sees are shown as line ends, and invisible or text-reordering characters are spelled out (`\u{202e}`).
+- A check that finishes its task (`done`) never waits for a pause, save or delete of the same task; the person's change wins.
+- On `aiden serve`, what a watch's check found is dropped when the task was edited while the check ran, and the edited watch starts a new interval.
+- A stored task whose schedule or check can't be read is listed as switched off with "Needs attention: ..." and its file is left alone. It can't be turned on until it is saved again.
+- Clicking a scheduled run's system notification doesn't open its chat yet.

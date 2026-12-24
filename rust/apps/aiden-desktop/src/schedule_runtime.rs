@@ -1644,7 +1644,7 @@ impl TaskRunChatDeliveryDeps for DeliveryDeps {
             .run_turn(task, chat_id, prompt, None)
             .await?
             .ok_or_else(|| "The scheduled task's dedicated chat already has a turn in progress.".to_owned())?;
-        admitted.confirm().await?;
+        admitted.confirm().await.unwrap_or_else(|error| self.on_error(&error));
         let execution = finish_llm(task, finished, cancel.clone()).await?;
         if cancel.as_ref().is_some_and(|rx| *rx.borrow()) {
             self.wait_for_idle(chat_id, 60_000).await;

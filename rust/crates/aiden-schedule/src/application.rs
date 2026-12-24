@@ -65,9 +65,13 @@ pub struct AppMcpServer {
     pub allowed_workspace_ids: Vec<String>,
 }
 
-/// `validateMcpSelection` (`selectedMcpServers`) as a schedule uses it. A task has either a project or
-/// servers, so a server kept for some workspaces never fits one.
-fn validate_mcp_selection(configured: &[AppMcpServer], server_ids: &[String]) -> Result<(), String> {
+/// `validateMcpSelection` (`selectedMcpServers`): each server is on, offered, and allowed in the task's
+/// project if it is kept for some.
+fn validate_mcp_selection(
+    configured: &[AppMcpServer],
+    server_ids: &[String],
+    workspace_id: Option<&str>,
+) -> Result<(), String> {
     for id in server_ids {
         let Some(server) = configured.iter().find(|server| &server.id == id) else {
             return Err(format!("The approved MCP server \"{id}\" no longer exists."));
@@ -81,7 +85,8 @@ fn validate_mcp_selection(configured: &[AppMcpServer], server_ids: &[String]) ->
                 "MCP server \"{name}\" is off for the model. Turn it on in Settings → Connectors or edit this task."
             ));
         }
-        if !server.allowed_workspace_ids.is_empty() {
+        let allowed = &server.allowed_workspace_ids;
+        if !allowed.is_empty() && !workspace_id.is_some_and(|id| allowed.iter().any(|allowed| allowed == id)) {
             return Err(format!(
                 "MCP server \"{name}\" is restricted to a specific workspace and cannot be used here."
             ));
@@ -321,19 +326,20 @@ impl ScheduledTaskApplicationService {
             }
         }
         if !server_ids.is_empty() {
-            validate_mcp_selection(&self.deps.list_mcp_servers().await, server_ids)?;
+            validate_mcp_selection(&self.deps.list_mcp_servers().await, server_ids, input.workspace_id.as_deref())?;
         }
-        // Preserve B-18 M1 workspace-only MCP isolation for `mcp_event` triggers too.
-        if let Some(Some(ScheduledTaskTrigger::McpEvent { server_id, .. })) = &input.trigger {
-            validate_mcp_selection(&self.deps.list_mcp_servers().await, std::slice::from_ref(server_id))?;
-        }
-        // The code a saved task runs is approved as it is now, never as the caller says it was.
-        let now = aiden_core::Clock::now_ms(&aiden_core::SystemClock::new());
-        let approve = |code: Option<&str>| code.map(|code| create_scheduled_codemode_binding(code, now)).transpose();
         let trigger = match &input.trigger {
             Some(trigger) => trigger.as_ref(),
             None => existing.as_ref().and_then(|existing| existing.trigger.as_ref()),
         };
+        // An event trigger may listen to a server kept for the task's own project, and no other.
+        if let Some(ScheduledTaskTrigger::McpEvent { server_id, .. }) = trigger {
+            let servers = self.deps.list_mcp_servers().await;
+            validate_mcp_selection(&servers, std::slice::from_ref(server_id), input.workspace_id.as_deref())?;
+        }
+        // The code a saved task runs is approved as it is now, never as the caller says it was.
+        let now = aiden_core::Clock::now_ms(&aiden_core::SystemClock::new());
+        let approve = |code: Option<&str>| code.map(|code| create_scheduled_codemode_binding(code, now)).transpose();
         let precheck = match &input.precheck {
             Some(precheck) => precheck.as_ref(),
             None => existing.as_ref().and_then(|existing| existing.precheck.as_ref()),
@@ -406,7 +412,7 @@ impl ScheduledTaskApplicationService {
         run_id: Option<String>,
         expected_revision: Option<&str>,
     ) -> Result<ScheduledRun, String> {
-        let _guard = self.lifecycle_lock.lock().await;
+        // No lifecycle lock: a run may take hours, and it must not hold up a pause or an edit.
         let existing = self.get_generic_task(id).await?;
         let expected_updated_at = Self::verify_revision(&existing, expected_revision)?;
         self.deps.run_now(id, LifecycleSaveOptions { expected_updated_at, run_id }).await
@@ -459,7 +465,7 @@ impl ScheduledTaskApplicationService {
             if input.permission == ScheduledTaskPermission::ReadOnly {
                 return Err("MCP-enabled scheduled tasks require Full permission.".to_owned());
             }
-            validate_mcp_selection(&self.deps.list_mcp_servers().await, &ids)?;
+            validate_mcp_selection(&self.deps.list_mcp_servers().await, &ids, None)?;
         }
         self.deps.test_codemode(input, workspace.as_ref()).await
     }
@@ -473,7 +479,7 @@ impl ScheduledTaskApplicationService {
         let Some(server) = configured.iter().find(|s| s.id == id) else {
             return Ok(Vec::new());
         };
-        if !server.enabled || server.hidden || !server.allowed_workspace_ids.is_empty() {
+        if !server.enabled || server.hidden {
             return Ok(Vec::new());
         }
         self.deps.list_mcp_events(id).await
@@ -485,27 +491,30 @@ impl ScheduledTaskApplicationService {
         Ok(RevisionedSettings { value: current, revision })
     }
 
+    /// `revision_of` is the revision the caller sees: a phone knows only some of the settings, and
+    /// one it can't see doesn't make its save fail as "changed".
     pub async fn update_settings(
         &self,
         expected_revision: &str,
         patch: ScheduledSettingsPatch,
+        revision_of: fn(&ScheduledTaskSettings) -> String,
     ) -> Result<RevisionedSettings, String> {
         let _guard = self.lifecycle_lock.lock().await;
         let current = self.deps.get_settings().await?;
-        if scheduled_settings_revision(&current) != expected_revision {
-            return Err("Scheduled task settings changed. Reload and try again.".to_string());
+        if revision_of(&current) != expected_revision {
+            return Err("Scheduled-task settings changed. Refresh them before trying again.".to_owned());
         }
-        let prev_check_backs = current.chat_check_backs;
-        let next_enabled = patch.scheduled_tasks_enabled;
+        if patch == ScheduledSettingsPatch::default() {
+            return Err("At least one scheduled-task setting must change.".to_owned());
+        }
         let updated = self.deps.apply_settings_patch(patch).await?;
-        if let Some(enabled) = next_enabled {
-            self.deps.set_global_enabled(enabled).await?;
+        if updated.enabled != current.enabled {
+            self.deps.set_global_enabled(updated.enabled).await?;
         }
-        if updated.chat_check_backs != prev_check_backs {
+        if updated.chat_check_backs != current.chat_check_backs {
             self.deps.chat_check_backs_changed(updated.chat_check_backs);
         }
         self.deps.notify_changed();
-        let revision = scheduled_settings_revision(&updated);
-        Ok(RevisionedSettings { value: updated, revision })
+        Ok(RevisionedSettings { revision: revision_of(&updated), value: updated })
     }
 }

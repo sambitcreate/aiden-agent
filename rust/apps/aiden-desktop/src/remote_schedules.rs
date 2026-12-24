@@ -27,11 +27,8 @@ use aiden_schedule::remote_schedules::{
     remote_scheduled_settings_revision,
 };
 use aiden_schedule::service::{MANUAL_RUN_ID_PREFIX, ServiceMutationOptions};
-use aiden_schedule::settings::{ScheduledSettingsPatch, scheduled_settings_patch};
-use aiden_schedule::types::{
-    ScheduledRun, ScheduledRunResult, ScheduledTask, ScheduledTaskInput, ScheduledTaskMode, ScheduledTaskPermission,
-    ScheduledTaskSettings,
-};
+use aiden_schedule::settings::{ScheduledSettingsPatch, scheduled_settings_patch, scheduled_settings_value};
+use aiden_schedule::types::{ScheduledRun, ScheduledTask, ScheduledTaskInput, ScheduledTaskSettings};
 use async_trait::async_trait;
 use serde_json::{Map, Value};
 
@@ -58,33 +55,7 @@ impl DesktopScheduleAppDeps {
     fn settings_value(&self) -> ScheduledTaskSettings {
         let doc = self.stores.settings.load().ok();
         let settings = doc.as_ref().and_then(|d| d.get("settings"));
-        let get = |key: &str| settings.and_then(|s| s.get(key));
-        let flag = |key: &str| get(key).and_then(JsonValue::as_bool);
-        // TS `settingsValue(getSettings())`.
-        ScheduledTaskSettings {
-            enabled: flag("scheduledTasksEnabled") != Some(false),
-            default_mode: match get("scheduledDefaultMode").and_then(JsonValue::as_str) {
-                Some("script") => ScheduledTaskMode::Script,
-                _ => ScheduledTaskMode::Llm,
-            },
-            default_permission: match get("scheduledDefaultPermission").and_then(JsonValue::as_str) {
-                Some("full") => ScheduledTaskPermission::Full,
-                _ => ScheduledTaskPermission::ReadOnly,
-            },
-            default_mcp_enabled: flag("scheduledDefaultMcpEnabled") == Some(true),
-            default_notify: flag("scheduledDefaultNotify") != Some(false),
-            keep_awake_while_working: flag("keepAwakeWhileWorking") != Some(false),
-            keep_awake_for_bot_routines: flag("keepAwakeForBotRoutines") == Some(true),
-            default_timezone: get("scheduledDefaultTimezone")
-                .and_then(JsonValue::as_str)
-                .and_then(|tz| aiden_schedule::tz::validate_timezone(tz).ok())
-                .unwrap_or_else(aiden_schedule::system_timezone),
-            chat_check_backs: flag("chatCheckBacks") != Some(false),
-            quiet_hours: get("scheduledQuietHours").and_then(|v| serde_json::from_str(&aiden_json::to_string(v)).ok()),
-            daily_notification_limit: get("scheduledDailyNotificationLimit")
-                .and_then(JsonValue::as_i64)
-                .and_then(|n| u32::try_from(n).ok()),
-        }
+        scheduled_settings_value(|key| serde_json::from_str(&aiden_json::to_string(settings?.get(key)?)).ok())
     }
 
     fn workspace(&self, id: &str) -> Option<AppWorkspaceInfo> {
@@ -178,20 +149,7 @@ impl ScheduledTaskAppDeps for DesktopScheduleAppDeps {
             }
             ui.try_send(UiEvent::App(AppEvent::Scheduled(ScheduleUiEvent::Changed)));
         }));
-        let now = scheduler.store.now_ms();
-        Ok(ScheduledRun {
-            id: run_id,
-            task_id: task.id,
-            started_at: now,
-            finished_at: now,
-            result: ScheduledRunResult::Success,
-            output: String::new(),
-            error: None,
-            chat_id: task.chat_id,
-            cancelled: None,
-            skip_reason: None,
-            by_hand: Some(true),
-        })
+        Ok(ScheduledRun::started(task, run_id, scheduler.store.now_ms()))
     }
 
     /// The kill switch, as `schedule_runtime::set_globally_enabled`: on re-arms from now.
@@ -208,46 +166,7 @@ impl ScheduledTaskAppDeps for DesktopScheduleAppDeps {
 
     /// `configStore.setSettings(scheduledSettingsPatch(input))`: `Some(None)` clears a key.
     async fn apply_settings_patch(&self, patch: ScheduledSettingsPatch) -> Result<ScheduledTaskSettings, String> {
-        let mut set: Vec<(&str, Option<JsonValue>)> = Vec::new();
-        if let Some(enabled) = patch.scheduled_tasks_enabled {
-            set.push(("scheduledTasksEnabled", Some(enabled.into())));
-        }
-        if let Some(mode) = patch.scheduled_default_mode {
-            let mode = if mode == ScheduledTaskMode::Script { "script" } else { "llm" };
-            set.push(("scheduledDefaultMode", Some(mode.into())));
-        }
-        if let Some(permission) = patch.scheduled_default_permission {
-            let permission = if permission == ScheduledTaskPermission::Full { "full" } else { "read-only" };
-            set.push(("scheduledDefaultPermission", Some(permission.into())));
-        }
-        if let Some(mcp) = patch.scheduled_default_mcp_enabled {
-            set.push(("scheduledDefaultMcpEnabled", Some(mcp.into())));
-        }
-        if let Some(notify) = patch.scheduled_default_notify {
-            set.push(("scheduledDefaultNotify", Some(notify.into())));
-        }
-        if let Some(check_backs) = patch.chat_check_backs {
-            set.push(("chatCheckBacks", check_backs.map(JsonValue::from)));
-        }
-        if let Some(keep_awake) = patch.keep_awake_while_working {
-            set.push(("keepAwakeWhileWorking", keep_awake.map(JsonValue::from)));
-        }
-        if let Some(keep_awake) = patch.keep_awake_for_bot_routines {
-            set.push(("keepAwakeForBotRoutines", keep_awake.map(JsonValue::from)));
-        }
-        if let Some(timezone) = patch.scheduled_default_timezone {
-            set.push(("scheduledDefaultTimezone", Some(timezone.as_str().into())));
-        }
-        if let Some(quiet) = patch.scheduled_quiet_hours {
-            let mut obj = Object::new();
-            obj.insert("enabled", quiet.enabled.into());
-            obj.insert("start", quiet.start.as_str().into());
-            obj.insert("end", quiet.end.as_str().into());
-            set.push(("scheduledQuietHours", Some(JsonValue::Object(obj))));
-        }
-        if let Some(limit) = patch.scheduled_daily_notification_limit {
-            set.push(("scheduledDailyNotificationLimit", Some(JsonValue::from(f64::from(limit)))));
-        }
+        let set = patch.stored();
         self.stores
             .settings
             .mutate(|document| {
@@ -257,9 +176,9 @@ impl ScheduledTaskAppDeps for DesktopScheduleAppDeps {
                 }
                 if let Some(settings) = root.get_mut("settings").and_then(JsonValue::as_object_mut) {
                     for (key, value) in &set {
-                        match value {
+                        match value.as_ref().and_then(|value| aiden_json::parse(&value.to_string()).ok()) {
                             Some(value) => {
-                                settings.insert(*key, value.clone());
+                                settings.insert(*key, value);
                             }
                             None => {
                                 settings.remove(key);
@@ -327,8 +246,6 @@ struct DesktopRemoteScheduleApp {
     app: ScheduledTaskApplicationService,
     deps: Arc<DesktopScheduleAppDeps>,
     models: RemoteModels,
-    /// TS `settingsTail`: one settings change at a time.
-    settings_lock: tokio::sync::Mutex<()>,
 }
 
 #[async_trait]
@@ -418,21 +335,8 @@ impl RemoteScheduleAppPort for DesktopRemoteScheduleApp {
     ) -> Result<RevisionedSettings, String> {
         let revision_of =
             if keep_awake_revision { remote_keep_awake_revision } else { remote_scheduled_settings_revision };
-        let _serial = self.settings_lock.lock().await;
-        let current = self.deps.settings_value();
-        if revision_of(&current) != expected_revision {
-            return Err("Scheduled-task settings changed. Refresh them before trying again.".to_owned());
-        }
         let parsed = scheduled_settings_patch(&patch, aiden_schedule::tz::validate_timezone)?;
-        if parsed == ScheduledSettingsPatch::default() {
-            return Err("At least one scheduled-task setting must change.".to_owned());
-        }
-        let next = self.deps.apply_settings_patch(parsed).await?;
-        if next.enabled != current.enabled {
-            self.deps.set_global_enabled(next.enabled).await?;
-        }
-        self.deps.notify_changed();
-        Ok(RevisionedSettings { revision: revision_of(&next), value: next })
+        self.app.update_settings(expected_revision, parsed, revision_of).await
     }
 
     fn is_running(&self, id: &str) -> bool {
@@ -483,6 +387,6 @@ pub fn desktop_schedules_port(
 ) -> Arc<dyn SchedulesPort> {
     let deps = Arc::new(DesktopScheduleAppDeps { stores, ui, home });
     let app = ScheduledTaskApplicationService::new(Arc::clone(&deps) as Arc<dyn ScheduledTaskAppDeps>);
-    let port = Arc::new(DesktopRemoteScheduleApp { app, deps, models, settings_lock: tokio::sync::Mutex::new(()) });
+    let port = Arc::new(DesktopRemoteScheduleApp { app, deps, models });
     Arc::new(ScheduleServicePort::new(AidenRemoteScheduleService::new(port, None, Some(keep_awake))))
 }

@@ -77,6 +77,23 @@ fn a_pre_check_decides_whether_a_run_asks_the_model() {
     assert!(asked(&app, "signal.txt says ALERT") > 0, "the model is told what the pre-check found");
 }
 
+/// The run its model turn already started goes on when what the check returned can't be saved
+/// (`commitPrecheckAfterAdmission` in `main/services/schedule-execution.ts`).
+#[test]
+fn a_pre_check_whose_state_cannot_be_saved_still_gets_its_answer() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Pre-check state E2E"));
+    app.finish_lm_studio_onboarding();
+    let code = "return { state: { told: true }, wake: { prompt: 'The signal is on' } };";
+    let extra = json!({ "cron": "0 9 * * *", "prompt": "Explain the signal.", "precheck": { "code": code } });
+    let id = propose(&mut app, "Signal report", &extra, "The signal is on");
+    std::fs::write(app.paths().user_data.join("scheduled-task-precheck-state"), "not a folder").unwrap();
+    let run = id.clone();
+    app.h.update(|s, _| s.scheduled_run_now(run.clone()));
+    app.wait_until("the run", |a| recorded_runs(a, &id).iter().any(|run| run_field(run, "result").is_some()));
+    let run = recorded_runs(&app, &id).remove(0);
+    assert_eq!(run_field(&run, "result"), Some("success"), "{run:?}");
+}
+
 #[test]
 fn a_javascript_watch_starts_its_task_and_then_turns_it_off() {
     let mut app = AppHarness::launch(Options::default().with_workspace("JS watch E2E"));

@@ -214,6 +214,25 @@ pub fn validate_cli_task_value(raw: &Value, now_ms: i64) -> Value {
     Value::Object(out)
 }
 
+/// The task file `aiden schedule save` saves. What runs without a model is read as `validate` reads
+/// it, before a key this server doesn't know is lost, and approved from the code itself.
+pub(crate) fn read_cli_task_file(file: Option<&str>) -> Result<ScheduledTaskInput, String> {
+    let raw: Value =
+        crate::serve_lifetime::require_json_file(file, "Provide a JSON file containing ScheduledTaskInput.")?;
+    if let Some(trigger) = raw.get("trigger").filter(|trigger| !trigger.is_null()) {
+        parse_scheduled_task_trigger(trigger)?;
+    }
+    if let Some(precheck) = raw.get("precheck").filter(|precheck| !precheck.is_null()) {
+        parse_scheduled_task_precheck(precheck)?;
+    }
+    let mut input: ScheduledTaskInput =
+        serde_json::from_value(raw).map_err(|error| format!("The task file can't be saved: {error}"))?;
+    input.script_binding = None;
+    input.codemode_binding = None;
+    input.precheck_binding = None;
+    Ok(input)
+}
+
 /// `saveInput`'s checks of when and how a task runs: this server runs JavaScript watches and leaves
 /// every other trigger to the desktop app. The code's binding is what was scanned here, never what
 /// the caller sent.

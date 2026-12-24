@@ -112,6 +112,30 @@ async fn a_pre_check_that_finishes_turns_its_task_off_and_a_failed_one_is_an_err
     assert_eq!(server.asked().len(), 1, "a failed check never asks the model");
 }
 
+/// A run that turns its own task off while a person pauses it: neither waits for the other
+/// (main's schedule-service-core.ts:457 `completeTask` waits for the lock the pause holds).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_finished_task_can_be_paused_while_its_run_turns_it_off() {
+    let dir = temp_dir();
+    let server = Server::start(dir.path()).await;
+    for round in 0..12 {
+        let code = "return { done: true, state: { last: true }, wake: { prompt: 'Last one.' } };";
+        let task = server.save(json!({ "precheck": { "code": code } })).await;
+        let scheduler = Arc::clone(&server.scheduler);
+        let id = task.id.clone();
+        let run = tokio::spawn(async move { scheduler.run_now(&id, None).await });
+        // The run's record is written just before it saves the check's state and turns the task off.
+        while server.scheduler.store.runs(&task.id, 1).await.is_empty() {
+            tokio::task::yield_now().await;
+        }
+        let pause = server.scheduler.service.pause(&task.id, Default::default());
+        let paused = tokio::time::timeout(std::time::Duration::from_secs(10), pause).await;
+        paused.unwrap_or_else(|_| panic!("round {round}: the pause and the run wait for each other")).unwrap();
+        run.await.unwrap().unwrap();
+        assert!(!server.scheduler.store.get(&task.id).await.unwrap().enabled);
+    }
+}
+
 /// A check may call the MCP servers its task was approved with, as they were approved.
 #[tokio::test]
 async fn a_check_uses_the_approved_mcp_servers_and_stops_when_one_changes() {

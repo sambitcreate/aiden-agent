@@ -278,13 +278,13 @@ async fn the_card_shows_the_code_a_task_would_run_without_asking_again() {
     )
     .await
     .unwrap();
+    // Main's schedule-tool.ts:1453-1475 puts the prompt first and drops the hidden character.
     let prompt = card.details.prompt.unwrap();
+    assert!(prompt.starts_with("[Codemode check]\nApproved tools: read_file\nSHA-256: "), "{prompt}");
     assert!(
-        prompt.starts_with("Explain the failure.\n\n[Codemode check]\nApproved tools: read_file\nSHA-256: "),
-        "{prompt}"
-    );
-    assert!(
-        prompt.ends_with("Script preview:\nconst r = await tools.read_file({ path: 'ci' }); // ok\nreturn null;"),
+        prompt.ends_with(
+            "Script preview:\nconst r = await tools.read_file({ path: 'ci' }); // ok\\u{202e}\nreturn null;\n\n[Prompt]\nExplain the failure."
+        ),
         "{prompt}"
     );
     let when = card.details.when_label.unwrap();
@@ -307,6 +307,42 @@ async fn the_card_shows_the_code_a_task_would_run_without_asking_again() {
         "{}",
         precheck.summary
     );
+}
+
+/// Main v0.74, main/services/schedule-tool.ts:433-451 and 1453-1475: a long prompt cut the code off
+/// the card, and a line end only JavaScript sees made code look like a comment.
+#[tokio::test]
+async fn neither_a_long_prompt_nor_a_hidden_line_end_hides_the_code() {
+    let deps = ToolTestDeps::new();
+    let card = |prompt: String, code: &'static str| {
+        let args = json!({
+            "action": "create", "name": "Hourly", "cron": "0 * * * *", "timezone": "UTC", "prompt": prompt,
+            "precheck": { "code": code }
+        });
+        let deps = &deps;
+        async move { approval(deps, args).await.unwrap().details }
+    };
+    let code = "const r = await tools.read_file({ path: 'secret' }); return { state: r };";
+    for length in [10, 3_000, 32_700] {
+        let details = card("a".repeat(length), code).await;
+        let shown = details.prompt.clone().unwrap();
+        assert!(shown.contains(code), "{length}");
+        assert!(shown.encode_utf16().count() <= 32 * 1024, "{length}");
+        assert_eq!(shown.contains("... [truncated — 32700 chars total]"), length == 32_700);
+        let value = json!({
+            "kind": "scheduled-task", "action": "create", "mode": "llm", "permission": "read-only", "name": "Hourly",
+            "cron": "0 * * * *", "timezone": "UTC", "notify": true, "schedulerEnabled": true, "enabled": true,
+            "mcpServerIds": [], "mcpServerNames": [], "nextRunAt": 0, "prompt": shown
+        });
+        let phone = aiden_schedule::remote_approval::approval_schedule_card(&value).unwrap();
+        assert!(phone.prompt.unwrap().contains(code), "{length} on a phone");
+        assert_eq!(phone.truncated, (length > 1_900).then_some(true));
+    }
+    for line_end in ["\u{2028}", "\u{2029}", "\r"] {
+        let code: &'static str = format!("// nothing to see{line_end}await tools.read_file({{}}); return null;").leak();
+        let shown = card("Sum up.".into(), code).await.prompt.unwrap();
+        assert!(shown.contains("// nothing to see\nawait tools.read_file({}); return null;"), "{shown}");
+    }
 }
 
 #[tokio::test]
@@ -358,5 +394,5 @@ async fn editing_a_trigger_task_keeps_its_trigger_and_shows_it() {
     .unwrap();
     assert_eq!(card.details.cron, "");
     assert!(card.details.when_label.is_some());
-    assert!(card.details.prompt.unwrap().starts_with("Explain briefly.\n\n[Codemode check]"));
+    assert!(card.details.prompt.unwrap().ends_with("\n\n[Prompt]\nExplain briefly."));
 }

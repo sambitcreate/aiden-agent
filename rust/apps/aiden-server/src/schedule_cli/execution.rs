@@ -136,10 +136,10 @@ impl CliScheduleExecution {
         }
     }
 
-    /// `markTaskCompleted(id, "done")`.
+    /// `markTaskCompleted(id, "done")`, from inside the task's own run.
     async fn complete(&self, task_id: &str) -> Result<(), String> {
         match self.service.get().and_then(std::sync::Weak::upgrade) {
-            Some(service) => service.complete_task(task_id, Some("done"), None).await,
+            Some(service) => service.complete_task_of_run(task_id, "done").await,
             None => Ok(()),
         }
     }

@@ -179,7 +179,7 @@ impl PrecheckRunnerPort for DesktopChecks {
 
     async fn complete_task(&self, task_id: &str) {
         if let Some(core) = self.core.get().and_then(Weak::upgrade)
-            && let Err(error) = core.complete_task(task_id, Some(TaskCompletion::Done.as_str()), None).await
+            && let Err(error) = core.complete_task_of_run(task_id, TaskCompletion::Done.as_str()).await
         {
             eprintln!("schedule: Could not turn off a finished task: {error}");
         }

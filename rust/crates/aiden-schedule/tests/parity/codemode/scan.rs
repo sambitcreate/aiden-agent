@@ -80,6 +80,38 @@ fn invalid_scripts_name_the_problem_and_the_place() {
     }
 }
 
+/// Main v0.74, main/services/scheduled-codemode.ts:331-337: acorn refuses these when a check is
+/// saved, so none of them waits for its first run to fail.
+#[test]
+fn errors_a_script_has_before_it_runs_are_refused_with_their_place() {
+    for (broken, line) in [
+        ("const a = 1; const a = 2; return null;", Some(1)),
+        ("let a = 1;\nvar a = 2; return null;", Some(2)),
+        ("break; return null;", Some(1)),
+        ("if (runs) {\n  continue;\n} return null;", Some(2)),
+        ("for (;;) { break missing; }", Some(1)),
+        ("a: { a: { break a; } } return null;", Some(1)),
+        ("class A { m() { return this.#gone; } } return null;", None),
+        ("class A { constructor() { super(); } } return null;", Some(1)),
+    ] {
+        let (error, at) = refusal(broken);
+        assert!(error.starts_with("Codemode check syntax error: "), "{broken}: {error}");
+        assert_eq!(at.map(|(line, _)| line), line, "{broken}: {error}");
+    }
+    // The body is compiled, never called.
+    tools("while (true) {} return null;");
+    for fine in [
+        "var a = 1; var a = 2; return { state: a };",
+        "function f() {} function f() {} return null;",
+        "const a = 1; { const a = 2; console.log(a); } return { state: a };",
+        "outer: for (const x of [1]) { for (;;) { continue outer; } } return null;",
+        "switch (runs) { case 0: break; default: return null; }",
+        "try { throw 1; } catch (error) { var error = 2; } return null;",
+    ] {
+        tools(fine);
+    }
+}
+
 #[test]
 fn deep_nesting_is_refused_without_overflowing_the_stack() {
     for code in [
