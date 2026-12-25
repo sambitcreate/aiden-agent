@@ -548,7 +548,7 @@
       "rust/crates/aiden-computer-use/tests/parity/computer_use_tool.rs",
       "rust/crates/aiden-computer-use/tests/parity/computer_use_tool/refusals.rs"
     ],
-    "reason": "every TS case is its own Rust test against production code; the launcher (ProcessBridgePairLauncher) is reached from the real turn path exactly where TS reaches it, and like TS (computerUseCanEverRun = app.isPackaged, bridge codesign check fails closed) live use runs only in a packaged signed build; packaged acceptance is the later row scripts/computer-use-packaged-acceptance (v1.0)",
+    "reason": "every TS case is its own Rust test against production code; the launcher (ProcessBridgePairLauncher) is reached from the real turn path exactly where TS reaches it, and like TS (computerUseCanEverRun = app.isPackaged, bridge codesign check fails closed) live use runs only in a packaged signed build; packaged acceptance is the later row scripts/computer-use-packaged-acceptance (v1.0). The cases main #1245 (cua-driver 0.84.1) added are ported ahead of this tree's TypeScript as rust-only tests in computer_use_tool/key_repeat.rs, computer_use_tool/window_state.rs, computer_use_tool/refusals.rs and state_machine.rs.",
     "portedAgainst": {
       "commit": "bc5766395",
       "sha256": "9f2587e5e0a3b150fd001dc7a14222e9c413948d35df7bf40bbc3dbae27e67f7"
@@ -612,7 +612,7 @@
     "rust": [
       "rust/crates/aiden-computer-use/tests/parity/safety.rs"
     ],
-    "reason": "every TS case is its own Rust test against production code; the launcher (ProcessBridgePairLauncher) is reached from the real turn path exactly where TS reaches it, and like TS (computerUseCanEverRun = app.isPackaged, bridge codesign check fails closed) live use runs only in a packaged signed build; packaged acceptance is the later row scripts/computer-use-packaged-acceptance (v1.0)",
+    "reason": "every TS case is its own Rust test against production code; the launcher (ProcessBridgePairLauncher) is reached from the real turn path exactly where TS reaches it, and like TS (computerUseCanEverRun = app.isPackaged, bridge codesign check fails closed) live use runs only in a packaged signed build; packaged acceptance is the later row scripts/computer-use-packaged-acceptance (v1.0). The two cases main #1245 added are ported ahead of this tree's TypeScript as rust-only tests in the same file.",
     "portedAgainst": {
       "commit": "bc5766395",
       "sha256": "bf781d46ee428da5065ae95c9e16d99ecf6e9cde4492d01afaa1c8bf06895372"
