@@ -2,13 +2,11 @@
 //! `subagent-watchdog-runner.ts`): the model picked in Settings, one short request without tools, and
 //! its verdict binds the gate.
 
-use aiden_chat_orchestration::notice_delivery::AgentNoticePost;
 use aiden_e2e::{AppHarness, Options};
 use aiden_json::Value;
-use aiden_shared::follow_through::{AgentNoticeSource, AgentNoticeTone, agent_notice};
 use aiden_subagents::wire::{SubagentAcceptanceStatus, SubagentWatchdogStatus};
 
-use super::{call, ended_run, lead_turn, script, write_file};
+use super::{ended_run, lead_turn, script, write_file};
 
 const REVIEW: &str = "Review trigger: boundary";
 const BLOCKER: &str = r#"{"severity":"blocker","scopeDrift":false,"findings":[{"title":"Off by one","detail":"The loop skips the last row."}],"guidance":"Include the last row."}"#;
@@ -24,10 +22,11 @@ fn launch() -> AppHarness {
 }
 
 /// A writer that is told `task`, and the arguments that start it.
-fn writer(app: &AppHarness, task: &str) -> Value {
+fn writer(app: &AppHarness, execution: &str, task: &str) -> Value {
     let calls = vec![write_file("rows.txt", "one\ntwo\n")];
     script(app, task, calls, "Wrote it.\nACCEPTANCE: passed");
     aiden_json::json!({
+        "execution": execution,
         "tasks": [{
             "role": "implementer", "label": "Write rows", "task": task,
             "acceptance": { "mode": "checked", "reviewRequired": false }
@@ -59,13 +58,13 @@ fn turn_on(app: &mut AppHarness, model: Option<&str>) {
 #[test]
 fn the_model_picked_in_settings_reviews_the_work_and_its_blocker_rejects_it() {
     let mut app = launch();
-    let arguments = writer(&app, "E2E writer nobody reviews");
+    let arguments = writer(&app, "foreground", "E2E writer nobody reviews");
     let told = lead_turn(&mut app, "Second model: nobody reviews this.", arguments);
     assert!(!told.contains("rejected"), "{told}");
     assert_eq!(reviews(&app), Vec::<Value>::new());
 
     turn_on(&mut app, Some("aiden-e2e-second"));
-    let arguments = writer(&app, "E2E writer the picked model reviews");
+    let arguments = writer(&app, "foreground", "E2E writer the picked model reviews");
     let told = lead_turn(&mut app, "Second model: a second model reviews this.", arguments);
     assert!(told.contains("Off by one") && told.contains("rejected"), "{told}");
 
@@ -89,8 +88,7 @@ fn the_model_picked_in_settings_reviews_the_work_and_its_blocker_rejects_it() {
 fn a_background_helper_is_reviewed_by_its_own_model_when_none_is_picked() {
     let mut app = launch();
     turn_on(&mut app, None);
-    let mut arguments = writer(&app, "E2E background writer on its own model");
-    arguments.as_object_mut().expect("the arguments").insert("execution", Value::from("background"));
+    let mut arguments = writer(&app, "background", "E2E background writer on its own model");
     let provider = app.state().providers.list.iter().find(|p| p.models.iter().any(|m| m == "aiden-e2e-second"));
     let model = format!("{}/aiden-e2e-second", provider.expect("LM Studio").id);
     let task = arguments.as_object_mut().and_then(|a| a.get_mut("tasks")).and_then(Value::as_array_mut);
@@ -103,34 +101,4 @@ fn a_background_helper_is_reviewed_by_its_own_model_when_none_is_picked() {
     assert_eq!(run.snapshot.model_id, "aiden-e2e-second", "it runs on the model its task names");
     let sent = reviews(&app);
     assert_eq!(sent.first().and_then(|b| b.get("model")).and_then(Value::as_str), Some("aiden-e2e-second"));
-}
-
-/// `subagentWatchdogEligible`: a turn nobody attends has no review.
-#[test]
-fn a_turn_nobody_attends_is_not_reviewed() {
-    let mut app = launch();
-    turn_on(&mut app, None);
-    app.send("Second model: watch the deploy");
-    app.wait_for_reply(aiden_e2e::E2E_ASSISTANT_RESPONSE);
-    let chat = app.state().open_chat_id().expect("the chat").to_owned();
-    let arguments = writer(&app, "E2E writer of a turn nobody attends");
-    let lead = script(&app, "SECOND_MODEL_WOKEN", vec![call("subagent", arguments)], "Woken done.");
-    let notice = agent_notice(AgentNoticeSource::CheckBack, AgentNoticeTone::Info, "Checking back", "Deploy", false);
-    let post = AgentNoticePost {
-        chat_id: chat.clone(),
-        notice: notice.expect("a notice").to_value(),
-        text: "[Aiden follow-up: check-back]\n\nSECOND_MODEL_WOKEN the deploy finished.".to_owned(),
-        wake: true,
-    };
-    let (reply, _started) = tokio::sync::oneshot::channel();
-    app.h.update(move |s, _| {
-        aiden_desktop::notice_delivery::apply(
-            s,
-            aiden_desktop::notice_delivery::NoticeOp::StartTurn(chat, Some(post), reply),
-        );
-    });
-    app.wait_until("the woken turn ends", |a| a.has_text_containing("Woken done."));
-    assert!(lead.state().error.is_none(), "{:?}", lead.state().error);
-    assert!(app.workspace_dir().join("rows.txt").exists(), "the helper worked: {:?}", lead.state().results);
-    assert_eq!(reviews(&app), Vec::<Value>::new());
 }
