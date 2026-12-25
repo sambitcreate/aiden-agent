@@ -36,6 +36,7 @@ use tokio::sync::{Notify, broadcast};
 
 use super::super::*;
 use super::inventory::blocking_here;
+use super::old_folder::bring_over_folder;
 
 pub(in crate::serve_startup) type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
@@ -178,36 +179,30 @@ impl BotHost {
             Ok(_) => {}
             Err(error) => eprintln!("aiden: the old memory of Bot {bot_id} could not be brought over: {error}"),
         }
-        let session = self.agent_dir.join("bots").join(name).join("session.sqlite");
+        let bot_dir = self.agent_dir.join("bots").join(name);
         let old = self.old_session(bot_id);
-        if let Err(error) = import_serve_session(&session, &old) {
+        if let Err(error) = import_serve_session(&bot_dir.join("session.sqlite"), &old) {
             eprintln!("aiden: the old conversation of Bot {bot_id} could not be brought over: {error}");
         }
-        self.bring_over_folder(bot_id);
+        self.bring_over_folder(bot_id, &bot_dir);
         self.memory.begin_session(bot_id);
         Ok(())
     }
 
-    /// Moves what a Bot made in the folder an earlier version of this server gave it to the one every
-    /// app uses. A name that is taken there stays where it was.
-    fn bring_over_folder(&self, bot_id: &str) {
-        // It was named after the id itself.
+    /// Copies what a Bot made in the folder an earlier version of this server gave it, which was named
+    /// after the id itself.
+    fn bring_over_folder(&self, bot_id: &str, bot_dir: &Path) {
         if bot_id.contains('/') || bot_id.starts_with('.') {
             return;
         }
         let old = self.agent_dir.join("bots").join(bot_id).join("workspace");
-        let Ok(entries) = fs::read_dir(&old) else { return };
-        let Ok(home) = self.managed_workspace.resolve(bot_id) else { return };
-        for entry in entries.flatten() {
-            let to = Path::new(&home.home_path).join(entry.file_name());
-            if fs::symlink_metadata(&to).is_err()
-                && let Err(error) = fs::rename(entry.path(), &to)
-            {
-                eprintln!("aiden: a file of Bot {bot_id} stays in its old folder: {error}");
-            }
+        let done = blocking_here(|| {
+            let home = self.managed_workspace.resolve(bot_id).map_err(|error| error.to_string())?;
+            bring_over_folder(&old, Path::new(&home.home_path), bot_dir)
+        });
+        for left in done.unwrap_or_else(|error| vec![error]) {
+            eprintln!("aiden: Bot {bot_id} did not get everything from {}: {left}", old.display());
         }
-        // Only when nothing is left in it.
-        drop(fs::remove_dir(&old));
     }
 
     /// Whether `bot_id` has a conversation, brought over yet or not.

@@ -232,6 +232,47 @@ async fn an_older_servers_conversation_and_memory_come_along_once() {
     host.close().await;
 }
 
+/// rust-only: what a Bot made in the folder an earlier version of this server gave it is copied to the
+/// folder it has now, once; nothing in the old folder changes, and nothing in the new one is replaced
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_servers_folder_is_copied_and_never_changed() {
+    let tmp = temp_dir();
+    let host = Host::open(tmp.path()).await;
+    let old = host.dir.join("bots").join(&host.bot_id).join("workspace");
+    std::fs::create_dir_all(old.join("garden/beds")).unwrap();
+    std::fs::write(old.join("garden/beds/north.txt"), "Beans.").unwrap();
+    std::fs::write(old.join("plan.txt"), "Paint the shed.").unwrap();
+    std::fs::write(old.join("notes.txt"), "Old notes.").unwrap();
+    std::os::unix::fs::symlink("plan.txt", old.join("latest")).unwrap();
+    let home = managed_home(&host.dir, &host.bot_id);
+    std::fs::write(home.join("notes.txt"), "New notes.").unwrap();
+    let read = |file: PathBuf| std::fs::read_to_string(file).unwrap();
+    let old_is_whole = || {
+        assert_eq!(read(old.join("garden/beds/north.txt")), "Beans.");
+        assert_eq!(read(old.join("plan.txt")), "Paint the shed.");
+        assert_eq!(read(old.join("notes.txt")), "Old notes.");
+        assert_eq!(std::fs::read_link(old.join("latest")).unwrap(), Path::new("plan.txt"));
+    };
+
+    let _ = host.ask("Hello", vec![Reply::Say("Hi.")]).await;
+    assert_eq!(read(home.join("garden/beds/north.txt")), "Beans.");
+    assert_eq!(read(home.join("latest")), "Paint the shed.");
+    assert_eq!(read(home.join("notes.txt")), "New notes.");
+    old_is_whole();
+
+    // What the Bot removes afterwards does not come back.
+    std::fs::remove_file(home.join("latest")).unwrap();
+    std::fs::remove_file(home.join("plan.txt")).unwrap();
+    host.bots.stop().await;
+    let bots = crate::serve_parity::bots_and_subagents::open_live_bots(&host.dir, Arc::clone(&host.daemon)).await;
+    let _ = bots.durable_session_snapshot(&host.bot_id).await.unwrap();
+    assert!(!home.join("plan.txt").exists());
+    old_is_whole();
+    assert!(!host.bot_dir().join("serve-folder-staging").exists());
+    bots.stop().await;
+    host.close().await;
+}
+
 /// rust-only: a conversation nobody can read takes neither the Bot nor the file away
 #[tokio::test(flavor = "multi_thread")]
 async fn a_damaged_old_conversation_does_not_stop_the_bot() {

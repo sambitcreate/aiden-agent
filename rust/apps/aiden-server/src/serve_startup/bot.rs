@@ -9,6 +9,7 @@ pub(super) mod erase;
 pub(super) mod helper;
 pub(super) mod host;
 pub(super) mod inventory;
+mod old_folder;
 pub(super) mod open;
 pub(super) mod remote;
 pub(super) mod snapshot;

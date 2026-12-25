@@ -108,6 +108,11 @@ waits for Resume, and a message sent again under the same request id is not answ
 conversation is damaged, the Bot starts without it, `serve.log` says so, and the import is tried again
 the next time the Bot is opened.
 
+A Bot's files are now in its managed home under `bot-service/homes/`, as with the npm CLI. What it made in
+`bots/<id>/workspace` before is copied there when the server first opens the Bot, and each copy is compared
+with the original before the Bot gets it. The old folder is never changed, also not when the Bot is
+deleted. A file whose name is taken in the new home stays only in the old folder, and `serve.log` says so.
+
 What a Bot may use is saved in the npm CLI's capability store: `bot-service/`, with
 `authority/bot-anchor.json` and `authority/bot-bootstrap.json`. A store that can't be read, or whose
 anchor doesn't match, turns every Bot off. It is never replaced by an empty one. No Bot runs before the
