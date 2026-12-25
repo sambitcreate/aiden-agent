@@ -20,11 +20,10 @@ fn assert_kept_its_contract(run: &BackgroundSubagentRunV2) {
     assert!(run.manifest.authority.capabilities.shell && run.manifest.authority.capabilities.workspace_write);
 }
 
-#[test]
-fn retry_and_resume_keep_the_answer_shape_the_gate_and_the_shell() {
-    let mut app = launch("full", &[]);
+/// Launches a background implementer with an answer shape, a gate and a shell, and waits for its end.
+fn contract_worker(app: &mut AppHarness) -> BackgroundSubagentRunV2 {
     let child = script(
-        &app,
+        app,
         WORKER,
         vec![
             call("run_command", aiden_json::json!({ "command": "echo worked >> worked.txt" })),
@@ -33,7 +32,7 @@ fn retry_and_resume_keep_the_answer_shape_the_gate_and_the_shell() {
         "The work is done.",
     );
     lead_turn(
-        &mut app,
+        app,
         "Contract: launch the worker.",
         aiden_json::json!({
             "execution": "background",
@@ -50,10 +49,36 @@ fn retry_and_resume_keep_the_answer_shape_the_gate_and_the_shell() {
             }]
         }),
     );
-    let first = ended_run(&mut app, "Contract worker", &[]);
+    let first = ended_run(app, "Contract worker", &[]);
     assert!(child.state().error.is_none(), "{:?}", child.state().error);
     assert_kept_its_contract(&first);
-    assert_eq!(verified(&app), 1);
+    assert_eq!(verified(app), 1);
+    first
+}
+
+/// "Run again" in the helper's own chat: the person's Retry, which finds the contract through
+/// `resolveOutputSchema` and `resolveAcceptanceSpec`.
+#[test]
+fn run_again_in_the_helpers_chat_keeps_the_answer_shape_and_the_gate() {
+    let mut app = launch("full", &[]);
+    app.resize((1440.0, 900.0));
+    let first = contract_worker(&mut app);
+    app.click_starting("button", "Open Contract worker.");
+    app.wait_until("Run again", |a| a.button("Run Contract worker again").is_some());
+    app.click_button("Run Contract worker again");
+    let again = ended_run(&mut app, "Contract worker", std::slice::from_ref(&first.snapshot.run_id));
+    assert_eq!(again.snapshot.retry_of_run_id.as_ref(), Some(&first.snapshot.run_id));
+    assert_kept_its_contract(&again);
+    assert_eq!(again.manifest.output_schema_digest, first.manifest.output_schema_digest);
+    assert_eq!(again.manifest.acceptance_policy_digest, first.manifest.acceptance_policy_digest);
+    assert_eq!(verified(&app), 2, "the gate ran again");
+}
+
+/// The lead's `retry` and `resume`.
+#[test]
+fn retry_and_resume_keep_the_answer_shape_the_gate_and_the_shell() {
+    let mut app = launch("full", &[]);
+    let first = contract_worker(&mut app);
 
     let mut known = vec![first.snapshot.run_id.clone()];
     let told = lead_turn(
