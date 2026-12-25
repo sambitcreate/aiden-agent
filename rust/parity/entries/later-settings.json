@@ -488,7 +488,81 @@
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "cd2ef68a9a00548f1cca450fbeff5ad39d1005e4e2536e093f4e97dbabc11251"
-    }
+    },
+    "excludedCases": [
+      {
+        "title": "Remove everything asks first, then empties the page back to Set up",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "coveredBy": [
+          "aiden_feature_settings::parity::bot_computers_settings::remove_everything_asks_first_then_empties_the_page"
+        ],
+        "reason": "main #946 (f50cd3847e, bot-computers-settings.test.tsx) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
+      },
+      {
+        "title": "a Mac older than macOS 26 says why and offers nothing to set up",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "coveredBy": [
+          "aiden_feature_settings::parity::bot_computers_settings::a_mac_older_than_macos_14_says_why_and_offers_nothing"
+        ],
+        "reason": "main #946 (f50cd3847e, bot-computers-settings.test.tsx) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
+      },
+      {
+        "title": "a newer pinned base offers Update base",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "coveredBy": [
+          "aiden_feature_settings::parity::bot_computers_settings::a_newer_pinned_base_offers_update_base"
+        ],
+        "reason": "main #946 (f50cd3847e, bot-computers-settings.test.tsx) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
+      },
+      {
+        "title": "before Set up the page says what is downloaded, from where and how big, and downloads nothing",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "coveredBy": [
+          "aiden_feature_settings::parity::bot_computers_settings::before_set_up_says_what_debian_image_is_downloaded_and_downloads_nothing"
+        ],
+        "reason": "main #946 (f50cd3847e, bot-computers-settings.test.tsx) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
+      },
+      {
+        "title": "changing a setting saves only that choice, and a refused save shows the old choice again",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "coveredBy": [
+          "aiden_feature_settings::parity::bot_computers_settings::changing_a_setting_saves_only_it_and_a_refused_save_keeps_the_old_choice"
+        ],
+        "reason": "main #946 (f50cd3847e, bot-computers-settings.test.tsx) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
+      },
+      {
+        "title": "the running limit shows the memory cost and explains what happens at the limit in a hint",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "coveredBy": [
+          "aiden_feature_settings::parity::bot_computers_settings::the_running_limit_shows_the_memory_cost_and_explains_the_limit"
+        ],
+        "reason": "main #946 (f50cd3847e, bot-computers-settings.test.tsx) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
+      },
+      {
+        "title": "a base the lent screen can't reach says so and offers Try again",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "main #946 (f50cd3847e) made Bot computers Linux: there is no macOS guest, so no permission prompts and no element-control step to wait in, skip or repeat."
+      },
+      {
+        "title": "a ready base without element control says why and offers to set it up",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "main #946 (f50cd3847e) made Bot computers Linux: there is no macOS guest, so no permission prompts and no element-control step to wait in, skip or repeat."
+      },
+      {
+        "title": "while setup waits for the grants, the page shows the base computer, what is allowed so far, Check again and Skip",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "main #946 (f50cd3847e) made Bot computers Linux: there is no macOS guest, so no permission prompts and no element-control step to wait in, skip or repeat."
+      }
+    ]
   },
   {
     "ts": "renderer/components/settings/chat-check-backs-settings.test.tsx",

@@ -1718,6 +1718,7 @@ async fn session_journal_persists_tool_results_compaction_and_surfaces_write_err
     let restarted = DaemonChats::new(&f.dir);
     f.server.push_step(large_prompt_reply("High context reply."));
     f.server.push_step(reply("Compacted summary: sentinel was read."));
+    f.server.push_step(reply("The turn asked what was read."));
     let t2 = begin_turn(
         &restarted,
         &f.workspace,
@@ -1735,13 +1736,12 @@ async fn session_journal_persists_tool_results_compaction_and_surfaces_write_err
     restarted.wait_for_chat_idle("journal-chat").await;
     assert_eq!(t2.owner.of("chat:done").len(), 1);
 
-    let reqs = f.server.request_bodies();
-    let turn2_body = aiden_json::to_string(&reqs[2]);
-    assert!(
-        turn2_body.contains("journal-replay-sentinel"),
-        "Turn 2 did not replay Turn 1 tool result from Pi journal: {turn2_body}"
-    );
-    assert_eq!(restarted.compaction_summaries("journal-chat"), vec!["Compacted summary: sentinel was read."]);
+    let turn2_body = aiden_json::to_string(&f.server.request_bodies()[2]);
+    assert!(turn2_body.contains("journal-replay-sentinel"), "Turn 2 did not replay Turn 1's tool result: {turn2_body}");
+    // The turn is split, so its start is summarized too (pi-coding-agent 1.5.2 compaction.js:703).
+    let parts = ["Compacted summary: sentinel was read.", "The turn asked what was read."];
+    let whole = parts.join("\n\n---\n\n**Turn Context (split turn):**\n\n");
+    assert_eq!(restarted.compaction_summaries("journal-chat"), [whole]);
 
     // Turn 3 must project from the compaction summary instead of raw pre-compaction turns.
     f.server.push_step(reply("After compaction."));

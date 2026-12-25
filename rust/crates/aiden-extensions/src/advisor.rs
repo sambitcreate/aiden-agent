@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::advisor_shared::{AdvisorSelectionV1, parse_advisor_selection};
+use crate::advisor_shared::{ADVISOR_EFFORTS, AdvisorSelectionV1, parse_advisor_selection};
 
 // ===========================================================================
 // Part 1: AdvisorAttemptStore (`main/services/advisor-attempt-store.ts`)
@@ -867,8 +867,6 @@ pub const ADVISOR_NO_CHOOSER_TURN_NOTE: &str = "The Advisor model chooser cannot
 
 const ADVISOR_EXECUTOR_GUIDANCE: &str = "An advisor tool is available for one optional second opinion during this response. Use it only when stronger judgment would materially reduce risk—for a consequential ambiguity, a non-converging approach, or before an irreversible decision. Never silently choose a reviewer. After a successful consultation, briefly attribute and restate both the material guidance and the Advisor transfer notice in your visible reply; never expose hidden reasoning or dump the raw advisor response.";
 
-const THINKING_EFFORTS: &[&str] = &["minimal", "low", "medium", "high", "xhigh"];
-
 /// `AdvisorCandidate`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdvisorCandidate {
@@ -997,7 +995,7 @@ fn normalize_advisor_candidate(candidate: &AdvisorCandidate) -> Option<AdvisorCa
         provider_label: bounded_label(&candidate.provider_label, &selection.provider_id, ASK_USER_MAX_LABEL_LENGTH),
         model_id: selection.model_id.clone(),
         model_label: bounded_label(&candidate.model_label, &selection.model_id, ASK_USER_MAX_LABEL_LENGTH),
-        efforts: candidate.efforts.iter().filter(|e| THINKING_EFFORTS.contains(&e.as_str())).cloned().collect(),
+        efforts: candidate.efforts.iter().filter(|e| ADVISOR_EFFORTS.contains(&e.as_str())).cloned().collect(),
     })
 }
 
@@ -1041,7 +1039,7 @@ pub fn advisor_candidates_from_providers(providers: &[AdvisorProviderInfo]) -> V
             }
             seen.insert(key);
             let efforts: Vec<String> = meta
-                .map(|m| m.thinking_levels.iter().filter(|l| THINKING_EFFORTS.contains(&l.as_str())).cloned().collect())
+                .map(|m| m.thinking_levels.iter().filter(|l| ADVISOR_EFFORTS.contains(&l.as_str())).cloned().collect())
                 .unwrap_or_default();
             let model_label = meta
                 .and_then(|m| m.name.as_deref())
@@ -1547,7 +1545,7 @@ impl AgentTool for AdvisorTool {
                     let effort = arguments
                         .get("effort")
                         .and_then(Value::as_str)
-                        .filter(|e| THINKING_EFFORTS.contains(e))
+                        .filter(|e| ADVISOR_EFFORTS.contains(e))
                         .map(str::to_owned);
                     let shortlist = advisor_candidate_shortlist(&self.candidates, &self.input.executor, None, None);
                     if shortlist.is_empty() {
@@ -1982,7 +1980,7 @@ impl AdvisorRuntime {
             "properties": {
                 "providerId": { "type": "string", "minLength": 1, "maxLength": 256 },
                 "modelId": { "type": "string", "minLength": 1, "maxLength": 256 },
-                "effort": { "type": "string", "enum": THINKING_EFFORTS }
+                "effort": { "type": "string", "enum": ADVISOR_EFFORTS }
             },
             "additionalProperties": false
         });

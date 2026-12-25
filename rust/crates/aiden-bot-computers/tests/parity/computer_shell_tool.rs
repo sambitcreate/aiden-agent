@@ -10,7 +10,7 @@ use std::time::Duration;
 use aiden_bot_computers::bounded_process::CancelToken;
 use aiden_bot_computers::computer_shell_tool::{
     BOT_COMPUTER_SHELL_OUTPUT_BYTES, BOT_COMPUTER_SHELL_TIMEOUT_MS, BotComputerShellTool, ShellHostPort,
-    ShellTurnOptions, bounded_tool_output, format_bot_computer_shell_result,
+    ShellTurnOptions, bot_computer_shell_command, bounded_tool_output, format_bot_computer_shell_result,
 };
 use aiden_bot_computers::control::{BotComputerControlRegistry, BotComputerGiveBackBudget};
 use aiden_bot_computers::types::{
@@ -18,6 +18,8 @@ use aiden_bot_computers::types::{
     BotComputerStartReason, BotComputerTakeOverSource, BotComputerVncEndpoint,
 };
 use async_trait::async_trait;
+
+mod linux;
 
 #[derive(Debug, Clone)]
 struct GuestCall {
@@ -159,7 +161,7 @@ async fn a_command_runs_in_the_bots_computer_within_120_seconds_and_64_kib() {
     assert!(!res.is_error);
     assert_eq!(res.text, "Desktop\nShared\n\nwarning: slow disk");
     let calls = host.calls();
-    assert_eq!(calls[0].command, "ls ~");
+    assert_eq!(calls[0].command, bot_computer_shell_command("ls ~", "ada").unwrap());
     assert_eq!(calls[0].timeout_ms, BOT_COMPUTER_SHELL_TIMEOUT_MS);
     assert_eq!(calls[0].timeout_ms, 120_000);
     assert_eq!(calls[0].max_output_bytes, 64 * 1024);

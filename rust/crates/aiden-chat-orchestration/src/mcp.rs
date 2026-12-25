@@ -106,6 +106,9 @@ pub struct McpTurnTools {
     /// when the admission window closed. They keep discovering and join the turn behind
     /// codemode / tool_search as they finish (`lateDeferredTools`). `None` outside that lane.
     pub late: Option<McpLateTurnTools>,
+    /// The servers that gave the turn no tools, by id and with why, for a host that tells the
+    /// person itself. Empty when the turn admits late servers.
+    pub unavailable: Vec<(String, McpError)>,
 }
 
 /// Each discovered tool's executable, by `(server id, tool name)`.
@@ -725,6 +728,7 @@ impl McpManager {
             http_fetch: self.http_fetch(),
             status_registry: self.status_registry.clone(),
             stdio: Arc::clone(&self.stdio),
+            cli: self.config_approves_launch,
         }
     }
 
@@ -1530,8 +1534,10 @@ impl McpManager {
                 Err(error) => settled.push(Settled::Rejected(error)),
             }
         }
+        let unavailable: Mutex<Vec<(String, McpError)>> = Mutex::default();
         let on_unavailable = |entry: &DiscoveryServer, error: McpError| {
             let Some(server) = servers.iter().find(|server| server.id == entry.name) else { return };
+            lock(&unavailable).push((server.id.clone(), error.clone()));
             let diagnostic = McpDiagnosticServer::from(server);
             if lock(&recent).contains(&server.id) {
                 self.diagnostics().degraded(
@@ -1561,7 +1567,8 @@ impl McpManager {
         // Late admission (`admitMcpServerDiscovery`) is [`McpManager::turn_tools_deferring`]'s
         // path; this one awaits every server within its discovery budget.
         let _ = codemode;
-        let mut turn = McpTurnTools::default();
+        let mut turn =
+            McpTurnTools { unavailable: std::mem::take(&mut *lock(&unavailable)), ..McpTurnTools::default() };
         for tool in merged {
             let server_id = mcp_tool_server_id(&tool, |namespace| {
                 servers.iter().find(|server| mcp_namespace(&server.id) == namespace).map(|server| server.id.clone())
@@ -1885,6 +1892,11 @@ fn schedule_idle_sweep_on(
 impl Drop for McpManager {
     fn drop(&mut self) {
         self.shutdown();
+        if let Some(runtime) = self.runtime.take() {
+            // Everything is closed. A thread the system still holds (a name lookup, a connect) must
+            // not hold up whoever drops this.
+            runtime.shutdown_background();
+        }
     }
 }
 

@@ -162,12 +162,17 @@ impl SessionsHostPort for FakeHost {
         Some(BotComputerStatus {
             bot_id: bot_id.to_owned(),
             vm_name: "aiden-bot-0123456789abcdef".to_owned(),
+            computer_id: "aiden-bot-0123456789abcdef".to_owned(),
+            computer_name: "Dedicated computer".to_owned(),
+            shared: false,
             state: if running { BotComputerRunState::Running } else { BotComputerRunState::Stopped },
-            base_build: "25G83".to_owned(),
+            base_build: "20261123-2671".to_owned(),
             outdated: false,
             last_used_at: None,
             controller: BotComputerController::Bot,
             activity: None,
+            active_bot_id: None,
+            queue_position: None,
         })
     }
 

@@ -319,6 +319,7 @@ pub fn rune_app(init: impl FnOnce() -> App + 'static, state: &MainWindowState) -
                 s.window_reopened();
             }
             s.devices.set_document_visible(visible);
+            bots::computer_screen::on_visibility(s, visible);
             memory_reclaim::on_visibility(s, visible);
         })
         .on_window(dock_badge::bind_main_window)

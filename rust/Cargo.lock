@@ -323,6 +323,7 @@ dependencies = [
  "aiden-fs",
  "aiden-json",
  "aiden-mcp-oauth",
+ "aiden-net-trust",
  "aiden-shared",
  "async-trait",
  "base64",

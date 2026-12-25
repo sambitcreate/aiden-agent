@@ -40,7 +40,7 @@ const ACCESS_WHY: &str = "To sort this year's receipts without changing the rest
 
 /// Creates a real Bot with custom access (Bot home only, no full-Mac grant) through
 /// `BotApplicationService` without running a self-introduction turn, so zero LLM completions fire.
-fn create_custom_bot(app: &mut AppHarness, name: &str) -> String {
+pub(crate) fn create_custom_bot(app: &mut AppHarness, name: &str) -> String {
     app.wait_until("Bot capability store initialized", |a| a.state().services.bots.access_notice().is_ok());
     app.state().services.bots.acknowledge_notice("continue_full", false).expect("acknowledge bot access notice");
     let runtime = Arc::clone(&app.state().services.bots.runtime);

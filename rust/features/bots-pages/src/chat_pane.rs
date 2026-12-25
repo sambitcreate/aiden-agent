@@ -1229,6 +1229,8 @@ pub struct BotChatPaneState {
     pub bot_id: String,
     pub bot_name: String,
     pub bot_found: bool,
+    /// The Bot computers, for the cards that name the one this Bot uses.
+    pub computers: crate::shared_computers::BotPaneComputers,
     pub snapshot: Option<BotLiveSnapshot>,
     pub pending_live_events: Vec<BotLiveEvent>,
     pub live_failed: Option<String>,
@@ -1360,6 +1362,7 @@ impl Default for BotChatPaneState {
             bot_id: String::new(),
             bot_name: String::new(),
             bot_found: true,
+            computers: crate::shared_computers::BotPaneComputers::default(),
             snapshot: None,
             pending_live_events: Vec::new(),
             live_failed: None,
@@ -1992,6 +1995,17 @@ impl BotChatPaneState {
             }
             _ => None,
         })
+    }
+
+    /// A waiting card names a Bot computer.
+    pub fn needs_computers(&self) -> bool {
+        self.handoff().is_some_and(|handoff| handoff.target.as_deref() == Some("computer"))
+            || self.entries().iter().any(|entry| match entry {
+                BotTranscriptEntry::SettingsChange { change, status, .. } if status == "pending" => {
+                    crate::shared_computers::names_a_computer(change)
+                }
+                _ => false,
+            })
     }
 
     pub fn composer_gated(&self) -> bool {
