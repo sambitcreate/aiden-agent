@@ -233,6 +233,16 @@ fn approval_questionnaire_and_unknown_channels_are_left_to_the_caller() {
     }
 }
 
+// rust-only: main's "chat:command-output is ignored and never enters durable run journals"
+#[test]
+fn command_output_never_enters_a_journal() {
+    let frame = json!({
+        "streamId": "stream-1", "toolCallId": "call-1", "kind": "append", "text": "secret stdout output",
+        "truncated": false, "finished": false,
+    });
+    assert_eq!(fresh("chat:command-output", frame, &context()), RunContentProjection::Ignored);
+}
+
 /// rust-only: #1165 chat:done accepts constant-size delta settlements without full chat payload
 #[test]
 fn chat_done_accepts_constant_size_delta_settlements_without_full_chat_payload() {

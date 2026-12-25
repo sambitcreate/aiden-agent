@@ -127,6 +127,21 @@ pub struct FakeHost {
     pub html_visual_prompts: Vec<(String, String)>,
     /// Draws a step's recording card by `(key, recording)`, as a host with the browser feature does.
     pub recording_view: Option<RecordingView>,
+    /// What a command's panel opens with, by `(stream, call)` (absent: unavailable).
+    pub command_outputs: BTreeMap<(String, String), aiden_shared::command_output::CommandOutputSnapshot>,
+    /// Every opened panel's command, in order; the panel's id is its place, from 1.
+    pub command_output_subscribes: Vec<(String, String)>,
+    /// The ids of the panels that closed.
+    pub command_output_unsubscribes: Rc<std::cell::RefCell<Vec<u64>>>,
+}
+
+/// Records the end of a [`FakeHost`] command output subscription.
+struct FakeCommandOutputGuard(u64, Rc<std::cell::RefCell<Vec<u64>>>);
+
+impl Drop for FakeCommandOutputGuard {
+    fn drop(&mut self) {
+        self.1.borrow_mut().push(self.0);
+    }
 }
 
 impl FakeHost {
@@ -185,6 +200,22 @@ impl TranscriptActions for FakeHost {
     }
     fn retry_usage_limit(&mut self, _tx: &mut Tx) {
         self.retried += 1;
+    }
+    fn subscribe_command_output(
+        &mut self,
+        stream_id: &str,
+        tool_call_id: &str,
+    ) -> crate::command_output_panel::CommandOutputSubscription {
+        let command = (stream_id.to_owned(), tool_call_id.to_owned());
+        self.command_output_subscribes.push(command.clone());
+        let id = self.command_output_subscribes.len() as u64;
+        let mut subscription = crate::command_output_panel::CommandOutputSubscription::unavailable();
+        if let Some(snapshot) = self.command_outputs.get(&command) {
+            subscription.snapshot = snapshot.clone();
+        }
+        subscription.id = id;
+        subscription.guard = Some(Rc::new(FakeCommandOutputGuard(id, self.command_output_unsubscribes.clone())));
+        subscription
     }
     fn read_aloud_play(&mut self, message_id: &str, _tx: &mut Tx) {
         self.read_aloud_presses.push(format!("play:{message_id}"));
@@ -421,6 +452,13 @@ macro_rules! delegate_transcript_host {
             }
             fn switch_model(&mut self, tx: &mut rune::Tx) {
                 $crate::host::TranscriptActions::switch_model(&mut self.$field, tx)
+            }
+            fn subscribe_command_output(
+                &mut self,
+                stream_id: &str,
+                tool_call_id: &str,
+            ) -> $crate::command_output_panel::CommandOutputSubscription {
+                $crate::host::TranscriptActions::subscribe_command_output(&mut self.$field, stream_id, tool_call_id)
             }
             fn retry_usage_limit(&mut self, tx: &mut rune::Tx) {
                 $crate::host::TranscriptActions::retry_usage_limit(&mut self.$field, tx)

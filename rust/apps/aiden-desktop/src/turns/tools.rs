@@ -147,6 +147,8 @@ pub struct WorkspaceTools {
     pub skills: Option<Arc<aiden_skills::HostSkills>>,
     /// The chat's background-job registry: `run_command` hands it what a command left running.
     pub background_jobs: Option<Arc<aiden_chat_orchestration::background_jobs::BackgroundJobs>>,
+    /// Takes what a turn's commands print, for an open transcript panel.
+    pub command_output: Option<Arc<crate::turns::command_output::LiveCommandOutput>>,
     /// The encrypted key store Web Search credentials (and the extraction key) live in.
     pub web_extract_keys: Option<Arc<aiden_secrets::provider_keys::ProviderKeyStore>>,
     /// Lazy MCP client manager (direct & auto exposure; never starts servers at launch or listing).
@@ -201,6 +203,7 @@ pub fn workspace_tools(services: &crate::app::Services, env: &crate::app::Launch
         skills: crate::turns::skills::host_skills(services, env),
         // `<userData>/background-jobs/running.json`: shared with `keep_awake` and crash recovery.
         background_jobs: Some(Arc::clone(&services.background_jobs)),
+        command_output: Some(Arc::clone(&services.command_output)),
         web_extract_keys: Some(Arc::clone(&services.provider_services.key_store)),
         mcp: Some(Arc::clone(&services.mcp)),
         follow_through: Some(services.github.tools_handle()),
@@ -643,6 +646,10 @@ impl WorkspaceTools {
                 .as_deref()
                 .and_then(|id| self.attach_workspace_tool_outputs(chat_id, id, &folder, permission.as_deref()));
             options.output_sink = retention.as_ref().map(|retention| retention.sink("run_command"));
+            // Only the turn itself announces its calls; a helper's have ids of their own.
+            if let Some(live) = self.command_output.as_ref().filter(|_| turn.is_some()) {
+                options.on_command_output = Some(live.observer(chat_id));
+            }
             // `runCommandLeftovers`: a command's leftovers become this chat's background jobs.
             if let Some(jobs) = &self.background_jobs {
                 options.leftovers = Some(aiden_chat_orchestration::background_jobs::run_command_leftovers(
@@ -2204,6 +2211,7 @@ mod tests {
             tool_outputs: Some(outputs.clone()),
             skills: None,
             background_jobs: None,
+            command_output: None,
             follow_through: None,
             web_extract_keys: None,
             mcp: None,
@@ -2318,6 +2326,7 @@ mod tests {
             tool_outputs: None,
             skills: None,
             background_jobs: None,
+            command_output: None,
             follow_through: None,
             web_extract_keys: None,
             mcp: None,
@@ -2406,6 +2415,7 @@ mod tests {
             tool_outputs: None,
             skills: None,
             background_jobs: None,
+            command_output: None,
             follow_through: None,
             web_extract_keys: None,
             mcp: None,
@@ -2997,6 +3007,7 @@ mod tests {
             tool_outputs: None,
             skills: None,
             background_jobs: None,
+            command_output: None,
             follow_through: None,
             web_extract_keys: None,
             mcp: None,

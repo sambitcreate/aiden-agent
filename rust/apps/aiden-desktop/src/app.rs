@@ -108,6 +108,8 @@ pub enum UiEvent {
 pub enum AppEvent {
     /// A transcript image load requested by clicking "Load image" finished.
     TranscriptImageLoaded { src: String, result: Result<rune::Image, Option<String>> },
+    /// The next output of a running command, for the open panel `subscription`.
+    CommandOutput { subscription: u64, frame: aiden_shared::command_output::CommandOutputFrame },
     /// A chat's prompt-cache countdown, last refresh or last miss changed.
     PromptCacheChanged,
     /// A stored chat's title changed (`chats:metadata-updated` reveal trigger).
@@ -464,6 +466,8 @@ pub struct Services {
     pub subagent_tools: Arc<crate::subagent_tools::DesktopSubagentTools>,
     /// Chat background jobs registry shared between `WorkspaceTools` and `keep_awake`.
     pub background_jobs: Arc<aiden_chat_orchestration::background_jobs::BackgroundJobs>,
+    /// Live output of running commands, for open transcript panels (`commandOutputHub`).
+    pub command_output: Arc<crate::turns::command_output::LiveCommandOutput>,
     /// Computer Use & Form Fill service (macOS desktop control + form fill artifact store).
     pub computer_use: Arc<crate::computer_use::DesktopComputerUse>,
     /// Apple Foundation Models: the on-device connection chat titles and Settings share.
@@ -1267,6 +1271,7 @@ impl Services {
                 Arc::new(crate::workspace_folder::git_service_from_env(env)),
                 ui.clone(),
             ),
+            command_output: Arc::new(crate::turns::command_output::LiveCommandOutput::new(ui.clone())),
             background_jobs: Arc::new(
                 aiden_chat_orchestration::background_jobs::BackgroundJobs::new(paths.user_data.clone())
                     .with_clock(env.clock.clone())
@@ -2069,6 +2074,7 @@ impl App {
                     // NOTE O-subui6: a chat-only started-chat ceiling states No Access.
                     child_links: Some(Arc::clone(&s.child_chats.links)),
                 },
+                command_output: Arc::clone(&s.command_output),
                 design: Arc::clone(&s.design),
                 chats: s.chats.clone(),
                 workspaces: s.chat_workspaces.clone(),
@@ -3790,6 +3796,9 @@ impl App {
                 AppEvent::AppleRenameFinished { chat_id, result } => {
                     crate::foundation_models::finish_apple_rename(self, &chat_id, result);
                 }
+                AppEvent::CommandOutput { subscription, frame } => {
+                    return self.transcript_ui.apply_command_output_frame(subscription, &frame);
+                }
                 AppEvent::PromptCacheChanged => self.sync(),
                 AppEvent::MentionFilesListed { root, files } => self.mention_files_listed(root, files),
                 AppEvent::WorkspaceLineCounts { folder, additions, deletions } => {
@@ -4781,9 +4790,11 @@ impl aiden_agent_runtime::RuntimeExtension for DesignModePromptExtension {
 }
 
 /// Prompt wrapper that contributes the Design Mode system prompt section as a [`RuntimeExtension`]
-/// when design mode is active for the chat (`design_mode_prompt_section_for_turn`).
+/// when design mode is active for the chat (`design_mode_prompt_section_for_turn`), and hears of the
+/// turn's commands for their live output.
 struct DesignPromptSource {
     inner: Prompt,
+    command_output: Arc<crate::turns::command_output::LiveCommandOutput>,
     design: Arc<crate::design::DesktopDesignRuntime>,
     chats: Arc<ChatStore>,
     workspaces: Arc<Mutex<HashMap<String, (String, PathBuf)>>>,
@@ -4908,6 +4919,15 @@ impl aiden_chat_orchestration::PromptSource for DesignPromptSource {
 
     fn on_tool_call_stream(&self, chat_id: &str, event: aiden_chat_orchestration::service::ToolCallStreamEvent) {
         self.inner.on_tool_call_stream(chat_id, event);
+    }
+
+    fn on_command_run(
+        &self,
+        chat_id: &str,
+        stream_id: &str,
+        event: aiden_chat_orchestration::service::CommandRunEvent<'_>,
+    ) {
+        self.command_output.on_command_run(chat_id, stream_id, event);
     }
 }
 
