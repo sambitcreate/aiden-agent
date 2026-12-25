@@ -1,10 +1,10 @@
 //! Device-local dictation history store, retry coordinator, and IPC handlers
 //! (`main/services/dictation-history-core.ts`, `main/handlers/dictation-history.ts`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 
 use aiden_json::{Object, Value};
 use base64::Engine as _;
@@ -390,17 +390,74 @@ struct IndexFile<'a> {
     entries: &'a [DictationHistoryEntry],
 }
 
-/// Serialized, atomic, private-permission dictation history store.
+/// How often a history folder's index was written, under the lock every store of that folder takes.
+type FolderWrites = Mutex<u64>;
+
+/// The history folders with a store open in this process.
+static FOLDERS: LazyLock<Mutex<HashMap<PathBuf, Weak<FolderWrites>>>> = LazyLock::new(Mutex::default);
+
+fn folder_writes(directory: &Path) -> Arc<FolderWrites> {
+    let mut folders = FOLDERS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(open) = folders.get(directory).and_then(Weak::upgrade) {
+        return open;
+    }
+    folders.retain(|_, open| open.strong_count() > 0);
+    let writes = Arc::default();
+    folders.insert(directory.to_owned(), Arc::downgrade(&writes));
+    writes
+}
+
+/// The index as a store last read or wrote it; `None` before it was opened.
+#[derive(Default)]
+struct Index {
+    entries: Option<Vec<DictationHistoryEntry>>,
+    /// The folder's write count at that time.
+    seen: u64,
+}
+
+/// A store's index, with its folder locked for one operation.
+struct OpenIndex<'a> {
+    index: MutexGuard<'a, Index>,
+    writes: MutexGuard<'a, u64>,
+}
+
+impl OpenIndex<'_> {
+    fn entries(&self) -> Vec<DictationHistoryEntry> {
+        self.index.entries.clone().unwrap_or_default()
+    }
+
+    /// Keeps what was just written, and lets the folder's other stores read it again.
+    fn wrote(&mut self, entries: Vec<DictationHistoryEntry>) {
+        *self.writes += 1;
+        self.index.seen = *self.writes;
+        self.index.entries = Some(entries);
+    }
+}
+
+/// Serialized, atomic, private-permission dictation history store. Main has one for the whole app
+/// (`dictation-history.ts`); here every store of a folder in this process takes turns, and reads
+/// the index again after another one wrote it.
 pub struct DictationHistoryStore {
     deps: DictationHistoryStoreDeps,
-    state: Mutex<Option<Vec<DictationHistoryEntry>>>,
+    writes: Arc<FolderWrites>,
+    state: Mutex<Index>,
 }
 
 impl DictationHistoryStore {
     /// Create a history store with the given dependencies.
     #[must_use]
     pub fn new(deps: DictationHistoryStoreDeps) -> Self {
-        Self { deps, state: Mutex::new(None) }
+        Self { writes: folder_writes(&deps.directory), deps, state: Mutex::default() }
+    }
+
+    /// Locks the folder for one operation.
+    fn lock(&self) -> Result<OpenIndex<'_>, String> {
+        let writes = self.writes.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut index = self.state.lock().map_err(|_| "history lock poisoned".to_owned())?;
+        if index.seen != *writes {
+            index.entries = None;
+        }
+        Ok(OpenIndex { index, writes })
     }
 
     fn index_path(&self) -> PathBuf {
@@ -598,14 +655,14 @@ impl DictationHistoryStore {
 
     fn commit_locked(
         &self,
-        slot: &mut Option<Vec<DictationHistoryEntry>>,
+        slot: &mut OpenIndex<'_>,
         next: Vec<DictationHistoryEntry>,
         policy: DictationHistoryPolicy,
         removed_files: Vec<String>,
     ) -> Result<(), String> {
         if policy.retention == DictationHistoryRetention::Off {
-            *slot = Some(Vec::new());
             self.wipe();
+            slot.wrote(Vec::new());
             return Ok(());
         }
         let plan = plan_dictation_history_prune(&next, policy, (self.deps.now)(), self.deps.limits);
@@ -622,21 +679,18 @@ impl DictationHistoryStore {
                 drop(fs::remove_file(self.audio_dir().join(file)));
             }
         }
-        *slot = Some(plan.entries);
+        slot.wrote(plan.entries);
         Ok(())
     }
 
-    fn ensure_open_locked(
-        &self,
-        slot: &mut Option<Vec<DictationHistoryEntry>>,
-    ) -> Result<DictationHistoryPolicy, String> {
+    fn ensure_open_locked(&self, slot: &mut OpenIndex<'_>) -> Result<DictationHistoryPolicy, String> {
         let policy = (self.deps.policy)();
-        if slot.is_some() {
+        if slot.index.entries.is_some() {
             return Ok(policy);
         }
         if policy.retention == DictationHistoryRetention::Off {
             self.wipe();
-            *slot = Some(Vec::new());
+            slot.wrote(Vec::new());
             return Ok(policy);
         }
         self.ensure_directories()?;
@@ -656,9 +710,9 @@ impl DictationHistoryStore {
     /// # Errors
     /// Propagates filesystem or lock errors.
     pub fn list(&self) -> Result<Vec<DictationHistoryItem>, String> {
-        let mut slot = self.state.lock().map_err(|_| "history lock poisoned".to_owned())?;
+        let mut slot = self.lock()?;
         let _policy = self.ensure_open_locked(&mut slot)?;
-        let mut entries = slot.clone().unwrap_or_default();
+        let mut entries = slot.entries();
         entries.sort_by_key(|e| std::cmp::Reverse(e.created_at));
         Ok(entries.iter().map(DictationHistoryEntry::to_item).collect())
     }
@@ -668,9 +722,9 @@ impl DictationHistoryStore {
     /// # Errors
     /// Propagates filesystem or lock errors.
     pub fn get(&self, id: &str) -> Result<Option<DictationHistoryEntry>, String> {
-        let mut slot = self.state.lock().map_err(|_| "history lock poisoned".to_owned())?;
+        let mut slot = self.lock()?;
         let _policy = self.ensure_open_locked(&mut slot)?;
-        Ok(slot.as_ref().and_then(|list| list.iter().find(|e| e.id == id).cloned()))
+        Ok(slot.entries().into_iter().find(|e| e.id == id))
     }
 
     /// Read saved recording bytes for `id`.
@@ -678,10 +732,9 @@ impl DictationHistoryStore {
     /// # Errors
     /// Propagates filesystem or lock errors.
     pub fn read_audio(&self, id: &str) -> Result<Option<DictationAudio>, String> {
-        let mut slot = self.state.lock().map_err(|_| "history lock poisoned".to_owned())?;
+        let mut slot = self.lock()?;
         let _policy = self.ensure_open_locked(&mut slot)?;
-        let Some(audio) = slot.as_ref().and_then(|list| list.iter().find(|e| e.id == id)).and_then(|e| e.audio.clone())
-        else {
+        let Some(audio) = slot.entries().into_iter().find(|e| e.id == id).and_then(|e| e.audio) else {
             return Ok(None);
         };
         match fs::read(self.audio_dir().join(&audio.file)) {
@@ -699,12 +752,12 @@ impl DictationHistoryStore {
             return Err("Invalid dictation history id.".into());
         }
         let changed = {
-            let mut slot = self.state.lock().map_err(|_| "history lock poisoned".to_owned())?;
+            let mut slot = self.lock()?;
             let policy = self.ensure_open_locked(&mut slot)?;
             if policy.retention == DictationHistoryRetention::Off {
                 return Ok(false);
             }
-            let entries = slot.clone().unwrap_or_default();
+            let entries = slot.entries();
             let existing = entries.iter().find(|e| e.id == input.id).cloned();
             let text: String = input.text.chars().take(MAX_TEXT_LENGTH).collect();
             let raw_text = input
@@ -771,9 +824,9 @@ impl DictationHistoryStore {
         F: FnOnce(&DictationHistoryEntry) -> DictationHistoryEntry,
     {
         let updated = {
-            let mut slot = self.state.lock().map_err(|_| "history lock poisoned".to_owned())?;
+            let mut slot = self.lock()?;
             let policy = self.ensure_open_locked(&mut slot)?;
-            let mut entries = slot.clone().unwrap_or_default();
+            let mut entries = slot.entries();
             let Some(idx) = entries.iter().position(|e| e.id == id) else {
                 return Ok(false);
             };
@@ -850,9 +903,9 @@ impl DictationHistoryStore {
     /// Propagates filesystem or lock errors.
     pub fn delete(&self, id: &str) -> Result<bool, String> {
         let removed = {
-            let mut slot = self.state.lock().map_err(|_| "history lock poisoned".to_owned())?;
+            let mut slot = self.lock()?;
             let policy = self.ensure_open_locked(&mut slot)?;
-            let entries = slot.clone().unwrap_or_default();
+            let entries = slot.entries();
             let Some(pos) = entries.iter().position(|e| e.id == id) else {
                 return Ok(false);
             };
@@ -873,10 +926,10 @@ impl DictationHistoryStore {
     /// Propagates filesystem or lock errors.
     pub fn clear(&self) -> Result<(), String> {
         {
-            let mut slot = self.state.lock().map_err(|_| "history lock poisoned".to_owned())?;
+            let mut slot = self.lock()?;
             let policy = self.ensure_open_locked(&mut slot)?;
             let removed_files: Vec<String> =
-                slot.as_ref().into_iter().flatten().filter_map(|e| e.audio.as_ref().map(|a| a.file.clone())).collect();
+                slot.entries().into_iter().filter_map(|e| e.audio.map(|a| a.file)).collect();
             self.commit_locked(&mut slot, Vec::new(), policy, removed_files)?;
         }
         self.notify_change();
@@ -889,9 +942,9 @@ impl DictationHistoryStore {
     /// Propagates filesystem or lock errors.
     pub fn prune(&self) -> Result<(), String> {
         {
-            let mut slot = self.state.lock().map_err(|_| "history lock poisoned".to_owned())?;
+            let mut slot = self.lock()?;
             let policy = self.ensure_open_locked(&mut slot)?;
-            let entries = slot.clone().unwrap_or_default();
+            let entries = slot.entries();
             self.commit_locked(&mut slot, entries, policy, Vec::new())?;
         }
         self.notify_change();

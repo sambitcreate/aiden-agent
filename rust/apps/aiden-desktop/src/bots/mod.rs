@@ -33,6 +33,7 @@ pub mod remote;
 pub mod remote_lists;
 pub mod routine_events;
 pub mod runtime;
+mod self_readout;
 pub(crate) mod settings_links;
 pub mod sidebar;
 mod spending;

@@ -47,6 +47,33 @@ fn the_other_app_tools_say_what_the_person_is_agreeing_to() {
         ),
         ("aiden_manage_chats", json!({"action": "create"}), "Create new chat in current workspace"),
         (
+            "terminal_panel",
+            json!({"action": "open"}),
+            "Open a new interactive shell session in the workspace terminal panel",
+        ),
+        ("terminal_panel", json!({"action": "read"}), "Read output from workspace terminal"),
+        (
+            "terminal_panel",
+            json!({"action": "close", "sessionId": "3"}),
+            "Close workspace terminal (3) and stop what runs in it",
+        ),
+        (
+            "terminal_panel",
+            json!({"action": "send", "sessionId": "3", "input": "rm -rf \"x\"\n"}),
+            r#"Send input to workspace terminal (3): "rm -rf \"x\"\n""#,
+        ),
+        (
+            "create_images_studio",
+            json!({"action": "run_workflow", "workflowId": "wf-1"}),
+            "Run Create Images Studio workflow wf-1 (may incur provider charges)",
+        ),
+        (
+            "aiden_voice",
+            json!({"action": "search_dictation_history", "query": " wave 6 ", "limit": 5}),
+            "Search global dictation history for \"wave 6\" (limit 5)",
+        ),
+        ("aiden_voice", json!({"action": "search_dictation_history"}), "Search global dictation history (limit 10)"),
+        (
             "pull_request",
             json!({"action": "enable_auto_merge", "pullNumber": 12, "expectedHeadSha": "abc"}),
             "Enable auto-merge PR #12 (squash, head abc)",

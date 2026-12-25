@@ -306,7 +306,7 @@ impl Sink for SessionSink {
     }
 
     fn missed(&mut self, bytes: &[u8]) {
-        self.ingest.save(bytes);
+        self.ingest.catch_up(bytes);
     }
 
     fn output(&mut self, bytes: &[u8], answer: bool) {

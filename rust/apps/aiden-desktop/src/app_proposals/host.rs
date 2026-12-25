@@ -20,6 +20,7 @@ use super::window::Window;
 use crate::app::App;
 use crate::bots::DesktopBots;
 use crate::providers::services::ProviderServices;
+use crate::turns::limits::Limits;
 use crate::worktree_delete::ManagedWorktrees;
 
 /// The workspace a chat with none belongs to.
@@ -39,6 +40,7 @@ pub struct Host {
     pub bots: Arc<DesktopBots>,
     pub hooks: HookService,
     pub worktrees: ManagedWorktrees,
+    pub limits: Limits,
     pub clock: Arc<dyn Clock>,
     pub home: PathBuf,
     pub config_dir: PathBuf,
@@ -94,6 +96,7 @@ impl Host {
             bots: Arc::clone(&services.bots),
             hooks: s.hooks.clone(),
             worktrees: ManagedWorktrees::of(s),
+            limits: services.limits.clone(),
             clock: Arc::clone(&s.env.clock),
             home: s.paths.home.clone(),
             config_dir: s.paths.config_dir.clone(),
