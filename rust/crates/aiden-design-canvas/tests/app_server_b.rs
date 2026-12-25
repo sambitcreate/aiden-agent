@@ -16,4 +16,5 @@ mod app_server_b {
     pub mod mock_app;
     pub mod mock_app_core;
     pub mod mock_route_path;
+    pub mod server_idle;
 }

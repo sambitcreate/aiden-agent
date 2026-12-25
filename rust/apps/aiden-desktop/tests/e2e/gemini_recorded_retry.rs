@@ -23,7 +23,8 @@ fn both_voice_surfaces_ask_before_a_recorded_retry() {
     app.wait_until("the composer asks", |a| a.role("dialog", "Retry Gemini transcription?").is_some());
     assert_eq!(uploaded(), 0);
     app.click_button("Retry with recording");
-    app.wait_until("the dictation ends", |a| a.button("Start voice input").is_some());
+    // The mic has this name while it transcribes too; it takes the focus again once it is done.
+    app.wait_until("the dictation ends", |a| a.button("Start voice input").is_some_and(|b| b.info.focusable));
     assert_eq!(uploaded(), 1);
 
     // The pill.

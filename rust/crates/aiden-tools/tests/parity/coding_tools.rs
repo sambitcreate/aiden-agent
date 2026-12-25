@@ -1452,7 +1452,7 @@ fn run_command_hands_what_a_command_leaves_running_to_the_chat_whether_or_not_it
     let _guard = GroupGuard(Arc::clone(&groups));
     fs::write(
         root.join("server.sh"),
-        "echo 'server up'; i=0; while :; do sleep 0.04; i=$((i+1)); echo \"tick $i\"; done\n",
+        "echo 'server up'; i=0; while [ -e \"$0\" ]; do sleep 0.04; i=$((i+1)); echo \"tick $i\"; done\n",
     )
     .unwrap();
     let adoptions = Arc::new(std::sync::Mutex::new(Vec::<Adoption>::new()));
@@ -1533,7 +1533,7 @@ fn run_command_tells_the_agent_how_to_stop_leftovers_no_job_could_take_over() {
     let (_dir, root) = temp_root();
     let groups = Arc::new(std::sync::Mutex::new(Vec::<i32>::new()));
     let _guard = GroupGuard(Arc::clone(&groups));
-    fs::write(root.join("server.sh"), "echo 'server up'; while :; do sleep 1; done\n").unwrap();
+    fs::write(root.join("server.sh"), "echo 'server up'; while [ -e \"$0\" ]; do sleep 1; done\n").unwrap();
     // An adopter that cannot confirm the marker answers with nothing; a failed look throws.
     for outcome in ["unverified", "lookup failed"] {
         let tools = leftover_tools(&root, "job_untrack0", {
@@ -1580,7 +1580,7 @@ fn run_command_keeps_a_refused_handoffs_output_flowing_and_still_shows_the_refus
     let groups = Arc::new(std::sync::Mutex::new(Vec::<i32>::new()));
     let _guard = GroupGuard(Arc::clone(&groups));
     let handed = Arc::new(std::sync::Mutex::new(None::<LeftoverOutput>));
-    fs::write(root.join("server.sh"), "echo 'server up'; while :; do sleep 0.04; echo tick; done\n").unwrap();
+    fs::write(root.join("server.sh"), "echo 'server up'; while [ -e $0 ]; do sleep 0.04; echo tick; done\n").unwrap();
     // A chat at its job limit: nothing reads the output, only a note comes back.
     let tools = leftover_tools(&root, "job_refused0", {
         let (groups, handed) = (Arc::clone(&groups), Arc::clone(&handed));
@@ -1612,13 +1612,13 @@ fn run_command_waits_for_resistant_process_group_cleanup_after_cancellation_time
         // Ignoring SIGTERM is inherited by everything the worker starts, so only SIGKILL stops it.
         fs::write(
             root.join("worker.sh"),
-            "trap '' TERM\necho $$ > ready.tmp && mv ready.tmp ready\nwhile :; do printf x >> heartbeat; sleep 0.025; done\n",
+            "trap '' TERM\necho $$ > ready.tmp && mv ready.tmp ready\nwhile [ -e \"$0\" ]; do printf x >> heartbeat; sleep 0.025; done\n",
         )
         .unwrap();
         let command = match trigger {
             "foreground" => "sh worker.sh",
             "output" => {
-                "sh worker.sh >/dev/null 2>&1 & while [ ! -f ready ]; do sleep 0.01; done; head -c 11534336 /dev/zero | tr '\\000' x; wait"
+                "sh worker.sh >/dev/null 2>&1 & while [ ! -f ready ] && [ -d \"$PWD\" ]; do sleep 0.01; done; head -c 11534336 /dev/zero | tr '\\000' x; wait"
             }
             _ => "sh worker.sh >/dev/null 2>&1 & wait",
         };
