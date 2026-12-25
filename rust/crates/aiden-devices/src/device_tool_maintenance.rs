@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use crate::device_toolchain::device_node_environment;
 
@@ -133,6 +133,9 @@ pub fn tool_maintenance_program(
     )
 }
 
+/// The script removes old helper versions; one that takes longer does not end.
+const NODE_SCRIPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 pub fn run_node_script(node_path: &Path, script: &str) -> ToolMaintenanceResult {
     let mut env: HashMap<String, String> = HashMap::new();
     env.insert("PATH".to_string(), "/usr/bin:/bin:/usr/sbin:/sbin".to_string());
@@ -141,10 +144,9 @@ pub fn run_node_script(node_path: &Path, script: &str) -> ToolMaintenanceResult 
     cmd.args(["-e", script]);
     cmd.env_clear();
     cmd.envs(node_env);
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    match cmd.output() {
+    match aiden_core::bounded_output(&mut cmd, NODE_SCRIPT_TIMEOUT, 16 * 1024 * 1024) {
         Ok(out) => ToolMaintenanceResult {
-            code: out.status.code().unwrap_or(1),
+            code: out.status.map_or(124, |status| status.code().unwrap_or(1)),
             stdout: String::from_utf8_lossy(&out.stdout).to_string(),
             stderr: String::from_utf8_lossy(&out.stderr).to_string(),
         },

@@ -464,6 +464,9 @@ pub fn default_login_shell_lookup(shell: &str, name: &str, env: &HashMap<String,
     login_shell_command_lookup(shell, name, env, LOGIN_SHELL_MAX_BYTES)
 }
 
+/// What one npm run may print; only the end of its errors is shown.
+const NPM_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
 /// Runs the resolved npm with its own directory first on PATH, without any empty PATH entries.
 pub fn run_npm_process(
     npm_path: &Path,
@@ -481,15 +484,15 @@ pub fn run_npm_process(
     cmd.args(args);
     cmd.env_clear();
     cmd.envs(child_env);
-    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
 
-    let _timeout_ms = timeout_ms;
-    let output = cmd.output().map_err(|e| e.to_string())?;
+    let output = aiden_core::bounded_output(&mut cmd, Duration::from_millis(timeout_ms), NPM_MAX_BYTES)
+        .map_err(|e| e.to_string())?;
     let stderr_full = String::from_utf8_lossy(&output.stderr).to_string();
     let stderr = if stderr_full.len() > STDERR_LIMIT {
         stderr_full[stderr_full.len() - STDERR_LIMIT..].to_string()
     } else {
         stderr_full
     };
-    Ok(NpmResult { code: output.status.code().unwrap_or(1), stderr })
+    // `code ?? (signal ? 124 : 1)`: a run stopped at its time limit was ended by a signal.
+    Ok(NpmResult { code: output.status.and_then(|status| status.code()).unwrap_or(124), stderr })
 }

@@ -1682,18 +1682,14 @@ fn session_found(expected: i32, mounts: Option<&Path>) -> Step<bool> {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         let _ = mounts;
-        let output = std::process::Command::new("/bin/ps")
-            .args(["-A", "-o", "pid="])
+        let mut ps = std::process::Command::new("/bin/ps");
+        ps.args(["-A", "-o", "pid="])
             .env_clear()
             .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
             .env("LANG", "C")
-            .env("LC_ALL", "C")
-            .output()
+            .env("LC_ALL", "C");
+        let text = aiden_core::run_bounded_command(&mut ps, std::time::Duration::from_secs(5), 16 * 1024 * 1024)
             .map_err(|_| Exit::Io)?;
-        if !output.status.success() {
-            return Err(Exit::Io);
-        }
-        let text = String::from_utf8(output.stdout).map_err(|_| Exit::Io)?;
         let mut count = 0_usize;
         for line in text.lines() {
             count += 1;

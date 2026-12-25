@@ -467,3 +467,16 @@ fn node_login_shell_lookup_caps_output_at_16kib() {
     let (loud_shell, _) = recording_shell(loud_dir.path(), &format!("head -c {} /dev/zero | tr '\\0' 'a'", 20 * 1024));
     assert_eq!(default_login_shell_lookup(loud_shell.to_str().unwrap(), "node", &env), None);
 }
+
+/// rust-only: TS stops npm at `timeoutMs` and reports 124 for a run that a signal ended.
+#[test]
+fn an_npm_run_that_does_not_end_is_stopped_at_its_time_limit() {
+    let dir = tempdir().unwrap();
+    let npm = dir.path().join("npm");
+    write_executable(&npm, "#!/bin/sh\necho 'npm warn slow registry' >&2\nexec sleep 60\n");
+    let env = HashMap::from([("PATH".to_string(), "/usr/bin:/bin".to_string())]);
+    let (done, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(run_npm_process(&npm, &["install".to_string()], &env, 500)).ok());
+    let res = answer.recv_timeout(std::time::Duration::from_secs(20)).expect("npm keeps running").unwrap();
+    assert_eq!((res.code, res.stderr.trim()), (124, "npm warn slow registry"));
+}

@@ -2,9 +2,10 @@
 
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
-use aiden_core::Platform;
 use aiden_core::spawn_lock::SpawnLocked as _;
+use aiden_core::{Platform, run_bounded_command};
 
 /// Maximum length of a reported foreground command name (`MAX_COMMAND_NAME_CHARS`).
 const MAX_COMMAND_NAME_CHARS: usize = 64;
@@ -25,14 +26,7 @@ pub fn stty_resize_args(platform: Platform, tty: &str, cols: u16, rows: u16) -> 
 
 /// The terminal device of `root_pid`'s child (the shell `script(1)` started), as a `/dev` path.
 pub(super) fn find_pty_device(root_pid: u32) -> Option<String> {
-    let output = Command::new("ps")
-        .args(["-A", "-o", "pid=", "-o", "ppid=", "-o", "tty="])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&output.stdout);
-    parse_pty_device(&text, root_pid)
+    parse_pty_device(&run_ps(&["pid=", "ppid=", "tty="])?, root_pid)
 }
 
 /// Parses `ps -A -o pid= -o ppid= -o tty=` for the device of `root_pid`'s child.
@@ -171,16 +165,11 @@ pub(super) fn query_foreground_command(shell: ShellRef, shell_name: &str) -> Opt
 }
 
 /// `ps -A` with these columns, or `None` when it failed. Separate `-o` flags: a comma list with
-/// `=` headers is not portable to BSD `ps`.
+/// `=` headers is not portable to BSD `ps`. A `ps` that does not answer counts as a failure.
 pub(crate) fn run_ps(columns: &[&str]) -> Option<String> {
-    let output = Command::new("ps")
-        .arg("-A")
-        .args(columns.iter().flat_map(|column| ["-o", column]))
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    let mut ps = Command::new("ps");
+    ps.arg("-A").args(columns.iter().flat_map(|column| ["-o", column]));
+    run_bounded_command(&mut ps, Duration::from_secs(2), 16 * 1024 * 1024).ok()
 }
 
 /// `(pid, ppid)` of every process.

@@ -221,14 +221,16 @@ fn spawn_bounded_reader(
     overflow_flag: Arc<Mutex<Option<String>>>,
     label: &'static str,
     pgid: u32,
-) -> thread::JoinHandle<Vec<u8>> {
-    thread::spawn(move || {
-        let mut out = Vec::new();
+) -> BoundedReader {
+    let bytes = Arc::new(Mutex::new(Vec::new()));
+    let written = Arc::clone(&bytes);
+    let thread = thread::spawn(move || {
         let mut buf = [0u8; 4096];
         loop {
             match stream.read(&mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
+                    let mut out = written.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     if out.len() + n > max_bytes {
                         let remaining = max_bytes.saturating_sub(out.len());
                         if remaining > 0 {
@@ -239,6 +241,7 @@ fn spawn_bounded_reader(
                             *guard = Some(format!("{label} maxBuffer length exceeded"));
                         }
                         drop(guard);
+                        drop(out);
                         terminate_process_group(pgid);
                         break;
                     }
@@ -246,8 +249,35 @@ fn spawn_bounded_reader(
                 }
             }
         }
-        out
-    })
+    });
+    BoundedReader { bytes, thread }
+}
+
+/// One output being read. A process that left the group can keep it open after the group was
+/// killed, so the thread is never joined: the caller takes what was read.
+struct BoundedReader {
+    bytes: Arc<Mutex<Vec<u8>>>,
+    thread: thread::JoinHandle<()>,
+}
+
+impl BoundedReader {
+    fn take(self) -> Vec<u8> {
+        std::mem::take(&mut *self.bytes.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+}
+
+/// Whether both outputs ended within `PIPE_DRAIN_MS`.
+fn drained(readers: [Option<&BoundedReader>; 2]) -> bool {
+    let deadline = monotonic_now() + Duration::from_millis(PIPE_DRAIN_MS);
+    loop {
+        if readers.iter().flatten().all(|reader| reader.thread.is_finished()) {
+            return true;
+        }
+        if monotonic_now() >= deadline {
+            return false;
+        }
+        wait_briefly(Duration::from_millis(15));
+    }
 }
 
 fn default_cli_runner(
@@ -296,7 +326,7 @@ fn default_cli_runner(
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    let mut child = cmd.spawn().map_err(|e| CliCommandError {
+    let mut child = aiden_core::spawn_lock::spawn(&mut cmd).map_err(|e| CliCommandError {
         message: format!("spawn {binary} {e}"),
         code: (e.kind() == std::io::ErrorKind::NotFound).then(|| "ENOENT".into()),
         stdout: String::new(),
@@ -335,23 +365,13 @@ fn default_cli_runner(
     };
 
     // Wait briefly for pipes to drain; if a descendant holds a pipe open, stop the process group.
-    let drain_deadline = monotonic_now() + Duration::from_millis(PIPE_DRAIN_MS);
-    while monotonic_now() < drain_deadline {
-        let out_done = out_handle.as_ref().is_none_or(thread::JoinHandle::is_finished);
-        let err_done = err_handle.as_ref().is_none_or(thread::JoinHandle::is_finished);
-        if out_done && err_done {
-            break;
-        }
-        wait_briefly(Duration::from_millis(15));
-    }
-    let still_open =
-        out_handle.as_ref().is_some_and(|h| !h.is_finished()) || err_handle.as_ref().is_some_and(|h| !h.is_finished());
-    if still_open {
+    if !drained([out_handle.as_ref(), err_handle.as_ref()]) {
         terminate_process_group(pgid);
+        drained([out_handle.as_ref(), err_handle.as_ref()]);
     }
 
-    let stdout_bytes = out_handle.and_then(|h| h.join().ok()).unwrap_or_default();
-    let stderr_bytes = err_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+    let stdout_bytes = out_handle.map(BoundedReader::take).unwrap_or_default();
+    let stderr_bytes = err_handle.map(BoundedReader::take).unwrap_or_default();
     let stdout = String::from_utf8_lossy(&stdout_bytes).into_owned();
     let stderr = String::from_utf8_lossy(&stderr_bytes).into_owned();
     let cmd_str = format!("Command failed: {binary} {}", args.join(" "));

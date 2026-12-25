@@ -3,6 +3,7 @@
 //!
 //! Downloads are only ever triggered by explicit user action from pinned URLs.
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -11,7 +12,6 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use aiden_core::spawn_lock::SpawnLocked as _;
 
 static ASIDE_SEQ: AtomicU64 = AtomicU64::new(1);
 

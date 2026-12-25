@@ -207,12 +207,10 @@ impl HostProbe for RealHost {
             // `/bin/ps -p <pid> -o comm=` reports argv[0] without unsafe FFI (`aiden-profile`
             // forbids unsafe code). Because a caller can launch a binary with a relative/spoofed
             // argv[0], fail closed (`None`) unless the reported value is an absolute path.
-            let output =
-                std::process::Command::new("/bin/ps").args(["-p", &pid.to_string(), "-o", "comm="]).output().ok()?;
-            if !output.status.success() {
-                return None;
-            }
-            let text = std::str::from_utf8(&output.stdout).ok()?.trim();
+            let mut ps = std::process::Command::new("/bin/ps");
+            ps.args(["-p", &pid.to_string(), "-o", "comm="]);
+            let text = aiden_core::run_bounded_command(&mut ps, Duration::from_secs(5), 64 * 1024).ok()?;
+            let text = text.trim();
             let path = Path::new(text);
             (!text.is_empty() && path.is_absolute()).then(|| path.to_path_buf())
         }

@@ -18,6 +18,7 @@ use aiden_chat_orchestration::follow_through::{
     ChatFollowThroughV1, PullRequestFollowRecord, load_follow_through_state,
 };
 use aiden_chat_orchestration::goal::{GoalCause, GoalCheck, GoalSource, GoalStatus, GoalView};
+use aiden_git::service::{DEFAULT_MUTATION_TIMEOUT_MS, DEFAULT_READ_TIMEOUT_MS, WORKSPACE_SUMMARY_READ_TIMEOUT_MS};
 use aiden_goals::GoalCheckRunner;
 use aiden_json::{Object, Value};
 use aiden_theme::generated::RADII;
@@ -25,6 +26,16 @@ use rune::{El, col, text};
 
 use crate::app::{App, ToastKind};
 use crate::turns::goal_engine::GoalEngine;
+
+/// Git for the window, which waits for it: one that does not end in time is stopped.
+fn git_within(git: &mut Command, timeout_ms: u64) -> Result<aiden_core::BoundedOutput, String> {
+    let output = aiden_core::bounded_output(git, Duration::from_millis(timeout_ms), 64 * 1024 * 1024)
+        .map_err(|error| error.to_string())?;
+    if output.status.is_none() {
+        return Err("Git did not finish in time.".to_owned());
+    }
+    Ok(output)
+}
 
 /// An active `ask_user_question` prompt waiting on the user (or withdrawn when leaving the chat).
 pub struct PendingQuestion {
@@ -451,19 +462,17 @@ impl App {
         let worktrees_root = self.paths.user_data.join("worktrees");
         std::fs::create_dir_all(&worktrees_root).map_err(|e| e.to_string())?;
         let target = worktrees_root.join(branch);
-        let out = Command::new("git")
-            .args(["-C", parent_folder, "worktree", "add", "-b", branch])
-            .arg(&target)
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !out.status.success() {
+        let mut add = Command::new("git");
+        add.args(["-C", parent_folder, "worktree", "add", "-b", branch]).arg(&target);
+        let out = git_within(&mut add, DEFAULT_MUTATION_TIMEOUT_MS)?;
+        if !out.success() {
             return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
         }
-        let head = Command::new("git")
-            .args(["-C", parent_folder, "rev-parse", "HEAD"])
-            .output()
+        let mut head = Command::new("git");
+        head.args(["-C", parent_folder, "rev-parse", "HEAD"]);
+        let head = git_within(&mut head, DEFAULT_READ_TIMEOUT_MS)
             .ok()
-            .filter(|o| o.status.success())
+            .filter(aiden_core::BoundedOutput::success)
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "HEAD".to_owned());
@@ -507,10 +516,9 @@ impl App {
         self.drain_checks_for_workspace(worktree_id)?;
 
         if !force {
-            let status = Command::new("git")
-                .args(["-C", &folder, "status", "--ignored", "--porcelain"])
-                .output()
-                .map_err(|e| e.to_string())?;
+            let mut status = Command::new("git");
+            status.args(["-C", &folder, "status", "--ignored", "--porcelain"]);
+            let status = git_within(&mut status, WORKSPACE_SUMMARY_READ_TIMEOUT_MS)?;
             let stdout = String::from_utf8_lossy(&status.stdout);
             if stdout.lines().any(|line| line.starts_with("!! ")) {
                 return Err("This worktree contains ignored files that would be removed.".to_owned());
@@ -522,8 +530,8 @@ impl App {
                 args.push("--force");
             }
             args.push(&folder);
-            let out = Command::new("git").args(&args).output().map_err(|e| e.to_string())?;
-            if !out.status.success() {
+            let out = git_within(Command::new("git").args(&args), DEFAULT_MUTATION_TIMEOUT_MS)?;
+            if !out.success() {
                 return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
             }
         }

@@ -711,11 +711,12 @@ impl paste::PasteDeps for MacPasteDeps<'_> {
     }
     fn paste_with_preserved_clipboard(&mut self, text: &str) -> Result<bool, paste::PasteTransactionError> {
         aiden_voice::paste::run_atomic_mac_paste(text, |script, args| {
-            let out =
-                std::process::Command::new("/usr/bin/osascript").arg("-e").arg(script).args(args).output().map_err(
-                    |e| aiden_voice::paste::OsascriptError { message: e.to_string(), stderr: String::new() },
-                )?;
-            if out.status.success() {
+            let mut osascript = std::process::Command::new("/usr/bin/osascript");
+            osascript.arg("-e").arg(script).arg("--").args(args);
+            // One stopped after it pressed the keys has said so on its errors, which are kept.
+            let out = aiden_core::bounded_output(&mut osascript, Duration::from_secs(5), 1024 * 1024)
+                .map_err(|e| aiden_voice::paste::OsascriptError { message: e.to_string(), stderr: String::new() })?;
+            if out.success() {
                 Ok(String::from_utf8_lossy(&out.stdout).into_owned())
             } else {
                 let stderr = String::from_utf8_lossy(&out.stderr).into_owned();

@@ -13,7 +13,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, Once, OnceLock, mpsc};
 use std::time::Duration;
 
-use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_analytics::build_config::{ANALYTICS_BUILD_CONFIG, AnalyticsBuildConfig};
 use aiden_analytics::consent::{
     AnalyticsState, BlockReason, DEFAULT_ANALYTICS_STATE, SendStatus, analytics_send_status, disable_analytics,
@@ -29,6 +28,7 @@ use aiden_analytics::time::calendar_day;
 use aiden_analytics::transport::{
     LogTransport, PostError, PostHogPoster, PostHogTransport, PostSignal, ServiceTransport, UreqPoster,
 };
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_core::{Clock as _, EnvSnapshot, IdSource, RandomIds, SystemClock};
 use aiden_json::{Object, Value};
 use aiden_remote_host::pairing::set_phone_paired_reporter;
