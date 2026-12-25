@@ -159,7 +159,7 @@ fn capture_html(
         padding: CANVAS_PADDING,
         timeout_ms: VISUAL_SNAPSHOT_TIMEOUT_MS,
     };
-    let captured = browser.engine().capture_html_snapshot(&request).ok()?;
+    let captured = browser.engine().capture_html_snapshot(&request, signal).ok()?;
     if signal.is_aborted() {
         return None;
     }
@@ -213,7 +213,7 @@ fn capture_html_preview(
     }
     let column_width = if layout == Some("wide") { WIDE_COLUMN_WIDTH } else { STANDARD_COLUMN_WIDTH };
     let request = HtmlSnapshotRequest { guest_html, column_width, padding: CANVAS_PADDING, timeout_ms };
-    let captured = browser.engine().capture_html_snapshot(&request).map_err(|e| e.to_string())?;
+    let captured = browser.engine().capture_html_snapshot(&request, signal).map_err(|e| e.to_string())?;
     if signal.is_aborted() {
         return Ok(None);
     }
