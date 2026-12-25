@@ -604,6 +604,7 @@ impl McpOAuthProvider {
             service_url: url,
             service_headers: server.headers.clone(),
             metadata_url,
+            resource_metadata_url: None,
             timeout: Duration::from_secs(30),
             is_current: Some(&is_current),
         };
@@ -764,9 +765,8 @@ impl McpOAuthProvider {
             Ok(None) => return Err(BackgroundAuthError::Other("OAuth discovery is unavailable.".to_owned())),
             Err(error) => return Err(error),
         };
-        let Some(metadata) = discovery.authorization_server_metadata else {
-            return Err(BackgroundAuthError::Other("OAuth discovery is unavailable.".to_owned()));
-        };
+        let metadata =
+            discovery.authorization_server().map_err(|error| BackgroundAuthError::Other(error.message().to_owned()))?;
         // A metadata-document client stores no registration: the document URL is the client id.
         let client = match self.client_information()? {
             Some(client) => client,
@@ -784,19 +784,22 @@ impl McpOAuthProvider {
             &client,
             &metadata.token_endpoint_auth_methods(),
             &refresh_token,
-            &resource,
+            Some(&resource),
             Duration::from_secs(30),
-        );
+        )
+        .map_err(|failure| failure.from_guessed_address(discovery.is_guessed()));
         let tokens = match result {
             Ok(tokens) => tokens,
             Err(failure) => {
                 // `transientStatus` + `mapAuthorizationError`: a network failure, 408, 429 or a 5xx
-                // keeps the sign-in, unless the server named the grant or client dead.
+                // keeps the sign-in, unless the server named the grant or client dead. So does any
+                // other answer of an address that was only guessed (not in main).
                 let status = failure.status().unwrap_or(0);
-                let dead_grant =
-                    matches!(failure.code(), Some("invalid_grant" | "invalid_client" | "unauthorized_client"));
-                let transient = !dead_grant
-                    && (failure.kind() == &FailureKind::Network || matches!(status, 408 | 429) || status >= 500);
+                let transient = !failure.names_dead_grant()
+                    && (failure.is_from_guessed_address()
+                        || failure.kind() == &FailureKind::Network
+                        || matches!(status, 408 | 429)
+                        || status >= 500);
                 if transient {
                     let cause = McpOAuthRefreshUnavailableError::new(explain_mcp_oauth_failure(&failure).message);
                     return Err(BackgroundAuthError::RefreshUnavailable(cause));
@@ -1255,10 +1258,7 @@ pub fn authorize_mcp_server(
             .discovery_state()
             .map_err(|error| McpOAuthFailure::plain(error.to_string()))?
             .ok_or_else(|| McpOAuthFailure::plain("OAuth discovery is unavailable."))?;
-        let metadata = discovery
-            .authorization_server_metadata
-            .clone()
-            .ok_or_else(|| McpOAuthFailure::plain("OAuth discovery is unavailable."))?;
+        let metadata = discovery.authorization_server()?;
         let client = match identity.clone() {
             McpOAuthClientIdentity::PreRegistered { client_id, client_secret } => {
                 provider.configured_client(&client_id, client_secret.as_deref()).map_err(McpOAuthFailure::plain)?
