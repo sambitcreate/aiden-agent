@@ -105,9 +105,7 @@ impl ComposerHost for App {
                 }
                 // A new turn with an empty queue resumes it, as `startGeneration` does.
                 let chat_id = self.composer_chat_id();
-                if queue::queued_count(self, &chat_id) == 0 && queue::paused(self, &chat_id) {
-                    queue::resume(self, &chat_id);
-                }
+                queue::resume_empty(self, &chat_id);
                 Ok(())
             }
             SendMode::Queue => {
@@ -129,9 +127,7 @@ impl ComposerHost for App {
                         self.design_pane.element_chips.clear(&chat_id);
                     }
                     let chat_id = self.composer_chat_id();
-                    if queue::queued_count(self, &chat_id) == 0 && queue::paused(self, &chat_id) {
-                        queue::resume(self, &chat_id);
-                    }
+                    queue::resume_empty(self, &chat_id);
                     return Ok(());
                 }
                 let had_design_chips = attach_design_element_chips(self, &chat_id, &mut draft)?;

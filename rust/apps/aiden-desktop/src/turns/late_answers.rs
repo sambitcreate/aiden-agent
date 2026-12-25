@@ -121,7 +121,14 @@ pub(crate) fn settle_offer(app: &mut App, send: bool, queue: impl FnOnce(&mut Ap
     let Some(text) = app.turns.late.answer.clone() else { return };
     if send {
         let busy = app.open_chat_busy() || app.turns.manual_compacting.contains_key(&app.composer_chat_id());
-        let sent = if busy { queue(app, text) } else { app.send_message(&text) };
+        let sent = if busy {
+            queue(app, text)
+        } else {
+            app.send_message(&text).map(|()| {
+                let chat_id = app.composer_chat_id();
+                super::queue::resume_empty(app, &chat_id);
+            })
+        };
         if let Err(error) = sent {
             let message = if error.is_empty() { "Couldn't send that answer." } else { &error };
             app.toast_error_now(message, None);

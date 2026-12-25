@@ -121,6 +121,31 @@ fn an_answer_after_the_reply_ended_is_sent_as_a_follow_up_or_dropped() {
     assert_eq!(user_messages(&app).len(), 4, "only the first answer was sent");
 }
 
+/// rust-only (renderer/main/chat-pane.tsx:3040, which `sendLateQuestionnaireAnswer` reaches through
+/// `handleSend`): a new reply resumes the empty queue that Stop paused.
+#[test]
+fn a_message_queued_behind_a_late_answer_is_sent_after_a_stop() {
+    let mut app = launched();
+    ask(&mut app, "Pick a format", "I went with JSON.");
+    app.provider.hold_completions();
+    run_out(&mut app);
+    app.click_key(&option_key(0, 1));
+    app.click_button("Submit");
+    app.wait_until("the offer", offered);
+    app.click_button("Stop generating");
+    app.wait_until("the reply stopped", |a| a.state().turns.live.is_empty());
+    app.click_button("Send as follow-up");
+    app.wait_until("the follow-up runs", |a| !a.state().turns.live.is_empty() && user_messages(a).len() == 2);
+    app.fill(COMPOSER_INPUT_KEY, "Then write it down");
+    app.press("Enter");
+    app.wait_until("the message waits", |a| a.state().composer_snap.queued.len() == 1);
+    app.provider.release_completions();
+    app.wait_until("the message was sent", |a| {
+        user_messages(a).last().is_some_and(|text| text == "Then write it down")
+    });
+    app.wait_until("the replies ended", |a| a.state().turns.live.is_empty());
+}
+
 #[test]
 fn leaving_the_chat_drops_its_expired_question() {
     let mut app = launched();

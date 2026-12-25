@@ -1,19 +1,18 @@
-//! The parts of the shared composer a Bot's message box has too: "Send behavior while busy" and
-//! ↑ for sent messages (`Composer` as `bot-chat-pane.tsx` and `remote-bot-chat-view.tsx` mount it).
+//! ↑ for sent messages in a Bot's message box, as in every other chat's (`Composer` as
+//! `bot-chat-pane.tsx` and `remote-bot-chat-view.tsx` mount it).
 
 use std::rc::Rc;
 
 use aiden_composer_core::history::{
     BotEntry, CLOSED_COMPOSER_HISTORY, HistoryEntry, HistoryMove, HistoryState, composer_history_from_bot_entries,
-    dismiss_composer_history, open_composer_history, resolve_composer_history_index, select_composer_history_entry,
-    step_composer_history_down, step_composer_history_up,
+    dismiss_composer_history, follow_composer_history, open_composer_history, resolve_composer_history_index,
+    select_composer_history_entry, step_composer_history_down, step_composer_history_up,
 };
 use aiden_feature_bots_pages::activity_steps::BotToolResultStatus;
-use aiden_feature_bots_pages::chat_pane::{BotVoiceInputState, BusySendMode};
+use aiden_feature_bots_pages::chat_pane::BotVoiceInputState;
 use aiden_feature_bots_pages::composer_extras::BotComposerExtras;
 use aiden_feature_bots_pages::turns::{BotPeerDirection, BotPeerMessageKind, BotTranscriptEntry};
 use aiden_feature_composer::{HISTORY_LIST_KEY, HistoryList, history_list_popover, history_option_key};
-use aiden_theme::BusySend;
 use rune::{El, Key, KeyEvent, Tx};
 
 use super::ui::{DesktopBotsRoute, parse_bots_route};
@@ -23,14 +22,6 @@ use crate::hosts::kit;
 /// The message box of a Bot on this computer, and of one on a paired computer.
 pub(super) const LOCAL_BOX: &str = "bcp-composer";
 pub(super) const REMOTE_BOX: &str = "rb-composer";
-
-/// The setting as the Bot composers take it.
-fn busy_setting(app: &App) -> BusySendMode {
-    match app.appearance.busy_send_behavior {
-        BusySend::Queue => BusySendMode::Queue,
-        BusySend::Steer => BusySendMode::Steer,
-    }
-}
 
 /// Sent-message browsing in the Bot composer on screen.
 #[derive(Debug, Clone, Default)]
@@ -56,40 +47,65 @@ fn open_box(app: &App) -> Option<DesktopBotsRoute> {
     shown.then_some(route)
 }
 
-/// Keeps both Bot composers level with the setting, and puts the person's draft back when browsing
-/// can't go on. Returns whether anything changed.
+/// Keeps open history level with the chat: a highlighted message that is gone gives way to the newest
+/// one, and the person's draft comes back when browsing can't go on. Returns whether anything changed.
 pub(crate) fn poll(app: &mut App) -> bool {
-    let setting = busy_setting(app);
-    let pane = &mut app.bots_ui.chat_pane;
-    // While a hand-off waits, sending answers the card (`isGenerating={running && !handoff}`).
-    let replying = pane.is_running() && pane.handoff().is_none();
-    let mut changed = pane.busy.follow(setting, replying);
-    if let Some(active) = &mut app.bots_ui.remote_bot {
-        let replying = active.state.running() && active.state.handoff().is_none();
-        changed |= active.state.busy_send.follow(setting, replying);
+    if !app.bots_ui.composer_history.state.open {
+        return false;
     }
-    if app.bots_ui.composer_history.state.open {
-        let here = open_box(app);
-        if here.is_none() || here != app.bots_ui.composer_history.chat {
-            detach(app);
-            changed = true;
-        } else if blocked(app) {
-            let back = dismiss_composer_history(&app.bots_ui.composer_history.state);
-            apply(app, back, false);
-            changed = true;
-        }
+    let here = open_box(app);
+    if here.is_none() || here != app.bots_ui.composer_history.chat {
+        detach(app);
+        return true;
+    }
+    let followed = follow_composer_history(&entries(app), &app.bots_ui.composer_history.state);
+    let changed = followed.is_some();
+    if let Some(next) = followed {
+        apply(app, next, false);
+    }
+    if app.bots_ui.composer_history.state.open && blocked(app) {
+        dismiss(app);
+        return true;
     }
     changed
 }
 
-/// Nothing is browsed while the composer is listening or a menu of its own is open.
+/// Closes history and puts the person's draft back.
+fn dismiss(app: &mut App) {
+    let back = dismiss_composer_history(&app.bots_ui.composer_history.state);
+    apply(app, back, false);
+}
+
+/// Run before a refused send puts its words back in this computer's Bot box: they join the person's
+/// draft, not a message that is only being looked at (`closeHistoryForExternalUpdate`).
+pub(super) fn before_give_back(app: &mut App, request_id: &str) {
+    let ours = matches!(app.bots_ui.composer_history.chat, Some(DesktopBotsRoute::Bot { .. }));
+    if ours && app.bots_ui.chat_pane.pending_sends.iter().any(|send| send.request_id == request_id) {
+        close_for_give_back(app);
+    }
+}
+
+/// [`before_give_back`] for a paired computer's Bot.
+pub(super) fn before_remote_give_back(app: &mut App, generation: u64, key: &str) {
+    let ours = matches!(app.bots_ui.composer_history.chat, Some(DesktopBotsRoute::RemoteBot { .. }));
+    let active = app.bots_ui.remote_bot.as_ref().filter(|active| active.generation == generation);
+    if ours && active.is_some_and(|active| active.state.is_sending(key)) {
+        close_for_give_back(app);
+    }
+}
+
+fn close_for_give_back(app: &mut App) {
+    let history = &app.bots_ui.composer_history;
+    if history.state.open && open_box(app) == history.chat {
+        dismiss(app);
+    }
+}
+
+/// Nothing is browsed while the composer is listening.
 fn blocked(app: &App) -> bool {
-    let voice = app.bots_ui.chat_pane.voice_state != BotVoiceInputState::Idle;
     match open_box(app) {
-        Some(DesktopBotsRoute::Bot { .. }) => voice || app.bots_ui.chat_pane.busy.menu_open,
-        Some(DesktopBotsRoute::RemoteBot { .. }) => {
-            app.bots_ui.remote_bot.as_ref().is_some_and(|active| active.state.busy_send.menu_open)
-        }
+        Some(DesktopBotsRoute::Bot { .. }) => app.bots_ui.chat_pane.voice_state != BotVoiceInputState::Idle,
+        Some(DesktopBotsRoute::RemoteBot { .. }) => false,
         _ => true,
     }
 }
@@ -98,7 +114,7 @@ fn blocked(app: &App) -> bool {
 fn empty(app: &App) -> bool {
     match open_box(app) {
         Some(DesktopBotsRoute::Bot { .. }) => {
-            app.bots_ui.chat_pane.draft.is_empty() && app.bots_ui.chat_pane.text_only()
+            app.bots_ui.chat_pane.draft.is_empty() && app.bots_ui.chat_pane.nothing_to_send()
         }
         Some(DesktopBotsRoute::RemoteBot { .. }) => app
             .bots_ui
@@ -180,6 +196,12 @@ fn apply(app: &mut App, next: HistoryMove, keep: bool) {
             app.bots_ui.chat_pane.draft = text;
         }
     }
+}
+
+/// Puts the open pane's words in its fields: a refused send gives them back to the pane alone.
+pub(super) fn show_draft(app: &mut App) {
+    let ui = &mut app.bots_ui;
+    ui.chat_pane.sync_edits(&mut ui.chat_edits);
 }
 
 /// Leaves the recalled message in the box as an ordinary draft (`detachComposerHistory`).

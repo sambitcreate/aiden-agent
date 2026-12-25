@@ -21,13 +21,13 @@ use serde_json::Value;
 use crate::approvals::BotApprovalPrompt;
 use crate::chat_pane::{
     APPROVAL_STATUS_LINE_MS, BOT_ACCESS_CHANGED_TEXT, BOT_INTERRUPTED_TEXT, BotActivityWording, BotAskQuestion,
-    BotChatPaneEdits, BotPaneText, BotPendingQuestion, BotQuestionAnswer, BusySendMode, PENDING_SEND_SETTLE_MS,
-    activity_word, approval_card_label, approval_headline, bot_reply_quote, elapsed_label, failed_send_draft, json_str,
+    BotChatPaneEdits, BotPaneText, BotPendingQuestion, BotQuestionAnswer, PENDING_SEND_SETTLE_MS, activity_word,
+    approval_card_label, approval_headline, bot_reply_quote, elapsed_label, failed_send_draft, json_str,
     still_going_text, url_host,
 };
 use crate::chat_pane_view::{open_access_title, plan_progress};
 use crate::chat_pause::BotSessionState;
-use crate::composer_busy::{BotBusySend, BusyPress, STEER_TEXT_ONLY, busy_send_controls, remote_busy_action};
+use crate::composer_busy::{box_is_empty, queue_button};
 use crate::composer_extras::BotComposerExtras;
 pub use crate::paired_bot_chat::{remote_bot_chat_view, remote_bot_chat_view_with_hooks};
 use crate::remote_bot_session::{
@@ -366,14 +366,8 @@ impl RemoteQuestionDraft {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteBotChatAction {
     Send,
+    /// Sends a message that waits for the running reply to end.
     Queue,
-    Steer,
-    /// Opens or closes the busy send button's menu.
-    ToggleBusyMenu,
-    /// Picks what a message sent while the Bot replies does, for this reply.
-    ChooseBusyMode {
-        mode: BusySendMode,
-    },
     /// Stops the running turn.
     Stop,
     RetryFailed {
@@ -651,8 +645,6 @@ pub struct RemoteBotChatViewState {
     pub approval_status: Option<(String, i64)>,
     pub now_ms: i64,
     pub more_menu_open: bool,
-    /// What a message sent while the Bot replies does.
-    pub busy_send: BotBusySend,
     pub find_open: bool,
     pub find_query: String,
     pub find_match_index: usize,
@@ -718,7 +710,6 @@ impl Default for RemoteBotChatViewState {
             approval_status: None,
             now_ms: 0,
             more_menu_open: false,
-            busy_send: BotBusySend::default(),
             find_open: false,
             find_query: String::new(),
             find_match_index: 0,
@@ -1391,7 +1382,7 @@ impl RemoteBotChatViewState {
 
     /// Sends the composer's words and files, or answers the hand-off card with them. An error is
     /// what to tell the person; the draft then stays.
-    fn send_draft(&mut self, when_busy: Option<&str>) -> Result<(), String> {
+    fn send_draft(&mut self, queue: bool) -> Result<(), String> {
         if self.composer_blocked() {
             return Ok(());
         }
@@ -1400,9 +1391,6 @@ impl RemoteBotChatViewState {
         }
         if self.nothing_to_send() {
             return Ok(());
-        }
-        if when_busy == Some("steer") && self.running() && !self.attachments.is_empty() {
-            return Err(STEER_TEXT_ONLY.to_owned());
         }
         if self.attachments.iter().any(|file| file.kind != "image" && file.kind != "text") {
             return Err("Bots take photos and text files for now.".to_owned());
@@ -1424,25 +1412,24 @@ impl RemoteBotChatViewState {
         }
         let draft = std::mem::take(&mut self.draft);
         let attachments = std::mem::take(&mut self.attachments);
-        self.send(draft, attachments, when_busy);
+        self.send(draft, attachments, queue);
         Ok(())
     }
 
-    fn send(&mut self, draft: String, attachments: Vec<RemoteBotAttachment>, when_busy: Option<&str>) {
+    fn send(&mut self, draft: String, attachments: Vec<RemoteBotAttachment>, queue: bool) {
         let files = attachments.iter().filter(|file| file.kind == "text" && !file.data.is_empty());
         let full_text = files.fold(draft.clone(), |text, file| format!("{text}\n\n{}:\n{}", file.name, file.data));
         let images: Vec<RemoteBotAttachment> = attachments.iter().filter(|file| file.is_image()).cloned().collect();
         // The same draft sent again replays the unsettled request as it was, even if the Bot has
         // started running since and the composer now queues it.
         let retry = self.unsettled_send.take().filter(|send| send.full_text == full_text && send.images == images);
-        let when_busy = when_busy.filter(|_| self.offers_queue());
         let replayed = retry.is_some();
         let (key, body) = match retry {
             Some(send) => (send.key, send.body),
             None => {
                 let mut body = serde_json::json!({ "text": full_text });
-                if let Some(when_busy) = when_busy {
-                    body["whenBusy"] = Value::String(when_busy.to_owned());
+                if queue && self.offers_queue() {
+                    body["whenBusy"] = Value::String("queue".to_owned());
                 }
                 (Self::new_key(), body)
             }
@@ -1453,7 +1440,7 @@ impl RemoteBotChatViewState {
             text: full_text.clone(),
             seen,
             at: self.now_ms,
-            queued: self.running() && when_busy == Some("queue"),
+            queued: self.running(),
             accepted_at: None,
         });
         let uploaded = if replayed { images.len() } else { 0 };
@@ -1508,6 +1495,11 @@ impl RemoteBotChatViewState {
             }
         }
         self.absorb(Vec::new())
+    }
+
+    /// Whether the send under `key` still waits for its answer, so a refusal gives its words back.
+    pub fn is_sending(&self, key: &str) -> bool {
+        self.sends.iter().any(|send| send.key == key)
     }
 
     /// The echo leaves, and the words and files go back in the composer, before anything added since.
@@ -1911,15 +1903,8 @@ impl RemoteBotChatViewState {
     fn act(&mut self, action: RemoteBotChatAction) {
         let (host_id, resource_id) = (self.host_id.clone(), self.bot_id.clone());
         match action {
-            RemoteBotChatAction::Send => self.send_or_say_why(None),
-            RemoteBotChatAction::Queue => self.send_or_say_why(Some("queue")),
-            RemoteBotChatAction::Steer => self.send_or_say_why(Some("steer")),
-            RemoteBotChatAction::ToggleBusyMenu => self.busy_send.menu_open = !self.busy_send.menu_open,
-            RemoteBotChatAction::ChooseBusyMode { mode } => {
-                if let Some(send) = self.choose_busy_mode(mode) {
-                    self.act(send);
-                }
-            }
+            RemoteBotChatAction::Send => self.send_or_say_why(false),
+            RemoteBotChatAction::Queue => self.send_or_say_why(true),
             RemoteBotChatAction::Stop => {
                 let idempotency_key = Self::new_key();
                 self.outbox.push(RemoteBotChatEffect::BotStop { host_id, resource_id, idempotency_key });
@@ -1941,7 +1926,7 @@ impl RemoteBotChatViewState {
                 self.toast("info", &text);
             }
             // The failed turn's id comes first; the host only needs its words.
-            RemoteBotChatAction::RetryFailed { text, .. } => self.send(text, Vec::new(), None),
+            RemoteBotChatAction::RetryFailed { text, .. } => self.send(text, Vec::new(), false),
             RemoteBotChatAction::AnswerApproval { decision } => self.answer_approval(&decision),
             RemoteBotChatAction::ApprovalShortcutAllow if self.approval_shortcut_offered(true) => {
                 self.answer_approval("allow");
@@ -2119,8 +2104,8 @@ impl RemoteBotChatViewState {
         }
     }
 
-    fn send_or_say_why(&mut self, when_busy: Option<&str>) {
-        if let Err(problem) = self.send_draft(when_busy) {
+    fn send_or_say_why(&mut self, queue: bool) {
+        if let Err(problem) = self.send_draft(queue) {
             self.toast("error", &problem);
         }
     }
@@ -3129,11 +3114,10 @@ pub fn remote_bot_chat_view_with_composer<S: 'static>(
         let blocked = state.composer_blocked();
         let has_handoff = state.handoff().is_some();
         let offers_queue = state.offers_queue();
-        let (cb_enter, cb_other) = (on_action.clone(), on_action.clone());
-        let (mode, text_only) = (state.busy_mode(), state.attachments.is_empty());
+        let (cb_enter, cb_escape, cb_command) = (on_action.clone(), on_action.clone(), on_action.clone());
+        let escape_stops = state.escape_stops();
         // ⌘↩ answers an approval first when one can be allowed here.
         let queues = running && offers_queue && !blocked && !has_handoff && !state.approval_shortcut_offered(true);
-        let other_mode = queues.then(|| state.busy_send.other(text_only));
         let input = text_input(&edits.composer, t.regular)
             .key("rb-composer")
             .role("textbox")
@@ -3155,16 +3139,23 @@ pub fn remote_bot_chat_view_with_composer<S: 'static>(
                     if !offers_queue {
                         return;
                     }
-                    remote_busy_action(BusyPress::Send(mode))
+                    RemoteBotChatAction::Queue
                 } else {
                     RemoteBotChatAction::Send
                 };
                 cb_enter(s, action);
             });
         let input = composer.attach(input, move |s: &mut S, ev: &KeyEvent| {
+            // Heard before the field, which would give up the keyboard on Escape.
+            if ev.key == Key::Escape && escape_stops && box_is_empty(&edits_access(s).composer) {
+                cb_escape(s, RemoteBotChatAction::Stop);
+                return true;
+            }
             let command = (ev.mods.cmd || ev.mods.ctrl) && !ev.mods.alt && !ev.mods.shift;
-            let Some(mode) = other_mode.filter(|_| command && ev.key == Key::Enter) else { return false };
-            cb_other(s, remote_busy_action(BusyPress::Send(mode)));
+            if !queues || !command || ev.key != Key::Enter {
+                return false;
+            }
+            cb_command(s, RemoteBotChatAction::Queue);
             true
         });
         if let Some(palette) = composer.palette.take() {
@@ -3232,11 +3223,9 @@ pub fn remote_bot_chat_view_with_composer<S: 'static>(
         if running && !has_handoff {
             if offers_queue {
                 let cb_busy = on_action.clone();
-                let press = Rc::new(move |s: &mut S, press| cb_busy(s, remote_busy_action(press)));
                 let can_send = !blocked && !nothing_to_send;
-                for part in busy_send_controls("rb", &state.busy_send, text_only, can_send, press, p, t) {
-                    actions = actions.child(part);
-                }
+                let press = move |s: &mut S| cb_busy(s, RemoteBotChatAction::Queue);
+                actions = actions.child(queue_button("rb", can_send, press, p, t));
             }
             let cb_stop = on_action.clone();
             actions = actions.child(

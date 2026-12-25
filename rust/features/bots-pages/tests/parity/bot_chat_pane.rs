@@ -8,9 +8,8 @@ use aiden_feature_bots_pages::chat_pane::{
     BOT_ACCESS_CHANGED_TEXT, BotActivityStep, BotActivityWording, BotApprovalStatus, BotAskOption, BotAskQuestion,
     BotAvatarPose, BotCard, BotChatEffect, BotChatPaneAction, BotChatPaneEdits, BotChatPaneState, BotLiveActivity,
     BotLiveApply, BotLiveEvent, BotLiveEventKind, BotLiveSnapshot, BotPaneText, BotPendingQuestion, BotPendingSend,
-    BotResumeAttempt, BotResumeJournal, BotResumeStatus, BotSpendingStatus, BotUsageLimitWait, BusySendMode,
-    PENDING_SEND_SETTLE_MS, bot_visible_send_ids, elapsed_label, match_bot_pending_sends, settle_bot_pending_sends,
-    should_offer_auto_mode,
+    BotResumeAttempt, BotResumeJournal, BotResumeStatus, BotSpendingStatus, BotUsageLimitWait, PENDING_SEND_SETTLE_MS,
+    bot_visible_send_ids, elapsed_label, match_bot_pending_sends, settle_bot_pending_sends, should_offer_auto_mode,
 };
 use aiden_feature_bots_pages::chat_pause::BotSessionState;
 use aiden_feature_bots_pages::remote_bot_session::{
@@ -328,14 +327,12 @@ fn emit_at(h: &mut Harness<PaneHarness>, epoch: &str, seq: u64, kind: BotLiveEve
     outcome
 }
 
-fn send_effects(h: &Harness<PaneHarness>) -> Vec<(String, String, Option<BusySendMode>)> {
+fn send_effects(h: &Harness<PaneHarness>) -> Vec<(String, String, bool)> {
     h.state()
         .effects
         .iter()
         .filter_map(|e| match e {
-            BotChatEffect::Send { request_id, text, when_busy, .. } => {
-                Some((request_id.clone(), text.clone(), *when_busy))
-            }
+            BotChatEffect::Send { request_id, text, queue, .. } => Some((request_id.clone(), text.clone(), *queue)),
             _ => None,
         })
         .collect()
@@ -2775,46 +2772,61 @@ fn a_message_sent_while_the_bot_works_shows_as_queued_at_once() {
     h.settle();
     let sent = send_effects(&h);
     assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].2, Some(BusySendMode::Queue));
+    assert!(sent[0].2, "it waits for the reply");
     assert!(h.by_key(&format!("bcp-pending-queued-{}", sent[0].0)).is_some());
     assert!(all_text(&h).contains("Queued"));
 }
 
-/// ts: a Steer sent while the Bot works shows as sent at once, not Queued
-#[test]
-fn a_steer_sent_while_the_bot_works_shows_as_sent_at_once_not_queued() {
+/// The pane while the Bot replies.
+fn working() -> BotLiveSnapshot {
     let mut snap = snapshot();
     snap.entries = vec![user("u1", "Plan Lisbon")];
     snap.state = BotSessionState::Running { submission_id: "s1".to_owned() };
-    snap.activity =
-        Some(BotLiveActivity { phase: "thinking".to_owned(), app: None, started_at: 1_000_000, step: None });
-    let mut h = mount_pane(pane_with(snap));
-    set_text(&mut h, "bcp-composer", "Keep it under 100 euros");
-    // The context menu opens on right-click.
-    let busy = h.by_role("button", "Queue message").expect("busy send");
-    let (x, y) = busy.center();
-    h.rt.secondary_down(x, y);
-    h.rt.secondary_up(x, y);
-    h.rt.frame(0.0);
-    h.settle();
-    if h.by_role("menuitemradio", "Steer Add guidance without stopping").is_none() {
-        h.update(|s, _| {
-            s.pane.handle_action(BotChatPaneAction::ToggleBusyMenu);
-        });
+    snap
+}
+
+/// rust-only, in place of main's "a Steer sent while the Bot works shows as sent at once, not Queued"
+/// (bot-chat-pane.tsx:1160): no message can join a Bot's running reply (bot-session-service.ts:1327),
+/// so its box offers Queue alone, and every key that sends queues.
+#[test]
+fn a_working_bots_box_offers_queue_alone_and_every_way_to_send_queues() {
+    for press in ["Enter", "cmd+Enter", "the button"] {
+        let mut h = mount_pane(pane_with(working()));
+        assert!(!has_role_name(&h, "button", "Steer response"));
+        assert!(!has_role_name(&h, "button", "Choose message action"));
+        set_text(&mut h, "bcp-composer", "Keep it under 100 euros");
+        if press == "the button" {
+            assert!(click_role(&mut h, "button", "Queue message"));
+        } else {
+            h.focus("bcp-composer");
+            h.press(press);
+        }
         h.settle();
+        let sent = send_effects(&h);
+        assert_eq!(sent.len(), 1, "{press}");
+        assert!(sent[0].2, "{press}");
+        assert!(h.by_key(&format!("bcp-pending-queued-{}", sent[0].0)).is_some(), "{press} shows as Queued at once");
     }
-    let steer = h
-        .all_by_role("menuitemradio")
-        .into_iter()
-        .find(|n| n.name().is_some_and(|n| n.contains("Steer")))
-        .expect("Steer mode");
-    h.click_node(&steer);
+}
+
+/// rust-only (`canSubmit={canSend}` at renderer/components/composer.tsx:4413, `ready` false while a
+/// plan waits): the busy send button is off while the box can't send.
+#[test]
+fn the_queue_button_is_off_while_a_plan_waits_for_its_answer() {
+    let mut pane = pane_with(working());
+    pane.draft = "And Porto".to_owned();
+    let mut h = mount_pane(pane);
+    let off = |h: &Harness<PaneHarness>| states(h, "button", "Queue message").iter().any(|s| s == "disabled");
+    assert!(!off(&h));
+    let mut waiting = working();
+    waiting.plan = Some(pending_plan("pending"));
+    h.update(|s, _| s.pane.on_snapshot(BotLiveSnapshot { seq: 9, ..waiting }));
     h.settle();
-    let sent = send_effects(&h);
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].2, Some(BusySendMode::Steer));
-    assert!(h.by_key(&format!("bcp-pending-send-{}", sent[0].0)).is_some());
-    assert!(!all_text(&h).contains("Queued"));
+    assert!(off(&h));
+    click_role(&mut h, "button", "Queue message");
+    h.settle();
+    assert_eq!(send_effects(&h), []);
+    assert!(!all_text(&h).contains("Composer is blocked."));
 }
 
 /// ts: a send that fails takes back Getting ready, and an interrupted card left with the send comes back
@@ -3727,7 +3739,7 @@ fn a_refused_send_gives_words_and_photos_back() {
     let mut pane = pane_with(snapshot());
     pane.attach_photo("cat.png");
     pane.draft = "Look".to_owned();
-    let (request_id, _) = pane.send(None).unwrap();
+    let (request_id, _) = pane.send(false).unwrap();
     assert_eq!((pane.attached_photos, pane.draft.as_str()), (0, ""));
     pane.draft = "and this".to_owned();
     pane.attach_photo("dog.png");
@@ -3742,7 +3754,7 @@ fn a_refused_send_gives_words_and_photos_back() {
 fn an_accepted_echo_that_never_settles_leaves() {
     let mut pane = pane_with(snapshot());
     pane.draft = "Hello".to_owned();
-    let (request_id, _) = pane.send(None).unwrap();
+    let (request_id, _) = pane.send(false).unwrap();
     pane.on_send_ack(&request_id);
     pane.tick(pane.now_ms + PENDING_SEND_SETTLE_MS - 1);
     assert_eq!(pane.pending_sends.len(), 1);

@@ -7,6 +7,7 @@
 //! Rune equivalents (composer radius, layout growth and hit-testing) instead.
 
 mod busy_send_setting;
+mod history_follows_chat;
 mod late_question_answers;
 
 pub(crate) use busy_send_setting::steer_by_default;

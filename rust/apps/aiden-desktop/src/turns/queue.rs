@@ -387,6 +387,14 @@ pub fn resume(app: &mut App, chat_id: &str) {
     app.sync();
 }
 
+/// A new reply resumes a queue that holds nothing (`handleSend` in `chat-pane.tsx`): Stop pauses it
+/// even then, and what is queued next would wait for a Resume nobody offered.
+pub(crate) fn resume_empty(app: &mut App, chat_id: &str) {
+    if queued_count(app, chat_id) == 0 && paused(app, chat_id) {
+        resume(app, chat_id);
+    }
+}
+
 /// Stop pauses this chat's queued follow-ups instead of erasing them (`onStop` in
 /// `chat-pane.tsx`): the person can resume or delete them.
 pub fn pause_for_stop(app: &mut App, chat_id: &str) {

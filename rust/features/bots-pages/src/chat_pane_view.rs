@@ -18,7 +18,7 @@ use crate::chat_pane::{
     proposal_when, still_going_text, url_host,
 };
 use crate::chat_pause::BotSessionState;
-use crate::composer_busy::{BusyPress, busy_action, busy_send_controls};
+use crate::composer_busy::{box_is_empty, queue_button};
 pub use crate::composer_extras::{BotComposerExtras, ComposerKeyPreview};
 use crate::remote_bot_session::{BotPendingAccessRequest, BotPlanView, RemoteBotHandoff};
 use crate::routine_change_card::{routine_change_card, suggestion_words};
@@ -2204,8 +2204,8 @@ pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
         let cb_shortcut = on_action.clone();
         // Without a card to answer, ⌘↩ and ⌘⌫ stay the message box's own keys.
         let shortcut_offered = state.approval_shortcut_offered();
-        let mode = state.busy_mode();
-        let other_mode = (running && !blocked && !has_handoff).then(|| state.busy.other(state.text_only()));
+        let queues = running && !blocked && !has_handoff;
+        let escape_stops = state.escape_stops();
         let input = text_input(&edits.composer, t.regular)
             .key("bcp-composer")
             .role("textbox")
@@ -2224,33 +2224,25 @@ pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
                 let action = if has_handoff {
                     BotChatPaneAction::Send
                 } else if running {
-                    busy_action(BusyPress::Send(mode))
+                    BotChatPaneAction::Queue
                 } else {
                     BotChatPaneAction::Send
                 };
                 cb_enter(s, action);
-            })
-            .on_key(move |s: &mut S, ev: &KeyEvent, _tx: &mut Tx| {
-                if ev.key == Key::Escape {
-                    let empty = edits_access(s).composer.text.is_empty();
-                    if empty && running {
-                        cb_escape(s, BotChatPaneAction::Stop);
-                        true
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                }
             });
         let input = composer.attach(input, move |s: &mut S, ev: &KeyEvent| {
+            // Heard before the field, which would give up the keyboard on Escape.
+            if ev.key == Key::Escape && escape_stops && box_is_empty(&edits_access(s).composer) {
+                cb_escape(s, BotChatPaneAction::Stop);
+                return true;
+            }
             if !(ev.mods.cmd || ev.mods.ctrl) || ev.mods.alt || ev.mods.shift {
                 return false;
             }
-            let action = match (&ev.key, other_mode) {
-                (Key::Enter, _) if shortcut_offered => BotChatPaneAction::ApprovalShortcutAllow,
-                (Key::Backspace, _) if shortcut_offered => BotChatPaneAction::ApprovalShortcutDeny,
-                (Key::Enter, Some(mode)) => busy_action(BusyPress::Send(mode)),
+            let action = match &ev.key {
+                Key::Enter if shortcut_offered => BotChatPaneAction::ApprovalShortcutAllow,
+                Key::Backspace if shortcut_offered => BotChatPaneAction::ApprovalShortcutDeny,
+                Key::Enter if queues => BotChatPaneAction::Queue,
                 _ => return false,
             };
             cb_shortcut(s, action);
@@ -2312,11 +2304,14 @@ pub fn bot_chat_pane_view_with_hooks_and_composer<S: 'static>(
         let mut actions = row().key("bcp-composer-actions").gap(6.0).items_center();
         if running && !has_handoff {
             let cb_busy = on_action.clone();
-            let press = Rc::new(move |s: &mut S, press| cb_busy(s, busy_action(press)));
-            let can_send = !state.nothing_to_send();
-            for part in busy_send_controls("bcp", &state.busy, state.text_only(), can_send, press, p, t) {
-                actions = actions.child(part);
-            }
+            let can_send = !blocked && !state.nothing_to_send();
+            actions = actions.child(queue_button(
+                "bcp",
+                can_send,
+                move |s: &mut S| cb_busy(s, BotChatPaneAction::Queue),
+                p,
+                t,
+            ));
             let cb_stop = on_action.clone();
             actions = actions.child(
                 Button::<S>::new("bcp-stop-generating", "Stop")

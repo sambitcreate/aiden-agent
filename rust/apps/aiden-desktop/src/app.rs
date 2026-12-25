@@ -3594,7 +3594,12 @@ impl App {
         if let Some(sent) = aiden_feature_composer::detach_pending_send(self) {
             self.detached_sends.insert(sent.chat_id.clone(), sent);
         }
-        let edit = std::mem::take(&mut self.composer.edit);
+        let mut edit = std::mem::take(&mut self.composer.edit);
+        // A message that was only being looked at is nobody's draft, in this chat or the next.
+        let history = std::mem::take(&mut self.composer.history);
+        if history.open {
+            edit = rune::TextEdit::new(&history.saved_draft);
+        }
         let attachments = std::mem::take(&mut self.composer.attachments);
         let previous = std::mem::replace(&mut self.composer_owner, owner.clone());
         // NOTE O-browser5a: grabbed browser elements stay with their chat's draft, in memory only.
@@ -4352,6 +4357,7 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     changed |= crate::dictation::poll(s, tx);
     changed |= crate::bots::chat_sync::sync_voice(s);
     changed |= crate::bots::composer_sync::poll(s);
+    changed |= aiden_feature_composer::settle_history(s);
     changed |= crate::bots::settings_links::poll_connected(s);
     changed |= crate::hosts::voice::poll_model_downloads(s);
     changed |= crate::tts::poll(s, tx);

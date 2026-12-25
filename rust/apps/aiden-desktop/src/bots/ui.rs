@@ -44,7 +44,7 @@ use aiden_feature_bots_pages::chat_header::{
 use aiden_feature_bots_pages::chat_mode::{BOT_CHAT_COMPOSER_SURFACES, bot_mode_composer_bar};
 use aiden_feature_bots_pages::chat_pane::{
     BotCard, BotChatAttachment, BotChatEffect, BotChatPaneAction, BotChatPaneEdits, BotChatPaneState, BotPaneText,
-    BotQuestionResponse, BusySendMode,
+    BotQuestionResponse,
 };
 use aiden_feature_bots_pages::chat_pane_view::{
     BotChatPaneViewHooks, bot_chat_pane_view_with_hooks_and_composer, bot_panel_handoff,
@@ -4196,6 +4196,7 @@ fn handle_bot_pane_action(app: &mut App, action: BotChatPaneAction) {
     super::composer_sync::detach(app);
     let effects = app.bots_ui.chat_pane.dispatch(action, &mut app.bots_ui.chat_edits);
     run_effects(app, effects);
+    super::composer_sync::show_draft(app);
     app.sync();
 }
 
@@ -4231,7 +4232,7 @@ pub(super) fn run_effects(app: &mut App, effects: Vec<BotChatEffect>) {
     let (mut answered_waits, mut answers) = (Vec::new(), Vec::new());
     for effect in effects {
         match effect {
-            BotChatEffect::Send { bot_id, request_id, text, when_busy, photos } => {
+            BotChatEffect::Send { bot_id, request_id, text, queue, photos } => {
                 let files = app.bots_ui.chat_pane.sending_attachments.get(&request_id).cloned().unwrap_or_default();
                 let expected_images = files.iter().filter(|file| file.mime_type.starts_with("image/")).count();
                 match read_attachments(&files).and_then(|attachments| {
@@ -4246,13 +4247,7 @@ pub(super) fn run_effects(app: &mut App, effects: Vec<BotChatEffect>) {
                             text: format!("{text}{files}"),
                             attachments,
                             request_id: Some(request_id),
-                            when_busy: when_busy.map(|mode| {
-                                match mode {
-                                    BusySendMode::Steer => "steer",
-                                    BusySendMode::Queue => "queue",
-                                }
-                                .to_owned()
-                            }),
+                            when_busy: queue.then(|| "queue".to_owned()),
                         },
                     ),
                     Err(error) => app.bots_ui.chat_pane.on_send_failed(&request_id, &error),
@@ -5473,11 +5468,17 @@ pub(super) fn poll_remote_bot(app: &mut App, tx: &mut Tx) -> bool {
                 });
             }
             RemoteBotIncoming::PhotoUploaded { generation, send_key, result } => {
+                if result.is_err() {
+                    super::composer_sync::before_remote_give_back(app, generation, &send_key);
+                }
                 apply_remote_bot_gen(app, generation, &mut queued_effects, &mut changed, |s| {
                     s.on_photo_uploaded(&send_key, result)
                 });
             }
             RemoteBotIncoming::SendResult { generation, key, result } => {
+                if result.is_err() {
+                    super::composer_sync::before_remote_give_back(app, generation, &key);
+                }
                 apply_remote_bot_gen(app, generation, &mut queued_effects, &mut changed, |s| {
                     s.on_send_result(&key, result)
                 });
@@ -6221,6 +6222,7 @@ fn remote_bot_chat_route_view(s: &App, host_id: &str, bot_id: &str) -> El {
 
 #[cfg(test)]
 mod tests {
+    mod bot_composer;
     mod remote_bot_composer;
     mod remote_bot_offline;
 
@@ -8132,7 +8134,7 @@ mod tests {
                 request_id: "req-missing-photo".to_owned(),
                 text: "Here is the receipt".to_owned(),
                 photos: 1,
-                when_busy: None,
+                queue: false,
             }],
         );
         assert!(
@@ -8160,7 +8162,7 @@ mod tests {
                 request_id: "req-text-only".to_owned(),
                 text: "Read this".to_owned(),
                 photos: 1,
-                when_busy: None,
+                queue: false,
             }],
         );
         assert!(
@@ -8188,7 +8190,7 @@ mod tests {
                 request_id: "req-mixed".to_owned(),
                 text: "Photo and notes".to_owned(),
                 photos: 2,
-                when_busy: None,
+                queue: false,
             }],
         );
         assert!(

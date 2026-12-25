@@ -1,5 +1,5 @@
-//! What a Bot's message box shares with every chat's: "Send behavior while busy" and ↑ for the
-//! messages already sent (`bot-chat-pane.tsx` mounts the shared `Composer`).
+//! A Bot's message box: messages to a Bot that is still replying, and ↑ for the messages already
+//! sent (`bot-chat-pane.tsx` mounts the shared `Composer`).
 
 use aiden_e2e::E2E_ASSISTANT_RESPONSE;
 use aiden_feature_composer::{HISTORY_LIST_KEY, HISTORY_REPLY_KEY};
@@ -35,12 +35,12 @@ fn sent_messages(a: &AppHarness) -> usize {
     entries.iter().filter(|entry| matches!(entry, BotTranscriptEntry::User { .. })).count()
 }
 
-/// rust-only (renderer/main/bots/bot-chat-pane.tsx:1864 mounts `Composer`, whose busy mode starts
-/// from the setting at renderer/components/composer.tsx:656). A Bot's message is bound to its own
-/// model choice and can't join the running turn, so it goes next: Electron refuses it
-/// (main/services/bot-runtime/bot-session-service.ts:1327) and an earlier build failed the reply.
+/// rust-only (renderer/main/bots/bot-chat-pane.tsx:1885 with renderer/components/composer.tsx:656). A
+/// Bot's message is bound to its own model choice and can't join the running reply; Electron still
+/// offers Steer and then refuses the message (main/services/bot-runtime/bot-session-service.ts:1327).
+/// Here the box offers Queue alone, also with Steer as the setting, and the message goes next.
 #[test]
-fn a_message_to_a_working_bot_follows_the_send_behavior_setting() {
+fn a_message_to_a_working_bot_waits_for_the_reply_with_steer_as_the_setting() {
     let mut app = AppHarness::launch(Options::default().with_workspace("Bot Busy Send E2E"));
     app.resize((1280.0, 900.0));
     app.finish_lm_studio_onboarding();
@@ -52,22 +52,18 @@ fn a_message_to_a_working_bot_follows_the_send_behavior_setting() {
     app.fill(BOX, QUESTION);
     app.press("Enter");
     app.wait_until("the Bot works", |a| a.state().bots_ui.chat_pane.is_running());
-    app.wait_until("the Steer button", |a| a.button("Steer response").is_some());
+    app.wait_until("the Queue button", |a| a.button("Queue message").is_some());
+    assert!(app.button("Steer response").is_none() && app.button("Choose message action").is_none());
     app.fill(BOX, "Without garlic.");
     app.press("Enter");
-    app.wait_until("the guidance left the box", |a| boxed(a).is_empty());
-
-    // The menu's choice lasts for this reply only.
-    app.click_button("Choose message action");
-    app.click_role("menuitemradio", "Queue Run after this response");
-    app.wait_until("the Queue button", |a| a.button("Queue message").is_some());
+    assert_eq!(boxed(&app), "");
+    let pane = &app.state().bots_ui.chat_pane;
+    assert!(pane.pending_sends.iter().all(|send| send.queued), "{:?}", pane.pending_sends);
+    assert!(app.has_text_containing("Queued"), "it never looks like a sent message first");
     app.provider.release_completions();
-    app.wait_until("the reply finished", idle);
-    app.wait_until("the setting is back", |a| {
-        a.state().bots_ui.chat_pane.busy_mode() == aiden_feature_bots_pages::chat_pane::BusySendMode::Steer
-    });
-    assert!(!app.has_text_containing("couldn't finish that reply"), "the guidance doesn't fail the reply");
     app.wait_until("the model was told", |a| completion_bodies(a).iter().any(|body| body.contains("Without garlic.")));
+    app.wait_until("the replies finished", idle);
+    assert!(!app.has_text_containing("couldn't finish that reply"));
 }
 
 /// rust-only (renderer/main/bots/bot-chat-pane.tsx:617 and 1877 `historyEntries`, keys at

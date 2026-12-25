@@ -38,7 +38,7 @@ use super::approvals::approvals_chip;
 use super::headline::new_chat_headline;
 use super::history::{
     HISTORY_LIST_KEY, active_history_option_key, commit_history, detach_history, escape_history, history_popover,
-    step_history_down, step_history_up, unwind_blocked_history,
+    settle_history, step_history_down, step_history_up,
 };
 use super::mentions::{
     MENTION_LIST_KEY, announce_mention, drop_foreign_mentions, mention_chips, mention_option_key, mention_picker,
@@ -1257,7 +1257,7 @@ fn shell_keys(h: &mut dyn ComposerHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if tx.focused().is_none_or(|k| !k.ends_with(COMPOSER_INPUT_KEY)) {
         return false;
     }
-    unwind_blocked_history(h);
+    settle_history(h);
     let plain = !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt && !ev.mods.shift;
     let composing = h.composer().edit.is_composing();
 

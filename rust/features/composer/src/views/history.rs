@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use aiden_composer_core::history::{
     CLOSED_COMPOSER_HISTORY, HistoryEntry, HistoryMove, HistoryState, ReplyStatus, detach_composer_history,
-    dismiss_composer_history, open_composer_history, resolve_composer_history_index, select_composer_history_entry,
-    step_composer_history_down, step_composer_history_up,
+    dismiss_composer_history, follow_composer_history, open_composer_history, resolve_composer_history_index,
+    select_composer_history_entry, step_composer_history_down, step_composer_history_up,
 };
 use aiden_composer_core::text::clipped_unicode;
 use aiden_icons::lucide;
@@ -189,16 +189,36 @@ pub fn detach_history(h: &mut dyn ComposerHost) {
 
 /// Unwinds transient history browsing if `composer_history_blocked()` became `true`.
 pub fn unwind_blocked_history(h: &mut dyn ComposerHost) {
-    if !h.composer().history.open || !h.composer_history_blocked() {
-        return;
+    if h.composer().history.open && h.composer_history_blocked() {
+        let mv = dismiss_composer_history(&h.composer().history);
+        show_history_move(h, mv);
     }
-    let mv = dismiss_composer_history(&h.composer().history);
-    let caret = mv.text.len();
+}
+
+/// Keeps open history level with the chat: it follows the sent messages when they change, and
+/// closes while something else owns the keys. Returns whether anything changed.
+pub fn settle_history(h: &mut dyn ComposerHost) -> bool {
+    if !h.composer().history.open {
+        return false;
+    }
+    let followed = follow_composer_history(&h.history_entries(), &h.composer().history);
+    let mut changed = followed.is_some();
+    if let Some(mv) = followed {
+        show_history_move(h, mv);
+    }
+    if h.composer().history.open && h.composer_history_blocked() {
+        unwind_blocked_history(h);
+        changed = true;
+    }
+    changed
+}
+
+/// Puts a move's text in the box without touching the focus or the saved draft.
+fn show_history_move(h: &mut dyn ComposerHost, mv: HistoryMove) {
     let state = h.composer_mut();
+    state.history_palette_suppress = (mv.state.open && !mv.text.is_empty()).then(|| mv.text.clone());
     state.history = mv.state;
-    state.history_palette_suppress = None;
-    state.edit = rune::TextEdit::new(&mv.text);
-    state.edit.set_caret(caret);
+    state.edit.replace_text(mv.text);
 }
 
 /// The prompt history popover above the composer (`composer-history-popover.tsx`).
