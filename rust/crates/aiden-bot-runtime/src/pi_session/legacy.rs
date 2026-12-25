@@ -1,7 +1,9 @@
 //! Sessions an unreleased build of this app wrote in tables of its own.
 //!
 //! No released app reads them, so the conversation is written over into Pi's format once and the
-//! original kept beside it. A turn that was cut off is not carried on: it ends as interrupted.
+//! original kept beside it. A turn that was cut off is not carried on: it ends as interrupted. A
+//! message that still waited in the queue is refused when its turn comes, because its claim names the
+//! submission id it had before the import.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

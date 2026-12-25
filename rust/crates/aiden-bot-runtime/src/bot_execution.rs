@@ -13,6 +13,7 @@
 mod empty_claim;
 pub mod error;
 pub mod error_summary;
+mod sources;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -57,6 +58,7 @@ use empty_claim::empty_claim;
 use error_summary::BotProviderErrorSettingsSection;
 
 pub use error::{BotExecutionError, BotExecutionErrorKind, BotFallbackReason, BotProviderFailure};
+pub use sources::resolve_bot_execution_sources;
 
 /// Input entry metadata key carrying the admitted execution claim id.
 pub const BOT_EXECUTION_INPUT_KEY: &str = "executionClaimId";
@@ -1920,86 +1922,43 @@ impl ExecutionInner {
         Err("aborted".to_owned())
     }
 
-    async fn context_claim(
-        &self,
-        conversation: &DurableConversation,
-    ) -> Result<(String, u64, String, String, Vec<u64>, Vec<String>), String> {
-        let running = conversation.running_inputs();
-        let Some(&first) = running.first() else {
-            return Err("A Bot model call has no active input.".to_owned());
-        };
-        let first_record = conversation
-            .submission_by_id(first)
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| "The active input could not be read.".to_owned())?;
-        let start_entry_id = first_record.entry.ok_or_else(|| "The active input has not been placed.".to_owned())?;
-        let mut claim_id: Option<String> = None;
-        let mut request_ids = Vec::new();
-        for id in &running {
-            let record = conversation
-                .submission_by_id(*id)
-                .map_err(|error| error.to_string())?
-                .ok_or_else(|| "The active input could not be read.".to_owned())?;
-            let entry_id = record.entry.ok_or_else(|| "The active input has not been placed.".to_owned())?;
-            let entry = conversation
-                .entry_by_id(entry_id)
-                .map_err(|error| error.to_string())?
-                .ok_or_else(|| "The active input entry is missing.".to_owned())?;
-            let data = entry
-                .data
-                .as_ref()
-                .and_then(|value| value.get(BOT_EXECUTION_INPUT_KEY))
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    "This input's execution choice is missing. Send it again after reviewing its model.".to_owned()
-                })?;
-            match &claim_id {
-                None => claim_id = Some(data.to_owned()),
-                Some(existing) if existing != data => {
-                    return Err("Inputs with distinct execution bindings cannot share a model request.".to_owned());
-                }
-                Some(_) => {}
-            }
-            request_ids.push(record.request_id.unwrap_or_default());
-        }
-        let claim_id = claim_id.ok_or_else(|| "This input's execution choice is missing.".to_owned())?;
-        let request_id = request_ids.first().cloned().unwrap_or_default();
-        Ok((first.to_string(), start_entry_id, claim_id, request_id, running, request_ids))
-    }
-
     async fn ensure_active_run(
         self: &Arc<Self>,
         bot_id: &str,
         conversation: &DurableConversation,
         signal: BotSignal,
     ) -> Result<Arc<ActiveRun>, OpError> {
-        let (task_id, start_entry_id, claim_id, request_id, source_inputs, _request_ids) =
-            self.context_claim(conversation).await.map_err(OpError::fatal)?;
+        // Errors about the inputs end the turn, as in the Electron app: there is no claim to pause it with.
+        let inputs = conversation.running_inputs();
+        let mut claim = resolve_bot_execution_sources(self.port.as_ref(), bot_id, conversation, &inputs)
+            .await
+            .map_err(OpError::fatal)?;
+        let task_id = inputs[0].to_string();
         if let Some(existing) = self.active_run(bot_id)
             && existing.task_id == task_id
             && existing.active.load(Ordering::SeqCst)
         {
             return Ok(existing);
         }
-        let scope_id = bot_cost_receipt_scope(conversation).map_err(OpError::fatal)?;
+        let start_entry_id = conversation
+            .submission_by_id(inputs[0])
+            .map_err(|error| OpError::fatal(error.to_string()))?
+            .and_then(|input| input.entry)
+            .ok_or_else(|| OpError::fatal("The execution source does not match its placed input."))?;
         self.update_doc(conversation, &task_id, |doc| {
-            doc.claim_id = Some(claim_id.clone());
-            doc.request_id = Some(request_id.clone());
-            doc.source_inputs = source_inputs.clone();
+            doc.claim_id = Some(claim.id.clone());
+            doc.request_id = Some(claim.request_id.clone());
+            doc.source_inputs = inputs.clone();
             Ok(())
         })
         .map_err(|error| OpError::blocked(BotExecutionErrorKind::Unavailable, error))?;
+        let scope_id = bot_cost_receipt_scope(conversation).map_err(OpError::fatal)?;
         let memos = read_task_memos(conversation, &task_id)
             .map_err(|error| OpError::blocked(BotExecutionErrorKind::Unavailable, error.message))?;
         reconcile_bot_execution_responses(bot_id, &task_id, &scope_id, &memos, self.port.as_ref())
             .await
             .map_err(|error| OpError::blocked(BotExecutionErrorKind::Unavailable, error))?;
 
-        let mut claim = self
-            .port
-            .get_claim(bot_id.to_owned(), claim_id.clone(), request_id.clone())
-            .await
-            .map_err(OpError::Blocked)?;
         let runtime = match resolve_claim_runtime(&self.port, bot_id, claim.clone(), signal.clone()).await {
             Ok(runtime) => runtime,
             Err(error) => {
@@ -2012,7 +1971,7 @@ impl ExecutionInner {
                         .map_err(OpError::Blocked)?;
                     claim = self
                         .port
-                        .get_claim(bot_id.to_owned(), claim_id.clone(), request_id.clone())
+                        .get_claim(bot_id.to_owned(), claim.id.clone(), claim.request_id.clone())
                         .await
                         .map_err(OpError::Blocked)?;
                     resolve_claim_runtime(&self.port, bot_id, claim.clone(), signal.clone())
