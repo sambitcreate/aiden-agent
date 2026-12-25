@@ -19,15 +19,11 @@ fn the_worker_answers_before_it_shuts_chromium_down() {
     let dir = tempfile::tempdir().expect("dir");
     let written = dir.path().join("written");
     let out = std::fs::File::create(&written).expect("file");
-    let mut worker = Command::new(bundled_browser_engine())
-        .arg("--html-snapshot")
-        .env("AIDEN_BROWSER_PROFILE", dir.path().join("profile"))
-        .env("AIDEN_BROWSER_MOCK_KEYCHAIN", "1")
-        .stdin(Stdio::piped())
-        .stderr(out.try_clone().expect("the same file"))
-        .stdout(out)
-        .spawn()
-        .expect("start the worker");
+    let mut command = Command::new(bundled_browser_engine());
+    command.arg("--html-snapshot");
+    command.env("AIDEN_BROWSER_PROFILE", dir.path().join("profile")).env("AIDEN_BROWSER_MOCK_KEYCHAIN", "1");
+    command.stdin(Stdio::piped()).stderr(out.try_clone().expect("the same file")).stdout(out);
+    let mut worker = aiden_core::spawn_lock::spawn(&mut command).expect("start the worker");
     let request = json!({ "guestHtml": GUEST, "columnWidth": 720, "padding": 16, "timeoutMs": 60_000 });
     writeln!(worker.stdin.take().expect("stdin"), "{request}").expect("send the request");
     assert!(worker.wait().expect("the worker ends").success());
