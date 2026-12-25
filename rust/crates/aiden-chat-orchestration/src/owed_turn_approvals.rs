@@ -15,7 +15,7 @@
 //! it when it is answered or its run ends, so here the host asks [`expired_turn_prompts`] what is
 //! due and when to look again.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use aiden_json::Value;
@@ -60,7 +60,15 @@ impl TurnKind {
 /// The runs Aiden started itself, whose cards expire. The ones no window owns are also the only
 /// runs a host-authority answer may settle. Cloning shares the set.
 #[derive(Debug, Clone, Default)]
-pub struct OwedTurnRuns(Arc<Mutex<HashMap<String, TurnKind>>>);
+pub struct OwedTurnRuns {
+    runs: Arc<Mutex<HashMap<String, TurnKind>>>,
+    /// Cards shown with one of these runs that are not its own.
+    others: Arc<Mutex<HashSet<String>>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 impl OwedTurnRuns {
     /// An empty set.
@@ -70,7 +78,7 @@ impl OwedTurnRuns {
     }
 
     fn set(&self, run_id: &str, kind: TurnKind) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(run_id.to_owned(), kind);
+        lock(&self.runs).insert(run_id.to_owned(), kind);
     }
 
     /// `startOwedTurn` registered `run_id` under its own `owed:<stream>` owner.
@@ -86,11 +94,33 @@ impl OwedTurnRuns {
 
     /// The run settled (`chat:done` / `chat:error` drops its cards).
     pub fn remove(&self, run_id: &str) {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).remove(run_id);
+        lock(&self.runs).remove(run_id);
+    }
+
+    /// `prompt_id` is the card of a helper that works in the background. It may be shown with a run of
+    /// this set, but it waits for its helper: no lifetime ends it, and it is answered as a helper's
+    /// card.
+    pub fn insert_helper_card(&self, prompt_id: &str) {
+        lock(&self.others).insert(prompt_id.to_owned());
+    }
+
+    /// The helper's card is gone.
+    pub fn remove_helper_card(&self, prompt_id: &str) {
+        lock(&self.others).remove(prompt_id);
+    }
+
+    fn is_helper_card(&self, prompt_id: &str) -> bool {
+        lock(&self.others).contains(prompt_id)
+    }
+
+    /// True for a card of a run no window owns, which any surface answers with host authority.
+    #[must_use]
+    pub fn owns_prompt(&self, runs: &HostRunRegistry, prompt_id: &str) -> bool {
+        !self.is_helper_card(prompt_id) && runs.run_for_prompt(prompt_id).is_some_and(|run_id| self.contains(&run_id))
     }
 
     fn kind(&self, run_id: &str) -> Option<TurnKind> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).get(run_id).copied()
+        lock(&self.runs).get(run_id).copied()
     }
 
     /// True for a run no window owns, whose cards any surface answers with host authority.
@@ -100,7 +130,7 @@ impl OwedTurnRuns {
     }
 
     fn snapshot(&self) -> Vec<(String, TurnKind)> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|(id, kind)| (id.clone(), *kind)).collect()
+        lock(&self.runs).iter().map(|(id, kind)| (id.clone(), *kind)).collect()
     }
 }
 
@@ -172,6 +202,9 @@ fn open_card(
     id: &str,
     kind: TurnPromptKind,
 ) -> Option<OwedTurnCard> {
+    if owed.is_helper_card(id) {
+        return None;
+    }
     let stream_id = runs.run_for_prompt(id)?;
     let turn = owed.kind(&stream_id).filter(|turn| turn.on_board())?;
     if runs.summary(&stream_id)?.chat_id != chat_id {
@@ -270,7 +303,8 @@ pub fn expired_turn_prompts(
             owed.remove(&run_id);
             continue;
         };
-        for id in run.pending_approval_ids.iter().chain(&run.pending_question_ids) {
+        for id in run.pending_approval_ids.iter().chain(&run.pending_question_ids).filter(|id| !owed.is_helper_card(id))
+        {
             let (Some(prompt), Some(raised_at)) = (runs.pending_prompt(id), runs.prompt_raised_at(id)) else {
                 continue;
             };
@@ -390,5 +424,22 @@ mod tests {
         runs.settle("owed-1");
         assert!(expired_turn_prompts(&runs, &owed, 1e12).0.is_empty());
         assert!(!owed.contains("owed-1"));
+    }
+
+    #[test]
+    fn a_background_helpers_card_is_no_card_of_the_turn_it_is_shown_with() {
+        let (runs, owed) = owed_card("bash");
+        runs.begin("round-1", "chat-2", HostRunOrigin::Renderer);
+        owed.insert_attended("round-1", true);
+        for (run_id, card) in [("owed-1", "helper-1"), ("round-1", "helper-2")] {
+            owed.insert_helper_card(card);
+            publish(&runs, run_id, card, "mcp__mail__send_mail");
+            assert!(!owed.owns_prompt(&runs, card));
+        }
+        let (expired, next) = expired_turn_prompts(&runs, &owed, 1e12);
+        assert_eq!(expired.iter().map(|card| card.id.as_str()).collect::<Vec<_>>(), ["approval-1"]);
+        assert_eq!(next, None);
+        assert!(!can_decide_owed_turn_approval(&runs, &owed, 1_000.0, "chat-1", "helper-1", true));
+        assert!(owed.owns_prompt(&runs, "approval-1"));
     }
 }
