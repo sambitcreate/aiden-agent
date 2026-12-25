@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use aiden_bot_runtime::bot_input_entry::BOT_PERSON_INPUT_KIND;
 use aiden_bot_runtime::bot_session_service::{
@@ -234,5 +235,50 @@ async fn a_damaged_old_conversation_does_not_stop_the_bot() {
     let _ = host.ask("Hello", vec![Reply::Say("Hi.")]).await;
     assert_eq!(host.texts().await, ["Hello", "Hi."]);
     assert_eq!(std::fs::read_to_string(host.old_session_file()).unwrap(), "{ \"version\": 1, \"entr");
+    host.close().await;
+}
+
+/// rust-only: a paired device watching the Bot sees its turn begin, fail and be answered
+/// (`/bots/:id/session/events`), and the provider's words are not in the conversation
+#[tokio::test]
+async fn a_watching_phone_sees_each_turn_begin_and_end() {
+    use aiden_remote_proto::Capability;
+
+    use crate::serve_parity::support::{HttpsSseStream, start_https_remote};
+
+    let tmp = temp_dir();
+    let host = Host::open(tmp.path()).await;
+    let remote = start_https_remote(&host.dir, Arc::clone(&host.daemon), Some(Arc::clone(&host.bots))).await;
+    let grants = Some(vec![Capability::ChatRead, Capability::BotRead]);
+    let (_, credential) = remote.issue_device("Watcher phone", grants, true, false).await.unwrap();
+    let path = format!("/bots/{}/session/events", host.bot_id);
+    let mut events =
+        HttpsSseStream::open(remote.port().await, &remote.ca_cert_path(), &path, &credential).await.unwrap();
+    let mut until = async |what: &str, shown: &dyn Fn(&Value) -> bool| loop {
+        let event = events.next_event(Duration::from_secs(10)).await.unwrap_or_else(|| panic!("{what}"));
+        let snapshot = event.lines().find_map(|line| line.strip_prefix("data: ")).unwrap_or("null");
+        let snapshot: Value = serde_json::from_str(snapshot).unwrap();
+        if shown(&snapshot) {
+            return snapshot;
+        }
+    };
+    let _ = until("the first snapshot", &|now| now["status"] == "idle").await;
+
+    // Nothing is left to answer with, so the provider fails.
+    let failed = host.say("Hello").await.unwrap().unwrap_err();
+    assert!(failed.contains("no reply left"), "{failed}");
+    let ended =
+        until("the failed turn", &|now| now["status"] == "idle" && now["entries"][0]["content"] == "Hello").await;
+    assert!(!ended.to_string().contains("no reply left"), "{ended}");
+
+    let hold = Arc::new(tokio::sync::Notify::new());
+    host.script([Reply::After(Arc::clone(&hold), Box::new(Reply::Say("Hi.")))]);
+    let sent = host.say("Are you there?");
+    let _ = until("the running turn", &|now| now["runningSubmission"] == "Are you there?").await;
+    hold.notify_one();
+    let answered = until("the answer", &|now| now["status"] == "idle" && now.to_string().contains("Hi.")).await;
+    assert_eq!(answered["completedRequestIds"], json!(["Are you there?"]));
+    assert_eq!(sent.await.unwrap().unwrap()["reply"], "Hi.");
+    remote.stop().await;
     host.close().await;
 }

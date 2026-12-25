@@ -65,23 +65,24 @@ async fn a_bot_works_for_as_many_steps_as_it_needs() {
     host.close().await;
 }
 
-/// rust-only: Stop ends the turn for good, so nothing waits for Resume, and the Bot goes on with the
-/// message behind it (packages/cli/src/bots.ts:909-911, `stop` in bot-session-service.ts)
+/// rust-only: Stop ends the turn for good and withdraws the messages behind it, so nothing waits for
+/// Resume, and the Bot answers the next one (packages/cli/src/bots.ts:909-911, bot-session-service.ts:300-310)
 #[tokio::test]
 async fn a_stopped_turn_is_over() {
     let tmp = temp_dir();
     let host = Host::open(tmp.path()).await;
-    host.script([Reply::Hold, Reply::Say("Two.")]);
+    host.script([Reply::Hold, Reply::Say("Three.")]);
     let first = host.say("First");
     host.wait_asked(1).await;
     let second = host.say("Second");
     host.wait_queued(1).await;
     host.stop_bot().await;
     assert_eq!(first.await.unwrap().unwrap()["status"], "dismissed");
-    assert_eq!(second.await.unwrap().unwrap()["reply"], "Two.");
+    assert_eq!(second.await.unwrap().unwrap()["status"], "dismissed");
     let session = host.status().await;
     assert_eq!((session["status"].as_str(), session["interruptedSubmission"].as_str()), (Some("idle"), None));
     assert!(host.bots.resume_durable(&host.bot_id, None).await.is_err());
+    assert_eq!(host.say("Third").await.unwrap().unwrap()["reply"], "Three.");
     host.close().await;
 }
 

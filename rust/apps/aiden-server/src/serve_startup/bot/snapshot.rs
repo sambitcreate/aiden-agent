@@ -64,6 +64,10 @@ fn shown_entry(entry: &EntryRecord, submission: Option<&SubmissionRecord>) -> Va
     if !calls.is_empty() {
         shown["toolCalls"] = json!(calls);
     }
+    // Its turn failed or was stopped. Why it failed is only told to whoever sent the message.
+    if let Some(reason @ ("error" | "aborted")) = message["stopReason"].as_str() {
+        shown["stopReason"] = json!(reason);
+    }
     if message["role"] == "toolResult" {
         for key in ["toolCallId", "toolName", "isError"] {
             shown[key] = message[key].clone();
