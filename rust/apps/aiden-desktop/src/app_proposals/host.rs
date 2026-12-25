@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use aiden_approvals::coordinator::AbortSignal;
+use aiden_chat_orchestration::app_tools::chats::Privilege;
 use aiden_chat_orchestration::mcp::McpManager;
 use aiden_chats::ChatStore;
 use aiden_chats::triage::ChatTriageStore;
@@ -121,6 +122,17 @@ impl Host {
     pub fn workspace(&self, id: &str) -> Result<Option<Object>, String> {
         let found = self.stores.get_workspace(id).map_err(|error| error.to_string())?;
         Ok(found.as_ref().and_then(Value::as_object).cloned())
+    }
+
+    /// The access `workspace`'s own chats run with now, which is what a chat elsewhere is held to.
+    /// Main compares the stored `permission`, which stays "ask" when the workspace never asks.
+    pub fn access(&self, workspace: &Object) -> Privilege {
+        if text(workspace, "permission").is_none() {
+            return Privilege::Full;
+        }
+        let settings = self.stores.settings.load().ok();
+        let workspace = Value::Object(workspace.clone());
+        Privilege::parse(crate::turns::access::workspace_access(&workspace, settings.as_ref(), None))
     }
 
     /// Shows a chat: `{ status }`.

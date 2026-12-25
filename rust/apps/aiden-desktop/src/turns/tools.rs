@@ -441,23 +441,34 @@ impl WorkspaceTools {
         permission
     }
 
+    /// The workspace the chat was saved in, whether or not it has a folder.
+    fn stored_workspace(&self, chat_id: &str) -> Option<String> {
+        Some(self.chats.get_meta(chat_id).ok()??.get("workspaceId")?.as_str()?.to_owned())
+    }
+
     /// The workspace and access of the tools that manage Aiden, which main reads from the chat's
-    /// workspace whether or not it has a folder: `workspace?.permission ?? "ask"`. `with_folder` is
-    /// the workspace the turn's folder belongs to. An unreadable config gives no access.
+    /// workspace whether or not it has a folder: its approval policy as the turn runs under it, or
+    /// "ask" without one. `with_folder` is the workspace the turn's folder belongs to. An unreadable
+    /// config gives no access.
     fn app_tools_workspace(
         &self,
         chat_id: &str,
+        settings_doc: Option<&Value>,
         local_doc: Option<&Value>,
         with_folder: Option<String>,
     ) -> (Option<String>, String) {
-        let stored = || {
-            let meta = self.chats.get_meta(chat_id).ok().flatten()?;
-            meta.get("workspaceId").and_then(Value::as_str).map(str::to_owned)
+        let id = with_folder.or_else(|| self.stored_workspace(chat_id));
+        let access = match id.as_deref().and_then(|id| find_workspace_record(local_doc, id)) {
+            Some(workspace) => {
+                let ceiling = self.child_links.as_deref().and_then(|links| {
+                    crate::child_chats::started_chat_approval_ceiling(links, &self.chats, &self.stores, chat_id)
+                });
+                super::access::workspace_access(&workspace, settings_doc, ceiling.as_ref())
+            }
+            None if local_doc.is_some() => "ask",
+            None => "none",
         };
-        let id = with_folder.or_else(stored);
-        let access = if local_doc.is_some() { "ask" } else { "none" };
-        let access = self.chat_workspace_access(chat_id, local_doc, id.as_deref()).unwrap_or_else(|| access.to_owned());
-        (id, access)
+        (id, access.to_owned())
     }
 
     /// `webSearchService.toolForGeneration()`: the saved settings, and the tool when an attempt is
@@ -763,25 +774,25 @@ impl WorkspaceTools {
         // `DesktopExtensions::turn_extensions`.)
         if let Some(ui) = self.ui.clone() {
             specs.push(Arc::new(build_propose_goal_tool(chat_id.to_owned(), Arc::clone(&self.chats))));
+            let (app_workspace, app_access) =
+                self.app_tools_workspace(chat_id, settings_doc.as_ref(), local_doc.as_ref(), workspace_id.clone());
             if let Some(controls) = &self.app_controls {
                 let turn = crate::app_controls::AppToolTurnContext {
                     chat_id: chat_id.to_owned(),
-                    workspace_id: workspace_id.clone(),
+                    workspace_id: app_workspace.clone(),
                     on_this_computer: window_attends(chat_id, turn),
-                    workspace_permission: permission.clone(),
+                    workspace_permission: Some(app_access.clone()),
                     available_tools: specs.iter().map(|spec| spec.name.clone()).collect(),
                 };
                 specs.extend(crate::app_controls::build_app_control_tools(controls, turn, ui));
             }
             if let Some(proposals) = &self.app_proposals {
-                let (workspace_id, permission) =
-                    self.app_tools_workspace(chat_id, local_doc.as_ref(), workspace_id.clone());
                 specs.extend(crate::app_proposals::build_app_tools(
                     proposals,
                     crate::app_proposals::AppToolsTurn {
                         chat_id: chat_id.to_owned(),
-                        workspace_id,
-                        permission,
+                        workspace_id: app_workspace,
+                        permission: app_access,
                         folder: save_folder.clone(),
                         on_this_computer: window_attends(chat_id, turn),
                         audience: self.turn_audiences.of(chat_id),
@@ -800,10 +811,11 @@ impl WorkspaceTools {
         tools.append(&mut memory_tools);
         // Agent Skills (`buildSkillTools`): one `skill` tool for the skills this workspace's
         // snapshot published; No Access keeps global skills and withholds workspace ones.
-        if let Some(skills) = &self.skills
-            && let Some(workspace_id) = workspace_id.as_deref()
-        {
-            tools.extend(skills.tools(workspace_id, permission.as_deref() != Some("none")));
+        // A workspace without a folder has the global ones, as the turn's prompt lists.
+        if let Some(skills) = &self.skills {
+            let chat_workspace = workspace_id.clone().or_else(|| self.stored_workspace(chat_id));
+            let chat_workspace = chat_workspace.as_deref().unwrap_or(aiden_chats::DEFAULT_WORKSPACE_ID);
+            tools.extend(skills.tools(chat_workspace, has_folder && permission.as_deref() != Some("none")));
         }
         // NOTE R-sched-A1: `scheduleTaskToolsForContext` — an ordinary turn declares `schedule_task`;
         // a scheduled run's policy withholds it (and what else the task does not grant).
@@ -967,16 +979,15 @@ impl WorkspaceTools {
                     state.agent_access_override,
                 )
             {
-                let generation_id = turn
-                    .and_then(|t| t.turn_id)
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| format!("generation-{chat_id}-{}", self.clock.now_ms()));
-                let port = Arc::new(crate::browser_tool_port::DesktopBrowserToolPort::new(
+                let new_id = || format!("generation-{chat_id}-{}", self.clock.now_ms());
+                let generation_id = turn.and_then(|t| t.turn_id).map_or_else(new_id, str::to_owned);
+                let port = crate::browser_tool_port::DesktopBrowserToolPort::new(
                     Arc::clone(browser),
                     self.browser_files.clone(),
                     ws_id.to_owned(),
                     chat_id.to_owned(),
-                ));
+                );
+                let port = Arc::new(if turn.is_some() { port.for_running_turn() } else { port });
                 // `revalidate`: the workspace's access must still match what this turn started with.
                 let stores = self.stores.clone();
                 let revalidate_ws = ws_id.to_owned();
@@ -1010,7 +1021,10 @@ impl WorkspaceTools {
                     // discloses the browser tools at the next step (`prepare_turn_context`).
                     let discovery = aiden_browser::discovery::create_browser_discovery(browser_tools, revalidate);
                     tools.push(Arc::clone(&discovery.tool));
-                    crate::browser_tool_port::register_browser_discovery(browser, chat_id, discovery);
+                    // The prompt only names the tools; it must not take the running turn's place.
+                    if turn.is_some() {
+                        crate::browser_tool_port::register_browser_discovery(browser, chat_id, discovery);
+                    }
                 }
             }
         }
@@ -1846,6 +1860,9 @@ pub fn review_workspace_tool_call_in_run_with_ceiling(
         return ApprovalNeed::Refuse(CHAT_ONLY_REFUSAL.to_owned());
     }
     crate::app_proposals::start_tool_review(workspaces, chat_id, tool_call_id, tool_name);
+    if aiden_browser::tools::is_browser_tool_name(tool_name) {
+        crate::browser_tool_port::start_browser_review(workspaces, chat_id, tool_call_id);
+    }
     if crate::app_controls::is_app_control_tool(tool_name) {
         return ApprovalNeed::Allow;
     }

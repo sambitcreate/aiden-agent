@@ -1746,12 +1746,13 @@ impl DesktopRemoteTurns {
         let deps = &self.deps;
         let Ok(Some(chat)) = deps.chats.get(chat_id) else { return String::new() };
         let workspace_id = chat.get("workspaceId").and_then(Value::as_str).unwrap_or_default().to_owned();
-        if !workspace_id.is_empty()
-            && let Some(folder) = workspaces.folder(&workspace_id)
-        {
-            lock(&deps.chat_workspaces).insert(chat_id.to_owned(), (workspace_id.clone(), folder.clone()));
-            lock(&deps.tool_folders).insert(chat_id.to_owned(), folder);
-        }
+        let folder = if workspace_id.is_empty() { None } else { workspaces.folder(&workspace_id) };
+        crate::turns::bind_chat_folder(
+            &deps.tool_folders,
+            &deps.chat_workspaces,
+            chat_id,
+            folder.map(|folder| (workspace_id.clone(), folder)),
+        );
         let messages = chat.get("messages").and_then(Value::as_array).cloned().unwrap_or_default();
         // The just-saved user message is this turn's own input, not history.
         let history = &messages[..messages.len().saturating_sub(1)];

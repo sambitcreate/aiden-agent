@@ -13,7 +13,7 @@
 mod card;
 mod commit;
 mod host;
-mod pins;
+pub(crate) mod pins;
 mod ports;
 mod remote;
 mod review;

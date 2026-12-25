@@ -609,6 +609,63 @@ fn a_phone_turn_that_fails_after_handoff_saves_the_failed_assistant_once() {
     });
 }
 
+/// rust-only: a phone's turn works in the folder its chat's workspace has now. Once the workspace
+/// has none, the turn has no file tools, instead of those of the folder before it
+#[test]
+fn a_phones_turn_lets_go_of_a_folder_its_workspace_no_longer_has() {
+    let _remote_ports = aiden_e2e::hold_remote_port_range();
+    let (mut app, port, credential, _device) = launch_and_pair(true);
+    let chat_id = create_chat(port, &credential);
+    let run = |app: &mut AppHarness, prompt: &str, key: &str| {
+        let scenario = script_question(app, prompt, "Which format should we use?", "Done.");
+        let (status, start) =
+            post(port, &format!("/chats/{chat_id}/turns"), &credential, key, &json!({ "text": prompt }));
+        assert_eq!(status, 202, "turn start: {start:?}");
+        let stream = text(&start, "streamId").to_owned();
+        pending_question(app, port, &stream, &credential);
+        let folder = app.state().services.tool_folders.lock().unwrap().get(&chat_id).cloned();
+        let (status, stopped) =
+            post(port, &format!("/streams/{stream}/cancel"), &credential, &format!("{key}-stop"), &json!({}));
+        assert!(status < 300, "stop: {stopped:?}");
+        app.wait_until("the run to end", |a| {
+            let state = a.state();
+            !state.turns.live.contains_key(&chat_id)
+                && !state.services.admission.is_admitted(&chat_id)
+                && !state.services.background.as_ref().is_some_and(|background| background.service.is_busy(&chat_id))
+        });
+        drop(scenario);
+        folder
+    };
+    let folder = app.workspace_dir().to_path_buf();
+    assert_eq!(run(&mut app, "Work in the folder", "turn-start-key-0000011"), Some(folder));
+
+    app.with_app(|s| {
+        s.services
+            .stores
+            .local
+            .mutate(|config| {
+                for workspace in config
+                    .as_object_mut()
+                    .and_then(|config| config.get_mut("workspaces"))
+                    .and_then(Value::as_array_mut)
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(workspace) = workspace.as_object_mut() {
+                        workspace.remove("folderPath");
+                    }
+                }
+                Ok(())
+            })
+            .expect("save the workspaces");
+        s.reload_workspaces();
+        s.sync();
+    });
+    app.pump();
+    assert_eq!(run(&mut app, "Work without one", "turn-start-key-0000012"), None);
+    assert!(app.state().services.chat_workspaces.lock().unwrap().get(&chat_id).is_none());
+}
+
 /// rust-only (`host-runs.ts` `recordRunBegin` with a remote owner): a phone's run on the
 /// desktop-hosted Remote is journaled in the host-run registry the Inbox and Dock badge read, with
 /// `origin: "remote"`, and it ends as done when the stream does.
