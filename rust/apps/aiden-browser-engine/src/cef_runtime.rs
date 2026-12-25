@@ -108,6 +108,8 @@ impl Drop for CefRuntime {
     fn drop(&mut self) {
         let clean = crate::dev_tools::release();
         if clean {
+            // The engine's own part of a quit ends here (`dev_tools_window.rs` holds it to its time).
+            eprintln!("aiden-browser-engine: shutting Chromium down");
             cef::shutdown();
         }
         if self.profile.temporary {

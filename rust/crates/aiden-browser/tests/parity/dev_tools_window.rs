@@ -8,6 +8,7 @@
 use std::io::{BufRead, BufReader, Lines, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::mpsc;
 use std::time::Duration;
 
 use aiden_core::Clock as _;
@@ -20,6 +21,8 @@ struct Engine {
     process: Child,
     requests: ChildStdin,
     answers: Lines<BufReader<ChildStdout>>,
+    /// Says when the engine is done with its own part of a quit and calls `cef::shutdown`.
+    closes: mpsc::Receiver<()>,
     last_id: u64,
 }
 
@@ -32,12 +35,21 @@ impl Engine {
             .env("AIDEN_BROWSER_MOCK_KEYCHAIN", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .expect("start the engine");
         let requests = process.stdin.take().expect("stdin");
         let answers = BufReader::new(process.stdout.take().expect("stdout")).lines();
-        Self { process, requests, answers, last_id: 0 }
+        let log = BufReader::new(process.stderr.take().expect("stderr"));
+        let (closed, closes) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in log.split(b'\n').map_while(Result::ok) {
+                if line == b"aiden-browser-engine: shutting Chromium down" {
+                    closed.send(()).ok();
+                }
+            }
+        });
+        Self { process, requests, answers, closes, last_id: 0 }
     }
 
     fn send(&mut self, method: &str, params: &Value) {
@@ -78,24 +90,24 @@ impl Engine {
         assert_eq!(self.call("devtools_open", &json!({ "tabId": tab }))["open"], json!(true));
     }
 
-    /// Asks the engine to quit, as the app does, and answers how long that took. It must have shut
-    /// Chromium down. Other codes: none, it crashed; 40, it gave up on DevTools and left without
-    /// `cef::shutdown`; 2, Chromium's own limit on macOS, its teardown took over 10 s.
+    /// Asks the engine to quit, as the app does. It has 2.5 s to close every window and tab, save the
+    /// cookies and let go of its hold, and must then shut Chromium down. Codes other than 0: none, it
+    /// crashed; 40, it gave up on DevTools and left without `cef::shutdown`; 2, Chromium's own limit
+    /// on macOS, its teardown took over 10 s.
+    ///
+    /// That teardown has no limit here, because nothing in the engine can shorten it: on a busy Mac
+    /// it took 3.2 to 5.1 s in 3 of 60 quits, and as long without DevTools. The app ends the engine
+    /// after 3 s, when the cookies are saved.
     #[track_caller]
-    fn quit(mut self, what: &str) -> Duration {
+    fn quit(mut self, what: &str) {
         let clock = aiden_core::SystemClock::new();
         self.send("shutdown", &json!({}));
-        let code = self.process.wait().expect("wait").code();
+        let closed = self.closes.recv();
         let took = clock.monotonic();
-        assert_eq!(code, Some(0), "{what}, after {took:?}");
-        took
-    }
-
-    /// [`Self::quit`] before the app would end the engine.
-    #[track_caller]
-    fn quit_in_time(self, what: &str) {
-        let took = self.quit(what);
-        assert!(took < Duration::from_secs(3), "{what}: quitting took {took:?}");
+        let code = self.process.wait().expect("wait").code();
+        assert_eq!(code, Some(0), "{what}, after {:?}", clock.monotonic());
+        assert!(closed.is_ok(), "{what}: the engine never said that it shuts Chromium down");
+        assert!(took <= Duration::from_millis(2500), "{what}: closing everything took {took:?}");
     }
 }
 
@@ -143,7 +155,7 @@ fn an_engine_that_quits_with_dev_tools_open_ends_cleanly() {
         engine.open_page("a", &format!("{site}/set"));
         engine.open_dev_tools("a");
         std::thread::park_timeout(loading);
-        engine.quit_in_time(&format!("a lasting profile, DevTools open for {loading:?}"));
+        engine.quit(&format!("a lasting profile, DevTools open for {loading:?}"));
         let mut engine = Engine::start(&profile, "--test-hooks");
         engine.open_page("a", &format!("{site}/read"));
         assert_eq!(engine.eval("a", "document.cookie"), json!("k=v1"), "the profile keeps its cookies");
@@ -154,7 +166,7 @@ fn an_engine_that_quits_with_dev_tools_open_ends_cleanly() {
         engine.open_page("a", &site);
         engine.call("devtools_open", &json!({ "tabId": "a" }));
         std::thread::park_timeout(loading);
-        engine.quit_in_time(&format!("a throwaway profile, DevTools open for {loading:?}"));
+        engine.quit(&format!("a throwaway profile, DevTools open for {loading:?}"));
         let left = std::fs::read_dir(dir.path().join("profile-throwaway")).expect("the throwaway folder").count();
         assert_eq!(left, 0, "a throwaway profile is removed");
     }
