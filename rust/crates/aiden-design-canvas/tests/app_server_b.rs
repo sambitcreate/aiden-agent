@@ -5,6 +5,7 @@
 mod app_server_b {
     pub mod app_routes;
     pub mod app_server_core;
+    pub mod app_server_idle;
     pub mod app_server_main;
     pub mod app_server_process;
     pub mod app_tool;
