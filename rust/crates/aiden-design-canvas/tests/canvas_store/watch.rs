@@ -1167,3 +1167,66 @@ async fn default_native_notify_backend_delivers_disk_events_and_stops_cleanly() 
     sleep_ms(200).await;
     assert_eq!(updates.lock().unwrap().len(), count_after_clear, "no events after watcher is closed");
 }
+
+/// A real watch whose event goes for the watcher's lock at the moment the watcher closes that watch.
+struct ClosingLetsTheEventGo {
+    inner: Arc<dyn WatchHandle>,
+    closing: std::sync::mpsc::Sender<()>,
+}
+
+impl WatchHandle for ClosingLetsTheEventGo {
+    fn close(&self) {
+        self.closing.send(()).ok();
+        self.inner.close();
+    }
+}
+
+#[tokio::test]
+async fn watching_other_pages_does_not_wait_for_an_event_of_the_old_watch() {
+    let (_dir, root) = workspace(&[("a/page.html", "1"), ("b/page.html", "1")], true).await;
+    let updates: Arc<Mutex<Vec<DesignFilesChanged>>> = Arc::default();
+    let updates_cb = Arc::clone(&updates);
+    let (arrived, event_arrived) = std::sync::mpsc::channel();
+    let native = default_native_watch_backend();
+    let backend: WatchBackend = Arc::new(move |folder: &Path, opts: WatchFolderOptions, listener: WatchListener| {
+        let arrived = arrived.clone();
+        let (closing, closed) = std::sync::mpsc::channel();
+        let closed = Mutex::new(closed);
+        let held: WatchListener = Arc::new(move |kind, name| {
+            arrived.send(()).ok();
+            closed.lock().unwrap().recv_timeout(Duration::from_secs(20)).ok();
+            listener(kind, name);
+        });
+        let inner = native(folder, opts, held)?;
+        Ok(Arc::new(ClosingLetsTheEventGo { inner, closing }) as Arc<dyn WatchHandle>)
+    });
+    let watcher = DesignFileWatcher::new(DesignFileWatcherDeps {
+        on_change: Arc::new(move |u| updates_cb.lock().unwrap().push(u)),
+        allowed: None,
+        watch: Some(backend),
+        debounce_ms: Some(10),
+        own_write_window_ms: None,
+        now: None,
+        wall_now: None,
+        neighbour_lookback_ms: None,
+        noting: None,
+    });
+    watcher.set("chat", &root, &["a/page.html"]).await;
+    stream_started().await;
+    std::fs::write(root.join("a/page.html"), "2").unwrap();
+    event_arrived.recv_timeout(Duration::from_secs(20)).expect("the write must reach the watch");
+
+    // On a thread of its own, so that a `set` that waits for the event fails the test and does not hang it.
+    let (done, returned) = std::sync::mpsc::channel();
+    let (again, folder) = (watcher.clone(), root.clone());
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(again.set("chat", &folder, &["b/page.html"]));
+        done.send(()).ok();
+    });
+    returned.recv_timeout(Duration::from_secs(20)).expect("closing a watch must not wait for its event");
+
+    sleep_ms(60).await;
+    assert!(updates.lock().unwrap().is_empty(), "the old watch's late event must not be reported");
+    watcher.clear_all();
+}

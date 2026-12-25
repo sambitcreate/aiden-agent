@@ -23,6 +23,7 @@ use crate::protocol::{DownloadInfo, EnginePageInfo, WireCookie};
 
 mod design_page;
 mod lifecycle;
+mod page_icon;
 
 const BASE_BG_COLOR: u32 = 0xFFFF_FFFF;
 
@@ -111,9 +112,10 @@ pub struct EngineManager {
     /// NOTE O-browser14: the load the last RPC started and waits for; the main loop answers it
     /// later (`take_deferred` / `poll_deferred`) so other commands keep running meanwhile, as
     /// Electron's `loadURL` promise does.
-    deferred: Option<PendingLoad>,
+    deferred: Option<Deferred>,
     /// NOTE O-browser14: deferred replies by request id.
     pending_loads: Vec<(u64, PendingLoad)>,
+    pending_icons: Vec<(u64, page_icon::PendingIcon)>,
     /// NOTE O-browser14 (test hooks only): one-shot DevTools reply scripts by tab
     /// (`test_cdp_script`), TS's patched `debugger.sendCommand`.
     cdp_scripts: HashMap<String, CdpScript>,
@@ -124,6 +126,12 @@ pub struct EngineManager {
     /// The design canvas pages ([`design_page`]).
     design: design_page::DesignPages,
     lifecycle: lifecycle::Lifecycle,
+}
+
+/// What a reply waits for.
+pub enum Deferred {
+    Load(PendingLoad),
+    Icon(page_icon::PendingIcon),
 }
 
 /// NOTE O-browser14: a navigation, reload or history step whose reply waits for its load.
@@ -199,6 +207,7 @@ impl EngineManager {
             test_hooks: false,
             deferred: None,
             pending_loads: Vec::new(),
+            pending_icons: Vec::new(),
             cdp_scripts: HashMap::new(),
             queued_loads: Vec::new(),
             design: design_page::DesignPages::default(),
@@ -221,14 +230,17 @@ impl EngineManager {
         }
     }
 
-    /// NOTE O-browser14: the load the RPC just handled waits for; its reply is deferred.
-    pub fn take_deferred(&mut self) -> Option<PendingLoad> {
+    /// NOTE O-browser14: what the RPC just handled waits for; its reply is deferred.
+    pub fn take_deferred(&mut self) -> Option<Deferred> {
         self.deferred.take()
     }
 
-    /// NOTE O-browser14: answer request `id` when `load` finishes.
-    pub fn defer(&mut self, id: u64, load: PendingLoad) {
-        self.pending_loads.push((id, load));
+    /// NOTE O-browser14: answer request `id` when what it waits for finishes.
+    pub fn defer(&mut self, id: u64, waits_for: Deferred) {
+        match waits_for {
+            Deferred::Load(load) => self.pending_loads.push((id, load)),
+            Deferred::Icon(icon) => self.pending_icons.push((id, icon)),
+        }
     }
 
     /// NOTE O-browser14: the deferred replies whose loads finished (or timed out, or whose tab
@@ -256,17 +268,18 @@ impl EngineManager {
             }
             true
         });
+        self.poll_icons(&mut done);
         done
     }
 
     fn defer_load(&mut self, tab_id: &str, meta: Arc<Mutex<TabMeta>>, prev_seq: u64, timeout: Option<Duration>) {
-        self.deferred = Some(PendingLoad {
+        self.deferred = Some(Deferred::Load(PendingLoad {
             tab_id: tab_id.to_owned(),
             meta,
             prev_seq,
             deadline: timeout.map(|t| Instant::now() + t),
             settle_until: None,
-        });
+        }));
     }
 
     pub fn has_tabs(&self) -> bool {
@@ -1410,10 +1423,10 @@ impl EngineManager {
             })
             .collect();
         for tab_id in due {
-            let Some(load_seq) =
-                self.tabs.get(&tab_id).map(|tab| tab.meta.lock().unwrap_or_else(|e| e.into_inner()).load_seq)
-            else {
-                continue;
+            let Some(tab) = self.tabs.get(&tab_id) else { continue };
+            let (load_seq, document) = {
+                let m = tab.meta.lock().unwrap_or_else(|e| e.into_inner());
+                (m.load_seq, m.committed_navigation)
             };
             self.favicon_loads.insert(tab_id.clone(), load_seq);
             let Ok(Value::Array(urls)) = self.eval_in_isolated_world(
@@ -1427,8 +1440,7 @@ impl EngineManager {
             let Some(candidate) = crate::handlers::favicon_candidate(urls) else { continue };
             let Some(tab) = self.tabs.get(&tab_id) else { continue };
             let mut m = tab.meta.lock().unwrap_or_else(|e| e.into_inner());
-            if m.favicon.as_deref() != Some(candidate.as_str()) {
-                m.favicon = Some(candidate);
+            if m.set_favicon(candidate, document) {
                 crate::handlers::emit_tab_update_pub(&self.sink, &tab_id, &m);
             }
         }
@@ -2004,28 +2016,9 @@ impl EngineManager {
                 .collect();
             return Ok(json!({ "frames": frames }));
         }
-        // NOTE O-browser13: the tab strip's `<img src={tab.favicon}>`: CEF downloads the page's
-        // favicon through the tab's own request context (`DownloadImage`, is_favicon) and the
-        // engine returns it as PNG; a failed download is the `<img>`'s onError.
         if action == "favicon_image" {
-            use base64::Engine as _;
-            let tab = self.tabs.get(tab_id).ok_or_else(|| format!("Tab {tab_id} not found"))?;
             let url = action_params.get("url").and_then(Value::as_str).ok_or("missing url")?;
-            let slot: crate::handlers::FaviconSlot = Arc::new(Mutex::new(None));
-            let mut callback = crate::handlers::FaviconDownload::new(Arc::clone(&slot));
-            tab.host.download_image(Some(&CefString::from(url)), 1, 64, 0, Some(&mut callback));
-            let deadline = Instant::now() + Duration::from_secs(5);
-            loop {
-                if let Some(result) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                    let png = result?;
-                    return Ok(json!({ "data": base64::engine::general_purpose::STANDARD.encode(png) }));
-                }
-                if Instant::now() >= deadline {
-                    return Err("The favicon did not load.".to_owned());
-                }
-                Self::pump_once();
-                std::thread::sleep(Duration::from_millis(2));
-            }
+            return self.request_icon(tab_id, url, action_params.get("document").and_then(Value::as_u64));
         }
         // NOTE O-browser13: `webContents.printToPDF({ pageSize: "A4" })` -> the PDF's bytes
         // (base64), through DevTools `Page.printToPDF` (A4 is 8.27 x 11.69 in).

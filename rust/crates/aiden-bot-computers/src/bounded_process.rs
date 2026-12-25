@@ -305,7 +305,7 @@ mod tests {
         let ready = dir.path().join("ready");
         let cleaned = dir.path().join("cleaned");
         let script = format!(
-            "trap 'echo done > {}; exit 0' TERM; echo > {}; while :; do /bin/sleep 0.05; done",
+            "trap 'echo done > {0}; exit 0' TERM; echo > {1}; while [ -e {1} ]; do /bin/sleep 0.05; done",
             cleaned.display(),
             ready.display()
         );
