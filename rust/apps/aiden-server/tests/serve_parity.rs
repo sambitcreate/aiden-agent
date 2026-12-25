@@ -19,6 +19,7 @@ mod serve_parity {
         pub mod routine_hooks;
         pub mod routine_turns;
         pub mod routines;
+        pub mod shared_store;
     }
     pub mod bots_and_subagents;
     pub mod cli_admin_and_credentials;

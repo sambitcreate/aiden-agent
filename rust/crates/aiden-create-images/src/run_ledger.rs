@@ -14,6 +14,7 @@ use aiden_fs::sqlite::{
 };
 use aiden_json::Value;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension as _, Row, params};
+use serde::Serialize;
 
 use crate::run_types::{AttemptCostStatus, AttemptSnapshot, AttemptState, OutputRef, RunScope, RunState, RunSummary};
 use crate::scheduler_core::StepState;
@@ -179,7 +180,8 @@ pub struct RunRecord {
 }
 
 /// `GeneratedAttempt`: one succeeded Generate attempt with its images, for the gallery.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GeneratedAttempt {
     /// The run.
     pub run_id: String,
@@ -196,6 +198,7 @@ pub struct GeneratedAttempt {
     /// Model id.
     pub model: String,
     /// The prompt text sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
     /// When the request finished.
     pub finished_at: i64,

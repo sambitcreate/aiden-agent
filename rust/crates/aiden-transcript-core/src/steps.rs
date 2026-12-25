@@ -36,7 +36,7 @@ impl ActivityLine {
 }
 
 /// `VERBS`: tool name to (active, complete) verb, in TS order.
-pub const VERBS: [(&str, &str, &str); 41] = [
+pub const VERBS: [(&str, &str, &str); 42] = [
     ("read_file", "Reading", "Read"),
     ("list_dir", "Listing", "Listed"),
     ("glob", "Searching files", "Searched files"),
@@ -54,6 +54,7 @@ pub const VERBS: [(&str, &str, &str); 41] = [
     ("browser", "Loading browser tools", "Loaded browser tools"),
     ("browser_status", "Checking browser", "Checked browser"),
     ("browser_open", "Opening browser", "Opened browser"),
+    ("browser_close", "Closing browser tab", "Closed browser tab"),
     ("browser_navigate", "Navigating browser", "Navigated browser"),
     ("browser_resize", "Resizing browser", "Resized browser"),
     ("browser_set_appearance", "Setting browser appearance", "Set browser appearance"),
