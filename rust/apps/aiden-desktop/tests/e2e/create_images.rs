@@ -9,12 +9,13 @@ use aiden_create_images::handlers::{ImageWorkflowReply, ImageWorkflowRequest};
 use aiden_create_images::ipc_types::SaveWorkflowRequest;
 use aiden_create_images::schema::{WorkflowDocV1, WorkflowEdge, WorkflowNodeData};
 use aiden_e2e::{AppHarness, Options};
-use aiden_fake_provider::ImageRequest;
+use aiden_fake_provider::{ImageRequest, ToolScenario};
 use aiden_feature_images::host::{ImagesHost as _, Picture};
 use aiden_feature_images::state::canvas::{CANVAS_KEY, node_key};
 use aiden_feature_images::state::editor::RUN_KEY;
 use aiden_feature_images::views::consent::CONSENT_KEY;
 use aiden_feature_images::views::nodes::{model_key, prompt_key};
+use aiden_json::json;
 use aiden_rune_test::Node;
 use pretty_assertions::assert_eq;
 
@@ -697,5 +698,59 @@ fn closing_with_an_edit_that_cannot_be_saved_asks_first() {
     wait_saved(&mut app);
     app.wait_until("nothing unsaved", |a| !a.state().create_images.unsaved());
     assert!(ask_to_close(&mut app));
+    app.done();
+}
+
+/// Asks for one run of the Starter from a chat and waits for the card. `prompt` names it.
+fn ask_to_run(app: &mut AppHarness, workflow: &str, prompt: &str) -> aiden_fake_provider::ToolScenarioHandle {
+    let arguments = json!({ "action": "run_workflow", "workflowId": workflow });
+    let scenario = app
+        .provider
+        .enqueue_tool_scenario(ToolScenario {
+            prompt: prompt.to_owned(),
+            calls: vec![crate::self_tools::call("create_images_studio", arguments)],
+            final_text: format!("Done with: {prompt}"),
+        })
+        .expect("enqueue the reply");
+    app.send(prompt);
+    app.wait_until("the approval card", |a| a.button("Allow once").is_some());
+    scenario
+}
+
+/// rust-only: a chat runs a workflow only as its card named it: one paid request for the approved
+/// revision, and none for a workflow that changed while the card waited
+#[test]
+fn a_chat_runs_only_the_workflow_revision_the_person_approved() {
+    let mut app = Studio::launch();
+    new_starter(&mut app, "A green teapot");
+    wait_saved(&mut app);
+    let ImageWorkflowReply::Workflows(list) = invoke_images(&app, ImageWorkflowRequest::List) else {
+        panic!("not a list");
+    };
+    let workflow = list.workflows[0].id.clone();
+    app.h.update(|s, _| s.navigate(aiden_shell_core::route::Route::Home));
+    app.pump();
+
+    let first = "Studio: run the starter.";
+    let scenario = ask_to_run(&mut app, &workflow, first);
+    let card = format!("Run Create Images Studio workflow \"{workflow}\" (revision ");
+    assert!(app.has_text_containing(&card), "the card names the workflow");
+    assert!(app.has_text_containing("1 provider request(s)"), "and its requests");
+    assert_eq!(app.sent(), 0);
+    app.click_button("Allow once");
+    app.wait_until("the reply", |a| a.has_text_containing(&format!("Done with: {first}")));
+    let answer = format!("{:?}", scenario.state().results);
+    assert!(answer.contains("started") && answer.contains("runId"), "{answer}");
+    app.wait_until("the image request", |a| !a.open_router().image_requests().is_empty());
+    assert_eq!(app.sent(), 1);
+
+    let second = "Studio: run it again.";
+    let scenario = ask_to_run(&mut app, &workflow, second);
+    save_elsewhere(&app, with_prompt("A hundred teapots"));
+    app.click_button("Allow once");
+    app.wait_until("the second reply", |a| a.has_text_containing(&format!("Done with: {second}")));
+    let answer = format!("{:?}", scenario.state().results);
+    assert!(answer.contains("changed after approval"), "{answer}");
+    assert_eq!(app.sent(), 1);
     app.done();
 }

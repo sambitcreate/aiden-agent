@@ -206,6 +206,36 @@ fn install(state: &mut App, origin: &str, sources: &Arc<Mutex<Vec<Arc<SilentSour
     }));
 }
 
+/// Turns Read Aloud on with a key of its own, through the real controls, from a chat with a reply.
+fn set_up(app: &mut AppHarness) {
+    // The speaker opens the Text to Speech tab, whose settings load by themselves.
+    press(app, "Set up read aloud");
+    app.wait_until("Text to Speech settings", |a| a.h.by_key("tts-settings-root").is_some());
+    assert!(!app.state().voice_ui.tts.snapshot.as_ref().unwrap().credential_ready);
+
+    // Turn it on with a dedicated key through the real controls.
+    assert!(app.h.click("tts-enabled-switch"));
+    app.pump();
+    app.h.update(|s, _| {
+        aiden_desktop::tts::handle_settings_action(
+            s,
+            aiden_feature_voice::tts_settings::TtsSettingsAction::Patch(aiden_tts::TtsSettingsPatch {
+                credential_source: Some(aiden_tts::TtsCredentialSource::Dedicated),
+                ..aiden_tts::TtsSettingsPatch::default()
+            }),
+        );
+    });
+    app.pump();
+    reveal(app, "tts-dedicated-key-input");
+    assert!(app.h.click("tts-dedicated-key-input"), "focus the key field");
+    app.h.type_text("loopback-tts-key");
+    app.pump();
+    press(app, "Save key");
+    let tts = &app.state().voice_ui.tts;
+    assert!(tts.dedicated_key.text.is_empty(), "a saved key leaves the field");
+    assert!(tts.snapshot.as_ref().unwrap().credential_ready);
+}
+
 #[test]
 fn read_aloud_is_set_up_in_settings_and_plays_the_latest_reply() {
     let (tts_origin, captured) = start_loopback_tts_server();
@@ -238,32 +268,7 @@ fn read_aloud_is_set_up_in_settings_and_plays_the_latest_reply() {
     });
     app.wait_until("the reply offers setup", |a| phase(a) == Some(ReadAloudPhase::NotConfigured));
 
-    // The speaker opens the Text to Speech tab, whose settings load by themselves.
-    press(&mut app, "Set up read aloud");
-    app.wait_until("Text to Speech settings", |a| a.h.by_key("tts-settings-root").is_some());
-    assert!(!app.state().voice_ui.tts.snapshot.as_ref().unwrap().credential_ready);
-
-    // Turn it on with a dedicated key through the real controls.
-    assert!(app.h.click("tts-enabled-switch"));
-    app.pump();
-    app.h.update(|s, _| {
-        aiden_desktop::tts::handle_settings_action(
-            s,
-            aiden_feature_voice::tts_settings::TtsSettingsAction::Patch(aiden_tts::TtsSettingsPatch {
-                credential_source: Some(aiden_tts::TtsCredentialSource::Dedicated),
-                ..aiden_tts::TtsSettingsPatch::default()
-            }),
-        );
-    });
-    app.pump();
-    reveal(&mut app, "tts-dedicated-key-input");
-    assert!(app.h.click("tts-dedicated-key-input"), "focus the key field");
-    app.h.type_text("loopback-tts-key");
-    app.pump();
-    press(&mut app, "Save key");
-    let tts = &app.state().voice_ui.tts;
-    assert!(tts.dedicated_key.text.is_empty(), "a saved key leaves the field");
-    assert!(tts.snapshot.as_ref().unwrap().credential_ready);
+    set_up(&mut app);
 
     // Saved for the next launch, without the key.
     let settings = std::fs::read_to_string(app.paths().user_data.join("settings.json")).unwrap();
@@ -320,6 +325,63 @@ fn read_aloud_is_set_up_in_settings_and_plays_the_latest_reply() {
     let usage = std::fs::read_to_string(app.paths().user_data.join("usage.json")).unwrap();
     assert!(usage.contains("text-to-speech"), "{usage}");
     assert!(!usage.contains("loopback-tts-key"));
+}
+
+/// rust-only: a chat asks for its reply to be read, and it is read once it is done; a stopped or
+/// silenced one is not. Voice settings change from the chat too, but never on.
+#[test]
+fn a_chat_has_its_own_reply_read_aloud_when_it_ends() {
+    use crate::self_tools::{ask, call};
+    let (tts_origin, captured) = start_loopback_tts_server();
+    let sources: Arc<Mutex<Vec<Arc<SilentSource>>>> = Arc::default();
+    let mut app = AppHarness::launch(Options::default());
+    app.finish_lm_studio_onboarding();
+    app.h.update(|s, _| install(s, &tts_origin, &sources));
+    let voice = |arguments: Value| call("aiden_voice", arguments);
+    let speak = || voice(json!({ "action": "speak_latest" }));
+
+    let (answers, _) = ask(&mut app, "Voice: read this before setup.", vec![speak()]);
+    assert!(answers[0].contains("turned off in Settings"), "{answers:?}");
+    app.wait_until("the reply offers setup", |a| phase(a) == Some(ReadAloudPhase::NotConfigured));
+    set_up(&mut app);
+    app.click_button("Back to app");
+
+    let quiet = vec![speak(), voice(json!({ "action": "stop_speaking" }))];
+    let (answers, _) = ask(&mut app, "Voice: never mind.", quiet);
+    assert!(answers[1].contains("stopped"), "{answers:?}");
+    app.try_wait_until(300, &|_| false);
+    assert_eq!(captured.lock().unwrap().len(), 0, "nothing is read after a stop");
+
+    let (answers, _) = ask(&mut app, "Voice: read this reply.", vec![speak()]);
+    assert!(answers[0].contains("queued"), "{answers:?}");
+    app.wait_until("the reply plays", |a| phase(a) == Some(ReadAloudPhase::Playing));
+    {
+        let requests = captured.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let body = requests[0].body.to_string();
+        assert!(body.contains("Done with: Voice: read this reply."), "{body}");
+    }
+
+    let changes = vec![
+        voice(json!({ "action": "stop_speaking" })),
+        voice(json!({ "action": "set_tts_prefs", "voiceId": "puck", "deliveryNote": "Softly." })),
+        voice(json!({ "action": "set_tts_prefs", "voiceId": "nobody" })),
+        voice(json!({ "action": "set_tts_prefs", "enabled": true })),
+        voice(json!({ "action": "set_dictation_prefs", "dictationSounds": false })),
+        voice(json!({ "action": "status" })),
+        voice(json!({ "action": "search_dictation_history" })),
+    ];
+    let (answers, _) = ask(&mut app, "Voice: change the voice.", changes);
+    assert!(sources.lock().unwrap()[0].stopped.load(std::sync::atomic::Ordering::SeqCst), "stop is silence");
+    assert!(answers[1].contains("Puck"), "{answers:?}");
+    assert!(answers[2].contains("Unknown TTS voice"), "{answers:?}");
+    assert!(answers[3].contains("explicit user confirmation"), "{answers:?}");
+    assert!(answers[5].contains("starterVoices") && answers[5].contains("Puck"), "{answers:?}");
+    assert!(answers[6].contains("\"count\""), "{answers:?}");
+    let saved = std::fs::read_to_string(app.paths().user_data.join("settings.json")).unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(saved["settings"]["tts"]["delivery"]["note"], "Softly.");
+    assert_eq!(saved["settings"]["dictationSounds"], false);
 }
 
 // --- Paired-phone Read Aloud through the real Remote Access host (`/read-aloud*`). ----------------

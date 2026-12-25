@@ -15,9 +15,10 @@ pub const BROWSER_MUTATION_TOOL_NAMES: [&str; 5] =
     ["browser_click", "browser_type", "browser_press", "browser_scroll", "browser_evaluate"];
 
 /// `BROWSER_TOOL_NAMES` (`main/services/browser-tools.ts`).
-pub const BROWSER_TOOL_NAMES: [&str; 14] = [
+pub const BROWSER_TOOL_NAMES: [&str; 15] = [
     "browser_status",
     "browser_open",
+    "browser_close",
     "browser_navigate",
     "browser_resize",
     "browser_set_appearance",

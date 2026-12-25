@@ -17,6 +17,7 @@ mod providers;
 mod pull_request;
 mod skill;
 mod system;
+mod utility;
 mod workspaces;
 
 #[derive(Default)]

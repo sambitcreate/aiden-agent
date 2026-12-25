@@ -6,6 +6,7 @@
 //! Calls are serialized per instance; a failed or interrupted call invalidates the calls queued
 //! behind it until a fresh one is admitted.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -205,6 +206,8 @@ pub struct BrowserToolSelection {
     pub initialized: bool,
     /// The pinned tab.
     pub tab_id: Option<String>,
+    /// Tabs these tools opened: the only ones `browser_close` closes without a `tabId`.
+    pub opened_tab_ids: HashSet<String>,
 }
 
 /// `profile`: the workspace browser, or a Bot's own (no page scripts, recording or local files).
@@ -653,6 +656,12 @@ fn definitions(bot: bool) -> Vec<(&'static str, &'static str, &'static str, Valu
             schema(Value::Object(open)),
         ),
         (
+            "browser_close",
+            "Close browser tab",
+            "Close a browser tab (closes this turn's tab unless given tabId).",
+            schema(Value::Object(Object::new())),
+        ),
+        (
             "browser_navigate",
             "Navigate browser",
             "Go to a url, path or dev-server port; waits for load by default.",
@@ -830,6 +839,38 @@ impl BrowserAgentTool {
         self.shared.selection.lock().unwrap_or_else(PoisonError::into_inner).tab_id = Some(tab_id.to_owned());
     }
 
+    fn opened(&self, tab_id: &str) {
+        let mut selection = self.shared.selection.lock().unwrap_or_else(PoisonError::into_inner);
+        selection.opened_tab_ids.insert(tab_id.to_owned());
+    }
+
+    /// `browser_close`: the tab named, or the pinned one when these tools opened it.
+    async fn close(
+        &self,
+        tab_id: &str,
+        named: bool,
+        signal: &BrowserAbortSignal,
+        call_id: &str,
+    ) -> Result<AgentToolResult, ToolFailure> {
+        let selection = || self.shared.selection.lock().unwrap_or_else(PoisonError::into_inner);
+        if !named && !selection().opened_tab_ids.contains(tab_id) {
+            return Err(ToolFailure("Pass tabId to close a tab you did not open.".to_owned()));
+        }
+        let result = self.run(serde_json::json!({ "action": "close", "tabId": tab_id }), signal, call_id).await?;
+        let mut selection = selection();
+        selection.opened_tab_ids.remove(tab_id);
+        // Never fall through to another tab: the next one may be the person's.
+        if selection.tab_id.as_deref() == Some(tab_id) {
+            selection.tab_id = None;
+        }
+        Ok(text_result(&serde_json::json!({
+            "closed": true,
+            "tabId": tab_id,
+            "activeTabId": result.state.active_tab_id,
+            "remainingTabs": result.state.tabs.len(),
+        })))
+    }
+
     #[allow(clippy::too_many_lines, reason = "one branch per tool, as in browser-tools.ts")]
     async fn operation(
         &self,
@@ -907,6 +948,9 @@ impl BrowserAgentTool {
             let Some(opened) = result.state.tabs.iter().find(|t| Some(&t.id) == result.tab_id.as_ref()).cloned() else {
                 return fail("Browser did not return the local preview tab.");
             };
+            if state.tabs.iter().all(|t| t.id != opened.id) {
+                self.opened(&opened.id);
+            }
             self.select(&opened.id);
             return Ok(text_result(&status(&result.state, Some(&opened))));
         }
@@ -940,6 +984,7 @@ impl BrowserAgentTool {
                 let Some(created) = created else {
                     return fail("Browser did not return the newly created tab.");
                 };
+                self.opened(&created.id);
                 self.select(&created.id);
                 return Ok(text_result(&status(&result.state, Some(&created))));
             }
@@ -965,6 +1010,9 @@ impl BrowserAgentTool {
             return fail("No current browser tab is available. Call browser_open first.");
         };
         let selected = tab.id.clone();
+        if name == "browser_close" {
+            return self.close(&selected, explicit_id.is_some(), signal, call_id).await;
+        }
         let mut command = serde_json::Map::new();
         let mut set = |k: &str, v: serde_json::Value| {
             command.insert(k.to_owned(), v);
