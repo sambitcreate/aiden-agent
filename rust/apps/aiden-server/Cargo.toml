@@ -28,6 +28,7 @@ aiden-limits.workspace = true
 aiden-generation-core.workspace = true
 aiden-chat-orchestration.workspace = true
 aiden-mcp.workspace = true
+aiden-mcp-oauth.workspace = true
 aiden-net-trust.workspace = true
 aiden-skills.workspace = true
 aiden-remote-proto.workspace = true

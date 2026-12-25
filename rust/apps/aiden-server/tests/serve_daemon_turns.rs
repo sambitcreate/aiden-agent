@@ -14,6 +14,7 @@ mod serve_daemon_turns {
     pub mod provider_billing;
     pub mod run_command;
     pub mod runtime;
+    pub mod stored_key_masking;
     pub mod support;
 }
 

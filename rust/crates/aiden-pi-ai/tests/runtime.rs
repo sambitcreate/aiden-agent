@@ -218,6 +218,30 @@ fn stream_simple_reports_http_failures_as_a_single_error_event() {
     assert!(error.error_message.as_deref().is_some_and(|m| m.starts_with("503")), "{:?}", error.error_message);
 }
 
+/// rust-only: a refused key that the server repeats is not in the error, also not in a stream.
+#[test]
+fn an_error_never_shows_a_registered_key() {
+    let key = "hazel-otter-ninety-drums";
+    aiden_shared::redaction::replace_secret_group("pi-ai-runtime-test", [key]);
+    let error_of = |status: u16, body: String| {
+        let server = FakeHttp::start(move |_| {
+            Response::text(status, body.clone()).with_header("content-type", "text/event-stream")
+        });
+        let model = lm_studio_model(server.url());
+        let events: Vec<AssistantMessageEvent> =
+            stream_simple(&client(), &model, &user("Hello"), &options(), AbortHandle::new()).expect("starts").collect();
+        final_message(&events).error_message.clone().expect("an error")
+    };
+    assert_eq!(error_of(401, format!("no account for {key}")), "401 no account for [redacted]");
+    // The page is cut after 4000 characters, in the middle of the key.
+    let page = format!("{{\"error\":{{\"code\":\"{}{key}\"}}}}", "x".repeat(3980));
+    let cut = error_of(401, page);
+    assert!(!cut.contains("hazel"), "{cut}");
+    let streamed = error_of(200, format!("data: {{\"error\":{{\"message\":\"bad key {key}\"}}}}\n\n"));
+    assert!(streamed.contains("bad key") && !streamed.contains(key), "{streamed}");
+    aiden_shared::redaction::clear_secret_group("pi-ai-runtime-test");
+}
+
 #[test]
 fn stream_simple_reports_a_refused_connection() {
     let closed = {

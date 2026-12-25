@@ -2671,10 +2671,8 @@ impl DesktopBotServices {
             }),
             reserve_tokens: None,
             on_error: Some(Arc::new(|bot_id, error| {
-                eprintln!(
-                    "aiden-desktop: Bot {bot_id} compaction memory step failed: {}",
-                    provider_error_log_label(&error.to_string())
-                );
+                let error = provider_error_log_label(&error.to_string());
+                eprintln!("aiden-desktop: Bot {bot_id} compaction memory step failed: {error}");
             })),
             flush_timeout_ms: None,
             now_ms: Some(Arc::new(move || clock_for_compact.now_ms())),
@@ -2703,10 +2701,8 @@ impl DesktopBotServices {
                 admit_memory_work(&admit_ctx_review, bot_id).map_err(|error| BotMemoryError::Store(error.to_string()))
             }),
             on_error: Some(Arc::new(|bot_id, error| {
-                eprintln!(
-                    "aiden-desktop: Bot {bot_id} memory review failed: {}",
-                    provider_error_log_label(&error.to_string())
-                );
+                let error = provider_error_log_label(&error.to_string());
+                eprintln!("aiden-desktop: Bot {bot_id} memory review failed: {error}");
             })),
             extras: Some({
                 let learning = Arc::clone(&learning);
