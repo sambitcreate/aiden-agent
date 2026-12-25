@@ -481,7 +481,7 @@ fn an_npm_run_that_does_not_end_is_stopped_at_its_time_limit() {
     assert_eq!((res.code, res.stderr.trim()), (124, "npm warn slow registry"));
 }
 
-/// ts: device-toolchain.ts keeps the end of stderr in UTF-16 units, so no cut lands inside a character.
+/// rust-only: device-toolchain.ts keeps the end of stderr in UTF-16 units, so no cut lands inside a character.
 #[test]
 fn a_long_npm_error_in_any_script_is_cut_between_characters() {
     let dir = tempdir().unwrap();

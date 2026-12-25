@@ -790,9 +790,9 @@ mod tests {
                 }
             }
             let outcome = loop {
-                match app.services.events.recv_timeout(Duration::from_secs(10)).expect("the clone settles") {
-                    UiEvent::App(AppEvent::WorkspaceCloneFinished { result, .. }) => break result,
-                    _ => {}
+                let event = app.services.events.recv_timeout(Duration::from_secs(10)).expect("the clone settles");
+                if let UiEvent::App(AppEvent::WorkspaceCloneFinished { result, .. }) = event {
+                    break result;
                 }
             };
             assert!(

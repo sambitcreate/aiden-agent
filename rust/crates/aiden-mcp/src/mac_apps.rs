@@ -269,7 +269,7 @@ pub fn is_local_stdio(server: &McpServer) -> bool {
 mod tests {
     use super::*;
 
-    /// ts: `execFile(file, args, { timeout: 5_000, maxBuffer: 64 * 1024 })` (mcp-mac-apps.ts:109-119)
+    /// rust-only: main runs each with `execFile(file, args, { timeout: 5_000, maxBuffer: 64 * 1024 })` (mcp-mac-apps.ts:109-119)
     #[test]
     fn a_check_whose_program_does_not_answer_has_failed() {
         let (done, answers) = std::sync::mpsc::channel();

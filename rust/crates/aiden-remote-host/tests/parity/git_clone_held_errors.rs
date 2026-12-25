@@ -9,7 +9,7 @@ use aiden_remote_host::workspace_intake::{
     GitCloneErrorReason, GitCloneOutcome, GitCloneRequest, GitCloneRunnerOptions, IntakeCancel, create_git_clone_runner,
 };
 
-/// Main waits for `close` too (git-clone-runner.ts:191), so there such a clone never settles.
+/// rust-only: main waits for `close` too (git-clone-runner.ts:191), so there such a clone never settles.
 #[tokio::test]
 async fn a_helper_that_left_gits_group_and_holds_its_errors_does_not_hold_the_clone() {
     let dir = tempfile::tempdir().unwrap();
