@@ -52,6 +52,9 @@ mod memory_surface_matrix;
 mod pi_cache_warming;
 mod pi_thinking_disclosure_integration;
 mod pi_turn_boundary;
+mod prompt {
+    mod computer_use_guidance;
+}
 mod prompt_prefix_stability;
 mod tool_loop_guard;
 mod vcc;

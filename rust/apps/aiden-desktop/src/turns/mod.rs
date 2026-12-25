@@ -1317,14 +1317,18 @@ impl App {
     /// TS `handleSend` after `appendMessage`: `if (generationIntentRef.current !== generationIntent
     /// || (firstDraft && (!mountedRef.current || chatIdRef.current !== chatId)))` abandons the turn.
     /// Ordinary sends keep only the generation-intent guard (a Stop bumps it); a first draft send
-    /// also needs the composer to still show its draft.
+    /// also needs the composer to still show its draft, and a goal's objective needs its chat to
+    /// still be open: the goal is not set, and no answer starts, for a chat the person left.
     fn post_append_start_is_current(&self, item: &recovery::PendingPostAppendStart) -> bool {
+        let needs_view = item.view_owned || self.goals.pending_goal.as_ref().is_some_and(|g| g.chat_id == item.chat_id);
         self.turns.test_seams.intent_for(&item.chat_id) == item.intent
-            && !(item.view_owned && self.composer_chat_id() != item.chat_id)
+            && !(needs_view && self.composer_chat_id() != item.chat_id)
     }
 
     /// `chatsApi.abandonTurn`: the lease is released and an unpromoted draft is discarded.
     fn abandon_post_append_start(&mut self, item: recovery::PendingPostAppendStart) {
+        // Its goal goes with it: the chat's next message must not become that goal's turn.
+        drop(self.goals.pending_goal.take_if(|goal| goal.chat_id == item.chat_id));
         if let Some(lease) = item.lease {
             drop(lease.release());
             drop(lease.settle_async_work(false));

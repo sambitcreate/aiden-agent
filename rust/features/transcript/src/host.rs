@@ -381,6 +381,9 @@ pub trait TranscriptActions {
     /// Open Environment → Review focused on `focus_path` with optional `highlight_paths`
     /// (`OutcomeShelf` diff pill click in `TurnDeck`).
     fn open_review_focus(&mut self, _focus_path: Option<&str>, _highlight_paths: &[String], _tx: &mut Tx) {}
+    /// Open the Environment panel's Artifacts tab (`OutcomeShelf`'s artifact pill,
+    /// `showTools("artifacts")`).
+    fn open_artifacts(&mut self, _tx: &mut Tx) {}
     /// Handle an effect emitted by the in-app link opener (`LinkOpenerProvider`).
     fn link_opener_effect(&mut self, effect: aiden_browser::link_opener::LinkOpenerEffect, tx: &mut Tx) {
         match effect {

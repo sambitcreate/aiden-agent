@@ -83,12 +83,12 @@ async fn a_damaged_file_keeps_what_is_valid_and_drops_foreign_vm_names_and_bad_s
 #[test]
 fn the_guest_driver_flag_is_kept_for_a_base_and_its_computers_only_when_it_is_well_formed() {
     let driver =
-        BotComputerGuestDriverRecord { version: "0.38.0".to_owned(), home: "/Users/lume".to_owned(), uid: 501 };
+        BotComputerGuestDriverRecord { version: "0.84.1".to_owned(), home: "/Users/lume".to_owned(), uid: 501 };
     let parsed = parse_bot_computers_state(&json!({
         "setup": { "baseBuild": "25G83", "guestDriver": driver },
         "computers": {
             "ada": { "vmName": format!("aiden-bot-{}", "a".repeat(16)), "baseBuild": "25G83", "createdAt": 1, "guestDriver": driver },
-            "bea": { "vmName": format!("aiden-bot-{}", "b".repeat(16)), "baseBuild": "25G83", "createdAt": 2, "guestDriver": { "version": "0.38.0", "home": "/var/root", "uid": 501 } },
+            "bea": { "vmName": format!("aiden-bot-{}", "b".repeat(16)), "baseBuild": "25G83", "createdAt": 2, "guestDriver": { "version": "0.84.1", "home": "/var/root", "uid": 501 } },
             "cy": { "vmName": format!("aiden-bot-{}", "c".repeat(16)), "baseBuild": "25G83", "createdAt": 3, "guestDriver": { "version": "latest", "home": "/Users/lume", "uid": 501 } },
         },
     }));
@@ -106,7 +106,7 @@ pub(crate) fn linux_state() -> Value {
         "settings": { "maxRunning": 3, "idleStopMinutes": 15, "defaultComputerMode": "dedicated", "later": 1 },
         "setup": {
             "guestOs": "linux", "baseBuild": "20261123-2671", "baseVersion": "13",
-            "guestDriver": { "version": "0.38.0", "home": "/home/aiden-bot", "uid": 1000 },
+            "guestDriver": { "version": "0.84.1", "home": "/home/aiden-bot", "uid": 1000 },
             "later": [1]
         },
         "vms": {

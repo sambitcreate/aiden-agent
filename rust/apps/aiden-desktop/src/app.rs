@@ -4318,6 +4318,7 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     if !s.navigation.is_deferring_side_effects() {
         changed |= crate::git_review_ui::poll(s, tx);
         changed |= crate::git_queries::poll(s, tx);
+        crate::github_pr::poll_current(s);
     }
     changed |= crate::worktree_send::poll(s, tx);
     // NOTE R-sched-A1: a scheduled turn that ended without a terminal event settles its run.

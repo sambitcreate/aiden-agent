@@ -11,6 +11,8 @@
 //! - inertia-aware wheel stepping + `↑`/`↓`/`PageUp`/`PageDown`/`Home`/`End` keyboard navigation,
 //! - reduced-motion-safe compositor enter transition (`Motion::fast`).
 
+mod outcome_shelf;
+
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -19,17 +21,17 @@ use aiden_icons::lucide;
 use aiden_markdown::MarkdownTheme;
 use aiden_protocol::{AgentStep, ChatMessage, ChatRole, GenerationTimeline};
 use aiden_shared::provider_failure::parse_provider_failure_v1;
+use aiden_subagents::wire::{SubagentMessageReferenceV1, SubagentRunSnapshot};
 use aiden_theme::generated::RADII;
 use aiden_transcript_core::presentation::is_questionnaire_step;
-use aiden_transcript_core::steps::summarize_activity;
+use aiden_transcript_core::subagent_view::{parse_message_subagent_reference, snapshot_fields};
 use aiden_transcript_core::timeline::{extraction, questionnaire, recording};
 use aiden_transcript_core::turn_deck::{
     InnerScrollState, TurnCard, TurnDotKind, WheelGestureState, WheelTurnDecision, WheelTurnInput,
     compute_visible_dot_window, decide_wheel_turn_step, group_turn_cards,
 };
 use aiden_transcript_core::turn_outcomes::{
-    TurnOutcome, WorkingBubblePhase, WorkingBubbleTone, derive_turn_outcomes, extract_final_answer,
-    resolve_working_bubble_phase,
+    WorkingBubblePhase, WorkingBubbleTone, derive_turn_outcomes, extract_final_answer, resolve_working_bubble_phase,
 };
 use aiden_transcript_core::work_details::WorkDetailsMode;
 use aiden_ui::components::button::{Button, Size, Variant};
@@ -45,7 +47,7 @@ use crate::attachments;
 use crate::bubble;
 use crate::callouts;
 use crate::chat_find_bar;
-use crate::host::TranscriptHost;
+use crate::host::{TranscriptHost, TranscriptSnapshot};
 use crate::list::{RowPlan, TailSlot, background_subagent_cards, fork_offer, image_placements, tail_slot};
 use crate::notice_card;
 use crate::reasoning::{self, ReasoningProps};
@@ -100,6 +102,9 @@ pub struct TurnDeckUi {
     pub work_trace_open: Option<String>,
     /// Card ids whose OutcomeShelf is expanded (minimized by default).
     pub outcome_shelf_expanded: BTreeSet<String>,
+    /// How far the open card's outcomes are scrolled, and whether more lie to the left and right.
+    pub shelf_offset: f32,
+    pub shelf_edges: (bool, bool),
     /// Scrubber dot currently hovered or focused (displays peek tooltip).
     pub hovered_dot: Option<usize>,
 }
@@ -724,209 +729,34 @@ fn work_trace_popover<H: TranscriptHost + 'static>(
     p.apply_shadows(body, p.elevation.popover)
 }
 
-/// Minimized-by-default outcome strip directly beneath an AI answer bubble (`OutcomeShelf`).
-fn outcome_shelf<H: TranscriptHost + 'static>(
-    host: &H,
-    card_id: &str,
-    outcomes: &[TurnOutcome],
-    timeline: Option<&GenerationTimeline>,
-    theme: &MarkdownTheme,
-) -> Option<El> {
-    if outcomes.is_empty() {
-        return None;
+/// The helper runs a card answers for (`effectiveSubagents`, `activeTurnSubagents`): the live
+/// turn's own, the ones its reply stored, or on the newest card the ones no reply stored.
+fn card_subagents(
+    snap: &TranscriptSnapshot,
+    card: &TurnCard,
+    total_cards: usize,
+    reply: Option<&ChatMessage>,
+    stored: Option<&SubagentMessageReferenceV1>,
+) -> Vec<SubagentRunSnapshot> {
+    if !snap.subagents_enabled {
+        return Vec::new();
     }
-    let p = &theme.pal;
-    let t = &theme.ty;
-    let expanded = host.transcript_ui().turn_deck.outcome_shelf_expanded.contains(card_id);
-    let mut pills = row().w_full().flex_wrap().items_center().gap(6.0);
-
-    for (idx, outcome) in outcomes.iter().enumerate() {
-        match outcome {
-            TurnOutcome::Issue { label, .. } => {
-                let cid = card_id.to_owned();
-                pills = pills.child(
-                    Button::<H>::new(format!("outcome-issue-{card_id}-{idx}"), label.clone())
-                        .variant(Variant::Muted)
-                        .size(Size::Small)
-                        .icon(&lucide::TRIANGLE_ALERT)
-                        .reduced(theme.reduced_motion)
-                        .on_press(move |h: &mut H, tx: &mut Tx| {
-                            h.transcript_ui_mut().turn_deck.set_work_trace_open(Some(cid.clone()));
-                            tx.focus(WORK_TRACE_POPOVER_KEY, true);
-                        })
-                        .build(p, t),
-                );
-            }
-            TurnOutcome::Diff { files, total_additions, total_deletions } => {
-                let count = files.len();
-                let summary = if count == 1 {
-                    format!("1 file +{total_additions}/-{total_deletions}")
-                } else {
-                    format!("{count} files +{total_additions}/-{total_deletions}")
-                };
-                let focus = files.first().map(|f| f.path.clone());
-                let highlights: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
-                pills = pills.child(
-                    Button::<H>::new(format!("outcome-diff-{card_id}-{idx}"), summary)
-                        .variant(Variant::Muted)
-                        .size(Size::Small)
-                        .icon(&lucide::FILE_DIFF)
-                        .reduced(theme.reduced_motion)
-                        .on_press(move |h: &mut H, tx| {
-                            h.open_review_focus(focus.as_deref(), &highlights, tx);
-                        })
-                        .build(p, t),
-                );
-            }
-            TurnOutcome::Subagent { label, run_ids, .. } => {
-                let first_run = run_ids.first().cloned();
-                pills = pills.child(
-                    Button::<H>::new(format!("outcome-subagent-{card_id}-{idx}"), label.clone())
-                        .variant(Variant::Muted)
-                        .size(Size::Small)
-                        .icon(&lucide::USERS)
-                        .reduced(theme.reduced_motion)
-                        .on_press(move |h: &mut H, tx| {
-                            if let Some(run_id) = &first_run {
-                                h.open_subagent(run_id, tx);
-                            }
-                        })
-                        .build(p, t),
-                );
-            }
-            TurnOutcome::Check { title, .. } => {
-                pills = pills.child(
-                    row()
-                        .key(format!("outcome-check-{card_id}-{idx}"))
-                        .items_center()
-                        .gap(4.0)
-                        .px(8.0)
-                        .py(4.0)
-                        .radius(RADII.menu)
-                        .fill(p.status(Tone::Green).surface)
-                        .child(icon(&lucide::CHECK, 12.0).color(p.status(Tone::Green).ink).a11y_hidden())
-                        .child(
-                            text(title.clone()).font(t.mini).color(p.status(Tone::Green).ink).truncate().max_w(220.0),
-                        ),
-                );
-            }
-            TurnOutcome::Artifact { title, .. } => {
-                pills = pills.child(
-                    row()
-                        .key(format!("outcome-artifact-{card_id}-{idx}"))
-                        .items_center()
-                        .gap(4.0)
-                        .px(8.0)
-                        .py(4.0)
-                        .radius(RADII.menu)
-                        .fill(p.well)
-                        .child(icon(&lucide::FILE_TEXT, 12.0).color(p.text2).a11y_hidden())
-                        .child(text(title.clone()).font(t.mini).color(p.text2).truncate().max_w(200.0)),
-                );
-            }
-            TurnOutcome::Recording { title, .. } => {
-                pills = pills.child(
-                    row()
-                        .key(format!("outcome-recording-{card_id}-{idx}"))
-                        .items_center()
-                        .gap(4.0)
-                        .px(8.0)
-                        .py(4.0)
-                        .radius(RADII.menu)
-                        .fill(p.well)
-                        .child(icon(&lucide::VIDEO, 12.0).color(p.text2).a11y_hidden())
-                        .child(text(title.clone()).font(t.mini).color(p.text2).truncate().max_w(200.0)),
-                );
-            }
-            TurnOutcome::Image { attachment, .. } | TurnOutcome::File { attachment } => {
-                pills = pills.child(
-                    row()
-                        .key(format!("outcome-att-{card_id}-{idx}"))
-                        .items_center()
-                        .gap(4.0)
-                        .px(8.0)
-                        .py(4.0)
-                        .radius(RADII.menu)
-                        .fill(p.well)
-                        .child(icon(&lucide::PAPERCLIP, 12.0).color(p.text2).a11y_hidden())
-                        .child(
-                            text(attachment.name.as_str().to_owned())
-                                .font(t.mini)
-                                .color(p.text2)
-                                .truncate()
-                                .max_w(180.0),
-                        ),
-                );
-            }
-        }
+    if card.is_live {
+        return snap.live_subagents.clone();
     }
-
-    let toggle_id = card_id.to_owned();
-    let toggle_label = if expanded { "Hide details" } else { "Details" };
-    pills = pills.child(
-        Button::<H>::new(format!("outcome-toggle-{card_id}"), toggle_label)
-            .variant(Variant::Transparent)
-            .size(Size::Small)
-            .reduced(theme.reduced_motion)
-            .on_press(move |h: &mut H, _| {
-                let set = &mut h.transcript_ui_mut().turn_deck.outcome_shelf_expanded;
-                if set.contains(&toggle_id) {
-                    set.remove(&toggle_id);
-                } else {
-                    set.insert(toggle_id.clone());
-                }
-            })
-            .build(p, t)
-            .expanded(expanded),
-    );
-
-    let mut shelf = col().key(format!("{OUTCOME_SHELF_KEY}-{card_id}")).w_full().gap(6.0).child(pills);
-
-    if expanded {
-        let mut details = col().w_full().gap(6.0).padding(10.0).radius(RADII.card).fill(p.well);
-        if let Some(tl) = timeline
-            && !tl.steps.is_empty()
-        {
-            details = details.child(text(summarize_activity(tl)).font(t.mini).color(p.text3));
-        }
-        for outcome in outcomes {
-            if let TurnOutcome::Diff { files, .. } = outcome {
-                let all_paths: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
-                for file in files {
-                    let focus_path = file.path.clone();
-                    let highlights = all_paths.clone();
-                    details = details.child(
-                        row()
-                            .key(format!("outcome-file-{card_id}-{}", file.path))
-                            .role("button")
-                            .label(format!("Inspect {} in Review", file.path))
-                            .focusable(true)
-                            .focus_default(p)
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .px(8.0)
-                            .py(4.0)
-                            .radius(RADII.menu)
-                            .hover_fill(p.list_hover)
-                            .on_press(move |h: &mut H, tx: &mut Tx| {
-                                h.open_review_focus(Some(&focus_path), &highlights, tx);
-                            })
-                            .child(text(file.path.clone()).font(t.small).color(p.text).truncate().min_w(0.0).grow(1.0))
-                            .child(
-                                text(format!("+{} -{}", file.additions, file.deletions))
-                                    .font(t.mini)
-                                    .color(p.text3)
-                                    .nowrap(),
-                            ),
-                    );
-                }
-            }
-        }
-        shelf = shelf.child(details);
+    if reply.is_none() {
+        return Vec::new();
     }
-
-    Some(shelf)
+    let runs = snap.background_subagents.iter();
+    if let Some(stored) = stored.filter(|stored| !stored.run_ids.is_empty()) {
+        return runs.filter(|run| stored.run_ids.iter().any(|id| id == snapshot_fields(run).run_id)).cloned().collect();
+    }
+    if card.index + 1 != total_cards || snap.background_subagents.is_empty() {
+        return Vec::new();
+    }
+    let owned: BTreeSet<String> =
+        snap.messages.iter().filter_map(parse_message_subagent_reference).flat_map(|stored| stored.run_ids).collect();
+    runs.filter(|run| !owned.contains(snapshot_fields(run).run_id)).cloned().collect()
 }
 
 #[allow(clippy::too_many_arguments, reason = "renders every card section with shared Find painter")]
@@ -1074,7 +904,7 @@ fn active_turn_card<H: TranscriptHost + 'static>(
                 assistant.attachments.as_deref().unwrap_or(&[]),
                 format!("message:{}", assistant.id),
                 false,
-                aiden_transcript_core::subagent_view::parse_message_subagent_reference(assistant),
+                parse_message_subagent_reference(assistant),
             )
         } else {
             ("", None, "", Vec::new(), &[][..], card.id.clone(), false, None)
@@ -1333,8 +1163,18 @@ fn active_turn_card<H: TranscriptHost + 'static>(
         ));
     }
 
-    let outcomes = derive_turn_outcomes(timeline, &shown_attachments, subagent_ref.as_ref());
-    if let Some(shelf) = outcome_shelf(host, &card.id, &outcomes, timeline, theme) {
+    let runs = card_subagents(snap, card, total_cards, settled_assistant.map(|(_, m)| m), subagent_ref.as_ref());
+    let stored_runs = subagent_ref.as_ref().filter(|_| snap.subagents_enabled);
+    let outcomes = derive_turn_outcomes(timeline, &shown_attachments, &runs, stored_runs);
+    let shelf = outcome_shelf::ShelfProps {
+        card_id: &card.id,
+        outcomes: &outcomes,
+        timeline,
+        inspectable: has_trace_content,
+        image_chat,
+        message_key: &msg_key,
+    };
+    if let Some(shelf) = outcome_shelf::view(host, &shelf, theme) {
         card_col = card_col.child(shelf);
     }
 
@@ -1481,5 +1321,7 @@ pub fn view<H: TranscriptHost + 'static>(
     deck
 }
 
+#[cfg(test)]
+mod shelf_tests;
 #[cfg(test)]
 mod tests;
