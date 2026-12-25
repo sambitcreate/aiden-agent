@@ -53,6 +53,8 @@ const IMMEDIATE: [&str; 6] =
 
 /// Persists one journal write (archive first, then live).
 pub type PersistJournal = Arc<dyn Fn(JournalWrite) -> BoxFut<'static, HostResult<()>> + Send + Sync>;
+/// `onPersistenceError(error)`.
+pub type OnPersistenceError = Arc<dyn Fn(&HostError) + Send + Sync>;
 /// `cancel(streamId, ownerDocumentId)`.
 pub type CancelRun = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
 /// `approve(approvalId, decision, ownerDocumentId, scope?)`.
@@ -115,7 +117,7 @@ pub struct StreamOptions {
     /// Journal writer.
     pub persist: Option<PersistJournal>,
     /// Hears of every journal write that failed; the next change is written again.
-    pub on_persistence_error: Option<Arc<dyn Fn(&HostError) + Send + Sync>>,
+    pub on_persistence_error: Option<OnPersistenceError>,
     /// Coalescing window for non-boundary events (`None`: [`DEFAULT_PERSIST_COALESCE_MS`], longer
     /// while the running replies are large).
     pub persist_coalesce_ms: Option<i64>,
