@@ -10,8 +10,8 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 
 use aiden_git::{
-    CancelToken, CommitInput, CommitMode, CommitResult, Comparison, ComparisonDiffInput, DiffInput, FileDiff, GitError,
-    GitReview, PushCapability, PushInput, PushResult, ReviewFileStatus,
+    CancelToken, CommitInput, CommitMode, CommitResult, Comparison, FileDiff, GitError, GitReview, PushCapability,
+    PushInput, PushResult, ReviewFileStatus,
 };
 use aiden_github::chat_pr_service::{
     ChatPullRequestCreateOutcome, ChatPullRequestDetectResult, ChatPullRequestLinkResult, CreatePullRequestInput,
@@ -37,6 +37,10 @@ use crate::hosts::kit;
 #[path = "git_review_diff/mod.rs"]
 mod review_diff;
 pub use review_diff::{PARSED_DIFF_CAPACITY, REVIEW_DIFF_MODE_KEY, REVIEW_DIFF_VIEW_KEY, ReviewDiffView};
+#[path = "git_review_panel/mod.rs"]
+mod panel;
+pub use panel::{ReviewPanel, review_tab_body};
+pub(crate) use panel::{branches_changed, visible as review_visible};
 
 pub const REVIEW_LIST_KEY: &str = "git-review-list";
 pub const REVIEW_REFRESH_KEY: &str = "git-review-refresh";
@@ -75,7 +79,10 @@ pub const PUSH_REMOTE_PREFIX: &str = "git-push-remote:";
 /// The remote `Select` trigger (`aria-label="Push remote"`).
 pub const PUSH_REMOTE_KEY: &str = "git-push-remote";
 pub const COMPARE_TARGET_KEY: &str = "git-compare-target";
-pub const COMPARE_TARGET_PREFIX: &str = "git-compare-branch:";
+/// Compare's Refresh.
+pub const COMPARE_REFRESH_KEY: &str = "git-compare-refresh";
+/// The reply filter's Open file.
+pub const REVIEW_FILTER_OPEN_KEY: &str = "git-review-reply-filter-open";
 
 /// `motion-safe:animate-spin`: one linear turn a second.
 const SPIN: &[rune::Beat] = &[
@@ -119,7 +126,10 @@ pub struct GitPanel {
     pub push_remote_menu_highlight: Option<usize>,
     pub compare: Option<Comparison>,
     pub compare_error: Option<String>,
+    /// The full ref Compare reads (`refs/heads/…` or `refs/remotes/…`); empty until one is chosen.
     pub compare_target: String,
+    /// The reply filter, the comparison's branches and which diff is drawn.
+    pub panel: ReviewPanel,
     /// When the review was last read (`0` = never).
     pub last_review_ms: i64,
     /// When the push capability was last read.
@@ -205,64 +215,7 @@ fn review_folder(s: &App) -> Option<(String, String, PathBuf)> {
     crate::quick_view::active_workspace_info(s)
 }
 
-fn status_letter(status: ReviewFileStatus) -> &'static str {
-    match status {
-        ReviewFileStatus::Added => "A",
-        ReviewFileStatus::Conflicted => "U",
-        ReviewFileStatus::Copied => "C",
-        ReviewFileStatus::Deleted => "D",
-        ReviewFileStatus::Modified => "M",
-        ReviewFileStatus::Renamed => "R",
-        ReviewFileStatus::Untracked => "?",
-    }
-}
-
-fn file_name(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
-}
-
-fn parent_path(path: &str) -> String {
-    path.rsplit_once('/').map(|(parent, _)| parent.to_owned()).unwrap_or_default()
-}
-
 impl App {
-    /// `gitApi.review`: read the workspace review (and the push state when it is absent).
-    pub fn git_review_refresh(&mut self) {
-        let Some((_, _, folder)) = review_folder(self) else {
-            self.git.review = None;
-            self.git.review_error = Some("This workspace has no accessible folder.".to_owned());
-            return;
-        };
-        self.environment_ui.git_busy = true;
-        self.git.last_review_ms = self.now();
-        let service = git_service(self);
-        let result = service.review(&folder, None);
-        self.environment_ui.git_busy = false;
-        match result {
-            Ok(review) => {
-                self.git.review_error = None;
-                let selected = self.git.selected_path.clone();
-                self.git.review = Some(review);
-                if let Some(path) = selected {
-                    if self.git.review.as_ref().is_some_and(|review| review.files.iter().any(|file| file.path == path))
-                    {
-                        self.git_review_select(&path);
-                    } else {
-                        self.git.selected_path = None;
-                        self.git.diff = None;
-                        self.git.diff_error = None;
-                    }
-                }
-                self.git_refresh_capability();
-            }
-            Err(error) => {
-                self.git.review = None;
-                self.git.review_error = Some(error.message);
-            }
-        }
-        self.sync();
-    }
-
     /// `gitApi.pushCapability`: the reviewed push state.
     pub fn git_refresh_capability(&mut self) {
         let Some((_, _, folder)) = review_folder(self) else {
@@ -291,38 +244,6 @@ impl App {
                 self.git.capability = None;
                 self.git.push_error = Some(error.message);
             }
-        }
-    }
-
-    /// Selects a reviewed file and loads its frozen diff.
-    pub fn git_review_select(&mut self, path: &str) {
-        self.git.selected_path = Some(path.to_owned());
-        self.git.diff = None;
-        self.git.diff_error = None;
-        let Some((_, _, folder)) = review_folder(self) else { return };
-        let service = git_service(self);
-        if !self.git.compare_target.is_empty() {
-            let Some(comparison) = self.git.compare.clone() else { return };
-            let input = ComparisonDiffInput {
-                expected_head: comparison.expected_head,
-                expected_target: comparison.expected_target,
-                merge_base: comparison.merge_base,
-                path: path.to_owned(),
-                target_ref: comparison.target_ref,
-            };
-            match service.comparison_diff(&folder, &input, None) {
-                Ok(diff) => self.git.set_diff(Some(diff)),
-                Err(error) => self.git.diff_error = Some(error.message),
-            }
-            return;
-        }
-        let Some(snapshot) = self.git.review.as_ref().and_then(|review| review.commit.snapshot.clone()) else {
-            self.git.diff_error = Some("This review cannot be frozen safely. Refresh changes.".to_owned());
-            return;
-        };
-        match service.diff(&folder, &DiffInput { expected_snapshot: snapshot, path: path.to_owned() }, None) {
-            Ok(diff) => self.git.set_diff(Some(diff)),
-            Err(error) => self.git.diff_error = Some(error.message),
         }
     }
 
@@ -754,39 +675,6 @@ impl App {
         self.git.pushed = None;
         self.sync();
     }
-
-    /// `gitApi.compare`: the selected branch against the merge base.
-    pub fn git_compare(&mut self) {
-        let target = self.git.compare_target.trim().to_owned();
-        if target.is_empty() {
-            return;
-        }
-        let Some((_, _, folder)) = review_folder(self) else { return };
-        let service = git_service(self);
-        match service.compare(&folder, &format!("refs/heads/{target}"), None) {
-            Ok(comparison) => {
-                self.git.compare_error = None;
-                self.git.compare = Some(comparison);
-                self.git.selected_path = None;
-                self.git.diff = None;
-            }
-            Err(error) => {
-                self.git.compare = None;
-                self.git.compare_error = Some(error.message);
-            }
-        }
-        self.sync();
-    }
-
-    /// Switches Review back to the working tree (leaving Compare).
-    pub fn git_compare_clear(&mut self) {
-        self.git.compare = None;
-        self.git.compare_target.clear();
-        self.git.compare_error = None;
-        self.git.selected_path = None;
-        self.git.diff = None;
-        self.sync();
-    }
 }
 
 /// Lands a finished commit/push and the Pushed state's pull-request answers; wakes the UI while
@@ -841,15 +729,16 @@ fn poll_jobs(s: &mut App, tx: &mut Tx) -> bool {
 /// Polls Review while its tab or a dialog is visible.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let mut changed = poll_jobs(s, tx);
-    let review_visible =
-        s.environment_ui.tools_open && s.environment_ui.active_tab == crate::environment_ui::EnvironmentTab::Review;
+    let review_visible = panel::visible(s);
     let dialog_visible = s.git.commit_dialog.open || s.git.push_dialog.open;
     review_diff::release_when_hidden(s, review_visible);
+    changed |= panel::poll(s, review_visible, tx);
     if (!review_visible && !dialog_visible) || s.git.job.is_some() {
         return changed;
     }
     let now = s.now();
-    if now.saturating_sub(s.git.last_review_ms) >= REVIEW_POLL_MS && review_folder(s).is_some() {
+    let reviewing = dialog_visible || panel::reading_changes(s);
+    if reviewing && now.saturating_sub(s.git.last_review_ms) >= REVIEW_POLL_MS && review_folder(s).is_some() {
         s.git_review_refresh();
         changed = true;
     }
@@ -858,231 +747,6 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed
-}
-
-/// The Review tab body: tabs, the reviewed file list and the selected diff.
-pub fn review_body(s: &App) -> El {
-    let (p, t, _) = kit(s);
-    if s.environment_ui.review_subtab == crate::environment_ui::ReviewSubtab::Compare {
-        return compare_body(s, &p, &t);
-    }
-    let mut list = col().key(REVIEW_LIST_KEY).role("list").label("Changes").w_full().gap(1.0);
-    let Some(review) = &s.git.review else {
-        let message = s.git.review_error.as_deref().unwrap_or("Loading changes\u{2026}");
-        return col().w_full().gap(8.0).padding(12.0).child(text(message).font(t.small).color(p.text2));
-    };
-    let branch = review.branch.clone().unwrap_or_else(|| "current branch".to_owned());
-    let commit_disabled = !review.commit.allowed;
-    let commit = Button::<App>::new(REVIEW_COMMIT_KEY, "Commit")
-        .variant(Variant::Accent)
-        .size(Size::Small)
-        .disabled(commit_disabled)
-        .on_press(|s: &mut App, tx| s.git_open_commit(tx))
-        .build(&p, &t);
-    let push = Button::<App>::new(REVIEW_PUSH_KEY, "Push")
-        .variant(Variant::Bar)
-        .size(Size::Small)
-        .disabled(!s.git.capability.as_ref().is_some_and(|capability| capability.allowed))
-        .on_press(|s: &mut App, tx| s.git_open_push(tx))
-        .build(&p, &t);
-    let refresh = Button::<App>::new(REVIEW_REFRESH_KEY, "Refresh")
-        .variant(Variant::Transparent)
-        .size(Size::Small)
-        .on_press(|s: &mut App, _| s.git_review_refresh())
-        .build(&p, &t);
-    let header = row()
-        .w_full()
-        .gap(6.0)
-        .items_center()
-        .child(text(branch.clone()).font(t.small_strong).color(p.text).truncate())
-        .child(el().grow(1.0))
-        .child(refresh)
-        .child(push)
-        .child(commit);
-    if review.files.is_empty() {
-        // `review-panel.tsx`'s clean state: a green check pill, a strong title and the secondary
-        // promise that new edits appear here.
-        let green = p.status(aiden_ui::pal::Tone::Green);
-        list = list.child(
-            col()
-                .key("git-review-clean")
-                .w_full()
-                .items_center()
-                .justify_center()
-                .gap(8.0)
-                .px(24.0)
-                .py(24.0)
-                .child(
-                    el().size(36.0, 36.0)
-                        .radius(RADII.pill)
-                        .fill(green.surface)
-                        .items_center()
-                        .justify_center()
-                        .child(rune::icon(&aiden_icons::lucide::CHECK, 18.0).color(green.ink).a11y_hidden()),
-                )
-                .child(text("Working tree is clean").font(t.strong).color(p.text))
-                .child(
-                    text("New edits will appear here without moving you away from the conversation.")
-                        .font(t.small)
-                        .color(p.text2)
-                        .max_w(384.0)
-                        .align(rune::Align::Center)
-                        .wrap(),
-                ),
-        );
-    }
-    for file in &review.files {
-        let path = file.path.clone();
-        let selected = s.git.selected_path.as_deref() == Some(path.as_str());
-        let mut label = String::new();
-        let parent = parent_path(&path);
-        if !parent.is_empty() {
-            label.push_str(&parent);
-            label.push('/');
-        }
-        label.push_str(file_name(&path));
-        let mut row_el =
-            row()
-                .key(format!("{REVIEW_FILE_ROW_PREFIX}{path}"))
-                .role("button")
-                .label(format!("{} {}", status_letter(file.status), label))
-                .w_full()
-                .gap(6.0)
-                .padding(7.0)
-                .radius(RADII.control)
-                .fill(if selected { p.list_selection } else { p.window_base })
-                .focus_selected(selected)
-                .on_press({
-                    let path = path.clone();
-                    move |s: &mut App| s.git_review_select(&path)
-                })
-                .child(
-                    text(status_letter(file.status))
-                        .font(t.mini)
-                        .color(if file.status == ReviewFileStatus::Conflicted { p.support[0].fill } else { p.text3 }),
-                )
-                .child(text(label).font(t.small).color(p.text).truncate());
-        let stats = format!("+{} \u{2212}{}", file.additions.unwrap_or(0), file.deletions.unwrap_or(0));
-        row_el = row_el.child(el().grow(1.0)).child(text(stats).font(t.mini).color(p.text3));
-        list = list.child(row_el);
-    }
-    let summary = format!(
-        "{} {} \u{00b7} +{} \u{2212}{}",
-        review.summary.file_count,
-        if review.summary.file_count == 1 { "file" } else { "files" },
-        review.summary.additions,
-        review.summary.deletions
-    );
-    let mut body = col()
-        .key("environment-review-changes")
-        .role("tabpanel")
-        .label("Changes")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .gap(8.0)
-        .padding(12.0)
-        .child(header)
-        .child(
-            row()
-                .w_full()
-                .gap(6.0)
-                .items_center()
-                .child(text(summary).font(t.mini).color(p.text3))
-                .child(el().grow(1.0))
-                .child(text(format!("HEAD \u{00b7} {}", branch)).font(t.mini).color(p.text3)),
-        )
-        .child(list);
-    // A clean tree's commit reason restates the empty state; React shows only the empty state.
-    if let Some(reason) = review.commit.reason.as_ref().filter(|_| !review.files.is_empty()) {
-        body = body.child(text(reason.clone()).font(t.small).color(p.support[2].fill));
-    } else if let Some(error) = &s.git.review_error {
-        body = body.child(text(error.clone()).font(t.small).color(p.support[2].fill));
-    }
-    if s.git.selected_path.is_some() {
-        body = body.child(review_diff::diff_pane(s));
-    }
-    body
-}
-
-fn compare_body(s: &App, p: &Pal, t: &Type) -> El {
-    let mut body = col()
-        .key("environment-review-compare")
-        .role("tabpanel")
-        .label("Compare")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .gap(8.0)
-        .padding(12.0);
-    let branches = &s.environment_ui.git_probe.branches;
-    let mut choices = col().role("listbox").label("Compare with branch").gap(2.0);
-    for branch in branches.iter().filter(|branch| branch.as_str() != "main") {
-        let selected = s.git.compare_target == *branch;
-        choices = choices.child(
-            row()
-                .key(format!("{COMPARE_TARGET_PREFIX}{branch}"))
-                .role("button")
-                .label(format!("Compare with {branch}"))
-                .w_full()
-                .padding(6.0)
-                .radius(RADII.control)
-                .fill(if selected { p.list_selection } else { p.window_base })
-                .focus_selected(selected)
-                .on_press({
-                    let branch = branch.clone();
-                    move |s: &mut App| {
-                        s.git.compare_target = branch.clone();
-                        s.git_compare();
-                    }
-                })
-                .child(text(branch.clone()).font(t.small).color(p.text).truncate()),
-        );
-    }
-    body = body.child(text("Compare with a local or last-fetched branch").font(t.small_strong).color(p.text));
-    body = body.child(choices);
-    if let Some(error) = &s.git.compare_error {
-        body = body.child(text(error.clone()).font(t.small).color(p.support[2].fill));
-    }
-    let Some(comparison) = &s.git.compare else { return body };
-    body = body.child(
-        text(format!(
-            "{} ahead, {} behind \u{00b7} base {}",
-            comparison.ahead,
-            comparison.behind,
-            comparison.merge_base.chars().take(8).collect::<String>()
-        ))
-        .font(t.mini)
-        .color(p.text3),
-    );
-    let mut files = col().key(REVIEW_LIST_KEY).role("list").label("Compared files").w_full().gap(1.0);
-    for file in &comparison.files {
-        let path = file.path.clone();
-        let selected = s.git.selected_path.as_deref() == Some(path.as_str());
-        files = files.child(
-            row()
-                .key(format!("{REVIEW_FILE_ROW_PREFIX}{path}"))
-                .role("button")
-                .label(format!("{} {path}", status_letter(file.status)))
-                .w_full()
-                .gap(6.0)
-                .padding(7.0)
-                .radius(RADII.control)
-                .fill(if selected { p.list_selection } else { p.window_base })
-                .focus_selected(selected)
-                .on_press({
-                    let path = path.clone();
-                    move |s: &mut App| s.git_review_select(&path)
-                })
-                .child(text(status_letter(file.status)).font(t.mini).color(p.text3))
-                .child(text(path).font(t.small).color(p.text).truncate()),
-        );
-    }
-    body = body.child(files);
-    if s.git.selected_path.is_some() {
-        body = body.child(review_diff::diff_pane(s));
-    }
-    body
 }
 
 /// The Commit dialog.
@@ -1270,7 +934,13 @@ pub fn commit_dialog(s: &App) -> El {
 
 /// React's compact `Callout` (`flex-row gap-2 rounded-control px-3 py-2 text-small`): a 16 px icon
 /// and the message on the tone's status surface, in its status ink.
-fn status_callout(icon: &'static rune::Icon, message: String, tone: aiden_ui::pal::Tone, p: &Pal, t: &Type) -> El {
+pub(crate) fn status_callout(
+    icon: &'static rune::Icon,
+    message: String,
+    tone: aiden_ui::pal::Tone,
+    p: &Pal,
+    t: &Type,
+) -> El {
     let ink = p.status(tone);
     row()
         .role("status")
@@ -1517,68 +1187,6 @@ pub fn push_dialog(s: &App) -> El {
         &m,
         &p,
         &t,
-    )
-}
-
-/// The Environment overview rows: Commit, Push and Compare, mirroring
-/// `ChangesRows`' actions (`environment-overview.tsx`).
-pub fn overview_rows(s: &App) -> Option<El> {
-    let (p, t, _) = kit(s);
-    if !s.environment_ui.git_probe.is_repo {
-        return None;
-    }
-    let review = s.git.review.as_ref();
-    let changed = review.map(|review| review.summary.file_count).unwrap_or(0) > 0;
-    let commit = Button::<App>::new("environment-overview-commit", "Commit")
-        .variant(Variant::Transparent)
-        .size(Size::Small)
-        .disabled(review.is_none_or(|review| !review.commit.allowed))
-        .on_press(|s: &mut App, tx| s.git_open_commit(tx))
-        .build(&p, &t);
-    let push = Button::<App>::new("environment-overview-push", "Push")
-        .variant(Variant::Transparent)
-        .size(Size::Small)
-        .disabled(!s.git.capability.as_ref().is_some_and(|capability| capability.allowed))
-        .on_press(|s: &mut App, tx| s.git_open_push(tx))
-        .build(&p, &t);
-    let compare = Button::<App>::new("environment-overview-compare", "Compare branch")
-        .variant(Variant::Transparent)
-        .size(Size::Small)
-        .on_press(|s: &mut App, tx| {
-            s.environment_ui.tools_open = true;
-            s.environment_ui.select_tab(crate::environment_ui::EnvironmentTab::Review);
-            s.set_review_mode(crate::environment_ui::ReviewSubtab::Compare);
-            s.git_review_refresh();
-            tx.focus(COMPARE_TARGET_KEY, false);
-        })
-        .build(&p, &t);
-    let summary = review.map_or_else(
-        || "Changes unavailable".to_owned(),
-        |review| {
-            format!(
-                "{} files \u{00b7} +{} \u{2212}{}",
-                review.summary.file_count, review.summary.additions, review.summary.deletions
-            )
-        },
-    );
-    Some(
-        col()
-            .key("environment-overview-git")
-            .role("group")
-            .label("Working tree")
-            .w_full()
-            .gap(3.0)
-            .child(
-                row()
-                    .w_full()
-                    .gap(4.0)
-                    .items_center()
-                    .child(text(summary).font(t.small).color(if changed { p.text } else { p.text3 }).truncate())
-                    .child(el().grow(1.0))
-                    .child(commit)
-                    .child(push),
-            )
-            .child(compare),
     )
 }
 
