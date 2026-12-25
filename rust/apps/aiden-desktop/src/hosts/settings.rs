@@ -26,7 +26,7 @@ fn map_settings_write<T>(
     }
 }
 
-fn restart_refusal(app: &App) -> Option<aiden_updater::AppUpdateRestartRefusal> {
+pub(crate) fn restart_refusal(app: &App) -> Option<aiden_updater::AppUpdateRestartRefusal> {
     if app.environment_ui.git_busy || crate::create_images::is_closing(app) || app.services.quit.is_committed() {
         Some(aiden_updater::AppUpdateRestartRefusal::Busy)
     } else if !app.services.updater.capabilities().app_updates {
@@ -110,6 +110,13 @@ impl SettingsHost for App {
             aiden_keymap::CommandCapability::DesignLive => self.design_live_enabled(),
             aiden_keymap::CommandCapability::CreateImages => self.create_images_enabled(),
         }
+    }
+    fn global_shortcut_state(&self, id: aiden_keymap::CommandId) -> aiden_feature_settings::GlobalShortcutState {
+        use aiden_feature_settings::GlobalShortcutState as State;
+        if let Some(why) = self.menu.refusal(id) {
+            return State::Unavailable(Some(why.to_owned()));
+        }
+        if self.menu.shortcut_status().get(&id) == Some(&true) { State::Active } else { State::Off }
     }
     /// `shortcut:set-recording`: release global shortcuts while the recorder captures a chord.
     fn set_shortcut_recording(&mut self, recording: bool) {

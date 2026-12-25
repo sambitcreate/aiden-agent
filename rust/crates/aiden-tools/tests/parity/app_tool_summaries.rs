@@ -69,8 +69,22 @@ fn the_other_app_tools_say_what_the_person_is_agreeing_to() {
     ] {
         assert_eq!(summarize_tool_call(tool, &args), summary);
     }
-    // Only the start of a long reply fits on the card.
-    let reply = json!({"action": "reply_thread", "threadId": "T1", "body": "x".repeat(900)});
-    let reply = summarize_tool_call("pull_request", &reply);
-    assert_eq!(reply, format!("Reply to PR review thread T1: \"{}\"", "x".repeat(500)));
+}
+
+/// Main leaves the description of a new pull request out and cuts a reply at 500 characters
+/// (coding-tools.ts:922-933), so the person approves text they never saw.
+#[test]
+fn text_posted_to_github_is_shown_whole() {
+    let body = format!("{}\nand a secret", "x".repeat(15_000));
+    let shown = aiden_json::to_string(&json!(body.as_str()));
+    let reply = json!({"action": "reply_thread", "threadId": "T1", "isHumanThread": true, "body": body.as_str()});
+    assert_eq!(
+        summarize_tool_call("pull_request", &reply),
+        format!("Reply to human PR review thread T1. Complete text (JSON-quoted): {shown}")
+    );
+    let create = json!({"action": "create", "title": "Fix it", "body": body.as_str()});
+    assert_eq!(
+        summarize_tool_call("pull_request", &create),
+        format!("Create pull request: Fix it. Complete description (JSON-quoted): {shown}")
+    );
 }

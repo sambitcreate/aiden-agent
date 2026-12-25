@@ -99,7 +99,7 @@ use aiden_feature_bots_pages::routines::{
     BotRoutinesAction, BotScheduledRoutine, RoutineEditorChange, RoutineEditorDraft, RoutineEditorEdits,
     bot_routines_view_with_edits,
 };
-use aiden_feature_bots_pages::wake_ups::{BotWakeUpRoutine, bot_routines_with_wake_ups_list, bot_self_wake_ups_switch};
+use aiden_feature_bots_pages::wake_ups::{BotWakeUpRoutine, bot_self_wake_ups_switch, bot_wake_ups_list};
 use aiden_feature_browser::{BrowserPanelVariant as FeatureBrowserVariant, browser_hold_notice};
 use aiden_generation_core::contracts::UsageOwner;
 use aiden_shell_core::route::Route;
@@ -1822,6 +1822,22 @@ fn bot_side_panel_view(
                     p,
                     t,
                 ))
+                .children(bot_wake_ups_list::<App>(
+                    &s.bots_ui.wake_ups,
+                    now_ms,
+                    &s.bots_ui.cancelled_wake_ups,
+                    Rc::new(|app: &mut App, id: String| {
+                        let updated_at = app.bots_ui.wake_ups.iter().find(|it| it.id == id).map(|it| it.updated_at);
+                        if let (Some(bot_id), Some(updated_at)) = (app.bots_ui.active_bot_id.clone(), updated_at)
+                            && app.bots_ui.cancelled_wake_ups.insert(id.clone())
+                        {
+                            app.services.bots.delete_routine_async(&bot_id, id, updated_at);
+                            app.sync();
+                        }
+                    }),
+                    p,
+                    t,
+                ))
                 .child(bot_event_routines_view_with_edits::<App>(
                     bot_name,
                     &s.bots_ui.event_routines,
@@ -1856,28 +1872,6 @@ fn bot_side_panel_view(
                             }
                         }
                         app.sync();
-                    }),
-                    p,
-                    t,
-                ))
-                .child(bot_routines_with_wake_ups_list::<App>(
-                    &s.bots_ui.wake_ups,
-                    now_ms,
-                    &s.bots_ui.cancelled_wake_ups,
-                    Rc::new(|app: &mut App, routine_id: String| {
-                        if let Some(routine) =
-                            app.bots_ui.routines.iter().find(|routine| routine.id == routine_id).cloned()
-                        {
-                            app.bots_ui.routine_editor =
-                                Some(RoutineEditorDraft::from_existing(&routine, local_today(app)));
-                            app.bots_ui.routine_editor_edits.sync(app.bots_ui.routine_editor.as_ref());
-                        }
-                        app.sync();
-                    }),
-                    Rc::new(|app: &mut App, wake_up_id: String| {
-                        if let Some(bot_id) = app.bots_ui.active_bot_id.clone() {
-                            app.services.bots.cancel_wake_up_async(&bot_id, wake_up_id);
-                        }
                     }),
                     p,
                     t,
@@ -4448,14 +4442,14 @@ pub(super) fn run_effects(app: &mut App, effects: Vec<BotChatEffect>) {
                 let granted = app.services.bots.runtime.connect_cards().grant(&bot_id, &plugin_id);
                 if granted.is_ok() {
                     app.services.bots.runtime.services.announce_settings_change(&bot_id);
-                    app.services.bots.refresh_live_async(&bot_id);
+                    app.services.bots.refresh_connect_cards_async(&bot_id);
                 }
                 app.bots_ui.chat_pane.on_connection_result(granted);
             }
             BotChatEffect::DismissConnection { bot_id, plugin_id } => {
                 let dismissed = app.services.bots.runtime.connect_cards().dismiss(&bot_id, &plugin_id);
                 if dismissed.is_ok() {
-                    app.services.bots.refresh_live_async(&bot_id);
+                    app.services.bots.refresh_connect_cards_async(&bot_id);
                 }
                 app.bots_ui.chat_pane.on_connection_result(dismissed);
             }
@@ -6479,6 +6473,16 @@ mod tests {
             h.update(|s, _| {
                 s.bots_ui.panel_tab = (*tab).to_owned();
                 if *tab == "routines" {
+                    s.bots_ui.wake_ups = vec![BotWakeUpRoutine {
+                        id: "wake-1".to_owned(),
+                        name: "Wake-up".to_owned(),
+                        prompt: "Check the oven.".to_owned(),
+                        enabled: true,
+                        next_run_at: None,
+                        pending_fire_count: 0,
+                        last_error: None,
+                        updated_at: 1,
+                    }];
                     s.bots_ui.routine_model_dialog = Some(BotRoutineModelDialogState {
                         routine_name: "Morning check".to_owned(),
                         settings: None,
@@ -6503,7 +6507,7 @@ mod tests {
             assert!(h.by_label(&format!("Bot panel: {tab}")).is_none(), "tab `{tab}` must not render placeholder text");
             if *tab == "routines" {
                 assert!(h.by_key("bot-event-routines").is_some());
-                assert!(h.by_key("bot-routines-list").is_some());
+                assert!(h.by_key("bot-wake-ups-list").is_some());
                 assert!(h.by_key("bot-routine-model-dialog").is_some());
             }
         }

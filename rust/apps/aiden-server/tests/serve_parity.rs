@@ -25,6 +25,7 @@ mod serve_parity {
     pub mod generation_watchdog_sleep;
     pub mod mcp_and_oauth;
     pub mod mcp_secret_masking;
+    pub mod preset_refusals;
     pub mod scheduled_checks;
     pub mod schedules_and_watchdog;
     pub mod session_transfer;

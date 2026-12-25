@@ -2802,7 +2802,27 @@
     "portedAgainst": {
       "commit": "7aaa783406825fe07b99e3c30040a02416e9faeb",
       "sha256": "57541ea1648ebe2c0a75158e7eadcb3a252b40865182b7b02d4beac904513e7c"
-    }
+    },
+    "excludedCases": [
+      {
+        "title": "a durable pending connect card that resolved to connected still re-resolves when status reverts on streaming frames or late subscribe",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "coveredBy": [
+          "aiden_bot_runtime::parity::live_projection::full_live_parity::cards::a_durable_pending_connect_card_that_resolved_to_connected_still_re_resolves_on_late_subscribe_and_refresh_connect_cards"
+        ],
+        "reason": "main v0.74 (f50cd3847e, live-projection.test.ts, #1105) no longer reads a card's status again on every streaming frame; a connection or access change says when. The replacement cases run under their new titles."
+      },
+      {
+        "title": "a pending connect card picks up its new status from a frame that only streams reply text",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "coveredBy": [
+          "aiden_bot_runtime::parity::live_projection::full_live_parity::cards::a_pending_connect_card_ignores_unchanged_streaming_frames_and_updates_via_refresh_connect_cards_mid_reply"
+        ],
+        "reason": "main v0.74 (f50cd3847e, live-projection.test.ts, #1105) no longer reads a card's status again on every streaming frame; a connection or access change says when. The replacement cases run under their new titles."
+      }
+    ]
   },
   {
     "ts": "main/services/bot-runtime/profile-lock.test.ts",

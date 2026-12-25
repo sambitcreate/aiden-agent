@@ -1225,8 +1225,10 @@ fn active_turn_card<H: TranscriptHost + 'static>(
         }
     }
 
-    // Provider-failure callout + Retry now / Switch model actions (B2).
+    // The reply's cards, then the provider-failure callout + Retry now / Switch model actions (B2).
     if let Some((_, assistant)) = settled_assistant {
+        assistant_items
+            .extend(host.message_cards(assistant).into_iter().map(|card| chat_find_bar::painted(find, card)));
         if let Some(failure) = parse_provider_failure_v1(assistant.provider_failure.as_ref()) {
             assistant_items.push(chat_find_bar::painted(
                 find,

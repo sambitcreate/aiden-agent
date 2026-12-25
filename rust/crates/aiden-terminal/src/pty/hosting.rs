@@ -177,7 +177,8 @@ impl Hosting {
         self.look_with(workspace_id, HashSet::from([workspace_id.to_owned()]), sessions);
     }
 
-    fn close_known(&mut self, workspace_id: &str, sessions: &WorkspaceSessions) {
+    /// Ends the workspace's shells that no pane shows; those still arriving end as they arrive.
+    pub fn close_known(&mut self, workspace_id: &str, sessions: &WorkspaceSessions) {
         for shell in self.of_workspace(workspace_id) {
             shell.close(sessions);
         }
@@ -210,11 +211,44 @@ impl Hosting {
         if missing {
             return Err(AUDIT_FAILED.to_owned());
         }
-        if let Some(helper) = &self.helper {
-            let strays = strays(helper, Some(workspace_id), left(), sessions).map_err(|_| AUDIT_FAILED.to_owned())?;
-            strays.into_iter().for_each(|shell| shell.close(sessions));
+        self.wait_for_end(workspace_id, sessions, left())()
+    }
+
+    /// The rest of [`Self::close_and_wait`] after [`Self::close_known`], for a worker that must not
+    /// hold up the window. `None` while some of the workspace's shells may still arrive.
+    ///
+    /// # Errors
+    /// When they still may and no time is `left`.
+    pub fn finish_closing(
+        &self,
+        workspace_id: &str,
+        sessions: &WorkspaceSessions,
+        left: Duration,
+    ) -> Result<Option<impl FnOnce() -> Result<(), String> + Send + use<>>, String> {
+        if !self.may_arrive(workspace_id) {
+            return Ok(Some(self.wait_for_end(workspace_id, sessions, left)));
         }
-        sessions.wait_for_workspace(workspace_id, left())
+        if left.is_zero() { Err(AUDIT_FAILED.to_owned()) } else { Ok(None) }
+    }
+
+    /// Ends the shells only the helper knows of, and waits for all of the workspace's to be gone.
+    fn wait_for_end(
+        &self,
+        workspace_id: &str,
+        sessions: &WorkspaceSessions,
+        limit: Duration,
+    ) -> impl FnOnce() -> Result<(), String> + Send + use<> {
+        let (helper, sessions, id) = (self.helper.clone(), sessions.clone(), workspace_id.to_owned());
+        move || {
+            let clock = SystemClock::new();
+            let deadline = clock.monotonic() + limit;
+            let left = || deadline.saturating_sub(clock.monotonic());
+            if let Some(helper) = &helper {
+                let strays = strays(helper, Some(&id), left(), &sessions).map_err(|_| AUDIT_FAILED.to_owned())?;
+                strays.into_iter().for_each(|shell| shell.close(&sessions));
+            }
+            sessions.wait_for_workspace(&id, left())
+        }
     }
 
     /// Ends every shell, or with `restarting` leaves the helper's to the next app. All of it waits,

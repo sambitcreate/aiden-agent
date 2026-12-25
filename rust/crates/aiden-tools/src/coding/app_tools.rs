@@ -6,8 +6,6 @@ use aiden_json::{Object, Value};
 
 use super::js_string_of;
 
-const REPLY_PREVIEW_UTF16: usize = 500;
-
 /// The line for one call, or `None` for any other tool.
 pub(super) fn summarize(tool_name: &str, args: &Value) -> Option<String> {
     let none = Object::new();
@@ -137,14 +135,23 @@ impl Call<'_> {
                     self.is("draft").then(|| "draft".to_owned()),
                 ]);
                 let flags = if flags.is_empty() { flags } else { format!(" ({flags})") };
-                format!("Create pull request{flags}: {}", self.shown("title"))
+                let title = self.shown("title");
+                // Everything that is posted is shown. Main leaves the description out.
+                if self.written("body").is_empty() {
+                    return format!("Create pull request{flags}: {title}");
+                }
+                format!(
+                    "Create pull request{flags}: {title}. Complete description (JSON-quoted): {}",
+                    self.complete("body")
+                )
             }
             "rerun_failed" => format!("Rerun failed CI jobs for run {}", self.shown("runId")),
-            "reply_thread" => {
-                let body = self.written("body");
-                let body = quoted(utf16_prefix(&body, REPLY_PREVIEW_UTF16));
-                format!("Reply to {human}PR review thread {}: {body}", self.shown("threadId"))
-            }
+            // Main cuts the reply at 500 characters without saying so.
+            "reply_thread" => format!(
+                "Reply to {human}PR review thread {}. Complete text (JSON-quoted): {}",
+                self.shown("threadId"),
+                self.complete("body")
+            ),
             "resolve_thread" => format!("Resolve {human}PR review thread {}", self.shown("threadId")),
             action => format!("Pull request {action}"),
         }

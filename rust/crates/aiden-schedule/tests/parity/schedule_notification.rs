@@ -951,3 +951,55 @@ async fn a_failed_bot_routine_withholds_credentials_in_its_error() {
     assert_eq!(run.result, ScheduledRunResult::Error);
     assert_eq!(run.error.as_deref(), Some("Incorrect API key provided: [redacted]"));
 }
+
+/// A chat whose turn takes a while to stop, as the desktop's does.
+struct SlowToStopChat {
+    chat_ready: Arc<tokio::sync::Semaphore>,
+    stopped: Arc<tokio::sync::Semaphore>,
+    lines: Arc<Mutex<Vec<&'static str>>>,
+}
+
+#[async_trait]
+impl ScheduleRunDelivery for SlowToStopChat {
+    async fn deliver(&self, _task: ScheduledTask, options: TaskRunDeliveryOptions) -> Result<TaskRunOutcome, String> {
+        options.chat.set("chat-1");
+        self.chat_ready.add_permits(1);
+        let mut cancel = options.cancel.expect("a run can be cancelled");
+        cancel.wait_for(|cancelled| *cancelled).await.expect("the run's cancellation");
+        drop(self.stopped.acquire().await);
+        self.lines.lock().unwrap().push("Scheduled task was cancelled.");
+        Err("Scheduled task was cancelled.".to_owned())
+    }
+}
+
+/// rust-only: a run cancelled by hand names its chat, and the chat says so once its turn has stopped
+/// (main/services/schedule-execution.ts:567-572, 955, 982), without the run waiting for it
+#[tokio::test]
+async fn a_cancelled_run_names_its_chat_and_the_chat_says_it_was_cancelled() {
+    let chat = SlowToStopChat {
+        chat_ready: Arc::new(tokio::sync::Semaphore::new(0)),
+        stopped: Arc::new(tokio::sync::Semaphore::new(0)),
+        lines: Arc::default(),
+    };
+    let (chat_ready, stopped, lines) =
+        (Arc::clone(&chat.chat_ready), Arc::clone(&chat.stopped), Arc::clone(&chat.lines));
+    let (_, sink, _) = execution(ScriptOutcome::Success, None);
+    let runner = Arc::new(ScheduledTaskExecution::new(Arc::new(chat), sink, Arc::new(|| "run-1".to_owned())));
+    let task = script_task(false);
+    let run = {
+        let (runner, task) = (Arc::clone(&runner), task.clone());
+        tokio::spawn(async move { runner.run(task, ScheduledExecutionOptions::default()).await })
+    };
+    drop(chat_ready.acquire().await);
+    assert_eq!(runner.cancel_all(), [task.id]);
+    let run = run.await.unwrap().unwrap();
+    assert_eq!(run.result, ScheduledRunResult::Blocked);
+    assert_eq!(run.chat_id.as_deref(), Some("chat-1"));
+    assert_eq!(run.cancelled, Some(true));
+    assert!(lines.lock().unwrap().is_empty(), "the run did not wait for the chat");
+    stopped.add_permits(1);
+    while lines.lock().unwrap().is_empty() {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(*lines.lock().unwrap(), ["Scheduled task was cancelled."]);
+}

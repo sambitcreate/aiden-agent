@@ -6,6 +6,8 @@ use aiden_e2e::{AppHarness, E2E_WORKSPACE_ID, LM_STUDIO_PROVIDER_ID, Options, re
 use aiden_fake_provider::{ScriptedCall, ToolScenario};
 use aiden_json::{Object, Value, json};
 
+mod proposals;
+
 fn call(name: &str, args: Value) -> ScriptedCall {
     let arguments = args.as_object().cloned().unwrap_or_else(Object::new);
     ScriptedCall { name: name.to_owned(), arguments }

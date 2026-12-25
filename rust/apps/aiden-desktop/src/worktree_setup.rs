@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use aiden_chats::application::{SETTLEMENT_TIMEOUT_MESSAGE, WorkspaceOperationRegistry};
+use aiden_chats::application::{SETTLEMENT_TIMEOUT_MESSAGE, WorkspaceOperationAdmission, WorkspaceOperationRegistry};
 use aiden_config::PortableConfigStores;
 use aiden_git::GitService;
 use aiden_hooks::{HookDispatcher, HookService, WorktreeSetupHookInput};
@@ -56,12 +56,14 @@ pub struct NewWorktree<'a> {
     pub branch: &'a str,
 }
 
-/// Hooks waiting to run in one new worktree.
+/// Hooks waiting to run in one new worktree. From here on they are work in the worktree and in the
+/// workspace it came from, so changing or deleting either one stops them first.
 #[must_use = "the hooks run only when asked to"]
 pub struct SetupRun {
     setup: WorktreeSetup,
-    source_workspace_id: String,
     input: WorktreeSetupHookInput,
+    stop: CancellationToken,
+    held: Vec<(String, WorkspaceOperationAdmission)>,
 }
 
 impl std::fmt::Debug for WorktreeSetup {
@@ -132,11 +134,24 @@ impl WorktreeSetup {
             workspace_id: created.workspace_id.to_owned(),
             branch: created.branch.to_owned(),
         };
-        aiden_hooks::has_worktree_setup_hooks(&input, self.dispatcher()).then(|| SetupRun {
-            setup: self.clone(),
-            source_workspace_id: created.source_workspace_id.to_owned(),
-            input,
-        })
+        if !aiden_hooks::has_worktree_setup_hooks(&input, self.dispatcher()) {
+            return None;
+        }
+        let stop = CancellationToken::new();
+        let mut held = vec![created.workspace_id];
+        if created.source_workspace_id != created.workspace_id {
+            held.push(created.source_workspace_id);
+        }
+        let held = held
+            .into_iter()
+            .map(|id| {
+                let operation = self.0.operations.admit(id);
+                let signal = stop.clone();
+                operation.on_abort(move || signal.cancel());
+                (id.to_owned(), operation)
+            })
+            .collect();
+        Some(SetupRun { setup: self.clone(), input, stop, held })
     }
 
     /// [`Self::plan`] for a managed worktree saved as `workspace`.
@@ -175,26 +190,13 @@ impl WorktreeSetup {
 impl SetupRun {
     /// Runs the hooks and waits for them. Never on the UI thread.
     pub fn run(self) {
-        let Self { setup, source_workspace_id, input } = self;
+        let Self { setup, input, stop, held } = self;
         let parts = &setup.0;
         let Some(runtime) = parts.runtime.get() else { return };
-        let stop = CancellationToken::new();
-        let mut held = vec![input.workspace_id.as_str()];
-        if source_workspace_id != input.workspace_id {
-            held.push(&source_workspace_id);
-        }
-        let held: Vec<_> = held
-            .into_iter()
-            .map(|id| {
-                let operation = parts.operations.admit(id);
-                let signal = stop.clone();
-                operation.on_abort(move || signal.cancel());
-                (id, operation)
-            })
-            .collect();
-        // A change that began before the operations were held did not see them, so it can be
-        // deleting this folder already.
-        if held.iter().any(|(id, operation)| operation.aborted() || parts.mutations.is_changing(Some(id))) {
+        // A change that began before the hooks were held did not see them, so it can be deleting
+        // this folder already.
+        let changing = held.iter().any(|(id, _)| parts.mutations.is_changing(Some(id)));
+        if stop.is_cancelled() || changing || !Path::new(&input.worktree_path).is_dir() {
             return;
         }
         let ran = run_to_end(

@@ -10,6 +10,7 @@ use aiden_bot_runtime::durable_harness::TOOL_INTERRUPTED;
 use aiden_schedule::store::ScheduleStoreGate;
 use aiden_schedule::types::{ScheduledRunResult, ScheduledTask};
 use aiden_server::serve_parity::state::{atomic_json, read_json_value};
+use aiden_server::serve_startup::CliScheduler;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -126,6 +127,66 @@ async fn an_edit_keeps_the_fire_that_waits_for_the_bot() {
     }
 }
 
+/// rust-only: the same for a routine that comes due by itself while the Bot answers (`run` of the
+/// routine host, not a fire replayed after a restart): a Bot that changes the routine in the turn before
+/// still answers that fire once, and turning the routine off takes it back
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_keeps_a_fire_that_came_due_while_the_bot_answered() {
+    for keeps in [true, false] {
+        let tmp = temp_dir();
+        let host = Host::open(tmp.path()).await;
+        let edit = if keeps { json!({ "name": "Morning digest" }) } else { json!({ "enabled": false }) };
+        let mut update = json!({ "action": "update", "id": TASK });
+        update.as_object_mut().unwrap().extend(edit.as_object().unwrap().clone());
+        let due = Arc::new(Notify::new());
+        host.script([
+            Reply::After(Arc::clone(&due), Box::new(Reply::Call("routines", update))),
+            Reply::Say("Changed."),
+            Reply::Say("Digest."),
+        ]);
+        // Due a second ago, so it runs as soon as the scheduler starts.
+        let due_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() - 1_000;
+        let mut task = serde_json::to_value(host.task()).unwrap();
+        task["nextRunAt"] = json!(u64::try_from(due_at).unwrap());
+        atomic_json(&host.dir.join("schedules.json"), &json!({ "version": 1, "tasks": [task] })).unwrap();
+        let scheduler = CliScheduler::open(host.dir.clone());
+        host.bots.attach_scheduler(&scheduler);
+        let changed = host.say("Change my digest.");
+        host.wait_asked(1).await;
+        scheduler.start().await.unwrap();
+        host.wait_queued(1).await;
+        due.notify_one();
+        assert_eq!(ends(changed).await.unwrap()["reply"], "Changed.");
+        let asked = if keeps { 3 } else { 2 };
+        until("the Bot is done", async || {
+            let session = host.status().await;
+            host.asked() >= asked && session["status"] == "idle" && session["queued"].is_null()
+        })
+        .await;
+        let task = scheduler.store.get(TASK).await.unwrap();
+        assert_eq!((task.name == "Morning digest", task.enabled), (keeps, keeps), "{}", host.last_asked());
+        scheduler.stop_and_settle().await;
+        host.bots.stop().await;
+
+        // What the edit cut off is recorded when the fire is looked at again.
+        let serve = host.serve().await;
+        until("the fire is settled", async || {
+            let task = serve.scheduler.store.get(TASK).await.unwrap();
+            task.pending_routine_fires.is_none_or(|fires| fires.is_empty())
+        })
+        .await;
+        let runs = serve.scheduler.store.runs(TASK, 10).await;
+        let done: Vec<&str> = runs
+            .iter()
+            .filter(|run| run.result == ScheduledRunResult::Success)
+            .map(|run| run.output.as_str())
+            .collect();
+        assert_eq!(done, if keeps { vec!["Digest."] } else { vec![] }, "{runs:?}");
+        assert_eq!(host.asked(), asked, "the Bot answers it once");
+        serve.stop().await;
+    }
+}
+
 /// rust-only: a turn stopped between two calls of one step goes on from there. The model gets the first
 /// call's result and is told the second was interrupted, and neither runs again (tool-adapter.ts and the
 /// shared durable harness do the same on the desktop). Dropping the turn keeps both in the conversation
@@ -225,6 +286,46 @@ async fn a_deleted_bot_leaves_no_routine_behind() {
     gate.refuse.store(false, Ordering::SeqCst);
     host.bots.delete_bot(&host.bot_id).await.unwrap();
     assert!(host.tasks().is_empty());
+    host.close().await;
+}
+
+/// rust-only: when a Bot can't be deleted after all, a message it took just before is answered, and
+/// whoever sent the one its turn was on hears it was interrupted, not that the message was dropped
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_that_stays_answers_what_it_had_taken() {
+    let tmp = temp_dir();
+    let host = Host::open(tmp.path()).await;
+    let scheduler = host.scheduler();
+    let refuse = || async {
+        let (answer, asked) = (Arc::new(Notify::new()), Arc::clone(&host.asked));
+        let gate = Deletion { refuse: AtomicBool::new(true), answer, asked, seen: AtomicBool::new(true) };
+        scheduler.store.set_gate(Some(Arc::new(gate)));
+        let refused = host.bots.delete_bot(&host.bot_id).await.unwrap_err();
+        assert!(refused.contains("The disk is full."), "{refused}");
+    };
+    host.script([say()]);
+    let _ = host.say("Hello").await.unwrap().unwrap();
+    host.leave_message("left");
+    host.script([Reply::Say("Changed.")]);
+    refuse().await;
+    until("the waiting message is answered", async || {
+        let session = host.status().await;
+        session["status"] == "idle" && session["queued"].is_null() && host.asked() == 2
+    })
+    .await;
+
+    host.script([Reply::Hold]);
+    let running = host.say("Look around");
+    host.wait_asked(3).await;
+    let waiting = host.say("And then?");
+    host.wait_queued(1).await;
+    refuse().await;
+    assert_eq!(ends(running).await.unwrap()["status"], "interrupted");
+    assert_eq!(ends(waiting).await.unwrap()["status"], "queued");
+    host.script([Reply::Say("Done."), Reply::Say("Then this.")]);
+    let resumed = host.bots.resume_durable(&host.bot_id, Some("resume")).await.unwrap();
+    assert_eq!(resumed["reply"], "Done.");
+    assert_eq!(host.say("And then?").await.unwrap().unwrap()["reply"], "Then this.");
     host.close().await;
 }
 

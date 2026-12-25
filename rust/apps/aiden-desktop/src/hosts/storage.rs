@@ -28,8 +28,8 @@ use aiden_storage_usage::service::AssertStillSafe;
 use aiden_storage_usage::{
     StorageBroadcastEvent, StorageBroadcastKind, StorageChatMeta, StorageCleanupRequest, StorageCleanupScope,
     StorageItemInUseError, StorageManagedWorktree, StorageProtectionReason, StorageServiceDependencies,
-    StorageServiceError, StorageUsageService, StorageWorkspace, WorktreeGitState, aiden_browser_partition_name,
-    create_storage_usage_service, is_browser_cache_directory_name,
+    StorageServiceError, StorageUsageService, StorageWorkspace, WorktreeGitState, WorktreeGitStateTarget,
+    aiden_browser_partition_name, create_storage_usage_service, is_browser_cache_directory_name,
 };
 use aiden_ui::toast::ToastKind;
 use async_trait::async_trait;
@@ -293,6 +293,45 @@ impl StorageServiceDependencies for DesktopStorageDeps {
         })
         .await
         .map_err(|error| error.to_string())?
+    }
+
+    async fn worktree_git_states(
+        &self,
+        targets: Vec<WorktreeGitStateTarget>,
+        mut cancel: tokio::sync::watch::Receiver<bool>,
+    ) -> Vec<Option<WorktreeGitState>> {
+        let (git, token, count) = (Arc::clone(&self.git), aiden_git::CancelToken::new(), targets.len());
+        let mut reading = tokio::task::spawn_blocking({
+            let token = token.clone();
+            move || {
+                let targets: Vec<_> = targets
+                    .into_iter()
+                    .map(|target| aiden_git::WorktreeStateTarget {
+                        repository_path: target.repository_path,
+                        worktree_path: target.worktree_path,
+                        branch: target.branch,
+                    })
+                    .collect();
+                git.managed_worktree_states(&targets, &token)
+            }
+        });
+        let stopped = async move {
+            if cancel.wait_for(|cancelled| *cancelled).await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        };
+        let states = tokio::select! {
+            states = &mut reading => states,
+            () = stopped => {
+                token.cancel();
+                reading.await
+            }
+        };
+        let state = |state: aiden_git::WorktreeState| WorktreeGitState {
+            uncommitted: state.uncommitted as usize,
+            unpushed: state.unpushed as usize,
+        };
+        states.map_or_else(|_| vec![None; count], |states| states.into_iter().map(|s| s.map(state)).collect())
     }
 
     async fn read_transcript(&self, file_path: &Path, max_bytes: usize) -> Option<Vec<u8>> {

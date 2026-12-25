@@ -186,19 +186,8 @@ impl DesktopBots {
             BotPanelPart::Routines => {
                 let id = bot_id.to_owned();
                 self.on_routines(move |host| {
-                    let wake_ups: Vec<Value> = host
-                        .wake_ups()
-                        .pending(&id)
-                        .into_iter()
-                        .map(|wake_up| {
-                            json!({
-                                "id": wake_up.id, "botId": id, "name": wake_up.note, "prompt": wake_up.note,
-                                "label": wake_up.local_time, "enabled": true, "isWakeUp": true,
-                                "fireAt": wake_up.fire_at,
-                            })
-                        })
-                        .collect();
-                    let routines = serde_json::to_value(host.routines().list(&id)).map_err(|e| e.to_string())?;
+                    let (wake_ups, routines): (Vec<_>, Vec<_>) =
+                        host.routines().list(&id).into_iter().partition(|routine| routine.wake_up.is_some());
                     Ok(json!({ "routines": routines, "wakeUps": wake_ups }))
                 })
                 .await
@@ -731,16 +720,6 @@ impl DesktopBots {
         });
     }
 
-    /// Cancels a pending wake-up from the panel.
-    pub fn cancel_wake_up_async(self: &Arc<Self>, bot_id: &str, id: String) {
-        let bot_id = bot_id.to_owned();
-        self.run(|bots| async move {
-            let result = bots.cancel_wake_up(&bot_id, &id).await.map(drop);
-            bots.live.report(BotUiOutcome::Stop { result });
-            bots.report_part(&bot_id, BotPanelPart::Routines).await;
-        });
-    }
-
     /// Pauses or resumes a routine; an open Routines tab follows.
     pub(crate) async fn set_routine_enabled(
         self: &Arc<Self>,
@@ -979,6 +958,8 @@ fn show(app: &mut App, part: BotPanelPart, mut value: Value) -> Result<(), Strin
                 .filter_map(|routine| serde_json::from_value(routine).ok())
                 .collect();
             app.bots_ui.wake_ups = read_list::<BotWakeUpRoutine>(value.get("wakeUps"))?;
+            // A cancel main refused comes back with the list.
+            app.bots_ui.cancelled_wake_ups.clear();
         }
         BotPanelPart::Watches => {
             app.bots_ui.connector_watches.supported = value.get("supported").and_then(Value::as_bool) == Some(true);

@@ -477,6 +477,11 @@ pub trait TranscriptHost: TranscriptSource + TranscriptActions + TranscriptClock
     fn chat_max_width(&self) -> Option<f32> {
         Some(crate::list::CHAT_COLUMN_MAX_W)
     }
+    /// The cards a saved reply shows below its text (`message.appProposals`). A row with cards builds
+    /// every frame, so they may change without the message changing.
+    fn message_cards(&self, _message: &ChatMessage) -> Vec<rune::El> {
+        Vec::new()
+    }
     /// Optional fork summary card anchored directly after `after_message_id` (`forkSummary`).
     fn fork_summary_slot(&self, _after_message_id: &str) -> Option<rune::El> {
         None

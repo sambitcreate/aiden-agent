@@ -91,38 +91,44 @@ fn connect_notion(app: &AppHarness) {
 
 /// A Bot with Custom access that names no connection, and a saved Connect card in its chat.
 fn bot_with_card(app: &AppHarness, bot_id: &str, name: &str) {
-    let runtime = &app.state().services.bots.runtime;
-    let catalog = runtime.capability_catalog_snapshot().expect("catalog").catalog;
+    let catalog = app.state().services.bots.runtime.capability_catalog_snapshot().expect("catalog").catalog;
     let (provider_id, model_id) = catalog
         .providers
         .iter()
         .find_map(|p| p.models.first().map(|m| (p.id.clone(), m.id.clone())))
         .expect("a configured model");
     let home = catalog.file_scopes.iter().find(|scope| scope.kind == BotFileScopeKind::BotHome).expect("Bot home");
+    let access = AppBotAccessUpdate {
+        access_mode: "custom".to_owned(),
+        catalog_revision: catalog.revision.clone(),
+        confirmed_foreground: None,
+        web_search_enabled: None,
+        provider_id: None,
+        model_id: None,
+        vision_model: None,
+        custom: Some(BotCustomSelection {
+            provider_id,
+            model_id,
+            file_scope_ids: vec![home.id.clone()],
+            shell_enabled: false,
+            connection_ids: Vec::new(),
+            skill_ids: Vec::new(),
+            other_capability_ids: Vec::new(),
+        }),
+    };
+    bot_with_access_and_card(app, bot_id, name, Some(access));
+}
+
+/// A Bot whose chat holds a saved Connect card. Without `access` it may use every connection.
+fn bot_with_access_and_card(app: &AppHarness, bot_id: &str, name: &str, access: Option<AppBotAccessUpdate>) {
+    let runtime = &app.state().services.bots.runtime;
     runtime
         .app_service
         .create_bot(CreateBotApplicationInput {
             audience_id: DESKTOP_AUDIENCE_ID.to_owned(),
             bot_id: Some(bot_id.to_owned()),
             bot: BotCreateInput::new(name, "Keeps my notes tidy").description("Keeps my notes tidy"),
-            access: Some(AppBotAccessUpdate {
-                access_mode: "custom".to_owned(),
-                catalog_revision: catalog.revision.clone(),
-                confirmed_foreground: None,
-                web_search_enabled: None,
-                provider_id: None,
-                model_id: None,
-                vision_model: None,
-                custom: Some(BotCustomSelection {
-                    provider_id,
-                    model_id,
-                    file_scope_ids: vec![home.id.clone()],
-                    shell_enabled: false,
-                    connection_ids: Vec::new(),
-                    skill_ids: Vec::new(),
-                    other_capability_ids: Vec::new(),
-                }),
-            }),
+            access,
             grant_full_web_search: false,
             preset_id: None,
             source: None,
@@ -204,4 +210,23 @@ fn not_now_settles_the_connect_card_and_grants_nothing() {
         a.button("Connect Notion").is_none() && a.button("Not now for Notion").is_none()
     });
     assert!(connections(&app, "bot-quiet").is_empty(), "Not now grants nothing");
+}
+
+/// rust-only: main v0.74's "a pending connect card ignores unchanged streaming frames and updates via refreshConnectCards mid-reply"
+///
+/// Notion is set up in Settings while the chat is open: the connection's live status turns the card
+/// Connected, with no new message in the chat.
+#[test]
+fn an_open_connect_card_reads_connected_once_the_app_is_set_up() {
+    let mut app = launch();
+    bot_with_access_and_card(&app, "bot-late", "Late Keeper", None);
+    open_bot(&mut app, "Late Keeper");
+    app.wait_until("the card asks to connect Notion", |a| a.role("group", "Connect Notion").is_some());
+
+    connect_notion(&app);
+    let mcp = &app.state().services.mcp;
+    let server = mcp.configured_servers().into_iter().next().expect("Notion is saved");
+    mcp.status_registry().connected(&server.id);
+    app.wait_until("the card reads Connected", |a| a.role("group", "Notion").is_some() && a.has_text("Connected"));
+    assert!(app.button("Connect Notion").is_none());
 }

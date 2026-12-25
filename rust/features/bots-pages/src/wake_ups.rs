@@ -6,57 +6,39 @@ use std::collections::HashSet;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
 use aiden_ui::components::settings::{Chrome, FieldLayout, field};
+use aiden_ui::pal::Tone;
 use aiden_ui::{Pal, Type};
 use rune::{El, col, row, text};
 use serde::{Deserialize, Serialize};
 
-/// One routine or wake-up entry (`BotRoutine` subset for wake-ups).
+/// A wake-up the Bot set for itself (`BotRoutine` with `wakeUp`). The person can only cancel it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotWakeUpRoutine {
     pub id: String,
-    pub bot_id: String,
     pub name: String,
     pub prompt: String,
-    pub label: String,
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_run_at: Option<i64>,
     #[serde(default)]
     pub pending_fire_count: usize,
-    #[serde(default)]
-    pub is_wake_up: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fire_at: Option<i64>,
+    pub last_error: Option<String>,
+    /// The revision a cancel names, so one that changed since is refused.
+    pub updated_at: i64,
 }
 
 impl BotWakeUpRoutine {
-    /// A wake-up can be cancelled unless it is mid-fire (`pending_fire_count > 0`).
+    /// `canCancelWakeUp`: one turned off before it fired can still be cancelled; one mid-fire can't.
     pub fn can_cancel(&self) -> bool {
-        self.is_wake_up && self.pending_fire_count == 0
+        self.enabled || self.pending_fire_count == 0
     }
 }
 
-/// Formats a wake-up time relative to `now_ms` (`botWakeUpWhen`).
+/// When a wake-up fires, in this Mac's time zone (`botWakeUpWhen`).
 pub fn bot_wake_up_when(fire_at_ms: i64, now_ms: i64) -> String {
-    let fire_day = fire_at_ms.div_euclid(86_400_000);
-    let now_day = now_ms.div_euclid(86_400_000);
-    let secs_of_day = fire_at_ms.div_euclid(1_000).rem_euclid(86_400) as u32;
-    let hour = secs_of_day / 3_600;
-    let minute = (secs_of_day % 3_600) / 60;
-    let suffix = if hour < 12 { "AM" } else { "PM" };
-    let h12 = match hour % 12 {
-        0 => 12,
-        h => h,
-    };
-    let clock = format!("{h12}:{minute:02} {suffix}");
-    if fire_day <= now_day {
-        format!("at {clock}")
-    } else if fire_day == now_day + 1 {
-        format!("tomorrow at {clock}")
-    } else {
-        format!("at {clock}")
-    }
+    aiden_bots::wake_ups::bot_wake_up_when(fire_at_ms, now_ms, &aiden_schedule::tz::system_timezone())
 }
 
 /// Renders an in-chat wake-up line with Cancel when still active (`bot-wake-ups.test.tsx:85-128`).
@@ -92,61 +74,46 @@ pub fn bot_chat_wake_up_row<S: 'static>(
     r
 }
 
-/// Renders the Routines list showing both ordinary routines (clickable to edit) and
-/// wake-ups (with note, when, and Cancel that never opens the editor).
-pub fn bot_routines_with_wake_ups_list<S: 'static>(
-    routines: &[BotWakeUpRoutine],
+/// The wake-ups under the Bot's routines (`BotWakeUpRow`): name, when and note, with Cancel as the
+/// one action. One being cancelled is gone at once.
+pub fn bot_wake_ups_list<S: 'static>(
+    wake_ups: &[BotWakeUpRoutine],
     now_ms: i64,
-    cancelled_ids: &HashSet<String>,
-    on_edit_routine: crate::ActionCallback<S, String>,
-    on_cancel_wake_up: crate::ActionCallback<S, String>,
+    cancelling: &HashSet<String>,
+    on_cancel: crate::ActionCallback<S, String>,
     p: &Pal,
     t: &Type,
-) -> El {
-    let mut list = col().key("bot-routines-list").role("list").label("Routines").gap(6.0);
-    for routine in routines {
-        if cancelled_ids.contains(&routine.id) {
-            continue;
+) -> Option<El> {
+    let mut shown = wake_ups.iter().filter(|wake_up| !cancelling.contains(&wake_up.id)).peekable();
+    shown.peek()?;
+    let mut list = col().key("bot-wake-ups-list").role("list").label("Wake-ups").gap(6.0);
+    for wake_up in shown {
+        let title = wake_up
+            .next_run_at
+            .map_or_else(|| wake_up.name.clone(), |at| format!("{} {}", wake_up.name, bot_wake_up_when(at, now_ms)));
+        let mut words = col()
+            .grow(1.0)
+            .min_w(0.0)
+            .child(text(title).font(t.regular).color(p.text).truncate().min_w(0.0))
+            .child(text(wake_up.prompt.clone()).font(t.small).color(p.text2).truncate().min_w(0.0));
+        if let Some(error) = wake_up.last_error.as_ref().filter(|error| !error.is_empty()) {
+            words = words.child(text(error.clone()).font(t.small).color(p.status(Tone::Red).ink).truncate().min_w(0.0));
         }
-        if routine.is_wake_up {
-            let when = routine
-                .next_run_at
-                .or(routine.fire_at)
-                .map(|ts| bot_wake_up_when(ts, now_ms))
-                .unwrap_or_else(|| routine.label.clone());
-            let mut item =
-                row().key(format!("wakeup-row-{}", routine.id)).role("listitem").items_center().gap(8.0).child(
-                    col()
-                        .child(text(routine.prompt.clone()).font(t.regular).color(p.text))
-                        .child(text(when).font(t.small).color(p.text2)),
-                );
-            if routine.can_cancel() {
-                let id = routine.id.clone();
-                let cb = on_cancel_wake_up.clone();
-                item = item.child(
-                    Button::new(format!("wakeup-cancel-{}", routine.id), "Cancel")
-                        .size(Size::Small)
-                        .variant(Variant::Transparent)
-                        .on_press(move |s: &mut S, _tx| cb(s, id.clone()))
-                        .build(p, t),
-                );
-            }
-            list = list.child(item);
-        } else {
-            let id = routine.id.clone();
-            let cb = on_edit_routine.clone();
-            list = list.child(
-                row().key(format!("routine-row-{}", routine.id)).role("listitem").child(
-                    Button::new(format!("routine-open-{}", routine.id), &routine.name)
-                        .size(Size::Small)
-                        .variant(Variant::Transparent)
-                        .on_press(move |s: &mut S, _tx| cb(s, id.clone()))
-                        .build(p, t),
-                ),
-            );
-        }
+        let cancel = wake_up.can_cancel().then(|| {
+            let (id, on_cancel) = (wake_up.id.clone(), on_cancel.clone());
+            Button::new(format!("wakeup-cancel-{}", wake_up.id), "Cancel")
+                .size(Size::Small)
+                .on_press(move |s: &mut S, tx| {
+                    // The row goes with the press, so focus moves to the list's own button.
+                    tx.focus("bot-routines-add", true);
+                    on_cancel(s, id.clone());
+                })
+                .build(p, t)
+        });
+        let row = row().key(format!("wakeup-row-{}", wake_up.id)).role("listitem").items_center().gap(8.0);
+        list = list.child(row.child(words).children(cancel));
     }
-    list
+    Some(list)
 }
 
 /// Renders the Advanced tab's "Daily check-ins on unfinished work" switch (saves immediately).

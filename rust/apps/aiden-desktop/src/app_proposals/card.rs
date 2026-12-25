@@ -6,11 +6,14 @@ use std::sync::Arc;
 
 use aiden_app_proposals::{
     Decision, DetailRow, ProposalStatus, ProposalView, RespondOptions, ScopeOption, SecretField, Secrets,
-    owned_proposal, parse_secrets,
+    owned_proposal, parse_proposal_refs, parse_secrets,
 };
 use aiden_feature_settings::SettingsHost as _;
 use aiden_feature_settings::mcp::McpAuthorizeResult;
 use aiden_json::{Object, Value};
+use aiden_protocol::ChatMessage;
+use aiden_settings_core::SettingsSection;
+use aiden_shell_core::route::Route;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::DISABLED_OPACITY;
 use aiden_ui::components::button::{Button, Size, Variant};
@@ -23,6 +26,9 @@ use super::{DesktopAppProposals, after_approval};
 use crate::app::App;
 
 const FAILED: &str = "Could not apply proposal.";
+const GONE: &str = "Proposal no longer active.";
+/// Ends the outcome of a card that saved a local server whose command nobody approved yet.
+pub const APPROVE_COMMAND: &str = "Approve its command in Settings before it can start.";
 const DETAIL_MAX_H: f32 = 192.0;
 
 /// Where a settled card's sign-in got to.
@@ -35,8 +41,18 @@ enum SignIn {
 
 /// A card's id and one of its masked fields.
 type FieldId = (String, String);
-/// The generation a chat's cards were read at, and what was read.
-type ReadCards = (u64, Vec<ProposalView>);
+
+/// A chat's cards as they were last read.
+#[derive(Debug, Default)]
+struct ReadCards {
+    /// The [`AppProposalsUi::generation`] they were read at.
+    generation: Option<u64>,
+    views: Vec<ProposalView>,
+    failed: bool,
+    /// Cards a saved message shows that were not among them. Each has them read once more, because a
+    /// message can be saved after its cards were read.
+    missed: HashSet<String>,
+}
 
 /// The window's side of the cards.
 #[derive(Debug, Default)]
@@ -48,17 +64,19 @@ pub struct AppProposalsUi {
     cards: RefCell<HashMap<String, ReadCards>>,
     /// Answers being applied.
     busy: HashSet<String>,
-    /// Answered in this window: these stay on screen with their outcome.
-    answered: HashSet<String>,
     errors: HashMap<String, String>,
     /// The scope chosen on a card, when it is not the first one offered.
     scopes: HashMap<String, String>,
     open_scope: Option<String>,
-    /// What is typed in masked fields. It goes with the answer and is never kept after it.
+    /// What is typed in masked fields, until the answer is applied or the chat is left.
     secrets: HashMap<FieldId, TextEdit>,
     focused: Option<FieldId>,
     /// Sign-ins started from a card, by MCP server.
     sign_ins: HashMap<String, SignIn>,
+    /// Whether an MCP server is signed in, with the generation it was read at.
+    signed_in: RefCell<HashMap<String, (u64, bool)>>,
+    /// The chat whose cards are on screen.
+    chat: Option<String>,
 }
 
 impl AppProposalsUi {
@@ -72,8 +90,34 @@ impl AppProposalsUi {
         self.busy.contains(id)
     }
 
+    /// The window shows `chat` now. What was typed on another chat's cards is dropped with them.
+    pub fn follow_chat(&mut self, chat: Option<String>) {
+        if self.chat != chat {
+            self.chat = chat;
+            self.secrets.clear();
+            self.focused = None;
+            self.open_scope = None;
+        }
+    }
+
     fn forget_secrets(&mut self, id: &str) {
         self.secrets.retain(|(card, _), _| card != id);
+    }
+}
+
+#[cfg(test)]
+impl AppProposalsUi {
+    pub(super) fn error(&self, id: &str) -> Option<String> {
+        self.errors.get(id).cloned()
+    }
+
+    pub(super) fn type_secret(&mut self, id: &str, field: &str, value: &str) {
+        let edit = TextEdit::new(value).secure();
+        self.secrets.insert((id.to_owned(), field.to_owned()), edit);
+    }
+
+    pub(super) fn typed_secret(&self, id: &str, field: &str) -> Option<String> {
+        self.secrets.get(&(id.to_owned(), field.to_owned())).map(|edit| edit.text.clone())
     }
 }
 
@@ -95,20 +139,66 @@ impl App {
         self.app_controls.proposals.service.get()?.take_shown(chat_id)
     }
 
-    /// The chat's cards that one of its saved messages shows. A failed read keeps the last ones.
-    pub(super) fn owned_proposals(&self, chat_id: &str) -> Vec<ProposalView> {
+    /// Reads the chat's cards again if they may have changed. A failed read keeps the last ones.
+    fn read_cards(&self, chat_id: &str) {
         let ui = &self.app_controls.proposals;
         let mut cards = ui.cards.borrow_mut();
-        let known = cards.entry(chat_id.to_owned()).or_insert_with(|| (u64::MAX, Vec::new()));
-        if known.0 != ui.generation {
-            known.0 = ui.generation;
-            if let Ok(listed) = self.app_proposals_service().service.list(chat_id) {
-                let chat = if listed.is_empty() { None } else { self.services.chats.get(chat_id).ok().flatten() };
-                let owned = |view: &ProposalView| owned_proposal(Some(view), &view.id, chat_id, chat.as_ref()).is_ok();
-                known.1 = listed.into_iter().filter(owned).collect();
-            }
+        let known = cards.entry(chat_id.to_owned()).or_default();
+        if known.generation == Some(ui.generation) {
+            return;
         }
-        known.1.clone()
+        if known.generation.replace(ui.generation).is_some() {
+            known.missed.clear();
+        }
+        let listed = self.app_proposals_service().service.list(chat_id);
+        known.failed = listed.is_err();
+        if let Ok(listed) = listed {
+            let chat = if listed.is_empty() { None } else { self.services.chats.get(chat_id).ok().flatten() };
+            let owned = |view: &ProposalView| owned_proposal(Some(view), &view.id, chat_id, chat.as_ref()).is_ok();
+            known.views = listed.into_iter().filter(owned).collect();
+        }
+    }
+
+    /// The chat's cards that one of its saved messages shows.
+    #[cfg(test)]
+    pub(super) fn owned_proposals(&self, chat_id: &str) -> Vec<ProposalView> {
+        self.read_cards(chat_id);
+        let cards = self.app_controls.proposals.cards.borrow();
+        cards.get(chat_id).map(|known| known.views.clone()).unwrap_or_default()
+    }
+
+    /// The card a saved message of the chat shows.
+    fn shown_card(&self, chat_id: &str, id: &str) -> Shown {
+        let look = || {
+            let cards = self.app_controls.proposals.cards.borrow();
+            let known = cards.get(chat_id)?;
+            known.views.iter().find(|view| view.id == id).cloned()
+        };
+        self.read_cards(chat_id);
+        if let Some(view) = look() {
+            return Shown::Card(Box::new(view));
+        }
+        if let Some(known) = self.app_controls.proposals.cards.borrow_mut().get_mut(chat_id)
+            && known.missed.insert(id.to_owned())
+        {
+            known.generation = None;
+        }
+        self.read_cards(chat_id);
+        if let Some(view) = look() {
+            return Shown::Card(Box::new(view));
+        }
+        let failed = self.app_controls.proposals.cards.borrow().get(chat_id).is_some_and(|known| known.failed);
+        if failed { Shown::Unread } else { Shown::Gone }
+    }
+
+    fn signed_in(&self, server_id: &str) -> bool {
+        let ui = &self.app_controls.proposals;
+        let mut known = ui.signed_in.borrow_mut();
+        let read = known.entry(server_id.to_owned()).or_insert((u64::MAX, false));
+        if read.0 != ui.generation {
+            *read = (ui.generation, self.mcp_oauth_status(server_id).authorized);
+        }
+        read.1
     }
 
     /// Sends the person's answer. It is applied off the window's thread, which the commit needs.
@@ -120,7 +210,6 @@ impl App {
         let ui = &mut self.app_controls.proposals;
         ui.errors.remove(&view.id);
         ui.open_scope = None;
-        ui.forget_secrets(&view.id);
         let (decision, workspace) = match answer {
             Ok(answer) => answer,
             Err(error) => return self.proposal_answered(&view.id, Err(error)),
@@ -161,8 +250,9 @@ impl App {
         ui.refresh();
         match result {
             Ok(view) => {
-                ui.answered.insert(id.to_owned());
                 ui.scopes.remove(id);
+                ui.errors.remove(id);
+                ui.forget_secrets(id);
                 if view.status == ProposalStatus::Approved {
                     after_approval(self, view.kind);
                 }
@@ -211,33 +301,68 @@ pub fn sign_in_finished(s: &mut App, server_id: &str, result: &Result<McpAuthori
         }
         Err(error) => SignIn::Failed(error.clone()),
     };
+    s.app_controls.proposals.refresh();
     s.sync();
     true
 }
 
-/// The open chat's cards: those waiting for an answer, and those answered in this window.
-pub fn proposal_cards(s: &App, chat_id: &str, p: &Pal, t: &Type) -> Vec<El> {
+/// What a message's reference to a card leads to.
+enum Shown {
+    Card(Box<ProposalView>),
+    /// Expired, pruned, or no longer this chat's.
+    Gone,
+    /// The cards could not be read.
+    Unread,
+}
+
+/// The cards a saved reply of the open chat shows (`message.appProposals`).
+pub fn message_cards(s: &App, message: &ChatMessage) -> Vec<El> {
+    let Some(refs) = message.extra.get("appProposals").and_then(parse_proposal_refs) else { return Vec::new() };
+    // Another computer keeps its own cards.
+    if crate::remote_chat::active(s) {
+        return Vec::new();
+    }
+    let chat_id = s.composer_chat_id();
+    let (p, t, _) = crate::hosts::kit(s);
     let ui = &s.app_controls.proposals;
-    s.owned_proposals(chat_id)
-        .iter()
-        .filter_map(|view| match view.status {
-            ProposalStatus::Pending => Some(pending_card(ui, view, p, t)),
-            _ => ui.answered.contains(&view.id).then(|| settled_card(ui, view, p, t)),
+    refs.iter()
+        .map(|reference| match s.shown_card(&chat_id, &reference.id) {
+            Shown::Card(view) if view.status == ProposalStatus::Pending => pending_card(ui, &view, &p, &t),
+            Shown::Card(view) => {
+                let signed_in = view.oauth_server_id.as_deref().is_some_and(|id| s.signed_in(id));
+                settled_card(ui, &view, signed_in, &p, &t)
+            }
+            Shown::Gone => receipt(&reference.id, &reference.title, GONE, &p, &t),
+            Shown::Unread => receipt(&reference.id, &reference.title, &reference.summary, &p, &t),
         })
         .collect()
 }
 
-fn frame(view: &ProposalView, p: &Pal) -> El {
+fn frame(id: &str, title: &str, p: &Pal) -> El {
     col()
-        .key(format!("app-proposal-{}", view.id))
+        .key(format!("app-proposal-{id}"))
         .role("region")
-        .label(view.title.clone())
+        .label(title.to_owned())
         .w_full()
+        .my(8.0)
         .gap(12.0)
         .radius(RADII.card)
         .fill(p.well)
         .px(16.0)
         .py(14.0)
+}
+
+fn receipt_words(title: &str, line: &str, p: &Pal, t: &Type) -> El {
+    col()
+        .grow(1.0)
+        .min_w(0.0)
+        .child(text(title.to_owned()).font(t.small_strong).color(p.text).wrap())
+        .child(text(line.to_owned()).role("status").font(t.mini).color(p.text2).wrap())
+}
+
+/// A card there is nothing left to answer on.
+fn receipt(id: &str, title: &str, line: &str, p: &Pal, t: &Type) -> El {
+    frame(id, title, p).child(receipt_words(title, line, p, t))
 }
 
 fn error_line(error: &str, p: &Pal, t: &Type) -> El {
@@ -252,7 +377,7 @@ fn pending_card(ui: &AppProposalsUi, view: &ProposalView, p: &Pal, t: &Type) -> 
         .gap(2.0)
         .child(text(view.title.clone()).role("heading").font(t.small_strong).color(p.text).wrap())
         .child(text(view.summary.clone()).font(t.mini).color(p.text2).wrap());
-    let mut card = frame(view, p).child(heading);
+    let mut card = frame(&view.id, &view.title, p).child(heading);
     if !view.warnings.is_empty() {
         let mut warnings = col().w_full().gap(4.0).radius(RADII.control).fill(p.background).px(12.0).py(8.0);
         for warning in &view.warnings {
@@ -451,38 +576,43 @@ fn outcome(view: &ProposalView) -> String {
     view.outcome_message.clone().unwrap_or_else(|| otherwise.to_owned())
 }
 
-fn settled_card(ui: &AppProposalsUi, view: &ProposalView, p: &Pal, t: &Type) -> El {
-    let words = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .child(text(view.title.clone()).font(t.small_strong).color(p.text).truncate())
-        .child(text(outcome(view)).role("status").font(t.mini).color(p.text2).wrap());
-    let mut line = row().w_full().items_center().justify_between().gap(12.0).child(words);
-    let mut card = frame(view, p);
-    if view.status == ProposalStatus::Approved
-        && let Some(server_id) = view.oauth_server_id.clone()
-    {
+fn settled_card(ui: &AppProposalsUi, view: &ProposalView, signed_in: bool, p: &Pal, t: &Type) -> El {
+    let outcome = outcome(view);
+    let button = |name: &str, label: &str| {
+        Button::<App>::new(format!("app-proposal-{}-{name}", view.id), label.to_owned()).size(Size::Small)
+    };
+    let mut error = None;
+    let action = if view.status != ProposalStatus::Approved {
+        None
+    } else if let Some(server_id) = view.oauth_server_id.clone() {
         let state = ui.sign_ins.get(&server_id);
-        let label = match state {
-            Some(SignIn::Running) => "Signing in…",
-            Some(SignIn::Done) => "Signed in",
-            _ => "Sign in",
-        };
-        line = line.child(
-            Button::<App>::new(format!("app-proposal-{}-sign-in", view.id), label)
-                .size(Size::Small)
-                .disabled(matches!(state, Some(SignIn::Running | SignIn::Done)))
+        if let Some(SignIn::Failed(why)) = state {
+            error = Some(error_line(why, p, t));
+        }
+        let running = state == Some(&SignIn::Running);
+        Some(if signed_in || state == Some(&SignIn::Done) {
+            text("Signed in").role("status").font(t.mini).color(p.text2)
+        } else {
+            button("sign-in", if running { "Signing in…" } else { "Sign in" })
+                .disabled(running)
                 .on_press(move |s: &mut App, _| s.sign_in_from_card(&server_id))
+                .build(p, t)
+        })
+    } else if outcome.ends_with(APPROVE_COMMAND) {
+        Some(
+            button("connectors", "Open Connectors")
+                .on_press(|s: &mut App, _| {
+                    let section = Some(SettingsSection::Mcp.id().to_owned());
+                    s.navigate(Route::Settings { section });
+                })
                 .build(p, t),
-        );
-        card = card.child(line);
-        return match state {
-            Some(SignIn::Failed(error)) => card.child(error_line(error, p, t)),
-            _ => card,
-        };
-    }
-    card = card.child(line);
-    card
+        )
+    } else {
+        None
+    };
+    let words = receipt_words(&view.title, &outcome, p, t);
+    let line = row().w_full().items_center().justify_between().gap(12.0).child(words).children(action);
+    frame(&view.id, &view.title, p).child(line).children(error)
 }
 
 #[cfg(test)]
