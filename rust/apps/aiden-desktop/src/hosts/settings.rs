@@ -1465,21 +1465,11 @@ impl SettingsHost for App {
     }
 
     fn set_subagent_models(&mut self, payload: Option<Value>) -> Result<(), String> {
-        let patch = aiden_json::json!({ "subagentModels": payload.unwrap_or(Value::Null) });
-        self.services.settings.set(&patch).map_err(|e| e.to_string())?;
-        self.reload_settings();
-        self.broadcast_notification(crate::shell_wiring::SETTINGS_CHANGED_CHANNEL, &patch);
-        self.sync();
-        Ok(())
+        subagent_sections::save_models(self, payload)
     }
 
     fn set_subagent_watchdog(&mut self, payload: Option<Value>) -> Result<(), String> {
-        let patch = aiden_json::json!({ "subagentWatchdog": payload.unwrap_or(Value::Null) });
-        self.services.settings.set(&patch).map_err(|e| e.to_string())?;
-        self.reload_settings();
-        self.broadcast_notification(crate::shell_wiring::SETTINGS_CHANGED_CHANNEL, &patch);
-        self.sync();
-        Ok(())
+        subagent_sections::save_watchdog(self, payload)
     }
 
     fn subagent_watchdog_guidance_list(&self) -> aiden_feature_settings::subagents::WatchdogGuidanceListView {
@@ -1901,6 +1891,7 @@ fn memory_facts(app: &App, workspace_id: &str) -> Result<Vec<MemoryFactView>, St
 }
 
 mod post_exit_update;
+mod subagent_sections;
 pub(crate) mod visit;
 
 /// Settings → Subagents backends on the desktop (NOTE R-subui).

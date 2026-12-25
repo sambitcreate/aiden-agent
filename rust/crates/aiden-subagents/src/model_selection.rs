@@ -7,6 +7,8 @@ use crate::eligibility::can_dispatch_subagent_model;
 use crate::safe_text::sanitize_subagent_text;
 use crate::wire::{SubagentModelSelectionSource, SubagentRole};
 
+mod refusals;
+
 pub const MAX_SUBAGENT_MODEL_CHOICES: usize = 6;
 pub const MAX_SUBAGENT_MODEL_CANDIDATES: usize = 128;
 pub const MAX_MODEL_SCOPE_PATTERNS: usize = 64;
@@ -778,6 +780,7 @@ pub fn parse_subagent_model_settings_strict(value: &serde_json::Value) -> Result
         }
     }
     let mut out = parse_subagent_model_settings(value).unwrap_or_default();
+    refusals::refuse_dropped(obj, &out)?;
     if let Some(scope_val) = obj.get("modelScope") {
         let Some(so) = scope_val.as_object() else {
             return Err("modelScope must be an object.".to_owned());

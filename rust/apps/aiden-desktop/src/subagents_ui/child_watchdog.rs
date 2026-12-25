@@ -2,14 +2,10 @@
 //! `main/services/llm-client.ts`): which model checks the helper, how the request is sent, and
 //! what it costs the chat.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use aiden_limits::spending_core::SpendingOwner;
-use aiden_pi_ai::{
-    AssistantMessage, AssistantMessageEvent, CacheRetention, Message, MessageContent, Model, SimpleStreamOptions,
-    UserMessage,
-};
+use aiden_pi_ai::{AssistantMessage, AssistantMessageEvent, Message, MessageContent, Model, UserMessage};
 use aiden_subagent_tools::watchdog::core::EffectiveSubagentWatchdogConfig;
 use aiden_subagent_tools::watchdog::runner::{
     CheckSpendingRefusalFn, RecordUsageFn, RunSubagentWatchdogCallInput, SubagentWatchdogCallOutcome, WatchdogInvokeFn,
@@ -87,7 +83,7 @@ pub(super) fn watchdog_invoke(
             recent_tool_events,
             trusted_watchdog_guidance: guidance.map(|guidance| guidance.content),
             verify_response_model: verification.is_some(),
-            model_aliases: verification.and_then(|policy| policy.aliases).unwrap_or_else(HashMap::new),
+            model_aliases: verification.and_then(|policy| policy.aliases).unwrap_or_default(),
             check_spending_refusal: ledger.check,
             record_usage: ledger.usage,
             record_spending: ledger.spending,
@@ -144,15 +140,10 @@ fn caller(pi: PiRuntime, now: f64) -> WatchdogModelCaller {
         let pi = pi.clone();
         Box::pin(async move {
             let text = MessageContent::Text(request.user_prompt);
-            let options = SimpleStreamOptions {
-                reasoning: request.reasoning,
-                max_tokens: Some(f64::from(request.max_tokens)),
-                cache_retention: Some(CacheRetention::None),
-                ..SimpleStreamOptions::default()
-            };
+            let call = HelperCall::Alone { thinking_level: request.reasoning, max_tokens: request.max_tokens };
             let (mut stream, abort) = crate::subagent_inference::stream_helper_call(
                 &pi,
-                HelperCall::Alone(options),
+                call,
                 &request.provider_id,
                 &request.model_id,
                 request.system_prompt,

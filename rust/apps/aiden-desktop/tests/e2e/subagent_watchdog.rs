@@ -2,7 +2,7 @@
 //! main/services/llm-client.ts:2829), through the real desktop: which model it asks and how, what
 //! the check costs the chat, and which chats have none.
 
-use aiden_chat_orchestration::notice_delivery::AgentNoticePost;
+use aiden_chat_orchestration::notice_delivery::{AgentNoticePost, StartTurnResult};
 use aiden_desktop::notice_delivery::NoticeOp;
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options, ScriptedCall, ToolScenario};
 use aiden_fake_provider::StreamedReplyController;
@@ -30,24 +30,16 @@ fn launched(watchdog: Value) -> AppHarness {
     });
     app.finish_lm_studio_onboarding();
     app.h.update(move |s, _| {
-        s.services.settings.set(&json!({ "subagentWatchdog": watchdog })).expect("the watchdog settings");
-        s.reload_settings();
+        aiden_feature_settings::SettingsHost::set_subagent_watchdog(s, Some(watchdog)).expect("the settings");
     });
     app.provider.answer_tool_free_completions(CHECK, VERDICT, None).expect("the check's answer");
     app
 }
 
-/// Scripts the turn `prompt` starts: one scout, whose held answer this returns.
-fn script_scout(app: &AppHarness, prompt: &str, model: Option<&str>) -> StreamedReplyController {
+/// Scripts the turn `prompt` starts: one `subagent` call, whose scout's held answer this returns.
+fn script_scout(app: &AppHarness, prompt: &str, call: Value) -> StreamedReplyController {
     let child = app.provider.enqueue_streamed_reply(TASK).expect("the scout's answer");
-    let mut task = object(json!({ "role": "scout", "label": "Look around", "task": TASK }));
-    if let Some(model) = model {
-        task.insert("model", Value::from(model));
-    }
-    let calls = vec![ScriptedCall {
-        name: "subagent".to_owned(),
-        arguments: object(json!({ "execution": "foreground", "tasks": [Value::Object(task)] })),
-    }];
+    let calls = vec![ScriptedCall { name: "subagent".to_owned(), arguments: object(call) }];
     let turn = ToolScenario { prompt: prompt.to_owned(), calls, final_text: "The scout reported back.".to_owned() };
     app.provider.enqueue_tool_scenario(turn).expect("the turn");
     child
@@ -55,7 +47,12 @@ fn script_scout(app: &AppHarness, prompt: &str, model: Option<&str>) -> Streamed
 
 /// Sends a turn that starts one scout, and returns the scout's held answer once it was asked.
 fn start_scout(app: &mut AppHarness, prompt: &str, model: Option<&str>) -> StreamedReplyController {
-    let child = script_scout(app, prompt, model);
+    let mut task = object(json!({ "role": "scout", "label": "Look around", "task": TASK }));
+    if let Some(model) = model {
+        task.insert("model", Value::from(model));
+    }
+    let call = json!({ "execution": "foreground", "tasks": [Value::Object(task)] });
+    let child = script_scout(app, prompt, call);
     app.send_with_button(prompt);
     let prompt = prompt.to_owned();
     app.wait_until("the scout's request", move |a| {
@@ -118,7 +115,7 @@ fn paid_provider(app: &mut AppHarness) -> LoopbackServer {
     let provider = json!({
         "id": "custom:paid", "kind": "openai", "label": "Paid", "baseUrl": server.url("/openrouter.ai/v1"),
         "models": ["judge"], "needsKey": false, "hasKey": false, "deployment": "hosted",
-        "modelMetadata": { "judge": { "overrides": { "reasoning": true } } },
+        "modelMetadata": { "judge": { "source": "provider", "overrides": { "reasoning": true } } },
     });
     app.h.update(move |s, _| {
         let provider = aiden_json::from_value(provider).expect("a provider");
@@ -126,6 +123,26 @@ fn paid_provider(app: &mut AppHarness) -> LoopbackServer {
         s.reload_providers();
     });
     server
+}
+
+/// Settings → Subagents → Watchdog & Verification keeps what the person chose.
+#[test]
+fn the_switch_in_settings_is_saved() {
+    let mut app = AppHarness::launch(Options::default());
+    app.finish_lm_studio_onboarding();
+    let saved = |app: &AppHarness| {
+        let settings = aiden_e2e::read_json(&app.paths().user_data.join("settings.json"));
+        settings.get("settings").and_then(|settings| settings.get("subagentWatchdog").cloned())
+    };
+    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::SubagentWatchdog);
+    app.click_role("switch", "Enable second-model watchdog");
+    assert_eq!(saved(&app), Some(json!({ "enabled": true })));
+    app.click_role("switch", "Enable second-model watchdog");
+    assert_eq!(saved(&app), None);
+    app.h.update(|s, _| {
+        let refused = aiden_feature_settings::SettingsHost::set_subagent_watchdog(s, Some(json!({ "model": "judge" })));
+        assert_eq!(refused, Err("subagentWatchdog.model must be a valid providerId/modelId string.".to_owned()));
+    });
 }
 
 /// The model chosen in Settings is asked once, briefly and with the chosen effort; the answer
@@ -204,15 +221,18 @@ fn a_helper_of_a_woken_turn_is_not_checked() {
     app.send("Hello");
     app.wait_for_reply(E2E_ASSISTANT_RESPONSE);
     let text = "WATCHDOG_E2E_WAKE look around";
-    answer(&script_scout(&app, text, None));
+    let task = json!({ "role": "scout", "label": "Look around", "task": TASK });
+    answer(&script_scout(&app, text, json!({ "tasks": [task] })));
     let (source, tone) = (AgentNoticeSource::CheckBack, AgentNoticeTone::Info);
     let notice = agent_notice(source, tone, "Checking back", "Look around", false).expect("a notice").to_value();
     let chat_id = app.state().open_chat_id().expect("an open chat").to_owned();
     let post = AgentNoticePost { chat_id: chat_id.clone(), notice, text: text.to_owned(), wake: true };
-    let (reply, _started) = tokio::sync::oneshot::channel();
+    let (reply, mut started) = tokio::sync::oneshot::channel();
     app.h.update(move |s, _| {
         aiden_desktop::notice_delivery::apply(s, NoticeOp::StartTurn(chat_id, Some(post), reply));
     });
+    let woken = started.try_recv();
+    assert!(matches!(woken, Ok(Ok(StartTurnResult::Started { .. }))), "{woken:?}");
     app.wait_until("the woken turn's scout", |a| !a.state().open_chat_subagent_views().is_empty());
     assert_eq!(checked(&mut app), None);
     assert_eq!(local_checks(&app), Vec::<Value>::new());

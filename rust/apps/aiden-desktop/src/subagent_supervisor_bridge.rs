@@ -13,7 +13,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use aiden_agent_core::AgentToolResult;
-use aiden_pi_ai::{AssistantMessageEvent, Content, Message, MessageContent, StopReason, Tool, UserMessage};
+use aiden_pi_ai::{AssistantMessageEvent, Content, Message, MessageContent, Tool, UserMessage};
 use aiden_subagent_tools::child_harness::{SubagentChildHarness, SubagentChildHarnessSpec};
 use aiden_subagent_tools::file_mutation::workspace_write::{
     SubagentWorkspaceWriteApprovalBrokerV2, WorkspacePermission, WorkspaceWriteBeforeToolCallContext,

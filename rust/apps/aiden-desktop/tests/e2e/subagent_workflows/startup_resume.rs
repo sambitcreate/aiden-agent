@@ -31,8 +31,8 @@ fn opened_by_a_person(auto_resume: bool) -> AppHarness {
     let mut app = run_blocked_pipeline().relaunch_with_env(vec![("AIDEN_E2E".to_owned(), "0".to_owned())]);
     if !auto_resume {
         app.h.update(|s, _| {
-            let patch = aiden_json::json!({ "subagentModels": { "autoResumeOnReopen": false } });
-            s.services.settings.set(&patch).expect("the setting is saved");
+            let models = aiden_json::json!({ "autoResumeOnReopen": false });
+            aiden_feature_settings::SettingsHost::set_subagent_models(s, Some(models)).expect("the setting is saved");
         });
     }
     app

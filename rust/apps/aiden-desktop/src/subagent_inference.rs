@@ -31,8 +31,8 @@ pub(crate) enum HelperCall {
     /// [`PiRuntime::stream_child_for_chat`] (TS registry `childStreamOptions`: usage-limit wait,
     /// chat spending recheck and the chat's spending meter).
     OfChat { chat_id: String, thinking_level: Option<String> },
-    /// The Watchdog's one request, sent once with these options; its caller counts the cost.
-    Alone(SimpleStreamOptions),
+    /// The Watchdog's one request, which writes no prompt cache; its caller counts the cost.
+    Alone { thinking_level: Option<String>, max_tokens: u32 },
 }
 
 /// One helper model call: the same stream [`PiRuntime`] returns, but carried through the inference
@@ -53,17 +53,22 @@ pub(crate) fn stream_helper_call(
         tools: (!tools.is_empty()).then_some(tools),
     })
     .map_err(|_| "The isolated provider request could not be serialized.".to_owned())?;
-    let (chat_id, options) = match call {
-        HelperCall::OfChat { chat_id, thinking_level } => {
-            let reasoning = thinking_level.filter(|level| level != "off");
-            (Some(chat_id), SimpleStreamOptions { reasoning, ..SimpleStreamOptions::default() })
+    let mut options = serde_json::Map::new();
+    let (chat_id, thinking_level) = match call {
+        HelperCall::OfChat { chat_id, thinking_level } => (Some(chat_id), thinking_level),
+        HelperCall::Alone { thinking_level, max_tokens } => {
+            options.insert("maxTokens".to_owned(), json!(max_tokens));
+            options.insert("cacheRetention".to_owned(), json!("none"));
+            (None, thinking_level)
         }
-        HelperCall::Alone(options) => (None, options),
     };
+    if let Some(level) = thinking_level.filter(|level| level != "off") {
+        options.insert("reasoning".to_owned(), Value::String(level));
+    }
     static NEXT_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let request_id =
         format!("helper-{}-{}", std::process::id(), NEXT_REQUEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-    let request = in_process_start_request(&request_id, model.clone(), context, wire_options(&options));
+    let request = in_process_start_request(&request_id, model.clone(), context, Value::Object(options));
 
     let owner =
         in_process_inference_owner(pi_provider(pi.clone(), chat_id, provider_id.to_owned(), model_id.to_owned()));
@@ -108,22 +113,7 @@ pub(crate) fn stream_helper_call(
     Ok((EventStream::new(rx, abort.clone()), abort))
 }
 
-/// The options a helper's request carries, as the protocol sends them.
-fn wire_options(options: &SimpleStreamOptions) -> Value {
-    let mut wire = serde_json::Map::new();
-    if let Some(reasoning) = &options.reasoning {
-        wire.insert("reasoning".to_owned(), json!(reasoning));
-    }
-    if let Some(max_tokens) = options.max_tokens {
-        wire.insert("maxTokens".to_owned(), json!(max_tokens));
-    }
-    if options.cache_retention == Some(CacheRetention::None) {
-        wire.insert("cacheRetention".to_owned(), json!("none"));
-    }
-    Value::Object(wire)
-}
-
-/// [`wire_options`] read back at the worker.
+/// The options of [`stream_helper_call`], read back at the worker.
 fn options_of(wire: &Value) -> SimpleStreamOptions {
     let uncached = wire.get("cacheRetention").and_then(Value::as_str) == Some("none");
     SimpleStreamOptions {

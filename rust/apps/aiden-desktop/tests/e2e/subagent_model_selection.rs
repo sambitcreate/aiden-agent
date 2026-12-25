@@ -134,8 +134,8 @@ fn a_saved_strict_scope_refuses_a_model_outside_it() {
         .expect("LM Studio lists the second model");
     let scope = aiden_json::json!({ "mode": "selected", "patterns": ["inherit"], "strict": true });
     app.h.update(|s, _| {
-        s.services.settings.set(&aiden_json::json!({ "subagentModels": { "modelScope": scope } })).expect("saved");
-        s.reload_settings();
+        let models = aiden_json::json!({ "modelScope": scope });
+        aiden_feature_settings::SettingsHost::set_subagent_models(s, Some(models)).expect("saved");
     });
     let marker = "E2E model selection child (out of scope)";
     let scenario = app
