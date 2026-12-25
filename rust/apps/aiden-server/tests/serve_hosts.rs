@@ -9,6 +9,12 @@
 #[path = "../../../crates/aiden-remote-server/tests/parity/client.rs"]
 mod client;
 
+#[path = "../../../crates/aiden-remote-server/tests/parity/push/relay.rs"]
+mod push_relay;
+
+#[path = "serve_hosts/push.rs"]
+mod push;
+
 #[path = "serve_hosts/support.rs"]
 mod support;
 

@@ -54,6 +54,21 @@ impl Surfaces<'_> {
     }
 }
 
+/// The first part of Remote's stop, in the order of `stop` in packages/cli/src/remote.ts: outside
+/// apps can start nothing more, then `quiet` ends the phones' alerts and hints, then the replies end.
+/// `quiet` runs also when an app's connection does not close in time. Replies that do not end in
+/// time are named by whoever stops the chats themselves.
+pub(crate) async fn end_replies(
+    apps: impl Future<Output = ()>,
+    quiet: impl FnOnce(),
+    replies: impl Future<Output = ()>,
+) {
+    let deadline = tokio::time::Instant::now() + CHATS;
+    drop(tokio::time::timeout_at(deadline, apps).await);
+    quiet();
+    drop(tokio::time::timeout_at(deadline, replies).await);
+}
+
 /// Waits for the commands clients already sent.
 pub(crate) async fn settle_commands(commands: impl Future<Output = ()>, stderr: &OutputSink) {
     within("commands still running", COMMANDS, stderr, commands).await;
@@ -134,6 +149,20 @@ mod tests {
         assert!(finished.load(Ordering::SeqCst));
         assert_eq!(started.elapsed(), CHATS);
         assert_eq!(*said.lock().unwrap(), "aiden: Stopping did not wait any longer for chats.\n");
+    }
+
+    /// Main's order in packages/cli/src/remote.ts:883-893; the deadline is this port's own.
+    #[tokio::test(start_paused = true)]
+    async fn phones_are_told_nothing_more_before_the_replies_end_even_if_an_app_does_not_close() {
+        let steps = Mutex::new(Vec::new());
+        let step = |name| steps.lock().unwrap().push(name);
+        end_replies(async { step("apps") }, || step("quiet"), async { step("replies") }).await;
+        assert_eq!(std::mem::take(&mut *steps.lock().unwrap()), ["apps", "quiet", "replies"]);
+
+        let started = tokio::time::Instant::now();
+        end_replies(std::future::pending(), || step("quiet"), std::future::pending()).await;
+        assert_eq!(*steps.lock().unwrap(), ["quiet"]);
+        assert_eq!(started.elapsed(), CHATS, "one limit for both");
     }
 
     #[test]

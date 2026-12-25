@@ -136,3 +136,39 @@ async fn the_built_in_origin_is_empty_or_an_https_origin_and_an_app_without_one_
     // A sender token alone turns nothing on.
     assert_eq!(RelaySender::from_env(&env(&[SECRET])).is_configured(), !PUSH_RELAY_ORIGIN.is_empty());
 }
+
+/// rust-only: a request nobody waits for any more is cut off instead of finishing on its thread
+///
+/// Main's `fetch` ends with the abort signal of Remote Access (push-client.ts:57-90).
+#[test]
+fn a_request_nobody_waits_for_any_more_is_cut_off_instead_of_finishing_on_its_thread() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let (told, events) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let (mut text, mut buffer) = (String::new(), [0; 4_096]);
+        while !text.ends_with('}') {
+            let read = stream.read(&mut buffer).unwrap();
+            text.push_str(&String::from_utf8_lossy(&buffer[..read]));
+        }
+        told.send("request").unwrap();
+        // It never answers: only the sender can end this read.
+        assert_eq!(stream.read(&mut buffer).unwrap_or(0), 0);
+        told.send("closed").unwrap();
+    });
+    let next = || events.recv_timeout(Duration::from_secs(20)).expect("in time");
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).build().unwrap();
+    let sender = RelaySender::new(&origin, &env(&[SECRET]), Duration::from_secs(60)).unwrap();
+    let send = runtime.spawn(async move { sender.send(request()).await });
+    assert_eq!(next(), "request");
+    send.abort();
+    assert_eq!(next(), "closed");
+    // Quitting drops the runtime, which waits for the threads it started.
+    let (ended, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drop(runtime);
+        ended.send(()).unwrap();
+    });
+    wait.recv_timeout(Duration::from_secs(20)).expect("the runtime ends without the relay");
+}

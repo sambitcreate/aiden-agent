@@ -7,6 +7,7 @@
 pub mod client;
 pub mod contract;
 pub mod events;
+pub mod host;
 pub(crate) mod routes;
 pub mod service;
 
