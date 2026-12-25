@@ -15,11 +15,11 @@ pub(crate) const AIDEN_TEAM_ID: &str = "5WP229CBB8";
 pub(crate) const DRIVER_IDENTIFIER: &str = "cua-driver";
 pub(crate) const DRIVER_TEAM_ID: &str = "YCK386LBJ7";
 pub(crate) const DRIVER_SHA256: &str =
-    "92067848d0eeb9de76929fbd06a137af801b0ff6caedbb3109bd7a6cc84a1f9f";
+    "000aa657665192698111adec176cd84f22cc46c29cf0feedab797609cd4756bf";
 #[cfg(target_arch = "aarch64")]
-pub(crate) const DRIVER_CDHASH: &str = "b067c86ef1ca3e63a8c86eba9fe29d61bd00ad68";
+pub(crate) const DRIVER_CDHASH: &str = "12d82e9efdbca7febe1a36a140946ed43f17947c";
 #[cfg(target_arch = "x86_64")]
-pub(crate) const DRIVER_CDHASH: &str = "a273d47d66883acc9583285e0089b65478e21434";
+pub(crate) const DRIVER_CDHASH: &str = "036e31e4a8d789b9f1a1323c0e1ab0d0a4701118";
 #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
 compile_error!("the pinned universal cua-driver has no reviewed slice for this architecture");
 
@@ -271,9 +271,9 @@ mod tests {
     #[test]
     fn pins_the_current_universal_slice_cdhash() {
         #[cfg(target_arch = "aarch64")]
-        assert_eq!(DRIVER_CDHASH, "b067c86ef1ca3e63a8c86eba9fe29d61bd00ad68");
+        assert_eq!(DRIVER_CDHASH, "12d82e9efdbca7febe1a36a140946ed43f17947c");
         #[cfg(target_arch = "x86_64")]
-        assert_eq!(DRIVER_CDHASH, "a273d47d66883acc9583285e0089b65478e21434");
+        assert_eq!(DRIVER_CDHASH, "036e31e4a8d789b9f1a1323c0e1ab0d0a4701118");
     }
 
     #[test]

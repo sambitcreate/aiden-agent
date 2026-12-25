@@ -1,0 +1,469 @@
+{
+  "type": "object",
+  "required": [
+    "action"
+  ],
+  "properties": {
+    "action": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "capture"
+        },
+        {
+          "type": "string",
+          "const": "click"
+        },
+        {
+          "type": "string",
+          "const": "double_click"
+        },
+        {
+          "type": "string",
+          "const": "right_click"
+        },
+        {
+          "type": "string",
+          "const": "middle_click"
+        },
+        {
+          "type": "string",
+          "const": "drag"
+        },
+        {
+          "type": "string",
+          "const": "scroll"
+        },
+        {
+          "type": "string",
+          "const": "type"
+        },
+        {
+          "type": "string",
+          "const": "key"
+        },
+        {
+          "type": "string",
+          "const": "set_value"
+        },
+        {
+          "type": "string",
+          "const": "wait"
+        },
+        {
+          "type": "string",
+          "const": "list_apps"
+        },
+        {
+          "type": "string",
+          "const": "list_windows"
+        },
+        {
+          "type": "string",
+          "const": "focus_app"
+        },
+        {
+          "type": "string",
+          "const": "verify"
+        },
+        {
+          "type": "string",
+          "const": "menu"
+        },
+        {
+          "type": "string",
+          "const": "set_window_frame"
+        }
+      ]
+    },
+    "mode": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "som"
+        },
+        {
+          "type": "string",
+          "const": "vision"
+        },
+        {
+          "type": "string",
+          "const": "ax"
+        }
+      ],
+      "description": "Capture mode. som returns a screenshot plus zero-based indexed AX elements, vision returns pixels only, and ax returns the accessibility data without a screenshot."
+    },
+    "app": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "description": "App name or bundle id for capture, focus_app, or list_windows filtering, or screen/desktop for a desktop capture. Capture otherwise requires exact pid and window_id together."
+    },
+    "pid": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647,
+      "description": "Process id for capture (with window_id) or list_windows filtering. Other actions target the last captured window automatically."
+    },
+    "window_id": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Window id for capture (with pid). Other actions target the last captured window automatically."
+    },
+    "max_elements": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000,
+      "default": 100
+    },
+    "query": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Capture only (som or ax, never vision): case-insensitive substring filter (\"a|b\" for alternatives) to narrow a large accessibility tree."
+    },
+    "max_depth": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 64,
+      "description": "Capture only (som or ax, never vision): cap on accessibility tree walk depth (1-64)."
+    },
+    "max_image_dimension": {
+      "type": "integer",
+      "minimum": 256,
+      "maximum": 4096,
+      "description": "Capture only: cap the screenshot's long edge in pixels for a cheaper image."
+    },
+    "changes_only": {
+      "type": "boolean",
+      "description": "Capture only (som or ax, never vision): the cheap verification read. Re-reads the same window and returns just the accessibility rows added, changed or removed since its previous capture, or no_change, without a screenshot. It never carries or keeps element numbers, even after no_change: take a full capture before acting by number. Falls back to a full capture when there is no previous capture of that window."
+    },
+    "element": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Zero-based element_index from the latest capture of the active window."
+    },
+    "coordinate": {
+      "type": "array",
+      "items": {
+        "type": "number",
+        "minimum": 0
+      },
+      "minItems": 2,
+      "maxItems": 2,
+      "description": "Zero-based [x, y] pixel coordinates inside the latest screenshot of the active window (0..width, 0..height), not global screen points."
+    },
+    "button": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "left"
+        },
+        {
+          "type": "string",
+          "const": "right"
+        },
+        {
+          "type": "string",
+          "const": "middle"
+        }
+      ]
+    },
+    "modifiers": {
+      "type": "array",
+      "items": {
+        "anyOf": [
+          {
+            "type": "string",
+            "const": "cmd"
+          },
+          {
+            "type": "string",
+            "const": "command"
+          },
+          {
+            "type": "string",
+            "const": "shift"
+          },
+          {
+            "type": "string",
+            "const": "option"
+          },
+          {
+            "type": "string",
+            "const": "alt"
+          },
+          {
+            "type": "string",
+            "const": "ctrl"
+          },
+          {
+            "type": "string",
+            "const": "control"
+          },
+          {
+            "type": "string",
+            "const": "fn"
+          },
+          {
+            "type": "string",
+            "const": "win"
+          },
+          {
+            "type": "string",
+            "const": "windows"
+          },
+          {
+            "type": "string",
+            "const": "super"
+          },
+          {
+            "type": "string",
+            "const": "meta"
+          }
+        ]
+      },
+      "maxItems": 4,
+      "uniqueItems": true
+    },
+    "from_element": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "to_element": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "from_coordinate": {
+      "type": "array",
+      "items": {
+        "type": "number",
+        "minimum": 0
+      },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "to_coordinate": {
+      "type": "array",
+      "items": {
+        "type": "number",
+        "minimum": 0
+      },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "direction": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "up"
+        },
+        {
+          "type": "string",
+          "const": "down"
+        },
+        {
+          "type": "string",
+          "const": "left"
+        },
+        {
+          "type": "string",
+          "const": "right"
+        }
+      ]
+    },
+    "amount": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50,
+      "default": 3
+    },
+    "value": {
+      "type": "string",
+      "maxLength": 4000
+    },
+    "text": {
+      "type": "string",
+      "maxLength": 4000,
+      "description": "type only: text to insert. It can never contain line breaks or tabs; send Return or Tab with the key action as its own step."
+    },
+    "keys": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "key only: one key with optional modifiers joined by \"+\", e.g. \"return\", \"tab\" or \"cmd+s\"."
+    },
+    "repeat": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 20,
+      "default": 1,
+      "description": "key only: number of times to press the key chord (1-20, default 1)."
+    },
+    "running_only": {
+      "type": "boolean",
+      "description": "list_apps only: when true, return only currently running apps instead of all installed apps."
+    },
+    "on_screen_only": {
+      "type": "boolean",
+      "description": "list_windows only: when true, return only currently visible on-screen windows."
+    },
+    "seconds": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 30,
+      "default": 1
+    },
+    "raise_window": {
+      "type": "boolean",
+      "description": "For focus_app only. Visibly bring the selected window to the front."
+    },
+    "delivery_mode": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "background"
+        },
+        {
+          "type": "string",
+          "const": "foreground"
+        }
+      ],
+      "description": "Background is non-intrusive and the default. Foreground may visibly change focus. Clicks with modifiers are foreground-only on macOS and default to it. drag runs in the background first; retry it with foreground only after a foreground_required error, or after drag_released once a fresh capture shows nothing changed, never after any other refusal."
+    },
+    "bring_to_front": {
+      "type": "boolean",
+      "description": "With foreground delivery, keep the target frontmost by explicitly activating it before the action."
+    },
+    "capture_after": {
+      "type": "boolean",
+      "description": "Capture the exact target again after a successful action."
+    },
+    "expect": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "element": {
+            "type": "object",
+            "properties": {
+              "role": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "label_contains": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "value_equals": {
+                "type": "string",
+                "maxLength": 1000
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "selected": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false,
+            "description": "A trusted accessibility element matching role and/or label_contains exists, optionally with this value/enabled/selected state. Absence cannot be proven."
+          },
+          "window": {
+            "type": "object",
+            "properties": {
+              "exists": {
+                "type": "boolean"
+              },
+              "bounds": {
+                "type": "object",
+                "required": [
+                  "x",
+                  "y",
+                  "width",
+                  "height"
+                ],
+                "properties": {
+                  "x": {
+                    "type": "number"
+                  },
+                  "y": {
+                    "type": "number"
+                  },
+                  "width": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                  },
+                  "height": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                  },
+                  "tolerance_px": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 100
+                  }
+                },
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "minItems": 1,
+      "maxItems": 8,
+      "description": "verify only: one to eight predicates, all of which must hold on the active window."
+    },
+    "stable_samples": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 5
+    },
+    "timeout_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000,
+      "description": "verify only: bounded wait."
+    },
+    "include_screenshot": {
+      "type": "boolean",
+      "description": "verify only: also return the final screenshot."
+    },
+    "menu_path": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "minItems": 1,
+      "maxItems": 16,
+      "description": "menu only: menu-bar path for the active app, e.g. [\"File\", \"Save As…\"]."
+    },
+    "x": {
+      "type": "integer",
+      "minimum": -100000,
+      "maximum": 100000
+    },
+    "y": {
+      "type": "integer",
+      "minimum": -100000,
+      "maximum": 100000
+    },
+    "width": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100000
+    },
+    "height": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100000
+    }
+  },
+  "additionalProperties": false
+}

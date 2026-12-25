@@ -27,5 +27,6 @@ mod generation_gate;
 mod platform;
 mod safety;
 mod settings_core;
+mod state_machine;
 mod status_core;
 mod vendor_cua_driver;

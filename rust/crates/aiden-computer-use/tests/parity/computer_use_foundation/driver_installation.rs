@@ -77,7 +77,7 @@ async fn driver_installation_resolution_rejects_unsupported_platforms_and_symlin
         .await
         .unwrap_err();
         assert_eq!(err_size.code, "driver_integrity_failed");
-        assert!(err_size.message.contains("pinned 0.38.0 release"), "{}", err_size.message);
+        assert!(err_size.message.contains("pinned 0.84.1 release"), "{}", err_size.message);
     }
 }
 
@@ -113,7 +113,7 @@ async fn the_driver_a_bot_computers_guest_gets_is_only_the_vendored_pinned_execu
     }
     let err_hash = resolve_vendored_cua_driver_executable(&opts, None).await.unwrap_err();
     assert_eq!(err_hash.code, "driver_integrity_failed");
-    assert!(err_hash.message.contains("pinned 0.38.0 release"));
+    assert!(err_hash.message.contains("pinned 0.84.1 release"));
 
     let elsewhere = dir.path().join("elsewhere.app");
     fs::rename(&helper, &elsewhere).unwrap();
@@ -172,7 +172,7 @@ fn the_linux_arm64_guest_driver_resolver_enforces_platform_directory_size_elf_an
     std::io::Write::write_all(&mut &file, &header).unwrap();
     let wrong_hash = resolve(&options).unwrap_err();
     assert_eq!(wrong_hash.code, "driver_integrity_failed");
-    assert!(wrong_hash.message.contains("pinned 0.38.0 release"), "{}", wrong_hash.message);
+    assert!(wrong_hash.message.contains("pinned 0.84.1 release"), "{}", wrong_hash.message);
 
     let elsewhere = dir.path().join("elsewhere-linux");
     fs::rename(&driver_dir, &elsewhere).unwrap();
