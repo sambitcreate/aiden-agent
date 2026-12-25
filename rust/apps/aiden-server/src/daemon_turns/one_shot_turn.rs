@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use aiden_agent_core::AgentMessage;
 use aiden_json::{Object, Value, json};
-use aiden_pi_ai::types::ToolCall;
+use aiden_pi_ai::types::{ToolCall, Usage};
 use aiden_shared::bots::routine_schedule::format_utc_iso_ms;
 use aiden_tools::seam::ToolSpec;
 
@@ -40,10 +40,8 @@ pub enum TurnEvent {
         reason: CompactionReason,
         /// The request that did not fit is sent again.
         will_retry: bool,
-        /// The summary, when one was written.
-        summary: Option<String>,
-        /// Context size before it.
-        tokens_before: f64,
+        /// What was written, when something was.
+        written: Option<Box<WrittenCompaction>>,
         /// The turn was stopped meanwhile.
         aborted: bool,
         /// Why it failed.
@@ -67,6 +65,37 @@ pub enum TurnEvent {
         /// The error that remained.
         error: Option<String>,
     },
+}
+
+/// What one compaction came to (Pi's `CompactionResult`).
+#[derive(Debug, Clone)]
+pub struct WrittenCompaction {
+    /// The summary.
+    pub summary: String,
+    /// Context size before it.
+    pub tokens_before: f64,
+    /// Context size after it, by estimate.
+    pub tokens_after: f64,
+    /// What writing it used, when the provider said so.
+    pub usage: Option<Usage>,
+    /// The files the summarized part read and changed.
+    pub details: Option<Value>,
+}
+
+impl WrittenCompaction {
+    fn to_value(&self) -> Value {
+        let mut result = Object::new();
+        result.insert("summary", Value::from(self.summary.as_str()));
+        result.insert("tokensBefore", Value::from(self.tokens_before));
+        result.insert("estimatedTokensAfter", Value::from(self.tokens_after));
+        if let Some(usage) = self.usage.as_ref().and_then(|usage| aiden_json::to_value(usage).ok()) {
+            result.insert("usage", usage);
+        }
+        if let Some(details) = &self.details {
+            result.insert("details", details.clone());
+        }
+        Value::Object(result)
+    }
 }
 
 impl TurnEvent {
@@ -108,12 +137,12 @@ impl TurnEvent {
                 }
                 Value::Object(event)
             }
-            Self::CompactionEnd { reason, will_retry, summary, tokens_before, aborted, error } => {
+            Self::CompactionEnd { reason, will_retry, written, aborted, error } => {
                 let mut event = Object::new();
                 event.insert("type", Value::from("compaction_end"));
                 event.insert("reason", Value::from(reason.as_str()));
-                if let Some(summary) = summary {
-                    event.insert("result", json!({ "summary": summary, "tokensBefore": tokens_before }));
+                if let Some(written) = written {
+                    event.insert("result", written.to_value());
                 }
                 event.insert("aborted", Value::Bool(*aborted));
                 event.insert("willRetry", Value::Bool(*will_retry));

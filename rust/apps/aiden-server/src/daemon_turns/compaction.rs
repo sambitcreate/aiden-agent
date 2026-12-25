@@ -24,8 +24,8 @@ use aiden_pi_ai::types::{Message, Model, Usage};
 use super::summary::{CompactionInput, compact_without_memory_facts};
 use super::{
     CanonicalDirectoryIdentity, CliAuthorityCheck, CliModelRuntime, CliWorkspace, DaemonChats, DaemonGenerationRun,
-    OneShotTurn, TurnEvent, WorkspaceAccess, access_for, access_for_workspace, assert_canonical_directory_identity,
-    bridge_cancel_to_signal, lock,
+    OneShotTurn, TurnEvent, WorkspaceAccess, WrittenCompaction, access_for, access_for_workspace,
+    assert_canonical_directory_identity, bridge_cancel_to_signal, lock,
 };
 
 /// The trigger of a model that reports no context window.
@@ -200,14 +200,14 @@ impl DaemonChats {
         let check = self.compaction_authority(turn);
         let runtime = turn.runtime.clone();
         runtime.bind_authority(Arc::clone(&check));
-        let ended = |summary: Option<String>, aborted: bool, error: Option<String>| TurnEvent::CompactionEnd {
-            reason,
-            will_retry: summary.is_some() && reason == CompactionReason::Overflow,
-            summary,
-            tokens_before,
-            aborted,
-            error,
-        };
+        let ended =
+            |written: Option<WrittenCompaction>, aborted: bool, error: Option<String>| TurnEvent::CompactionEnd {
+                reason,
+                will_retry: written.is_some() && reason == CompactionReason::Overflow,
+                written: written.map(Box::new),
+                aborted,
+                error,
+            };
         turn.report(TurnEvent::CompactionStart { reason });
         turn.observe(reason);
         // Tied to the run, so a stop or shutdown aborts the summary at once.
@@ -248,15 +248,23 @@ impl DaemonChats {
                         summary: summary.text.clone(),
                         retained_tail: preparation.retained_tail,
                         tokens_before,
-                        details,
-                        usage: summary.usage,
+                        details: details.clone(),
+                        usage: summary.usage.clone(),
                     })
                     .await
                     .map_err(|e| e.0)?;
                 lock(&self.session_prefixes).remove(chat_id);
                 // The chat's next SessionStart hook is told that its history was compacted.
                 mark_workspace_chat_compacted(chat_id);
-                turn.report(ended(Some(summary.text), false, None));
+                let kept = turn.session.branch().await.map_err(|e| e.0)?;
+                let written = WrittenCompaction {
+                    summary: summary.text,
+                    tokens_before,
+                    tokens_after: context_tokens(&kept),
+                    usage: summary.usage,
+                    details,
+                };
+                turn.report(ended(Some(written), false, None));
                 Ok(true)
             }
             // The summary restated a removed or told memory fact, so policy discarded it.

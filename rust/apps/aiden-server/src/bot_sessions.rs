@@ -246,7 +246,12 @@ impl Session {
         let entries = self.entries();
         let sent = entries.iter().rposition(|entry| entry["submissionId"].as_str() == Some(submission_id));
         match sent {
-            Some(at) => Submission::Completed { reply: reply_of(&entries[at + 1..]) },
+            // Its ending is only kept for a while, but the conversation says how the turn went, though
+            // not whether the provider was at fault.
+            Some(at) => match failure_of(&entries[at + 1..]) {
+                Some(error) => Submission::Failed { error, model_error: false },
+                None => Submission::Completed { reply: reply_of(&entries[at + 1..]) },
+            },
             None if self.completed(submission_id) => Submission::Completed { reply: String::new() },
             None => Submission::Unknown,
         }
@@ -262,8 +267,8 @@ impl Session {
                 .cloned()
                 .collect();
             self.set("endings", left);
-            self.forget_failed(&input.submission_id);
         }
+        self.forget_failed(&input.submission_id);
         self.append("queued", [serde_json::to_value(input).map_err(|e| e.to_string())?]);
         Ok(())
     }
@@ -520,6 +525,13 @@ fn record_of(entry: &Value, id: u64, bot_id: &str) -> EntryRecord {
         model,
         created_at: entry["createdAt"].as_i64().unwrap_or_default(),
     }
+}
+
+/// The error a turn ended with, from what it wrote up to the next message.
+fn failure_of(entries: &[Value]) -> Option<String> {
+    let turn = entries.iter().take_while(|entry| entry["role"] != "user");
+    let last = turn.filter(|entry| entry["role"] == "assistant").last()?;
+    (last["stopReason"] == "error").then(|| last["errorMessage"].as_str().unwrap_or_default().to_owned())
 }
 
 /// The text a turn answered with, from what it wrote up to the next message.

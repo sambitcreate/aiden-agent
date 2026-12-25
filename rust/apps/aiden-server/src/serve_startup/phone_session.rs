@@ -45,6 +45,11 @@ pub(super) fn phone_view(mut session: Value) -> Value {
     session
 }
 
+/// The conversation as one event of the phone's live stream.
+pub(super) fn snapshot_frame(session: Value) -> String {
+    format!("event: snapshot\ndata: {}\n\n", phone_view(session))
+}
+
 /// A person's own message, which can be sent again.
 fn retry_text(input: &Value) -> Option<String> {
     let text = input.get("content").or_else(|| input.get("text")).and_then(Value::as_str)?;

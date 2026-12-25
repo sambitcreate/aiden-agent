@@ -60,7 +60,10 @@ Logs carry only the route category, status class, latency and error code.
 - With `--json` a retried provider failure also prints `auto_retry_start` and `auto_retry_end`.
 - The version in the `--json` session header is that of the Rust journal, 4.
 - An `apiKey` in `models.json` can name a variable (`$NAME` or `${NAME}`), but not a command
-  (`!command`), and a provider's `headers` are not read yet.
+  (`!command`), and a provider's `headers` and a model's `compat` are not read yet.
+- `compaction_end` carries the summary, the token counts and what the summary cost, but no
+  `firstKeptEntryId`.
+- The model's instructions do not point to engine documentation, because the Rust app ships none.
 
 ## The Electron lease caveat
 

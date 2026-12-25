@@ -249,7 +249,7 @@ mod bot_turns;
 mod phone_session;
 mod routine_host;
 
-use phone_session::phone_view;
+use phone_session::{phone_view, snapshot_frame};
 use routine_host::{BotTurnRoutineTools, CliRoutineHost};
 
 /// Usage string for `aiden serve` (`SERVE_USAGE` in `serve-command.ts`).
@@ -6309,7 +6309,7 @@ impl SseCursor for CliBotSessionSseCursor {
         loop {
             match self.rx.try_recv() {
                 Ok((bid, snap)) if bid == self.bot_id => {
-                    frames.push(format!("event: snapshot\ndata: {}\n\n", phone_view(snap)));
+                    frames.push(snapshot_frame(snap));
                 }
                 Ok(_) => {}
                 Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}
@@ -6347,7 +6347,7 @@ impl SseCursor for CliBotSessionSseCursor {
                     msg = self.rx.recv() => {
                         match msg {
                             Ok((bid, snap)) if bid == self.bot_id => {
-                                self.pending.push(format!("event: snapshot\ndata: {}\n\n", phone_view(snap)));
+                                self.pending.push(snapshot_frame(snap));
                                 return true;
                             }
                             Ok(_) => continue,
@@ -6411,7 +6411,7 @@ impl RemoteBotSessionHost for CliRemoteBotSessionHost {
                 .push(cancel.clone());
             Ok(Box::new(CliBotSessionSseCursor {
                 bot_id: bot_id.to_owned(),
-                initial: Some(format!("event: snapshot\ndata: {}\n\n", phone_view(snap))),
+                initial: Some(snapshot_frame(snap)),
                 pending: Vec::new(),
                 rx,
                 cancel,

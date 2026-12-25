@@ -25,19 +25,25 @@ pub(super) struct RecoverySettings {
 }
 
 impl RecoverySettings {
-    /// The settings in `value`, each with Pi's default when it is missing.
-    pub(super) fn read(value: Option<&Value>) -> Self {
+    /// The settings in `value` for `model`, each with Pi's default when it is missing.
+    pub(super) fn read(value: Option<&Value>, model: &Model) -> Self {
         let field = |section: &str, key: &str| value.and_then(|v| v.get(section)).and_then(|s| s.get(key));
         let number = |section: &str, key: &str, default: f64| {
             field(section, key).and_then(Value::as_f64).filter(|n| *n >= 0.0).unwrap_or(default)
         };
         let enabled = |section: &str| field(section, "enabled").and_then(Value::as_bool).unwrap_or(true);
+        // `getCompactionTokenSetting`: what the profile says about this very model comes first.
+        let own = field("compaction", "modelOverrides").and_then(|all| all.get(&model_settings_key(model)));
+        let tokens = |key: &str, default: f64| {
+            let own = own.and_then(|own| own.get(key)).and_then(Value::as_f64).filter(|n| *n >= 0.0);
+            own.unwrap_or_else(|| number("compaction", key, default))
+        };
         let compaction = DEFAULT_COMPACTION_SETTINGS;
         Self {
             compaction: CompactionSettings {
                 enabled: enabled("compaction"),
-                reserve_tokens: number("compaction", "reserveTokens", compaction.reserve_tokens),
-                keep_recent_tokens: number("compaction", "keepRecentTokens", compaction.keep_recent_tokens),
+                reserve_tokens: tokens("reserveTokens", compaction.reserve_tokens),
+                keep_recent_tokens: tokens("keepRecentTokens", compaction.keep_recent_tokens),
             },
             retry: RetryPolicy {
                 enabled: enabled("retry"),
@@ -53,6 +59,11 @@ impl RecoverySettings {
         let RetryPolicy { enabled, max_retries, base_delay_ms, .. } = self.retry;
         SummaryRetryPolicy { enabled, max_retries, base_delay_ms }
     }
+}
+
+/// How `settings.json` names a model.
+pub(crate) fn model_settings_key(model: &Model) -> String {
+    format!("{}/{}", model.provider, model.id)
 }
 
 /// What to do with a reply.
@@ -119,8 +130,7 @@ impl Recovery {
             turn.report(TurnEvent::CompactionEnd {
                 reason: CompactionReason::Overflow,
                 will_retry: false,
-                summary: None,
-                tokens_before: 0.0,
+                written: None,
                 aborted: false,
                 error: Some(error.to_owned()),
             });
@@ -181,24 +191,43 @@ fn cut_short(reply: &AssistantMessage, model: &Model) -> bool {
 #[cfg(test)]
 mod tests {
     use aiden_json::json;
+    use aiden_pi_ai::catalog::pinned_models;
 
     use super::*;
 
     #[test]
     fn a_profile_may_change_when_it_compacts_and_retries() {
+        let model = &pinned_models("openai")[0];
         assert_eq!(
-            RecoverySettings::read(None),
+            RecoverySettings::read(None, model),
             RecoverySettings { compaction: DEFAULT_COMPACTION_SETTINGS, retry: DEFAULT_RETRY }
         );
-        let changed = RecoverySettings::read(Some(&json!({
+        let settings = json!({
             "compaction": { "enabled": false, "keepRecentTokens": 1 },
             "retry": { "maxRetries": 1, "baseDelayMs": 5, "maxAgentDelayMs": -1 },
-        })));
+        });
+        let changed = RecoverySettings::read(Some(&settings), model);
         assert!(!changed.compaction.enabled);
         assert_eq!(changed.compaction.keep_recent_tokens, 1.0);
         assert_eq!(changed.compaction.reserve_tokens, DEFAULT_COMPACTION_SETTINGS.reserve_tokens);
         assert_eq!((changed.retry.max_retries, changed.retry.base_delay_ms), (1, 5.0));
         assert_eq!(changed.retry.max_agent_delay_ms, 60_000.0);
         assert!(changed.retry.enabled);
+    }
+
+    #[test]
+    fn a_models_own_compaction_settings_come_before_the_profiles() {
+        let models = pinned_models("openai");
+        let [model, other, ..] = &models[..] else { panic!("two models") };
+        let settings = json!({ "compaction": {
+            "reserveTokens": 7, "keepRecentTokens": 8,
+            "modelOverrides": { model_settings_key(model): { "keepRecentTokens": 9 } },
+        } });
+        let budget = |model| {
+            let settings = RecoverySettings::read(Some(&settings), model).compaction;
+            (settings.reserve_tokens, settings.keep_recent_tokens)
+        };
+        assert_eq!(budget(model), (7.0, 9.0));
+        assert_eq!(budget(other), (7.0, 8.0));
     }
 }

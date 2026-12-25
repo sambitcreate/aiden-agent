@@ -23,7 +23,14 @@ use tokio::process::{Child, Command};
 
 use super::support::{MockProviderServer, StepFn, call_tool, fail, hang_after, reject, reply, reply_at_context};
 
+mod connectors;
+mod guards;
+mod output;
+
 const MODEL: [&str; 4] = ["--provider", "fake", "--model", "plain"];
+/// How long a stopped run may take when a connector does not answer: its own 3 s limit, and room for a
+/// busy machine.
+const CLOSES: Duration = Duration::from_secs(8);
 const JSON: [&str; 5] = ["--provider", "fake", "--model", "plain", "--json"];
 
 /// The value at a `/`-separated path of object keys; `Null` when a key is missing.
@@ -458,6 +465,13 @@ async fn thinking_reaches_the_provider_and_help_needs_no_task() {
     assert_eq!(ended.code, Some(0), "{}", ended.stderr);
     assert_eq!(at(&sandbox.request(1), "reasoning_effort").as_str(), Some("low"));
 
+    // What it says about this very model comes first.
+    let own = json!({ "defaultThinkingLevel": "low", "modelThinkingLevels": { "fake/thinker": "high" } });
+    atomic_json(&sandbox.agent_dir.join("settings.json"), &own).unwrap();
+    let ended = sandbox.run(&["--provider=fake", "--model=thinker"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert_eq!(at(&sandbox.request(2), "reasoning_effort").as_str(), Some("high"));
+
     let help = finish(sandbox.start_with(&["--help"], Start { task: None, ..Start::default() }).await).await;
     assert_eq!(help.code, Some(0));
     assert!(help.stdout.starts_with("Usage: aiden run --provider"), "{}", help.stdout);
@@ -631,7 +645,7 @@ async fn a_signal_while_an_mcp_server_connects_still_ends_in_order() {
     });
     let _open = connected.await.expect("the connection");
     send(&child, Signal::TERM);
-    let ended = finish(child).await;
+    let ended = tokio::time::timeout(CLOSES, finish(child)).await.expect("the run waits for no connector");
     assert_eq!(ended.code, Some(143), "{}", ended.stderr);
     assert_eq!(ended.last(), cancelled(143));
     assert_eq!(ended.stderr, "", "a server the person stopped waiting for is not a problem");
@@ -687,6 +701,10 @@ async fn a_full_context_is_summarized_before_a_stop_hooks_next_request() {
         .filter_map(|line| at(line, "type").as_str().filter(|kind| kind.starts_with("compaction_")))
         .collect();
     assert_eq!(compactions, ["compaction_start", "compaction_end"]);
+    let written = lines.iter().find_map(|line| line.get("result")).unwrap();
+    assert_eq!(at(written, "usage/input").as_f64(), Some(10.0), "what the summary cost: {written:?}");
+    let size = |key: &str| at(written, key).as_f64().unwrap();
+    assert!(size("estimatedTokensAfter") > 0.0 && size("estimatedTokensAfter") < size("tokensBefore"), "{written:?}");
     let last = aiden_json::to_string(&sandbox.request(3));
     assert!(last.contains("A summary.") && last.contains("Check it once more."), "{last}");
 }

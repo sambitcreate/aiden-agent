@@ -272,3 +272,23 @@ async fn a_provider_error_stays_in_the_conversation_as_a_failed_turn() {
     assert_eq!(again, 1);
     host.close().await;
 }
+
+/// rust-only: a message whose turn failed can still be sent again after many later ones failed too
+/// (bot-session-service.ts:1360: only an answered request is a repeat)
+#[tokio::test]
+async fn a_failed_message_can_be_sent_again_much_later() {
+    let tmp = temp_dir();
+    let host = Host::open(tmp.path()).await;
+    assert!(host.say("Early").await.unwrap().is_err());
+    for later in 0..65 {
+        let text = format!("Later {later}");
+        let sent = host.bots.send_durable(&host.bot_id, &text, Some(&text), None).await;
+        assert!(sent.is_err(), "{sent:?}");
+    }
+    host.script([Reply::Say("Here.")]);
+    assert_eq!(host.say("Early").await.unwrap().unwrap()["reply"], "Here.");
+    let session = host.status().await;
+    let early = session["entries"].as_array().unwrap().iter().filter(|entry| entry["content"] == "Early").count();
+    assert_eq!(early, 1, "the failed one gave way to the new one");
+    host.close().await;
+}

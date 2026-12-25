@@ -29,19 +29,18 @@ use aiden_approvals::coordinator::{
 use aiden_approvals::text::utf16_len;
 use aiden_chat_orchestration::admission::{ChatTurnAdmission, ChatTurnAdmissionOptions, ChatTurnLease};
 use aiden_chat_orchestration::host_runs::{HostRunOrigin, HostRunPromptResolution, HostRunRegistry, HostRunSummary};
-use aiden_chat_orchestration::mcp::{McpManager, load_mcp_servers_from_value};
+use aiden_chat_orchestration::mcp::McpManager;
 use aiden_chat_orchestration::owner::remote_device_document_prefix;
 use aiden_chats::deletion::{ChatDeletionGate, OwnedChatDeletionRelease};
 use aiden_chats::store::{AppendMeta, ChatStore, ChatStoreOptions, NewChat};
 use aiden_compaction::engine::{DEFAULT_COMPACTION_SETTINGS, FileOps, Preparation, SummaryRetryPolicy};
 use aiden_core::{Clock, EnvSnapshot, IdSource, RandomIds, SystemClock};
+use aiden_extensions::advisor_shared::AdvisorSelectionV1;
 use aiden_extensions::agents_instructions_notice::{AgentsInstructionNotice, AgentsInstructionScope};
 use aiden_extensions::rpiv_todo::{create_todo_extension_runtime, replay_todo_state_entries};
 use aiden_generation_core::prompt_cache::with_prompt_cache_breakpoints_payload;
 use aiden_generation_core::timeline::GenerationTimelineProjector;
-use aiden_genui_core::aiden_ui::compile::{CompileAumOptions, compile_aum};
-use aiden_genui_core::aiden_ui::fallback_text::FallbackTextOptions;
-use aiden_genui_core::aiden_ui::types::{AIDEN_UI_CATALOG_VERSION, AIDEN_UI_LIMITS, ChatUiVisualV1};
+use aiden_genui_core::aiden_ui::types::ChatUiVisualV1;
 use aiden_hooks::config::tool_call_idempotency_key;
 use aiden_hooks::service::HookService;
 use aiden_hooks::surface::{
@@ -81,7 +80,6 @@ use aiden_providers::pi_remote_catalog::{Credential, oauth_credential};
 use aiden_remote_crypto::{OsRandom, RandomSource, open_aes_gcm, seal_aes_gcm};
 use aiden_remote_host::chats::project_chat;
 use aiden_remote_host::ports::ModelsPort;
-use aiden_remote_host::visuals::{ServerArtifactsOptions, ServerArtifactsTools};
 use aiden_remote_server::catalog::RemoteModels;
 use aiden_shared::redaction::replace_secret_group;
 use aiden_tools::bounded_shell::agent_run_command_env;
@@ -107,24 +105,36 @@ use crate::serve_lifetime::{ServeLease, acquire_lease as acquire_serve_lease};
 
 mod compaction;
 mod config_value;
+mod connectors;
 mod instructions;
 mod one_shot_turn;
+mod own_tools;
 mod recovery;
 mod summary;
+mod system_prompt;
 mod turn_prompt;
 
 pub use compaction::CompactionReason;
 use compaction::{TurnCompaction, last_prompt_tokens, message_to_agent, prompt_tokens};
 use config_value::resolve_config_value;
+pub use connectors::shared_cli_mcp_manager;
+use connectors::{ClosingConnectors, OpenConnectors, load_cli_mcp_manager};
 pub use instructions::read_cli_agents_instructions;
 use instructions::read_limited_agents_instructions;
-pub use one_shot_turn::{OneShotTurn, TurnEvent, TurnEventListener};
+pub use one_shot_turn::{OneShotTurn, TurnEvent, TurnEventListener, WrittenCompaction};
+pub use own_tools::{AdvisorQuestion, run_advisor_consultation};
+use own_tools::{OwnToolCall, advisor_declaration};
+pub(crate) use recovery::model_settings_key;
 use recovery::{NextStep, Recovery, RecoverySettings};
 pub use summary::{CachedSessionPrefix, CompactionInput, WrittenSummary, compact_without_memory_facts};
+use system_prompt::workspace_prompt;
 use turn_prompt::{Intake, copied_prompt, turn_prompt};
 
 /// Boxed async future helper.
 pub type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Whether a turn may still act: not stopped, and its folder and access as they were.
+type AuthorityCheck<'a> = dyn Fn() -> BoxFut<'static, Result<(), String>> + Send + Sync + 'a;
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -1999,7 +2009,8 @@ pub struct DaemonSettingsManager {
     cache_warming: CacheWarmingMode,
     transport: CodexTransport,
     packages: Vec<String>,
-    recovery: RecoverySettings,
+    /// The profile's `settings.json`.
+    settings: Option<Value>,
 }
 
 impl DaemonSettingsManager {
@@ -2022,9 +2033,8 @@ impl DaemonSettingsManager {
                 _ => CacheWarmingMode::Idle,
             })
             .unwrap_or(CacheWarmingMode::Idle);
-        let recovery = RecoverySettings::read(agent_settings.as_ref());
         let _ = cwd;
-        Self { cache_warming, transport, packages: Vec::new(), recovery }
+        Self { cache_warming, transport, packages: Vec::new(), settings: agent_settings }
     }
 
     /// Effective cache warming mode.
@@ -2042,9 +2052,9 @@ impl DaemonSettingsManager {
         &self.packages
     }
 
-    /// When the profile's turns compact and retry.
-    fn recovery(&self) -> RecoverySettings {
-        self.recovery
+    /// When the profile's turns with `model` compact and retry.
+    fn recovery(&self, model: &Model) -> RecoverySettings {
+        RecoverySettings::read(self.settings.as_ref(), model)
     }
 }
 
@@ -2063,7 +2073,7 @@ pub fn daemon_settings_manager(
     };
     let transport = in_process_codex_transport(Some(base.transport), env);
     // Project `.aiden/settings.json` packages are never loaded (`projectTrusted: false`).
-    DaemonSettingsManager { cache_warming: mode, transport, packages: Vec::new(), recovery: base.recovery }
+    DaemonSettingsManager { cache_warming: mode, transport, packages: Vec::new(), settings: base.settings }
 }
 
 /// `subagentWorkerSettingsManager(cwd, agentDir)`: never warms, always SSE, never trusts workspace packages.
@@ -3183,39 +3193,6 @@ pub fn cli_remote_models(agent_dir: PathBuf, env: EnvSnapshot) -> RemoteModels {
     )
 }
 
-/// Runs one Advisor consultation (`tool-free advisor`) through a [`CliModelRuntime`] with full authority checks.
-pub fn run_advisor_consultation(
-    runtime: &CliModelRuntime,
-    provider_id: &str,
-    model_id: &str,
-    conversation: &[Message],
-    extra_on_payload: Option<&PayloadFn>,
-    abort: AbortHandle,
-) -> Result<String, String> {
-    let resolved = runtime.resolve_runtime_from_context(provider_id, model_id)?;
-    let mut messages = vec![Message::System(SystemMessage {
-        content: MessageContent::Text(
-            "You are a tool-free advisor giving one concise second opinion on the conversation.".to_owned(),
-        ),
-        sections: None,
-        tools_added: None,
-        tools_removed: None,
-        timestamp: 0.0,
-    })];
-    for m in conversation {
-        if !matches!(m, Message::System(_)) {
-            messages.push(m.clone());
-        }
-    }
-    let context = Context { system_prompt: None, messages, tools: None };
-    let opts = SimpleStreamOptions { api_key: resolved.api_key.clone(), ..SimpleStreamOptions::default() };
-    let msg = resolved.stream_simple(&context, &opts, abort, None, extra_on_payload)?;
-    if msg.stop_reason == StopReason::Error || msg.stop_reason == StopReason::Aborted {
-        return Err(msg.error_message.unwrap_or_else(|| "Advisor consultation failed.".to_owned()));
-    }
-    Ok(assistant_text(&msg))
-}
-
 pub(crate) fn assistant_text(msg: &AssistantMessage) -> String {
     msg.content
         .iter()
@@ -4031,23 +4008,6 @@ pub fn daemon_write_targets_protected_config(workspace_root: &Path, rel_path: &s
     is_protected_agent_config_path(rel_path) || is_protected_agent_config_path(&full.to_string_lossy())
 }
 
-struct McpDisconnectGuard(Option<Arc<McpManager>>);
-
-impl Drop for McpDisconnectGuard {
-    fn drop(&mut self) {
-        if let Some(mgr) = self.0.take() {
-            let ids: Vec<String> = mgr.configured_servers().into_iter().map(|s| s.id).collect();
-            if !ids.is_empty() {
-                std::thread::spawn(move || {
-                    for id in ids {
-                        mgr.disconnect(&id);
-                    }
-                });
-            }
-        }
-    }
-}
-
 struct ToolCallExecution {
     /// Everything the model gets, pictures included.
     content: Vec<Content>,
@@ -4069,43 +4029,6 @@ impl ToolCallExecution {
     fn ending(self, stop_turn: bool) -> Self {
         Self { stop_turn, ..self }
     }
-}
-
-fn parse_cli_mcp_servers(value: &Value) -> Vec<aiden_mcp::server::McpServer> {
-    if let Some(items) = value.as_array().or_else(|| value.get("servers").and_then(Value::as_array)) {
-        let mut wrapper = Object::new();
-        wrapper.insert("mcpServers", Value::Array(items.clone()));
-        return load_mcp_servers_from_value(&Value::Object(wrapper));
-    }
-    load_mcp_servers_from_value(value)
-}
-
-/// Creates a shared [`McpManager`] pool bound to `<agentDir>/aiden-mcp.json` so daemon surfaces
-/// (such as scheduled runs) reuse live MCP stdio connections instead of spawning fresh child
-/// processes per run.
-pub fn shared_cli_mcp_manager(agent_dir: &Path, env: &EnvSnapshot) -> Arc<McpManager> {
-    let mcp_path = agent_dir.join("aiden-mcp.json");
-    let mcp_path_c = mcp_path.clone();
-    let manager = McpManager::new(
-        Arc::new(move || {
-            read_json_optional(&mcp_path_c).ok().flatten().map(|v| parse_cli_mcp_servers(&v)).unwrap_or_default()
-        }),
-        agent_dir.join("mcp-stdio-approvals.json"),
-        env.clone(),
-        Arc::new(SystemClock::new()),
-    )
-    .with_cli_config_launches();
-    Arc::new(manager)
-}
-
-fn load_cli_mcp_manager(agent_dir: &Path, env: &EnvSnapshot) -> Option<Arc<McpManager>> {
-    let mcp_path = agent_dir.join("aiden-mcp.json");
-    let value = read_json_optional(&mcp_path).ok().flatten()?;
-    let servers = parse_cli_mcp_servers(&value);
-    if !servers.iter().any(|s| s.enabled) {
-        return None;
-    }
-    Some(shared_cli_mcp_manager(agent_dir, env))
 }
 
 // ===========================================================================
@@ -4297,6 +4220,10 @@ struct ToolCallContext<'a, F> {
     /// A hook already ends the turn after this batch.
     hook_stopped: bool,
     ui_visuals: &'a mut Vec<(String, ChatUiVisualV1)>,
+    /// The turn already asked for a second opinion.
+    advised: &'a mut bool,
+    /// The turn's whole authority, checked again after everything that can take a while.
+    authority: &'a AuthorityCheck<'a>,
     send: &'a F,
 }
 
@@ -4447,6 +4374,8 @@ pub struct DaemonChats {
     watchdog_inactivity: Duration,
     /// Generation watchdog maximum duration ceiling.
     watchdog_max_duration: Duration,
+    /// Connections of ended turns that are still closing.
+    closing_connectors: Arc<ClosingConnectors>,
     /// Optional diagnostic logger for background failures.
     on_diagnostic: Option<DiagnosticLogger>,
     /// Environment snapshot used for settings/transport resolution.
@@ -4564,6 +4493,7 @@ impl DaemonChats {
             storage: options.storage,
             watchdog_inactivity: options.watchdog_inactivity,
             watchdog_max_duration: options.watchdog_max_duration,
+            closing_connectors: Arc::default(),
             on_diagnostic: options.on_diagnostic,
             env: options.env,
         })
@@ -4676,7 +4606,8 @@ impl DaemonChats {
 
     /// Opens an existing Pi v4 JSONL session journal for `chat_id`, or creates a new one at
     /// [`Self::session_path`]. Write/parse errors are surfaced to the caller.
-    fn open_or_create_session(&self, chat_id: &str, cwd: &str) -> Result<JournalSession, String> {
+    /// `session_id` names a new one.
+    fn open_or_create_session(&self, chat_id: &str, session_id: &str, cwd: &str) -> Result<JournalSession, String> {
         let path = self.session_path(chat_id);
         let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
         let ids: Arc<dyn IdSource> = Arc::new(RandomIds);
@@ -4684,7 +4615,7 @@ impl DaemonChats {
             JournalSession::open(&path, clock, ids).map_err(|e| e.0)
         } else {
             let now_ms = clock.now_ms() as f64;
-            JournalSession::create(&path, chat_id, cwd, now_ms, Some(json!({ "chatId": chat_id })), clock, ids)
+            JournalSession::create(&path, session_id, cwd, now_ms, Some(json!({ "chatId": chat_id })), clock, ids)
                 .map_err(|e| e.0)
         }
     }
@@ -5136,6 +5067,7 @@ impl DaemonChats {
         for id in &ids {
             self.turns.wait_for_idle(id).await;
         }
+        self.closing_connectors.wait().await;
     }
 
     fn append_chat_message(&self, chat_id: &str, message: &Value, meta: AppendMeta<'_>) -> Result<Object, String> {
@@ -5537,43 +5469,25 @@ impl DaemonChats {
         let workspace_root_opt = has_workspace_access.then(|| PathBuf::from(&workspace.folder_path));
 
         // Bot / workspace authority revalidation closure
-        let assert_authority = || -> BoxFut<'_, Result<(), String>> {
+        let workspace_authority =
+            has_workspace_access.then(|| self.workspace_authority(&workspace, pinned_workspace.as_ref(), unattended));
+        let assert_authority = || -> BoxFut<'static, Result<(), String>> {
             let bot_rt = bot_runtime.clone();
-            let pinned = pinned_workspace.clone();
-            let ws_id = workspace.id.clone();
-            let ws_folder = workspace.folder_path.clone();
-            let state_dir = self.state_dir.clone();
+            let workspace_authority = workspace_authority.clone().filter(|_| bot_rt.is_none());
             let run_c = Arc::clone(run);
             let owner_c = owner.clone();
             Box::pin(async move {
-                if run_c.stop_requested() || owner_c.is_destroyed() {
+                let revoked = || run_c.stop_requested() || owner_c.is_destroyed();
+                if revoked() {
                     return Err("Generation authority was revoked.".to_owned());
                 }
                 if let Some(bot) = bot_rt {
                     (bot.revalidate_before_effect)().await?;
-                    if run_c.stop_requested() || owner_c.is_destroyed() {
-                        return Err("Generation authority was revoked.".to_owned());
-                    }
-                    return Ok(());
                 }
-                if !has_workspace_access {
-                    return Ok(());
+                if let Some(check) = workspace_authority {
+                    check()?;
                 }
-                if let Some(p) = &pinned {
-                    assert_canonical_directory_identity(p)?;
-                }
-                let tier = access_for_workspace(&state_dir, &ws_id);
-                let path_tier = access_for(&state_dir, Path::new(&ws_folder));
-                if unattended && (tier != WorkspaceAccess::Full || path_tier != WorkspaceAccess::Full) {
-                    return Err("Unattended generation requires explicitly granted full workspace access.".to_owned());
-                }
-                if tier == WorkspaceAccess::None || path_tier == WorkspaceAccess::None {
-                    return Err("Workspace instruction access changed. Start a new response.".to_owned());
-                }
-                if run_c.stop_requested() || owner_c.is_destroyed() {
-                    return Err("Generation authority was revoked.".to_owned());
-                }
-                Ok(())
+                if revoked() { Err("Generation authority was revoked.".to_owned()) } else { Ok(()) }
             })
         };
 
@@ -5581,7 +5495,11 @@ impl DaemonChats {
 
         // Build AGENTS.md instructions: global AGENTS.md always included; workspace AGENTS.md included
         // only when has_workspace_access, and fails closed if symlinked or hard-linked.
-        let mut system_sections: Vec<String> = vec!["You are Aiden, a helpful assistant.".to_owned()];
+        let mut system_sections: Vec<String> = vec![if bot_runtime.is_some() {
+            "You are Aiden, a helpful assistant.".to_owned()
+        } else {
+            workspace_prompt(workspace_root_opt.as_deref().unwrap_or(&self.root))
+        }];
         let global_root = capture_canonical_directory_identity(&self.agent_dir, false).ok();
         let workspace_root = pinned_workspace.as_ref().filter(|_| bot_runtime.is_none() && has_workspace_access);
         let mut limited: Vec<AgentsInstructionNotice> = Vec::new();
@@ -5650,31 +5568,18 @@ impl DaemonChats {
             &self.env,
         );
 
-        // Start enabled MCP servers BEFORE opening the session journal, guarded by an RAII
-        // disconnect guard so any failure before or during session open still stops started MCP
-        // child processes cleanly.
-        let mut eager_mcp_tools: Vec<Arc<dyn AgentTool>> = Vec::new();
-        let _mcp_guard = if bot_runtime.is_none() && has_workspace_access {
-            if let Some(mcp_mgr) = load_cli_mcp_manager(&self.agent_dir, &self.env) {
-                let guard = McpDisconnectGuard(Some(Arc::clone(&mcp_mgr)));
-                let mgr_for_discover = Arc::clone(&mcp_mgr);
-                let discovery =
-                    tokio::task::spawn_blocking(move || mgr_for_discover.turn_tools(None, None, false).tools);
-                // A stop ends the wait for servers that do not answer.
-                tokio::select! {
-                    discovered = discovery => eager_mcp_tools = discovered.unwrap_or_default(),
-                    () = run.cancel.cancelled() => return Err("Generation cancelled.".to_owned()),
-                }
-                guard
-            } else {
-                McpDisconnectGuard(None)
-            }
+        // Connectors start before the session journal opens; dropping `_connectors` closes them, so a
+        // failure in between leaves none running.
+        let (connector_tools, _connectors) = if bot_runtime.is_none() && has_workspace_access {
+            self.connector_tools(&run.cancel).await?
         } else {
-            McpDisconnectGuard(None)
+            (Vec::new(), None)
         };
 
         // Open real Pi v4 JSONL session journal (surfaces open/parse/write errors).
-        let session = self.open_or_create_session(&params.chat_id, &workspace.folder_path)?;
+        // Every `aiden run` has the same chat id, so its session gets an id of its own.
+        let session_id = if one_shot.is_some() { uuid::Uuid::new_v4().to_string() } else { params.chat_id.clone() };
+        let session = self.open_or_create_session(&params.chat_id, &session_id, &workspace.folder_path)?;
         if let Some(one_shot) = one_shot {
             (one_shot.on_event)(&TurnEvent::Session {
                 id: session.id().to_owned(),
@@ -5733,7 +5638,7 @@ impl DaemonChats {
                 extra_agent_tools.push(tool);
             }
             // Eagerly discovered MCP tools (guard cleans them up when turn ends or fails).
-            for tool in eager_mcp_tools {
+            for tool in connector_tools {
                 declared_tools.push(tool_declaration(tool.as_ref()));
                 extra_agent_tools.push(tool);
             }
@@ -5758,12 +5663,7 @@ impl DaemonChats {
                     constrained_sampling: None,
                 });
             }
-            declared_tools.push(Tool {
-                name: "advisor".to_owned(),
-                description: "Request one tool-free second opinion from another model.".to_owned(),
-                parameters: json!({"type": "object", "properties": {"providerId": {"type": "string"}, "modelId": {"type": "string"}}}),
-                constrained_sampling: None,
-            });
+            declared_tools.push(advisor_declaration());
         }
 
         // Build surface hooks if HookService is active
@@ -5896,7 +5796,7 @@ impl DaemonChats {
             None
         };
 
-        let recovery_settings = session_settings.recovery();
+        let recovery_settings = session_settings.recovery(&model);
         let compaction = TurnCompaction {
             stream_id,
             chat_id: &params.chat_id,
@@ -5952,6 +5852,7 @@ impl DaemonChats {
         let mut separator = false;
 
         let mut recovery = Recovery::new(recovery_settings.retry);
+        let mut advised = false;
 
         // Main model/tool loop
         loop {
@@ -5961,7 +5862,7 @@ impl DaemonChats {
             let req_options = SimpleStreamOptions {
                 api_key: api_key.clone(),
                 cache_retention: Some(cache_retention),
-                session_id: Some(params.chat_id.clone()),
+                session_id: Some(session_id.clone()),
                 reasoning: one_shot.and_then(|one_shot| one_shot.thinking_level.clone()),
                 ..SimpleStreamOptions::default()
             };
@@ -6137,6 +6038,8 @@ impl DaemonChats {
                         messages: &messages,
                         hook_stopped: hook_stopped_turn,
                         ui_visuals,
+                        advised: &mut advised,
+                        authority: &assert_authority,
                         send,
                     };
                     // A cut-off reply may have cut off the arguments too, so none of its calls runs.
@@ -6302,6 +6205,31 @@ impl DaemonChats {
         })
     }
 
+    /// Whether a workspace chat may still act for its folder: the same folder, and access to it. A turn
+    /// nobody attends needs Full access all along.
+    fn workspace_authority(
+        &self,
+        workspace: &CliWorkspace,
+        pinned: Option<&CanonicalDirectoryIdentity>,
+        unattended: bool,
+    ) -> CliAuthorityCheck {
+        let (state_dir, pinned) = (self.state_dir.clone(), pinned.cloned());
+        let (id, folder) = (workspace.id.clone(), PathBuf::from(&workspace.folder_path));
+        Arc::new(move || {
+            if let Some(pinned) = &pinned {
+                assert_canonical_directory_identity(pinned)?;
+            }
+            let tiers = [access_for_workspace(&state_dir, &id), access_for(&state_dir, &folder)];
+            if unattended && tiers.iter().any(|tier| *tier != WorkspaceAccess::Full) {
+                return Err("Unattended generation requires explicitly granted full workspace access.".to_owned());
+            }
+            if tiers.contains(&WorkspaceAccess::None) {
+                return Err("Workspace instruction access changed. Start a new response.".to_owned());
+            }
+            Ok(())
+        })
+    }
+
     /// Raises one tool card and waits for its answer, holding the inactivity deadline meanwhile (the
     /// card has its own expiry), then rechecks that the turn and its workspace may still act.
     async fn ask_person(&self, card: ToolCard<'_>) -> Result<ApprovalOutcome, String> {
@@ -6392,6 +6320,8 @@ impl DaemonChats {
             messages,
             hook_stopped,
             ui_visuals,
+            advised,
+            authority,
             send,
         } = ctx;
         // Revalidate authority before every tool call
@@ -6426,127 +6356,11 @@ impl DaemonChats {
         if let Some(pinned) = pinned_workspace {
             assert_canonical_directory_identity(pinned)?;
         }
-        let tier = access_for_workspace(&self.state_dir, &workspace.id);
+        let mut tier = access_for_workspace(&self.state_dir, &workspace.id);
         if tier == WorkspaceAccess::None
             || access_for(&self.state_dir, Path::new(&workspace.folder_path)) == WorkspaceAccess::None
         {
             return Err("Workspace instruction access changed. Start a new response.".to_owned());
-        }
-
-        // Built-in daemon extension tools (`render_ui`, `advisor`) run directly when workspace
-        // access is active; workspace file/shell/MCP/todo and memory tools pass through PreToolUse
-        // hooks, approval policy, and PostToolUse hooks below.
-        if tc.name == "render_artifact" && params.one_shot.is_none() {
-            let title = tc.arguments.get("title").and_then(Value::as_str).unwrap_or("Artifact");
-            let html = tc.arguments.get("html").and_then(Value::as_str).unwrap_or("");
-            let layout = tc.arguments.get("layout").and_then(Value::as_str).map(str::to_owned);
-            let artifacts = ServerArtifactsTools::new(
-                self.state_dir.clone(),
-                ServerArtifactsOptions {
-                    library_dir: self.state_dir.join("generative-ui"),
-                    visuals: None,
-                    find_browser: None,
-                    render: None,
-                    library_cache: None,
-                },
-            );
-            let cancel_sig = aiden_genui_core::snapshot_core::CancelSignal::new();
-            let cancel_sig_c = cancel_sig.clone();
-            let run_tok = run.cancel.clone();
-            let watch = tokio::spawn(async move {
-                run_tok.cancelled().await;
-                cancel_sig_c.abort();
-            });
-            let chat_id = params.chat_id.clone();
-            let tc_id = tc.id.clone();
-            let title_owned = title.to_owned();
-            let html_owned = html.to_owned();
-            let res = tokio::task::spawn_blocking(move || {
-                artifacts.render_artifact(
-                    &chat_id,
-                    &tc_id,
-                    &title_owned,
-                    &html_owned,
-                    layout.as_deref(),
-                    Some(cancel_sig),
-                )
-            })
-            .await
-            .map_err(|e| e.to_string())?;
-            watch.abort();
-            return match res {
-                Ok(out) => Ok(ToolCallExecution::ok(out.text)),
-                Err(err) => Ok(ToolCallExecution::err(err)),
-            };
-        }
-        if tc.name == "render_ui" && params.one_shot.is_none() {
-            let title = tc.arguments.get("title").and_then(Value::as_str).unwrap_or("Visual");
-            let markup = tc.arguments.get("markup").and_then(Value::as_str).unwrap_or("");
-            let compiled = compile_aum(
-                markup,
-                CompileAumOptions {
-                    fallback: FallbackTextOptions { chart_tables: true, plain_tables: true },
-                    ..CompileAumOptions::default()
-                },
-            );
-            let Some(tree) = compiled.tree else {
-                return Ok(ToolCallExecution::err("Invalid visual markup.".to_owned()));
-            };
-            let shown = ui_visuals.len() < AIDEN_UI_LIMITS.per_response;
-            if shown {
-                let digest = Sha256::digest(format!("{}\0{}", params.chat_id, tc.id).as_bytes());
-                let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-                let visual = ChatUiVisualV1 {
-                    version: 1,
-                    kind: "ui".to_owned(),
-                    id: format!("ui-{}", &hex[..40]),
-                    tool_call_id: Some(tc.id.clone()),
-                    title: title.to_owned(),
-                    catalog_version: AIDEN_UI_CATALOG_VERSION,
-                    tree,
-                    data_json: compiled.data_json,
-                    state: compiled.state,
-                    fallback_text: compiled.fallback_text.clone(),
-                    layout: None,
-                };
-                ui_visuals.push((tc.id.clone(), visual));
-            }
-            return Ok(ToolCallExecution::ok(ui_visual_result_text(title, &compiled.fallback_text, shown)));
-        }
-        if tc.name == "advisor" {
-            let target_provider = tc.arguments.get("providerId").and_then(Value::as_str).unwrap_or("");
-            let target_model = tc.arguments.get("modelId").and_then(Value::as_str).unwrap_or("");
-            let runtime = CliModelRuntime::open_with_env(&self.agent_dir, self.env.clone())?;
-            let state_dir = self.state_dir.clone();
-            let ws_id = workspace.id.clone();
-            let ws_folder = workspace.folder_path.clone();
-            let pinned = pinned_workspace.cloned();
-            runtime.bind_authority(Arc::new(move || {
-                if let Some(p) = &pinned {
-                    assert_canonical_directory_identity(p)?;
-                }
-                if access_for_workspace(&state_dir, &ws_id) == WorkspaceAccess::None
-                    || access_for(&state_dir, Path::new(&ws_folder)) == WorkspaceAccess::None
-                {
-                    return Err("Workspace instruction access changed. Start a new response.".to_owned());
-                }
-                Ok(())
-            }));
-            let msgs = messages.to_vec();
-            let target_provider = target_provider.to_owned();
-            let target_model = target_model.to_owned();
-            let adv_abort = AbortHandle::new();
-            run.set_abort_handle(Some(adv_abort.clone()));
-            let res = tokio::task::spawn_blocking(move || {
-                run_advisor_consultation(&runtime, &target_provider, &target_model, &msgs, None, adv_abort)
-            })
-            .await
-            .map_err(|e| e.to_string())?;
-            run.set_abort_handle(None);
-            return match res {
-                Ok(guidance) => Ok(ToolCallExecution::ok(guidance)),
-                Err(err) => Err(err),
-            };
         }
 
         // Aiden's own protected hook/agent config rules ALWAYS run BEFORE PreToolUse hooks!
@@ -6573,6 +6387,9 @@ impl DaemonChats {
                 if run.stop_requested() {
                     return Err("Generation cancelled.".to_owned());
                 }
+                // A hook can take minutes, and the folder's access can change under it.
+                authority().await?;
+                tier = access_for_workspace(&self.state_dir, &workspace.id);
                 let mut notices = hook_notice_lines(Some(&outcome));
                 if outcome.stop_turn == Some(true) {
                     stop_turn = true;
@@ -6713,7 +6530,19 @@ impl DaemonChats {
                 }
             }
         } else {
-            None
+            let call = OwnToolCall {
+                chat_id: &params.chat_id,
+                tc,
+                run,
+                messages,
+                shows_visuals: params.one_shot.is_none(),
+                ui_visuals,
+                advised,
+                authority,
+                dispatch_authority: self.workspace_authority(workspace, pinned_workspace, unattended),
+            };
+            let answered = self.answer_own_tool(call).await?;
+            answered.map(|ToolCallExecution { content, details, is_error, .. }| (content, details, is_error))
         };
 
         let Some((mut content, details, is_error)) = exec_outcome else {
@@ -6946,12 +6775,14 @@ where
     }
     let _ephemeral_mcp_guard = if !task.mcp_server_ids.is_empty() {
         let (mcp_mgr, guard) = if let Some(shared) = options.shared_mcp {
-            (shared, McpDisconnectGuard(None))
+            (shared, None)
         } else {
             let mgr = load_cli_mcp_manager(agent_dir, env)
+                .ok()
+                .flatten()
                 .ok_or_else(|| "An approved scheduled MCP connection is unavailable.".to_owned())?;
-            let guard = McpDisconnectGuard(Some(Arc::clone(&mgr)));
-            (mgr, guard)
+            let guard = OpenConnectors::new(Arc::clone(&mgr), None);
+            (mgr, Some(guard))
         };
         // Gone, off, hidden from the model or kept for some workspaces: the run stops here.
         aiden_mcp::selection::selected_mcp_servers(&mcp_mgr.configured_servers(), Some(&task.mcp_server_ids), None)
@@ -6967,7 +6798,7 @@ where
         }
         guard
     } else {
-        McpDisconnectGuard(None)
+        None
     };
 
     let system_prompt = system_parts.join("\n\n");
@@ -7455,22 +7286,19 @@ impl CliAgentSession {
             }
             for tc in tool_calls {
                 if tc.name == "advisor" && self.advisor_enabled {
-                    let target_p = tc.arguments.get("providerId").and_then(Value::as_str).unwrap_or("").to_owned();
-                    let target_m = tc.arguments.get("modelId").and_then(Value::as_str).unwrap_or("").to_owned();
+                    let id = |key: &str| tc.arguments.get(key).and_then(Value::as_str).unwrap_or("").to_owned();
+                    let reviewer =
+                        AdvisorSelectionV1 { provider_id: id("providerId"), model_id: id("modelId"), effort: None };
+                    let call_id = tc.id.clone();
                     let rt = self.runtime.clone();
                     let conv = self.messages.clone();
                     let pipe = Arc::clone(&self.pipeline);
                     let adv_res = tokio::task::spawn_blocking(move || {
                         let on_payload: Box<PayloadFn> =
                             Box::new(move |p: &Value, m: &Model| pipe.advisor_on_payload(p, m));
-                        run_advisor_consultation(
-                            &rt,
-                            &target_p,
-                            &target_m,
-                            &conv,
-                            Some(on_payload.as_ref()),
-                            AbortHandle::new(),
-                        )
+                        let question =
+                            AdvisorQuestion { reviewer: &reviewer, conversation: &conv, tool_call_id: &call_id };
+                        run_advisor_consultation(&rt, &question, Some(on_payload.as_ref()), AbortHandle::new())
                     })
                     .await
                     .unwrap_or_else(|e| Err(e.to_string()));

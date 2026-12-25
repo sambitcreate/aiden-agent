@@ -11,6 +11,7 @@ mod serve_daemon_turns {
     pub mod daemon_turns_security;
     pub mod extensions;
     pub mod memory_approvals;
+    pub mod own_tools;
     pub mod provider_billing;
     pub mod recovery;
     pub mod run_command;
