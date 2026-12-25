@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use aiden_json::Value;
+use aiden_json::{Object, Value};
 use aiden_remote_proto::tokens::{LEGACY_CAPABILITIES, NEGOTIABLE_CAPABILITIES};
 use aiden_remote_proto::{Capability, ErrorCode};
 use tokio::sync::{oneshot, watch};
@@ -107,6 +107,25 @@ pub struct DeviceProjection {
     pub last_seen_at: i64,
     /// Revoked.
     pub revoked_at: Option<i64>,
+}
+
+impl DeviceProjection {
+    /// The projection as `JSON.stringify` writes it: no credential digest, salt or push state.
+    pub fn to_value(&self) -> Value {
+        let mut object = Object::new();
+        object.insert("id", self.id.as_str().into());
+        object.insert("name", self.name.as_str().into());
+        object.insert("type", self.device_type.as_str().into());
+        object.insert("clientVersion", self.client_version.as_str().into());
+        let capabilities = self.capabilities.iter().map(|capability| capability.as_str().into());
+        object.insert("capabilities", Value::Array(capabilities.collect()));
+        object.insert("createdAt", self.created_at.into());
+        object.insert("lastSeenAt", self.last_seen_at.into());
+        if let Some(revoked) = self.revoked_at {
+            object.insert("revokedAt", revoked.into());
+        }
+        Value::Object(object)
+    }
 }
 
 /// `AidenRemoteAgentAppProjection`.

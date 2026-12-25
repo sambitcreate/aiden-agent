@@ -27,6 +27,7 @@ use crate::secret_map::{
     move_secret_entry_with_binding_if_vacant, parse_secret_key_map, secret_key_entry, set_secret_key_entry,
     swap_secret_entry_pairs,
 };
+use crate::stored_secrets::{remember_stored_secrets, retain_stored_secrets};
 use crate::{Cipher, MAX_PROVIDER_KEY_LENGTH, SecretsError, SecureStorage, node_base64};
 
 /// The file name under userData.
@@ -109,6 +110,19 @@ fn always_current() -> bool {
     true
 }
 
+/// Whether an entry is one of the app's own records (a connection binding, a key-pool index, a
+/// rotation journal) and not a key. Records are JSON objects with a `version`.
+fn is_app_record(id: &str, value: &str) -> bool {
+    [PROVIDER_BINDING_PREFIX, PROVIDER_QUARANTINE_BINDING_PREFIX, PROVIDER_LEGACY_QUARANTINE_BINDING_PREFIX]
+        .iter()
+        .any(|prefix| id.starts_with(prefix))
+        || (value.starts_with('{') && aiden_json::parse(value).is_ok_and(|record| record.get("version").is_some()))
+}
+
+fn forget_changed_secrets(file: &Path, map: &SecretKeyMap) {
+    retain_stored_secrets(file, |id| secret_key_entry(map, id));
+}
+
 fn assert_mutation_current(is_current: &dyn Fn() -> bool) -> Result<(), SecretsError> {
     if is_current() { Ok(()) } else { Err(SecretsError::msg("The renderer document is no longer active.")) }
 }
@@ -189,6 +203,7 @@ impl ProviderKeyStore {
             let text = read_regular_utf8(&target)?;
             let value = aiden_json::parse(&text).map_err(|e| SecretsError::msg(e.to_string()))?;
             let map = parse_secret_key_map(&value)?;
+            forget_changed_secrets(&target, &map);
             if let Some(stamp) = stamp {
                 self.set_cache(Some((stamp, map.clone())));
             }
@@ -198,7 +213,11 @@ impl ProviderKeyStore {
             Ok(map) => Ok(map),
             Err(e) => {
                 self.set_cache(None);
-                if e.is_not_found() { Ok(SecretKeyMap::new()) } else { Err(e) }
+                if !e.is_not_found() {
+                    return Err(e);
+                }
+                forget_changed_secrets(&self.user_data.join(FILE), &SecretKeyMap::new());
+                Ok(SecretKeyMap::new())
             }
         }
     }
@@ -222,7 +241,9 @@ impl ProviderKeyStore {
         self.set_cache(None);
         (self.on_publish)();
         // A failed directory flush after the rename still leaves the new keys readable.
-        result?.map_err(SecretsError::from)
+        let flushed = result?;
+        forget_changed_secrets(&destination, map);
+        flushed.map_err(SecretsError::from)
     }
 
     fn decrypt_b64(&self, b64: &str) -> Result<Zeroizing<String>, SecretsError> {
@@ -235,8 +256,19 @@ impl ProviderKeyStore {
 
     fn decrypted_entry(&self, map: &SecretKeyMap, id: &str) -> Result<Option<Zeroizing<String>>, SecretsError> {
         match secret_key_entry(map, id) {
-            Some(b64) if !b64.is_empty() => self.decrypt_b64(b64).map(Some),
+            Some(b64) if !b64.is_empty() => {
+                let value = self.decrypt_b64(b64)?;
+                self.remember_secret(id, b64, &value);
+                Ok(Some(value))
+            }
             _ => Ok(None),
+        }
+    }
+
+    /// Mask the key of entry `id` in this process's text while the file holds it.
+    fn remember_secret(&self, id: &str, stored: &str, value: &str) {
+        if !is_app_record(id, value) {
+            remember_stored_secrets(&self.user_data.join(FILE), id, stored, [value]);
         }
     }
 
@@ -281,7 +313,9 @@ impl ProviderKeyStore {
         let encrypted = self.encrypt_value(key)?;
         assert_mutation_current(is_current)?;
         set_secret_key_entry(&mut map, provider_id, &encrypted);
-        self.write_map(&map, is_current)
+        self.write_map(&map, is_current)?;
+        self.remember_secret(provider_id, &encrypted, key);
+        Ok(())
     }
 
     /// `setKey`.
@@ -414,7 +448,9 @@ impl ProviderKeyStore {
         assert_mutation_current(is_current)?;
         set_secret_key_entry(&mut map, provider_id, &encrypted_key);
         set_secret_key_entry(&mut map, &format!("{PROVIDER_BINDING_PREFIX}{provider_id}"), &encrypted_binding);
-        self.write_map(&map, is_current)
+        self.write_map(&map, is_current)?;
+        self.remember_secret(provider_id, &encrypted_key, key);
+        Ok(())
     }
 
     /// `migrateProviderKeysWithBindings`: preflight every alias, then move and bind the whole
