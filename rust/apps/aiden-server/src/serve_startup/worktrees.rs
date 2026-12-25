@@ -455,7 +455,7 @@ impl WorkspaceWorktreeDependencies for Transaction<'_> {
                 Arc::new(aiden_chat_orchestration::service::ServiceDispatcher(hooks.clone()))
                     as Arc<dyn aiden_hooks::HookDispatcher>
             });
-            Ok(run_worktree_setup_hooks_with_result(&input, dispatcher).await)
+            Ok(run_worktree_setup_hooks_with_result(&input, dispatcher, None).await)
         })?;
         if !result.ran_hooks.is_empty() {
             self.parts.git.invalidate_worktree_display_cache(&event.worktree_path);
