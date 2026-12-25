@@ -19,6 +19,8 @@ use serde_json::{Value, json};
 use crate::bot_session_service::{Script, Setup, completed, input, reply, say};
 
 const BOT: &str = "bot_1a2b3c4d5e6f";
+/// Dumped from a session of the Electron app: one turn stopped inside a tool call, two messages behind it.
+const PI_DURABLE: &str = include_str!("../../fixtures/electron-session-v3.sql");
 
 fn person(id: &str, submission: &str, text: &str, at: i64) -> Value {
     json!({
@@ -270,33 +272,41 @@ async fn a_cut_off_turn_can_be_dismissed() {
     assert_eq!(reply(&service, BOT, &sent.submission_id).await, completed("Fine"));
 }
 
-/// rust-only: with a turn of its own to finish, the shared conversation keeps that one
+/// rust-only: a session the real Pi Durable wrote and left inside a tool call is not touched. The old
+/// conversation comes over once that turn is finished, and every record of the other app stays as it was
 #[tokio::test]
-async fn an_open_turn_of_the_other_app_wins() {
+async fn an_open_turn_of_the_other_app_is_finished_first() {
     let profile = tempfile::tempdir().unwrap();
-    let running = |id: &str, text: &str| {
-        json!({ "submissionId": id, "entryId": "m", "requestId": id, "text": text,
-            "kind": BOT_PERSON_INPUT_KIND, "createdAt": 700 })
+    let file = session_file(profile.path());
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    rusqlite::Connection::open(&file).unwrap().execute_batch(PI_DURABLE).unwrap();
+    let records = |table: &str| -> Vec<(i64, String)> {
+        let conn = rusqlite::Connection::open(&file).unwrap();
+        let mut all = conn.prepare(&format!("SELECT id, record FROM {table} ORDER BY id")).unwrap();
+        all.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap().map(Result::unwrap).collect()
     };
-    let open_turn = |id: &str, text: &str| {
-        saved(vec![], json!({ "status": "running", "runningSubmission": id, "runningInput": running(id, text) }))
-    };
-    assert!(import(profile.path(), &open_turn("first", "First")).unwrap().interrupted);
-    // As if the first had been left by the desktop.
-    let conn = rusqlite::Connection::open(session_file(profile.path())).unwrap();
-    let marked = "UPDATE documents SET key_value = 'other' WHERE key_value = 'aiden.serve-session-import'";
-    assert_eq!(conn.execute(marked, []).unwrap(), 1);
-    conn.execute("UPDATE documents SET record = replace(record, 'aiden.serve-session-import', 'other')", []).unwrap();
-    drop(conn);
+    let before = (records("entries"), records("submissions"));
+    let doc = saved(vec![person("a", "old-1", "Old", 1), answer("Old answer", 2)], json!({}));
+    assert_eq!(import(profile.path(), &doc), None);
+    assert_eq!((records("entries"), records("submissions")), before);
 
-    let done = import(profile.path(), &open_turn("second", "Second")).unwrap();
-    assert!(!done.interrupted);
+    // Dismissed with the two messages behind it, so the session closes with nothing open.
     let service = open(profile.path(), &Script::new(vec![]));
     service.initialize().await.unwrap();
-    let first = service.submission_for_request(BOT, "first").await.unwrap().unwrap();
-    assert_eq!(service.state(BOT).await.unwrap(), BotSessionState::Interrupted { submission_id: first });
-    let second = service.submission_for_request(BOT, "second").await.unwrap().unwrap();
-    assert_eq!(reply(&service, BOT, &second).await, BotReplyOutcome::Interrupted { settled: true });
+    service.dismiss(BOT).await.unwrap();
+    for request_id in ["desk-3", "desk-4"] {
+        let id = service.submission_for_request(BOT, request_id).await.unwrap().unwrap();
+        assert_eq!(reply(&service, BOT, &id).await, BotReplyOutcome::Interrupted { settled: true }, "{request_id}");
+    }
+    service.shutdown().await.unwrap();
+    drop(service);
+
+    assert_eq!(import(profile.path(), &doc).unwrap().entries, 2);
+    assert_eq!(records("entries")[..before.0.len()], before.0);
+    let service = open(profile.path(), &Script::new(vec![]));
+    let texts: Vec<String> = entries(&service).await.iter().map(said).collect();
+    assert_eq!(texts.first().map(String::as_str), Some("hello"));
+    assert_eq!(texts[texts.len() - 2..], ["Old", "Old answer"]);
 }
 
 /// rust-only: how a message without an answer ended decides whether it may be sent again

@@ -76,7 +76,9 @@ mod harness_host;
 mod live_projection;
 mod profile_lock;
 mod prompt_prefix_stability;
-mod serve_session_import;
+mod sessions {
+    mod serve_session_import;
+}
 mod subagent_bot_runtime;
 mod tool_adapter;
 mod vision_analysis_tool;

@@ -12,7 +12,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::commit::{Commit, EntryDraft};
-use super::docs::{read_doc_key, set_doc_key};
+use super::docs::{live, read_doc_key, set_doc_key};
 use super::runs::Run;
 use super::tools::{CallPlace, ToolOutcome};
 use super::{ROOT, open_session, text, unreadable};
@@ -41,8 +41,9 @@ pub struct ServeSessionImport {
 }
 
 /// Bring the conversation at `json_file` into the session at `session_file`. `None` when there is no
-/// such file, or it was brought over before. The caller holds the profile, and nobody has the session
-/// open.
+/// such file, it was brought over before, or the session has a turn of its own to finish: old messages
+/// between a tool call and its result would break that turn, so they wait for the next time the session
+/// opens. The caller holds the profile, and nobody has the session open.
 pub fn import_serve_session(session_file: &Path, json_file: &Path) -> Result<Option<ServeSessionImport>, DurableError> {
     let what = "the conversation aiden serve kept before";
     let found = match std::fs::symlink_metadata(json_file) {
@@ -54,7 +55,7 @@ pub fn import_serve_session(session_file: &Path, json_file: &Path) -> Result<Opt
         return Err(unreadable(what));
     }
     let conn = open_session(session_file)?;
-    if read_doc_key(&conn, ROOT, "root", IMPORTED_DOC)?.is_some() {
+    if read_doc_key(&conn, ROOT, "root", IMPORTED_DOC)?.is_some() || has_open_turn(&conn)? {
         return Ok(None);
     }
     let raw = std::fs::read(json_file).map_err(|error| DurableError::Storage(error.to_string()))?;
@@ -271,8 +272,8 @@ impl<'a> Import<'a> {
         });
         let request_id = text_of(input, "requestId");
         let known = request_id.map(|id| self.is_known(id)).transpose()?.unwrap_or(false);
-        // The shared conversation has a turn of its own to finish: this one stays as far as it came.
-        if known || Run::of(&self.commit.live(ROOT)?).is_some() {
+        // The shared conversation knows this message: the turn stays as far as it came here.
+        if known {
             let entry = self.append(&place)?;
             self.steps(written)?;
             return self.ended_input(&place, request_id, entry, None, &Ended::Stopped);
@@ -339,6 +340,12 @@ impl<'a> Import<'a> {
         }
         Ok(())
     }
+}
+
+fn has_open_turn(conn: &Connection) -> Result<bool, DurableError> {
+    let placed = "SELECT EXISTS (SELECT 1 FROM submissions WHERE conversation_id = ?1 AND status = 'placed')";
+    let placed: bool = conn.query_row(placed, params![ROOT], |row| row.get(0)).map_err(map_sqlite_err)?;
+    Ok(placed || Run::of(&live(conn, ROOT)?).is_some())
 }
 
 fn is_known(conn: &Connection, request_id: &str) -> Result<bool, DurableError> {
