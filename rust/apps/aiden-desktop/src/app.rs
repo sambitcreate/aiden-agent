@@ -4139,26 +4139,6 @@ impl App {
         }
     }
 
-    /// Closes what the window itself shows of a workspace whose access or record is changing: its
-    /// terminals, its Git watch, and its pages once the browser closed them.
-    pub(crate) fn close_workspace_panes(&mut self, workspace_id: &str) {
-        self.terminal.close_workspace(workspace_id);
-        self.close_git_watch(workspace_id);
-        if self.active_browser_workspace_id() == workspace_id {
-            let state = self.services.browser.get_state(workspace_id);
-            self.browser_hide_native_pages();
-            self.accept_browser_snapshot(state);
-        }
-        self.sync();
-    }
-
-    /// `workspaceGitWatcher.close(workspaceId)`.
-    pub(crate) fn close_git_watch(&mut self, workspace_id: &str) {
-        if self.git_watch.watching() == Some(workspace_id) {
-            self.git_watch.clear();
-        }
-    }
-
     /// `workspacesApi.update(id, patch)`: changes one workspace through the shared service, which
     /// stops whatever its access or memory covers before saving.
     pub(crate) fn update_workspace(&mut self, workspace_id: &str, patch: &Value) -> Result<Object, String> {
