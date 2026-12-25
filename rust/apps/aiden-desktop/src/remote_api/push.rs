@@ -340,7 +340,7 @@ mod tests {
 
         // A program that was just starting may hold the closed port a moment longer.
         let tries = std::iter::repeat_with(|| {
-            std::thread::sleep(Duration::from_millis(5));
+            runtime.block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
             TcpListener::bind((Ipv4Addr::LOCALHOST, port)).ok()
         });
         let taken = tries.take(1_000).flatten().next().expect("the saved port is free");
