@@ -27,7 +27,7 @@ fn open_wait() -> Reply {
 }
 
 impl Host {
-    fn names(&self) -> Vec<String> {
+    pub fn names(&self) -> Vec<String> {
         self.tasks().into_iter().map(|task| task.name).collect()
     }
 }
@@ -35,7 +35,7 @@ impl Host {
 /// rust-only: a Bot may look at its routines and then make, change or turn on one, on the same message
 /// and on the next, also with its own suggestion on the list (DECISIONS item 33; main refuses,
 /// bot-tool-assembly.ts:120-158)
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_bot_looks_at_its_routines_before_it_plans() {
     let tmp = temp_dir();
     let host = Host::open(tmp.path()).await;
@@ -60,7 +60,7 @@ async fn a_bot_looks_at_its_routines_before_it_plans() {
 /// `await_event` open acts, on that message or the next one (bot-settings-changes/tool.ts:117-141). A
 /// suggestion written then keeps the Bot from acting wherever it is listed, also when the answer itself
 /// has left the conversation (DECISIONS item 33)
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn what_a_connection_said_keeps_a_bot_from_planning() {
     let tmp = temp_dir();
     let mut host = Host::open(tmp.path()).await;

@@ -10,6 +10,7 @@ use aiden_server::serve_parity::state::atomic_json;
 use serde_json::{Value, json};
 
 use crate::serve_parity::bot::routine_turns::{Host, Reply, TASK, remember};
+use crate::serve_parity::bot::setup::{Ticked, tick};
 use crate::serve_parity::support::temp_dir;
 
 impl Host {
@@ -70,7 +71,7 @@ pub fn say() -> Reply {
 /// rust-only: on a message the person sent, a Bot makes, changes and pauses its routines, opens and
 /// closes waits and sets a wake-up, and the scheduler has them; once another Bot's words are in the
 /// conversation it can only suggest a routine on a card (bot-durable.ts:424-512)
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_bot_plans_its_own_work_until_the_conversation_holds_outside_words() {
     let tmp = temp_dir();
     let host = Host::open(tmp.path()).await;
@@ -142,7 +143,7 @@ async fn a_bot_plans_its_own_work_until_the_conversation_holds_outside_words() {
 /// rust-only: a routine's own turn can't plan more work, but keeps notes for its next run and can end
 /// without a word; a routine's notes and waits go when it is removed (bot-durable.ts:528-555,
 /// bots.ts:774-808)
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_routine_keeps_notes_and_can_stay_quiet_but_plans_nothing() {
     let tmp = temp_dir();
     let host = Host::open(tmp.path()).await;
@@ -194,7 +195,7 @@ async fn a_routine_keeps_notes_and_can_stay_quiet_but_plans_nothing() {
 
 /// rust-only: a Bot the person didn't give Schedules is offered neither `routines` nor `wake_up`, and
 /// turning scheduled work off takes them from every Bot (bot-durable.ts:413-423, 537-555)
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_bot_without_schedules_is_not_offered_routines() {
     let tmp = temp_dir();
     let mut host = Host::open(tmp.path()).await;
@@ -206,8 +207,8 @@ async fn a_bot_without_schedules_is_not_offered_routines() {
     let memory = || std::fs::read_to_string(&memory_file).unwrap();
 
     for off in ["access", "settings"] {
-        let granted = json!({ "schedules": off != "access" });
-        let _ = host.bots.update_access(&host.bot_id, &granted).await.unwrap();
+        let others: &[&str] = if off == "access" { &[] } else { &["Schedules"] };
+        tick(&host.bots, &host.bot_id, &Ticked { others, ..Ticked::default() }).await;
         atomic_json(&settings, &json!({ "scheduledTasksEnabled": off != "settings" })).unwrap();
         let calls = vec![Reply::Call("routines", daily("Brief")), claims(), say()];
         let answers = host.ask("Brief me each morning.", calls).await;
@@ -220,7 +221,7 @@ async fn a_bot_without_schedules_is_not_offered_routines() {
     }
 
     // Once it can, the old note is left out of what it is told, and can't be written again.
-    let _ = host.bots.update_access(&host.bot_id, &json!({ "schedules": true })).await.unwrap();
+    tick(&host.bots, &host.bot_id, &Ticked { others: &["Schedules"], ..Ticked::default() }).await;
     atomic_json(&settings, &json!({})).unwrap();
     let _ = host.ask("I like tea.", vec![remember("memory", "Likes tea."), say()]).await;
     // What the prompt says of the memory is from the start of the session (`beginSession`, bot-durable.ts:683).

@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::serve_parity::bot::routine_turns::{self, Host, Reply, TASK};
+use crate::serve_parity::bot::setup::{Ticked, managed_home, tick};
 use crate::serve_parity::support::{https_remote_request, start_https_remote, temp_dir};
 
 /// A server with the person's hooks.
@@ -55,7 +56,7 @@ impl Hooked {
     }
 
     fn folder(&self) -> PathBuf {
-        self.host.dir.join("bots").join(&self.host.bot_id).join("workspace")
+        managed_home(&self.host.dir, &self.host.bot_id)
     }
 
     fn memory(&self, bot_id: &str) -> String {
@@ -105,7 +106,7 @@ async fn told(file: &Path) -> Value {
 
 /// rust-only: a Bot's own hook blocks its call in the Bot's folder and no other Bot's; a global one
 /// blocks every Bot's; no PostToolUse hook hears of a call that never ran
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_bots_hook_blocks_only_its_own_calls_and_a_global_one_every_bots() {
     let tmp = temp_dir();
     let on = Hooked::open(tmp.path()).await;
@@ -137,7 +138,7 @@ async fn a_bots_hook_blocks_only_its_own_calls_and_a_global_one_every_bots() {
 
 /// rust-only: a hook that asks shows its words on the Bot's card, and the call runs only once the
 /// person allows it
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_hook_that_asks_waits_for_the_person() {
     let tmp = temp_dir();
     let on = Hooked::open(tmp.path()).await;
@@ -158,8 +159,9 @@ async fn a_hook_that_asks_waits_for_the_person() {
 }
 
 /// rust-only: a hook that fails lets the call run unless it must block then, and a call a hook could
-/// match does not run once the Bot's folder is gone, while others do
-#[tokio::test]
+/// match does not run once the Bot's folder is gone. Then the Bot has no access left either (`admitted`,
+/// bot-durable.ts:238-258), so its turn ends
+#[tokio::test(flavor = "multi_thread")]
 async fn a_failing_hook_and_a_missing_folder_block_as_they_must() {
     let tmp = temp_dir();
     let on = Hooked::open(tmp.path()).await;
@@ -180,27 +182,22 @@ async fn a_failing_hook_and_a_missing_folder_block_as_they_must() {
     let tmp = temp_dir();
     let on = Hooked::open(tmp.path()).await;
     on.own("PreToolUse", Some("bot_memory"), "exit 0").await;
-    on.own("PreToolUse", Some("bot_recall"), "mv \"$PWD\" \"$PWD.gone\"").await;
-    let calls = [
-        recall(),
-        remember("Likes tea."),
-        Reply::Call("routine_notes", json!({ "action": "delete", "key": "tea" })),
-        Reply::Say("Done."),
-    ];
-    on.host.script(calls);
-    on.say(&on.host.bot_id, "I like tea.", None).await;
-    assert!(!on.folder().exists());
-    assert_eq!(on.memory(&on.host.bot_id), "", "{:?}", on.answers().await);
+    on.own("PreToolUse", Some("bot_recall"), "mv \"$PWD\" ../../../gone").await;
+    let note = json!({ "target": "memory", "operations": [{ "action": "add", "content": "Likes tea." }] });
+    let calls = vec![("bot_recall", json!({ "query": "tea" })), ("bot_memory", note)];
+    on.host.script([Reply::Calls(calls), Reply::Say("Done.")]);
+    assert!(on.host.bots.send_durable(&on.host.bot_id, "I like tea.", None, None).await.is_err());
+    assert!(!on.folder().exists() && on.host.dir.join("gone").exists());
+    assert_eq!((on.memory(&on.host.bot_id), on.host.asked()), (String::new(), 1));
     let answers = on.answers().await;
-    assert!(answers[1].contains("folder could not be read"), "{answers:?}");
-    assert!(!answers[2].contains("folder could not be read"), "no hook matches this one: {answers:?}");
+    assert!(answers.len() == 2 && answers.iter().all(|answer| answer.contains("Tool call blocked")), "{answers:?}");
     on.host.close().await;
 }
 
 /// rust-only: a turn nobody started runs the hooks too: a hook that asks blocks a routine's call and
 /// one in a turn another Bot's message started, as nobody can answer a card. A wake-up has the person's
 /// attention, so it shows the card
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn turns_nobody_started_run_the_hooks() {
     let tmp = temp_dir();
     let on = Hooked::open(tmp.path()).await;
@@ -234,7 +231,7 @@ async fn turns_nobody_started_run_the_hooks() {
 /// rust-only: a hook never hears of a routine's connection call that Aiden refuses, and the model reads
 /// Aiden's reason (bot-extension.ts:1428, bot-durable.ts:569-615). A read the person takes back while a
 /// hook holds the call does not run
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn hooks_hear_only_of_calls_aiden_allows() {
     let tmp = temp_dir();
     let on = Hooked::open(tmp.path()).await;
@@ -277,7 +274,7 @@ async fn hooks_hear_only_of_calls_aiden_allows() {
 
 /// rust-only: each call a script makes asks the PreToolUse hooks for itself, and the script as a whole
 /// only PostToolUse
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_scripts_calls_are_checked_one_by_one() {
     let tmp = temp_dir();
     let on = Hooked::open(tmp.path()).await;
@@ -304,7 +301,7 @@ async fn a_scripts_calls_are_checked_one_by_one() {
 
 /// rust-only: SessionStart adds to the first message only, PostToolUse to the result, and a Stop hook
 /// makes the Bot go on in the same turn; its words are no message of the person's
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn session_start_post_tool_use_and_stop_hooks_reach_the_turn() {
     let tmp = temp_dir();
     let on = Hooked::open(tmp.path()).await;
@@ -337,7 +334,7 @@ async fn session_start_post_tool_use_and_stop_hooks_reach_the_turn() {
 
 /// rust-only: a turn that fails after a Stop hook made it go on is a failed turn of the person's
 /// message: a phone retries their words, and the message can still be sent again much later
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_turn_that_fails_after_a_stop_hook_offers_the_persons_words_again() {
     let tmp = temp_dir();
     let mut on = Hooked::open(tmp.path()).await;
@@ -369,7 +366,7 @@ async fn a_turn_that_fails_after_a_stop_hook_offers_the_persons_words_again() {
 
 /// rust-only: a Stop hook that always says "keep going" ends after eight times, and a message that waits
 /// is answered instead of it
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_stop_hook_cannot_hold_a_bot_forever() {
     let tmp = temp_dir();
     let on = Hooked::open(tmp.path()).await;
@@ -397,12 +394,12 @@ async fn a_stop_hook_cannot_hold_a_bot_forever() {
 
 /// rust-only: what a Stop hook asked for is no outside content and no message of the person's: a Bot
 /// that read nothing may still plan a routine after it
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_stop_hooks_words_are_not_outside_content() {
     let tmp = temp_dir();
     let on = Hooked::open(tmp.path()).await;
     let _scheduler = on.host.scheduler();
-    let _ = on.host.bots.update_access(&on.host.bot_id, &json!({ "schedules": true })).await.unwrap();
+    tick(&on.host.bots, &on.host.bot_id, &Ticked { others: &["Schedules"], ..Ticked::default() }).await;
     on.own("Stop", None, "grep -q '\"stop_hook_active\":true' && exit 0; echo 'plan it' >&2; exit 2").await;
     let routine = json!({
         "action": "propose", "name": "Tea", "prompt": "Make tea.",
@@ -416,13 +413,14 @@ async fn a_stop_hooks_words_are_not_outside_content() {
 }
 
 /// rust-only: a SubagentStop hook hears about each helper a Bot ran
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_subagent_stop_hook_hears_about_a_bots_helper() {
     let tmp = temp_dir();
     let on = Hooked::open(tmp.path()).await;
-    let _ = on.host.bots.update_access(&on.host.bot_id, &json!({ "botHome": true, "subagents": true })).await.unwrap();
+    tick(&on.host.bots, &on.host.bot_id, &Ticked { others: &["Subagents"], ..Ticked::default() }).await;
     on.own("SubagentStop", None, "cat > helper.tmp && mv helper.tmp helper.json").await;
-    let look = Reply::Call("subagents", json!({ "prompt": "Look around." }));
+    let look =
+        Reply::Call("subagent", json!({ "tasks": [{ "role": "scout", "label": "Look", "task": "Look around." }] }));
     on.host.script([look, Reply::Say("All quiet."), Reply::Say("Done.")]);
     on.say(&on.host.bot_id, "Send a helper.", None).await;
     let heard = told(&on.folder().join("helper.json")).await;
