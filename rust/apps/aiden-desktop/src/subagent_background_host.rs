@@ -81,7 +81,9 @@ use run_workspace::{current_workspace, live_workspace_from_record, workspace_adm
 
 use super::super::turn_permission::{lower, saved_permission};
 use super::super::{AppEvent, DesktopSubagentRuntime, SubagentsEvent, UiEvent, now_ms};
+use super::lane_approval::LaunchApprovals;
 use super::{DesktopSupervisorHooks, DesktopTranscriptSink, RunAuthorities};
+use crate::subagent_tools::approval_cards::CardAsker;
 
 /// TS `DEFAULT_BACKGROUND_DEADLINE_MS`.
 const DEFAULT_BACKGROUND_DEADLINE_MS: u64 = 10 * 60_000;
@@ -340,6 +342,7 @@ impl DesktopBackgroundDriver {
             publish_context_usage: Some(runtime.context_usage_publisher(&snapshot.chat_id)),
             now: None,
         })));
+        let approvals = LaunchApprovals::of(&launch.execution, &snapshot.run_id);
         let hooks = DesktopSupervisorHooks {
             runtime: Arc::clone(&runtime),
             chat_id: snapshot.chat_id.clone(),
@@ -351,8 +354,9 @@ impl DesktopBackgroundDriver {
             authorities,
             worktrees: Arc::default(),
             agent_names: Arc::default(),
-            shell_grants: Arc::default(),
-            write_grants: Arc::default(),
+            shell_grants: approvals.shell_grants,
+            write_grants: approvals.write_grants,
+            fail_closed: approvals.fail_closed,
             pinned_response_model_verification: launch.execution.response_model_verification.clone(),
             foreground: None,
             parent_permission: saved_permission(&permission),
@@ -360,19 +364,6 @@ impl DesktopBackgroundDriver {
                 runtime.subagent_tools.config_stores(),
             ),
         };
-        // TS `preGrantedRunGrant` / `preGrantedShellRunGrant`: the launch's upfront run grants
-        // (first launch: `prepareHybridBackgroundRunGrants`; re-runs: the Full re-run grants).
-        if let Some(grant) =
-            launch.execution.workspace_write_approval.as_ref().and_then(|plan| plan.write_run_grant.clone())
-        {
-            hooks.write_grants.lock().unwrap_or_else(PoisonError::into_inner).insert(snapshot.run_id.clone(), grant);
-        }
-        if let Some(grant) = [&launch.execution.shell_approval, &launch.execution.acceptance_host_shell]
-            .into_iter()
-            .find_map(|plan| plan.as_ref().and_then(|p| p.shell_run_grant.clone()))
-        {
-            hooks.shell_grants.lock().unwrap_or_else(PoisonError::into_inner).insert(snapshot.run_id.clone(), grant);
-        }
         let context = create_fresh_subagent_context(&snapshot.chat_id, &snapshot.generation_id)?;
         let recorder = {
             let sink =
@@ -1547,6 +1538,7 @@ impl DesktopBackgroundHost {
     ) -> Result<(), String> {
         let runtime = &hooks.runtime;
         let env = runtime.subagent_tools.env_map().clone();
+        let web_enabled = runtime.subagent_tools.child_web_enabled();
         let tool_request = tool_request.clone();
         for (task, (run_id, child_id)) in params.tasks.iter().zip(params.identities.iter().cloned()) {
             if task.agent.is_some() {
@@ -1616,7 +1608,7 @@ impl DesktopBackgroundHost {
                     shell_enabled: aiden_subagents::feature_flag::subagent_child_shell_enabled(&env),
                     // The desktop runs child shell commands in-process (no helper binary to find).
                     shell_binary: true,
-                    web_enabled: aiden_subagents::feature_flag::subagent_child_web_enabled(&env),
+                    web_enabled,
                     mcp_mutations_enabled: aiden_subagents::feature_flag::subagent_child_mcp_mutations_enabled(&env),
                     effective_permission,
                 },
@@ -1693,7 +1685,6 @@ impl DesktopBackgroundHost {
                 aiden_subagents::feature_flag::subagent_child_write_enabled(&env) && permits_lanes && has_root;
             let allow_shell =
                 aiden_subagents::feature_flag::subagent_child_shell_enabled(&env) && permits_lanes && has_root;
-            let web_enabled = aiden_subagents::feature_flag::subagent_child_web_enabled(&env);
             let parent_ceiling = aiden_subagents::authority_v2::SubagentCapabilitySetV2 {
                 workspace_read: permission_str != "none" && has_root,
                 workspace_write: allow_write,
@@ -1790,7 +1781,11 @@ impl DesktopBackgroundHost {
                     effective_permission,
                     workspace: ws.clone(),
                     child_label: task.label.clone(),
-                    request_approval: Some(runtime.subagent_tools.write_approval_callback(hooks.generation_id.clone())),
+                    request_approval: Some(runtime.subagent_tools.write_approval_callback(CardAsker {
+                        chat_id: hooks.chat_id.clone(),
+                        stream_id: hooks.generation_id.clone(),
+                        background: false,
+                    })),
                     run_signal: None,
                     now: Some(runtime.subagent_tools.now_fn()),
                 },
@@ -2495,6 +2490,7 @@ async fn run_retry_child(
         agent_names: Arc::default(),
         shell_grants: Arc::default(),
         write_grants: Arc::default(),
+        fail_closed: false,
         pinned_response_model_verification: input.response_model_verification.clone(),
         foreground: None,
         parent_permission: saved_permission(&input.permission),
@@ -2758,3 +2754,7 @@ mod tests {
         assert!(!detail.contains("reached its token allowance"), "no token allowance stop: {detail}");
     }
 }
+
+#[cfg(test)]
+#[path = "subagents_ui/background_driver_tests.rs"]
+mod driver_tests;

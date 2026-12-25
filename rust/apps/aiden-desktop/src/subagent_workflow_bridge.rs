@@ -33,6 +33,7 @@ use tokio_util::sync::CancellationToken;
 use super::supervisor_bridge::workspace_permission_str;
 use super::turn_permission::lower;
 use super::{DesktopSubagentRuntime, build_v2_native_manifest, now_ms, parse_role};
+use crate::subagent_tools::approval_cards::CardAsker;
 
 #[path = "subagents_ui/workflow_stages.rs"]
 mod stages;
@@ -207,7 +208,11 @@ impl WorkflowSupervisorHooks for DesktopWorkflowHooks {
         let ws = tools
             .resolve_workspace_record(&self.scope.workspace_id, root.as_deref())
             .ok_or_else(|| "Workflow host command requires a workspace folder.".to_owned())?;
-        let approval = tools.shell_approval_callback(self.scope.generation_id.clone());
+        let approval = tools.shell_approval_callback(CardAsker {
+            chat_id: self.scope.chat_id.clone(),
+            stream_id: self.scope.generation_id.clone(),
+            background: false,
+        });
         tools
             .run_workflow_host_command(
                 ws,

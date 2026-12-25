@@ -7,7 +7,10 @@ use std::process::Command;
 use aiden_e2e::AppHarness;
 use aiden_json::Value;
 
+use super::background_cards::start_background;
+use super::connector_cards::add_connector;
 use super::{call, scenario, shell_only};
+use crate::local_host_adapter::{create_chat, open_chat, phone_turn, stream_until_end};
 use crate::remote_window_approval::{launch_and_pair, post, text};
 
 const DONE: &str = "The lead has its answer.";
@@ -37,13 +40,23 @@ fn ask_for_command(app: &mut AppHarness, role: &str, command: &str) -> (String, 
     );
     app.send_with_button(&prompt);
     app.wait_until("the helper's card", |a| super::allow_button(a).is_some());
-    let chat_id = app.state().open_chat_id().expect("the chat").to_owned();
-    let runs = app.state().services.host_runs.list();
-    let run = runs
-        .into_iter()
-        .find(|run| run.chat_id == chat_id && !run.pending_approval_ids.is_empty())
-        .expect("the run waits on the helper's card");
-    (run.run_id.clone(), run.pending_approval_ids[0].clone())
+    waiting_run(app).expect("the run waits on the helper's card")
+}
+
+/// The run of the open chat that waits on a card, with the card's id.
+fn waiting_run(app: &AppHarness) -> Option<(String, String)> {
+    let chat_id = app.state().open_chat_id()?;
+    let mut runs = app.state().services.host_runs.list().into_iter();
+    let run =
+        runs.find(|run| run.chat_id == chat_id && !run.state.is_terminal() && !run.pending_approval_ids.is_empty())?;
+    Some((run.run_id.clone(), run.pending_approval_ids[0].clone()))
+}
+
+/// The phone shows full cards from here on.
+fn show_full_cards(port: u32, credential: &str) {
+    let accepts = aiden_json::json!({"accepts": ["runs:control", "runs:observe", "approval:cards"]});
+    let (status, negotiated) = post(port, "/device/capabilities", credential, "negotiate-key-cards003", &accepts);
+    assert_eq!(status, 200, "negotiate: {negotiated:?}");
 }
 
 fn answer(port: u32, credential: &str, run: &(String, String), key: &str, decision: &str) -> (u16, Value) {
@@ -115,4 +128,74 @@ fn a_phone_may_refuse_a_run_grant_but_not_allow_it() {
     assert_eq!(status, 200, "{denied:?}");
     app.wait_until("the turn ends", |a| a.has_text_containing(DONE));
     assert!(!app.workspace_dir().join("never.txt").exists(), "the refused command did not run");
+}
+
+/// A background helper's card reaches the phone after the turn ended too: the one that was open then,
+/// and one that is first asked later.
+#[test]
+fn a_phone_answers_a_background_helpers_cards_after_the_turn_ended() {
+    let _remote_ports = aiden_e2e::hold_remote_port_range();
+    let (mut app, port, credential) = launch_and_pair();
+    show_full_cards(port, &credential);
+    let fake = add_connector(&app, &["send_mail"]);
+    let child = start_background(&mut app, &["first mail", "second mail"], None);
+    app.wait_until("the turn ends", |a| {
+        a.has_text_containing(super::background_cards::DONE) && a.button("Stop generating").is_none()
+    });
+    let mut answered = Vec::new();
+    for (number, text) in ["first mail", "second mail"].into_iter().enumerate() {
+        app.wait_until("a card that waits", |a| {
+            super::allow_button(a).is_some()
+                && waiting_run(a).is_some_and(|(_, id)| !answered.contains(&id))
+                && a.has_text_containing(text)
+        });
+        let run = waiting_run(&app).expect("the card's run");
+        let events = run_events(port, &credential, &run.0);
+        assert!(events.contains(text), "the phone's card shows what is sent: {events}");
+        let (status, answer) = answer(port, &credential, &run, &format!("background-card-key-000{number}"), "allow");
+        assert_eq!(status, 200, "{answer:?}");
+        answered.push(run.1);
+    }
+    app.wait_until("the helper is done", |_| child.state().completed);
+    assert_eq!(fake.called_tools(), ["send_mail", "send_mail"], "the allowed calls went out");
+    app.wait_until("the window's card leaves", |a| super::allow_button(a).is_none());
+}
+
+/// The window only looks at a phone's run (`chat-pane.tsx` detaches its own cards): when it leaves
+/// the chat, the helper's card stays with the phone.
+#[test]
+fn leaving_the_chat_in_the_window_keeps_a_phones_own_helper_card() {
+    let _remote_ports = aiden_e2e::hold_remote_port_range();
+    let (mut app, port, credential) = launch_and_pair();
+    show_full_cards(port, &credential);
+    let chat_id = create_chat(port, &credential);
+    open_chat(&mut app, &chat_id);
+    let marker = "E2E helper of a phone's turn";
+    let command = "echo phone-run > phone-run.txt";
+    scenario(&app, marker, vec![call("run_command", aiden_json::json!({ "command": command }))], "The child is done.");
+    let prompt = "Helper permissions: a helper for the phone's own turn.";
+    scenario(
+        &app,
+        prompt,
+        vec![call(
+            "subagent",
+            aiden_json::json!({
+                "execution": "foreground",
+                "capabilities": shell_only(),
+                "tasks": [{ "role": "scout", "label": "Check the notes", "task": marker }]
+            }),
+        )],
+        DONE,
+    );
+    let stream = phone_turn(port, &credential, &chat_id, "turn-start-key-helper001", prompt);
+    app.wait_until("the helper's card in the window", |a| super::allow_button(a).is_some());
+    let run = waiting_run(&app).expect("the phone's run waits");
+    assert_eq!(run.0, stream);
+    app.h.update(|s, _| s.new_chat(None));
+    app.pump();
+    let (status, answered) = answer(port, &credential, &run, "phone-helper-key-0001", "allow");
+    assert_eq!(status, 200, "{answered:?}");
+    let events = stream_until_end(port, &stream, &credential);
+    assert!(events.contains("\"type\":\"done\""), "the phone's run ends: {events}");
+    assert!(app.workspace_dir().join("phone-run.txt").exists(), "the allowed command ran");
 }

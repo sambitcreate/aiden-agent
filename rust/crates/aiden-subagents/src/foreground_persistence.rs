@@ -491,16 +491,6 @@ impl ForegroundSubagentPersistenceV2 {
         self.live().network.consume(authority)
     }
 
-    /// TS broker `parentPermission`: Full only for a Full turn, the stored permission when the turn
-    /// has no ceiling of its own, else Ask.
-    pub fn broker_parent_permission(&self) -> &str {
-        match self.config.generation_permission.as_deref() {
-            Some("full") => "full",
-            None => self.config.permission.as_str(),
-            Some(_) => "ask",
-        }
-    }
-
     /// TS `prepareShellApproval` `sharedShellGrant`: an implementer's one run-scoped shell grant,
     /// shared by its shell broker and its acceptance host verifier. Full only when the effective
     /// workspace and the turn are both Full.

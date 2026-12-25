@@ -11,9 +11,11 @@
 //! - `subagent-child-runner.ts` 783-800: the project's own language server runs only for an
 //!   implementer with shell access in Full with an acceptance gate.
 
+mod background_cards;
 mod connector_cards;
 mod phone_cards;
 mod started_chat;
+pub(crate) mod web_search;
 mod workflow_stages;
 
 use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario};
@@ -198,6 +200,44 @@ fn an_implementers_commands_share_one_grant_for_the_run() {
             assert_eq!(cards[0].0, "Allow for run", "{mode:?}");
         }
     }
+}
+
+/// The two cards of an implementer whose work a command checks. Its shell ends before the check and
+/// takes the grant for the run with it (`subagent-child-runner.ts:1803-1813`,
+/// `subagent-shell.ts:661`), so the check shows its own command, and runs once it was allowed.
+fn assert_check_was_asked_and_ran(app: &AppHarness, cards: &[(String, String)]) {
+    let labels: Vec<&str> = cards.iter().map(|(label, _)| label.as_str()).collect();
+    assert_eq!(labels, ["Allow for run", "Allow once"], "{cards:?}");
+    assert!(cards[1].1.contains("cp made.txt checked.txt"), "the card shows the check: {cards:?}");
+    assert!(app.workspace_dir().join("checked.txt").exists(), "the check ran");
+}
+
+#[test]
+fn an_implementers_acceptance_check_asks_with_its_command_and_runs() {
+    let mut app = launch(Mode::Ask);
+    let marker = "E2E implementer with a check";
+    let commands = vec![call("run_command", aiden_json::json!({ "command": "echo made > made.txt" }))];
+    scenario(&app, marker, commands, "Made it.\nACCEPTANCE: passed");
+    let prompt = "Helper permissions: make it and check it.";
+    scenario(
+        &app,
+        prompt,
+        vec![call(
+            "subagent",
+            aiden_json::json!({
+                "execution": "foreground",
+                "capabilities": shell_only(),
+                "tasks": [{
+                    "role": "implementer", "label": "Make it", "task": marker,
+                    "acceptance": { "mode": "verified", "verify": { "command": "cp made.txt checked.txt", "timeoutMs": 5000 }, "reviewRequired": false }
+                }]
+            }),
+        )],
+        "The lead has its answer.",
+    );
+    app.send_with_button(prompt);
+    let cards = allow_until(&mut app, "The lead has its answer.");
+    assert_check_was_asked_and_ran(&app, &cards);
 }
 
 /// A task of several lines, longer than a row shows, starts and is kept like any other

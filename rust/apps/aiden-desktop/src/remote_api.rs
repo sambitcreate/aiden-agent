@@ -104,6 +104,8 @@ pub struct DesktopRemoteDeps {
     pub titles: Arc<crate::quit::LateSlot<aiden_chat_orchestration::title::ChatTitleService>>,
     /// The cards of helpers, workflow stages and ACP agents, which no generation gate holds.
     pub helper_cards: Arc<crate::turns::acp::DesktopAcpApprovals>,
+    /// The helpers of a phone's turn belong to its run, like those of the window's turns.
+    pub helpers: Arc<crate::subagents_ui::DesktopSubagentRuntime>,
     /// Chat → bound workspace folder for the coding tools.
     pub tool_folders: Arc<Mutex<HashMap<String, PathBuf>>>,
     /// Chat → (workspace, folder) for the prompt.
@@ -914,6 +916,10 @@ impl DesktopRemoteRuntime {
     /// authority. A phone run stops under its Remote owner; a window or owed run under the
     /// window's renderer owner (the same owner its `Stop` uses).
     fn cancel_host_run(&self, stream_id: &str) -> bool {
+        // The run of a helper's waiting card: Stop refuses the card.
+        if self.deps.helper_cards.stop_card_run(stream_id) {
+            return true;
+        }
         let Some(engine) = self.engine() else { return false };
         if let Some(route) = self.mirror.route(stream_id) {
             return engine.commands.send(AgentCommand::Cancel {
@@ -1801,6 +1807,7 @@ impl RemoteTurnRoutes for DesktopRemoteTurns {
         // `recordRunBegin(registry, streamId, chatId, owner)` with a remote owner.
         self.deps.run_records.begin(&start.stream_id, &start.chat_id, RunRecordOrigin::Remote);
         self.deps.progress_events.begin(&start.chat_id, &start.stream_id);
+        self.deps.helpers.register_turn(&start.chat_id, &start.stream_id, &start.provider_id, &start.model_id);
         self.mirror.insert_route(
             start.stream_id.clone(),
             Route {

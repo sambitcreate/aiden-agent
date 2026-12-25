@@ -437,16 +437,15 @@ impl WorkspaceTools {
         permission
     }
 
-    /// `webSearchService.toolForGeneration()`: the saved settings, and the tool when an attempt is
-    /// ready with the person's saved keys.
-    pub fn web_search_for_turn(
+    /// The one `webSearchService` of chats, Bots and helpers over the saved settings: every
+    /// shipped provider, the person's saved keys and their existing sign-in.
+    pub fn web_search_service(
         &self,
         settings_doc: Option<&Value>,
         local_doc: Option<&Value>,
-    ) -> (WebSearchSettings, Option<aiden_tools::seam::ToolSpec>) {
+    ) -> (aiden_web::search::ResolvedForegroundWebSearch, Arc<WebSearchService>) {
         let exa_endpoint = self.web_runtime.snapshot().0;
         let resolved_web_search = self.resolve_and_persist_web_search(settings_doc, local_doc);
-        let web_search_settings = resolved_web_search.settings.clone();
         let adapter_for: AdapterFor = match exa_endpoint {
             Some(endpoint) => Arc::new(move |entry: &RouteEntry| {
                 (entry.provider_id == "exa" && entry.credential_mode == CredentialMode::Anonymous).then(|| {
@@ -463,8 +462,11 @@ impl WorkspaceTools {
         // `api-key`, so the store is never decrypted for a provider that is not in use.
         let existing_auth = self.web_runtime.existing_auth();
         let search_credentials = self.web_extract_keys.as_ref().map(|key_store| {
-            let mut credentials =
-                web_search_turn_credentials(Arc::clone(key_store), Arc::clone(&self.clock), &web_search_settings);
+            let mut credentials = web_search_turn_credentials(
+                Arc::clone(key_store),
+                Arc::clone(&self.clock),
+                &resolved_web_search.settings,
+            );
             // `resolveExistingAuth`: re-verified before every OpenAI request and again after I/O.
             credentials.resolve_existing_auth = existing_auth.clone().map(|service| {
                 Arc::new(move || service.resolve().ok().map(crate::hosts::web_search_existing_auth::adapter_auth))
@@ -480,7 +482,17 @@ impl WorkspaceTools {
         if let Some(credentials) = search_credentials {
             search_service = search_service.with_credentials(credentials);
         }
-        let search_service = Arc::new(search_service);
+        (resolved_web_search, Arc::new(search_service))
+    }
+
+    /// `webSearchService.toolForGeneration()`: the saved settings, and the tool when an attempt is
+    /// ready with the person's saved keys.
+    pub fn web_search_for_turn(
+        &self,
+        settings_doc: Option<&Value>,
+        local_doc: Option<&Value>,
+    ) -> (WebSearchSettings, Option<aiden_tools::seam::ToolSpec>) {
+        let (resolved_web_search, search_service) = self.web_search_service(settings_doc, local_doc);
         let mut tool = None;
         if let Ok(prepared) = search_service.prepare_resolved(&resolved_web_search, &|_| ProviderReadiness::default())
             && prepared.has_runnable_attempt()
@@ -504,7 +516,7 @@ impl WorkspaceTools {
             );
             tool = Some(web_search_tool(run));
         }
-        (web_search_settings, tool)
+        (resolved_web_search.settings, tool)
     }
 
     /// Resolves `settings.webSearch` for foreground use, reading the legacy Exa key once when

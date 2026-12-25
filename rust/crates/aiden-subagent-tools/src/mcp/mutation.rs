@@ -313,8 +313,11 @@ fn bounded_mutation_result(
     let Some(obj) = value.as_object() else {
         return Err(UNKNOWN_OUTCOME.to_owned());
     };
-    let Some(is_error) = obj.get("isError").and_then(Value::as_bool) else {
-        return Err(UNKNOWN_OUTCOME.to_owned());
+    // The MCP specification: a result without `isError` is a success. (main asks for the field and
+    // calls every such answer "unknown", subagent-mcp-mutation.ts:327-330.)
+    let is_error = match obj.get("isError") {
+        None => false,
+        Some(flag) => flag.as_bool().ok_or_else(|| UNKNOWN_OUTCOME.to_owned())?,
     };
     let Some(content) = obj.get("content").and_then(Value::as_array) else {
         return Err(UNKNOWN_OUTCOME.to_owned());

@@ -383,7 +383,7 @@ pub struct DesktopSubagentRuntime {
     ui: UiSender,
     chats: Arc<ChatStore>,
     ids: Arc<dyn IdSource>,
-    subagent_tools: Arc<DesktopSubagentTools>,
+    pub(crate) subagent_tools: Arc<DesktopSubagentTools>,
     pi_runtime: LateSlot<PiRuntime>,
     turn_contexts: Mutex<HashMap<String, (String, String, String)>>,
     /// Each chat's current turn start options (TS `chatTurnAudience(options)`), recorded by the
