@@ -70,6 +70,7 @@ use crate::workflow::script_orchestrator::{
     WorkflowScriptRequestKind, execute_workflow_script, format_workflow_script_tool_result,
     parse_workflow_script_request, validate_workflow_script_request,
 };
+pub use crate::workflow::supervisor_error::WorkflowSupervisorError;
 
 /// TS `MAX_SUBAGENT_LAUNCHES_PER_GENERATION`.
 pub const MAX_SUBAGENT_LAUNCHES_PER_GENERATION: usize = 8;
@@ -2835,40 +2836,3 @@ fn guidance_deferred(what: &str) -> String {
 fn workflow_error_text(e: &WorkflowResumeError) -> String {
     e.message.clone()
 }
-
-/// The workflow methods' errors: a plain message, or a typed `WorkflowResumeError` (TS
-/// `instanceof WorkflowResumeError` with its `code`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WorkflowSupervisorError {
-    Message(String),
-    Resume(WorkflowResumeError),
-}
-
-impl WorkflowSupervisorError {
-    fn message(text: &str) -> Self {
-        Self::Message(text.to_owned())
-    }
-
-    fn resume(e: WorkflowResumeError) -> Self {
-        Self::Resume(e)
-    }
-
-    /// The `WorkflowResumeError` code, when there is one.
-    pub fn code(&self) -> Option<&'static str> {
-        match self {
-            Self::Resume(e) => Some(e.code),
-            Self::Message(_) => None,
-        }
-    }
-}
-
-impl std::fmt::Display for WorkflowSupervisorError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Message(m) => f.write_str(m),
-            Self::Resume(e) => f.write_str(&e.message),
-        }
-    }
-}
-
-impl std::error::Error for WorkflowSupervisorError {}

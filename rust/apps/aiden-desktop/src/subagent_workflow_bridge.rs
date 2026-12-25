@@ -34,7 +34,7 @@ use super::supervisor_bridge::workspace_permission_str;
 use super::turn_permission::lower;
 use super::{DesktopSubagentRuntime, build_v2_native_manifest, now_ms, parse_role};
 
-#[path = "subagent_workflow_stages.rs"]
+#[path = "subagents_ui/workflow_stages.rs"]
 mod stages;
 
 /// The generation's `SubagentSupervisor` launch count, shared with task batches (TS `this.launches`).

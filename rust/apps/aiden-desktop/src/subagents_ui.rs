@@ -57,7 +57,6 @@ use crate::turns::generation::PiRuntime;
 #[path = "subagent_supervisor_bridge.rs"]
 mod supervisor_bridge;
 // NOTE O-subcore5: run_pipeline / run_workflow / resume_workflow run through WorkflowSupervisor.
-#[path = "subagent_turn_permission.rs"]
 pub(crate) mod turn_permission;
 #[path = "subagent_workflow_bridge.rs"]
 mod workflow_bridge;

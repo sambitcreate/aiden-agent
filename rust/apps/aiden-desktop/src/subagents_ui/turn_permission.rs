@@ -10,8 +10,10 @@ use aiden_approvals::run_approval::{ApprovalCeiling, with_approval_ceiling};
 use aiden_chat_orchestration::child_chats::links::ChatLinkStore;
 use aiden_json::Value;
 use aiden_subagent_tools::file_mutation::workspace_write::WorkspacePermission;
+use aiden_subagents::capability_profile::inherited_subagent_read_tool_ceiling;
 
 use super::DesktopSubagentRuntime;
+use super::supervisor_bridge::workspace_permission_str;
 
 /// The limits of the chats' turns.
 #[derive(Default)]
@@ -91,6 +93,19 @@ impl DesktopSubagentRuntime {
             Some((turn, allowed)) if turn == generation_id => lower(*allowed, now),
             _ => now,
         }
+    }
+
+    /// What `chat_id` may do in its workspace now, for a re-run that no turn of the chat starts.
+    pub(super) fn chat_permission_limit(&self, chat_id: &str, workspace_id: Option<String>) -> String {
+        let workspace_id = workspace_id.as_deref().unwrap_or(aiden_chats::DEFAULT_WORKSPACE_ID);
+        workspace_permission_str(self.chat_permission(chat_id, workspace_id)).to_owned()
+    }
+
+    /// TS `inheritedSubagentReadToolCeiling(options.excludeToolNames)`: the read tools a chat's
+    /// turn has itself, so its helpers get no more.
+    pub(super) fn turn_read_tools(&self, chat_id: &str) -> Vec<String> {
+        let excluded = self.turn_audiences().of(chat_id).excluded_tool_names.into_iter().collect();
+        inherited_subagent_read_tool_ceiling(Some(&excluded)).into_iter().map(str::to_owned).collect()
     }
 
     /// What `chat_id` may do in `workspace_id` now, whichever turn asks.

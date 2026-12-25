@@ -743,23 +743,6 @@ pub(crate) fn existing_host(runtime: &DesktopSubagentRuntime) -> Option<Arc<Desk
     hosts().lock().unwrap_or_else(PoisonError::into_inner).iter().find(|(k, _)| *k == key).map(|(_, h)| Arc::clone(h))
 }
 
-/// TS `inheritedSubagentReadToolCeiling(options.excludeToolNames)`: the read tools a chat's turn has
-/// itself, so its helpers get no more.
-pub(super) fn turn_read_tools(runtime: &DesktopSubagentRuntime, chat_id: &str) -> Vec<String> {
-    let excluded = runtime.turn_audiences().of(chat_id).excluded_tool_names.into_iter().collect();
-    aiden_subagents::capability_profile::inherited_subagent_read_tool_ceiling(Some(&excluded))
-        .into_iter()
-        .map(str::to_owned)
-        .collect()
-}
-
-/// What `chat_id` may do in its workspace now, for a re-run that no turn of the chat starts.
-fn chat_permission_limit(runtime: &DesktopSubagentRuntime, chat_id: &str, meta: &aiden_json::Object) -> String {
-    let workspace_id = chat_meta_str(meta, "workspaceId").filter(|id| !id.is_empty());
-    let workspace_id = workspace_id.as_deref().unwrap_or(aiden_chats::DEFAULT_WORKSPACE_ID);
-    super::workspace_permission_str(runtime.chat_permission(chat_id, workspace_id)).to_owned()
-}
-
 fn live_workspace_from_record(record: &WorkspaceRecord) -> LiveSubagentWorkspace {
     LiveSubagentWorkspace {
         id: record.id.clone(),
@@ -1196,9 +1179,8 @@ impl DesktopBackgroundHost {
                 Box::pin(async move {
                     let rt = rt.upgrade()?;
                     let meta = rt.chats.get_meta(&chat_id).ok().flatten()?;
-                    let permission_limit = chat_permission_limit(&rt, &chat_id, &meta);
                     Some(BackgroundRetryChatRecord {
-                        permission_limit: Some(permission_limit),
+                        permission_limit: Some(rt.chat_permission_limit(&chat_id, chat_meta_str(&meta, "workspaceId"))),
                         id: chat_id,
                         workspace_id: chat_meta_str(&meta, "workspaceId"),
                         bot_id: chat_meta_str(&meta, "botId"),
@@ -1603,7 +1585,7 @@ impl DesktopBackgroundHost {
                     &task,
                     &c.definition,
                     requested,
-                    turn_read_tools(runtime, &hooks.chat_id),
+                    runtime.turn_read_tools(&hooks.chat_id),
                 )?;
                 task = normalized.task;
                 custom_read_ceiling = Some(normalized.read_tool_ceiling);
@@ -1909,7 +1891,7 @@ impl DesktopBackgroundHost {
                     // TS `inheritedCeiling: narrowed.readToolCeiling` for a custom agent.
                     inherited_ceiling: custom_read_ceiling
                         .clone()
-                        .unwrap_or_else(|| turn_read_tools(runtime, &hooks.chat_id)),
+                        .unwrap_or_else(|| runtime.turn_read_tools(&hooks.chat_id)),
                     // TS `customAgentAllowedWriteTools: narrowed.allowedWriteTools`.
                     custom_agent_allowed_write_tools: custom_allowed_write_tools.clone(),
                     request: Some(task.clone()),
@@ -1967,6 +1949,7 @@ impl DesktopBackgroundHost {
         }
         let hooks = DetachScope { runtime, chat_id: chat_id.to_owned(), generation_id: generation_id.to_owned() };
         let ws = runtime.subagent_tools.resolve_workspace_record(workspace_id, workspace_root)?;
+        let permission = runtime.turn_permission(chat_id, generation_id, workspace_id);
         let env = hooks.runtime.subagent_tools.env_map().clone();
         let env_bg = env.clone();
         Some(SubagentBackgroundBridge::new(SubagentBackgroundDetachInput {
@@ -1975,11 +1958,8 @@ impl DesktopBackgroundHost {
             workspace: live_workspace_from_record(&ws),
             owner_document_id: format!("chat-{}", hooks.chat_id),
             get_owner_document_id: None,
-            generation_permission: Some(
-                super::workspace_permission_str(runtime.turn_permission(chat_id, generation_id, workspace_id))
-                    .to_owned(),
-            ),
-            inherited_ceiling: turn_read_tools(runtime, chat_id),
+            generation_permission: Some(super::workspace_permission_str(permission).to_owned()),
+            inherited_ceiling: runtime.turn_read_tools(chat_id),
             lsp_prepass_enabled: None,
             create_watchdog_controller: None,
             // TS `detachForegroundRun: (runId) => subagentSupervisor?.getDetachableForegroundRun(runId)`.
@@ -2389,7 +2369,7 @@ fn foreground_retry_deps(
                 let rt = rt.upgrade()?;
                 let meta = rt.chats.get_meta(&chat_id).ok().flatten()?;
                 Some(SubagentRetryChatRecord {
-                    permission_limit: Some(chat_permission_limit(&rt, &chat_id, &meta)),
+                    permission_limit: Some(rt.chat_permission_limit(&chat_id, chat_meta_str(&meta, "workspaceId"))),
                     id: chat_id.clone(),
                     workspace_id: chat_meta_str(&meta, "workspaceId"),
                     bot_id: chat_meta_str(&meta, "botId"),
