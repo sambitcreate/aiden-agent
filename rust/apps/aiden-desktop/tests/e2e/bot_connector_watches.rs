@@ -515,6 +515,8 @@ struct MountedConnectorHost {
 struct HeldChecks {
     on: AtomicBool,
     waiting: AtomicUsize,
+    /// Why the last one ended.
+    ended: Mutex<String>,
     kept_open: Arc<AtomicUsize>,
 }
 
@@ -590,6 +592,7 @@ fn mount_real_connector_host(
                 let (ended, cancelled) = tokio::sync::oneshot::channel();
                 signal.on_abort(move |reason| drop(ended.send(reason)));
                 let reason = cancelled.await.unwrap_or_default();
+                holding.ended.lock().expect("reason").clone_from(&reason);
                 holding.waiting.fetch_sub(1, Ordering::SeqCst);
                 return Err(reason.into());
             }
@@ -1066,6 +1069,8 @@ fn pausing_a_bot_cancels_a_running_connector_check() {
     app.wait_until("the app is asked", |_| waiting(&mounted.held) == 1);
     app.state().services.bots.pause_bot_async(BOT_MAIL);
     app.wait_until("the check was cancelled", |_| waiting(&mounted.held) == 0);
+    let ended = mounted.held.ended.lock().expect("reason").clone();
+    assert_eq!(ended, "This operation was aborted", "by the pause, not by its own time limit");
 }
 
 /// rust-only: a watched connection stays open between its checks and closes as idle once nothing watches

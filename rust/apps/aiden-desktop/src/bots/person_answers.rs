@@ -32,7 +32,8 @@ pub(super) fn ask_person(
             let window =
                 tokio::task::spawn_blocking(move || messages.announce_waiting(&bot_id, &ids, &summary, &wait_id))
                     .await
-                    .map_err(|error| error.to_string())??;
+                    .map_err(|error| error.to_string())?
+                    .unwrap_or(None);
             if window.is_some_and(|window| window.expired) {
                 return Ok(BotApprovalDecision {
                     id: request.wait_id,
@@ -104,22 +105,25 @@ mod tests {
         std::fs::create_dir_all(&books).expect("the Bots' folder");
         std::fs::write(books.join("bot-messages.json"), "{").expect("damage the record");
         let rt = tokio::runtime::Runtime::new().expect("rt");
-        rt.block_on(async {
-            let soon = std::time::Duration::from_secs(20);
-            let message = bot_message_request_id("bot-other", 1, "00000000-0000-4000-8000-000000000001");
-            let refused = tokio::time::timeout(soon, asked("message", Some(message))).await.expect("no card waits");
-            assert!(refused.is_err(), "{refused:?}");
-            assert_eq!(cards(), 0);
-            // The person's own message needs no such record.
-            let own = tokio::spawn(asked("own", None));
+        let soon = std::time::Duration::from_secs(20);
+        let message = bot_message_request_id("bot-other", 1, "00000000-0000-4000-8000-000000000001");
+        let refused = rt.block_on(async { tokio::time::timeout(soon, asked("message", Some(message))).await });
+        let after_message = cards();
+        // The person's own message needs no such record.
+        let own = rt.spawn(asked("own", None));
+        let shown = rt.block_on(async {
             tokio::time::timeout(soon, async {
-                while cards() == 0 {
+                while cards() == after_message {
                     tokio::task::yield_now().await;
                 }
             })
             .await
-            .expect("the card");
-            own.abort();
         });
+        own.abort();
+        // A card nobody answers would hold the runtime's end.
+        rt.shutdown_background();
+        assert!(matches!(refused, Ok(Err(_))), "{refused:?}");
+        assert_eq!(after_message, 0);
+        shown.expect("the card");
     }
 }
