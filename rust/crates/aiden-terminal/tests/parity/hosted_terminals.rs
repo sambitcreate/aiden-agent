@@ -172,7 +172,7 @@ fn what_a_hidden_shell_printed_can_be_read_as_text() {
     let mut pane = app.open();
     let [started, go, done] = ["started", "go", "done"].map(|name| temp.path().join(name));
     pane.write_input(
-        b"touch started; while [ ! -e go ]; do sleep 0.1; done; echo $((50 + 1))-hidden; sleep 1; touch done\r",
+        b"touch started; while [ ! -e go ] && [ -d \"$PWD\" ]; do sleep 0.1; done; echo $((50 + 1))-hidden; sleep 1; touch done\r",
     );
     eventually("the job", || started.exists());
     app.hosting.detach([pane]);
@@ -190,7 +190,7 @@ fn terminals_come_back_after_an_update_restarts_the_app() {
     let app = App::launch(temp.path());
     let mut pane = app.open();
     let go = temp.path().join("go");
-    pane.write_input(b"while [ ! -e go ]; do sleep 1; done; echo $((50 + 1))-between\r");
+    pane.write_input(b"while [ ! -e go ] && [ -d \"$PWD\" ]; do sleep 1; done; echo $((50 + 1))-between\r");
     eventually("the job", || pane.foreground_command().as_deref() == Some("sleep"));
     let shell = pane.shell_pid().unwrap();
     app.quit(vec![pane], true);
@@ -269,7 +269,7 @@ fn a_shell_that_ended_out_of_sight_does_not_come_back() {
     let mut app = App::launch(temp.path());
     let mut pane = app.open();
     let shell = pane.shell_pid().unwrap();
-    pane.write_input(b"while [ ! -e go ]; do sleep 0.05; done; exit\r");
+    pane.write_input(b"while [ ! -e go ] && [ -d \"$PWD\" ]; do sleep 0.05; done; exit\r");
     wait_for(&pane, "-e go");
     app.hosting.detach([pane]);
     assert_eq!(app.hosting.workspaces().count(), 1);

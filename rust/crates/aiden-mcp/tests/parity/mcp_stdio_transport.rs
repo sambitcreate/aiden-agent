@@ -570,7 +570,7 @@ async fn a_server_that_ignores_its_closed_stdin_is_asked_to_stop_before_it_is_ki
     let directory = tempfile::tempdir().expect("temp dir");
     let cleaned_up = directory.path().join("cleaned-up");
     let script = format!(
-        "trap 'echo yes > \"{}\"; exit 0' TERM\n{SHELL_INITIALIZE}while :; do sleep 0.05; done\n",
+        "trap 'echo yes > \"{}\"; exit 0' TERM\n{SHELL_INITIALIZE}while kill -0 $PPID 2>/dev/null; do sleep 0.05; done\n",
         cleaned_up.display()
     );
     let transport = StdioTransport::new(McpStdioTransportOptions {
@@ -591,7 +591,7 @@ async fn a_server_that_ignores_its_closed_stdin_is_asked_to_stop_before_it_is_ki
 // rust-only: main leaves it running (`process.once("exit")` only sends SIGTERM)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_server_that_ignores_everything_can_be_killed_while_it_is_closing() {
-    let script = format!("trap '' TERM\n{SHELL_INITIALIZE}while :; do sleep 0.05; done\n");
+    let script = format!("trap '' TERM\n{SHELL_INITIALIZE}while kill -0 $PPID 2>/dev/null; do sleep 0.05; done\n");
     let transport = StdioTransport::new(McpStdioTransportOptions {
         command: "/bin/sh".to_owned(),
         args: vec!["-c".to_owned(), script],

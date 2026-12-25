@@ -23,7 +23,11 @@ fn main() {
     let mut grandchild: Option<u32> = None;
     if mode != "plain" {
         let stubborn = var(&environment, "STUBBORN_READY").is_some();
-        let script = if stubborn { "trap '' TERM; while :; do sleep 1; done" } else { "sleep 300" };
+        let script = if stubborn {
+            "trap '' TERM; i=0; while [ $i -lt 300 ]; do sleep 1; i=$((i+1)); done"
+        } else {
+            "sleep 300"
+        };
         let stdout = if var(&environment, "HOLD_PIPES").is_some() { Stdio::inherit() } else { Stdio::null() };
         if let Ok(child) = Command::new("sh").arg("-c").arg(script).stdin(Stdio::null()).stdout(stdout).spawn_locked() {
             grandchild = Some(child.id());

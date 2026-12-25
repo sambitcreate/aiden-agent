@@ -257,8 +257,9 @@ fn a_shell_and_its_job_live_through_an_app_restart() {
     let (go, printed) = (profile.user_data.join("go"), profile.user_data.join("printed"));
     session.write(
         format!(
-            "while [ ! -e '{}' ]; do sleep 0.05; done; echo between-$((40+2)); touch '{}'\r",
+            "while [ ! -e '{}' ] && [ -d '{}' ]; do sleep 0.05; done; echo between-$((40+2)); touch '{}'\r",
             go.display(),
+            profile.user_data.display(),
             printed.display()
         )
         .as_bytes(),
@@ -717,8 +718,9 @@ fn a_detached_shell_keeps_running_and_comes_back_as_it_was_left() {
     let go = profile.user_data.join("go");
     // Asks the terminal for its cursor while no window is there to answer.
     let program = format!(
-        "clear; echo wait''ing; while [ ! -e '{}' ]; do sleep 0.05; done; stty raw -echo; printf '\\033[6n'; r=$(dd bs=1 count=6 2>/dev/null | tr '\\033' E); stty sane; echo; echo \"answer=$r\"; printf '\\033[?1049hfull\\033[5;9H'; touch '{}'; sleep 60\r",
+        "clear; echo wait''ing; while [ ! -e '{}' ] && [ -d '{}' ]; do sleep 0.05; done; stty raw -echo; printf '\\033[6n'; r=$(dd bs=1 count=6 2>/dev/null | tr '\\033' E); stty sane; echo; echo \"answer=$r\"; printf '\\033[?1049hfull\\033[5;9H'; touch '{}'; sleep 60\r",
         go.display(),
+        profile.user_data.display(),
         profile.user_data.join("asked").display()
     );
     session.write(program.as_bytes());
