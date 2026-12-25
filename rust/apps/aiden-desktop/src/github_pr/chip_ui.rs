@@ -46,7 +46,8 @@ pub fn composer_chip(app: &App, p: &Pal, t: &Type) -> Option<El> {
             }
         })
         .build(p, t);
-    let trigger = aiden_feature_composer::return_strip_focus::<App>(trigger, chip_visible);
+    let trigger = aiden_feature_composer::return_strip_focus::<App>(trigger, chip_visible)
+        .drawn_rect_into(ui.chip_rect.get_or_init(|| rune::Live::new([0.0; 4])));
     let mut wrap = el().key("composer-pull-requests-wrap").child(trigger);
     if ui.popover_open {
         wrap = wrap.child(popover(app, p, t));
@@ -185,7 +186,19 @@ fn popover(app: &App, p: &Pal, t: &Type) -> El {
         .fill(p.popover)
         .anchored(PR_CHIP_KEY, rune::Side::Top, rune::Align::Start, 6.0)
         .raise()
-        // Not modal: an unlink's Undo stays one press away while this is open.
+        // Not modal: an unlink's Undo stays one press away while this is open. A press outside
+        // closes it and still reaches what it hit; the chip's own press closes it by itself.
+        .on_any_press(|s: &mut App, _, at: rune::PointerEvent, _| {
+            let ui = &mut s.github_pr;
+            let inside = at.x >= 0.0 && at.y >= 0.0 && at.x <= at.w && at.y <= at.h;
+            let on_chip = ui.chip_rect.get().is_some_and(|rect| {
+                let [x, y, w, h] = rect.get();
+                at.window_x >= x && at.window_y >= y && at.window_x < x + w && at.window_y < y + h
+            });
+            if !inside && !on_chip {
+                ui.popover_open = false;
+            }
+        })
         .on_key(|s: &mut App, ev, tx| {
             if ev.key == rune::Key::Escape {
                 s.github_pr.popover_open = false;

@@ -202,3 +202,100 @@ fn a_pending_creation_is_cleared_by_hand() {
     assert_eq!(pending(&app, &chat), 0);
     assert!(app.role("dialog", "Clear pending creation?").is_none());
 }
+
+/// The list over the chip closes on a press outside it, and the chip's own press closes it once.
+#[test]
+fn the_list_closes_on_a_press_outside_it() {
+    let mut app = launch(repo);
+    let pr = pull(&app, 7, PROMPT);
+    serve_github(&mut app, vec![pr]);
+    start_chat(&mut app);
+    open_popover(&mut app);
+    app.wait_until("the row", |a| a.button("Actions for pull request #7").is_some());
+    app.click_button("Actions for pull request #7");
+    app.press("Escape");
+    assert!(app.state().github_pr.popover_open, "a press inside keeps it");
+
+    app.click_key(aiden_desktop::view::COMPOSER_INPUT_KEY);
+    app.wait_until("the list to close", |a| a.role("dialog", "Pull requests linked to this chat").is_none());
+
+    open_popover(&mut app);
+    app.click_starting("button", "Pull requests for this chat");
+    app.wait_until("the chip to close it", |a| a.role("dialog", "Pull requests linked to this chat").is_none());
+}
+
+/// On `fix/login` with pull request 7 on GitHub; `other` has pull request 9.
+fn two_branches() -> (AppHarness, Arc<FakeGitHub>) {
+    let mut app = launch(|dir| {
+        repo(dir);
+        git(dir, &["branch", "other"]);
+        std::fs::write(dir.join("notes.md"), "notes\n").expect("notes");
+    });
+    let own = pull(&app, 7, PROMPT);
+    let mut other = pull(&app, 9, "The other branch");
+    other.head_ref_name = "other".into();
+    let github = serve_github(&mut app, vec![own, other]);
+    start_chat(&mut app);
+    (app, github)
+}
+
+/// Review's footer follows the branch, so View never opens the branch before's pull request.
+#[test]
+fn the_footer_follows_the_checked_out_branch() {
+    let (mut app, _github) = two_branches();
+    open_review(&mut app, ReviewSubtab::Changes);
+    app.wait_until("the first branch's", |a| a.has_text("PR #7 · Open"));
+    git(app.workspace_dir(), &["checkout", "-q", "other"]);
+    app.with_app(|s| {
+        let workspace = s.top_bar_workspace_entry().expect("the workspace").id.clone();
+        s.git_changed(&workspace);
+    });
+    app.wait_until("the other branch's", |a| a.has_text("PR #9 · Open"));
+    assert!(!app.has_text("PR #7 · Open"));
+}
+
+/// A pull request made outside Aiden stands under Review the next time it opens on an old answer.
+#[test]
+fn opening_review_asks_for_a_pull_request_made_since() {
+    let mut app = launch(repo);
+    let github = serve_github(&mut app, Vec::new());
+    start_chat(&mut app);
+    open_review(&mut app, ReviewSubtab::Changes);
+    assert!(!app.has_text_containing("PR #7"));
+    app.h.update(|s, tx| s.close_environment_panel(tx));
+    github.push_pull_request(pull(&app, 7, PROMPT));
+    // Longer than the reader keeps a branch's answer (4 minutes).
+    app.advance_clock(300_000);
+    let asked = github.served_count();
+    open_review(&mut app, ReviewSubtab::Changes);
+    app.wait_until("the footer", |a| a.has_text("PR #7 · Open"));
+    assert!(github.served_count() > asked);
+
+    // A fresh answer is not asked for again.
+    let asked = github.served_count();
+    app.h.update(|s, tx| s.close_environment_panel(tx));
+    open_review(&mut app, ReviewSubtab::Changes);
+    app.try_wait_until(200, &|_| false);
+    assert_eq!(github.served_count(), asked);
+}
+
+/// `chats:pull-requests-changed` (a creation taken over, a detected push) asks for it too.
+#[test]
+fn a_changed_link_asks_for_the_current_pull_request() {
+    let (mut app, github) = two_branches();
+    let chat = app.state().open_chat_id().expect("a chat").to_owned();
+    open_review(&mut app, ReviewSubtab::Changes);
+    app.wait_until("the footer", |a| a.has_text("PR #7 · Open"));
+    let target = aiden_github::chat_pull_requests::ChatPullRequestRef {
+        host: "github.com".into(),
+        repository: "acme/app".into(),
+        number: 7,
+    };
+    let service = Arc::clone(&app.state().services.github.pr_service);
+    service.link_existing(&chat, &target, ChatPullRequestSource::Created).expect("linked");
+    github.update_pull_request("acme/app", 7, |pr| pr.state = "MERGED".into());
+    app.advance_clock(120_000);
+    // The service says the chat's links changed; nothing in this window asked.
+    service.refresh(&chat, None).expect("read again");
+    app.wait_until("the merged state", |a| a.has_text("PR #7 · Merged"));
+}

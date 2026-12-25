@@ -3,6 +3,7 @@
 //! with, and the frozen diff that belongs to the selection.
 
 mod compare;
+mod diff_read;
 mod files;
 mod tabs;
 
@@ -54,7 +55,17 @@ pub struct ReviewPanel {
     mode: Option<ReviewSubtab>,
     /// The snapshot and file the drawn diff, or its error, was read for.
     diff_id: Option<String>,
+    /// The read of that diff, while it runs.
+    diff_job: Option<diff_read::DiffJob>,
     compare: compare::ComparePanel,
+}
+
+impl ReviewPanel {
+    /// Forgets the reply Review was narrowed to (`setReviewRequest(null)`): Review was opened
+    /// plainly or closed, or another chat is in front.
+    pub(crate) fn forget_request(&mut self) {
+        self.request = None;
+    }
 }
 
 fn normalized(path: &str) -> String {
@@ -81,7 +92,7 @@ fn access(s: &App) -> Access {
 }
 
 /// Review is the tools panel's shown tab.
-pub(super) fn visible(s: &App) -> bool {
+pub(crate) fn visible(s: &App) -> bool {
     s.environment_ui.tools_open && s.environment_ui.active_tab == EnvironmentTab::Review
 }
 
@@ -102,6 +113,7 @@ pub(super) fn poll(s: &mut App, review_visible: bool, tx: &mut Tx) -> bool {
         changed |= follow_scope(s);
     }
     changed |= compare::poll(s, review_visible, tx);
+    changed |= diff_read::poll(s, tx);
     changed
 }
 
@@ -120,13 +132,10 @@ fn follow_scope(s: &mut App) -> bool {
         s.git.review = None;
         s.git.review_error = None;
         s.git.last_review_ms = 0;
-        s.git.panel.request = None;
+        s.git.panel.forget_request();
     }
     s.git.panel.folder = folder;
     s.git.panel.mode = Some(mode);
-    if let Some(request) = &mut s.git.panel.request {
-        request.handled = false;
-    }
     compare::reset(s);
     deselect(s);
     reconcile(s);
@@ -137,7 +146,7 @@ fn deselect(s: &mut App) {
     s.git.selected_path = None;
     s.git.diff = None;
     s.git.diff_error = None;
-    s.git.panel.diff_id = None;
+    (s.git.panel.diff_id, s.git.panel.diff_job) = (None, None);
 }
 
 /// The mode's files, in the order Git lists them.
@@ -203,14 +212,16 @@ fn diff_id(s: &App) -> Option<String> {
     Some(format!("{snapshot}\n{path}"))
 }
 
-/// Reads the selected file's diff out of the frozen snapshot it is listed from.
+/// Reads the selected file's diff out of the frozen snapshot it is listed from. A comparison reads
+/// all of itself again first, so its diff is read off the UI thread and [`poll`] lands it.
 pub(super) fn load_diff(s: &mut App) {
     s.git.panel.diff_id = diff_id(s);
+    s.git.panel.diff_job = None;
     s.git.diff = None;
     s.git.diff_error = None;
     let (Some(path), Some((_, _, folder))) = (s.git.selected_path.clone(), review_folder(s)) else { return };
     let service = git_service(s);
-    let result = if s.environment_ui.review_subtab == ReviewSubtab::Compare {
+    if s.environment_ui.review_subtab == ReviewSubtab::Compare {
         let Some(comparison) = &s.git.compare else { return };
         let input = ComparisonDiffInput {
             expected_head: comparison.expected_head.clone(),
@@ -219,17 +230,14 @@ pub(super) fn load_diff(s: &mut App) {
             path,
             target_ref: comparison.target_ref.clone(),
         };
-        service.comparison_diff(&folder, &input, None)
-    } else {
-        let Some(snapshot) = s.git.review.as_ref().and_then(|review| review.commit.snapshot.clone()) else {
-            s.git.diff_error = Some(
-                "This review is too large to freeze safely. Refresh changes or open the file directly.".to_owned(),
-            );
-            return;
-        };
-        service.diff(&folder, &DiffInput { expected_snapshot: snapshot, path }, None)
+        return diff_read::start(s, service, folder, input);
+    }
+    let Some(snapshot) = s.git.review.as_ref().and_then(|review| review.commit.snapshot.clone()) else {
+        s.git.diff_error =
+            Some("This review is too large to freeze safely. Refresh changes or open the file directly.".to_owned());
+        return;
     };
-    match result {
+    match service.diff(&folder, &DiffInput { expected_snapshot: snapshot, path }, None) {
         Ok(diff) => s.git.set_diff(Some(diff)),
         Err(error) => s.git.diff_error = Some(error.message),
     }
@@ -270,7 +278,9 @@ impl App {
     /// Selects a listed file and reads its frozen diff.
     pub fn git_review_select(&mut self, path: &str) {
         self.git.selected_path = Some(path.to_owned());
-        load_diff(self);
+        if self.git.panel.diff_id != diff_id(self) {
+            load_diff(self);
+        }
     }
 
     /// Opens Environment → Review on a turn's changes: `focus_path`, or the first of

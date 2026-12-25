@@ -107,3 +107,92 @@ fn a_repository_with_one_branch_has_nothing_to_compare() {
     open_review(&mut app, ReviewSubtab::Compare);
     app.wait_until("the folder without Git", |a| a.has_text("Not a Git workspace"));
 }
+
+/// The diff of a compared file is read beside the window: a choice returns at once, shows that it
+/// loads, and an answer for a file no longer chosen never lands.
+#[test]
+fn a_compared_files_diff_loads_beside_the_window() {
+    let mut app = launch(|dir| {
+        feature_repo(dir);
+        commit_file(dir, "second.txt", "from the second\n");
+    });
+    open_review(&mut app, ReviewSubtab::Compare);
+    app.click_role("combobox", "Comparison branch");
+    app.click_role("option", "main");
+    app.wait_until("the first diff", |a| diff_text(a).contains("+from the feature"));
+
+    let mut waiting = false;
+    app.h.update(|s, _| {
+        s.git_review_select("second.txt");
+        waiting = s.git.diff.is_none() && s.git.diff_error.is_none();
+    });
+    assert!(waiting, "the choice waited for Git");
+    app.wait_until("the second diff", |a| diff_text(a).contains("+from the second"));
+
+    app.h.update(|s, _| {
+        s.git_review_select("feature.txt");
+        s.git_review_select("second.txt");
+        s.git_review_select("feature.txt");
+    });
+    app.wait_until("the last choice", |a| a.state().git.diff.is_some());
+    assert!(diff_text(&app).contains("+from the feature"));
+    app.try_wait_until(300, &|a| diff_text(a).contains("+from the second"));
+    assert!(diff_text(&app).contains("+from the feature"), "an older choice landed");
+}
+
+/// Commits show without Refresh once Git says it changed.
+#[test]
+fn a_comparison_follows_git_changes() {
+    let mut app = launch(feature_repo);
+    open_review(&mut app, ReviewSubtab::Compare);
+    app.click_role("combobox", "Comparison branch");
+    app.click_role("option", "main");
+    app.wait_until("the comparison", |a| listed_files(a) == ["feature.txt"]);
+    commit_file(app.workspace_dir(), "later.txt", "later\n");
+    app.with_app(|s| {
+        let workspace = s.top_bar_workspace_entry().expect("the workspace").id.clone();
+        s.git_changed(&workspace);
+    });
+    app.wait_until("the new commit", |a| listed_files(a) == ["feature.txt", "later.txt"]);
+}
+
+/// A refresh that fails keeps the last branches and files, and says they are old.
+#[test]
+fn a_failed_refresh_keeps_the_last_comparison() {
+    let mut app = launch(feature_repo);
+    let dir = app.workspace_dir().to_path_buf();
+    open_review(&mut app, ReviewSubtab::Compare);
+    app.click_role("combobox", "Comparison branch");
+    app.click_role("option", "main");
+    app.wait_until("the comparison", |a| listed_files(a) == ["feature.txt"]);
+
+    // `main` is another history now: there is no common commit to compare from.
+    git(&dir, &["checkout", "-q", "--orphan", "island"]);
+    git(&dir, &["commit", "-q", "--allow-empty", "-m", "Unrelated"]);
+    git(&dir, &["branch", "-f", "main", "island"]);
+    git(&dir, &["checkout", "-q", "feature"]);
+    app.click_button("Refresh branch comparison");
+    app.wait_until("the warning", |a| a.has_text("Refresh failed. Showing the last comparison snapshot."));
+    assert_eq!(listed_files(&app), ["feature.txt"]);
+    assert!(!app.has_text("Branch refresh failed. Showing the last local branch list."));
+
+    // Git cannot list the branches at all, once the list it keeps for a second is old.
+    app.advance_clock(1_500);
+    std::fs::write(dir.join(".git/packed-refs"), "not a ref\n").expect("break the refs");
+    app.click_button("Refresh branch comparison");
+    app.wait_until("the branch warning", |a| a.has_text("Branch refresh failed. Showing the last local branch list."));
+    assert_eq!(listed_files(&app), ["feature.txt"]);
+}
+
+/// Histories can differ while the files do not.
+#[test]
+fn a_comparison_without_file_changes_says_so() {
+    let mut app = launch(|dir| {
+        git(dir, &["init", "-q", "-b", "main"]);
+        commit_file(dir, "base.txt", "base\n");
+        git(dir, &["checkout", "-q", "-b", "feature"]);
+        git(dir, &["commit", "-q", "--allow-empty", "-m", "Nothing"]);
+    });
+    open_review(&mut app, ReviewSubtab::Compare);
+    app.wait_until("the note", |a| a.has_text("No file differences"));
+}

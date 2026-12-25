@@ -8,6 +8,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use aiden_git::FileDiff as GitFileDiff;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::controls::{Choice, segmented};
+use aiden_ui::components::skeleton::pulsing;
 use aiden_ui::focus::FocusExt as _;
 use aiden_ui::{Pal, Type};
 use rune::{Color, El, Key, KeyEvent, Tx, col, el, row, text};
@@ -142,6 +143,15 @@ pub(super) fn release_when_hidden(s: &mut App, review_visible: bool) {
     }
 }
 
+/// `aria-label="Loading diff"`: six pulsing lines until the diff is read.
+fn loading_diff(p: &Pal) -> El {
+    let mut lines = col().role("status").label("Loading diff").w_full().gap(8.0).padding(16.0);
+    for width in [0.88, 0.7, 0.92, 0.56, 0.76, 0.82] {
+        lines = lines.child(pulsing(el().h(8.0).w_frac(width).radius(RADII.pill).fill(p.control)));
+    }
+    lines
+}
+
 /// The "File diff" region under the selected file's name: the error and its retry, a binary or
 /// textless change, or the virtualised diff with its Unified / Split choice.
 pub(super) fn diff_pane(s: &App) -> El {
@@ -162,7 +172,7 @@ pub(super) fn diff_pane(s: &App) -> El {
                     .build(&p, &t),
             );
     }
-    let Some(diff) = &s.git.diff else { return pane };
+    let Some(diff) = &s.git.diff else { return pane.child(loading_diff(&p)) };
     let state = |title: &str, description: &str| {
         aiden_ui::components::text::empty_state(title, Some(description.to_owned()), None, false, &p, &t)
     };

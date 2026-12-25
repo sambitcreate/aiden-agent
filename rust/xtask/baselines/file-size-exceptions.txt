@@ -14,7 +14,7 @@ rust/apps/aiden-desktop/src/design/ipc.rs 2869
 rust/apps/aiden-desktop/src/design/runtime.rs 3153
 rust/apps/aiden-desktop/src/devices.rs 4930
 rust/apps/aiden-desktop/src/dictation.rs 4143
-rust/apps/aiden-desktop/src/environment_ui.rs 3391
+rust/apps/aiden-desktop/src/environment_ui.rs 3328
 rust/apps/aiden-desktop/src/git_review_ui.rs 1536
 rust/apps/aiden-desktop/src/hosts/settings.rs 3077
 rust/apps/aiden-desktop/src/live.rs 2091

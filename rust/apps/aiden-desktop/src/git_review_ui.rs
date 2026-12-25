@@ -39,8 +39,8 @@ mod review_diff;
 pub use review_diff::{PARSED_DIFF_CAPACITY, REVIEW_DIFF_MODE_KEY, REVIEW_DIFF_VIEW_KEY, ReviewDiffView};
 #[path = "git_review_panel/mod.rs"]
 mod panel;
-pub(crate) use panel::branches_changed;
 pub use panel::{ReviewPanel, review_tab_body};
+pub(crate) use panel::{branches_changed, visible as review_visible};
 
 pub const REVIEW_LIST_KEY: &str = "git-review-list";
 pub const REVIEW_REFRESH_KEY: &str = "git-review-refresh";

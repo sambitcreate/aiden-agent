@@ -763,7 +763,7 @@ pub fn workspace_line_counts(folder: &Path) -> (usize, usize) {
 }
 
 /// `expandAncestors(path, expanded)`.
-fn expand_file_ancestors(path: &str, expanded: &mut BTreeSet<String>) {
+pub(crate) fn expand_file_ancestors(path: &str, expanded: &mut BTreeSet<String>) {
     let mut parts: Vec<&str> = path.split('/').collect();
     parts.pop();
     let mut parent = String::new();
@@ -968,6 +968,7 @@ impl App {
         ui.saved_navigation = None;
         ui.workbench.dismiss_menu();
         ui.save_navigation(&mut saved);
+        self.git.panel.forget_request();
         ui_state::replace_if_changed(self, &before, saved);
     }
 
@@ -985,8 +986,9 @@ impl App {
         ui_state::replace(self, saved);
     }
 
-    /// Chooses Review's mode, for this chat.
+    /// Chooses Review's mode, for this chat (`openReview`): the reply Review was narrowed to goes.
     pub fn set_review_mode(&mut self, mode: ReviewSubtab) {
+        self.git.panel.forget_request();
         self.environment_ui.review_subtab = mode;
         let Some(owner) = self.environment_ui.navigation_owner.clone() else { return };
         let mut saved = ui_state::load(self);
@@ -1452,6 +1454,9 @@ impl App {
         if self.environment_ui.git_busy {
             return;
         }
+        if tab == EnvironmentTab::Review {
+            self.git.panel.forget_request();
+        }
         let ui = &mut self.environment_ui;
         let closed = ui.open_tabs.iter().position(|open| *open == tab).unwrap_or(0);
         ui.open_tabs.retain(|open| *open != tab);
@@ -1524,72 +1529,7 @@ impl App {
             self.update_file_nav_blocker(false);
             return;
         }
-        if !self.environment_ui.file_dirty
-            && let Some(selected) = self.environment_ui.open_file.clone()
-            && let Ok(document) =
-                aiden_remote_host::workspace_files::read_workspace_file(&folder, &selected, None, None)
-        {
-            let content = document.content;
-            if self.environment_ui.file_load_error.is_some() || self.environment_ui.file_editor.text != content {
-                self.environment_ui.file_editor = TextEdit::new(&content);
-                self.environment_ui.file_load_error = None;
-            }
-            self.environment_ui.file_saved_content = content;
-            self.environment_ui.file_version = document.version;
-            self.environment_ui.file_save_error = None;
-        }
-    }
-
-    /// `FilesPanel` `requestedPath`: a folder is revealed (ancestors and itself expanded, its row
-    /// focused); anything else opens in the editor with its ancestors expanded (`chooseFile`).
-    /// A path the index doesn't list may be newer than the index: refresh once first.
-    pub fn reveal_workspace_path(&mut self, path: &str, tx: &mut Tx) {
-        let path = path.trim_end_matches('/');
-        if path.is_empty() {
-            return;
-        }
-        let find = |s: &Self| {
-            s.environment_ui
-                .files_index
-                .iter()
-                .find(|e| e.path == path)
-                .map(|e| e.kind == aiden_remote_host::workspace_files::WorkspaceFileKind::Directory)
-        };
-        if find(self).is_none() {
-            self.refresh_workspace_files();
-        }
-        expand_file_ancestors(path, &mut self.environment_ui.files_expanded);
-        if find(self) == Some(true) {
-            self.environment_ui.files_expanded.insert(path.to_owned());
-            tx.focus(format!("file-row-{path}"), true);
-        } else {
-            self.open_workspace_file(path, tx);
-        }
-    }
-
-    pub fn open_workspace_file(&mut self, name: &str, tx: &mut Tx) {
-        let Some(folder) = self.active_environment_folder() else {
-            return;
-        };
-        self.environment_ui.files_workspace_folder = Some(folder.clone());
-        self.environment_ui.open_file = Some(name.to_owned());
-        self.environment_ui.file_dirty = false;
-        self.environment_ui.file_saved_notice = false;
-        self.environment_ui.unsaved_nav_warning = false;
-        self.update_file_nav_blocker(false);
-        self.environment_ui.file_save_error = None;
-        match aiden_remote_host::workspace_files::read_workspace_file(&folder, name, None, None) {
-            Ok(document) => {
-                self.environment_ui.file_editor = TextEdit::new(&document.content);
-                self.environment_ui.file_saved_content = document.content;
-                self.environment_ui.file_version = document.version;
-                self.environment_ui.file_load_error = None;
-                tx.focus(FILE_EDITOR_KEY, false);
-            }
-            Err(err) => {
-                self.environment_ui.file_load_error = Some(err.to_string());
-            }
-        }
+        self.refresh_open_workspace_file(&folder);
     }
 
     pub fn save_open_workspace_file(&mut self) {
@@ -2425,10 +2365,7 @@ fn files_tab_body(s: &App) -> El {
         } else if entry.kind == WorkspaceFileKind::Symlink {
             row_el = row_el.disabled(true).opacity(0.45);
         } else {
-            row_el = row_el.on_press(move |s: &mut App, tx: &mut Tx| {
-                expand_file_ancestors(&path, &mut s.environment_ui.files_expanded);
-                s.open_workspace_file(&path, tx);
-            });
+            row_el = row_el.on_press(move |s: &mut App, tx: &mut Tx| s.open_workspace_file(&path, tx));
         }
         tree = tree.child(row_el);
     }
@@ -2475,7 +2412,7 @@ fn files_tab_body(s: &App) -> El {
                     Button::<App>::new("env-file-retry", "Try again")
                         .size(Size::Small)
                         .reduced(m.reduced)
-                        .on_press(move |s: &mut App, tx| s.open_workspace_file(&retry_name, tx))
+                        .on_press(move |s: &mut App, tx| s.load_workspace_file(&retry_name, tx))
                         .build(&p, &t),
                 );
             }
@@ -2552,7 +2489,7 @@ fn file_save_error(error: &FileSaveError, name: &str, reduced: bool, p: &Pal, t:
         vec![
             button("env-file-reload-cancel", "Cancel").on_press(confirming(false)),
             button("env-file-reload-confirm", "Reload file")
-                .on_press(move |s: &mut App, tx| s.open_workspace_file(&name, tx)),
+                .on_press(move |s: &mut App, tx| s.load_workspace_file(&name, tx)),
         ]
     } else {
         vec![button("env-file-reload", "Reload").on_press(confirming(true))]

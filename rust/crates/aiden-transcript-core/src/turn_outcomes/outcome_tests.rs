@@ -78,6 +78,20 @@ fn a_doubtful_claim_and_an_unexpected_cancel_are_issues() {
     );
 }
 
+/// `\b` counts an underscore as part of the word (`turn-outcomes.ts:117`).
+#[test]
+fn a_check_word_inside_a_longer_name_is_not_a_check() {
+    let checks = |command: &str| {
+        let ran = step("s1", "run_command", "completed", json!({ "label": "Run command", "detail": command }));
+        !derive_turn_outcomes(Some(&timeline(vec![ran], None)), &[], &[], None).is_empty()
+    };
+    assert!(checks("cargo test -p app"));
+    assert!(checks("npm run build-docs"));
+    for command in ["python run_tests.py", "./build_docs.sh", "cat my_checks_log"] {
+        assert!(!checks(command), "{command}");
+    }
+}
+
 #[test]
 fn attachments_keep_the_order_they_were_added_in() {
     let attachments = [

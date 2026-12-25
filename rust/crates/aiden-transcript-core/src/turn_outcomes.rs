@@ -192,14 +192,16 @@ fn is_verification_text(text: &str) -> bool {
     false
 }
 
+/// `\b(needle)\b`: `run_tests` is one word, so it holds no `tests`.
 fn contains_word(haystack: &str, needle: &str) -> bool {
+    let in_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
     let bytes = haystack.as_bytes();
     let mut start = 0;
     while let Some(rel) = haystack[start..].find(needle) {
         let idx = start + rel;
         let end = idx + needle.len();
-        let before_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
-        let after_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        let before_ok = idx == 0 || !in_word(bytes[idx - 1]);
+        let after_ok = end == bytes.len() || !in_word(bytes[end]);
         if before_ok && after_ok {
             return true;
         }

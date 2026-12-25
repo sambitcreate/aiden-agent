@@ -73,9 +73,11 @@ use rune::{El, col, el, icon, row, text};
 use crate::app::{App, AppEvent, UiEvent, UiSender};
 
 mod chip_ui;
+mod current;
 mod links;
 
 pub use chip_ui::{composer_chip, review_footer};
+pub(crate) use current::poll as poll_current;
 pub use links::{dialogs, toast_action};
 
 /// TS `TICK_MS` in `pull-request-follows.ts`: every follow is looked at this often.
@@ -103,8 +105,8 @@ pub enum GitHubEvent {
     Notice { chat_id: String, notice: AgentNoticeV1, text: String, wake: bool, reply: mpsc::Sender<AgentNoticeOutcome> },
     /// `chats:pull-requests-changed` / `chats:follow-through-changed`.
     Changed { chat_id: String },
-    /// `chats:pullRequests:current` answered.
-    Current { chat_id: String, result: Result<ChatPullRequestCurrentResult, String> },
+    /// `chats:pullRequests:current` answered question `asked`.
+    Current { chat_id: String, asked: u64, result: Result<ChatPullRequestCurrentResult, String> },
     /// `chats:pullRequests:refresh` answered.
     Refreshed { chat_id: String, result: Result<ChatPullRequestListResult, String> },
     /// A link, a pending creation or one row's refresh answered (`links`).
@@ -939,6 +941,8 @@ fn remote_serves_pull_requests(folder: &Path) -> bool {
 #[derive(Debug, Clone, Default)]
 pub struct GitHubPrUiState {
     pub popover_open: bool,
+    /// Where the chip is drawn: a press there is the chip's, not one outside its list.
+    chip_rect: std::cell::OnceCell<rune::Live<[f32; 4]>>,
     /// The chat the fields below describe.
     pub chat_id: Option<String>,
     pub links_loaded: bool,
@@ -960,6 +964,7 @@ pub struct GitHubPrUiState {
     remote_read: Option<(String, i64)>,
     /// The chat's current pull request has been asked for and answered, or failed.
     current_loaded: bool,
+    current_read: current::CurrentRead,
     /// The chip as it last stood (`useComposerContextChips`'s `seen`).
     chip_seen: bool,
     chip_settled: bool,
@@ -1021,20 +1026,10 @@ fn reload_open_chat(app: &mut App, chat_id: &str) {
 pub fn chat_links_changed(app: &mut App) {
     if let Some(chat_id) = app.open_chat_id().map(str::to_owned) {
         reload_open_chat(app, &chat_id);
-        request_current(app, &chat_id);
+        current::request(app, &chat_id);
         links::request_pending(app, &chat_id);
     }
     reload_sidebar_badges(app);
-}
-
-/// Asks GitHub for the chat's current pull request off the UI thread.
-fn request_current(app: &App, chat_id: &str) {
-    let (service, ui, chat_id) =
-        (Arc::clone(&app.services.github.pr_service), app.services.ui.clone(), chat_id.to_owned());
-    drop(std::thread::Builder::new().name("aiden-pr-current".into()).spawn(move || {
-        let result = service.current(&chat_id);
-        ui.send(UiEvent::App(AppEvent::GitHub(GitHubEvent::Current { chat_id, result })));
-    }));
 }
 
 /// Opening the popover refreshes linked snapshots from GitHub (off the UI thread).
@@ -1069,12 +1064,15 @@ pub fn sync_sidebar_pull_requests(app: &mut App) {
             remote_read: std::mem::take(&mut app.github_pr.remote_read),
             chat_check_backs: app.github_pr.chat_check_backs,
             keep_awake_while_working: app.github_pr.keep_awake_while_working,
+            current_read: app.github_pr.current_read.for_next_chat(),
+            // Rune writes the rect only when it moves, and the chip may stay where it is.
+            chip_rect: std::mem::take(&mut app.github_pr.chip_rect),
             chat_id: open.clone(),
             ..GitHubPrUiState::default()
         };
         if let Some(chat_id) = open.as_deref() {
             reload_open_chat(app, chat_id);
-            request_current(app, chat_id);
+            current::request(app, chat_id);
             links::request_pending(app, chat_id);
         }
     }
@@ -1168,23 +1166,13 @@ pub fn apply_event(app: &mut App, event: GitHubEvent) -> bool {
             reload_sidebar_badges(app);
             if app.github_pr.chat_id.as_deref() == Some(chat_id.as_str()) {
                 reload_open_chat(app, &chat_id);
+                current::request(app, &chat_id);
                 links::request_pending(app, &chat_id);
             }
         }
         GitHubEvent::Links { chat_id, answer } => return links::apply(app, &chat_id, answer),
-        GitHubEvent::Current { chat_id, result } => {
-            if app.github_pr.chat_id.as_deref() != Some(chat_id.as_str()) {
-                return false;
-            }
-            app.github_pr.current_loaded = true;
-            let moved = result.ok().is_some_and(|r| {
-                let d = app.github_pr.current != r.pull_request
-                    || app.github_pr.current_rate_limited_until != r.rate_limited_until;
-                (app.github_pr.current, app.github_pr.current_rate_limited_until) =
-                    (r.pull_request, r.rate_limited_until);
-                d
-            });
-            return note_chip(app) || moved;
+        GitHubEvent::Current { chat_id, asked, result } => {
+            return app.github_pr.chat_id.as_deref() == Some(chat_id.as_str()) && current::land(app, asked, result);
         }
         GitHubEvent::Refreshed { chat_id, result } => {
             if app.github_pr.chat_id.as_deref() != Some(chat_id.as_str()) {
@@ -1197,7 +1185,7 @@ pub fn apply_event(app: &mut App, event: GitHubEvent) -> bool {
                     app.github_pr.links = r.links;
                     app.github_pr.links_loaded = true;
                     reload_sidebar_badges(app);
-                    request_current(app, &chat_id);
+                    current::request(app, &chat_id);
                     links::request_pending(app, &chat_id);
                     note_chip(app);
                 }

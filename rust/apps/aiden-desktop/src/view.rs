@@ -1307,6 +1307,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(d) = crate::worktree_delete::dialog(s) {
         root = root.child(layer(d));
     }
+    // Files' "Discard unsaved edits?" before another file opens.
+    if let Some(d) = crate::workspace_file_open::dialog(s) {
+        root = root.child(layer(d));
+    }
     // The sidebar's Remove “name” confirmation.
     if let Some(d) = crate::workspace_remove::dialog(s) {
         root = root.child(layer(d));
