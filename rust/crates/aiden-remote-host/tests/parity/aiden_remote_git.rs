@@ -602,9 +602,10 @@ fn a_removed_phones_worktree_list_stops() {
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
     let built = build_over(&fixture.repo, None, git_service_running(Some(binary.to_string_lossy().into_owned())));
 
+    let service = &built.service;
     std::thread::scope(|scope| {
         let (answered, answer) = std::sync::mpsc::channel();
-        scope.spawn(|| answered.send(built.service.worktrees("device-1", "workspace-1")).unwrap());
+        scope.spawn(move || answered.send(service.worktrees("device-1", "workspace-1")).unwrap());
         let mut looks = 0;
         while !reached.exists() && looks < 1_000 {
             assert!(answer.recv_timeout(Duration::from_millis(10)).is_err(), "the listing waits for Git");
