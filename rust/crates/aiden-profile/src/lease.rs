@@ -55,6 +55,13 @@ impl ProfileLease {
     }
 }
 
+impl Drop for ProfileLease {
+    /// Closing the file is not enough: a program being started holds a copy of it until it runs.
+    fn drop(&mut self) {
+        let _ignored = flock(&self.file, FlockOperation::Unlock);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -68,5 +75,16 @@ mod tests {
         let again = ProfileLease::acquire(dir.path()).unwrap();
         drop(again);
         ProfileLease::acquire(dir.path()).unwrap();
+    }
+
+    #[test]
+    fn dropping_a_lease_releases_it_while_a_program_being_started_still_has_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let lease = ProfileLease::acquire(dir.path()).unwrap();
+        // As a child process does between fork and exec.
+        let inherited = lease.file.try_clone().unwrap();
+        drop(lease);
+        ProfileLease::acquire(dir.path()).unwrap();
+        drop(inherited);
     }
 }

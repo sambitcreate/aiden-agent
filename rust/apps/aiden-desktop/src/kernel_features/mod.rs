@@ -113,6 +113,7 @@ impl Feature<App> for Window {
 /// Every feature, in registration order. [`Window`] comes first: it declares the layers.
 pub const FEATURES: &[&dyn Feature<App>] = &[
     &Window,
+    &crate::environment_ui::file_open::DiscardFileEdits,
     &crate::workspace_remove::WorkspaceRemove,
     &crate::updates_ui::UpdatesUi,
     &crate::hosts::models::AgentSliderToast,
@@ -388,7 +389,10 @@ mod tests {
         assert!(kernel.slots.peek(&crate::hosts::voice::VOICE_DOWNLOADS).is_some_and(Vec::is_empty));
 
         // The order the view paints them in, bottom to top.
-        assert_eq!(kernel.overlays.stacking_order(), ["remove-workspace", "whats-new", "app-popup-menu"]);
+        assert_eq!(
+            kernel.overlays.stacking_order(),
+            ["discard-file-edits", "remove-workspace", "whats-new", "app-popup-menu"]
+        );
 
         let order = kernel.lifecycle.order();
         assert_eq!(
