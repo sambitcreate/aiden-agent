@@ -382,7 +382,7 @@ impl Host {
                 aiden_core::EnvSnapshot::from_pairs(options.child_env.clone()),
                 clock.clone(),
             )
-            .with_cli_config_launches(),
+            .with_cli_config(crate::serve_parity::mcp_and_oauth::mcp_turn_sign_ins(&stores.roots().portable)),
         );
         let credential_snapshot = {
             let safe_config = Arc::clone(&config_store);

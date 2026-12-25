@@ -9,8 +9,8 @@ use std::time::Duration;
 use aiden_mcp::server::McpServer;
 use aiden_mcp_oauth::identity::mcp_oauth_binding_for_server as binding_for_server;
 use aiden_mcp_oauth::session::{
-    ClientInformation, McpOAuthSession, OAuthTokens, mcp_oauth_sign_in_state, session_matches_mcp_binding,
-    session_with_refreshed_mcp_tokens, session_with_saved_mcp_tokens,
+    ClientInformation, McpOAuthSession, OAuthTokens, mcp_oauth_sign_in_state, session_after_token_invalidation,
+    session_matches_mcp_binding, session_with_refreshed_mcp_tokens, session_with_saved_mcp_tokens,
 };
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -22,6 +22,8 @@ use super::{discover_oauth_metadata, resolve_client_secret, validate_oauth_endpo
 
 /// Where the stored session keeps the address that renews its tokens. Main finds it again instead.
 const TOKEN_ENDPOINT: &str = "tokenEndpoint";
+/// What [`current_sign_in`] tells a person who has to sign in, before the server's id.
+pub(super) const SIGN_IN_FIRST: &str = "Sign in with aiden mcp login";
 /// How long a refresh waits for another process's refresh of the same sign-in.
 const REFRESH_LEASE_WAIT_MS: u64 = 30_000;
 
@@ -99,8 +101,12 @@ pub(super) async fn current_sign_in(
     let session = stored_session(agent_dir, server).await?;
     match session.tokens.clone().filter(|_| mcp_oauth_sign_in_state(&session, Some(&binding)).authorized) {
         Some(tokens) => Ok((session, tokens)),
-        None => Err(format!("Sign in with aiden mcp login {}.", text(server, "id").unwrap_or_default())),
+        None => Err(sign_in_first(server)),
     }
+}
+
+fn sign_in_first(server: &Value) -> String {
+    format!("{SIGN_IN_FIRST} {}.", text(server, "id").unwrap_or_default())
 }
 
 /// Which sign-in `session` is: a refresh keeps it, a new sign-in changes it (`oauthIncarnation`).
@@ -153,10 +159,8 @@ pub(super) async fn refresh_sign_in(
         if current.access_token != refused {
             return Ok(());
         }
-        let refresh_token = current
-            .refresh_token
-            .filter(|token| !token.is_empty())
-            .ok_or_else(|| "MCP OAuth session has no refresh_token.".to_owned())?;
+        let refresh_token =
+            current.refresh_token.filter(|token| !token.is_empty()).ok_or_else(|| sign_in_first(server))?;
         let token_endpoint = match session.extra.get(TOKEN_ENDPOINT).and_then(aiden_json::Value::as_str) {
             Some(endpoint) => endpoint.to_owned(),
             None => discover_oauth_metadata(server, cancel)
@@ -186,8 +190,24 @@ pub(super) async fn refresh_sign_in(
             cancel,
         )
         .await?;
-        if !(200..300).contains(&response.status) {
+        let named = serde_json::from_slice::<Value>(&response.body).unwrap_or_default();
+        let dead = matches!(text(&named, "error"), Some("invalid_grant" | "invalid_client" | "unauthorized_client"));
+        if !dead && matches!(response.status, 408 | 429 | 500..) {
             return Err(format!("OAuth refresh failed (HTTP {}).", response.status));
+        }
+        if !(200..300).contains(&response.status) {
+            // The authorization server refused the sign-in: only a new one helps.
+            let refused = session.observed_tokens();
+            InsightCredentials::new(agent_dir)
+                .update(&credential_id, move |stored| {
+                    let stored = stored?;
+                    let next = McpOAuthSession::from_json_text(stored).ok().and_then(|session| {
+                        session_after_token_invalidation(&session, refused.as_ref(), now_ms() as f64)
+                    });
+                    Some(next.map_or_else(|| stored.to_owned(), |session| session.to_json_text()))
+                })
+                .await?;
+            return Err(sign_in_first(server));
         }
         let mut renewed = tokens(&response.body)?;
         // An answer without a new refresh token keeps the old one in use.

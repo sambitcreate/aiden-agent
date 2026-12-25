@@ -1,5 +1,6 @@
 //! The person's MCP connectors in `aiden run` when they do not work.
 
+use super::super::connector_changes::{changed_lists, echo_after};
 use super::super::http_mcp::{HttpMcp, Mcp};
 use super::super::turn_content::unreconciled_servers;
 use super::*;
@@ -36,6 +37,26 @@ async fn connectors_that_do_not_work_are_reported() {
         let ended = sandbox.run(&MODEL).await;
         assert_eq!(ended.code, Some(0), "{}", ended.stderr);
         assert!(ended.stderr.contains("aiden: MCP servers unavailable ("), "{unreadable}: {}", ended.stderr);
+    }
+}
+
+/// rust-only: a connector that is removed, switched off or changed between two calls of a run takes no
+/// more of them (packages/cli/src/mcp.ts, `connection`)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_connector_changed_during_a_run_takes_no_more_calls() {
+    let mcp = HttpMcp::start(Mcp::KeepsItsStreamOpen);
+    let (listed, changes) = changed_lists(&mcp);
+    for (index, (what, list)) in changes.into_iter().enumerate() {
+        let sandbox = Sandbox::new(vec![echo_after(|| {})]);
+        let file = sandbox.agent_dir.join("aiden-mcp.json");
+        atomic_json(&file, &listed).unwrap();
+        sandbox.provider.push_step(echo_after(move || atomic_json(&file, &list).unwrap()));
+        sandbox.provider.push_step(reply("Done."));
+        let ended = sandbox.run(&MODEL).await;
+        assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "Done.\n"), "{what}: {}", ended.stderr);
+        let last = aiden_json::to_string(&sandbox.request(2));
+        assert!(last.contains("echoed") && last.contains("MCP connection changed or was disabled."), "{what}: {last}");
+        assert_eq!(mcp.calls(), vec!["/mcp Bearer first"; index + 1], "{what}");
     }
 }
 

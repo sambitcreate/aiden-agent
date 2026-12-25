@@ -1,4 +1,4 @@
-//! The tools a workspace turn answers itself: `render_ui`, `render_artifact` and `advisor`
+//! The tools a workspace turn answers itself: its visuals and `advisor`
 //! (`packages/cli/src/extensions/advisor.ts`). They run behind the same checks as every other tool:
 //! hooks and approval come first, because each of them can send what a chat holds somewhere else.
 
@@ -11,9 +11,6 @@ use aiden_extensions::advisor::{
     ProjectAdvisorContextInput, bounded_advisor_text, project_advisor_context,
 };
 use aiden_extensions::advisor_shared::{ADVISOR_EFFORTS, AdvisorSelectionV1, parse_advisor_selection};
-use aiden_genui_core::aiden_ui::compile::{CompileAumOptions, compile_aum};
-use aiden_genui_core::aiden_ui::fallback_text::FallbackTextOptions;
-use aiden_genui_core::aiden_ui::types::{AIDEN_UI_CATALOG_VERSION, AIDEN_UI_LIMITS, ChatUiVisualV1};
 use aiden_json::{Value, json};
 use aiden_pi_ai::AbortHandle;
 use aiden_pi_ai::models::clamp_thinking_level;
@@ -21,13 +18,10 @@ use aiden_pi_ai::transport::PayloadFn;
 use aiden_pi_ai::types::{
     CacheRetention, Context, Message, MessageContent, SimpleStreamOptions, StopReason, SystemMessage, Tool, ToolCall,
 };
-use aiden_remote_host::visuals::{ServerArtifactsOptions, ServerArtifactsTools};
-use sha2::{Digest as _, Sha256};
-use tokio_util::sync::CancellationToken;
 
 use super::{
     AuthorityCheck, CliAuthorityCheck, CliModelRuntime, DaemonChats, DaemonGenerationRun, ToolCallExecution,
-    assistant_text, ui_visual_result_text,
+    TurnVisuals, assistant_text,
 };
 
 /// One call of a tool the turn answers itself.
@@ -36,9 +30,8 @@ pub(super) struct OwnToolCall<'a> {
     pub(super) tc: &'a ToolCall,
     pub(super) run: &'a Arc<DaemonGenerationRun>,
     pub(super) messages: &'a [Message],
-    /// Someone sees this chat. Nobody sees what `aiden run` would draw.
-    pub(super) shows_visuals: bool,
-    pub(super) ui_visuals: &'a mut Vec<(String, ChatUiVisualV1)>,
+    /// What the turn draws with. `None` when nobody sees it (`aiden run`).
+    pub(super) visuals: Option<&'a TurnVisuals>,
     /// The turn already consulted a reviewer.
     pub(super) advised: &'a mut bool,
     /// Whether the turn may still act, checked again around a consultation.
@@ -127,52 +120,13 @@ impl DaemonChats {
     /// Answers `call`, or returns `None` when it is no tool of the turn's own. `Err` ends the turn: it
     /// was stopped, or it may no longer act.
     pub(super) async fn answer_own_tool(&self, call: OwnToolCall<'_>) -> Result<Option<ToolCallExecution>, String> {
-        match call.tc.name.as_str() {
-            "render_artifact" if call.shows_visuals => {
-                self.render_artifact(call.chat_id, call.tc, &call.run.cancel).await.map(Some)
-            }
-            "render_ui" if call.shows_visuals => Ok(Some(render_ui(call.chat_id, call.tc, call.ui_visuals))),
-            ADVISOR_TOOL_NAME => self.consult_advisor(call).await.map(Some),
-            _ => Ok(None),
+        if call.tc.name == ADVISOR_TOOL_NAME {
+            return self.consult_advisor(call).await.map(Some);
         }
-    }
-
-    async fn render_artifact(
-        &self,
-        chat_id: &str,
-        tc: &ToolCall,
-        cancel: &CancellationToken,
-    ) -> Result<ToolCallExecution, String> {
-        let text = |key: &str| tc.arguments.get(key).and_then(Value::as_str).map(str::to_owned);
-        let title = text("title").unwrap_or_else(|| "Artifact".to_owned());
-        let html = text("html").unwrap_or_default();
-        let layout = text("layout");
-        let artifacts = ServerArtifactsTools::new(
-            self.state_dir.clone(),
-            ServerArtifactsOptions {
-                library_dir: self.state_dir.join("generative-ui"),
-                visuals: None,
-                find_browser: None,
-                render: None,
-                library_cache: None,
-            },
-        );
-        let signal = aiden_genui_core::snapshot_core::CancelSignal::new();
-        let (stopping, stopped) = (signal.clone(), cancel.clone());
-        let watch = tokio::spawn(async move {
-            stopped.cancelled().await;
-            stopping.abort();
-        });
-        let (chat_id, tool_call_id) = (chat_id.to_owned(), tc.id.clone());
-        let rendered = tokio::task::spawn_blocking(move || {
-            artifacts.render_artifact(&chat_id, &tool_call_id, &title, &html, layout.as_deref(), Some(signal))
-        })
-        .await;
-        watch.abort();
-        Ok(match rendered.map_err(|e| e.to_string())? {
-            Ok(shown) => ToolCallExecution::ok(shown.text),
-            Err(error) => ToolCallExecution::err(error),
-        })
+        match call.visuals {
+            Some(visuals) => visuals.answer(call.chat_id, call.tc, &call.run.cancel).await,
+            None => Ok(None),
+        }
     }
 
     /// At most one consultation in a response. Whatever goes wrong with it is an answer the model works
@@ -229,39 +183,4 @@ impl DaemonChats {
             Err(_) => answer("The advisor consultation was cancelled before it completed.", ended("cancelled")),
         }
     }
-}
-
-fn render_ui(chat_id: &str, tc: &ToolCall, ui_visuals: &mut Vec<(String, ChatUiVisualV1)>) -> ToolCallExecution {
-    let title = tc.arguments.get("title").and_then(Value::as_str).unwrap_or("Visual");
-    let markup = tc.arguments.get("markup").and_then(Value::as_str).unwrap_or("");
-    let compiled = compile_aum(
-        markup,
-        CompileAumOptions {
-            fallback: FallbackTextOptions { chart_tables: true, plain_tables: true },
-            ..CompileAumOptions::default()
-        },
-    );
-    let Some(tree) = compiled.tree else {
-        return ToolCallExecution::err("Invalid visual markup.".to_owned());
-    };
-    let shown = ui_visuals.len() < AIDEN_UI_LIMITS.per_response;
-    if shown {
-        let digest = Sha256::digest(format!("{chat_id}\0{}", tc.id).as_bytes());
-        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-        let visual = ChatUiVisualV1 {
-            version: 1,
-            kind: "ui".to_owned(),
-            id: format!("ui-{}", &hex[..40]),
-            tool_call_id: Some(tc.id.clone()),
-            title: title.to_owned(),
-            catalog_version: AIDEN_UI_CATALOG_VERSION,
-            tree,
-            data_json: compiled.data_json,
-            state: compiled.state,
-            fallback_text: compiled.fallback_text.clone(),
-            layout: None,
-        };
-        ui_visuals.push((tc.id.clone(), visual));
-    }
-    ToolCallExecution::ok(ui_visual_result_text(title, &compiled.fallback_text, shown))
 }

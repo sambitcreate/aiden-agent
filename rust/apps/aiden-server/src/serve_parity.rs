@@ -2392,6 +2392,7 @@ pub mod mcp_and_oauth {
     mod migration;
     mod presets;
     mod sign_in;
+    mod turn_sign_ins;
     pub use command::{mcp_command, mcp_command_with_warnings, prune_retired_mcp_servers};
     pub(crate) use migration::{mcp_files_ready, report_mcp_unavailable};
     pub use migration::{
@@ -2400,6 +2401,7 @@ pub mod mcp_and_oauth {
     };
     pub use presets::{cli_mcp_presets, is_mac_app_connector};
     pub use sign_in::{mcp_credential_id, mcp_credential_signature, mcp_oauth_binding_for_server};
+    pub use turn_sign_ins::mcp_turn_sign_ins;
 
     /// Prefix used for encrypted OAuth client-secret markers stored in `aiden-mcp.json`.
     pub const MCP_FIELD_SECRET_PREFIX: &str = "aiden-secret:v1:";

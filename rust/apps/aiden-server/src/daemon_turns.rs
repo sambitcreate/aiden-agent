@@ -29,7 +29,7 @@ use aiden_approvals::coordinator::{
 use aiden_approvals::text::utf16_len;
 use aiden_chat_orchestration::admission::{ChatTurnAdmission, ChatTurnAdmissionOptions, ChatTurnLease};
 use aiden_chat_orchestration::host_runs::{HostRunOrigin, HostRunPromptResolution, HostRunRegistry, HostRunSummary};
-use aiden_chat_orchestration::mcp::McpManager;
+use aiden_chat_orchestration::mcp::{McpManager, McpTurnTools};
 use aiden_chat_orchestration::owner::remote_device_document_prefix;
 use aiden_chats::deletion::{ChatDeletionGate, OwnedChatDeletionRelease};
 use aiden_chats::store::{AppendMeta, ChatStore, ChatStoreOptions, NewChat};
@@ -38,9 +38,9 @@ use aiden_core::{Clock, EnvSnapshot, IdSource, RandomIds, SystemClock};
 use aiden_extensions::advisor_shared::AdvisorSelectionV1;
 use aiden_extensions::agents_instructions_notice::{AgentsInstructionNotice, AgentsInstructionScope};
 use aiden_extensions::rpiv_todo::{create_todo_extension_runtime, replay_todo_state_entries};
+use aiden_generation_core::channels::CHAT_TIMELINE;
 use aiden_generation_core::prompt_cache::with_prompt_cache_breakpoints_payload;
 use aiden_generation_core::timeline::GenerationTimelineProjector;
-use aiden_genui_core::aiden_ui::types::ChatUiVisualV1;
 use aiden_hooks::config::tool_call_idempotency_key;
 use aiden_hooks::service::HookService;
 use aiden_hooks::surface::{
@@ -60,6 +60,7 @@ use aiden_limits::usage_store::{
     UsageCostStatus, UsageRequestRecord, UsageRequestStatus, UsageStore, UsageStoreOptions, UsageSummary,
 };
 use aiden_limits::zone::UTC;
+use aiden_mcp::identity::mcp_tool_activity_label;
 use aiden_memory::shared::shared_workspace_scope_id;
 use aiden_memory::writer::MemoryScope as WriterMemoryScope;
 use aiden_pi_ai::catalog::{pi_default_model_for, pinned_models};
@@ -113,7 +114,9 @@ mod recovery;
 pub(crate) mod stored_keys;
 mod summary;
 mod system_prompt;
+mod thinking;
 mod turn_prompt;
+mod visuals;
 
 pub use compaction::CompactionReason;
 use compaction::{TurnCompaction, last_prompt_tokens, message_to_agent, prompt_tokens};
@@ -125,11 +128,13 @@ use instructions::read_limited_agents_instructions;
 pub use one_shot_turn::{OneShotTurn, TurnEvent, TurnEventListener, WrittenCompaction};
 pub use own_tools::{AdvisorQuestion, run_advisor_consultation};
 use own_tools::{OwnToolCall, advisor_declaration};
-pub(crate) use recovery::model_settings_key;
-use recovery::{NextStep, Recovery, RecoverySettings};
+use recovery::{NextStep, Recovery, RecoverySettings, model_settings_key};
 pub use summary::{CachedSessionPrefix, CompactionInput, WrittenSummary, compact_without_memory_facts};
 use system_prompt::workspace_prompt;
+use thinking::turn_thinking_level;
 use turn_prompt::{Intake, copied_prompt, turn_prompt};
+use visuals::TurnVisuals;
+pub use visuals::VisualDrawing;
 
 /// Boxed async future helper.
 pub type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -3386,21 +3391,6 @@ pub fn daemon_approval_summary(tool_name: &str, input: &Value) -> String {
 const HOOK_ASK_SUMMARY_CHARS: usize = 400;
 const REMOTE_APPROVAL_INPUT_BUDGET_BYTES: usize = 1_700;
 
-/// Tool result text for `render_ui` (`uiVisualResultText`).
-pub fn ui_visual_result_text(title: &str, fallback_text: &str, shown: bool) -> String {
-    let quoted = aiden_json::to_string(&Value::from(title));
-    let head = if shown {
-        format!(
-            "Shown as text: phones and Macs paired to this server show {quoted} as the text below, not as a drawn visual (charts appear as rows of values), so nothing in it can be tapped or changed."
-        )
-    } else {
-        format!(
-            "Not shown: the person cannot see {quoted}, because this reply or chat already has as many visuals as it can hold. Give the key facts in your reply as text or a Markdown table. Its text would have been:"
-        )
-    };
-    format!("{head}\n\n{fallback_text}")
-}
-
 /// Maps daemon tool names to the canonical names hooks match against (`daemonHookToolName`).
 pub fn daemon_hook_tool_name(tool_name: &str) -> &str {
     match tool_name {
@@ -3593,6 +3583,8 @@ pub struct DaemonTurnStartParams {
     pub message_id: Option<String>,
     /// Nobody can answer an approval card on this turn (`approvalsUnavailable`).
     pub approvals_unavailable: bool,
+    /// How much the model thinks (`thinkingLevel`); the profile's own choice when absent.
+    pub thinking_level: Option<String>,
     /// Set for the one turn of an `aiden run`.
     pub one_shot: Option<OneShotTurn>,
 }
@@ -4087,6 +4079,9 @@ pub struct DaemonChatsOptions {
     pub watchdog_max_duration: Duration,
     /// How long an approval card waits for an answer (default 5 minutes).
     pub approval_expiry: Duration,
+    /// How `render_artifact` draws (a browser at a fixed path by default).
+    #[doc(hidden)]
+    pub visual_drawing: VisualDrawing,
     /// Optional diagnostic logger for background failures (defaults to stderr).
     pub on_diagnostic: Option<DiagnosticLogger>,
     /// Optional explicit background cache-warmer sleep interval for deterministic testing.
@@ -4106,6 +4101,7 @@ impl Default for DaemonChatsOptions {
             watchdog_inactivity: Duration::from_millis(GENERATION_WATCHDOG_INACTIVITY_MS),
             watchdog_max_duration: Duration::from_millis(GENERATION_WATCHDOG_MAX_DURATION_MS),
             approval_expiry: Duration::from_secs(300),
+            visual_drawing: VisualDrawing::default(),
             on_diagnostic: None,
             warming_delay_override: None,
             max_retained_run_journals: MAX_RETAINED_RUN_JOURNALS,
@@ -4170,7 +4166,7 @@ struct TurnExecutionState<'a, F> {
     timeline: &'a mut GenerationTimelineProjector,
     content: &'a mut String,
     produced: &'a mut Vec<AssistantMessage>,
-    ui_visuals: &'a mut Vec<(String, ChatUiVisualV1)>,
+    visuals: &'a TurnVisuals,
     send: &'a F,
 }
 
@@ -4206,7 +4202,7 @@ struct ToolCallContext<'a, F> {
     messages: &'a [Message],
     /// A hook already ends the turn after this batch.
     hook_stopped: bool,
-    ui_visuals: &'a mut Vec<(String, ChatUiVisualV1)>,
+    visuals: &'a TurnVisuals,
     /// The turn already asked for a second opinion.
     advised: &'a mut bool,
     /// The turn's whole authority, checked again after everything that can take a while.
@@ -4364,6 +4360,7 @@ pub struct DaemonChats {
     /// Connections of ended turns that are still closing.
     closing_connectors: Arc<ClosingConnectors>,
     /// Optional diagnostic logger for background failures.
+    visual_drawing: VisualDrawing,
     on_diagnostic: Option<DiagnosticLogger>,
     /// Environment snapshot used for settings/transport resolution.
     env: EnvSnapshot,
@@ -4481,6 +4478,7 @@ impl DaemonChats {
             watchdog_inactivity: options.watchdog_inactivity,
             watchdog_max_duration: options.watchdog_max_duration,
             closing_connectors: Arc::default(),
+            visual_drawing: options.visual_drawing,
             on_diagnostic: options.on_diagnostic,
             env: options.env,
         })
@@ -5085,7 +5083,27 @@ impl DaemonChats {
             "chat:approval" => json!({ "type": "approval", "terminal": false, "payload": payload }),
             _ => json!({ "type": channel, "terminal": false, "payload": payload }),
         };
+        if channel == CHAT_TIMELINE {
+            // A snapshot holds every step so far, so the newest one is enough.
+            entry.events.retain(|event| event.get("type").and_then(Value::as_str) != Some(CHAT_TIMELINE));
+        }
         entry.events.push(event);
+    }
+
+    /// Tells everyone who follows a turn: its journal, the paired apps and the client that owns it.
+    fn publisher(
+        self: &Arc<Self>,
+        stream_id: &str,
+        chat_id: &str,
+        owner: &DaemonTurnOwnerClient,
+    ) -> impl Fn(&str, Value) + Send + Sync + 'static {
+        let (daemon, owner) = (Arc::clone(self), owner.clone());
+        let (stream_id, chat_id) = (stream_id.to_owned(), chat_id.to_owned());
+        move |channel, payload| {
+            daemon.record_journal_event(&chat_id, &stream_id, channel, &payload);
+            daemon.runs.publish(&stream_id, channel, &payload);
+            owner.send(channel, payload);
+        }
     }
 
     /// Starts a generation for a settled reservation (`llmClient.start`).
@@ -5191,22 +5209,25 @@ impl DaemonChats {
         // A new turn always ends the previous reply's idle warmer.
         self.cancel_idle_warmer(&chat_id);
 
-        let send = |channel: &str, payload: Value| {
-            self.record_journal_event(&chat_id, stream_id, channel, &payload);
-            self.runs.publish(stream_id, channel, &payload);
-            owner.send(channel, payload);
-        };
+        let send = self.publisher(stream_id, &chat_id, &owner);
 
         let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
         let now_fn = {
             let c = Arc::clone(&clock);
             Box::new(move || c.now_ms() as f64)
         };
-        let mut timeline = GenerationTimelineProjector::new(stream_id, Box::new(|_| {}), now_fn);
+        // Each step reaches the phone as it happens.
+        let publish_steps = {
+            let (send, stream_id) = (self.publisher(stream_id, &chat_id, &owner), stream_id.to_owned());
+            Box::new(move |steps: &Value| {
+                send(CHAT_TIMELINE, json!({ "streamId": stream_id.as_str(), "timeline": steps.clone() }));
+            })
+        };
+        let mut timeline = GenerationTimelineProjector::new(stream_id, publish_steps, now_fn);
 
         let mut content = String::new();
         let mut produced: Vec<AssistantMessage> = Vec::new();
-        let mut ui_visuals: Vec<(String, ChatUiVisualV1)> = Vec::new();
+        let visuals = self.turn_visuals(&chat_id);
         let reply_id = format!("msg_{}", uuid::Uuid::new_v4().simple());
 
         // Generation watchdog: stops stalled providers/tools independently of total run lifetime.
@@ -5225,7 +5246,7 @@ impl DaemonChats {
                 timeline: &mut timeline,
                 content: &mut content,
                 produced: &mut produced,
-                ui_visuals: &mut ui_visuals,
+                visuals: &visuals,
                 send: &send,
             })
             .await;
@@ -5233,18 +5254,8 @@ impl DaemonChats {
         watchdog.dispose();
         self.cancel_streaming_warmer(&chat_id);
         // Whatever the turn drew stays on its reply, finished or not.
-        let with_visuals = |mut message: Object, timeline: &GenerationTimelineProjector| {
-            if !ui_visuals.is_empty() {
-                let shown = ui_visuals.iter().map(|(raw_id, visual)| {
-                    let mut visual = visual.clone();
-                    if let Some(public_id) = timeline.public_tool_call_id(raw_id) {
-                        visual.tool_call_id = Some(public_id);
-                    }
-                    visual.to_aiden_value()
-                });
-                message.insert("uiVisuals", Value::Array(shown.collect()));
-            }
-            Value::Object(message)
+        let with_visuals = |message: Object, timeline: &GenerationTimelineProjector| {
+            visuals.on_reply(&chat_id, &reply_id, message, timeline)
         };
 
         // Always record usage for produced assistant messages, regardless of turn outcome.
@@ -5404,7 +5415,7 @@ impl DaemonChats {
             timeline,
             content,
             produced,
-            ui_visuals,
+            visuals: turn_visuals,
             send,
         } = state;
         if run.stop_requested() || owner.is_destroyed() {
@@ -5542,6 +5553,7 @@ impl DaemonChats {
             .ok_or_else(|| "The saved provider/model is unavailable.".to_owned())?;
         let api_key = runtime.resolve_api_key(&params.provider_id)?;
         without_message_threads(&mut model);
+        let thinking = turn_thinking_level(&self.agent_dir, &model, params.thinking_level.as_deref());
 
         let attended = bot_runtime.is_none() && !unattended;
         let long_retention = attended
@@ -5559,10 +5571,10 @@ impl DaemonChats {
 
         // Connectors start before the session journal opens; dropping `_connectors` closes them, so a
         // failure in between leaves none running.
-        let (connector_tools, _connectors) = if bot_runtime.is_none() && has_workspace_access {
+        let (connectors, _open_connectors) = if bot_runtime.is_none() && has_workspace_access {
             self.connector_tools(&run.cancel).await?
         } else {
-            (Vec::new(), None)
+            (McpTurnTools::default(), None)
         };
 
         // Open real Pi v4 JSONL session journal (surfaces open/parse/write errors).
@@ -5627,7 +5639,9 @@ impl DaemonChats {
                 extra_agent_tools.push(tool);
             }
             // Eagerly discovered MCP tools (guard cleans them up when turn ends or fails).
-            for tool in connector_tools {
+            let metadata = connectors.metadata;
+            timeline.set_tool_labels(Box::new(move |name| mcp_tool_activity_label(&metadata, name)));
+            for tool in connectors.tools {
                 declared_tools.push(tool_declaration(tool.as_ref()));
                 extra_agent_tools.push(tool);
             }
@@ -5643,16 +5657,11 @@ impl DaemonChats {
                 }
                 memory_writes = memory.writes;
             }
-            // Built-in daemon extension tools (native visuals, advisor).
-            if one_shot.is_none() {
-                declared_tools.push(Tool {
-                    name: "render_ui".to_owned(),
-                    description: "Render a native visual.".to_owned(),
-                    parameters: json!({"type": "object", "properties": {"title": {"type": "string"}, "markup": {"type": "string"}}}),
-                    constrained_sampling: None,
-                });
-            }
+            // Built-in daemon extension tools (advisor, visuals).
             declared_tools.push(advisor_declaration());
+            if one_shot.is_none() {
+                declared_tools.extend(visuals::declarations());
+            }
         }
 
         // Build surface hooks if HookService is active
@@ -5802,6 +5811,7 @@ impl DaemonChats {
             has_workspace_access,
             hooks: surface_hooks.as_ref(),
             report_hooks: &report_hooks,
+            thinking_level: thinking.as_deref(),
             one_shot,
             send,
         };
@@ -5852,7 +5862,7 @@ impl DaemonChats {
                 api_key: api_key.clone(),
                 cache_retention: Some(cache_retention),
                 session_id: Some(session_id.clone()),
-                reasoning: one_shot.and_then(|one_shot| one_shot.thinking_level.clone()),
+                reasoning: thinking.clone(),
                 ..SimpleStreamOptions::default()
             };
 
@@ -6026,7 +6036,7 @@ impl DaemonChats {
                         unattended,
                         messages: &messages,
                         hook_stopped: hook_stopped_turn,
-                        ui_visuals,
+                        visuals: turn_visuals,
                         advised: &mut advised,
                         authority: &assert_authority,
                         send,
@@ -6308,7 +6318,7 @@ impl DaemonChats {
             unattended,
             messages,
             hook_stopped,
-            ui_visuals,
+            visuals,
             advised,
             authority,
             send,
@@ -6524,8 +6534,7 @@ impl DaemonChats {
                 tc,
                 run,
                 messages,
-                shows_visuals: params.one_shot.is_none(),
-                ui_visuals,
+                visuals: params.one_shot.is_none().then_some(visuals),
                 advised,
                 authority,
                 dispatch_authority: self.workspace_authority(workspace, pinned_workspace, unattended),
