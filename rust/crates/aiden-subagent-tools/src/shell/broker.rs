@@ -31,6 +31,7 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use crate::abort::{CancellationReasonExt, any_cancellation};
+use crate::background::launch::allocate_safe_subagent_id;
 use uuid::Uuid;
 
 use crate::file_mutation::workspace_write::{
@@ -591,7 +592,10 @@ impl SubagentShellBrokerV2 {
                 let mut ledger = self.ledger.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 ledger.prepare(&ledger_input).map_err(|_| ())?
             };
-            let effect_id = format!("effect-{}", (self.random_uuid)());
+            // The journal refuses an id that reads like encoded text, about one random UUID in 470. Main
+            // allocates such ids again only for a workflow's host command
+            // (`subagent-foreground-persistence-v2.ts:1851`), not here (`subagent-shell.ts:429`).
+            let effect_id = allocate_safe_subagent_id("effect", self.random_uuid.as_ref()).map_err(|_| ())?;
             let owner = DurableSubagentEffectOwnerV2 {
                 effect_id: effect_id.clone(),
                 approval_id: approval_id.clone(),

@@ -165,6 +165,47 @@ async fn production_child_assembly_executes_web_and_enforces_one_mixed_web_mcp_c
     assert_eq!(mcp_calls.load(Ordering::Acquire), 0);
 }
 
+/// rust-only: executors that spend the run's budget as a request goes out
+/// (`consumeNetworkOperation`, subagent-mcp-mutation.ts:767-779) are asked for every call, also
+/// after the assembly's own count would have refused; a call the person denied costs nothing.
+#[tokio::test]
+async fn executors_that_spend_the_budget_themselves_decide_which_call_counts() {
+    let auth = make_authority(
+        SubagentCapabilitySetV2 {
+            workspace_read: false,
+            workspace_write: false,
+            shell: false,
+            web: true,
+            delegation: false,
+            mcp: Vec::new(),
+        },
+        1,
+        1_500,
+    );
+    let assembly = build_production_subagent_child_tools(BuildProductionChildToolsInput {
+        authority: Some(auth),
+        executors_spend_network: true,
+        clock: Some(Arc::new(FakeClock::new(1_000))),
+        executors: ProductionChildToolExecutors {
+            web_search: Some(Arc::new(|_call_id, args| {
+                Box::pin(async move {
+                    if args.get("query").and_then(serde_json::Value::as_str) == Some("denied") {
+                        return Err("The person denied it.".to_owned());
+                    }
+                    Ok(AgentToolResult::text("results"))
+                })
+            })),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+    .unwrap();
+    let web = assembly.tools.iter().find(|t| t.name == "web_search").unwrap();
+    let denied = web.invoke("web-1", json!({ "query": "denied" })).await.unwrap_err();
+    assert_eq!(denied, "The person denied it.");
+    assert_eq!(result_text(&web.invoke("web-2", json!({ "query": "docs" })).await.unwrap()), "results");
+}
+
 /// ts: MCP execution requires exact true budget consent and rechecks slow expiry first
 #[tokio::test]
 async fn mcp_execution_requires_exact_true_budget_consent_and_rechecks_slow_expiry_first() {

@@ -326,6 +326,7 @@ mod editor_preference;
 mod environment_docked_chat_column;
 mod environment_overview;
 mod focus_regions;
+mod helper_permissions;
 #[cfg(target_os = "macos")]
 mod html_guest_expand;
 mod html_guest_worker;

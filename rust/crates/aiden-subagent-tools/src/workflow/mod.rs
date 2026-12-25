@@ -9,3 +9,4 @@ pub mod script_ast;
 pub mod script_orchestrator;
 pub mod script_sandbox;
 pub mod supervisor;
+pub mod supervisor_error;

@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use aiden_subagents::safe_text::is_safe_subagent_identifier;
 use icu_normalizer::ComposingNormalizerBorrowed;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -420,7 +421,10 @@ impl SubagentFileMutationPreparer {
     }
 
     pub fn create_effect_id(&self) -> Result<String, SubagentFilePreparationError> {
-        canonical_subagent_file_effect_id(&(self.allocate_effect_id)())
+        // The journal refuses about one random UUID in 470 (`is_safe_subagent_identifier`); main asks
+        // once and then fails the write (`subagent-file-mutation-core.ts:334`).
+        let safe = (0..128).map(|_| (self.allocate_effect_id)()).find(|id| is_safe_subagent_identifier(id));
+        canonical_subagent_file_effect_id(&safe.unwrap_or_default())
     }
 
     pub fn prepare_write(
