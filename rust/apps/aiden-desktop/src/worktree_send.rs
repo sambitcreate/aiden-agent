@@ -13,12 +13,15 @@
 //! provisioning, save/rollback gates). The chat is then saved in the new worktree's workspace by
 //! the ordinary first send.
 
+mod maker;
+
+pub(crate) use maker::WorktreeMaker;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use aiden_config::PortableConfigStores;
 use aiden_feature_composer::SubmittedDraft;
 use aiden_git::service::{GitBranches, GitService};
 use aiden_icons::lucide;
@@ -615,12 +618,14 @@ fn spawn_attempt(s: &mut App, key: &str) {
         send.rx = Some(rx);
     }
     let worker = Worker {
-        stores: Arc::clone(&s.services.stores),
-        git: crate::workspace_folder::shared_git_service(s),
-        setup: s.services.worktree_setup.clone(),
-        user_data: s.paths.user_data.clone(),
-        ids: Arc::clone(&s.env.ids),
-        clock: Arc::clone(&s.env.clock),
+        maker: WorktreeMaker {
+            stores: Arc::clone(&s.services.stores),
+            git: crate::workspace_folder::shared_git_service(s),
+            setup: s.services.worktree_setup.clone(),
+            user_data: s.paths.user_data.clone(),
+            ids: Arc::clone(&s.env.ids),
+            clock: Arc::clone(&s.env.clock),
+        },
         repository,
         events: tx.clone(),
         source_workspace_id: request.source_workspace_id.clone(),
@@ -820,13 +825,7 @@ fn record_cancel(s: &mut App) {
 // ---------------------------------------------------------------------------------------------
 
 struct Worker {
-    stores: Arc<PortableConfigStores>,
-    /// `Services.git`: worktree creation and rollback invalidate the shared display cache.
-    git: Arc<GitService>,
-    setup: crate::worktree_delete::setup::WorktreeSetup,
-    user_data: PathBuf,
-    ids: Arc<dyn aiden_core::IdSource>,
-    clock: Arc<dyn aiden_core::Clock>,
+    maker: WorktreeMaker,
     repository: PathBuf,
     events: Sender<WorkerEvent>,
     source_workspace_id: String,
@@ -845,7 +844,7 @@ impl Worker {
         request: &FirstMessageWorktreeRequest,
         seed: &str,
     ) -> Result<FirstMessageWorktreeInfo, WorktreeCommitError> {
-        let mut ledger = first_message_ledger(&self.user_data, &self.clock);
+        let mut ledger = first_message_ledger(&self.maker.user_data, &self.maker.clock);
         let events = self.events.clone();
         let mut creator = Creator { worker: self };
         let mut coordinator = create_first_message_worktree_coordinator(&mut creator, &mut ledger);
@@ -865,36 +864,21 @@ impl Worker {
 /// `aiden-remote-service-main.ts` hands `createAidenRemoteNewWorktrees` the same coordinator the
 /// window's first send uses): the same `first-message-worktrees.json` ledger and creator, so a
 /// phone's retry adopts the worktree its first attempt made. Runs on the calling thread.
-#[allow(clippy::too_many_arguments, reason = "the coordinator's dependencies, one each")]
 pub(crate) fn ensure_remote_first_message_worktree(
-    stores: Arc<PortableConfigStores>,
-    git: Arc<GitService>,
-    setup: crate::worktree_delete::setup::WorktreeSetup,
-    user_data: PathBuf,
-    ids: Arc<dyn aiden_core::IdSource>,
-    clock: Arc<dyn aiden_core::Clock>,
+    maker: WorktreeMaker,
     request: &FirstMessageWorktreeRequest,
     seed: &str,
 ) -> Result<FirstMessageWorktreeInfo, Box<aiden_worktrees::FirstMessageWorktreeFailure>> {
-    let repository = stores
+    let repository = maker
+        .stores
         .get_workspace(&request.source_workspace_id)
         .ok()
         .flatten()
         .and_then(|workspace| workspace.get("folderPath").and_then(Value::as_str).map(PathBuf::from))
         .unwrap_or_default();
     let (events, _ignored) = channel();
-    let mut ledger = first_message_ledger(&user_data, &clock);
-    let worker = Worker {
-        stores,
-        git,
-        setup,
-        user_data,
-        ids,
-        clock,
-        repository,
-        events,
-        source_workspace_id: request.source_workspace_id.clone(),
-    };
+    let mut ledger = first_message_ledger(&maker.user_data, &maker.clock);
+    let worker = Worker { maker, repository, events, source_workspace_id: request.source_workspace_id.clone() };
     let mut creator = Creator { worker };
     let mut coordinator = create_first_message_worktree_coordinator(&mut creator, &mut ledger);
     coordinator.ensure(request, seed, &mut |_| {}).map_err(Box::new)
@@ -937,7 +921,7 @@ impl FirstMessageWorktreeDependencies for Creator {
     ) -> Result<WorktreeFromBaseResult, (String, String)> {
         let w = &self.worker;
         let mut deps = AppDeps { worker: w, phase: "preparing".to_owned(), on_branch_resolved, on_progress };
-        let mut provisioner = GitProvisioner { git: &w.git };
+        let mut provisioner = GitProvisioner { git: &w.maker.git };
         let request = CreateFromBaseRequest {
             base_ref: request.base_ref.clone(),
             from_origin: request.from_origin,
@@ -946,7 +930,7 @@ impl FirstMessageWorktreeDependencies for Creator {
         };
         let created = aiden_worktrees::create_from_base(
             &mut deps,
-            &w.git,
+            &w.maker.git,
             &mut provisioner,
             source_workspace_id,
             &w.repository,
@@ -954,7 +938,7 @@ impl FirstMessageWorktreeDependencies for Creator {
         );
         let phase = deps.phase.clone();
         created
-            .inspect(|created| w.setup.set_up_saved(source_workspace_id, &created.workspace_id))
+            .inspect(|created| w.maker.setup.set_up_saved(source_workspace_id, &created.workspace_id))
             .map(|created| WorktreeFromBaseResult {
                 branch: created.branch,
                 workspace_id: created.workspace_id,
@@ -970,7 +954,7 @@ impl FirstMessageWorktreeDependencies for Creator {
         _source_workspace_id: &str,
         record: &FirstMessageWorktreeRecord,
     ) -> Result<String, String> {
-        let worktrees = self.worker.git.list_worktrees(&self.worker.repository, None).map_err(|e| e.message)?;
+        let worktrees = self.worker.maker.git.list_worktrees(&self.worker.repository, None).map_err(|e| e.message)?;
         let Some(entry) = worktrees.iter().find(|e| e.branch.as_deref() == Some(record.branch.as_str())) else {
             return Ok(format!("The unsaved worktree {} is already gone.", record.branch));
         };
@@ -989,12 +973,12 @@ impl FirstMessageWorktreeDependencies for Creator {
                 record.branch
             ));
         }
-        aiden_worktrees::remove_worktree(&self.worker.git, &self.worker.repository, &entry.path, &record.branch)?;
+        aiden_worktrees::remove_worktree(&self.worker.maker.git, &self.worker.repository, &entry.path, &record.branch)?;
         Ok(format!("Removed the unsaved worktree {}.", record.branch))
     }
 
     fn saved_workspace(&mut self, workspace_id: &str) -> Option<(String, String)> {
-        let ws = self.worker.stores.get_workspace(workspace_id).ok().flatten()?;
+        let ws = self.worker.maker.stores.get_workspace(workspace_id).ok().flatten()?;
         let managed = ws.get("managedWorktree")?;
         Some((
             managed.get("branch")?.as_str()?.to_owned(),
@@ -1003,7 +987,7 @@ impl FirstMessageWorktreeDependencies for Creator {
     }
 
     fn workspace_exists(&mut self, workspace_id: &str) -> bool {
-        self.worker.stores.get_workspace(workspace_id).ok().flatten().is_some()
+        self.worker.maker.stores.get_workspace(workspace_id).ok().flatten().is_some()
     }
 
     fn log_error(&mut self, message: &str, error: &str) {
@@ -1020,21 +1004,21 @@ struct AppDeps<'a> {
 
 impl WorktreeApplicationDependencies for AppDeps<'_> {
     fn ensure_worktree_root(&mut self) -> Result<PathBuf, String> {
-        let root = self.worker.user_data.join("worktrees");
+        let root = self.worker.maker.user_data.join("worktrees");
         std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
         Ok(root)
     }
     fn branch_names(&mut self, repository: &Path) -> Result<Vec<String>, String> {
-        self.worker.git.branches(repository, None).map(|b| b.branches).map_err(|e| e.message)
+        self.worker.maker.git.branches(repository, None).map(|b| b.branches).map_err(|e| e.message)
     }
     fn create_workspace_id(&mut self) -> String {
-        self.worker.ids.uuid()
+        self.worker.maker.ids.uuid()
     }
     fn create_ownership_token(&mut self) -> String {
-        self.worker.ids.uuid().to_ascii_lowercase()
+        self.worker.maker.ids.uuid().to_ascii_lowercase()
     }
     fn save_workspace(&mut self, managed: &ManagedWorktree, name: &str) -> Result<String, String> {
-        let id = self.worker.ids.uuid();
+        let id = self.worker.maker.ids.uuid();
         // The pending ledger record is durable before the workspace exists, so an interrupted
         // attempt is adopted or rolled back on Retry, never duplicated.
         (self.on_branch_resolved)(WorktreeFromBaseResolved {
@@ -1043,13 +1027,17 @@ impl WorktreeApplicationDependencies for AppDeps<'_> {
             ownership_token: managed.ownership_token.clone(),
             base_commit: managed.created_from_head.clone(),
         })?;
-        let source = self.worker.stores.get_workspace(&self.worker.source_workspace_id).ok().flatten();
+        let source = self.worker.maker.stores.get_workspace(&self.worker.source_workspace_id).ok().flatten();
         let permission =
             source.as_ref().and_then(|s| s.get("permission").and_then(Value::as_str)).unwrap_or("ask").to_owned();
-        let now = self.worker.clock.now_ms() as f64;
+        let now = self.worker.maker.clock.now_ms() as f64;
         let path = |p: &Path| Value::from(p.to_string_lossy().as_ref());
         let mut mw = Object::new();
-        crate::worktree_delete::record_root_source(&self.worker.stores, &self.worker.source_workspace_id, &mut mw);
+        crate::worktree_delete::record_root_source(
+            &self.worker.maker.stores,
+            &self.worker.source_workspace_id,
+            &mut mw,
+        );
         mw.insert("repositoryPath", path(&managed.repository_path));
         mw.insert("worktreePath", path(&managed.worktree_path));
         mw.insert("branch", Value::from(managed.branch.as_str()));
@@ -1076,19 +1064,19 @@ impl WorktreeApplicationDependencies for AppDeps<'_> {
         ws.insert("createdAt", Value::Number(now));
         ws.insert("updatedAt", Value::Number(now));
         ws.insert("managedWorktree", Value::Object(mw));
-        self.worker.stores.save_workspace(&Value::Object(ws), None).map_err(|e| e.to_string())?;
+        self.worker.maker.stores.save_workspace(&Value::Object(ws), None).map_err(|e| e.to_string())?;
         Ok(id)
     }
     fn remove_workspace(&mut self, workspace_id: &str) -> Result<(), String> {
-        self.worker.stores.remove_workspace(workspace_id).map_err(|e| e.to_string())?;
+        self.worker.maker.stores.remove_workspace(workspace_id).map_err(|e| e.to_string())?;
         // `removeWorkspace`: the record goes, then its artifacts (`removeWorkspaceArtifacts`).
-        crate::artifacts_ui::remove_workspace_artifacts(&self.worker.user_data, workspace_id);
-        crate::worktree_delete::forget_saved_worktree_rules(&self.worker.stores, workspace_id);
+        crate::artifacts_ui::remove_workspace_artifacts(&self.worker.maker.user_data, workspace_id);
+        crate::worktree_delete::forget_saved_worktree_rules(&self.worker.maker.stores, workspace_id);
         Ok(())
     }
     fn rollback_worktree(&mut self, managed: &ManagedWorktree) -> Result<(), String> {
         aiden_worktrees::remove_worktree(
-            &self.worker.git,
+            &self.worker.maker.git,
             &managed.repository_path,
             &managed.worktree_path,
             &managed.branch,
@@ -1103,13 +1091,14 @@ impl WorktreeApplicationDependencies for AppDeps<'_> {
         format!("{base} · {branch}").chars().take(120).collect()
     }
     fn source_name(&mut self, workspace_id: &str) -> Result<String, String> {
-        let ws = self.worker.stores.get_workspace(workspace_id).map_err(|e| e.to_string())?;
+        let ws = self.worker.maker.stores.get_workspace(workspace_id).map_err(|e| e.to_string())?;
         Ok(ws.and_then(|w| w.get("name").and_then(Value::as_str).map(str::to_owned)).unwrap_or_default())
     }
     fn source_changed(&mut self, workspace_id: &str) -> bool {
         // The source must still be the same folder Aiden started from.
         let folder = self
             .worker
+            .maker
             .stores
             .get_workspace(workspace_id)
             .ok()

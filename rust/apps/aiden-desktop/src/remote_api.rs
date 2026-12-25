@@ -1921,61 +1921,6 @@ impl TurnRunner for DesktopRemoteTurns {
 /// `answerQuestionnaireAsHost(promptId, response)` for the window's own runs.
 pub type WindowQuestionAnswer = Arc<dyn Fn(&str, &Value) -> AskOutcome + Send + Sync>;
 
-/// The desktop's `createAidenRemoteNewWorktrees` dependencies (TS `aiden-remote-service-main.ts`):
-/// `getWorkspace`/`listWorkspaces` from `config.json`, `branches` from Git, and `ensure`/`record`
-/// through the window's first-message coordinator and its ledger.
-struct DesktopNewWorktreeDeps {
-    stores: Arc<aiden_config::PortableConfigStores>,
-    git: Arc<aiden_git::GitService>,
-    setup: crate::worktree_delete::setup::WorktreeSetup,
-    user_data: PathBuf,
-    ids: Arc<dyn IdSource>,
-    clock: Arc<dyn Clock>,
-}
-
-impl aiden_worktrees::RemoteNewWorktreeDependencies for DesktopNewWorktreeDeps {
-    type Owner = ();
-
-    fn get_workspace(&self, workspace_id: &str) -> Option<aiden_worktrees::RemoteWorktreeWorkspace> {
-        let workspace = self.stores.get_workspace(workspace_id).ok().flatten()?;
-        aiden_worktrees::RemoteWorktreeWorkspace::from_value(&workspace)
-    }
-
-    fn branches(&self, folder_path: &str) -> Result<aiden_git::GitBranches, String> {
-        self.git.branches(std::path::Path::new(folder_path), None).map_err(|error| error.message)
-    }
-
-    fn ensure(
-        &self,
-        request: &aiden_worktrees::FirstMessageWorktreeRequest,
-        seed: &str,
-        _owner: &(),
-    ) -> Result<aiden_worktrees::FirstMessageWorktreeInfo, aiden_worktrees::RemoteNewWorktreeEnsureError> {
-        crate::worktree_send::ensure_remote_first_message_worktree(
-            self.stores.clone(),
-            Arc::clone(&self.git),
-            self.setup.clone(),
-            self.user_data.clone(),
-            Arc::clone(&self.ids),
-            Arc::clone(&self.clock),
-            request,
-            seed,
-        )
-        .map_err(|failure| (*failure).into())
-    }
-
-    fn owner(&self, _device_id: &str) {}
-
-    fn record(&self, key: &str) -> Option<aiden_worktrees::FirstMessageWorktreeRecord> {
-        crate::worktree_send::first_message_worktree_record(&self.user_data, Arc::clone(&self.clock), key)
-    }
-
-    fn list_workspaces(&self) -> Option<Vec<aiden_worktrees::RemoteWorktreeWorkspace>> {
-        let workspaces = self.stores.list_workspaces().ok()?;
-        Some(workspaces.iter().filter_map(aiden_worktrees::RemoteWorktreeWorkspace::from_value).collect())
-    }
-}
-
 fn desktop_new_worktrees(deps: &DesktopRemoteDeps) -> aiden_remote_server::chats::NewWorktrees {
     let platform = match deps.platform {
         Platform::MacOs => aiden_git::ExecPlatform::Darwin,
@@ -1991,7 +1936,7 @@ fn desktop_new_worktrees(deps: &DesktopRemoteDeps) -> aiden_remote_server::chats
         clock: Arc::clone(&deps.clock),
         resolver: Arc::new(aiden_git::GitExecutableResolver::system(Arc::clone(&deps.clock))),
     }));
-    let service = Arc::new(aiden_worktrees::create_remote_new_worktrees(DesktopNewWorktreeDeps {
+    let service = Arc::new(aiden_worktrees::create_remote_new_worktrees(crate::worktree_send::WorktreeMaker {
         stores: deps.stores.clone(),
         git: Arc::clone(&git),
         setup: deps.worktree_setup.clone(),
