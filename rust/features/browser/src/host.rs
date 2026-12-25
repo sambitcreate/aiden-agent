@@ -1,6 +1,6 @@
 //! Host contract and UI state for the Rune Browser feature (`aiden-feature-browser`).
 
-use aiden_browser::engine::EngineFindState;
+use aiden_browser::engine::{BrowsingData, EngineFindState};
 use aiden_browser::link_routing::BrowserLinkOpening;
 use aiden_browser::types::{BrowserAppearance, BrowserHoldReason, BrowserRecording, BrowserState, BrowserViewport};
 use aiden_ui::{Pal, Type};
@@ -111,6 +111,8 @@ pub enum BrowserPanelCommand {
     ProfileCreate { name: String },
     /// Delete profile.
     ProfileDelete { profile_id: String },
+    /// Clear a profile's cookies and other site data (`clear_cookies`) or its cache (`clear_cache`).
+    ClearBrowsingData { profile_id: String, data: BrowsingData },
     /// Rename a custom profile (`profile_rename`).
     ProfileRename { profile_id: String, name: String },
     /// NOTE O-browser5a2: `import_sources`: discover the browser profiles cookies can come from.
@@ -293,6 +295,16 @@ impl BrowserUiState {
             self.default_width = TextEdit::new(size.0.to_string());
             self.default_height = TextEdit::new(size.1.to_string());
             self.default_size_synced = Some(size);
+        }
+    }
+
+    /// The `profile_delete` the confirmation waited for ended: it closes, and on success Browser
+    /// settings manage the default profile.
+    pub fn profile_delete_ended(&mut self, deleted: bool) {
+        self.settings_busy = false;
+        self.delete_profile_open = false;
+        if deleted {
+            self.manage_profile_id = Some("default".to_owned());
         }
     }
 

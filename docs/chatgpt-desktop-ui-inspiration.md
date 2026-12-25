@@ -234,6 +234,11 @@ labels recorded usage. Appearance can hide the meter without hiding the tool.
 | Narrow editor detail | Below the shell's 540px width threshold, the tree becomes a list screen; selecting a file moves to the editor with a Back control. | The authoritative panel width drives this state. Focus moves to the detail header and returns to the prior file row or search field on Back; dirty Back still requires explicit discard. |
 | Workspace or app lifecycle while dirty | Workspace changes, Settings navigation, Close, Quit, Reload, and Force Reload all preserve the current editor until the user decides. | Ordinary navigation requires save/discard first. Native close/reload gets a destructive-discard prompt; an in-progress save or Git mutation can only remain open until it reconciles. |
 
+Rust app: the Files panel follows this table with four differences. Reads and writes of a file finish
+before the next frame, so File loading and Saving have no state of their own. Quit and Close also ask
+about a draft that waits in another workspace. A refresh that fails before any index was read says so
+with Retry and no "last file index" line. The shortcut of Save is named in its tooltip.
+
 ## Motion and transition inventory
 
 The shipped motion system has two main timings:

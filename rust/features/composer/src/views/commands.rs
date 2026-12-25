@@ -256,6 +256,7 @@ pub(super) fn run_command(
         } else {
             availability.reason.unwrap_or_else(|| "That command is unavailable right now.".to_owned())
         };
+        h.command_refused(&reason);
         match command.name {
             "goal" | "follow" | "worktree" => h.toast(&reason, None),
             "until" => {

@@ -186,32 +186,35 @@ impl ComposerHost for App {
         self.pick_composer_files(tx);
     }
     fn select_workspace(&mut self, id: &str) {
-        crate::workspaces::set_active_draft_workspace(self, id);
-        if !self.workspaces.iter().any(|w| w.id == id && w.no_workspace) {
-            let patch = aiden_json::json!({ "lastWorkspaceId": id });
-            if self.services.settings.set(&patch).is_ok() {
-                self.reload_settings();
-            }
+        if !self.held_by_open_work() {
+            self.enter_workspace(id);
         }
-        self.sync();
     }
     fn create_scratch_workspace(&mut self) {
+        if self.held_by_open_work() {
+            return;
+        }
         match crate::workspaces::create_scratch(self) {
             Ok(id) => {
                 self.reload_workspaces();
-                ComposerHost::select_workspace(self, &id);
+                self.enter_workspace(&id);
             }
             Err(e) => self.toast_error_now("The workspace could not be created.", Some(&e)),
         }
     }
     fn choose_no_workspace(&mut self) {
-        crate::workspaces::choose_no_workspace(self);
+        if !self.held_by_open_work() {
+            crate::workspaces::choose_no_workspace(self);
+        }
     }
     fn open_folder(&mut self, path: PathBuf) {
+        if self.held_by_open_work() {
+            return;
+        }
         match crate::workspaces::add_folder(self, &path) {
             Ok(id) => {
                 self.reload_workspaces();
-                ComposerHost::select_workspace(self, &id);
+                self.enter_workspace(&id);
             }
             Err(e) => self.toast_error_now("The folder could not be added.", Some(&e)),
         }
@@ -369,6 +372,12 @@ impl ComposerHost for App {
     ) -> bool {
         super::slash_commands::run(self, command, argument, tx)
     }
+    /// The file whose edits hold the person here comes on screen, with its Save.
+    fn command_refused(&mut self, reason: &str) {
+        if aiden_feature_models::ModelsHost::settings_blocked_reason(self).as_deref() == Some(reason) {
+            self.held_reason();
+        }
+    }
     fn inline_visuals_off(&self) -> bool {
         self.appearance.inline_visuals == aiden_theme::InlineVisuals::Off
     }
@@ -399,7 +408,7 @@ impl ComposerHost for App {
     }
     fn open_settings_section(&mut self, section: &str) {
         let target = (!section.is_empty()).then(|| section.to_owned());
-        App::navigate(self, Route::Settings { section: target });
+        self.go_to(Route::Settings { section: target });
     }
     /// "Allow $X more" raises this chat's limit only while it still is the one shown.
     fn allow_more_spending(&mut self) {
@@ -1080,7 +1089,7 @@ impl aiden_feature_composer::StartedChatsChipHost for App {
     }
 
     fn open_started_chat(&mut self, chat_id: &str, _tx: &mut Tx) {
-        self.navigate(aiden_shell_core::route::Route::Chat { chat_id: chat_id.to_owned() });
+        self.go_to(Route::Chat { chat_id: chat_id.to_owned() });
     }
 
     fn stop_started_chat(&mut self, chat_id: &str, _tx: &mut Tx) {

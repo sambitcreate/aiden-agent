@@ -137,6 +137,13 @@ pub enum AppEvent {
     McpCheckFinished(crate::hosts::mcp_controls::McpCheckFinished),
     /// A folder's files were listed for the `@` picker, or could not be (`crate::mention_index`).
     MentionFilesListed { root: PathBuf, files: Option<Vec<aiden_composer_core::mentions::MentionCandidate>> },
+    /// Files' listing of `folder` ended (`environment_ui::files::index`).
+    WorkspaceFilesListed {
+        folder: PathBuf,
+        result: Result<aiden_remote_host::workspace_files::WorkspaceFileIndex, String>,
+    },
+    /// Clearing a browser profile's cookies or cache, or deleting the profile, ended (`crate::browser`).
+    BrowsingDataErased { deletes_profile: bool, result: Result<(), String> },
     /// The Changes card's background line totals for `folder` (`environment_ui::workspace_line_counts`).
     WorkspaceLineCounts { folder: String, additions: usize, deletions: usize },
     /// `aiden_show_controls` presented an inert settings card in `chat_id`.
@@ -1330,16 +1337,6 @@ impl Services {
 }
 
 impl App {
-    /// Open a Bot conversation (`/bots/<bot_id>`), pausing any active keep-going goal on the
-    /// currently open chat before switching.
-    pub fn open_bot_route(&mut self, bot_id: &str) {
-        if let Some(chat_id) = self.open_chat_id().map(str::to_owned) {
-            self.pause_goal(&chat_id);
-        }
-        crate::bots::ui::show_bot(self, bot_id);
-        self.navigate(Route::NotFound { pathname: format!("/bots/{bot_id}") });
-    }
-
     /// Replace the current route (e.g. `/bots` index redirect) with `/bots/<bot_id>` without
     /// pushing a duplicate history entry.
     pub fn replace_bot_route(&mut self, bot_id: &str) {
@@ -1972,6 +1969,7 @@ impl App {
         let remote_runtime =
             Arc::new(crate::remote_api::DesktopRemoteRuntime::new(crate::remote_api::DesktopRemoteDeps {
                 workspaces: Arc::clone(&self.workspace_changes.service),
+                unsaved_files: Arc::clone(&self.workspace_changes.unsaved),
                 workspace_mutations: Arc::clone(&self.workspace_changes.mutations),
                 chat_delete_guard: Arc::new(|_chat_id: &str| Ok(())),
                 chat_bots: s.bots.capabilities.bots.then(|| crate::bots::remote::build_chat_bots(&s.bots.runtime)),
@@ -2383,7 +2381,9 @@ impl App {
 
     pub fn reload_workspaces(&mut self) {
         self.app_controls.generation += 1;
-        let local = self.services.stores.local.load().unwrap_or(Value::Null);
+        let listed = self.services.stores.local.load();
+        let known = listed.is_ok();
+        let local = listed.unwrap_or(Value::Null);
         self.workspaces = local
             .get("workspaces")
             .and_then(Value::as_array)
@@ -2409,6 +2409,9 @@ impl App {
             })
             .collect();
         self.rebuild_workspace_index();
+        if known {
+            self.forget_files_of_removed_workspaces();
+        }
         if self.composer_snap.active_workspace_id.is_none() {
             let last = self.settings.as_ref().and_then(|s| s.last_workspace_id.clone());
             self.composer_snap.active_workspace_id = last
@@ -3764,6 +3767,10 @@ impl App {
                 }
                 AppEvent::PromptCacheChanged => self.sync(),
                 AppEvent::MentionFilesListed { root, files } => self.mention_files_listed(root, files),
+                AppEvent::WorkspaceFilesListed { folder, result } => self.workspace_files_listed(folder, result, tx),
+                AppEvent::BrowsingDataErased { deletes_profile, result } => {
+                    self.browsing_data_erased(deletes_profile, result);
+                }
                 AppEvent::WorkspaceLineCounts { folder, additions, deletions } => {
                     self.apply_workspace_line_counts(&folder, additions, deletions);
                 }
@@ -4335,17 +4342,7 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
         s.periodic_wakes.ask(tx, "subagent-transcript-reads", std::time::Duration::from_millis(250));
     }
     crate::quick_chat::sync_live_turn(s);
-    if s.environment_ui.open_file.is_some() {
-        let dirty = s.environment_ui.file_editor.text != s.environment_ui.file_saved_content;
-        if dirty != s.environment_ui.file_dirty {
-            s.environment_ui.file_dirty = dirty;
-            if dirty {
-                s.environment_ui.file_saved_notice = false;
-            }
-            s.update_file_nav_blocker(dirty);
-            changed = true;
-        }
-    }
+    changed |= s.files_tick(tx);
     let inspect_seq = s.composer.picker.inspect_seq;
     aiden_feature_composer::sync_picker_queries(s);
     // A typed path answered after the keystroke's frame: draw its row now.

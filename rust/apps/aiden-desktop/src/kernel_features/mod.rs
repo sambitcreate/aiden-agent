@@ -115,7 +115,7 @@ impl Feature<App> for Window {
 /// Every feature, in registration order. [`Window`] comes first: it declares the layers.
 pub const FEATURES: &[&dyn Feature<App>] = &[
     &Window,
-    &crate::environment_ui::file_open::DiscardFileEdits,
+    &crate::environment_ui::files::open::DiscardFileEdits,
     &crate::workspace_remove::WorkspaceRemove,
     &crate::composer::session_dialogs::SessionDialogs,
     &crate::composer::drafts::ComposerDrafts,

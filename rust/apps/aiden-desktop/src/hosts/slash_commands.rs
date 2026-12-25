@@ -2,6 +2,7 @@
 //! `composer.tsx`), and what each of them can do right now (`slashActionContext`).
 
 use aiden_feature_composer::ComposerHost;
+use aiden_feature_models::ModelsHost;
 use aiden_feature_voice::composer_dictation::ComposerDictationPhase;
 use aiden_generation_core::compaction::CompactionEngine;
 use aiden_kernel::KernelHost as _;
@@ -101,17 +102,6 @@ fn follow_pull_request(app: &mut App) -> bool {
             app.toast_error_now(&error, None);
             false
         }
-    }
-}
-
-/// Why no command may leave this page now (`settingsBlockedReason` in `chat-pane.tsx`).
-fn navigation_blocked_reason(app: &App) -> Option<&'static str> {
-    if app.environment_ui.git_busy {
-        Some("Wait for the current Git operation to finish")
-    } else if app.environment_ui.file_dirty {
-        Some("Save or discard the open file's edits first")
-    } else {
-        None
     }
 }
 
@@ -215,7 +205,7 @@ fn context(app: &App, payload: bool) -> SlashCommandActionContext<'_> {
         },
         payload_after_token: payload && aiden_feature_composer::payload_after_command(app),
         has_attachments_or_selected_skill: aiden_feature_composer::has_attachments_or_skill(app),
-        navigation_blocked_reason: owned(navigation_blocked_reason(app)),
+        navigation_blocked_reason: ModelsHost::settings_blocked_reason(app),
         session_action_blocked_reason: owned(session_blocked_reason(app)),
         side_question_blocked_reason: owned(side_question_blocked_reason(app)),
         composer_control_blocked_reason: approvals_blocked_reason(app, answering || app.composer.sending),
@@ -261,7 +251,7 @@ impl SlashCommandActionHandlers for Actions<'_> {
     }
 
     fn open_settings(&mut self, section: Option<&str>) {
-        self.app.navigate(Route::Settings { section: section.map(str::to_owned) });
+        self.app.go_to(Route::Settings { section: section.map(str::to_owned) });
     }
 
     /// `requestRename(title)`: the dialog opens with the words typed after the command, or with

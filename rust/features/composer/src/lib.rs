@@ -572,6 +572,9 @@ pub trait ComposerHost: AppEnv + AppFeedback + AppOverlays {
         self.run_slash_command(command.name, argument);
         true
     }
+    /// A command the person sent cannot run, and the composer says why with `reason`. The app may
+    /// show what the reason speaks of.
+    fn command_refused(&mut self, _reason: &str) {}
     /// Whether inline visuals are turned off in Settings, which `/visualize` needs.
     fn inline_visuals_off(&self) -> bool {
         false
