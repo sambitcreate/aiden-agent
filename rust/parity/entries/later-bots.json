@@ -3376,7 +3376,7 @@
     "milestone": "v0.5",
     "status": "ported",
     "rust": [
-      "rust/features/bots/tests/parity/bot_issue_card.rs"
+      "rust/features/bots-pages/tests/parity/bot_chat_pane/issue_card/component.rs"
     ],
     "portedAgainst": {
       "commit": "7aaa78340",

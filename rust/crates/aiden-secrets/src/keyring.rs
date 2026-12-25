@@ -26,7 +26,10 @@ use crate::SecretsError;
 /// Service on Linux, and an empty in-memory keyring elsewhere (where secure storage is unavailable
 /// anyway). Tests install [`install_test_keyring`] first so no test ever touches the real OS
 /// keyring (COMMON.md rule 7).
-pub fn system_keyring(platform: aiden_core::Platform) -> Arc<dyn SafeStorageKeyring> {
+///
+/// `session_bus` is the local bus address ([`crate::linux_session_bus_address`]) the Secret Service
+/// is reached on: `DBUS_SESSION_BUS_ADDRESS` may be a list, which zbus does not read.
+pub fn system_keyring(platform: aiden_core::Platform, session_bus: Option<String>) -> Arc<dyn SafeStorageKeyring> {
     if let Some(keyring) = TEST_KEYRING.get() {
         return Arc::clone(keyring);
     }
@@ -44,10 +47,11 @@ pub fn system_keyring(platform: aiden_core::Platform) -> Arc<dyn SafeStorageKeyr
         aiden_core::Platform::Linux => {
             #[cfg(target_os = "linux")]
             {
-                Arc::new(SecretService)
+                Arc::new(SecretService { session_bus })
             }
             #[cfg(not(target_os = "linux"))]
             {
+                let _ = session_bus;
                 Arc::new(MemoryKeyring::new())
             }
         }
@@ -267,8 +271,10 @@ impl SafeStorageKeyring for Keychain {
 
 /// The freedesktop Secret Service over the session bus (GNOME Keyring, KeePassXC, ...).
 #[cfg(target_os = "linux")]
-#[derive(Debug, Default, Clone, Copy)]
-pub struct SecretService;
+#[derive(Debug, Default, Clone)]
+pub struct SecretService {
+    session_bus: Option<String>,
+}
 
 #[cfg(target_os = "linux")]
 mod secret_service {
@@ -298,8 +304,15 @@ mod secret_service {
         Ok(session)
     }
 
-    pub(super) fn find(names: &SafeStorageNames) -> KeyLookup {
-        let Ok(conn) = Connection::session() else { return KeyLookup::Unavailable };
+    fn connect(session_bus: Option<&str>) -> zbus::Result<Connection> {
+        match session_bus {
+            Some(address) => zbus::blocking::connection::Builder::address(address)?.build(),
+            None => Connection::session(),
+        }
+    }
+
+    pub(super) fn find(session_bus: Option<&str>, names: &SafeStorageNames) -> KeyLookup {
+        let Ok(conn) = connect(session_bus) else { return KeyLookup::Unavailable };
         let Ok(proxy) = service(&conn) else { return KeyLookup::Unavailable };
         let attributes = HashMap::from([("application", names.libsecret_application())]);
         let found: zbus::Result<(Vec<OwnedObjectPath>, Vec<OwnedObjectPath>)> =
@@ -330,9 +343,13 @@ mod secret_service {
         }
     }
 
-    pub(super) fn add(names: &SafeStorageNames, password: &[u8]) -> Result<(), SecretsError> {
+    pub(super) fn add(
+        session_bus: Option<&str>,
+        names: &SafeStorageNames,
+        password: &[u8],
+    ) -> Result<(), SecretsError> {
         let failed = |_| SecretsError::msg("Could not add the Safe Storage item to the Secret Service.");
-        let conn = Connection::session().map_err(failed)?;
+        let conn = connect(session_bus).map_err(failed)?;
         let proxy = service(&conn).map_err(failed)?;
         let session = open_session(&proxy).map_err(failed)?;
         let collection = Proxy::new(&conn, DEST, DEFAULT_COLLECTION, COLLECTION).map_err(failed)?;
@@ -353,10 +370,10 @@ mod secret_service {
 #[cfg(target_os = "linux")]
 impl SafeStorageKeyring for SecretService {
     fn find_password(&self, names: &SafeStorageNames) -> KeyLookup {
-        secret_service::find(names)
+        secret_service::find(self.session_bus.as_deref(), names)
     }
 
     fn add_password(&self, names: &SafeStorageNames, password: &[u8]) -> Result<(), SecretsError> {
-        secret_service::add(names, password)
+        secret_service::add(self.session_bus.as_deref(), names, password)
     }
 }

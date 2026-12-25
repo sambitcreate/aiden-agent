@@ -26,6 +26,7 @@ mod main_window_options;
 mod native_ipc_core;
 mod new_chat_workspaces;
 mod no_workspace_send;
+mod reveal_in_folder;
 mod shortcut_registration_core;
 mod shortcut_transaction_core;
 mod sidebar_view_picker;

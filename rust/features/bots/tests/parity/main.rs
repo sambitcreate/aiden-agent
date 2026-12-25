@@ -22,7 +22,6 @@ mod bot_character_card;
 mod bot_connection_ui;
 mod bot_create_flow;
 mod bot_delete_dialog;
-mod bot_issue_card;
 mod bot_model_choice;
 mod bot_model_picker;
 mod bot_panel;
