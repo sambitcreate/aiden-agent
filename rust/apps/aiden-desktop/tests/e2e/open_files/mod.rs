@@ -175,11 +175,28 @@ fn run_child(test: &str) {
     assert_eq!(std::fs::read_to_string(dir.path().join("finished")).unwrap_or_default(), "yes", "{test}:\n{log}");
 }
 
+/// Looks this computer's own name up, as a running search does for each computer it finds. The first
+/// lookup opens three descriptors that macOS keeps for the whole process (a socket to its name service
+/// and one to sort the addresses, and the network policy), and in a round it depends on what the search
+/// happens to find in time.
+#[cfg(target_os = "macos")]
+fn look_up_a_name() {
+    use aiden_peer::lan_addresses::{LookupOptions, system_lookup};
+    let output =
+        std::process::Command::new("scutil").args(["--get", "LocalHostName"]).output().expect("this computer's name");
+    let name = format!("{}.local", String::from_utf8_lossy(&output.stdout).trim());
+    drop(system_lookup()(&name, LookupOptions { all: true, family: None }));
+}
+
+#[cfg(not(target_os = "macos"))]
+fn look_up_a_name() {}
+
 /// Uses and closes the app `round` by `round`, and expects each close to give back what it took.
 fn assert_closing_leaves_nothing(round: impl Fn()) {
     for _ in 0..WARM_UP {
         round();
     }
+    look_up_a_name();
     // Long enough for the warm-up's own threads to end; `settled` waits for the later ones.
     pause(Duration::from_secs(3));
     let before = held();
