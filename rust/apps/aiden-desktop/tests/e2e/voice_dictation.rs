@@ -833,6 +833,11 @@ impl FakeGeminiLive {
         })
     }
 
+    /// How much audio the app has sent.
+    pub(crate) fn audio_bytes(&self) -> usize {
+        self.calls(|calls| calls.audio_bytes)
+    }
+
     fn hears(&self, message: Value) {
         let callbacks = self.0.lock().unwrap().callbacks.clone().expect("the app connected");
         (callbacks.on_message)(message);

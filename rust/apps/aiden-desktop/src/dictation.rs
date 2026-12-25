@@ -21,6 +21,8 @@ pub use pill_window::{PillWindow, pill_window_spec};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use aiden_analytics::diagnostic_contract::Level;
+use aiden_analytics::diagnostic_journal::{Journal, LegacyValue};
 use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_voice::local_speech::catalog::SpeechModelFamily;
 use aiden_voice::local_speech::downloads::{SpeechModelManager, SpeechModelManagerOptions};
@@ -339,6 +341,26 @@ impl LocalVoice {
         }
     }
 
+    /// Writes worker crashes, and why an engine cannot start, to the app's log
+    /// (`warn("worker crashed", …)`). Never a transcript.
+    fn log_to(&self, journal: &Arc<Journal>) {
+        fn warn(journal: &Journal, message: &str, details: &Value) {
+            let details = aiden_json::to_string(details);
+            eprintln!("[local-speech] {message} {details}");
+            let values = [LegacyValue::Text(message.to_owned()), LegacyValue::Text(details)];
+            journal.write_legacy(Level::Warn, "local-speech", &values, false);
+        }
+        let crashes = Arc::clone(journal);
+        self.host.on_crash(move |attempt, stderr| {
+            let details = aiden_json::json!({ "attempt": attempt, "stderr": stderr.join("\n") });
+            warn(&crashes, "worker crashed", &details);
+        });
+        let unavailable = Arc::clone(journal);
+        self.host.on_engine_unavailable(move |reason| {
+            warn(&unavailable, "engine unavailable", &aiden_json::json!({ "reason": reason }));
+        });
+    }
+
     /// Latest [`LocalSpeechStateEvent`] published by `LocalSpeechModelState`.
     #[must_use]
     pub fn last_model_state(&self) -> Option<LocalSpeechStateEvent> {
@@ -457,10 +479,9 @@ impl LocalVoice {
         !self.downloads.lock().unwrap_or_else(PoisonError::into_inner).is_empty()
     }
 
-    /// `releaseRecognizer(modelId)`: retire the worker when it holds `model_id` (a delete or a
-    /// switch away), off the UI thread.
     /// `deleteLocalSpeechModel` off the UI thread: the worker holding the model is released (and
-    /// has exited) before its files go. The result waits for [`Self::take_finished_deletes`].
+    /// has exited) before its files go, and no speech request runs in between. The result waits for
+    /// [`Self::take_finished_deletes`].
     pub fn start_delete(&self, model_id: &str) -> bool {
         let mut jobs = self.deletes.lock().unwrap_or_else(PoisonError::into_inner);
         if !jobs.running.insert(model_id.to_owned()) {
@@ -471,11 +492,7 @@ impl LocalVoice {
             (Arc::clone(&self.host), self.models(), Arc::clone(&self.deletes), model_id.to_owned());
         let idle = Arc::clone(&self.idle);
         std::thread::spawn(move || {
-            if host.held_model_id().as_deref() == Some(id.as_str()) {
-                host.release();
-                idle.lock().unwrap_or_else(PoisonError::into_inner).unloader.forget();
-            }
-            let result = manager.delete_model(&id);
+            let result = delete_local_speech_model(&host, &idle, &manager, &id);
             let mut jobs = jobs.lock().unwrap_or_else(PoisonError::into_inner);
             jobs.running.remove(&id);
             jobs.finished.push((id, result));
@@ -491,13 +508,6 @@ impl LocalVoice {
     /// Deletes that finished since the last call, with their results.
     pub fn take_finished_deletes(&self) -> Vec<(String, Result<(), String>)> {
         std::mem::take(&mut self.deletes.lock().unwrap_or_else(PoisonError::into_inner).finished)
-    }
-
-    pub fn release_if_held(&self, model_id: &str) {
-        if self.host.held_model_id().as_deref() == Some(model_id) {
-            let host = Arc::clone(&self.host);
-            std::thread::spawn(move || host.release());
-        }
     }
 
     /// `reconfigureIdleUnload`: the idle setting changed; re-arm from now when nothing is in
@@ -523,9 +533,14 @@ impl LocalVoice {
             return Some(Duration::from_millis(at - now_ms));
         }
         state.deadline = None;
-        if state.unloader.fire_timer() && self.host.held_model_id().is_some() {
+        if state.unloader.fire_timer() {
+            // Asking the host anything can wait for the request in progress.
             let host = Arc::clone(&self.host);
-            std::thread::spawn(move || host.release());
+            std::thread::spawn(move || {
+                if host.held_model_id().is_some() {
+                    host.release();
+                }
+            });
         }
         None
     }
@@ -534,6 +549,27 @@ impl LocalVoice {
     pub fn idle_unload_armed(&self) -> bool {
         self.idle.lock().unwrap_or_else(PoisonError::into_inner).deadline.is_some()
     }
+}
+
+/// `deleteLocalSpeechModel`: releases `model_id` and removes its files while the speech lane is
+/// held, so a queued warm-up or live preview cannot load it in between. Waits for the request in
+/// progress, so never on the UI thread.
+pub(crate) fn delete_local_speech_model(
+    host: &NativeSpeechHost,
+    idle: &Mutex<IdleUnload>,
+    manager: &SpeechModelManager,
+    model_id: &str,
+) -> Result<(), String> {
+    host.with_model_released(model_id, || {
+        if host.held_model_id().is_none() {
+            let mut state = idle.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.unloader.in_flight() == 0 {
+                state.unloader.forget();
+            }
+        }
+        manager.delete_model(model_id)
+    })
+    .map_err(|stopped| stopped.to_string())?
 }
 
 /// `userData/voice-models`, where the TS app keeps on-device models.
@@ -1902,6 +1938,7 @@ pub struct DictationRuntime {
     pub playback: Option<HistoryPlayback>,
     /// The on-device engines.
     pub local: LocalVoice,
+    journal: Arc<Journal>,
     /// Wakes the app when the desktop reports a press (idle in the background it polls nothing).
     ui: crate::app::UiSender,
     /// Monotonic revision fencing asynchronous Linux portal binds against newer Settings edits.
@@ -1957,7 +1994,10 @@ impl DictationRuntime {
         clock: Arc<dyn Clock>,
         platform: aiden_core::Platform,
         ui: crate::app::UiSender,
+        journal: Arc<Journal>,
     ) -> Self {
+        let local = LocalVoice::for_app(user_data);
+        local.log_to(&journal);
         let (jobs_tx, jobs_rx) = channel();
         let (hold_tx, hold_rx) = channel();
         let (history_retry_tx, history_retry_rx) = channel();
@@ -2010,7 +2050,8 @@ impl DictationRuntime {
             pill: Arc::new(PillBridge::default()),
             gemini_key_setup: None,
             playback: None,
-            local: LocalVoice::for_app(user_data),
+            local,
+            journal,
             ui,
             hold_bind_rev: 0,
             hold_bind_latest_hold: false,
@@ -2052,6 +2093,7 @@ impl DictationRuntime {
 
     /// Replaces the on-device engines (tests start the real app binary as the worker).
     pub fn set_local_voice(&mut self, local: LocalVoice) {
+        local.log_to(&self.journal);
         self.local = local;
     }
 
@@ -4007,6 +4049,54 @@ mod idle_unload_tests {
         voice.reconfigure_idle();
         assert_eq!(voice.poll_idle_unload(20_000, || None), None, "Never keeps the model loaded");
         assert!(!voice.idle_unload_armed());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod delete_tests {
+    use super::*;
+
+    const WORKER: &str = r#"import json, sys
+for raw in iter(sys.stdin.readline, ""):
+    frame = json.loads(raw).get("frame") or json.loads(raw)
+    print(json.dumps({"version": frame["version"], "kind": "result", "requestId": frame["requestId"], "loadMs": 1}), flush=True)
+"#;
+
+    /// local-speech.ts:308-318: a preload that comes while the files are going waits for them, so
+    /// it cannot load a model that is half deleted.
+    #[test]
+    fn a_warm_up_waits_until_a_deleted_models_files_are_gone() {
+        let temp = tempfile::tempdir().unwrap();
+        let worker = temp.path().join("worker.py");
+        std::fs::write(&worker, WORKER).unwrap();
+        let command =
+            SpeechWorkerCommand { program: PathBuf::from("python3"), args: vec!["-u".into(), worker.into_os_string()] };
+        let voice = LocalVoice::with_command(temp.path(), command, PathBuf::new());
+        let id = voice.catalog[0].id.clone();
+        let spec = aiden_voice::local_speech::catalog::speech_model(&id).unwrap();
+        // Enough files that deleting them takes far longer than a warm-up.
+        let folder = voice.models_root.join(&id);
+        std::fs::create_dir_all(&folder).unwrap();
+        for index in 0..10_000 {
+            std::fs::write(folder.join(index.to_string()), b"").unwrap();
+        }
+        let path = folder.to_string_lossy().into_owned();
+        voice.host.warm(spec, &path, None).unwrap();
+
+        assert!(voice.start_delete(&id));
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while voice.host.held_model_id().is_some() {
+            assert!(std::time::Instant::now() < deadline, "the delete releases the model");
+            std::thread::yield_now();
+        }
+        voice.host.warm(spec, &path, None).unwrap();
+        assert!(!folder.exists(), "nothing was loaded before the delete was done");
+        while voice.deleting().contains(&id) {
+            assert!(std::time::Instant::now() < deadline, "the delete ends");
+            std::thread::yield_now();
+        }
+        assert_eq!(voice.take_finished_deletes(), [(id, Ok(()))]);
+        voice.host.release();
     }
 }
 

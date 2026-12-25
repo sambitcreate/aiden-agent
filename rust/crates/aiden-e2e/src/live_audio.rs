@@ -1,31 +1,26 @@
 //! The microphones and speakers a test's computer has.
 
 use std::any::Any;
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
-use aiden_desktop::live::{CaptureRecorder, LiveAudioDevice, LiveAudioHost, MediaCaptureError};
+use aiden_desktop::live::{LiveAudioDevice, LiveAudioHost};
 
 type Changed = Arc<dyn Fn() + Send + Sync>;
 
-/// Devices that exist only here: a recording is an empty file and a speaker is silent.
+/// Devices that exist only here: a microphone hears what the test says into it and a speaker is
+/// silent.
 #[derive(Default)]
 pub struct FakeLiveAudio {
     devices: Mutex<Vec<LiveAudioDevice>>,
     unlisted: Mutex<Option<String>>,
     followers: Mutex<Vec<Weak<Changed>>>,
-    recorded: Mutex<Vec<(PathBuf, Option<String>)>>,
+    unopenable: Mutex<Option<rune::AudioInputError>>,
+    recorded: Mutex<Vec<(Option<String>, rune::AudioInputFeeder)>>,
     played: Mutex<Vec<Option<String>>>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-struct EmptyRecording;
-
-impl CaptureRecorder for EmptyRecording {
-    fn cancel(&self) {}
 }
 
 impl FakeLiveAudio {
@@ -54,9 +49,19 @@ impl FakeLiveAudio {
         locked(&self.followers).iter().filter(|follower| follower.strong_count() > 0).count()
     }
 
+    /// Makes every microphone refuse to open with `error`, or work again.
+    pub fn fail_microphones(&self, error: Option<rune::AudioInputError>) {
+        *locked(&self.unopenable) = error;
+    }
+
     /// The microphone of every recording started, `None` for the system's.
     pub fn recorded(&self) -> Vec<Option<String>> {
-        locked(&self.recorded).iter().map(|(_, device)| device.clone()).collect()
+        locked(&self.recorded).iter().map(|(device, _)| device.clone()).collect()
+    }
+
+    /// Says 16 kHz mono `samples` into the microphone opened last. `false` once it was released.
+    pub fn speak(&self, samples: &[f32]) -> bool {
+        locked(&self.recorded).last().is_some_and(|(_, microphone)| microphone.push_samples(samples) == samples.len())
     }
 
     /// The speaker of every output opened, `None` for the system's.
@@ -80,14 +85,18 @@ impl LiveAudioHost for FakeLiveAudio {
         Some(Box::new(follower))
     }
 
-    fn record(&self, path: &Path, device: Option<&str>) -> Result<Box<dyn CaptureRecorder>, MediaCaptureError> {
-        let failed = |name: &str, message: String| MediaCaptureError { name: name.to_owned(), message };
-        if let Some(id) = device.filter(|id| !self.has("audioinput", id)) {
-            return Err(failed("NotFoundError", format!("input device '{id}' was not found")));
+    fn open_microphone(&self, config: rune::AudioInputConfig) -> Result<rune::AudioInputStream, rune::AudioInputError> {
+        if let Some(error) = locked(&self.unopenable).clone() {
+            return Err(error);
         }
-        std::fs::write(path, b"").map_err(|error| failed("Error", error.to_string()))?;
-        locked(&self.recorded).push((path.to_owned(), device.map(str::to_owned)));
-        Ok(Box::new(EmptyRecording))
+        // The synthetic stream keeps the device the caller asked for.
+        let (stream, feeder) = rune::AudioInputStream::open_synthetic(config)?;
+        let device = stream.device_id();
+        if let Some(id) = device.as_ref().filter(|id| !self.has("audioinput", id)) {
+            return Err(rune::AudioInputError::DeviceNotFound(id.clone()));
+        }
+        locked(&self.recorded).push((device, feeder));
+        Ok(stream)
     }
 
     fn open_output(&self, spec: rune::AudioOutputSpec) -> Result<rune::AudioOutput, String> {

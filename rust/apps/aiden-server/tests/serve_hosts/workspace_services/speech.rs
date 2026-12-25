@@ -4,8 +4,8 @@
 //! that speaks the real worker protocol; no model is downloaded or run.
 
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
@@ -39,6 +39,8 @@ for raw in iter(sys.stdin.readline, ""):
             sys.stderr.flush()
             os._exit(3)
         if text == "hang":
+            with open(answer + ".pid", "w") as pid:
+                pid.write(str(os.getpid()))
             open(answer + ".busy", "w").close()
             sys.stdin.read()
             os._exit(0)
@@ -54,33 +56,44 @@ enum Reply {
     Stall(&'static [u8]),
 }
 
+struct ModelServer {
+    url: String,
+    replies: Sender<Reply>,
+    requests: Receiver<()>,
+    /// A message for each stalled connection the app closed.
+    dropped: Receiver<()>,
+}
+
 /// Answers each request with the next reply sent, and counts the requests.
-fn model_server() -> (String, Sender<Reply>, Receiver<()>) {
+fn model_server() -> ModelServer {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/model.onnx", listener.local_addr().unwrap());
     let (tx, replies) = channel();
     let (asked, requests) = channel();
+    let (closed, dropped) = channel();
     std::thread::spawn(move || {
-        let mut open: Vec<TcpStream> = Vec::new();
         while let Ok((mut stream, _)) = listener.accept() {
             let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
             while lines.next().is_some_and(|line| line.is_ok_and(|line| !line.is_empty())) {}
             asked.send(()).ok();
-            let (status, body) = match replies.recv() {
-                Ok(Reply::Body(body)) => ("200 OK", body),
-                Ok(Reply::Error) => ("500 Error", &b""[..]),
+            let (status, body, length) = match replies.recv() {
+                Ok(Reply::Body(body)) => ("200 OK", body, body.len()),
+                Ok(Reply::Error) => ("500 Error", &b""[..], 0),
                 Ok(Reply::Stall(body)) => {
-                    open.push(stream.try_clone().unwrap());
-                    ("200 OK", body)
+                    let (mut open, closed) = (stream.try_clone().unwrap(), closed.clone());
+                    std::thread::spawn(move || {
+                        open.read(&mut [0]).ok();
+                        closed.send(()).ok();
+                    });
+                    ("200 OK", body, MODEL.len())
                 }
                 Err(_) => return,
             };
-            let length = if open.is_empty() { body.len() } else { MODEL.len() };
             let head = format!("HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n");
             stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(body)).ok();
         }
     });
-    (url, tx, requests)
+    ModelServer { url, replies: tx, requests, dropped }
 }
 
 /// The project, a phone's server, and what stands in for the model host and the engine.
@@ -88,6 +101,7 @@ struct Dictation {
     project: Project,
     replies: Sender<Reply>,
     requests: Receiver<()>,
+    dropped: Receiver<()>,
     parts: SpeechParts,
     answer: PathBuf,
 }
@@ -99,7 +113,7 @@ impl Dictation {
         let (worker, answer) = (root.join("worker.py"), root.join("answer.txt"));
         std::fs::write(&worker, WORKER).unwrap();
         std::fs::write(&answer, "Hello from the phone").unwrap();
-        let (url, replies, requests) = model_server();
+        let ModelServer { url, replies, requests, dropped } = model_server();
         let mut parts = SpeechParts::of_this_build();
         parts.worker = SpeechWorkerCommand {
             program: PathBuf::from("python3"),
@@ -111,7 +125,7 @@ impl Dictation {
         MODEL_SHA256.clone_into(&mut entry.sha256);
         entry.format = ArchiveFormat::File;
         entry.files.truncate(1);
-        Self { project, replies, requests, parts, answer }
+        Self { project, replies, requests, dropped, parts, answer }
     }
 
     async fn serve(&self) -> Serving {
@@ -251,6 +265,7 @@ async fn stopping_the_server_ends_a_download_and_a_dictation() {
         .await;
     tokio::time::timeout(Duration::from_secs(10), serving.host.stop()).await.expect("the server stops");
     assert_eq!(std::fs::metadata(&partial).unwrap().len(), 8, "kept for the next download");
+    dictation.dropped.recv_timeout(Duration::from_secs(10)).expect("the model host sees the connection close");
     // The download let go of the model: a new server can delete it.
     let serving = dictation.serve().await;
     let (code, _) = serving.send(&phone, "DELETE", &format!("/speech/models/{ID}"), &[], None).await;
@@ -280,6 +295,9 @@ async fn stopping_the_server_ends_a_download_and_a_dictation() {
         () = stopping => {}
         answer = speaking => panic!("a stopped decode is not a transcript: {}", answer.status),
     }
+    let pid = std::fs::read_to_string(dictation.answer.with_extension("txt.pid")).unwrap();
+    let worker = rustix::process::Pid::from_raw(pid.parse().unwrap()).unwrap();
+    assert!(rustix::process::test_kill_process(worker).is_err(), "the worker ended with the server");
 }
 
 /// `speechCommand`: the same models, choice and worker from a terminal.

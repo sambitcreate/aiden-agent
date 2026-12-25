@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use thiserror::Error;
 
+use crate::budget::{VoiceSetupReason, voice_setup_message};
 use crate::local_speech::catalog::SpeechModelSpec;
 use crate::local_speech::protocol::LOCAL_SPEECH_PROTOCOL_VERSION;
 
@@ -427,7 +428,7 @@ impl LocalSpeechProcessClient {
             entry.result = Some(match message {
                 ProcessWorkerMessage::Failure { code, message, .. } => {
                     let friendly = if code == "engine-unavailable" {
-                        "The on-device voice engine couldn't start. Restart Aiden and try again.".to_string()
+                        voice_setup_message(VoiceSetupReason::LocalEngineUnavailable).to_owned()
                     } else {
                         message
                     };

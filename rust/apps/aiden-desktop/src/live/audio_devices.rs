@@ -5,7 +5,6 @@
 //! the microphone. A device the person chose is the only one used: when it is gone, Live says so.
 
 use std::any::Any;
-use std::path::Path;
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 
@@ -15,8 +14,9 @@ use aiden_json::{Object, Value};
 use aiden_live::assistant_live_controller::AssistantLiveError;
 use aiden_settings_core::SettingsSection;
 use aiden_shell_core::route::Route;
-pub use aiden_voice::sounds::MediaCaptureError;
-use aiden_voice::sounds::{DeviceStorage, capture_live_microphone, read_live_audio_devices, route_live_audio_output};
+use aiden_voice::sounds::{
+    DeviceStorage, MediaCaptureError, capture_live_microphone, read_live_audio_devices, route_live_audio_output,
+};
 
 use super::{cues, locked};
 use crate::app::{App, WakeSlot};
@@ -24,15 +24,13 @@ use crate::app::{App, WakeSlot};
 const DEFAULT: &str = "default";
 const LIST_FAILED: &str = "Could not list audio devices. Check microphone permission, then refresh.";
 
-/// What writes a capture file.
-pub trait CaptureRecorder: Send {
-    /// Ends the recording and drops what it wrote.
-    fn cancel(&self);
-}
-
-impl CaptureRecorder for rune::Recorder {
-    fn cancel(&self) {
-        rune::Recorder::cancel(self);
+/// The name `getUserMedia` rejects with for the same failure.
+const fn dom_error_name(error: &rune::AudioInputError) -> &'static str {
+    match error {
+        rune::AudioInputError::DeviceNotFound(_) => "NotFoundError",
+        rune::AudioInputError::OpenFailed(_) => "NotReadableError",
+        rune::AudioInputError::PermissionDenied(_) => "NotAllowedError",
+        _ => "Error",
     }
 }
 
@@ -43,21 +41,14 @@ pub trait LiveAudioHost: Send + Sync {
     /// Calls `changed`, from any thread, whenever a device comes, goes or becomes the default, for
     /// as long as the answer is kept.
     fn watch(&self, changed: Arc<dyn Fn() + Send + Sync>) -> Option<Box<dyn Any + Send>>;
-    /// Records `device`, or the system's microphone, into `path`.
-    fn record(&self, path: &Path, device: Option<&str>) -> Result<Box<dyn CaptureRecorder>, MediaCaptureError>;
+    /// Opens the microphone `config` names, or the system's. The answer comes once the device runs
+    /// or could not be opened.
+    fn open_microphone(&self, config: rune::AudioInputConfig) -> Result<rune::AudioInputStream, rune::AudioInputError>;
     /// Opens the speaker `spec` names, or the system's.
     fn open_output(&self, spec: rune::AudioOutputSpec) -> Result<rune::AudioOutput, String>;
 }
 
 struct SystemAudio;
-
-fn recorder(path: &Path, device: Option<&str>) -> rune::Recorder {
-    let recorder = rune::Recorder::to_file(path).sample_rate(16_000).channels(1);
-    match device {
-        Some(device) => recorder.device_id(device),
-        None => recorder,
-    }
-}
 
 impl LiveAudioHost for SystemAudio {
     fn devices(&self) -> Result<Vec<LiveAudioDevice>, String> {
@@ -82,17 +73,8 @@ impl LiveAudioHost for SystemAudio {
         }
     }
 
-    fn record(&self, path: &Path, device: Option<&str>) -> Result<Box<dyn CaptureRecorder>, MediaCaptureError> {
-        let recorder = recorder(path, device);
-        recorder.start();
-        let rune::RecorderState::Failed(message) = recorder.state() else { return Ok(Box::new(recorder)) };
-        let name = match recorder.error() {
-            Some(rune::RecorderError::DeviceNotFound(_)) => "NotFoundError",
-            Some(rune::RecorderError::DeviceLost(_) | rune::RecorderError::Backend(_)) => "NotReadableError",
-            Some(rune::RecorderError::PermissionDenied(_)) => "NotAllowedError",
-            _ => "Error",
-        };
-        Err(MediaCaptureError { name: name.to_owned(), message })
+    fn open_microphone(&self, config: rune::AudioInputConfig) -> Result<rune::AudioInputStream, rune::AudioInputError> {
+        rune::AudioInputStream::open(config)
     }
 
     fn open_output(&self, spec: rune::AudioOutputSpec) -> Result<rune::AudioOutput, String> {
@@ -162,16 +144,27 @@ impl LiveAudio {
         locked(&self.session).output.clone()
     }
 
-    /// Records the session's microphone into `path` (`captureLiveMicrophone`).
-    pub(super) fn record(&self, path: &Path) -> Result<Box<dyn CaptureRecorder>, AssistantLiveError> {
+    /// Opens the session's microphone (`captureLiveMicrophone`).
+    pub(super) fn open_microphone(
+        &self,
+        config: rune::AudioInputConfig,
+    ) -> Result<rune::AudioInputStream, AssistantLiveError> {
         let input = locked(&self.session).input.clone();
         let host = self.host();
-        capture_live_microphone(&input, |wanted| host.record(path, wanted.exact_device_id.as_deref())).map_err(
-            |error| match error {
-                Ok(unavailable) => AssistantLiveError::Device(unavailable.0),
-                Err(other) => AssistantLiveError::Message(other.message),
-            },
-        )
+        capture_live_microphone(&input, |wanted| {
+            let config = match wanted.exact_device_id {
+                Some(id) => config.device_id(id),
+                None => config,
+            };
+            host.open_microphone(config).map_err(|error| {
+                eprintln!("aiden: Live's microphone could not be opened: {error}");
+                MediaCaptureError { name: dom_error_name(&error).to_owned(), message: error.to_string() }
+            })
+        })
+        .map_err(|error| match error {
+            Ok(unavailable) => AssistantLiveError::Device(unavailable.0),
+            Err(other) => AssistantLiveError::Message(other.message),
+        })
     }
 
     /// Opens `device` (`routeLiveAudioOutput`); the error of a chosen speaker is shown as it is.
@@ -311,6 +304,9 @@ mod tests {
 
     use super::*;
 
+    const MIC_UNAVAILABLE: &str =
+        "The selected microphone is unavailable or busy. Reconnect it or choose another input in Aiden Live settings.";
+
     /// Rune's fake devices stand in for the system's, so nothing real is listed or opened.
     #[test]
     fn the_systems_devices_are_listed_followed_and_opened_by_their_ids() {
@@ -345,8 +341,12 @@ mod tests {
         assert_eq!(audio.open_output(spec(), "default").unwrap().device_id(), None);
         assert!(matches!(audio.open_output(spec(), "gone-uid"), Err(AssistantLiveError::Device(_))));
 
-        let path = Path::new("mic.wav");
-        assert_eq!(recorder(path, Some("mic-uid")).selected_device_id().as_deref(), Some("mic-uid"));
-        assert_eq!(recorder(path, None).selected_device_id(), None);
+        // The system says at once that the chosen microphone is gone; no other one is opened.
+        let gone = LiveAudio::new(LiveAudioDevices {
+            input: "aiden-test-no-such-microphone".to_owned(),
+            ..Default::default()
+        });
+        let config = rune::AudioInputConfig::new(16_000, 1);
+        assert_eq!(gone.open_microphone(config).unwrap_err(), AssistantLiveError::Device(MIC_UNAVAILABLE.to_owned()));
     }
 }

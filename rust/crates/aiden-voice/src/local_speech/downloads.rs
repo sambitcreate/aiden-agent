@@ -707,8 +707,8 @@ impl SpeechModelManager {
         have: u64,
         cancelled: &AtomicBool,
     ) -> Result<(), String> {
-        let arrivals = fetch(&spec.url, have, self.connect_timeout);
-        let mut offset = match next_arrival(&arrivals, self.connect_timeout, CONNECT_TIMEOUT, cancelled)? {
+        let fetched = fetch(&spec.url, have, self.connect_timeout);
+        let mut offset = match next_arrival(&fetched, self.connect_timeout, CONNECT_TIMEOUT, cancelled)? {
             Arrival::Head { status: 206, content_range } => {
                 if content_range.as_deref().and_then(parse_content_range_start) != Some(have) {
                     drop(fs::remove_file(part_path));
@@ -728,7 +728,7 @@ impl SpeechModelManager {
         let mut file = open_partial(part_path, offset > 0).map_err(|err| disk_error(&err))?;
         self.emit_progress(&spec.id, DownloadPhase::Download, offset, spec.bytes);
         loop {
-            match next_arrival(&arrivals, self.stall_timeout, STALLED, cancelled)? {
+            match next_arrival(&fetched, self.stall_timeout, STALLED, cancelled)? {
                 Arrival::Chunk(chunk) => {
                     let next = offset.saturating_add(chunk.len() as u64);
                     if next > spec.bytes {
@@ -810,18 +810,32 @@ fn open_partial(path: &Path, append: bool) -> io::Result<File> {
     options.open(path)
 }
 
+/// One request in progress. Dropping it closes its connection, as main's `AbortController` does, so
+/// a stalled or cancelled download leaves no socket behind and no thread reading one.
+struct Fetch {
+    arrivals: Receiver<Arrival>,
+    agent: ureq::Agent,
+}
+
+impl Drop for Fetch {
+    fn drop(&mut self) {
+        self.agent.clone().shutdown();
+    }
+}
+
 /// Requests `url` from byte `have` on a thread of its own, so a cancel never waits for the server.
-/// The thread ends with the connection, or when nobody listens any more.
-fn fetch(url: &str, have: u64, connect_timeout: Duration) -> Receiver<Arrival> {
-    let (tx, rx) = sync_channel(4);
+/// The thread ends with the connection.
+fn fetch(url: &str, have: u64, connect_timeout: Duration) -> Fetch {
+    let (tx, arrivals) = sync_channel(4);
     let url = url.to_owned();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_connect(Some(connect_timeout))
+        .timeout_recv_response(Some(connect_timeout))
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let fetch = Fetch { arrivals, agent: agent.clone() };
     std::thread::spawn(move || {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_connect(Some(connect_timeout))
-            .timeout_recv_response(Some(connect_timeout))
-            .http_status_as_error(false)
-            .build()
-            .into();
         let mut request = agent.get(&url);
         if have > 0 {
             request = request.header("Range", &format!("bytes={have}-"));
@@ -854,23 +868,18 @@ fn fetch(url: &str, have: u64, connect_timeout: Duration) -> Receiver<Arrival> {
             }
         }
     });
-    rx
+    fetch
 }
 
 /// The next arrival within `limit` (else `late`), looking for a cancel as it waits.
-fn next_arrival(
-    arrivals: &Receiver<Arrival>,
-    limit: Duration,
-    late: &str,
-    cancelled: &AtomicBool,
-) -> Result<Arrival, String> {
+fn next_arrival(fetch: &Fetch, limit: Duration, late: &str, cancelled: &AtomicBool) -> Result<Arrival, String> {
     let mut left = limit;
     loop {
         if cancelled.load(Ordering::SeqCst) {
             return Err(CANCELLED.to_string());
         }
         let step = left.min(POLL);
-        match arrivals.recv_timeout(step) {
+        match fetch.arrivals.recv_timeout(step) {
             Ok(arrival) => return Ok(arrival),
             Err(RecvTimeoutError::Disconnected) => return Ok(Arrival::Broken),
             Err(RecvTimeoutError::Timeout) => {

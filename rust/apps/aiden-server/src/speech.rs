@@ -77,8 +77,12 @@ impl CliSpeech {
         let mut options = SpeechModelManagerOptions::new(models_root);
         options.catalog = Some(parts.catalog.clone());
         let host = NativeSpeechHost::new(parts.worker);
+        let log = Arc::clone(&stderr);
         host.on_crash(move |attempt, tail| {
-            stderr(&format!("[local-speech] worker crashed (attempt {attempt})\n{}\n", tail.join("\n")));
+            log(&format!("[local-speech] worker crashed (attempt {attempt})\n{}\n", tail.join("\n")));
+        });
+        host.on_engine_unavailable(move |reason| {
+            stderr(&format!("[local-speech] engine unavailable: {reason}\n"));
         });
         let runtime = Arc::new(Runtime {
             agent_dir: agent_dir.to_path_buf(),

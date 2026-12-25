@@ -17,7 +17,7 @@ mod cues;
 mod media;
 pub mod transcription;
 
-pub use audio_devices::{CaptureRecorder, LiveAudioDevice, LiveAudioHost, MediaCaptureError};
+pub use audio_devices::{LiveAudioDevice, LiveAudioHost};
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -495,6 +495,7 @@ impl LiveDesktop {
         let preference_saver = LivePreferenceSaver::new(fields_from_preferences(&preferences));
         let mut settings_page = AidenLiveSettingsPageState::default();
         settings_page.audio.value = audio_choice;
+        settings_page.audio.computer_noun = aiden_settings_core::copy::local_computer_noun(env.platform).to_owned();
 
         let mut live = Self {
             activity,
@@ -1134,7 +1135,12 @@ fn production_seams(
     let mic_for_media = Arc::clone(microphone);
     let get_user_media: UserMediaFn = Arc::new(move || {
         let microphone = Arc::clone(&mic_for_media);
-        Box::pin(async move { microphone.open() })
+        // Opening a device waits for it.
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || microphone.open())
+                .await
+                .unwrap_or_else(|error| Err(AssistantLiveError::Message(error.to_string())))
+        })
     });
     let mic_context = Arc::clone(microphone);
     let create_capture_context: Arc<dyn Fn() -> Arc<dyn CaptureContextPort> + Send + Sync> =

@@ -346,10 +346,10 @@ impl AidenRemoteSpeechDependencies for DesktopSpeech {
 
     fn delete_model(&self, id: String) -> BoxFut<'_, HostResult<()>> {
         self.blocking(move |parts| {
-            let deleted = parts.manager().delete_model(&id).map_err(HostError::msg);
+            let deleted = crate::dictation::delete_local_speech_model(&parts.host, &parts.idle, &parts.manager(), &id);
             parts.downloads.forget(&id);
             parts.jobs.post(crate::hosts::voice::reload_voice_models);
-            deleted
+            deleted.map_err(HostError::msg)
         })
     }
 
@@ -359,10 +359,7 @@ impl AidenRemoteSpeechDependencies for DesktopSpeech {
 
     fn release_recognizer(&self, id: String) -> BoxFut<'_, HostResult<()>> {
         self.blocking(move |parts| {
-            if parts.host.held_model_id().as_deref() == Some(id.as_str()) {
-                parts.host.release();
-            }
-            Ok(())
+            parts.host.with_model_released(&id, || ()).map_err(|stopped| HostError::msg(stopped.to_string()))
         })
     }
 

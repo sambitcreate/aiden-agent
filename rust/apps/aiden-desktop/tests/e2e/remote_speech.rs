@@ -23,7 +23,8 @@ use serde_json::json;
 const MODEL: &[u8] = b"fixture speech model";
 const MODEL_SHA256: &str = "04183b2c4dfca04e6fd92a5c81dc79f4c9adcd59b06d75f3c8434553eb8b9444";
 
-const WORKER: &str = r#"import json, sys
+/// Its first argument names a file that says how the next transcription fails, if it is there.
+const WORKER: &str = r#"import json, os, sys
 for raw in iter(sys.stdin.readline, ""):
     envelope = json.loads(raw)
     frame = envelope.get("frame", envelope)
@@ -33,6 +34,12 @@ for raw in iter(sys.stdin.readline, ""):
         reply.update(ready=True, error=None)
     elif kind == "load":
         reply.update(loadMs=1)
+    elif kind == "transcribe" and os.path.exists(sys.argv[1]):
+        if open(sys.argv[1]).read() == "crash":
+            sys.stderr.write("the engine fell over\n")
+            sys.stderr.flush()
+            os._exit(3)
+        reply.update(kind="failure", code="engine-unavailable", message="libsherpa image not found")
     elif kind == "transcribe":
         reply.update(text="Hello from the phone", language=None, decodeMs=1)
     sys.stdout.write(json.dumps(reply) + "\n")
@@ -87,11 +94,11 @@ fn a_paired_phone_downloads_selects_uses_and_deletes_this_computers_speech_model
 
     let (url, replies) = model_server();
     let user_data = app.paths().user_data.clone();
-    let worker = user_data.join("phone-worker.py");
+    let (worker, fails) = (user_data.join("phone-worker.py"), user_data.join("phone-worker.fails"));
     std::fs::write(&worker, WORKER).unwrap();
     let command = SpeechWorkerCommand {
         program: PathBuf::from("python3"),
-        args: vec![OsString::from("-u"), worker.into_os_string()],
+        args: vec![OsString::from("-u"), worker.into_os_string(), fails.clone().into_os_string()],
     };
     let mut local = LocalVoice::with_command(&user_data, command, PathBuf::new());
     let entry = local.catalog.iter_mut().find(|entry| entry.format == ArchiveFormat::File).expect("a one-file model");
@@ -151,13 +158,30 @@ fn a_paired_phone_downloads_selects_uses_and_deletes_this_computers_speech_model
         "encoding": "pcm_s16le", "sampleRate": 16_000, "channels": 1, "modelId": id,
         "pcmBase64": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, vec![0u8; 32_000]),
     });
+    let spoken = recording.clone();
     let transcript =
-        request(&mut app, &runtime, "the recording is transcribed", async move { s.transcribe(&recording).await })
+        request(&mut app, &runtime, "the recording is transcribed", async move { s.transcribe(&spoken).await })
             .unwrap();
     assert_eq!(transcript.text, "Hello from the phone");
     let usage = std::fs::read_to_string(user_data.join("usage.json")).unwrap();
     assert!(usage.contains("voice-transcription") && usage.contains("local-voice"), "{usage}");
     assert!(!usage.contains("Hello from the phone"));
+
+    // What went wrong in the worker is in the app's log (`warn("worker crashed", …)`), and the
+    // recording is not.
+    let log = user_data.join("logs/aiden-dev.log");
+    for (failure, logged) in [
+        ("crash", ["worker crashed", "the engine fell over"]),
+        ("engine", ["engine unavailable", "libsherpa image not found"]),
+    ] {
+        std::fs::write(&fails, failure).unwrap();
+        let (s, spoken) = (Arc::clone(&speech), recording.clone());
+        request(&mut app, &runtime, failure, async move { s.transcribe(&spoken).await }).unwrap_err();
+        app.wait_until("the log says why", |_| {
+            let log = std::fs::read_to_string(&log).unwrap_or_default();
+            log.contains("local-speech") && logged.iter().all(|line| log.contains(line))
+        });
+    }
 
     let (s, i) = (Arc::clone(&speech), id.clone());
     let status = request(&mut app, &runtime, "the model is deleted", async move { s.delete_model(&i).await }).unwrap();

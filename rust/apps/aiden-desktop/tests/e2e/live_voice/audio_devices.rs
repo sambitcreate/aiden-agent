@@ -143,6 +143,24 @@ fn live_hears_and_speaks_through_the_chosen_devices_and_no_others() {
     assert!(app.live_audio.recorded().is_empty());
 
     app.live_audio.plug_in(&DESK);
+    // Refused by the system, then in use by another app: neither starts a session that hears nothing.
+    let refused = rune::AudioInputError::PermissionDenied("denied".to_owned());
+    let busy = rune::AudioInputError::OpenFailed("AudioQueueStart failed (OSStatus -66681)".to_owned());
+    for (failure, shown) in [
+        (refused, "Microphone access was not granted. You can try again after allowing it in System Settings."),
+        (
+            busy,
+            "The selected microphone is unavailable or busy. Reconnect it or choose another input in Aiden Live settings.",
+        ),
+    ] {
+        app.live_audio.fail_microphones(Some(failure));
+        app.click_button("Start Live");
+        app.wait_until("the microphone error", |a| a.has_text(shown));
+        assert_eq!(fake.snapshot.lock().unwrap().session_id, None, "the session that could not hear ends");
+    }
+    app.live_audio.fail_microphones(None);
+    assert!(app.live_audio.recorded().is_empty());
+
     let before = app.live_audio.played().len();
     app.click_button("Start Live");
     // The speech output, then the connected sound.
@@ -161,7 +179,8 @@ fn a_session_over_the_apps_own_service_uses_the_chosen_microphone_and_is_counted
     let mut app = AppHarness::launch(reporting(Options::default().with_workspace("Live E2E")));
     app.finish_lm_studio_onboarding();
     app.live_audio.plug_in(&DESK);
-    let connector = FakeGeminiLive::for_conversation().connector();
+    let google = FakeGeminiLive::for_conversation();
+    let connector = google.connector();
     app.h.update(|app, _| {
         let stored = app.services.provider_services.store_pi_api_key("google", "fixture-google-key", false);
         stored.expect("key stored");
@@ -186,6 +205,23 @@ fn a_session_over_the_apps_own_service_uses_the_chosen_microphone_and_is_counted
     app.wait_until("the session is counted", |a| reported(a, "voice_used").len() == 1);
     let counted = reported(&app, "voice_used").remove(0);
     assert!(counted.contains("live") && counted.contains("cloud"), "{counted}");
+    // 100 ms said into the chosen microphone reaches Google, as 16-bit samples.
+    assert!(app.live_audio.speak(&[0.25; 1_600]));
+    app.wait_until("Google hears it", |_| google.audio_bytes() == 3_200);
     app.click_key("live-ribbon-end");
     app.wait_until("Live ended", |a| !a.state().live.controller.view().active);
+    app.wait_until("the microphone is released", |a| !a.live_audio.speak(&[0.25; 1_600]));
+}
+
+#[test]
+fn the_devices_page_calls_a_linux_computer_a_computer() {
+    let options = Options::default().with_workspace("Live E2E").with_platform(aiden_core::Platform::Linux);
+    let mut app = AppHarness::launch(options);
+    app.finish_lm_studio_onboarding();
+    open_devices(&mut app);
+    app.wait_until("the note about this computer", |a| {
+        a.has_text(
+            "Saved on this computer. Changes apply the next time you start Live. Allow microphone access to see available device names.",
+        )
+    });
 }

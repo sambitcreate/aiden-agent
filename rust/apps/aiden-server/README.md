@@ -87,7 +87,8 @@ These read and write `<agentDir>` in the formats of main's `packages/cli`:
   holds at most 60 s of 16 kHz mono PCM16. Stop `serve` first. While it runs, a paired phone does the
   same through `/speech`. The engine runs in a process of its own and is looked for in `resources/`
   next to `aiden-server`: `sherpa-onnx-<platform>-<arch>/` and `speech/silero_vad.onnx`
-  (`SHERPA_ONNX_LIBRARY` names another library). Without it, `status` says why and `transcribe` fails.
+  (`SHERPA_ONNX_LIBRARY` names another library). Without it, `status` answers `"ready": false` and
+  `transcribe` fails; the reason is written to stderr, also by `serve`.
 - `search <words>` lists the sessions, imported ones too, whose title and first message have every
   word. `export <session.jsonl> [file]` writes the current branch as `.aiden-chat.json`.
   `import <file>` reads such a file, a Pi journal, or a chat journal of the desktop app, at most

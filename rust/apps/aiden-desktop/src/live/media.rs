@@ -1,14 +1,15 @@
-//! Aiden Live's real devices: the microphone (followed while Rune records it to a private file),
-//! the speakers (Rune's streaming output) and, on macOS, still frames of the main display.
+//! Aiden Live's real devices: the microphone (Rune's live capture, never written to disk), the
+//! speakers (Rune's streaming output) and, on macOS, still frames of the main display.
 //!
 //! Nothing here opens a device until the Live controller asks for it, which it does only after
 //! the user pressed Start Live or chose a screen. Stopping a track or closing a context releases
-//! the device and deletes the capture file.
+//! the device.
 
 #![allow(clippy::disallowed_methods, reason = "follows real audio devices off the UI thread")]
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -19,25 +20,20 @@ use aiden_live::assistant_live_controller::{
 use aiden_live::live_session_bus::BoxFuture;
 use aiden_live::media_core::{
     DisplayMediaStream, DisplayMediaTrack, GEMINI_LIVE_FRAME_JPEG_QUALITY, GEMINI_LIVE_MAX_FRAME_BYTES,
-    gemini_live_scaled_frame_size,
+    GEMINI_LIVE_WORKLET_SAMPLE_RATE, GeminiLivePcmChunker, gemini_live_scaled_frame_size,
 };
-use aiden_voice::wav_audio::WavStreamTail;
 
-use super::audio_devices::{CaptureRecorder, LiveAudio};
+use super::audio_devices::LiveAudio;
 use super::{live_runtime, locked};
 
-/// Live's microphone rate; the tail resamples whatever the device wrote to it.
-const MIC_RATE: usize = 16_000;
-/// 20 ms of audio, the packet size the TS worklet posts.
-const MIC_PACKET_SAMPLES: usize = MIC_RATE / 50;
-/// Most bytes read from the capture file in one pass.
-const MIC_READ_LIMIT: u64 = 256 * 1024;
-/// How often the capture file is checked for new audio.
-const MIC_POLL: Duration = Duration::from_millis(20);
+/// Live's microphone rate; the system resamples whatever the device records to it.
+const MIC_RATE: u32 = GEMINI_LIVE_WORKLET_SAMPLE_RATE;
+/// How often a microphone that sends nothing is checked for having been unplugged.
+const MIC_CHECK: Duration = Duration::from_millis(500);
 /// The gap between packets when several are due at once. The controller sends at most four at a
-/// time and drops the rest, so a burst from the file must not outrun it.
+/// time and drops the rest, so a burst from the device must not outrun it.
 const MIC_PACKET_GAP: Duration = Duration::from_millis(2);
-/// How late the recorder may hand audio over, in seconds. Live adds it to the capture clock when it
+/// How late the system may hand audio over, in seconds. Live adds it to the capture clock when it
 /// decides whether speech began before a question, so it errs on the long side.
 const MIC_LATENCY_SECONDS: f64 = 0.25;
 
@@ -48,46 +44,35 @@ const PLAYBACK_LEAD_FRAMES: u64 = PLAYBACK_RATE as u64 / 25;
 // ---------------------------------------------------------------------------------------------
 // Microphone.
 
-type StartRecorder = Arc<dyn Fn(&Path) -> Result<Box<dyn CaptureRecorder>, AssistantLiveError> + Send + Sync>;
+type OpenMicrophone =
+    Arc<dyn Fn(rune::AudioInputConfig) -> Result<rune::AudioInputStream, AssistantLiveError> + Send + Sync>;
 
 /// The microphone Live opens for a session. Each session gets its own [`Capture`].
 pub(super) struct LiveMicrophone {
-    dir: PathBuf,
-    start_recorder: StartRecorder,
+    open_stream: OpenMicrophone,
     current: Mutex<Option<Arc<Capture>>>,
-    sequence: AtomicU64,
 }
 
 impl LiveMicrophone {
-    /// The session's microphone, capturing under `<user_data>/live-capture`.
+    /// The session's microphone.
     pub(super) fn device(user_data: &Path, audio: &Arc<LiveAudio>) -> Arc<Self> {
-        // Audio a crash left behind, and the file an earlier build wrote beside the profile.
+        // Files an earlier build recorded into, and frames a crash left behind.
         remove_captures(&capture_dir(user_data));
         drop(std::fs::remove_file(user_data.join("live-mic.wav")));
         let audio = Arc::clone(audio);
-        Self::new(capture_dir(user_data), Arc::new(move |path| audio.record(path)))
+        Self::new(Arc::new(move |config| audio.open_microphone(config)))
     }
 
-    fn new(dir: PathBuf, start_recorder: StartRecorder) -> Arc<Self> {
-        Arc::new(Self { dir, start_recorder, current: Mutex::new(None), sequence: AtomicU64::new(0) })
+    fn new(open_stream: OpenMicrophone) -> Arc<Self> {
+        Arc::new(Self { open_stream, current: Mutex::new(None) })
     }
 
-    /// Starts recording. A capture still open is stopped first.
+    /// Opens the device, or says why it can't, before it answers; that can take a moment, so never
+    /// on the window's thread. A capture still open is stopped first.
     pub(super) fn open(&self) -> Result<Arc<dyn MicrophoneStreamPort>, AssistantLiveError> {
         self.stop();
-        create_private_dir(&self.dir)?;
-        let number = self.sequence.fetch_add(1, Ordering::SeqCst) + 1;
-        let path = self.dir.join(format!("mic-{number}.wav"));
-        let recorder = match (self.start_recorder)(&path) {
-            Ok(recorder) => recorder,
-            Err(error) => {
-                drop(std::fs::remove_file(&path));
-                return Err(error);
-            }
-        };
         let capture = Arc::new(Capture {
-            path,
-            recorder: Mutex::new(Some(recorder)),
+            stream: (self.open_stream)(rune::AudioInputConfig::new(MIC_RATE, 1))?,
             stopped: AtomicBool::new(false),
             following: AtomicBool::new(false),
             handler: Mutex::new(None),
@@ -107,7 +92,7 @@ impl LiveMicrophone {
         Arc::new(CaptureWorklet(locked(&self.current).clone()))
     }
 
-    /// Releases the microphone and deletes the capture file, whatever the controller still holds.
+    /// Releases the microphone, whatever the controller still holds.
     pub(super) fn stop(&self) {
         let capture = locked(&self.current).take();
         if let Some(capture) = capture {
@@ -149,10 +134,9 @@ fn create_private_dir(dir: &Path) -> Result<(), String> {
 
 type PacketHandler = Arc<dyn Fn(WorkletMessage) + Send + Sync>;
 
-/// One session's recording.
+/// One session's open microphone.
 struct Capture {
-    path: PathBuf,
-    recorder: Mutex<Option<Box<dyn CaptureRecorder>>>,
+    stream: rune::AudioInputStream,
     stopped: AtomicBool,
     following: AtomicBool,
     handler: Mutex<Option<PacketHandler>>,
@@ -164,11 +148,8 @@ impl Capture {
     fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
         locked(&self.handler).take();
-        let recorder = locked(&self.recorder).take();
-        if let Some(recorder) = recorder {
-            recorder.cancel();
-            drop(std::fs::remove_file(&self.path));
-        }
+        self.stream.set_callback(None);
+        self.stream.stop();
     }
 
     fn seconds(&self) -> f64 {
@@ -177,39 +158,42 @@ impl Capture {
 
     /// Starts handing packets to the worklet's handler. Audio from before this call is dropped, as
     /// a suspended audio context drops it.
-    fn follow(self: &Arc<Self>) {
+    fn follow(self: &Arc<Self>) -> Result<(), String> {
         if self.stopped.load(Ordering::SeqCst) || self.following.swap(true, Ordering::SeqCst) {
-            return;
+            return Ok(());
         }
-        let from = self.seconds();
+        let mut packets = Packets::new()?;
+        let epoch = self.epoch;
+        let (heard, arrived) = channel::<(Vec<f32>, f64)>();
+        self.stream.set_callback(Some(Arc::new(move |samples: &[f32]| {
+            heard.send((samples.to_vec(), epoch.elapsed().as_secs_f64())).ok();
+        })));
         let capture = Arc::clone(self);
         std::thread::spawn(move || {
-            let mut follower = Follower::default();
             while !capture.stopped.load(Ordering::SeqCst) {
-                match follower.read(&capture.path, || capture.seconds()) {
-                    Ok(packets) if packets.is_empty() => std::thread::sleep(MIC_POLL),
-                    Ok(packets) => {
-                        for (data, captured_until) in packets {
-                            if capture.stopped.load(Ordering::SeqCst) {
-                                return;
-                            }
-                            if captured_until < from {
-                                continue;
-                            }
-                            let handler = locked(&capture.handler).clone();
-                            if let Some(handler) = handler {
-                                handler(WorkletMessage::Pcm { data, captured_until: Some(captured_until) });
-                            }
-                            std::thread::sleep(MIC_PACKET_GAP);
-                        }
-                    }
-                    Err(error) => {
-                        eprintln!("aiden: Live can't follow the microphone recording: {error}");
+                let (samples, at) = match arrived.recv_timeout(MIC_CHECK) {
+                    Ok(heard) => heard,
+                    Err(RecvTimeoutError::Timeout) if capture.stream.is_running() => continue,
+                    Err(RecvTimeoutError::Timeout) => {
+                        eprintln!("aiden: Live's microphone stopped: {:?}", capture.stream.state());
                         capture.stop();
+                        return;
                     }
+                    Err(RecvTimeoutError::Disconnected) => return,
+                };
+                for (data, captured_until) in packets.push(&samples, at) {
+                    if capture.stopped.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    let handler = locked(&capture.handler).clone();
+                    if let Some(handler) = handler {
+                        handler(WorkletMessage::Pcm { data, captured_until: Some(captured_until) });
+                    }
+                    std::thread::sleep(MIC_PACKET_GAP);
                 }
             }
         });
+        Ok(())
     }
 }
 
@@ -219,67 +203,32 @@ impl Drop for Capture {
     }
 }
 
-/// Reads a growing WAV file into 20 ms packets stamped on the capture clock.
-struct Follower {
-    file: Option<std::fs::File>,
-    offset: u64,
-    tail: WavStreamTail,
-    pending: Vec<i16>,
-    /// Samples handed out or pending so far.
-    samples: u64,
-    /// When the recording began. Every read gives an upper bound (the audio in the file was captured
-    /// before the read), so the smallest one is kept.
+/// Cuts what the microphone heard into 20 ms packets stamped on the capture clock.
+struct Packets {
+    chunker: GeminiLivePcmChunker,
+    heard: u64,
+    /// Samples in the packets handed out so far.
+    packed: u64,
+    /// When the capture began. Every arrival gives an upper bound (its audio was captured before
+    /// it came), so the smallest one is kept.
     began: f64,
 }
 
-impl Default for Follower {
-    fn default() -> Self {
-        Self {
-            file: None,
-            offset: 0,
-            tail: WavStreamTail::new(),
-            pending: Vec::new(),
-            samples: 0,
-            began: f64::INFINITY,
-        }
+impl Packets {
+    fn new() -> Result<Self, String> {
+        let chunker = GeminiLivePcmChunker::new(f64::from(MIC_RATE))?;
+        Ok(Self { chunker, heard: 0, packed: 0, began: f64::INFINITY })
     }
-}
 
-impl Follower {
-    fn read(&mut self, path: &Path, now: impl Fn() -> f64) -> Result<Vec<(Vec<u8>, f64)>, String> {
-        use std::io::{Read, Seek, SeekFrom};
-        if self.file.is_none() {
-            // The recorder creates the file once the device runs; until then there is nothing to read.
-            self.file = std::fs::File::open(path).ok();
+    fn push(&mut self, samples: &[f32], arrived_at: f64) -> Vec<(Vec<u8>, f64)> {
+        self.heard += samples.len() as u64;
+        self.began = self.began.min(arrived_at - self.heard as f64 / f64::from(MIC_RATE));
+        let mut stamped = Vec::new();
+        for data in self.chunker.push(samples) {
+            self.packed += (data.len() / 2) as u64;
+            stamped.push((data, self.began + self.packed as f64 / f64::from(MIC_RATE)));
         }
-        let Some(file) = self.file.as_mut() else { return Ok(Vec::new()) };
-        let mut bytes = Vec::new();
-        file.seek(SeekFrom::Start(self.offset)).map_err(|error| error.to_string())?;
-        file.by_ref().take(MIC_READ_LIMIT).read_to_end(&mut bytes).map_err(|error| error.to_string())?;
-        if bytes.is_empty() {
-            return Ok(Vec::new());
-        }
-        let read_at = now();
-        self.offset += bytes.len() as u64;
-        let samples = self.tail.push(&bytes)?;
-        self.samples += samples.len() as u64;
-        self.pending.extend(samples);
-        self.began = self.began.min(read_at - self.samples as f64 / MIC_RATE as f64);
-        let whole = self.pending.len() - self.pending.len() % MIC_PACKET_SAMPLES;
-        let first = self.samples - self.pending.len() as u64;
-        let packets = self
-            .pending
-            .drain(..whole)
-            .as_slice()
-            .chunks(MIC_PACKET_SAMPLES)
-            .enumerate()
-            .map(|(index, chunk)| {
-                let end = first + ((index + 1) * MIC_PACKET_SAMPLES) as u64;
-                let data = chunk.iter().flat_map(|sample| sample.to_le_bytes()).collect();
-                (data, self.began + end as f64 / MIC_RATE as f64)
-            })
-            .collect();
-        Ok(packets)
+        stamped
     }
 }
 
@@ -302,7 +251,7 @@ impl MicrophoneTrackPort for MicrophoneTrack {
     }
 }
 
-/// The recorder goes straight to the file, so the node graph has nothing to connect.
+/// The device feeds the packets itself, so the node graph has nothing to connect.
 struct AudioNode;
 
 impl AudioNodePort for AudioNode {
@@ -342,10 +291,7 @@ impl CaptureContextPort for CaptureContext {
     }
     fn resume(&self) -> BoxFuture<Result<(), String>> {
         let resumed = match &self.capture {
-            Some(capture) if !capture.stopped.load(Ordering::SeqCst) => {
-                capture.follow();
-                Ok(())
-            }
+            Some(capture) if !capture.stopped.load(Ordering::SeqCst) => capture.follow(),
             _ => Err("The microphone stopped before Live could use it.".to_owned()),
         };
         Box::pin(async move { resumed })

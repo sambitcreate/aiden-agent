@@ -89,11 +89,25 @@ fn a_recording_the_engine_could_not_hear_is_an_error_and_never_empty_text() {
         fs::write(installed.join(file), "").unwrap();
     }
     fs::write(dir.path().join("note.pcm"), vec![0_u8; 32_000]).unwrap();
-    let mut aiden = real_aiden_command(&agent_dir, dir.path(), &["speech", "transcribe", "note.pcm", spec.id]);
-    let out = aiden.env("SHERPA_ONNX_LIBRARY", dir.path().join("gone.dylib")).output().unwrap();
+    let run = |args: &[&str]| {
+        let mut aiden = real_aiden_command(&agent_dir, dir.path(), &[&["speech"], args].concat());
+        aiden.env("SHERPA_ONNX_LIBRARY", dir.path().join("gone.dylib")).output().unwrap()
+    };
+    let out = run(&["transcribe", "note.pcm", spec.id]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
-    assert!(out.stdout.is_empty() && stderr.contains("On-device engine failed to load"), "{stderr}");
+    assert!(out.stdout.is_empty(), "{stderr}");
+    // main's local-speech-process-core.ts:44-51: advice for the person, the loader's words for the log.
+    let advice =
+        "On-device voice couldn't start. Restart Aiden, or choose a cloud provider in Settings → Voice & Speech.";
+    let reason = "[local-speech] engine unavailable: On-device engine failed to load";
+    assert!(stderr.contains(advice) && stderr.contains(reason), "{stderr}");
+
+    let out = run(&["status"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let status: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(status["engine"]["ready"], false, "{status}");
+    assert!(stderr.contains(reason), "{stderr}");
 }
 
 /// aiden-remote-speech-core.ts:233-234: a decode that heard something counts as voice used, by fixed

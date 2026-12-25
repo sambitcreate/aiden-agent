@@ -33,6 +33,8 @@ enum Mode {
 struct ServerState {
     mode: Mode,
     requests: Vec<Option<String>>,
+    /// Stalled connections the app has closed.
+    closed: usize,
 }
 
 struct TestServer {
@@ -40,6 +42,17 @@ struct TestServer {
     state: Arc<Mutex<ServerState>>,
     stop: Arc<AtomicBool>,
     handle: Option<thread::JoinHandle<()>>,
+}
+
+impl TestServer {
+    /// Waits for the app to close the connection the server left hanging.
+    fn assert_stalled_connection_closed(&self) {
+        let started = std::time::Instant::now();
+        while self.state.lock().unwrap().closed == 0 {
+            assert!(started.elapsed() < Duration::from_secs(10), "the download left its connection open");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
 
 impl Drop for TestServer {
@@ -58,7 +71,7 @@ impl Drop for TestServer {
 fn serve(bytes: Vec<u8>, initial_mode: Mode) -> TestServer {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let addr = listener.local_addr().expect("local_addr");
-    let state = Arc::new(Mutex::new(ServerState { mode: initial_mode, requests: Vec::new() }));
+    let state = Arc::new(Mutex::new(ServerState { mode: initial_mode, requests: Vec::new(), closed: 0 }));
     let stop = Arc::new(AtomicBool::new(false));
     let state_clone = Arc::clone(&state);
     let stop_clone = Arc::clone(&stop);
@@ -147,9 +160,14 @@ fn serve(bytes: Vec<u8>, initial_mode: Mode) -> TestServer {
                     let _ = stream.write_all(&slice[..100.min(slice.len())]);
                     let _ = stream.flush();
                     // Hold socket open until client closes or read returns EOF/error.
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
                     let mut drain = [0u8; 16];
-                    let _ = stream.read(&mut drain);
+                    let timed_out = stream.read(&mut drain).is_err_and(|err| {
+                        matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)
+                    });
+                    if !timed_out {
+                        st_clone.lock().unwrap().closed += 1;
+                    }
                     let _ = &stop_conn;
                     return;
                 }
@@ -338,6 +356,7 @@ fn a_stalled_stream_aborts_with_a_retryable_error() {
     let err = manager.download_model("fixture").unwrap_err();
     assert!(err.to_ascii_lowercase().contains("stalled"), "{err}");
     assert!(root.path().join(".partial/fixture.tar.bz2.part").exists());
+    server.assert_stalled_connection_closed();
 }
 
 /// ts: progress passes through verify before extract
@@ -537,6 +556,7 @@ fn cancel_keeps_the_partial_and_the_next_download_resumes_from_it() {
     assert!(manager.local_model_download_states().is_empty());
     let partial = fs::metadata(root.path().join(".partial/fixture.tar.bz2.part")).unwrap().len();
     assert!(partial > 0 && partial < bytes.len() as u64);
+    server.assert_stalled_connection_closed();
 
     server.state.lock().unwrap().mode = Mode::Normal;
     manager.download_model("fixture").unwrap();
