@@ -397,6 +397,7 @@ pub fn discover_authorization_server_metadata(
 /// The discovery one sign-in uses: a configured metadata document when the server names one,
 /// otherwise the protected-resource `authorization_servers` (or the service origin), then that
 /// authorization server's metadata.
+#[derive(Default)]
 pub struct DiscoveryOptions<'a> {
     /// The MCP server URL.
     pub service_url: &'a str,
