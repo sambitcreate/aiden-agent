@@ -4346,6 +4346,7 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     // NOTE O-peers2: pairing match codes/results and project transfers that settled off the UI thread.
     changed |= crate::peers::poll_background(s);
     changed |= crate::remote_chat::poll(s, tx);
+    changed |= crate::hosts::shell::show_notice(s);
     // NOTE R-sched-C: Settings → Storage mounts on open and lands its background answers.
     changed |= crate::hosts::storage::poll(s);
     // NOTE V7-2: the Images studio, Settings → Image Generation, and the close they may hold.

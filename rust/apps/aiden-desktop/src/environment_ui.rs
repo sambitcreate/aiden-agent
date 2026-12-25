@@ -2709,7 +2709,7 @@ fn branch_picker_popover(s: &App) -> El {
             })
             .autofocus();
         if !busy {
-            field = field.on_submit(move |s: &mut App, tx| {
+            field = field.on_submit(move |s: &mut App, _tx| {
                 if s.environment_ui.git_busy || s.environment_ui.git_probe.unborn {
                     return;
                 }
@@ -2763,7 +2763,7 @@ fn branch_picker_popover(s: &App) -> El {
                         .size(Size::Small)
                         .disabled(submit_disabled)
                         .reduced(m.reduced)
-                        .on_press(move |s: &mut App, tx| {
+                        .on_press(move |s: &mut App, _tx| {
                             let name = s.environment_ui.new_branch_name.text.clone();
                             if is_worktree {
                                 s.create_worktree_from_branch(&name, |_| ());

@@ -5,18 +5,20 @@
 
 use std::sync::{Arc, Barrier, Condvar, Mutex, PoisonError};
 
+use aiden_chat_orchestration::post_turn_settlement::PostTurnSettlementTaskOptions;
 use aiden_chats::store::AppendMeta;
-use aiden_e2e::AppHarness;
+use aiden_e2e::{AppHarness, ScriptedCall, ToolScenario};
 use aiden_json::{Object, Value, json};
 use aiden_limits::spending_core::SpendingOwner;
 
-use super::{launch, paired_chat, remote_chat_id, scroll_up_until, wait_both};
+use super::{buttons_named, launch, paired_chat, remote_chat_id, scroll_up_until, wait_both};
+use crate::peers_remote_new_chat::new_chat_on_mac_b;
 
 /// A computer that answers nobody until this is dropped: its runtime's threads are all busy.
-struct Stalled(Arc<(Mutex<bool>, Condvar)>);
+pub(crate) struct Stalled(Arc<(Mutex<bool>, Condvar)>);
 
 impl Stalled {
-    fn new(app: &AppHarness) -> Self {
+    pub(crate) fn new(app: &AppHarness) -> Self {
         let runtime = &app.state().services.background.as_ref().expect("the app started").runtime;
         let threads = runtime.metrics().num_workers();
         let over: Arc<(Mutex<bool>, Condvar)> = Arc::default();
@@ -45,7 +47,7 @@ fn draft(app: &AppHarness) -> &str {
     &app.state().composer.edit.text
 }
 
-fn go(app: &mut AppHarness, both: &mut AppHarness, host_id: &str, chat_id: &str) {
+pub(super) fn go(app: &mut AppHarness, both: &mut AppHarness, host_id: &str, chat_id: &str) {
     let (host, chat) = (host_id.to_owned(), chat_id.to_owned());
     app.h.update(move |s, tx| aiden_shell::host::SidebarHost::open_remote_chat(s, &host, &chat, tx));
     wait_both(app, both, "the chat on the other Mac", |a, _| {
@@ -53,7 +55,7 @@ fn go(app: &mut AppHarness, both: &mut AppHarness, host_id: &str, chat_id: &str)
     });
 }
 
-fn leave(app: &mut AppHarness) {
+pub(super) fn leave(app: &mut AppHarness) {
     app.h.update(|s, _| s.navigate(aiden_shell_core::route::Route::Home));
     app.wait_until("a new chat on this Mac", |a| a.h.by_key("remote-chat-view").is_none());
 }
@@ -146,4 +148,145 @@ fn older_messages_of_a_slow_mac_load_while_this_window_goes_on() {
     drop(stalled);
     wait_both(&mut mac_a, &mut mac_b, "the first message", |a, _| loaded(a) == 64);
     assert_eq!(draft(&mac_a), "Written while it loads");
+}
+
+fn inert(app: &AppHarness, key: &str) -> bool {
+    app.h.elements().iter().any(|element| element.key.as_deref() == Some(key) && element.inert)
+}
+
+/// `RemoteNewChatView` while `starting`: the composer is `inert` and says "Sending…"
+/// (`composer.tsx:1012`, `:3571-3582`), so the first message is the one that was sent.
+#[test]
+fn a_new_chat_on_a_slow_mac_stays_as_it_was_sent() {
+    let _remote_ports = aiden_e2e::hold_remote_port_range();
+    let mut mac_b = launch("Studio project");
+    let mut mac_a = launch("Laptop project");
+    new_chat_on_mac_b(&mut mac_a, &mut mac_b);
+    let model = aiden_desktop::peers::NEW_CHAT_MODEL_TRIGGER_KEY;
+    wait_both(&mut mac_a, &mut mac_b, "Mac B's models", |a, _| {
+        a.state().peers.active_new_chat.as_ref().is_some_and(|chat| chat.model.is_some()) && a.h.by_key(model).is_some()
+    });
+    let input = aiden_desktop::view::COMPOSER_INPUT_KEY;
+    assert!(!inert(&mac_a, input) && !mac_a.has_text("Sending\u{2026}"));
+    let picker = mac_a.h.by_key(model).expect("the model picker").center();
+
+    let stalled = Stalled::new(&mac_b);
+    mac_a.send("Start with the release notes");
+    mac_a.wait_until("the message is on its way", |a| a.has_text("Sending\u{2026}"));
+    assert!(inert(&mac_a, input), "nobody can type into a message that was sent");
+    mac_a.type_text(" and one more thing");
+    assert!(!draft(&mac_a).contains("one more thing"), "{}", draft(&mac_a));
+    mac_a.h.rt.pointer_down(picker.0, picker.1);
+    mac_a.h.rt.pointer_up(picker.0, picker.1);
+    mac_a.pump();
+    assert!(mac_a.all("menuitemradio").is_empty(), "nor choose another model for it");
+    drop(stalled);
+    wait_both(&mut mac_a, &mut mac_b, "the chat on Mac B", |a, _| {
+        a.h.by_key("remote-chat-view").is_some() && a.has_text("Start with the release notes")
+    });
+    let chat_id = remote_chat_id(&mac_a);
+    assert!(!saved_on(&mac_b, &chat_id).contains("one more thing"));
+    assert!(!inert(&mac_a, input) && draft(&mac_a).is_empty(), "the next message can be written");
+}
+
+/// Each chat waits for its own fork: `useState(forking)` lives in the pane of one chat
+/// (`remote-chat-view.tsx`), and the fork of a chat that was left and opened again is not asked for twice.
+#[test]
+fn a_slow_fork_holds_only_its_own_chat() {
+    let _remote_ports = aiden_e2e::hold_remote_port_range();
+    let mut mac_b = launch("Studio project");
+    let mut mac_a = launch("Laptop project");
+    let host_id = paired_chat(&mut mac_a, &mut mac_b);
+    let chat_id = remote_chat_id(&mac_a);
+    leave(&mut mac_a);
+    mac_b.send("A chat of its own");
+    mac_b.wait_for_reply(aiden_fake_provider::E2E_ASSISTANT_RESPONSE);
+    let other = mac_b.state().open_chat_id().expect("Mac B's own chat").to_owned();
+    let forks = |b: &AppHarness| {
+        let chats = b.state().services.chats.list(None).expect("Mac B's chats");
+        chats.iter().filter(|chat| chat.get("forkedFrom").is_some()).count()
+    };
+    go(&mut mac_a, &mut mac_b, &host_id, &chat_id);
+    wait_both(&mut mac_a, &mut mac_b, "the replies", |a, _| {
+        buttons_named(a, "Fork from here").len() == 2 && !a.is_disabled("button", "Fork from here")
+    });
+
+    // Mac B still settles a picture of this chat, which its fork waits for.
+    let settled: Arc<(Mutex<bool>, Condvar)> = Arc::default();
+    let waiting = Arc::clone(&settled);
+    mac_b.state().services.post_turn_settlement.enqueue_sync(
+        chat_id.as_str(),
+        "display-image-artifact-cleanup",
+        move || {
+            let held = waiting.0.lock().unwrap_or_else(PoisonError::into_inner);
+            drop(waiting.1.wait_while(held, |settled| !*settled));
+            Ok(())
+        },
+        PostTurnSettlementTaskOptions::default(),
+    );
+    let fork = buttons_named(&mac_a, "Fork from here").remove(0);
+    mac_a.h.click_node(&fork);
+    mac_a.wait_until("the fork is on its way", |a| a.is_disabled("button", "Fork from here"));
+
+    go(&mut mac_a, &mut mac_b, &host_id, &other);
+    wait_both(&mut mac_a, &mut mac_b, "the other chat's reply", |a, _| buttons_named(a, "Fork from here").len() == 1);
+    assert!(!mac_a.is_disabled("button", "Fork from here"), "the other chat has no fork of its own under way");
+    go(&mut mac_a, &mut mac_b, &host_id, &chat_id);
+    wait_both(&mut mac_a, &mut mac_b, "the replies again", |a, _| buttons_named(a, "Fork from here").len() == 2);
+    assert!(mac_a.is_disabled("button", "Fork from here"), "this chat's fork is still under way");
+    assert_eq!(forks(&mac_b), 0);
+
+    *settled.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    settled.1.notify_all();
+    wait_both(&mut mac_a, &mut mac_b, "the fork opens", |a, _| {
+        a.h.by_key("remote-chat-view").is_some() && ![&chat_id, &other].contains(&&remote_chat_id(a))
+    });
+    assert_eq!(forks(&mac_b), 1);
+}
+
+/// `answerQuestion`'s catch (`remote-chat-view.tsx`): an answer that the other computer refuses is
+/// said, never dropped.
+#[test]
+fn an_answer_that_the_other_mac_refuses_is_said() {
+    let _remote_ports = aiden_e2e::hold_remote_port_range();
+    let mut mac_b = launch("Studio project");
+    let mut mac_a = launch("Laptop project");
+    paired_chat(&mut mac_a, &mut mac_b);
+    let chat_id = remote_chat_id(&mac_a);
+    let question = json!({ "questions": [{
+        "question": "Which format?", "header": "Format",
+        "options": [{ "label": "JSON", "description": "Data." }, { "label": "YAML", "description": "Text." }],
+    }] });
+    let scenario = mac_b
+        .provider
+        .enqueue_tool_scenario(ToolScenario {
+            prompt: "Ask me about the format".to_owned(),
+            calls: vec![ScriptedCall {
+                name: "ask_user_question".to_owned(),
+                arguments: question.as_object().expect("an object").clone(),
+            }],
+            final_text: "JSON it is.".to_owned(),
+        })
+        .expect("enqueue the question");
+    mac_a.send("Ask me about the format");
+    wait_both(&mut mac_a, &mut mac_b, "the question on both Macs", |a, _| a.role("heading", "Which format?").is_some());
+    let option = aiden_feature_composer::option_key(0, 1);
+    mac_a.click_key(&option);
+    mac_a.pump();
+    let submit = mac_a.button("Submit").expect("Submit");
+
+    // Mac B's owner answers first, so the answer from Mac A comes too late.
+    mac_b.h.update(move |s, tx| aiden_shell::host::SidebarHost::open_chat(s, &chat, tx));
+    mac_b.wait_until("the question on Mac B", |b| b.role("heading", "Which format?").is_some());
+    mac_b.click_key(&aiden_feature_composer::option_key(0, 0));
+    mac_b.pump();
+    mac_b.click_button("Submit");
+    mac_b.wait_until("Mac B goes on", |_| scenario.state().completed);
+    let before = mac_a.state().live_toasts();
+    mac_a.h.click_node(&submit);
+    wait_both(&mut mac_a, &mut mac_b, "why the answer was not taken", |a, _| {
+        a.state().live_toasts().len() > before.len()
+    });
+    let toasts = mac_a.state().live_toasts();
+    assert!(toasts.iter().any(|toast| toast.to_lowercase().contains("question")), "{toasts:?}");
 }

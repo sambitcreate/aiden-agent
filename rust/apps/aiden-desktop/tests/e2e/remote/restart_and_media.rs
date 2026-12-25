@@ -128,7 +128,7 @@ pub(crate) fn pair(app: &mut AppHarness, device_type: &str, accepts_bots: bool) 
 }
 
 /// The desktop serving again after a relaunch; the phone reaches it on its saved port.
-fn serving_again(app: &mut AppHarness, phone: &mut Phone) {
+pub(crate) fn serving_again(app: &mut AppHarness, phone: &mut Phone) {
     app.h.update(|state, _| {
         let runtime = &state.services.background.as_ref().expect("the app started").runtime;
         let status = state.services.remote.set_enabled(runtime, true).expect("Remote Access runs").status;

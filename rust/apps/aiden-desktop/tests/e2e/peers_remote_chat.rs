@@ -10,7 +10,8 @@
 //! real network or Keychain.
 
 mod queue;
-mod slow_host;
+mod sidebar_writes;
+pub(crate) mod slow_host;
 
 use aiden_core::Clock as _;
 use aiden_core::SystemClock;

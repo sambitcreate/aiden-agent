@@ -362,18 +362,21 @@ pub fn mark_chat_read(s: &mut App, host_id: &str, chat_id: &str) {
 /// later poll; `Err` when nothing was asked.
 pub fn rename_chat(
     s: &mut App,
-    host_id: &str,
-    chat_id: &str,
+    chat: &SidebarRemoteChatRef,
     title: &str,
     then: impl FnOnce(&mut App, &mut Tx, Result<(), String>) + Send + 'static,
 ) -> Result<(), String> {
-    let chat = remote_chat(s, host_id, chat_id);
-    let label = chat.as_ref().map_or_else(|| "that computer".to_owned(), |c| c.host_label.clone());
-    let Some(revision) = chat.and_then(|c| c.revision) else {
+    let label = chat.host_label.clone();
+    let Some(adapter) = open_adapter(s, &chat.host_id) else {
+        let noun = aiden_settings_core::copy::local_computer_noun(s.env.platform);
+        return Err(format!("{label} is no longer paired with this {noun}."));
+    };
+    let Some(revision) = remote_chat(s, &chat.host_id, &chat.chat_id).and_then(|chat| chat.revision) else {
+        adapter.dispose();
         return Err(format!("That chat is no longer on {label}."));
     };
-    let adapter = open_adapter(s, host_id).ok_or(UNPAIRED)?;
-    let ask = RenameAsk { adapter, host_id: host_id.to_owned(), chat_id: chat_id.to_owned(), title: title.to_owned() };
+    let ask =
+        RenameAsk { adapter, host_id: chat.host_id.clone(), chat_id: chat.chat_id.clone(), title: title.to_owned() };
     let settle = move |s: &mut App, tx: &mut Tx, result: Result<(), HostChatControlError>| {
         let settled = result.map_err(|error| {
             if is_revision_conflict(&error) {

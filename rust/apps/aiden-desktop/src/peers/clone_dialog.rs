@@ -11,7 +11,7 @@ use aiden_feature_peers::peer_project_clone_dialog::{
 use aiden_json::Value;
 use aiden_peer::hosts::host_chat_adapter::{HostChatAdapter as _, host_result_value};
 use aiden_peer::hosts::host_resources::{HostBrowserPage, HostBrowserRoot};
-use aiden_peer::hosts::remote_host_adapter::RemoteHostAdapter;
+use aiden_peer::hosts::remote_host_adapter::{PeerHostTransport, RemoteHostAdapter};
 use aiden_peer::{PeerOperationOutcome, PeerProjectSource};
 use async_trait::async_trait;
 use rune::El;

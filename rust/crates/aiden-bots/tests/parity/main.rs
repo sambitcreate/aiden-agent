@@ -88,6 +88,7 @@ mod bot_settings_changes_service;
 mod bot_settings_changes_tool;
 mod bot_share_image_tool;
 mod bot_skill_content_watcher;
+mod bot_skill_grants_from_electron;
 mod bot_skill_inventory;
 mod bot_skills;
 mod bot_store_core;

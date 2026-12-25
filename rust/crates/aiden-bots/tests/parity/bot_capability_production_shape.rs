@@ -436,7 +436,7 @@ fn shipping_bot_inventory_is_wired_to_canonical_pi_providers_and_model_drift_fen
     assert!(lease.assert_current().is_err());
 }
 
-struct StoreTestIncarnations;
+pub struct StoreTestIncarnations;
 
 impl aiden_bots::capability::incarnation_store::BotCapabilityIncarnationStore for StoreTestIncarnations {
     fn reconcile_namespace(

@@ -10,7 +10,7 @@ use aiden_feature_composer::{
     ComposerApprovalsPatch, ComposerHost, ComposerSlot, ComposerSnapshot, ComposerState, SendMode, SubmittedDraft,
     WorkspaceApprovals,
 };
-use aiden_json::Value;
+use aiden_json::{Object, Value};
 use aiden_shell_core::route::Route;
 use aiden_ui::{Motion, Pal, Type};
 use rune::{El, Tx};

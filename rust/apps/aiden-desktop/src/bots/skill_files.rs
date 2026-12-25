@@ -65,6 +65,38 @@ pub(super) fn name_sources(
 mod tests {
     use super::*;
 
+    /// The files and the ids that main's `discoverSkillCandidates` gave them (see
+    /// `bot_skill_grants_from_electron.rs` in aiden-bots).
+    #[test]
+    fn skill_files_have_the_identity_that_electron_gave_them() {
+        let main = include_str!("../../../../crates/aiden-bots/tests/fixtures/electron-skill-grants.json");
+        let main: serde_json::Value = serde_json::from_str(main).expect("main's fixture");
+        let root = tempfile::tempdir().expect("a temporary folder");
+        let root = std::fs::canonicalize(root.path()).expect("its real path");
+        for (file, text) in main["files"].as_object().expect("the files") {
+            let file = root.join(file);
+            std::fs::create_dir_all(file.parent().expect("a folder")).expect("a skill folder");
+            std::fs::write(file, text.as_str().expect("its text")).expect("a skill file");
+        }
+        let (home, bot) = (root.join("home"), root.join("bot"));
+        let moved = |id: &serde_json::Value, from: &str, to: &Path| {
+            id.as_str().expect("an id").replace(main[from].as_str().expect("a folder"), &to.display().to_string())
+        };
+        for (list, folder) in [("global", None), ("withBotHome", Some(bot.as_path()))] {
+            let expected: Vec<String> = main["discovered"][list]
+                .as_array()
+                .expect("a list")
+                .iter()
+                .map(|skill| {
+                    let id = moved(&skill["id"], "botHome", &bot);
+                    moved(&serde_json::Value::String(id), "home", &home)
+                })
+                .collect();
+            let found = discover(Some(&home), &home.join(".aiden"), folder);
+            assert_eq!(found.into_iter().map(|skill| skill.id).collect::<Vec<_>>(), expected, "{list}");
+        }
+    }
+
     #[test]
     fn a_skill_of_this_computer_hides_a_bots_own_of_the_same_name() {
         let root = tempfile::tempdir().expect("a temporary folder");

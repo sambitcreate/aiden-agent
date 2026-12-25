@@ -33,6 +33,13 @@ pub(crate) fn app_icon_pixels() -> Option<rune::Pixels> {
     })
 }
 
+/// `toast.error` of the sidebar's dialogs: what [`aiden_shell::host::ShellUi::notice`] holds.
+pub(crate) fn show_notice(s: &mut App) -> bool {
+    let Some(notice) = s.shell.notice.take() else { return false };
+    s.toast_error_now(&notice, None);
+    true
+}
+
 impl SidebarHost for App {
     fn sidebar(&self) -> &SidebarData {
         &self.sidebar
@@ -269,7 +276,7 @@ impl SidebarHost for App {
         title: &str,
     ) -> Result<(), String> {
         let row = row.to_owned();
-        crate::peer_sidebar::rename_chat(self, &chat.host_id, &chat.chat_id, title, move |s, tx, result| {
+        crate::peer_sidebar::rename_chat(self, chat, title, move |s, tx, result| {
             aiden_shell::dialogs::settle_remote_rename(s, &row, result, tx);
         })
     }

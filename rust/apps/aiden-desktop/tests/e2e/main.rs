@@ -132,6 +132,10 @@ mod remote_desktop_workspace;
 mod remote_keep_awake;
 #[path = "remote/phone_features.rs"]
 mod remote_phone_features;
+#[path = "remote/phone_forks.rs"]
+mod remote_phone_forks;
+#[path = "remote/phone_helpers.rs"]
+mod remote_phone_helpers;
 mod remote_provider_creation;
 #[path = "remote/restart_and_media.rs"]
 mod remote_restart_and_media;
@@ -182,6 +186,7 @@ mod workspace_panel;
 mod workspace_settings;
 mod worktree_dialog;
 mod worktree_folder_deleted;
+mod worktree_slow_git;
 
 /// A snapshot/debug switch (`AIDEN_SNAP_DIR`, `AIDEN_SNAP_DARK`) read through
 /// [`aiden_core::EnvSnapshot`] rather than the ambient environment (`clippy.toml` disallows
