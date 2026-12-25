@@ -32,6 +32,7 @@ use aiden_subagents::effect_v2::{
     DurableSubagentEffectOwnerV2, FinishDurableSubagentEffectV2Input, McpToolCallNotSentError,
     PrepareDurableSubagentEffectV2Input,
 };
+use aiden_subagents::safe_text::is_safe_subagent_identifier;
 use aiden_subagents::wire::{SubagentContextModeV2, SubagentExecutionModeV2};
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
@@ -161,6 +162,9 @@ type InspectHook = Arc<dyn Fn(usize, usize) -> SubagentMcpMutationInspectionV2 +
 type DispatchHook = Arc<dyn Fn(FenceFn, CancellationToken) -> DispatchFuture + Send + Sync>;
 type RedactHook = Arc<dyn Fn(&str, usize) -> String + Send + Sync>;
 
+/// A UUID that makes no safe identifier: part of it could hide encoded text.
+const REFUSED_UUID: &str = "00000000-0000-4000-8000-00000000001f";
+
 /// TS `HarnessOptions`.
 #[derive(Default, Clone)]
 struct HarnessOptions {
@@ -172,6 +176,7 @@ struct HarnessOptions {
     dispatch: Option<DispatchHook>,
     redact: Option<RedactHook>,
     fail_journal: Option<&'static str>,
+    refused_uuid_first: bool,
 }
 
 #[derive(Default)]
@@ -197,7 +202,11 @@ impl RecordingJournal {
 
 #[async_trait]
 impl SubagentMcpMutationJournalV2 for RecordingJournal {
-    async fn prepare_effect(&self, _input: PrepareDurableSubagentEffectV2Input) -> Result<(), String> {
+    async fn prepare_effect(&self, input: PrepareDurableSubagentEffectV2Input) -> Result<(), String> {
+        // `SubagentRunStoreV2::prepare_effect` refuses such an input.
+        if !is_safe_subagent_identifier(&input.effect_id) {
+            return Err("Invalid durable subagent V2 effect preparation.".to_owned());
+        }
         self.record("prepared")
     }
     async fn authorize_effect(&self, _owner: DurableSubagentEffectOwnerV2) -> Result<(), String> {
@@ -341,6 +350,7 @@ fn harness(raw_result: Value, options: HarnessOptions) -> Run {
     let network_allowed = options.network_allowed.unwrap_or(true);
     let approve = options.request_approval.unwrap_or(true);
     let prior_unknown = options.prior_unknown;
+    let refused_uuid_first = AtomicBool::new(options.refused_uuid_first);
     let gate = SubagentMcpMutationBrokerV2::new(SubagentMcpMutationBrokerV2Input {
         authority: authority(),
         child_id: "child-1".to_owned(),
@@ -361,7 +371,10 @@ fn harness(raw_result: Value, options: HarnessOptions) -> Run {
         find_prior_unknown_effect: Arc::new(move |_| Box::pin(async move { Ok(prior_unknown) })),
         run_signal: None,
         now: Some(Arc::new(move || clock_c.load(Ordering::SeqCst))),
-        random_uuid: Some(Arc::new(|| "effect-1".to_owned())),
+        random_uuid: Some(Arc::new(move || {
+            let refused = refused_uuid_first.swap(false, Ordering::SeqCst);
+            if refused { REFUSED_UUID.to_owned() } else { "effect-1".to_owned() }
+        })),
         timeout_ms: options.timeout_ms,
     })
     .unwrap();
@@ -396,6 +409,15 @@ async fn mutation_broker_durably_prepares_authorizes_dispatches_once_and_complet
     assert_eq!(run.session_count(), 3);
     assert!(result.is_ok());
     assert_matches(&result, "reported that the approved mutation succeeded");
+}
+
+/// Not in main (`safeEffectId`, `subagent-mcp-mutation.ts:441`, lets such an id through).
+#[tokio::test]
+async fn a_random_id_that_the_journal_refuses_is_replaced_before_the_card() {
+    let run = harness(published(), HarnessOptions { refused_uuid_first: true, ..HarnessOptions::default() });
+    assert_eq!(run.gate.before_tool_call(tool_context(), None).await, None);
+    assert!(run.gate.execute(exact_call()).await.is_ok());
+    assert_eq!(run.raw_calls(), 1);
 }
 
 /// ts: server isError truth is remote_error and never retries
@@ -546,8 +568,11 @@ async fn post_dispatch_transport_failure_and_timeout_seal_unknown_without_retry(
 #[tokio::test]
 async fn malformed_and_oversized_post_dispatch_responses_become_unknown() {
     let many_parts: Vec<Value> = (0..257).map(|_| json!({ "type": "text", "text": "x" })).collect();
+    // main counts an answer without `isError` here too (subagent-mcp-mutation.test.ts:393,
+    // subagent-mcp-mutation.ts:327-330); by the MCP specification it is a success, see below.
     for response in [
-        json!({ "content": [] }),
+        json!({}),
+        json!({ "isError": null, "content": [] }),
         json!({ "isError": "false", "content": [] }),
         json!({ "isError": false, "content": [{ "type": "text", "text": "x".repeat(256 * 1024) }] }),
         json!({ "isError": false, "content": many_parts }),
@@ -560,6 +585,18 @@ async fn malformed_and_oversized_post_dispatch_responses_become_unknown() {
         assert_eq!(run.raw_calls(), 1);
         assert_eq!(run.last_transition().as_deref(), Some("unknown"));
     }
+}
+
+/// The MCP specification: a missing `isError` means false. main reports "unknown"
+/// (`.orch/ELECTRON-DEFECTS.md`).
+#[tokio::test]
+async fn an_answer_without_is_error_is_a_finished_success() {
+    let run = harness(json!({ "content": [{ "type": "text", "text": "sent" }] }), HarnessOptions::default());
+    run.gate.before_tool_call(tool_context(), None).await;
+    let result = run.gate.execute(exact_call()).await.unwrap();
+    assert!(result.contains("sent"), "{result}");
+    assert_eq!(run.raw_calls(), 1);
+    assert_eq!(run.last_transition().as_deref(), Some("completed"));
 }
 
 /// ts: final fence, refreshed credential redaction, and schema drift fail closed

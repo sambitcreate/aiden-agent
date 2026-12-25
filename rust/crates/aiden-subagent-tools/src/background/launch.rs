@@ -182,7 +182,7 @@ pub struct BackgroundApprovalPlan {
     pub shell_run_grant: Option<Arc<SubagentRunGrantV2>>,
     pub file_mutator_binary: Option<PathBuf>,
     pub shell_binary: Option<PathBuf>,
-    /// Re-runs and detached runs have no interactive prompt: approvals fail closed.
+    /// Re-runs have no interactive prompt: approvals fail closed.
     pub fail_closed_approvals: bool,
 }
 

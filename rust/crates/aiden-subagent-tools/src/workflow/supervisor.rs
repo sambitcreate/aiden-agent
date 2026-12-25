@@ -70,6 +70,7 @@ use crate::workflow::script_orchestrator::{
     WorkflowScriptRequestKind, execute_workflow_script, format_workflow_script_tool_result,
     parse_workflow_script_request, validate_workflow_script_request,
 };
+pub use crate::workflow::supervisor_error::WorkflowSupervisorError;
 
 /// TS `MAX_SUBAGENT_LAUNCHES_PER_GENERATION`.
 pub const MAX_SUBAGENT_LAUNCHES_PER_GENERATION: usize = 8;
@@ -136,6 +137,8 @@ pub struct WorkflowCustomAgentBinding {
     pub name: String,
     pub digest: String,
     pub prompt_body: String,
+    /// TS `narrowed.readToolCeiling`: the read tools the agent declares.
+    pub read_tool_ceiling: Vec<String>,
     pub allowed_write_tools: Option<Vec<String>>,
 }
 
@@ -884,7 +887,10 @@ impl WorkflowSupervisor {
                 definition: &definition,
                 requested_role: task.role,
                 requested_capabilities: to_requested_capabilities(&requested),
-                inherited_read_ceiling: Vec::new(),
+                inherited_read_ceiling: aiden_subagents::capability_profile::SUBAGENT_READ_TOOL_NAMES
+                    .iter()
+                    .map(|name| (*name).to_owned())
+                    .collect(),
                 requested_max_turns: task.max_turns,
                 default_max_turns: MAX_SUBAGENT_CHILD_TURNS,
                 requested_model: task.model.clone(),
@@ -910,6 +916,7 @@ impl WorkflowSupervisor {
                 name: definition.name.clone(),
                 digest: definition.digest.clone(),
                 prompt_body: definition.prompt_body.clone(),
+                read_tool_ceiling: narrowed.read_tool_ceiling,
                 allowed_write_tools: narrowed.allowed_write_tools,
             },
             caps,
@@ -1911,7 +1918,13 @@ impl WorkflowSupervisor {
         if !allow_acceptance {
             deps.gates_disabled = true;
         }
-        let attestation_required = allow_acceptance && task.acceptance.is_some();
+        let attestation_required = allow_acceptance
+            && aiden_subagents::supervisor::acceptance_attestation_required(
+                &deps,
+                aiden_subagents::wire::SubagentExecutionModeV2::Foreground,
+                &task,
+                &authority,
+            );
         let max_turns = task.max_turns.unwrap_or(MAX_SUBAGENT_CHILD_TURNS);
         let consume = prepared.consume_network_operation.clone();
         let counting_usage = Arc::clone(&usage);
@@ -2823,40 +2836,3 @@ fn guidance_deferred(what: &str) -> String {
 fn workflow_error_text(e: &WorkflowResumeError) -> String {
     e.message.clone()
 }
-
-/// The workflow methods' errors: a plain message, or a typed `WorkflowResumeError` (TS
-/// `instanceof WorkflowResumeError` with its `code`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WorkflowSupervisorError {
-    Message(String),
-    Resume(WorkflowResumeError),
-}
-
-impl WorkflowSupervisorError {
-    fn message(text: &str) -> Self {
-        Self::Message(text.to_owned())
-    }
-
-    fn resume(e: WorkflowResumeError) -> Self {
-        Self::Resume(e)
-    }
-
-    /// The `WorkflowResumeError` code, when there is one.
-    pub fn code(&self) -> Option<&'static str> {
-        match self {
-            Self::Resume(e) => Some(e.code),
-            Self::Message(_) => None,
-        }
-    }
-}
-
-impl std::fmt::Display for WorkflowSupervisorError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Message(m) => f.write_str(m),
-            Self::Resume(e) => f.write_str(&e.message),
-        }
-    }
-}
-
-impl std::error::Error for WorkflowSupervisorError {}
