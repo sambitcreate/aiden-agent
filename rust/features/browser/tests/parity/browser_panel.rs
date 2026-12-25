@@ -465,3 +465,41 @@ fn a_page_key_the_host_takes_redraws_the_panel() {
     assert_eq!(h.state().ui.annotation_picking, None, "the host took the key");
     assert!(h.by_role("button", "Annotate").is_some(), "the toolbar shows it");
 }
+
+/// Rust-only: the Browser menu's page look and zoom (browser-panel.tsx:1348-1377): the current look is
+/// checked, and a zoom step that does not exist can't be picked.
+#[test]
+fn the_browser_menu_checks_the_pages_look_and_stops_zoom_at_its_limits() {
+    use aiden_browser::types::BrowserAppearance;
+    let menu = |zoom: f64, appearance: BrowserAppearance| {
+        let mut host = with_tab();
+        let state = host.state.as_mut().expect("state");
+        (state.tabs[0].zoom, state.tabs[0].appearance) = (zoom, appearance);
+        host.ui.more_menu_open = true;
+        Harness::mount(host, panel_view, (900.0, 900.0), false)
+    };
+    let has = |h: &Harness<PanelHarness>, name: &str, state: &str| {
+        let tree = h.tree();
+        let node = tree
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|n| n["name"] == name && n["role"].as_str().is_some_and(|role| role.starts_with("menuitem")));
+        let states = node.unwrap_or_else(|| panic!("{name}: {tree}"))["states"].as_array().cloned().unwrap_or_default();
+        states.iter().any(|v| v == state)
+    };
+    let disabled = |h: &Harness<PanelHarness>| ["Zoom out", "Zoom in"].map(|name| has(h, name, "disabled"));
+
+    let mut h = menu(1.0, BrowserAppearance::Dark);
+    assert!(h.elements().iter().any(|e| e.text.as_deref() == Some("Appearance")));
+    assert_eq!(["System", "Light", "Dark"].map(|name| has(&h, name, "checked")), [false, false, true]);
+    assert_eq!(disabled(&h), [false, false]);
+    let system = h.by_name("System").expect("System");
+    h.click_node(&system);
+    assert!(matches!(
+        h.state().commands.last(),
+        Some(BrowserPanelCommand::Appearance { appearance: BrowserAppearance::System, .. })
+    ));
+    assert_eq!(disabled(&menu(0.25, BrowserAppearance::System)), [true, false]);
+    assert_eq!(disabled(&menu(5.0, BrowserAppearance::System)), [false, true]);
+}

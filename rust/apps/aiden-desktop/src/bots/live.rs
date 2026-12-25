@@ -301,6 +301,9 @@ pub fn poll(app: &mut App, tx: &mut rune::Tx) -> bool {
     let asked = app.services.bots.runtime.services.take_navigation();
     let moved = !asked.is_empty();
     for place in asked {
+        if app.held_by_open_work() {
+            break;
+        }
         match place {
             BotNavigation::Chat(bot_id) => app.open_bot_route(&bot_id),
             BotNavigation::Advanced(bot_id) => {

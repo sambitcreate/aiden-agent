@@ -376,11 +376,27 @@ fn carry_out(app: &mut App, ask: Ask) {
     app.bots_ui.sync_bubbles(&app.services.bots.bubbles.current_state());
 }
 
+impl App {
+    /// Open a Bot conversation (`/bots/<bot_id>`), pausing any active keep-going goal on the
+    /// currently open chat before switching. Unfinished work in an open file or Git keeps the person
+    /// where they are.
+    pub fn open_bot_route(&mut self, bot_id: &str) {
+        if self.held_by_open_work() {
+            return;
+        }
+        if let Some(chat_id) = self.open_chat_id().map(str::to_owned) {
+            self.pause_goal(&chat_id);
+        }
+        super::ui::show_bot(self, bot_id);
+        self.navigate(Route::NotFound { pathname: format!("/bots/{bot_id}") });
+    }
+}
+
 /// Opens the page the list moved to.
 fn follow_route(app: &mut App) {
     let route = app.bots_ui.sidebar.route.clone();
     let section = app.bots_ui.sidebar.location_search_section.take();
-    if route == shown_route(app) {
+    if route == shown_route(app) || app.held_by_open_work() {
         return;
     }
     if let Some(bot_id) = bot_chat_route_bot_id(&route) {

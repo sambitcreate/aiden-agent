@@ -613,7 +613,7 @@ fn settled_card(ui: &AppProposalsUi, view: &ProposalView, signed_in: bool, p: &P
             button("connectors", "Open Connectors")
                 .on_press(|s: &mut App, _| {
                     let section = Some(SettingsSection::Mcp.id().to_owned());
-                    s.navigate(Route::Settings { section });
+                    s.go_to(Route::Settings { section });
                 })
                 .build(p, t),
         )

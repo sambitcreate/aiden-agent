@@ -1,6 +1,7 @@
 //! port-of: tests/e2e/environment-devices-tab.spec.ts
 
 use aiden_core::Platform;
+use aiden_desktop::environment_ui::launcher::LAUNCHER_MORE_KEY;
 use aiden_desktop::environment_ui::{EnvironmentTab, TAB_DEVICES_KEY};
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options};
 use aiden_shell::top_bar::ENVIRONMENT_TOGGLE_KEY;
@@ -26,6 +27,7 @@ fn stays_unavailable_off_macos_even_when_the_flag_is_set() {
     let mut app = launch(Platform::Linux, "1");
     assert!(!app.h.state().devices.devices_enabled());
     open_environment(&mut app);
+    app.click_key(LAUNCHER_MORE_KEY);
     assert!(app.h.by_key("env-launch-devices").is_none());
     assert!(app.h.by_key("environment-devices-panel").is_none());
     // Even a deep link to the devices tab cannot open it.
@@ -53,7 +55,8 @@ fn opens_from_the_launcher_supports_keyboard_tab_navigation_and_respects_the_kil
     app.wait_for_reply(E2E_ASSISTANT_RESPONSE);
 
     open_environment(&mut app);
-    app.wait_until("Device launcher", |a| a.h.by_key("env-launch-devices").is_some());
+    app.wait_until("Device launcher", |a| a.h.by_key(LAUNCHER_MORE_KEY).is_some());
+    app.click_key(LAUNCHER_MORE_KEY);
     app.click_key("env-launch-devices");
     app.wait_until("the Devices tab panel", |a| a.h.by_key(TAB_DEVICES_KEY).is_some());
     assert_eq!(app.h.state().environment_ui.active_tab, EnvironmentTab::Devices);
@@ -105,6 +108,7 @@ fn opens_from_the_launcher_supports_keyboard_tab_navigation_and_respects_the_kil
     let mut killed = launch(Platform::MacOs, "0");
     assert!(!killed.h.state().devices.devices_enabled());
     open_environment(&mut killed);
+    killed.click_key(LAUNCHER_MORE_KEY);
     assert!(killed.h.by_key("env-launch-devices").is_none());
     killed.h.update(|s, tx| s.open_environment_tab(EnvironmentTab::Devices, tx));
     killed.pump();
