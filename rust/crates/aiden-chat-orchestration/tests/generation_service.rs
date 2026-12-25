@@ -50,6 +50,8 @@ use tokio::sync::{Notify, mpsc, oneshot};
 mod quit_waits;
 #[path = "generation_service/saved_compaction.rs"]
 mod saved_compaction;
+#[path = "generation_service/stopping.rs"]
+mod stopping;
 
 struct Models(Model);
 impl ModelCatalog for Models {
@@ -183,6 +185,16 @@ fn rig_into(
     usage: Option<Arc<dyn UsagePort>>,
     host: impl FnOnce(Sink) -> Arc<dyn GenerationSink>,
 ) -> Rig {
+    rig_over(steps, Arc::new(Tools(tools)), usage, host)
+}
+
+/// [`rig_into`], over any tool catalog.
+fn rig_over(
+    steps: Vec<FauxStep>,
+    tools: Arc<dyn ToolCatalog>,
+    usage: Option<Arc<dyn UsagePort>>,
+    host: impl FnOnce(Sink) -> Arc<dyn GenerationSink>,
+) -> Rig {
     let model = FauxModel::new(steps);
     let (tx, events) = mpsc::unbounded_channel();
     let data = tempfile::tempdir().unwrap();
@@ -190,7 +202,7 @@ fn rig_into(
     let service = GenerationService::new(ServiceDeps {
         runtime: Arc::new(model.clone()),
         models: Arc::new(Models(model.model())),
-        tools: Arc::new(Tools(tools)),
+        tools,
         prompts: Arc::new(Prompt),
         approvals: Arc::new(AskForCommands),
         rules: Some(Arc::new(open_rule_book(data.path(), clock(), ids()))),

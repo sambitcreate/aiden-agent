@@ -382,11 +382,11 @@ impl ToolCatalog for WorkspaceTools {
     fn mcp_turn(
         &self,
         _chat_id: &str,
-        _turn: &aiden_chat_orchestration::TurnToolContext<'_>,
+        turn: &aiden_chat_orchestration::TurnToolContext<'_>,
     ) -> aiden_chat_orchestration::mcp::McpTurnTools {
         // `createMcpExtension`: every enabled server in `aiden-mcp.json` (serve has no
         // per-workspace connector switches).
-        self.mcp.as_ref().map(|mcp| mcp.turn_tools(None, None, false)).unwrap_or_default()
+        self.mcp.as_ref().map(|mcp| mcp.turn_tools_admitting(None, None, false, false, turn.stop)).unwrap_or_default()
     }
 }
 

@@ -1,0 +1,92 @@
+//! The foreground helper batch of each running reply (`chatBatch` in `llm-client.ts`): a steer lets
+//! the reply answer while its helpers go on, and their reports come back for one combined answer.
+//! Keyed by the run, so one chat's next reply never waits for, or shows, another run's helpers.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use aiden_agent_core::{AgentError, AgentMessage, CancelSignal, CompletedTurn, TurnAction};
+use aiden_chat_orchestration::service::{TurnContinuationHook, UndeliveredSteer};
+use aiden_chat_orchestration::unattended_turn::UnattendedTurn;
+use aiden_generation_core::contracts::{GenerationOwner, GenerationOwnerKind, StartTurnParams};
+use aiden_subagents::chat_batch::{ChatBatchTurnInfo, FinishTurnAction, SubagentChatBatch};
+use async_trait::async_trait;
+
+use crate::subagents_ui::DesktopSubagentRuntime;
+
+/// The batches of the runs that are going on, by stream id.
+#[derive(Default)]
+pub(crate) struct HelperBatches(Mutex<HashMap<String, Arc<SubagentChatBatch>>>);
+
+impl HelperBatches {
+    fn all(&self) -> MutexGuard<'_, HashMap<String, Arc<SubagentChatBatch>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The batch of a run whose helpers may outlast a steer.
+    pub(crate) fn of(&self, stream_id: &str) -> Option<Arc<SubagentChatBatch>> {
+        self.all().get(stream_id).cloned()
+    }
+}
+
+/// `helperHistory ? new SubagentChatBatch() : undefined`: a run a window attends. A phone's own
+/// run, a Bot's, the Assistant's and an unattended one have none.
+fn window_attends(owner: &GenerationOwner, params: &StartTurnParams) -> bool {
+    let turn = UnattendedTurn::of(&params.extra);
+    owner.kind != GenerationOwnerKind::Remote && !turn.bot && !turn.assistant && !turn.windowless()
+}
+
+#[async_trait]
+impl TurnContinuationHook for DesktopSubagentRuntime {
+    fn run_began(
+        &self,
+        stream_id: &str,
+        owner: &GenerationOwner,
+        params: &StartTurnParams,
+        undelivered_steer: UndeliveredSteer,
+    ) {
+        // The run's helpers belong to it, whichever surface started it.
+        self.register_turn(&params.chat_id, stream_id, &params.provider_id, &params.model);
+        if window_attends(owner, params) {
+            let batch = SubagentChatBatch::new();
+            batch.set_has_queued_input(undelivered_steer);
+            self.batches.all().insert(stream_id.to_owned(), Arc::new(batch));
+        }
+    }
+
+    /// `if (chatBatch) chatBatch.userInput(); else subagentSupervisor.stopLiveChildrenForGuidance();`
+    fn steered(&self, stream_id: &str) {
+        match self.batches.of(stream_id) {
+            Some(batch) => batch.user_input(),
+            None => self.stop_children_for_guidance(stream_id),
+        }
+    }
+
+    async fn finish_turn(
+        &self,
+        stream_id: &str,
+        turn: &CompletedTurn,
+        signal: &CancelSignal,
+    ) -> Result<Option<TurnAction>, AgentError> {
+        let Some(batch) = self.batches.of(stream_id) else { return Ok(None) };
+        let ended =
+            ChatBatchTurnInfo { stop_reason: turn.message.stop_reason, tool_results_len: turn.tool_results.len() };
+        let action = batch.finish_turn(&ended, Some(signal)).await;
+        Ok(action.map(|FinishTurnAction::Continue| TurnAction::Continue))
+    }
+
+    fn transform_context(&self, stream_id: &str, messages: Vec<AgentMessage>) -> Vec<AgentMessage> {
+        match self.batches.of(stream_id) {
+            Some(batch) => batch.context(messages, self.subagent_tools.now_ms() as f64),
+            None => messages,
+        }
+    }
+
+    async fn run_ended(&self, stream_id: &str) {
+        let batch = self.batches.all().remove(stream_id);
+        if let Some(batch) = batch {
+            batch.close().await;
+        }
+        self.generation_settled(stream_id);
+    }
+}

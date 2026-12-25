@@ -534,6 +534,7 @@ impl App {
         }
         self.shell_cores.lifecycle_check.release();
         if response == rune::CloseResponse::Close && kind == CloseKind::Window {
+            self.terminal.set_window_active(false);
             self.report_goal_view();
             self.show_background_tray();
         }
@@ -574,6 +575,7 @@ impl App {
             return;
         }
         self.shell_cores.window.destroyed = false;
+        self.terminal.set_window_active(true);
         self.shell_cores.close_flow = CloseFlow::new();
         self.renew_document();
         self.shell_cores.background_tray.hide();

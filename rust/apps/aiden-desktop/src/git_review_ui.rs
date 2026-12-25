@@ -214,15 +214,9 @@ fn review_folder(s: &App) -> Option<(String, String, PathBuf)> {
 }
 
 impl App {
-    /// `gitApi.pushCapability`: the reviewed push state.
-    pub fn git_refresh_capability(&mut self) {
-        let Some((_, _, folder)) = review_folder(self) else {
-            self.git.capability = None;
-            return;
-        };
-        self.git.last_capability_ms = self.now();
-        let service = git_service(self);
-        match service.push_capability(&folder, None) {
+    /// The push state was read.
+    fn git_land_capability(&mut self, result: Result<PushCapability, GitError>) {
+        match result {
             Ok(capability) => {
                 self.git.push_error = None;
                 if !self.git.push_destination_initialized
@@ -245,11 +239,8 @@ impl App {
         }
     }
 
-    /// Opens the commit dialog on the current review.
-    pub fn git_open_commit(&mut self, tx: &mut Tx) {
-        if self.git.review.is_none() {
-            self.git_review_refresh();
-        }
+    /// Opens the commit dialog on the review as it was read.
+    fn git_commit_reviewed(&mut self, tx: &mut Tx) {
         let Some(review) = self.git.review.clone() else {
             let error = self.git.review_error.clone();
             self.toast_error_now("Aiden could not read the changes.", error.as_deref());
@@ -343,9 +334,8 @@ impl App {
         }
     }
 
-    /// Opens the push dialog on the reviewed push state.
-    pub fn git_open_push(&mut self, tx: &mut Tx) {
-        self.git_refresh_capability();
+    /// Opens the push dialog on the push state as it was read.
+    fn git_push_reviewed(&mut self, tx: &mut Tx) {
         let Some(capability) = self.git.capability.clone() else {
             let error = self.git.push_error.clone();
             self.toast_error_now("Push state unavailable.", error.as_deref());
@@ -716,13 +706,20 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if (!review_visible && !dialog_visible) || s.git.job.is_some() {
         return changed;
     }
+    if !panel::has_access(s) {
+        return changed;
+    }
     let now = s.now();
     let reviewing = dialog_visible || panel::reading_changes(s);
-    if reviewing && now.saturating_sub(s.git.last_review_ms) >= REVIEW_POLL_MS && review_folder(s).is_some() {
+    if reviewing && now.saturating_sub(s.git.last_review_ms) >= REVIEW_POLL_MS && !s.git_reviewing() {
         s.git_review_refresh();
         changed = true;
     }
-    if dialog_visible && s.git.pushed.is_none() && now.saturating_sub(s.git.last_capability_ms) >= REVIEW_POLL_MS {
+    if dialog_visible
+        && s.git.pushed.is_none()
+        && !s.git_reading_push_state()
+        && now.saturating_sub(s.git.last_capability_ms) >= REVIEW_POLL_MS
+    {
         s.git_refresh_capability();
         changed = true;
     }

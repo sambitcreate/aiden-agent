@@ -130,6 +130,8 @@ mod remote_connection_popover;
 mod remote_desktop_host_feed;
 mod remote_desktop_workspace;
 mod remote_keep_awake;
+#[path = "remote/person_turns.rs"]
+mod remote_person_turns;
 mod remote_provider_creation;
 #[path = "remote/restart_and_media.rs"]
 mod remote_restart_and_media;

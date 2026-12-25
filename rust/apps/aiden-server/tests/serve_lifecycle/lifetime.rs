@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use aiden_core::{Clock as _, EnvSnapshot, SystemClock};
+use aiden_core::{Clock as _, EnvSnapshot, SystemClock, spawn_lock::SpawnLocked as _};
 use aiden_server::serve_lifetime::{
     ExistingDirPolicy, ObservedProcess, RecordedMcpGroup, RecordedMcpGroupInput, RecordedMcpGroupSurvivor,
     ServeLifetime, ServeOwnerObservation, ServePhase, ServeStopDeadline, ServeStopStart, acquire_lease, atomic_json,
@@ -182,7 +182,7 @@ async fn data_directory_too_deep_for_unix_socket_refused_up_front() {
         for (k, v) in over_env.iter() {
             cmd.env(k, v);
         }
-        let refused = cmd.output().unwrap();
+        let refused = cmd.spawn_locked().unwrap().wait_with_output().unwrap();
         assert!(!refused.status.success(), "{args:?}");
         let stderr = String::from_utf8_lossy(&refused.stderr);
         assert!(stderr.contains(&format!("{} bytes, over the {limit}-byte limit", limit + 1)), "{stderr}");
@@ -202,7 +202,7 @@ async fn data_directory_too_deep_for_unix_socket_refused_up_front() {
     for (k, v) in fits_env.iter() {
         cmd.env(k, v);
     }
-    let mut child = cmd.spawn().unwrap();
+    let mut child = cmd.spawn_locked().unwrap();
     let stderr_buf = Arc::new(Mutex::new(String::new()));
     let buf_clone = Arc::clone(&stderr_buf);
     let mut err_pipe = child.stderr.take().unwrap();
@@ -630,7 +630,7 @@ async fn daemon_pid_that_stops_being_ours_before_deadline_is_never_killed_or_bla
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
+        .spawn_locked()
         .unwrap();
     let pid = i32::try_from(child.id()).unwrap();
     fs::create_dir_all(&box_env.lock).unwrap();
@@ -680,7 +680,7 @@ async fn stop_that_cannot_confirm_owner_at_deadline_signals_nothing_and_advises_
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
+        .spawn_locked()
         .unwrap();
     let pid = i32::try_from(child.id()).unwrap();
     fs::create_dir_all(&box_env.lock).unwrap();
@@ -1061,7 +1061,7 @@ async fn serve_stop_force_stops_orphaned_mcp_grandchild_survivor() {
         .env("AIDEN_TEST_MCP_WRAPPER", &wrapper)
         .env("AIDEN_TEST_GRANDCHILD_FILE", &grandchild_file)
         .env("AIDEN_TEST_PIDS_FILE", &pids_file);
-    let mut daemon = cmd.spawn().unwrap();
+    let mut daemon = cmd.spawn_locked().unwrap();
     let daemon_pid = i32::try_from(daemon.id()).unwrap();
     let daemon_reaper = tokio::task::spawn_blocking(move || daemon.wait());
 
@@ -1170,7 +1170,7 @@ async fn serve_stop_fails_closed_and_spares_unrelated_leaderless_groups() {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .process_group(0)
-            .spawn()
+            .spawn_locked()
             .unwrap();
         drop(child.wait());
         let parsed: Value = serde_json::from_str(&fs::read_to_string(&out_file).unwrap()).unwrap();
@@ -1192,7 +1192,7 @@ async fn serve_stop_fails_closed_and_spares_unrelated_leaderless_groups() {
         cmd.env(k, v);
     }
     cmd.env("AIDEN_SERVE_DAEMON_MODE", "stuck-daemon").env("AIDEN_TEST_READY_FILE", &daemon_ready_file);
-    let mut daemon = cmd.spawn().unwrap();
+    let mut daemon = cmd.spawn_locked().unwrap();
     let daemon_pid = i32::try_from(daemon.id()).unwrap();
     let daemon_reaper = tokio::task::spawn_blocking(move || daemon.wait());
 
@@ -1307,7 +1307,7 @@ async fn stop_daemon_refuses_and_never_kills_aiden_command_with_serve_as_argumen
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
+        .spawn_locked()
         .unwrap();
     let pid = i32::try_from(child.id()).unwrap();
     fs::create_dir_all(&box_env.lock).unwrap();

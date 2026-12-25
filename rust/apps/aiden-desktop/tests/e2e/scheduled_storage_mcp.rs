@@ -153,15 +153,22 @@ fn storage_keeps_every_worktree_while_terminals_may_still_arrive() {
     let repo = pushed_repository(&app);
     seed_managed_worktree(&mut app, &repo, "maybe-in-use");
     let sockets = tempfile::Builder::new().prefix("aiden").tempdir_in("/tmp").expect("tempdir");
-    let mut app = app.relaunch_with(|profile| leave_a_silent_helper(&profile.paths.user_data, sockets.path()));
+    let mut helper = None;
+    let mut app = app.relaunch_with(|profile| {
+        helper = Some(leave_a_silent_helper(&profile.paths.user_data, sockets.path()));
+    });
     app.h.update(|s, _| s.reload_workspaces());
     open_storage(&mut app);
     app.wait_until("the reason it is kept", |a| a.has_text_containing("A terminal is open in it"));
     assert!(app.button("Remove maybe-in-use").is_none(), "it cannot be removed");
+    let mut helper = helper.expect("the helper");
+    drop(helper.stdin.take());
+    helper.wait().expect("the helper ends");
 }
 
-/// What an app leaves when it restarts for an update, with a helper that does not answer.
-fn leave_a_silent_helper(user_data: &std::path::Path, sockets: &std::path::Path) {
+/// What an app leaves when it restarts for an update, with a helper that runs but does not answer.
+/// It ends with its stdin.
+fn leave_a_silent_helper(user_data: &std::path::Path, sockets: &std::path::Path) -> std::process::Child {
     use aiden_terminal::helper::protocol::{IMPLEMENTATION, PROTOCOL_VERSION, REVISION};
     use std::os::unix::fs::PermissionsExt as _;
     let private = |path: &std::path::Path, mode| {
@@ -173,8 +180,11 @@ fn leave_a_silent_helper(user_data: &std::path::Path, sockets: &std::path::Path)
     [root.as_path(), &folder, sockets].into_iter().for_each(|path| private(path, 0o700));
     let socket = sockets.join("pty.sock");
     drop(std::os::unix::net::UnixListener::bind(&socket).expect("socket"));
+    let mut helper = std::process::Command::new("/bin/sh");
+    helper.args(["-c", "read _", "aiden-pty", "--runtime-dir"]).arg(&folder).stdin(std::process::Stdio::piped());
+    let helper = aiden_core::spawn_lock::spawn(&mut helper).expect("the helper");
     let registration = serde_json::json!({
-        "instance_id": "i", "pid": 1, "protocol": PROTOCOL_VERSION, "socket": socket, "token": "t",
+        "instance_id": "i", "pid": helper.id(), "protocol": PROTOCOL_VERSION, "socket": socket, "token": "t",
         "features": [], "implementation": IMPLEMENTATION, "revision": REVISION,
     });
     let handoff = serde_json::json!({
@@ -186,6 +196,7 @@ fn leave_a_silent_helper(user_data: &std::path::Path, sockets: &std::path::Path)
         private(&path, 0o600);
     }
     private(&socket, 0o600);
+    helper
 }
 
 #[test]

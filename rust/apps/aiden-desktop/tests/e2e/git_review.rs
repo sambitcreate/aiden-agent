@@ -75,6 +75,7 @@ fn review_lists_files_shows_a_frozen_diff_and_commits() {
     assert!(app.h.by_key(REVIEW_PUSH_KEY).is_some());
     app.h.click(&format!("{REVIEW_FILE_ROW_PREFIX}reviewed.txt"));
     app.pump();
+    app.wait_until("the diff", |app| app.state().git.diff.is_some());
     assert!(app.h.by_key(REVIEW_DIFF_KEY).is_some(), "the diff pane renders");
     let diff = app.state().git.diff.clone().expect("a frozen diff");
     assert!(diff.patch.lines().any(|line| line == "+reviewed contents"), "{}", diff.patch);
@@ -107,6 +108,7 @@ fn review_panel_snapshot_for_visual_review() {
     let mut app = launched();
     open_review(&mut app);
     app.h.click(&format!("{REVIEW_FILE_ROW_PREFIX}reviewed.txt"));
+    app.wait_until("the diff", |app| app.state().git.diff.is_some());
     // Let the onboarding overlay and its toast finish fading before the visual capture.
     for _ in 0..400 {
         app.pump();
@@ -362,8 +364,7 @@ fn review_pushes_the_reviewed_head_to_an_explicit_remote_branch() {
         app.state().git.capability.as_ref().is_some_and(|capability| capability.allowed)
     });
     app.h.click(REVIEW_PUSH_KEY);
-    app.pump();
-    assert!(app.h.by_key(PUSH_DESTINATION_KEY).is_some(), "the push dialog opens");
+    app.wait_until("the push dialog", |app| app.h.by_key(PUSH_DESTINATION_KEY).is_some());
     assert_eq!(app.state().git.push_destination.text.trim(), "main");
     assert_eq!(app.state().git.push_remote, "origin");
     app.h.click(PUSH_CONFIRM_KEY);
@@ -400,12 +401,14 @@ fn clean_tree_disables_commit_and_pushes_explain_unavailable_states() {
     );
 
     app.h.update(|s, _| s.git_refresh_capability());
-    app.pump();
+    app.wait_until("the push state", |app| !app.state().git_reading_push_state());
     let capability = app.state().git.capability.clone().expect("push state");
     assert!(!capability.allowed);
     assert!(capability.reason.unwrap_or_default().contains("Add a Git remote"));
-    app.h.click(REVIEW_PUSH_KEY);
-    app.pump();
+    app.h.update(|s, tx| s.git_open_push(tx));
+    app.wait_until("why it cannot push", |app| {
+        app.state().live_toasts().iter().any(|toast| toast.contains("Add a Git remote"))
+    });
     assert!(!app.state().git.push_dialog.open, "an unavailable push does not open the dialog");
 }
 
@@ -557,7 +560,9 @@ fn a_push_from_a_chat_keeps_the_dialog_open_as_pushed() {
         app.state().git.capability.as_ref().is_some_and(|capability| capability.allowed)
     });
     app.click_key(REVIEW_PUSH_KEY);
-    assert!(app.h.by_key(PUSH_AND_CREATE_KEY).is_some(), "a chat offers Push & create pull request");
+    app.wait_until("Push & create pull request, which a chat offers", |app| {
+        app.h.by_key(PUSH_AND_CREATE_KEY).is_some()
+    });
     app.h.click(PUSH_CONFIRM_KEY);
     app.pump();
     app.wait_until("the Pushed state", |app| app.h.by_key(PUSHED_STATUS_KEY).is_some());

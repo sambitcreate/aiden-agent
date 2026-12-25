@@ -102,14 +102,59 @@ fn a_failed_diff_can_be_retried() {
     let dir = app.workspace_dir().to_path_buf();
     std::fs::write(dir.join("notes.md"), "rewritten\n").expect("rewrite");
     app.h.update(|s, _| s.git_review_select("src/app.rs"));
-    assert!(app.state().git.diff_error.is_some(), "the frozen snapshot no longer matches");
+    app.wait_until("why: the frozen snapshot no longer matches", |a| a.state().git.diff_error.is_some());
     app.h.rt.frame(0.0);
     assert!(app.button("Retry diff").is_some(), "the diff offers Retry");
-    let read_at = app.state().git.last_review_ms;
     std::fs::write(dir.join("notes.md"), "notes\n").expect("put it back");
+    app.wait_until("the last review", |a| !a.state().git_reviewing());
+    // Review rereads by itself every 1.5 s; the next one is a while off.
+    app.h.update(|s, _| s.git.last_review_ms = s.now());
     app.click_button("Retry diff");
+    assert!(!app.state().git_reviewing(), "Retry reads the diff, not the whole review");
     app.wait_until("the diff", |a| diff_text(a).contains("+fn app() {}"));
-    assert_eq!(app.state().git.last_review_ms, read_at, "Retry reads the diff, not the whole review");
+}
+
+/// `git status`, its diffs and the push state take a large repository longer than a frame, so none
+/// of them holds the window, and an answer that is no longer wanted never lands.
+#[test]
+fn the_working_tree_is_read_beside_the_window() {
+    let mut app = launch(dirty_repo);
+    open_review(&mut app, ReviewSubtab::Changes);
+    app.wait_until("the first diff", |a| a.state().git.diff.is_some());
+
+    let mut waiting = (false, false);
+    app.h.update(|s, _| {
+        s.git.review = None;
+        s.git_review_refresh();
+        waiting.0 = s.git.review.is_none() && s.git_reviewing();
+    });
+    assert!(waiting.0, "the review waited for Git");
+    app.wait_until("the review", |a| listed_files(a).len() == 3);
+
+    app.h.update(|s, _| {
+        s.git_review_select("src/lib.rs");
+        waiting.1 = s.git.diff.is_none() && s.git.diff_error.is_none();
+    });
+    assert!(waiting.1, "the choice waited for Git");
+    app.wait_until("the chosen diff", |a| diff_text(a).contains("+pub fn lib() { app() }"));
+
+    app.h.update(|s, _| {
+        s.git.capability = None;
+        s.git_refresh_capability();
+        waiting.0 = s.git.capability.is_none() && s.git_reading_push_state();
+    });
+    assert!(waiting.0, "the push state waited for Git");
+    app.wait_until("the push state", |a| a.state().git.capability.is_some());
+
+    // A read that started before the change does not bring the old list back.
+    let dir = app.workspace_dir().to_path_buf();
+    app.h.update(|s, _| {
+        s.git_review_refresh();
+        std::fs::remove_file(dir.join("notes.md")).expect("remove notes.md");
+        s.git_review_refresh();
+    });
+    app.wait_until("the reads", |a| !a.state().git_reviewing());
+    assert_eq!(listed_files(&app).len(), 2);
 }
 
 /// The chat's current pull request stands under Review and opens on GitHub.

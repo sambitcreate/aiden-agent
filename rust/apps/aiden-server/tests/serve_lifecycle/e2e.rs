@@ -8,10 +8,11 @@
 
 use std::fs;
 use std::io::Write as _;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_server::serve_lifetime::atomic_json;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -651,7 +652,7 @@ async fn real_binary_telegram_rejected_and_cli_hygiene() {
     for (k, v) in box_env.env.iter() {
         bad_key_cmd.env(k, v);
     }
-    let mut bad_child = bad_key_cmd.spawn().expect("spawn auth login invalid key");
+    let mut bad_child = bad_key_cmd.spawn_locked().expect("spawn auth login invalid key");
     bad_child.stdin.take().unwrap().write_all(b"sk-wrong-key\n").unwrap();
     let bad_key_out = bad_child.wait_with_output().unwrap();
     assert!(!bad_key_out.status.success(), "auth login must reject invalid API key");
@@ -667,7 +668,7 @@ async fn real_binary_telegram_rejected_and_cli_hygiene() {
     for (k, v) in box_env.env.iter() {
         cmd.env(k, v);
     }
-    let mut child = cmd.spawn().expect("spawn auth login");
+    let mut child = cmd.spawn_locked().expect("spawn auth login");
     child.stdin.take().unwrap().write_all(b"sk-stdin-e2e-key\n").unwrap();
     let auth_out = child.wait_with_output().unwrap();
     let auth_json = parse_cli_json(&auth_out);
@@ -1625,12 +1626,16 @@ async fn real_binary_durable_bot_approval_gated_write_surfaces_in_bots_approvals
     let bot_id_bg = bot_id.clone();
     let send_path_bg = send_file.to_string_lossy().into_owned();
     let send_handle = std::thread::spawn(move || {
-        std::process::Command::new(bin)
+        Command::new(bin)
             .args(["bots", "send", &bot_id_bg, &send_path_bg])
             .env("AIDEN_CODING_AGENT_DIR", &agent_dir_bg)
             .env("HOME", &home_dir_bg)
             .env("PI_OFFLINE", "1")
-            .output()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn_locked()
+            .and_then(Child::wait_with_output)
             .expect("run bots send")
     });
 

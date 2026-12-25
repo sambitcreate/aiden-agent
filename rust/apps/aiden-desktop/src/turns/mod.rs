@@ -17,11 +17,13 @@ pub mod generation;
 // NOTE S-final2: the keep-going loop (`goal-main.ts`) on the desktop.
 pub mod goal_engine;
 pub mod goals;
+pub(crate) mod helper_batches;
 pub mod interrupted;
 pub mod limits;
 pub mod model_load;
 pub mod model_operations;
 mod page_rule;
+pub(crate) mod person_turns;
 pub mod post_turn;
 pub mod queue;
 pub mod recovery;
@@ -1323,16 +1325,6 @@ impl App {
             self.abandon_post_append_start(item);
             return Ok(());
         }
-        if !from_lead_chat
-            && notice.is_none()
-            && let Some(bg) = self.services.background.as_ref()
-        {
-            self.services.child_chats.on_person_sent(
-                item.chat_id.clone(),
-                self.now().max(0) as u64,
-                bg.runtime.handle(),
-            );
-        }
         self.start_post_append(commands, item);
         Ok(())
     }
@@ -1695,6 +1687,17 @@ impl App {
         text: &str,
         mode: RunInputMode,
     ) -> Result<ChatRunInputAdmissionResult, RunInputAdmissionError> {
+        self.run_input_from(chat_id, text, mode, false)
+    }
+
+    /// [`Self::run_input`], from the chat that leads this one when `from_lead_chat`.
+    pub(crate) fn run_input_from(
+        &mut self,
+        chat_id: &str,
+        text: &str,
+        mode: RunInputMode,
+        from_lead_chat: bool,
+    ) -> Result<ChatRunInputAdmissionResult, RunInputAdmissionError> {
         let input_source = std::mem::take(&mut self.turns.next_input_source);
         let Some(background) = &self.services.background else {
             return Ok(ChatRunInputAdmissionResult::refused(RunInputRejectionReason::RunNotActive, false, None));
@@ -1715,15 +1718,13 @@ impl App {
         let request = ChatRunInputAdmissionRequest {
             chat_id: Some(chat_id.to_owned()),
             owner_document_id: Some(owner().id),
+            from_lead_chat,
             input_source: (input_source.as_deref() == Some("voice"))
                 .then_some(aiden_chat_orchestration::admission::ChatInputSource::Voice),
             ..ChatRunInputAdmissionRequest::new(stream_id, admission_mode, text)
         };
         let result = background.runtime.block_on(background.service.admit_run_input(request))?;
         if result.committed {
-            if mode == RunInputMode::Steer {
-                self.services.subagents.notify_parent_steer(chat_id);
-            }
             self.reload_chats();
             if self.transcript.chat_id == chat_id {
                 self.reload_transcript();

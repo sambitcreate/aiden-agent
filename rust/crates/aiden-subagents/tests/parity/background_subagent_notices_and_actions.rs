@@ -306,12 +306,12 @@ async fn notices_handle_transient_drop_startup_recovery_quiet_chat_deleted_and_w
     notices.chat_deleted("chat-del").await;
     assert_eq!(notices.flush_group("chat-del", "grp-del").await.unwrap(), None);
 
-    notices.quiet_chat("chat-quiet").await;
-    assert!(notices.is_quiet("chat-quiet").await);
+    notices.quiet_chat("chat-quiet");
+    assert!(notices.is_quiet("chat-quiet"));
     notices.flush_group("chat-quiet", "grp-quiet").await.unwrap();
     assert_eq!(posted.lock().unwrap().last().map(|p| p.wake), Some(false));
-    notices.resume_chat("chat-quiet").await;
-    assert!(!notices.is_quiet("chat-quiet").await);
+    notices.resume_chat("chat-quiet");
+    assert!(!notices.is_quiet("chat-quiet"));
 
     notices.recover_undelivered().await.unwrap();
     let rec = posted.lock().unwrap().iter().find(|p| p.chat_id == "chat-a2b-1").cloned().expect("recovered post");

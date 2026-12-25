@@ -778,6 +778,22 @@ impl McpManager {
         }
     }
 
+    /// [`Self::run_on_runtime`] for a turn: a Stop (`signal`) ends the wait at once, and the turn
+    /// gets no tools. A server already connecting keeps its attempt, for the chat's next turn.
+    fn run_for_turn<Fut>(&self, stop: Option<&CancelSignal>, make_fut: impl FnOnce() -> Fut + Send) -> McpTurnTools
+    where
+        Fut: std::future::Future<Output = McpTurnTools>,
+    {
+        self.run_on_runtime(|| async move {
+            let Some(stop) = stop else { return make_fut().await };
+            tokio::select! {
+                biased;
+                () = stop.cancelled() => McpTurnTools::default(),
+                tools = make_fut() => tools,
+            }
+        })
+    }
+
     /// Reads configured servers from config without connecting or spawning anything.
     pub fn configured_servers(&self) -> Vec<McpServer> {
         (self.servers_loader)()
@@ -829,7 +845,7 @@ impl McpManager {
         workspace: Option<&McpWorkspace>,
         codemode: bool,
     ) -> McpTurnTools {
-        self.turn_tools_admitting(scope, workspace, codemode, false)
+        self.turn_tools_admitting(scope, workspace, codemode, false, None)
     }
 
     /// [`McpManager::tools_for_turn`] with each tool's MCP metadata (`collectMcpAgentTools`).
@@ -842,17 +858,19 @@ impl McpManager {
     /// built-in provider's API key (`authProvider`) is only discovered when
     /// `allow_provider_auth` — a desktop window attends a workspace chat with access
     /// (`canUseProviderAuthenticatedMcp`). Every other turn never sees it and never contacts it.
+    /// `stop` is the turn's signal: cancelling it ends the wait for the servers at once.
     pub fn turn_tools_admitting(
         &self,
         scope: Option<&[String]>,
         workspace: Option<&McpWorkspace>,
         codemode: bool,
         allow_provider_auth: bool,
+        stop: Option<&CancelSignal>,
     ) -> McpTurnTools {
         let Some((active, naming)) = self.turn_servers(scope, workspace, allow_provider_auth) else {
             return McpTurnTools::default();
         };
-        self.run_on_runtime(|| self.discover_turn_tools(&active, &naming, codemode))
+        self.run_for_turn(stop, || self.discover_turn_tools(&active, &naming, codemode))
     }
 
     /// `collectMcpAgentTools(servers, { deferral })` for a turn in the workspace codemode lane,
@@ -865,11 +883,13 @@ impl McpManager {
         scope: Option<&[String]>,
         workspace: Option<&McpWorkspace>,
         allow_provider_auth: bool,
+        stop: Option<&CancelSignal>,
     ) -> McpTurnTools {
         self.turn_tools_deferring_within(
             scope,
             workspace,
             allow_provider_auth,
+            stop,
             aiden_mcp::discovery::MCP_DEFERRED_ADMISSION_WINDOW_MS,
         )
     }
@@ -880,13 +900,14 @@ impl McpManager {
         scope: Option<&[String]>,
         workspace: Option<&McpWorkspace>,
         allow_provider_auth: bool,
+        stop: Option<&CancelSignal>,
         window_ms: u64,
     ) -> McpTurnTools {
         let Some((active, naming)) = self.turn_servers(scope, workspace, allow_provider_auth) else {
             return McpTurnTools::default();
         };
         let manager = Arc::clone(self);
-        self.run_on_runtime(move || manager.admit_turn_tools(active, naming, window_ms))
+        self.run_for_turn(stop, move || manager.admit_turn_tools(active, naming, window_ms))
     }
 
     /// The servers a turn discovers and the naming set their tool prefixes are drawn against, or

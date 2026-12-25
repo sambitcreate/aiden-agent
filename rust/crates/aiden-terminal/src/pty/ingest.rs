@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use aiden_core::Clock;
 
+use super::watch::ForegroundWatch;
 use super::{SharedSession, append_output_tail, lock};
 use crate::history::{HistoryLog, incomplete_utf8_tail, sanitize_terminal_history_chunk};
 use crate::publish::WakePacer;
@@ -31,6 +32,7 @@ pub(super) struct Ingest {
     pub(super) shared: Arc<Mutex<SharedSession>>,
     pub(super) clock: Arc<dyn Clock>,
     pub(super) wake: Arc<WakePacer>,
+    watch: Arc<ForegroundWatch>,
     history: Arc<Mutex<HistoryLog>>,
     saved: Decoder,
     shown: Decoder,
@@ -43,9 +45,10 @@ impl Ingest {
         clock: Arc<dyn Clock>,
         wake: Arc<WakePacer>,
         history: Arc<Mutex<HistoryLog>>,
+        watch: Arc<ForegroundWatch>,
     ) -> Self {
         let (saved, shown) = (Decoder::default(), Decoder::default());
-        Self { shared, clock, wake, history, saved, shown, pending_control_seq: String::new() }
+        Self { shared, clock, wake, watch, history, saved, shown, pending_control_seq: String::new() }
     }
 
     /// Saves `bytes` to the workspace's history.
@@ -89,6 +92,7 @@ impl Ingest {
         guard.foreground.clear();
         guard.revision += 1;
         drop(guard);
+        self.watch.shell_exited();
         self.wake.wake_now();
     }
 }

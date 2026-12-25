@@ -2,13 +2,13 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use aiden_core::Clock;
 
 use super::ingest::Ingest;
 use super::processes::{ShellRef, command_base_name};
+use super::watch::ForegroundWatch;
 use super::{Launch, LocalPty, PendingStart, PtySpec, lock, spawn_foreground_monitor};
 use crate::helper::client::is_alive;
 use crate::helper::protocol::{CreatePty, Lifecycle, ProcessInfo, encode_base64};
@@ -193,19 +193,24 @@ impl LocalPty {
     }
 
     fn host(&mut self, helper: Arc<PtyHelper>, start: Start, launch: &Launch) -> std::io::Result<HostedShell> {
-        let (stop_tx, stop) = channel();
-        self.stop_tx = Some(stop_tx);
+        self.renew_watch();
         let progress = Arc::<Progress>::default();
         let typist = Arc::<OnceLock<Typist>>::default();
         let log = Arc::new(Mutex::new(HistoryLog::open(launch.history_path.clone())));
         let sink = SessionSink {
-            ingest: Ingest::new(Arc::clone(&self.shared), Arc::clone(&launch.clock), Arc::clone(&self.wake), log),
+            ingest: Ingest::new(
+                Arc::clone(&self.shared),
+                Arc::clone(&launch.clock),
+                Arc::clone(&self.wake),
+                log,
+                Arc::clone(&self.watch),
+            ),
             progress: Arc::clone(&progress),
             typist: Arc::clone(&typist),
             shell: self.resolved_shell.clone(),
             exit: Arc::clone(&self.exit),
             sessions: self.sessions.clone().map(|sessions| (sessions, self.workspace_id.clone())),
-            stop: Some(stop),
+            watch: Some(Arc::clone(&self.watch)),
             is_new: matches!(start, Start::Create(_)),
         };
         let size = matches!(start, Start::Create(_)).then(|| self.with_screen(|vt| (vt.cols(), vt.rows())));
@@ -268,21 +273,21 @@ struct SessionSink {
     shell: String,
     exit: Arc<ShellExit>,
     sessions: Option<(WorkspaceSessions, String)>,
-    /// Ends the foreground monitor, which the first start takes it for.
-    stop: Option<Receiver<()>>,
+    /// For the foreground monitor, which the first start takes it for.
+    watch: Option<Arc<ForegroundWatch>>,
     /// A shell this session starts, not one that was running.
     is_new: bool,
 }
 
 impl Sink for SessionSink {
     fn started(&mut self, process: &ProcessInfo) {
-        let Some(stop) = self.stop.take() else { return };
+        let Some(watch) = self.watch.take() else { return };
         let shared = &self.ingest.shared;
         if let Some(pid) = process.pid {
             lock(shared).shell_pid = Some(pid);
             let (wake, sessions) = (Arc::clone(&self.ingest.wake), self.sessions.clone());
             let shell = self.shell.clone();
-            spawn_foreground_monitor(ShellRef::Known(pid), shell, Arc::clone(shared), stop, wake, sessions);
+            spawn_foreground_monitor(ShellRef::Known(pid), shell, Arc::clone(shared), watch, wake, sessions);
         }
         self.progress.started.store(true, Ordering::SeqCst);
         self.progress.opened.store(self.is_new, Ordering::SeqCst);

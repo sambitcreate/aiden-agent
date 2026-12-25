@@ -4068,7 +4068,7 @@ impl BotToolAssemblySources for DesktopBotToolSources {
             let manager = self.services.mcp_manager();
             let scope: Vec<String> =
                 authority.connections.iter().map(|connection| connection.source_id.clone()).collect();
-            let built = manager.turn_tools_admitting(Some(&scope), None, false, false);
+            let built = manager.turn_tools_admitting(Some(&scope), None, false, false, None);
             locked(&self.services.mcp_metadata).insert(bot_id.to_owned(), built.metadata.clone());
             let live: BTreeMap<String, aiden_bots::mcp_inventory::BotMcpRemoteTool> = built
                 .metadata

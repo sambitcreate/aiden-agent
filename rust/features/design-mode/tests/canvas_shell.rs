@@ -11,6 +11,8 @@ mod async_ipc;
 mod canvas_controls;
 #[path = "canvas_shell/design_canvas.rs"]
 mod design_canvas;
+#[path = "canvas_shell/discard_unsaved.rs"]
+mod discard_unsaved;
 #[path = "canvas_shell/frame_presses.rs"]
 mod frame_presses;
 #[path = "canvas_shell/unification_fixes.rs"]

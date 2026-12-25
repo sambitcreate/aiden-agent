@@ -1104,7 +1104,7 @@
       "rust/apps/aiden-desktop/tests/e2e/terminal_sessions.rs",
       "rust/crates/aiden-terminal/tests/parity/terminal.rs"
     ],
-    "reason": "39 of 58 cases run against the Rust code; 19 excluded, each with its reason.",
+    "reason": "39 of 58 cases run against the Rust code; 19 excluded, each with its reason. Main's later foregroundTimer case (cc6c7e7e6a) runs too: crates/aiden-terminal/tests/parity/terminal.rs, and tests/e2e/terminal.rs through the window.",
     "portedAgainst": {
       "commit": "2e21b8587",
       "sha256": "b9b0ac5c46e6a1e1f667d88ce4ac52d346a8660404af54702d77c3c35de63b58"

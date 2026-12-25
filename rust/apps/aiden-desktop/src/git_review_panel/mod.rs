@@ -2,6 +2,7 @@
 //! `review-panel.tsx`): what is selected, the "From this reply" filter a turn's diff opens
 //! with, and the frozen diff that belongs to the selection.
 
+mod changes_read;
 mod compare;
 mod diff_read;
 mod files;
@@ -57,6 +58,7 @@ pub struct ReviewPanel {
     diff_id: Option<String>,
     /// The read of that diff, while it runs.
     diff_job: Option<diff_read::DiffJob>,
+    changes: changes_read::ChangesReads,
     compare: compare::ComparePanel,
 }
 
@@ -96,9 +98,14 @@ pub(crate) fn visible(s: &App) -> bool {
     s.environment_ui.tools_open && s.environment_ui.active_tab == EnvironmentTab::Review
 }
 
+/// The workspace has a folder Git may be read in.
+pub(super) fn has_access(s: &App) -> bool {
+    matches!(access(s), Access::Folder(_))
+}
+
 /// Review shows the working tree of a folder it may read.
 pub(super) fn reading_changes(s: &App) -> bool {
-    visible(s) && s.environment_ui.review_subtab == ReviewSubtab::Changes && matches!(access(s), Access::Folder(_))
+    visible(s) && s.environment_ui.review_subtab == ReviewSubtab::Changes && has_access(s)
 }
 
 /// `git:changed` for the shown workspace: Compare reads its branches again.
@@ -112,6 +119,7 @@ pub(super) fn poll(s: &mut App, review_visible: bool, tx: &mut Tx) -> bool {
     if review_visible {
         changed |= follow_scope(s);
     }
+    changed |= changes_read::poll(s, tx);
     changed |= compare::poll(s, review_visible, tx);
     changed |= diff_read::poll(s, tx);
     changed
@@ -132,6 +140,7 @@ fn follow_scope(s: &mut App) -> bool {
         s.git.review = None;
         s.git.review_error = None;
         s.git.last_review_ms = 0;
+        s.git.panel.changes = changes_read::ChangesReads::default();
         s.git.panel.forget_request();
     }
     s.git.panel.folder = folder;
@@ -212,12 +221,15 @@ fn diff_id(s: &App) -> Option<String> {
     Some(format!("{snapshot}\n{path}"))
 }
 
-/// Reads the selected file's diff out of the frozen snapshot it is listed from. A comparison reads
-/// all of itself again first, so its diff is read off the UI thread and [`poll`] lands it.
+/// Reads the selected file's diff out of the frozen snapshot it is listed from, off the UI thread:
+/// Git reads the whole tree or comparison again before it answers for one file. [`poll`] lands it.
+/// The same file's last diff stays drawn until then.
 pub(super) fn load_diff(s: &mut App) {
     s.git.panel.diff_id = diff_id(s);
     s.git.panel.diff_job = None;
-    s.git.diff = None;
+    if s.git.diff.as_ref().map(|diff| &diff.path) != s.git.selected_path.as_ref() {
+        s.git.diff = None;
+    }
     s.git.diff_error = None;
     let (Some(path), Some((_, _, folder))) = (s.git.selected_path.clone(), review_folder(s)) else { return };
     let service = git_service(s);
@@ -230,17 +242,16 @@ pub(super) fn load_diff(s: &mut App) {
             path,
             target_ref: comparison.target_ref.clone(),
         };
-        return diff_read::start(s, service, folder, input);
+        return diff_read::start(s, move |cancel| service.comparison_diff(&folder, &input, Some(cancel)));
     }
     let Some(snapshot) = s.git.review.as_ref().and_then(|review| review.commit.snapshot.clone()) else {
+        s.git.diff = None;
         s.git.diff_error =
             Some("This review is too large to freeze safely. Refresh changes or open the file directly.".to_owned());
         return;
     };
-    match service.diff(&folder, &DiffInput { expected_snapshot: snapshot, path }, None) {
-        Ok(diff) => s.git.set_diff(Some(diff)),
-        Err(error) => s.git.diff_error = Some(error.message),
-    }
+    let input = DiffInput { expected_snapshot: snapshot, path };
+    diff_read::start(s, move |cancel| service.diff(&folder, &input, Some(cancel)));
 }
 
 /// Opens a listed file in Environment → Files.
@@ -258,21 +269,47 @@ impl App {
             self.git.review_error = Some("This workspace has no accessible folder.".to_owned());
             return;
         };
-        self.environment_ui.git_busy = true;
-        self.git.last_review_ms = self.now();
-        let service = git_service(self);
-        let result = service.review(&folder, None);
-        self.environment_ui.git_busy = false;
-        match result {
-            Ok(review) => {
-                self.git.review_error = None;
-                self.git.review = Some(review);
-                reconcile(self);
-                self.git_refresh_capability();
-            }
-            Err(error) => self.git.review_error = Some(error.message),
+        changes_read::read_review(self, folder, changes_read::Then::Nothing);
+    }
+
+    /// `gitApi.pushCapability`: reads the push state again.
+    pub fn git_refresh_capability(&mut self) {
+        self.read_capability(changes_read::Then::Nothing);
+    }
+
+    fn read_capability(&mut self, then: changes_read::Then) {
+        match access(self) {
+            Access::Folder(folder) => changes_read::read_push_state(self, folder, then),
+            Access::NoFolder | Access::Off => self.git.capability = None,
         }
-        self.sync();
+    }
+
+    /// Whether a read of the working tree is on its way.
+    pub fn git_reviewing(&self) -> bool {
+        self.git.panel.changes.reviewing()
+    }
+
+    /// Whether a read of the push state is on its way, on its own or with the review.
+    pub fn git_reading_push_state(&self) -> bool {
+        self.git_reviewing() || self.git.panel.changes.reading_push_state()
+    }
+
+    /// Opens the commit dialog on the current review, which is read first if there is none.
+    pub fn git_open_commit(&mut self, tx: &mut Tx) {
+        if self.git.review.is_none()
+            && let Access::Folder(folder) = access(self)
+        {
+            return changes_read::read_review(self, folder, changes_read::Then::OpenDialog);
+        }
+        self.git_commit_reviewed(tx);
+    }
+
+    /// Opens the push dialog on the push state as it is now.
+    pub fn git_open_push(&mut self, tx: &mut Tx) {
+        self.read_capability(changes_read::Then::OpenDialog);
+        if !self.git.panel.changes.reading_push_state() {
+            self.git_push_reviewed(tx);
+        }
     }
 
     /// Selects a listed file and reads its frozen diff.
@@ -346,8 +383,10 @@ fn changes_body(s: &App, p: &Pal, t: &Type) -> El {
         .child(changes_header(s, p, t))
         .child(line(p));
     let error = s.git.review_error.as_deref();
-    let Some(review) = &s.git.review else {
-        return body.child(match error {
+    // The read on its way may bring the change a reply asked for.
+    let looking = s.git_reviewing() && s.git.panel.request.as_ref().is_some_and(|request| !request.handled);
+    let Some(review) = s.git.review.as_ref().filter(|review| !looking || !review.files.is_empty()) else {
+        return body.child(match error.filter(|_| !looking) {
             Some(error) => failed("Review unavailable", error, |s: &mut App, _| s.git_review_refresh(), p, t),
             None => skeleton("Loading workspace changes", p),
         });

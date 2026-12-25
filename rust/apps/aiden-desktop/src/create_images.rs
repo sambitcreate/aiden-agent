@@ -848,6 +848,8 @@ fn after_edits(s: &mut App, request: CloseRequest, confirmed: usize, tx: &mut Tx
 
 fn ask(s: &mut App, closing: Closing, tx: &mut Tx) {
     s.create_images.closing = Some(closing);
+    // The question needs a window to be answered in.
+    s.show_closed_main_window();
     tx.focus_when_shown(format!("{CLOSE_DIALOG_KEY}-cancel"), tx.focus_visible());
 }
 
@@ -873,11 +875,25 @@ fn close(s: &mut App, request: CloseRequest, tx: &mut Tx) {
         CloseRequest::Quit => crate::kernel_features::teardown::quit(s, tx),
         CloseRequest::Reset => crate::onboarding_reset::resume(s, tx),
         CloseRequest::Window => {
+            // Aiden goes on without the window; a quit still needs to know what not to save.
+            let drops = s.create_images.discarded && s.keeps_running_on_close();
             if s.finish_close_request(tx) == rune::CloseResponse::Close {
+                if drops {
+                    drop_discarded(s, tx);
+                }
                 tx.close_window();
             }
         }
     }
+}
+
+/// The edits the person gave up go with the window that held them, as a page's do, so no later
+/// quit asks about them and a new window opens what is saved.
+fn drop_discarded(s: &mut App, tx: &mut Tx) {
+    s.create_images.discarded = false;
+    s.drop_file_edits();
+    act(s, tx, |ui, _| ui.discard_unsaved());
+    s.design_pane.discard_unsaved();
 }
 
 /// Whether a close or quit waits: for an answer, or for the last edit to be saved.
@@ -888,6 +904,8 @@ pub(crate) fn is_closing(s: &App) -> bool {
 fn stay(s: &mut App) {
     // What an earlier question let go is an ordinary edit again.
     s.create_images.discarded = false;
+    #[cfg(unix)]
+    crate::kernel_features::quit_signals::quit_called_off();
     crate::updates_ui::restart_called_off(s);
     if s.create_images.closing.take().is_some_and(|closing| closing.request() == CloseRequest::Reset) {
         crate::onboarding_reset::held(s);

@@ -105,6 +105,7 @@ impl TerminalState {
         if let Some(helper) = self.hosting.helper() {
             pty.use_helper(Arc::clone(helper));
         }
+        pty.set_window_active(self.window_active);
         self.panes.push(pty);
         id
     }

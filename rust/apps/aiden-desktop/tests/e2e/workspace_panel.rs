@@ -230,11 +230,10 @@ fn the_files_panel_shows_the_agents_edits_and_new_files_while_it_is_open() {
     app.wait_until("tool scenario completed", |_| scenario.state().completed);
     assert_eq!(scenario.state().error, None);
     app.wait_until("Files panel updates live", |a| a.state().environment_ui.file_editor.text == "second draft\n");
-    let tree = app.role("region", "Workspace files").expect("Workspace files region");
-    assert!(
-        app.within(&tree.info.path, "button").iter().any(|n| n.name() == Some("added.md")),
-        "added.md appears in tree without manual refresh"
-    );
+    app.wait_until("added.md in the tree without a manual refresh", |a| {
+        let tree = a.role("region", "Workspace files").expect("Workspace files region");
+        a.within(&tree.info.path, "button").iter().any(|n| n.name() == Some("added.md"))
+    });
 }
 
 /// ts: a file the Files panel couldn't open opens once the agent writes it

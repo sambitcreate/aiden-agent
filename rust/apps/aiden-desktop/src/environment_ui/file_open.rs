@@ -121,6 +121,14 @@ impl App {
         }
     }
 
+    /// The open file's unsaved edits are given up: the editor holds what is saved again.
+    pub(crate) fn drop_file_edits(&mut self) {
+        self.update_file_nav_blocker(false);
+        let ui = &mut self.environment_ui;
+        ui.file_editor = TextEdit::new(&ui.file_saved_content);
+        (ui.file_dirty, ui.unsaved_nav_warning, ui.file_save_error) = (false, false, None);
+    }
+
     /// `refreshOpenFile`: an agent may have changed the open file, or made the one that could not
     /// be opened. Unsaved edits stay; a read that fails keeps what is shown.
     pub(crate) fn refresh_open_workspace_file(&mut self, folder: &Path) {

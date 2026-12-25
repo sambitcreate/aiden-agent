@@ -194,8 +194,8 @@ impl ChatGenerationStartDependencies for RemoteGenerationStart {
 /// TS `persistGenerationInitializationTerminal` for a paired-device turn whose start failed after
 /// handoff (the user message was already saved): the empty failed assistant message and its
 /// timeline, once. Both hosts call it when [`RemoteGenerationStart::was_handed_off`] and the
-/// refusal is a failure. A cancellation cannot interleave with the start here: the service
-/// handles `StartTurn` to completion before it reads a following `Cancel`.
+/// refusal is a failure. A Stop that arrives while the turn is being prepared is no refusal: the
+/// service answers with a receipt and ends the stream as cancelled.
 pub async fn persist_remote_start_failure(
     store: Arc<aiden_chats::ChatStore>,
     clock: Arc<dyn aiden_core::Clock>,

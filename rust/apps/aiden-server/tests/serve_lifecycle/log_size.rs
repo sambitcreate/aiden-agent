@@ -4,6 +4,7 @@ use std::fs::{self, OpenOptions};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_server::serve_lifetime::SERVE_LOG_MAX_BYTES;
 use tokio::time::{Instant, sleep};
 
@@ -43,7 +44,7 @@ async fn a_server_starts_a_new_log_and_cuts_the_one_it_writes_to() {
     let log = || OpenOptions::new().append(true).open(sandbox.agent_dir.join("serve.log")).unwrap();
     let mut command = Command::new(&sandbox.wrapper);
     command.args(["serve", "--no-remote"]).stdin(Stdio::null()).stdout(log()).stderr(log()).env_clear();
-    let mut server = command.envs(sandbox.env.iter()).spawn().unwrap();
+    let mut server = command.envs(sandbox.env.iter()).spawn_locked().unwrap();
     until("the running server cuts its log", || size(&sandbox, "serve.log").unwrap() < 100_000).await;
     assert_eq!(size(&sandbox, "serve.log.1"), Some(SERVE_LOG_MAX_BYTES));
     until("the server is up", || sandbox.socket.exists()).await;
