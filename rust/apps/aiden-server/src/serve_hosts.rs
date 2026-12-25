@@ -124,7 +124,6 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::runtime::{PiRuntime, ProviderBook, build_model};
-use crate::serve_parity::mcp_and_oauth::mcp_files_ready;
 
 /// Callback for CLI host log lines.
 pub type CliLogSink = Arc<dyn Fn(&str) + Send + Sync>;
@@ -887,14 +886,6 @@ impl NoticePoster for CliChatNoticePoster {
             }
         })
     }
-}
-
-pub(crate) fn load_cli_mcp_servers_for_pool(path: &Path) -> Vec<aiden_mcp::server::McpServer> {
-    let raw = path.parent().filter(|dir| mcp_files_ready(dir)).and_then(|_| fs::read_to_string(path).ok());
-    let Some(doc) = raw.and_then(|raw| aiden_json::parse(&raw).ok()) else {
-        return Vec::new();
-    };
-    aiden_chat_orchestration::mcp::load_mcp_servers_from_value(&doc)
 }
 
 /// Callback for executing durable Bot routines (`task.bot_id.is_some()`).

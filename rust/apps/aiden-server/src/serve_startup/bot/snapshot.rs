@@ -112,7 +112,7 @@ impl CliBots {
         let pause = self.pauses.get(bot_id).map_err(|error| error.to_string())?;
         let pending = {
             let waiting = self.pending_approvals.lock().unwrap_or_else(PoisonError::into_inner);
-            waiting.values().filter(|wait| wait.bot_id == bot_id).min_by_key(|wait| wait.created_at).cloned()
+            waiting.values().filter(|wait| wait.prompt.bot_id == bot_id).min_by_key(|wait| wait.created_at).cloned()
         };
         // Reading a long conversation must not hold up the server.
         let bot_id = bot_id.to_owned();
@@ -219,8 +219,7 @@ fn snapshot_of(
         doc["runningEntries"] = json!(shown(entries.get(split + 1..).unwrap_or_default()));
     }
     if let (Some(pending), "waiting_approval") = (pending, status) {
-        doc["pendingApproval"] =
-            json!({ "waitId": pending.wait_id, "summary": pending.summary, "createdAt": pending.created_at });
+        doc["pendingApproval"] = json!({ "waitId": pending.prompt.wait_id, "summary": pending.prompt.summary, "createdAt": pending.created_at });
     }
     if let Some(pause) = pause {
         doc["paused"] = json!({ "since": pause.since, "by": pause.by.as_str() });

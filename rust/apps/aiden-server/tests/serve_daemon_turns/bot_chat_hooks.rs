@@ -28,14 +28,18 @@ async fn a_legacy_bot_chats_tools_run_the_persons_and_the_bots_hooks() {
             }),
         }
     };
+    let folder = f.dir.join("home");
+    std::fs::create_dir_all(&folder).unwrap();
     f.daemon.set_bots(DaemonBotRuntime {
         managed_workspace_id: "bot-workspace".to_owned(),
-        instructions: "Be brief.".to_owned(),
+        instructions: Arc::new(|_| Box::pin(async { Ok("Be brief.".to_owned()) })),
+        working_directory: Arc::new({
+            let folder = folder.clone();
+            move |_| Box::pin(std::future::ready(Ok(folder.clone())))
+        }),
         tools: ["probe", "other", "last"].map(tool).into(),
-        revalidate_before_effect: Arc::new(|| Box::pin(async { Ok(()) })),
+        revalidate_before_effect: Arc::new(|_| Box::pin(async { Ok(()) })),
     });
-    let folder = f.dir.join("bots").join("bot").join("workspace");
-    std::fs::create_dir_all(&folder).unwrap();
     let service = Arc::new(HookService::new(HookServiceDeps::new(f.dir.join("hooks"), f.dir.clone())));
     let bot = |id: &str| HookScope::Bot { bot_id: id.to_owned() };
     let ask = r#"echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"look first"}}'"#;

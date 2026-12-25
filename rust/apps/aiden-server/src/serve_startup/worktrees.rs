@@ -405,7 +405,7 @@ impl WorkspaceWorktreeDependencies for Transaction<'_> {
         Ok(self.host().remove_workspace(workspace_id)?)
     }
     fn begin_workspace_mutation(&mut self, workspace_id: &str) -> ServiceResult<()> {
-        let mutation = self.host().mutations.begin(workspace_id).map_err(|refused| refused.to_string())?;
+        let mutation = self.host().mutations.begin(workspace_id).map_err(|refusal| refusal.to_string())?;
         self.changing.insert(workspace_id.to_owned(), mutation);
         Ok(())
     }
