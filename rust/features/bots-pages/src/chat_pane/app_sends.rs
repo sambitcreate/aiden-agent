@@ -16,7 +16,7 @@ impl BotChatPaneState {
             bot_id: self.bot_id.clone(),
             text: text.to_owned(),
             request_id,
-            when_busy: None,
+            queue: false,
             photos: 0,
         }
     }
