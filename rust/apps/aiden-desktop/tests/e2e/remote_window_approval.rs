@@ -34,20 +34,20 @@ fn request(url: &str, method: &str, headers: &[(String, String)], body: Option<&
     (status.trim().parse().expect("numeric status"), body.to_owned())
 }
 
-fn authenticated(credential: &str) -> Vec<(String, String)> {
+pub(crate) fn authenticated(credential: &str) -> Vec<(String, String)> {
     vec![
         ("authorization".to_owned(), format!("Bearer {credential}")),
         ("aiden-protocol-version".to_owned(), "1".to_owned()),
     ]
 }
 
-fn get(port: u32, path: &str, credential: &str) -> (u16, Value) {
+pub(crate) fn get(port: u32, path: &str, credential: &str) -> (u16, Value) {
     let (status, body) =
         request(&format!("https://127.0.0.1:{port}{API}{path}"), "GET", &authenticated(credential), None);
     (status, aiden_json::parse(body.trim()).unwrap_or(Value::Null))
 }
 
-fn post(port: u32, path: &str, credential: &str, key: &str, body: &Value) -> (u16, Value) {
+pub(crate) fn post(port: u32, path: &str, credential: &str, key: &str, body: &Value) -> (u16, Value) {
     let mut headers = authenticated(credential);
     headers.push(("content-type".to_owned(), "application/json".to_owned()));
     if !key.is_empty() {
@@ -58,12 +58,12 @@ fn post(port: u32, path: &str, credential: &str, key: &str, body: &Value) -> (u1
     (status, aiden_json::parse(text.trim()).unwrap_or(Value::Null))
 }
 
-fn text<'a>(value: &'a Value, key: &str) -> &'a str {
+pub(crate) fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or_default()
 }
 
 /// The desktop with an Ask workspace, Remote Access on (loopback only) and a paired phone.
-fn launch_and_pair() -> (AppHarness, u32, String) {
+pub(crate) fn launch_and_pair() -> (AppHarness, u32, String) {
     let mut app = AppHarness::launch(
         Options::default()
             .with_workspace("Aiden E2E workspace")

@@ -19,6 +19,7 @@ mod serve_parity {
         pub mod routine_hooks;
         pub mod routine_turns;
         pub mod routines;
+        pub mod shared_store;
     }
     pub mod bots_and_subagents;
     pub mod cli_admin_and_credentials;
@@ -27,6 +28,7 @@ mod serve_parity {
     pub mod generation_watchdog_sleep;
     pub mod mcp_and_oauth;
     pub mod mcp_secret_masking;
+    pub mod preset_refusals;
     pub mod remote_restart;
     pub mod scheduled_checks;
     pub mod schedules_and_watchdog;

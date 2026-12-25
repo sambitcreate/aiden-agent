@@ -12,7 +12,7 @@ use aiden_schedule::types::{ScheduledTaskInput, ScheduledTaskMode};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-use crate::serve_parity::bot::routine_turns::{Host, Reply, TASK};
+use crate::serve_parity::bot::routine_turns::{self, Host, Reply, TASK};
 use crate::serve_parity::support::{https_remote_request, start_https_remote, temp_dir};
 
 /// A server with the person's hooks.
@@ -77,7 +77,7 @@ impl Hooked {
 }
 
 fn remember(note: &str) -> Reply {
-    Reply::Call("bot_memory", json!({ "action": "write", "content": note }))
+    routine_turns::remember("memory", note)
 }
 
 fn recall() -> Reply {
@@ -181,7 +181,12 @@ async fn a_failing_hook_and_a_missing_folder_block_as_they_must() {
     let on = Hooked::open(tmp.path()).await;
     on.own("PreToolUse", Some("bot_memory"), "exit 0").await;
     on.own("PreToolUse", Some("bot_recall"), "mv \"$PWD\" \"$PWD.gone\"").await;
-    let calls = [recall(), remember("Likes tea."), Reply::Call("routine_notes", json!({})), Reply::Say("Done.")];
+    let calls = [
+        recall(),
+        remember("Likes tea."),
+        Reply::Call("routine_notes", json!({ "action": "delete", "key": "tea" })),
+        Reply::Say("Done."),
+    ];
     on.host.script(calls);
     on.say(&on.host.bot_id, "I like tea.", None).await;
     assert!(!on.folder().exists());
@@ -200,7 +205,7 @@ async fn turns_nobody_started_run_the_hooks() {
     let tmp = temp_dir();
     let on = Hooked::open(tmp.path()).await;
     on.own("PreToolUse", Some("routine_notes"), &asks("Check this call")).await;
-    let notes = || Reply::Call("routine_notes", json!({}));
+    let notes = || Reply::Call("routine_notes", json!({ "action": "delete", "key": "tea" }));
     let scheduler = on.host.scheduler();
     let blocked = "No one is here to approve it on this turn.";
 
@@ -221,7 +226,8 @@ async fn turns_nobody_started_run_the_hooks() {
     };
     on.host.allow_next().await;
     turn.await.unwrap().unwrap();
-    assert_eq!(on.answers().await[2], "", "the call ran");
+    // What the shared recall answers when it ran (main/services/bot-memory/recall.ts).
+    assert!(on.answers().await[2].contains(r#""ok":true"#), "the call ran");
     on.host.close().await;
 }
 
@@ -307,7 +313,8 @@ async fn session_start_post_tool_use_and_stop_hooks_reach_the_turn() {
     on.own("Stop", None, "grep -q '\"stop_hook_active\":true' && exit 0; echo 'check the pantry' >&2; exit 2").await;
     on.host.script([remember("Likes tea."), Reply::Say("Noted."), Reply::Say("The pantry is full.")]);
     let sent = on.say(&on.host.bot_id, "I like tea.", Some("first")).await;
-    assert_eq!(sent["reply"], "Noted.\nThe pantry is full.");
+    // The reply is the turn's last answer (bot-session-service.ts:977); the conversation has both.
+    assert_eq!(sent["reply"], "The pantry is full.");
     assert_eq!(told(&on.folder().join("started.json")).await["source"], "startup");
     let asked = on.host.asked.lock().unwrap().clone();
     assert_eq!(asked.len(), 3);
@@ -319,9 +326,9 @@ async fn session_start_post_tool_use_and_stop_hooks_reach_the_turn() {
         session["entries"].as_array().unwrap().iter().filter_map(|entry| entry["role"].as_str()).collect();
     assert_eq!(roles, ["user", "assistant", "toolResult", "assistant", "user", "assistant"]);
 
-    // The same message is known, with its whole reply; the next one gets no SessionStart text.
+    // The same message is known, with its reply; the next one gets no SessionStart text.
     let again = on.say(&on.host.bot_id, "I like tea.", Some("first")).await;
-    assert_eq!((&again["deduped"], &again["reply"]), (&json!(true), &json!("Noted.\nThe pantry is full.")));
+    assert_eq!((&again["deduped"], &again["reply"]), (&json!(true), &json!("The pantry is full.")));
     on.host.script([Reply::Say("Hello."), Reply::Say("Still full.")]);
     on.say(&on.host.bot_id, "Hello", None).await;
     assert!(!on.last_asked().contains("The kitchen is closed."));
@@ -333,7 +340,7 @@ async fn session_start_post_tool_use_and_stop_hooks_reach_the_turn() {
 #[tokio::test]
 async fn a_turn_that_fails_after_a_stop_hook_offers_the_persons_words_again() {
     let tmp = temp_dir();
-    let on = Hooked::open(tmp.path()).await;
+    let mut on = Hooked::open(tmp.path()).await;
     on.own("Stop", None, "grep -q '\"stop_hook_active\":true' && exit 0; echo 'check the pantry' >&2; exit 2").await;
     // Nothing is scripted after the first answer, so the provider answers 500.
     on.host.script([Reply::Say("Noted.")]);
@@ -349,13 +356,10 @@ async fn a_turn_that_fails_after_a_stop_hook_offers_the_persons_words_again() {
     assert!(!seen.contains(r#""retryText":"check the pantry""#), "{seen}");
     remote.stop().await;
 
-    // The server keeps the last few endings; after that only the conversation tells how a turn went.
-    let file = on.host.dir.join("bot-service/sessions").join(format!("{}.json", on.host.bot_id));
-    let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    assert!(saved.as_object_mut().unwrap().remove("endings").is_some());
-    std::fs::write(&file, saved.to_string()).unwrap();
+    // Only the saved conversation tells a server that starts later how the turn went.
+    let _scheduler = on.host.restart().await;
     on.host.script([Reply::Say("Tea it is."), Reply::Say("Done.")]);
-    assert_eq!(on.host.say("I like tea.").await.unwrap().unwrap()["reply"], "Tea it is.\nDone.");
+    assert_eq!(on.host.say("I like tea.").await.unwrap().unwrap()["reply"], "Done.");
     let session = on.host.status().await;
     let entries = session["entries"].as_array().unwrap().iter();
     let said: Vec<&str> = entries.filter_map(|entry| entry["content"].as_str()).collect();
@@ -387,7 +391,7 @@ async fn a_stop_hook_cannot_hold_a_bot_forever() {
     on.host.script([Reply::Say("Two."), Reply::Say("And more.")]);
     gate.notify_one();
     assert_eq!(first.await.unwrap().unwrap()["reply"], "One.");
-    assert_eq!(second.await.unwrap().unwrap()["reply"], "Two.\nAnd more.");
+    assert_eq!(second.await.unwrap().unwrap()["reply"], "And more.");
     on.host.close().await;
 }
 

@@ -6,8 +6,10 @@ use std::collections::HashSet;
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use aiden_core::{Clock, SystemClock};
+use futures_util::StreamExt as _;
 
 use crate::shared::{
     STORAGE_CATEGORY_IDS, StorageCategoryId, StorageCategoryUsage, StorageCleanupAction, StorageCleanupPreview,
@@ -54,6 +56,20 @@ impl StorageScanBudget {
             self.truncated = true;
         }
         self.truncated
+    }
+
+    /// Stop here: what is left stays unread.
+    pub const fn stop(&mut self) {
+        self.truncated = true;
+    }
+
+    /// Milliseconds left of the time limit; 0 once stopped.
+    pub fn remaining_ms(&self) -> u64 {
+        if self.truncated {
+            return 0;
+        }
+        let elapsed = ((self.now)() - self.started_at).max(0);
+        u64::try_from(self.limits.max_duration_ms - elapsed).unwrap_or(0)
     }
 
     /// Record visiting `count` entries.
@@ -128,6 +144,50 @@ pub struct MeasureOptions<'a> {
     pub depth_limit: Option<usize>,
 }
 
+/// Folders read at a time.
+const DIRECTORY_CONCURRENCY: usize = 16;
+
+/// What one folder holds.
+#[derive(Default)]
+struct Listing {
+    /// Entries seen, of any kind.
+    seen: usize,
+    directories: Vec<PathBuf>,
+    files: Vec<(PathBuf, Metadata)>,
+    /// Something could not be read, or the reading stopped early.
+    partial: bool,
+}
+
+/// Lists `directory` and measures its files, for at most `left` and `most` entries. `None` when it
+/// cannot be opened. Symlinks are never followed.
+fn list(directory: &Path, left: &(SystemClock, Duration), most: usize) -> Option<Listing> {
+    let mut listing = Listing::default();
+    for entry in std::fs::read_dir(directory).ok()? {
+        let Ok(entry) = entry else {
+            listing.partial = true;
+            break;
+        };
+        listing.seen += 1;
+        if listing.seen > most || left.0.monotonic() >= left.1 {
+            listing.partial = true;
+            break;
+        }
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => listing.directories.push(entry.path()),
+            Ok(kind) if kind.is_file() => match std::fs::symlink_metadata(entry.path()) {
+                Ok(meta) if meta.is_file() => listing.files.push((entry.path(), meta)),
+                Ok(_) => {}
+                Err(_) => listing.partial = true,
+            },
+            Ok(_) => {}
+            Err(_) => listing.partial = true,
+        }
+    }
+    listing.directories.sort_unstable();
+    listing.files.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+    Some(listing)
+}
+
 /// Measure disk space under `target`, counting regular files only and never following symlinks.
 pub async fn measure_path_bytes(
     target: &Path,
@@ -141,105 +201,71 @@ pub async fn measure_path_bytes(
     let Ok(meta) = tokio::fs::symlink_metadata(target).await else {
         return MeasuredPath::default();
     };
-    if meta.file_type().is_symlink() {
-        return MeasuredPath::default();
-    }
+    let mut measured = MeasuredPath::default();
+    let mut count = |budget: &mut StorageScanBudget, path: &Path, meta: &Metadata, measured: &mut MeasuredPath| {
+        measured.files += 1;
+        if budget.first_sighting(meta) {
+            let bytes = disk_bytes(meta);
+            measured.bytes = measured.bytes.saturating_add(bytes);
+            if let Some(on_file) = options.on_file.as_deref_mut() {
+                on_file(path, bytes);
+            }
+        }
+    };
     if meta.is_file() {
         budget.spend_entries(1);
-        if !budget.first_sighting(&meta) {
-            return MeasuredPath { bytes: 0, files: 1, truncated: false };
-        }
-        let bytes = disk_bytes(&meta);
-        if let Some(cb) = options.on_file.as_deref_mut() {
-            cb(target, bytes);
-        }
-        return MeasuredPath { bytes, files: 1, truncated: false };
+        count(budget, target, &meta, &mut measured);
+        return measured;
     }
     if !meta.is_dir() {
-        return MeasuredPath::default();
+        return measured;
     }
 
-    let mut bytes = 0u64;
-    let mut files = 0usize;
-    let mut truncated = false;
-    let mut stopped = false;
-    let mut stack = vec![(target.to_path_buf(), 0usize)];
-
-    while let Some((directory, depth)) = stack.pop() {
+    let mut waiting = vec![(target.to_path_buf(), 0usize)];
+    while !waiting.is_empty() {
         if budget.exhausted() {
-            truncated = true;
+            measured.truncated = true;
             break;
         }
-        let Ok(mut rd) = tokio::fs::read_dir(&directory).await else {
-            truncated = true;
-            continue;
-        };
-        let mut entries = Vec::new();
-        loop {
-            match rd.next_entry().await {
-                Ok(Some(entry)) => entries.push(entry),
-                Ok(None) => break,
-                Err(_) => {
-                    truncated = true;
-                    break;
+        let left = Arc::new((SystemClock::new(), Duration::from_millis(budget.remaining_ms())));
+        let most = budget.limits.max_entries.saturating_sub(budget.entries);
+        let batch = waiting.split_off(waiting.len().saturating_sub(DIRECTORY_CONCURRENCY));
+        let mut listings = futures_util::stream::iter(batch)
+            .map(|(directory, depth)| {
+                let left = Arc::clone(&left);
+                async move {
+                    let listing = tokio::task::spawn_blocking(move || list(&directory, &left, most)).await;
+                    (depth, listing.ok().flatten())
                 }
-            }
-        }
-        budget.spend_entries(entries.len());
-        for entry in entries {
-            if budget.exhausted() {
-                truncated = true;
-                stopped = true;
-                break;
-            }
-            let entry_path = entry.path();
-            let Ok(ft) = entry.file_type().await else {
-                truncated = true;
+            })
+            .buffered(DIRECTORY_CONCURRENCY);
+        while let Some((depth, listing)) = listings.next().await {
+            let Some(listing) = listing else {
+                measured.truncated = true;
                 continue;
             };
-            if ft.is_symlink() {
-                continue;
+            measured.truncated |= listing.partial;
+            budget.spend_entries(listing.seen);
+            for (path, meta) in &listing.files {
+                if budget.exhausted() {
+                    measured.truncated = true;
+                    return measured;
+                }
+                count(budget, path, meta, &mut measured);
             }
-            if ft.is_dir() {
-                if options.exclude.is_some_and(|ex| ex.contains(&entry_path)) {
+            for directory in listing.directories {
+                if options.exclude.is_some_and(|excluded| excluded.contains(&directory)) {
                     continue;
                 }
                 if depth < depth_limit {
-                    stack.push((entry_path, depth + 1));
+                    waiting.push((directory, depth + 1));
                 } else {
-                    truncated = true;
-                }
-                continue;
-            }
-            if !ft.is_file() {
-                continue;
-            }
-            match tokio::fs::symlink_metadata(&entry_path).await {
-                Ok(file_meta) => {
-                    if !file_meta.is_file() {
-                        continue;
-                    }
-                    files += 1;
-                    if !budget.first_sighting(&file_meta) {
-                        continue;
-                    }
-                    let file_bytes = disk_bytes(&file_meta);
-                    bytes = bytes.saturating_add(file_bytes);
-                    if let Some(cb) = options.on_file.as_deref_mut() {
-                        cb(&entry_path, file_bytes);
-                    }
-                }
-                Err(_) => {
-                    truncated = true;
+                    measured.truncated = true;
                 }
             }
-        }
-        if stopped {
-            break;
         }
     }
-
-    MeasuredPath { bytes, files, truncated }
+    measured
 }
 
 /// Selection options for worktree or thread cleanup planning.

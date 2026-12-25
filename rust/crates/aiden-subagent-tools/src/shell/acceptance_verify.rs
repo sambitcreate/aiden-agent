@@ -75,6 +75,9 @@ fn allocate_safe_identifier(prefix: &str, allocate: &ShellUuidFn) -> Result<Stri
     Err(format!("Unable to allocate safe subagent identifier for prefix {prefix}."))
 }
 
+/// Reads a run's active shell run grant, if it has one by now.
+pub type ShellRunGrantFn = Arc<dyn Fn() -> Option<Arc<SubagentRunGrantV2>> + Send + Sync>;
+
 /// `SubagentAcceptanceHostShellDependencies`.
 pub struct SubagentAcceptanceHostShellDependencies {
     pub workspace: WorkspaceRecord,
@@ -85,14 +88,21 @@ pub struct SubagentAcceptanceHostShellDependencies {
     pub current_workspace: ShellCurrentWorkspaceFn,
     pub validate_workspace: ShellValidateWorkspaceFn,
     pub request_approval: ShellRequestApprovalFn,
-    /// Optional active shell run grant minted for this exact run under `Ask`.
-    pub pre_granted_shell_run_grant: Option<Arc<SubagentRunGrantV2>>,
+    /// The active shell run grant minted for this exact run under `Ask`, read when the command is
+    /// about to run (TS `get preGrantedShellRunGrant()`): the helper mints it with its first command.
+    pub pre_granted_shell_run_grant: Option<ShellRunGrantFn>,
     pub run_shell: Option<RunShellFn>,
     pub binary: Option<PathBuf>,
     pub registry: Option<Arc<WorkspaceOperationRegistry>>,
     pub platform: Option<String>,
     pub now: Option<ShellClockFn>,
     pub random_uuid: Option<ShellUuidFn>,
+}
+
+/// The record's folder has its links resolved; the run's folder may still be named as the person
+/// chose it (`/var/…` for `/private/var/…`).
+fn same_folder(left: &str, right: &str) -> bool {
+    left == right || std::fs::canonicalize(left).is_ok_and(|left| std::fs::canonicalize(right).is_ok_and(|r| r == left))
 }
 
 /// The production [`SubagentAcceptanceHostVerifier`] (`hostShell` of `evaluateSubagentAcceptanceGate`).
@@ -139,7 +149,7 @@ impl SubagentAcceptanceHostShellVerifier {
         let workspace = (self.deps.current_workspace)(authority.workspace_id.clone()).await;
         let Some(ws) = workspace.filter(|ws| {
             ws.permission != WorkspacePermission::Read
-                && ws.folder_path.as_deref() == Some(workspace_root)
+                && ws.folder_path.as_deref().is_some_and(|folder| same_folder(folder, workspace_root))
                 && subagent_workspace_revision_v2(ws) == authority.workspace_revision
         }) else {
             return Err("Subagent acceptance workspace changed or was revoked.".to_owned());
@@ -218,7 +228,8 @@ impl SubagentAcceptanceHostShellVerifier {
             }
             let current = self.live_authority(authority)?;
             let workspace = self.live_workspace(authority, workspace_root).await?;
-            let root = pin_subagent_shell_workspace_root(workspace_root)?;
+            let folder = workspace.folder_path.clone().unwrap_or_else(|| workspace_root.to_owned());
+            let root = pin_subagent_shell_workspace_root(&folder)?;
             let shell = subagent_shell_profile(self.deps.platform.as_deref());
             let tool_call_id = allocate_safe_identifier("accept-verify", &self.allocate)?;
             let window = if current.execution == SubagentExecutionModeV2::Background {
@@ -293,7 +304,12 @@ impl SubagentAcceptanceHostShellVerifier {
             let is_full = workspace.permission == WorkspacePermission::Full
                 && self.deps.parent_permission.unwrap_or(workspace.permission) == WorkspacePermission::Full;
             let approved = if is_full
-                || self.deps.pre_granted_shell_run_grant.as_ref().is_some_and(|g| g.valid(&current, GateAccess::Ask))
+                || self
+                    .deps
+                    .pre_granted_shell_run_grant
+                    .as_ref()
+                    .and_then(|grant| grant())
+                    .is_some_and(|grant| grant.valid(&current, GateAccess::Ask))
             {
                 true
             } else {
@@ -357,7 +373,7 @@ impl SubagentAcceptanceHostShellVerifier {
             // Re-validate authority, workspace, and the (dev, ino) pin immediately before dispatch.
             let dispatch_authority = self.live_authority(authority)?;
             self.live_workspace(authority, workspace_root).await?;
-            let dispatch_root = pin_subagent_shell_workspace_root(workspace_root)?;
+            let dispatch_root = pin_subagent_shell_workspace_root(&folder)?;
             if !same_root(&root, &dispatch_root) {
                 self.cancel_before_dispatch(&o, &current.owner_document_id).await;
                 return Ok(fail(

@@ -57,7 +57,7 @@ fn write_stdio_mcp_script(dir: &Path, name: &str, js_body: &str) -> String {
     script.to_string_lossy().to_string()
 }
 
-fn write_json_arg(dir: &Path, name: &str, value: &Value) -> String {
+pub fn write_json_arg(dir: &Path, name: &str, value: &Value) -> String {
     let p = dir.join(name);
     fs::write(&p, serde_json::to_string_pretty(value).unwrap()).unwrap();
     p.to_string_lossy().to_string()

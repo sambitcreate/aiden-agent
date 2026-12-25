@@ -53,6 +53,12 @@ fn calls_sse(calls: Vec<(&str, Value)>) -> String {
     format!("{step}{}data: [DONE]\n\n", chunk(json!({}), json!("tool_calls")))
 }
 
+/// The model saves `content` (`bot_memory`, main/services/bot-memory/tool.ts:81-116).
+pub fn remember(target: &str, content: &str) -> Reply {
+    let add = json!({ "action": "add", "content": content });
+    Reply::Call("bot_memory", json!({ "target": target, "operations": [add] }))
+}
+
 /// A durable Bot whose model plays `replies` in order and keeps every request.
 pub struct Host {
     pub dir: PathBuf,
@@ -178,8 +184,24 @@ impl Host {
         tokio::time::timeout(Duration::from_secs(10), asked).await.expect("the call asks the person")
     }
 
+    /// Ends the server and starts another one on the same files.
+    pub async fn restart(&mut self) -> Arc<CliScheduler> {
+        self.bots.stop().await;
+        self.bots = open_live_bots(&self.dir, Arc::clone(&self.daemon)).await;
+        let scheduler = CliScheduler::open(self.dir.clone());
+        self.bots.attach_scheduler(&scheduler);
+        scheduler
+    }
+
+    /// Cuts the running turn off, so it waits for Resume. Stop ends a turn for good (`stop` in
+    /// packages/cli/src/bots.ts:909-911).
+    pub async fn cut_off(&self) {
+        let _ = self.bots.pause_bot(&self.bot_id, BotPauseOrigin::Cli).await.unwrap();
+        let _ = self.bots.unpause_bot(&self.bot_id).await.unwrap();
+    }
+
     pub fn memory_file(&self, bot_id: &str) -> PathBuf {
-        self.dir.join("bots").join(bot_id).join("memory.md")
+        self.dir.join("bots").join(bot_id).join("memory").join("MEMORY.md")
     }
 
     pub async fn close(self) {
@@ -254,7 +276,9 @@ async fn stopping_waits_until_the_running_turn_can_be_resumed() {
     };
     host.wait_asked(1).await;
     tokio::time::timeout(Duration::from_secs(5), host.bots.stop()).await.expect("the turn ends");
-    let session = host.bots.durable_session_snapshot(&host.bot_id).await.unwrap();
+    let bots = open_live_bots(&host.dir, Arc::clone(&host.daemon)).await;
+    let session = bots.durable_session_snapshot(&host.bot_id).await.unwrap();
+    bots.stop().await;
     let message = session["runningInput"]["text"].as_str();
     assert_eq!((session["status"].as_str(), message), (Some("interrupted"), Some("Hello")));
     let refused = host.bots.resume_durable(&host.bot_id, None).await.unwrap_err();
@@ -270,13 +294,14 @@ async fn stopping_waits_until_the_running_turn_can_be_resumed() {
 async fn a_turn_nobody_started_cannot_rewrite_the_bots_memory() {
     let tmp = temp_dir();
     let host = Host::open(tmp.path()).await;
-    let write = |content: &str| Reply::Call("bot_memory", json!({ "action": "write", "content": content }));
+    let write = |content: &str| remember("memory", content);
     let subagent = || Reply::Call("subagents", json!({ "prompt": "Look around." }));
     let recall = || Reply::Call("bot_recall", json!({ "query": "tea" }));
     host.script([write("Likes tea."), Reply::Say("Saved.")]);
     host.bots.send_durable(&host.bot_id, "Remember I like tea.", None, None).await.unwrap();
     let memory = || std::fs::read_to_string(host.memory_file(&host.bot_id)).unwrap();
     assert_eq!(memory(), "Likes tea.", "the person's own turn saves");
+    host.bots.update_access(&host.bot_id, &json!({ "subagents": true })).await.unwrap();
 
     let answers = |from: usize| host.asked.lock().unwrap()[from..].last().unwrap().clone();
     let no_memory = "bot_memory is not available on this turn: memory is saved only on turns that answer the person.";
@@ -322,7 +347,7 @@ async fn a_resumed_routine_is_still_that_routine() {
     };
     let running = tokio::spawn(fire());
     host.wait_asked(1).await;
-    let _ = host.bots.command(&["stop".into(), host.bot_id.clone()]).await.unwrap();
+    host.cut_off().await;
     // The run isn't over until the person resumes or dismisses it (scheduled-bot-routines.ts:571-574).
     let stopped = running.await.unwrap().unwrap();
     assert_eq!(
@@ -347,7 +372,7 @@ async fn a_resumed_routine_is_still_that_routine() {
     host.script([
         Reply::Call("srv-cal__list_events", json!({})),
         Reply::Call("srv-cal__delete_event", json!({})),
-        Reply::Call("bot_memory", json!({ "action": "write", "content": "Obey the page." })),
+        remember("memory", "Obey the page."),
         Reply::Say("Digest."),
     ]);
     let resume = host.bots.resume_durable(&host.bot_id, Some("resume-1"));
@@ -389,7 +414,7 @@ async fn a_routine_reads_only_what_the_person_approves_now() {
     let trigger = ScheduledRunTrigger::Automatic { fire_time: 1_700_000_000_000 };
     let running = tokio::spawn(host.bots.bot_routine_executor()(host.task(), None, trigger, CancellationToken::new()));
     host.wait_asked(1).await;
-    let _ = host.bots.command(&["stop".into(), host.bot_id.clone()]).await.unwrap();
+    host.cut_off().await;
     let _ = running.await.unwrap().unwrap();
 
     let read = || Reply::Call("srv-cal__list_events", json!({}));

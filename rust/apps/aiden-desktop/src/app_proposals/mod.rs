@@ -6,14 +6,19 @@
 //! - [`commit`]: applying an approved card;
 //! - [`card`]: the cards and their answers;
 //! - [`remote`]: the cards on paired phones;
+//! - [`review`]: what an approval card for one of them says, and holds the call to;
+//! - [`turn`]: what one turn refuses, and what its cards pinned;
 //! - [`window`]: how a worker reaches the window.
 
 mod card;
 mod commit;
 mod host;
+mod pins;
 mod ports;
 mod remote;
+mod review;
 mod tools;
+mod turn;
 mod window;
 
 #[cfg(test)]
@@ -32,19 +37,20 @@ use aiden_remote_host::progress_events::ChatProgressEvents;
 use crate::app::App;
 use commit::Approved;
 use host::Host;
-use ports::GitPins;
+use review::ToolReviews;
 
-pub use card::{AppProposalsUi, proposal_cards, sign_in_finished};
-pub use ports::git_approval;
+pub use card::{AppProposalsUi, message_cards, sign_in_finished};
 pub use remote::{RemoteCards, controls_enabled};
-pub use tools::{AppToolsTurn, DESKTOP_ONLY_TOOL_NAMES, build_app_tools};
+pub use review::{app_tool_approval, start_tool_review};
+pub use tools::{AppToolsTurn, build_app_tools};
+pub use turn::DESKTOP_ONLY_TOOL_NAMES;
 pub use window::{Window, WindowTask};
 
 /// The app's one proposal service and what its tools and commits run through.
 pub struct DesktopAppProposals {
     pub service: Arc<AppProposalService>,
     host: Arc<Host>,
-    pins: Arc<GitPins>,
+    reviews: Arc<ToolReviews>,
     /// The cards each chat's running reply has shown, until its message is saved.
     shown: Mutex<HashMap<String, Vec<ProposalRef>>>,
 }
@@ -82,11 +88,17 @@ impl DesktopAppProposals {
             Arc::clone(&s.env.ids),
         ));
         for &kind in ProposalKind::ALL {
-            let window = host.window.clone();
-            service.register(kind, Arc::new(move |context| commit_on(&window, kind, context)));
+            let host = Arc::clone(&host);
+            service.register(kind, Arc::new(move |context| commit_with(&host, kind, context)));
         }
-        let pins = GitPins::open(Arc::clone(&s.services.git), &s.services.chat_workspaces);
-        Self { service, host, pins, shown: Mutex::default() }
+        let git = Arc::clone(&s.services.git);
+        let reviews = ToolReviews::open(git, host.window.clone(), &s.services.chat_workspaces);
+        Self { service, host, reviews, shown: Mutex::default() }
+    }
+
+    /// Why `chat_id`'s running turn cannot run `tool_name`, though it declares it.
+    pub fn turn_refusal(&self, chat_id: &str, tool_name: &str) -> Option<String> {
+        self.reviews.turn(chat_id)?.refusal(tool_name)
     }
 
     fn lock_shown(&self) -> std::sync::MutexGuard<'_, HashMap<String, Vec<ProposalRef>>> {
@@ -110,13 +122,17 @@ impl DesktopAppProposals {
     }
 }
 
-/// Runs one approved change on the window, where the person's own clicks run.
-fn commit_on(window: &Window, kind: ProposalKind, context: &CommitContext<'_>) -> Result<CommitResult, String> {
+/// Runs one approved change on the window, where the person's own clicks run. A change that waits for
+/// Git or for a package installer runs on this thread, so the window stays usable.
+fn commit_with(host: &Host, kind: ProposalKind, context: &CommitContext<'_>) -> Result<CommitResult, String> {
     context.assert_current()?;
     let change =
         Approved { kind, payload: context.payload.clone(), secrets: context.secrets.clone(), remote: context.remote };
+    if let Some(committed) = commit::apply_here(host, &change) {
+        return committed;
+    }
     let is_current = Arc::clone(&context.is_current);
-    window.call(move |s| {
+    host.window.call(move |s| {
         // The answer can wait for the window, and its device can be unpaired meanwhile.
         if !is_current() {
             return Err(OWNER_GONE.to_owned());
@@ -128,7 +144,10 @@ fn commit_on(window: &Window, kind: ProposalKind, context: &CommitContext<'_>) -
 /// What happens once a card's answer is on disk.
 fn after_approval(s: &mut App, kind: ProposalKind) {
     use aiden_feature_settings::SettingsHost as _;
-    if kind == ProposalKind::SystemUpdateRestart {
+    // A package that `commit` already installed only needs Aiden to leave.
+    if kind == ProposalKind::SystemUpdateRestart && s.post_exit_update.is_armed() {
+        s.services.ui.send(crate::app::UiEvent::App(crate::app::AppEvent::UpdaterQuitForUpdate));
+    } else if kind == ProposalKind::SystemUpdateRestart {
         s.settings_ui.update_watch.restarting = true;
         if let Some(result) = s.start_restart_to_update() {
             crate::updates_ui::on_restart_finished(s, &result);

@@ -18,6 +18,7 @@ pub mod generation;
 // NOTE S-final2: the keep-going loop (`goal-main.ts`) on the desktop.
 pub mod goal_engine;
 pub mod goals;
+mod helper_cards;
 pub mod interrupted;
 pub(crate) mod late_answers;
 pub mod limits;
@@ -70,7 +71,7 @@ use aiden_chat_orchestration::{
 use aiden_chats::{AppendMeta, NewChat};
 use aiden_compaction::CompactionEvent;
 use aiden_composer_core::queue::CompactionHoldOutcome;
-use aiden_feature_approvals::{ApprovalReply, ApprovalsState, Decision, PendingApproval};
+use aiden_feature_approvals::{ApprovalReply, ApprovalsState, Decision};
 use aiden_feature_composer::WorkspaceEntry;
 use aiden_generation_core::compaction::CompactionEngine;
 pub use aiden_generation_core::contracts::RunInputMode;
@@ -180,6 +181,8 @@ pub enum Event {
     Started { chat_id: String, stream_id: String, result: Result<StartReceipt, AgentCommandError> },
     /// An `Approve` reply.
     Approved { approval_id: String, settled: bool },
+    /// The card of a background helper opened or closed, with or without a turn in its chat.
+    BackgroundCard { chat_id: String, change: acp::BackgroundCardChange },
     /// An owed next turn ready to start on the UI thread after run settlement.
     StartOwed(Box<OwedTurnPlan<OwedTurnContext, GenerationCancellationOrigin>>),
     /// Live `compact_context` step snapshot emitted during manual compaction.
@@ -597,6 +600,10 @@ impl App {
                 ui.send(crate::app::UiEvent::App(crate::app::AppEvent::PendingAttentionChanged));
             })),
         )
+        .with_waiting({
+            let helpers = Arc::clone(&self.services.acp_approvals);
+            Arc::new(move |prompt_id| helpers.outlives_turn(prompt_id))
+        })
     }
 
     /// `hostRunRegistry.begin({ runId, chatId, origin })` for a turn this window started; what the
@@ -611,6 +618,7 @@ impl App {
         // progress channel still needs to know the chat's current generation.
         self.services.progress_events.begin(chat_id, stream_id);
         self.pending_attention_recorder().run_began(chat_id);
+        self.services.acp_approvals.run_began(chat_id);
     }
 
     /// The card lifetimes of `chat-owed-turn-prompts.ts`: a card of a turn Aiden started itself
@@ -1675,7 +1683,7 @@ impl App {
             lease.take(),
             // Quick Chat sends through `chat:send` too (`origin: "desktop"`).
             Some("desktop"),
-            Object::new(),
+            Object::from_iter([("quickChat", Value::Bool(true))]),
         );
         let stream_id = self.turns.live.get(chat_id).and_then(|l| l.stream_id.clone()).unwrap_or_default();
         Ok(stream_id)
@@ -1948,45 +1956,6 @@ impl App {
         });
     }
 
-    /// Leaving a chat mid-approval detaches a local renderer-owned prompt (`detachRenderer`):
-    /// settles the gate so it cannot be answered from another view and records an `Unavailable`
-    /// Inbox row until the person returns to the chat. Remote (paired-phone) approvals stay live.
-    pub(crate) fn detach_local_approval_on_leave(&mut self, chat_id: &str, pending: &PendingApproval) -> bool {
-        if let Some(existing) = self.turns.approval_owners.get(&pending.approval_id)
-            && existing.kind == aiden_generation_core::contracts::GenerationOwnerKind::Remote
-        {
-            return false;
-        }
-        // NOTE G-subui: a started chat's turn runs under its lead chat's audience (`chat:<lead>`),
-        // not the desktop renderer — leaving the child chat keeps its pending approval live.
-        if self.services.child_chats.runs.is_tracked_active_chat(chat_id) {
-            return false;
-        }
-        // `pendingAttentionRecorder.runDetached(runId)` before the prompts settle: the Inbox keeps
-        // the run's waits as Unavailable rows until the chat runs again.
-        if let Some(stream_id) = self.turns.live.get(chat_id).and_then(|live| live.stream_id.clone()) {
-            self.pending_attention_recorder().run_detached(&stream_id);
-        }
-        let target_owner = self.turns.approval_owners.remove(&pending.approval_id).unwrap_or_else(owner);
-        self.turns.approval_since.remove(chat_id);
-        // `detachStream` settles the card synchronously, before a quit can interrupt the run: the
-        // saved wait must not survive as a Resume card a crash later offers again.
-        self.services.interrupted_waits.forget(&pending.approval_id, None);
-        self.services.run_records.resolve_attention(&pending.approval_id);
-        crate::dock_badge::record_detached_approval(self, chat_id, pending.summary.clone());
-        if let Some(background) = &self.services.background {
-            background.commands.send(AgentCommand::Approve {
-                approval_id: pending.approval_id.clone(),
-                owner: target_owner,
-                // `ApprovalOutcome::Detached`: the model is told the card is unavailable while the
-                // response continues in the background, not that the person denied it.
-                decision: ApprovalDecision::Detached,
-                reply: Box::new(|_| {}),
-            });
-        }
-        true
-    }
-
     /// `chats:cancelCompact`: stops the chat's running manual compaction, if any.
     pub fn cancel_manual_compaction(&mut self, chat_id: &str) -> bool {
         let Some(run) = self.turns.compaction_runs.get(chat_id) else { return false };
@@ -2129,6 +2098,7 @@ impl App {
             }
         }
         let mut hook_notice: Option<(String, Option<String>)> = None;
+        let asked = matches!(event.body, GenerationEventBody::Approval(_)).then(|| event.notification_payload());
         match event.body {
             GenerationEventBody::Delta { delta, reset } => {
                 if reset {
@@ -2166,20 +2136,10 @@ impl App {
             // Both local and paired-phone approvals appear on the desktop (TS `remote:getPendingApproval`
             // + `remote:respondApprovalFromHost`), keyed by their generation owner.
             GenerationEventBody::Approval(prompt) => {
-                let mut pending = PendingApproval::new(&prompt.approval_id, &prompt.tool_name, prompt.summary.as_ref());
-                pending.scopes = prompt.scopes.clone().unwrap_or_default();
-                // NOTE R-hooksgoals: the card's structured details (a hook proposal's facts).
-                pending.details = prompt.details.clone();
+                let mut pending = helper_cards::pending_card(&prompt);
                 // NOTE V7-6: a paired phone's card answers to that host's chat, so it never counts.
-                pending.auto_would_judge = prompt.auto_would_judge
-                    && event.owner.kind != aiden_generation_core::contracts::GenerationOwnerKind::Remote;
-                pending.preview = prompt
-                    .preview
-                    .as_ref()
-                    .or(prompt.details.as_ref())
-                    .and_then(aiden_shared::tool_approval_preview::parse_tool_approval_preview);
-                // `commandReadingForCall(...)`: the command in plain words, as the card shows it.
-                pending.reading = aiden_approvals::card_model::parse_command_reading(prompt.reading.as_ref());
+                pending.auto_would_judge &=
+                    event.owner.kind != aiden_generation_core::contracts::GenerationOwnerKind::Remote;
                 // `owedTurnPrompts.approvalForChat`: an owed turn's card shows away from any owning
                 // window, so it offers Deny only for the tools only that window may allow.
                 if self.services.owed_runs.contains(&event.stream_id) {
@@ -2195,13 +2155,15 @@ impl App {
                 self.turns.approval_owners.insert(prompt.approval_id.clone(), event.owner.clone());
                 let now = self.env.clock.now_ms() as f64;
                 self.turns.approval_since.entry(chat_id.clone()).or_insert(now);
-                // `hostRunRegistry.publish("chat:approval")`: the Inbox's live approval row.
-                let mut run_payload = Object::new();
-                run_payload.insert("approvalId", prompt.approval_id.as_str().into());
-                run_payload.insert("summary", prompt.summary.as_str().into());
-                run_payload.insert("toolCallId", prompt.tool_call_id.as_str().into());
-                run_payload.insert("toolName", prompt.tool_name.as_str().into());
-                self.services.run_records.publish(&event.stream_id, "chat:approval", &Value::Object(run_payload));
+                // `recordRunNotification(hostRunRegistry, streamId, "chat:approval", prompt)`: the whole
+                // prompt, so that a phone's card shows the details (or, when it cannot, refuses Allow).
+                // The chat's own calls carry their preview there, which only this window shows.
+                if let Some(Value::Object(mut asked)) = asked.flatten() {
+                    if prompt.preview.is_none() && pending.preview.is_some() {
+                        asked.remove("details");
+                    }
+                    self.services.run_records.publish(&event.stream_id, "chat:approval", &Value::Object(asked));
+                }
                 // `rememberInterruptedWait`: a quit or crash offers the approval again.
                 self.services.interrupted_waits.remember(
                     &chat_id,
@@ -2213,7 +2175,7 @@ impl App {
                         ),
                     },
                 );
-                self.approvals_of(&chat_id).present(pending, 1);
+                self.approvals_of(&chat_id).enqueue(pending);
                 self.services.child_chats.runs.set_approval(
                     &chat_id,
                     &event.stream_id,
@@ -2384,10 +2346,7 @@ impl App {
             Some(error) => self.turns.turn_errors.insert(chat_id.to_owned(), error),
             None => self.turns.turn_errors.remove(chat_id),
         };
-        let approvals = self.approvals_of(chat_id);
-        if approvals.pending.is_some() {
-            *approvals = ApprovalsState::default();
-        }
+        self.close_turn_approvals(chat_id);
         if let Some(stream_id) = live.stream_id.as_deref() {
             self.settle_legacy_chat_stream(stream_id);
         }
@@ -2517,7 +2476,7 @@ pub fn apply_event(s: &mut App, event: Event) {
                 s.note_workspace_allow(&approval_id);
             }
             let result = if settled { Ok(()) } else { Err("This approval is no longer waiting.".to_owned()) };
-            let holds = |state: &ApprovalsState| state.pending.as_ref().is_some_and(|p| p.approval_id == approval_id);
+            let holds = |state: &ApprovalsState| state.waits_for(&approval_id);
             if holds(&s.approvals) || s.approvals_by_chat.values().all(|state| !holds(state)) {
                 s.approvals.settle(&approval_id, result);
             } else if let Some(state) = s.approvals_by_chat.values_mut().find(|state| holds(state)) {
@@ -2525,6 +2484,7 @@ pub fn apply_event(s: &mut App, event: Event) {
             }
         }
         Event::Generation(event) => s.apply_generation(*event),
+        Event::BackgroundCard { chat_id, change } => s.apply_background_card(&chat_id, change),
         Event::StartOwed(plan) => s.start_owed_turn(*plan),
         Event::CompactionTimeline { chat_id, timeline } => {
             s.turns.manual_compacting.insert(chat_id, Some(timeline));

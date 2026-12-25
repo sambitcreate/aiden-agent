@@ -34,7 +34,7 @@ use aiden_schedule::chat_delivery::{
     TaskRunChatDelivery, TaskRunChatDeliveryDeps, TaskRunDeliveryOptions, TaskRunExecution, TaskRunOutcome,
 };
 use aiden_schedule::execution_policy::{ScheduledGenerationToolPolicy, scheduled_generation_tool_policy};
-use aiden_schedule::precheck::{PrecheckStateStore, TurnAdmitted};
+use aiden_schedule::precheck::PrecheckStateStore;
 use aiden_schedule::service::{
     MANUAL_RUN_ID_PREFIX, ScheduleExecutionPort, ScheduleServiceCore, ScheduleServiceEvents,
     ScheduledRunTrigger as CoreRunTrigger, ServiceMutationOptions,
@@ -416,7 +416,6 @@ pub(crate) fn start(app: &mut App, handle: tokio::runtime::Handle) {
         stores: Arc::clone(&app.services.stores),
         analytics: Arc::clone(&app.services.analytics),
         web_ready: web_search_ready_probe(app),
-        cancels: Arc::default(),
     });
     let execution = Arc::new(DesktopScheduleExecution::new(ui.clone(), clock.clone(), app.env.ids.clone(), delivery));
     let checks = Arc::new(DesktopChecks::new(
@@ -1213,24 +1212,17 @@ impl DesktopScheduleExecution {
     }
 
     fn cancel_all(&self) {
-        self.execution.cancel_all();
-        let senders: Vec<(String, watch::Sender<bool>)> =
-            lock(&self.deps.cancels).iter().map(|(id, tx)| (id.clone(), tx.clone())).collect();
-        for (id, cancel) in senders {
-            cancel.send(true).ok();
-            send(&self.ui, ScheduleUiEvent::Cancel { task_id: id });
+        for task_id in self.execution.cancel_all() {
+            send(&self.ui, ScheduleUiEvent::Cancel { task_id });
         }
     }
 
     fn cancel_task(&self, task_id: &str) -> bool {
         let stopped = self.execution.cancel(task_id);
-        let Some(cancel) = lock(&self.deps.cancels).get(task_id).cloned() else {
-            // The turn's own cancellation channel is gone: the run already finished.
-            return stopped;
-        };
-        cancel.send(true).ok();
-        send(&self.ui, ScheduleUiEvent::Cancel { task_id: task_id.to_owned() });
-        true
+        if stopped {
+            send(&self.ui, ScheduleUiEvent::Cancel { task_id: task_id.to_owned() });
+        }
+        stopped
     }
 }
 
@@ -1281,9 +1273,9 @@ impl DesktopScheduleExecution {
         trigger: Option<aiden_schedule::chat_delivery::ScheduledRunTrigger>,
         event_text: Option<String>,
     ) -> Result<ScheduledRun, String> {
-        let (cancel_tx, _cancel_rx) = watch::channel(false);
-        let task_id = task.id.clone();
-        lock(&self.deps.cancels).insert(task_id.clone(), cancel_tx);
+        // The claimed fire gave the task a new revision: an open list must know it, or Pause and Edit
+        // are refused while the task runs.
+        send(&self.ui, ScheduleUiEvent::Changed);
         let options = aiden_schedule::ScheduledExecutionOptions { run_id, trigger, event_text };
         let outcome = self.execution.run(task.clone(), options).await;
         match &outcome {
@@ -1296,7 +1288,6 @@ impl DesktopScheduleExecution {
                 let _ = send(&self.ui, ScheduleUiEvent::Changed);
             }
         }
-        drop(lock(&self.deps.cancels).remove(&task_id));
         outcome
     }
 }
@@ -1393,7 +1384,6 @@ struct DeliveryDeps {
     /// `reportScheduledTaskRan`) reaches the real analytics service.
     analytics: Arc<aiden_analytics::service::AnalyticsService>,
     web_ready: Arc<dyn Fn() -> Result<bool, String> + Send + Sync>,
-    cancels: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
 }
 
 fn workspace_record(stores: &PortableConfigStores, id: &str) -> Option<aiden_json::Value> {
@@ -1428,10 +1418,6 @@ pub(crate) fn task_workspace_folder(
 }
 
 impl DeliveryDeps {
-    fn cancel_for(&self, task_id: &str) -> Option<watch::Receiver<bool>> {
-        lock(&self.cancels).get(task_id).map(watch::Sender::subscribe)
-    }
-
     fn policy(&self, task: &ScheduledTask) -> ScheduledGenerationToolPolicy {
         let ready = Arc::clone(&self.web_ready);
         scheduled_generation_tool_policy(task, move || ready())
@@ -1584,6 +1570,9 @@ impl TaskRunChatDeliveryDeps for DeliveryDeps {
         };
         let chat_id = self.store.ensure_chat_id(&task.id, create).await?;
         if self.get_chat(&chat_id).await.is_some() {
+            if task.chat_id.as_ref() != Some(&chat_id) {
+                send(&self.ui, ScheduleUiEvent::Changed);
+            }
             return Ok(chat_id);
         }
         // The saved chat is gone: claim a new one once.
@@ -1592,6 +1581,7 @@ impl TaskRunChatDeliveryDeps for DeliveryDeps {
         if self.get_chat(&chat_id).await.is_none() {
             return Err("Could not create the scheduled task's dedicated chat.".to_owned());
         }
+        send(&self.ui, ScheduleUiEvent::Changed);
         Ok(chat_id)
     }
 
@@ -1600,11 +1590,11 @@ impl TaskRunChatDeliveryDeps for DeliveryDeps {
         task: &ScheduledTask,
         chat_id: &str,
         event_text: Option<&str>,
-        admitted: &TurnAdmitted,
+        options: &TaskRunDeliveryOptions,
     ) -> Result<TaskRunExecution, String> {
         if task.mode == ScheduledTaskMode::Script {
             // TS `executeScript`: the chat says what happened.
-            let execution = self.run_script(task).await?;
+            let execution = self.run_script(task, options.cancel.as_ref()).await?;
             let line = match execution.result {
                 ScheduledRunResult::Blocked => {
                     Some(execution.error.clone().unwrap_or_else(|| "Scheduled task was cancelled.".to_owned()))
@@ -1626,7 +1616,7 @@ impl TaskRunChatDeliveryDeps for DeliveryDeps {
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join("\n\n");
-        let cancel = self.cancel_for(&task.id);
+        let cancel = options.cancel.clone();
         if cancel.as_ref().is_some_and(|rx| *rx.borrow()) {
             return Err("Scheduled task was cancelled.".to_owned());
         }
@@ -1634,7 +1624,7 @@ impl TaskRunChatDeliveryDeps for DeliveryDeps {
             .run_turn(task, chat_id, prompt, None)
             .await?
             .ok_or_else(|| "The scheduled task's dedicated chat already has a turn in progress.".to_owned())?;
-        admitted.confirm().await.unwrap_or_else(|error| self.on_error(&error));
+        options.admitted.confirm().await.unwrap_or_else(|error| self.on_error(&error));
         let execution = finish_llm(task, finished, cancel.clone()).await?;
         if cancel.as_ref().is_some_and(|rx| *rx.borrow()) {
             self.wait_for_idle(chat_id, 60_000).await;
@@ -1651,7 +1641,11 @@ impl TaskRunChatDeliveryDeps for DeliveryDeps {
     }
 
     /// TS `runTaskScript`.
-    async fn run_script(&self, task: &ScheduledTask) -> Result<TaskRunExecution, String> {
+    async fn run_script(
+        &self,
+        task: &ScheduledTask,
+        cancel: Option<&watch::Receiver<bool>>,
+    ) -> Result<TaskRunExecution, String> {
         if task.permission != ScheduledTaskPermission::Full {
             return Err("Script tasks require Full permission because scripts can change the system.".to_owned());
         }
@@ -1669,7 +1663,7 @@ impl TaskRunChatDeliveryDeps for DeliveryDeps {
                 .unwrap_or_default()
         });
         let mut options = aiden_schedule::script::BoundScriptRunOptions::new(cwd);
-        options.cancel = self.cancel_for(&task.id);
+        options.cancel = cancel.cloned();
         let none: Option<fn() -> std::future::Ready<()>> = None;
         let result = aiden_schedule::script::run_bound_scheduled_script(binding, options, none).await?;
         Ok(if result.aborted {
@@ -1728,17 +1722,19 @@ impl TaskRunChatDeliveryDeps for DeliveryDeps {
         task: &ScheduledTask,
         chat_id: &str,
         post: &AgentNoticePost,
+        cancel: Option<&watch::Receiver<bool>>,
     ) -> Result<AdmittedTaskTurn, String> {
-        let cancel = self.cancel_for(&task.id);
-        if cancel.as_ref().is_some_and(|rx| *rx.borrow()) {
+        if cancel.is_some_and(|rx| *rx.borrow()) {
             return Err("Scheduled task was cancelled.".to_owned());
         }
         let notice = serde_json::to_value(&post.notice).ok();
         match self.run_turn(task, chat_id, post.text.clone(), notice).await? {
             None => Ok(AdmittedTaskTurn::Busy),
-            Some(finished) => {
-                Ok(AdmittedTaskTurn::Admitted(Box::new(AdmittedTurn { task: task.clone(), finished, cancel })))
-            }
+            Some(finished) => Ok(AdmittedTaskTurn::Admitted(Box::new(AdmittedTurn {
+                task: task.clone(),
+                finished,
+                cancel: cancel.cloned(),
+            }))),
         }
     }
 

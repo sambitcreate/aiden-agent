@@ -394,7 +394,8 @@ impl SubagentBackgroundBridge {
             shell_run_grant: None,
             file_mutator_binary: None,
             shell_binary: input.shell_binary.clone(),
-            fail_closed_approvals: true,
+            // TS `detachedRequestApproval`: the person who moved it to the background is still asked.
+            fail_closed_approvals: false,
         });
         let shared_controller = target.watchdog_controller.clone();
         let create_watchdog_controller: Option<CreateBackgroundWatchdogControllerFn> = match shared_controller {
