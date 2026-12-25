@@ -54,8 +54,11 @@ pub(in crate::bots) fn landed(app: &mut App, part: BotPanelPart, read: bool) {
     }
 }
 
-/// Reads the steps of the conversation again when it moved on.
+/// Reads the steps of the conversation again when it moved on, while they are on screen.
 pub(super) fn poll(app: &mut App) -> bool {
+    if !app.bots_ui.panel_open || shown_view(app) != "activity" {
+        return false;
+    }
     let bots = &mut app.bots_ui;
     let overview = &mut bots.side_panel.overview;
     let shown = bots.chat_pane.snapshot();

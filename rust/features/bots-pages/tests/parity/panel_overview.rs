@@ -235,10 +235,17 @@ fn the_log_shows_five_replies_and_the_rest_on_request() {
     let shown = |h: &Harness<Panel>| role_names(h, "region").iter().filter(|name| name.contains(" · Request ")).count();
     assert_eq!(shown(&h), INITIAL_REPLIES);
     assert!(all_text(&h).contains("Request 0 (routine)"));
+    let step = |h: &Harness<Panel>, id: &str| h.by_key(&format!("bot-step-{id}")).expect("the step").info.rect;
+    let one_line = step(&h, "s0")[3];
     assert!(has_role_name(&h, "button", "Show 3 more"));
     press(&mut h, "bot-activity-show-more");
     assert_eq!(shown(&h), 8);
     assert!(has_role_name(&h, "button", "Show less"));
+    // A long line wraps in its card (`break-words`) instead of running out of it.
+    super::edit(&mut h, |panel| panel.replies[0].steps[0].detail = Some("lists/of/the/week/ ".repeat(40)));
+    h.settle();
+    let wrapped = step(&h, "s0");
+    assert!(wrapped[3] > one_line * 2.0 && wrapped[2] <= 800.0, "{wrapped:?} from {one_line}");
 }
 
 /// ts: Activity says when the conversation couldn't be read, and Try again reads it

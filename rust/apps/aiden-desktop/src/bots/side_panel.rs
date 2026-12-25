@@ -471,7 +471,7 @@ pub(super) fn view(s: &App, layout: PanelLayout, p: &Pal, t: &Type) -> El {
         BotPanelHeaderProps {
             view: header_view,
             bot_name: (!name.is_empty()).then_some(name),
-            settings_name: (id == "settings").then(|| bots.advanced.draft.name.as_deref()).flatten(),
+            settings_name: bots.advanced.draft.name.as_deref().filter(|_| id == "settings"),
             look: el().key("bot-look-section").child(bot_profile_photo_panel::<App>(s, &look)),
             rename: &bots.side_panel.rename,
             access: |app: &mut App| &mut app.bots_ui.side_panel.rename,

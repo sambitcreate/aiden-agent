@@ -1,8 +1,9 @@
 //! Bot activity recap disclosure (`renderer/main/bots/bot-activity-recap.tsx`).
 
 use aiden_ui::pal::Tone;
+use aiden_ui::typo::weight;
 use aiden_ui::{Pal, Type};
-use rune::{El, col, row, text};
+use rune::{El, Span, col, rich, row, text};
 use serde::{Deserialize, Serialize};
 
 use crate::activity_steps::{
@@ -83,18 +84,27 @@ fn step_tone_color(tone: BotStepTone, p: &Pal) -> rune::Color {
     }
 }
 
-/// One step as a list item (`BotStepRow`).
+/// One step as a list item (`BotStepRow`, small): what it did in its tone, then what it did it to. A
+/// long line wraps.
 pub fn bot_step_row(step: &BotRecapStep, p: &Pal, t: &Type) -> El {
     let line = bot_step_line(step);
-    let mut r = row()
+    let ink = step_tone_color(line.tone, p);
+    let mut said = line.text;
+    let mut spans = vec![Span::new(0, said.len()).color(ink).weight(weight::MEDIUM)];
+    if let Some(detail) = line.detail {
+        let start = said.len();
+        said.push_str(" · ");
+        said.push_str(&detail);
+        spans.push(Span::new(start, said.len()).color(p.text3));
+    }
+    row()
         .key(format!("bot-step-{}", step.id))
         .role("listitem")
-        .items_center()
-        .child(text(line.text).font(t.small).color(step_tone_color(line.tone, p)));
-    if let Some(detail) = line.detail {
-        r = r.child(text(format!(" · {detail}")).font(t.small).color(p.text3));
-    }
-    r
+        .w_full()
+        .min_w(0.0)
+        .min_h(24.0)
+        .py(2.0)
+        .child(rich(said, spans).font(t.small).color(ink).wrap().w(0.0).grow(1.0).min_w(0.0))
 }
 
 /// Renders `BotActivityRecap` (`bot-activity-recap.tsx`).
