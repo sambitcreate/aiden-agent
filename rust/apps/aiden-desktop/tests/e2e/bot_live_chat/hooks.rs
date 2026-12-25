@@ -16,7 +16,13 @@ use super::outside_content::{approve_peer, ask, call, create_bot, launch, open, 
 const BOT: &str = "bot-hooked";
 
 /// Saves a hook of the person's, as Settings does.
-pub(super) fn save_hook(app: &AppHarness, scope: HookScope, event: &str, matcher: Option<&str>, handler: serde_json::Value) {
+pub(super) fn save_hook(
+    app: &AppHarness,
+    scope: HookScope,
+    event: &str,
+    matcher: Option<&str>,
+    handler: serde_json::Value,
+) {
     let mut command = serde_json::json!({ "type": "command" });
     let fields = handler.as_object().expect("an object").clone();
     command.as_object_mut().expect("an object").extend(fields);

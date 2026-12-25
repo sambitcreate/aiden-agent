@@ -39,11 +39,8 @@ fn run_routine(app: &AppHarness, prompt: &str) -> String {
             enabled: Some(true),
         })
         .expect("create the routine");
-    let run = BotRoutineRunNowInput {
-        bot_id: BOT.to_owned(),
-        routine_id: routine.id.clone(),
-        expected_updated_at: None,
-    };
+    let run =
+        BotRoutineRunNowInput { bot_id: BOT.to_owned(), routine_id: routine.id.clone(), expected_updated_at: None };
     host.routines().run_now(run).expect("run it now");
     routine.id
 }

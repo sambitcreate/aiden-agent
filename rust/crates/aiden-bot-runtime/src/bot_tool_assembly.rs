@@ -269,7 +269,6 @@ use serde_json::json;
 
 use crate::bot_allow_list::BotAllowListPort;
 use crate::bot_allow_target::bot_approval_target_of;
-use crate::connector_identity::{servers_by_tool, serving_connection};
 use crate::bot_approval_judge::{BotApprovalJudge, BotApprovalJudgeInput};
 use crate::bot_approvals::{
     BotApprovalOwner, BotApprovalRequirement as LiveApprovalRequirement, BotApprovalRequirements,
@@ -278,6 +277,7 @@ use crate::bot_approvals::{
 use crate::bot_execution_scope::bot_execution_scope;
 use crate::bot_tool_policy::{BotToolAuthority, BotTurnFacts};
 use crate::connector_calendar_policy::calendar_watch_call_allowed;
+use crate::connector_identity::{servers_by_tool, serving_connection};
 use crate::contracts::{
     BOT_HANDOFF_ACTION_MAX_CHARS, BOT_HANDOFF_WHY_MAX_CHARS, BotHandoffRule, HandoffOpenUrl, is_bot_handoff_open_url,
     normalize_bot_handoff_action, rule_ask_unattended_block, rule_unattended_block, without_bot_handoff_controls,

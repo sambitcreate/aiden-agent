@@ -1865,7 +1865,8 @@ pub(super) fn connector_signed_in(
 impl DesktopBotServices {
     /// Construct and wire all desktop Bot background services.
     pub fn new(ctx: &DesktopBotToolContext) -> Arc<Self> {
-        let access_requests = Arc::new(create_bot_access_requests());
+        let clock = Arc::clone(&ctx.clock);
+        let access_requests = Arc::new(create_bot_access_requests().with_now(Arc::new(move || clock.now_ms())));
         let banner_hub = Arc::new(BannerHub::default());
         let window_focused = Arc::new(AtomicBool::new(false));
         let attention_hub = Arc::new(AttentionHub::default());

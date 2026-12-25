@@ -47,9 +47,9 @@ pub(super) fn asked_model(app: &AppHarness, bot: &str, words: &str) -> bool {
     running(app, bot)
         && app.provider.requests().iter().any(|sent| {
             let messages = sent.body.get("messages").and_then(Value::as_array);
-            messages.and_then(|m| m.iter().rfind(|m| m.get("role") == Some(&"user".into()))).is_some_and(|last| {
-                aiden_json::to_string(last).contains(words)
-            })
+            messages
+                .and_then(|m| m.iter().rfind(|m| m.get("role") == Some(&"user".into())))
+                .is_some_and(|last| aiden_json::to_string(last).contains(words))
         })
 }
 
@@ -186,7 +186,9 @@ fn unpausing_a_bot_lists_the_routines_it_skipped() {
     let asked = app.provider.requests().len();
 
     app.state().services.bots.unpause_bot_async(SENDER);
-    app.wait_until("the chat lists it", |a| a.has_text_containing("Daily digest") && a.button("Run now: Daily digest").is_some());
+    app.wait_until("the chat lists it", |a| {
+        a.has_text_containing("Daily digest") && a.button("Run now: Daily digest").is_some()
+    });
     assert_eq!(app.provider.requests().len(), asked, "nothing ran on its own");
 }
 

@@ -164,7 +164,8 @@ fn a_skill_nobody_approved_is_shown_for_review_once() {
     let cards = |app: &AppHarness| {
         let sessions = app.state().services.bots.runtime.sessions.clone();
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
-        let entries = rt.block_on(sessions.conversation(BOT)).expect("the conversation").all_entries().expect("entries");
+        let entries =
+            rt.block_on(sessions.conversation(BOT)).expect("the conversation").all_entries().expect("entries");
         entries.into_iter().filter(|entry| entry.kind == BOT_SKILL_PROPOSAL_ENTRY_KIND).collect::<Vec<_>>()
     };
     app.wait_until("the review card", |a| !cards(a).is_empty());

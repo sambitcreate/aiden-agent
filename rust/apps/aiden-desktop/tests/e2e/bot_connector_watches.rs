@@ -577,36 +577,35 @@ fn mount_real_connector_host(
     let connected = Arc::clone(&connections);
     let held = Arc::new(HeldChecks::default());
     let holding = Arc::clone(&held);
-    let with_client: DesktopWithConnectorClient =
-        Arc::new(move |server, signal, _foreground, action: ClientAction| {
-            connected.fetch_add(1, Ordering::SeqCst);
-            let mail_fp = mail_fp.clone();
-            let cal_fp = cal_fp.clone();
-            let email = email.clone();
-            let clock = Arc::clone(&clock_for_client);
-            let holding = Arc::clone(&holding);
-            Box::pin(async move {
-                if holding.on.load(Ordering::SeqCst) {
-                    holding.waiting.fetch_add(1, Ordering::SeqCst);
-                    let (ended, cancelled) = tokio::sync::oneshot::channel();
-                    signal.on_abort(move |reason| drop(ended.send(reason)));
-                    let reason = cancelled.await.unwrap_or_default();
-                    holding.waiting.fetch_sub(1, Ordering::SeqCst);
-                    return Err(reason.into());
-                }
-                let port: Arc<dyn BotConnectorMcpClientPort> = if server.id == COMPOSIO_SERVICE_SERVER_ID {
-                    Arc::new(MockCalendarClient { fingerprint: cal_fp, clock })
-                } else {
-                    Arc::new(MockMailClient {
-                        fingerprint: mail_fp,
-                        account_email: email,
-                        mailbox_id: "mailbox-inbox".to_owned(),
-                        clock,
-                    })
-                };
-                action(port).await
-            }) as BoxFuture<'static, HostResult<ClientOutput>>
-        });
+    let with_client: DesktopWithConnectorClient = Arc::new(move |server, signal, _foreground, action: ClientAction| {
+        connected.fetch_add(1, Ordering::SeqCst);
+        let mail_fp = mail_fp.clone();
+        let cal_fp = cal_fp.clone();
+        let email = email.clone();
+        let clock = Arc::clone(&clock_for_client);
+        let holding = Arc::clone(&holding);
+        Box::pin(async move {
+            if holding.on.load(Ordering::SeqCst) {
+                holding.waiting.fetch_add(1, Ordering::SeqCst);
+                let (ended, cancelled) = tokio::sync::oneshot::channel();
+                signal.on_abort(move |reason| drop(ended.send(reason)));
+                let reason = cancelled.await.unwrap_or_default();
+                holding.waiting.fetch_sub(1, Ordering::SeqCst);
+                return Err(reason.into());
+            }
+            let port: Arc<dyn BotConnectorMcpClientPort> = if server.id == COMPOSIO_SERVICE_SERVER_ID {
+                Arc::new(MockCalendarClient { fingerprint: cal_fp, clock })
+            } else {
+                Arc::new(MockMailClient {
+                    fingerprint: mail_fp,
+                    account_email: email,
+                    mailbox_id: "mailbox-inbox".to_owned(),
+                    clock,
+                })
+            };
+            action(port).await
+        }) as BoxFuture<'static, HostResult<ClientOutput>>
+    });
 
     let canonical_chat = {
         let app_service = runtime.app_service.clone();
