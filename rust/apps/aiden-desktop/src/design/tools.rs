@@ -105,6 +105,10 @@ pub struct DesignTurnToolsInput {
     pub attended: bool,
     /// The turn doesn't exclude `canvas_place_frame`.
     pub may_place_frames: bool,
+    /// The chat could write a DESIGN.md it is offered (`designOfferable`).
+    pub offerable: bool,
+    /// The turn has `ask_user_question`; the offer asks with it.
+    pub ask_offered: bool,
     /// Optional callback invoked when the `design_mode` tool toggles design mode on `chat_id`.
     /// When absent, updates `DesktopDesignRuntime::set_chat_design_mode` directly.
     pub on_design_mode_change: Option<DesignModeChangeFn>,
@@ -637,7 +641,7 @@ impl DesktopDesignRuntime {
     }
 
     /// Lets go of what refers back to this runtime (`crate::quit`): the open pages, the boards, and
-    /// the canvas tools held back for each chat, whose mode switch reaches the chat service.
+    /// what each chat's turn may do with the canvas, whose mode switch reaches the chat service.
     /// `shutdown` did the first two already, unless this is a crash. The window is gone too, so
     /// its unanswered consent cards close: a waiting card and its window hold each other.
     pub fn detach(&self) {
@@ -646,8 +650,7 @@ impl DesktopDesignRuntime {
         }
         self.close_pages();
         self.board_servers.dispose();
-        let held = std::mem::take(&mut *self.held_canvas_tools.lock().unwrap_or_else(PoisonError::into_inner));
-        drop(held);
+        self.canvas_turns.clear();
     }
 }
 
@@ -709,7 +712,7 @@ pub fn build_design_turn_tools(
             })),
             snapshot: None,
             sees_images: input.sees_images,
-            inspect: None,
+            inspect: Some(crate::design::inspect_page::inspect_for(runtime, &input)),
             now_iso: None,
             view_state: input.view_state.clone(),
             design_md_line: md_turn.clone().map(design_md_line),

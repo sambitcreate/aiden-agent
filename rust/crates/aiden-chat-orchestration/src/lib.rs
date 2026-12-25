@@ -68,6 +68,7 @@ pub mod scheduled_checks;
 pub mod service;
 pub mod title;
 pub mod turn_compaction;
+pub mod turn_notes;
 pub mod turn_prompt_cache;
 pub mod unattended_turn;
 pub mod usage;

@@ -4865,10 +4865,8 @@ impl DesignPromptSource {
         let workspace = self.workspaces.lock().unwrap_or_else(PoisonError::into_inner).get(chat_id).cloned();
         if self.design.design_mode_enabled()
             && let Some((workspace_id, root)) = workspace
-            && let Some(routes) =
-                crate::design::WrittenRoutesExtension::for_turn(&self.design, chat_id, &workspace_id, root)
         {
-            extensions.push(routes);
+            extensions.extend(crate::design::written_file_extensions(&self.design, chat_id, &workspace_id, root));
         }
         extensions
     }
