@@ -117,6 +117,27 @@ the tool-effect journal and verification evidence it shares with Aiden Agent
 journals, Pi compaction sessions), and the v0.2 shared files (`logs/`, `tool-output-spills*`,
 `background-jobs/running.json`, `prompt-section-key`, the memory database). Debug builds assert this on exit.
 
+### Bots
+
+With durable Bots on (`aiden bots enable-durable`), each Bot lives in `bots/<encoded id>/`, in the
+files Aiden Agent and the npm CLI use: the conversation in `session.sqlite`, memory in `MEMORY.md`
+(the Bot's notes) and `USER.md` (what it knows about the person). Only one of these apps can have the
+profile open at a time.
+
+Earlier versions of this server kept the conversation in `bot-service/sessions/<id>.json` and one
+`memory.md` in the Bot's folder. The server brings each over once, when it first opens that Bot, and
+removes the old files only when the Bot is deleted. An unanswered message keeps waiting, a turn that
+was cut off waits for Resume, and a message sent again under the same request id is not answered twice.
+`session.sqlite.serve-import` beside the conversation says it was brought over; it stays true when a
+damaged `session.sqlite` is moved aside, so no old message runs again. If the old conversation itself
+is damaged, the Bot starts without it, `serve.log` says so, and the import is tried again the next time
+the Bot is opened. Old notes are added after what `MEMORY.md` holds, which is never rewritten.
+
+A message whose turn failed may be sent again under the same request id and then takes the failed one's
+place. Stopping the server answers no question for the person: the turn waits for Resume and asks
+again. At a start, the folder of a Bot that no longer exists is removed only if it holds nothing but
+its conversation; anything else in `bots/` stays and is named in `serve.log`.
+
 ## Routes
 
 v0.1 wired `GET /health`, `POST /pairing/manual-bootstrap`, `POST /pairing/exchange`, `GET /server`,
