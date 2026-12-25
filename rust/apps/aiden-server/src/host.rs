@@ -28,7 +28,6 @@ use aiden_remote_host::progress_events::ChatProgressEvents;
 use aiden_remote_host::state::{
     DataStoreStateStorage, DeviceType, StateDependencies, StateRegistry, SystemStateDependencies, create_default_state,
 };
-use aiden_remote_host::streams::journal::{DESKTOP_JOURNAL_FILE, StreamJournal};
 use aiden_remote_host::streams::{StreamOptions, StreamService};
 use aiden_remote_server::chats::{ChatService, ChatServiceDeps, SummarySources, TurnRunner};
 use aiden_remote_server::router::{RequestLog, Router, RouterDeps};
@@ -536,10 +535,8 @@ impl Host {
         stream_options.on_persistence_error = Some(Arc::new(|error| {
             eprintln!("aiden: Could not persist the remote stream journal. {error}");
         }));
-        let operations = crate::remote_extensions::saved_operations(&options).map_err(failed)?;
-        let journal = StreamJournal::new(DESKTOP_JOURNAL_FILE, &options.user_data);
-        stream_options.restore_from(journal, &registry, &operations).await.map_err(|e| failed(e.to_string()))?;
-        let streams = StreamService::new(stream_options).map_err(|e| failed(e.to_string()))?;
+        let (operations, streams) =
+            crate::remote_extensions::restore_phone_state(&options, stream_options, &registry).await.map_err(failed)?;
         // `/runs/*` over this host's run journal: a paired desktop observes and controls the
         // phone runs this server starts; the controls are host authority (the same cancellation
         // and approval paths the phone's own Stop and cards use).

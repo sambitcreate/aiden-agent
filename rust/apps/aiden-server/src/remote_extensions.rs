@@ -18,6 +18,8 @@ use aiden_remote_host::inbox_hints::InboxHints;
 use aiden_remote_host::operations::{OperationLedger, ProfileOperations};
 use aiden_remote_host::ports::WorkspaceManagementPort;
 use aiden_remote_host::state::StateRegistry;
+use aiden_remote_host::streams::journal::{DESKTOP_JOURNAL_FILE, StreamJournal};
+use aiden_remote_host::streams::{StreamOptions, StreamService};
 use aiden_remote_host::workspace_application::{
     ClosureHostFeedSource, GitProjectClone, PortableWorkspaceApplication, RegistryApprovedRoots, RemoteGitApplication,
     WorkspaceServiceReads,
@@ -54,9 +56,18 @@ pub struct ServerRemoteDeps {
     pub now: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
-/// The phone requests this profile has handled, shared by every Remote service of the host.
-pub(crate) fn saved_operations(options: &crate::host::HostOptions) -> HostResult<OperationLedger> {
-    ProfileOperations::desktop(&options.user_data, options.clock.clone(), options.random.clone()).open()
+/// Reads what the last run of this profile saved for its phones: the requests it has handled, which
+/// every Remote service of the host shares, and the reply streams.
+pub(crate) async fn restore_phone_state(
+    options: &crate::host::HostOptions,
+    mut streams: StreamOptions,
+    registry: &StateRegistry,
+) -> HostResult<(OperationLedger, StreamService)> {
+    let operations =
+        ProfileOperations::desktop(&options.user_data, options.clock.clone(), options.random.clone()).open()?;
+    let journal = StreamJournal::new(DESKTOP_JOURNAL_FILE, &options.user_data);
+    streams.restore_from(journal, registry, &operations).await?;
+    Ok((operations, StreamService::new(streams)?))
 }
 
 /// Builds the extension set, the live host feed and the phones' hint feed (a workspace change
