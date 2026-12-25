@@ -3,7 +3,6 @@
 //! slots, Send / Queue / Steer / Stop, D9) and the docked rows above it.
 
 use aiden_composer_core::draft_store::{DraftDelivery, merge_restored_guidance, merge_staged_composer_text};
-use aiden_composer_core::history::dismiss_composer_history;
 use aiden_composer_core::mentions::message_with_mentions;
 use aiden_composer_core::placeholder::{PlaceholderInput, composer_placeholder};
 use aiden_composer_core::queue::{
@@ -37,8 +36,8 @@ use rune::{Align, Cx, El, Key, KeyEvent, LiveRegion, Side, TextHighlight, Tx, co
 use super::approvals::approvals_chip;
 use super::headline::new_chat_headline;
 use super::history::{
-    HISTORY_LIST_KEY, active_history_option_key, commit_history, detach_history, escape_history, history_popover,
-    step_history_down, step_history_up, unwind_blocked_history,
+    HISTORY_LIST_KEY, active_history_option_key, close_history_for_external_update, commit_history, detach_history,
+    escape_history, history_popover, settle_history, step_history_down, step_history_up,
 };
 use super::mentions::{
     MENTION_LIST_KEY, announce_mention, drop_foreign_mentions, mention_chips, mention_option_key, mention_picker,
@@ -338,15 +337,8 @@ pub fn deliver_draft(h: &mut dyn ComposerHost, delivery: DraftDelivery) {
         return;
     }
     // External staged text or restored drafts unwind transient history browsing to the saved draft.
-    let current = if h.composer().history.open {
-        let mv = dismiss_composer_history(&h.composer().history);
-        let state = h.composer_mut();
-        state.history = mv.state;
-        state.history_palette_suppress = None;
-        mv.text
-    } else {
-        h.composer().edit.text.clone()
-    };
+    close_history_for_external_update(h);
+    let current = h.composer().edit.text.clone();
     let (text, notice) = match delivery {
         DraftDelivery::Guidance(guidance) => (merge_restored_guidance(&current, &guidance), None),
         DraftDelivery::Staged { text, options } => (
@@ -596,6 +588,9 @@ pub fn settle_send(h: &mut dyn ComposerHost, result: Result<(), String>, tx: &mu
             let mut restored_for_persist: Option<String> = None;
             let comment_send = pending.as_ref().and_then(|p| p.design_comment_send);
             let chip_send = pending.as_ref().and_then(|p| p.design_chip_send);
+            if pending.is_some() {
+                close_history_for_external_update(h);
+            }
             let state = h.composer_mut();
             state.send_error = Some(reason);
             if let Some(pending) = pending {
@@ -1257,7 +1252,7 @@ fn shell_keys(h: &mut dyn ComposerHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if tx.focused().is_none_or(|k| !k.ends_with(COMPOSER_INPUT_KEY)) {
         return false;
     }
-    unwind_blocked_history(h);
+    settle_history(h);
     let plain = !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt && !ev.mods.shift;
     let composing = h.composer().edit.is_composing();
 

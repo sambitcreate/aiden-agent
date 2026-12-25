@@ -331,9 +331,7 @@ pub(crate) fn take_transcript(app: &mut App, words: &str) -> bool {
     let Some(bot_id) = app.bots_ui.voice_bot.clone() else { return false };
     if open_chat(app).as_deref() == Some(bot_id.as_str()) {
         app.bots_ui.chat_pane.on_voice_transcript(words);
-        let draft = app.bots_ui.chat_pane.draft.clone();
-        app.bots_ui.chat_edits.composer = rune::TextEdit::new(draft.as_str());
-        app.bots_ui.chat_edits.composer.set_caret(draft.len());
+        app.bots_ui.chat_edits.composer.replace_text(app.bots_ui.chat_pane.draft.as_str());
     }
     true
 }

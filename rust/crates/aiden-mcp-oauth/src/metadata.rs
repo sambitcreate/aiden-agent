@@ -57,6 +57,14 @@ impl AuthorizationServerMetadata {
         Value::Object(object)
     }
 
+    /// Every address it names, its issuer included.
+    pub(crate) fn addresses(&self) -> impl Iterator<Item = &str> {
+        [&self.issuer, &self.authorization_endpoint, &self.token_endpoint]
+            .into_iter()
+            .chain(&self.registration_endpoint)
+            .map(String::as_str)
+    }
+
     /// `authorization_response_iss_parameter_supported === true`.
     pub fn requires_authorization_response_iss(&self) -> bool {
         self.extra.get("authorization_response_iss_parameter_supported").and_then(Value::as_bool) == Some(true)
@@ -152,6 +160,36 @@ pub struct DiscoveryState {
 }
 
 impl DiscoveryState {
+    /// Whether the addresses of [`Self::authorization_server`] are only Pi's fallback: the server
+    /// had no document at any place it may describe itself.
+    pub fn is_guessed(&self) -> bool {
+        self.authorization_server_metadata.is_none()
+    }
+
+    /// Where the authorization server is asked: as its document says, or, when it has none, at the
+    /// addresses Pi falls back to (`flow.js`: `/authorize`, `/token` and `/register` of its origin).
+    ///
+    /// # Errors
+    /// Returns an error when the selected server is not an address.
+    pub fn authorization_server(&self) -> Result<AuthorizationServerMetadata, McpOAuthFailure> {
+        if let Some(metadata) = &self.authorization_server_metadata {
+            return Ok(metadata.clone());
+        }
+        let url = url::Url::parse(&self.authorization_server_url);
+        let at = |path: &str| url.as_ref().ok().and_then(|url| url.join(path).ok()).map(String::from);
+        let (Some(authorization_endpoint), Some(token_endpoint)) = (at("/authorize"), at("/token")) else {
+            return Err(McpOAuthFailure::plain("OAuth discovery is unavailable."));
+        };
+        Ok(AuthorizationServerMetadata {
+            issuer: self.authorization_server_url.clone(),
+            authorization_endpoint,
+            token_endpoint,
+            registration_endpoint: at("/register"),
+            response_types_supported: vec!["code".to_owned()],
+            extra: Object::new(),
+        })
+    }
+
     /// The document as JSON.
     pub fn to_value(&self) -> Value {
         let mut object = Object::new();
@@ -243,28 +281,25 @@ pub fn load_mcp_oauth_metadata_override(
     let Some(metadata) = parse_authorization_server_metadata(&parsed) else {
         return Err(McpOAuthFailure::plain("OAuth metadata document is invalid."));
     };
-    for endpoint in [
-        Some(metadata.issuer.as_str()),
-        Some(metadata.authorization_endpoint.as_str()),
-        Some(metadata.token_endpoint.as_str()),
-        metadata.registration_endpoint.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    {
+    for endpoint in metadata.addresses() {
         parse_mcp_oauth_endpoint_url(endpoint, Some(options.service_url)).map_err(McpOAuthFailure::plain)?;
     }
     // A missing protected-resource document is tolerated; an insecure endpoint it names is not.
-    let resource_metadata =
-        match discover_protected_resource_metadata(http, options.service_url, &BTreeMap::new(), options.timeout) {
-            Ok(resource) => resource,
-            Err(failure)
-                if failure.message().contains("transport limit") || failure.message().contains("no longer current") =>
-            {
-                return Err(failure);
-            }
-            Err(_) => None,
-        };
+    let resource_metadata = match discover_protected_resource_metadata(
+        http,
+        options.service_url,
+        None,
+        &BTreeMap::new(),
+        options.timeout,
+    ) {
+        Ok(resource) => resource,
+        Err(failure)
+            if failure.message().contains("transport limit") || failure.message().contains("no longer current") =>
+        {
+            return Err(failure);
+        }
+        Err(_) => None,
+    };
     if let Some(resource) = &resource_metadata {
         for server in &resource.authorization_servers {
             parse_mcp_oauth_endpoint_url(server, Some(options.service_url)).map_err(McpOAuthFailure::plain)?;
@@ -279,23 +314,59 @@ pub fn load_mcp_oauth_metadata_override(
     })
 }
 
-/// `discoverProtectedResourceMetadata`: the RFC 9728 document for `service_url`, following only
-/// same-origin redirects and never carrying the server's headers to a hop. `None` is a discovery
-/// miss (a 404, an unreadable document, or a cross-origin redirect).
+/// `discoverProtectedResourceMetadata`: the RFC 9728 document for `service_url`, at the place a 401
+/// named (`metadata_url`) or at the service's own well-known addresses. Follows only same-origin
+/// redirects and never carries the server's headers to a hop. `None` is a discovery miss (a 404, an
+/// unreadable document, or a cross-origin redirect).
+///
+/// # Errors
+/// Returns an error when the named place is not a safe address, or on a network failure.
 pub fn discover_protected_resource_metadata(
     http: &dyn HttpClient,
     service_url: &str,
+    metadata_url: Option<&str>,
     service_headers: &BTreeMap<String, String>,
     timeout: Duration,
 ) -> Result<Option<ProtectedResourceMetadata>, McpOAuthFailure> {
+    if let Some(metadata_url) = metadata_url {
+        let url = parse_mcp_oauth_endpoint_url(metadata_url, Some(service_url)).map_err(McpOAuthFailure::plain)?;
+        let Ok(url) = url::Url::parse(url.as_str()) else { return Ok(None) };
+        return protected_resource_document(http, url, service_url, service_headers, timeout).map(|(_, found)| found);
+    }
     let Ok(mut url) = url::Url::parse(service_url) else {
         return Ok(None);
     };
     let path = url.path().trim_end_matches('/').to_owned();
-    url.set_path(&format!("/.well-known/oauth-protected-resource{path}"));
     url.set_query(None);
     url.set_fragment(None);
-    let mut carry_headers = true;
+    let mut at = |suffix: &str| {
+        url.set_path(&format!("/.well-known/oauth-protected-resource{suffix}"));
+        protected_resource_document(http, url.clone(), service_url, service_headers, timeout)
+    };
+    let (status, found) = at(&path)?;
+    // Without one for its path, a service may have one for its whole origin.
+    if !path.is_empty() && is_discovery_miss(status) {
+        return at("").map(|(_, found)| found);
+    }
+    Ok(found)
+}
+
+/// `isDiscoveryMiss`: the document is not at this address, so the next one is tried.
+pub(crate) const fn is_discovery_miss(status: u16) -> bool {
+    matches!(status, 400..=499 | 502)
+}
+
+/// The document at `url`, with the status of the last answer.
+fn protected_resource_document(
+    http: &dyn HttpClient,
+    mut url: url::Url,
+    service_url: &str,
+    service_headers: &BTreeMap<String, String>,
+    timeout: Duration,
+) -> Result<(u16, Option<ProtectedResourceMetadata>), McpOAuthFailure> {
+    let start = url.clone();
+    let mut carry_headers = same_origin(url.as_str(), service_url);
+    let mut status = 0;
     for _ in 0..4 {
         let mut request = HttpRequest::get(url.as_str()).with_timeout(timeout);
         if carry_headers {
@@ -304,22 +375,23 @@ pub fn discover_protected_resource_metadata(
             }
         }
         let response = http.send(&request)?;
-        if (300..400).contains(&response.status) {
-            let Some(location) = response.header("location") else { return Ok(None) };
-            let Ok(next) = url.join(location) else { return Ok(None) };
-            // Only the service's own origin may be followed, and never with its headers.
-            if !same_origin(next.as_str(), service_url) {
-                return Ok(None);
+        status = response.status;
+        if (300..400).contains(&status) {
+            let Some(location) = response.header("location") else { return Ok((status, None)) };
+            let Ok(next) = url.join(location) else { return Ok((status, None)) };
+            // Only the document's own origin may be followed, and never with the service's headers.
+            if !same_origin(next.as_str(), start.as_str()) {
+                return Ok((status, None));
             }
             url = next;
             carry_headers = false;
             continue;
         }
-        if !(200..300).contains(&response.status) {
-            return Ok(None);
+        if !(200..300).contains(&status) {
+            return Ok((status, None));
         }
         let parsed = aiden_json::parse(&response.text()).unwrap_or(Value::Null);
-        return Ok(ProtectedResourceMetadata::from_value(&parsed));
+        return Ok((status, ProtectedResourceMetadata::from_value(&parsed)));
     }
-    Ok(None)
+    Ok((status, None))
 }

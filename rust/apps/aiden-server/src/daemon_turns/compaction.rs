@@ -75,6 +75,7 @@ pub(super) struct TurnCompaction<'a, F> {
     pub(super) has_workspace_access: bool,
     pub(super) hooks: Option<&'a SurfaceHooks>,
     pub(super) report_hooks: &'a HookLinesReporter,
+    pub(super) thinking_level: Option<&'a str>,
     pub(super) one_shot: Option<&'a OneShotTurn>,
     pub(super) send: &'a F,
 }
@@ -219,7 +220,7 @@ impl DaemonChats {
             runtime: &runtime,
             model,
             api_key: turn.api_key,
-            thinking_level: turn.one_shot.and_then(|one_shot| one_shot.thinking_level.as_deref()),
+            thinking_level: turn.thinking_level,
             preparation: &preparation,
             told_facts: &told,
             approved_facts: &approved,

@@ -245,7 +245,7 @@ use crate::serve_lifetime::{
 };
 use crate::serve_parity::bots_and_subagents::{CliBotAvatars, CliBotSpending};
 use crate::serve_parity::daemon_hooks_remote::daemon_approval_summary;
-use crate::serve_parity::mcp_and_oauth::{CliMcpPool, McpAgentToolHandle};
+use crate::serve_parity::mcp_and_oauth::{CliMcpPool, McpAgentToolHandle, mcp_turn_sign_ins};
 use crate::stopping::{self, Surfaces};
 
 mod bot_turn_run;
@@ -4638,7 +4638,7 @@ impl CliBots {
                 env.clone(),
                 Arc::clone(&clock) as Arc<dyn aiden_core::Clock>,
             )
-            .with_cli_config_launches(),
+            .with_cli_config(mcp_turn_sign_ins(agent_dir)),
         );
         let mcp_scope_cache = BotMcpScopeCache::new(BotMcpScopeCacheOptions {
             now: {
@@ -7019,6 +7019,7 @@ impl TurnRunner for CliDaemonTurnRunner {
                 turn_id: Some(start.turn_id.clone()),
                 message_id: Some(start.message_id.clone()),
                 approvals_unavailable: start.approvals_unavailable,
+                thinking_level: start.thinking_level.clone(),
                 one_shot: None,
             };
             self.remote_run_journal.begin(&start.stream_id, &start.chat_id, HostRunOrigin::Remote);
@@ -7071,6 +7072,7 @@ impl TurnRunner for CliDaemonTurnRunner {
                 text: prompt_text,
                 usage_source: "chat".to_owned(),
                 bot_audience_id: Some(bot_audience_id),
+                thinking_level: start.thinking_level.clone(),
                 ..DaemonTurnStartParams::default()
             };
             lease.settle_async_work();
@@ -8927,6 +8929,7 @@ impl CliRemote {
                 host_events: true,
                 runs: true,
                 inbox_signals: true,
+                visuals: true,
                 ..ServerFeatureSupport::default()
             }),
             all_legacy_capabilities: true,

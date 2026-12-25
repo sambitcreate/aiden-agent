@@ -333,9 +333,11 @@ impl ScheduleExecutionPort for CliScheduleExecution {
                             return Err("Select an explicit provider and model for unattended inference.".to_owned());
                         }
                         self.assert_provider_unchanged(&task, provider_id, model)?;
-                        if task.mcp_server_ids.as_ref().is_some_and(|ids| !ids.is_empty()) {
-                            assert_task_mcp_servers(&self.mcp.shared(), &task, true)?;
-                        }
+                        let uses_mcp = task.mcp_server_ids.as_ref().is_some_and(|ids| !ids.is_empty());
+                        let shared_mcp = uses_mcp.then(|| self.mcp.shared());
+                        let assert_mcp =
+                            || shared_mcp.as_ref().map_or(Ok(()), |mcp| assert_task_mcp_servers(mcp, &task, true));
+                        assert_mcp()?;
                         let cancel_tok = CancellationToken::new();
                         let cancel_tok_c = cancel_tok.clone();
                         let bridge = tokio::spawn(async move {
@@ -368,8 +370,7 @@ impl ScheduleExecutionPort for CliScheduleExecution {
                             mcp_server_ids: task.mcp_server_ids.clone().unwrap_or_default(),
                         };
                         let wall_deadline = *self.wall_deadline.lock().unwrap_or_else(PoisonError::into_inner);
-                        let shared_mcp = (!inference_task.mcp_server_ids.is_empty()).then(|| self.mcp.shared());
-                        let opts = ScheduledInferenceOptions { wall_deadline, shared_mcp };
+                        let opts = ScheduledInferenceOptions { wall_deadline, shared_mcp: shared_mcp.clone() };
                         let ws_path_buf = workspace.as_ref().map(|w| PathBuf::from(&w.folder_path));
                         let res = run_scheduled_inference_with_options(
                             &self.agent_dir,
@@ -387,7 +388,7 @@ impl ScheduleExecutionPort for CliScheduleExecution {
                                 if !still || self.assert_provider_unchanged(&task, provider_id, model).is_err() {
                                     return Err("The scheduled workspace or provider authority changed.".to_owned());
                                 }
-                                Ok(())
+                                assert_mcp()
                             },
                         )
                         .await;

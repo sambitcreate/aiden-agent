@@ -11,7 +11,6 @@ use aiden_mcp::admission::McpAdmissionQueue;
 use aiden_mcp::approvals::McpStdioApprovalStore;
 use aiden_mcp::config_lease::{McpConfigurationLease, McpConfigurationLeaseRegistry};
 use aiden_mcp::connection::{Current, GenerationBoundConnectionCache};
-use aiden_mcp::credentials::mcp_credential_connection_snapshot;
 use aiden_mcp::discovery::{McpConnectionActivity, McpRecentFailures};
 use aiden_mcp::fetch_policy::{McpFetch, SystemFetch};
 use aiden_mcp::identity::McpToolNamingServer;
@@ -21,6 +20,7 @@ use aiden_mcp::rpc::{CallOptions, McpClient, McpError, McpErrorKind, McpFuture};
 use aiden_mcp::server::McpServer;
 use aiden_mcp::status_events::McpLiveStatusRegistry;
 
+use super::cli_config::{CliConfig, connection_key};
 use super::closing::{McpClosings, StdioServers};
 use super::tool_catalogs::{LiveListing, McpToolCatalogs, public_tool_summaries, shows_resources};
 use super::transport_factory::{ConnectionOwner, TransportFactory};
@@ -45,7 +45,7 @@ pub(super) struct LiveClientReconnector {
     pub(super) status_registry: McpLiveStatusRegistry,
     pub(super) approvals: Arc<McpStdioApprovalStore>,
     pub(super) env: EnvSnapshot,
-    pub(super) config_approves_launch: bool,
+    pub(super) cli: Option<CliConfig>,
     pub(super) connector_apps: bool,
     pub(super) secrets: Arc<Mutex<Option<Arc<dyn controls::McpSecretStore>>>>,
     pub(super) oauth: OAuthSlot,
@@ -148,33 +148,49 @@ impl LiveClientReconnector {
         cached: Option<&Arc<McpClient>>,
     ) -> Result<Arc<McpClient>, McpError> {
         self.assert_generation(&server.id, generation)?;
+        let key = connection_key(self.cli.as_ref(), server).await?;
         if let Some(cached) = cached
             && self.clients.is_connected(&server.id, cached)
             && !cached.is_closed()
+            && (self.cli.is_none() || self.connected_with(&server.id, cached, &key))
         {
             return Ok(Arc::clone(cached));
         }
         // Idle expiry (or transport loss) closed this client without superseding its generation:
         // reconnect transparently under `generation`. A configuration change still fails above.
-        self.reconnect_for_generation(server, generation).await
+        self.reconnect_for_generation(server, generation, key).await
     }
 
-    async fn reconnect_for_generation(&self, server: &McpServer, generation: u64) -> Result<Arc<McpClient>, McpError> {
-        self.assert_generation(&server.id, generation)?;
-        let snapshot = aiden_json::to_string(&mcp_credential_connection_snapshot(server));
+    /// Whether `client` connected with the settings and sign-in of `key`.
+    fn connected_with(&self, server_id: &str, client: &Arc<McpClient>, key: &str) -> bool {
+        let address = Arc::as_ptr(client) as usize;
+        lock(&self.snapshots).get(server_id).is_some_and(|(connected, with)| *connected == address && with == key)
+    }
+
+    /// For a server of `aiden-mcp.json`, that it is still listed as it was.
+    pub(super) async fn assert_listed(&self, server: &McpServer) -> Result<(), McpError> {
+        if self.cli.is_some() { connection_key(self.cli.as_ref(), server).await.map(drop) } else { Ok(()) }
+    }
+
+    async fn reconnect_for_generation(
+        &self,
+        server: &McpServer,
+        generation: u64,
+        snapshot: String,
+    ) -> Result<Arc<McpClient>, McpError> {
         self.admission
             .shared(&server.id, async {
                 self.assert_generation(&server.id, generation)?;
                 if let Some(existing) = self.clients.peek_connected(&server.id)
                     && !existing.is_closed()
                 {
-                    let addr = Arc::as_ptr(&existing) as usize;
-                    let same = lock(&self.snapshots)
-                        .get(&server.id)
-                        .is_some_and(|(connected, credentials)| *connected == addr && *credentials == snapshot);
-                    if same {
+                    if self.connected_with(&server.id, &existing, &snapshot) {
                         self.activity.touch(&server.id);
                         return Ok(existing);
+                    }
+                    if self.cli.is_some() {
+                        // The person signed in again: the last sign-in's connection is not used.
+                        self.clients.close_idle(&server.id).await;
                     }
                 }
                 // A call connects even when a background attempt just failed: only discovery and
@@ -204,12 +220,12 @@ impl LiveClientReconnector {
             http_fetch,
             status_registry: self.status_registry.clone(),
             stdio: Arc::clone(&self.stdio),
-            cli: self.config_approves_launch,
+            cli: self.cli.clone(),
         };
         let mut deps = ManagerCredentialDeps {
             approvals: Arc::clone(&self.approvals),
             approve_draft: false,
-            enforce_launch_rules: !self.config_approves_launch,
+            enforce_launch_rules: self.cli.is_none(),
             secrets: lock(&self.secrets).clone(),
             is_current: None,
         };

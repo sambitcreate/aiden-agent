@@ -7,6 +7,7 @@
 
 pub mod acp;
 pub mod btw;
+pub mod busy_send;
 pub mod command_output;
 pub mod context_lifecycle;
 pub mod extensions;
@@ -18,6 +19,7 @@ pub mod generation;
 pub mod goal_engine;
 pub mod goals;
 pub mod interrupted;
+pub(crate) mod late_answers;
 pub mod limits;
 pub mod model_load;
 pub mod model_operations;
@@ -68,7 +70,6 @@ use aiden_chat_orchestration::{
 use aiden_chats::{AppendMeta, NewChat};
 use aiden_compaction::CompactionEvent;
 use aiden_composer_core::queue::CompactionHoldOutcome;
-use aiden_composer_core::submission::BusySendMode;
 use aiden_feature_approvals::{ApprovalReply, ApprovalsState, Decision, PendingApproval};
 use aiden_feature_composer::WorkspaceEntry;
 use aiden_generation_core::compaction::CompactionEngine;
@@ -191,6 +192,8 @@ pub enum Event {
     GoalChecksChanged,
     /// The `ask_user_question` extension published a structured questionnaire for the chat.
     QuestionAsked { chat_id: String, prompt: Box<aiden_composer_core::ask_user_question::AskUserQuestionPrompt> },
+    /// The agent stopped waiting for `prompt_id` and goes on with its best judgement.
+    QuestionExpired { prompt_id: String },
     /// `remote:approval-changed`: a paired phone's turn published or settled `prompt_id` on the
     /// chat; the window re-reads the chat's pending phone question.
     RemoteQuestionChanged { chat_id: String, prompt_id: String },
@@ -295,8 +298,8 @@ pub struct TurnsState {
     pub manual_compacting: BTreeMap<String, Option<GenerationTimeline>>,
     /// The runs behind [`Self::manual_compacting`], for the status line and its Cancel.
     pub compaction_runs: BTreeMap<String, ManualCompactionRun>,
-    /// "Send behavior while busy" chosen in the busy send button's menu (this session).
-    pub busy_mode: BusySendMode,
+    /// What the busy send button's menu chose for the reply running now.
+    pub busy_choice: busy_send::BusyChoice,
     /// Each chat's last turn error, shown under its transcript until it sends again.
     pub turn_errors: HashMap<String, String>,
     /// Chats with an unpersisted image response in this session (`hasUnpersistedResponse`).
@@ -325,6 +328,8 @@ pub struct TurnsState {
     pub approval_since: HashMap<String, f64>,
     /// When each chat's current pending question began (ms), for Inbox Needs you wait timers.
     pub question_since: HashMap<String, f64>,
+    /// The open chat's expired question and the answer that came too late for it.
+    pub(crate) late: late_answers::LateAnswers,
     /// Latest durable `rpiv-todo` snapshot per chat, displayed in the composer todo panel.
     pub todos: HashMap<String, aiden_composer_core::todo::TodoSnapshotView>,
     /// Per-chat `/btw` side-question card state and follow-up drafts.
@@ -2257,13 +2262,9 @@ impl App {
         if let Some(stream_id) = &live.stream_id {
             self.turns.live_streams.remove(stream_id);
             // The coordinator settled this turn's questionnaire when the turn ended (answered,
-            // cancelled, timed out or aborted): its card must not outlive the turn.
+            // cancelled, timed out or aborted): only a timed-out card outlives the turn.
             if self.turns.pending_questions.get(chat_id).is_some_and(|prompt| &prompt.stream_id == stream_id) {
-                self.turns.pending_questions.remove(chat_id);
-                self.turns.question_since.remove(chat_id);
-                if self.open_chat_id() == Some(chat_id) {
-                    self.composer.question = aiden_feature_composer::QuestionState::default();
-                }
+                late_answers::turn_ended(self, chat_id);
             }
         }
         self.turns.approval_since.remove(chat_id);
@@ -2585,6 +2586,7 @@ pub fn apply_event(s: &mut App, event: Event) {
             s.turns.pending_questions.insert(chat_id, *prompt);
             s.sync();
         }
+        Event::QuestionExpired { prompt_id } => late_answers::expired(s, &prompt_id),
         Event::RemoteQuestionChanged { chat_id, prompt_id } => {
             // `chat-pane.tsx`: a phone's pending question shows in the window too (`source:
             // "remote"`); once the phone, the window or an expiry settles it, the card goes.

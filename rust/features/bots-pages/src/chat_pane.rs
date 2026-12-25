@@ -722,13 +722,6 @@ pub fn pick_bot_status(applies: &HashSet<BotStatusKind>) -> Option<BotStatusKind
     BOT_STATUS_PRIORITY.iter().copied().find(|kind| applies.contains(kind))
 }
 
-/// A queued/steered send's mode (`whenBusy`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BusySendMode {
-    Steer,
-    Queue,
-}
-
 /// One answer to a question (`AskUserQuestionResponseV1` answer entry).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BotQuestionAnswer {
@@ -843,7 +836,6 @@ pub enum BotCard {
 pub enum BotChatPaneAction {
     Send,
     Queue,
-    Steer,
     Stop,
     Retry {
         failed_id: String,
@@ -867,10 +859,6 @@ pub enum BotChatPaneAction {
         wait_id: String,
     },
     ToggleAccessMenu,
-    ToggleBusyMenu,
-    ChooseBusyMode {
-        mode: BusySendMode,
-    },
     SwitchToAutoMode,
     OpenApprovalsSettings,
     OpenProviders,
@@ -1004,7 +992,8 @@ pub enum BotChatEffect {
         bot_id: String,
         text: String,
         request_id: String,
-        when_busy: Option<BusySendMode>,
+        /// Wait for the running reply to end (`whenBusy: "followUp"`).
+        queue: bool,
         photos: usize,
     },
     Stop {
@@ -1276,8 +1265,6 @@ pub struct BotChatPaneState {
     pub access_menu_open: bool,
     pub approval_mode: String,
     pub has_judge_model: bool,
-    pub busy_menu_open: bool,
-    pub busy_mode: BusySendMode,
     pub saved_resumes: Vec<BotResumeAttempt>,
     pub resume_journal_error: Option<String>,
     pub journal: BotResumeJournal,
@@ -1400,8 +1387,6 @@ impl Default for BotChatPaneState {
             access_menu_open: false,
             approval_mode: "ask".to_owned(),
             has_judge_model: false,
-            busy_menu_open: false,
-            busy_mode: BusySendMode::Queue,
             saved_resumes: Vec::new(),
             resume_journal_error: None,
             journal: BotResumeJournal::default(),
@@ -2203,7 +2188,7 @@ impl BotChatPaneState {
 
     // ---- Send flow ------------------------------------------------------------------------
 
-    pub fn send(&mut self, when_busy: Option<BusySendMode>) -> Result<(String, Option<BotChatEffect>), String> {
+    pub fn send(&mut self, queue: bool) -> Result<(String, Option<BotChatEffect>), String> {
         if self.composer_blocked() {
             return Err("Composer is blocked.".to_owned());
         }
@@ -2211,29 +2196,23 @@ impl BotChatPaneState {
             let draft = self.draft.clone();
             return self.answer_handoff_with_note(&handoff, &draft);
         }
-        let text = self.draft.clone();
-        if text.trim().is_empty() && self.attached_photos == 0 {
+        if self.nothing_to_send() {
             return Err("Empty message.".to_owned());
         }
+        let text = self.draft.clone();
         let identity = format!("photos:{}:{}", self.attached_photos, self.attachment_names.join("|"));
         let request_id = self.send_request_id(&text, &identity);
         self.sending_identity
             .insert(request_id.clone(), (identity, self.attached_photos, self.attachment_names.clone()));
         self.sending_attachments.insert(request_id.clone(), self.attachments.clone());
-        // A steer joins the running reply, so it reads as sent; only a follow-up waits as Queued.
-        self.echo_send(&request_id, &text, self.is_running() && when_busy != Some(BusySendMode::Steer));
+        self.echo_send(&request_id, &text, self.is_running());
         self.draft.clear();
         let photos = self.attached_photos;
         self.clear_attachments();
         self.error = None;
         self.content_changed();
-        let effect = BotChatEffect::Send {
-            bot_id: self.bot_id.clone(),
-            text,
-            request_id: request_id.clone(),
-            when_busy,
-            photos,
-        };
+        let effect =
+            BotChatEffect::Send { bot_id: self.bot_id.clone(), text, request_id: request_id.clone(), queue, photos };
         Ok((request_id, Some(effect)))
     }
 
@@ -2460,7 +2439,7 @@ impl BotChatPaneState {
         self.retrying = true;
         self.hidden_failed_turns.insert(failed_id.to_owned());
         self.echo_send(&request_id, &text, self.is_running());
-        Ok(Some(BotChatEffect::Send { bot_id: self.bot_id.clone(), text, request_id, when_busy: None, photos: 0 }))
+        Ok(Some(BotChatEffect::Send { bot_id: self.bot_id.clone(), text, request_id, queue: false, photos: 0 }))
     }
 
     fn echo_send(&mut self, request_id: &str, text: &str, queued: bool) {
@@ -3198,19 +3177,13 @@ impl BotChatPaneState {
     pub fn handle_action(&mut self, action: BotChatPaneAction) -> Vec<BotChatEffect> {
         let mut effects = Vec::new();
         match action {
-            BotChatPaneAction::Send => match self.send(None) {
+            BotChatPaneAction::Send => match self.send(false) {
                 Ok((_id, Some(effect))) => effects.push(effect),
                 Ok(_) => {}
                 Err(err) if err == "Empty message." => self.error = Some(err),
                 Err(err) => self.toast_error(err),
             },
-            BotChatPaneAction::Queue => match self.send(Some(BusySendMode::Queue)) {
-                Ok((_id, Some(effect))) => effects.push(effect),
-                Ok(_) => {}
-                Err(err) if err == "Empty message." => self.error = Some(err),
-                Err(err) => self.toast_error(err),
-            },
-            BotChatPaneAction::Steer => match self.send(Some(BusySendMode::Steer)) {
+            BotChatPaneAction::Queue => match self.send(true) {
                 Ok((_id, Some(effect))) => effects.push(effect),
                 Ok(_) => {}
                 Err(err) if err == "Empty message." => self.error = Some(err),
@@ -3294,18 +3267,6 @@ impl BotChatPaneState {
             BotChatPaneAction::ToggleAccessMenu => {
                 self.access_menu_open = !self.access_menu_open;
             }
-            BotChatPaneAction::ToggleBusyMenu => {
-                self.busy_menu_open = !self.busy_menu_open;
-            }
-            BotChatPaneAction::ChooseBusyMode { mode } => {
-                self.busy_mode = mode;
-                self.busy_menu_open = false;
-                let action = match mode {
-                    BusySendMode::Steer => BotChatPaneAction::Steer,
-                    BusySendMode::Queue => BotChatPaneAction::Queue,
-                };
-                return self.handle_action(action);
-            }
             BotChatPaneAction::SwitchToAutoMode => {
                 self.approval_mode = "auto".to_owned();
                 self.approval_mode_changed = Some("auto".to_owned());
@@ -3330,6 +3291,9 @@ impl BotChatPaneState {
                 effects.push(BotChatEffect::RespondPlan { bot_id: self.bot_id.clone(), plan_id, decision });
             }
             BotChatPaneAction::SelectQuestionOption { label } => {
+                // Picking an answer drops the one being typed (`selectOption`, `toggleMulti`).
+                self.question_custom_open = false;
+                self.question_custom.clear();
                 if self.current_question().is_some_and(|question| question.multi_select) {
                     if self.question_selected.contains(&label) {
                         self.question_selected.retain(|chosen| *chosen != label);
@@ -3620,13 +3584,14 @@ impl BotChatPaneState {
     }
 
     /// Puts the pane's texts back in its fields; the host also calls it after applying an answer
-    /// (a failed send gives its words back, an answered question clears its field).
+    /// (a failed send gives its words back, an answered question clears its field). The field keeps
+    /// the keyboard.
     pub fn sync_edits(&self, edits: &mut BotChatPaneEdits) {
         if edits.composer.text != self.draft {
-            edits.composer = TextEdit::new(self.draft.clone());
+            edits.composer.replace_text(self.draft.as_str());
         }
         if edits.question_custom.text != self.question_custom {
-            edits.question_custom = TextEdit::new(self.question_custom.clone());
+            edits.question_custom.replace_text(self.question_custom.as_str());
         }
     }
 
