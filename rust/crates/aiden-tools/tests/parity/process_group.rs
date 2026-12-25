@@ -162,7 +162,7 @@ fn an_unrequested_termination_is_already_finished_and_signals_nothing() {
 #[test]
 fn a_leader_whose_background_job_keeps_stdout_open_settles_after_the_drain_window() {
     let probe = Watched::default();
-    let command = "while :; do sleep 1; done & echo $!; exit 3";
+    let command = "while kill -0 $PPID; do sleep 1; done & echo $!; exit 3";
     let result = run_probed(&options(command, Duration::from_secs(60)), &probe);
     assert_eq!(result.exit_code, Some(3));
     assert!(!result.timed_out, "the drain window settles it, not the deadline");

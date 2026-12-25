@@ -10,6 +10,7 @@ mod limit;
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::process::Stdio;
 use std::time::Duration;
 
 use aiden_core::Platform;
@@ -37,12 +38,18 @@ fn held() -> Held {
     Held { descriptors: std::fs::read_dir("/dev/fd").expect("the descriptor folder").count(), threads: threads() }
 }
 
+/// Runs a helper to its end. It starts through the app's own start lock: a helper of the app that starts
+/// at the same moment could otherwise inherit the pipe and keep it open.
+fn output_of(program: &str, args: &[&str]) -> std::io::Result<std::process::Output> {
+    let mut command = std::process::Command::new(program);
+    command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    aiden_core::spawn_lock::spawn(&mut command)?.wait_with_output()
+}
+
 /// `ps -M` prints one line per thread under a heading.
 #[cfg(target_os = "macos")]
 fn threads() -> usize {
-    let output = std::process::Command::new("ps")
-        .args(["-M", "-p", &std::process::id().to_string()])
-        .output()
+    let output = output_of("ps", &["-M", "-p", &std::process::id().to_string()])
         .expect("ps starts: a process past OPEN_MAX descriptors cannot start one");
     String::from_utf8_lossy(&output.stdout).lines().count().saturating_sub(1)
 }
@@ -69,9 +76,7 @@ fn settled(limit: Held) -> Held {
 /// Every descriptor by kind and file name (`lsof`'s `TYPE NAME`), to say in a failure what leaked.
 fn open_files() -> BTreeMap<String, usize> {
     let mut files = BTreeMap::new();
-    let Ok(output) =
-        std::process::Command::new("lsof").args(["-n", "-P", "-w", "-p", &std::process::id().to_string()]).output()
-    else {
+    let Ok(output) = output_of("lsof", &["-n", "-P", "-w", "-p", &std::process::id().to_string()]) else {
         return files;
     };
     for line in String::from_utf8_lossy(&output.stdout).lines().skip(1) {
@@ -182,8 +187,7 @@ fn run_child(test: &str) {
 #[cfg(target_os = "macos")]
 fn look_up_a_name() {
     use aiden_peer::lan_addresses::{LookupOptions, system_lookup};
-    let output =
-        std::process::Command::new("scutil").args(["--get", "LocalHostName"]).output().expect("this computer's name");
+    let output = output_of("scutil", &["--get", "LocalHostName"]).expect("this computer's name");
     let name = format!("{}.local", String::from_utf8_lossy(&output.stdout).trim());
     drop(system_lookup()(&name, LookupOptions { all: true, family: None }));
 }

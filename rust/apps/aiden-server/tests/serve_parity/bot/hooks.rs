@@ -234,8 +234,8 @@ async fn hooks_hear_only_of_calls_aiden_allows() {
     let on = Hooked::open(tmp.path()).await;
     let (calendar, calls) = on.host.connect_calendar(&["list_events", "delete_event"]).await;
     let scheduler = on.host.scheduler();
-    on.own("PreToolUse", None, "cat > heard.tmp && mv heard.tmp heard.json; while [ ! -e go ]; do sleep 0.05; done")
-        .await;
+    let hold = r#"cat > heard.tmp && mv heard.tmp heard.json; while [ ! -e go ] && [ -d "$PWD" ]; do sleep 0.05; done"#;
+    on.own("PreToolUse", None, hold).await;
     let call = |name| Reply::Call(name, json!({}));
     on.host.script([call("srv-cal__delete_event"), call("srv-cal__list_events"), Reply::Say("Digest.")]);
     // Not through the scheduler, which stops a run whose routine is edited.
