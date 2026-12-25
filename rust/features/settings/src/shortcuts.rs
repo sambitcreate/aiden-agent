@@ -12,7 +12,7 @@ use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::controls::switch;
 use aiden_ui::components::field::{Focus, ListSearch};
 use aiden_ui::components::text::{BadgeColor, badge, kbd};
-use rune::{El, Key, KeyEvent, Tx, col, row, text};
+use rune::{El, Key, KeyEvent, Tx, col, icon, row, text};
 
 use crate::Look;
 use crate::host::{GlobalShortcutState, SettingsHost, ShortcutMutation};
@@ -498,6 +498,19 @@ fn shortcut_row<H: SettingsHost + 'static>(host: &H, command: &CommandDefinition
     let mut body = col().key(row_key(command)).w_full().px(16.0).py(14.0).child(line);
     if recording {
         body = body.child(text(copy::RECORDING_HINT).role("status").font(t.small).color(p.text2).mt(8.0).wrap());
+    }
+    if let GlobalShortcutState::Unavailable(Some(why)) = host.global_shortcut_state(id) {
+        let ink = p.status(aiden_ui::pal::Tone::Red).ink;
+        body = body.child(
+            row()
+                .role("alert")
+                .label(why.clone())
+                .items_start()
+                .gap(6.0)
+                .mt(8.0)
+                .child(icon(&aiden_icons::lucide::TRIANGLE_ALERT, 14.0).color(ink).mt(2.0).a11y_hidden())
+                .child(text(why).font(t.small).color(ink).wrap()),
+        );
     }
     if separated {
         body = body.child(crate::widgets::flow_separator(look));

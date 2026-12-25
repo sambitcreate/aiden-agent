@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use aiden_json::{Object, Value};
-use aiden_keymap::accelerator::KeyboardPlatform;
+use aiden_keymap::accelerator::{KeyboardPlatform, pretty_accelerator_for_platform};
 use aiden_keymap::menu::{CommandItemMode, MenuAction, MenuNode, MenuTemplateInput, application_menu_template};
 use aiden_keymap::overrides::{
     KeybindingMutation, KeybindingOverrides, LegacyAssistantHotkey, LegacyGlobalKeybindings, Undefined,
@@ -510,6 +510,8 @@ pub struct Menu {
     /// `recordingSuspended`: the shortcut recorder is capturing a chord, so every global
     /// accelerator is released until it ends (`setShortcutRecordingSuspended`).
     recording_suspended: bool,
+    /// `lastUnavailable`: the global shortcuts the system refused, with what to tell the person.
+    refused: BTreeMap<CommandId, String>,
 }
 
 impl Menu {
@@ -537,6 +539,12 @@ impl Menu {
     #[must_use]
     pub fn shortcut_status(&self) -> &BTreeMap<CommandId, bool> {
         &self.shortcut_status
+    }
+
+    /// Why the system refused `id`'s global shortcut.
+    #[must_use]
+    pub fn refusal(&self, id: CommandId) -> Option<&str> {
+        self.refused.get(&id).map(String::as_str)
     }
 
     /// Whether the shortcut recorder holds global shortcuts released.
@@ -599,7 +607,7 @@ pub fn apply_shortcuts(s: &mut App) {
     }
     queue.run(|| {
         apply_overrides(s, &overrides);
-        reconcile_globals(s, &overrides);
+        claim_globals(s, &overrides);
     });
     s.menu.shortcut_applies += 1;
 }
@@ -624,7 +632,25 @@ fn apply_overrides(s: &mut App, overrides: &KeybindingOverrides) {
     s.menu.refresh_native(s);
 }
 
-/// `reconcileGlobalShortcuts` over the app's Rune registrations.
+/// Claims the global shortcuts. One the system refuses is left out, so that it costs neither the
+/// others nor a change to an unrelated command (in main it costs both).
+fn claim_globals(s: &mut App, overrides: &KeybindingOverrides) {
+    s.menu.refused.clear();
+    loop {
+        let result = reconcile_globals(s, overrides);
+        let Some(id) = result.failed_command_id else { return };
+        let platform = KeyboardPlatform::from_host(s.env.platform);
+        let chord = pretty_accelerator_for_platform(result.failed_accelerator.as_deref(), platform);
+        let message = if result.rollback_failed == Some(true) {
+            format!("{chord} could not be registered, and the system did not restore every previous shortcut.")
+        } else {
+            format!("{chord} is unavailable. Another app may be using it.")
+        };
+        s.menu.refused.insert(id, message);
+    }
+}
+
+/// `reconcileGlobalShortcuts` over the app's Rune registrations, without the ones refused so far.
 fn reconcile_globals(s: &mut App, overrides: &KeybindingOverrides) -> ShortcutReconcileResult<CommandId> {
     let bindings = effective_bindings(overrides, None);
     // `RuntimeProfile.globalShortcutsEnabled`: production, or development with
@@ -639,6 +665,7 @@ fn reconcile_globals(s: &mut App, overrides: &KeybindingOverrides) -> ShortcutRe
             // NOTE R-voice: `dictation.toggle` (off by default; on once the user binds it) runs
             // `toggleDictation` like Quick Chat's toggle.
             let accelerator = if globals_enabled
+                && !s.menu.refused.contains_key(&definition.id)
                 && matches!(
                     definition.id,
                     CommandId::QuickChatToggle | CommandId::DictationToggle | CommandId::AssistantOpen
@@ -681,6 +708,10 @@ struct RuneShortcutPort<'a> {
 
 impl ShortcutRegistrationPort<CommandId> for RuneShortcutPort<'_> {
     fn register(&mut self, accelerator: &str, handler: &CommandId) -> bool {
+        #[cfg(test)]
+        if tests::taken_by_another_app(accelerator) {
+            return false;
+        }
         let Some(handle) = &self.handle else {
             // Headless (`AppHarness`): there is no host to claim a chord; the reconcile still
             // runs and reports what it would own.
@@ -727,8 +758,8 @@ impl ShortcutRegistrationPort<CommandId> for RuneShortcutPort<'_> {
 /// fails, all inside the one queue slot TS uses.
 ///
 /// # Errors
-/// An unreadable settings document, an invalid mutation, or a write error after a successful
-/// rollback.
+/// An unreadable settings document, an invalid mutation, a global shortcut the system refuses, or a
+/// write error after a successful rollback.
 pub fn save_keybinding_override(s: &mut App, mutation: KeybindingMutation) -> Result<KeybindingOverrides, String> {
     let queue = Arc::clone(&s.menu.transactions);
     let stores = s.services.stores.clone();
@@ -755,8 +786,15 @@ pub fn save_keybinding_override(s: &mut App, mutation: KeybindingMutation) -> Re
             })
         },
         |next| {
+            claim_globals(s, next);
+            let wanted = effective_bindings(next, None);
+            let refused = s.menu.refused.iter().find(|(id, _)| wanted.get(**id) != s.bindings().get(**id));
+            if let Some(message) = refused.map(|(_, message)| message.clone()) {
+                let previous = s.keybinding_overrides.clone();
+                claim_globals(s, &previous);
+                return Err(message);
+            }
             apply_overrides(s, next);
-            reconcile_globals(s, next);
             Ok(())
         },
     );
@@ -786,6 +824,63 @@ fn previous_apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// Chords another app holds, for a run without a real system behind it.
+        static TAKEN: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn taken_by_another_app(accelerator: &str) -> bool {
+        TAKEN.with_borrow(|taken| taken.contains(&accelerator))
+    }
+
+    fn app_with_global_shortcuts(temp: &tempfile::TempDir) -> App {
+        crate::providers::services::install_memory_keyring_for_test();
+        let paths = crate::launch::test_profile(temp.path());
+        crate::launch::bootstrap(&paths).unwrap();
+        let env = aiden_core::EnvSnapshot::from_pairs([("AIDEN_DEV_GLOBAL_SHORTCUTS", "1")]);
+        App::new(paths, crate::launch::launch_env(&env, aiden_core::Platform::MacOs, (1280.0, 800.0)))
+    }
+
+    /// rust-only: main/services/shortcut.ts:213-219: a chord the system refuses is not saved, the
+    /// earlier one keeps working, and the person is told
+    #[test]
+    fn a_global_shortcut_another_app_holds_is_refused_and_the_earlier_one_stays() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let mut s = app_with_global_shortcuts(&temp);
+        apply_shortcuts(&mut s);
+        let quick_chat = CommandId::QuickChatToggle;
+        let before = s.bindings().get(quick_chat).map(str::to_owned);
+        TAKEN.set(vec!["Command+Shift+J"]);
+        let refused = save_keybinding_override(&mut s, KeybindingMutation::bind(quick_chat, "Command+Shift+J"));
+        assert_eq!(refused.unwrap_err(), "⌘⇧J is unavailable. Another app may be using it.");
+        assert_eq!(s.bindings().get(quick_chat).map(str::to_owned), before);
+        assert_eq!(s.menu.shortcut_status().get(&quick_chat), Some(&true));
+        let saved = s.services.stores.settings.load().unwrap();
+        assert!(!aiden_json::to_string(&saved).contains("Command+Shift+J"));
+
+        TAKEN.set(Vec::new());
+        save_keybinding_override(&mut s, KeybindingMutation::bind(quick_chat, "Command+Shift+J")).unwrap();
+        assert_eq!(s.bindings().get(quick_chat), Some("Command+Shift+J"));
+    }
+
+    /// rust-only: main refuses every later change, and drops the other global shortcuts, while one is
+    /// held by another app
+    #[test]
+    fn a_shortcut_held_elsewhere_since_the_start_costs_no_other_one() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let mut s = app_with_global_shortcuts(&temp);
+        TAKEN.set(vec!["Command+Shift+Space"]);
+        apply_shortcuts(&mut s);
+        let message = "⌘⇧Space is unavailable. Another app may be using it.";
+        assert_eq!(s.menu.refusal(CommandId::QuickChatToggle), Some(message));
+        assert_eq!(s.menu.shortcut_status().get(&CommandId::QuickChatToggle), Some(&false));
+        assert_eq!(s.menu.shortcut_status().get(&CommandId::AssistantOpen), Some(&true));
+        save_keybinding_override(&mut s, KeybindingMutation::bind(CommandId::ChatNew, "Command+Shift+J")).unwrap();
+        assert_eq!(s.bindings().get(CommandId::ChatNew), Some("Command+Shift+J"));
+        assert_eq!(s.menu.refusal(CommandId::QuickChatToggle), Some(message), "and it is still said");
+        TAKEN.set(Vec::new());
+    }
 
     #[test]
     fn electron_accelerators_convert_to_rune_shortcuts() {

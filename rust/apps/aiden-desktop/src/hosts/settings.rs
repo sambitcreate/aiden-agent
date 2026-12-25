@@ -111,6 +111,13 @@ impl SettingsHost for App {
             aiden_keymap::CommandCapability::CreateImages => self.create_images_enabled(),
         }
     }
+    fn global_shortcut_state(&self, id: aiden_keymap::CommandId) -> aiden_feature_settings::GlobalShortcutState {
+        use aiden_feature_settings::GlobalShortcutState as State;
+        if let Some(why) = self.menu.refusal(id) {
+            return State::Unavailable(Some(why.to_owned()));
+        }
+        if self.menu.shortcut_status().get(&id) == Some(&true) { State::Active } else { State::Off }
+    }
     /// `shortcut:set-recording`: release global shortcuts while the recorder captures a chord.
     fn set_shortcut_recording(&mut self, recording: bool) {
         crate::menu::set_shortcut_recording(self, recording);
