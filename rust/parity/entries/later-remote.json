@@ -1211,9 +1211,7 @@
       "rust/apps/aiden-server/tests/serve_daemon_turns/compaction.rs",
       "rust/apps/aiden-server/tests/serve_daemon_turns/daemon_turns_core.rs",
       "rust/apps/aiden-server/tests/serve_daemon_turns/daemon_turns_hooks_cache.rs",
-      "rust/apps/aiden-server/tests/serve_daemon_turns/daemon_turns_security.rs",
-      "rust/apps/aiden-server/tests/serve_daemon_turns/turn_features.rs",
-      "rust/apps/aiden-server/tests/serve_daemon_turns/connector_changes.rs"
+      "rust/apps/aiden-server/tests/serve_daemon_turns/daemon_turns_security.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",

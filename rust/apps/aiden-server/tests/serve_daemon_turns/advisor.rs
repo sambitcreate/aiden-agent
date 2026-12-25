@@ -1,3 +1,5 @@
+//! port-of: packages/cli/tests/parity.test.mjs
+//!
 //! What a consultation leaves behind: its attempt and its cost
 //! (`packages/cli/src/extensions/advisor.ts`, `usage-ledger.ts`).
 
