@@ -117,11 +117,18 @@ files Aiden Agent and the npm CLI use: the conversation in `session.sqlite`, mem
 profile open at a time.
 
 Earlier versions of this server kept the conversation in `bot-service/sessions/<id>.json` and one
-`memory.md` in the Bot's folder. The server brings each over once, when it first opens that Bot. It
-never changes or removes the old files. An unanswered message keeps waiting, a turn that was cut off
-waits for Resume, and a message sent again under the same request id is not answered twice. If the old
-conversation is damaged, the Bot starts without it, `serve.log` says so, and the import is tried again
-the next time the Bot is opened.
+`memory.md` in the Bot's folder. The server brings each over once, when it first opens that Bot, and
+removes the old files only when the Bot is deleted. An unanswered message keeps waiting, a turn that
+was cut off waits for Resume, and a message sent again under the same request id is not answered twice.
+`session.sqlite.serve-import` beside the conversation says it was brought over; it stays true when a
+damaged `session.sqlite` is moved aside, so no old message runs again. If the old conversation itself
+is damaged, the Bot starts without it, `serve.log` says so, and the import is tried again the next time
+the Bot is opened. Old notes are added after what `MEMORY.md` holds, which is never rewritten.
+
+A message whose turn failed may be sent again under the same request id and then takes the failed one's
+place. Stopping the server answers no question for the person: the turn waits for Resume and asks
+again. At a start, the folder of a Bot that no longer exists is removed only if it holds nothing but
+its conversation; anything else in `bots/` stays and is named in `serve.log`.
 
 ## Routes
 

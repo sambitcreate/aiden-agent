@@ -260,7 +260,9 @@ async fn a_deletion_that_failed_is_finished_later() {
     // The receipts of its requests stay, so that none is counted twice.
     let spent = || {
         let saved = std::fs::read(host.dir.join("spending.json")).unwrap();
-        serde_json::from_slice::<Value>(&saved).unwrap()["bots"].get(&host.bot_id).is_some()
+        let mut saved: Value = serde_json::from_slice(&saved).unwrap();
+        let _ = saved.as_object_mut().unwrap().remove("dispatches").expect("the receipts");
+        saved.to_string().contains(&host.bot_id)
     };
     assert!(spent());
     std::fs::create_dir_all(host.bot_dir()).unwrap();

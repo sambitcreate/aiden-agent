@@ -2,7 +2,8 @@
 //! apps read (`MEMORY.md`, `main/services/bot-memory/files.ts:39`).
 //!
 //! It runs once per Bot. `memory.md` stays where it is, and what `MEMORY.md` already holds comes
-//! first, byte for byte: also an entry no Bot could save, which only the person may shorten. A run that was cut short adds only what is still missing.
+//! first, byte for byte: also an entry no Bot could save, which only the person may shorten. A run
+//! that was cut short adds only what is still missing.
 
 use std::io::Read;
 use std::path::{Component, Path};
