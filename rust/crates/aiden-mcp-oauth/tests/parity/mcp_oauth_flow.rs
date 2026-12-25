@@ -9,6 +9,7 @@
 
 mod concurrent_sign_ins;
 mod sign_in_secrets;
+mod undescribed_server;
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -689,22 +690,6 @@ fn a_cross_origin_protected_resource_redirect_is_a_discovery_miss_so_discovery_f
         "the server origin's metadata was used"
     );
     assert!(h.session().tokens.is_some());
-}
-
-/// rust-only: Pi asks an authorization server without a metadata document at `/register`, `/authorize`
-/// and `/token` of its origin (`@earendil-works/pi-mcp` `oauth/flow.js`)
-#[test]
-fn an_authorization_server_without_a_document_is_asked_at_the_default_addresses() {
-    let _serial = register_guard();
-    let options = FakeOAuthServerOptions { undescribed: true, ..FakeOAuthServerOptions::default() };
-    let h = Harness::setup(options, Extra::default());
-    h.authorize_default().expect("authorized");
-    for path in ["/register", "/authorize", "/token"] {
-        assert_eq!(h.fake.seen.requests_to(path).len(), 1, "{path}");
-    }
-    h.fake.expire_access_tokens();
-    assert_eq!(h.background_connect_default().expect("renewed").len(), 1);
-    assert_eq!(h.fake.seen.requests_to("/token").len(), 2);
 }
 
 /// ts: an unreachable authorization server is reported by host and cause
