@@ -17,7 +17,8 @@ enum Entry {
     Failed,
 }
 
-type Finished = Arc<Mutex<Vec<(String, Result<Vec<u8>, String>)>>>;
+/// The tab that asked, the URL and what came of it.
+type Finished = Arc<Mutex<Vec<(String, String, Result<Vec<u8>, String>)>>>;
 
 /// Favicon loads by URL.
 #[derive(Clone, Default)]
@@ -58,13 +59,18 @@ pub fn tick(app: &mut App) -> bool {
     let mut changed = false;
     let finished: Vec<_> =
         std::mem::take(&mut *app.browser.favicons.finished.lock().unwrap_or_else(|e| e.into_inner()));
-    for (url, result) in finished {
+    for (tab_id, url, result) in finished {
+        changed = true;
         let entry = match result {
             Ok(bytes) => Entry::Ready(app.shell_cores.image_cache.load(bytes)),
+            // The load ended with its tab; another tab with this icon asks for itself.
+            Err(_) if !app.browser.strip_state.as_ref().is_some_and(|s| s.tabs.iter().any(|tab| tab.id == tab_id)) => {
+                app.browser.favicons.entries.remove(&url);
+                continue;
+            }
             Err(_) => Entry::Failed,
         };
         app.browser.favicons.entries.insert(url, entry);
-        changed = true;
     }
     let wanted: Vec<(String, String)> = app
         .browser
@@ -81,7 +87,7 @@ pub fn tick(app: &mut App) -> bool {
         let finished = Arc::clone(&app.browser.favicons.finished);
         std::thread::spawn(move || {
             let result = engine.favicon_image(&tab_id, &url).map_err(|error| error.to_string());
-            finished.lock().unwrap_or_else(|e| e.into_inner()).push((url, result));
+            finished.lock().unwrap_or_else(|e| e.into_inner()).push((tab_id, url, result));
         });
     }
     changed

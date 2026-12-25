@@ -18,6 +18,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
+mod requests;
 mod tab_residency;
 
 pub use tab_residency::{TabStep, TabSweep};
@@ -1161,40 +1162,6 @@ impl SidecarBrowserEngine {
             .map_err(|err| BrowserEngineError::ProcessCrashed(err.to_string()))
     }
 
-    fn rpc(&self, method: &str, params: serde_json::Value) -> Result<serde_json::Value, BrowserEngineError> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = std::sync::mpsc::channel();
-        let waiters = {
-            let mut guard =
-                self.process.lock().map_err(|_| BrowserEngineError::Protocol("sidecar lock poisoned".to_owned()))?;
-            let proc = self.ensure_process(&mut guard)?;
-            proc.waiters.lock().unwrap_or_else(|e| e.into_inner()).insert(id, tx);
-            let req = SidecarRequest { id, method: method.to_owned(), params };
-            let line = serde_json::to_string(&req).map_err(|e| BrowserEngineError::Protocol(e.to_string()))?;
-            if let Err(err) = writeln!(proc.stdin, "{line}").and_then(|()| proc.stdin.flush()) {
-                proc.waiters.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-                drop(proc.child.kill());
-                drop(proc.child.wait());
-                *guard = None;
-                return Err(BrowserEngineError::ProcessCrashed(err.to_string()));
-            }
-            Arc::clone(&proc.waiters)
-        };
-        match rx.recv_timeout(self.rpc_timeout) {
-            Ok(Ok(val)) => Ok(val),
-            Ok(Err(BrowserEngineError::ProcessCrashed(msg))) => {
-                self.stop_process();
-                Err(BrowserEngineError::ProcessCrashed(msg))
-            }
-            Ok(Err(other)) => Err(other),
-            Err(_) => {
-                // Nobody waits any more: a late reply is dropped and the waiter does not linger.
-                waiters.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-                Err(BrowserEngineError::Timeout(u64::try_from(self.rpc_timeout.as_millis()).unwrap_or(u64::MAX)))
-            }
-        }
-    }
-
     /// Ends the running process, if any; it was asked to go, so any exit code is a normal end. The
     /// next request may start a new one, unless [`BrowserEngine::shutdown`] closed the engine.
     fn stop_process(&self) {
@@ -1762,7 +1729,9 @@ impl BrowserEngine for SidecarBrowserEngine {
 
     fn favicon_image(&self, tab_id: &str, url: &str) -> Result<Vec<u8>, BrowserEngineError> {
         use base64::Engine as _;
-        let value = self.interact(tab_id, "favicon_image", serde_json::json!({ "url": url }))?;
+        // The engine answers when the download ends, however long the site takes, or the tab closes.
+        let params = serde_json::json!({ "tabId": tab_id, "action": "favicon_image", "params": { "url": url } });
+        let value = self.rpc_within(Duration::MAX, "interact", params)?;
         value
             .get("data")
             .and_then(serde_json::Value::as_str)
