@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use aiden_config::PortableConfigStores;
 use aiden_core::{Clock, IdSource};
 use aiden_git::{
-    CommitInput, CommitResult, Comparison, ComparisonDiffInput, DiffInput, FileDiff, GitBranches, GitReview,
-    PushCapability, PushInput, PushResult, WorktreeListEntry,
+    CancelToken, CommitInput, CommitResult, Comparison, ComparisonDiffInput, DiffInput, FileDiff, GitBranches,
+    GitReview, PushCapability, PushInput, PushResult, WorktreeListEntry,
 };
 use aiden_json::{Object, Value};
 use aiden_remote_crypto::RandomSource;
@@ -17,7 +17,7 @@ use aiden_remote_proto::ErrorCode;
 
 use crate::error::{HostError, HostResult};
 use crate::files::{FilesApplication, WorkspaceEnvironmentStore, WorkspaceOwnerRegistry};
-use crate::git::{GitApplication, map_git_error};
+use crate::git::{CheckBranches, GitApplication, map_git_error};
 use crate::host_feed::{HostFeedSource, HostFeedState};
 use crate::state::StateRegistry;
 use crate::util::BoxFut;
@@ -354,13 +354,14 @@ impl WorkspaceClonePort for GitProjectClone {
                 .envs(self.env.iter().map(|(key, value)| (key.to_owned(), value.to_owned())))
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::piped());
+                .stderr(std::process::Stdio::null());
             // NOTE O-peers5: Git runs its transport helper (`git-remote-https`) as a child; Stop must
             // end the whole group (TS `execFile`'s abort sends SIGTERM, which Git forwards), or the
             // helper keeps the connection and the download alive after the clone was stopped.
             #[cfg(unix)]
             std::os::unix::process::CommandExt::process_group(&mut command, 0);
-            let mut child = command.spawn().map_err(|error| io_error("git clone", error))?;
+            let mut child = aiden_core::spawn_lock::with_spawn_lock(|| command.spawn())
+                .map_err(|error| io_error("git clone", error))?;
             loop {
                 if aborted() {
                     crate::workspace_intake::terminate_process_group(&mut child).await;
@@ -374,11 +375,6 @@ impl WorkspaceClonePort for GitProjectClone {
                 match child.try_wait() {
                     Ok(Some(status)) if status.success() => break,
                     Ok(Some(_)) => {
-                        let mut stderr = String::new();
-                        if let Some(mut pipe) = child.stderr.take() {
-                            use std::io::Read as _;
-                            pipe.read_to_string(&mut stderr).ok();
-                        }
                         return Err(HostError::service(
                             ErrorCode::WorkspaceUnavailable,
                             "Aiden could not clone this repository.",
@@ -454,55 +450,95 @@ impl RemoteGitApplication {
         &self,
         device_id: &str,
         workspace_id: &str,
-        operation: impl FnOnce(&Path) -> Result<T, aiden_git::GitError>,
+        operation: impl FnOnce(&Path, &CancelToken) -> HostResult<T>,
     ) -> HostResult<T> {
         let owner = self.owners.owner(device_id);
         let mut operation = Some(operation);
-        let mut slot: Option<Result<T, aiden_git::GitError>> = None;
-        self.environment.run(owner.as_ref(), device_id, workspace_id, &mut |resolved, _aborted| {
-            #[allow(
-                clippy::expect_used,
-                reason = "an invariant held by the surrounding code (constant pattern or checked state)"
-            )]
-            let operation = operation.take().expect("one Git operation per run");
-            slot = Some(operation(Path::new(&resolved.folder_path)));
-            Ok(Value::Null)
-        })?;
-        match slot {
-            Some(Ok(value)) => Ok(value),
-            Some(Err(error)) => Err(map_git_error(&error)),
-            None => Err(HostError::service(ErrorCode::InternalError, "Aiden could not resolve this workspace.", 500)),
+        let mut done = None;
+        // Git stops when the phone is removed or the workspace is about to change.
+        let cancel = CancelToken::new();
+        let cancelled = cancel.clone();
+        let stop = Box::new(move || cancelled.cancel());
+        let ran =
+            self.environment.run_cancellable(owner.as_ref(), device_id, workspace_id, stop, &mut |resolved, _| {
+                if let Some(operation) = operation.take() {
+                    done = Some(operation(Path::new(&resolved.folder_path), &cancel)?);
+                }
+                Ok(Value::Null)
+            });
+        match (ran, done) {
+            (Ok(_), Some(done)) => Ok(done),
+            (Err(error), _) if error.code().is_some() => Err(error),
+            // Why the workspace could not be used stays on this computer.
+            _ => Err(HostError::service(ErrorCode::InternalError, "Aiden could not complete this Git operation.", 500)),
         }
     }
 }
 
+impl RemoteGitApplication {
+    /// The ref a phone means: its person types a branch as they know it (`main`, `origin/main`).
+    fn full_branch_name(
+        &self,
+        folder: &Path,
+        named: &str,
+        cancel: &CancelToken,
+    ) -> Result<String, aiden_git::GitError> {
+        if named.starts_with("refs/") {
+            return Ok(named.to_owned());
+        }
+        let known = self.git.branches(folder, Some(cancel))?;
+        let has = |branches: &[String]| branches.iter().any(|branch| branch == named);
+        let remote = !has(&known.branches) && has(&known.remote_branches);
+        Ok(format!("refs/{}/{named}", if remote { "remotes" } else { "heads" }))
+    }
+}
+
+fn git<T>(result: Result<T, aiden_git::GitError>) -> HostResult<T> {
+    result.map_err(|error| map_git_error(&error))
+}
+
 impl GitApplication for RemoteGitApplication {
     fn review(&self, device_id: &str, workspace_id: &str) -> HostResult<GitReview> {
-        self.with(device_id, workspace_id, |folder| self.git.review(folder, None))
+        self.with(device_id, workspace_id, |folder, cancel| git(self.git.review(folder, Some(cancel))))
     }
     fn diff(&self, device_id: &str, workspace_id: &str, input: &DiffInput) -> HostResult<FileDiff> {
-        self.with(device_id, workspace_id, |folder| self.git.diff(folder, input, None))
+        self.with(device_id, workspace_id, |folder, cancel| git(self.git.diff(folder, input, Some(cancel))))
     }
     fn branches(&self, device_id: &str, workspace_id: &str) -> HostResult<GitBranches> {
-        self.with(device_id, workspace_id, |folder| self.git.branches(folder, None))
+        self.with(device_id, workspace_id, |folder, cancel| git(self.git.branches(folder, Some(cancel))))
     }
-    fn checkout(&self, device_id: &str, workspace_id: &str, branch: &str) -> HostResult<()> {
-        self.with(device_id, workspace_id, |folder| self.git.checkout(folder, branch, None))
+    fn checkout(&self, device_id: &str, workspace_id: &str, branch: &str, check: CheckBranches<'_>) -> HostResult<()> {
+        self.with(device_id, workspace_id, |folder, cancel| {
+            check(&git(self.git.branches(folder, Some(cancel)))?)?;
+            git(self.git.checkout(folder, branch, Some(cancel)))
+        })
     }
-    fn create_branch(&self, device_id: &str, workspace_id: &str, name: &str) -> HostResult<()> {
-        self.with(device_id, workspace_id, |folder| self.git.create_branch(folder, name, None))
+    fn create_branch(
+        &self,
+        device_id: &str,
+        workspace_id: &str,
+        name: &str,
+        check: CheckBranches<'_>,
+    ) -> HostResult<()> {
+        self.with(device_id, workspace_id, |folder, cancel| {
+            check(&git(self.git.branches(folder, Some(cancel)))?)?;
+            git(self.git.create_branch(folder, name, Some(cancel)))
+        })
     }
     fn commit(&self, device_id: &str, workspace_id: &str, input: &CommitInput) -> HostResult<CommitResult> {
-        self.with(device_id, workspace_id, |folder| self.git.commit(folder, input, None))
+        self.with(device_id, workspace_id, |folder, cancel| git(self.git.commit(folder, input, Some(cancel))))
     }
     fn push_capability(&self, device_id: &str, workspace_id: &str) -> HostResult<PushCapability> {
-        self.with(device_id, workspace_id, |folder| self.git.push_capability(folder, None))
+        self.with(device_id, workspace_id, |folder, cancel| git(self.git.push_capability(folder, Some(cancel))))
     }
     fn push(&self, device_id: &str, workspace_id: &str, input: &PushInput) -> HostResult<PushResult> {
-        self.with(device_id, workspace_id, |folder| self.git.push(folder, input, None))
+        self.with(device_id, workspace_id, |folder, cancel| git(self.git.push(folder, input, Some(cancel))))
     }
     fn compare(&self, device_id: &str, workspace_id: &str, base_ref: &str) -> HostResult<Comparison> {
-        self.with(device_id, workspace_id, |folder| self.git.compare(folder, base_ref, None))
+        self.with(device_id, workspace_id, |folder, cancel| {
+            let base = git(self.full_branch_name(folder, base_ref, cancel))?;
+            git(self.git.compare(folder, &base, Some(cancel)))
+        })
     }
     fn comparison_diff(
         &self,
@@ -510,10 +546,10 @@ impl GitApplication for RemoteGitApplication {
         workspace_id: &str,
         input: &ComparisonDiffInput,
     ) -> HostResult<FileDiff> {
-        self.with(device_id, workspace_id, |folder| self.git.comparison_diff(folder, input, None))
+        self.with(device_id, workspace_id, |folder, cancel| git(self.git.comparison_diff(folder, input, Some(cancel))))
     }
     fn worktrees(&self, device_id: &str, workspace_id: &str) -> HostResult<Vec<WorktreeListEntry>> {
-        self.with(device_id, workspace_id, |folder| self.git.list_worktrees(folder))
+        self.with(device_id, workspace_id, |folder, cancel| git(self.git.list_worktrees(folder, Some(cancel))))
     }
 }
 

@@ -14,6 +14,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_core::{Clock, Platform};
 
 use crate::foreground::{
@@ -896,7 +897,14 @@ fn set_pty_size(root_pid: u32, shared: &Mutex<SharedSession>, cols: u16, rows: u
         }
     };
     let args = stty_resize_args(Platform::current(), &tty, cols, rows);
-    drop(Command::new("stty").args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status());
+    drop(
+        Command::new("stty")
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status_locked(),
+    );
 }
 
 #[cfg(test)]

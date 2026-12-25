@@ -42,6 +42,7 @@ mod assistant;
 mod chat_application_attachments;
 mod chat_attach_workspace;
 mod chat_input_source;
+mod git_clone_held_errors;
 mod host_run_registry;
 mod host_runs;
 mod newer_remote_state;

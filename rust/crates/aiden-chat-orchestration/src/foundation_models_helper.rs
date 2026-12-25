@@ -13,6 +13,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_core::{Clock, SystemClock};
 use aiden_pi_ai::AbortHandle;
 
@@ -115,7 +116,7 @@ impl HelperProcesses for SystemHelperProcesses {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .spawn()
+            .spawn_locked()
             .ok()?;
         let stdout = child.stdout.take();
         let (done, answer) = channel();
@@ -445,7 +446,7 @@ impl FoundationModelsHelper {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .spawn()
+            .spawn_locked()
             .map_err(|error| unavailable(error.kind() == std::io::ErrorKind::NotFound))?;
         let (events, received) = channel();
         watch_pipe(child.stdout.take(), MAX_STDOUT_BYTES, "The native helper returned too much data.", events.clone());

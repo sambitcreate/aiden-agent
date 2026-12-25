@@ -25,7 +25,7 @@ use aiden_config::PortableConfigStores;
 use aiden_core::{Clock, IdSource};
 use aiden_git::{CancelToken, GitService};
 use aiden_json::{Object, Value};
-use aiden_remote_host::workspace_service::WorkspaceHost as _;
+use aiden_remote_host::workspace_service::{FinishFollowThrough, WorkspaceHost as _};
 use aiden_skills::workspace_gate::WORKSPACE_CHANGING;
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogLayer, DialogState, alert_dialog_small_description, dialog_footer,
@@ -397,6 +397,7 @@ impl ManagedWorktrees {
             parts: self,
             window,
             mutations: BTreeMap::new(),
+            follow_through: BTreeMap::new(),
         })
     }
 
@@ -439,6 +440,8 @@ struct DesktopWorktrees<W> {
     window: W,
     /// The workspaces this transaction holds closed to new work.
     mutations: BTreeMap<String, aiden_skills::workspace_gate::WorkspaceMutation>,
+    /// What each workspace whose checks and background jobs were stopped still has to finish.
+    follow_through: BTreeMap<String, FinishFollowThrough>,
 }
 
 impl<W> DesktopWorktrees<W> {
@@ -666,6 +669,19 @@ impl<W: WorktreeWindow> WorkspaceWorktreeDependencies for DesktopWorktrees<W> {
     }
     fn repository_paths(&mut self, folder_path: &Path) -> ServiceResult<(PathBuf, PathBuf)> {
         self.managed_git().repository_paths(folder_path)
+    }
+    fn close_workspace_follow_through(&mut self, workspace_id: &str) -> ServiceResult<bool> {
+        let finish = self.parts.changes.host.close_follow_through(workspace_id).map_err(WorktreeServiceError::from)?;
+        Ok(match finish {
+            Some(finish) => self.follow_through.insert(workspace_id.to_owned(), finish).is_none(),
+            None => false,
+        })
+    }
+    fn finish_workspace_follow_through(&mut self, workspace_id: &str, committed: bool) -> ServiceResult<()> {
+        match self.follow_through.remove(workspace_id) {
+            Some(finish) => finish(committed).map_err(WorktreeServiceError::from),
+            None => Ok(()),
+        }
     }
     fn dirty_state(
         &mut self,

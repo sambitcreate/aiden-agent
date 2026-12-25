@@ -245,6 +245,9 @@ fn process_env_map() -> HashMap<String, String> {
     map
 }
 
+/// `GH_AUTH_TOKEN_TIMEOUT_MS`.
+const GH_AUTH_TOKEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 fn default_gh_auth_token(host: &str) -> Result<String, GhTokenError> {
     let base_env = process_env_map();
     let mut env = github_cli_environment(&base_env);
@@ -255,17 +258,16 @@ fn default_gh_auth_token(host: &str) -> Result<String, GhTokenError> {
         env.remove("GITHUB_ENTERPRISE_TOKEN");
     }
     let binary = resolve_github_cli_binary();
-    let output =
-        Command::new(&binary).args(["auth", "token", "--hostname", host]).env_clear().envs(&env).output().map_err(
-            |e| {
-                if e.kind() == io::ErrorKind::NotFound {
-                    GhTokenError::NotFound(format!("spawn {binary} ENOENT"))
-                } else {
-                    GhTokenError::Failed(e.to_string())
-                }
-            },
-        )?;
-    if !output.status.success() {
+    let mut gh = Command::new(&binary);
+    gh.args(["auth", "token", "--hostname", host]).env_clear().envs(&env);
+    let output = aiden_core::bounded_output(&mut gh, GH_AUTH_TOKEN_TIMEOUT, 64 * 1024).map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            GhTokenError::NotFound(format!("spawn {binary} ENOENT"))
+        } else {
+            GhTokenError::Failed(e.to_string())
+        }
+    })?;
+    if !output.success() {
         return Err(GhTokenError::Failed(String::from_utf8_lossy(&output.stderr).trim().to_owned()));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())

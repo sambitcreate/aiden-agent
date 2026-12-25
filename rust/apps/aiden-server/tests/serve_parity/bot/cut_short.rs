@@ -17,6 +17,7 @@ use tokio::sync::Notify;
 use crate::serve_parity::bot::planning::{daily, say};
 use crate::serve_parity::bot::queue::FIRE;
 use crate::serve_parity::bot::routine_turns::{Host, Reply, TASK};
+use crate::serve_parity::bot::setup::{Ticked, tick};
 use crate::serve_parity::bot::shared_store::{old_exchange, old_queued};
 use crate::serve_parity::support::temp_dir;
 
@@ -165,7 +166,7 @@ async fn an_edit_keeps_a_fire_that_came_due_while_the_bot_answered() {
 /// first call keeps its result and never runs again; the second only waited for the person, who is asked
 /// again (tool-adapter.ts, `run_single_tool` in the shared durable harness). A new message instead tells
 /// the model the second was interrupted
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_finished_call_is_never_made_twice() {
     for how in ["resume", "next message"] {
         let tmp = temp_dir();
@@ -281,7 +282,7 @@ async fn stopping_declines_nothing() {
     let mut waiting = vec![host.bot_id.clone()];
     for name in ["Bea", "Cem", "Dan"] {
         let bot_id = host.add_bot(name).await;
-        let _ = host.bots.update_access(&bot_id, &json!({ "mcpServers": ["srv-cal"] })).await.unwrap();
+        tick(&host.bots, &bot_id, &Ticked { connections: &["Calendar"], ..Ticked::default() }).await;
         waiting.push(bot_id);
     }
     let mut sent = Vec::new();
@@ -318,29 +319,31 @@ async fn a_deletion_that_failed_is_finished_later() {
     let tmp = temp_dir();
     let host = Host::open(tmp.path()).await;
     host.bots.spending().record_request(&host.bot_id, None, 0.01, false, Some("api_key")).unwrap();
-    // The receipts of its requests stay, so that none is counted twice.
+    // Its past requests stay in `dispatches`, as in main (spending-core.ts:435-445).
     let spent = || {
-        let saved = std::fs::read(host.dir.join("spending.json")).unwrap();
-        let mut saved: Value = serde_json::from_slice(&saved).unwrap();
-        let _ = saved.as_object_mut().unwrap().remove("dispatches").expect("the receipts");
-        saved.to_string().contains(&host.bot_id)
+        let spending = read_json_value(&host.dir.join("spending.json"), json!({})).unwrap();
+        spending["botPeriods"].to_string().contains(&host.bot_id)
     };
     assert!(spent());
-    std::fs::create_dir_all(host.bot_dir()).unwrap();
-    std::fs::write(host.bot_dir().join("memory.md"), "Likes tea.").unwrap();
+    // Where those versions kept it.
+    let old_folder = host.dir.join("bots").join(&host.bot_id);
+    std::fs::create_dir_all(&old_folder).unwrap();
+    std::fs::write(old_folder.join("memory.md"), "Likes tea.").unwrap();
 
-    // Its conversation from before the shared session can't be removed.
-    let stuck = host.old_session_file();
-    std::fs::create_dir_all(stuck.join("in the way")).unwrap();
+    // The list of Bots takes no change.
+    let list = host.dir.join("bot-service").join("bots.json");
+    let good = std::fs::read(&list).unwrap();
+    std::fs::remove_file(&list).unwrap();
+    std::fs::create_dir(&list).unwrap();
     let _ = host.bots.delete_bot(&host.bot_id).await.unwrap_err();
-    assert!(host.bots.get_bot(&host.bot_id).unwrap().is_some(), "the Bot is removed last");
-    std::fs::remove_dir_all(&stuck).unwrap();
+    std::fs::remove_dir(&list).unwrap();
+    std::fs::write(&list, good).unwrap();
     assert!(host.say("Hello?").await.unwrap().is_err(), "a Bot being deleted takes nothing");
     host.bots.stop().await;
 
     let serve = host.serve().await;
     until("the restarted server finishes it", async || serve.bots.get_bot(&host.bot_id).unwrap().is_none()).await;
-    until("nothing is left to finish", async || !host.bot_dir().exists()).await;
+    until("nothing is left to finish", async || !host.bot_dir().exists() && !old_folder.exists()).await;
     assert!(!spent());
     serve.stop().await;
     host.close().await;

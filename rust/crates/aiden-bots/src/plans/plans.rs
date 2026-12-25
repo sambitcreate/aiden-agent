@@ -1349,7 +1349,8 @@ impl PlansShared {
 
     fn end_runs_job(&self, bot_id: &str, reason: BotPlanEndReason) -> Result<(), PlanError> {
         let Some(mut file) = self.load(bot_id)? else {
-            if let Some(wait) = lock_or_recover(&self.waiting).remove(bot_id) {
+            let wait = lock_or_recover(&self.waiting).remove(bot_id);
+            if let Some(wait) = wait {
                 self.deliver(wait, Ok(BotPlanRequestResult::Ended));
                 self.emit(bot_id);
             }
@@ -1363,10 +1364,7 @@ impl PlansShared {
             .map(|(index, _)| index)
             .collect();
         let wait = lock_or_recover(&self.waiting).remove(bot_id);
-        let had_wait = wait.is_some();
-        if let Some(wait) = wait {
-            self.deliver(wait, Ok(BotPlanRequestResult::Ended));
-        }
+        let had_wait = wait.map(|wait| self.deliver(wait, Ok(BotPlanRequestResult::Ended))).is_some();
         let reason = match reason {
             BotPlanEndReason::Stopped => BotPlanEndedStatus::Stopped,
             BotPlanEndReason::Finished => BotPlanEndedStatus::Finished,

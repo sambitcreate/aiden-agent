@@ -2146,8 +2146,8 @@ pub mod mcp_and_oauth {
         let (issuer, auth_endpoint, token_endpoint) = (meta.issuer, meta.authorization_endpoint, meta.token_endpoint);
 
         let loopback = options.loopback.unwrap_or_else(|| cli_mcp_oauth_loopback(server, None));
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", loopback.port))
-            .await
+        let listener = aiden_core::spawn_lock::bind_nonblocking(("127.0.0.1", loopback.port))
+            .and_then(tokio::net::TcpListener::from_std)
             .map_err(|e| format!("Cannot bind OAuth loopback listener: {e}"))?;
         let bound_port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let redirect_uri = if loopback.port == 0 {
@@ -2376,18 +2376,15 @@ pub mod mcp_and_oauth {
         list_changed_version: Arc<AtomicU64>,
         list_changed_notify: Arc<tokio::sync::Notify>,
         cached_inventory: tokio::sync::Mutex<Option<Vec<Value>>>,
+        /// The server said it tells of every change to its tools, so what it listed holds until then
+        /// (`createMcpToolInventoryCache` in main/services/mcp-tool-inventory.ts:611). Over HTTP nothing
+        /// listens for that, so there the tools are listed again each time.
+        tells_of_changes: bool,
         /// The server's runtime secrets, unregistered with the connection.
         secrets: McpServerSecretScope,
     }
 
     impl McpLiveConnection {
-        /// Marks this live connection's tool inventory dirty (e.g. on `notifications/tools/list_changed`).
-        pub fn mark_list_changed(&self) {
-            self.list_dirty.store(true, Ordering::SeqCst);
-            self.list_changed_version.fetch_add(1, Ordering::SeqCst);
-            self.list_changed_notify.notify_waiters();
-        }
-
         /// Returns the monotonic counter of `notifications/tools/list_changed` events observed.
         pub fn list_changed_version(&self) -> u64 {
             self.list_changed_version.load(Ordering::SeqCst)
@@ -2520,7 +2517,8 @@ pub mod mcp_and_oauth {
 
         async fn inventory(&self) -> Result<Vec<Value>, String> {
             let mut guard = self.cached_inventory.lock().await;
-            if !self.list_dirty.load(Ordering::SeqCst)
+            if self.tells_of_changes
+                && !self.list_dirty.load(Ordering::SeqCst)
                 && let Some(ref cached) = *guard
             {
                 return Ok(cached.clone());
@@ -2549,6 +2547,18 @@ pub mod mcp_and_oauth {
 
     type CredentialReadHook =
         Arc<dyn Fn(&str) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync>;
+
+    fn remote_descriptor(tool: &Value) -> aiden_bots::mcp_inventory::BotMcpRemoteTool {
+        let part = |key: &str| tool.get(key).map(sj_to_aj);
+        aiden_bots::mcp_inventory::BotMcpRemoteTool {
+            name: tool.get("name").and_then(Value::as_str).unwrap_or("").to_owned(),
+            description: tool.get("description").and_then(Value::as_str).map(ToOwned::to_owned),
+            input_schema: part("inputSchema"),
+            output_schema: part("outputSchema"),
+            annotations: part("annotations"),
+            execution: part("execution"),
+        }
+    }
 
     /// Pooled CLI MCP client manager backed by real `aiden_mcp::transport::StdioTransport` and
     /// `ureq` TLS HTTP transport.
@@ -2770,6 +2780,10 @@ pub mod mcp_and_oauth {
                         let _ignored = transport.close().await;
                         return Err(err.to_string());
                     }
+                    let tells_of_changes = client.server_capabilities().is_some_and(|told| {
+                        let tools = told.get("tools").and_then(|tools| tools.get("listChanged"));
+                        tools.and_then(aiden_json::Value::as_bool) == Some(true)
+                    });
                     Ok(Arc::new(McpLiveConnection {
                         server_id: id.to_owned(),
                         incarnation_id: inc,
@@ -2780,6 +2794,7 @@ pub mod mcp_and_oauth {
                         list_changed_version,
                         list_changed_notify,
                         cached_inventory: tokio::sync::Mutex::new(None),
+                        tells_of_changes,
                         secrets,
                     }))
                 }
@@ -2814,6 +2829,7 @@ pub mod mcp_and_oauth {
                         list_changed_version,
                         list_changed_notify,
                         cached_inventory: tokio::sync::Mutex::new(None),
+                        tells_of_changes: false,
                         secrets,
                     });
                     let _init = conn
@@ -2869,6 +2885,18 @@ pub mod mcp_and_oauth {
                 return Err(format!("MCP server {server_id} changed or was disabled."));
             }
             Ok(())
+        }
+
+        /// Everything `server` lists as it describes it, hidden or not (`inspectTools` in
+        /// `packages/cli/src/mcp.ts:808`).
+        ///
+        /// # Errors
+        /// Returns an error if connecting or listing fails.
+        pub(crate) async fn listed_tools(
+            &self,
+            server: &Value,
+        ) -> Result<Vec<aiden_bots::mcp_inventory::BotMcpRemoteTool>, String> {
+            Ok(self.connection(server).await?.inventory().await?.iter().map(remote_descriptor).collect())
         }
 
         /// Builds model-facing [`McpAgentToolHandle`]s for `server`, honoring `exposure: "hidden"`,
@@ -2968,14 +2996,7 @@ pub mod mcp_and_oauth {
                 let rname_c = raw_name.clone();
                 let hash_c = expected_schema_hash.clone();
 
-                let remote_descriptor = aiden_bots::mcp_inventory::BotMcpRemoteTool {
-                    name: raw_name.clone(),
-                    description: tool.get("description").and_then(Value::as_str).map(ToOwned::to_owned),
-                    input_schema: tool.get("inputSchema").map(sj_to_aj),
-                    output_schema: tool.get("outputSchema").map(sj_to_aj),
-                    annotations: tool.get("annotations").map(sj_to_aj),
-                    execution: tool.get("execution").map(sj_to_aj),
-                };
+                let described = remote_descriptor(&tool);
 
                 let conn_for_desc = Arc::clone(&conn);
                 let rname_for_desc = raw_name.clone();
@@ -2987,14 +3008,7 @@ pub mod mcp_and_oauth {
                         let found = current_inventory
                             .iter()
                             .find(|t| t.get("name").and_then(Value::as_str) == Some(rname_d.as_str()));
-                        Ok(found.map(|t| aiden_bots::mcp_inventory::BotMcpRemoteTool {
-                            name: rname_d,
-                            description: t.get("description").and_then(Value::as_str).map(ToOwned::to_owned),
-                            input_schema: t.get("inputSchema").map(sj_to_aj),
-                            output_schema: t.get("outputSchema").map(sj_to_aj),
-                            annotations: t.get("annotations").map(sj_to_aj),
-                            execution: t.get("execution").map(sj_to_aj),
-                        }))
+                        Ok(found.map(remote_descriptor))
                     })
                 });
 
@@ -3003,7 +3017,7 @@ pub mod mcp_and_oauth {
                     name: exposed_name,
                     label,
                     parameters: normalized_params,
-                    remote_descriptor,
+                    remote_descriptor: described,
                     live_descriptor,
                     exec: Arc::new(move |_call_id, args| {
                         let conn_c = Arc::clone(&conn_c);
@@ -3848,6 +3862,11 @@ pub mod bots_and_subagents {
             ));
             let adapter = Arc::new(BotAvatarApplicationAdapter::new(Arc::clone(&store), "cli-owner"));
             Self { store, adapter }
+        }
+
+        /// The shared photo service over the same store.
+        pub(crate) fn adapter(&self) -> Arc<BotAvatarApplicationAdapter> {
+            Arc::clone(&self.adapter)
         }
 
         /// Uploads and normalizes a Bot avatar photo with revision fencing.

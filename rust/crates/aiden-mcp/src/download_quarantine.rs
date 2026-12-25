@@ -15,12 +15,13 @@ pub fn quarantine_value(now_ms: u64) -> String {
 pub fn quarantine_downloaded_file(file_path: &Path) -> bool {
     #[cfg(target_os = "macos")]
     {
+        use aiden_core::spawn_lock::SpawnLocked as _;
         let now_ms = aiden_core::Clock::now_ms(&aiden_core::SystemClock::new()).max(0) as u64;
         let value = quarantine_value(now_ms);
         std::process::Command::new("/usr/bin/xattr")
             .args(["-w", "com.apple.quarantine", &value, "--"])
             .arg(file_path)
-            .status()
+            .status_locked()
             .is_ok_and(|s| s.success())
     }
     #[cfg(not(target_os = "macos"))]

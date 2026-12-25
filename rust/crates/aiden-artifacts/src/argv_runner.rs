@@ -335,7 +335,7 @@ async fn run_argv_plan_inner(options: ArgvPlanOptions, allow_abs_argv0: bool) ->
         let mut pipe_writers: Vec<Option<std::io::PipeWriter>> = (0..n).map(|_| None).collect();
         let mut pipe_err = false;
         for i in 0..n.saturating_sub(1) {
-            match std::io::pipe() {
+            match aiden_core::spawn_lock::with_spawn_lock(std::io::pipe) {
                 Ok((r, w)) => {
                     pipe_writers[i] = Some(w);
                     pipe_readers[i + 1] = Some(r);
@@ -412,7 +412,7 @@ async fn run_argv_plan_inner(options: ArgvPlanOptions, allow_abs_argv0: bool) ->
                 command.stderr(Stdio::piped());
             }
 
-            let spawned = command.spawn();
+            let spawned = aiden_core::spawn_lock::with_spawn_lock(|| command.spawn());
 
             match spawned {
                 Ok(mut child) => {

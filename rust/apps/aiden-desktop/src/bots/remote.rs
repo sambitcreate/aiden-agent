@@ -22,13 +22,12 @@ use aiden_bot_runtime::bot_starter::{
 use aiden_bot_runtime::contracts::{BOT_RUN_ACCESS_MAX_AGE_MS, BotAccessChoice, BotAccessTarget};
 use aiden_bot_runtime::error::{BotError, BotResult};
 use aiden_bots::application_service::{
-    AppBotAccessUpdate, AppBotAccessView, BotApplicationError, BotApplicationService, CreateBotApplicationInput,
-    CreateBotChatInput, UpdateBotAccessInput,
+    AppBotAccessUpdate, BotApplicationError, BotApplicationService, CreateBotApplicationInput, CreateBotChatInput,
+    UpdateBotAccessInput, vision_model_choice,
 };
 use aiden_bots::avatar_store::BotAvatarApplicationAdapter;
 use aiden_bots::capability::abort::BotAbortSignal;
 use aiden_bots::capability::bindings::BotCapabilityDriftGroup;
-use aiden_bots::capability::store::{BotCapabilityStore, StoreUpdateBotPolicyInput};
 use aiden_bots::file_tool_router::BotFileToolAccess;
 use aiden_bots::folder_grant_journal::{BotFolderGrantInput, FolderIdentity};
 use aiden_bots::issues::service::{BotIssueActResult, BotIssueAllowFolderError, BotIssueService};
@@ -110,12 +109,10 @@ async fn app_call<T: Send + 'static>(
 
 /// The parsed `BotAccessUpdate` a device sent.
 fn access_update(access: &Value) -> HostResult<AppBotAccessUpdate> {
-    let mut access = serde_json::Value::from(access);
-    let vision = access.as_object_mut().and_then(|fields| fields.remove("visionModel"));
-    let mut update: AppBotAccessUpdate = serde_json::from_value(access).map_err(|e| HostError::msg(e.to_string()))?;
-    let field = |key: &str| vision.as_ref().and_then(|v| v.get(key)).and_then(serde_json::Value::as_str);
-    update.vision_model = field("providerId").zip(field("modelId")).map(|(p, m)| (p.to_owned(), m.to_owned()));
-    Ok(update)
+    let access = serde_json::Value::from(access);
+    let vision_model = vision_model_choice(&access);
+    let update: AppBotAccessUpdate = serde_json::from_value(access).map_err(|e| HostError::msg(e.to_string()))?;
+    Ok(AppBotAccessUpdate { vision_model, ..update })
 }
 
 struct DesktopBotApplicationPort {
@@ -123,49 +120,6 @@ struct DesktopBotApplicationPort {
     app_service: BotApplicationService,
     chats: Arc<ChatStore>,
     async_mutation_gate: Arc<AsyncBotMutationGate>,
-}
-
-/// Clear a Bot's companion vision model through the real protected capability store
-/// (`visionModel: null` in the update JSON). The app-service update has already applied every
-/// other field and returned the current view.
-fn clear_vision_model(runtime: &DesktopBotRuntime, view: &AppBotAccessView) -> Result<(), String> {
-    let snapshot = runtime.catalog.runtime_snapshot(Some(&view.bot_id), None, &[]).map_err(|e| e.to_string())?;
-    let (access_serde, binding) = if view.access_mode == "custom" {
-        let custom = view.custom.as_ref().ok_or_else(|| "Missing custom selection.".to_owned())?;
-        let binding = runtime.capability_store.get_bot_binding(&view.bot_id).map_err(|e| e.to_string())?;
-        (
-            serde_json::json!({
-                "accessMode": "custom",
-                "catalogRevision": snapshot.catalog.revision,
-                "custom": custom,
-                "visionModel": null,
-            }),
-            binding,
-        )
-    } else {
-        (
-            serde_json::json!({
-                "accessMode": "full",
-                "catalogRevision": snapshot.catalog.revision,
-                "confirmedForeground": true,
-                "visionModel": null,
-            }),
-            None,
-        )
-    };
-    let input = StoreUpdateBotPolicyInput {
-        bot_id: &view.bot_id,
-        expected_revision: &view.revision,
-        catalog: &snapshot.catalog,
-        access: &access_serde,
-        binding: binding.as_ref(),
-        model_binding: None,
-        vision_model_binding: None,
-        canonical_chat_id: None,
-        assert_current: None,
-    };
-    let store: &BotCapabilityStore = &runtime.capability_store;
-    store.update_bot_policy(&input).map(|_| ()).map_err(|e| e.to_string())
 }
 
 impl DesktopBotApplicationPort {
@@ -263,9 +217,7 @@ impl BotApplicationPort for DesktopBotApplicationPort {
 
     fn update_bot_access(&self, change: BotAccessChange) -> BoxFut<'_, Result<Value, BotServiceError>> {
         let app = self.app_service.clone();
-        let runtime = Arc::clone(&self.runtime);
         Box::pin(async move {
-            let clear_vision = change.access.get("visionModel").is_some_and(|value| value.is_null());
             let input = UpdateBotAccessInput {
                 access: access_update(&change.access)?,
                 audience_id: change.audience_id,
@@ -275,16 +227,6 @@ impl BotApplicationPort for DesktopBotApplicationPort {
                 no_wider_than_full: change.no_wider_than_full,
             };
             let view = app_call(move || app.update_bot_access(&input)).await?;
-            if clear_vision {
-                let bot_id = view.bot_id.clone();
-                let runtime_for_clear = Arc::clone(&runtime);
-                blocking(move || clear_vision_model(&runtime_for_clear, &view))
-                    .await?
-                    .map_err(|error| BotServiceError::from(BotApplicationError::Other(error)))?;
-                let app = runtime.app_service.clone();
-                let refreshed = app_call(move || app.bot_access(&bot_id)).await?;
-                return Ok(wire(&refreshed)?);
-            }
             Ok(wire(&view)?)
         })
     }
@@ -1900,7 +1842,7 @@ mod tests {
                     provider_id: None,
                     model_id: None,
                     custom: None,
-                    vision_model: Some((provider_id, model_id)),
+                    vision_model: Some(Some((provider_id, model_id))),
                 },
                 audience_id: DESKTOP_AUDIENCE_ID.to_owned(),
                 bot_id: "bot-a".to_owned(),

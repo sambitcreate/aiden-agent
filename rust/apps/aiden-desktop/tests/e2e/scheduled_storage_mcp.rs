@@ -69,32 +69,40 @@ fn git(cwd: &std::path::Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
-/// A managed worktree under `<profile>/worktrees/<name>` on branch `aiden/<name>`, saved as a
-/// workspace the way New worktree saves one (`managedWorktree`).
+/// A worktree Aiden made on branch `aiden/<name>`, saved as a workspace the way New worktree saves
+/// one. Clean-up deletes it through the worktree service (`storage-usage-main.ts:88`), which refuses a
+/// folder without Aiden's own marks (`git.ts`, "no verifiable Aiden ownership marker").
 fn seed_managed_worktree(app: &mut AppHarness, repo: &std::path::Path, name: &str) -> (String, std::path::PathBuf) {
-    let path = app.paths().user_data.join("worktrees").join(name);
-    std::fs::create_dir_all(path.parent().expect("worktrees root")).expect("create worktrees root");
+    let root = app.paths().user_data.join("worktrees");
+    std::fs::create_dir_all(&root).expect("create worktrees root");
     let branch = format!("aiden/{name}");
-    git(repo, &["worktree", "add", "-b", &branch, &path.to_string_lossy(), "main"]);
-    let head = git(&path, &["rev-parse", "HEAD"]);
+    let made = app
+        .state()
+        .services
+        .git
+        .create_managed_worktree(repo, &root, &branch, None)
+        .unwrap_or_else(|error| panic!("create {name}: {}", error.message));
     let id = format!("storage-worktree-{name}");
-    let folder = path.to_string_lossy().into_owned();
-    let repository = repo.to_string_lossy().into_owned();
+    let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
     let workspace = aiden_json::json!({
         "id": id.as_str(),
         "name": name,
-        "folderPath": folder.as_str(),
+        "folderPath": text(&made.workspace_path),
         "permission": "full",
         "createdAt": app.state().now() as f64,
         "managedWorktree": {
-            "repositoryPath": repository.as_str(),
-            "worktreePath": folder.as_str(),
+            "repositoryPath": text(&made.repository_path),
+            "worktreePath": text(&made.path),
             "branch": branch.as_str(),
-            "createdFromHead": head.as_str(),
+            "createdFromHead": made.created_from_head.as_str(),
+            "worktreeGitDir": text(&made.worktree_git_dir),
+            "ownershipToken": made.ownership_token.as_str(),
+            "worktreeDevice": made.worktree_device as f64,
+            "worktreeInode": made.worktree_inode as f64,
         },
     });
     app.state().services.stores.save_workspace(&workspace, None).expect("save the worktree workspace");
-    (id, path)
+    (id, made.path)
 }
 
 fn chat_ids(app: &AppHarness) -> Vec<String> {
@@ -158,6 +166,48 @@ fn storage_keeps_every_worktree_while_terminals_may_still_arrive() {
     open_storage(&mut app);
     app.wait_until("the reason it is kept", |a| a.has_text_containing("A terminal is open in it"));
     assert!(app.button("Remove maybe-in-use").is_none(), "it cannot be removed");
+}
+
+/// rust-only: a clean-up that stops half-way (a quit, a crash, a stuck disk) is finished at the next
+/// launch, as the sidebar's own delete is: no half-deleted folder and no project without files stay.
+#[test]
+fn a_storage_removal_stopped_half_way_is_finished_at_the_next_launch() {
+    use aiden_worktrees::remover::native::{PauseAction, with_pauses};
+    let mut app = AppHarness::launch(Options::default().with_workspace("Website"));
+    app.finish_lm_studio_onboarding();
+    let repo = pushed_repository(&app);
+    std::fs::write(repo.join("SECOND.md"), "second\n").expect("second file");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "second"]);
+    git(&repo, &["push"]);
+    let (id, folder) = seed_managed_worktree(&mut app, &repo, "stopped");
+    app.h.update(|s, _| s.reload_workspaces());
+    app.clock.advance(20 * 24 * 60 * 60 * 1_000);
+    open_storage(&mut app);
+    app.wait_until("the idle worktree", |a| a.button("Remove stopped").is_some());
+    app.click_button("Remove stopped");
+    app.wait_until("the review", |a| a.starting_with("button", "Remove 1 \u{b7} ").is_some());
+    with_pauses(
+        |pause, entry| match (pause, entry) {
+            ("AIDEN_REMOVER_TEST_PAUSE_AFTER_UNLINK", "README.md") => PauseAction::Kill,
+            _ => PauseAction::Continue,
+        },
+        || {
+            app.click_starting("button", "Remove 1 \u{b7} ");
+            app.wait_until("the outcome", |a| a.has_text_containing("It remains quarantined for retry."));
+        },
+    );
+    let known = |app: &AppHarness| app.state().services.stores.get_workspace(&id).expect("workspaces").is_some();
+    assert!(known(&app), "the worktree is still known, so the deletion can be finished");
+    let left = || -> Vec<String> {
+        let entries = std::fs::read_dir(folder.parent().expect("its parent")).expect("worktrees").flatten();
+        entries.map(|entry| entry.file_name().to_string_lossy().into_owned()).collect()
+    };
+    assert!(left().iter().any(|name| name.starts_with(".aiden-")), "{:?}", left());
+
+    let app = app.relaunch();
+    assert!(!known(&app), "{:?}", left());
+    assert_eq!(left(), Vec::<String>::new());
 }
 
 /// What an app leaves when it restarts for an update, with a helper that does not answer.

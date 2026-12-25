@@ -1,0 +1,5 @@
+# Down-only spawn-lock baseline: program starts and listeners outside aiden_core::spawn_lock.
+# Only the browser engine: a sidecar process of its own that does not depend on aiden-core.
+# Format: <repo-relative-path> <max_count>
+rust/apps/aiden-browser-engine/src/engine.rs 3
+rust/apps/aiden-browser-engine/src/loopback_gate.rs 1
