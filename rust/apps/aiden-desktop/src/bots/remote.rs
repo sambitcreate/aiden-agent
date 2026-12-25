@@ -1581,6 +1581,8 @@ pub fn build_chat_bots(runtime: &Arc<DesktopBotRuntime>) -> ChatBots {
 mod tests {
     use super::*;
     use crate::app::{App, AppPaths, LaunchEnv};
+    use aiden_bot_runtime::bot_access_requests::BotAccessOwner;
+    use aiden_bot_runtime::contracts::BotAccessTarget;
     use aiden_bots::capability::store::StoreCreateBotPolicyInput;
     use aiden_bots::types::{BotAvatarAppearance, BotCreateInput};
 
@@ -2426,7 +2428,10 @@ mod tests {
                 .expect("inbox-helper row");
             assert_eq!(inbox_row["existingBotId"].as_str(), Some(created_id.as_str()));
 
-            // 2. Access requests: ask -> answer "once" through Router grants run access.
+            // 2. Access requests: the answer is checked again. A Bot with full access has no folder cards
+            // (bot-access-authorization.ts:36-46); `folder_answers` in the e2e tests allows one from a phone.
+            let env = crate::bots::tools::BotHostEnv { home: tmp.path().to_path_buf(), child_env: Vec::new() };
+            assert!(runtime.tool_ctx.host_env.set(env).is_ok(), "nothing started this Bot runtime");
             let policy_rev = runtime.capability_store.get_bot_policy("bot-a").expect("policy").revision;
             let now_ms = runtime.tool_ctx.clock.now_ms();
             let ask_folder = tmp.path().join("shared-notes");
@@ -2475,10 +2480,9 @@ mod tests {
                 Some(json!({ "choice": "once" })),
             )
             .await;
-            assert_eq!(status, 200, "answer access request: {access_receipt:?}");
-            assert_eq!(access_receipt["answered"].as_bool(), Some(true));
-            let access_decision = access_fut.await.expect("access resolved");
-            assert_eq!(access_decision.choice, BotAccessChoice::Once);
+            assert_eq!(status, 409, "answer access request: {access_receipt:?}");
+            assert_eq!(access_receipt["error"]["code"].as_str(), Some("access_request_expired"));
+            drop(access_fut);
 
             // 3. Issues: raise -> visible on session -> act settles it.
             let raised = runtime

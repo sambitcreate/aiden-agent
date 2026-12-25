@@ -96,6 +96,9 @@ impl BotAccessAnswers {
             if recovered || self.committed(bot_id.to_owned(), wait_id.to_owned()).await? {
                 return Ok(BotAccessAnswerOutcome::SavedForFuture);
             }
+            if choice != BotAccessChoice::Always {
+                return Ok(BotAccessAnswerOutcome::NotWaiting);
+            }
         }
         let (authorizer, checked, settled) = (self.authorizer()?, self.decisions.clone(), self.decisions.clone());
         self.requests

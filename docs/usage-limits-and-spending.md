@@ -92,6 +92,10 @@ On desktop, iPhone or Android, **Resume** first reads the owning host’s status
 
 Unknown Resume requests keep the same UUID and body across page changes and restarts. An ordinary pending request cannot acquire cost consent on retry. The host consumes each Resume identity before effects and exact replays return current state without re-entry, and an opaque receipt precondition prevents an old, never-submitted dialog from acknowledging a later unknown charge on the same input. A new foreground confirmation follows only after the earlier request is settled.
 
+### Asking in a chat
+
+A chat can answer "what did this cost?": its read-only `aiden_usage` tool gives this computer's token use for today, 7 days, 30 days or all time, the limits, what this chat spent, and what each Bot spent this month. A Bot's own `aiden_usage` gives only that Bot's spending and limit.
+
 ### On a phone (Remote revision 47)
 
 Aiden On The Go for iPhone and Android shows the same 80% line and reached notice in a workspace chat and a Bot chat, with **Allow $X more**, when the Mac announces `spending-limits-v1`. The phone reads the status when the chat opens, after a reply settles and after a refused send. Allow more uses the status's revision, so a tap that crossed one on another device (or on the Mac) adds nothing and the phone shows what the Mac has now. Changing the limits themselves happens on the Mac. Older phones need nothing new: a send over the limit is refused with the same line. See [Spending limits, revision 47](aiden-remote-api-v1.md#spending-limits-revision-47-spending-limits-v1-provisional).

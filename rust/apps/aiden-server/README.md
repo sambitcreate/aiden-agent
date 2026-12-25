@@ -47,7 +47,14 @@ is not read yet, so the prompt omits it. Turns also get the v0.2 tools: `web_sea
 (`<agentDir>/web-search.json`), `background_job` (a command's leftovers become jobs; running jobs
 are recovered at startup), lazy MCP servers from the portable config (never started at launch or
 listing), and the extensions (`ask_user_question` over the
-stream, todo, btw, advisor, `display_image`, the `AGENTS.md` refresher). Each run is owned by the paired device through
+stream, todo, btw, advisor, `render_ui` and `render_artifact`, `display_image`, the `AGENTS.md` refresher).
+A visual reaches the phone as a picture (`chat-visuals-v1`), which needs Chrome or Chromium on the
+server's computer; without one the model
+is told to answer in text. A turn thinks as hard as the phone asked, else
+as `modelThinkingLevels` and `defaultThinkingLevel` of `<agentDir>/settings.json` say, and sends each of
+its steps while it runs (`chat:timeline`). Every advisor request is journalled in
+`<agentDir>/advisor/advisor-attempts.json` before it goes out and counted in `usage.json` after it.
+Each run is owned by the paired device through
 `createRemoteChatGenerationOwner` (a hashed `remote:` document id, never the device id).
 
 Logs carry only the route category, status class, latency and error code. `serve.log` keeps 10 MiB;
@@ -69,7 +76,10 @@ These read and write `<agentDir>` in the formats of main's `packages/cli`:
   else both files stay, no MCP server is used, and `serve` asks you to reconcile the two files. It
   looks again at the next chat, Bot turn or scheduled run, so no restart is needed.
 - `mcp login <id>` signs in one server entry. The sign-in counts only for that entry's address,
-  authorization server and client id; after another of them changes, sign in again.
+  authorization server and client id; after another of them changes, sign in again. Turns, Bots and
+  scheduled runs use it and renew it. They read the entry and the sign-in again before each call, so one
+  that `aiden mcp` removes, switches off, changes or signs out takes no more calls, also in a turn that
+  has begun.
 - `search <words>` lists the sessions, imported ones too, whose title and first message have every
   word. `export <session.jsonl> [file]` writes the current branch as `.aiden-chat.json`.
   `import <file>` reads such a file, a Pi journal, or a chat journal of the desktop app, at most
@@ -84,8 +94,6 @@ These read and write `<agentDir>` in the formats of main's `packages/cli`:
 - The version in the `--json` session header is that of the Rust journal, 4.
 - An `apiKey` in `models.json` can name a variable (`$NAME` or `${NAME}`), but not a command
   (`!command`), and a provider's `headers` and a model's `compat` are not read yet.
-- A connector with a browser sign-in is reported and left out of a turn (here and in `aiden serve`),
-  also after `aiden mcp login`: turns do not use saved sign-ins yet.
 - `compaction_end` carries the summary, the token counts and what the summary cost, but no
   `firstKeptEntryId`.
 - The model's instructions do not point to engine documentation, because the Rust app ships none.

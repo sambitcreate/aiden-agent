@@ -9,6 +9,7 @@
 
 mod concurrent_sign_ins;
 mod sign_in_secrets;
+mod undescribed_server;
 
 use std::collections::BTreeMap;
 use std::future::Future;

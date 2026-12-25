@@ -144,6 +144,8 @@ fn a_rule_that_hands_over_opens_a_card_and_never_runs_the_call() {
         app.wait_until("its answers", |a| a.button(button).is_some());
         app.click_button(button);
         finished(&mut app, prompt);
+        // Until the card is gone, words sent are its note.
+        app.wait_until("the card is gone", |a| a.state().bots_ui.chat_pane.handoff().is_none());
         assert!(!results(&scenario).contains("secret line"), "{button}: the call ran: {:?}", scenario.state());
         assert!(app.state().services.bots.runtime.handoffs.pending(Some(BOT)).is_empty());
     }

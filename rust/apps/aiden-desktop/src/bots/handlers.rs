@@ -849,6 +849,7 @@ impl DesktopBotHandlers {
 mod tests {
     use super::*;
     use crate::app::{App, AppPaths, LaunchEnv};
+    use crate::bots::DESKTOP_AUDIENCE_ID;
     use aiden_bots::types::{BotAvatarAppearance, BotCreateInput};
 
     fn test_app() -> (tempfile::TempDir, App) {

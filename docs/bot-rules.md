@@ -193,6 +193,8 @@ the mode and the switch fresh at every tool call (`checkPolicy` in
 `bot-tool-assembly.ts`). The CLI's durable Bot host has no rules or judge,
 runs in Ask and keeps asking for every MCP call.
 
+**Rust app, two accounts of one app:** when two connectors offer the same tool, a remembered answer, a rule, a plan or a routine's approved read counts only for the account its card named. The Electron app takes the first connector with such a tool, so an answer for one account can apply to the other.
+
 ## The rules page
 
 Settings → Approvals lists every rule under the mode, in
@@ -383,6 +385,15 @@ Aiden reads a server's annotations as the server states them:
   matches.
 
 Grant connection tools only from servers you trust to describe them honestly.
+
+## What a Bot can read about itself
+
+Two read-only tools answer "what may you do?" and "what did you cost?":
+`bot_list_rules` gives the Bot's access, approval mode, abilities and the rules
+that apply to it, and `aiden_usage` gives its own spending this month and its
+own limit. A Bot never reads the person's totals, another Bot's spending or the
+global limits. Both are refused on turns another Bot, a Bot message or a
+desktop chat started, so what a Bot may do is not handed to whoever wrote to it.
 
 ## Rules in codemode scripts
 

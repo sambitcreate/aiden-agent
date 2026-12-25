@@ -10,6 +10,7 @@ mod outside_content;
 mod pause_and_stop;
 mod peer_open_work;
 mod person_answers;
+mod self_readout;
 mod settings_links;
 mod spent_once;
 mod unknown_cost;

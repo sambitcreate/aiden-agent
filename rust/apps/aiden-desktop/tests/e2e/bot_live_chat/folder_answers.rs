@@ -58,6 +58,7 @@ fn answered(app: &mut AppHarness, bot: &str, prompt: &str, answer: impl FnOnce(&
     answer(app);
     app.wait_until("the reply", |a| scenario.state().completed && !a.state().bots_ui.chat_pane.is_running());
     assert!(waiting(app, bot).is_empty());
+    app.wait_until("the card is gone", |a| a.h.by_key("bcp-access-once").is_none());
     scenario.state().results.iter().map(|(_, told)| aiden_json::to_string(told)).collect()
 }
 

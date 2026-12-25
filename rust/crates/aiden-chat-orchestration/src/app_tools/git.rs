@@ -153,7 +153,7 @@ pub fn aiden_git_tool(can_mutate: bool, port: Arc<dyn GitManagePort>) -> ToolSpe
     );
     // A commit or push answers for the change approved under this call's id, so the id matters here.
     spec.execute = Arc::new(move |tool_call, signal| {
-        let call = Call { args: &tool_call.arguments, signal, cancelled: CANCELLED };
+        let call = Call { id: &tool_call.id, args: &tool_call.arguments, signal, cancelled: CANCELLED };
         call.check().and_then(|()| run(&call, &tool_call.id, can_mutate, &*port)).map_err(ToolError::new)
     });
     spec

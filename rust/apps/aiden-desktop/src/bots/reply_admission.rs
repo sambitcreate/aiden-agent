@@ -108,12 +108,7 @@ mod tests {
     use super::*;
 
     fn authority(folders: &[&str], change: impl Fn(&mut Value)) -> BotRuntimeEffectiveAuthority {
-        let folder = |id: &&str| {
-            json!({
-                "id": id, "label": id, "path": format!("/tmp/{id}"), "access": "read",
-                "identity": { "device": "1", "inode": id }, "exactFingerprint": id
-            })
-        };
+        let folder = |id: &&str| json!({ "sourceId": id, "scopeFingerprint": id, "exactFingerprint": id });
         let mut value = json!({
             "audienceId": "owner", "botId": "bot-a", "chatId": "bot-a", "accessMode": "custom",
             "botPolicy": { "revision": folders.len().to_string(), "epoch": "e" },
@@ -124,7 +119,7 @@ mod tests {
                 "providerExactFingerprint": "p", "modelFingerprint": "m", "modelExactFingerprint": "m"
             },
             "files": {
-                "mode": "folders", "botHome": true,
+                "mode": "scoped", "botHome": true,
                 "approvedLocations": folders.iter().map(folder).collect::<Vec<_>>()
             },
             "shell": { "enabled": false }, "connections": [], "skills": [], "otherCapabilities": [],
@@ -147,7 +142,7 @@ mod tests {
         assert!(!only_more_folders(&before, &authority(&["papers"], same)), "the change is somewhere else");
         assert!(!only_more_folders(&before, &authority(&["photos", "music"], same)), "one was taken away");
         let changes: [fn(&mut Value); 5] = [
-            |next| next["files"]["approvedLocations"][0]["identity"]["inode"] = json!("9"),
+            |next| next["files"]["approvedLocations"][0]["scopeFingerprint"] = json!("9"),
             |next| next["shell"]["enabled"] = json!(true),
             |next| next["accessMode"] = json!("full"),
             |next| next["provider"]["connectionFingerprint"] = json!("other"),

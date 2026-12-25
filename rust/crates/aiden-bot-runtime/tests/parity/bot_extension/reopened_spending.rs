@@ -8,8 +8,8 @@ use pretty_assertions::assert_eq;
 
 use super::{FauxModels, faux_config, faux_text, finish, install_runtime, runtime_recording};
 
-/// rust-only: main's `processedAssistant` starts empty with every session, so its first look at an old
-/// chat records every answer again (`bot-extension.ts`, `recordAssistantResponses`)
+/// rust-only: main tells each answer when it arrives (`bot-extension.ts:2191-2198`); here the saved chat is
+/// read, and the first look at an old one counted every answer again
 #[tokio::test]
 async fn an_answer_from_before_a_restart_is_not_spent_again() {
     let dir = tempfile::tempdir().unwrap();
