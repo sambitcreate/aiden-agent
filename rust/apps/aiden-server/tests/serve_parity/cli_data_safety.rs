@@ -418,7 +418,7 @@ async fn a_saved_secret_is_masked_as_soon_as_it_replaces_the_last_one() {
     insights.delete("source").await.unwrap();
     assert!(!masked(NEXT));
 
-    let providers = CliProviderCredentials::new(&cli.agent());
+    let providers = CliProviderCredentials::new(cli.agent().join("auth.json"));
     for (key, last) in [(FIRST, NEXT), (NEXT, FIRST)] {
         providers.modify("gateway", move |_| Ok(Some(json!({ "type": "api_key", "key": key })))).await.unwrap();
         assert!(masked(key) && !masked(last));

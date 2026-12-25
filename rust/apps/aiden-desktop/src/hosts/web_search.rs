@@ -709,7 +709,7 @@ mod tests {
 
         // A key without a known shape is masked in this app's text while it is saved.
         let plain = "poplar-walrus-eighty-bells";
-        let shown = || aiden_shared::command_output::CommandOutputRedactor::redact_text(plain).contains(plain);
+        let shown = || aiden_shared::command_output::redact_command_output_line(plain).contains(plain);
         web_search_set_credential(&mut app, "brave", plain).unwrap();
         assert!(!shown());
 

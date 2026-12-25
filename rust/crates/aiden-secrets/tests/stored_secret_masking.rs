@@ -7,7 +7,7 @@ use aiden_json::{Value, json};
 use aiden_secrets::pi_store::{EncryptedPiCredentialStore, PiStoreOptions};
 use aiden_secrets::provider_keys::{ProviderConnection, ProviderKeyStore};
 use aiden_secrets::{MemorySafeStorage, SecureStorage};
-use aiden_shared::command_output::CommandOutputRedactor;
+use aiden_shared::command_output::redact_command_output_line;
 use aiden_shared::redaction::redact_diagnostic_text;
 use aiden_testkit::TempRoot;
 
@@ -17,7 +17,7 @@ fn storage() -> SecureStorage {
 
 /// Neither a command's output nor an error shows `key`.
 fn is_masked(key: &str) -> bool {
-    let command = CommandOutputRedactor::redact_text(&format!("the key is {key} today\n"));
+    let command = redact_command_output_line(&format!("the key is {key} today\n"));
     let error = redact_diagnostic_text(&format!("401 no such account: {key}"));
     assert_eq!(command.contains(key), error.contains(key), "{command} / {error}");
     !command.contains(key)

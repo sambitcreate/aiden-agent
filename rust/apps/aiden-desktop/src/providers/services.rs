@@ -579,7 +579,7 @@ mod tests {
     #[test]
     fn an_environment_key_without_a_known_shape_is_masked_once_it_was_read() {
         let plain = "cedar-heron-forty-kettles";
-        let shown = || aiden_shared::command_output::CommandOutputRedactor::redact_text(plain).contains(plain);
+        let shown = || aiden_shared::command_output::redact_command_output_line(plain).contains(plain);
         assert!(shown());
         let env = |name: &str| (name == "OPENAI_API_KEY").then(|| plain.to_owned());
         assert_eq!(read_env_api_key("anthropic", &env), None);

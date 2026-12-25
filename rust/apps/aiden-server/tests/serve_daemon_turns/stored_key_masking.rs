@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use aiden_json::{Value, json};
 use aiden_server::daemon_turns::atomic_json;
-use aiden_shared::command_output::CommandOutputRedactor;
+use aiden_shared::command_output::redact_command_output_line;
 
 use super::support::{
     BeginTurnOpts, DaemonFixture, FixtureOptions, StepFn, begin_turn, large_prompt_reply, read_json_file, reply,
@@ -49,7 +49,7 @@ fn text_of(events: &[(String, Value)]) -> String {
 }
 
 fn command_shows(text: &str) -> bool {
-    CommandOutputRedactor::redact_text(&format!("key = {text}\n")).contains(text)
+    redact_command_output_line(&format!("no account for {text}\n")).contains(text)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
