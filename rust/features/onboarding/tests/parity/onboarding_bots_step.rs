@@ -1188,11 +1188,11 @@ fn step_two_hidden_models_unconfigurable_cards_toggle_and_instructions() {
     assert!(bedrock.info.disabled, "unconfigurable built-in card must be disabled");
 }
 
-/// ts: `startInlineAuth` (onboarding-flow.tsx:1433-1608): one message at a time, a question
+/// `startInlineAuth` (onboarding-flow.tsx:1433-1608): one message at a time, a question
 /// replaces the link unless it is the pasted redirect, and an answer clears the question.
 #[test]
 fn an_inline_sign_in_asks_chooses_and_continues() {
-    use aiden_feature_onboarding::view::{INLINE_AUTH_SUBMIT_KEY, inline_auth_option_key};
+    use aiden_feature_onboarding::view::{INLINE_AUTH_SUBMIT_KEY, MORE_PROVIDERS_KEY, inline_auth_option_key};
     use aiden_feature_onboarding::{InlineAuthEvent, InlineAuthOption, InlineAuthQuestion};
 
     const LINK: &str = "onboarding-inline-auth-open-url";
@@ -1210,10 +1210,11 @@ fn an_inline_sign_in_asks_chooses_and_continues() {
     host.ui.index = 1;
     host.providers = ProvidersState::Ready(vec![copilot.clone()]);
     let mut h = mount(host);
-    h.update(|s, tx| {
-        machine::select_builtin_provider(s, "github-copilot");
-        machine::start_builtin_auth(s, "github-copilot", "oauth", "GitHub Copilot", tx);
-    });
+    assert!(h.click(MORE_PROVIDERS_KEY));
+    h.settle();
+    assert!(h.click("onboarding-choice-more-github-copilot"));
+    h.settle();
+    assert!(h.click("onboarding-builtin-method-github-copilot-oauth"));
     h.settle();
     assert!(has_text(&h, "Starting GitHub Copilot sign-in…"));
     let event = |h: &mut Harness<FakeOnboardingHost>, event: InlineAuthEvent| {

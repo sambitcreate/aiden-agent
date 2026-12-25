@@ -621,18 +621,19 @@ pub fn on_builtin_auth_event<H: OnboardingHost>(host: &mut H, event: InlineAuthE
             if question == InlineAuthQuestion::Secret {
                 auth.input = std::mem::take(&mut auth.input).secure();
             }
-            let focus = if matches!(question, InlineAuthQuestion::Select(_)) {
-                crate::view::inline_auth_option_key(0)
+            let first_option = crate::view::inline_auth_option_key(0);
+            let (focus, in_view) = if matches!(question, InlineAuthQuestion::Select(_)) {
+                (first_option.as_str(), first_option.as_str())
             } else {
-                crate::view::INLINE_AUTH_INPUT_KEY.to_owned()
+                (crate::view::INLINE_AUTH_INPUT_KEY, crate::view::INLINE_AUTH_SUBMIT_KEY)
             };
             auth.responding = false;
             auth.question = question;
             auth.prompt_message = Some(message);
             auth.prompt_placeholder = placeholder;
             auth.progress_message = None;
-            tx.focus(focus.clone(), true);
-            tx.scroll_into_view(&focus);
+            tx.focus(focus, true);
+            tx.scroll_into_view(in_view);
         }
     }
 }

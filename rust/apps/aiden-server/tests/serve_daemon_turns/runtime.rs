@@ -869,3 +869,47 @@ async fn expired_oauth_credential_refreshes_under_lock_writes_back_atomically_an
 
     cancel.cancel();
 }
+
+/// Pi's `toAuth`: Kimi's account token is a bearer header, not an API key, and Copilot's names the
+/// address its account uses.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_reaches_the_provider_the_way_its_sign_in_says() {
+    use aiden_pi_ai::{AbortHandle, Context, Message, MessageContent, SimpleStreamOptions, UserMessage};
+    use aiden_server::daemon_turns::{CliModelRuntime, CliProviderAuth, ProviderAuthPort as _};
+    use aiden_testkit::net::{FakeHttp, Response};
+
+    let provider = FakeHttp::start(|_| Response::text(500, ""));
+    let tmp = tempfile::tempdir().unwrap();
+    let agent_dir = tmp.path().join("agent");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    let store = CliProviderCredentials::new(agent_dir.join("auth.json"));
+    for (id, access) in [("kimi-coding", "kimi-access"), ("github-copilot", "tid=1;proxy-ep=proxy.business.example;")] {
+        let credential =
+            serde_json::json!({ "type": "oauth", "access": access, "refresh": "r", "expires": 4_102_444_800_000.0 });
+        store.modify(id, move |_| Ok(Some(credential))).await.unwrap();
+    }
+    let models = serde_json::json!({ "providers": { "kimi-coding": { "baseUrl": provider.url() } } });
+    std::fs::write(agent_dir.join("models.json"), models.to_string()).unwrap();
+
+    let env = EnvSnapshot::from_pairs(Vec::<(String, String)>::new());
+    let copilot = CliProviderAuth::new(&agent_dir, env.clone()).account_auth("github-copilot").unwrap();
+    assert_eq!(copilot.get("baseUrl"), Some(&json!("https://api.business.example")));
+
+    let runtime = CliModelRuntime::open_with_env(&agent_dir, env).unwrap();
+    let model = aiden_pi_ai::catalog::pinned_models("kimi-coding").remove(0).id;
+    let kimi = runtime.resolve_runtime_from_context("kimi-coding", &model).unwrap();
+    let context = Context {
+        system_prompt: None,
+        messages: vec![Message::User(UserMessage { content: MessageContent::Text("Hi".to_owned()), timestamp: 1.0 })],
+        tools: None,
+    };
+    // The key a turn began with, before its token was refreshed.
+    let options = SimpleStreamOptions { api_key: Some("kimi-old".to_owned()), ..SimpleStreamOptions::default() };
+    tokio::task::spawn_blocking(move || kimi.stream_simple(&context, &options, AbortHandle::new(), None, None))
+        .await
+        .unwrap()
+        .unwrap();
+    let request = &provider.requests()[0];
+    assert_eq!(request.header("authorization"), Some("Bearer kimi-access"));
+    assert_eq!(request.header("x-api-key"), None);
+}

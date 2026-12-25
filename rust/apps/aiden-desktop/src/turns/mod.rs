@@ -25,6 +25,7 @@ mod page_rule;
 pub mod post_turn;
 pub mod queue;
 pub mod recovery;
+mod redirect;
 pub(crate) mod reply_visuals;
 mod settle;
 pub mod skills;

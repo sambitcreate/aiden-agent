@@ -135,7 +135,7 @@ fn a_copilot_account_signs_in_with_a_code_and_chats_with_its_own_models() {
 }
 
 #[test]
-fn setup_signs_in_to_openrouter_and_its_key_answers_the_first_chat() {
+fn setup_signs_in_to_openrouter_and_goes_on_with_it() {
     let (mut app, hosted) = launch(Options::default().empty(), |request| {
         Some(match request.path.as_str() {
             "/openrouter.ai/api/v1/auth/keys" => Response::json(r#"{"key":"sk-or-account"}"#),
@@ -162,8 +162,10 @@ fn setup_signs_in_to_openrouter_and_its_key_answers_the_first_chat() {
     browser.read_to_string(&mut answer).unwrap();
     assert!(answer.contains("Your OpenRouter account is connected"), "{answer}");
 
-    app.wait_until("the connection", |a| a.state().onboarding_ui.connected.is_some());
-    assert_eq!(app.state().onboarding_ui.connected.as_ref().unwrap().label, "OpenRouter");
+    app.wait_until("the account", |a| a.state().live_toasts().iter().any(|toast| toast == "OpenRouter connected."));
+    app.click_starting("button", "Continue");
+    app.wait_until("the next step", |a| a.role("heading", "Project folder & safety").is_some());
+    assert_eq!(app.state().providers.selection.provider_id, "openrouter");
     assert_eq!(stored(&app, "openrouter").unwrap().get("access"), Some(&json!("sk-or-account")));
     assert_eq!(to(&hosted, "/openrouter.ai/api/v1/auth/keys").len(), 1);
 }
@@ -211,7 +213,10 @@ fn leaving_the_page_or_closing_the_window_ends_a_sign_in() {
     let asks = |a: &AppHarness| a.has_text("Select Anthropic login method:");
     set_up(&mut app, "anthropic");
     app.wait_until("the method", asks);
-    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::Appearance);
+    app.h.update(|s, tx| {
+        aiden_feature_settings::shell::open_section(s, aiden_settings_core::SettingsSection::Appearance, tx);
+    });
+    app.pump();
     assert!(app.state().providers_ui.builtin.is_none(), "the dialog is gone with its page");
 
     // The earlier sign-in is over: another one can start.

@@ -142,7 +142,7 @@ impl ProviderOAuth {
             name: (*name).to_owned(),
             login: Arc::new(|| Err(PiError::new("Signing in needs an interactive window."))),
             refresh: Arc::new(move |credential| oauth.refresh(id, credential)),
-            to_auth: Arc::new(|credential| Ok(to_auth(id, credential))),
+            to_auth: Arc::new(|credential| Ok(request_auth(id, credential))),
         })
     }
 
@@ -157,7 +157,7 @@ impl ProviderOAuth {
 }
 
 /// `auth.oauth.toAuth()`.
-fn to_auth(provider_id: &str, credential: &Credential) -> Value {
+pub fn request_auth(provider_id: &str, credential: &Credential) -> Value {
     let access = credential_access(credential).unwrap_or_default();
     let mut auth = Object::new();
     if provider_id == "kimi-coding" {

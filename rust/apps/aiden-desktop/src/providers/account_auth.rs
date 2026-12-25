@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use aiden_json::Value;
+use aiden_pi_ai::Model;
 use aiden_providers::pi_auth::EncryptedPiCredentials;
 use aiden_providers::pi_catalog_refresh::{CredentialStore as _, PiModelsRegistry};
 use aiden_providers::pi_remote_catalog::{AuthContext, CancelToken};
@@ -64,15 +65,19 @@ impl AccountAuth {
         }))
     }
 
-    /// `provider.filterModels(models, credential)`: GitHub lists the models an account may use with
-    /// its sign-in. `None` when nothing narrows them.
-    pub fn available_models(&self, provider_id: &str) -> Option<Vec<String>> {
-        if provider_id != "github-copilot" || !self.signed_in(provider_id) {
-            return None;
+    /// `provider.getModels()`, the pi.dev overlay or the provider's own catalog, after
+    /// `provider.filterModels(models, credential)`: GitHub lists what an account may use with its
+    /// sign-in.
+    pub fn models(&self, provider_id: &str) -> Vec<Model> {
+        let mut models = self.models.get_models(provider_id);
+        if provider_id == "github-copilot"
+            && self.signed_in(provider_id)
+            && let Some(credential) = self.credentials.read(provider_id).ok().flatten()
+            && let Some(usable) = credential.get("availableModelIds").and_then(Value::as_array)
+        {
+            models.retain(|model| usable.iter().any(|id| id.as_str() == Some(&model.id)));
         }
-        let credential = self.credentials.read(provider_id).ok().flatten()?;
-        let ids = credential.get("availableModelIds")?.as_array()?;
-        Some(ids.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+        models
     }
 }
 

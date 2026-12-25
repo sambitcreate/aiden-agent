@@ -194,8 +194,9 @@ pub(crate) fn deliver_inline_provider_reply(
             Some(ProvidersRequest::StartBuiltinAuth { provider_id, .. }),
             ProvidersReply::KeyStored { provider, catalog_warning },
         ) => {
-            if let Some(warning) = catalog_warning {
-                s.toast_error_now(&warning, None);
+            match catalog_warning {
+                Some(warning) => s.toast_error_now(&warning, None),
+                None => s.toast_now(crate::app::ToastKind::Success, &format!("{} connected.", provider.label), None),
             }
             let latest = s.providers.list.iter().find(|p| p.id == provider.id).cloned().unwrap_or(provider);
             aiden_feature_onboarding::machine::on_builtin_auth_finished(s, id, provider_id, Ok(latest));

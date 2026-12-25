@@ -75,6 +75,7 @@ use aiden_pi_ai::types::{
 use aiden_pi_ai::{AbortHandle, AssistantMessageEvent};
 use aiden_provider_prefs::types::{Provider, ProviderModelMetadata};
 use aiden_providers::generation_runtime::without_message_threads;
+use aiden_providers::oauth::request_auth;
 use aiden_providers::pi_auth::DEFAULT_OAUTH_MINIMUM_VALIDITY_MS;
 use aiden_providers::pi_metadata::pi_model_metadata_for;
 use aiden_remote_crypto::{OsRandom, RandomSource, open_aes_gcm, seal_aes_gcm};
@@ -106,6 +107,7 @@ use crate::provider_sign_in::ServerSignIns;
 use crate::serve_lifetime::{ServeLease, acquire_lease as acquire_serve_lease};
 use crate::serve_parity::mcp_and_oauth::mcp_files_ready;
 
+mod account_auth;
 mod compaction;
 mod instructions;
 mod one_shot_turn;
@@ -1891,6 +1893,12 @@ pub trait ProviderAuthPort: Send + Sync {
     fn has_credentials(&self, provider_id: &str, configured_key: Option<&str>) -> bool {
         self.resolve_api_key(provider_id, configured_key).ok().flatten().is_some()
     }
+
+    /// `auth.oauth.toAuth()` of the provider's stored account sign-in, as
+    /// [`resolve_api_key`](Self::resolve_api_key) left it. `None` without one.
+    fn account_auth(&self, _provider_id: &str) -> Option<Value> {
+        None
+    }
 }
 
 /// Default credential resolver returning the provider's configured key without network calls.
@@ -2154,6 +2162,12 @@ impl ProviderAuthPort for CliProviderAuth {
         }
         env_api_key(provider_id, &|name| self.env.get(name).map(str::to_owned)).is_some()
     }
+
+    fn account_auth(&self, provider_id: &str) -> Option<Value> {
+        let (_, _, credential) = read_auth_credential(&self.agent_dir, provider_id).ok().flatten()?;
+        (credential.get("type").and_then(Value::as_str) == Some("oauth"))
+            .then(|| request_auth(provider_id, &credential))
+    }
 }
 
 /// Resolved provider/model credentials and stream dispatcher returned by [`CliModelRuntime::resolve_runtime_from_context`].
@@ -2200,12 +2214,13 @@ impl ResolvedCliRuntime {
         if opts.api_key.is_none() || opts.api_key == self.api_key {
             opts.api_key = resolved_key;
         }
+        let model = account_auth::apply(self.auth.as_ref(), &self.model, &mut opts);
         if let Some(check) = &self.authority {
             check()?;
         }
         // 3. Build request + run onPayload + authority check right after onPayload
         let now = SystemClock::new().now_ms() as f64;
-        let (mut http_req, mut parser) = prepare_with_payload(&self.model, context, &opts, now, on_payload)?;
+        let (mut http_req, mut parser) = prepare_with_payload(&model, context, &opts, now, on_payload)?;
         if let Some(check) = &self.authority {
             check()?;
         }
@@ -2727,7 +2742,7 @@ impl StreamFn for CliModelStreamFn {
             if let Some(check) = &self.runtime.authority {
                 check().map_err(AgentError::new)?;
             }
-            let mut model = self.runtime.model.clone();
+            let mut model = account_auth::apply(self.runtime.auth.as_ref(), &self.runtime.model, &mut opts);
             if request.disable_continuation {
                 without_message_threads(&mut model);
             }

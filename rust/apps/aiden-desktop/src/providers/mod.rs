@@ -521,7 +521,6 @@ pub(crate) fn answer_request_with_ui(
             if provider_id == aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID {
                 ProvidersReply::Provider(run_antigravity_sign_in(services, ui))
             } else {
-                // `App::request` runs every other sign-in through `account_sign_in`.
                 ProvidersReply::Provider(Err("This Pi provider is no longer available.".to_owned()))
             }
         }
@@ -990,11 +989,7 @@ impl App {
                             provider.models = live;
                         }
                     } else {
-                        // `provider.getModels()`: the pi.dev overlay or the provider's own catalog.
-                        let mut live = provider_services.pi_models.get_models(&provider.id);
-                        if let Some(usable) = provider_services.account_auth.available_models(&provider.id) {
-                            live.retain(|model| usable.contains(&model.id));
-                        }
+                        let live = provider_services.account_auth.models(&provider.id);
                         *provider = with_registry_models(std::mem::take(provider), &live);
                     }
                     if provider.has_key

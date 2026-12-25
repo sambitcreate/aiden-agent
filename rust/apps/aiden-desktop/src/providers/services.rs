@@ -295,8 +295,6 @@ fn provider_oauth(paths: &AppPaths, env: &LaunchEnv, snapshot: &EnvSnapshot) -> 
     let device = ProviderLoginDeviceId::new(move || file.clone());
     let mut oauth = ProviderOAuth::new(snapshot, Arc::new(move || device.get()));
     oauth.http = Arc::new(RedirectFetch { inner: UreqFetch, redirect: env.redirect.clone() });
-    let clock = env.clock.clone();
-    oauth.now_ms = Arc::new(move || clock.now_ms());
     oauth
 }
 
