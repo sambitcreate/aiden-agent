@@ -78,3 +78,20 @@ fn a_status_and_a_failed_start_keep_their_meaning() {
     let missing = Command::new("/nonexistent/aiden-program").output_locked().unwrap_err();
     assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
 }
+
+/// Looking a host name up can take seconds, which no start of a program may wait for.
+#[test]
+fn a_listeners_host_name_is_looked_up_before_the_lock() {
+    struct SlowName;
+    impl std::net::ToSocketAddrs for SlowName {
+        type Iter = std::option::IntoIter<std::net::SocketAddr>;
+        fn to_socket_addrs(&self) -> std::io::Result<Self::Iter> {
+            let (started, start) = std::sync::mpsc::channel();
+            std::thread::spawn(move || aiden_core::spawn_lock::with_spawn_lock(|| started.send(()).ok()));
+            start.recv_timeout(std::time::Duration::from_secs(5)).map_err(std::io::Error::other)?;
+            Ok(Some(([127, 0, 0, 1], 0).into()).into_iter())
+        }
+    }
+    let listener = aiden_core::spawn_lock::bind_nonblocking(SlowName).expect("nothing holds the lock meanwhile");
+    assert!(listener.local_addr().unwrap().ip().is_loopback());
+}

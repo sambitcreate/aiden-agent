@@ -6,6 +6,7 @@ use std::process::{Command, Stdio};
 use aiden_chat_orchestration::goal::{GoalCause, GoalStatus};
 use aiden_chats::NewChat;
 use aiden_core::Clock;
+use aiden_desktop::worktree_delete;
 use aiden_e2e::{AppHarness, E2E_MODEL_ID, E2E_WORKSPACE_ID, LM_STUDIO_PROVIDER_ID, Options};
 use aiden_json::Value;
 
@@ -124,9 +125,11 @@ fn checks_refuse_a_replaced_worktree_and_drain_before_its_original_checkout_is_r
     let mut wt_id = String::new();
     let mut wt_folder = std::path::PathBuf::new();
     app.h.update(|s, _| {
-        let (id, folder) = s.create_managed_worktree(E2E_WORKSPACE_ID, "check-cleanup").expect("create worktree");
-        wt_id = id;
-        wt_folder = folder;
+        let created =
+            worktree_delete::create_managed_worktree(s, E2E_WORKSPACE_ID, "check-cleanup").expect("create worktree");
+        let text = |key: &str| created.get(key).and_then(Value::as_str).expect("saved worktree").to_owned();
+        wt_id = text("id");
+        wt_folder = text("folderPath").into();
     });
     let chat_id = create_chat(&mut app, &wt_id, true);
 
@@ -162,7 +165,7 @@ fn checks_refuse_a_replaced_worktree_and_drain_before_its_original_checkout_is_r
 
     let mut del_err = None;
     app.h.update(|s, _| {
-        del_err = s.delete_managed_worktree(&wt_id, false).err();
+        del_err = worktree_delete::remove(s, &wt_id, false).err().map(|error| error.message);
     });
     let err = del_err.expect("delete should refuse due to ignored files");
     assert!(err.to_ascii_lowercase().contains("ignored files"), "unexpected error: {err}");
@@ -176,7 +179,7 @@ fn checks_refuse_a_replaced_worktree_and_drain_before_its_original_checkout_is_r
     );
 
     app.h.update(|s, _| {
-        s.delete_managed_worktree(&wt_id, true).expect("force delete worktree");
+        worktree_delete::remove(s, &wt_id, true).expect("force delete worktree");
     });
     assert!(!alive(pid));
 }

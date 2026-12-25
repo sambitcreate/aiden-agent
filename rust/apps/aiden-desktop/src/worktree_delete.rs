@@ -24,7 +24,7 @@ use aiden_chat_orchestration::rules_file::open_rules_store;
 use aiden_config::PortableConfigStores;
 use aiden_git::{CancelToken, GitService};
 use aiden_json::{Object, Value};
-use aiden_remote_host::workspace_service::WorkspaceHost as _;
+use aiden_remote_host::workspace_service::{FinishFollowThrough, WorkspaceHost as _};
 use aiden_ui::components::overlay::{
     AlertFrame, DialogActions, DialogLayer, DialogState, alert_dialog_small_description, dialog_footer,
 };
@@ -193,8 +193,12 @@ pub fn commit(s: &mut App, tx: &mut Tx) {
 /// `git:deleteManagedWorktree`.
 pub fn remove(s: &mut App, workspace_id: &str, force: bool) -> ServiceResult<GitDeleteWorktreeResult> {
     let git = crate::workspace_folder::shared_git_service(s);
-    let mut service =
-        create_workspace_worktree_application_service(DesktopWorktrees { app: s, git, mutations: BTreeMap::new() });
+    let mut service = create_workspace_worktree_application_service(DesktopWorktrees {
+        app: s,
+        git,
+        mutations: BTreeMap::new(),
+        follow_through: BTreeMap::new(),
+    });
     service.remove(OWNER, workspace_id, None, force)
 }
 
@@ -217,8 +221,12 @@ pub fn create_named_worktree(
     name: Option<&str>,
 ) -> ServiceResult<Value> {
     let git = crate::workspace_folder::shared_git_service(s);
-    let mut service =
-        create_workspace_worktree_application_service(DesktopWorktrees { app: s, git, mutations: BTreeMap::new() });
+    let mut service = create_workspace_worktree_application_service(DesktopWorktrees {
+        app: s,
+        git,
+        mutations: BTreeMap::new(),
+        follow_through: BTreeMap::new(),
+    });
     service.create(OWNER, workspace_id, branch, name)
 }
 
@@ -232,16 +240,24 @@ pub fn create_worktree_from_base(
     request: WorktreeFromBaseRequest<'_>,
 ) -> ServiceResult<Value> {
     let git = crate::workspace_folder::shared_git_service(s);
-    let mut service =
-        create_workspace_worktree_application_service(DesktopWorktrees { app: s, git, mutations: BTreeMap::new() });
+    let mut service = create_workspace_worktree_application_service(DesktopWorktrees {
+        app: s,
+        git,
+        mutations: BTreeMap::new(),
+        follow_through: BTreeMap::new(),
+    });
     service.create_from_base(OWNER, workspace_id, request).map(|created| created.workspace)
 }
 
 /// `workspaces:restoreDeletedWorktree`.
 pub fn restore_deleted(s: &mut App, workspace_id: &str) -> ServiceResult<Value> {
     let git = crate::workspace_folder::shared_git_service(s);
-    let mut service =
-        create_workspace_worktree_application_service(DesktopWorktrees { app: s, git, mutations: BTreeMap::new() });
+    let mut service = create_workspace_worktree_application_service(DesktopWorktrees {
+        app: s,
+        git,
+        mutations: BTreeMap::new(),
+        follow_through: BTreeMap::new(),
+    });
     service.restore_deleted(OWNER, workspace_id)
 }
 
@@ -375,6 +391,8 @@ struct DesktopWorktrees<'a> {
     git: Arc<GitService>,
     /// The workspaces this transaction holds closed to new work.
     mutations: BTreeMap<String, aiden_skills::workspace_gate::WorkspaceMutation>,
+    /// What each workspace whose checks and background jobs were stopped still has to finish.
+    follow_through: BTreeMap<String, FinishFollowThrough>,
 }
 
 impl DesktopWorktrees<'_> {
@@ -587,6 +605,20 @@ impl WorkspaceWorktreeDependencies for DesktopWorktrees<'_> {
     }
     fn repository_paths(&mut self, folder_path: &Path) -> ServiceResult<(PathBuf, PathBuf)> {
         self.managed_git().repository_paths(folder_path)
+    }
+    fn close_workspace_follow_through(&mut self, workspace_id: &str) -> ServiceResult<bool> {
+        let finish =
+            self.app.workspace_changes.host.close_follow_through(workspace_id).map_err(WorktreeServiceError::from)?;
+        Ok(match finish {
+            Some(finish) => self.follow_through.insert(workspace_id.to_owned(), finish).is_none(),
+            None => false,
+        })
+    }
+    fn finish_workspace_follow_through(&mut self, workspace_id: &str, committed: bool) -> ServiceResult<()> {
+        match self.follow_through.remove(workspace_id) {
+            Some(finish) => finish(committed).map_err(WorktreeServiceError::from),
+            None => Ok(()),
+        }
     }
     fn dirty_state(
         &mut self,

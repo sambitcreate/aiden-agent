@@ -7,7 +7,7 @@
 //! classify them and show sentences of their own.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -539,8 +539,7 @@ struct CallbackServer {
 impl CallbackServer {
     /// `None` when the port cannot be used.
     fn start((host, port): &(String, u16), state: &str, done: Sender<Received>) -> Option<Self> {
-        let listener = aiden_core::spawn_lock::with_spawn_lock(|| TcpListener::bind((host.as_str(), *port))).ok()?;
-        listener.set_nonblocking(true).ok()?;
+        let listener = aiden_core::spawn_lock::bind_nonblocking((host.as_str(), *port)).ok()?;
         let stop = Arc::new(AtomicBool::new(false));
         let callback = Arc::new(Callback { state: state.to_owned(), done: Mutex::new(Some(done)) });
         let stopped = Arc::clone(&stop);

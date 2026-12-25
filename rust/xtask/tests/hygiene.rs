@@ -334,6 +334,11 @@ fn spawn_lock_refuses_starts_and_listeners_outside_it() {
         "let _ = Command::new(\"ls\")\n    .args([1, 2])\n    .stdin(Stdio::null())\n    .status();",
         r#"let mut ls = Command::new("ls"); let _ = ls.status();"#,
         "fn run(ls: &mut Command) { drop(ls.output()); }",
+        "fn git(dir: &Path) -> Command { make(dir) }\nfn g() { let mut ls = git(dir); drop(ls.output()); }",
+        "fn git(dir: &Path) -> std::io::Result<Command> { make(dir) }\nfn g() { drop(git(dir)?.arg(1).status()); }",
+        "let mut ls = tokio::process::Command::from(program); let _ = ls.output().await;",
+        r#"let mut ls =
+            crate::programs::list(dir); drop(ls.output());"#,
         "let child = build(program)?.spawn()?;",
         r#"let _ = tokio::net::TcpListener::bind("127.0.0.1:0").await;"#,
         "let _ = UnixListener::bind(&path);",
@@ -341,6 +346,9 @@ fn spawn_lock_refuses_starts_and_listeners_outside_it() {
         "let _ = std::io::pipe();",
         r#"drop(with_spawn_lock(|| ())); let _ = Command::new("ls").spawn();"#,
     ];
+    // A function of another file that returns a command.
+    let programs = "pub fn list(dir: &Path) -> Option<std::process::Command> { make(dir) }\n";
+    write(dir.path(), "rust/crates/demo/src/programs.rs", programs);
     for start in starts {
         write(
             dir.path(),

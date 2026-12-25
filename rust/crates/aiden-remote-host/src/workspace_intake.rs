@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use aiden_core::{Clock as _, EnvSnapshot, SystemClock, spawn_lock::SpawnLocked as _};
+use aiden_core::{Clock as _, EnvSnapshot, SystemClock, run_bounded_command, spawn_lock::SpawnLocked as _};
 use aiden_json::{Object, Value};
 use aiden_remote_proto::ErrorCode;
 use aiden_shared::redaction::redact_url_credentials;
@@ -700,8 +700,11 @@ async fn run_git_clone_async(request: GitCloneRequest, options: &GitCloneRunnerO
         }
     };
 
-    if let Some(h) = stderr_handle {
-        drop(h.join());
+    // A helper that left Git's group can hold its errors open for as long as it runs, so the reader
+    // gets half a second for what Git last wrote and is never joined.
+    let mut waits = 0..50;
+    while stderr_handle.as_ref().is_some_and(|reader| !reader.is_finished()) && waits.next().is_some() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let stderr_tail = lock(&tail).clone();
     match termination {
@@ -1365,26 +1368,23 @@ fn assert_root_identity(expected: &FolderIdentity) -> Result<(), HostError> {
 
 fn check_git_ignores_env_file(repo: &Path, file_name: &str) -> bool {
     for ignore_case in ["false", "true"] {
-        let status = Command::new("git")
-            .args([
-                "-c",
-                "core.excludesFile=/dev/null",
-                "-c",
-                &format!("core.ignoreCase={ignore_case}"),
-                "check-ignore",
-                "-q",
-                "--",
-                file_name,
-            ])
-            .current_dir(repo)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status_locked();
-        if !status.is_ok_and(|s| s.success()) {
+        let mut git = Command::new("git");
+        git.args([
+            "-c",
+            "core.excludesFile=/dev/null",
+            "-c",
+            &format!("core.ignoreCase={ignore_case}"),
+            "check-ignore",
+            "-q",
+            "--",
+            file_name,
+        ])
+        .current_dir(repo)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0");
+        // One that does not end answers "not ignored", so no secret is written.
+        if run_bounded_command(&mut git, Duration::from_secs(10), 64 * 1024).is_err() {
             return false;
         }
     }

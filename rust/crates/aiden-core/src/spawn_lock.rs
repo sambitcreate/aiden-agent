@@ -39,9 +39,11 @@ pub fn spawn(command: &mut Command) -> std::io::Result<Child> {
 }
 
 /// A listener for an async runtime (`TcpListener::from_std(bind_nonblocking(address)?)`): binding
-/// does not wait, so it can hold the lock. The runtime's own `bind` cannot, as it is a future.
+/// does not wait, so it can hold the lock. The runtime's own `bind` cannot, as it is a future. A host
+/// name is looked up first, as that can take seconds.
 pub fn bind_nonblocking(address: impl ToSocketAddrs) -> std::io::Result<TcpListener> {
-    let listener = with_spawn_lock(|| TcpListener::bind(address))?;
+    let addresses: Vec<_> = address.to_socket_addrs()?.collect();
+    let listener = with_spawn_lock(|| TcpListener::bind(addresses.as_slice()))?;
     listener.set_nonblocking(true)?;
     Ok(listener)
 }

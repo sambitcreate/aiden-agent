@@ -77,17 +77,18 @@ fn run_tool(file: &str, args: &[String], options: &LinuxRunOptions, limit: usize
     let mut status = None;
     for _ in 0..steps {
         match child.try_wait() {
-            Ok(Some(done)) => {
+            // `close`: the tool ended and nothing it started still holds its output.
+            Ok(Some(done)) if stdout.is_finished() && stderr.is_finished() => {
                 status = Some(done);
                 break;
             }
-            Ok(None) => {
+            Ok(_) => {
                 let _timed_out = tick.recv_timeout(POLL).is_err();
             }
             Err(error) => return LinuxRunResult::SpawnError(error.to_string()),
         }
     }
-    let Some(status) = status.or_else(|| child.try_wait().ok().flatten()) else {
+    let Some(status) = status else {
         drop(child.kill());
         drop(child.wait());
         return LinuxRunResult::Timeout;
@@ -740,6 +741,9 @@ mod tests {
     fn a_tool_that_hangs_is_killed_at_its_timeout() {
         let result = run_linux_tool("/bin/sleep", &["5".to_owned()], &opts(None, 100));
         assert_eq!(result, LinuxRunResult::Timeout);
+        // So is the wait for one that ended while a program it started keeps its output open.
+        let left = ["-c".to_owned(), "sleep 5 & exit 0".to_owned()];
+        assert_eq!(run_linux_tool("/bin/sh", &left, &opts(None, 100)), LinuxRunResult::Timeout);
     }
 
     #[test]

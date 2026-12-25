@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use aiden_chat_orchestration::mcp::controls::{ApprovalCardShown, McpPublish, McpSecretStore, McpSettingsControls};
-use aiden_feature_settings::mcp::{McpHostCall, McpProbe, McpWatchInspectResult};
+use aiden_feature_settings::mcp::{McpHostCall, McpMacAppStatusView, McpProbe, McpWatchInspectResult};
 use aiden_json::Value;
 use aiden_mcp::server::McpServer;
 use aiden_mcp::status::McpStatusView;
@@ -213,11 +213,41 @@ pub(crate) fn start_composio_check(
     McpHostCall::Pending
 }
 
+/// `mcp:macAppStatus` off the UI thread, after `mcp:openMacApp` with `open`: each asks system tools
+/// that can take seconds. The outcome arrives as `AppEvent::McpCheckFinished`.
+pub(crate) fn start_mac_app_check(
+    app: &App,
+    preset_id: &str,
+    run: u64,
+    open: bool,
+) -> McpHostCall<McpMacAppStatusView> {
+    let controls = mcp_controls(app);
+    let ui = app.services.ui.clone();
+    let preset_id = preset_id.to_owned();
+    std::thread::spawn(move || {
+        let opened = if open { controls.open_mac_app(&preset_id) } else { Ok(()) };
+        let result = opened.map(|()| {
+            controls.mac_app_status(&preset_id).map_or_else(
+                |_| McpMacAppStatusView::default(),
+                |status| McpMacAppStatusView {
+                    supported: status.supported,
+                    installed: status.installed,
+                    open: status.open,
+                    command: status.command,
+                },
+            )
+        });
+        ui.send(UiEvent::App(AppEvent::McpCheckFinished(McpCheckFinished::MacApp { run, result })));
+    });
+    McpHostCall::Pending
+}
+
 /// What a Settings → Connectors check found, on its way back to the window.
 #[derive(Debug)]
 pub enum McpCheckFinished {
     Probe { probe: McpProbe, result: Result<McpStatusView, String> },
     Composio { calendar_read: bool, result: Result<McpWatchInspectResult, String> },
+    MacApp { run: u64, result: Result<McpMacAppStatusView, String> },
 }
 
 impl McpCheckFinished {
@@ -226,6 +256,7 @@ impl McpCheckFinished {
         use aiden_feature_settings::SettingsHost as _;
         match self {
             Self::Probe { probe, result } => aiden_feature_settings::mcp::finish_probe(app, probe, result, tx),
+            Self::MacApp { run, result } => aiden_feature_settings::mcp::finish_mac_app_check(app, run, result),
             Self::Composio { calendar_read: true, result } => {
                 app.settings_ui_mut().mcp.finish_composio_calendar(result);
             }

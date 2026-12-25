@@ -723,6 +723,11 @@ static SPAWN_LOCK_RE: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| {
     )
 });
 
+/// A function that returns a command, alone or in a `Result` or `Option`.
+static COMMAND_FN_RE: LazyLock<Result<Regex, regex::Error>> = LazyLock::new(|| {
+    Regex::new(r"\bfn\s+(\w+)\b[^{};]*->\s*(?:(?:\w+::)*(?:Result|Option)\s*<\s*)?(?:\w+::)*Command\b")
+});
+
 /// The programs only tests run, besides [`DEV_CRATES`](crate::arch::DEV_CRATES).
 const TEST_PROGRAMS: [&str; 2] =
     ["rust/crates/aiden-acp-fake-agent/", "rust/crates/aiden-mcp/src/bin/aiden-mcp-stdio-fixture.rs"];
@@ -732,15 +737,27 @@ const TEST_PROGRAMS: [&str; 2] =
 /// open whose reader then never sees the end.
 pub fn check_spawn_lock(repo: &Repo, report: &mut HygieneReport) -> Result<(), String> {
     let start_re = SPAWN_LOCK_RE.as_ref().map_err(|e| format!("spawn-lock regex: {e}"))?;
+    let command_fn_re = COMMAND_FN_RE.as_ref().map_err(|e| format!("spawn-lock regex: {e}"))?;
     let baseline = parse_path_count_baseline(&baselines_dir(repo).join("spawn-lock-exceptions.txt"))?;
     let mut seen = BTreeSet::new();
 
+    let mut files = Vec::new();
     for (rel, path) in walk_workspace_rs_files(repo) {
         if !rel.contains("/src/") || spawn_lock_exempt(&rel) {
             continue;
         }
         let text = std::fs::read_to_string(&path).map_err(|e| format!("{rel}: {e}"))?;
-        let code = mask_rust_source(&mask_cfg_test_items(&text), true);
+        files.push((rel, mask_rust_source(&mask_cfg_test_items(&text), true)));
+    }
+    let command_fns: BTreeSet<String> = files
+        .iter()
+        .filter(|(_, code)| code.contains("Command"))
+        .flat_map(|(_, code)| {
+            command_fn_re.captures_iter(code).filter_map(|found| Some(found.get(1)?.as_str().to_owned()))
+        })
+        .collect();
+
+    for (rel, code) in files {
         let locked = spawn_locked_ranges(&code);
         let starts_programs = code.contains("Command");
         let hit_lines: Vec<usize> = start_re
@@ -752,7 +769,7 @@ pub fn check_spawn_lock(repo: &Repo, report: &mut HygieneReport) -> Result<(), S
                     None => true,
                     Some("spawn") => chain_before(&code, at) != "self",
                     // Answers of a server and the like have these too.
-                    Some(_) => starts_programs && is_command_call(&code, at),
+                    Some(_) => starts_programs && is_command_call(&code, at, &command_fns),
                 };
                 (unlocked && counts).then(|| code[..at].matches('\n').count() + 1)
             })
@@ -814,10 +831,15 @@ fn spawn_locked_ranges(code: &str) -> Vec<std::ops::Range<usize>> {
 }
 
 /// Whether the call at `at` is on a command: one built in the same chain, or a variable that this
-/// file makes or takes as a `Command`, or names so.
-fn is_command_call(code: &str, at: usize) -> bool {
+/// file makes or takes as a `Command`, or names so. `command_fns` are the functions that return one.
+fn is_command_call(code: &str, at: usize, command_fns: &BTreeSet<String>) -> bool {
+    // Whether `callee`, all before a `(`, gives a command.
+    let makes = |callee: &str| {
+        let name = callee.trim_end().rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or_default();
+        callee.ends_with("Command::new") || callee.ends_with("Command::from") || command_fns.contains(name)
+    };
     let chain = chain_before(code, at);
-    if chain.contains("Command::new") {
+    if chain.match_indices('(').any(|(open, _)| makes(&chain[..open])) {
         return true;
     }
     let root: String = chain.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
@@ -835,15 +857,8 @@ fn is_command_call(code: &str, at: usize) -> bool {
                 .next()
                 .is_some_and(|ty| ty.ends_with("Command"))
         });
-        let made = rest.strip_prefix("= ").is_some_and(|value| {
-            value
-                .split(';')
-                .next()
-                .unwrap_or_default()
-                .trim_start()
-                .split('(')
-                .next()
-                .is_some_and(|made| made.ends_with("Command::new"))
+        let made = rest.strip_prefix('=').is_some_and(|value| {
+            value.split(';').next().unwrap_or_default().split_once('(').is_some_and(|(callee, _)| makes(callee))
         });
         typed || made
     })

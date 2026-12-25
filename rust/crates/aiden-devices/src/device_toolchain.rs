@@ -488,11 +488,8 @@ pub fn run_npm_process(
     let output = aiden_core::bounded_output(&mut cmd, Duration::from_millis(timeout_ms), NPM_MAX_BYTES)
         .map_err(|e| e.to_string())?;
     let stderr_full = String::from_utf8_lossy(&output.stderr).to_string();
-    let stderr = if stderr_full.len() > STDERR_LIMIT {
-        stderr_full[stderr_full.len() - STDERR_LIMIT..].to_string()
-    } else {
-        stderr_full
-    };
+    let cut = stderr_full.ceil_char_boundary(stderr_full.len().saturating_sub(STDERR_LIMIT));
+    let stderr = stderr_full[cut..].to_string();
     // `code ?? (signal ? 124 : 1)`: a run stopped at its time limit was ended by a signal.
     Ok(NpmResult { code: output.status.and_then(|status| status.code()).unwrap_or(124), stderr })
 }
