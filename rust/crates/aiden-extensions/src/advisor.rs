@@ -21,9 +21,11 @@ use aiden_composer_core::ask_user_question::{
 };
 use aiden_json::{Object, Value, json};
 use aiden_pi_ai::{
-    AssistantMessage, Content, ImageContent, Message, MessageContent, Model, StopReason, TextContent, ToolCall,
-    ToolResultMessage, TranscriptContext, UserMessage,
+    AssistantMessage, Content, ImageContent, Message, MessageContent, Model, StopReason, SystemMessage, TextContent,
+    ToolCall, ToolResultMessage, TranscriptContext, UserMessage,
 };
+use aiden_provider_prefs::thinking::ThinkingModel;
+use aiden_providers::generation_runtime::resolve_generation_thinking_level;
 use aiden_tools::seam::{ExecutionMode, ReplayPolicy};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -975,6 +977,13 @@ fn is_non_chat_model(model_id: &str, metadata_type: Option<&str>) -> bool {
         || lower.contains("imagen")
 }
 
+/// Whether `model` thinks at `effort` itself, not at the nearest level it has.
+fn supports_effort(model: &Model, provider_id: &str, effort: &str) -> bool {
+    let levels =
+        ThinkingModel { reasoning: Some(model.reasoning), thinking_level_map: model.thinking_level_map.clone() };
+    resolve_generation_thinking_level(provider_id, &levels, Some(effort)) == effort
+}
+
 fn is_acp_harness_provider(provider_id: &str) -> bool {
     provider_id.starts_with("acp:") || provider_id == "claude-code" || provider_id == "codex-acp"
 }
@@ -1666,7 +1675,9 @@ impl AgentTool for AdvisorTool {
             if is_non_chat_model(&selection.model_id, meta_type) {
                 return Err("Advisor requires a chat model.".to_owned());
             }
-            if selection.effort.is_some() && !rt.model().reasoning {
+            if let Some(effort) = &selection.effort
+                && !supports_effort(rt.model(), &selection.provider_id, effort)
+            {
                 return Err("The selected advisor model does not support that effort level.".to_owned());
             }
             if rt.api_key().is_none() && rt.provider().needs_key && !rt.has_isolated_stream_preflight() {
@@ -1751,9 +1762,15 @@ impl AgentTool for AdvisorTool {
                 timeout_ms: ADVISOR_TIMEOUT_MS,
                 continuation: None,
             };
-            outcome = self
-                .consult_once(runtime.as_ref(), TranscriptContext { messages: projection.messages }, options, &signal)
-                .await;
+            let mut messages = vec![Message::System(SystemMessage {
+                content: MessageContent::Text(ADVISOR_REVIEWER_SYSTEM_PROMPT.to_owned()),
+                sections: None,
+                tools_added: None,
+                tools_removed: None,
+                timestamp: 0.0,
+            })];
+            messages.extend(projection.messages);
+            outcome = self.consult_once(runtime.as_ref(), TranscriptContext { messages }, options, &signal).await;
         }
         let Some(outcome) = outcome else {
             return Ok(normal_result(

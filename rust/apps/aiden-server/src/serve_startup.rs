@@ -3924,6 +3924,7 @@ impl TurnRunner for CliDaemonTurnRunner {
                 turn_id: Some(start.turn_id.clone()),
                 message_id: Some(start.message_id.clone()),
                 approvals_unavailable: start.approvals_unavailable,
+                thinking_level: start.thinking_level.clone(),
                 one_shot: None,
             };
             self.remote_run_journal.begin(&start.stream_id, &start.chat_id, HostRunOrigin::Remote);
@@ -3976,6 +3977,7 @@ impl TurnRunner for CliDaemonTurnRunner {
                 text: prompt_text,
                 usage_source: "chat".to_owned(),
                 bot_audience_id: Some(bot_audience_id),
+                thinking_level: start.thinking_level.clone(),
                 ..DaemonTurnStartParams::default()
             };
             lease.settle_async_work();
@@ -5821,6 +5823,7 @@ impl CliRemote {
                 host_events: true,
                 runs: true,
                 inbox_signals: true,
+                visuals: true,
                 ..ServerFeatureSupport::default()
             }),
             all_legacy_capabilities: true,

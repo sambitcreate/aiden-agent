@@ -1,7 +1,8 @@
 //! `killOnExit` of `main/services/bounded-shell-command.ts`: the process groups of the shell
 //! commands that run right now (agent commands and hooks), so a process that must exit at once
 //! can take them along. Rust has no exit hook, so the exiting code calls
-//! [`kill_running_groups`] itself; `aiden run` does, long-lived hosts stop their turns instead.
+//! [`kill_running_groups`] or [`exit_with_running_groups`] itself; `aiden run` does, long-lived
+//! hosts stop their turns instead.
 //!
 //! A command that returned is no longer listed, so a server it left in the background lives on.
 
@@ -19,6 +20,17 @@ struct Running {
 }
 
 static RUNNING: Mutex<Running> = Mutex::new(Running { groups: BTreeSet::new(), exiting: false });
+
+impl Running {
+    fn kill(&mut self) {
+        self.exiting = true;
+        for group in std::mem::take(&mut self.groups) {
+            if let Some(pid) = Pid::from_raw(group) {
+                kill_process_group(pid, Signal::KILL).ok();
+            }
+        }
+    }
+}
 
 fn running() -> MutexGuard<'static, Running> {
     RUNNING.lock().unwrap_or_else(PoisonError::into_inner)
@@ -50,11 +62,14 @@ pub(crate) fn spawn_listed(command: &mut Command) -> io::Result<(Child, RunningG
 /// Kills every running command's process group and refuses new ones. Only for a process that exits
 /// right after this call.
 pub fn kill_running_groups() {
+    running().kill();
+}
+
+/// Ends the process with `code`, and every running command with it. No command returns to whoever
+/// waits for it: they would go on with their work in the time that the exit takes.
+pub fn exit_with_running_groups(code: i32) -> ! {
+    // Held until the process is gone, and a command has to unlist its group before it returns.
     let mut running = running();
-    running.exiting = true;
-    for group in std::mem::take(&mut running.groups) {
-        if let Some(pid) = Pid::from_raw(group) {
-            kill_process_group(pid, Signal::KILL).ok();
-        }
-    }
+    running.kill();
+    std::process::exit(code)
 }

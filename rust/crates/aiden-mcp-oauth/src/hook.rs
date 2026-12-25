@@ -165,6 +165,12 @@ impl HttpAuthProvider for McpOAuthAuthProvider {
     }
 }
 
+/// `parseWwwAuthenticate(header).resourceMetadataUrl`: where a 401 says the protected-resource
+/// metadata is.
+pub fn challenge_resource_metadata_url(header: &str) -> Option<String> {
+    challenge_parameter(header, "resource_metadata").filter(|url| url::Url::parse(url).is_ok())
+}
+
 /// `validateChallengeResourceMetadata`: an untrusted `resource_metadata` URL fails closed before
 /// any discovery, with the sanitized URL in the message (`OAuthInsecureEndpointError`).
 fn validate_challenge_resource_metadata(header: &str, service_url: &str) -> Result<(), McpError> {
