@@ -9,15 +9,16 @@ use aiden_composer_core::ask_user_question::{
     AskUserQuestionAnswer, AskUserQuestionResponse, parse_ask_user_questions,
 };
 use aiden_extensions::advisor::{
-    ADVISOR_NO_CHOOSER_TURN_NOTE, AdvisorAttemptFailure, AdvisorAttemptJournal, AdvisorAttemptState, AdvisorAttemptV1,
-    AdvisorCandidate, AdvisorExecutor, AdvisorExtensionInput, AdvisorGenerationScope, AdvisorModelMetadata,
-    AdvisorProviderInfo, AdvisorQuestionnaireFn, AdvisorResolvedRuntime, AdvisorRuntime, AdvisorRuntimeDependencies,
-    AdvisorStreamOptions, AdvisorToolDetails, advisor_allowed_for_generation, advisor_candidate_shortlist,
-    advisor_candidates_from_providers,
+    ADVISOR_NO_CHOOSER_TURN_NOTE, ADVISOR_REVIEWER_SYSTEM_PROMPT, AdvisorAttemptFailure, AdvisorAttemptJournal,
+    AdvisorAttemptState, AdvisorAttemptV1, AdvisorCandidate, AdvisorExecutor, AdvisorExtensionInput,
+    AdvisorGenerationScope, AdvisorModelMetadata, AdvisorProviderInfo, AdvisorQuestionnaireFn, AdvisorResolvedRuntime,
+    AdvisorRuntime, AdvisorRuntimeDependencies, AdvisorStreamOptions, AdvisorToolDetails,
+    advisor_allowed_for_generation, advisor_candidate_shortlist, advisor_candidates_from_providers,
 };
 use aiden_json::{Object, Value, json};
 use aiden_pi_ai::{
-    AssistantMessage, Content, MessageContent, Model, ModelCost, StopReason, TranscriptContext, Usage, UserMessage,
+    AssistantMessage, Content, Message, MessageContent, Model, ModelCost, StopReason, TranscriptContext, Usage,
+    UserMessage,
 };
 use aiden_tools::seam::ReplayPolicy;
 use async_trait::async_trait;
@@ -210,10 +211,14 @@ impl AdvisorResolvedRuntime for MockRuntime {
     }
     async fn consult(
         &self,
-        _context: TranscriptContext,
+        context: TranscriptContext,
         options: AdvisorStreamOptions,
         _signal: CancelSignal,
     ) -> Result<AssistantMessage, String> {
+        // `normalizeContext({ systemPrompt, .. })`: a separate request tells the reviewer what it is.
+        let told = matches!(context.messages.first(), Some(Message::System(system))
+            if system.content.text("\n") == ADVISOR_REVIEWER_SYSTEM_PROMPT);
+        assert_eq!(told, options.continuation.is_none());
         *self.stream_options.lock().unwrap() = Some(options);
         if self.fail_consult {
             return Err("No response".into());

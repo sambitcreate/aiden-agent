@@ -43,7 +43,7 @@ use aiden_bot_runtime::bot_session_service::{
     BotSendInput, BotSessionFailure, BotSessionService, BotSessionState as RuntimeBotSessionState, BotWithdrawResult,
 };
 use aiden_bot_runtime::contracts::{BotPendingAccessRequest, BotPendingHandoff};
-use aiden_bots::open_work::provenance::words_to_retry;
+use aiden_bots::open_work::provenance::{entry_continues_turn, words_to_retry};
 use aiden_bots::plans::model::{BotPlanStatus, BotPlanView, PlanFileAccess};
 use aiden_bots::types::BotDefinition;
 use aiden_json::{Object, Value, json};
@@ -86,8 +86,10 @@ use super::issues::{StoredBotIssue, to_remote_bot_issues};
 use super::ux::{bot_approval_card_for_audience, bot_template_fields, project_bot_ux_entry};
 use super::{BotImageContent, BotNotificationAudience, BotSessionAudience, RemoteBotSessionHost};
 use replay::{LegacyFrame, SessionReplay};
+use turns::{TurnState, continue_turn, input_answered};
 
 mod replay;
+mod turns;
 use crate::sse::SseCursor;
 pub use replay::{BOT_SESSION_REPLAY_MAX_BYTES, BOT_SESSION_REPLAY_MAX_FRAMES};
 
@@ -2088,11 +2090,6 @@ const OUTLIVES_SILENT_TURN: [&str; 10] = [
     "wake_up",
 ];
 
-struct TurnState {
-    silent: bool,
-    retry_text: Option<String>,
-}
-
 /// `projectBotTranscript(entries)`: raw durable entries to transcript entries (no cache).
 pub fn project_bot_transcript(entries: &[SjValue]) -> Vec<SjValue> {
     // Pass 1: status maps, rule handoffs, result call keys, issued calls.
@@ -2423,6 +2420,10 @@ pub fn project_bot_transcript(entries: &[SjValue]) -> Vec<SjValue> {
         if is_bot_input_kind(kind) && message.is_some_and(|m| sv_str(m, "role") == Some("user")) {
             let content = message_content(message);
             let text = text_of_content(content);
+            if entry_continues_turn(kind, data, &text) {
+                current_turn = continue_turn(&mut turns, current_turn);
+                continue;
+            }
             let turn_index = turns.len();
             turns.push(TurnState {
                 silent: false,
@@ -3330,19 +3331,6 @@ pub fn live_bot_activity(
     }
     let answered = input_answered(entries);
     Some((if answered { "thinking" } else { "preparing" }.to_owned(), None))
-}
-
-fn input_answered(entries: &[SjValue]) -> bool {
-    for entry in entries.iter().rev() {
-        let kind = entry_kind(entry);
-        if kind == "pi.assistant" {
-            return true;
-        }
-        if is_bot_input_kind(kind) {
-            return false;
-        }
-    }
-    false
 }
 
 fn call_arguments(entries: &[SjValue], call_id: &str) -> SjValue {

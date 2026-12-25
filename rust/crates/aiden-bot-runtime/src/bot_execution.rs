@@ -1512,6 +1512,9 @@ pub fn usage_with_cost(total_usd: f64) -> Usage {
 // Execution service configuration
 // ---------------------------------------------------------------------------
 
+/// Why the runtime compacts by itself: the conversation outgrew a limit (pi-durable `generation.js:95`).
+const COMPACTION_REASON: &str = "threshold";
+
 /// Compaction behaviour for executed Bot turns.
 #[derive(Debug, Clone)]
 pub struct BotExecutionCompactionConfig {
@@ -2711,7 +2714,8 @@ impl ExecutionInner {
         };
         let mut summary: Option<String> = None;
         if let Some(hook) = self.before_compact.clone() {
-            let hook_future = hook(env.bot_id.clone(), "auto".to_owned(), false, Some(env.conversation.clone()));
+            let hook_future =
+                hook(env.bot_id.clone(), COMPACTION_REASON.to_owned(), false, Some(env.conversation.clone()));
             let hook_for_scope = {
                 let scope = scope.clone();
                 let handle = Arc::clone(&handle);
@@ -2770,7 +2774,8 @@ impl ExecutionInner {
             summary = Some(last);
         }
         if let Some(summary) = &summary {
-            let _ = env.conversation.append_compaction(first_kept, Some(json!({ "reason": "auto" })), summary);
+            let _ =
+                env.conversation.append_compaction(first_kept, Some(json!({ "reason": COMPACTION_REASON })), summary);
         }
         Ok(summary)
     }

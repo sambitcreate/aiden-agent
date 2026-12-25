@@ -12,7 +12,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 
-use super::review::{EntryOwner, MemoryProvenance, provenance_of_history};
+use super::review::{EntryOwner, MemoryProvenance, provenance_of_history, starts_turn};
 use super::transcript::{
     BotToolEntry, CancelSignal, ContentPart, EntryRecord, MemoryConversation, MemoryTool, SubmissionLookup,
     ToolDeclaration, ToolOutput, ToolReplay, is_bot_input_entry_kind, text_of,
@@ -180,7 +180,7 @@ where
     let provenance: MemoryProvenance = provenance_of_history(entries, lookup);
     let mut end = entries.len();
     for index in (0..entries.len()).rev() {
-        if is_bot_input_entry_kind(&entries[index].kind) {
+        if starts_turn(&entries[index]) {
             end = index;
             break;
         }

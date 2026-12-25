@@ -13,7 +13,8 @@ use super::tools::round_answer;
 use super::{GENERATION_TASK, INBOX_DOC, ROOT, id_of, text, unreadable};
 use crate::bot_execution::BOT_EXECUTION_DOC_KIND;
 use crate::durable_harness::{
-    ASSISTANT_ENTRY_KIND, DurableError, DurableModelRef, SubmitInput, USER_ENTRY_KIND, map_sqlite_err, user_message,
+    ANSWER_HOOK_INPUT_KEY, ASSISTANT_ENTRY_KIND, DurableError, DurableModelRef, SubmitInput, USER_ENTRY_KIND,
+    map_sqlite_err, user_message,
 };
 
 const GENERATION_VERSION: i64 = 3;
@@ -387,6 +388,30 @@ impl Commit<'_> {
         Ok(entry)
     }
 
+    /// Save an answer and `next`, a user message the turn goes on with (`concludeAnswer`). An input
+    /// that waits is answered instead. Returns the answer's entry and whether the turn goes on.
+    pub(crate) fn save_answer_and_ask(
+        &mut self,
+        conversation: i64,
+        message: Value,
+        next: &str,
+    ) -> Result<(i64, bool), DurableError> {
+        let answer = self.save_answer(conversation, message, &[], true)?;
+        let mut live = self.live(conversation)?;
+        let Some(run) = Run::of(&live) else { return Ok((answer, false)) };
+        if self.inbox(conversation)?.iter().any(|item| item.get("mode") != Some(&json!("write"))) {
+            return Ok((answer, false));
+        }
+        self.place_writes(conversation)?;
+        let by_hook = json!({ (ANSWER_HOOK_INPUT_KEY): true });
+        let entry = EntryDraft::new(USER_ENTRY_KIND, Some(by_hook), vec![sent_message(&json!(next))]);
+        self.append_entry(conversation, entry)?;
+        live["run"]["turns"] = json!(0);
+        self.next_generation(conversation, &mut live, &run)?;
+        self.put_live(conversation, live)?;
+        Ok((answer, true))
+    }
+
     // --- endings ---
 
     /// End inputs, and the turn once none of its inputs is open.
@@ -586,6 +611,11 @@ impl Commit<'_> {
             _ => false,
         })
     }
+}
+
+/// The task that owns the running turn.
+pub(crate) fn running_task(conn: &Connection, conversation: i64) -> Result<Option<u64>, DurableError> {
+    Ok(Run::of(&super::docs::live(conn, conversation)?).map(|run| run.task.unsigned_abs()))
 }
 
 /// What the person sent, kept in the form it was sent in: Pi saves plain text as a string.
