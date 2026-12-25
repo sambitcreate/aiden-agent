@@ -1,6 +1,7 @@
 //! port-of: tests/e2e/environment-devices-android.spec.ts
 
 use aiden_core::Platform;
+use aiden_desktop::environment_ui::launcher::LAUNCHER_MORE_KEY;
 use aiden_e2e::{AppHarness, Options};
 use aiden_feature_devices::ViewerStreamStatus;
 use aiden_shell::top_bar::ENVIRONMENT_TOGGLE_KEY;
@@ -25,7 +26,8 @@ fn setup(backend: FakeDeviceBackend) -> (AppHarness, TestPortsGuard, FakeDeviceB
     );
     app.finish_lm_studio_onboarding();
     app.click_key(ENVIRONMENT_TOGGLE_KEY);
-    app.wait_until("launcher", |a| a.h.by_key("env-launch-devices").is_some());
+    app.wait_until("launcher", |a| a.h.by_key(LAUNCHER_MORE_KEY).is_some());
+    app.click_key(LAUNCHER_MORE_KEY);
     app.click_key("env-launch-devices");
     click_in_view(&mut app, "devices-enable-consent");
     app.wait_until("the Android picker", |a| a.has_text_containing("Pixel_Fold_API_34"));

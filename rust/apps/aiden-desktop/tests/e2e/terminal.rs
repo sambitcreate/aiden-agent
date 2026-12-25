@@ -288,7 +288,7 @@ fn terminal_cursor_blink_respects_reduced_motion_and_links_open_only_on_explicit
     // Only the web link leaves the app; the workspace file opens in the Files panel, as TS.
     let opened = app.opener.requests();
     assert_eq!(opened, vec![OpenRequest::Url("https://example.com/docs".to_owned())]);
-    assert_eq!(app.h.state().environment_ui.open_file.as_deref(), Some("notes.txt"));
+    app.wait_until("the file in Files", |a| a.state().environment_ui.open_file.as_deref() == Some("notes.txt"));
     assert!(app.h.by_key(aiden_desktop::environment_ui::FILE_EDITOR_KEY).is_some(), "the Files editor shows it");
 }
 

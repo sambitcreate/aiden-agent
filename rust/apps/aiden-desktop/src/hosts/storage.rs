@@ -622,6 +622,11 @@ fn worktree_in_use(app: &App, workspace_id: &str) -> Option<StorageProtectionRea
     if live.any(|chat_id| crate::workspaces::chat_workspace_id(app, chat_id).as_deref() == Some(workspace_id)) {
         return Some(StorageProtectionReason::Active);
     }
+    // The review names no unsaved edit, so none goes with the worktree.
+    let folder = app.workspace_by_id(workspace_id).and_then(|workspace| workspace.folder_path.as_deref());
+    if folder.is_some_and(|folder| app.environment_ui.unsaved_file_in(folder.as_ref()).is_some()) {
+        return Some(StorageProtectionReason::Uncommitted);
+    }
     lock(&app.storage.facts).may_have_terminal(workspace_id).then_some(StorageProtectionReason::Terminal)
 }
 

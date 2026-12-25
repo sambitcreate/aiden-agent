@@ -50,7 +50,7 @@ fn storage_snap(app: &mut AppHarness, name: &str) {
 }
 
 /// Settings → Storage, once its first measurement has landed (no scan before the page opens).
-fn open_storage(app: &mut AppHarness) {
+pub(crate) fn open_storage(app: &mut AppHarness) {
     assert!(!app.state().storage_measured(), "nothing is measured before Storage opens");
     app.wait_for_toasts_to_clear();
     crate::open_settings_section(app, aiden_settings_core::SettingsSection::Storage);
@@ -73,7 +73,11 @@ fn git(cwd: &std::path::Path, args: &[&str]) -> String {
 /// A worktree Aiden made on branch `aiden/<name>`, saved as a workspace the way New worktree saves
 /// one. Clean-up deletes it through the worktree service (`storage-usage-main.ts:88`), which refuses a
 /// folder without Aiden's own marks (`git.ts`, "no verifiable Aiden ownership marker").
-fn seed_managed_worktree(app: &mut AppHarness, repo: &std::path::Path, name: &str) -> (String, std::path::PathBuf) {
+pub(crate) fn seed_managed_worktree(
+    app: &mut AppHarness,
+    repo: &std::path::Path,
+    name: &str,
+) -> (String, std::path::PathBuf) {
     let root = app.paths().user_data.join("worktrees");
     std::fs::create_dir_all(&root).expect("create worktrees root");
     let branch = format!("aiden/{name}");
@@ -118,7 +122,7 @@ fn chat_ids(app: &AppHarness) -> Vec<String> {
 }
 
 /// A repository pushed to a remote, so a clean worktree has nothing unpushed.
-fn pushed_repository(app: &AppHarness) -> std::path::PathBuf {
+pub(crate) fn pushed_repository(app: &AppHarness) -> std::path::PathBuf {
     let root = app.root().join("storage-git");
     let (remote, repo) = (root.join("remote.git"), root.join("repo"));
     std::fs::create_dir_all(&repo).expect("create repo");

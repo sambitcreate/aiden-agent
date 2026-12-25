@@ -1155,8 +1155,10 @@ pub fn activate(s: &mut App, item: &PaletteItem, tx: &mut Tx) {
             // `runCommand("chat.new")`.
             remember_command(s, CommandId::ChatNew);
             close(s, tx);
-            s.new_chat(None);
-            tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, true);
+            if !s.held_by_open_work() {
+                s.new_chat(None);
+                tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, true);
+            }
         }
         PaletteAction::OpenChat(chat_id) => {
             let chat_id = chat_id.clone();
@@ -1195,7 +1197,7 @@ pub fn activate(s: &mut App, item: &PaletteItem, tx: &mut Tx) {
         }
         PaletteAction::OpenProvidersSettings => {
             close(s, tx);
-            s.navigate(Route::Settings { section: Some("providers".to_owned()) });
+            s.go_to(Route::Settings { section: Some("providers".to_owned()) });
         }
         PaletteAction::RefreshProviders => {
             // `if (busy) return;` then `setBusy(true)` until the refresh settles.
@@ -1211,12 +1213,12 @@ pub fn activate(s: &mut App, item: &PaletteItem, tx: &mut Tx) {
         PaletteAction::OpenSettingsSection(section) => {
             let section = section.clone();
             close(s, tx);
-            s.navigate(Route::Settings { section: Some(section) });
+            s.go_to(Route::Settings { section: Some(section) });
         }
         PaletteAction::OpenSettingsRow(entry) => {
             let entry = entry.clone();
             close(s, tx);
-            s.navigate(Route::Settings { section: Some(entry.section.id().to_owned()) });
+            s.go_to(Route::Settings { section: Some(entry.section.id().to_owned()) });
             // Unfinished work can hold the route; there is no row to light then.
             if matches!(s.route(), Route::Settings { .. }) {
                 aiden_feature_settings::reveal::reveal_row(s, &entry, tx);
@@ -1226,12 +1228,18 @@ pub fn activate(s: &mut App, item: &PaletteItem, tx: &mut Tx) {
             let ws_id = ws_id.clone();
             remember_command(s, CommandId::ChatNewIn);
             close(s, tx);
-            s.new_chat(Some(&ws_id));
-            tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, true);
+            if !s.held_by_open_work() {
+                s.new_chat(Some(&ws_id));
+                tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, true);
+            }
         }
         PaletteAction::OpenWorkspacePath { query, create } => {
             let query = query.clone();
             let create = *create;
+            if s.held_by_open_work() {
+                close(s, tx);
+                return;
+            }
             let rel = crate::workspaces::effective_composer_workspace_id(s);
             match crate::workspace_intake::open_workspace_path(s, &query, create, rel.as_deref()) {
                 Ok(ws) => {
@@ -1248,12 +1256,16 @@ pub fn activate(s: &mut App, item: &PaletteItem, tx: &mut Tx) {
         PaletteAction::OpenFolderDialog => {
             remember_command(s, CommandId::ChatNewIn);
             close(s, tx);
-            aiden_shell::sidebar::open_folder_as_workspace::<App>(tx);
+            if !s.held_by_open_work() {
+                aiden_shell::sidebar::open_folder_as_workspace::<App>(tx);
+            }
         }
         PaletteAction::OpenClonePicker => {
             remember_command(s, CommandId::ChatNewIn);
             close(s, tx);
-            aiden_feature_composer::open_picker_in_mode(s, aiden_feature_composer::PickerMode::Clone, tx);
+            if !s.held_by_open_work() {
+                aiden_feature_composer::open_picker_in_mode(s, aiden_feature_composer::PickerMode::Clone, tx);
+            }
         }
         // `RetryRow onSelect`: refetch the failed query; the rows follow its new state.
         PaletteAction::RetryChats => {
@@ -1358,6 +1370,9 @@ pub fn handle_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
                     let ws_id = ws_id.clone();
                     remember_command(s, CommandId::ChatNewIn);
                     close(s, tx);
+                    if s.held_by_open_work() {
+                        return true;
+                    }
                     crate::worktree_send::open_new_chat_in_new_worktree(s, &ws_id);
                     tx.focus(aiden_feature_composer::COMPOSER_INPUT_KEY, true);
                     return true;

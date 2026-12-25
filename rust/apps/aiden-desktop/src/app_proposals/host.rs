@@ -129,7 +129,7 @@ impl Host {
     /// Shows a chat: `{ status }`.
     pub fn open_chat(&self, chat_id: String) -> Result<Value, String> {
         self.window.call(move |s| {
-            let status = if s.modal_open() {
+            let status = if s.modal_open() || s.held_by_open_work() {
                 "blocked"
             } else {
                 s.navigate(aiden_shell_core::route::Route::Chat { chat_id });

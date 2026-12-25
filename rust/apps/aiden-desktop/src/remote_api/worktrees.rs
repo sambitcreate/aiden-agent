@@ -12,9 +12,14 @@ use aiden_remote_proto::ErrorCode;
 use aiden_worktrees::WorktreeServiceError;
 
 use super::DesktopRemoteDeps;
+use crate::environment_ui::files::session::UnsavedFiles;
+use crate::remote_workspaces::refuse_unsaved_edit;
 use crate::worktree_delete::{ManagedWorktrees, WINDOW_UNAVAILABLE};
 
-struct PhoneWorktrees(ManagedWorktrees);
+struct PhoneWorktrees {
+    worktrees: ManagedWorktrees,
+    unsaved_files: Arc<UnsavedFiles>,
+}
 
 /// Runs `work` here. A thread that also drives the runtime's other work hands that on first: Git and
 /// the window can both keep this one waiting.
@@ -26,7 +31,8 @@ pub(super) fn waiting<T>(work: impl FnOnce() -> T) -> T {
 
 impl RemoteWorktreesPort for PhoneWorktrees {
     fn create(&self, owner: &WorkspaceOwner, source_workspace_id: &str, branch: &str, name: &str) -> HostResult<Value> {
-        waiting(|| self.0.create(Some(owner), source_workspace_id, branch, Some(name))).map_err(|error| refusal(&error))
+        waiting(|| self.worktrees.create(Some(owner), source_workspace_id, branch, Some(name)))
+            .map_err(|error| refusal(&error))
     }
 
     fn remove(
@@ -36,8 +42,22 @@ impl RemoteWorktreesPort for PhoneWorktrees {
         validate: ValidateWorktree,
     ) -> Result<Value, ActionError> {
         let checked = Checked::new(validate);
-        let mut check = |workspace: &Value| workspace.as_object().map_or(Ok(()), |workspace| checked.check(workspace));
-        match waiting(|| self.0.remove(Some(owner), workspace_id, Some(&mut check))) {
+        let mut unsaved = None;
+        let mut check = |workspace: &Value| {
+            let Some(workspace) = workspace.as_object() else { return Ok(()) };
+            checked.check(workspace)?;
+            refuse_unsaved_edit(&self.unsaved_files, workspace).map_err(|error| {
+                let message = error.to_string();
+                unsaved = Some(error);
+                WorktreeServiceError::new(message)
+            })
+        };
+        let removed = waiting(|| self.worktrees.remove(Some(owner), workspace_id, Some(&mut check)));
+        // Nothing was removed: the same request works once the edit is saved.
+        if let Some(error) = unsaved {
+            return Err(ActionError::NotExecuted(error));
+        }
+        match removed {
             Ok(removed) => Ok(aiden_json::json!({ "branchDeleted": removed.branch_deleted })),
             // Nothing was removed yet: the same request may be sent again.
             Err(error) if error.code.as_deref() == Some(WINDOW_UNAVAILABLE) => Err(ActionError::NotExecuted(
@@ -108,5 +128,5 @@ impl Checked {
 
 /// `options.worktrees`.
 pub(super) fn managed_worktrees(deps: &DesktopRemoteDeps) -> Arc<dyn RemoteWorktreesPort> {
-    Arc::new(PhoneWorktrees(deps.worktrees.clone()))
+    Arc::new(PhoneWorktrees { worktrees: deps.worktrees.clone(), unsaved_files: Arc::clone(&deps.unsaved_files) })
 }

@@ -1621,11 +1621,7 @@ pub fn poll_background(s: &mut App) -> bool {
                 // `onCreated`: open the paired computer's new chat in the cloned project.
                 if let Some((workspace_id, _name)) = s.peers.clone_finished(&clone_id, outcome) {
                     s.peers.close_clone_dialog();
-                    s.peers.open_remote_new_chat(&host_id);
-                    if let Some(nc) = s.peers.active_new_chat.as_mut() {
-                        nc.project = workspace_id;
-                    }
-                    s.navigate(Route::parse(&format!("/host/{host_id}/new")));
+                    crate::hosts::shell::go_to_new_remote_chat(s, &host_id, Some(&workspace_id));
                 }
             }
         }
@@ -1651,7 +1647,7 @@ pub fn sidebar_host_status(app: &App) -> Option<El> {
         },
         |s: &mut App, _tx: &mut Tx| {
             s.settings_ui.section = SettingsSection::PeerHosts;
-            s.navigate(Route::Settings { section: Some(SettingsSection::PeerHosts.id().to_owned()) });
+            s.go_to(Route::Settings { section: Some(SettingsSection::PeerHosts.id().to_owned()) });
         },
         &p,
         &t,
@@ -1723,7 +1719,7 @@ pub fn sidebar_connection_popover(app: &App) -> Option<El> {
         |s: &mut App, _tx: &mut Tx| {
             s.peers.popover.open = false;
             s.settings_ui.section = SettingsSection::RemoteAccess;
-            s.navigate(Route::Settings { section: Some(SettingsSection::RemoteAccess.id().to_owned()) });
+            s.go_to(Route::Settings { section: Some(SettingsSection::RemoteAccess.id().to_owned()) });
         },
         &p,
         &t,
@@ -1877,7 +1873,7 @@ fn select_new_chat_menu_row(app: &mut App, which: NewChatMenu, id: &str) {
                 if active_peer_route(app).is_some() {
                     app.navigate(Route::Home);
                 }
-            } else {
+            } else if !app.held_by_open_work() {
                 app.peers.open_remote_new_chat(id);
                 app.navigate(Route::parse(&format!("/host/{id}/new")));
             }

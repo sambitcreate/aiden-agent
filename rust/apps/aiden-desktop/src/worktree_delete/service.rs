@@ -69,6 +69,7 @@ impl ManagedWorktrees {
             admitted: BTreeMap::new(),
             mutations: BTreeMap::new(),
             follow_through: None,
+            edits_go_too: false,
         })
     }
 
@@ -112,6 +113,17 @@ impl ManagedWorktrees {
         self.service(phone).remove(OWNER, workspace_id, validate, false)
     }
 
+    /// [`Self::remove`] once the person confirmed it in the window: the question named the unsaved
+    /// edit of the Files panel, so that goes too, without another word.
+    ///
+    /// # Errors
+    /// The refusal of the application service.
+    pub fn remove_with_unsaved_edits(&self, workspace_id: &str) -> ServiceResult<GitDeleteWorktreeResult> {
+        let mut service = self.service(None);
+        service.dependencies.edits_go_too = true;
+        service.remove(OWNER, workspace_id, None, false)
+    }
+
     /// `restoreDeleted(owner, id)` (`workspaces:restoreDeletedWorktree`).
     ///
     /// # Errors
@@ -146,6 +158,8 @@ struct DesktopWorktrees<'a> {
     /// The workspaces this transaction holds closed to new work.
     mutations: BTreeMap<String, WorkspaceMutation>,
     follow_through: Option<FinishFollowThrough>,
+    /// The person was asked about the unsaved edit in the worktree. Otherwise its loss is said.
+    edits_go_too: bool,
 }
 
 impl DesktopWorktrees<'_> {
@@ -449,6 +463,15 @@ impl WorkspaceWorktreeDependencies for DesktopWorktrees<'_> {
     fn remove_workspace(&mut self, workspace_id: &str) -> ServiceResult<()> {
         let host = self.host();
         host.remove_workspace(workspace_id)?;
+        // Before the window reads the workspaces again.
+        if let Some(window) = host.window().filter(|_| self.edits_go_too) {
+            let id = workspace_id.to_owned();
+            window.post(move |app| {
+                if let Some(folder) = app.workspace_by_id(&id).and_then(|workspace| workspace.folder_path.clone()) {
+                    app.forget_files_of(folder.as_ref());
+                }
+            });
+        }
         // `removeWorkspace`: the record goes, then its artifacts (`removeWorkspaceArtifacts`).
         host.remove_artifacts(workspace_id)?;
         forget_worktree_rules(host, workspace_id);
