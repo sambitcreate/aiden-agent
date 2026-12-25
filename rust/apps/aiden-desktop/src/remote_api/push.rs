@@ -109,7 +109,7 @@ mod tests {
     use aiden_bot_runtime::bot_handoffs::BotHandoffRequest;
     use aiden_bot_runtime::contracts::{BotHandoffKind, BotHandoffSource};
     use aiden_bots::delivery::log::BotDeliveryClass;
-    use aiden_bots::types::{BotCreateInput, default_bot_interruptions};
+    use aiden_bots::types::{BotCreateInput, BotUpdateInput, default_bot_interruptions};
     use aiden_chats::store::NewChat;
     use aiden_core::{EnvSnapshot, Platform};
     use aiden_json::{Value, json};
@@ -259,13 +259,13 @@ mod tests {
     /// A Bot without quiet hours: a new one keeps quiet from 22:00 to 07:00, and these tests run at
     /// any time of day.
     fn create_bot(app: &App) -> String {
-        let bots = &app.services.bots;
-        let bot = BotCreateInput::new("Scout", "Watch the release.");
-        let id = bots.runtime.bot_store.create(&bot).expect("a Bot").id;
+        let bots = &app.services.bots.runtime.bot_store;
+        let input = BotCreateInput::new("Scout", "Watch the release.");
+        let bot = bots.create(&input).expect("a Bot");
         let mut awake = default_bot_interruptions();
         awake.quiet_hours.enabled = false;
-        bots.update_bot(&id, |input| input.interruptions = Some(awake)).expect("quiet hours off");
-        id
+        let update = BotUpdateInput::identity(&bot.id, bot.revision, &input);
+        bots.update(&BotUpdateInput { interruptions: Some(awake), ..update }).expect("quiet hours off").id
     }
 
     fn deliver(app: &App, bot: &str, key: &str, body: &str) {
