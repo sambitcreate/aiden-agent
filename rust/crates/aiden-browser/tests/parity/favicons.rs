@@ -13,6 +13,8 @@ const TAB: &str = "favicons";
 const PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 type Answer = Result<Vec<u8>, BrowserEngineError>;
+/// How a page goes away.
+type Goes = fn(&Icons);
 
 /// A page whose site never answers for `/slow…` icons.
 struct Icons {
@@ -115,7 +117,7 @@ fn a_tab_waits_for_one_icon_only() {
 #[test]
 fn a_page_that_goes_takes_its_icon_along() {
     let icons = Icons::open();
-    let gone: [(&str, fn(&Icons)); 4] = [
+    let gone: [(&str, Goes); 4] = [
         ("navigated", |icons| icons.go("/next")),
         ("reloaded", |icons| {
             icons.engine.interact(TAB, "evaluate", serde_json::json!({ "expression": "location.reload()" })).ok();
