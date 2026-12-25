@@ -7,6 +7,7 @@
 mod hooks;
 mod reads;
 mod stalled;
+mod wake_ups;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

@@ -144,3 +144,41 @@ fn maintenance_serializes_and_recovers_dead_lock() {
         .collect();
     assert!(locks.is_empty());
 }
+
+/// rust-only: main deletes a version in place (device-tool-maintenance.ts:108), so one stopped half-way
+/// by the time limit stays without its mark, and no later run removes it.
+#[test]
+fn a_removal_stopped_half_way_is_finished_by_the_next_run() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("tools");
+    let node = find_node();
+    install(&root, "expo-device-hub", "0.10.0", 0);
+    install(&root, "expo-device-hub", "0.12.0", 0);
+    // The run ends inside the deletion of 0.10.0, once its first entry is gone.
+    let stop_half_way = |node: &Path, script: &str| {
+        let broken = format!(
+            "const fs = require('node:fs'); const remove = fs.rmSync;
+fs.rmSync = (target, options) => {{
+  if (!target.includes('0.10.0')) return remove(target, options);
+  remove(target + '/.install-complete');
+  process.kill(process.pid, 'SIGKILL');
+}};
+{script}"
+        );
+        aiden_devices::device_tool_maintenance::run_node_script(node, &broken)
+    };
+    let policy = ToolMaintenancePolicy::Prune;
+    let stopped = aiden_devices::device_tool_maintenance::run_tool_maintenance_with_runner(
+        &node,
+        &root,
+        &[hub_spec()],
+        policy,
+        stop_half_way,
+    );
+    assert!(stopped.is_err());
+    assert_eq!(versions(&root, "expo-device-hub"), ["0.12.0"], "a half-deleted version is out of use at once");
+
+    run_tool_maintenance(&node, &root, &[hub_spec()], policy).unwrap();
+    let left: Vec<_> = fs::read_dir(root.join("expo-device-hub")).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(left, ["0.12.0"]);
+}

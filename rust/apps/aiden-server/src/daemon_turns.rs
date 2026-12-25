@@ -91,7 +91,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
-use crate::bot::hooks::{BotTurnHooks, HookedCall, Verdict};
+use crate::bot::hooks::{BotTurnHooks, HookedCall};
 use crate::daemon_memory::{MemoryWriteGate, TurnMemory, is_memory_write_tool, memory_store, stored_turn_message};
 pub use crate::generation_watchdog::{
     GENERATION_WATCHDOG_INACTIVITY_MS, GENERATION_WATCHDOG_MAX_DURATION_MS, GenerationWatchdog, WatchdogExpiry,
@@ -2885,7 +2885,8 @@ impl CliModelRuntime {
             }
             let has_key = auth.has_credentials(&provider.id, provider.api_key.as_deref());
             let needs_key = provider.can_refresh_models;
-            if needs_key && !has_key {
+            // Pi leaves out every provider it has no sign-in for, also one from `models.json`.
+            if !has_key {
                 continue;
             }
             let model_ids: Vec<String> = provider.models.iter().map(|m| m.id.clone()).collect();
@@ -3440,12 +3441,14 @@ pub struct DaemonCustomTool {
 pub struct DaemonBotRuntime {
     /// Workspace id of the Bot's managed home.
     pub managed_workspace_id: String,
-    /// Bot instructions appended to system prompt.
-    pub instructions: String,
+    /// What the Bot of the chat with this id is told, appended to the system prompt.
+    pub instructions: Arc<dyn Fn(String) -> BoxFut<'static, Result<String, String>> + Send + Sync>,
+    /// The folder the Bot of the chat with this id works in. Its hooks run there.
+    pub working_directory: Arc<dyn Fn(String) -> BoxFut<'static, Result<PathBuf, String>> + Send + Sync>,
     /// Custom Bot tools.
     pub tools: Vec<DaemonCustomTool>,
-    /// Authority revalidation callback invoked before effects and provider calls.
-    pub revalidate_before_effect: Arc<dyn Fn() -> BoxFut<'static, Result<(), String>> + Send + Sync>,
+    /// Whether the Bot of the chat with this id may still act. Asked before effects and provider calls.
+    pub revalidate_before_effect: Arc<dyn Fn(String) -> BoxFut<'static, Result<(), String>> + Send + Sync>,
 }
 
 /// Event sink callback invoked synchronously whenever [`DaemonTurnOwnerClient::send`] delivers
@@ -5412,6 +5415,7 @@ impl DaemonChats {
         let assert_authority = || -> BoxFut<'static, Result<(), String>> {
             let bot_rt = bot_runtime.clone();
             let workspace_authority = workspace_authority.clone().filter(|_| bot_rt.is_none());
+            let chat_id = params.chat_id.clone();
             let run_c = Arc::clone(run);
             let owner_c = owner.clone();
             Box::pin(async move {
@@ -5420,7 +5424,7 @@ impl DaemonChats {
                     return Err("Generation authority was revoked.".to_owned());
                 }
                 if let Some(bot) = bot_rt {
-                    (bot.revalidate_before_effect)().await?;
+                    (bot.revalidate_before_effect)(chat_id).await?;
                 }
                 if let Some(check) = workspace_authority {
                     check()?;
@@ -5459,9 +5463,7 @@ impl DaemonChats {
         }
         if let Some(bot) = &bot_runtime {
             assert_authority().await?;
-            if !bot.instructions.trim().is_empty() {
-                system_sections.push(bot.instructions.clone());
-            }
+            system_sections.push((bot.instructions)(params.chat_id.clone()).await?);
         }
 
         // Memory always-on facts (kept as tail after stable head for Anthropic cache breakpoints).
@@ -5613,10 +5615,13 @@ impl DaemonChats {
 
         // A Bot's chat runs the person's global hooks and the Bot's own, for its tools only. Nobody answers
         // a card there.
-        let bot_hooks = chat.get("botId").and_then(Value::as_str).filter(|_| is_bot_chat).map(|bot_id| {
-            let folder = crate::serve_startup::bot_folder(&self.agent_dir, bot_id);
-            BotTurnHooks::new(self.hook_service(), bot_id, folder, false)
-        });
+        let bot_hooks = match (&bot_runtime, chat.get("botId").and_then(Value::as_str), self.hook_service()) {
+            (Some(bots), Some(bot_id), Some(service)) => {
+                let folder = (bots.working_directory)(params.chat_id.clone()).await?;
+                Some(BotTurnHooks::new(service, bot_id, folder))
+            }
+            _ => None,
+        };
         // Build surface hooks if HookService is active
         let hook_target = WorkspaceChatHookTarget {
             chat_id: params.chat_id.clone(),
@@ -6283,7 +6288,7 @@ impl DaemonChats {
             return Err("Generation cancelled.".to_owned());
         }
         if let Some(bot) = bot_runtime {
-            (bot.revalidate_before_effect)().await?;
+            (bot.revalidate_before_effect)(params.chat_id.clone()).await?;
             if run.stop_requested() || owner.is_destroyed() {
                 return Err("Generation cancelled.".to_owned());
             }
@@ -6305,10 +6310,10 @@ impl DaemonChats {
                 };
                 tell(before.notices);
                 (addition, stop_turn) = (before.addition, before.stop);
-                if let Verdict::Ask(why) | Verdict::Block(why) = before.verdict {
+                if let Some(why) = before.blocked {
                     return Ok(ToolCallExecution { stop_turn, ..ToolCallExecution::err(why) });
                 }
-                (bot.revalidate_before_effect)().await?;
+                (bot.revalidate_before_effect)(params.chat_id.clone()).await?;
             }
             let ran = (tool.execute)(tc.id.clone(), args_val.clone(), run.cancel.clone()).await;
             if ran.is_err() && run.stop_requested() {

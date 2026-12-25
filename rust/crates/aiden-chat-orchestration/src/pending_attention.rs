@@ -252,12 +252,16 @@ pub struct ShortCircuitedPrompt {
     pub payload: Object,
 }
 
+/// `(promptId) -> bool`: whether the prompt waits on although its run's window left.
+pub type StillWaits = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
 /// The host records, before settling, the prompts a leaving window was waiting on.
 pub struct PendingAttentionRecorder {
     runs: Arc<HostRunRegistry>,
     log: Arc<DetachedPromptLog>,
     now: Arc<dyn Fn() -> f64 + Send + Sync>,
     on_change: Option<Arc<dyn Fn() + Send + Sync>>,
+    still_waits: Option<StillWaits>,
 }
 
 impl PendingAttentionRecorder {
@@ -268,7 +272,14 @@ impl PendingAttentionRecorder {
         now: Arc<dyn Fn() -> f64 + Send + Sync>,
         on_change: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Self {
-        Self { runs, log, now, on_change }
+        Self { runs, log, now, on_change, still_waits: None }
+    }
+
+    /// Prompts that nobody settles when their run's window leaves, so they are never unavailable.
+    #[must_use]
+    pub fn with_waiting(mut self, still_waits: StillWaits) -> Self {
+        self.still_waits = Some(still_waits);
+        self
     }
 
     fn prompt_detached(&self, prompt_id: &str) {
@@ -294,6 +305,9 @@ impl PendingAttentionRecorder {
     pub fn run_detached(&self, run_id: &str) {
         let Some(run) = self.runs.summary(run_id) else { return };
         for id in run.pending_approval_ids.iter().chain(run.pending_question_ids.iter()) {
+            if self.still_waits.as_ref().is_some_and(|still_waits| still_waits(id)) {
+                continue;
+            }
             self.prompt_detached(id);
         }
     }

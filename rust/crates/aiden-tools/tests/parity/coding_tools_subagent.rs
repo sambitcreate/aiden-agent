@@ -937,6 +937,38 @@ fn model_supplied_grep_patterns_use_linear_time_re2() {
     assert!(cancel_err.aborted);
 }
 
+/// rust-only: a brace that starts no repeat is text, as RE2 reads it in main (coding-tools.ts
+/// `compileSafeRegex`)
+#[test]
+fn a_plain_brace_in_a_grep_pattern_is_text() {
+    let (_dir, root) = temp_root();
+    fs::write(root.join("a.rs"), "impl Foo {\n    x{,3} aaa {} \u{3b1}\n").unwrap();
+    let tools =
+        build_subagent_coding_tools(&root, &[SubagentToolName::Grep], SubagentCodingObserver::default()).unwrap();
+    let hits = |pattern: &str| {
+        let found = run(&tools, "grep", json!({ "pattern": pattern })).unwrap_or_else(|e| panic!("{pattern}: {e}"));
+        let text = text_of(&found);
+        if text == "[no matches]" { 0 } else { text.lines().count() }
+    };
+    for pattern in [
+        "impl Foo {",
+        r"^impl \w+ {$",
+        "x{,3}",
+        "x{,",
+        "{}",
+        "a{3}",
+        "a{2,}",
+        "a{1,2} {",
+        "[{] ?",
+        r"\p{Greek}",
+        r"Foo \{",
+        r"\x{46}oo",
+    ] {
+        assert!(hits(pattern) > 0, "{pattern}");
+    }
+    assert_eq!((hits("a{4}"), hits("Bar {")), (0, 0));
+}
+
 /// ts: model-supplied glob patterns use a bounded linear-time matcher
 #[test]
 fn model_supplied_glob_patterns_use_a_bounded_linear_time_matcher() {

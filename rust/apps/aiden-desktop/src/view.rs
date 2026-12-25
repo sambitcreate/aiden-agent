@@ -1248,8 +1248,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     for surface in crate::environment_ui::environment_surfaces(s, cx) {
         root = root.child(surface);
     }
-    if let Some(cards) = crate::app_controls::app_controls_overlay(s) {
-        root = root.child(cards);
+    for overlay in crate::app_controls::app_controls_overlays(s) {
+        root = root.child(overlay);
     }
     if matches!(s.route(), Route::Home | Route::Chat { .. })
         && let Some(shown) = presentation_overlay(s)
@@ -1314,10 +1314,6 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
     // Files' "Discard unsaved edits?" before another file opens.
     if let Some(d) = crate::environment_ui::file_open::dialog(s) {
-        root = root.child(layer(d));
-    }
-    // What a settings card asks before a change.
-    if let Some(d) = crate::app_controls::confirmation_dialog(s) {
         root = root.child(layer(d));
     }
     // The sidebar's Remove “name” confirmation.

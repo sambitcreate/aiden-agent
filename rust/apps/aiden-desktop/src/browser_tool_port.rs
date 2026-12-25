@@ -698,6 +698,21 @@ pub fn approval_target_url(workspaces: &ChatWorkspaces, chat_id: &str, tab_id: O
     state.tabs.into_iter().find(|t| t.id == tab_id).map(|t| t.url)
 }
 
+/// `prepareBrowserToolApproval(...).summary`: the action and the page it acts on
+/// (`browserToolApprovalSummary(name)` + `\n` + the target tab's URL).
+pub fn browser_approval_summary(
+    workspaces: &ChatWorkspaces,
+    chat_id: &str,
+    tool_name: &str,
+    args: &aiden_json::Object,
+) -> String {
+    let action = aiden_browser::tools::browser_tool_approval_summary(tool_name);
+    match approval_target_url(workspaces, chat_id, args.get("tabId").and_then(aiden_json::Value::as_str)) {
+        Some(url) => format!("{action}\n{url}"),
+        None => action.to_owned(),
+    }
+}
+
 /// Each turn's browser discovery gateway by browser service and chat (`browserDiscovery`).
 #[allow(clippy::type_complexity)]
 static BROWSER_DISCOVERIES: std::sync::LazyLock<

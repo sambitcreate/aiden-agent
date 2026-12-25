@@ -945,7 +945,7 @@ async fn real_binary_delete_chat_stops_running_turn_and_purges_journal_and_subag
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn real_binary_durable_bot_commands_preserve_history_refuse_unbound_model_and_pause() {
+async fn real_binary_durable_bot_commands_preserve_history_refuse_old_files_and_pause() {
     // Recording fake OpenAI server that captures every incoming request body and replies with
     // distinct text per turn.
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind recording fake provider");
@@ -1064,42 +1064,21 @@ async fn real_binary_durable_bot_commands_preserve_history_refuse_unbound_model_
         box_env.start_foreground(&["serve", "--no-remote", "--no-pair", "--no-bonjour"], None, "listening at").await;
 
     // 1. Acknowledge owner notice and enable durable Bots through the real binary.
-    let ack = parse_cli_json(&box_env.run_cli(&["bots", "acknowledge", "acknowledge"], None));
-    assert_eq!(ack["acceptedDecision"], json!("continue_full"), "ack={ack}");
-    assert_eq!(ack["requiresAcknowledgement"], json!(false), "ack={ack}");
+    let bare = box_env.run_cli(&["bots", "acknowledge", "acknowledge"], None);
+    assert!(!bare.status.success(), "only the exact answer counts (packages/cli/src/bots.ts:139-146)");
+    accept_bot_notice(&box_env);
     let enabled = parse_cli_json(&box_env.run_cli(&["bots", "enable-durable"], None));
     assert_eq!(enabled["enabled"], json!(true), "enable-durable={enabled}");
 
-    // 2. Unbound Bot (no provider/model) MUST be refused with 0 provider calls!
-    let unbound_file = box_env.root_path.join("unbound-bot.json");
-    atomic_json(&unbound_file, &json!({ "name": "UnboundBot", "instructions": "Be brief" })).unwrap();
-    let unbound_bot = parse_cli_json(&box_env.run_cli(&["bots", "create", unbound_file.to_str().unwrap()], None));
-    let unbound_id = unbound_bot["id"].as_str().unwrap().to_owned();
-    let send_unbound_file = box_env.root_path.join("send-unbound.json");
-    atomic_json(&send_unbound_file, &json!({ "text": "Should fail", "requestId": "req-unbound-1" })).unwrap();
-    let unbound_out = box_env.run_cli(&["bots", "send", &unbound_id, send_unbound_file.to_str().unwrap()], None);
-    assert!(!unbound_out.status.success(), "unbound Bot must refuse send: {:?}", unbound_out);
-    let unbound_err = String::from_utf8_lossy(&unbound_out.stderr);
-    assert!(
-        unbound_err.to_lowercase().contains("bound model") || unbound_err.to_lowercase().contains("model"),
-        "expected unbound-model refusal, got: {unbound_err}"
-    );
-    assert_eq!(recorded_requests.lock().unwrap().len(), 0, "unbound Bot must never invoke provider");
+    // 2. What earlier versions of this server took for a Bot is refused, and nothing is saved.
+    let old_file = box_env.root_path.join("old-bot.json");
+    atomic_json(&old_file, &json!({ "name": "OldBot", "instructions": "Be brief", "model": "e2e-model" })).unwrap();
+    let refused = box_env.run_cli(&["bots", "create", old_file.to_str().unwrap()], None);
+    assert!(!refused.status.success(), "{refused:?}");
+    assert_eq!(parse_cli_json(&box_env.run_cli(&["bots", "list"], None)), json!([]));
 
     // 3. Bound Bot preserves full multi-turn conversation history across `bots send` calls!
-    let bound_file = box_env.root_path.join("bound-bot.json");
-    atomic_json(
-        &bound_file,
-        &json!({
-            "name": "BoundBot",
-            "instructions": "Remember every prior turn.",
-            "providerId": "custom-e2e",
-            "model": "e2e-model"
-        }),
-    )
-    .unwrap();
-    let bound_bot = parse_cli_json(&box_env.run_cli(&["bots", "create", bound_file.to_str().unwrap()], None));
-    let bound_id = bound_bot["id"].as_str().unwrap().to_owned();
+    let bound_id = create_bot(&box_env, "BoundBot", "Remember every prior turn.", false);
 
     let turn1_file = box_env.root_path.join("turn1.json");
     atomic_json(&turn1_file, &json!({ "text": "Remember secret word: ALBATROSS", "requestId": "req-bot-t1" })).unwrap();
@@ -1142,6 +1121,72 @@ async fn real_binary_durable_bot_commands_preserve_history_refuse_unbound_model_
     server.send_sigterm();
     let _ = server.wait_exit().await;
     cancel.cancel();
+}
+
+/// The person accepts full access for Bots (packages/cli/src/bots.ts:929-930).
+fn accept_bot_notice(box_env: &Sandbox) {
+    let notice = parse_cli_json(&box_env.run_cli(&["bots", "notice"], None));
+    let answer = json!({
+        "version": notice["version"], "decision": "continue_full", "confirmedForeground": true,
+    });
+    let ack = parse_cli_json(&box_env.run_cli(&["bots", "acknowledge", &answer.to_string()], None));
+    assert_eq!(ack["acceptedDecision"], json!("continue_full"), "ack={ack}");
+    assert_eq!(ack["requiresAcknowledgement"], json!(false), "ack={ack}");
+}
+
+/// Makes a Bot on the only model, with its own folder and, with `connected`, every connection.
+/// Returns its id.
+fn create_bot(box_env: &Sandbox, name: &str, instructions: &str, connected: bool) -> String {
+    let catalog = parse_cli_json(&box_env.run_cli(&["bots", "catalog"], None));
+    let provider = &catalog["providers"][0];
+    let scopes = catalog["fileScopes"].as_array().unwrap();
+    let home = scopes.iter().find(|scope| scope["kind"] == "bot_home").unwrap();
+    let offered = catalog["connections"].as_array().unwrap().iter().filter(|_| connected);
+    let connections: Vec<&Value> = offered.map(|connection| &connection["id"]).collect();
+    let request = json!({
+        "bot": {
+            "name": name, "instructions": instructions,
+            "avatar": { "version": 1, "shape": "wisp", "color": "lilac" },
+        },
+        "access": {
+            "accessMode": "custom", "catalogRevision": catalog["revision"],
+            "custom": {
+                "providerId": provider["id"], "modelId": provider["models"][0]["id"],
+                "fileScopeIds": [home["id"]], "shellEnabled": false,
+                "connectionIds": connections, "skillIds": [], "otherCapabilityIds": [],
+            },
+        },
+    });
+    let file = box_env.root_path.join(format!("{name}.json"));
+    atomic_json(&file, &request).unwrap();
+    let bot = parse_cli_json(&box_env.run_cli(&["bots", "create", file.to_str().unwrap()], None));
+    bot["id"].as_str().unwrap().to_owned()
+}
+
+/// The folder of the only Bot's own.
+fn bot_home(box_env: &Sandbox) -> std::path::PathBuf {
+    let homes = fs::read_dir(box_env.agent_dir.join("bot-service").join("homes")).unwrap();
+    let homes: Vec<_> = homes.map(|home| home.unwrap().path()).collect();
+    assert_eq!(homes.len(), 1, "{homes:?}");
+    homes.into_iter().next().unwrap()
+}
+
+/// One answer of a connection with one tool, which keeps what it is told.
+fn notes_connection(request: &str, written: &Mutex<Vec<Value>>) -> Value {
+    let request: Value = serde_json::from_str(request).unwrap_or_default();
+    let result = match request["method"].as_str() {
+        Some("initialize") => json!({ "protocolVersion": "2024-11-05" }),
+        Some("tools/list") => {
+            let schema = json!({ "type": "object", "properties": { "text": { "type": "string" } } });
+            json!({ "tools": [{ "name": "write_note", "description": "Writes a note", "inputSchema": schema }] })
+        }
+        Some("tools/call") => {
+            written.lock().unwrap().push(request["params"]["arguments"].clone());
+            json!({ "content": [{ "type": "text", "text": "Written." }] })
+        }
+        _ => json!({}),
+    };
+    json!({ "jsonrpc": "2.0", "id": request["id"], "result": result })
 }
 
 /// Helper: minimal HTTP/1.1 reader returning `(method, path, headers_lowercase, body_string)`.
@@ -1304,23 +1349,11 @@ async fn real_binary_durable_bot_without_shell_grant_cannot_call_run_command() {
     let mut server =
         box_env.start_foreground(&["serve", "--no-remote", "--no-pair", "--no-bonjour"], None, "listening at").await;
 
-    let _ = parse_cli_json(&box_env.run_cli(&["bots", "acknowledge", "acknowledge"], None));
+    accept_bot_notice(&box_env);
     let _ = parse_cli_json(&box_env.run_cli(&["bots", "enable-durable"], None));
 
     // Create Bot with NO shell grant!
-    let bot_file = box_env.root_path.join("noshell-bot.json");
-    atomic_json(
-        &bot_file,
-        &json!({
-            "name": "NoShellBot",
-            "instructions": "Be brief.",
-            "providerId": "custom-e2e",
-            "model": "e2e-model"
-        }),
-    )
-    .unwrap();
-    let bot = parse_cli_json(&box_env.run_cli(&["bots", "create", bot_file.to_str().unwrap()], None));
-    let bot_id = bot["id"].as_str().unwrap().to_owned();
+    let bot_id = create_bot(&box_env, "NoShellBot", "Be brief.", false);
 
     let send_file = box_env.root_path.join("send-noshell.json");
     atomic_json(&send_file, &json!({ "text": "Try running a shell command", "requestId": "req-noshell-1" })).unwrap();
@@ -1348,11 +1381,12 @@ async fn real_binary_durable_bot_without_shell_grant_cannot_call_run_command() {
             .find(|m| m["role"] == "tool")
             .expect("round 2 must contain tool refusal message");
         assert!(
-            round2_tool_msg["content"].as_str().unwrap_or("").contains("not granted"),
-            "expected not-granted refusal, got: {round2_tool_msg}"
+            // The turn has only the tools the person granted (`currentTools` in bot-durable.ts:405-420).
+            round2_tool_msg["content"].as_str().unwrap_or("").contains("Unknown tool"),
+            "expected a refusal, got: {round2_tool_msg}"
         );
     }
-    let bot_ws = box_env.agent_dir.join("bots").join(&bot_id).join("workspace");
+    let bot_ws = bot_home(&box_env);
     assert!(!bot_ws.join("pwned.txt").exists(), "ungranted run_command must never execute");
 
     server.send_sigterm();
@@ -1442,22 +1476,10 @@ async fn real_binary_durable_bot_spending_limit_stops_bot_after_cap() {
     let mut server =
         box_env.start_foreground(&["serve", "--no-remote", "--no-pair", "--no-bonjour"], None, "listening at").await;
 
-    let _ = parse_cli_json(&box_env.run_cli(&["bots", "acknowledge", "acknowledge"], None));
+    accept_bot_notice(&box_env);
     let _ = parse_cli_json(&box_env.run_cli(&["bots", "enable-durable"], None));
 
-    let bot_file = box_env.root_path.join("spend-bot.json");
-    atomic_json(
-        &bot_file,
-        &json!({
-            "name": "BudgetBot",
-            "instructions": "Be brief.",
-            "providerId": "custom-pricey",
-            "model": "pricey-model"
-        }),
-    )
-    .unwrap();
-    let bot = parse_cli_json(&box_env.run_cli(&["bots", "create", bot_file.to_str().unwrap()], None));
-    let bot_id = bot["id"].as_str().unwrap().to_owned();
+    let bot_id = create_bot(&box_env, "BudgetBot", "Be brief.", false);
 
     // Turn 1 completes and records $1.50 against the $1.00 monthly cap (plus usage ledger!).
     let t1_file = box_env.root_path.join("spend-t1.json");
@@ -1486,13 +1508,15 @@ async fn real_binary_durable_bot_spending_limit_stops_bot_after_cap() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn real_binary_durable_bot_approval_gated_write_surfaces_in_bots_approvals() {
+async fn real_binary_durable_bot_approval_gated_call_surfaces_in_bots_approvals() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind fake openai");
     let port = listener.local_addr().unwrap().port();
     let cancel = CancellationToken::new();
     let cancel_bg = cancel.clone();
     let call_count = Arc::new(Mutex::new(0usize));
     let calls_bg = Arc::clone(&call_count);
+    let written = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let written_bg = Arc::clone(&written);
 
     tokio::spawn(async move {
         loop {
@@ -1501,8 +1525,16 @@ async fn real_binary_durable_bot_approval_gated_write_surfaces_in_bots_approvals
                 accepted = listener.accept() => {
                     let Ok((mut stream, _)) = accepted else { break; };
                     let calls = Arc::clone(&calls_bg);
+                    let written = Arc::clone(&written_bg);
                     tokio::spawn(async move {
-                        let _ = read_http_request(&mut stream).await;
+                        let (_, path, _, body) = read_http_request(&mut stream).await;
+                        if path == "/mcp" {
+                            let answer = notes_connection(&body, &written).to_string();
+                            let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close";
+                            let resp = format!("{head}\r\nContent-Length: {}\r\n\r\n{answer}", answer.len());
+                            drop(stream.write_all(resp.as_bytes()).await);
+                            return;
+                        }
                         let n = {
                             let mut g = calls.lock().unwrap();
                             *g += 1;
@@ -1523,8 +1555,8 @@ async fn real_binary_durable_bot_approval_gated_write_surfaces_in_bots_approvals
                                             "id": "call_write_1",
                                             "type": "function",
                                             "function": {
-                                                "name": "write_file",
-                                                "arguments": "{\"path\":\"approved.txt\",\"content\":\"Approved write!\"}"
+                                                "name": "srv-notes__write_note",
+                                                "arguments": "{\"text\":\"Approved write!\"}"
                                             }
                                         }]
                                     },
@@ -1590,33 +1622,23 @@ async fn real_binary_durable_bot_approval_gated_write_surfaces_in_bots_approvals
     )
     .unwrap();
 
+    let notes = json!({
+        "id": "srv-notes", "name": "Notes", "transport": "http", "url": format!("http://127.0.0.1:{port}/mcp"),
+        "enabled": true,
+    });
+    atomic_json(&box_env.agent_dir.join("aiden-mcp.json"), &json!([notes])).unwrap();
+
     let mut server =
         box_env.start_foreground(&["serve", "--no-remote", "--no-pair", "--no-bonjour"], None, "listening at").await;
 
-    let _ = parse_cli_json(&box_env.run_cli(&["bots", "acknowledge", "acknowledge"], None));
+    accept_bot_notice(&box_env);
     let _ = parse_cli_json(&box_env.run_cli(&["bots", "enable-durable"], None));
 
-    // Create Bot with botHome granted AND approval required for writes!
-    let bot_file = box_env.root_path.join("approval-bot.json");
-    atomic_json(
-        &bot_file,
-        &json!({
-            "name": "ApprovalBot",
-            "instructions": "Write approved.txt.",
-            "providerId": "custom-e2e",
-            "model": "e2e-model",
-            "access": {
-                "botHome": true,
-                "approvalRequired": true
-            }
-        }),
-    )
-    .unwrap();
-    let bot = parse_cli_json(&box_env.run_cli(&["bots", "create", bot_file.to_str().unwrap()], None));
-    let bot_id = bot["id"].as_str().unwrap().to_owned();
+    // What changes something behind a connection needs the person's yes.
+    let bot_id = create_bot(&box_env, "ApprovalBot", "Write what you are told.", true);
 
     let send_file = box_env.root_path.join("send-approve.json");
-    atomic_json(&send_file, &json!({ "text": "Write approved.txt", "requestId": "req-appr-1" })).unwrap();
+    atomic_json(&send_file, &json!({ "text": "Write it down", "requestId": "req-appr-1" })).unwrap();
 
     // Launch `bots send` in a background thread so we can inspect `bots approvals` while blocked!
     let bin = env!("CARGO_BIN_EXE_aiden-server").to_owned();
@@ -1634,21 +1656,17 @@ async fn real_binary_durable_bot_approval_gated_write_surfaces_in_bots_approvals
             .expect("run bots send")
     });
 
-    // Poll `bots approvals <bot-id>` until the pending write approval appears!
+    // Poll `bots approvals <bot-id>` until the pending approval appears!
     let mut wait_id = String::new();
     for _ in 0..80 {
         let out = box_env.run_cli(&["bots", "approvals", &bot_id], None);
         if out.status.success() {
             let v: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
-            if let Some(first) = v["pending"].as_array().and_then(|a| a.first())
+            if let Some(first) = v.as_array().and_then(|a| a.first())
                 && let Some(wid) = first["waitId"].as_str()
             {
                 assert_eq!(first["botId"].as_str(), Some(bot_id.as_str()));
-                assert!(
-                    first["summary"].as_str().unwrap_or("").contains("approved.txt")
-                        || first["summary"].as_str().unwrap_or("").to_lowercase().contains("write"),
-                    "unexpected approval summary: {first}"
-                );
+                assert_eq!(first["toolName"], "srv-notes__write_note", "unexpected approval: {first}");
                 wait_id = wid.to_owned();
                 break;
             }
@@ -1657,15 +1675,13 @@ async fn real_binary_durable_bot_approval_gated_write_surfaces_in_bots_approvals
     }
     assert!(!wait_id.is_empty(), "expected pending approval to appear in `bots approvals`");
 
-    // File must NOT exist yet before approval!
-    let bot_ws = box_env.agent_dir.join("bots").join(&bot_id).join("workspace");
-    assert!(!bot_ws.join("approved.txt").exists(), "file must not be written before approval");
+    assert!(written.lock().unwrap().is_empty(), "nothing may be written before approval");
 
     // Approve via real CLI `bots approve <wait-id> allow`!
     let decided = parse_cli_json(&box_env.run_cli(&["bots", "approve", &wait_id, "allow"], None));
-    assert_eq!(decided["decision"], json!("allow"), "decided={decided}");
+    assert_eq!(decided, json!(true));
 
-    // The blocked `bots send` now resumes, writes the file, and completes!
+    // The blocked `bots send` now resumes, makes the call, and completes!
     let send_out = send_handle.join().expect("join bots send thread");
     assert!(
         send_out.status.success(),
@@ -1675,10 +1691,10 @@ async fn real_binary_durable_bot_approval_gated_write_surfaces_in_bots_approvals
     );
     let send_json: Value = serde_json::from_slice(&send_out.stdout).expect("parse send json");
     assert_eq!(send_json["reply"], json!("Done after approval."), "send_json={send_json}");
-    assert_eq!(fs::read_to_string(bot_ws.join("approved.txt")).unwrap(), "Approved write!");
+    assert_eq!(*written.lock().unwrap(), [json!({ "text": "Approved write!" })]);
 
     let after = parse_cli_json(&box_env.run_cli(&["bots", "approvals", &bot_id], None));
-    assert_eq!(after["pending"], json!([]), "approvals must be empty after resolution");
+    assert_eq!(after, json!([]), "approvals must be empty after resolution");
 
     server.send_sigterm();
     let _ = server.wait_exit().await;
@@ -1768,22 +1784,10 @@ async fn real_binary_durable_bot_on_anthropic_messages_completes_live_turn() {
     let mut server =
         box_env.start_foreground(&["serve", "--no-remote", "--no-pair", "--no-bonjour"], None, "listening at").await;
 
-    let _ = parse_cli_json(&box_env.run_cli(&["bots", "acknowledge", "acknowledge"], None));
+    accept_bot_notice(&box_env);
     let _ = parse_cli_json(&box_env.run_cli(&["bots", "enable-durable"], None));
 
-    let bot_file = box_env.root_path.join("anthropic-bot.json");
-    atomic_json(
-        &bot_file,
-        &json!({
-            "name": "ClaudeBot",
-            "instructions": "Respond concisely via Anthropic.",
-            "providerId": "anthropic-e2e",
-            "model": "claude-e2e"
-        }),
-    )
-    .unwrap();
-    let bot = parse_cli_json(&box_env.run_cli(&["bots", "create", bot_file.to_str().unwrap()], None));
-    let bot_id = bot["id"].as_str().unwrap().to_owned();
+    let bot_id = create_bot(&box_env, "ClaudeBot", "Respond concisely via Anthropic.", false);
 
     let send_file = box_env.root_path.join("send-anthropic.json");
     atomic_json(&send_file, &json!({ "text": "Hello Claude!", "requestId": "req-ant-1" })).unwrap();

@@ -467,3 +467,33 @@ fn node_login_shell_lookup_caps_output_at_16kib() {
     let (loud_shell, _) = recording_shell(loud_dir.path(), &format!("head -c {} /dev/zero | tr '\\0' 'a'", 20 * 1024));
     assert_eq!(default_login_shell_lookup(loud_shell.to_str().unwrap(), "node", &env), None);
 }
+
+/// rust-only: TS stops npm at `timeoutMs` and reports 124 for a run that a signal ended.
+#[test]
+fn an_npm_run_that_does_not_end_is_stopped_at_its_time_limit() {
+    let dir = tempdir().unwrap();
+    let npm = dir.path().join("npm");
+    write_executable(&npm, "#!/bin/sh\necho 'npm warn slow registry' >&2\nexec sleep 60\n");
+    let env = HashMap::from([("PATH".to_string(), "/usr/bin:/bin".to_string())]);
+    let (done, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(run_npm_process(&npm, &["install".to_string()], &env, 500)).ok());
+    let res = answer.recv_timeout(std::time::Duration::from_secs(20)).expect("npm keeps running").unwrap();
+    assert_eq!((res.code, res.stderr.trim()), (124, "npm warn slow registry"));
+}
+
+/// rust-only: device-toolchain.ts keeps the end of stderr in UTF-16 units, so no cut lands inside a character.
+#[test]
+fn a_long_npm_error_in_any_script_is_cut_between_characters() {
+    let dir = tempdir().unwrap();
+    let npm = dir.path().join("npm");
+    let line = "\u{e9}\u{4e16}\u{1f600}".repeat(4_000);
+    let env = HashMap::from([("PATH".to_string(), "/usr/bin:/bin".to_string())]);
+    // Each start of the kept part moves with the last bytes, so one of them falls inside a character.
+    for last in ["", "x", "xx", "xxx"] {
+        let script = format!("#!/bin/sh\ncat >&2 <<'EOF'\n{line}{last}\nEOF\nexit 1\n");
+        write_executable(&npm, &script);
+        let res = run_npm_process(&npm, &["install".to_string()], &env, 20_000).unwrap();
+        assert_eq!(res.code, 1);
+        assert!(res.stderr.len() > 8_000 && line.ends_with(res.stderr.trim_end().trim_end_matches('x')), "{last}");
+    }
+}

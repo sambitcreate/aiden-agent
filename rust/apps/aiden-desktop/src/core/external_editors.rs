@@ -678,25 +678,22 @@ fn spotlight_query() -> String {
     format!("kMDItemContentType == \"com.apple.application-bundle\" && ({})", clauses.join(" || "))
 }
 
+/// What a system tool prints, or `None` when it failed or did not answer.
+fn tool_answer(command: &mut Command) -> Option<String> {
+    aiden_core::run_bounded_command(command, std::time::Duration::from_secs(10), 16 * 1024 * 1024).ok()
+}
+
 fn read_bundle_identifier(app_path: &Path) -> Option<String> {
-    let output = Command::new("/usr/bin/mdls")
-        .args(["-raw", "-name", "kMDItemCFBundleIdentifier"])
-        .arg(app_path)
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&output.stdout).trim().trim_matches('"').to_owned();
+    let mut mdls = Command::new("/usr/bin/mdls");
+    let answer = tool_answer(mdls.args(["-raw", "-name", "kMDItemCFBundleIdentifier"]).arg(app_path))?;
+    let text = answer.trim().trim_matches('"').to_owned();
     (!text.is_empty() && text != "(null)").then_some(text)
 }
 
 fn discover_macos_editors(home: Option<&Path>) -> Vec<ResolvedExternalEditor> {
     let mut paths: Vec<PathBuf> = Vec::new();
-    if let Ok(output) = Command::new("/usr/bin/mdfind").arg(spotlight_query()).output()
-        && output.status.success()
-    {
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
+    if let Some(found) = tool_answer(Command::new("/usr/bin/mdfind").arg(spotlight_query())) {
+        for line in found.lines() {
             let trimmed = line.trim();
             if !trimmed.is_empty() {
                 paths.push(PathBuf::from(trimmed));
@@ -739,15 +736,11 @@ fn discover_linux_editors(env: &EnvSnapshot) -> Vec<ResolvedExternalEditor> {
         .map(|root| root.join("flatpak"))
         .find(|p| is_executable_file(p))
         .and_then(|executable_path| {
-            let output =
-                Command::new(&executable_path).args(["list", "--app", "--columns=application"]).output().ok()?;
-            output.status.success().then(|| LinuxFlatpakInstallation {
+            let mut flatpak = Command::new(&executable_path);
+            let list = tool_answer(flatpak.args(["list", "--app", "--columns=application"]))?;
+            Some(LinuxFlatpakInstallation {
                 executable_path,
-                application_ids: String::from_utf8_lossy(&output.stdout)
-                    .lines()
-                    .map(|l| l.trim().to_owned())
-                    .filter(|l| !l.is_empty())
-                    .collect(),
+                application_ids: list.lines().map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()).collect(),
             })
         });
     resolve_installed_linux_editors(&search_paths, flatpak.as_ref())

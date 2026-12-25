@@ -6,7 +6,7 @@
 //! - [`IdSource`]: UUID v4 ids, with a seeded [`SequentialIds`] for tests.
 //! - [`Platform`], [`HostCapabilities`], [`HostIntegrations`]: what this build can do (D10).
 //! - [`Utf16Index`]: UTF-16 offsets (what TS stores on disk and on the wire) to byte offsets.
-//! - [`run_bounded_command`]: a short probe command with a deadline and an output limit.
+//! - [`run_bounded_command`], [`bounded_output`]: a short command with a deadline and an output limit.
 //! - [`EnvSnapshot`]: the immutable environment values Aiden reads, built only by apps.
 //! - [`loopback_ports`]: the ports Aiden's own services listen on.
 //! - [`QuitFence`]: set once a quit is final, so no service starts new work during teardown.
@@ -35,7 +35,7 @@ pub use awake_timer::{
     DEFAULT_AWAKE_TIMER_OVERRUN_THRESHOLD_MS, DEFAULT_AWAKE_TIMER_SLICE_MS, detect_timer_overrun, is_timer_overrun,
     set_awake_timeout,
 };
-pub use bounded_command::{BoundedCommandError, run_bounded_command};
+pub use bounded_command::{BoundedCommandError, BoundedOutput, bounded_output, run_bounded_command};
 pub use capabilities::{HostCapabilities, HostIntegrations};
 pub use clock::{Clock, FakeClock, SystemClock};
 pub use env::EnvSnapshot;

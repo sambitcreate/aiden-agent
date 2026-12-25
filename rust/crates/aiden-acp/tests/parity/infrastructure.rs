@@ -854,7 +854,7 @@ async fn the_tool_bridge_requires_its_bearer_token_and_validates_arguments_again
             }))
             .unwrap();
             tokio::task::spawn_blocking(move || {
-                let agent = ureq::Agent::new_with_defaults();
+                let agent = ureq::Agent::config_builder().http_status_as_error(false).build().new_agent();
                 agent
                     .post(&u)
                     .header("authorization", &a)
@@ -874,6 +874,11 @@ async fn the_tool_bridge_requires_its_bearer_token_and_validates_arguments_again
     assert_eq!(calls.lock().unwrap().len(), 0);
     assert!(call(json!({ "value": "x" })).await.contains(r#""ok""#));
     assert_eq!(calls.lock().unwrap().len(), 1);
+    // The largest inline visual fits after its worst JSON escaping (generative-ui-bridge.test.ts:381).
+    assert!(call(json!({ "value": "\u{1}".repeat(512 * 1024) })).await.contains(r#""ok""#));
+    let refused = call(json!({ "value": "x".repeat(4 * 1024 * 1024) })).await;
+    assert!(refused.contains("larger than Aiden accepts (3.5 MiB)"), "{refused}");
+    assert_eq!(calls.lock().unwrap().len(), 2, "a refused request never runs");
     bridge.set_tools(&[]);
     assert!(call(json!({ "value": "x" })).await.contains("not available"));
     bridge.close().await;

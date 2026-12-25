@@ -33,6 +33,8 @@ use rune::{Cx, El, TextEdit, col};
 
 use crate::{has_text, is_checked, is_disabled, states, texts};
 
+mod mac_app;
+
 fn make_preset_server(preset: &ConnectorCatalogEntry) -> McpServer {
     server_from_preset(preset, None, &McpPresetHost { platform: "darwin".to_owned(), homedir: "/Users/me".to_owned() })
         .expect("preset server")
@@ -113,6 +115,8 @@ pub(super) struct McpTestHost {
     pub(super) tool_list: Option<Vec<McpToolSummary>>,
     oauth_status: McpOAuthStatusView,
     mac_app_status: McpMacAppStatusView,
+    mac_app_answers_later: bool,
+    mac_app_runs: Vec<u64>,
     shareable_providers: Vec<McpShareableProviderView>,
     save_error: Option<String>,
     save_pending: bool,
@@ -159,6 +163,8 @@ impl Default for McpTestHost {
             tool_list: None,
             oauth_status: McpOAuthStatusView::default(),
             mac_app_status: McpMacAppStatusView::default(),
+            mac_app_answers_later: false,
+            mac_app_runs: Vec::new(),
             shareable_providers: Vec::new(),
             save_error: None,
             save_pending: false,
@@ -342,13 +348,17 @@ impl SettingsHost for McpTestHost {
     fn mcp_oauth_status(&self, _server_id: &str) -> McpOAuthStatusView {
         self.oauth_status.clone()
     }
-    fn mcp_mac_app_status(&self, _preset_id: &str) -> McpMacAppStatusView {
-        self.mac_app_status.clone()
+    fn mcp_mac_app_status(&mut self, _preset_id: &str, run: u64) -> McpHostCall<McpMacAppStatusView> {
+        if self.mac_app_answers_later {
+            self.mac_app_runs.push(run);
+            return McpHostCall::Pending;
+        }
+        McpHostCall::Ready(Ok(self.mac_app_status.clone()))
     }
-    fn mcp_open_mac_app(&mut self, preset_id: &str) -> Result<bool, String> {
+    fn mcp_open_mac_app(&mut self, preset_id: &str, run: u64) -> McpHostCall<McpMacAppStatusView> {
         self.open_mac_app_calls.push(preset_id.to_owned());
         self.mac_app_status.open = true;
-        Ok(true)
+        self.mcp_mac_app_status(preset_id, run)
     }
     fn mcp_set_preset_key(&mut self, server_id: &str, key: &str) -> Result<bool, String> {
         self.preset_key_calls.push((server_id.to_owned(), key.to_owned()));

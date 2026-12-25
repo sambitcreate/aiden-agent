@@ -13,6 +13,9 @@ use aiden_tools::seam::ToolCall;
 use tempfile::TempDir;
 
 use super::*;
+mod answers;
+mod sign_in;
+
 use crate::app::{AppEvent, UiEvent};
 use crate::launch::{bootstrap, launch_env, test_profile};
 
@@ -59,20 +62,36 @@ pub(super) fn run_until(s: &mut App, done: impl Fn(&App) -> bool) {
 
 /// A chat whose saved reply shows a spending card.
 pub(super) fn chat_with_card(s: &mut App) -> (String, aiden_app_proposals::ProposalView) {
+    let ask = json!({ "action": "propose_spending_limit", "chatUsd": 12.5 });
+    chat_with(s, "aiden_system_proposals", ask)
+}
+
+/// A chat whose saved reply shows the one card `tool` answered `arguments` with.
+fn chat_with(s: &mut App, tool: &str, arguments: Value) -> (String, aiden_app_proposals::ProposalView) {
     let chat = s
         .services
         .chats
         .create(NewChat { workspace_id: Some("default".into()), ..Default::default() })
         .expect("a chat");
     let chat_id = chat.get("id").and_then(Value::as_str).unwrap().to_owned();
-    let ask = json!({ "action": "propose_spending_limit", "chatUsd": 12.5 });
-    call(s, turn(&chat_id, None), "aiden_system_proposals", ask).expect("a card");
+    // Off the window's thread, as in a turn: some tools ask the window what they need to know.
+    let proposals = s.app_proposals_service();
+    let (tools, answered) = (build_app_tools(&proposals, turn(&chat_id, None)), Arc::new(Mutex::new(None)));
+    let spec = tools.into_iter().find(|spec| spec.name == tool).expect("the tool");
+    let slot = Arc::clone(&answered);
+    std::thread::spawn(move || {
+        let answer = (spec.execute)(&ToolCall::new("call", arguments), None).map(drop).map_err(|e| e.to_string());
+        proposals.host.window.post(move |_| *slot.lock().unwrap() = Some(answer));
+    });
+    run_until(s, |_| answered.lock().unwrap().is_some());
+    answered.lock().unwrap().take().unwrap().expect("a card");
     assert_eq!(s.owned_proposals(&chat_id), Vec::new(), "no saved message shows it yet");
 
     let refs = s.take_shown_proposals(&chat_id).expect("the reply's cards");
     assert_eq!(s.take_shown_proposals(&chat_id), None, "one reply keeps them");
     let reply = json!({ "role": "assistant", "content": "", "appProposals": refs });
     s.services.chats.append_message(&chat_id, &reply, AppendMeta::default()).expect("the reply");
+    s.app_controls.proposals.refresh();
     let mut cards = s.owned_proposals(&chat_id);
     assert_eq!(cards.len(), 1);
     (chat_id, cards.remove(0))

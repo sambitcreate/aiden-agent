@@ -45,6 +45,7 @@ fn worktree_facts() -> StorageWorktreeFacts {
         terminal_open: false,
         changing: false,
         git_state_known: true,
+        git_state_skipped: false,
         routine_count: Some(0),
     }
 }
@@ -749,4 +750,45 @@ fn cleanup_requests_parse_strictly_and_default_window() {
             "unexpected error for {bad}: {err}"
         );
     }
+}
+
+/// rust-only: main v0.74's "a worktree whose Git check was skipped by the budget gets its own kept reason"
+#[test]
+fn worktree_skipped_by_the_budget_gets_its_own_kept_reason() {
+    let mut facts = worktree_facts();
+    facts.git_state_known = false;
+    facts.git_state_skipped = true;
+    let view = classify_worktree(&facts, NOW);
+    assert!(view.protected);
+    assert_eq!(view.protection_reason, Some(StorageProtectionReason::UncheckedGitState));
+    assert_eq!(
+        StorageProtectionReason::UncheckedGitState.copy(),
+        "Aiden didn\u{2019}t check its Git state because the scan stopped early"
+    );
+}
+
+/// rust-only: main v0.74's "measurePathBytes produces identical byte totals, hard-link attribution, and onFile order at concurrency 1 and bounded concurrency"
+#[tokio::test]
+async fn measuring_many_folders_visits_files_in_the_same_order_every_time() {
+    let root = tempfile::tempdir().unwrap();
+    for index in 0..40 {
+        write_file_with_bytes(&root.path().join(format!("d{index:02}/sub/a.bin")), 100 + index).await;
+        write_file_with_bytes(&root.path().join(format!("d{index:02}/b.bin")), 200 + index).await;
+    }
+    std::fs::hard_link(root.path().join("d00/b.bin"), root.path().join("d39/linked.bin")).unwrap();
+    let mut runs = Vec::new();
+    for _ in 0..3 {
+        let mut budget = create_storage_scan_budget(None, None);
+        let mut order = Vec::new();
+        let mut on_file = |path: &Path, bytes: u64| order.push((path.to_owned(), bytes));
+        let options = MeasureOptions { on_file: Some(&mut on_file), ..MeasureOptions::default() };
+        let measured = measure_path_bytes(root.path(), &mut budget, options).await;
+        assert!(!measured.truncated);
+        assert_eq!(measured.files, 81);
+        assert_eq!(order.len(), 80, "the hard-linked file counts once");
+        assert_eq!(measured.bytes, order.iter().map(|(_, bytes)| bytes).sum::<u64>());
+        runs.push(order);
+    }
+    assert_eq!(runs[0], runs[1]);
+    assert_eq!(runs[0], runs[2]);
 }
