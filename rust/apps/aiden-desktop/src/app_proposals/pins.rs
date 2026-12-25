@@ -1,13 +1,21 @@
-//! What the person approved, held until the call runs.
+//! What the person approved on a turn's cards, held until the calls run.
 
-use std::collections::VecDeque;
-use std::sync::{Mutex, PoisonError};
+use std::collections::HashMap;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
-/// More approvals than one app has open at a time.
-const MAX_PINS: usize = 256;
+/// The work a turn's cards named, by tool call; `None` once it ran.
+pub struct Pins<T>(Mutex<HashMap<String, Option<T>>>);
 
-/// Approved work by tool call.
-pub struct Pins<T>(Mutex<VecDeque<(String, T)>>);
+/// What the cards say about a call that is about to run.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Pinned<T> {
+    /// No card asked about it.
+    NotAsked,
+    /// The work its card named.
+    Work(T),
+    /// A card asked, and what it named is gone: an approval is good for one run.
+    Spent,
+}
 
 impl<T> Default for Pins<T> {
     fn default() -> Self {
@@ -16,20 +24,26 @@ impl<T> Default for Pins<T> {
 }
 
 impl<T> Pins<T> {
-    /// Keeps `pin` for `call_id`, in place of an earlier one.
-    pub fn hold(&self, call_id: &str, pin: T) {
-        let mut pins = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        pins.retain(|(id, _)| id != call_id);
-        if pins.len() == MAX_PINS {
-            pins.pop_front();
-        }
-        pins.push_back((call_id.to_owned(), pin));
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Option<T>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Takes `call_id`'s pin: an approval is good for one run.
-    pub fn take(&self, call_id: &str) -> Option<T> {
-        let mut pins = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let at = pins.iter().position(|(id, _)| id == call_id)?;
-        pins.remove(at).map(|(_, pin)| pin)
+    /// Keeps `pin` for `call_id`, in place of an earlier one.
+    pub fn hold(&self, call_id: &str, pin: T) {
+        self.lock().insert(call_id.to_owned(), Some(pin));
+    }
+
+    /// Drops what an earlier call with the same id left behind, a declined card's work included:
+    /// some providers use the same ids again in every reply.
+    pub fn forget(&self, call_id: &str) {
+        self.lock().remove(call_id);
+    }
+
+    /// Takes `call_id`'s pin.
+    pub fn take(&self, call_id: &str) -> Pinned<T> {
+        match self.lock().get_mut(call_id) {
+            None => Pinned::NotAsked,
+            Some(pin) => pin.take().map_or(Pinned::Spent, Pinned::Work),
+        }
     }
 }

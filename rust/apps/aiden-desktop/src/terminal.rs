@@ -689,7 +689,9 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
 /// Opens the terminal drawer for the active workspace, spawning its first PTY if needed.
 pub fn open(s: &mut App, tx: &mut Tx) {
     let Some(ctx) = spawn_ctx(s) else { return };
-    s.terminal.ensure_pane(&ctx);
+    if !workspaces::show_pane(s, &ctx) {
+        return;
+    }
     s.terminal.phase = DrawerPhase::Open;
     let now_ms = s.now();
     s.terminal.reset_cursor_blink(now_ms);
@@ -749,7 +751,7 @@ pub fn move_to(s: &mut App, next: TerminalPlacement, tx: &mut Tx) {
     if s.terminal.panes.is_empty()
         && let Some(ctx) = spawn_ctx(s)
     {
-        s.terminal.ensure_pane(&ctx);
+        workspaces::show_pane(s, &ctx);
     }
     match next {
         TerminalPlacement::Side => {
@@ -769,7 +771,7 @@ pub fn reveal_in_side_panel(s: &mut App, tx: &mut Tx) {
     if s.terminal.panes.is_empty()
         && let Some(ctx) = spawn_ctx(s)
     {
-        s.terminal.ensure_pane(&ctx);
+        workspaces::show_pane(s, &ctx);
     }
     tx.focus(TERMINAL_INPUT_KEY, false);
 }
@@ -1009,7 +1011,7 @@ impl TerminalHost for App {
 
     fn terminal_new_tab(&mut self, tx: &mut Tx) {
         let Some(ctx) = spawn_ctx(self) else { return };
-        if let Err(error) = self.terminal.admit_session(&ctx.workspace_id) {
+        if let Err(error) = self.terminal.admit_session() {
             self.toast_error_now(&error, None);
             return;
         }
@@ -1050,7 +1052,7 @@ impl TerminalHost for App {
 
     fn terminal_split(&mut self, direction: SplitDirection, tx: &mut Tx) {
         let Some(ctx) = spawn_ctx(self) else { return };
-        if let Err(error) = self.terminal.admit_session(&ctx.workspace_id) {
+        if let Err(error) = self.terminal.admit_session() {
             self.toast_error_now(&error, None);
             return;
         }

@@ -1,6 +1,9 @@
 //! The tools a chat operates this window with (`aiden_window`, `terminal_panel`, `aiden_usage`),
 //! through the app's own chat and approval cards.
 
+mod dictation;
+mod other_windows;
+
 use aiden_desktop::app::App;
 use aiden_desktop::terminal::TERMINAL_TOGGLE_KEY;
 use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario, hold_process_seams};
@@ -29,8 +32,11 @@ pub(crate) fn ask(app: &mut AppHarness, prompt: &str, calls: Vec<ScriptedCall>) 
         }
         let shown: Vec<String> = app.h.elements().into_iter().filter_map(|element| element.text).collect();
         cards.push(shown.join("\n"));
+        // The next call's card can take this one's place at once.
+        let pending = |a: &AppHarness| a.state().approvals.pending.as_ref().map(|card| card.approval_id.clone());
+        let answered = pending(app);
         app.click_button("Allow once");
-        app.wait_until("the card to go", |a| a.button("Allow once").is_none());
+        app.wait_until("the card to go", |a| pending(a).is_none_or(|next| Some(next) != answered));
     }
     app.wait_until("the turn to end", |a| a.state().turns.live.is_empty());
     let played = scenario.state();
@@ -53,6 +59,22 @@ fn launch(permission: &str) -> AppHarness {
     );
     app.finish_lm_studio_onboarding();
     app
+}
+
+fn open_chat(app: &mut AppHarness, chat_id: String) {
+    app.h.update(move |s: &mut App, _| {
+        s.reload_chats();
+        s.navigate(Route::Chat { chat_id });
+    });
+    app.pump();
+}
+
+/// Opens a chat of its own in the workspace.
+fn open_new_chat(app: &mut AppHarness, workspace_id: &str) {
+    let chat = aiden_chats::NewChat { workspace_id: Some(workspace_id.to_owned()), ..aiden_chats::NewChat::default() };
+    let chat = app.state().services.chats.create(chat).expect("a chat");
+    let chat_id = chat.get("id").and_then(Value::as_str).expect("its id").to_owned();
+    open_chat(app, chat_id);
 }
 
 /// The first `terminal-<n>` in `text`.
@@ -127,20 +149,7 @@ fn a_terminal_stays_with_its_workspace_when_the_person_opens_another() {
     let shell = app.state().terminal.panes[0].shell_pid();
 
     let shop = app.state().workspaces.iter().find(|workspace| workspace.name == "Shop").expect("Shop").id.clone();
-    let chat = app
-        .state()
-        .services
-        .chats
-        .create(aiden_chats::NewChat { workspace_id: Some(shop), ..aiden_chats::NewChat::default() });
-    let chat = chat.expect("a chat").get("id").and_then(Value::as_str).expect("its id").to_owned();
-    let go = |app: &mut AppHarness, chat_id: String| {
-        app.h.update(move |s: &mut App, _| {
-            s.reload_chats();
-            s.navigate(Route::Chat { chat_id });
-        });
-        app.pump();
-    };
-    go(&mut app, chat);
+    open_new_chat(&mut app, &shop);
     app.wait_until("Shop's own terminals", |a| a.state().terminal.panes.is_empty());
 
     let list = || call("terminal_panel", json!({ "action": "list" }));
@@ -150,13 +159,34 @@ fn a_terminal_stays_with_its_workspace_when_the_person_opens_another() {
         ask(&mut app, "Terminal: open Shop's.", vec![call("terminal_panel", json!({ "action": "open" }))]);
     assert!(answers[0].contains("/Shop"), "{answers:?}");
 
-    go(&mut app, website);
+    open_chat(&mut app, website);
     app.wait_until("Website's shell again", |a| {
         a.state().terminal.panes.first().is_some_and(|pane| pane.shell_pid() == shell)
     });
     assert_eq!(app.state().terminal.panes.len(), 1);
     let (answers, _) = ask(&mut app, "Terminal: list Website's.", vec![list()]);
     assert_eq!(answers[0].matches("terminal-").count(), 1, "{answers:?}");
+}
+
+/// rust-only: the terminals of every workspace count towards how many may be open, as main counts
+/// those of the window (`MAX_SESSIONS_PER_WEB_CONTENTS`)
+#[test]
+fn another_workspaces_terminals_count_towards_the_limit() {
+    const FULL: &str = "A maximum of 8 terminal sessions can be open at once.";
+    let _seams = hold_process_seams();
+    let mut app = launch("full");
+    let open = || call("terminal_panel", json!({ "action": "open" }));
+    let (answers, _) = ask(&mut app, "Terminal: open eight.", (0..8).map(|_| open()).collect());
+    assert!(answers.iter().all(|answer| answer.contains("\"opened\"")), "{answers:?}");
+
+    let shop = app.state().workspaces.iter().find(|workspace| workspace.name == "Shop").expect("Shop").id.clone();
+    open_new_chat(&mut app, &shop);
+    app.wait_until("Shop's own terminals", |a| a.state().terminal.panes.is_empty());
+    let (answers, _) = ask(&mut app, "Terminal: open a ninth.", vec![open()]);
+    assert!(answers[0].contains(FULL), "{answers:?}");
+    app.click_key(TERMINAL_TOGGLE_KEY);
+    app.wait_until("why none opens", |a| a.has_text_containing(FULL));
+    assert_eq!(app.state().terminal.all_panes().count(), 8);
 }
 
 /// rust-only: a chat reads the window's state, opens Quick Chat, and changes the window

@@ -30,7 +30,7 @@ fn describe(pane: &LocalPty) -> TerminalSession {
 /// Starts a shell in `cwd`. The person finds it as one more tab; the tab they use stays in front and
 /// a closed drawer stays closed.
 pub(crate) fn open(s: &mut App, workspace_id: String, cwd: PathBuf) -> Result<TerminalSession, String> {
-    s.terminal.admit_session(&workspace_id)?;
+    s.terminal.admit_session()?;
     if active_workspace_info(s).is_some_and(|(id, ..)| id == workspace_id) {
         s.terminal.reset_if_workspace_changed(&workspace_id);
     }

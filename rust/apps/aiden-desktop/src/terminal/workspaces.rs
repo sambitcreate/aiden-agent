@@ -5,7 +5,7 @@ use aiden_terminal::sessions::WORKSPACE_EXIT_TIMEOUT;
 use aiden_terminal::{LocalPty, TerminalPhase, admit_terminal_session};
 use rune::Tx;
 
-use super::{DrawerPhase, SplitDirection, TerminalPlacement, TerminalState, panes};
+use super::{DrawerPhase, SpawnCtx, SplitDirection, TerminalPlacement, TerminalState, panes};
 use crate::app::App;
 use crate::quick_view::active_workspace_info;
 
@@ -44,6 +44,20 @@ pub(super) fn follow(s: &mut App, tx: &mut Tx) -> bool {
     true
 }
 
+/// Shows the workspace's terminals, starting its first one. `false`, and a message, when as many
+/// as may run are open already.
+pub(super) fn show_pane(s: &mut App, ctx: &SpawnCtx) -> bool {
+    s.terminal.reset_if_workspace_changed(&ctx.workspace_id);
+    if s.terminal.panes.is_empty()
+        && let Err(error) = s.terminal.admit_session()
+    {
+        s.toast_error_now(&error, None);
+        return false;
+    }
+    s.terminal.ensure_pane(ctx);
+    true
+}
+
 impl TerminalState {
     /// Every open terminal, whatever workspace it belongs to.
     pub fn all_panes(&self) -> impl Iterator<Item = &LocalPty> {
@@ -67,9 +81,9 @@ impl TerminalState {
         self.sessions.wait_for_workspace(workspace_id, WORKSPACE_EXIT_TIMEOUT)
     }
 
-    /// Whether one more shell may start beside the workspace's running ones.
-    pub(super) fn admit_session(&self, workspace_id: &str) -> Result<(), String> {
-        let running = |pane: &&LocalPty| pane.workspace_id == workspace_id && pane.phase() != TerminalPhase::Exited;
+    /// Whether one more shell may start beside the running ones, those of other workspaces included.
+    pub(super) fn admit_session(&self) -> Result<(), String> {
+        let running = |pane: &&LocalPty| pane.phase() != TerminalPhase::Exited;
         admit_terminal_session(self.all_panes().filter(running).count())
     }
 

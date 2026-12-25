@@ -11,8 +11,9 @@ use aiden_create_images::schema::WorkflowDocV1;
 use aiden_json::{Object, Value, json};
 
 use super::super::host::unless_stopped;
-use super::super::pins::Pins;
+use super::super::pins::Pinned;
 use super::super::review::ToolReviews;
+use super::super::turn::AppTurn;
 use super::super::window::Window;
 
 /// How many runs or images `list_runs` answers with.
@@ -20,17 +21,16 @@ const LISTED: usize = 20;
 const NOT_APPROVED: &str = "Running a Create Images Studio workflow requires explicit revision-pinned approval.";
 const STOPPED: &str = "Studio action cancelled.";
 
-/// A run the person approved.
-struct Approved {
-    workflow_id: String,
-    revision: u64,
-    consent_id: String,
+/// The run a card named.
+pub struct StudioPin {
+    pub workflow_id: String,
+    pub revision: u64,
+    pub consent_id: String,
 }
 
-/// The studio, and the runs approved for calls that have not run yet.
+/// The app's image runs.
 pub struct StudioRuns {
     window: Window,
-    pins: Pins<Approved>,
 }
 
 fn message(error: impl std::fmt::Display) -> String {
@@ -51,7 +51,7 @@ fn workflow(services: &CreateImagesServices, id: &str) -> Result<WorkflowDocV1, 
 
 impl StudioRuns {
     pub fn new(window: Window) -> Self {
-        Self { window, pins: Pins::default() }
+        Self { window }
     }
 
     /// Runs `work` where the studio's runs live, and waits for its answer.
@@ -73,9 +73,15 @@ impl StudioRuns {
         answer.recv().map_err(|_| "Images aren’t available.".to_owned())?
     }
 
-    /// Plans the run a card asks about, pins it to the workflow's revision, and answers what the
-    /// card says. Another action needs no plan.
-    pub fn approve(&self, chat_id: &str, call_id: &str, args: &Object) -> Result<Option<String>, String> {
+    /// Plans the run a card asks about, pins it to the workflow's revision for `turn`, and answers
+    /// what the card says. Another action needs no plan.
+    pub fn approve(
+        &self,
+        turn: &AppTurn,
+        chat_id: &str,
+        call_id: &str,
+        args: &Object,
+    ) -> Result<Option<String>, String> {
         if args.get("action").and_then(Value::as_str) != Some("run_workflow") {
             return Ok(None);
         }
@@ -89,7 +95,7 @@ impl StudioRuns {
             match services.coordinator.prepare(&owner, &request).await.map_err(message)? {
                 PrepareRunResponse::Plan(plan) => {
                     let approved =
-                        Approved { workflow_id: doc.id, revision: doc.revision, consent_id: plan.consent_id };
+                        StudioPin { workflow_id: doc.id, revision: doc.revision, consent_id: plan.consent_id };
                     Ok((approved, plan.total_requests))
                 }
                 PrepareRunResponse::Issues(issues) => {
@@ -102,7 +108,7 @@ impl StudioRuns {
              unknown — may incur provider charges)",
             approved.workflow_id, approved.revision
         );
-        self.pins.hold(call_id, approved);
+        turn.studio.hold(call_id, approved);
         Ok(Some(summary))
     }
 }
@@ -110,6 +116,7 @@ impl StudioRuns {
 /// The studio, seen from one chat.
 pub struct StudioChat {
     pub reviews: Arc<ToolReviews>,
+    pub turn: Arc<AppTurn>,
     pub chat_id: String,
 }
 
@@ -135,8 +142,10 @@ impl StudioPort for StudioChat {
 
     fn run(&self, workflow_id: &str, call_id: &str, signal: Option<&AbortSignal>) -> Result<Value, String> {
         let studio = &self.reviews.studio;
-        let approved = studio.pins.take(call_id).filter(|approved| approved.workflow_id == workflow_id);
-        let approved = approved.ok_or(NOT_APPROVED)?;
+        let approved = match self.turn.studio.take(call_id) {
+            Pinned::Work(approved) if approved.workflow_id == workflow_id => approved,
+            _ => return Err(NOT_APPROVED.to_owned()),
+        };
         unless_stopped(signal, STOPPED)?;
         let owner = owner_key(&self.chat_id);
         studio.on(move |services| async move {
