@@ -116,6 +116,8 @@ use crate::turns::acp::DesktopAcpApprovals;
 
 pub mod child_grant;
 pub mod child_mcp_read;
+#[cfg(test)]
+mod retry_authority_tests;
 
 use child_grant::ChildGrant;
 

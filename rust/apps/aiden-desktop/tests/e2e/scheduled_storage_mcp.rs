@@ -69,32 +69,40 @@ fn git(cwd: &std::path::Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
-/// A managed worktree under `<profile>/worktrees/<name>` on branch `aiden/<name>`, saved as a
-/// workspace the way New worktree saves one (`managedWorktree`).
+/// A worktree Aiden made on branch `aiden/<name>`, saved as a workspace the way New worktree saves
+/// one. Clean-up deletes it through the worktree service (`storage-usage-main.ts:88`), which refuses a
+/// folder without Aiden's own marks (`git.ts`, "no verifiable Aiden ownership marker").
 fn seed_managed_worktree(app: &mut AppHarness, repo: &std::path::Path, name: &str) -> (String, std::path::PathBuf) {
-    let path = app.paths().user_data.join("worktrees").join(name);
-    std::fs::create_dir_all(path.parent().expect("worktrees root")).expect("create worktrees root");
+    let root = app.paths().user_data.join("worktrees");
+    std::fs::create_dir_all(&root).expect("create worktrees root");
     let branch = format!("aiden/{name}");
-    git(repo, &["worktree", "add", "-b", &branch, &path.to_string_lossy(), "main"]);
-    let head = git(&path, &["rev-parse", "HEAD"]);
+    let made = app
+        .state()
+        .services
+        .git
+        .create_managed_worktree(repo, &root, &branch, None)
+        .unwrap_or_else(|error| panic!("create {name}: {}", error.message));
     let id = format!("storage-worktree-{name}");
-    let folder = path.to_string_lossy().into_owned();
-    let repository = repo.to_string_lossy().into_owned();
+    let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
     let workspace = aiden_json::json!({
         "id": id.as_str(),
         "name": name,
-        "folderPath": folder.as_str(),
+        "folderPath": text(&made.workspace_path),
         "permission": "full",
         "createdAt": app.state().now() as f64,
         "managedWorktree": {
-            "repositoryPath": repository.as_str(),
-            "worktreePath": folder.as_str(),
+            "repositoryPath": text(&made.repository_path),
+            "worktreePath": text(&made.path),
             "branch": branch.as_str(),
-            "createdFromHead": head.as_str(),
+            "createdFromHead": made.created_from_head.as_str(),
+            "worktreeGitDir": text(&made.worktree_git_dir),
+            "ownershipToken": made.ownership_token.as_str(),
+            "worktreeDevice": made.worktree_device as f64,
+            "worktreeInode": made.worktree_inode as f64,
         },
     });
     app.state().services.stores.save_workspace(&workspace, None).expect("save the worktree workspace");
-    (id, path)
+    (id, made.path)
 }
 
 fn chat_ids(app: &AppHarness) -> Vec<String> {

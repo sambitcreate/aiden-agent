@@ -35,13 +35,13 @@ pub(crate) fn logging(log: &Path, then: &str) -> String {
     format!("{{ tr -d '\\n'; echo; }} >> '{}'; {then}", log.display())
 }
 
-/// A hook the owner added, which is approved with that.
-pub(crate) fn save_setup_hook(app: &AppHarness, command: &str) {
+/// A hook the owner added, which is approved with that. A background one is not waited for.
+pub(crate) fn save_setup_hook(app: &AppHarness, command: &str, background: bool) {
     let saved = runtime().block_on(app.state().hooks.save_hook(aiden_hooks::HookProposalInput {
         scope: aiden_hooks::HookScope::Global,
         event: "WorktreeSetup".to_owned(),
         matcher: None,
-        handler: Some(serde_json::json!({ "type": "command", "command": command })),
+        handler: Some(serde_json::json!({ "type": "command", "command": command, "async": background })),
         name: Some("Set up".to_owned()),
         existing_id: None,
         delete: false,
@@ -149,15 +149,16 @@ fn a_repository_hook_sets_up_a_slash_worktree_only_once_it_is_approved() {
 fn a_first_message_waits_for_its_worktrees_hooks_and_survives_one_that_fails() {
     let mut app = launch_with_repository("ask");
     let log = hook_log(&app);
-    save_setup_hook(&app, &logging(&log, "echo ready > set-up.txt; exit 1"));
+    save_setup_hook(&app, &logging(&log, "echo ready > set-up.txt; exit 1"), false);
 
     app.h.update(|s, _| {
         s.new_chat(Some(E2E_WORKSPACE_ID));
         s.refresh_workspace_git_probe();
-        s.set_draft_git_mode(aiden_shell_core::drafts::ChatDraftGitMode::Worktree).expect("worktree mode");
-        s.sync();
+        aiden_desktop::worktree_send::select_new_worktree(s);
     });
-    app.pump();
+    app.wait_until("the base branch is known", |a| {
+        a.has_text("A new worktree from main will be created when you send")
+    });
     let before = app.provider.requests().len();
     app.send("Fix the login bug");
     app.wait_until("the hook ran", |_| !runs(&log).is_empty());
@@ -180,7 +181,7 @@ fn a_first_message_waits_for_its_worktrees_hooks_and_survives_one_that_fails() {
 fn a_started_chats_worktree_is_set_up() {
     let mut app = launch_with_repository("full");
     let log = hook_log(&app);
-    save_setup_hook(&app, &logging(&log, "true"));
+    save_setup_hook(&app, &logging(&log, "true"), false);
     let task = "E2E started chat in a worktree: check the tests.";
     let started = ToolScenario { prompt: task.to_owned(), calls: vec![], final_text: "All pass.".to_owned() };
     let started = app.provider.enqueue_tool_scenario(started).expect("the started chat");
@@ -213,7 +214,8 @@ fn deleting_a_worktree_stops_the_hook_that_still_sets_it_up() {
     let mut app = launch_with_repository("ask");
     let log = hook_log(&app);
     let pid_file = app.root().join("hook.pid");
-    save_setup_hook(&app, &logging(&log, &format!("echo $$ > '{}'; exec sleep 60", pid_file.display())));
+    let command = logging(&log, &format!("echo $$ > '{}'; exec sleep 60", pid_file.display()));
+    save_setup_hook(&app, &command, false);
     app.h.update(|s, _| {
         s.create_worktree_from_branch("feature/slow", WorktreeForm::Menu);
     });

@@ -2806,10 +2806,12 @@ impl GitService {
                 if matches!(error.code, GitErrorCode::Aborted | GitErrorCode::OutputLimit | GitErrorCode::Timeout) {
                     return Err(error);
                 }
+                // Git answers 128 for a branch that is gone already. Main allows 1 alone (git.ts:7870), so
+                // a deletion that was interrupted after this step could never be finished.
                 let current = self.run(
                     &repo.cwd,
                     &["show-ref", "--verify", "--hash", &ref_name],
-                    &RunOptions { allow_exit_codes: &[1], cancel, ..RunOptions::default() },
+                    &RunOptions { allow_exit_codes: &[1, 128], cancel, ..RunOptions::default() },
                 )?;
                 if current.exit_code != 0 || current.stdout.trim() != expected_head {
                     return Ok(false);

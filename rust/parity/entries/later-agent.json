@@ -262,9 +262,10 @@
     "milestone": "v0.3",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-hooks/tests/parity/agent_surface_hooks.rs"
+      "rust/crates/aiden-hooks/tests/parity/agent_surface_hooks.rs",
+      "rust/apps/aiden-desktop/tests/e2e/worktree_setup_hooks.rs"
     ],
-    "reason": "Ported 1:1 in aiden-hooks",
+    "reason": "Ported 1:1 in aiden-hooks. Desktop caller: worktree_setup.rs plans and runs the WorktreeSetup hooks of every new worktree (window, first message, /worktree, started chats, phone, cards, helpers); aiden serve runs them in its worktree manager.",
     "portedAgainst": {
       "commit": "c72afd766ad9",
       "sha256": "20c3ecf113ef6c93c26e5ea54418721418335c28eaeade57d80249a62f48fc86"
@@ -1376,9 +1377,10 @@
     "milestone": "v0.3",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-worktrees/tests/parity/managed_worktree_admission.rs"
+      "rust/crates/aiden-worktrees/tests/parity/managed_worktree_admission.rs",
+      "rust/apps/aiden-desktop/tests/e2e/helper_workspace/worktree.rs"
     ],
-    "reason": "aiden-desktop chat_application.rs assert_managed_worktree_admission -> worktree_send::assert_workspace_admission (aiden_worktrees::assert_managed_worktree_admission + FsWorktreeVerifier + removal-journal check) on every chat start/move into a managed worktree workspace.",
+    "reason": "aiden-desktop chat_application.rs assert_managed_worktree_admission -> worktree_send::assert_workspace_admission (aiden_worktrees::assert_managed_worktree_admission + FsWorktreeVerifier + removal-journal check) on every chat start/move into a managed worktree workspace, and subagent_tools.rs validate_workspace before every file change and command of a helper.",
     "portedAgainst": {
       "commit": "c72afd766",
       "sha256": "6623942362897ed570d8ffa05b60e38acefb314f8e57c0871c480ab618c49951"

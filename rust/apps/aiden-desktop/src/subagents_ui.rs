@@ -1327,6 +1327,8 @@ impl DesktopSubagentRuntime {
                 background_declared,
                 structured_output_declared,
                 acceptance_gates_declared,
+                // TS `worktreeDeclared`: a lead can ask for a helper's own worktree.
+                worktree_declared: !audience.bot && tools.worktree_enabled(),
                 custom_agents_declared,
                 pipelines_declared,
                 workflow_scripts_declared,
