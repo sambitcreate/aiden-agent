@@ -121,6 +121,11 @@ pub(crate) fn replace_if_changed(s: &mut App, before: &Object, state: Object) {
     }
 }
 
+/// Saves the whole set; `false` when it could not be written, for a caller that says so itself.
+pub(crate) fn try_replace(s: &App, state: Object) -> bool {
+    write_state(s, state)
+}
+
 fn write(s: &mut App, state: Object) {
     if !write_state(s, state) {
         s.toast_error_now("Your layout could not be saved.", None);

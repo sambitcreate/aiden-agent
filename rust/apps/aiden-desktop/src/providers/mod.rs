@@ -9,6 +9,7 @@ pub mod codex;
 pub mod codex_sign_in;
 pub mod onboarding;
 pub mod services;
+pub mod sign_out;
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;

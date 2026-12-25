@@ -1,7 +1,8 @@
 //! port-of: renderer/lib/composer-draft-store.test.ts
 
 use aiden_composer_core::draft_store::{
-    COMPOSER_DRAFT_WRITE_DELAY_MS, DraftDelivery, DraftStore, MemoryDraftStorage, StageOptions,
+    COMPOSER_DRAFT_WRITE_DELAY_MS, COMPOSER_DRAFT_WRITE_MAX_WAIT_MS, DraftDelivery, DraftStore, MemoryDraftStorage,
+    StageOptions,
 };
 use aiden_json::{Value, json};
 use aiden_protocol::Attachment;
@@ -78,6 +79,53 @@ fn discarding_a_chat_drops_its_pending_draft_so_a_later_timer_cannot_resurrect_i
     drafts.tick(COMPOSER_DRAFT_WRITE_DELAY_MS);
     assert!(!drafts.storage().items.contains_key("aiden:composer-draft:chat-discard"));
     assert_eq!(drafts.load("chat-discard").text, "");
+}
+
+/// ts: sustained typing delays trailing debounce until pause or max-wait cap
+#[test]
+fn sustained_typing_delays_trailing_debounce_until_pause_or_max_wait_cap() {
+    let mut drafts = store();
+    drafts.save_text("chat-debounce", "a", 0.0);
+    drafts.tick(200.0);
+    assert_eq!(drafts.storage().writes, 0, "does not write before trailing delay");
+    drafts.save_text("chat-debounce", "ab", 200.0);
+    drafts.tick(400.0);
+    assert_eq!(drafts.storage().writes, 0, "typing at 200ms pushes trailing delay past 400ms");
+    drafts.tick(400.0 + COMPOSER_DRAFT_WRITE_DELAY_MS);
+    assert_eq!(drafts.storage().writes, 1, "writes once after pause");
+    assert_eq!(stored_text(&drafts, "chat-debounce").as_deref(), Some("ab"));
+}
+
+/// ts: sustained typing flushes at COMPOSER_DRAFT_WRITE_MAX_WAIT_MS and flush/discard cancel timers
+#[test]
+fn sustained_typing_flushes_at_composer_draft_write_max_wait_ms_and_flush_discard_cancel_timers() {
+    let mut drafts = store();
+    let mut draft = String::new();
+    let mut now = 0.0;
+    while now < COMPOSER_DRAFT_WRITE_MAX_WAIT_MS {
+        drafts.tick(now);
+        assert_eq!(drafts.storage().writes, 0, "no write yet before max-wait at {now}");
+        draft.push('x');
+        drafts.save_text("chat-max-wait", &draft, now);
+        now += 200.0;
+    }
+    drafts.tick(now);
+    assert_eq!(drafts.storage().writes, 1, "max-wait caps starvation under continuous typing");
+    assert_eq!(stored_text(&drafts, "chat-max-wait"), Some(draft.clone()));
+
+    // Flushing or discarding cancels the timer for the chat.
+    drafts.save_text("chat-max-wait", &format!("{draft}!"), now);
+    drafts.flush("chat-max-wait");
+    assert_eq!(drafts.storage().writes, 2);
+    assert_eq!(drafts.due_at(), None);
+    drafts.tick(now + COMPOSER_DRAFT_WRITE_MAX_WAIT_MS);
+    assert_eq!(drafts.storage().writes, 2, "no duplicate timer write after flush");
+
+    drafts.save_text("chat-max-wait", &format!("{draft}!!"), now);
+    drafts.discard("chat-max-wait");
+    assert_eq!(drafts.due_at(), None);
+    drafts.tick(now + COMPOSER_DRAFT_WRITE_MAX_WAIT_MS);
+    assert_eq!(drafts.storage().writes, 2, "no timer write after discard");
 }
 
 /// ts: staged text joins a closed chat's saved draft

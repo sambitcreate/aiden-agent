@@ -117,6 +117,8 @@ pub const FEATURES: &[&dyn Feature<App>] = &[
     &Window,
     &crate::environment_ui::file_open::DiscardFileEdits,
     &crate::workspace_remove::WorkspaceRemove,
+    &crate::session_dialogs::SessionDialogs,
+    &crate::composer_drafts::ComposerDrafts,
     &crate::updates_ui::UpdatesUi,
     &crate::hosts::models::AgentSliderToast,
     &crate::hosts::voice::VoiceDownloads,
