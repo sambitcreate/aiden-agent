@@ -218,15 +218,18 @@ fn strip_string_terminator(value: &str) -> &str {
     value
 }
 
+/// Where the string that starts at `start` is over. As in the terminal itself a cancel or another
+/// escape ends it too. Main waits for a terminator (terminal-history.ts:253), so after a string cut
+/// off by Ctrl+C it saves nothing more.
 fn find_string_terminator_index(chars: &[char], start: usize) -> Option<usize> {
     let mut i = start;
     while i < chars.len() {
         let code = chars[i] as u32;
-        if code == 0x07 || code == 0x9c {
+        if matches!(code, 0x07 | 0x18 | 0x1a | 0x9c) {
             return Some(i + 1);
         }
-        if code == 0x1b && chars.get(i + 1).copied() == Some('\\') {
-            return Some(i + 2);
+        if code == 0x1b {
+            return chars.get(i + 1).map(|next| if *next == '\\' { i + 2 } else { i });
         }
         i += 1;
     }

@@ -57,6 +57,14 @@ impl Ingest {
         }
     }
 
+    /// Saves `bytes`, which the screen has from elsewhere, and keeps them for whoever reads the
+    /// output as text.
+    pub(super) fn catch_up(&mut self, bytes: &[u8]) {
+        self.save(bytes);
+        let decoded = self.shown.decode(bytes);
+        lock(&self.shared).output.keep(&decoded);
+    }
+
     /// Shows `bytes` and wakes the app. Returns the device attribute and cursor reports the
     /// program is owed.
     pub(super) fn show(&mut self, bytes: &[u8]) -> Vec<u8> {

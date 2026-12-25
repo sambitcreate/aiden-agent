@@ -10,6 +10,8 @@ use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario, hold_process_se
 use aiden_json::{Object, Value, json};
 use aiden_shell_core::route::Route;
 
+use crate::terminal::hosting::{app_executable, is_running, shells};
+
 pub(crate) fn call(name: &str, arguments: Value) -> ScriptedCall {
     ScriptedCall { name: name.to_owned(), arguments: arguments.as_object().cloned().unwrap_or_else(Object::new) }
 }
@@ -53,12 +55,27 @@ fn words(answer: &Value) -> String {
     }
 }
 
+fn options(permission: &str) -> Options {
+    Options::default().with_workspace("Website").with_workspace("Shop").with_workspace_permission(permission)
+}
+
 fn launch(permission: &str) -> AppHarness {
-    let mut app = AppHarness::launch(
-        Options::default().with_workspace("Website").with_workspace("Shop").with_workspace_permission(permission),
-    );
+    launch_with(options(permission))
+}
+
+/// The app with its terminals in the helper, as the installed one has them.
+fn launch_hosted(permission: &str) -> AppHarness {
+    launch_with(options(permission).with_executable(app_executable()))
+}
+
+fn launch_with(options: Options) -> AppHarness {
+    let mut app = AppHarness::launch(options);
     app.finish_lm_studio_onboarding();
     app
+}
+
+fn shop(app: &AppHarness) -> String {
+    app.state().workspaces.iter().find(|workspace| workspace.name == "Shop").expect("Shop").id.clone()
 }
 
 fn open_chat(app: &mut AppHarness, chat_id: String) {
@@ -97,7 +114,12 @@ fn terminal(action: &str, id: &str, input: Option<&str>) -> ScriptedCall {
 fn a_chat_uses_a_terminal_of_its_own_and_asks_before_it_types_or_closes() {
     // Another test counts the terminals this process opens.
     let _seams = hold_process_seams();
-    let mut app = launch("ask");
+    for app in [launch("ask"), launch_hosted("ask")] {
+        use_a_terminal(app);
+    }
+}
+
+fn use_a_terminal(mut app: AppHarness) {
     let (answers, cards) = ask(
         &mut app,
         "Terminal: open one.",
@@ -107,7 +129,8 @@ fn a_chat_uses_a_terminal_of_its_own_and_asks_before_it_types_or_closes() {
     assert!(answers[1].contains("\"opened\""), "{answers:?}");
     assert!(cards.len() <= 1, "listing needs no card: {cards:?}");
     let id = session_id(&answers[1]);
-    let shell = app.state().terminal.panes[0].shell_pid().expect("a running shell");
+    app.wait_until("a running shell", |a| shells(a).len() == 1);
+    let shell = shells(&app)[0];
     assert!(!app.state().terminal.is_open(), "the drawer stays closed");
 
     let (answers, cards) =
@@ -135,12 +158,12 @@ fn a_chat_uses_a_terminal_of_its_own_and_asks_before_it_types_or_closes() {
     });
 }
 
-/// rust-only: a chat reaches only its own workspace's terminals, and one of a workspace the person
-/// is not in keeps running until they come back to it
+/// rust-only: a chat reaches only its own workspace's terminals, and one the person left in another
+/// workspace is there again when they come back to it
 #[test]
 fn a_terminal_stays_with_its_workspace_when_the_person_opens_another() {
     let _seams = hold_process_seams();
-    let mut app = launch("full");
+    let mut app = launch_hosted("full");
     app.send("Hello");
     app.wait_for_reply("Hello");
     let website = app.state().transcript.chat_id.clone();
@@ -148,7 +171,7 @@ fn a_terminal_stays_with_its_workspace_when_the_person_opens_another() {
     app.wait_until("a shell", |a| a.state().terminal.panes.first().is_some_and(|pane| pane.shell_pid().is_some()));
     let shell = app.state().terminal.panes[0].shell_pid();
 
-    let shop = app.state().workspaces.iter().find(|workspace| workspace.name == "Shop").expect("Shop").id.clone();
+    let shop = shop(&app);
     open_new_chat(&mut app, &shop);
     app.wait_until("Shop's own terminals", |a| a.state().terminal.panes.is_empty());
 
@@ -168,8 +191,51 @@ fn a_terminal_stays_with_its_workspace_when_the_person_opens_another() {
     assert_eq!(answers[0].matches("terminal-").count(), 1, "{answers:?}");
 }
 
-/// rust-only: the terminals of every workspace count towards how many may be open, as main counts
-/// those of the window (`MAX_SESSIONS_PER_WEB_CONTENTS`)
+/// rust-only: main's window lets go of the terminals it shows when it goes to another workspace
+/// (workspace-terminal-provider.tsx:62-91), and does not know of those a chat opened, so they stay
+/// its own (terminal.ts:618): they run on, a chat still reaches them, and they end with their workspace
+#[test]
+fn a_chats_terminal_runs_on_behind_another_workspace() {
+    let _seams = hold_process_seams();
+    for mut app in [launch("full"), launch_hosted("full")] {
+        app.send("Hello");
+        app.wait_for_reply("Hello");
+        let website = app.state().transcript.chat_id.clone();
+        app.click_key(TERMINAL_TOGGLE_KEY);
+        app.wait_until("the person's shell", |a| shells(a).len() == 1);
+        let (answers, _) =
+            ask(&mut app, "Terminal: open one.", vec![call("terminal_panel", json!({ "action": "open" }))]);
+        let id = session_id(&answers[0]);
+        app.wait_until("the chat's shell", |a| shells(a).len() == 2);
+        let shell = shells(&app)[1];
+
+        let shop = shop(&app);
+        open_new_chat(&mut app, &shop);
+        app.wait_until("Shop's own terminals", |a| a.state().terminal.panes.is_empty());
+        let kept: Vec<_> = app.state().terminal.all_panes().filter_map(|pane| pane.shell_pid()).collect();
+        assert_eq!(kept, [shell], "the window still has the chat's, and no longer the person's");
+        assert!(is_running(shell));
+
+        open_chat(&mut app, website);
+        app.wait_until("the chat's shell again", |a| shells(a).contains(&shell));
+        let (answers, _) = ask(
+            &mut app,
+            "Terminal: say and read.",
+            vec![terminal("send", &id, Some("printf 'agent-%s\\n' here\n")), terminal("read", &id, None)],
+        );
+        assert!(answers[0].contains("\"sent\"") && answers[1].contains("\"output\""), "{answers:?}");
+
+        open_new_chat(&mut app, &shop);
+        app.wait_until("Shop's own terminals again", |a| a.state().terminal.panes.is_empty());
+        let website = app.state().terminal.all_panes().next().expect("the chat's").workspace_id.clone();
+        assert_eq!(app.with_app(|s| s.terminal.close_workspace_and_wait(&website)), Ok(()));
+        assert!(!is_running(shell), "it ends with its workspace");
+        assert_eq!(app.state().terminal.all_panes().count(), 0);
+    }
+}
+
+/// rust-only: the terminals chats opened in every workspace count towards how many may be open, as
+/// main counts those of the window (`MAX_SESSIONS_PER_WEB_CONTENTS`, terminal.ts:618)
 #[test]
 fn another_workspaces_terminals_count_towards_the_limit() {
     const FULL: &str = "A maximum of 8 terminal sessions can be open at once.";
@@ -179,7 +245,7 @@ fn another_workspaces_terminals_count_towards_the_limit() {
     let (answers, _) = ask(&mut app, "Terminal: open eight.", (0..8).map(|_| open()).collect());
     assert!(answers.iter().all(|answer| answer.contains("\"opened\"")), "{answers:?}");
 
-    let shop = app.state().workspaces.iter().find(|workspace| workspace.name == "Shop").expect("Shop").id.clone();
+    let shop = shop(&app);
     open_new_chat(&mut app, &shop);
     app.wait_until("Shop's own terminals", |a| a.state().terminal.panes.is_empty());
     let (answers, _) = ask(&mut app, "Terminal: open a ninth.", vec![open()]);

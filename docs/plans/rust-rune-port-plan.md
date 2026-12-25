@@ -959,8 +959,8 @@ Each is recorded in its ledger `excludedCases` or the area spec; report detail i
   the desktop sidebar on the next remote event; `SystemBonjour` misses an unexpected `dns-sd`
   exit and the manager does not refresh TLS; no host has a workspace mutation gate.
   (`R-C-remote-desktop-api`, `R-B-remote2`)
-- **Terminal:** own VT + `script(1)` instead of libghostty-vt + `portable-pty` (the Linux `script`
-  path is not yet run on Linux); the unfocused cursor is solid (TS hollow). (`R-B-terminal`, `R-C-terminal2`)
+- **Terminal:** own VT, and shells in Aiden's own `aiden-pty` helper instead of libghostty-vt and
+  `opencode-pty` (`script(1)` when the helper cannot run; neither is yet run on Linux); the unfocused cursor is solid (TS hollow). (`R-B-terminal`, `R-C-terminal2`)
 - **Transcript:** display math renders inline through a small Unicode typesetter, not KaTeX;
   desktop `hover_surface_slot` is `None`. (`R-C-views-wire`)
 - **Settings:** About's usage sheet is a hand-built card (onboarding's is a `Dialog`). The shortcut

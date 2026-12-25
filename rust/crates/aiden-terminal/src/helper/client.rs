@@ -3,13 +3,15 @@
 //!
 //! Every call blocks on the helper, so none is made on the UI thread.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use aiden_core::{Clock, IdSource, RandomIds};
@@ -19,8 +21,8 @@ use serde::{Deserialize, Serialize};
 use super::daemon::REGISTRATION_FILE;
 use super::private::{Kind, assert_private, ensure_private_directory, is_contained_directory, write_private};
 use super::protocol::{
-    AUTHENTICATION_FAILED, CreatePty, Envelope, HANDOFF_TTL_MS, ProcessInfo, Registration, Request, Response, Role,
-    decode_base64, incompatibility, read_json, write_json,
+    AUTHENTICATION_FAILED, CreatePty, Envelope, HANDOFF_TTL_MS, Lifecycle, ProcessInfo, Registration, Request,
+    Response, Role, decode_base64, incompatibility, read_json, write_json,
 };
 
 /// The helper's file name, in `target/<profile>` and in the packaged `Helpers` folder.
@@ -40,6 +42,13 @@ const REAP_KILL_GRACE: Duration = Duration::from_millis(500);
 const ENDED_TIMEOUT: Duration = Duration::from_millis(2 * crate::pty::KILL_GRACE_MS + 500);
 /// `ADOPTION_RETRY_DELAYS_MS`, after a first try at once.
 const ADOPTION_RETRY_DELAYS: [Duration; 3] = [Duration::ZERO, Duration::from_millis(100), Duration::from_millis(250)];
+/// One try's wait for the last app's helper. Shorter than main's 5 s: the tries go on until the
+/// ticket expires, and a terminal opened meanwhile waits for one round of them.
+const ADOPTION_PING_TIMEOUT: Duration = Duration::from_secs(1);
+/// Between two tries to end a shell whose helper does not answer.
+const END_PAUSE: Duration = Duration::from_millis(250);
+/// How long a new shell waits for the helper to be started or taken over for another one.
+const TURN_PATIENCE: Duration = Duration::from_secs(8);
 
 /// Why the helper could not be used (`OpencodePtyDaemonErrorKind`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,8 +56,11 @@ pub enum HelperError {
     /// The helper program is missing or not one Aiden trusts.
     Binary(String),
     Spawn(String),
-    /// Nobody answered. Trying again may work.
+    /// Nobody could be reached, so nothing happened. Trying again may work.
     Connect(String),
+    /// The request went out and no answer came: the helper may have done it, or may still
+    /// (main's `response`).
+    Unanswered(String),
     /// Something answered that is not a helper this app understands.
     Protocol(String),
     /// The registration is unsafe, or the helper did not accept its token.
@@ -65,6 +77,7 @@ impl std::fmt::Display for HelperError {
             Self::Binary(message)
             | Self::Spawn(message)
             | Self::Connect(message)
+            | Self::Unanswered(message)
             | Self::Protocol(message)
             | Self::Registration(message)
             | Self::Request(message) => f.write_str(message),
@@ -76,17 +89,29 @@ impl std::fmt::Display for HelperError {
 impl std::error::Error for HelperError {}
 
 impl HelperError {
-    /// A shell can still run without the helper; it just will not outlive the app.
+    /// A shell can still run without the helper; it just will not outlive the app. Not after a
+    /// request nobody answered: the helper may start that shell too (`isDaemonFallbackError`).
     pub fn allows_fallback(&self) -> bool {
-        !matches!(self, Self::Request(_) | Self::Closed)
+        !matches!(self, Self::Request(_) | Self::Unanswered(_) | Self::Closed)
+    }
+
+    /// The helper may only be busy, or gone.
+    fn may_pass(&self) -> bool {
+        matches!(self, Self::Connect(_) | Self::Unanswered(_))
+    }
+
+    fn connect(error: &io::Error) -> Self {
+        Self::Connect(format!("The terminal helper could not be reached: {error}"))
     }
 
     /// Of an exchange on a socket: a timeout or a closed socket may pass, bad bytes will not.
     fn exchange(error: &io::Error) -> Self {
-        if error.kind() == ErrorKind::InvalidData {
-            Self::Protocol(format!("The terminal helper sent something unreadable: {error}"))
-        } else {
-            Self::Connect(format!("The terminal helper did not answer: {error}"))
+        match error.kind() {
+            ErrorKind::InvalidData => Self::Protocol(format!("The terminal helper sent something unreadable: {error}")),
+            ErrorKind::WouldBlock | ErrorKind::TimedOut => {
+                Self::Unanswered("The terminal helper did not answer in time.".to_owned())
+            }
+            _ => Self::Unanswered(format!("The terminal helper did not answer: {error}")),
         }
     }
 
@@ -173,17 +198,30 @@ struct Target<'a> {
     directory: &'a Path,
     registration: Option<Registration>,
     pid: Option<u32>,
-    /// `pid` is known to be this helper, not a later process with the same number.
-    trusted: bool,
 }
 
 #[derive(Default)]
 struct Slot {
     live: Option<Arc<Live>>,
+    /// Someone is starting a helper or taking one over ([`Turn`]).
+    busy: bool,
+    /// Shells taken over for a new terminal, until [`PtyHelper::adopt`] hands them out.
+    handed: Option<Vec<HandedSession>>,
+    /// The last app's helper did not answer a whole round of tries.
+    late: bool,
     closed: bool,
     /// The installed helper does not fit this app. Starting it again would change nothing.
     incompatible: Option<HelperError>,
     verified: bool,
+}
+
+/// Which of the helper's shells this app knows of.
+#[derive(Default)]
+struct Roster {
+    /// The workspaces of shells being started, whose ids are not known yet.
+    starting: Vec<String>,
+    /// Shells that have a session, or that were handed out to be given one. Ids are never reused.
+    known: HashSet<u64>,
 }
 
 /// The app's one PTY helper, started when the first shell needs it.
@@ -191,6 +229,41 @@ pub struct PtyHelper {
     config: Config,
     clock: Arc<dyn Clock>,
     slot: Mutex<Slot>,
+    /// Tells of a finished [`Turn`].
+    turned: Condvar,
+    roster: Mutex<Roster>,
+    /// Tells of a shell that started, or did not.
+    started: Condvar,
+    /// The app is about to go: what is not taken over yet is left to the next one.
+    leaving: AtomicBool,
+}
+
+/// The right to start a helper or take one over, one thread at a time. Nobody else waits for the
+/// helper while it is held.
+struct Turn<'a>(&'a PtyHelper);
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        self.0.slot().busy = false;
+        self.0.turned.notify_all();
+    }
+}
+
+/// A shell being started. Until it is dropped the shell may be in the helper without being known.
+struct Starting<'a> {
+    helper: &'a PtyHelper,
+    group_id: String,
+}
+
+impl Drop for Starting<'_> {
+    fn drop(&mut self) {
+        let mut roster = self.helper.roster();
+        if let Some(at) = roster.starting.iter().position(|group| *group == self.group_id) {
+            roster.starting.swap_remove(at);
+        }
+        drop(roster);
+        self.helper.started.notify_all();
+    }
 }
 
 impl std::fmt::Debug for PtyHelper {
@@ -207,17 +280,13 @@ pub struct Attachment {
     /// Offset of the first byte of `replay`.
     pub replay_from: u64,
     pub replay: Vec<u8>,
+    /// The screen after `replay`, if it was asked for.
+    pub checkpoint: Option<Vec<u8>>,
     /// Carries [`super::protocol::StreamFrame`]s from here on.
     pub stream: UnixStream,
 }
 
-#[derive(Debug)]
-pub struct Snapshot {
-    pub process: ProcessInfo,
-    pub checkpoint: Vec<u8>,
-}
-
-fn pause(duration: Duration) {
+pub(crate) fn pause(duration: Duration) {
     let clock = aiden_core::SystemClock::new();
     let until = clock.monotonic() + duration;
     while let Some(left) = until.checked_sub(clock.monotonic()).filter(|left| !left.is_zero()) {
@@ -247,13 +316,15 @@ fn exchange(mut stream: &UnixStream, token: &str, request: Request) -> Result<Re
         }
         Ok(Some(Response::Error { message })) => Err(HelperError::Request(message)),
         Ok(Some(response)) => Ok(response),
-        Ok(None) => Err(HelperError::Connect("The terminal helper closed the connection.".to_owned())),
+        Ok(None) => Err(HelperError::Unanswered("The terminal helper closed the connection.".to_owned())),
         Err(error) => Err(HelperError::exchange(&error)),
     }
 }
 
 fn ask(registration: &Registration, request: Request, timeout: Duration) -> Result<Response, HelperError> {
-    let stream = connect(&registration.socket, timeout).map_err(|error| HelperError::exchange(&error))?;
+    // A socket takes no timeout of zero.
+    let timeout = timeout.max(Duration::from_millis(10));
+    let stream = connect(&registration.socket, timeout).map_err(|error| HelperError::connect(&error))?;
     exchange(&stream, &registration.token, request)
 }
 
@@ -300,15 +371,15 @@ fn answers_as(registration: &Registration, timeout: Duration) -> Result<(), Help
 }
 
 /// The compatible helper registered in `directory`, once it answers.
-fn discover(directory: &Path) -> Result<Registration, HelperError> {
+fn discover(directory: &Path, timeout: Duration) -> Result<Registration, HelperError> {
     let registration = read_registration(directory)?;
     registration.is_compatible()?;
-    answers_as(&registration, REQUEST_TIMEOUT)?;
+    answers_as(&registration, timeout)?;
     Ok(registration)
 }
 
 fn claim(directory: &Path, registration: Registration, ticket: Option<String>) -> Result<Live, HelperError> {
-    let owner = connect(&registration.socket, REQUEST_TIMEOUT).map_err(|error| HelperError::exchange(&error))?;
+    let owner = connect(&registration.socket, REQUEST_TIMEOUT).map_err(|error| HelperError::connect(&error))?;
     let request = Request::Own { instance_id: registration.instance_id.clone(), ticket };
     match exchange(&owner, &registration.token, request)? {
         Response::Owned => Ok(Live { directory: directory.to_owned(), registration, owner: Mutex::new(owner) }),
@@ -320,14 +391,15 @@ fn pid_of(pid: u32) -> Option<Pid> {
     i32::try_from(pid).ok().filter(|pid| *pid > 1).and_then(Pid::from_raw)
 }
 
-fn is_alive(pid: u32) -> bool {
+/// Whether a process has this number. The helper collects its shells, so an ended one has none.
+pub(crate) fn is_alive(pid: u32) -> bool {
     pid_of(pid)
         .is_some_and(|pid| matches!(rustix::process::test_kill_process(pid), Ok(()) | Err(rustix::io::Errno::PERM)))
 }
 
 fn signal(pid: u32, signal: Signal) {
     if let Some(pid) = pid_of(pid) {
-        drop(rustix::process::kill_process(pid, signal));
+        rustix::process::kill_process(pid, signal).ok();
     }
 }
 
@@ -373,11 +445,32 @@ pub fn verify_binary(binary: &Path, trust: Trust) -> Result<(), HelperError> {
 
 impl PtyHelper {
     pub fn new(config: Config, clock: Arc<dyn Clock>) -> Self {
-        Self { config, clock, slot: Mutex::default() }
+        Self {
+            config,
+            clock,
+            slot: Mutex::default(),
+            turned: Condvar::new(),
+            roster: Mutex::default(),
+            started: Condvar::new(),
+            leaving: AtomicBool::new(false),
+        }
     }
 
     fn slot(&self) -> MutexGuard<'_, Slot> {
         self.slot.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn roster(&self) -> MutexGuard<'_, Roster> {
+        self.roster.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits up to `limit` for the turn.
+    fn take_turn(&self, limit: Duration) -> Option<Turn<'_>> {
+        let (mut slot, _) = self
+            .turned
+            .wait_timeout_while(self.slot(), limit, |slot| slot.busy)
+            .unwrap_or_else(PoisonError::into_inner);
+        (!std::mem::replace(&mut slot.busy, true)).then(|| Turn(self))
     }
 
     fn handoff_path(&self) -> PathBuf {
@@ -401,10 +494,36 @@ impl PtyHelper {
     /// Takes over the shells the last app handed off (`adoptHandoffIfPresent`). A handoff that
     /// expired, was tampered with or is refused is deleted, and its helper is stopped.
     pub fn adopt(&self) -> Adoption {
-        let mut slot = self.slot();
-        if slot.closed || slot.live.is_some() {
-            return Adoption::Nothing;
+        let Some(turn) = self.take_turn(TURN_PATIENCE) else { return Adoption::NotYet };
+        {
+            // A new terminal may have come first.
+            if let Some(handed) = self.take_handed() {
+                return Adoption::Adopted(handed);
+            }
+            let slot = self.slot();
+            if slot.closed || slot.live.is_some() {
+                return Adoption::Nothing;
+            }
         }
+        self.adopt_in(&turn, &ADOPTION_RETRY_DELAYS)
+    }
+
+    /// Shells that a new terminal took over and nobody has been given yet.
+    pub fn take_handed(&self) -> Option<Vec<HandedSession>> {
+        self.slot().handed.take()
+    }
+
+    /// Whether the app is about to go, so nothing more is taken over.
+    pub fn is_leaving(&self) -> bool {
+        self.leaving.load(Ordering::SeqCst) || self.slot().closed
+    }
+
+    /// Leaves shells that are not taken over yet to the next app.
+    pub fn leave(&self) {
+        self.leaving.store(true, Ordering::SeqCst);
+    }
+
+    fn adopt_in(&self, _: &Turn<'_>, tries: &[Duration]) -> Adoption {
         let descriptor = match self.read_descriptor() {
             Ok(descriptor) => descriptor,
             Err(()) => {
@@ -415,13 +534,16 @@ impl PtyHelper {
         };
         let Descriptor { directory, instance_id, ticket, expires_at, sessions, .. } = descriptor;
         let mut waited = false;
-        for delay in ADOPTION_RETRY_DELAYS {
-            pause(delay);
+        for delay in tries {
+            pause(*delay);
+            if self.is_leaving() {
+                return Adoption::NotYet;
+            }
             if expires_at <= self.clock.now_ms() {
                 waited = false;
                 break;
             }
-            let claimed = discover(&directory).and_then(|registration| {
+            let claimed = discover(&directory, ADOPTION_PING_TIMEOUT).and_then(|registration| {
                 if registration.instance_id != instance_id {
                     return Err(HelperError::Registration("The terminal helper was replaced.".to_owned()));
                 }
@@ -429,12 +551,15 @@ impl PtyHelper {
             });
             match claimed {
                 Ok(live) => {
-                    slot.live = Some(Arc::new(live));
+                    self.roster().known.extend(sessions.iter().map(|session| session.id));
                     self.forget_handoff();
+                    if self.set_live(live).is_err() {
+                        return Adoption::Nothing;
+                    }
                     self.reap_leftovers(Some(&directory));
                     return Adoption::Adopted(sessions);
                 }
-                Err(HelperError::Connect(_)) => waited = true,
+                Err(error) if error.may_pass() => waited = true,
                 Err(_) => {
                     waited = false;
                     break;
@@ -442,11 +567,31 @@ impl PtyHelper {
             }
         }
         if waited && expires_at > self.clock.now_ms() {
+            self.slot().late = true;
             return Adoption::NotYet;
         }
         self.forget_handoff();
         self.reap_leftovers(None);
         Adoption::Nothing
+    }
+
+    /// Makes `live` this app's helper. One that came too late for a quit is stopped.
+    fn set_live(&self, live: Live) -> Result<Arc<Live>, HelperError> {
+        let live = Arc::new(live);
+        {
+            let mut slot = self.slot();
+            if !slot.closed {
+                slot.live = Some(Arc::clone(&live));
+                return Ok(live);
+            }
+        }
+        self.stop_live(&live);
+        Err(HelperError::Closed)
+    }
+
+    fn stop_live(&self, live: &Live) {
+        let Live { directory, registration, .. } = live;
+        self.stop(Target { directory, registration: Some(registration.clone()), pid: None });
     }
 
     /// The handoff, if it is private, whole, unexpired and names a folder of ours.
@@ -461,6 +606,19 @@ impl PtyHelper {
         if valid { Ok(descriptor) } else { Err(()) }
     }
 
+    /// Ends the shells this app handed over when no other app will come for them: the update that
+    /// was to restart it did not start. A no-op without a handoff, or once another app has them.
+    pub fn end_handoff(&self) {
+        let Ok(descriptor) = self.read_descriptor() else { return };
+        let Descriptor { directory, instance_id, ticket, .. } = descriptor;
+        let claimed = discover(&directory, REQUEST_TIMEOUT)
+            .and_then(|registration| claim(&directory, Registration { instance_id, ..registration }, Some(ticket)));
+        if let Ok(live) = claimed {
+            self.forget_handoff();
+            self.stop_live(&live);
+        }
+    }
+
     fn forget_handoff(&self) {
         drop(fs::remove_file(self.handoff_path()));
     }
@@ -473,16 +631,18 @@ impl PtyHelper {
         let Ok(entries) = fs::read_dir(&self.config.root) else { return };
         for directory in entries.flatten().map(|entry| entry.path()) {
             if Some(directory.as_path()) != keep && is_contained_directory(&self.config.root, &directory) {
-                self.stop(Target { directory: &directory, registration: None, pid: None, trusted: false });
+                self.stop(Target { directory: &directory, registration: None, pid: None });
             }
         }
     }
 
     /// Asks a helper to end, then makes it (`stopDaemonProcess`). A process is signalled only
-    /// when it answered as this helper or its command line names this folder. The folder stays
-    /// while a process known to be the helper is still there.
+    /// when it answers as this helper now or its command line names this folder: a helper that
+    /// ended earlier may have left its number to another program. The folder stays while a
+    /// process known to be the helper is still there.
     fn stop(&self, target: Target<'_>) {
-        let Target { directory, registration, pid, mut trusted } = target;
+        let Target { directory, registration, pid } = target;
+        let mut trusted = false;
         let registration = registration.or_else(|| read_registration(directory).ok());
         let pid = registration.as_ref().map(|registration| registration.pid).or(pid);
         if let Some(registration) = &registration
@@ -535,31 +695,51 @@ impl PtyHelper {
         true
     }
 
-    /// The running helper, started if there is none.
-    fn ensure_live(&self) -> Result<Arc<Live>, HelperError> {
-        let mut slot = self.slot();
+    /// The running helper, or why there is none and none may be started.
+    fn ready(&self) -> Option<Result<Arc<Live>, HelperError>> {
+        let slot = self.slot();
         if slot.closed {
-            return Err(HelperError::Closed);
+            return Some(Err(HelperError::Closed));
         }
-        if let Some(live) = &slot.live {
-            return Ok(Arc::clone(live));
+        slot.live.clone().map(Ok).or_else(|| slot.incompatible.clone().map(Err))
+    }
+
+    /// The running helper. Without one, the last app's if it left one, or else a new one.
+    fn ensure_live(&self) -> Result<Arc<Live>, HelperError> {
+        if let Some(ready) = self.ready() {
+            return ready;
         }
-        if let Some(error) = &slot.incompatible {
-            return Err(error.clone());
+        let Some(turn) = self.take_turn(TURN_PATIENCE) else {
+            return Err(HelperError::Connect("The terminal helper is still starting.".to_owned()));
+        };
+        if let Some(ready) = self.ready() {
+            return ready;
         }
-        if !slot.verified {
+        if self.handoff_path().exists() {
+            // Someone keeps asking a late one, so a new terminal does not wait long for it.
+            let tries = if self.slot().late { &ADOPTION_RETRY_DELAYS[..1] } else { &ADOPTION_RETRY_DELAYS[..] };
+            match self.adopt_in(&turn, tries) {
+                Adoption::Adopted(handed) => self.slot().handed = Some(handed),
+                Adoption::Nothing => {}
+                // A second helper would leave the first one's shells to end with its ticket.
+                Adoption::NotYet => {
+                    let message = "The terminals from before the restart are still being taken over.";
+                    return Err(HelperError::Connect(message.to_owned()));
+                }
+            }
+            if let Some(ready) = self.ready() {
+                return ready;
+            }
+        }
+        if !self.slot().verified {
             verify_binary(&self.config.binary, self.config.trust)?;
-            slot.verified = true;
+            self.slot().verified = true;
         }
         match self.spawn() {
-            Ok(live) => {
-                let live = Arc::new(live);
-                slot.live = Some(Arc::clone(&live));
-                Ok(live)
-            }
+            Ok(live) => self.set_live(live),
             Err(error) => {
                 if matches!(error, HelperError::Protocol(_)) {
-                    slot.incompatible = Some(error.clone());
+                    self.slot().incompatible = Some(error.clone());
                 }
                 Err(error)
             }
@@ -590,17 +770,22 @@ impl PtyHelper {
         // Collected when it ends, so a finished helper does not look alive.
         let reaper = std::thread::Builder::new().name("aiden-pty-reap".to_owned()).spawn(move || drop(child.wait()));
         if started.is_err() || reaper.is_err() {
-            self.stop(Target { directory: &directory, registration: None, pid: Some(pid), trusted: true });
+            self.stop(Target { directory: &directory, registration: None, pid: Some(pid) });
         }
         reaper.map_err(|error| HelperError::Spawn(error.to_string()))?;
-        started
+        // It has no shells yet, so whatever went wrong one can start without it.
+        started.map_err(|error| match error {
+            HelperError::Request(message) | HelperError::Unanswered(message) => HelperError::Spawn(message),
+            error => error,
+        })
     }
 
     fn wait_ready(&self, child: &mut Child, directory: &Path) -> Result<Live, HelperError> {
         let deadline = self.clock.monotonic() + STARTUP_TIMEOUT;
         loop {
-            match discover(directory).and_then(|registration| claim(directory, registration, None)) {
-                Err(HelperError::Connect(_)) if self.clock.monotonic() < deadline => {}
+            let found = discover(directory, REQUEST_TIMEOUT);
+            match found.and_then(|registration| claim(directory, registration, None)) {
+                Err(error) if error.may_pass() && self.clock.monotonic() < deadline => {}
                 outcome => return outcome,
             }
             if !matches!(child.try_wait(), Ok(None)) {
@@ -617,13 +802,18 @@ impl PtyHelper {
     /// Starts a shell, and the helper first if needed. If the helper died since it last answered,
     /// a new one takes its place once.
     pub fn create(&self, request: &CreatePty) -> Result<ProcessInfo, HelperError> {
+        self.roster().starting.push(request.group_id.clone());
+        let _starting = Starting { helper: self, group_id: request.group_id.clone() };
         let mut retried = false;
         loop {
             let live = self.ensure_live()?;
             match self.request(&live, Request::CreatePty(request.clone())) {
-                Ok(Response::Created { process }) => return Ok(process),
+                Ok(Response::Created { process }) => {
+                    self.roster().known.insert(process.id);
+                    return Ok(process);
+                }
                 Ok(response) => return Err(unexpected(&response)),
-                Err(HelperError::Connect(_)) if !retried && !is_alive(live.registration.pid) => {
+                Err(error) if !retried && self.is_gone(&live, &error) => {
                     retried = true;
                     self.abandon(&live);
                 }
@@ -634,53 +824,93 @@ impl PtyHelper {
 
     /// Forgets a helper that died and removes what it left.
     fn abandon(&self, dead: &Arc<Live>) {
-        let mut slot = self.slot();
-        if slot.live.as_ref().is_some_and(|live| Arc::ptr_eq(live, dead)) {
-            slot.live = None;
-            let Live { directory, registration, .. } = &**dead;
-            self.stop(Target { directory, registration: Some(registration.clone()), pid: None, trusted: false });
+        let was_live = self.slot().live.take_if(|live| Arc::ptr_eq(live, dead)).is_some();
+        if was_live {
+            self.stop_live(dead);
         }
+    }
+
+    /// Whether `error` came from a helper that has ended, and its shells with it.
+    fn is_gone(&self, live: &Live, error: &HelperError) -> bool {
+        error.may_pass() && self.wait_gone(Some(live.registration.pid), REAP_KILL_GRACE)
     }
 
     /// The shells of every workspace, or of one.
     pub fn list(&self, group_id: Option<&str>) -> Result<Vec<ProcessInfo>, HelperError> {
+        self.list_within(group_id, REQUEST_TIMEOUT)
+    }
+
+    fn list_within(&self, group_id: Option<&str>, limit: Duration) -> Result<Vec<ProcessInfo>, HelperError> {
         let Ok(live) = self.live() else { return Ok(Vec::new()) };
-        match self.request(&live, Request::List { mode: Some("pty".to_owned()) })? {
-            Response::Processes { processes } => {
+        match ask(&live.registration, Request::List { mode: Some("pty".to_owned()) }, limit) {
+            Ok(Response::Processes { processes }) => {
                 Ok(processes.into_iter().filter(|p| group_id.is_none_or(|group| p.group_id == group)).collect())
             }
-            response => Err(unexpected(&response)),
+            Ok(response) => Err(unexpected(&response)),
+            Err(error) if self.is_gone(&live, &error) => Ok(Vec::new()),
+            Err(error) => Err(error),
         }
     }
 
-    pub fn snapshot(&self, id: u64) -> Result<Snapshot, HelperError> {
-        match self.request(&*self.live()?, Request::Snapshot { id })? {
-            Response::Snapshot { process, checkpoint_base64, .. } => {
-                let checkpoint = decode_base64(&checkpoint_base64).map_err(|error| HelperError::exchange(&error))?;
-                Ok(Snapshot { process, checkpoint })
+    /// The running shells nothing in this app knows of, such as one whose start was not answered.
+    /// Each is given out once: it is the caller's to show or to end. Waits at most about `limit`.
+    pub fn strays(&self, group_id: Option<&str>, limit: Duration) -> Result<Vec<ProcessInfo>, HelperError> {
+        let deadline = self.clock.monotonic() + limit;
+        let left = || deadline.saturating_sub(self.clock.monotonic());
+        let starts = |roster: &mut Roster| roster.starting.iter().any(|one| group_id.is_none_or(|group| one == group));
+        let (mut roster, listed) = loop {
+            // A shell whose start is not answered yet may be missing from the list, or be in it
+            // before it is known.
+            let was_starting = starts(&mut self.roster());
+            let listed = self.list_within(group_id, left())?;
+            let (roster, waited) =
+                self.started.wait_timeout_while(self.roster(), left(), starts).unwrap_or_else(PoisonError::into_inner);
+            if waited.timed_out() {
+                return Err(HelperError::Unanswered("A terminal is still starting.".to_owned()));
             }
-            response => Err(unexpected(&response)),
-        }
+            if !was_starting {
+                break (roster, listed);
+            }
+        };
+        let running = listed.into_iter().filter(|process| process.lifecycle == Lifecycle::Running);
+        Ok(running.filter(|process| roster.known.insert(process.id)).collect())
     }
 
-    /// Takes control of a shell, reading its output from `offset`.
-    pub fn attach(&self, id: u64, attachment_id: &str, offset: u64) -> Result<Attachment, HelperError> {
+    /// Whether the helper still runs this shell, as far as anyone can tell.
+    pub(super) fn still_runs(&self, id: u64) -> bool {
+        self.list(None)
+            .map_or(true, |shells| shells.iter().any(|shell| shell.id == id && shell.lifecycle == Lifecycle::Running))
+    }
+
+    /// Takes control of a shell, reading its output from `offset`, or from the oldest the helper
+    /// still has. With `checkpoint` the answer also has the screen as it is after that output,
+    /// taken in the same moment, so no output can come in between however fast the shell writes.
+    pub fn attach(
+        &self,
+        id: u64,
+        attachment_id: &str,
+        offset: u64,
+        checkpoint: bool,
+    ) -> Result<Attachment, HelperError> {
         let live = self.live()?;
         let stream =
-            connect(&live.registration.socket, REQUEST_TIMEOUT).map_err(|error| HelperError::exchange(&error))?;
+            connect(&live.registration.socket, REQUEST_TIMEOUT).map_err(|error| HelperError::connect(&error))?;
         let request = Request::Subscribe {
             id,
             offset,
             attachment_id: attachment_id.to_owned(),
             role: Role::Controller,
             takeover: true,
+            checkpoint,
         };
         match exchange(&stream, &live.registration.token, request)? {
-            Response::Attached { process, role, available_offset, replay_base64, .. } => {
-                let replay = decode_base64(&replay_base64).map_err(|error| HelperError::exchange(&error))?;
+            Response::Attached { process, role, available_offset, replay_base64, checkpoint_base64, .. } => {
+                let unreadable = |error| HelperError::exchange(&error);
+                let replay = decode_base64(&replay_base64).map_err(unreadable)?;
+                let checkpoint = checkpoint_base64.as_deref().map(decode_base64).transpose().map_err(unreadable)?;
                 // A quiet shell sends nothing for as long as it likes.
                 stream.set_read_timeout(None).map_err(|error| HelperError::exchange(&error))?;
-                Ok(Attachment { process, role, replay_from: available_offset, replay, stream })
+                Ok(Attachment { process, role, replay_from: available_offset, replay, checkpoint, stream })
             }
             response => Err(unexpected(&response)),
         }
@@ -713,8 +943,21 @@ impl PtyHelper {
         self.expect_ok(Request::Terminate { id })
     }
 
+    /// Hangs a shell up and waits until it is gone, however long the helper takes to answer.
+    pub fn end(&self, id: u64) {
+        while !self.slot().closed {
+            if self.terminate(id).is_ok() {
+                self.wait_ended(id);
+            }
+            if !self.still_runs(id) {
+                return;
+            }
+            pause(END_PAUSE);
+        }
+    }
+
     /// Waits for a terminated shell to be gone, for as long as the helper gives it.
-    pub fn wait_ended(&self, id: u64) {
+    fn wait_ended(&self, id: u64) {
         let deadline = self.clock.monotonic() + ENDED_TIMEOUT;
         while self.clock.monotonic() < deadline
             && self.list(None).is_ok_and(|shells| shells.iter().any(|shell| shell.id == id))
@@ -762,8 +1005,7 @@ impl PtyHelper {
         };
         self.forget_handoff();
         if let Some(live) = live {
-            let Live { directory, registration, .. } = &*live;
-            self.stop(Target { directory, registration: Some(registration.clone()), pid: None, trusted: true });
+            self.stop_live(&live);
         }
         self.reap_leftovers(None);
     }

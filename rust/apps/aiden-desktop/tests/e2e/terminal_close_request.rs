@@ -7,6 +7,7 @@
 
 use aiden_desktop::terminal::{TERMINAL_INPUT_KEY, TERMINAL_NEW_TAB_KEY, TERMINAL_TOGGLE_KEY};
 use aiden_e2e::{AppHarness, Options};
+use aiden_feature_terminal::TerminalHost as _;
 
 fn open_terminal() -> AppHarness {
     let mut app = AppHarness::launch(Options::default().with_workspace("Website"));
@@ -123,12 +124,16 @@ fn a_failed_check_closes_the_terminal_as_there_is_no_program_to_protect() {
     app.h.focus(TERMINAL_INPUT_KEY);
     app.type_text("exit 3");
     app.press("Enter");
-    app.wait_until("the shell ended", |a| {
+    // The click comes before the window has noticed that the shell ended.
+    let ended = |a: &AppHarness| {
         a.state().terminal.panes.iter().all(|pane| pane.phase() == aiden_terminal::pty::TerminalPhase::Exited)
-    });
-    if pane_ids(&app).contains(&id) {
-        click_close(&mut app, id);
+    };
+    let watch = aiden_e2e::Stopwatch::start();
+    while !ended(&app) {
+        assert!(!watch.passed(std::time::Duration::from_secs(20)), "the shell did not end");
+        aiden_e2e::pause(std::time::Duration::from_millis(5));
     }
+    app.h.update(|s, tx| s.terminal_request_close_pane(id, "Terminal 1".to_owned(), tx));
     assert_eq!(question(&app), None);
     assert!(pane_ids(&app).is_empty());
 }

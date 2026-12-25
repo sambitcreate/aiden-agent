@@ -66,6 +66,6 @@ impl TerminalPanelPort for TerminalPort {
 
     fn close(&self, session_id: &str) -> Result<(), String> {
         let id = session_id.to_owned();
-        self.call(move |s, workspace| s.terminal.close_session(workspace, &id))
+        self.call(move |s, workspace| crate::terminal::agent::close(s, workspace, &id))
     }
 }

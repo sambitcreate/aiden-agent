@@ -1,6 +1,7 @@
 //! Workspace terminal drawer and local PTY sessions wired to `aiden-terminal` +
 //! `aiden-feature-terminal` (`renderer/components/terminal-drawer.tsx`, `main/services/terminal.ts`).
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,9 +23,10 @@ use aiden_feature_terminal::{
     TerminalSelectDrag, context_menu_entries, retained::PaneDrawing,
 };
 use aiden_shell::resize::{DragLens, ResizeDrag, ResizeEvent};
+use aiden_terminal::pty::Hosting;
 use aiden_terminal::sessions::WorkspaceSessions;
 use aiden_terminal::{
-    CURSOR_BLINK_MS, KeyPress, LocalPty, PtySpec, SelectionDrag, TerminalFindState, TerminalLinkWithRange,
+    CURSOR_BLINK_MS, KeyPress, LocalPty, SelectionDrag, TerminalFindState, TerminalLinkWithRange,
     is_terminal_copy_shortcut, is_terminal_host_reserved_shortcut, is_terminal_link_pointer_gesture,
     is_terminal_paste_shortcut, is_terminal_url, should_blink_terminal_cursor, terminal_context_filename,
     terminal_context_text, terminal_link_at_viewport_position,
@@ -38,11 +40,13 @@ use crate::hosts::kit;
 use crate::quick_view::active_workspace_info;
 
 pub(crate) mod agent;
+mod ended;
+mod hosted;
 mod panes;
 mod workspaces;
 
+pub use hosted::{end_handed_over, shutdown, start_hosting};
 pub use panes::on_ime;
-pub(crate) use workspaces::shutdown;
 
 /// The top bar's terminal toggle (`data-terminal-toggle`).
 pub const TERMINAL_TOGGLE_KEY: &str = aiden_shell::top_bar::TERMINAL_TOGGLE_KEY;
@@ -71,10 +75,16 @@ pub struct TerminalState {
     pub resize_drag: Option<ResizeDrag>,
     /// The terminals of the workspace the drawer shows.
     pub panes: Vec<LocalPty>,
-    /// The other workspaces' terminals: their shells run on until the person comes back to them.
+    /// Terminals chats opened in other workspaces. They stay the window's, as in main.
     parked: Vec<LocalPty>,
+    /// The terminals a chat opened, shown or parked.
+    opened_by_chats: HashSet<usize>,
     /// The shells every workspace has run, for the audit before its worktree goes.
     sessions: WorkspaceSessions,
+    /// Shells that run without a pane.
+    hosting: Hosting,
+    /// The active workspace the drawer was last fitted to.
+    followed: Option<String>,
     pub layout_ids: Vec<usize>,
     pub split_direction: SplitDirection,
     pub active_pane_id: Option<usize>,
@@ -191,10 +201,13 @@ impl Default for TerminalState {
             resize_drag: None,
             panes: Vec::new(),
             parked: Vec::new(),
+            opened_by_chats: HashSet::new(),
             sessions: WorkspaceSessions::new(Arc::new(|shell_pid| {
                 aiden_worktrees::managed_worktree_session_has_members(i64::from(shell_pid))
                     .map_err(|error| error.to_string())
             })),
+            hosting: Hosting::default(),
+            followed: None,
             layout_ids: Vec::new(),
             split_direction: SplitDirection::Single,
             active_pane_id: None,
@@ -261,43 +274,12 @@ impl TerminalState {
     }
 
     fn spawn_pane(&mut self, ctx: &SpawnCtx) -> usize {
-        let pane = self.new_session(ctx);
-        let id = pane.id;
-        self.panes.push(pane);
+        let id = self.add_pane(ctx, LocalPty::spawn_deferred);
         self.active_pane_id = Some(id);
         id
     }
 
-    /// One more terminal, shown nowhere yet.
-    fn new_session(&mut self, ctx: &SpawnCtx) -> LocalPty {
-        let id = self.next_id;
-        self.next_id += 1;
-        let history = history_file_path(&ctx.user_data, &ctx.workspace_id);
-        let clock: Arc<dyn Clock> = Arc::clone(&self.clock) as Arc<dyn Clock>;
-        let wake = ctx.wake.clone();
-        let on_wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake.wake());
-        // The shell starts at the pane's first layout, at the size it is shown at.
-        let mut pty = LocalPty::spawn_deferred(
-            PtySpec {
-                id,
-                workspace_id: ctx.workspace_id.clone(),
-                cwd: &ctx.cwd,
-                platform: ctx.platform,
-                shell_env: ctx.shell_env.as_deref(),
-                env: Some(&ctx.env),
-                cols: INITIAL_COLS,
-                rows: INITIAL_ROWS,
-                history_path: history,
-            },
-            clock,
-            on_wake,
-        );
-        pty.track_in(self.sessions.clone());
-        pty
-    }
-
     fn ensure_pane(&mut self, ctx: &SpawnCtx) {
-        self.reset_if_workspace_changed(&ctx.workspace_id);
         if self.panes.is_empty() {
             let id = self.spawn_pane(ctx);
             self.layout_ids = vec![id];
@@ -313,14 +295,14 @@ impl TerminalState {
     }
 
     fn new_tab_pane(&mut self, ctx: &SpawnCtx) {
-        self.reset_if_workspace_changed(&ctx.workspace_id);
+        self.enter_workspace(&ctx.workspace_id);
         let id = self.spawn_pane(ctx);
         self.layout_ids = vec![id];
         self.split_direction = SplitDirection::Single;
     }
 
     fn split_pane(&mut self, direction: SplitDirection, ctx: &SpawnCtx) {
-        self.reset_if_workspace_changed(&ctx.workspace_id);
+        self.enter_workspace(&ctx.workspace_id);
         let base: Vec<usize> = if let Some(active) = self.active_pane_id {
             if self.layout_ids.contains(&active) {
                 self.layout_ids.iter().copied().filter(|id| self.panes.iter().any(|p| p.id == *id)).collect()
@@ -357,26 +339,6 @@ impl TerminalState {
     fn active_pane_mut(&mut self) -> Option<&mut LocalPty> {
         let id = self.active_pane_id?;
         self.pane_by_id_mut(id)
-    }
-
-    fn close_pane_immediately(&mut self, pane_id: usize) {
-        self.panes.retain(|p| p.id != pane_id);
-        self.layout_ids.retain(|&id| id != pane_id);
-        if self.active_pane_id == Some(pane_id) {
-            self.active_pane_id = self.panes.first().map(|p| p.id);
-        }
-        if self.layout_ids.is_empty()
-            && let Some(active) = self.active_pane_id
-        {
-            self.layout_ids = vec![active];
-            self.split_direction = SplitDirection::Single;
-        }
-        if self.context_menu.is_some_and(|m| m.pane_id == pane_id) {
-            self.context_menu = None;
-        }
-        if self.pending_close.as_ref().is_some_and(|p| p.pane_id == pane_id) {
-            self.pending_close = None;
-        }
     }
 
     fn label_for_pane(&self, pane_id: usize) -> String {
@@ -590,7 +552,7 @@ fn sync_find_query(s: &mut App) -> bool {
 /// redraws that screen, and an idle terminal never re-renders. Each session wakes the app on output, on a changed foreground program, and at an
 /// open synchronized redraw's timeout.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    let mut changed = workspaces::follow(s, tx);
+    let mut changed = false;
     // Changes only the panes' screens show, which are redrawn alone.
     let mut screens = false;
     // A menu closed by hiding, moving or closing its terminal gives back its layer.
@@ -604,6 +566,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         changed = true;
     }
 
+    changed |= hosted::follow_workspace(s, tx);
     let mut fallback_shells = Vec::new();
     for pane in s.terminal.panes.iter_mut().chain(&mut s.terminal.parked) {
         if pane.take_opened() {
@@ -619,6 +582,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         s.toast_now(crate::app::ToastKind::Info, &notice, None);
         changed = true;
     }
+    changed |= ended::remove(s);
 
     let now_ms = s.now();
     if let Some((pane_id, mut drag)) = s.terminal.selection_drag
@@ -1034,14 +998,14 @@ impl TerminalHost for App {
                 .close_dialog_state
                 .open(&mut self.shell.layers, Some(&format!("terminal-close-tab-{pane_id}")));
         } else {
-            self.terminal.close_pane_immediately(pane_id);
+            drop(self.terminal.remove_pane(pane_id));
         }
     }
 
     fn terminal_confirm_close(&mut self, _tx: &mut Tx) {
         if let Some(pending) = self.terminal.pending_close.take() {
             self.terminal.close_dialog_state.close(&mut self.shell.layers);
-            self.terminal.close_pane_immediately(pending.pane_id);
+            drop(self.terminal.remove_pane(pending.pane_id));
         }
     }
 

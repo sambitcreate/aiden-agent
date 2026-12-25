@@ -11,8 +11,22 @@ use std::path::{Path, PathBuf};
 
 use super::{copy_dir_tree_preserving_internal_symlinks, copy_regular_file, set_unix_mode};
 
+/// Runs terminals (`crates/aiden-terminal/src/helper`). Cargo builds it beside the app, so it comes
+/// from there and not from `build/native`.
+pub const PTY_HELPER: &str = "aiden-pty";
+
+/// Where the build left `name`.
+fn helper_source(repo_root: &Path, app_binary: &Path, name: &str) -> PathBuf {
+    if name == PTY_HELPER {
+        app_binary.with_file_name(PTY_HELPER)
+    } else {
+        repo_root.join("build").join("native").join(name)
+    }
+}
+
 /// Minimal-entitlement CLI helpers shipped in `Contents/Helpers/` on macOS (`scripts/sign-macos.mjs:34-42`).
-pub const MACOS_MINIMAL_HELPERS: [&str; 7] = [
+pub const MACOS_MINIMAL_HELPERS: [&str; 8] = [
+    PTY_HELPER,
     "aiden-imcp-launcher",
     "aiden-lease-flock",
     "aiden-subagent-file-mutator",
@@ -33,7 +47,8 @@ pub const MACOS_PINNED_VENDOR_APPS: [(&str, &str); 2] =
 pub const MACOS_BROWSER_ENGINE_APP: &str = "Aiden Browser Engine.app";
 
 /// Required native ELF helpers shipped in `Helpers/` on Linux (`scripts/verify-linux-package.mjs:36-44`).
-pub const LINUX_REQUIRED_HELPERS: [&str; 7] = [
+pub const LINUX_REQUIRED_HELPERS: [&str; 8] = [
+    PTY_HELPER,
     "aiden-global-shortcuts-portal",
     "aiden-secret-service-authority",
     "aiden-worktree-remover",
@@ -127,6 +142,7 @@ pub fn verify_elf_arch(path: &Path, arch: &str) -> Result<(), String> {
 /// `aiden-imcp-launcher` beside `Contents/MacOS/aiden-desktop` as well for Rust lookup parity).
 pub fn bundle_macos_helpers(
     repo_root: &Path,
+    app_binary: &Path,
     app_bundle: &Path,
     arch: &str,
     require_browser_engine: bool,
@@ -138,12 +154,9 @@ pub fn bundle_macos_helpers(
     let mut bundled = Vec::new();
 
     for name in MACOS_MINIMAL_HELPERS {
-        let src = repo_root.join("build").join("native").join(name);
+        let src = helper_source(repo_root, app_binary, name);
         if !src.exists() {
-            return Err(format!(
-                "missing built macOS helper artifact: {} (build with existing scripts/build-*.mjs first)",
-                src.display()
-            ));
+            return Err(format!("missing built macOS helper artifact: {} (see rust/PACKAGING.md)", src.display()));
         }
         if verify_binary_format {
             verify_macho_arch(&src, arch)?;
@@ -301,6 +314,7 @@ pub fn copy_speech_libraries(
 /// of `aiden-global-shortcuts-portal` beside `<install_root>/aiden-agent` for Rust `dictation.rs`).
 pub fn bundle_linux_helpers(
     repo_root: &Path,
+    app_binary: &Path,
     install_root: &Path,
     arch: &str,
     verify_binary_format: bool,
@@ -310,12 +324,9 @@ pub fn bundle_linux_helpers(
     let mut bundled = Vec::new();
 
     for name in LINUX_REQUIRED_HELPERS {
-        let src = repo_root.join("build").join("native").join(name);
+        let src = helper_source(repo_root, app_binary, name);
         if !src.exists() {
-            return Err(format!(
-                "missing built Linux helper artifact: {} (build with existing scripts/build-*.mjs first)",
-                src.display()
-            ));
+            return Err(format!("missing built Linux helper artifact: {} (see rust/PACKAGING.md)", src.display()));
         }
         if verify_binary_format {
             verify_elf_arch(&src, arch)?;

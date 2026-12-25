@@ -9,8 +9,9 @@ use aiden_core::Clock;
 
 use super::ingest::Ingest;
 use super::processes::{ShellRef, command_base_name};
-use super::{Launch, LocalPty, PtySpec, lock, spawn_foreground_monitor};
-use crate::helper::protocol::{CreatePty, ProcessInfo, encode_base64};
+use super::{Launch, LocalPty, PendingStart, PtySpec, lock, spawn_foreground_monitor};
+use crate::helper::client::is_alive;
+use crate::helper::protocol::{CreatePty, Lifecycle, ProcessInfo, encode_base64};
 use crate::helper::{DetachedSession, HandedSession, HelperError, HelperSession, PtyHelper, Sink, Start, Typist};
 use crate::history::HistoryLog;
 use crate::sessions::{ShellExit, WorkspaceSessions};
@@ -62,17 +63,34 @@ impl HostedShell {
 pub struct DetachedPty {
     pub workspace_id: String,
     shell: String,
+    /// `None` while it is still starting.
+    pid: Option<u32>,
     session: DetachedSession,
 }
 
 impl DetachedPty {
-    /// A shell the last app handed over.
-    pub fn handed(helper: Arc<PtyHelper>, session: HandedSession, process: &ProcessInfo) -> Self {
+    /// A shell the helper runs that this app has not shown yet. A removal of its workspace checks
+    /// on it from now on.
+    pub(super) fn found(
+        helper: Arc<PtyHelper>,
+        session: HandedSession,
+        process: &ProcessInfo,
+        sessions: &WorkspaceSessions,
+    ) -> Self {
+        if process.lifecycle == Lifecycle::Running {
+            sessions.track(&process.group_id, process.pid.unwrap_or(0));
+        }
         Self {
             workspace_id: process.group_id.clone(),
             shell: process.command.first().cloned().unwrap_or_default(),
+            pid: process.pid,
             session: DetachedSession::handed(helper, session),
         }
+    }
+
+    /// Whether the shell has not exited since its window went.
+    pub(super) fn is_running(&self) -> bool {
+        self.pid.is_none_or(is_alive)
     }
 
     /// Hangs the shell up. A removal of its workspace waits for it.
@@ -95,10 +113,12 @@ impl LocalPty {
         self.helper = Some(helper);
     }
 
-    /// A session that shows a shell already running in the helper from its first layout on.
-    pub fn resume_deferred(
+    /// A session for a shell already running in the helper, whose window went. It attaches at once,
+    /// so a tab nobody has looked at yet knows its program; the shell keeps its size until then.
+    pub fn resume(
         spec: PtySpec<'_>,
         detached: DetachedPty,
+        sessions: WorkspaceSessions,
         clock: Arc<dyn Clock>,
         on_wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
@@ -106,24 +126,27 @@ impl LocalPty {
         pty.resolved_shell.clone_from(&detached.shell);
         pty.preferred_shell_skipped = false;
         pty.typed.store(detached.session.typed, Ordering::SeqCst);
-        if let Some(pending) = &mut pty.pending {
-            pending.resume = Some(detached);
+        pty.sessions = Some(sessions);
+        if let Some(PendingStart { launch, .. }) = pty.pending.take() {
+            pty.resume_in_helper(detached, &launch);
         }
         pty
     }
 
-    /// Stops showing the shell and leaves it running. `None` when it cannot run on its own, and
-    /// then it ends with this session.
+    /// Stops showing the shell and leaves it running. `None` when it has ended or cannot run on
+    /// its own, and then it ends with this session.
     pub fn detach(mut self) -> Option<DetachedPty> {
-        if let Some(waiting) = self.pending.take().and_then(|pending| pending.resume) {
-            return Some(waiting);
-        }
         let falls_back = |hosted: &HostedShell| hosted.progress.fall_back.load(Ordering::SeqCst);
-        if lock(&self.shared).exited || self.hosted.as_ref().is_none_or(falls_back) {
+        let (ended, pid) = {
+            let guard = lock(&self.shared);
+            (guard.exited && !guard.lost, guard.shell_pid)
+        };
+        if ended || self.hosted.as_ref().is_none_or(falls_back) {
             return None;
         }
         let hosted = self.hosted.take()?;
         Some(DetachedPty {
+            pid,
             workspace_id: self.workspace_id.clone(),
             shell: self.resolved_shell.clone(),
             session: hosted.session.detach(self.has_typed()),
@@ -161,7 +184,7 @@ impl LocalPty {
         }
     }
 
-    pub(super) fn resume_in_helper(&mut self, detached: DetachedPty, launch: &Launch) {
+    fn resume_in_helper(&mut self, detached: DetachedPty, launch: &Launch) {
         let helper = detached.session.helper();
         match self.host(helper, Start::Resume(detached.session), launch) {
             Ok(hosted) => self.hosted = Some(hosted),
@@ -185,7 +208,7 @@ impl LocalPty {
             stop: Some(stop),
             is_new: matches!(start, Start::Create(_)),
         };
-        let size = self.with_screen(|vt| (vt.cols(), vt.rows()));
+        let size = matches!(start, Start::Create(_)).then(|| self.with_screen(|vt| (vt.cols(), vt.rows())));
         let session = HelperSession::open(helper, start, size, Box::new(sink))?;
         drop(typist.set(session.typist()));
         Ok(HostedShell { session, progress, launch: None, unsent: Vec::new() })
@@ -210,20 +233,24 @@ impl LocalPty {
 
     /// Hangs up the helper's shell when its window closes.
     pub(super) fn close_hosted(&mut self) {
-        if let Some(waiting) = self.pending.take().and_then(|pending| pending.resume) {
-            match &self.sessions {
-                Some(sessions) => waiting.close(sessions),
-                None => waiting.session.close(|| {}),
-            }
-        }
         let Some(hosted) = self.hosted.take() else { return };
-        if lock(&self.shared).exited {
-            return;
-        }
+        let lost = {
+            // With the lock, so a session that loses its shell now sees that nobody holds it.
+            let guard = lock(&self.shared);
+            if guard.exited && !guard.lost {
+                return;
+            }
+            hosted.progress.closed.store(true, Ordering::SeqCst);
+            guard.lost
+        };
         if let Some(sessions) = &self.sessions {
             sessions.exiting(&self.workspace_id, &self.exit);
         }
-        hosted.progress.closed.store(true, Ordering::SeqCst);
+        if lost {
+            let exit = Arc::clone(&self.exit);
+            hosted.session.detach(self.has_typed()).close(move || exit.settle());
+            return;
+        }
         hosted.session.close();
         if hosted.progress.fall_back.load(Ordering::SeqCst) {
             // Nothing runs, and the thread that would have said so has ended.
@@ -268,8 +295,10 @@ impl Sink for SessionSink {
         // The program's old questions were answered when it asked them.
         drop(screen.take_responses());
         let mut guard = lock(&self.ingest.shared);
-        // The window keeps its size, and the shell is sized to it next.
-        screen.resize(guard.screen.cols(), guard.screen.rows());
+        if guard.laid_out {
+            // The window keeps its size, and the shell is sized to it next.
+            screen.resize(guard.screen.cols(), guard.screen.rows());
+        }
         guard.screen = screen;
         guard.revision += 1;
         drop(guard);
@@ -277,7 +306,7 @@ impl Sink for SessionSink {
     }
 
     fn missed(&mut self, bytes: &[u8]) {
-        self.ingest.save(bytes);
+        self.ingest.catch_up(bytes);
     }
 
     fn output(&mut self, bytes: &[u8], answer: bool) {
@@ -310,6 +339,20 @@ impl Sink for SessionSink {
             }
         }
         drop(self.ingest.show(format!("\r\n{error}\r\n").as_bytes()));
+        lock(&self.ingest.shared).failure = Some(error.to_string());
         self.exited();
+    }
+
+    fn lost(&mut self, error: &HelperError) -> bool {
+        let mut guard = lock(&self.ingest.shared);
+        if self.progress.closed.load(Ordering::SeqCst) {
+            return false;
+        }
+        guard.lost = true;
+        guard.failure =
+            Some(format!("{error} The terminal is still running. Open the terminal panel to return to it."));
+        drop(guard);
+        self.ingest.end();
+        true
     }
 }

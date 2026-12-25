@@ -32,16 +32,17 @@ fn describe(pane: &LocalPty) -> TerminalSession {
 pub(crate) fn open(s: &mut App, workspace_id: String, cwd: PathBuf) -> Result<TerminalSession, String> {
     s.terminal.admit_session()?;
     if active_workspace_info(s).is_some_and(|(id, ..)| id == workspace_id) {
-        s.terminal.reset_if_workspace_changed(&workspace_id);
+        s.terminal.enter_workspace(&workspace_id);
     }
     let ctx = spawn_ctx_in(s, workspace_id, cwd);
     let terminal = &mut s.terminal;
-    let mut pane = terminal.new_session(&ctx);
+    let mut pane = terminal.new_pane(&ctx, LocalPty::spawn_deferred);
     pane.ensure_started();
     if pane.phase() == TerminalPhase::Exited {
         return Err(format!("Could not start a terminal in {}.", pane.cwd.display()));
     }
     let session = describe(&pane);
+    terminal.opened_by_chat(pane.id);
     if terminal.workspace_id.as_ref() != Some(&ctx.workspace_id) {
         terminal.parked.push(pane);
         return Ok(session);
@@ -53,6 +54,17 @@ pub(crate) fn open(s: &mut App, workspace_id: String, cwd: PathBuf) -> Result<Te
     }
     terminal.panes.push(pane);
     Ok(session)
+}
+
+/// Ends a terminal and what runs in it. The question whether to close it goes with it.
+pub(crate) fn close(s: &mut App, workspace_id: &str, id: &str) -> Result<(), String> {
+    let pane = s.terminal.session(workspace_id, id)?.id;
+    if s.terminal.pending_close.as_ref().is_some_and(|pending| pending.pane_id == pane) {
+        s.terminal.close_dialog_state.close(&mut s.shell.layers);
+    }
+    s.terminal.parked.retain(|other| other.id != pane);
+    drop(s.terminal.remove_pane(pane));
+    Ok(())
 }
 
 impl TerminalState {
@@ -93,14 +105,6 @@ impl TerminalState {
         if let Some(pane) = self.panes.iter_mut().chain(&mut self.parked).find(|other| other.id == pane) {
             pane.write_input(input.as_bytes());
         }
-        Ok(())
-    }
-
-    /// Ends a terminal and what runs in it.
-    pub(crate) fn close_session(&mut self, workspace_id: &str, id: &str) -> Result<(), String> {
-        let pane = self.session(workspace_id, id)?.id;
-        self.parked.retain(|other| other.id != pane);
-        self.close_pane_immediately(pane);
         Ok(())
     }
 }

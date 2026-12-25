@@ -42,7 +42,8 @@ impl OutputTail {
         self.total += text.chars().count() as u64;
     }
 
-    fn keep(&mut self, text: &str) {
+    /// Adds output that was not printed to this session.
+    pub fn keep(&mut self, text: &str) {
         self.text.push_str(text);
         self.kept += text.chars().count();
         if self.kept > OUTPUT_KEPT_CHARS * 2 {
