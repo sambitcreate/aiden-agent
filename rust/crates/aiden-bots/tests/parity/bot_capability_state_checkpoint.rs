@@ -569,6 +569,41 @@ fn an_unchanged_incarnation_reconcile_still_refuses_after_an_uncertain_commit() 
     assert!(as_unavailable(&error).contains("uncertain commit"), "{error}");
 }
 
+/// main stops every Bot until a restart here (bot-capability-state-checkpoint.ts:457-461), though
+/// nothing was written.
+#[test]
+fn a_save_that_lost_its_place_before_it_wrote_anything_leaves_the_store_usable() {
+    let root = TempDir::new().unwrap();
+    let anchor = MemoryAnchor::new();
+    let store = protected_store(&root, &anchor);
+    store.initialize().unwrap();
+    let state = service_root(&root).join(STATE_FILE);
+    let saved = std::fs::read(&state).unwrap();
+    let accept = |still_current: &dyn Fn() -> CapResult<()>| {
+        let answer = serde_json::json!({
+            "version": BOT_FULL_ACCESS_NOTICE_VERSION, "decision": "continue_full", "confirmedForeground": true,
+        });
+        store.acknowledge_notice("device:a", &answer, Some(still_current), false)
+    };
+
+    // What it stands on changes while it is being saved, at each point where the store asks.
+    for good_for in 1..4 {
+        let asked = AtomicUsize::new(0);
+        let changing = || match asked.fetch_add(1, Ordering::SeqCst) {
+            calls if calls < good_for => Ok(()),
+            _ => Err(CapabilityError::Message("Bot runtime capabilities changed.".to_owned())),
+        };
+        assert_eq!(accept(&changing).unwrap_err().to_string(), "Bot runtime capabilities changed.");
+        assert_eq!(std::fs::read(&state).unwrap(), saved);
+        assert!(store.notice_status("device:a").unwrap().requires_acknowledgement());
+    }
+
+    assert!(!accept(&|| Ok(())).unwrap().requires_acknowledgement());
+    let restarted = protected_store(&root, &anchor);
+    restarted.initialize().unwrap();
+    assert!(!restarted.notice_status("device:a").unwrap().requires_acknowledgement());
+}
+
 /// ts: initial bootstrap supports clean and one-time legacy profiles but rejects unknown inventory
 #[test]
 fn initial_bootstrap_supports_clean_and_one_time_legacy_profiles_but_rejects_unknown_inventory() {

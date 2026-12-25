@@ -1,6 +1,7 @@
 //! Signed two-phase rollback checkpoint: `main/services/bot-capability-state-checkpoint.ts`.
 
 use std::any::Any;
+use std::cell::Cell;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -667,10 +668,37 @@ impl CheckpointedPersistence {
         Ok(state)
     }
 
-    fn mark_poisoned_on(&self, result: &CapResult<Box<dyn Any + Send>>) {
-        if matches!(result, Err(CapabilityError::CommitUncertain(_))) {
-            self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).poisoned = true;
+    /// Publishes `next`. When the writer lost its place before anything was written, which the store
+    /// asks right before it replaces the file, nothing is uncertain: the next use checks the file
+    /// against the rollback authority again, as a restart does. main stops every Bot until a restart
+    /// (bot-capability-state-checkpoint.ts:457-461).
+    fn publish(
+        &self,
+        previous: &BotCapabilityState,
+        next: &BotCapabilityState,
+        is_current: &dyn Fn() -> bool,
+    ) -> CapResult<()> {
+        let refused = Cell::new(false);
+        let current = || {
+            let current = is_current();
+            refused.set(refused.get() || !current);
+            current
+        };
+        let mut write = || -> CapResult<Box<dyn Any + Send>> {
+            self.persistence.save(next, &current)?;
+            Ok(boxed_any(()))
+        };
+        let result = self.checkpoint.commit(previous, next, &mut write);
+        if !matches!(result, Err(CapabilityError::CommitUncertain(_))) {
+            return result.map(|_| ());
         }
+        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if refused.get() {
+            state.initialized = false;
+            return Err(unavailable("Bot capabilities changed before publication."));
+        }
+        state.poisoned = true;
+        result.map(|_| ())
     }
 }
 
@@ -683,13 +711,7 @@ impl BotCapabilityPersistence for CheckpointedPersistence {
     fn save(&self, next: &BotCapabilityState, is_current: &dyn Fn() -> bool) -> CapResult<()> {
         let _guard = self.serial.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let previous = self.ensure_initialized()?;
-        let mut publish = || -> CapResult<Box<dyn Any + Send>> {
-            self.persistence.save(next, is_current)?;
-            Ok(boxed_any(()))
-        };
-        let result = self.checkpoint.commit(&previous, next, &mut publish);
-        self.mark_poisoned_on(&result);
-        result.map(|_| ())
+        self.publish(&previous, next, is_current)
     }
 
     fn update(
@@ -704,15 +726,8 @@ impl BotCapabilityPersistence for CheckpointedPersistence {
         let previous = self.ensure_initialized()?;
         let mut next = previous.clone();
         let result = mutation(&mut next)?;
-        let mut result_slot = Some(result);
-        let mut publish = || -> CapResult<Box<dyn Any + Send>> {
-            self.persistence.save(&next, is_current)?;
-            Ok(boxed_any(()))
-        };
-        let outcome = self.checkpoint.commit(&previous, &next, &mut publish);
-        self.mark_poisoned_on(&outcome);
-        outcome?;
-        result_slot.take().ok_or_else(|| CapabilityError::Message("missing update result".to_owned()))
+        self.publish(&previous, &next, is_current)?;
+        Ok(result)
     }
 
     fn loaded_from_corrupt_file(&self) -> CapResult<bool> {

@@ -333,11 +333,12 @@ impl Tool {
             call.text(name).filter(|text| !text.is_empty()).map(|raw| assert_safe_git_ref(raw, name)).transpose()
         };
         let (branch, base) = (git_ref("branch")?, git_ref("baseRef")?);
+        let name = call.text("name").map(str::trim).filter(|name| !name.is_empty());
         let payload = Record::default()
             .with("sourceWorkspaceId", source.id)
             .maybe("branch", branch.as_deref())
             .maybe("baseRef", base.as_deref())
-            .maybe("name", call.text("name").map(str::trim).filter(|name| !name.is_empty()))
+            .maybe("name", name)
             .build();
         let title = match &branch {
             Some(branch) => format!("Create Worktree: {branch}"),
@@ -345,10 +346,12 @@ impl Tool {
         };
         let summary = format!("Provision an isolated git worktree workspace from \"{}\".", source.name);
         let mut card = self.turn.draft(ProposalKind::WorkspaceWorktreeCreate, title, summary, payload);
-        card.details = vec![
+        // The new workspace gets this name. Main's card leaves it out.
+        card.details = name.map(|name| DetailRow::new("Name", name)).into_iter().collect();
+        card.details.extend([
             DetailRow::new("Source workspace", source.name),
             DetailRow::mono("Branch", branch.as_deref().unwrap_or("(auto-generated)")),
-        ];
+        ]);
         card.details.extend(base.map(|base| DetailRow::mono("Base ref", base)));
         card.approve_label = Some("Create Worktree".to_owned());
         self.show(card, None)

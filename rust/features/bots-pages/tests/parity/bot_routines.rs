@@ -32,6 +32,7 @@ fn sample_routine(id: &str, name: &str, schedule: BotRoutineSchedule, label: &st
 
 struct State {
     routines: Option<Vec<BotScheduledRoutine>>,
+    more_below: bool,
     load_error: bool,
     editor: Option<RoutineEditorDraft>,
     edits: RoutineEditorEdits,
@@ -48,6 +49,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
     bot_routines_view_with_edits(
         "Planner",
         s.routines.as_deref(),
+        s.more_below,
         s.load_error,
         &HashSet::new(),
         s.editor.as_ref(),
@@ -148,6 +150,7 @@ fn default_weekly() -> BotScheduledRoutine {
 fn make_state(routines: Option<Vec<BotScheduledRoutine>>) -> State {
     State {
         routines,
+        more_below: false,
         load_error: false,
         editor: None,
         edits: RoutineEditorEdits::default(),
@@ -492,6 +495,7 @@ fn failed_view(s: &Failed, _: &mut Cx<Failed>) -> El {
         "Planner",
         routines,
         false,
+        false,
         &s.fixing,
         None,
         &s.edits,
@@ -502,6 +506,17 @@ fn failed_view(s: &Failed, _: &mut Cx<Failed>) -> El {
         &p,
         &t,
     )
+}
+
+/// rust-only: main lists wake-ups with the routines, so a Bot that has only a wake-up is past its first suggestion
+#[test]
+fn a_bot_with_only_a_wake_up_is_not_offered_a_first_routine() {
+    let mut h = mount_with(State { more_below: true, ..make_state(Some(vec![])) }, view);
+    assert!(!all_text(&h).contains("Try a daily check-in"));
+    assert!(has_role_name(&h, "button", "Add routine"));
+    h.update(|s, _| s.more_below = false);
+    h.settle();
+    assert!(all_text(&h).contains("Try a daily check-in"));
 }
 
 /// main: failing routines and wake-ups show lastError and Fix with Aiden sends one repair prompt while in flight

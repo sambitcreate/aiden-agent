@@ -62,6 +62,8 @@ pub struct SubagentRetryChatRecord {
     pub thinking_level: Option<String>,
     pub updated_at: i64,
     pub messages: Vec<Value>,
+    /// What a lead chat allowed at most when it started this chat (`none`, `ask` or `full`).
+    pub permission_limit: Option<String>,
 }
 
 /// TS `deps.store`.
@@ -299,11 +301,15 @@ impl SubagentRetryPreparationAdapterV2 {
         };
 
         let workspace = (deps.get_workspace)(source.workspace_id.clone()).await;
+        let within = |workspace: &LiveSubagentWorkspace| {
+            crate::background::retry_resume::permission_within(&workspace.permission, chat.permission_limit.as_deref())
+        };
         let Some(workspace) =
-            workspace.filter(|w| w.folder_path.as_deref().is_some_and(|p| !p.is_empty()) && w.permission != "none")
+            workspace.filter(|w| w.folder_path.as_deref().is_some_and(|p| !p.is_empty()) && within(w) != "none")
         else {
             return Err("Subagent retry workspace access was revoked.".to_owned());
         };
+        let permission = within(&workspace);
         (deps.validate_workspace)(workspace.clone()).await?;
         let folder_path = workspace.folder_path.clone().unwrap_or_default();
 
@@ -311,7 +317,7 @@ impl SubagentRetryPreparationAdapterV2 {
         let write_enabled = deps.write_enabled.as_ref().is_some_and(|f| f());
         let write_available = is_implementer
             && write_enabled
-            && (workspace.permission == "ask" || workspace.permission == "full")
+            && (permission == "ask" || permission == "full")
             && deps.has_request_approval;
         if is_implementer && !write_available {
             return Err("Subagent implementer retry requires live workspace write permission and approvals.".to_owned());
@@ -388,7 +394,7 @@ impl SubagentRetryPreparationAdapterV2 {
                 delegation: false,
             },
             user_grant: &requested,
-            workspace_permission: &workspace.permission,
+            workspace_permission: &permission,
             workspace_egress_approval: if write_available {
                 WorkspaceEgressApproval::PerCall
             } else {
@@ -618,6 +624,7 @@ impl SubagentRetryPreparationAdapterV2 {
                 workspace,
                 authority,
                 context_capture,
+                permission,
                 write_available,
                 run_signal,
             };
@@ -635,6 +642,8 @@ struct RetryChildContext {
     thinking_level: String,
     folder_path: String,
     workspace: LiveSubagentWorkspace,
+    /// The workspace's permission within the chat's limit.
+    permission: String,
     authority: SubagentAuthorityV2,
     context_capture: SubagentContextCapture,
     write_available: bool,
@@ -789,6 +798,7 @@ async fn run_retry_child(ctx: RetryChildContext) {
         workspace,
         authority,
         context_capture,
+        permission,
         write_available,
         run_signal,
     } = ctx;
@@ -826,7 +836,7 @@ async fn run_retry_child(ctx: RetryChildContext) {
         let plan = (write_available && deps.has_request_approval).then(|| BackgroundApprovalPlan {
             ledger: Arc::new(Mutex::new(SubagentApprovalLedgerV2::with_clock(Arc::clone(&deps.now)))),
             effective_workspace: workspace.clone(),
-            parent_permission: workspace.permission.clone(),
+            parent_permission: permission.clone(),
             workspace_root: folder_path.clone(),
             child_id: request.child_id.clone(),
             child_label: source.label.clone(),
@@ -849,7 +859,7 @@ async fn run_retry_child(ctx: RetryChildContext) {
             lsp_prepass_enabled,
             response_model_verification,
             workspace_root: folder_path.clone(),
-            permission: workspace.permission.clone(),
+            permission: permission.clone(),
             inherited_ceiling: SUBAGENT_READ_TOOL_NAMES.iter().map(|s| (*s).to_owned()).collect(),
             v2_authority: authority.clone(),
             current_v2_authority: Arc::new(move || {

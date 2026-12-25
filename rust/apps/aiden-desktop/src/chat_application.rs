@@ -47,6 +47,8 @@ impl crate::app::App {
                 held_deletion: std::sync::Mutex::new(held_deletion),
                 moves: self.workspace_changes.chat_moves.clone(),
                 post_turn_settlement: Arc::clone(&self.services.post_turn_settlement),
+                helpers: Arc::clone(&self.services.subagents),
+                subagents_core: Arc::clone(&self.services.subagents_core),
             },
             display_images: Arc::clone(&self.services.display_image_artifacts),
             effects: Arc::clone(&self.services.effects),
@@ -87,6 +89,9 @@ pub struct DesktopGenerationControl {
     pub moves: aiden_chats::application::chat_workspace_gate::ChatWorkspaceMutationGate,
     /// `postTurnSettlementQueue`: drained before chat moves, attaches, and deletes (`#1165`).
     pub post_turn_settlement: Arc<aiden_chat_orchestration::PostTurnSettlementQueue>,
+    /// `subagentRuntimeRegistry` and `backgroundSubagentMain`: a deleted chat's helpers stop first.
+    pub helpers: Arc<crate::subagents_ui::DesktopSubagentRuntime>,
+    pub subagents_core: Arc<crate::subagents_core::DesktopSubagentCore>,
 }
 
 impl DesktopGenerationControl {
@@ -140,9 +145,13 @@ impl ChatGenerationControl for DesktopGenerationControl {
 
     fn cancel_chat(&self, chat_id: &str) -> AppResult<()> {
         // The window refuses deleting a chat whose run is live before it reaches the service, and
-        // a paired phone's run is the phone's stop (the same rule the fork path keeps).
-        let _ = chat_id;
-        Ok(())
+        // a paired phone's run is the phone's stop (the same rule the fork path keeps). Helpers in
+        // the background may still work or wait for an answer.
+        if self.subagents_core.block_on(self.helpers.stop_chat_helpers(chat_id))? {
+            Ok(())
+        } else {
+            Err("Aiden could not stop this chat before deletion.".to_owned())
+        }
     }
 
     fn drain_post_turn_settlement(&self, chat_id: &str) {

@@ -143,6 +143,39 @@ place. Stopping the server answers no question for the person: the turn waits fo
 again. At a start, the folder of a Bot that no longer exists is removed only if it holds nothing but
 its conversation; anything else in `bots/` stays and is named in `serve.log`.
 
+A Bot's files are now in its managed home under `bot-service/homes/`, as with the npm CLI. What it made in
+`bots/<id>/workspace` before is copied there when the server first opens the Bot, and each copy is compared
+with the original before the Bot gets it. The old folder is not changed. A file whose name is taken in the
+new home stays only in the old folder, and `serve.log` says so.
+
+`aiden bots delete` removes the Bot, its conversation, memory and home, and what earlier versions kept of
+it: the old conversation, `bots/<id>/workspace` and `memory.md`. Any other file in `bots/<id>` stays. If
+something can't be removed, the command says so and the next start goes on with the deletion.
+
+What a Bot may use is saved in the npm CLI's capability store: `bot-service/`, with
+`authority/bot-anchor.json` and `authority/bot-bootstrap.json`. A store that can't be read, or whose
+anchor doesn't match, turns every Bot off. It is never replaced by an empty one. No Bot runs before the
+full-access notice is answered: `aiden bots notice` prints its version, and `aiden bots acknowledge` takes
+exactly `{"version":"<that version>","decision":"continue_full","confirmedForeground":true}`.
+`"customize_first"` allows only Bots whose access was chosen.
+
+Earlier versions of this server kept grants in `authority/bot-grants.json`, the notice in
+`authority/bot-notice.json` and extra limits in `bot-meta.json`. These aren't brought over. The notice has
+to be answered again, and a Bot that had limits there refuses to work until its access is saved again. An
+access file for `aiden bots create`, `access` or `chat-access` with a key or value this version does not
+know is refused, so a limit in it is never dropped. That also holds for keys beside `access`, which the
+npm CLI ignores. If one of the two old limit files can't be read or isn't a JSON object, no Bot works
+until it is repaired or removed.
+
+Each turn and each tool call asks for the Bot's access anew. A changed grant, connection, sign-in,
+provider or approved folder ends the work that stood on the old one. Paired phones can change a Bot's
+photo, delete a Bot, and read its inbox and live state. A repeated request gets its first answer, also
+after a restart.
+
+Pictures are read with `inspect_image` and helpers are started with `subagent`. Helpers only read, share
+one hour per message, and keep their history in `bot-subagent-history/<hash of the chat>/`.
+`AIDEN_SUBAGENTS_ENABLED=0` turns them off.
+
 ## Routes
 
 v0.1 wired `GET /health`, `POST /pairing/manual-bootstrap`, `POST /pairing/exchange`, `GET /server`,
@@ -157,6 +190,9 @@ ETag/304), `POST`/`DELETE` chat attachments, `PATCH`/`DELETE /chats/{chatId}` (`
 `POST /chats/{chatId}/read`, `/triage`, `/move`, `/fork` and `/fork-summary/{retry|skip|cancel}`
 (`serve` writes no fork summaries, as TS `createCliChatForks`), `POST /streams/{streamId}/inputs`, the stream question
 and `POST /questions/{questionId}/respond`, and `GET /chats/{chatId}/skills`.
+
+`aiden serve` (`serve_startup.rs`) also serves `/workspaces/{workspaceId}/files*` and `/git/*` with
+managed worktrees, over the server's own workspaces and its one saved request ledger.
 
 Every other route in the table authenticates and answers 404 `not_found` ("This endpoint is
 unavailable."). `/server` advertises only what is wired, per device in TS order (for example

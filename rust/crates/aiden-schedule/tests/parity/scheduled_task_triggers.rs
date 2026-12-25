@@ -18,7 +18,7 @@ use aiden_schedule::connector_trigger::{
     TaskConnectorPorts, TaskConnectorSource, TaskConnectorTriggers, connector_trigger_for_save, save_connector_task,
 };
 use aiden_schedule::link_listener::LinkListener;
-use aiden_schedule::link_trigger::LinkAdmission;
+use aiden_schedule::link_trigger::{LinkAdmission, link_filters_match, signature_matches};
 use aiden_schedule::script::{ScriptLookupInput, assert_scheduled_script_binding, bind_scheduled_script};
 use aiden_schedule::tool::{ToolMcpServer, ToolMcpServerDetails};
 use aiden_schedule::trigger::{
@@ -32,7 +32,6 @@ use aiden_schedule::trigger_book::{
 use aiden_schedule::triggers_runtime::{
     MAX_CONCURRENT_TRIGGER_RUNS, ResolvedWatchScript, ScheduledTaskTriggers, TriggerEvent, TriggerRuntimeDeps,
     UNKNOWN_LINK_CALLS_PER_MINUTE, WATCH_STATE_MAX_BYTES, WatchCheckOutcome, WatchFetchOutcome, hash_task_link_token,
-    verify_webhook_hmac_sha256, webhook_matches_filters,
 };
 use aiden_schedule::types::{
     ScheduledRun, ScheduledRunResult, ScheduledTask, ScheduledTaskMode, ScheduledTaskPermission,
@@ -566,15 +565,15 @@ fn webhook_token_hash_hmac_verification_and_filters() {
 
     // Known RFC 4231 / standard HMAC-SHA256 vector: key="secret", data="hello"
     let sig = "sha256=88aab3ede8d3adf94d26ab90d3bafd4a2083070c3bcce9c014ee04a443847c0b";
-    assert!(verify_webhook_hmac_sha256("secret", b"hello", sig));
-    assert!(!verify_webhook_hmac_sha256("secret", b"hello!", sig));
-    assert!(!verify_webhook_hmac_sha256("wrong", b"hello", sig));
+    assert!(signature_matches("secret", b"hello", Some(sig)));
+    assert!(!signature_matches("secret", b"hello!", Some(sig)));
+    assert!(!signature_matches("wrong", b"hello", Some(sig)));
 
     let payload = serde_json::json!({
         "action": "opened",
         "pull_request": { "draft": false, "number": 42 }
     });
-    assert!(webhook_matches_filters(
+    assert!(link_filters_match(
         &payload,
         &[
             ScheduledTaskLinkFilter { path: "action".into(), equals: "opened".into() },
@@ -582,7 +581,7 @@ fn webhook_token_hash_hmac_verification_and_filters() {
             ScheduledTaskLinkFilter { path: "pull_request.number".into(), equals: "42".into() }
         ]
     ));
-    assert!(!webhook_matches_filters(
+    assert!(!link_filters_match(
         &payload,
         &[ScheduledTaskLinkFilter { path: "action".into(), equals: "closed".into() }]
     ));
@@ -3196,7 +3195,7 @@ fn redaction_of_a_hostile_body_finishes_and_fails_closed() {
 #[test]
 fn a_signature_header_that_is_not_ascii_is_refused() {
     for header in ["sha256é=00", "éééé", "sha25é", ""] {
-        assert!(!verify_webhook_hmac_sha256("secret", b"hello", header), "{header}");
+        assert!(!signature_matches("secret", b"hello", Some(header)), "{header}");
     }
 }
 

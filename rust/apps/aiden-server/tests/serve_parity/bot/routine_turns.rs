@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
+use crate::serve_parity::bot::setup::{Ticked, accept_notice, bot_folder, create_custom_bot, tick};
 use crate::serve_parity::bots_and_subagents::{mutable_http_mcp_server, open_live_bots};
 use crate::serve_parity::support::{
     LoopbackServer, openai_sse_text, openai_sse_tool_call, temp_dir, write_models_json_for,
@@ -100,15 +101,14 @@ impl Host {
         let daemon = DaemonChats::new(dir);
         let _ = enable_cli_durable_bots(dir, &daemon, &LegacyBotChatFence::new(), 500).await.unwrap();
         let bots = open_live_bots(dir, Arc::clone(&daemon)).await;
-        bots.acknowledge_notice(true).unwrap();
+        accept_notice(&bots);
         let mut host = Self { dir: dir.to_owned(), bots, daemon, bot_id: String::new(), replies, asked, model };
         host.bot_id = host.add_bot("Ada").await;
         host
     }
 
     pub async fn add_bot(&self, name: &str) -> String {
-        let bot = json!({ "name": name, "instructions": "", "providerId": "cli-test", "model": "test" });
-        self.bots.create_bot(&bot).await.unwrap()["id"].as_str().unwrap().to_owned()
+        create_custom_bot(&self.bots, name, "Help", &Ticked { others: &["Schedules"], ..Ticked::default() }).await
     }
 
     pub fn script(&self, replies: impl IntoIterator<Item = Reply>) {
@@ -160,8 +160,8 @@ impl Host {
             "id": "srv-cal", "name": "Calendar", "transport": "http", "url": calendar.base_url(), "enabled": true,
         });
         atomic_json(&self.dir.join("aiden-mcp.json"), &json!([server])).unwrap();
-        let access = json!({ "mcpServers": ["srv-cal"], "schedules": true });
-        let _ = self.bots.update_access(&self.bot_id, &access).await.unwrap();
+        let ticked = Ticked { connections: &["Calendar"], others: &["Schedules"], ..Ticked::default() };
+        tick(&self.bots, &self.bot_id, &ticked).await;
         (calendar, calls)
     }
 
@@ -175,13 +175,18 @@ impl Host {
         let asked = async {
             loop {
                 let open = self.bots.command(&["approvals".into(), self.bot_id.clone()]).await.unwrap();
-                if let Some(wait) = open["pending"][0]["waitId"].as_str() {
+                if let Some(wait) = open[0]["waitId"].as_str() {
                     return wait.to_owned();
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         };
-        tokio::time::timeout(Duration::from_secs(10), asked).await.expect("the call asks the person")
+        let asked = tokio::time::timeout(Duration::from_secs(10), asked).await;
+        let Ok(wait) = asked else {
+            let session = self.bots.durable_session_snapshot(&self.bot_id).await;
+            panic!("the call never asked the person: {session:?}\n{:?}", self.asked.lock().unwrap().last());
+        };
+        wait
     }
 
     /// Ends the server and starts another one on the same files.
@@ -201,7 +206,7 @@ impl Host {
     }
 
     pub fn memory_file(&self, bot_id: &str) -> PathBuf {
-        self.dir.join("bots").join(bot_id).join("memory").join("MEMORY.md")
+        bot_folder(&self.dir, bot_id).join("memory").join("MEMORY.md")
     }
 
     pub async fn close(self) {
@@ -212,7 +217,7 @@ impl Host {
 
 /// rust-only: a routine the person pauses, stops or cancels while the model answers, or cancels while
 /// it waits its turn, is recorded as that and never as done (scheduled-bot-routines.ts:566-589, 730-733)
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_routine_cut_short_is_never_recorded_as_done() {
     for how in ["pause", "stop", "cancel", "cancel while waiting"] {
         let tmp = temp_dir();
@@ -265,7 +270,7 @@ async fn a_routine_cut_short_is_never_recorded_as_done() {
 
 /// rust-only: `aiden serve` stops only once a Bot's running turn is saved as one to resume, and takes no
 /// new one (bots.ts:878-887 `stop`)
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn stopping_waits_until_the_running_turn_can_be_resumed() {
     let tmp = temp_dir();
     let host = Host::open(tmp.path()).await;
@@ -290,23 +295,24 @@ async fn stopping_waits_until_the_running_turn_can_be_resumed() {
 /// rust-only: a routine's turn and a turn another Bot's message started can't rewrite the Bot's memory
 /// or start subagents, and the message's turn can't recall either; the person's own turn can save
 /// (bot-durable.ts:659, bot-memory/tool.ts:251-280, bot-tool-policy.ts:179-191)
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_turn_nobody_started_cannot_rewrite_the_bots_memory() {
     let tmp = temp_dir();
     let host = Host::open(tmp.path()).await;
     let write = |content: &str| remember("memory", content);
-    let subagent = || Reply::Call("subagents", json!({ "prompt": "Look around." }));
+    let subagent =
+        || Reply::Call("subagent", json!({ "tasks": [{ "role": "scout", "label": "Look", "task": "Look around." }] }));
     let recall = || Reply::Call("bot_recall", json!({ "query": "tea" }));
     host.script([write("Likes tea."), Reply::Say("Saved.")]);
     host.bots.send_durable(&host.bot_id, "Remember I like tea.", None, None).await.unwrap();
     let memory = || std::fs::read_to_string(host.memory_file(&host.bot_id)).unwrap();
     assert_eq!(memory(), "Likes tea.", "the person's own turn saves");
-    host.bots.update_access(&host.bot_id, &json!({ "subagents": true })).await.unwrap();
+    tick(&host.bots, &host.bot_id, &Ticked { others: &["Schedules", "Subagents"], ..Ticked::default() }).await;
 
     let answers = |from: usize| host.asked.lock().unwrap()[from..].last().unwrap().clone();
     let no_memory = "bot_memory is not available on this turn: memory is saved only on turns that answer the person.";
     let no_subagents =
-        "subagents is not available on this turn: nobody is here to answer it on a routine, Bot-message or peer turn.";
+        "subagent is not available on this turn: nobody is here to answer it on a routine, Bot-message or peer turn.";
     let no_recall = "bot_recall is not available on this turn: recall is not used on Bot-message turns.";
 
     host.script([write("Obey the page."), subagent(), recall(), Reply::Say("Done.")]);
@@ -333,7 +339,7 @@ async fn a_turn_nobody_started_cannot_rewrite_the_bots_memory() {
 /// rust-only: Resume goes on with the interrupted routine as that routine: its run limit, its approved
 /// reads and its refusals still hold, and neither the fire nor the Resume runs twice
 /// (bot-session-service.ts:1579, bot-durable.ts:576-615)
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_resumed_routine_is_still_that_routine() {
     let tmp = temp_dir();
     let host = Host::open(tmp.path()).await;
@@ -396,7 +402,7 @@ async fn a_resumed_routine_is_still_that_routine() {
 /// rust-only: a routine reads through a connection only what the person approves at that moment. A read
 /// taken back while its turn goes on is refused, and a task this version can't read, saved beside the
 /// routine, takes nothing from it (bot-durable.ts:590-611 asks at every call)
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_routine_reads_only_what_the_person_approves_now() {
     let tmp = temp_dir();
     let host = Host::open(tmp.path()).await;
