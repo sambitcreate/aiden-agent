@@ -152,6 +152,11 @@ impl PushService {
         self.0.sender.is_configured()
     }
 
+    /// Whether an event would be sent now: a relay is set up and [`Self::suspend`] was not called.
+    pub fn is_on(&self) -> bool {
+        self.is_configured() && !self.session().is_cancelled()
+    }
+
     /// `dispose()`: ends sends in flight and forgets the runs, keys and Live Activities.
     pub fn suspend(&self) {
         lock(&self.0.session).cancel();
@@ -285,7 +290,7 @@ impl PushService {
         prompt: &dyn Fn(&str) -> Option<HostRunPendingPrompt>,
     ) -> BoxFut<'static, ()> {
         let session = self.session();
-        if session.is_cancelled() || !self.is_configured() {
+        if !self.is_on() {
             return Box::pin(async {});
         }
         let (service, summary) = (self.clone(), summary.clone());

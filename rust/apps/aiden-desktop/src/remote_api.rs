@@ -64,6 +64,7 @@ use aiden_skills::HostSkills;
 
 pub mod inbox_hints;
 mod media;
+pub mod push;
 pub mod window_inbox;
 
 use crate::app::{AppEvent, UiEvent, UiSender};
@@ -111,7 +112,7 @@ pub struct DesktopRemoteDeps {
     pub chat_workspaces: Arc<Mutex<HashMap<String, (String, PathBuf)>>>,
     /// The desktop's Agent Skills registry (phone skill turns and catalogs).
     pub skills: Option<Arc<HostSkills>>,
-    /// The profile's home directory (private-directory checks on the chat store).
+    /// The profile's home directory.
     pub home: PathBuf,
     /// The window's read markers and Inbox triage.
     pub inbox: window_inbox::WindowInbox,
@@ -160,6 +161,9 @@ pub struct DesktopRemoteDeps {
     pub chat_bots: Option<aiden_remote_server::chats::ChatBots>,
     /// This computer's Bots as a paired computer lists them; `None` where Bots aren't available.
     pub bot_feed: Option<Arc<crate::bots::remote_lists::RemoteBotFeed>>,
+    /// Sends the alerts of paired phones, and what this computer's Bots alert about.
+    pub push_sender: Arc<dyn aiden_remote_server::push::PushSender>,
+    pub bot_push: Option<push::BotPushSources>,
     /// Optional guard refusing deletion of an active chat.
     pub chat_delete_guard: aiden_remote_server::chat_deletion::ChatDeleteGuard,
     /// Shared attachment store across workspace chats and Bot sessions (revoked on device unlink).
@@ -355,20 +359,20 @@ pub struct DesktopRemoteRuntime {
     host_runs_service: std::sync::OnceLock<Arc<HostRunService>>,
     /// The progress projection (`/chats/{id}/progress/events`), built once per runtime.
     chat_progress: std::sync::OnceLock<Arc<ChatProgressService>>,
-    /// The live host feed (`GET /host/events`), built once per runtime.
+    /// The live host feed (`GET /host/events`).
     host_feed: std::sync::OnceLock<Arc<aiden_remote_host::host_feed::HostFeedService>>,
     /// The phones' change hints (`GET /inbox/events`), built once per runtime.
     inbox_hints: std::sync::OnceLock<aiden_remote_host::inbox_hints::InboxHints>,
+    /// The phones' alerts (`/device/push*`), built once per runtime.
+    push: std::sync::OnceLock<push::DesktopPush>,
     /// The chat-index and run-journal listeners that invalidate the host feed.
     host_feed_hooks: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
     /// `llmClient.answerQuestionnaireAsHost` for the window's own runs (set once the window's
     /// extensions exist): a paired controller answers a window run's question.
     window_questions: std::sync::OnceLock<WindowQuestionAnswer>,
-    /// `POST /providers` (`AidenRemoteProviderService`), attached once the app's provider
-    /// services exist (`set_provider_services`).
+    /// `POST /providers`, attached once the app's provider services exist (`set_provider_services`).
     provider_creation: std::sync::OnceLock<Arc<aiden_remote_server::providers::RemoteProviderService>>,
-    /// NOTE D-remote-d: the window's keep-awake controller, filled in `App::start`; read by
-    /// `/server/keep-awake` before and after.
+    /// NOTE D-remote-d: the window's keep-awake controller for `/server/keep-awake`, filled in `App::start`.
     keep_awake: std::sync::OnceLock<crate::keep_awake::KeepAwakeSlot>,
 }
 
@@ -564,6 +568,7 @@ impl DesktopRemoteRuntime {
             chat_progress: std::sync::OnceLock::new(),
             host_feed: std::sync::OnceLock::new(),
             inbox_hints: std::sync::OnceLock::new(),
+            push: std::sync::OnceLock::new(),
             host_feed_hooks: Mutex::new(Vec::new()),
             window_questions: std::sync::OnceLock::new(),
             provider_creation: std::sync::OnceLock::new(),
