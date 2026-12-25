@@ -9,14 +9,11 @@ use aiden_composer_core::text::bounded_unicode_prefix;
 use aiden_json::{Object, Value, json};
 
 use crate::app_controls::{
-    AppControlOperation, app_control_policy, app_control_revision, app_control_value, parse_app_control_operation,
+    AppControlOperation, ControlKind, app_control_policy, app_control_revision, app_control_value, control_kind,
+    parse_app_control_operation, turns_a_capability_on,
 };
 
-/// `APP_CONTROL_TOPICS`.
-pub const APP_CONTROL_TOPICS: [&str; 5] = ["appearance", "memory", "web-search", "skills", "models"];
-/// The panels phones know (Remote `chat-ui-panels-v1`). A phone refuses a whole card that has a row
-/// or a topic it does not know, so the later ones stay off the Remote surface.
-pub const REMOTE_APP_CONTROL_TOPICS: [&str; 4] = ["appearance", "memory", "web-search", "skills"];
+/// The rows phones know (Remote `chat-ui-panels-v1`).
 const REMOTE_APP_CONTROL_IDS: [&str; 7] = [
     "appearance.mode",
     "appearance.chatWidth",
@@ -41,13 +38,70 @@ fn group(topic: &str) -> Option<(&'static str, &'static [Control])> {
             "Appearance",
             &[
                 ("appearance.mode", "Color mode", "Light, dark, or match the system."),
-                (
-                    "appearance.theme",
-                    "Color theme",
-                    "Theme colors for light and dark. Custom colors are edited in Settings → Appearance.",
-                ),
+                ("appearance.theme", "Color theme", "Theme preset for light and dark, or customize colors below."),
                 ("appearance.chatWidth", "Chat width", "Width of conversations in Aiden Agent on your computer."),
                 ("appearance.reduceMotion", "Reduce motion", "Prefer less motion in Aiden Agent on your computer."),
+                ("appearance.uiFontSize", "UI font size", "Base interface font size in pixels (12–18)."),
+                ("appearance.codeFontSize", "Code font size", "Monospace code font size in pixels (10–18)."),
+                ("appearance.light.accent", "Light accent", "Custom accent hex color for Light mode."),
+                ("appearance.light.background", "Light background", "Custom background hex color for Light mode."),
+                ("appearance.light.foreground", "Light foreground", "Custom text hex color for Light mode."),
+                ("appearance.dark.accent", "Dark accent", "Custom accent hex color for Dark mode."),
+                ("appearance.dark.background", "Dark background", "Custom background hex color for Dark mode."),
+                ("appearance.dark.foreground", "Dark foreground", "Custom text hex color for Dark mode."),
+            ],
+        ),
+        "appearance-details" => (
+            "Appearance Details",
+            &[
+                ("appearance.light.uiFont", "Light UI font", "Interface font family in Light mode."),
+                ("appearance.dark.uiFont", "Dark UI font", "Interface font family in Dark mode."),
+                ("appearance.light.codeFont", "Light code font", "Code font family in Light mode."),
+                ("appearance.dark.codeFont", "Dark code font", "Code font family in Dark mode."),
+                ("appearance.light.contrast", "Light contrast", "Surface contrast in Light mode (0–100)."),
+                ("appearance.dark.contrast", "Dark contrast", "Surface contrast in Dark mode (0–100)."),
+                (
+                    "appearance.light.translucentSidebar",
+                    "Light translucent sidebar",
+                    "Use macOS sidebar vibrancy in Light mode.",
+                ),
+                (
+                    "appearance.dark.translucentSidebar",
+                    "Dark translucent sidebar",
+                    "Use macOS sidebar vibrancy in Dark mode.",
+                ),
+                ("appearance.dockIcon", "Dock icon", "App icon style in the macOS Dock."),
+                ("appearance.diffMarkers", "Diff markers", "Show code diff changes with color or symbols."),
+                ("appearance.inlineVisuals", "Inline visuals", "When Aiden draws inline visuals in chat."),
+                ("appearance.workDetails", "Work details", "How much tool and thinking detail to display."),
+                (
+                    "appearance.workDetailsCollapseTiming",
+                    "Collapse work details",
+                    "When completed work details collapse.",
+                ),
+                (
+                    "appearance.workspacePathFormat",
+                    "Workspace path format",
+                    "Which part of long workspace paths to keep visible.",
+                ),
+                (
+                    "appearance.busySendBehavior",
+                    "Send while busy",
+                    "Queue or steer when sending while Aiden is replying.",
+                ),
+                ("appearance.pointerCursors", "Pointer cursors", "Use hand pointer on interactive controls."),
+                ("appearance.fontSmoothing", "Font smoothing", "Use antialiased font smoothing."),
+                ("appearance.showWorkspacePaths", "Show workspace paths", "Show folder paths in sidebar."),
+                (
+                    "appearance.autoHideComposerContext",
+                    "Auto-hide composer context",
+                    "Hide composer context chips when not active.",
+                ),
+                (
+                    "appearance.showComposerContextUsage",
+                    "Show context usage",
+                    "Show token context usage in the composer.",
+                ),
             ],
         ),
         "memory" => (
@@ -151,6 +205,8 @@ pub struct AppControlState {
     pub workspace: Option<Object>,
     /// Set by a host that owns a model for new chats; the row is hidden otherwise.
     pub new_chat_models: Option<NewChatModels>,
+    /// The computer has a Dock whose icon the app can change; the row is hidden otherwise.
+    pub dock_icon: bool,
 }
 
 impl AppControlState {
@@ -180,12 +236,49 @@ impl AppControlState {
         let named = |options: &[(&str, &str)]| {
             Some(options.iter().map(|(value, label)| ControlOption::new(*value, *label)).collect())
         };
+        let pixels = |sizes: std::ops::RangeInclusive<u32>| {
+            Some(sizes.map(|size| ControlOption::new(size.to_string(), format!("{size}px"))).collect())
+        };
         match control {
             "appearance.mode" => named(&[("system", "System"), ("light", "Light"), ("dark", "Dark")]),
             "appearance.chatWidth" => {
                 named(&[("narrow", "Narrow"), ("default", "Default"), ("wide", "Wide"), ("full", "Full")])
             }
             "appearance.reduceMotion" => named(&[("system", "System"), ("on", "On"), ("off", "Off")]),
+            "appearance.uiFontSize" => pixels(12..=18),
+            "appearance.codeFontSize" => pixels(10..=18),
+            "appearance.light.uiFont" | "appearance.dark.uiFont" => {
+                named(&[("system", "System"), ("rounded", "Rounded"), ("humanist", "Humanist")])
+            }
+            "appearance.light.codeFont" | "appearance.dark.codeFont" => {
+                named(&[("sf-mono", "SF Mono"), ("menlo", "Menlo"), ("monaco", "Monaco")])
+            }
+            "appearance.light.contrast" | "appearance.dark.contrast" => {
+                let percent = |value: &str| ControlOption::new(value, format!("{value}%"));
+                let mut options: Vec<ControlOption> = ["0", "25", "45", "60", "75", "100"].map(percent).into();
+                if let Some(current) = self.value(control).as_str()
+                    && !options.iter().any(|option| option.value == current)
+                {
+                    options.insert(0, percent(current));
+                }
+                Some(options)
+            }
+            "appearance.dockIcon" => named(&[("aiden", "Aiden"), ("monochrome", "Monochrome")]),
+            "appearance.diffMarkers" => named(&[("color", "Color"), ("symbols", "Symbols")]),
+            "appearance.inlineVisuals" => {
+                named(&[("automatic", "Automatic"), ("on_request", "On request"), ("off", "Off")])
+            }
+            "appearance.workDetails" => named(&[
+                ("compact", "Compact"),
+                ("standard", "Standard"),
+                ("detailed", "Detailed"),
+                ("verbose", "Verbose"),
+            ]),
+            "appearance.workDetailsCollapseTiming" => {
+                named(&[("completion", "On completion"), ("next-input", "On next message")])
+            }
+            "appearance.workspacePathFormat" => named(&[("middle", "Middle"), ("end", "End"), ("start", "Start")]),
+            "appearance.busySendBehavior" => named(&[("queue", "Queue"), ("steer", "Steer")]),
             "appearance.theme" => {
                 let mut options: Vec<ControlOption> = aiden_theme::PRESETS
                     .iter()
@@ -254,6 +347,8 @@ pub struct AppControlRow {
     pub scope: String,
     pub value: Value,
     pub revision: String,
+    /// The value is a `#rrggbb` color to pick.
+    pub color: bool,
     pub options: Option<Vec<ControlOption>>,
     pub disabled_reason: Option<&'static str>,
 }
@@ -283,6 +378,9 @@ impl AppControlSnapshot {
                 let options =
                     options.iter().map(|o| json!({ "value": o.value.as_str(), "label": o.label.as_str() })).collect();
                 out.insert("options", Value::Array(options));
+            }
+            if row.color {
+                out.insert("kind", "color".into());
             }
             if let Some(reason) = row.disabled_reason {
                 out.insert("disabledReason", reason.into());
@@ -490,6 +588,7 @@ impl<H: AppControlHost> AppControlsService<H> {
             _ if context.remote && !REMOTE_APP_CONTROL_IDS.contains(&id) => false,
             "memory.workspace" => state.workspace.is_some(),
             "models.newChat" => state.new_chat_models.is_some(),
+            "appearance.dockIcon" => state.dock_icon,
             _ => true,
         };
         let rows = controls
@@ -502,6 +601,7 @@ impl<H: AppControlHost> AppControlsService<H> {
                 scope: state.scope(id, context.target),
                 value: state.value(id),
                 revision: state.revision(id),
+                color: control_kind(id) == Some(ControlKind::Color),
                 options: state.options(id),
                 disabled_reason: if policy == "disabled" {
                     Some("App controls are disabled in Settings.")
@@ -604,12 +704,14 @@ pub fn authorize_operation(
 ) -> Result<(), String> {
     let control = operation.control.as_str();
     let policy = app_control_policy(&state.settings);
-    let refusal = if context.remote && state.settings.get("remoteAppControlsEnabled") != Some(&Value::Bool(true)) {
+    let refusal = if control == "appearance.dockIcon" && !state.dock_icon {
+        "Dock icon preference is only available on macOS."
+    } else if context.remote && state.settings.get("remoteAppControlsEnabled") != Some(&Value::Bool(true)) {
         "Chat controls from paired devices are disabled in Settings."
     } else if policy == "disabled" || !context.allows(control) {
         "This control is not authorized."
     } else if !context.human_gesture
-        && (policy == "ask" || operation.value == Value::Bool(true) || control == "memory.workspace")
+        && (policy == "ask" || turns_a_capability_on(control, &operation.value) || control == "memory.workspace")
     {
         "Show this control for an explicit foreground confirmation."
     } else if control == "memory.workspace" && state.workspace.is_none() {
@@ -621,10 +723,6 @@ pub fn authorize_operation(
             .is_some_and(|value| state.new_chat_models.as_ref().is_some_and(|models| models.selectable.contains(value)))
     {
         "That model is not available for new chats. Check Settings → Providers."
-    } else if control == "appearance.theme" && !context.human_gesture && state.value(control).as_str() == Some("custom")
-    {
-        // A preset replaces custom colors, which chat cannot undo.
-        "Show this control for an explicit foreground confirmation: it replaces custom theme colors."
     } else {
         return Ok(());
     };

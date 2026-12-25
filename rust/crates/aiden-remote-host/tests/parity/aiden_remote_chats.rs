@@ -201,6 +201,31 @@ fn phones_get_only_the_settings_cards_they_understand_newer_cards_arrive_as_thei
     assert_eq!(message.text, "Here are your settings.\n\nModels — This desktop. Use the app's Settings page.");
 }
 
+/// main `app-controls.ts:48`: a phone has no card for Appearance Details, and a newer Aiden's card does
+/// not take the good one with it.
+#[test]
+fn phones_read_the_text_of_appearance_details_and_keep_the_card_beside_a_newer_one() {
+    let projection = project_chat(&chat(json!({
+        "messages": [{
+            "id": "answer-1",
+            "role": "assistant",
+            "content": "Here.",
+            "createdAt": 2_000.0,
+            "appPanels": [
+                {"version": 1, "id": "panel-m", "topic": "memory", "fallback": "Memory — This desktop."},
+                {"version": 1, "id": "panel-d", "topic": "appearance-details", "fallback": "Appearance Details — This desktop."},
+                {"version": 1, "id": "panel-x", "topic": "display-wall", "fallback": "Wall."},
+            ],
+        }],
+    })))
+    .unwrap();
+    let parsed = parse_chat_projection(&projection).unwrap();
+    let message = &parsed.messages[0];
+    let panels = message.app_panels.as_ref().unwrap();
+    assert_eq!(panels.iter().map(|p| p.get("id").and_then(Value::as_str)).collect::<Vec<_>>(), [Some("panel-m")]);
+    assert_eq!(message.text, "Here.\n\nAppearance Details — This desktop.");
+}
+
 /// ts: a follow-up notice reaches phones as one readable line, never the output it fenced for the model
 #[test]
 fn a_follow_up_notice_reaches_phones_as_one_readable_line_never_the_output_it_fenced_for_the_model() {

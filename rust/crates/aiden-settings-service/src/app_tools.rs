@@ -4,19 +4,18 @@
 
 use aiden_core::IdSource;
 use aiden_json::{Object, Value, json};
+use aiden_shared::app_controls::{APP_CONTROL_TOPICS, REMOTE_APP_CONTROL_TOPICS};
+use aiden_shared::app_destinations::AIDEN_APP_DESTINATIONS;
 
-use crate::app_controls::parse_app_control_operation;
-use crate::app_controls_service::{
-    APP_CONTROL_TOPICS, AppControlContext, AppControlHost, AppControlsService, REMOTE_APP_CONTROL_TOPICS,
+use crate::app_controls::{
+    AppControlOperation, parse_app_control_operation, topic_for_app_control, turns_a_capability_on,
 };
+use crate::app_controls_service::{AppControlContext, AppControlHost, AppControlsService};
 use crate::app_help::read_aiden_help;
 
 /// `AIDEN_APP_TOOL_NAMES`, in declaration order.
 pub const AIDEN_APP_TOOL_NAMES: [&str; 5] =
     ["aiden_help", "aiden_get_state", "aiden_show_controls", "aiden_open", "aiden_set_preference"];
-
-/// `AIDEN_APP_DESTINATIONS`: the Settings sections `aiden_open` opens.
-pub const AIDEN_APP_DESTINATIONS: [&str; 6] = ["appearance", "memory", "limits", "skills", "providers", "web-search"];
 
 /// What this turn can reach.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,7 +123,7 @@ pub fn aiden_app_tool_declarations() -> Vec<AppToolDeclaration> {
             name: "aiden_open",
             label: "Open Aiden settings",
             description: "Open a supported Settings section in the Aiden Agent window that asked. Report opened only after the renderer confirms navigation. This grants no feature or OS permission.",
-            parameters: parameters(vec![("destination", one_of(&AIDEN_APP_DESTINATIONS))]),
+            parameters: parameters(vec![("destination", one_of(AIDEN_APP_DESTINATIONS))]),
             replay_safe: false,
         },
         AppToolDeclaration {
@@ -263,8 +262,45 @@ impl<H: AppControlHost> AidenAppTools<'_, H> {
                 "reason": "Change Workspace memory through the foreground control so the active agent can settle before saving.",
             }));
         }
+        if let Some(shown) = self.click_to_confirm(&operation)? {
+            return Ok(shown);
+        }
         let context = AppControlContext { human_gesture: false, ..self.context };
         self.service.apply(args, &context).map(|receipt| receipt.to_value())
+    }
+
+    /// Puts the card in the reply at once when only the person's click can make this change, so the
+    /// agent needs no second call. `None` when the service answers itself.
+    fn click_to_confirm(&self, operation: &AppControlOperation) -> Result<Option<Value>, String> {
+        let control = operation.control.as_str();
+        let topic = topic_for_app_control(control);
+        let snapshot = self.service.snapshot(topic, &self.context)?;
+        let reason = match snapshot.policy {
+            "ask" => "App controls are set to Ask every time. Shown the control card for one-click confirmation.",
+            "safe" if turns_a_capability_on(control, &operation.value) => {
+                "Enabling this capability requires a foreground click. Shown the control card for one-click confirmation."
+            }
+            _ => return Ok(None),
+        };
+        let offered = snapshot.rows.iter().find(|row| row.id == control).is_some_and(|row| {
+            let listed = || {
+                let options = row.options.iter().flatten();
+                options.into_iter().any(|option| Some(option.value.as_str()) == operation.value.as_str())
+            };
+            row.disabled_reason.is_none() && row.value != operation.value && (control != "models.newChat" || listed())
+        });
+        if !offered {
+            return Ok(None);
+        }
+        let fallback = format!("{} — {}. Click the control to confirm this change.", snapshot.title, snapshot.target);
+        self.chat.present(self.panel(topic, fallback))?;
+        let mut out = Object::new();
+        out.insert("status", "foreground_required".into());
+        out.insert("panelShown", true.into());
+        out.insert("control", control.into());
+        out.insert("requestedValue", operation.value.clone());
+        out.insert("reason", reason.into());
+        Ok(Some(Value::Object(out)))
     }
 
     fn panel(&self, topic: &str, fallback: String) -> AppControlPanel {

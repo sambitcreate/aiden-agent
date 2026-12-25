@@ -796,7 +796,7 @@
     "rust": [
       "rust/apps/aiden-desktop/tests/e2e/app_controls.rs"
     ],
-    "reason": "3/3 cases. turns/tools.rs registers app_controls::build_app_control_tools for every desktop turn: inert in-chat settings cards (memory/appearance) save without inference, aiden_set_preference checks the TS revision and refuses models no provider lists, aiden_open navigates. Gap: aiden_help answers from a fixed text, not the bounded offline docs index (app-controls-core.ts, a later row).",
+    "reason": "3/3 cases. turns/tools.rs registers app_controls::build_app_control_tools for every desktop turn: inert in-chat settings cards save without inference, aiden_set_preference checks the revision and refuses models no provider lists, aiden_open reaches the 31 places of aiden_shared::app_destinations, aiden_help answers from aiden-settings-service resources/aiden-help.json. The Appearance details card and the one-click card have Rust-only cases in the same file.",
     "portedAgainst": {
       "commit": "fef272760",
       "sha256": "6bfc25a2e2257db957b40f646e234285200e6d83b60e508e04fa95574436fc2c"

@@ -308,3 +308,120 @@ fn aiden_changes_the_color_theme_and_the_model_for_new_chats_from_chat_and_the_a
         Some("aiden-e2e-second")
     );
 }
+
+/// Sends `prompt`, plays `calls` and waits for the reply; what each call was answered.
+fn play(app: &mut AppHarness, prompt: &str, calls: Vec<ScriptedCall>, reply: &str) -> Vec<String> {
+    let scenario = app
+        .provider
+        .enqueue_tool_scenario(ToolScenario { prompt: prompt.to_owned(), calls, final_text: reply.to_owned() })
+        .expect("enqueue the scenario");
+    app.fill(COMPOSER_INPUT_KEY, prompt);
+    app.click_button("Send message");
+    app.wait_until(reply, |a| {
+        scenario.state().completed && a.has_text_containing(reply) && a.state().turns.live.is_empty()
+    });
+    let played = scenario.state();
+    assert_eq!(played.error, None);
+    played.results.iter().map(|(_, answer)| aiden_json::to_string(answer)).collect()
+}
+
+fn control(app: &AppHarness, role: &str, name: &str) -> String {
+    let starts = format!("{name} \u{2014} This ");
+    app.all(role)
+        .into_iter()
+        .find_map(|node| node.name().filter(|shown| shown.starts_with(&starts)).map(str::to_owned))
+        .unwrap_or_else(|| panic!("no {role} {name}"))
+}
+
+/// The rest of the Appearance controls (`app-controls-core.test.ts:171-260` at main): the chat's
+/// cards show and save them, and the window follows without Settings being opened.
+#[test]
+fn every_appearance_control_works_from_a_chats_cards() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+    app.finish_lm_studio_onboarding();
+    mutate_settings(&mut app, |s| {
+        s.insert("appControlPolicy", Value::from("safe"));
+    });
+    let shown = play(
+        &mut app,
+        "App control test: show me every look setting.",
+        vec![
+            call("aiden_show_controls", json!({ "topic": "appearance" })),
+            call("aiden_show_controls", json!({ "topic": "appearance-details" })),
+        ],
+        "Both cards are below.",
+    );
+    assert!(shown.iter().all(|answer| !answer.contains("error")), "{shown:?}");
+    assert!(app.role("region", "appearance controls").is_some());
+    assert!(app.role("region", "appearance-details controls").is_some());
+
+    // Pointer cursors: the hand over a control, in this window, at once.
+    let cursors = control(&app, "switch", "Pointer cursors");
+    app.click_role("switch", &cursors);
+    app.pump();
+    assert!(app.has_state("switch", &cursors, "checked"));
+    assert!(app.state().appearance.pointer_cursors, "the window follows the card");
+    let (x, y) = app.role("switch", &cursors).expect("the switch").center();
+    app.h.rt.pointer_move(x, y);
+    app.pump();
+    assert_eq!(app.h.rt.cursor(), rune::Cursor::Pointer);
+
+    let markers = control(&app, "combobox", "Diff markers");
+    app.click_role("combobox", &markers);
+    app.pump();
+    app.click_role("option", "Color");
+    app.pump();
+    assert_eq!(app.state().appearance.diff_markers, aiden_theme::DiffMarkers::Color);
+
+    // A colour is typed whole; Return saves it.
+    let field = control(&app, "textbox", "Light accent");
+    let key = app.role("textbox", &field).expect("the field").key().to_owned();
+    app.h.focus(&key);
+    app.h.press("mod+a");
+    app.type_text("#085c3a");
+    app.press("Enter");
+    app.pump();
+    let saved = read_settings(&app);
+    let look = saved.get("settings").and_then(|s| s.get("appearance")).cloned().expect("the saved look");
+    let accent = look.get("light").and_then(|v| v.get("accent")).and_then(Value::as_str).expect("the saved color");
+    assert!(accent.eq_ignore_ascii_case("#085c3a"), "{accent}");
+    assert_eq!(look.get("diffMarkers").and_then(Value::as_str), Some("color"));
+    assert_eq!(look.get("pointerCursors").and_then(Value::as_bool), Some(true));
+    assert!(app.all("dialog").is_empty(), "no look needs a second question");
+
+    // Aiden sets one itself, and the open card follows.
+    let revision = app_control_revision(&read_settings(&app), "appearance.pointerCursors", None);
+    let set = json!({
+        "control": "appearance.pointerCursors",
+        "value": false,
+        "expectedRevision": revision,
+        "operationId": "e2e-cursors-off",
+    });
+    let answers =
+        play(&mut app, "App control test: cursors off.", vec![call("aiden_set_preference", set)], "Cursors are off.");
+    assert!(answers[0].contains("applied"), "{answers:?}");
+    assert!(!app.state().appearance.pointer_cursors);
+}
+
+/// `app-controls-core.test.ts` at main ("one call shows the card"): what only the person's click may
+/// do puts the card in the reply at once, and nothing is saved until they click.
+#[test]
+fn a_change_that_needs_a_click_shows_its_card_in_one_call() {
+    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+    app.finish_lm_studio_onboarding();
+    mutate_settings(&mut app, |s| {
+        s.insert("appControlPolicy", Value::from("ask"));
+    });
+    let revision = app_control_revision(&read_settings(&app), "appearance.mode", None);
+    let set = json!({
+        "control": "appearance.mode",
+        "value": "dark",
+        "expectedRevision": revision,
+        "operationId": "e2e-ask-dark",
+    });
+    let answers =
+        play(&mut app, "App control test: go dark.", vec![call("aiden_set_preference", set)], "Click to confirm.");
+    assert!(answers[0].contains("foreground_required") && answers[0].contains("one-click"), "{answers:?}");
+    assert!(app.role("region", "appearance controls").is_some(), "the card is there without a second call");
+    assert!(!app.state().applied.dark(), "nothing changed yet");
+}

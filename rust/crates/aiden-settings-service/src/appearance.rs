@@ -140,10 +140,33 @@ pub(crate) fn apply_appearance_control(
             root.insert("light", aiden_theme::preset_variant(preset, aiden_theme::Scheme::Light).to_value());
             root.insert("dark", aiden_theme::preset_variant(preset, aiden_theme::Scheme::Dark).to_value());
         }
-    } else if let Some(field) = control.strip_prefix("appearance.")
+    } else if let Some(path) = control.strip_prefix("appearance.")
         && let Some(root) = next.as_object_mut()
     {
-        root.insert(field, value.clone());
+        // The control carries numbers as text; the file keeps numbers.
+        let value = match crate::app_controls::control_kind(control) {
+            Some(crate::app_controls::ControlKind::Number(..)) => value
+                .as_str()
+                .and_then(|text| text.parse::<f64>().ok())
+                .map(aiden_json::Value::from)
+                .ok_or_else(|| "Unsupported numeric value.".to_owned())?,
+            _ => value.clone(),
+        };
+        match path.split_once('.') {
+            None => {
+                root.insert(path, value);
+            }
+            Some((scheme, field)) => {
+                let variant = root
+                    .get_mut(scheme)
+                    .and_then(aiden_json::Value::as_object_mut)
+                    .ok_or_else(|| "Unsupported preference value.".to_owned())?;
+                if matches!(field, "accent" | "background" | "foreground") {
+                    variant.insert("preset", "custom".into());
+                }
+                variant.insert(field, value);
+            }
+        }
     }
     let parsed = aiden_theme::parse_strict(&next).map_err(|e| e.to_string())?;
     let merged = aiden_theme::preserve_unknown_appearance_fields(settings.get("appearance"), parsed.to_value());

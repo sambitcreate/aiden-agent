@@ -12,24 +12,24 @@ use std::time::Duration;
 
 use aiden_config::PortableConfigStores;
 use aiden_core::{Clock, Platform};
+use aiden_feature_design_mode::panels::tweaks_panel::whole_hex;
 use aiden_fs::{DataStore, DataStoreOptions};
 use aiden_json::{Object, Value, json};
-use aiden_settings_service::app_controls::AppControlOperation;
+use aiden_settings_service::app_controls::{AppControlOperation, turns_a_capability_on};
 use aiden_settings_service::app_controls_service::{
-    AppControlContext, AppControlHost, AppControlReceipt, AppControlSnapshot, AppControlState, AppControlsService,
-    CommitNote, ModelProvider, NewChatModels, ReceiptStatus, StoredAppOperation, new_chat_model_choices,
-    operations_to_value, parse_operations,
+    AppControlContext, AppControlHost, AppControlReceipt, AppControlRow, AppControlSnapshot, AppControlState,
+    AppControlsService, CommitNote, ModelProvider, NewChatModels, ReceiptStatus, StoredAppOperation,
+    new_chat_model_choices, operations_to_value, parse_operations,
 };
 use aiden_settings_service::app_tools::{AidenAppTools, AppToolChat, AppToolTurn, aiden_app_tool_declarations};
 use aiden_theme::generated::RADII;
-use aiden_theme::{AppearanceMode, PresetId, ThemeSelection};
 use aiden_tools::seam::{ExecutionMode, ReplayPolicy, ToolError, ToolResult, ToolSpec};
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::field::{SelectSize, select_trigger};
+use aiden_ui::components::field::{SelectSize, input_with, select_trigger};
 use aiden_ui::components::overlay::{DialogFrame, DialogLayer, DialogSize, DialogState, dialog};
 use aiden_ui::components::{DISABLED_OPACITY, controls};
 use aiden_ui::{Pal, Type};
-use rune::{El, col, el, row, text};
+use rune::{El, Key, TextEdit, col, el, row, text};
 
 use crate::app::{App, AppEvent, UiEvent, UiSender};
 use crate::hosts::kit;
@@ -67,6 +67,8 @@ pub struct AppControlsUi {
     pub status_by_panel: HashMap<String, String>,
     /// The card and row whose choices are open.
     pub open_select: Option<(String, String)>,
+    /// The color being typed on a card.
+    pub color_draft: ColorDraft,
     /// A change waiting for "Apply change".
     pub confirmation: Option<CardChange>,
     pub confirmation_dialog: DialogState,
@@ -187,6 +189,8 @@ pub struct DesktopAppControlHost {
     rollout: aiden_web::search::rollout::WebSearchRolloutPolicy,
     /// Settings → Appearance has an edit it has not saved yet (`appearancePreview.pending`).
     appearance_pending: AtomicBool,
+    /// `capabilities.dockIcon`: only a Mac has one.
+    dock_icon: bool,
     clock: Arc<dyn Clock>,
     ui: UiSender,
     /// Tells paired phones to read their settings cards again.
@@ -272,7 +276,7 @@ impl AppControlHost for DesktopAppControlHost {
         let settings = self.settings()?;
         let new_chat_models = Some(self.new_chat_models(&settings)?);
         let workspace = workspace_id.map_or(Ok(None), |id| self.workspace(id))?;
-        Ok(AppControlState { settings, workspace, new_chat_models })
+        Ok(AppControlState { settings, workspace, new_chat_models, dock_icon: self.dock_icon })
     }
 
     fn commit(
@@ -393,6 +397,7 @@ impl DesktopAppControls {
             operations,
             rollout: app.services.web_tools.rollout(),
             appearance_pending: AtomicBool::new(false),
+            dock_icon: app.env.platform == Platform::MacOs,
             clock: Arc::clone(&app.env.clock),
             ui: app.services.ui.clone(),
             phones: Arc::clone(&app.services.progress_events),
@@ -526,24 +531,12 @@ pub fn build_app_control_tools(
 }
 
 impl App {
-    /// Applies a live `AppControlChanged` event on the UI thread without interrupting any turn.
+    /// Applies a live `AppControlChanged` event on the UI thread without interrupting any turn. The
+    /// saved look comes back whole with the settings, so every Appearance control shows at once.
     pub fn apply_app_control_change(&mut self, control: &str, value: &Value) {
         self.app_controls.generation += 1;
         self.reload_settings();
         match control {
-            "appearance.mode" => {
-                if let Some(m) = value.as_str().and_then(AppearanceMode::parse) {
-                    self.appearance.mode = m;
-                    self.apply_appearance();
-                }
-            }
-            "appearance.theme" => {
-                if let Some(preset) = value.as_str().and_then(PresetId::parse) {
-                    self.appearance.light.preset = ThemeSelection::Preset(preset);
-                    self.appearance.dark.preset = ThemeSelection::Preset(preset);
-                    self.apply_appearance();
-                }
-            }
             "models.newChat" => {
                 if let Some(raw) = value.as_str()
                     && let Some((provider_id, model)) = raw.split_once("::")
@@ -587,7 +580,8 @@ impl App {
         snapshot
     }
 
-    /// `change`: a click on a card. Turning something on, and everything under Ask, asks first.
+    /// `change`: a click on a card. Turning a capability on, and everything under Ask, asks first; a
+    /// look can be changed back, so it does not.
     fn change_card_control(&mut self, panel: &AppControlPanel, control: &str, value: Value) {
         let Ok(snapshot) = self.card_snapshot(panel) else { return };
         let Some(row) = snapshot.rows.iter().find(|row| row.id == control) else { return };
@@ -605,7 +599,7 @@ impl App {
                 "operationId": self.env.ids.uuid(),
             }),
         };
-        if snapshot.policy == "ask" || value == Value::Bool(true) {
+        if snapshot.policy == "ask" || turns_a_capability_on(control, &value) {
             self.app_controls.confirmation = Some(change);
             self.app_controls.confirmation_dialog = DialogState::new();
             self.app_controls.confirmation_dialog.open(&mut self.shell.layers, None);
@@ -680,18 +674,121 @@ pub type ChangeRow<S> = Rc<dyn Fn(&mut S, &str, Value)>;
 /// Acts on a row.
 pub type ActOnRow<S> = Rc<dyn Fn(&mut S, &str)>;
 
+/// The color being typed on a card. A field shows the saved color until someone types in it, and
+/// saves once they are done, not at every key.
+#[derive(Default)]
+pub struct ColorDraft(Option<TypedColor>);
+
+struct TypedColor {
+    /// The key of its field.
+    field: String,
+    /// The saved color when the typing began; another one since then takes the draft's place.
+    saved: String,
+    edit: TextEdit,
+}
+
+impl std::fmt::Debug for ColorDraft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ColorDraft").field(&self.0.as_ref().map(|draft| &draft.field)).finish()
+    }
+}
+
+impl ColorDraft {
+    fn typed(&self, field: &str, saved: &str) -> Option<&TextEdit> {
+        self.0.as_ref().filter(|draft| draft.field == field && draft.saved == saved).map(|draft| &draft.edit)
+    }
+
+    fn start(&mut self, field: &str, saved: &str) -> &mut TextEdit {
+        self.0.take_if(|draft| draft.field != field || draft.saved != saved);
+        let new = || TypedColor { field: field.to_owned(), saved: saved.to_owned(), edit: TextEdit::new(saved) };
+        &mut self.0.get_or_insert_with(new).edit
+    }
+
+    /// The new color typed in `field`, which shows the saved one again.
+    fn finish(&mut self, field: &str) -> Option<String> {
+        let draft = self.0.take_if(|draft| draft.field == field)?;
+        whole_hex(&draft.edit.text).filter(|color| *color != draft.saved)
+    }
+}
+
 /// What the rows of a card do.
 pub struct AppControlsHandlers<S> {
     /// A row's id and its new value.
     pub change: ChangeRow<S>,
     /// Opens or closes a row's choices.
     pub toggle_select: ActOnRow<S>,
+    /// Where the color being typed is kept.
+    pub color_draft: fn(&mut S) -> &mut ColorDraft,
 }
 
 impl<S> Clone for AppControlsHandlers<S> {
     fn clone(&self) -> Self {
-        Self { change: Rc::clone(&self.change), toggle_select: Rc::clone(&self.toggle_select) }
+        Self {
+            change: Rc::clone(&self.change),
+            toggle_select: Rc::clone(&self.toggle_select),
+            color_draft: self.color_draft,
+        }
     }
+}
+
+/// `ColorControl`: a field for the color as `#rrggbb`, and the color itself.
+fn color_control<S: 'static>(
+    key: &str,
+    name: &str,
+    item: &AppControlRow,
+    drafts: &ColorDraft,
+    handlers: &AppControlsHandlers<S>,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let saved = item.value.as_str().unwrap_or_default().to_owned();
+    let draft = drafts.typed(key, &saved);
+    let shown = draft.map_or(saved.as_str(), |edit| edit.text.as_str());
+    let color = whole_hex(shown).and_then(|hex| rune::hex(&hex)).unwrap_or(p.control);
+    let (id, access) = (item.id, handlers.color_draft);
+    let done = {
+        let (change, key) = (Rc::clone(&handlers.change), key.to_owned());
+        Rc::new(move |s: &mut S| {
+            if let Some(color) = access(s).finish(&key) {
+                change(s, id, color.into());
+            }
+        })
+    };
+    let (edit_key, focus_key, put_back_key) = (key.to_owned(), key.to_owned(), key.to_owned());
+    let (edit_from, focus_from) = (saved.clone(), saved.clone());
+    let left = Rc::clone(&done);
+    let field = input_with(
+        key,
+        name,
+        None,
+        draft.unwrap_or(&TextEdit::new(saved.as_str())),
+        "",
+        draft.is_some(),
+        item.disabled_reason.is_some(),
+        move |s: &mut S| access(s).start(&edit_key, &edit_from),
+        move |s: &mut S, on, _| {
+            if on {
+                access(s).start(&focus_key, &focus_from);
+            } else {
+                left(s);
+            }
+        },
+        move |s: &mut S, event, _| {
+            match event.key {
+                Key::Enter => done(s),
+                Key::Escape => drop(access(s).finish(&put_back_key)),
+                _ => return false,
+            }
+            true
+        },
+        p,
+        t,
+    );
+    row()
+        .items_center()
+        .gap(8.0)
+        .child(el().w(104.0).child(field))
+        .child(el().key(format!("{key}-color")).size(36.0, 28.0).radius(RADII.button).fill(color).a11y_hidden())
 }
 
 /// `AppControlsView`: one row per preference. `key` tells two cards' rows apart.
@@ -699,6 +796,7 @@ pub fn app_controls_view<S: 'static>(
     key: &str,
     snapshot: &AppControlSnapshot,
     open_select: Option<&str>,
+    drafts: &ColorDraft,
     handlers: &AppControlsHandlers<S>,
     p: &Pal,
     t: &Type,
@@ -723,7 +821,9 @@ pub fn app_controls_view<S: 'static>(
         let id = item.id;
         let open = open_select == Some(id) && !disabled;
         let (toggle, change) = (Rc::clone(&handlers.toggle_select), Rc::clone(&handlers.change));
-        let control = if let Some(options) = &item.options {
+        let control = if item.color {
+            color_control(&row_key, &name, item, drafts, handlers, p, t)
+        } else if let Some(options) = &item.options {
             let current = item.value.as_str().unwrap_or_default();
             let shown = options.iter().find(|option| option.value == current).map_or("", |option| &option.label);
             let width = if item.id == "models.newChat" { 240.0 } else { 144.0 };
@@ -821,10 +921,11 @@ fn app_control_card(s: &App, panel: &AppControlPanel, p: &Pal, t: &Type) -> El {
                 let this = (toggled.clone(), control.to_owned());
                 s.app_controls.open_select = (s.app_controls.open_select.as_ref() != Some(&this)).then_some(this);
             }),
+            color_draft: |s: &mut App| &mut s.app_controls.color_draft,
         };
         let open = s.app_controls.open_select.as_ref().filter(|(id, _)| *id == panel.id);
-        card =
-            card.child(app_controls_view(&key, snapshot, open.map(|(_, control)| control.as_str()), &handlers, p, t));
+        let open = open.map(|(_, control)| control.as_str());
+        card = card.child(app_controls_view(&key, snapshot, open, &s.app_controls.color_draft, &handlers, p, t));
     } else {
         card = card.child(el().py(12.0).child(
             text("Ask Aiden about these settings or use the app's Settings page.").font(t.small).color(p.text2),
@@ -859,7 +960,11 @@ fn app_control_card(s: &App, panel: &AppControlPanel, p: &Pal, t: &Type) -> El {
     card.child(foot)
 }
 
-/// Renders the settings cards of the open chat, and the question a card asks.
+/// The space between the cards and the window's top, and its other edges.
+const CARDS_TOP: f32 = 64.0;
+const CARDS_EDGE: f32 = 24.0;
+
+/// Renders the settings cards of the open chat, which scroll when the window is too short for them.
 pub fn app_controls_overlay(s: &App) -> Option<El> {
     if let Some(controls) = s.app_controls.service.get() {
         // The agent's tools run off the window's thread and need to know (`admit`).
@@ -871,63 +976,75 @@ pub fn app_controls_overlay(s: &App) -> Option<El> {
     }
     let chat_id = s.composer_chat_id();
     let panels = s.app_controls.panels_by_chat.get(&chat_id).map(Vec::as_slice).unwrap_or_default();
-    let (p, t, m) = kit(s);
+    let (p, t, _) = kit(s);
     let proposals = crate::app_proposals::proposal_cards(s, &chat_id, &p, &t);
     if panels.is_empty() && proposals.is_empty() {
         return None;
     }
-    let mut stack =
-        col().key("app-controls-cards").pin(Some(64.0), None, Some(24.0), None).w(360.0).gap(8.0).paint_order(45);
+    let mut stack = col()
+        .key("app-controls-cards")
+        .pin(Some(CARDS_TOP), None, Some(CARDS_EDGE), None)
+        .w(360.0)
+        .max_h((s.viewport().1 - CARDS_TOP - CARDS_EDGE).max(0.0))
+        .scroll(rune::ScrollSpec::default())
+        .gap(8.0)
+        .paint_order(45);
     for panel in panels {
         stack = stack.child(app_control_card(s, panel, &p, &t));
     }
     for card in proposals {
         stack = stack.child(card);
     }
-
-    if let Some(change) = &s.app_controls.confirmation {
-        let title = format!("Change {}?", change.label);
-        let description = format!("This changes {}. Existing permissions and setup still apply.", change.scope);
-        let footer = row()
-            .w_full()
-            .justify_end()
-            .gap(8.0)
-            .child(
-                Button::<App>::new("app-control-confirm-cancel", "Cancel")
-                    .variant(Variant::Muted)
-                    .size(Size::Small)
-                    .on_press(|s: &mut App, _| drop(s.close_card_confirmation()))
-                    .build(&p, &t),
-            )
-            .child(
-                Button::<App>::new("app-control-confirm-apply", "Apply change")
-                    .size(Size::Small)
-                    .on_press(|s: &mut App, _| {
-                        if let Some(change) = s.close_card_confirmation() {
-                            s.apply_card_change(change);
-                        }
-                    })
-                    .build(&p, &t),
-            );
-        stack = stack.child(dialog(
-            DialogFrame {
-                key: "app-control-confirmation",
-                title: &title,
-                description: Some(&description),
-                size: DialogSize::Default,
-                layer: DialogLayer::Modal,
-                viewport: s.viewport(),
-            },
-            &s.app_controls.confirmation_dialog,
-            col(),
-            Some(footer),
-            |s: &mut App, _| drop(s.close_card_confirmation()),
-            &m,
-            &p,
-            &t,
-        ));
-    }
     Some(stack)
+}
+
+/// The question the card of the open chat asks before a change.
+pub fn confirmation_dialog(s: &App) -> Option<El> {
+    let change = s.app_controls.confirmation.as_ref()?;
+    if !s.app_controls.panels_by_chat.contains_key(&s.composer_chat_id()) {
+        return None;
+    }
+    let (p, t, m) = kit(s);
+    let title = format!("Change {}?", change.label);
+    let description = format!("This changes {}. Existing permissions and setup still apply.", change.scope);
+    let footer = row()
+        .w_full()
+        .justify_end()
+        .gap(8.0)
+        .child(
+            Button::<App>::new("app-control-confirm-cancel", "Cancel")
+                .variant(Variant::Muted)
+                .size(Size::Small)
+                .on_press(|s: &mut App, _| drop(s.close_card_confirmation()))
+                .build(&p, &t),
+        )
+        .child(
+            Button::<App>::new("app-control-confirm-apply", "Apply change")
+                .size(Size::Small)
+                .on_press(|s: &mut App, _| {
+                    if let Some(change) = s.close_card_confirmation() {
+                        s.apply_card_change(change);
+                    }
+                })
+                .build(&p, &t),
+        );
+    Some(dialog(
+        DialogFrame {
+            key: "app-control-confirmation",
+            title: &title,
+            description: Some(&description),
+            size: DialogSize::Default,
+            layer: DialogLayer::Modal,
+            viewport: s.viewport(),
+        },
+        &s.app_controls.confirmation_dialog,
+        col(),
+        Some(footer),
+        |s: &mut App, _| drop(s.close_card_confirmation()),
+        &m,
+        &p,
+        &t,
+    ))
 }
 
 #[cfg(test)]
@@ -984,16 +1101,14 @@ mod tests {
         assert!(agent_operation_gate(&legacy, "skills.enabled", &Value::Bool(false)).is_err());
     }
 
+    /// main asks only before a capability is turned on, or under Ask.
     #[test]
-    fn agent_cannot_replace_custom_theme_colors() {
+    fn a_look_changes_without_a_question() {
         let custom = json!({ "settings": {
             "appControlPolicy": "safe",
             "appearance": { "light": { "preset": "moss" }, "dark": { "preset": "aiden" } }
         } });
-        assert_eq!(
-            agent_operation_gate(&custom, "appearance.theme", &json!("moss")),
-            Err("Show this control for an explicit foreground confirmation: it replaces custom theme colors."
-                .to_owned())
-        );
+        assert_eq!(agent_operation_gate(&custom, "appearance.theme", &json!("moss")), Ok(()));
+        assert_eq!(agent_operation_gate(&custom, "appearance.pointerCursors", &json!(true)), Ok(()));
     }
 }
