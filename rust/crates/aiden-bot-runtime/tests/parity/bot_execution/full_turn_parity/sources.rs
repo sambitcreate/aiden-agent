@@ -327,10 +327,13 @@ async fn a_turn_serves_one_claim_and_between_1_and_64_placed_inputs() {
     let waiting = session.send(BotExecutionSendInput::new("D", "D")).await.unwrap().submission_id;
     assert_eq!(resolve(vec![waiting.parse().unwrap()]).await, Err(NOT_PLACED.to_owned()), "a queued input");
 
-    // An input that joins the running turn brings a claim of its own.
-    let mut joining = BotExecutionSendInput::new("B", "B");
-    joining.when_busy = Some("steer".to_owned());
-    session.send(joining).await.unwrap();
+    // An input that joins the running turn brings a claim of its own. Straight into the conversation:
+    // what the session makes of a "steer" is not the point here.
+    let joining = SubmitInput::input("B")
+        .with_request_id("B")
+        .with_entry(BOT_PERSON_INPUT_KIND, Some(json!({ BOT_EXECUTION_INPUT_KEY: "B" })))
+        .with_when_busy("steer");
+    conversation.submit(joining).await.unwrap();
     release.release();
     assert_eq!(
         session.await_reply(&a, BotSignal::new()).await.unwrap(),
