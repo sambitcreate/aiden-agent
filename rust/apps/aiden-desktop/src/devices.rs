@@ -5,6 +5,7 @@
 //! binaries only on explicit user or agent action; tests inject fakes through
 //! [`set_test_ports_factory`].
 
+pub(crate) mod computer_screen;
 #[path = "devices_3d.rs"]
 mod devices_3d;
 #[path = "devices_h264.rs"]
@@ -249,6 +250,13 @@ enum StreamInput {
     /// Attaches or detaches Duo 3D cover/inner display panel feeds (`DuoPanelFeeds`).
     SetDuo3d {
         enabled: bool,
+    },
+    /// A wheel over a Bot computer's screen, in DOM wheel pixels.
+    Scroll {
+        x: f64,
+        y: f64,
+        dx: f64,
+        dy: f64,
     },
 }
 
@@ -802,6 +810,8 @@ pub struct DesktopDevicesState {
     /// The Android fold controller for the shown emulator, and the session it watches.
     fold_controller: AndroidFoldController,
     fold_watching: Option<SessionKey>,
+    /// The Bot computer someone is watching, in the Bot panel or floating over the chat.
+    bot_computer: Option<computer_screen::ComputerScreen>,
     /// Last reported screen config per session (used for Duo controls and 3D framing).
     screens: HashMap<SessionKey, DeviceScreen>,
     /// Mounted 3D viewer (`PhoneViewer` or `DuoViewer`) for the selected session when in 3D mode.
@@ -1259,6 +1269,7 @@ impl DesktopDevicesState {
             handled_recordings: HashSet::new(),
             fold_controller: AndroidFoldController::default(),
             fold_watching: None,
+            bot_computer: None,
             screens: HashMap::new(),
             viewer_3d: None,
             document_visible: true,
@@ -1549,9 +1560,10 @@ impl DesktopDevicesState {
         for (key, platform) in desired {
             let (service, mailbox, grants) =
                 (Arc::clone(&self.service), Arc::clone(&self.mailbox), self.ui.grant_cache.clone());
-            self.streams
-                .entry(key)
-                .or_insert_with_key(|key| spawn_stream_session(service, mailbox, grants, &key.0, &key.1, platform));
+            self.streams.entry(key).or_insert_with_key(|key| {
+                let source = GrantSource::Devices(service);
+                spawn_stream_session(source, mailbox, grants, &key.0, &key.1, platform)
+            });
         }
         if let Some(link) = self.ui.selected_session.as_ref().and_then(|key| self.links.get(key)).copied() {
             self.ui.stream_status = link.status;
@@ -2227,6 +2239,8 @@ struct DesktopStreamEvents {
     had_frame: Cell<bool>,
     /// The hub refused this client's grant, so the worker needs a new one.
     refused: Arc<AtomicBool>,
+    /// A [`computer_screen::MjpegPicture`] reads the stream, not this.
+    picture: bool,
 }
 
 impl DesktopStreamEvents {
@@ -2296,7 +2310,8 @@ impl DeviceStreamEvents for DesktopStreamEvents {
     }
 
     fn on_mjpeg_fallback(&self, url: &str) {
-        if self.stopped() {
+        // A Bot computer's picture reads the stream itself.
+        if self.stopped() || self.picture {
             return;
         }
         self.stop_mjpeg();
@@ -2423,14 +2438,15 @@ fn send_key_to_client(client: &DeviceStreamClient, platform: DevicePlatform, cod
 const MAX_GRANT_RENEWALS_PER_MINUTE: usize = 3;
 const GRANT_RENEWAL_WINDOW: Duration = Duration::from_secs(60);
 
-/// Runs one [`DeviceStreamClient`] until its session stops or the hub refuses its grant.
+/// Runs one [`DeviceStreamClient`] until its session stops or the hub refuses its grant. With a
+/// `picture`, the stream is MJPEG from the start and the picture reads it.
 fn run_stream_client(
     mailbox: &Arc<Mailbox>,
     stop: &Arc<AtomicBool>,
     commands: &Receiver<StreamInput>,
     grants: &DeviceGrantCache,
     key: &SessionKey,
-    platform: DevicePlatform,
+    (platform, picture): (DevicePlatform, Option<Rc<computer_screen::MjpegPicture>>),
     grant: aiden_devices::shared::DeviceStreamGrant,
 ) {
     let loopback = LoopbackStreamRuntime::new();
@@ -2459,13 +2475,14 @@ fn run_stream_client(
         mjpeg_stop: RefCell::new(None),
         had_frame: Cell::new(false),
         refused: Arc::clone(&refused),
+        picture: picture.is_some(),
     });
     let target = DeviceStreamTarget {
         host_id: key.0.clone(),
         device_id: key.1.clone(),
         grant,
         platform: Some(platform),
-        prefer_mjpeg: false,
+        prefer_mjpeg: picture.is_some(),
         panel_id: None,
         video_only: false,
         grants: None,
@@ -2479,10 +2496,16 @@ fn run_stream_client(
     });
     let client = DeviceStreamClient::new(target, sink(None), events.clone(), runtime);
     client.start();
+    if let Some(picture) = &picture {
+        client.set_mjpeg_image(Some(Rc::clone(picture) as _));
+    }
     while !stop.load(Ordering::SeqCst) && !mailbox.closing.load(Ordering::SeqCst) && !refused.load(Ordering::SeqCst) {
         pump.pump();
         while let Ok(command) = commands.try_recv() {
             send_to_client(&client, platform, command, &panels);
+        }
+        if let Some(picture) = &picture {
+            picture.report();
         }
         pump.pump();
         std::thread::park_timeout(Duration::from_millis(10));
@@ -2512,11 +2535,21 @@ fn send_to_client(
         StreamInput::Orientation(value) => client.set_orientation(value),
         StreamInput::Duo { command } => client.control_duo(command),
         StreamInput::SetDuo3d { enabled } => client.set_duo_panels(enabled.then(|| Rc::clone(panels))),
+        StreamInput::Scroll { x, y, dx, dy } => client.send_scroll(x, y, dx, dy),
     }
 }
 
+/// Where a stream session gets its grants.
+enum GrantSource {
+    /// The device service, asked again until it answers.
+    Devices(Arc<Mutex<DeviceService>>),
+    /// A Bot computer's viewer. It serves MJPEG only, and a refusal ends the session: the person
+    /// presses Reconnect.
+    Computer(computer_screen::ComputerGrants),
+}
+
 fn spawn_stream_session(
-    service: Arc<Mutex<DeviceService>>,
+    source: GrantSource,
     mailbox: Arc<Mailbox>,
     grants: DeviceGrantCache,
     host_id: &str,
@@ -2530,8 +2563,16 @@ fn spawn_stream_session(
     std::thread::spawn(move || {
         let mint_grant = || {
             let now = SystemClock::new().now_ms();
-            let svc = Arc::clone(&service);
-            grants.get_or_mint(now, || svc.lock().unwrap_or_else(PoisonError::into_inner).stream_grant()).ok()
+            grants.get_or_mint(now, || match &source {
+                GrantSource::Devices(service) => service.lock().unwrap_or_else(PoisonError::into_inner).stream_grant(),
+                GrantSource::Computer(mint) => mint(),
+            })
+        };
+        let offline = || {
+            mailbox.post(|updates| {
+                updates.stream.push(StreamUpdate::InputConnected { key: key.clone(), connected: false });
+                updates.stream.push(StreamUpdate::Status { key: key.clone(), status: ViewerStreamStatus::Offline });
+            });
         };
         let stopped = || stop_worker.load(Ordering::SeqCst) || mailbox.closing.load(Ordering::SeqCst);
         let clock = SystemClock::new();
@@ -2542,12 +2583,15 @@ fn spawn_stream_session(
                 if stopped() {
                     return;
                 }
-                if let Some(grant) = mint_grant() {
-                    break grant;
+                match (mint_grant(), &source) {
+                    (Ok(grant), _) => break grant,
+                    (Err(_), GrantSource::Devices(_)) => std::thread::park_timeout(Duration::from_millis(100)),
+                    (Err(_), GrantSource::Computer(_)) => return offline(),
                 }
-                std::thread::park_timeout(Duration::from_millis(100));
             };
-            run_stream_client(&mailbox, &stop_worker, &commands, &grants, &key, platform, grant);
+            let picture = matches!(source, GrantSource::Computer(_))
+                .then(|| computer_screen::MjpegPicture::new(Arc::clone(&mailbox), key.clone()));
+            run_stream_client(&mailbox, &stop_worker, &commands, &grants, &key, (platform, picture), grant);
             if stopped() {
                 return;
             }
@@ -2555,11 +2599,7 @@ fn spawn_stream_session(
             renewals.retain(|at| now.saturating_sub(*at) < GRANT_RENEWAL_WINDOW);
             if renewals.len() >= MAX_GRANT_RENEWALS_PER_MINUTE {
                 // Reconnect starts a new worker, with no renewals counted.
-                mailbox.post(|updates| {
-                    updates.stream.push(StreamUpdate::InputConnected { key: key.clone(), connected: false });
-                    updates.stream.push(StreamUpdate::Status { key: key.clone(), status: ViewerStreamStatus::Offline });
-                });
-                return;
+                return offline();
             }
             renewals.push(now);
         }

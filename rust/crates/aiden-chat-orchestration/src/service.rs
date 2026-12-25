@@ -117,7 +117,7 @@ pub trait ToolCatalog: Send + Sync {
     /// the context meter. A catalog that owns MCP connections overrides this; the default wraps
     /// [`ToolCatalog::mcp_tools`] with no metadata.
     fn mcp_turn(&self, chat_id: &str, turn: &TurnToolContext<'_>) -> crate::mcp::McpTurnTools {
-        crate::mcp::McpTurnTools { tools: self.mcp_tools(chat_id, turn), metadata: Vec::new(), late: None }
+        crate::mcp::McpTurnTools { tools: self.mcp_tools(chat_id, turn), ..crate::mcp::McpTurnTools::default() }
     }
 
     /// `workspaceCodemodeEnabled(...)`: whether this turn runs in the workspace codemode lane (a

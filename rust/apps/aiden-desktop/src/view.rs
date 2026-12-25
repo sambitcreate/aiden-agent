@@ -449,6 +449,7 @@ fn toasts(s: &App, cx: &Cx<App>) -> Option<El> {
                 && !crate::hosts::models::slider_toast_action(s, action)
                 && !aiden_feature_settings::subagents::toast_action(s, action)
                 && !crate::browser_recording_ui::toast_action(s, action)
+                && !crate::github_pr::toast_action(s, action)
                 && !crate::live::toast_action(s, action)
                 && !crate::create_images::toast_action(s, action, tx)
             {
@@ -1232,9 +1233,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(frame) = crate::browser_floating::overlay(s, cx) {
         root = root.child(frame);
     }
-    if let Some(mini) = crate::devices::mini_player_overlay(s) {
-        root = root.child(mini);
-    }
+    let players = [crate::devices::mini_player_overlay(s), crate::bots::computer_screen::float_overlay(s)];
+    root = root.children(players.into_iter().flatten());
     for surface in crate::environment_ui::environment_surfaces(s, cx) {
         root = root.child(surface);
     }
@@ -1302,13 +1302,17 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(d) = crate::worktree_delete::dialog(s) {
         root = root.child(layer(d));
     }
+    // Files' "Discard unsaved edits?" before another file opens.
+    if let Some(d) = crate::environment_ui::file_open::dialog(s) {
+        root = root.child(layer(d));
+    }
     // The sidebar's Remove “name” confirmation.
     if let Some(d) = crate::workspace_remove::dialog(s) {
         root = root.child(layer(d));
     }
     // NOTE R-git: Environment → Review's Commit and Push dialogs (`git-commit-dialog.tsx`,
     // `git-push-dialog.tsx`, portaled above the docked tools panel).
-    for d in crate::git_review_ui::dialogs(s) {
+    for d in crate::git_review_ui::dialogs(s).into_iter().chain(crate::github_pr::dialogs(s)) {
         root = root.child(layer(d));
     }
     // The composer's "Retry Gemini transcription?" question (`composer.tsx`).

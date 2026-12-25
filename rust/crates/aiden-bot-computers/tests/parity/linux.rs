@@ -1,18 +1,14 @@
-//! Linux Bot computers, against main's own `cloud-init-iso.test.ts`, `linux-base.test.ts` and
-//! `store.test.ts` cases. Those files aren't on this branch yet, so the ledger has no rows for them.
+//! What a Linux base computer is made from, against main's own `cloud-init-iso.test.ts` and
+//! `linux-base.test.ts` cases. Those files aren't on this branch yet, so the ledger has no rows for them.
 
-use aiden_bot_computers::linux::cloud_init::{
+use aiden_bot_computers::cloud_init::{
     CloudInitSeed, build_iso9660_image, build_seed_iso, render_meta_data, render_user_data, sha512_crypt,
     write_seed_iso,
 };
-use aiden_bot_computers::linux::state::LinuxComputers;
-use aiden_bot_computers::linux::{
-    AptSnapshot, BOT_COMPUTER_LINUX_APT_SNAPSHOT, bot_computer_pool_vm_name, bot_computer_workspace_dir_name,
-    prepare_linux_base_disk,
-};
-use aiden_bot_computers::shared::{BotComputerSetupState, BotComputerUnsupportedReason};
-use aiden_bot_computers::types::{BotComputerError, BotComputerErrorCode, BotComputerStartReason};
-use serde_json::{Value, json};
+use aiden_bot_computers::provision::prepare_linux_base_disk;
+use aiden_bot_computers::release::{AptSnapshot, BOT_COMPUTER_LINUX_APT_SNAPSHOT};
+use aiden_bot_computers::types::{BotComputerError, BotComputerErrorCode};
+use aiden_bot_computers::vm_names::{bot_computer_pool_vm_name, bot_computer_workspace_dir_name};
 use sha2::{Digest as _, Sha256};
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 
@@ -157,145 +153,4 @@ fn computer_and_folder_names_match_main() {
     ] {
         assert_eq!(bot_computer_workspace_dir_name(bot_id).unwrap(), folder);
     }
-}
-
-/// rust-only: main's `store.test.ts` cases for shared computers, unsafe entries and older files
-#[test]
-fn linux_computers_are_read_as_main_reads_them() {
-    let state = LinuxComputers::parse(&crate::store::linux_state());
-    assert_eq!(state.bots_on("shared"), ["ada", "ben"]);
-    let own = state.computer_of("cyd").unwrap();
-    assert_eq!((own.name.as_str(), own.shared, own.migrated_from_macos), ("Research", false, true));
-    assert_eq!(own.legacy_owner_bot_id.as_deref(), Some("cyd"));
-    let removal = state.macos_removal.unwrap();
-    assert_eq!((removal.completed_at, removal.freed_bytes), (None, 58_000_000_000));
-    assert_eq!(removal.pending_notes, ["cyd", "ada"]);
-
-    let vm = |vm_name: &str, name: &str| json!({ "name": name, "kind": "dedicated", "vmName": vm_name, "baseBuild": "20261123-2671", "createdAt": 1 });
-    let unsafe_entries = LinuxComputers::parse(&json!({
-        "vms": {
-            "constructor": vm("aiden-vm-0123456789abcdef", "Evil"),
-            "vm-base": vm("aiden-base", "Base"),
-            "vm-staging": vm("aiden-base-next", "Staging"),
-            "vm-foreign": vm("my-own-vm", "Mine"),
-            "vm-takes-shared": vm("aiden-vm-shared", "Shared"),
-            "shared": vm("aiden-vm-0123456789abcdef", "Wrong VM"),
-            "vm-good": vm("aiden-vm-fedcba9876543210", "Evil\u{202e}VM"),
-            "vm-again": vm("aiden-vm-fedcba9876543210", "Same VM")
-        },
-        "assignments": { "ada": "vm-good", "ben": "constructor", "cyd": "vm-base", "toLocaleString": "vm-good" },
-        "macosMigration": { "completedAt": -1, "freedBytes": 0 }
-    }));
-    assert_eq!(unsafe_entries.computers.keys().collect::<Vec<_>>(), ["vm-good"]);
-    assert_eq!(unsafe_entries.computers["vm-good"].name, "Dedicated computer");
-    assert_eq!(unsafe_entries.assignments.keys().collect::<Vec<_>>(), ["ada"]);
-    assert_eq!(unsafe_entries.macos_removal, None);
-
-    // Only `computers` is left: Bots that named one VM share it again.
-    let entry = |vm_name: &str| json!({ "vmName": vm_name, "baseBuild": "20261123-2671", "createdAt": 1 });
-    let older = LinuxComputers::parse(&json!({ "computers": {
-        "ada": entry("aiden-vm-shared"),
-        "ben": entry("aiden-vm-shared"),
-        "cyd": entry("aiden-bot-0000000000000001"),
-        "dee": entry("aiden-bot-0000000000000002"),
-        "eli": entry("aiden-bot-0000000000000001")
-    } }));
-    assert_eq!(older.bots_on("shared"), ["ada", "ben"]);
-    assert_eq!(older.bots_on("aiden-bot-0000000000000001"), ["cyd", "eli"]);
-    assert_eq!(older.computer_of("cyd").unwrap().name, "Dedicated computer");
-    assert_eq!(older.computer_of("dee").unwrap().name, "Dedicated computer 2");
-    assert_eq!(older.computer_of("eli").unwrap().legacy_owner_bot_id.as_deref(), Some("cyd"));
-}
-
-/// rust-only: once a newer Aiden has moved Bot computers to Linux, nothing here runs Lume, deletes a
-/// file or changes a record, whatever is asked for.
-#[tokio::test]
-async fn linux_bot_computers_are_left_alone() {
-    let context = crate::host::Harness::integration_default();
-    let state = crate::store::linux_state();
-    let root = context.base_dir().join("bot-computers");
-    let file = root.join("state.json");
-    let disk = root.join("vms/aiden-vm-shared/disk.img");
-    std::fs::create_dir_all(disk.parent().unwrap()).unwrap();
-    std::fs::write(&disk, "disk").unwrap();
-    std::fs::write(&file, state.to_string()).unwrap();
-    let host = context.service();
-
-    host.reconcile().await.unwrap();
-    let status = host.status().await.unwrap();
-    let reason = BotComputerUnsupportedReason::LinuxComputers;
-    assert_eq!(status.setup, BotComputerSetupState::Unsupported { reason });
-    assert_eq!(status.computers.len(), 3, "the Bots still show the computers they have");
-    assert!(!host.base_ready().await);
-    assert!(host.guest_driver("ada").await.is_none());
-    let refusals = [
-        host.set_up().await.unwrap_err(),
-        host.update_base().await.unwrap_err(),
-        host.set_up_element_control().await.unwrap_err(),
-        host.give("dee").await.unwrap_err(),
-        host.reset("cyd").await.unwrap_err(),
-        host.ensure_running("ada", BotComputerStartReason::Tool, None).await.unwrap_err(),
-        host.run_guest_command("ada", "true", 5_000, 4_096, None).await.unwrap_err(),
-        host.remove_everything().await.unwrap_err(),
-    ];
-    for refusal in refusals {
-        assert_eq!(refusal.code, BotComputerErrorCode::Unsupported, "{refusal}");
-        assert!(refusal.message.contains("moved Bot computers to Linux"), "{refusal}");
-    }
-    let saved = || -> Value { serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap() };
-    assert_eq!(saved(), state);
-
-    // Deleting a Bot goes through, and leaves the computer Ben shares.
-    host.delete_for_bot("ada").await.unwrap();
-    assert_eq!(saved()["vms"], state["vms"]);
-    assert_eq!(saved()["assignments"], json!({ "ben": "shared", "cyd": "aiden-bot-0123456789abcdef" }));
-    assert!(disk.exists());
-    assert!(context.lume_cli_calls().is_empty(), "Lume never ran");
-    assert!(!root.join("restore-images").exists(), "nothing was downloaded");
-    context.shutdown().await;
-}
-
-/// rust-only: with Set up off, an empty profile is told why and nothing is downloaded or run.
-#[tokio::test]
-async fn set_up_off_downloads_nothing_on_an_empty_profile() {
-    let context = crate::host::Harness::integration_default();
-    let host = context.service();
-    host.turn_off_set_up();
-
-    let status = host.status().await.unwrap();
-    let reason = BotComputerUnsupportedReason::SetUpOff;
-    assert_eq!(status.setup, BotComputerSetupState::Unsupported { reason });
-    assert!(status.set_up_off);
-    let refusals =
-        [host.set_up().await.unwrap_err(), host.update_base().await.unwrap_err(), host.give("ada").await.unwrap_err()];
-    for refusal in refusals {
-        assert!(refusal.message.contains("can't set them up yet"), "{refusal}");
-    }
-    host.set_up_element_control().await.unwrap();
-    assert!(context.lume_cli_calls().is_empty(), "Lume never ran");
-    let root = context.base_dir().join("bot-computers");
-    assert!(!root.join("restore-images").exists(), "nothing was downloaded");
-    assert!(!root.join("state.json").exists(), "nothing was saved");
-    context.shutdown().await;
-}
-
-/// rust-only: a base made before Set up went off keeps working until it is removed for good.
-#[tokio::test]
-async fn set_up_off_keeps_an_existing_base_and_its_computers() {
-    let context = crate::host::Harness::integration_default();
-    let host = context.service();
-    host.set_up().await.unwrap();
-    host.turn_off_set_up();
-
-    assert!(matches!(host.status().await.unwrap().setup, BotComputerSetupState::Ready { update_available: false, .. }));
-    host.give("ada").await.unwrap();
-    assert_eq!(host.status().await.unwrap().computers.len(), 1);
-    assert_eq!(host.set_up().await.unwrap_err().code, BotComputerErrorCode::Unsupported);
-
-    host.remove_everything().await.unwrap();
-    let status = host.status().await.unwrap();
-    let reason = BotComputerUnsupportedReason::SetUpOff;
-    assert_eq!(status.setup, BotComputerSetupState::Unsupported { reason });
-    assert!(status.computers.is_empty());
-    context.shutdown().await;
 }

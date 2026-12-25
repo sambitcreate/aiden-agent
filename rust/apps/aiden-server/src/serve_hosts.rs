@@ -128,6 +128,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::runtime::{PiRuntime, ProviderBook, build_model};
+use crate::serve_parity::mcp_and_oauth::mcp_files_ready;
 
 /// Callback for CLI host log lines.
 pub type CliLogSink = Arc<dyn Fn(&str) + Send + Sync>;
@@ -1008,10 +1009,8 @@ impl ChatProgressPort for CliChatProgressPort {
 }
 
 pub(crate) fn load_cli_mcp_servers_for_pool(path: &Path) -> Vec<aiden_mcp::server::McpServer> {
-    let Ok(raw) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    let Ok(doc) = aiden_json::parse(&raw) else {
+    let raw = path.parent().filter(|dir| mcp_files_ready(dir)).and_then(|_| fs::read_to_string(path).ok());
+    let Some(doc) = raw.and_then(|raw| aiden_json::parse(&raw).ok()) else {
         return Vec::new();
     };
     aiden_chat_orchestration::mcp::load_mcp_servers_from_value(&doc)
@@ -1951,7 +1950,7 @@ impl CliBackgroundSubagents {
                     run_worktree_setup_hooks_with_result(&input, dispatcher).await
                 })
             });
-            for notice in &result.notices {
+            for notice in &aiden_hooks::hook_lines_for_log(&result.notices) {
                 if let Some(sink) = &hook_notice_sink {
                     sink(notice);
                 } else {

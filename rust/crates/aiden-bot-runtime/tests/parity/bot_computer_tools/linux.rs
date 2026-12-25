@@ -25,7 +25,7 @@ fn press(keys: &str, facts: Option<&BotComputerDriverFacts>) -> (String, bool, b
     (name, classes.has_class(BotActionClass::Delete), classes.has_class(BotActionClass::Credentials))
 }
 
-/// ts: Linux AT-SPI password, entry and filled text fields keep text-edit behavior, while static text, selectable rows and disabled fields read as deleting
+/// main: Linux AT-SPI password, entry and filled text fields keep text-edit behavior, while static text, selectable rows and disabled fields read as deleting
 #[test]
 fn erasing_in_a_field_edits_text_and_erasing_anywhere_else_deletes() {
     let password = focused("password text", "Field 1", None);

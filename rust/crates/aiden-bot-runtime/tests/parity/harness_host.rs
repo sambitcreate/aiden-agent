@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use aiden_bot_runtime::durable_harness::{
-    ASSISTANT_ENTRY_KIND, DurableAgentConfig, DurableExtension, DurableModelProvider, DurableModelRef,
-    DurableModelRequest, DurableRegistry, DurableTool, SubmitInput, ToolReplay, USER_ENTRY_KIND,
+    ASSISTANT_ENTRY_KIND, DurableAgentConfig, DurableConversation, DurableExtension, DurableModelProvider,
+    DurableModelRef, DurableModelRequest, DurableRegistry, DurableTool, SubmitInput, ToolReplay, USER_ENTRY_KIND,
 };
 use aiden_bot_runtime::error::BotSignal;
 use aiden_bot_runtime::harness_host::{
@@ -386,6 +386,59 @@ async fn b2_the_scan_closes_bots_that_have_nothing_to_recover() {
     assert!(host2.interrupted_bots().await.unwrap().is_empty());
     assert!(!host2.is_open("bot-calm"));
     host2.shutdown().await.unwrap();
+}
+
+/// A Bot with one finished turn on disk, and a new host that has not scanned it yet.
+async fn relaunched_with_a_calm_bot(profile: &Path) -> BotHarnessHost {
+    let first = host_for(profile, FauxModels::new(vec![faux_text("done")]), None, None, None, None);
+    let opened = first.open("bot-calm").await.unwrap();
+    opened.conversation.configure(faux_ref()).unwrap();
+    opened.conversation.submit(SubmitInput::input("hi")).await.unwrap().wait().await.unwrap();
+    first.shutdown().await.unwrap();
+    host_for(profile, FauxModels::new(vec![]), None, None, None, None)
+}
+
+/// A chat the person opens right after a launch stays open when the startup scan gets to its Bot.
+#[tokio::test]
+async fn the_scan_leaves_a_bot_open_that_was_opened_before_it() {
+    let profile = tempfile::tempdir().unwrap();
+    let host = relaunched_with_a_calm_bot(profile.path()).await;
+    let chat = host.open("bot-calm").await.unwrap().conversation;
+    assert!(host.interrupted_bots().await.unwrap().is_empty());
+    assert!(!chat.is_closed(), "the scan closed the session under the open chat");
+    chat.context(None).unwrap();
+    host.shutdown().await.unwrap();
+}
+
+/// The same when the chat asks while the scan is opening the Bot, and so gets the scan's session.
+#[tokio::test]
+async fn the_scan_leaves_a_bot_open_that_was_asked_for_while_it_looked() {
+    type Opening = Pin<Box<dyn Future<Output = DurableConversation> + Send>>;
+    let profile = tempfile::tempdir().unwrap();
+    let host = relaunched_with_a_calm_bot(profile.path()).await;
+    let asked: Arc<Mutex<Option<Opening>>> = Arc::default();
+    // The scan holds the Bot's lock here, so one poll puts the chat's request next in line for it.
+    host.set_on_open({
+        let (host, asked) = (host.clone(), Arc::clone(&asked));
+        Arc::new(move |bot_id| {
+            let (host, bot_id) = (host.clone(), bot_id.to_owned());
+            let mut opening: Opening = Box::pin(async move { host.open(&bot_id).await.unwrap().conversation });
+            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(opening.as_mut().poll(&mut context).is_pending(), "the scan holds the lock");
+            *asked.lock().unwrap() = Some(opening);
+            Ok(())
+        })
+    });
+    let scan = tokio::spawn({
+        let host = host.clone();
+        async move { host.interrupted_bots().await.unwrap() }
+    });
+    wait_for("the chat to ask", async || asked.lock().unwrap().is_some()).await;
+    let opening = asked.lock().unwrap().take().unwrap();
+    let chat = opening.await;
+    assert!(scan.await.unwrap().is_empty());
+    assert!(!chat.is_closed(), "the scan closed the session under the chat that asked for it");
+    host.shutdown().await.unwrap();
 }
 
 /// ts: (c) destroy during a live stream aborts it and removes the Bot directory

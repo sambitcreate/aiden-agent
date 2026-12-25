@@ -34,8 +34,8 @@ use aiden_github::chat_pr_service::{
     GitInfoLike,
 };
 use aiden_github::chat_pull_requests::{
-    ChatPullRequestChecksState, ChatPullRequestRef, ChatPullRequestSource, ChatPullRequestState, ChatPullRequestView,
-    parse_github_pull_request_url, same_pull_request_ref,
+    ChatPullRequestChecksState, ChatPullRequestPendingCreate, ChatPullRequestRef, ChatPullRequestSource,
+    ChatPullRequestState, ChatPullRequestView, parse_github_pull_request_url, same_pull_request_ref,
 };
 use aiden_github::chip::{
     ChatPullRequestChipCounts, ChatPullRequestChipLabels, ChatPullRequestListStatus, ChatPullRequestListStatusInput,
@@ -67,11 +67,18 @@ use aiden_shell_core::sidebar::{PullRequestChecksState, PullRequestState, Sideba
 use aiden_theme::generated::RADII;
 use aiden_tools::seam::{ReplayPolicy, ToolError, ToolResult, ToolSpec};
 use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::text::{BadgeColor, badge};
 use aiden_ui::{Pal, Type};
 use rune::{El, col, el, icon, row, text};
 
 use crate::app::{App, AppEvent, UiEvent, UiSender};
+
+mod chip_ui;
+mod current;
+mod links;
+
+pub use chip_ui::{composer_chip, review_footer};
+pub(crate) use current::poll as poll_current;
+pub use links::{dialogs, toast_action};
 
 /// TS `TICK_MS` in `pull-request-follows.ts`: every follow is looked at this often.
 pub const FOLLOW_TICK_MS: u64 = 30_000;
@@ -81,6 +88,10 @@ const NOTICE_REPLY_TIMEOUT: Duration = Duration::from_secs(120);
 pub const FOLLOW_PULL_REQUEST_TOOL_NAME: &str = "follow_pull_request";
 /// The composer chip's trigger key (the popover anchors to it).
 pub const PR_CHIP_KEY: &str = "composer-pull-requests-chip";
+/// The popover's Link an existing pull request button.
+pub const PR_LINK_KEY: &str = "chat-pr-link";
+/// Review's pull request footer.
+pub const PR_REVIEW_FOOTER_KEY: &str = "review-pull-request-footer";
 /// Announces the chip when it appears mid-chat.
 pub const PR_ANNOUNCEMENT_KEY: &str = "composer-pull-requests-announcement";
 
@@ -94,10 +105,12 @@ pub enum GitHubEvent {
     Notice { chat_id: String, notice: AgentNoticeV1, text: String, wake: bool, reply: mpsc::Sender<AgentNoticeOutcome> },
     /// `chats:pull-requests-changed` / `chats:follow-through-changed`.
     Changed { chat_id: String },
-    /// `chats:pullRequests:current` answered.
-    Current { chat_id: String, result: Result<ChatPullRequestCurrentResult, String> },
+    /// `chats:pullRequests:current` answered question `asked`.
+    Current { chat_id: String, asked: u64, result: Result<ChatPullRequestCurrentResult, String> },
     /// `chats:pullRequests:refresh` answered.
     Refreshed { chat_id: String, result: Result<ChatPullRequestListResult, String> },
+    /// A link, a pending creation or one row's refresh answered (`links`).
+    Links { chat_id: String, answer: links::LinksAnswer },
     /// NOTE Gate-rest: a step of the window's `NoticeDelivery` (`crate::notice_delivery`).
     NoticeOp(crate::notice_delivery::NoticeOp),
 }
@@ -928,11 +941,17 @@ fn remote_serves_pull_requests(folder: &Path) -> bool {
 #[derive(Debug, Clone, Default)]
 pub struct GitHubPrUiState {
     pub popover_open: bool,
+    /// Where the chip is drawn: a press there is the chip's, not one outside its list.
+    chip_rect: std::cell::OnceCell<rune::Live<[f32; 4]>>,
     /// The chat the fields below describe.
     pub chat_id: Option<String>,
     pub links_loaded: bool,
     pub links_failed: bool,
     pub links: Vec<ChatPullRequestView>,
+    /// Creations whose outcome GitHub has not settled (`chats:pullRequests:pending`).
+    pub pending: Vec<ChatPullRequestPendingCreate>,
+    /// The Link dialog, the rows' menus and what they wait for.
+    pub(crate) link_ui: links::LinkUi,
     pub current: Option<ChatPullRequestView>,
     pub current_rate_limited_until: Option<i64>,
     pub refreshing: bool,
@@ -945,6 +964,7 @@ pub struct GitHubPrUiState {
     remote_read: Option<(String, i64)>,
     /// The chat's current pull request has been asked for and answered, or failed.
     current_loaded: bool,
+    current_read: current::CurrentRead,
     /// The chip as it last stood (`useComposerContextChips`'s `seen`).
     chip_seen: bool,
     chip_settled: bool,
@@ -1006,19 +1026,10 @@ fn reload_open_chat(app: &mut App, chat_id: &str) {
 pub fn chat_links_changed(app: &mut App) {
     if let Some(chat_id) = app.open_chat_id().map(str::to_owned) {
         reload_open_chat(app, &chat_id);
-        request_current(app, &chat_id);
+        current::request(app, &chat_id);
+        links::request_pending(app, &chat_id);
     }
     reload_sidebar_badges(app);
-}
-
-/// Asks GitHub for the chat's current pull request off the UI thread.
-fn request_current(app: &App, chat_id: &str) {
-    let (service, ui, chat_id) =
-        (Arc::clone(&app.services.github.pr_service), app.services.ui.clone(), chat_id.to_owned());
-    drop(std::thread::Builder::new().name("aiden-pr-current".into()).spawn(move || {
-        let result = service.current(&chat_id);
-        ui.send(UiEvent::App(AppEvent::GitHub(GitHubEvent::Current { chat_id, result })));
-    }));
 }
 
 /// Opening the popover refreshes linked snapshots from GitHub (off the UI thread).
@@ -1045,6 +1056,7 @@ pub fn sync_sidebar_pull_requests(app: &mut App) {
     // The composer chip's inputs for the open chat.
     let open = app.open_chat_id().map(str::to_owned);
     if open != app.github_pr.chat_id {
+        links::close_dialogs(app);
         app.github_pr = GitHubPrUiState {
             sidebar: std::mem::take(&mut app.github_pr.sidebar),
             sidebar_loaded_for: std::mem::take(&mut app.github_pr.sidebar_loaded_for),
@@ -1052,12 +1064,16 @@ pub fn sync_sidebar_pull_requests(app: &mut App) {
             remote_read: std::mem::take(&mut app.github_pr.remote_read),
             chat_check_backs: app.github_pr.chat_check_backs,
             keep_awake_while_working: app.github_pr.keep_awake_while_working,
+            current_read: app.github_pr.current_read.for_next_chat(),
+            // Rune writes the rect only when it moves, and the chip may stay where it is.
+            chip_rect: std::mem::take(&mut app.github_pr.chip_rect),
             chat_id: open.clone(),
             ..GitHubPrUiState::default()
         };
         if let Some(chat_id) = open.as_deref() {
             reload_open_chat(app, chat_id);
-            request_current(app, chat_id);
+            current::request(app, chat_id);
+            links::request_pending(app, chat_id);
         }
     }
     let now = app.now();
@@ -1125,7 +1141,7 @@ fn chip_labels(ui: &GitHubPrUiState) -> ChatPullRequestChipLabels {
     chat_pull_request_chip_labels(ChatPullRequestChipCounts {
         linked: ui.links.len(),
         open: ui.links.iter().filter(|view| view.state == Some(ChatPullRequestState::Open)).count(),
-        pending: 0,
+        pending: ui.pending.len(),
     })
 }
 
@@ -1150,21 +1166,13 @@ pub fn apply_event(app: &mut App, event: GitHubEvent) -> bool {
             reload_sidebar_badges(app);
             if app.github_pr.chat_id.as_deref() == Some(chat_id.as_str()) {
                 reload_open_chat(app, &chat_id);
+                current::request(app, &chat_id);
+                links::request_pending(app, &chat_id);
             }
         }
-        GitHubEvent::Current { chat_id, result } => {
-            if app.github_pr.chat_id.as_deref() != Some(chat_id.as_str()) {
-                return false;
-            }
-            app.github_pr.current_loaded = true;
-            let moved = result.ok().is_some_and(|r| {
-                let d = app.github_pr.current != r.pull_request
-                    || app.github_pr.current_rate_limited_until != r.rate_limited_until;
-                (app.github_pr.current, app.github_pr.current_rate_limited_until) =
-                    (r.pull_request, r.rate_limited_until);
-                d
-            });
-            return note_chip(app) || moved;
+        GitHubEvent::Links { chat_id, answer } => return links::apply(app, &chat_id, answer),
+        GitHubEvent::Current { chat_id, asked, result } => {
+            return app.github_pr.chat_id.as_deref() == Some(chat_id.as_str()) && current::land(app, asked, result);
         }
         GitHubEvent::Refreshed { chat_id, result } => {
             if app.github_pr.chat_id.as_deref() != Some(chat_id.as_str()) {
@@ -1177,7 +1185,8 @@ pub fn apply_event(app: &mut App, event: GitHubEvent) -> bool {
                     app.github_pr.links = r.links;
                     app.github_pr.links_loaded = true;
                     reload_sidebar_badges(app);
-                    request_current(app, &chat_id);
+                    current::request(app, &chat_id);
+                    links::request_pending(app, &chat_id);
                     note_chip(app);
                 }
                 Err(_) => app.github_pr.refresh_failed = true,
@@ -1334,314 +1343,11 @@ pub fn chip_visible(app: &App) -> bool {
         pull_request_remote: ui.remote_can_host,
         pull_request: ContextPullRequests {
             linked: ui.links.len(),
-            pending: 0,
+            pending: ui.pending.len(),
             current: ui.current.is_some(),
             branch_can_open: ui.branch_can_open,
         },
         ..ComposerContextChipsInput::default()
     })
     .pull_request
-}
-
-/// The composer's Pull requests chip and its popover.
-pub fn composer_chip(app: &App, p: &Pal, t: &Type) -> Option<El> {
-    if !chip_visible(app) {
-        return None;
-    }
-    let ui = &app.github_pr;
-    let chat_id = ui.chat_id.clone()?;
-    let labels = chip_labels(ui);
-    let trigger = Button::<App>::new(PR_CHIP_KEY, labels.text.clone())
-        .variant(Variant::Transparent)
-        .size(Size::Small)
-        .icon(&lucide::GIT_PULL_REQUEST)
-        .gap(6.0)
-        .padding(8.0)
-        .tint(p.text2)
-        .aria_label(labels.aria_label.clone())
-        .on_press(move |s: &mut App, _| {
-            let open = !s.github_pr.popover_open;
-            s.github_pr.popover_open = open;
-            if open {
-                request_refresh(s, &chat_id);
-            }
-        })
-        .build(p, t);
-    let trigger = aiden_feature_composer::return_strip_focus::<App>(trigger, chip_visible);
-    let mut wrap = el().key("composer-pull-requests-wrap").child(trigger);
-    if ui.popover_open {
-        wrap = wrap.child(popover(app, p, t));
-    }
-    let mut strip = row().key("composer-pull-requests").items_center().child(wrap);
-    if !ui.chip_announcement.is_empty() {
-        strip = strip.child(
-            el().key(PR_ANNOUNCEMENT_KEY)
-                .role("status")
-                .live_region(rune::LiveRegion::Polite)
-                .absolute(0.0, 0.0)
-                .size(1.0, 1.0)
-                .clip_rounded(0.0)
-                .child(text(ui.chip_announcement.clone()).font(t.small)),
-        );
-    }
-    Some(strip)
-}
-
-fn popover(app: &App, p: &Pal, t: &Type) -> El {
-    let ui = &app.github_pr;
-    let mut rows: Vec<ChatPullRequestView> = ui.links.clone();
-    if let Some(current) = &ui.current
-        && !rows.iter().any(|v| same_pull_request_ref(&pr_ref(v), &pr_ref(current)))
-    {
-        rows.push(current.clone());
-    }
-    let status = chat_pull_request_list_status(ChatPullRequestListStatusInput {
-        rows: rows.len(),
-        links_loaded: ui.links_loaded,
-        links_failed: ui.links_failed,
-    });
-    let now = app.now();
-    let paused_until = ui.refresh_rate_limited_until.unwrap_or(0).max(ui.current_rate_limited_until.unwrap_or(0));
-    let mut body = col().key("chat-pr-popover-body").px(6.0).pb(8.0).max_h(320.0).scroll(rune::ScrollSpec::default());
-    if paused_until > now && status != ChatPullRequestListStatus::Error {
-        body = body.child(
-            row()
-                .role("status")
-                .items_center()
-                .gap(8.0)
-                .px(8.0)
-                .py(8.0)
-                .child(icon(&lucide::CLOCK_3, 14.0).color(p.text2).a11y_hidden())
-                .child(
-                    text(format!("{}. Showing saved details.", format_github_paused_until(paused_until, now)))
-                        .font(t.small)
-                        .color(p.text2),
-                ),
-        );
-    }
-    if ui.refresh_failed && status != ChatPullRequestListStatus::Error {
-        let chat_id = ui.chat_id.clone().unwrap_or_default();
-        body = body.child(
-            row()
-                .role("alert")
-                .items_center()
-                .gap(8.0)
-                .px(8.0)
-                .py(8.0)
-                .child(
-                    text("Couldn’t refresh from GitHub. Showing saved details.").font(t.small).color(p.text2).grow(1.0),
-                )
-                .child(
-                    Button::<App>::new("chat-pr-refresh-retry", "Try again")
-                        .variant(Variant::Transparent)
-                        .size(Size::Small)
-                        .on_press(move |s: &mut App, _| request_refresh(s, &chat_id))
-                        .build(p, t),
-                ),
-        );
-    }
-    match status {
-        ChatPullRequestListStatus::Loading => {
-            body = body.child(
-                col()
-                    .role("status")
-                    .label("Loading pull requests")
-                    .gap(6.0)
-                    .px(8.0)
-                    .py(12.0)
-                    .child(el().h(14.0).w_frac(0.75).radius(RADII.pill).fill(p.control))
-                    .child(el().h(14.0).w_frac(0.5).radius(RADII.pill).fill(p.control)),
-            );
-        }
-        ChatPullRequestListStatus::Error => {
-            let chat_id = ui.chat_id.clone().unwrap_or_default();
-            body = body.child(
-                row()
-                    .role("alert")
-                    .items_center()
-                    .gap(8.0)
-                    .px(8.0)
-                    .py(12.0)
-                    .child(text("Couldn’t load pull requests for this chat.").font(t.small).color(p.text2).grow(1.0))
-                    .child(
-                        Button::<App>::new("chat-pr-load-retry", "Try again")
-                            .variant(Variant::Transparent)
-                            .size(Size::Small)
-                            .on_press(move |s: &mut App, _| {
-                                reload_open_chat(s, &chat_id);
-                                request_refresh(s, &chat_id);
-                            })
-                            .build(p, t),
-                    ),
-            );
-        }
-        ChatPullRequestListStatus::Empty => {
-            body = body.child(
-                text("No pull requests are linked to this chat yet.")
-                    .key("chat-pr-empty")
-                    .font(t.small)
-                    .color(p.text3)
-                    .px(8.0)
-                    .py(12.0),
-            );
-        }
-        ChatPullRequestListStatus::List => {
-            let mut list = col().role("list");
-            for view in &rows {
-                let current = ui.current.as_ref().is_some_and(|c| same_pull_request_ref(&pr_ref(view), &pr_ref(c)));
-                list = list.child(pr_row(app, view, current, p, t));
-            }
-            body = body.child(list);
-        }
-    }
-    let mut pop = col()
-        .key("chat-pr-popover")
-        .role("dialog")
-        .label("Pull requests linked to this chat")
-        .w(352.0)
-        .radius(RADII.popover)
-        .fill(p.popover)
-        .anchored(PR_CHIP_KEY, rune::Side::Top, rune::Align::Start, 6.0)
-        .raise()
-        .on_key(|s: &mut App, ev, _| {
-            if ev.key == rune::Key::Escape {
-                s.github_pr.popover_open = false;
-                return true;
-            }
-            false
-        })
-        .child(
-            row()
-                .items_center()
-                .justify_between()
-                .px(12.0)
-                .pt(10.0)
-                .pb(4.0)
-                .child(text("Pull requests").role("heading").font(t.small_strong).color(p.text2)),
-        )
-        .child(body);
-    for shadow in p.elevation.popover.iter().map(aiden_ui::pal::to_shadow) {
-        pop = pop.box_shadow(shadow);
-    }
-    if let Some(current) = &ui.current {
-        let url = current.url.clone();
-        let checks = checks_label(current.checks_state.flatten())
-            .map(|l| format!(" · {}", l.to_lowercase()))
-            .unwrap_or_default();
-        pop = pop.child(el().h(1.0).w_full().fill(p.separator)).child(
-            row()
-                .items_center()
-                .justify_between()
-                .gap(8.0)
-                .px(12.0)
-                .py(8.0)
-                .child(text(format!("PR #{}{checks}", current.number)).font(t.small).color(p.text3))
-                .child(
-                    Button::<App>::new("chat-pr-view", "View pull request")
-                        .variant(Variant::Transparent)
-                        .size(Size::Small)
-                        .trailing_icon(&lucide::EXTERNAL_LINK)
-                        .tint(p.accent_text)
-                        .on_press(move |s: &mut App, _| drop(crate::links::open_external(s, &url)))
-                        .build(p, t),
-                ),
-        );
-    }
-    pop
-}
-
-fn pr_row(app: &App, view: &ChatPullRequestView, current: bool, p: &Pal, t: &Type) -> El {
-    let chat_id = app.github_pr.chat_id.clone().unwrap_or_default();
-    let mut title = row().min_w(0.0).items_center().gap(6.0).child(
-        text(format!("#{}{}", view.number, view.title.as_deref().map(|t| format!(" {t}")).unwrap_or_default()))
-            .font(t.small_strong)
-            .color(p.text)
-            .truncate(),
-    );
-    if current {
-        title = title.child(badge("Current", BadgeColor::Blue, true, p, t));
-    }
-    if !view.linked {
-        title = title.child(badge("Not linked", BadgeColor::Gray, true, p, t));
-    }
-    let branches = format!(
-        "{}{} → {}",
-        if view.repository.is_empty() { String::new() } else { format!("{} · ", view.repository) },
-        view.head_branch.as_deref().unwrap_or("?"),
-        view.base_branch.as_deref().unwrap_or("?")
-    );
-    let mut status = row().items_center().gap(8.0).mt(4.0);
-    status = match checks_label(view.checks_state.flatten()) {
-        Some(label) => status.child(badge(
-            label,
-            match view.checks_state.flatten() {
-                Some(ChatPullRequestChecksState::Passing) => BadgeColor::Green,
-                Some(ChatPullRequestChecksState::Failing) => BadgeColor::Red,
-                _ => BadgeColor::Warning,
-            },
-            true,
-            p,
-            t,
-        )),
-        None => status.child(text(state_label(view)).font(t.small).color(p.text3)),
-    };
-    if let Some(hint) = source_hint(view) {
-        status = status.child(text(hint).font(t.small).color(p.text3).truncate());
-    }
-    let mut actions = row().gap(2.0);
-    let url = view.url.clone();
-    actions = actions.child(
-        Button::<App>::new(format!("chat-pr-open-{}", view.number), "Open on GitHub")
-            .variant(Variant::Transparent)
-            .size(Size::Small)
-            .icon(&lucide::EXTERNAL_LINK)
-            .icon_only()
-            .aria_label(format!("Open pull request #{} on GitHub", view.number))
-            .on_press(move |s: &mut App, _| drop(crate::links::open_external(s, &url)))
-            .build(p, t),
-    );
-    if view.linked {
-        let target = pr_ref(view);
-        let number = view.number;
-        actions = actions.child(
-            Button::<App>::new(format!("chat-pr-unlink-{}", view.number), "Unlink from chat")
-                .variant(Variant::Transparent)
-                .size(Size::Small)
-                .icon(&lucide::GIT_PULL_REQUEST_CLOSED)
-                .icon_only()
-                .aria_label(format!("Unlink pull request #{number} from this chat"))
-                .on_press(move |s: &mut App, _| match s.services.github.pr_service.unlink(&chat_id, &target) {
-                    Ok(_) => {
-                        s.toast_now(
-                            aiden_ui::toast::ToastKind::Success,
-                            &format!("Unlinked PR #{number} from this chat."),
-                            None,
-                        );
-                        reload_open_chat(s, &chat_id);
-                        reload_sidebar_badges(s);
-                    }
-                    Err(error) => s.toast_error_now(&error, None),
-                })
-                .build(p, t),
-        );
-    }
-    row()
-        .key(format!("chat-pr-row-{}-{}", view.repository, view.number))
-        .role("listitem")
-        .min_w(0.0)
-        .items_start()
-        .gap(8.0)
-        .radius(RADII.control)
-        .px(8.0)
-        .py(8.0)
-        .child(el().pt(2.0).child(state_icon(view, p)))
-        .child(
-            col()
-                .min_w(0.0)
-                .grow(1.0)
-                .child(title)
-                .child(text(branches).font(t.small).color(p.text3).truncate().mt(2.0))
-                .child(status),
-        )
-        .child(actions)
 }

@@ -22,7 +22,6 @@ use crate::child_chats::DesktopChildChats;
 use aiden_agent_core::signal::CancelSignal;
 use aiden_agent_core::tool::{AgentTool, AgentToolResult, SpecTool, ToolFailure, ToolUpdates};
 use aiden_approvals::model_complete::{ApprovalJudgeRuntime, JudgeStreams};
-use aiden_bot_computers::computer_tool::BotComputerToolState;
 use aiden_bot_routine_events::own_writes::bot_own_writes;
 use aiden_bot_runtime::bot_access_request_tool::{
     BotAccessRequestToolDeps, access_requests_fn, bot_access_request_candidate,
@@ -94,18 +93,15 @@ use aiden_bot_runtime::live_projection::{BotLiveRunObservation, SessionBotLivePr
 use aiden_bot_runtime::tool_adapter::{AdaptOptions, AdaptedAgentTool, adapt_aiden_tool};
 use aiden_bot_runtime::tools::{BotLiveApproval, arguments_to_serde};
 use aiden_bot_runtime::tools::{BotToolCandidate, BotToolReplay};
-use aiden_bots::application_service::{AppBotAccessUpdate, BotApplicationService, UpdateBotAccessInput};
+use aiden_bots::application_service::BotApplicationService;
 use aiden_bots::bot_store::BotStore;
-use aiden_bots::capability::shared::{BotAccessUpdate, BotAccessView, BotCapabilityCatalog};
 use aiden_bots::capability::store::BotCapabilityStore;
 use aiden_bots::commitments::BotCommitmentStore;
 use aiden_bots::connection_dismissals::BotConnectionDismissalStore;
 use aiden_bots::connection_setup::{ConnectionSetupWindows, FocusHistory, connection_setup_target};
 use aiden_bots::delivery::log::{BotDeliveryPublication, FnPublication};
-use aiden_bots::delivery::{BotDeliveryClass, BotDeliveryGateDeps, counted_today, create_bot_delivery_gate};
 use aiden_bots::delivery::{
-    BotDeliveryDecision, BotDeliveryFunnel, BotDeliveryFunnelDeps, BotDeliveryFunnelGate, BotDeliveryGateInput,
-    BotDeliveryInput, BotDeliveryLog,
+    BotDeliveryClass, BotDeliveryFunnel, BotDeliveryFunnelDeps, BotDeliveryInput, BotDeliveryLog, StoredBotDeliveryGate,
 };
 use aiden_bots::health::{BotHealthReport, BotHealthTrigger, run_bot_health_checks};
 use aiden_bots::health_preflight::PreflightIssueAction;
@@ -180,18 +176,15 @@ use aiden_bots::runtime_authority::{BotRuntimeAuthorityAdmission, BotRuntimeFile
 use aiden_bots::runtime_authority::{BotRuntimeAuthorityResolver, BotRuntimeEffectiveAuthority};
 use aiden_bots::scheduled_routines::BotRoutineCreateInput;
 use aiden_bots::scheduled_routines::ScheduleStore as BotScheduleStore;
-use aiden_bots::settings_changes::BotSettingsModelOption;
 use aiden_bots::settings_changes::{
-    BotSettingsChangeError, BotSettingsChangeService, BotSettingsChangeServiceOptions, BotSettingsModelRef,
-    BotSettingsPortDeps, create_bot_settings_change_service, create_bot_settings_ports,
+    BotSettingsChangeService, BotSettingsChangeServiceOptions, create_bot_settings_change_service,
+    create_bot_settings_ports,
 };
 use aiden_bots::skill_inventory::{BotSkillApprovals, resolve_bot_runtime_skill_bindings};
 use aiden_bots::skills::{BotSkillAddedChange, BotSkillProposalDeps, BotSkillProposalService};
 use aiden_bots::suggest_connection::{BotConnectionReadinessDeps, connection_source_id_for, is_bot_connection_ready};
 use aiden_bots::suggestion_budget::BotSuggestionBudget as BotsSuggestionBudget;
 use aiden_bots::tool_authority::bot_mcp_live_tool_matches_grant;
-use aiden_bots::types::BotInterruptions;
-use aiden_bots::types::{BotDefinition, BotUpdateInput, default_bot_interruptions};
 use aiden_bots::wake_ups::wake_up_tool_declaration;
 use aiden_bots::workspace_chats::places::{
     BotChatPlace, BotChatPlaceApproval, BotChatPlaceStore, FileBotChatPlaceStorage, ManagedWorktreeInfo, WorkspaceRef,
@@ -240,6 +233,8 @@ use crate::quit::LateSlot;
 use crate::turns::generation::{PiRuntime, ProviderBook};
 
 mod closing;
+mod helper_ends;
+mod settings;
 
 fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -1507,8 +1502,12 @@ pub struct DesktopBotServices {
     runtime_slot: RuntimeSlot,
     /// The app's web search with the person's saved keys; `None` when it is off or nothing is ready.
     pub web_search: OnceLock<BotWebSearch>,
+    /// Where the messages paired phones should hear about go.
+    pub push_sink: crate::remote_api::push::BotPushSink,
     /// The app's started chats, once it is running.
     child_chats: OnceLock<Arc<DesktopChildChats>>,
+    /// The person's hooks, approval mode and rules, once the app holds them.
+    pub(super) person_rules: OnceLock<super::hooks::BotPersonRules>,
     /// The workspaces each Bot may start chats in.
     pub chat_place_store: Arc<BotChatPlaceStore>,
     workspace_chat_cards: Arc<Mutex<HashMap<String, Arc<BotChatStartCards>>>>,
@@ -1571,44 +1570,6 @@ impl BotPlanRunEndPort for DesktopPlanRunEndPort {
     }
 }
 
-struct DesktopDeliveryGate {
-    bot_store: Arc<BotStore>,
-    log: BotDeliveryLog,
-}
-
-impl BotDeliveryGateDeps for DesktopDeliveryGate {
-    fn settings(&self, bot_id: &str) -> Result<BotInterruptions, String> {
-        let bot = self.bot_store.get(bot_id).map_err(|e| e.to_string())?;
-        Ok(bot.and_then(|bot| bot.interruptions).unwrap_or_else(default_bot_interruptions))
-    }
-
-    fn sent_today(&self, bot_id: &str, day_start: i64, now: i64) -> Result<u32, String> {
-        Ok(counted_today(&self.log.list(bot_id).map_err(|e| e.to_string())?, day_start, now))
-    }
-
-    fn time_zone(&self) -> String {
-        system_timezone()
-    }
-}
-
-impl BotDeliveryFunnelGate for DesktopDeliveryGate {
-    fn decide(&self, input: &BotDeliveryInput, now: i64) -> Result<BotDeliveryDecision, String> {
-        // The gate reads the settings, the day's count and the time zone itself.
-        let unread = default_bot_interruptions();
-        create_bot_delivery_gate(
-            self,
-            &BotDeliveryGateInput {
-                settings: &unread,
-                class: input.class,
-                bot_id: &input.bot_id,
-                now,
-                time_zone: "",
-                sent_today: 0,
-            },
-        )
-    }
-}
-
 struct DesktopPreflightIssueSink {
     issues: BotIssueService,
 }
@@ -1661,127 +1622,6 @@ impl BotRosterDeps for DesktopRosterDeps {
 
     fn report(&self, id: &str, error: &str) {
         eprintln!("aiden-desktop: Bot {id} could not be listed for messages ({error})");
-    }
-}
-
-struct DesktopSettingsPortDeps {
-    profile_dir: PathBuf,
-    bot_store: Arc<BotStore>,
-    app_service: BotApplicationService,
-    catalog: DesktopBotCatalog,
-    capability_store: Arc<BotCapabilityStore>,
-    broadcast: Arc<SettingsChangesHub>,
-}
-
-/// Models from providers already connected on this device.
-fn settings_models(catalog: &DesktopBotCatalog, bot_id: &str) -> Result<Vec<BotSettingsModelOption>, String> {
-    let catalog = catalog.runtime_snapshot(Some(bot_id), None, &[])?.catalog;
-    Ok(catalog
-        .providers
-        .into_iter()
-        .filter(|provider| provider.available)
-        .flat_map(|provider| {
-            let (provider_id, provider_label) = (provider.id, provider.label);
-            provider.models.into_iter().map(move |model| BotSettingsModelOption {
-                provider_id: provider_id.clone(),
-                model_id: model.id,
-                label: format!("{} ({provider_label})", model.label),
-            })
-        })
-        .collect())
-}
-
-fn settings_change_error(error: aiden_bots::application_service::BotApplicationError) -> BotSettingsChangeError {
-    match error {
-        aiden_bots::application_service::BotApplicationError::RevisionConflict { .. } => {
-            BotSettingsChangeError::Conflict
-        }
-        other => BotSettingsChangeError::Invalid(other.to_string()),
-    }
-}
-
-impl BotSettingsPortDeps for DesktopSettingsPortDeps {
-    fn get_bot(&self, bot_id: &str) -> Result<Option<BotDefinition>, String> {
-        self.bot_store.get(bot_id).map_err(|e| e.to_string())
-    }
-
-    fn model_selection(&self, bot_id: &str) -> Result<Option<BotSettingsModelRef>, String> {
-        self.app_service
-            .model_selection(DESKTOP_AUDIENCE_ID, bot_id)
-            .map(|opt| opt.map(|(provider_id, model_id)| BotSettingsModelRef { provider_id, model_id }))
-            .map_err(|e| e.to_string())
-    }
-
-    fn get_bot_access(&self, bot_id: &str) -> Result<BotAccessView, String> {
-        let view = self.app_service.bot_access(bot_id).map_err(|e| e.to_string())?;
-        let val = serde_json::to_value(&view).map_err(|e| e.to_string())?;
-        serde_json::from_value(val).map_err(|e| e.to_string())
-    }
-
-    fn capability_catalog(&self, bot_id: &str) -> Result<BotCapabilityCatalog, String> {
-        self.catalog.runtime_snapshot(Some(bot_id), None, &[]).map(|s| s.catalog)
-    }
-
-    fn bot_web_search_enabled(&self, bot_id: &str) -> Result<bool, String> {
-        self.capability_store.get_bot_web_search_enabled(bot_id).map_err(|error| error.to_string())
-    }
-
-    fn update_bot_access_refusing_drifted_grants(
-        &self,
-        bot_id: &str,
-        expected_revision: &str,
-        access: BotAccessUpdate,
-    ) -> Result<(), BotSettingsChangeError> {
-        let app_access = match access {
-            BotAccessUpdate::Full { catalog_revision, provider_id, model_id, web_search_enabled, .. } => {
-                AppBotAccessUpdate {
-                    access_mode: "full".to_owned(),
-                    catalog_revision,
-                    confirmed_foreground: Some(true),
-                    provider_id,
-                    model_id,
-                    vision_model: None,
-                    web_search_enabled,
-                    custom: None,
-                }
-            }
-            BotAccessUpdate::Custom { catalog_revision, custom, .. } => AppBotAccessUpdate {
-                access_mode: "custom".to_owned(),
-                catalog_revision,
-                confirmed_foreground: None,
-                provider_id: None,
-                model_id: None,
-                vision_model: None,
-                web_search_enabled: None,
-                custom: Some(custom),
-            },
-        };
-        self.app_service
-            .update_bot_access(&UpdateBotAccessInput {
-                audience_id: DESKTOP_AUDIENCE_ID.to_owned(),
-                bot_id: bot_id.to_owned(),
-                expected_revision: expected_revision.to_owned(),
-                access: app_access,
-                refuse_drifted_grants: Some("Some of this Bot's access changed.".to_owned()),
-                no_wider_than_full: false,
-            })
-            .map(drop)
-            .map_err(settings_change_error)
-    }
-
-    fn update_bot(&self, input: BotUpdateInput) -> Result<String, BotSettingsChangeError> {
-        self.app_service.update_bot(&input).map(|b| b.revision).map_err(settings_change_error)
-    }
-
-    fn cancel_wake_ups(&self, bot_id: &str) -> Result<(), String> {
-        match host_for_profile(&self.profile_dir) {
-            Some(host) => host.wake_ups().cancel_all(bot_id).map(drop),
-            None => Err("Routines are still starting. Try again.".to_owned()),
-        }
-    }
-
-    fn broadcast_changed(&self, bot_id: &str) {
-        self.broadcast.notify(bot_id);
     }
 }
 
@@ -2047,9 +1887,15 @@ impl DesktopBotServices {
         let mac_focused = Arc::clone(&window_focused);
         let mac_navigation = Arc::clone(&navigation);
         let (front_focused, front_chat) = (Arc::clone(&window_focused), Arc::clone(&chat_in_front));
+        let push_sink = crate::remote_api::push::BotPushSink::default();
+        let delivery_push = push_sink.clone();
         let delivery_funnel = Arc::new(BotDeliveryFunnel::new(BotDeliveryFunnelDeps {
             log: delivery_log.clone(),
-            gate: Arc::new(DesktopDeliveryGate { bot_store: Arc::clone(&ctx.bot_store), log: delivery_log }),
+            gate: Arc::new(StoredBotDeliveryGate {
+                bots: Arc::clone(&ctx.bot_store),
+                log: delivery_log,
+                time_zone: system_timezone,
+            }),
             mac: Arc::new(move |input: &BotDeliveryInput| {
                 // A routine keeps its own banner; everything else waits while a window has focus.
                 let routine = input.routine_task.as_ref().filter(|_| input.class == BotDeliveryClass::RoutineResult);
@@ -2100,7 +1946,8 @@ impl DesktopBotServices {
             bot_name: Some(Arc::new(move |bot_id| {
                 bots_for_delivery_name.get(bot_id).map(|b| b.map(|b| b.name)).map_err(|e| e.to_string())
             })),
-            // A Bot's message lands silently in the chat the person is already looking at.
+            push: Some(Arc::new(move |input| delivery_push.deliver(input))),
+            // No banner for a message in the chat the person is already looking at.
             in_front: Some(Arc::new(move |bot_id| {
                 Ok(front_focused.load(Ordering::SeqCst) && locked(&front_chat).as_deref() == Some(bot_id))
             })),
@@ -2404,23 +2251,21 @@ impl DesktopBotServices {
         let profile_for_settings = ctx.profile_dir.clone();
         let (catalog_for_models, sessions_for_settings) = (ctx.catalog.clone(), ctx.sessions.clone());
         let clock_for_settings = Arc::clone(&ctx.clock);
-        let settings_ports = Arc::new(create_bot_settings_ports(DesktopSettingsPortDeps {
-            profile_dir: ctx.profile_dir.clone(),
-            bot_store: Arc::clone(&ctx.bot_store),
-            app_service: ctx.app_service.clone(),
-            catalog: ctx.catalog.clone(),
-            capability_store: Arc::clone(&ctx.capability_store),
-            broadcast: Arc::clone(&settings_hub),
-        }));
+        let settings_deps = settings::DesktopSettingsPortDeps::of(ctx, Arc::clone(&settings_hub));
+        let (settings_computers, settings_schedules) =
+            (Arc::clone(&settings_deps.computers), Arc::clone(&settings_deps.schedules));
+        let settings_ports = Arc::new(create_bot_settings_ports(settings_deps));
         let ports_for_read = Arc::clone(&settings_ports);
         let ports_for_write = Arc::clone(&settings_ports);
         let settings_changes = Arc::new(create_bot_settings_change_service(BotSettingsChangeServiceOptions {
             profile_dir: Box::new(move || profile_for_settings.clone()),
             read: Box::new(move |bot_id| ports_for_read.read(bot_id)),
-            models: Box::new(move |bot_id| settings_models(&catalog_for_models, bot_id)),
+            models: Box::new(move |bot_id| settings::settings_models(&catalog_for_models, bot_id)),
             write: Box::new(move |bot_id, patch, expected_revision| {
                 ports_for_write.write(bot_id, patch, expected_revision)
             }),
+            computers: Some(settings_computers),
+            schedules: Some(settings_schedules),
             append_entry: Box::new(move |bot_id, kind, data| {
                 let (sessions, bot_id, kind) = (sessions_for_settings.clone(), bot_id.to_owned(), kind.to_owned());
                 super::peers::run_sync(async move { sessions.append_entry(&bot_id, &kind, Some(data), None).await })
@@ -2839,7 +2684,9 @@ impl DesktopBotServices {
             chat_in_front,
             runtime_slot,
             web_search: OnceLock::new(),
+            push_sink,
             child_chats: OnceLock::new(),
+            person_rules: OnceLock::new(),
             chat_place_store,
             workspace_chat_cards,
             watched_skill_files: Mutex::new(watched_skill_files),
@@ -3418,11 +3265,11 @@ impl DesktopBotToolSources {
         let roots = self.ctx.profile_dir.clone();
         Ok(Arc::new(BotPlanAuthority::new(BotPlanAuthorityDeps {
             admit: Arc::new(move |bot_id| plan_admission(admit_ctx.admit(bot_id).map_err(PlanError::new)?)),
-            facts: Arc::new(move |_bot_id, admission| {
+            facts: Arc::new(move |bot_id, admission| {
                 let authority = runtime_authority_of(admission)?;
                 let locations = bot_file_locations(&authority, &facts_ctx.profile_dir).map_err(PlanError::new)?;
-                let has_computer =
-                    facts_ctx.bot_computers.supported() && Self::has_other_capability(&authority, "computer");
+                let has_computer = Self::has_other_capability(&authority, "computer")
+                    && facts_ctx.bot_computers.bot_can_use_computer(bot_id);
                 Ok(plans::BotToolFacts::new(
                     admission.authority.clone(),
                     facts_ctx.supports_images(&authority),
@@ -3927,6 +3774,7 @@ async fn execute_subagent_tool(
     params: &Value,
     stop: &CancellationToken,
     owner: &SpendingOwner,
+    hooks: Option<&aiden_hooks::SurfaceHooks>,
 ) -> Result<String, String> {
     use aiden_subagents::contracts::{ParseSubagentToolRequestOptions, SubagentTaskStatus};
     let request = aiden_subagents::contracts::parse_subagent_tool_request(
@@ -4069,25 +3917,11 @@ async fn execute_subagent_tool(
             None,
         )
         .await;
-        match outcome {
-            Ok(result) => results.push(serde_json::json!({
-                "role": result.role,
-                "label": result.label,
-                "status": match result.status {
-                    SubagentTaskStatus::Completed => "completed",
-                    SubagentTaskStatus::Failed => "failed",
-                    SubagentTaskStatus::TimedOut => "timed_out",
-                    SubagentTaskStatus::Interrupted => "interrupted",
-                },
-                "summary": result.summary,
-            })),
-            Err(error) => results.push(serde_json::json!({
-                "role": task.role,
-                "label": task.label,
-                "status": "failed",
-                "summary": error,
-            })),
-        }
+        let (role, label, status, summary) = match outcome {
+            Ok(result) => (result.role, result.label, result.status, result.summary),
+            Err(error) => (task.role, task.label, SubagentTaskStatus::Failed, error),
+        };
+        results.push(helper_ends::ended(hooks, [&generation_id, &run_id], role, &label, status, &summary));
     }
     serde_json::to_string(&serde_json::json!({ "tasks": results })).map_err(|error| error.to_string())
 }
@@ -4096,6 +3930,7 @@ fn subagent_candidate(
     ctx: &DesktopBotToolContext,
     bot_id: &str,
     authority: &BotRuntimeEffectiveAuthority,
+    person_rules: Option<&super::hooks::BotPersonRules>,
 ) -> Option<BotToolCandidate> {
     if authority.provider.source_provider_id.is_empty() || authority.provider.source_model_id.is_empty() {
         return None;
@@ -4109,12 +3944,16 @@ fn subagent_candidate(
     let ctx_for_tool = ctx.clone();
     let bot_for_tool = bot_id.to_owned();
     let authority_for_tool = authority.clone();
+    let hooks = person_rules.map(|rules| rules.for_helpers(bot_id, &authority.working_directory));
     let make: MakeSubagentDeclaration = Arc::new(move |stop, owner| {
         let (ctx, bot_id, authority) = (ctx_for_tool.clone(), bot_for_tool.clone(), authority_for_tool.clone());
+        let hooks = hooks.clone();
         let execute: aiden_subagents::subagent_tool::SubagentToolExecuteFn = Arc::new(move |params| {
             let (ctx, bot_id, authority) = (ctx.clone(), bot_id.clone(), authority.clone());
-            let (stop, owner) = (stop.clone(), owner.clone());
-            Box::pin(async move { execute_subagent_tool(&ctx, &bot_id, &authority, &params, &stop, &owner).await })
+            let (stop, owner, hooks) = (stop.clone(), owner.clone(), hooks.clone());
+            Box::pin(async move {
+                execute_subagent_tool(&ctx, &bot_id, &authority, &params, &stop, &owner, hooks.as_ref()).await
+            })
         });
         Arc::new(aiden_subagents::subagent_tool::create_subagent_tool(
             execute,
@@ -4143,7 +3982,8 @@ impl BotToolAssemblySources for DesktopBotToolSources {
         let authority = admission.authority().clone();
         let admission_authority = authority.clone();
         let file_locations = bot_file_locations(&authority, &self.ctx.profile_dir)?.len();
-        let has_computer = self.ctx.bot_computers.supported() && Self::has_other_capability(&authority, "computer");
+        let has_computer =
+            Self::has_other_capability(&authority, "computer") && self.ctx.bot_computers.bot_can_use_computer(bot_id);
         let catalog_ctx = self.ctx.clone();
         let catalog_bot = bot_id.to_owned();
         let catalog_authority = authority.clone();
@@ -4423,6 +4263,7 @@ impl BotToolAssemblySources for DesktopBotToolSources {
         // 5. Bot Computer tools (`computer`, `computer_shell`).
         if has_computer {
             let services_factory = self.ctx.bot_computers.tool_services();
+            let tool_state = self.ctx.bot_computers.tool_state();
             let name_for_comp = bot_name.clone();
             if let Ok(comp_candidates) = bot_computer_candidates(
                 bot_id,
@@ -4434,7 +4275,7 @@ impl BotToolAssemblySources for DesktopBotToolSources {
                     routine: false,
                     unattended: false,
                     computers: Arc::new(move || services_factory.clone()),
-                    state: Arc::new(BotComputerToolState::new),
+                    state: Arc::new(move |_| Arc::clone(&tool_state)),
                     bot_name: Arc::new(move |_| {
                         let n = name_for_comp.clone();
                         Box::pin(async move { n })
@@ -4750,7 +4591,7 @@ impl BotToolAssemblySources for DesktopBotToolSources {
 
         // 14. `subagent` when the Bot's access grants it and a model is configured.
         if Self::has_other_capability(&authority, "subagents")
-            && let Some(candidate) = subagent_candidate(&self.ctx, bot_id, &authority)
+            && let Some(candidate) = subagent_candidate(&self.ctx, bot_id, &authority, self.services.person_rules.get())
         {
             tools.push(candidate);
         }
@@ -4797,7 +4638,10 @@ impl BotToolAssemblySources for DesktopBotToolSources {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use aiden_bots::application_service::{AppBotAccessUpdate, UpdateBotAccessInput};
     use aiden_bots::memory::{BotMemoryEntry, BotMemoryStoreView};
+    use aiden_bots::settings_changes::BotSettingsPortDeps as _;
+    use aiden_bots::types::BotDefinition;
     use aiden_config::{ConfigRoots, StoreHooks};
     use tempfile::TempDir;
 
@@ -5709,14 +5553,8 @@ pub(super) mod tests {
         assert_eq!(runtime.bot_store.get(&bot.id).unwrap().unwrap().name, "Renamed Bot");
 
         // The web-search settings port reads the Bot's real capability policy.
-        let settings_deps = DesktopSettingsPortDeps {
-            profile_dir: runtime.profile_dir.clone(),
-            bot_store: Arc::clone(&runtime.bot_store),
-            app_service: runtime.app_service.clone(),
-            catalog: runtime.catalog.clone(),
-            capability_store: Arc::clone(&runtime.capability_store),
-            broadcast: Arc::new(SettingsChangesHub::default()),
-        };
+        let context = test_tool_context(&app, &runtime);
+        let settings_deps = settings::DesktopSettingsPortDeps::of(&context, Arc::new(SettingsChangesHub::default()));
         assert!(!settings_deps.bot_web_search_enabled(&bot.id).unwrap());
         let view = runtime.app_service.bot_access(&bot.id).unwrap();
         let (provider_id, model_id) =
@@ -5956,7 +5794,7 @@ pub(super) mod tests {
         });
         let stop = CancellationToken::new();
         let owner = SpendingOwner::bot(&bot.id);
-        let raw = execute_subagent_tool(&ctx, &bot.id, &authority, &params, &stop, &owner)
+        let raw = execute_subagent_tool(&ctx, &bot.id, &authority, &params, &stop, &owner, None)
             .await
             .expect("Codex helper tool succeeds");
         let parsed: Value = serde_json::from_str(&raw).expect("valid JSON");
@@ -5990,7 +5828,7 @@ pub(super) mod tests {
             Some(rejected_redirect),
         );
         *locked(&ctx.pi_runtime) = Some(rejected_pi);
-        let rejected_raw = execute_subagent_tool(&ctx, &bot.id, &authority, &params, &stop, &owner)
+        let rejected_raw = execute_subagent_tool(&ctx, &bot.id, &authority, &params, &stop, &owner, None)
             .await
             .expect("returns failed task result");
         let rejected_parsed: Value = serde_json::from_str(&rejected_raw).expect("valid JSON");
@@ -6026,7 +5864,7 @@ pub(super) mod tests {
             Arc::new(|_| None),
             Some(forbidden_redirect),
         ));
-        let forbidden_raw = execute_subagent_tool(&ctx, &bot.id, &authority, &params, &stop, &owner)
+        let forbidden_raw = execute_subagent_tool(&ctx, &bot.id, &authority, &params, &stop, &owner, None)
             .await
             .expect("returns failed task result");
         let forbidden_parsed: Value = serde_json::from_str(&forbidden_raw).expect("valid JSON");
@@ -6071,7 +5909,7 @@ pub(super) mod tests {
             Arc::new(|_| None),
             Some(sse_fail_redirect),
         ));
-        let sse_fail_raw = execute_subagent_tool(&ctx, &bot.id, &authority, &params, &stop, &owner)
+        let sse_fail_raw = execute_subagent_tool(&ctx, &bot.id, &authority, &params, &stop, &owner, None)
             .await
             .expect("returns failed task result");
         let sse_fail_parsed: Value = serde_json::from_str(&sse_fail_raw).expect("valid JSON");
@@ -6128,7 +5966,7 @@ pub(super) mod tests {
             let params = params.clone();
             let stop = stop.clone();
             let owner = owner.clone();
-            async move { execute_subagent_tool(&ctx, &bot_id, &authority, &params, &stop, &owner).await }
+            async move { execute_subagent_tool(&ctx, &bot_id, &authority, &params, &stop, &owner, None).await }
         });
         tokio::time::timeout(Duration::from_secs(10), in_flight_rx)
             .await

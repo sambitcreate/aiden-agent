@@ -844,6 +844,12 @@ async fn paired_remote_client_reads_workspaces_and_revoke_blocks_subsequent_requ
         devices.as_array().unwrap().iter().any(|d| d["id"].as_str() == Some(device_id.as_str())),
         "devices={devices}"
     );
+    // Only what `listDevices` projects: never the digests, the salt or the push registration the state file keeps.
+    let fields: Vec<&str> = devices[0].as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(fields, ["id", "name", "type", "clientVersion", "capabilities", "createdAt", "lastSeenAt"]);
+    assert_eq!(devices[0]["name"], json!("Test iPhone"));
+    assert_eq!(devices[0]["type"], json!("iphone"));
+    assert!(devices[0]["capabilities"].as_array().is_some_and(|granted| !granted.is_empty()));
 
     // `remote approve-root`, `remote roots`, and `remote remove-root` manage real approved roots.
     let approved_root = remote_daemon_command(

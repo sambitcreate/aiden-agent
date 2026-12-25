@@ -59,6 +59,8 @@ mod compaction_preferences;
 mod composer_dictation;
 #[cfg(target_os = "macos")]
 mod computer_use_status_probe;
+#[path = "computer_use/turn_one.rs"]
+mod computer_use_turn_one;
 mod crash_reporting;
 mod custom_model_options;
 mod cut_off_reply;
@@ -129,6 +131,8 @@ mod remote_desktop_host_feed;
 mod remote_desktop_workspace;
 mod remote_keep_awake;
 mod remote_provider_creation;
+#[path = "remote/restart_and_media.rs"]
+mod remote_restart_and_media;
 mod remote_schedules;
 mod remote_speech;
 mod remote_window_approval;
@@ -338,6 +342,7 @@ mod quick_view_component_cards;
 mod quick_view_section;
 mod recovery_copy;
 mod retained_regions;
+mod review_links;
 mod settings_model_picker;
 mod shell_regions;
 mod studio_foundation;

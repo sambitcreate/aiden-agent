@@ -187,6 +187,18 @@ wrap_completion_callback! {
     }
 }
 
+/// Starts writing the cookies of the app's own store and of `contexts` to disk. Each answer turns true
+/// once its store is written.
+pub fn flush_all<'a>(contexts: impl Iterator<Item = &'a RequestContext>) -> Vec<Arc<std::sync::atomic::AtomicBool>> {
+    let managers = std::iter::once(None).chain(contexts.map(Some)).filter_map(cookie_manager);
+    let flush = |manager: CookieManager| {
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let started = manager.flush_store(Some(&mut CompletionDone::new(Arc::clone(&done)))) != 0;
+        started.then_some(done)
+    };
+    managers.filter_map(flush).collect()
+}
+
 /// Run one `CefRequestContext` call that reports completion, and pump until it does.
 fn complete(start: impl FnOnce(&mut CompletionCallback), what: &str) -> Result<(), String> {
     let done = Arc::new(std::sync::atomic::AtomicBool::new(false));

@@ -49,6 +49,8 @@ fn the_tool_tells_the_service_whether_the_person_started_the_run_and_writes_thro
         daily_check_ins: true,
         notifications: default_bot_interruptions(),
         model: None,
+        computer: None,
+        schedules: None,
     }));
     let v_r = values.clone();
     let v_w = values.clone();
@@ -65,6 +67,8 @@ fn the_tool_tells_the_service_whether_the_person_started_the_run_and_writes_thro
         append_entry: Box::new(|_, _, _| Ok(())),
         now: None,
         new_id: None,
+        computers: None,
+        schedules: None,
     });
 
     let owner = Arc::new(AtomicBool::new(false));
@@ -109,6 +113,8 @@ fn in_the_persons_own_run_update_bot_holds_the_change_once_the_chat_has_read_a_p
         daily_check_ins: true,
         notifications: default_bot_interruptions(),
         model: None,
+        computer: None,
+        schedules: None,
     }));
     let v_r = values.clone();
     let v_w = values.clone();
@@ -125,6 +131,8 @@ fn in_the_persons_own_run_update_bot_holds_the_change_once_the_chat_has_read_a_p
         append_entry: Box::new(|_, _, _| Ok(())),
         now: None,
         new_id: None,
+        computers: None,
+        schedules: None,
     });
     let owner_fn = || Ok(true);
     let tool = UpdateBotTool::new("bot:one", UpdateBotToolDeps { service: &service, owner_started: &owner_fn });

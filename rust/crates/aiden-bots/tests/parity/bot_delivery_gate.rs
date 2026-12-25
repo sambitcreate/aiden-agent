@@ -1,10 +1,19 @@
 //! port-of: main/services/bot-delivery/gate.test.ts
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+
+use aiden_bots::bot_store::{BotStore, BotStoreOptions};
 use aiden_bots::delivery::gate::{
     BotDeliveryDecision, BotDeliveryGateInput, counted_today, decide_bot_delivery, quiet_hours_end,
 };
-use aiden_bots::delivery::{BotDeliveryClass, BotDeliveryRow};
-use aiden_bots::types::{BotInterruptions, BotQuietHours, default_bot_interruptions, parse_bot_interruptions};
+use aiden_bots::delivery::{
+    BotDeliveryClass, BotDeliveryFunnel, BotDeliveryFunnelDeps, BotDeliveryInput, BotDeliveryLog, BotDeliveryOutcome,
+    BotDeliveryRow, StoredBotDeliveryGate,
+};
+use aiden_bots::types::{
+    BotCreateInput, BotInterruptions, BotQuietHours, BotUpdateInput, default_bot_interruptions, parse_bot_interruptions,
+};
 use aiden_json::json;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -214,4 +223,79 @@ fn rows_sent_inside_one_away_digest_count_as_one_notification() {
         row("s", None, true),
     ];
     assert_eq!(counted_today(&rows, day, day + 12 * 3_600_000), 2);
+}
+
+/// rust-only: a message held overnight waits on when the Bot's quiet hours were made longer meanwhile
+/// (`reviewHeld` and `quietUntil` of `createBotDeliveryGate`, gate.ts:147-156).
+#[test]
+fn a_held_message_waits_for_quiet_hours_that_were_made_longer_meanwhile() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let bots = Arc::new(BotStore::new(BotStoreOptions::new(move || root.clone())));
+    let bot = bots.create(&BotCreateInput::new("Scout", "Watch the release.")).unwrap();
+    let now = Arc::new(AtomicI64::new(parse_ms("2026-10-27T23:00:00Z")));
+    let clock: Arc<dyn Fn() -> i64 + Send + Sync> = {
+        let now = Arc::clone(&now);
+        Arc::new(move || now.load(Ordering::SeqCst))
+    };
+    let root = dir.path().to_path_buf();
+    let log = BotDeliveryLog::new(Arc::new(move || root.clone()), Arc::clone(&clock));
+    let shown = Arc::new(AtomicUsize::new(0));
+    let banners = Arc::clone(&shown);
+    let gate = StoredBotDeliveryGate { bots: Arc::clone(&bots), log: log.clone(), time_zone: || UTC.to_owned() };
+    let funnel = BotDeliveryFunnel::new(BotDeliveryFunnelDeps {
+        log,
+        gate: Arc::new(gate),
+        mac: Arc::new(move |_| {
+            banners.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }),
+        now: clock,
+        owns_peer_final: None,
+        peer_publication: None,
+        peer_settled: None,
+        peer_pending: None,
+        bot_name: None,
+        in_front: None,
+        push: None,
+    });
+    let held = BotDeliveryInput {
+        bot_id: bot.id.clone(),
+        class: BotDeliveryClass::RoutineResult,
+        required_capability: None,
+        dedupe_key: "run-1".to_owned(),
+        title: "Morning brief".to_owned(),
+        body: "Two updates.".to_owned(),
+        status: "succeeded".to_owned(),
+        routine_task: None,
+        request_id: None,
+        chat_id: None,
+        quiet: None,
+        publication: None,
+    };
+    assert_eq!(funnel.deliver(&held).unwrap(), BotDeliveryOutcome::Deferred);
+    let quiet_hours = BotQuietHours { enabled: true, start: "22:00".to_owned(), end: "09:00".to_owned() };
+    bots.update(&BotUpdateInput {
+        id: bot.id,
+        expected_revision: bot.revision,
+        name: bot.name,
+        description: bot.description,
+        instructions: bot.instructions,
+        avatar: bot.avatar,
+        chat_activity: None,
+        interruptions: Some(BotInterruptions { quiet_hours, daily_limit: 5 }),
+        self_wake_ups: None,
+        accepts_bot_messages: None,
+        messages_other_bots: None,
+        thinking_level: None,
+    })
+    .unwrap();
+
+    let nine = parse_ms("2026-10-28T09:00:00Z");
+    now.store(parse_ms("2026-10-28T07:30:00Z"), Ordering::SeqCst);
+    assert_eq!(funnel.flush(now.load(Ordering::SeqCst)).unwrap(), Some(nine));
+    assert_eq!(shown.load(Ordering::SeqCst), 0);
+    now.store(nine, Ordering::SeqCst);
+    assert_eq!(funnel.flush(nine).unwrap(), None);
+    assert_eq!(shown.load(Ordering::SeqCst), 1);
 }

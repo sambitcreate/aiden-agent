@@ -1,6 +1,6 @@
 //! port-of: main/services/bot-computers/integration.test.ts
 //! End-to-end parity test for a Bot's computer, composed the way main composes it:
-//! the real host against the fake Lume CLI/fetch/ssh, the real control/activity,
+//! the real Linux host against the fake Lume CLI/fetch/ssh/tunnel, the real control/activity,
 //! sessions, viewer (proxy + hub over loopback HTTP), IPC handlers and the Bot's
 //! `computer` tool.
 //!
@@ -27,11 +27,12 @@ use aiden_bot_computers::computer_tool::{
 use aiden_bot_computers::control::{BOT_COMPUTER_GIVE_BACK_NOTE, BotComputerControlRegistry};
 use aiden_bot_computers::handlers::{BotComputerHandlers, BotExistsLookup, StatusBroadcaster};
 use aiden_bot_computers::host::BotComputerHostService;
+use aiden_bot_computers::lease::ComputerLease;
 use aiden_bot_computers::rfb_screen::{BotComputerLiveScreen, LiveFrame, LiveScreenUpdate};
 use aiden_bot_computers::sessions::{BotComputerScreenFactory, BotComputerSessionsRegistry};
 use aiden_bot_computers::shared::{
-    BOT_COMPUTER_VIEWER_HOST_ID, BotComputerController, BotComputerPointer, BotComputerRunState,
-    BotComputerViewerGrant, BotComputersStatus, channels,
+    BOT_COMPUTER_VIEWER_HOST_ID, BotComputerController, BotComputerDefaultMode, BotComputerPointer,
+    BotComputerRunState, BotComputerViewerGrant, BotComputersSettingsPatch, BotComputersStatus, channels,
 };
 use aiden_bot_computers::types::{
     BotComputerCapture, BotComputerConnection, BotComputerError, BotComputerGuestCommandResult, BotComputerScreen,
@@ -285,6 +286,14 @@ struct ToolHost {
 
 #[async_trait]
 impl ComputerToolHostPort for ToolHost {
+    async fn acquire_lease(
+        &self,
+        bot_id: &str,
+        cancel: Option<CancelToken>,
+        on_progress: Option<Arc<dyn for<'a> Fn(&'a str) + Send + Sync>>,
+    ) -> Result<Option<ComputerLease>, BotComputerError> {
+        self.host.acquire_lease(bot_id, cancel.as_ref(), on_progress).await.map(|lease| Some(lease.into()))
+    }
     async fn ensure_running(
         &self,
         bot_id: &str,
@@ -355,6 +364,12 @@ impl World {
         let harness = Harness::integration_default();
         let host = Arc::new(harness.service());
         host.set_up().await.unwrap();
+        host.update_settings(BotComputersSettingsPatch {
+            default_computer_mode: Some(BotComputerDefaultMode::Dedicated),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
         let control = host.control();
         let sessions = Arc::new(BotComputerSessionsRegistry::new(
             host.clone(),
@@ -368,7 +383,6 @@ impl World {
             host: host.clone(),
             sessions: sessions.clone(),
             control: Arc::new(control.clone()),
-            base_screen: None,
             bot_name: Some(Arc::new(AdaName)),
             allowed_origins: vec!["file://".to_owned()],
             log: None,
@@ -404,7 +418,7 @@ impl World {
 
     async fn cleanup(&self) {
         let _ = self.viewer.close().await;
-        let _ = self.host.shutdown(5_000).await;
+        self.host.shutdown(Duration::from_secs(5)).await;
         self.harness.shutdown().await;
     }
 }
@@ -465,7 +479,7 @@ async fn bot_computer_full_lifecycle_from_give_to_delete() {
     let world = World::new(4).await;
     let vm = bot_computer_vm_name(BOT).unwrap();
     let run = async {
-        // Settings → Devices & Bots → Bot computers → Set up was already done: ready.
+        // Settings → Bots → Computers → Set up was already done: ready.
         let status: BotComputersStatus =
             serde_json::from_value(world.invoke(channels::STATUS, &[]).await.unwrap()).unwrap();
         assert!(matches!(status.setup, aiden_bot_computers::shared::BotComputerSetupState::Ready { .. }));
@@ -512,7 +526,12 @@ async fn bot_computer_full_lifecycle_from_give_to_delete() {
             format!("{}:rw", world.computer_dir.display()),
             "its Computer folder is shared read-write"
         );
-        let password = arg_after("--vnc-password");
+        for flag in ["--no-audio-device", "--no-clipboard-device"] {
+            assert!(run_args.iter().any(|arg| arg == flag), "the guest gets none of this Mac's: {flag}");
+        }
+        assert_eq!(arg_after("--vnc"), "disabled", "Lume's own screen server stays off");
+        assert!(!run_args.iter().any(|arg| arg == "--vnc-password"), "no password on a command line");
+        let password = world.harness.guest_vnc_password().expect("the guest's screen has a password");
         assert!(password.len() >= 16, "each run gets its own VNC password");
         assert!(!capture.text.contains(&password), "the model never sees the VNC password");
         assert_eq!(world.host.computer(BOT).await.unwrap().state, BotComputerRunState::Running);
@@ -694,6 +713,14 @@ async fn computer_shell_runs_in_the_bots_computer_and_take_over_interrupts_it() 
         ) -> Result<BotComputerConnection, BotComputerError> {
             self.0.ensure_running(bot_id, reason, cancel).await
         }
+        async fn acquire_lease(
+            &self,
+            bot_id: &str,
+            cancel: Option<CancelToken>,
+            on_progress: Option<Arc<dyn for<'a> Fn(&'a str) + Send + Sync>>,
+        ) -> Result<Option<ComputerLease>, BotComputerError> {
+            self.0.acquire_lease(bot_id, cancel.as_ref(), on_progress).await.map(|lease| Some(lease.into()))
+        }
         async fn run_guest_command(
             &self,
             bot_id: &str,
@@ -739,11 +766,33 @@ async fn computer_shell_runs_in_the_bots_computer_and_take_over_interrupts_it() 
     world.cleanup().await;
 }
 
-/// The base computer's viewer grant is only lent while setup waits for the person.
+/// Two Bots on the shared computer: one VM starts, and the second Bot's call waits for the first's.
 #[tokio::test]
-async fn base_viewer_grant_is_refused_outside_setup() {
+async fn bots_on_the_shared_computer_take_turns_on_one_running_vm() {
+    const BEN: &str = "bot-2";
     let world = World::new(0).await;
-    let err = world.invoke(channels::BASE_VIEWER_GRANT, &[]).await.unwrap_err();
-    assert!(err.contains("isn't waiting for you"), "error: {err}");
+    world.bots.0.lock().unwrap().push(BEN.to_owned());
+    for bot in [BOT, BEN] {
+        let on = world.invoke(channels::ASSIGN_COMPUTER, &[json!(bot), json!({"kind": "shared"})]).await.unwrap();
+        assert_eq!(on["shared"], true);
+    }
+    let vm = world.host.computer(BOT).await.unwrap().vm_name;
+    assert_eq!(world.host.computer(BEN).await.unwrap().vm_name, vm);
+
+    let turn = world.host.acquire_lease(BEN, None, None).await.unwrap();
+    let capture = {
+        let tool = Arc::clone(&world.tool);
+        tokio::spawn(async move { tool.execute(&json!({"action": "capture"}), None).await })
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while world.host.computer(BOT).await.unwrap().queue_position != Some(1) {
+        assert!(Instant::now() < deadline, "Ada waits in line");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(!capture.is_finished());
+    drop(turn);
+    let capture = capture.await.unwrap().unwrap();
+    assert!(!capture.is_error, "capture failed: {}", capture.text);
+    assert_eq!(world.harness.run_calls_for(&vm).len(), 1);
     world.cleanup().await;
 }

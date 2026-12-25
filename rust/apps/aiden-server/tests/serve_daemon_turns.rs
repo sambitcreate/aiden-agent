@@ -5,16 +5,22 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test fixtures panic on malformed setup")]
 
 mod serve_daemon_turns {
+    pub mod bot_chat_hooks;
     pub mod compaction;
     pub mod daemon_turns_core;
     pub mod daemon_turns_hooks_cache;
     pub mod daemon_turns_security;
     pub mod extensions;
+    pub mod http_mcp;
     pub mod memory_approvals;
+    pub mod own_tools;
     pub mod provider_billing;
+    pub mod recovery;
     pub mod run_command;
     pub mod runtime;
+    pub mod stored_key_masking;
     pub mod support;
+    pub mod turn_content;
 }
 
 /// Real OS-process entry point invoked by the subprocess wrapper in `tests/serve_daemon_turns/runtime.rs`

@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use crate::generative_ui_containment::bundled_browser_engine;
 
 /// Answers every request with a page; `/set` also sets a lasting cookie.
-fn cookie_site() -> String {
+pub(crate) fn cookie_site() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let port = listener.local_addr().expect("addr").port();
     std::thread::spawn(move || {

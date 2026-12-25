@@ -122,7 +122,7 @@ use aiden_remote_host::host_runs::{
 use aiden_remote_host::inbox_hints::InboxHints;
 use aiden_remote_host::lan_hostname::{LanPlatform, lan_hostnames};
 use aiden_remote_host::memory_settings::MemorySettingsPort;
-use aiden_remote_host::operations::{IdempotencyLedger, LedgerOptions};
+use aiden_remote_host::operations::{OperationLedger, ProfileOperations};
 use aiden_remote_host::pairing::{PairingState, PairingStatus, PairingTransport};
 use aiden_remote_host::ports::{HostRunsPort, ModelsPort, SchedulesPort, WorkspacesPort};
 use aiden_remote_host::progress_events::ChatProgressEvents;
@@ -131,8 +131,9 @@ use aiden_remote_host::state::{
     ConnectionMode, DeviceType, IssueDeviceInput, StateDependencies, StateDocument, StateRegistry, StateStorage,
     SystemStateDependencies, create_default_state,
 };
-use aiden_remote_host::streams::{JournalWrite, Pull, StreamOptions, StreamService};
-use aiden_remote_host::util::{BoxFut, b64url};
+use aiden_remote_host::streams::journal::{SERVER_JOURNAL_FILE, StreamJournal};
+use aiden_remote_host::streams::{Pull, StreamOptions, StreamService};
+use aiden_remote_host::util::BoxFut;
 use aiden_remote_host::workspaces::{
     RemoteWorkspaceService, WorkspaceApplicationPort, WorkspaceLifecycle, WorkspaceServiceOptions,
 };
@@ -156,8 +157,10 @@ use aiden_remote_server::chats::{
 };
 use aiden_remote_server::devices::HostBots;
 use aiden_remote_server::features::ServerFeatureSupport;
+use aiden_remote_server::push::host::HostPush;
+use aiden_remote_server::push::{PushRoutes, PushSender, PushService, PushServiceDeps, RelaySender};
 use aiden_remote_server::router::{RouterExtensions, UsageSource};
-use aiden_remote_server::schedules::ScheduleServicePort;
+use aiden_remote_server::schedules::{SavedScheduleOperations, ScheduleServicePort};
 use aiden_remote_server::server::BindMode;
 use aiden_remote_server::sse::{SseCursor, SseTiming};
 use aiden_remote_server::tailscale::{
@@ -213,6 +216,7 @@ use tokio::time::{Instant, sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
 use crate::active_bot_turns::ActiveBotTurns;
+use crate::bot::hooks::{BotTurnHooks, HookedCall, Verdict, log_hook_lines};
 use crate::bot_sessions::{BotInput, BotSessions};
 use crate::daemon_turns::{
     BackgroundSubagentsPort, CliModelRuntime, CliModelStreamFn, DaemonApprovalDecision, DaemonBotRuntime, DaemonChats,
@@ -234,8 +238,8 @@ use crate::serve_hosts::{
 use crate::serve_lifetime::{
     ALLOWED_DAEMON_COMMANDS, CONTROL_COMMAND_TIMEOUT, CONTROL_IDLE_TIMEOUT, CONTROL_MAX_CLIENTS,
     CONTROL_MAX_REQUEST_BYTES, DEFAULT_STOP_TIMEOUT, DETACHED_SERVE_ENV, ExistingDirPolicy, ServeLifetime,
-    StartDaemonOptions, acquire_lease, assert_daemon_socket_path_fits, atomic_json, current_platform_name,
-    daemon_socket, daemon_status, ensure_private_directory, read_json, record_serve_mcp_groups,
+    ServeLogRotation, StartDaemonOptions, acquire_lease, assert_daemon_socket_path_fits, atomic_json,
+    current_platform_name, daemon_socket, daemon_status, ensure_private_directory, read_json, record_serve_mcp_groups,
     recover_stale_serve_lease, remote_daemon_command, remote_daemon_command_with_timeout, require_json_file,
     start_daemon, stop_daemon,
 };
@@ -246,8 +250,11 @@ use crate::stopping::{self, Surfaces};
 
 mod bot_turn_run;
 mod bot_turns;
+mod deliveries;
+mod phone_session;
 mod routine_host;
 
+use phone_session::{phone_view, snapshot_frame};
 use routine_host::{BotTurnRoutineTools, CliRoutineHost};
 
 /// Usage string for `aiden serve` (`SERVE_USAGE` in `serve-command.ts`).
@@ -3349,6 +3356,9 @@ fn clone_assembled_child_tool(t: &AssembledChildTool) -> AssembledChildTool {
     }
 }
 
+/// Hears about each helper that ran.
+type HelperEnded = Arc<dyn Fn(&SubagentTaskResult) + Send + Sync>;
+
 /// Live Bot subagent tool (`createBotSubagentTool` in `packages/cli/src/bot-subagents.ts`):
 /// - Filters parent tools strictly to read-only [`SUBAGENT_READ_TOOL_NAMES`] (`read_file`,
 ///   `list_dir`, `glob`, `grep`); helpers can NEVER mutate files or run shell commands.
@@ -3368,6 +3378,7 @@ pub struct BotSubagentTool {
     read_tools: Arc<Vec<AssembledChildTool>>,
     revalidate: Arc<dyn Fn() -> Result<(), String> + Send + Sync>,
     env: HashMap<String, String>,
+    ended: Option<HelperEnded>,
 }
 
 impl BotSubagentTool {
@@ -3403,7 +3414,14 @@ impl BotSubagentTool {
             read_tools: Arc::new(read_tools),
             revalidate: Arc::new(revalidate_before_effect),
             env,
+            ended: None,
         }
+    }
+
+    /// Tell `ended` how each helper that ran ended.
+    pub(crate) fn when_ended(mut self, ended: impl Fn(&SubagentTaskResult) + Send + Sync + 'static) -> Self {
+        self.ended = Some(Arc::new(ended));
+        self
     }
 
     /// Returns the names of tools available to this Bot's subagent helpers (read-only only).
@@ -3500,6 +3518,9 @@ impl BotSubagentTool {
             env: self.env.clone(),
         })
         .await;
+        if let Some(ended) = &self.ended {
+            ended(&output.result);
+        }
         Ok(output.result)
     }
 }
@@ -3542,6 +3563,11 @@ struct PendingBotApproval {
     summary: String,
     created_at: i64,
     responder: Arc<Mutex<Option<tokio::sync::oneshot::Sender<bool>>>>,
+}
+
+/// The folder a Bot works in.
+pub(crate) fn bot_folder(agent_dir: &Path, bot_id: &str) -> PathBuf {
+    agent_dir.join("bots").join(bot_id).join("workspace")
 }
 
 fn pin_dir_identity(path: &Path) -> Option<PinnedWorkspaceRootIdentity> {
@@ -3705,6 +3731,10 @@ fn session_entry_to_pi_message(
     supports_images: bool,
 ) -> Option<Message> {
     let role = entry.get("role").and_then(Value::as_str)?;
+    // pi-ai leaves failed replies out of the next request too.
+    if entry["stopReason"] == "error" {
+        return None;
+    }
     let ts = entry.get("createdAt").and_then(Value::as_f64).unwrap_or(0.0);
     match role {
         "user" => {
@@ -3844,6 +3874,20 @@ struct DurableBotToolExecutor {
     approval_tools: HashSet<String>,
     routine_context: Option<crate::bot_routines_proactive::CliRoutineTurnContext>,
     admission: BotToolAdmissionPort,
+    hooks: Arc<BotTurnHooks>,
+    /// Counts what this turn's scripts call.
+    script_calls: AtomicU64,
+}
+
+const BOT_CALL_DECLINED: &str = "The person declined this action.";
+const BOT_CONNECTION_TOOL_CHANGED: &str = "Error: The connection tool changed before invocation.";
+
+/// What the PreToolUse hooks, and the person a hook asked, say about a call.
+enum HooksSay {
+    /// It may not run, and why.
+    No(String),
+    /// It may run. `asked` when a hook heard of it, so time may have passed.
+    Yes { addition: Option<String>, asked: bool },
 }
 
 impl DurableBotToolExecutor {
@@ -3882,11 +3926,15 @@ impl DurableBotToolExecutor {
         args: &Value,
         cancel: &CancellationToken,
     ) -> Result<bool, String> {
-        let wait_id = format!("wait_{}", &uuid::Uuid::new_v4().to_string().replace('-', "")[..16]);
         let summary = match label {
             Some(lbl) => format!("Allow {lbl}?"),
             None => daemon_approval_summary(tool_name, args),
         };
+        self.ask_person(summary, cancel).await
+    }
+
+    async fn ask_person(&self, summary: String, cancel: &CancellationToken) -> Result<bool, String> {
+        let wait_id = format!("wait_{}", &uuid::Uuid::new_v4().to_string().replace('-', "")[..16]);
         let created_at = self.clock.now_ms();
         let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
         {
@@ -3931,14 +3979,196 @@ impl DurableBotToolExecutor {
         if from_codemode {
             bot_script_may_call(name)?;
         }
-        if let Some(tools) = self.routine_tools.as_ref().filter(|_| BotTurnRoutineTools::owns(name)) {
-            (self.admission.revalidate_before_effect)()?;
-            return tools.call(call_id, name, args, cancel).await;
-        }
-        if let Some(refusal) = self.routine_context.as_ref().and_then(|turn| turn.refusal(name)) {
+        let refused = match self.planning_tools(name) {
+            Some(tools) => tools.refuses(name)?,
+            None => self.routine_context.as_ref().and_then(|turn| turn.refusal(name)),
+        };
+        if let Some(refusal) = refused {
             return Ok((refusal, true));
         }
+        if !self.offers(name) {
+            return Ok((format!("Error: Tool {name} is not granted to this Bot."), true));
+        }
         (self.admission.revalidate_before_effect)()?;
+        // Each call of a script is a call of its own to the person's hooks.
+        let hook_id = match from_codemode {
+            true => format!("{call_id}/c{}", self.script_calls.fetch_add(1, Ordering::Relaxed) + 1),
+            false => call_id.to_owned(),
+        };
+        let call = HookedCall { id: &hook_id, name, args };
+        // Hooks hear only of calls Aiden's own rules allow, and can only tighten them.
+        if let Some(refusal) = self.refusal(name, args).await? {
+            return Ok((refusal, true));
+        }
+        let (addition, asked) = match self.ask_hooks(call, cancel).await? {
+            HooksSay::No(why) => return Ok((why, true)),
+            HooksSay::Yes { addition, asked } => (addition, asked),
+        };
+        // A hook, and above all its card, holds the call: decide on today's rules.
+        if asked && let Some(refusal) = self.refusal(name, args).await? {
+            return Ok((refusal, true));
+        }
+        if let Some(refusal) = self.unless_approved(name, args, cancel).await? {
+            return Ok((refusal, true));
+        }
+        self.run_hooked(call, cancel, addition, self.run_tool(call_id, name, args, cancel)).await
+    }
+
+    /// The tools this Bot plans its work with, when `name` is one of them.
+    fn planning_tools(&self, name: &str) -> Option<&BotTurnRoutineTools> {
+        self.routine_tools.as_ref().filter(|_| BotTurnRoutineTools::owns(name))
+    }
+
+    fn offers(&self, name: &str) -> bool {
+        matches!(name, "bot_memory" | "bot_recall")
+            || self.planning_tools(name).is_some()
+            || self.admitted_specs.iter().any(|spec| spec.name == name)
+            || self.web_search_tool.as_ref().is_some_and(|tool| tool.name == name)
+            || self.admitted_mcp.iter().any(|(handle, _)| handle.name == name)
+            || self.admitted_skills.iter().any(|skill| skill.tool_name == name)
+            || (name == "analyze_image" && self.vision_grant.is_some())
+            || (name == "subagents" && self.subagent_tool.is_some())
+    }
+
+    /// Runs one call Aiden's rules allow between the person's PreToolUse and PostToolUse hooks. No hook
+    /// hears of a call that never ran.
+    async fn with_hooks(
+        &self,
+        call: HookedCall<'_>,
+        cancel: &CancellationToken,
+        run: impl Future<Output = Result<(String, bool), String>>,
+    ) -> Result<(String, bool), String> {
+        match self.ask_hooks(call, cancel).await? {
+            HooksSay::No(why) => Ok((why, true)),
+            HooksSay::Yes { addition, .. } => self.run_hooked(call, cancel, addition, run).await,
+        }
+    }
+
+    /// Asks the PreToolUse hooks about a call, and the person when a hook wants that.
+    async fn ask_hooks(&self, call: HookedCall<'_>, cancel: &CancellationToken) -> Result<HooksSay, String> {
+        let before = self.hooks.before(call, cancel).await?;
+        log_hook_lines(&self.bot_id, &before.notices);
+        match before.verdict {
+            Verdict::Run => {}
+            Verdict::Block(why) => return Ok(HooksSay::No(why)),
+            Verdict::Ask(why) => {
+                if !self.ask_person(why, cancel).await? {
+                    return Ok(HooksSay::No(BOT_CALL_DECLINED.to_owned()));
+                }
+            }
+        }
+        (self.admission.revalidate_before_effect)()?;
+        Ok(HooksSay::Yes { addition: before.addition, asked: before.asked })
+    }
+
+    /// Runs a call and adds what the hooks before and after it have for the model.
+    async fn run_hooked(
+        &self,
+        call: HookedCall<'_>,
+        cancel: &CancellationToken,
+        addition: Option<String>,
+        run: impl Future<Output = Result<(String, bool), String>>,
+    ) -> Result<(String, bool), String> {
+        let (text, is_error) = match run.await {
+            Err(error) if !cancel.is_cancelled() => (format!("Error: {error}"), true),
+            ran => ran?,
+        };
+        let additions = [addition, self.after_call(call, &text, is_error, cancel).await];
+        let told = std::iter::once(text).chain(additions.into_iter().flatten().filter(|text| !text.is_empty()));
+        Ok((told.collect::<Vec<_>>().join("\n\n"), is_error))
+    }
+
+    /// What the PostToolUse hooks add for the model to a result.
+    async fn after_call(
+        &self,
+        call: HookedCall<'_>,
+        text: &str,
+        is_error: bool,
+        cancel: &CancellationToken,
+    ) -> Option<String> {
+        if cancel.is_cancelled() {
+            return None;
+        }
+        let after = self.hooks.after(call, text, is_error, cancel).await;
+        log_hook_lines(&self.bot_id, &after.notices);
+        after.addition
+    }
+
+    /// Why Aiden refuses a call without asking anyone.
+    async fn refusal(&self, name: &str, args: &Value) -> Result<Option<String>, String> {
+        if self.admitted_specs.iter().any(|spec| spec.name == name) {
+            let nobody_to_ask = self.routine_context.is_some() && self.requires_approval(name, false);
+            return Ok(
+                nobody_to_ask.then(|| crate::bot_routines_proactive::CLI_ROUTINE_STEP_APPROVAL_REFUSED.to_owned())
+            );
+        }
+        // Schema-fenced MCP tools (always approval-gated + re-verified against stored grant facts).
+        let Some((handle, stored_facts)) = self.admitted_mcp.iter().find(|(handle, _)| handle.name == name) else {
+            return Ok(None);
+        };
+        let live_desc = handle.live_remote_descriptor().await.unwrap_or(None);
+        if !bot_mcp_live_tool_matches_grant(stored_facts, Some(&handle.remote_descriptor))
+            || !bot_mcp_live_tool_matches_grant(stored_facts, live_desc.as_ref())
+        {
+            return Ok(Some(BOT_CONNECTION_TOOL_CHANGED.to_owned()));
+        }
+        let Some(routine_ctx) = &self.routine_context else { return Ok(None) };
+        let verified_desc = live_desc.as_ref().unwrap_or(&handle.remote_descriptor);
+        // Asked at every call: the person can take a read back while the turn runs.
+        let approved_reads = match (&self.routine_tools, &routine_ctx.task_id) {
+            (Some(tools), Some(task_id)) => tools.approved_reads(task_id).await,
+            _ => None,
+        };
+        let checked = crate::bot_routines_proactive::check_cli_routine_mcp_call(
+            approved_reads.as_deref(),
+            &handle.server_id,
+            verified_desc,
+            args,
+        );
+        Ok(checked.err().map(|reason| reason.to_owned()))
+    }
+
+    /// Asks the person about a call that needs their approval. Returns why it may not run after all.
+    async fn unless_approved(
+        &self,
+        name: &str,
+        args: &Value,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, String> {
+        let connection = self.admitted_mcp.iter().find(|(handle, _)| handle.name == name);
+        let connection = connection.filter(|_| !self.admitted_specs.iter().any(|spec| spec.name == name));
+        let asks = match connection {
+            Some(_) => self.routine_context.is_none() && self.requires_approval(name, true),
+            None => self.admitted_specs.iter().any(|spec| spec.name == name) && self.requires_approval(name, false),
+        };
+        if !asks {
+            return Ok(None);
+        }
+        let label = connection.map(|(handle, _)| handle.label.as_str());
+        if !self.request_approval(name, label, args, cancel).await? {
+            return Ok(Some(BOT_CALL_DECLINED.to_owned()));
+        }
+        (self.admission.revalidate_before_effect)()?;
+        if let Some((handle, stored_facts)) = connection {
+            let live_desc = handle.live_remote_descriptor().await.unwrap_or(None);
+            if !bot_mcp_live_tool_matches_grant(stored_facts, live_desc.as_ref()) {
+                return Ok(Some(BOT_CONNECTION_TOOL_CHANGED.to_owned()));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Runs a call that may run.
+    async fn run_tool(
+        &self,
+        call_id: &str,
+        name: &str,
+        args: &Value,
+        cancel: &CancellationToken,
+    ) -> Result<(String, bool), String> {
+        if let Some(tools) = self.planning_tools(name) {
+            return tools.call(call_id, name, args, cancel).await;
+        }
 
         // Built-in Bot memory tools.
         if name == "bot_memory" {
@@ -3980,16 +4210,6 @@ impl DurableBotToolExecutor {
 
         // Granted file / shell tools (wrapped via `protect_admitted_bot_tool`).
         if let Some(spec) = self.admitted_specs.iter().find(|s| s.name == name) {
-            if self.requires_approval(name, false) {
-                if self.routine_context.is_some() {
-                    return Ok((crate::bot_routines_proactive::CLI_ROUTINE_STEP_APPROVAL_REFUSED.to_owned(), true));
-                }
-                let approved = self.request_approval(name, None, args, cancel).await?;
-                if !approved {
-                    return Ok(("The person declined this action.".to_owned(), true));
-                }
-                (self.admission.revalidate_before_effect)()?;
-            }
             return match execute_spec_tool_protected(spec, &self.admission, call_id, args, cancel).await {
                 Ok(text) => Ok((text, false)),
                 Err(err) => Ok((format!("Error: {err}"), true)),
@@ -4006,40 +4226,8 @@ impl DurableBotToolExecutor {
             };
         }
 
-        // Granted schema-fenced MCP tools (always approval-gated + re-verified against stored grant facts).
-        if let Some((handle, stored_facts)) = self.admitted_mcp.iter().find(|(h, _)| h.name == name) {
-            let live_desc = handle.live_remote_descriptor().await.unwrap_or(None);
-            if !bot_mcp_live_tool_matches_grant(stored_facts, Some(&handle.remote_descriptor))
-                || !bot_mcp_live_tool_matches_grant(stored_facts, live_desc.as_ref())
-            {
-                return Ok(("Error: The connection tool changed before invocation.".to_owned(), true));
-            }
-            if let Some(ref routine_ctx) = self.routine_context {
-                let verified_desc = live_desc.as_ref().unwrap_or(&handle.remote_descriptor);
-                // Asked at every call: the person can take a read back while the turn runs.
-                let approved_reads = match (&self.routine_tools, &routine_ctx.task_id) {
-                    (Some(tools), Some(task_id)) => tools.approved_reads(task_id).await,
-                    _ => None,
-                };
-                if let Err(reason) = crate::bot_routines_proactive::check_cli_routine_mcp_call(
-                    approved_reads.as_deref(),
-                    &handle.server_id,
-                    verified_desc,
-                    args,
-                ) {
-                    return Ok((reason.to_owned(), true));
-                }
-            } else if self.requires_approval(name, true) {
-                let approved = self.request_approval(name, Some(&handle.label), args, cancel).await?;
-                if !approved {
-                    return Ok(("The person declined this action.".to_owned(), true));
-                }
-                (self.admission.revalidate_before_effect)()?;
-                let post_approval_desc = handle.live_remote_descriptor().await.unwrap_or(None);
-                if !bot_mcp_live_tool_matches_grant(stored_facts, post_approval_desc.as_ref()) {
-                    return Ok(("Error: The connection tool changed before invocation.".to_owned(), true));
-                }
-            }
+        // Granted MCP tools.
+        if let Some((handle, _)) = self.admitted_mcp.iter().find(|(handle, _)| handle.name == name) {
             return match handle.execute(call_id, args.clone()).await {
                 Ok(v) => Ok((v.to_string(), false)),
                 Err(err) => Ok((format!("Error: {err}"), true)),
@@ -4339,8 +4527,12 @@ pub struct CliBots {
     daemon_chats: Arc<DaemonChats>,
     chat_store: Arc<ChatStore>,
     active_durable_turns: ActiveBotTurns,
+    /// The Bots that had a turn since this server started (SessionStart hooks).
+    sessions_begun: Mutex<HashSet<String>>,
     pending_approvals: Arc<Mutex<HashMap<String, PendingBotApproval>>>,
     sessions: BotSessions,
+    /// What the Bots tell the person.
+    deliveries: Arc<deliveries::CliBotDeliveries>,
     /// Runs the Bots' routines once a scheduler is attached.
     routine_host: Mutex<Option<Arc<CliRoutineHost>>>,
     /// Ends the server's own Bot work.
@@ -4752,6 +4944,7 @@ impl CliBots {
         let active_durable_turns = ActiveBotTurns::default();
         let sessions = BotSessions::new(agent_dir, Arc::clone(&pauses), active_durable_turns.clone());
 
+        let deliveries = Arc::new(deliveries::CliBotDeliveries::new(agent_dir, &bot_store, Arc::clone(&clock) as _));
         let this = Self {
             agent_dir: agent_dir.to_path_buf(),
             env: env.clone(),
@@ -4770,9 +4963,11 @@ impl CliBots {
             daemon_chats,
             chat_store,
             active_durable_turns,
+            sessions_begun: Mutex::default(),
             pending_approvals: Arc::default(),
             sessions,
             routine_host: Mutex::default(),
+            deliveries,
             stopping: CancellationToken::new(),
             device_sse_cancels: Arc::default(),
             initialized: OnceCell::new(),
@@ -4817,7 +5012,7 @@ impl CliBots {
     }
 
     fn bot_workspace_dir(&self, bot_id: &str) -> PathBuf {
-        self.agent_dir.join("bots").join(bot_id).join("workspace")
+        bot_folder(&self.agent_dir, bot_id)
     }
 
     fn bot_memory_file(&self, bot_id: &str) -> PathBuf {
@@ -5257,30 +5452,28 @@ impl CliBots {
                 .unwrap_or_default();
             let mcp_pool = CliMcpPool::new(&self.agent_dir);
             let mut per_server = Map::new();
-            if let Ok(servers) = mcp_pool.list_servers().await {
-                for srv in servers {
-                    let sid = srv.get("id").and_then(Value::as_str).unwrap_or("");
-                    if !mcp_ids.contains(sid) {
-                        continue;
+            for srv in mcp_pool.offered_servers().await {
+                let sid = srv.get("id").and_then(Value::as_str).unwrap_or("");
+                if !mcp_ids.contains(sid) {
+                    continue;
+                }
+                if let Ok(handles) = mcp_pool.agent_tools(&srv).await {
+                    let mut server_tools = Map::new();
+                    for handle in handles {
+                        if !custom_allow.is_empty()
+                            && !custom_allow.contains(&handle.name)
+                            && !custom_allow.contains(&handle.remote_descriptor.name)
+                        {
+                            continue;
+                        }
+                        if let Some(facts) = bot_mcp_live_tool_grant_facts(&handle.remote_descriptor)
+                            && let Ok(facts_val) = serde_json::to_value(&facts)
+                        {
+                            server_tools.insert(handle.remote_descriptor.name.clone(), facts_val);
+                        }
                     }
-                    if let Ok(handles) = mcp_pool.agent_tools(&srv).await {
-                        let mut server_tools = Map::new();
-                        for handle in handles {
-                            if !custom_allow.is_empty()
-                                && !custom_allow.contains(&handle.name)
-                                && !custom_allow.contains(&handle.remote_descriptor.name)
-                            {
-                                continue;
-                            }
-                            if let Some(facts) = bot_mcp_live_tool_grant_facts(&handle.remote_descriptor)
-                                && let Ok(facts_val) = serde_json::to_value(&facts)
-                            {
-                                server_tools.insert(handle.remote_descriptor.name.clone(), facts_val);
-                            }
-                        }
-                        if !server_tools.is_empty() {
-                            per_server.insert(sid.to_owned(), Value::Object(server_tools));
-                        }
+                    if !server_tools.is_empty() {
+                        per_server.insert(sid.to_owned(), Value::Object(server_tools));
                     }
                 }
             }
@@ -5403,6 +5596,7 @@ impl CliBots {
         let _ignored = self.capability_store.delete_bot_authority(bot_id);
         let _ignored = self.managed_workspace.delete_home(bot_id);
         let _ignored = self.pauses.forget_bot(bot_id);
+        let _ignored = self.deliveries.forget_bot(bot_id);
         let _ignored = self.avatars.delete_bot(bot_id);
         let _ignored = self.bump_anchor();
         self.sessions.forget(bot_id);
@@ -5860,19 +6054,7 @@ impl CliBots {
         }
     }
 
-    fn remote_bot_service(
-        self: &Arc<Self>,
-        clock: Arc<dyn aiden_core::Clock>,
-        random: Arc<dyn aiden_remote_crypto::RandomSource>,
-    ) -> Result<Arc<AidenRemoteBotService>, String> {
-        let ledger = IdempotencyLedger::new(
-            None,
-            LedgerOptions::new(
-                Arc::new(move || clock.now_ms()),
-                Arc::new(move || format!("op_{}", random.bytes(24).map(|b| b64url(&b)).unwrap_or_default())),
-            ),
-        )
-        .map_err(|e| format!("{e:?}"))?;
+    fn remote_bot_service(self: &Arc<Self>, operations: &OperationLedger) -> Arc<AidenRemoteBotService> {
         let port = Arc::new(CliRemoteBotPort {
             app: self.application.clone(),
             chats: Arc::clone(&self.chat_store),
@@ -5891,9 +6073,10 @@ impl CliBots {
             }
         }
         let mut options = BotServiceOptions::new(port);
-        options.idempotency = Some(ledger);
+        options.idempotency = Some(operations.ledger.clone());
+        options.persist_idempotency = Some(Arc::clone(&operations.persist));
         options.messaging = Some(Arc::new(CliBotMessagingSwitch(Arc::clone(self))));
-        Ok(Arc::new(AidenRemoteBotService::new(options)))
+        Arc::new(AidenRemoteBotService::new(options))
     }
 
     fn remote_bot_sessions(self: &Arc<Self>) -> Arc<dyn RemoteBotSessionHost> {
@@ -6303,7 +6486,7 @@ impl SseCursor for CliBotSessionSseCursor {
         loop {
             match self.rx.try_recv() {
                 Ok((bid, snap)) if bid == self.bot_id => {
-                    frames.push(format!("event: snapshot\ndata: {snap}\n\n"));
+                    frames.push(snapshot_frame(snap));
                 }
                 Ok(_) => {}
                 Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}
@@ -6341,7 +6524,7 @@ impl SseCursor for CliBotSessionSseCursor {
                     msg = self.rx.recv() => {
                         match msg {
                             Ok((bid, snap)) if bid == self.bot_id => {
-                                self.pending.push(format!("event: snapshot\ndata: {snap}\n\n"));
+                                self.pending.push(snapshot_frame(snap));
                                 return true;
                             }
                             Ok(_) => continue,
@@ -6379,7 +6562,7 @@ impl RemoteBotSessionHost for CliRemoteBotSessionHost {
     ) -> BoxFut<'a, HostResult<aiden_json::Value>> {
         Box::pin(async move {
             let snap = self.bots.durable_session_snapshot(bot_id).await.map_err(HostError::msg)?;
-            Ok(serde_to_aiden_json(&snap))
+            Ok(serde_to_aiden_json(&phone_view(snap)))
         })
     }
 
@@ -6405,7 +6588,7 @@ impl RemoteBotSessionHost for CliRemoteBotSessionHost {
                 .push(cancel.clone());
             Ok(Box::new(CliBotSessionSseCursor {
                 bot_id: bot_id.to_owned(),
-                initial: Some(format!("event: snapshot\ndata: {snap}\n\n")),
+                initial: Some(snapshot_frame(snap)),
                 pending: Vec::new(),
                 rx,
                 cancel,
@@ -6424,7 +6607,7 @@ impl RemoteBotSessionHost for CliRemoteBotSessionHost {
     ) -> BoxFut<'a, HostResult<aiden_json::Value>> {
         Box::pin(async move {
             let text = body.get("text").and_then(aiden_json::Value::as_str).unwrap_or("");
-            let res = self.bots.send_durable(bot_id, text, Some(key), None).await.map_err(HostError::msg)?;
+            let res = self.bots.send_from_phone(bot_id, text, key).await.map_err(HostError::msg)?;
             Ok(serde_to_aiden_json(&res))
         })
     }
@@ -6439,7 +6622,7 @@ impl RemoteBotSessionHost for CliRemoteBotSessionHost {
         _routine_models: bool,
     ) -> BoxFut<'a, HostResult<aiden_json::Value>> {
         Box::pin(async move {
-            let res = self.bots.resume_durable(bot_id, Some(key)).await.map_err(HostError::msg)?;
+            let res = self.bots.resume_from_phone(bot_id, key).await.map_err(HostError::msg)?;
             Ok(serde_to_aiden_json(&res))
         })
     }
@@ -6453,7 +6636,8 @@ impl RemoteBotSessionHost for CliRemoteBotSessionHost {
         _handoffs: bool,
     ) -> BoxFut<'a, HostResult<aiden_json::Value>> {
         Box::pin(async move {
-            let res = self.bots.dismiss_durable(bot_id, Some(key)).await.map_err(HostError::msg)?;
+            let mut res = self.bots.dismiss_durable(bot_id, Some(key)).await.map_err(HostError::msg)?;
+            res["session"] = phone_view(res["session"].take());
             Ok(serde_to_aiden_json(&res))
         })
     }
@@ -6469,7 +6653,7 @@ impl RemoteBotSessionHost for CliRemoteBotSessionHost {
         Box::pin(async move {
             let _ = self.bots.stop_bot_active_turns(bot_id).await;
             let snap = self.bots.durable_session_snapshot(bot_id).await.map_err(HostError::msg)?;
-            Ok(serde_to_aiden_json(&snap))
+            Ok(serde_to_aiden_json(&phone_view(snap)))
         })
     }
 
@@ -7050,6 +7234,7 @@ pub(crate) fn build_cli_remote_schedule_port(
     env: EnvSnapshot,
     now: Arc<dyn Fn() -> i64 + Send + Sync>,
     on_change: Arc<dyn Fn() + Send + Sync>,
+    operations: &OperationLedger,
 ) -> Arc<dyn SchedulesPort> {
     struct StartupScheduleAppDeps {
         scheduler: Arc<CliScheduler>,
@@ -7567,7 +7752,8 @@ pub(crate) fn build_cli_remote_schedule_port(
         on_change,
     })));
     let remote_port = Arc::new(StartupRemoteScheduleAppPort { app, scheduler, agent_dir, env, now: Arc::clone(&now) });
-    let remote_svc = AidenRemoteScheduleService::new(remote_port, Some(now), None);
+    let remote_svc = AidenRemoteScheduleService::new(remote_port, Some(now), None)
+        .with_operations(Arc::new(SavedScheduleOperations::new(operations)));
     Arc::new(ScheduleServicePort::new(remote_svc))
 }
 
@@ -7641,6 +7827,7 @@ pub struct CliRemote {
     pub turn_runner: Arc<dyn TurnRunner>,
     host_feed: Arc<HostFeedService>,
     inbox_hints: InboxHints,
+    push: HostPush,
     host_runs: Arc<HostRunService>,
     progress: Arc<ChatProgressService>,
     daemon_chats: Arc<DaemonChats>,
@@ -7754,6 +7941,7 @@ struct RevokeDeviceDeps<'a> {
     owners: &'a Arc<WorkspaceOwnerRegistry>,
     host_feed: &'a Arc<HostFeedService>,
     inbox_hints: &'a InboxHints,
+    push: &'a HostPush,
     host_runs: &'a Arc<HostRunService>,
     progress: &'a Arc<ChatProgressService>,
     daemon_chats: &'a Arc<DaemonChats>,
@@ -7768,6 +7956,7 @@ async fn revoke_device_runtime(
 ) -> Result<bool, String> {
     deps.host_feed.revoke_device(device_id);
     deps.inbox_hints.service().revoke_device(device_id);
+    deps.push.service().revoke_device(device_id);
     deps.host_runs.revoke_device(device_id);
     deps.progress.revoke_device(device_id);
     deps.daemon_chats.release_device_attendance(device_id);
@@ -7786,6 +7975,7 @@ async fn revoke_device_runtime(
     .map_err(|e| e.to_string())?;
     deps.host_feed.revoke_device(device_id);
     deps.inbox_hints.service().revoke_device(device_id);
+    deps.push.service().revoke_device(device_id);
     deps.host_runs.revoke_device(device_id);
     deps.progress.revoke_device(device_id);
     deps.daemon_chats.release_device_attendance(device_id);
@@ -7831,6 +8021,8 @@ struct CliRemoteDeps {
     bind_mode: Option<BindMode>,
     mcp_port: Option<u16>,
     state_deps: Option<Arc<dyn StateDependencies>>,
+    /// `None`: the relay this build and `env` name, if any.
+    push_sender: Option<Arc<dyn PushSender>>,
     stderr: OutputSink,
 }
 
@@ -7849,6 +8041,7 @@ impl CliRemote {
             bind_mode,
             mcp_port,
             state_deps,
+            push_sender,
             stderr,
         } = deps_in;
         let clock: Arc<dyn aiden_core::Clock> = Arc::new(SystemClock::new());
@@ -7925,79 +8118,28 @@ impl CliRemote {
         let streams_clock = Arc::clone(&clock);
         let cancel_chats = Arc::clone(&daemon_chats);
         let approve_chats = Arc::clone(&daemon_chats);
-        let stream_journal_path = agent_dir.join("remote-streams.json");
-        let persisted_archive: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
-        let persist_path = stream_journal_path.clone();
-        let persist_archive_ref = Arc::clone(&persisted_archive);
-        let persist_journal: Arc<dyn Fn(JournalWrite) -> BoxFut<'static, HostResult<()>> + Send + Sync> =
-            Arc::new(move |write: JournalWrite| {
-                let path = persist_path.clone();
-                let archive_ref = Arc::clone(&persist_archive_ref);
-                Box::pin(async move {
-                    let live_serde = aiden_json_to_serde(&write.live);
-                    let live_streams = live_serde.get("streams").and_then(Value::as_array).cloned().unwrap_or_default();
-                    let archive_streams = {
-                        let mut guard = archive_ref.lock().unwrap_or_else(PoisonError::into_inner);
-                        if let Some(ref arch) = write.archive {
-                            let arch_serde = aiden_json_to_serde(arch);
-                            *guard = arch_serde.get("streams").and_then(Value::as_array).cloned().unwrap_or_default();
-                        }
-                        guard.clone()
-                    };
-                    let mut combined = live_streams;
-                    combined.extend(archive_streams);
-                    let mut doc = json!({ "version": 1, "streams": combined });
-                    if let Some(turns) = live_serde.get("turns")
-                        && let Some(obj) = doc.as_object_mut()
-                    {
-                        obj.insert("turns".to_owned(), turns.clone());
-                    }
-                    atomic_json(&path, &doc).map_err(HostError::msg)?;
-                    Ok(())
-                })
-            });
-        let make_stream_options = |snapshot: Option<aiden_json::Value>| -> StreamOptions {
-            let clk = Arc::clone(&streams_clock);
-            let cc = Arc::clone(&cancel_chats);
-            let ac = Arc::clone(&approve_chats);
-            StreamOptions {
-                now: Arc::new(move || clk.now_ms()),
-                cancel: Arc::new(move |stream_id, owner| cc.cancel(stream_id, owner)),
-                approve: Arc::new(move |approval_id, decision, owner, _scope| {
-                    let mapped = match decision {
-                        ApprovalDecision::Allow => DaemonApprovalDecision::Allow,
-                        ApprovalDecision::Deny => DaemonApprovalDecision::Deny,
-                    };
-                    ac.approve(approval_id, mapped, owner)
-                }),
-                snapshot,
-                persist: Some(Arc::clone(&persist_journal)),
-                persist_coalesce_ms: 50,
-                idempotency: None,
-                notify_chat_changed: None,
-                notify_approval_changed: None,
-                is_chat_audience: Arc::new(|device_id: &str| device_id.starts_with("chat:")),
-                approval_lifetime_ms: None,
-                respond_question: None,
-                submit_input: None,
-                approval_can_allow: None,
-            }
-        };
-        let streams = if stream_journal_path.exists() {
-            let raw = fs::read_to_string(&stream_journal_path).ok();
-            let parsed = raw.as_deref().and_then(|s| aiden_json::parse(s).ok());
-            match parsed.and_then(|snap| StreamService::new(make_stream_options(Some(snap))).ok()) {
-                Some(svc) => svc,
-                None => {
-                    let rescue = agent_dir.join(format!("remote-streams.json.invalid-{}", clock.now_ms()));
-                    drop(fs::rename(&stream_journal_path, &rescue));
-                    drop(atomic_json(&stream_journal_path, &json!({ "version": 1, "streams": [] })));
-                    StreamService::new(make_stream_options(None)).map_err(|e| e.to_string())?
-                }
-            }
-        } else {
-            StreamService::new(make_stream_options(None)).map_err(|e| e.to_string())?
-        };
+        let mut stream_options = StreamOptions::new(
+            Arc::new(move || streams_clock.now_ms()),
+            Arc::new(move |stream_id, owner| cancel_chats.cancel(stream_id, owner)),
+            Arc::new(move |approval_id, decision, owner, _scope| {
+                let mapped = match decision {
+                    ApprovalDecision::Allow => DaemonApprovalDecision::Allow,
+                    ApprovalDecision::Deny => DaemonApprovalDecision::Deny,
+                };
+                approve_chats.approve(approval_id, mapped, owner)
+            }),
+        );
+        let journal_warn = Arc::clone(&stderr);
+        stream_options.on_persistence_error =
+            Some(Arc::new(move |_| journal_warn("aiden: Remote stream persistence failed.\n")));
+        // Every Remote service records the requests it handled in one saved ledger, so a phone's
+        // retry after a restart replays; a ledger that cannot be read keeps Remote from starting.
+        let operations = ProfileOperations::server(agent_dir, Arc::clone(&clock), Arc::clone(&random))
+            .open()
+            .map_err(|error| format!("Could not read the saved Remote requests: {error}"))?;
+        let journal = StreamJournal::new(SERVER_JOURNAL_FILE, agent_dir);
+        stream_options.restore_from(journal, &state, &operations).await.map_err(|error| error.to_string())?;
+        let streams = StreamService::new(stream_options).map_err(|error| error.to_string())?;
 
         // Live server analytics reporter shared by ChatService and loopback `/mcp`.
         let analytics_for_mcp: AnalyticsReport = Arc::new(|event: &str, props: serde_json::Value| {
@@ -8252,10 +8394,11 @@ impl CliRemote {
                     Box::pin(async move { reg.device_has_capability(&id, Capability::ChatContinueInNewChat).await })
                 })
             })
-            .with_bots(bots.chat_bots_port()),
+            .with_bots(bots.chat_bots_port())
+            .with_operations(&operations),
         );
 
-        let remote_bots = bots.remote_bot_service(Arc::clone(&clock), Arc::clone(&random))?;
+        let remote_bots = bots.remote_bot_service(&operations);
 
         let host_feed = Arc::new(HostFeedService::new(HostFeedOptions {
             source: Arc::new(aiden_remote_host::workspace_application::ClosureHostFeedSource::new({
@@ -8411,6 +8554,23 @@ impl CliRemote {
         }));
 
         let instance_id = state.snapshot().await.map_err(|e| e.to_string())?.instance_id;
+        // Alerts on phones whose app is closed (`docs/push.md`); off while no relay is set up.
+        let push = {
+            let service = PushService::new(PushServiceDeps {
+                registry: Arc::clone(&state) as _,
+                sender: push_sender.unwrap_or_else(|| Arc::new(RelaySender::from_env(env))),
+                random: Arc::clone(&random),
+                now: Arc::clone(&now_fn),
+                instance_id: instance_id.clone(),
+            });
+            let names = Arc::clone(&bots.bot_store);
+            let name = Arc::new(move |bot_id: &str| Some(names.get(bot_id).ok()??.name));
+            let listed = Arc::clone(&remote_chats) as _;
+            HostPush::new(service, listed, name, &instance_id, tokio::runtime::Handle::current())
+        };
+        let push_detach = push.follow_runs(&remote_run_journal);
+        bots.deliveries.set_push(Some(push.clone()));
+        let alerting = Arc::downgrade(&bots);
         let progress = Arc::new(
             ChatProgressService::new(
                 ChatProgressPorts {
@@ -8663,21 +8823,6 @@ impl CliRemote {
             }),
         );
 
-        let ledger = IdempotencyLedger::new(
-            None,
-            LedgerOptions::new(
-                {
-                    let c = Arc::clone(&clock);
-                    Arc::new(move || c.now_ms())
-                },
-                {
-                    let r = Arc::clone(&random);
-                    Arc::new(move || format!("op_{}", r.bytes(24).map(|b| b64url(&b)).unwrap_or_default()))
-                },
-            ),
-        )
-        .map_err(|e| format!("{e:?}"))?;
-
         let browser_clock = Arc::clone(&clock);
         let browser = Arc::new(RemoteWorkspaceBrowserService::new(BrowserOptions {
             instance_id,
@@ -8694,8 +8839,8 @@ impl CliRemote {
             application: Arc::clone(&workspaces) as Arc<dyn WorkspaceApplicationPort>,
             selection: Some(Arc::clone(&browser) as Arc<dyn aiden_remote_host::workspaces::WorkspaceSelectionPort>),
             clone: None,
-            idempotency: ledger,
-            persist_idempotency: None,
+            idempotency: operations.ledger.clone(),
+            persist_idempotency: Some(Arc::clone(&operations.persist)),
             approval_mode: Arc::new(|| ApprovalMode::Ask),
             notify_changed: Some(Arc::clone(&workspaces_changed)),
             git_summaries: None,
@@ -8715,6 +8860,7 @@ impl CliRemote {
                 let hints = inbox_hints.clone();
                 Arc::new(move || hints.notify(InboxHintDomain::Schedules))
             },
+            &operations,
         );
         let memory_settings: Arc<dyn MemorySettingsPort> =
             Arc::new(aiden_remote_host::memory_settings::MemorySettingsService::new(
@@ -8729,7 +8875,7 @@ impl CliRemote {
         let api_models = Arc::clone(&models_port);
         let api_usage = Arc::clone(&usage_source);
         let api_hints = inbox_hints.clone();
-        let workspace_api = memoize_workspace_api(Arc::new(move |_instance_id: String| {
+        let workspace_api = push.while_served(memoize_workspace_api(Arc::new(move |_instance_id: String| {
             let api_workspaces = Arc::clone(&api_workspaces);
             let api_chats = Arc::clone(&api_chats);
             let api_streams = api_streams.clone();
@@ -8746,14 +8892,11 @@ impl CliRemote {
                     usage: Some(api_usage),
                     settle: Some(Arc::new(move || {
                         api_hints.service().disconnect_all();
-                        let s = settle_streams.clone();
-                        Box::pin(async move {
-                            drop(s.settle_persistence().await);
-                        })
+                        settle_streams.save_before_stop()
                     })),
                 })
             })
-        }));
+        })));
 
         let health_platform = if cfg!(target_os = "macos") {
             "mac"
@@ -8822,6 +8965,7 @@ impl CliRemote {
             schedules: Some(schedule_port),
             host_feed_live: Some(Arc::clone(&host_feed)),
             inbox_hints: Some(Arc::clone(inbox_hints.service())),
+            push: Some(PushRoutes::new(push.service().clone())),
             host_runs: Some(Arc::clone(&host_runs) as Arc<dyn HostRunsPort>),
             progress_port: Some(Arc::new(CliChatProgressPort { service: Arc::clone(&progress) })),
             memory_settings: Some(memory_settings),
@@ -8907,6 +9051,7 @@ impl CliRemote {
                 let owners_c = Arc::clone(&owners);
                 let host_feed_c = Arc::clone(&host_feed);
                 let inbox_hints_c = inbox_hints.clone();
+                let push_c = push.clone();
                 let host_runs_c = Arc::clone(&host_runs);
                 let progress_c = Arc::clone(&progress);
                 let daemon_chats_c = Arc::clone(&daemon_chats);
@@ -8919,6 +9064,7 @@ impl CliRemote {
                     let owners_c = Arc::clone(&owners_c);
                     let host_feed_c = Arc::clone(&host_feed_c);
                     let inbox_hints_c = inbox_hints_c.clone();
+                    let push_c = push_c.clone();
                     let host_runs_c = Arc::clone(&host_runs_c);
                     let progress_c = Arc::clone(&progress_c);
                     let daemon_chats_c = Arc::clone(&daemon_chats_c);
@@ -8933,6 +9079,7 @@ impl CliRemote {
                                 owners: &owners_c,
                                 host_feed: &host_feed_c,
                                 inbox_hints: &inbox_hints_c,
+                                push: &push_c,
                                 host_runs: &host_runs_c,
                                 progress: &progress_c,
                                 daemon_chats: &daemon_chats_c,
@@ -8976,6 +9123,7 @@ impl CliRemote {
             turn_runner,
             host_feed,
             inbox_hints,
+            push,
             host_runs,
             progress,
             daemon_chats,
@@ -8984,7 +9132,13 @@ impl CliRemote {
             stderr,
             _triage_wake: Mutex::new(Some(triage_wake)),
             _chat_index_sub: Mutex::new(Some(chat_index_sub)),
-            _run_change_detach: Mutex::new(Some(run_change_detach)),
+            _run_change_detach: Mutex::new(Some(Box::new(move || {
+                run_change_detach();
+                push_detach();
+                if let Some(bots) = alerting.upgrade() {
+                    bots.deliveries.set_push(None);
+                }
+            }))),
         })
     }
 
@@ -9093,6 +9247,7 @@ impl CliRemote {
                 bind_mode: Some(BindMode::Loopback),
                 mcp_port: Some(0),
                 state_deps: None,
+                push_sender: None,
                 stderr,
             },
             env,
@@ -9127,6 +9282,7 @@ impl CliRemote {
                 owners: &self.owners,
                 host_feed: &self.host_feed,
                 inbox_hints: &self.inbox_hints,
+                push: &self.push,
                 host_runs: &self.host_runs,
                 progress: &self.progress,
                 daemon_chats: &self.daemon_chats,
@@ -9187,11 +9343,14 @@ impl CliRemote {
         Ok(())
     }
 
-    /// Stops MCP and Remote HTTPS listeners and settles in-flight work.
+    /// Stops MCP and the Remote HTTPS listeners. The replies end in between: a connected phone still
+    /// hears how its reply ended, and the streams are saved with that ending.
     pub async fn stop(&self) {
-        // Close MCP listener first so no outside app starts a turn while the rest stops.
-        self.mcp.stop().await;
-        self.inbox_hints.service().close();
+        let quiet = || {
+            self.push.service().suspend();
+            self.inbox_hints.service().close();
+        };
+        stopping::end_replies(self.mcp.stop(), quiet, self.daemon_chats.stop()).await;
         self.service.stop_and_settle().await;
     }
 
@@ -9249,8 +9408,8 @@ impl CliRemote {
                 Ok(aiden_json_to_serde(&st.to_value()))
             }
             "devices" => {
-                let doc = self.state.snapshot().await.map_err(|e| e.to_string())?;
-                Ok(aiden_json_to_serde(&doc.to_value()).get("devices").cloned().unwrap_or_else(|| json!([])))
+                let devices = self.state.list_devices().await.map_err(|e| e.to_string())?;
+                Ok(Value::Array(devices.iter().map(|device| aiden_json_to_serde(&device.to_value())).collect()))
             }
             "revoke" => {
                 let Some(id) = value.filter(|s| !s.is_empty()) else {
@@ -9264,6 +9423,7 @@ impl CliRemote {
                         owners: &self.owners,
                         host_feed: &self.host_feed,
                         inbox_hints: &self.inbox_hints,
+                        push: &self.push,
                         host_runs: &self.host_runs,
                         progress: &self.progress,
                         daemon_chats: &self.daemon_chats,
@@ -9763,6 +9923,8 @@ pub struct ServeOptions {
     pub mcp_port: Option<u16>,
     /// Optional [`StateDependencies`] override (e.g. fast digest for tests).
     pub state_deps: Option<Arc<dyn StateDependencies>>,
+    /// Optional sender of phone alerts (defaults to the built-in relay, which is off).
+    pub push_sender: Option<Arc<dyn PushSender>>,
     /// When `true`, starts server analytics inside `serve_owned` and flushes it on teardown.
     pub start_analytics: bool,
     #[doc(hidden)]
@@ -9792,6 +9954,7 @@ impl Default for ServeOptions {
             bind_mode: None,
             mcp_port: None,
             state_deps: None,
+            push_sender: None,
             start_analytics: false,
             test_hooks: ServeTestHooks::default(),
         }
@@ -10028,6 +10191,7 @@ async fn serve_with_handles(
     let detached = env.get(DETACHED_SERVE_ENV) == Some("1");
     let mut lease = acquire_lease(&agent_dir.join("serve"), detached, options.test_hooks.owner_argv.clone())?;
     let mcp_watch = record_serve_mcp_groups(agent_dir);
+    let _log_rotation = ServeLogRotation::start(agent_dir);
 
     let outcome = serve_owned(agent_dir, shutdown, options, env, on_started).await;
 
@@ -10232,6 +10396,7 @@ async fn serve_owned(
                     bind_mode: options.bind_mode,
                     mcp_port: options.mcp_port,
                     state_deps: options.state_deps.clone(),
+                    push_sender: options.push_sender.clone(),
                     stderr: Arc::clone(&options.stderr),
                 },
                 env,

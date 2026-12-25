@@ -1606,7 +1606,8 @@ struct PolicyDescription {
     rules_current: Arc<dyn Fn() -> BoxFuture<bool> + Send + Sync>,
 }
 
-fn page_text_bot_rule(rule: &ApprovalRule) -> BotRule {
+/// A text rule on Settings, Approvals as one of the Bot's own.
+pub fn page_text_bot_rule(rule: &ApprovalRule) -> BotRule {
     BotRule {
         id: format!("custom.{}", rule.id),
         action_class: None,

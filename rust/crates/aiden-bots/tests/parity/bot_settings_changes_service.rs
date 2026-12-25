@@ -39,6 +39,8 @@ impl Harness {
             daily_check_ins: true,
             notifications: default_bot_interruptions(),
             model: Some(BotSettingsModelRef { provider_id: "provider:a".into(), model_id: "model:slow".into() }),
+            computer: None,
+            schedules: None,
         })));
         let revision = Arc::new(Mutex::new(1u32));
         let models = Arc::new(Mutex::new(models));
@@ -104,6 +106,8 @@ impl Harness {
             new_id: Some(Box::new(move || {
                 format!("00000000-0000-4000-8000-{:012}", n_c.fetch_add(1, Ordering::SeqCst) + 1)
             })),
+            computers: None,
+            schedules: None,
         });
         Self { dir, service, values, revision, models, before_write, writes, entries }
     }
@@ -349,6 +353,8 @@ fn turning_daily_check_ins_on_or_raising_notifications_a_day_waits_for_the_perso
         daily_check_ins: false,
         notifications: default_bot_interruptions(),
         model: Some(BotSettingsModelRef { provider_id: "provider:a".into(), model_id: "model:slow".into() }),
+        computer: None,
+        schedules: None,
     };
     init.daily_check_ins = false;
     let h = Harness::new(vec![], Some(init));
@@ -444,6 +450,8 @@ fn a_model_change_on_a_bot_with_no_model_of_its_own_offers_no_undo_and_undo_neve
             daily_check_ins: true,
             notifications: default_bot_interruptions(),
             model: None,
+            computer: None,
+            schedules: None,
         }),
     );
     let text = h.call_owner(json!({ "model": { "providerId": "provider:a", "modelId": "model:fast" } })).unwrap();
@@ -526,6 +534,8 @@ fn a_restarted_app_still_answers_earlier_changes() {
         append_entry: Box::new(|_, _, _| Ok(())),
         now: None,
         new_id: None,
+        computers: None,
+        schedules: None,
     });
     let status = |id: &str, decision| reopened.respond(BOT, id, decision, None).unwrap().status;
     assert_eq!(status(&applied, Undo), Some(BotSettingsChangeStatus::Restored));
@@ -570,6 +580,8 @@ fn an_undo_that_could_not_be_written_stays_open() {
         append_entry: Box::new(|_, _, _| Ok(())),
         now: None,
         new_id: None,
+        computers: None,
+        schedules: None,
     });
     assert_eq!(broken.respond(BOT, &cid, Undo, None).unwrap_err().to_string(), "disk full");
     assert_eq!(h.respond(&cid, Undo).status, Some(BotSettingsChangeStatus::Restored));
