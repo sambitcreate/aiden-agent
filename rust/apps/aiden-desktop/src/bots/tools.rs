@@ -234,7 +234,7 @@ use super::health::DesktopBotHealthDeps;
 use super::issues::desktop_issue_service;
 use super::learning::BotLearning;
 use super::routine_events::host_for_profile;
-use super::self_readout::{SelfReadout, self_readout_candidates};
+use super::self_readout::self_readout_candidates;
 use crate::bot_computers::DesktopBotComputers;
 use crate::quit::LateSlot;
 use crate::turns::generation::{PiRuntime, ProviderBook};
@@ -4486,16 +4486,7 @@ impl BotToolAssemblySources for DesktopBotToolSources {
             self.services.peer_host(),
         ));
         tools.push(update_bot_candidate(bot_id, &self.services.settings_changes));
-
-        tools.extend(self_readout_candidates(
-            SelfReadout {
-                bot_id: bot_id.to_owned(),
-                pi_runtime: Arc::clone(&self.ctx.pi_runtime),
-                rules: Arc::clone(&self.ctx.rule_store),
-                stores: Arc::clone(&self.ctx.stores),
-            },
-            facts,
-        ));
+        tools.extend(self_readout_candidates(&self.ctx, bot_id, facts));
 
         // 8. Routine notes, quiet-turn signal, waits, routines, and wake-ups, once the routine host runs.
         tools.push(routine_no_update_candidate(bot_id, self.services.no_update_tracker.clone()));

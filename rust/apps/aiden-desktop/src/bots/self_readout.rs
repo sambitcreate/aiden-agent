@@ -8,23 +8,14 @@ use aiden_agent_core::tool::SpecTool;
 use aiden_approvals::approval_mode::effective_approval_mode;
 use aiden_bot_runtime::bot_tool_policy::BotToolFacts;
 use aiden_bot_runtime::tools::{BotToolCandidate, BotToolReplay};
-use aiden_bots::rules::store::BotRuleStore;
 use aiden_bots::rules::tool::{BotRulesCapabilities, BotRulesSnapshot, bot_list_rules_tool};
 use aiden_chat_orchestration::app_tools::usage::{UsagePort, aiden_usage_tool};
-use aiden_config::PortableConfigStores;
 use aiden_json::{Value, json};
 use aiden_limits::spending::spending_status_to_value;
 use aiden_limits::spending_core::ScopeKind;
 
+use super::tools::DesktopBotToolContext;
 use crate::turns::generation::PiRuntime;
-
-/// Where a Bot's answers come from.
-pub(super) struct SelfReadout {
-    pub bot_id: String,
-    pub pi_runtime: Arc<Mutex<Option<PiRuntime>>>,
-    pub rules: Arc<BotRuleStore>,
-    pub stores: Arc<PortableConfigStores>,
-}
 
 /// One Bot's own spending.
 struct OwnSpending {
@@ -51,8 +42,14 @@ impl UsagePort for OwnSpending {
 }
 
 /// The two tools, for the access this turn was admitted with.
-pub(super) fn self_readout_candidates(from: SelfReadout, facts: &BotToolFacts) -> [BotToolCandidate; 2] {
-    let SelfReadout { bot_id, pi_runtime, rules, stores } = from;
+pub(super) fn self_readout_candidates(
+    ctx: &DesktopBotToolContext,
+    bot_id: &str,
+    facts: &BotToolFacts,
+) -> [BotToolCandidate; 2] {
+    let bot_id = bot_id.to_owned();
+    let (pi_runtime, rules, stores) =
+        (Arc::clone(&ctx.pi_runtime), Arc::clone(&ctx.rule_store), Arc::clone(&ctx.stores));
     let usage = aiden_usage_tool(Arc::new(OwnSpending { bot_id: bot_id.clone(), pi_runtime }));
     let facts = facts.clone();
     let list = bot_list_rules_tool(move || {
