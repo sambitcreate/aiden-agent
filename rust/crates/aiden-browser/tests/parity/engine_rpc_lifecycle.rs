@@ -68,6 +68,32 @@ fn each_new_engine_process_reports_a_new_process_generation() {
     engine.shutdown();
 }
 
+/// Everybody who waited for the engine that died learns it, and the last of them may do so when another
+/// one has started a new engine already.
+#[test]
+fn an_engine_that_died_does_not_take_the_next_one_along() {
+    let (_dir, bin) = stub(
+        r#"if [ -e "$0.died" ]; then
+  while IFS= read -r line; do id=${line#*\"id\":}; printf '{"id":%s,"result":{}}\n' "${id%%,*}"; done
+else
+  for n in 1 2 3 4 5 6 7 8; do IFS= read -r line; done
+  : > "$0.died"
+fi"#,
+    );
+    let engine = SidecarBrowserEngine::with_binary(bin).with_rpc_timeout(Duration::from_secs(20));
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                let died = engine.interact("t", "evaluate", json!({})).expect_err("the first engine died");
+                assert!(matches!(died, BrowserEngineError::ProcessCrashed(_)), "{died:?}");
+                engine.interact("t", "evaluate", json!({})).expect("the second engine answers");
+            });
+        }
+    });
+    assert_eq!(engine.process_generation(), 2, "the second engine was left alone");
+    engine.shutdown();
+}
+
 /// Exit code 40 is the engine that left without `cef::shutdown` because DevTools did not close in time.
 #[test]
 fn an_engine_that_was_asked_to_quit_may_end_with_any_code() {

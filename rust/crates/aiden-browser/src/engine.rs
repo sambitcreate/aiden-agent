@@ -1162,33 +1162,6 @@ impl SidecarBrowserEngine {
             .map_err(|err| BrowserEngineError::ProcessCrashed(err.to_string()))
     }
 
-    /// Ends the running process, if any; it was asked to go, so any exit code is a normal end. The
-    /// next request may start a new one, unless [`BrowserEngine::shutdown`] closed the engine.
-    fn stop_process(&self) {
-        if let Ok(mut guard) = self.process.lock()
-            && let Some(mut proc) = guard.take()
-        {
-            // Ask for a clean exit first: the engine closes its tabs, flushes the cookie stores of
-            // its on-disk partitions and shuts CEF down. A stuck or crashed engine is killed.
-            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-            let request = SidecarRequest { id, method: "shutdown".to_owned(), params: serde_json::json!({}) };
-            if let Ok(line) = serde_json::to_string(&request)
-                && writeln!(proc.stdin, "{line}").and_then(|()| proc.stdin.flush()).is_ok()
-            {
-                use aiden_core::Clock as _;
-                let clock = aiden_core::SystemClock::new();
-                while clock.monotonic() < Duration::from_secs(3) {
-                    if matches!(proc.child.try_wait(), Ok(Some(_))) {
-                        return;
-                    }
-                    std::thread::park_timeout(Duration::from_millis(20));
-                }
-            }
-            drop(proc.child.kill());
-            drop(proc.child.wait());
-        }
-    }
-
     /// Create the page of a tab (`create_page`); with `wait` answer once it loaded.
     fn open_page(
         &self,
