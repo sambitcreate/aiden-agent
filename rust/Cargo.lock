@@ -1168,6 +1168,7 @@ dependencies = [
  "aiden-icons",
  "aiden-json",
  "aiden-rune-test",
+ "aiden-schedule",
  "aiden-theme",
  "aiden-ui",
  "pretty_assertions",
@@ -2626,6 +2627,7 @@ version = "0.1.0"
 dependencies = [
  "aiden-core",
  "async-trait",
+ "futures-util",
  "pretty_assertions",
  "regex",
  "serde",

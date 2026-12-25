@@ -345,7 +345,9 @@ impl WorkspaceWorktreeDependencies for Host {
         self.workspaces.remove(workspace_id);
         Ok(())
     }
-    fn begin_workspace_mutation(&mut self, _workspace_id: &str) {}
+    fn begin_workspace_mutation(&mut self, _workspace_id: &str) -> ServiceResult<()> {
+        Ok(())
+    }
     fn finish_workspace_mutation(&mut self, _workspace_id: &str) {}
     fn workspace_is_changing(&mut self, _workspace_id: &str) -> bool {
         false

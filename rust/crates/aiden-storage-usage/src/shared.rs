@@ -194,6 +194,7 @@ pub struct StorageItem {
 #[serde(rename_all = "kebab-case")]
 pub enum StorageProtectionReason {
     UnknownGitState,
+    UncheckedGitState,
     Active,
     Terminal,
     Changing,
@@ -209,6 +210,7 @@ impl StorageProtectionReason {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::UnknownGitState => "unknown-git-state",
+            Self::UncheckedGitState => "unchecked-git-state",
             Self::Active => "active",
             Self::Terminal => "terminal",
             Self::Changing => "changing",
@@ -230,6 +232,9 @@ impl StorageProtectionReason {
 pub const fn storage_protection_copy(reason: StorageProtectionReason) -> &'static str {
     match reason {
         StorageProtectionReason::UnknownGitState => "Aiden couldn\u{2019}t read its Git state",
+        StorageProtectionReason::UncheckedGitState => {
+            "Aiden didn\u{2019}t check its Git state because the scan stopped early"
+        }
         StorageProtectionReason::Active => "A chat is using it right now",
         StorageProtectionReason::Terminal => "A terminal is open in it",
         StorageProtectionReason::Changing => "Aiden is changing it right now",
@@ -291,13 +296,19 @@ pub struct StorageWorktreeFacts {
     pub terminal_open: bool,
     pub changing: bool,
     pub git_state_known: bool,
+    /// The scan stopped before Git was asked, which is not a failed read.
+    pub git_state_skipped: bool,
     pub routine_count: Option<usize>,
 }
 
 /// The first reason a worktree must be kept, or `None` when removing it loses nothing.
 pub fn worktree_protection_reason(facts: &StorageWorktreeFacts) -> Option<StorageProtectionReason> {
     if !facts.git_state_known {
-        return Some(StorageProtectionReason::UnknownGitState);
+        return Some(if facts.git_state_skipped {
+            StorageProtectionReason::UncheckedGitState
+        } else {
+            StorageProtectionReason::UnknownGitState
+        });
     }
     let Some(routine_count) = facts.routine_count else {
         return Some(StorageProtectionReason::UnknownRoutines);

@@ -269,6 +269,35 @@ fn cards_expire_after_thirty_days_and_never_pass_five_hundred() {
     assert!(f.service.get(&first.id).unwrap().is_some());
 }
 
+/// Main checks the 30 days only when it writes a card (service.ts `prune`), so there an old card can
+/// still be approved.
+#[test]
+fn a_card_nobody_answered_in_thirty_days_is_neither_shown_nor_applied() {
+    let f = fixture();
+    let applied = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&applied);
+    let apply = move |_: &CommitContext<'_>| {
+        count.fetch_add(1, Ordering::SeqCst);
+        Ok(CommitResult::new("Added."))
+    };
+    f.service.register(ProposalKind::WorkspaceAdd, Arc::new(apply));
+    let answered = f.service.create(add_input("Answered")).unwrap().view;
+    let old = f.service.create(add_input("Old")).unwrap().view;
+    f.service.respond(Decision::approve(&answered.id, &answered.digest), local()).unwrap();
+    f.clock.advance(30 * 24 * 60 * 60 * 1000 - 1);
+    assert_eq!(f.service.list(&old.chat_id).unwrap().len(), 2);
+    f.clock.advance(1);
+    assert!(f.service.get(&old.id).unwrap().is_none());
+    assert!(f.service.payload(&old.id).unwrap().is_none());
+    let left: Vec<String> = f.service.list(&old.chat_id).unwrap().into_iter().map(|view| view.id).collect();
+    assert_eq!(left, [answered.id], "a receipt stays until it is pruned");
+    for decision in [Decision::approve(&old.id, &old.digest), Decision::decline(&old.id, &old.digest)] {
+        let error = f.service.respond(decision, local()).unwrap_err();
+        assert_eq!(error.kind, ProposalErrorKind::NotFound);
+    }
+    assert_eq!(applied.load(Ordering::SeqCst), 1);
+}
+
 #[test]
 fn a_proposal_runs_once_even_when_it_is_approved_twice_at_the_same_time() {
     let f = fixture();

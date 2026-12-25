@@ -41,6 +41,7 @@ pub(super) fn exec_subagent_grep(
             "Search pattern must be at most {MAX_SEARCH_PATTERN_CHARS} characters."
         )));
     }
+    let pattern = &escape_plain_braces(pattern);
     let re = Regex::new(pattern).map_err(|e| SubagentOpError::Safe(format!("Invalid RE2 regular expression: {e}")))?;
     let (root, start) = resolve_existing_in_root(ws, p, signal)?;
     let is_file = fs::metadata(&start).map_err(|_| SubagentOpError::Io)?.is_file();
@@ -72,6 +73,48 @@ pub(super) fn exec_subagent_grep(
         );
     }
     Ok(ToolResult::text(format_bounded_search_result(&search.out, no_matches(search.stopped), &search.warnings)))
+}
+
+/// `pattern` with every `{` that starts no repeat escaped. RE2, which the tool promises, reads it as
+/// text (`impl Foo {`); the `regex` crate refuses it.
+fn escape_plain_braces(pattern: &str) -> String {
+    let mut out = String::with_capacity(pattern.len() + 1);
+    let mut rest = pattern;
+    let mut in_class = false;
+    while let Some(c) = rest.chars().next() {
+        rest = &rest[c.len_utf8()..];
+        match c {
+            '\\' => {
+                out.push(c);
+                let Some(escaped) = rest.chars().next() else { break };
+                out.push(escaped);
+                rest = &rest[escaped.len_utf8()..];
+                // `\p{Greek}` and `\x{1F600}` take their braces with them.
+                if matches!(escaped, 'p' | 'P' | 'x')
+                    && rest.starts_with('{')
+                    && let Some(end) = rest.find('}')
+                {
+                    out.push_str(&rest[..=end]);
+                    rest = &rest[end + 1..];
+                }
+                continue;
+            }
+            '[' => in_class = true,
+            ']' => in_class = false,
+            '{' if !in_class && !starts_repeat(rest) => out.push('\\'),
+            _ => {}
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Whether `rest`, the text after a `{`, makes it `{2}`, `{2,}` or `{2,3}`.
+fn starts_repeat(rest: &str) -> bool {
+    let digits = |text: &str| text.bytes().all(|b| b.is_ascii_digit());
+    let Some((counts, _)) = rest.split_once('}') else { return false };
+    let (least, most) = counts.split_once(',').unwrap_or((counts, ""));
+    !least.is_empty() && digits(least) && digits(most)
 }
 
 impl GrepSearch<'_> {

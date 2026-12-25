@@ -1447,7 +1447,7 @@ pub fn build_remote_bots_extensions_with_attachments(
     session_options.default_timezone = Some(Arc::new(aiden_schedule::tz::system_timezone));
     session_options.notify_bots_changed = Some(notify_bots);
     session_options.now = Some(now_fn);
-    let sessions_service = Arc::new(AidenRemoteBotSessionService::new(session_options));
+    let sessions_service = runtime.refreshing_remote_cards(AidenRemoteBotSessionService::new(session_options));
 
     let files_service = Arc::new(AidenRemoteBotFileService::new(
         DESKTOP_AUDIENCE_ID,
@@ -1579,6 +1579,7 @@ pub fn build_chat_bots(runtime: &Arc<DesktopBotRuntime>) -> ChatBots {
 
 #[cfg(test)]
 mod tests {
+    mod connect_cards;
     use super::*;
     use crate::app::{App, AppPaths, LaunchEnv};
     use aiden_bot_runtime::bot_access_requests::BotAccessOwner;

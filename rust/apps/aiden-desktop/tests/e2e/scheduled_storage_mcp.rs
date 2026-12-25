@@ -357,6 +357,34 @@ fn settings_scheduled_tasks_and_schedule_store_persist() {
     );
 }
 
+/// rust-only: the field starts from the saved zone (scheduled-tasks-settings.tsx:64-69), so visiting it
+/// writes nothing
+#[test]
+fn visiting_the_default_timezone_keeps_the_saved_one() {
+    use aiden_feature_scheduled::ScheduledSettingsHost as _;
+    use aiden_feature_scheduled::settings_page::TIMEZONE_KEY;
+    const SAVED: &str = "Pacific/Chatham";
+    let mut app = AppHarness::launch(Options::default());
+    app.finish_lm_studio_onboarding();
+    app.h.update(|s, _| {
+        s.scheduled_settings_set_timezone(SAVED.to_owned());
+    });
+    let mut app = app.relaunch();
+    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::ScheduledTasks);
+    app.wait_until("the saved zone", |a| {
+        a.h.by_key(TIMEZONE_KEY).is_some() && a.state().scheduled_settings_state().timezone_edit.text == SAVED
+    });
+    let settings = app.paths().user_data.join("settings.json");
+    let before = std::fs::read_to_string(&settings).unwrap();
+    assert!(before.contains(SAVED), "{before}");
+    app.h.focus(TIMEZONE_KEY);
+    app.pump();
+    app.h.focus("sched-enable");
+    app.pump();
+    assert!(!app.state().scheduled_settings_state().timezone_focused);
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), before);
+}
+
 // ── R-sched-A1: scheduled tasks run in the app ─────────────────────────────────────────────────
 
 /// Saves a chat task through the Scheduled view's editor; returns its id and next fire time.
@@ -477,6 +505,34 @@ fn run_now_runs_a_scheduled_task_into_its_chat_right_away() {
     // Running by hand does not use up the next scheduled fire.
     let task = app.h.state().scheduled_view_state().tasks.iter().find(|t| t.id == task_id).cloned().unwrap();
     assert_eq!(task.next_run_at, Some(next));
+}
+
+/// rust-only: pausing a task that is answering cancels the run by hand: its record names the chat and
+/// the chat says so (main/services/schedule-execution.ts:567-572, 955, 982)
+#[test]
+fn a_run_cancelled_by_hand_is_said_in_its_chat_and_named_in_its_record() {
+    let mut app = AppHarness::launch(Options::default());
+    app.finish_lm_studio_onboarding();
+    let prompt = "Scheduled e2e: this one is cancelled.";
+    let (task_id, next) = save_scheduled_task(&mut app, "Cancelled by hand", prompt);
+    app.provider.hold_completions();
+    app.clock.advance(u64::try_from(next - app.clock.now_ms()).unwrap() + 1_000);
+    app.wait_until("the run's request", |a| prompt_was_sent(a, prompt));
+
+    // The open list knows the running task's revision, so its Pause is not refused as out of date.
+    app.h.update(|s, _| s.scheduled_pause_task(task_id.clone()));
+    let paused = app.h.state().scheduled_view_state().tasks.iter().any(|task| task.id == task_id && !task.enabled);
+    assert!(paused, "{:?}", app.state().toasts);
+    app.wait_until("the cancelled run to be recorded", |a| !recorded_runs(a, &task_id).is_empty());
+    let runs = recorded_runs(&app, &task_id);
+    assert_eq!(runs.len(), 1);
+    assert_eq!(run_field(&runs[0], "result"), Some("blocked"));
+    assert_eq!(runs[0].get("cancelled").and_then(aiden_json::Value::as_bool), Some(true));
+    let chat_id = run_field(&runs[0], "chatId").expect("the run names its chat").to_owned();
+    app.wait_until("the chat to say the run was cancelled", |a| {
+        chat_text(a, &chat_id).contains("Scheduled task was cancelled.")
+    });
+    app.provider.release_completions();
 }
 
 #[test]

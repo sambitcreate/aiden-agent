@@ -143,7 +143,11 @@ fn conditional_chat_reads_answer_304_and_track_every_input() {
             ..FixtureOptions::default()
         })
     });
-    chat.edit(|chat| *chat = ChatBackend::get(&*store, &chat_id).unwrap().unwrap());
+    chat.edit(|chat| {
+        *chat = ChatBackend::get(&*store, &chat_id).unwrap().unwrap();
+        // The chat main's fixture edits in place has no store token (aiden-remote-chats.test.ts, `fixture`).
+        chat.remove("summaryRevision");
+    });
     let title_pending = Arc::new(AtomicBool::new(false));
     let pending = Arc::clone(&title_pending);
     let service = Arc::new(service.with_summary_sources(SummarySources {

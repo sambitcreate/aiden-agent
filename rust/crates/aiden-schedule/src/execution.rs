@@ -13,7 +13,7 @@ use aiden_core::utf16_prefix;
 use async_trait::async_trait;
 use tokio::sync::watch;
 
-use crate::chat_delivery::{ScheduledRunTrigger, TaskRunDeliveryOptions, TaskRunOutcome, TaskRunSkipReason};
+use crate::chat_delivery::{RunChat, ScheduledRunTrigger, TaskRunDeliveryOptions, TaskRunOutcome, TaskRunSkipReason};
 use crate::precheck::{
     PrecheckCommit, PrecheckGate, PrecheckRunnerPort, PrecheckStateStore, TurnAdmitted, gate_precheck, has_precheck,
 };
@@ -161,12 +161,14 @@ impl ScheduledTaskExecution {
         true
     }
 
-    /// TS `cancelAll()`.
-    pub fn cancel_all(&self) {
-        let senders: Vec<watch::Sender<bool>> = Self::lock(&self.cancels).values().cloned().collect();
-        for cancel in senders {
+    /// TS `cancelAll()`: the tasks whose runs it stopped.
+    pub fn cancel_all(&self) -> Vec<String> {
+        let runs: Vec<(String, watch::Sender<bool>)> =
+            Self::lock(&self.cancels).iter().map(|(id, cancel)| (id.clone(), cancel.clone())).collect();
+        for (_, cancel) in &runs {
             cancel.send(true).ok();
         }
+        runs.into_iter().map(|(id, _)| id).collect()
     }
 
     /// TS `run(task, runId, trigger)`: one run per task at a time, recorded, counted, notified
@@ -266,13 +268,21 @@ impl ScheduledTaskExecution {
             event_text: options.event_text.clone(),
             cancel: Some(cancel.clone()),
             admitted,
+            chat: RunChat::default(),
         };
+        let chat = options.chat.clone();
+        let delivery = Arc::clone(&self.delivery);
+        let mut work = Box::pin(async move { delivery.deliver(task, options).await });
         // A cancelled run settles at once: the scheduler may be waiting for it (pause, delete,
-        // edit, the kill switch), so it must not wait on the chat to stop its turn.
+        // edit, the kill switch), so it must not wait on the chat to stop its turn. The delivery
+        // goes on by itself, so the chat still says the run was cancelled.
         let mut stop = cancel.clone();
         let delivered = tokio::select! {
-            outcome = self.delivery.deliver(task, options) => outcome,
-            Ok(_) = stop.wait_for(|cancelled| *cancelled) => Err(CANCELLED.to_owned()),
+            outcome = &mut work => outcome,
+            Ok(_) = stop.wait_for(|cancelled| *cancelled) => {
+                drop(tokio::spawn(work));
+                return Ended { chat_id: chat.get(), ..Ended::failed(CANCELLED) };
+            }
         };
         match delivered {
             Ok(TaskRunOutcome::Ran { chat_id, execution } | TaskRunOutcome::FellBack { chat_id, execution }) => Ended {
