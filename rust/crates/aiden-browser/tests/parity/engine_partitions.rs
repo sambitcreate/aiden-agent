@@ -73,3 +73,31 @@ fn a_named_profile_keeps_its_cookies_across_an_engine_restart_and_incognito_does
     }
     second.shutdown();
 }
+
+/// `import_cookies` before the profile ever opened a page: `browserSession(profileId)` makes the
+/// partition's session there too, so the cookies are on disk.
+#[test]
+fn cookies_imported_before_a_profiles_first_page_are_there_after_a_restart() {
+    let site = cookie_site();
+    let profile = tempfile::tempdir().expect("engine profile");
+    let engine = || SidecarBrowserEngine::with_binary(bundled_browser_engine()).with_profile_dir(profile.path().into());
+    let cookie = json!({
+        "name": "k", "value": "imported", "domain": "", "path": "/", "expires": 4_102_444_800_f64,
+        "url": format!("{site}/"),
+    });
+
+    let first = engine();
+    assert_eq!(first.import_cookies("profile-new", vec![cookie]).expect("import"), 1);
+    first
+        .create_page(UserAction::explicit(), "ws", "same", "profile-new", Some(&format!("{site}/read")))
+        .expect("its first page");
+    assert_eq!(cookie_of(&first, "same"), json!("k=imported"), "the profile's page finds them");
+    first.shutdown();
+
+    let second = engine();
+    second
+        .create_page(UserAction::explicit(), "ws", "after", "profile-new", Some(&format!("{site}/read")))
+        .expect("a page after the restart");
+    assert_eq!(cookie_of(&second, "after"), json!("k=imported"));
+    second.shutdown();
+}

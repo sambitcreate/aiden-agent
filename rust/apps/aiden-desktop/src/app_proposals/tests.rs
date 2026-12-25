@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use aiden_app_proposals::{Decision, ProposalStatus, RespondOptions};
+use aiden_app_proposals::{Decision, ProposalKind, ProposalStatus, RespondOptions, Secrets};
 use aiden_chat_orchestration::unattended_turn::UnattendedTurn;
 use aiden_chats::{AppendMeta, NewChat};
 use aiden_core::{EnvSnapshot, Platform};
@@ -209,6 +209,54 @@ fn each_turn_gets_the_tools_it_may_use() {
     let run = UnattendedTurn { scheduled_run: true, ..Default::default() };
     let run = AppToolsTurn { permission: "full".to_owned(), audience: run, ..turn("chat", Some(&folder)) };
     assert_eq!(names(&s, run), Vec::<String>::new());
+}
+
+/// Nobody is asked about the edit when a card is approved, so the card waits for it.
+#[test]
+fn an_unsaved_file_keeps_its_workspace_and_its_chat() {
+    let temp = TempDir::new().unwrap();
+    let mut s = test_app(&temp);
+    let folder = temp.path().join("project");
+    std::fs::create_dir_all(&folder).unwrap();
+    let record = json!({
+        "id": "project", "name": "Project", "folderPath": folder.to_string_lossy().as_ref(),
+        "permission": "ask", "createdAt": 1, "updatedAt": 1,
+    });
+    s.services.stores.save_workspace(&record, None).unwrap();
+    s.reload_workspaces();
+    s.environment_ui.files_workspace_folder = Some(folder);
+    s.environment_ui.open_file = Some("notes.md".to_owned());
+    s.environment_ui.file_dirty = true;
+
+    let host = Arc::clone(&s.app_proposals_service().host);
+    let change = |kind| {
+        let payload = json!({ "workspaceId": "project" });
+        commit::Approved { kind, payload, secrets: Secrets::default(), remote: false }
+    };
+    let why = "Save or discard the unsaved edits to notes.md first, then remove this workspace.";
+    let refused = commit::apply(&mut s, &change(ProposalKind::WorkspaceRemove)).expect_err("refused");
+    assert_eq!(refused, why);
+    let answer = Arc::new(Mutex::new(None));
+    let (slot, worker, removal) =
+        (Arc::clone(&answer), Arc::clone(&host), change(ProposalKind::WorkspaceWorktreeRemove));
+    std::thread::spawn(move || {
+        let result = commit::apply_here(&worker, &removal).expect("a worktree's removal runs on the worker");
+        worker.window.post(move |_| *slot.lock().unwrap() = Some(result.map(drop)));
+    });
+    run_until(&mut s, |_| answer.lock().unwrap().is_some());
+    assert_eq!(answer.lock().unwrap().take().unwrap().expect_err("refused"), why);
+    assert!(s.services.stores.get_workspace("project").unwrap().is_some());
+
+    // The chat a tool wants to show waits as well.
+    let opened = Arc::new(Mutex::new(None));
+    let slot = Arc::clone(&opened);
+    std::thread::spawn(move || {
+        let result = host.open_chat("other".to_owned());
+        host.window.post(move |_| *slot.lock().unwrap() = Some(result));
+    });
+    run_until(&mut s, |_| opened.lock().unwrap().is_some());
+    assert_eq!(opened.lock().unwrap().take().unwrap().unwrap(), json!({ "status": "blocked" }));
+    assert!(matches!(s.route(), aiden_shell_core::route::Route::Home));
 }
 
 fn git(folder: &Path, args: &[&str]) -> String {

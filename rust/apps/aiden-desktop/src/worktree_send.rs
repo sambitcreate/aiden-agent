@@ -423,12 +423,15 @@ pub fn select_checkout(s: &mut App) {
 
 /// `onSelectWorktree(workspaceId)`: the draft moves to that managed worktree, as it is now.
 pub fn select_worktree(s: &mut App, workspace_id: &str) {
+    if s.held_by_open_work() {
+        return;
+    }
     // An existing worktree is used as it is, never as a base for another (TS reports a failure
     // with "Couldn't move this chat to that worktree.").
     if let Err(error) = s.set_draft_git_mode(ChatDraftGitMode::Checkout) {
         s.toast_error_now(&error.to_string(), None);
     }
-    aiden_feature_composer::ComposerHost::select_workspace(s, workspace_id);
+    s.enter_workspace(workspace_id);
     s.workspace_folder.branch_menu_open = false;
     s.sync();
 }
@@ -737,7 +740,7 @@ fn commit_send(s: &mut App, key: &str, workspace_id: Option<&str>) {
         // its sidebar group keeps its state (collapsed) instead of the draft-workspace auto-expand.
         let group = crate::workspaces::sidebar_group_id(s, ws);
         let was_expanded = s.shell.expanded.contains(&group);
-        aiden_feature_composer::ComposerHost::select_workspace(s, ws);
+        s.enter_workspace(ws);
         if !was_expanded {
             s.shell.expanded.remove(&group);
         }

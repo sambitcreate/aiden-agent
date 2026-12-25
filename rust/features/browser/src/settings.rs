@@ -1053,7 +1053,7 @@ fn browser_import<H: BrowserHost>(
 }
 
 /// The profile delete confirmation (`AlertDialog`, `keepOpenOnConfirm`): Cancel closes it; Delete
-/// profile runs `profile_delete`, then closes it, and on success manages the default profile.
+/// profile runs `profile_delete`, and [`crate::host::BrowserUiState::profile_delete_ended`] closes it.
 fn delete_profile_alert<H: BrowserHost>(
     profile_id: &str,
     name: &str,
@@ -1079,12 +1079,6 @@ fn delete_profile_alert<H: BrowserHost>(
             on_confirm: Box::new(move |h: &mut H, tx: &mut Tx| {
                 h.browser_ui_mut().settings_busy = true;
                 h.on_browser_command(BrowserPanelCommand::ProfileDelete { profile_id: id.clone() }, tx);
-                let ui = h.browser_ui_mut();
-                ui.settings_busy = false;
-                ui.delete_profile_open = false;
-                if ui.error.is_none() {
-                    ui.manage_profile_id = Some("default".to_owned());
-                }
             }),
         },
         &state,

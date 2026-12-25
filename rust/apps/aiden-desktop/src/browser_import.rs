@@ -8,7 +8,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 
 use aiden_browser::import::{
     BrowserImportResult, BrowserImportSource, browser_import_sources, chromium_encryption_key, import_browser_cookies,
@@ -88,7 +88,7 @@ pub fn import(app: &mut App, source_id: String, profile_id: String, tx: &mut Tx)
         return;
     }
     app.browser.ui.settings_busy = true;
-    let engine = app.services.browser.engine();
+    let browser = Arc::clone(&app.services.browser);
     let now_secs = app.now() as f64 / 1000.0;
     spawn(move || {
         // Refresh known sources and resolve the opaque id: a UI-supplied path never reaches file IO.
@@ -104,11 +104,7 @@ pub fn import(app: &mut App, source_id: String, profile_id: String, tx: &mut Tx)
                 }
                 chromium_encryption_key(source, platform())
             },
-            &mut |cookies| {
-                engine
-                    .import_cookies(&profile_id, cookies.iter().map(imported_cookie_wire).collect())
-                    .map_err(|e| e.to_string())
-            },
+            &mut |cookies| browser.import_cookies(&profile_id, cookies.iter().map(imported_cookie_wire).collect()),
         ))
     });
     tx.wake_after(std::time::Duration::from_millis(16));

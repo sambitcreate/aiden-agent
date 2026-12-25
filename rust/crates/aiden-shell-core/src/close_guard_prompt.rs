@@ -18,6 +18,23 @@ pub struct CloseGuardSources {
     pub images_label: Option<String>,
 }
 
+/// A file with unsaved edits in the Files editor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnsavedFile {
+    pub path: String,
+    /// Its workspace, when that is not the one on screen.
+    pub workspace: Option<String>,
+}
+
+impl UnsavedFile {
+    fn name(&self) -> String {
+        match &self.workspace {
+            Some(workspace) => format!("“{}” in “{workspace}”", self.path),
+            None => format!("“{}”", self.path),
+        }
+    }
+}
+
 /// What the person asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseGuardAction {
@@ -50,9 +67,9 @@ fn surfaces(list: &[CloseGuardSurface]) -> Vec<CloseGuardSurface> {
     if named.is_empty() { vec![Editor] } else { named }
 }
 
-fn name_of(surface: CloseGuardSurface, path: Option<&str>, images_label: Option<&str>) -> String {
+fn name_of(surface: CloseGuardSurface, images_label: Option<&str>) -> String {
     match surface {
-        CloseGuardSurface::Editor => path.map_or_else(|| "the open file".to_owned(), |path| format!("“{path}”")),
+        CloseGuardSurface::Editor => "the open file".to_owned(),
         CloseGuardSurface::Images => images_label
             .map_or_else(|| "the image workflow".to_owned(), |label| format!("the image workflow “{label}”")),
         CloseGuardSurface::Design => "the design canvas".to_owned(),
@@ -67,7 +84,7 @@ pub fn close_guard_saving_prompt(sources: &CloseGuardSources, action: CloseGuard
         [CloseGuardSurface::Design] => "Design canvas save in progress",
         _ => "File save in progress",
     };
-    let names: Vec<_> = saving.iter().map(|surface| name_of(*surface, None, sources.images_label.as_deref())).collect();
+    let names: Vec<_> = saving.iter().map(|surface| name_of(*surface, sources.images_label.as_deref())).collect();
     let before = match action {
         CloseGuardAction::Close => "closing Aiden",
         CloseGuardAction::Reload => "reloading",
@@ -80,21 +97,28 @@ pub fn close_guard_saving_prompt(sources: &CloseGuardSources, action: CloseGuard
     }
 }
 
-/// The "discard unsaved work?" question; `path` is the open file.
+/// The "discard unsaved work?" question; `files` are the editor's unsaved files. Main keeps one
+/// open file and names it; here every workspace may hold one, and each is named.
 pub fn close_guard_discard_prompt(
     sources: &CloseGuardSources,
-    path: Option<&str>,
+    files: &[UnsavedFile],
     action: CloseGuardAction,
 ) -> CloseGuardPrompt {
     let dirty = surfaces(&sources.dirty);
     // The Files editor speaks of edits; the canvas and workflows, of changes.
     let edits = dirty.contains(&CloseGuardSurface::Editor);
     let noun = if edits { "edits" } else { "changes" };
-    let names: Vec<_> = dirty.iter().map(|surface| name_of(*surface, path, sources.images_label.as_deref())).collect();
+    let names: Vec<_> = dirty
+        .iter()
+        .flat_map(|surface| match surface {
+            CloseGuardSurface::Editor if !files.is_empty() => files.iter().map(UnsavedFile::name).collect(),
+            surface => vec![name_of(*surface, sources.images_label.as_deref())],
+        })
+        .collect();
     let joined = join_names(&names);
     let mut letters = joined.chars();
     let subject = letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect());
-    let verb = if dirty.len() == 1 { "has" } else { "have" };
+    let verb = if names.len() == 1 { "has" } else { "have" };
     let (closing, discard) = match (action, edits) {
         (CloseGuardAction::Close, true) => ("Closing", "Discard Edits and Close"),
         (CloseGuardAction::Close, false) => ("Closing", "Discard Changes and Close"),

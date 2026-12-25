@@ -562,7 +562,7 @@ pub fn sync_transcript(app: &mut App) {
 pub fn handle_play(app: &mut App, message_id: &str) {
     let head = app.tts.chat.head();
     if !head.status.is_some_and(|status| status.synthesis_ready) {
-        app.navigate(Route::Settings { section: Some(SettingsSection::Tts.id().to_owned()) });
+        app.go_to(Route::Settings { section: Some(SettingsSection::Tts.id().to_owned()) });
         return;
     }
     match head.latest_source.and_then(|latest| latest.source).filter(|source| source.message_id == message_id) {
