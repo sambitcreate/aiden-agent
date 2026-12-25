@@ -2097,67 +2097,6 @@ pub mod sessions_usage_cache {
         Ok(aj_to_sj(&summary.to_value()))
     }
 
-    /// Runs a CLI advisor attempt, persisting unknown failure/cancellation attempts to
-    /// `<agentDir>/advisor/advisor-attempts.json` before attempting to mark usage recorded.
-    ///
-    /// # Errors
-    /// Returns an error if writing `advisor-attempts.json` itself fails.
-    pub async fn execute_cli_advisor_attempt<F>(
-        agent_dir: &Path,
-        provider_id: &str,
-        model_id: &str,
-        cancel: CancellationToken,
-        run: F,
-    ) -> Result<Value, String>
-    where
-        F: FnOnce(&CancellationToken) -> Result<String, String>,
-    {
-        let attempt_id = uuid::Uuid::new_v4().to_string();
-        let outcome = run(&cancel);
-        let state = match &outcome {
-            Ok(_) => "completed",
-            Err(_) if cancel.is_cancelled() => "cancelled",
-            Err(_) => "failed",
-        };
-        let attempts_file = agent_dir.join("advisor").join("advisor-attempts.json");
-        let mut doc = read_json_value(&attempts_file, json!({ "version": 1, "attempts": [] }))?;
-        let rec = json!({
-            "id": attempt_id,
-            "providerId": provider_id,
-            "modelId": model_id,
-            "state": state,
-            "usageRecorded": false,
-            "timestamp": now_ms(),
-        });
-        if let Some(arr) = doc.get_mut("attempts").and_then(Value::as_array_mut) {
-            arr.push(rec);
-        }
-        atomic_json(&attempts_file, &doc)?;
-
-        let usage_rec = json!({
-            "timestamp": now_ms(),
-            "source": "advisor",
-            "providerId": provider_id,
-            "providerLabel": provider_id,
-            "modelId": model_id,
-            "modelLabel": model_id,
-            "local": false,
-            "status": state,
-            "tokens": null,
-            "costStatus": "unavailable",
-        });
-        if record_usage_record(agent_dir, &usage_rec, Some(&attempt_id)).await.is_ok() {
-            if let Some(arr) = doc.get_mut("attempts").and_then(Value::as_array_mut)
-                && let Some(last) = arr.last_mut()
-                && let Some(obj) = last.as_object_mut()
-            {
-                obj.insert("usageRecorded".to_owned(), Value::Bool(true));
-            }
-            atomic_json(&attempts_file, &doc)?;
-        }
-        Ok(json!({ "attemptId": attempt_id, "state": state }))
-    }
-
     /// Token usage sample for prompt-cache miss detection (Pi `detectCacheMiss`).
     #[derive(Debug, Clone, PartialEq)]
     pub struct PromptCacheUsage {

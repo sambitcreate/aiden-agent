@@ -35,6 +35,7 @@ use aiden_chats::deletion::{ChatDeletionGate, OwnedChatDeletionRelease};
 use aiden_chats::store::{AppendMeta, ChatStore, ChatStoreOptions, NewChat};
 use aiden_compaction::engine::{DEFAULT_COMPACTION_SETTINGS, FileOps, Preparation, SummaryRetryPolicy};
 use aiden_core::{Clock, EnvSnapshot, IdSource, RandomIds, SystemClock};
+use aiden_extensions::advisor::AdvisorAttemptJournal;
 use aiden_extensions::advisor_shared::AdvisorSelectionV1;
 use aiden_extensions::agents_instructions_notice::{AgentsInstructionNotice, AgentsInstructionScope};
 use aiden_extensions::rpiv_todo::{create_todo_extension_runtime, replay_todo_state_entries};
@@ -53,13 +54,6 @@ use aiden_hooks::workspace_chat::{
     workspace_chat_hook_scopes,
 };
 use aiden_json::{Object, Value, json};
-use aiden_limits::persistence::StoreSeams;
-use aiden_limits::ports::{DataStoreUsagePersistence, usage_store_file};
-use aiden_limits::usage_accounting::reported_tokens;
-use aiden_limits::usage_store::{
-    UsageCostStatus, UsageRequestRecord, UsageRequestStatus, UsageStore, UsageStoreOptions, UsageSummary,
-};
-use aiden_limits::zone::UTC;
 use aiden_mcp::identity::mcp_tool_activity_label;
 use aiden_memory::shared::shared_workspace_scope_id;
 use aiden_memory::writer::MemoryScope as WriterMemoryScope;
@@ -104,6 +98,7 @@ pub use crate::generation_watchdog::{
 };
 use crate::serve_lifetime::{ServeLease, acquire_lease as acquire_serve_lease};
 
+mod advisor;
 mod compaction;
 mod config_value;
 mod connectors;
@@ -116,8 +111,11 @@ mod summary;
 mod system_prompt;
 mod thinking;
 mod turn_prompt;
+mod usage;
 mod visuals;
 
+pub use advisor::{AdvisorQuestion, run_advisor_consultation};
+use advisor::{TurnAdvisor, advisor_attempts, advisor_declaration};
 pub use compaction::CompactionReason;
 use compaction::{TurnCompaction, last_prompt_tokens, message_to_agent, prompt_tokens};
 use config_value::resolve_config_value;
@@ -126,13 +124,13 @@ use connectors::{ClosingConnectors, OpenConnectors, load_cli_mcp_manager};
 pub use instructions::read_cli_agents_instructions;
 use instructions::read_limited_agents_instructions;
 pub use one_shot_turn::{OneShotTurn, TurnEvent, TurnEventListener, WrittenCompaction};
-pub use own_tools::{AdvisorQuestion, run_advisor_consultation};
-use own_tools::{OwnToolCall, advisor_declaration};
+use own_tools::OwnToolCall;
 use recovery::{NextStep, Recovery, RecoverySettings, model_settings_key};
 pub use summary::{CachedSessionPrefix, CompactionInput, WrittenSummary, compact_without_memory_facts};
 use system_prompt::workspace_prompt;
 use thinking::turn_thinking_level;
 use turn_prompt::{Intake, copied_prompt, turn_prompt};
+pub use usage::{record_usages, usage_summary, usage_summary_for_range};
 use visuals::TurnVisuals;
 pub use visuals::VisualDrawing;
 
@@ -3698,78 +3696,6 @@ impl ReplyMeter {
     }
 }
 
-/// Builds a [`UsageRequestRecord`] from a completed, failed, or cancelled [`AssistantMessage`].
-fn usage_record_for(source: &str, message: &AssistantMessage, now_ms: f64) -> UsageRequestRecord {
-    let tokens = reported_tokens(Some(&message.usage));
-    let has_cost = tokens.is_some() || message.usage.cost.total > 0.0;
-    let status = match message.stop_reason {
-        StopReason::Aborted => UsageRequestStatus::Cancelled,
-        StopReason::Error | StopReason::Length => UsageRequestStatus::Failed,
-        _ => UsageRequestStatus::Completed,
-    };
-    let timestamp = if message.timestamp > 0.0 { message.timestamp } else { now_ms };
-    UsageRequestRecord {
-        timestamp: Some(timestamp),
-        source: source.to_owned(),
-        provider_id: message.provider.clone(),
-        provider_label: message.provider.clone(),
-        model_id: message.model.clone(),
-        model_label: message.model.clone(),
-        local: matches!(message.provider.as_str(), "ollama" | "lmstudio"),
-        status,
-        tokens,
-        cost_status: if has_cost { UsageCostStatus::Reported } else { UsageCostStatus::Unavailable },
-        cost_usd: has_cost.then_some(message.usage.cost.total),
-    }
-}
-
-fn open_usage_store(agent_dir: &Path) -> UsageStore {
-    let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
-    let ids: Arc<dyn IdSource> = Arc::new(RandomIds);
-    let seams = StoreSeams { clock: Arc::clone(&clock), ids, sync_directory: None };
-    UsageStore::new(
-        Arc::new(DataStoreUsagePersistence(usage_store_file(agent_dir, seams))),
-        clock,
-        Arc::new(UTC),
-        UsageStoreOptions::default(),
-    )
-}
-
-/// Records every produced assistant message's usage under the cross-process `usage-writer` lease
-/// into `<agentDir>/usage.json` (`packages/cli/src/usage-ledger.ts` `recordUsages`).
-pub fn record_usages(agent_dir: &Path, source: &str, messages: &[AssistantMessage]) -> Result<(), String> {
-    if messages.is_empty() {
-        return Ok(());
-    }
-    let now_ms = SystemClock::new().now_ms() as f64;
-    let records: Vec<UsageRequestRecord> = messages.iter().map(|m| usage_record_for(source, m, now_ms)).collect();
-    let lease = acquire_lease(&agent_dir.join("usage-writer"))?;
-    let store = open_usage_store(agent_dir);
-    let mut last_err: Option<String> = None;
-    for rec in &records {
-        if let Err(err) = store.record(rec) {
-            last_err = Some(err);
-        }
-    }
-    let flush_res = store.flush();
-    lease.release().ok();
-    flush_res?;
-    if let Some(err) = last_err {
-        return Err(err);
-    }
-    Ok(())
-}
-
-/// Reads the aggregated `"all"` usage summary from `<agentDir>/usage.json`.
-pub fn usage_summary(agent_dir: &Path) -> Result<UsageSummary, String> {
-    usage_summary_for_range(agent_dir, "all")
-}
-
-/// Computes the usage summary for `range` (`"24h"`, `"7d"`, `"30d"`, `"all"`, etc.).
-pub fn usage_summary_for_range(agent_dir: &Path, range: &str) -> Result<UsageSummary, String> {
-    open_usage_store(agent_dir).summary(range)
-}
-
 fn is_provider_api_key_env(name: &str) -> bool {
     BUILTIN_PROVIDERS.iter().any(|p| api_key_env_vars(p.id).is_some_and(|vars| vars.contains(&name)))
 }
@@ -4203,8 +4129,7 @@ struct ToolCallContext<'a, F> {
     /// A hook already ends the turn after this batch.
     hook_stopped: bool,
     visuals: &'a TurnVisuals,
-    /// The turn already asked for a second opinion.
-    advised: &'a mut bool,
+    advisor: Option<&'a TurnAdvisor>,
     /// The turn's whole authority, checked again after everything that can take a while.
     authority: &'a AuthorityCheck<'a>,
     send: &'a F,
@@ -4359,8 +4284,10 @@ pub struct DaemonChats {
     watchdog_max_duration: Duration,
     /// Connections of ended turns that are still closing.
     closing_connectors: Arc<ClosingConnectors>,
-    /// Optional diagnostic logger for background failures.
+    /// The second opinions its turns asked for.
+    advisor_attempts: Arc<dyn AdvisorAttemptJournal>,
     visual_drawing: VisualDrawing,
+    /// Optional diagnostic logger for background failures.
     on_diagnostic: Option<DiagnosticLogger>,
     /// Environment snapshot used for settings/transport resolution.
     env: EnvSnapshot,
@@ -4451,6 +4378,7 @@ impl DaemonChats {
 
         Arc::new(Self {
             agent_dir: agent_dir.to_path_buf(),
+            advisor_attempts: advisor_attempts(&state_dir),
             state_dir,
             root,
             chat_store,
@@ -5554,6 +5482,14 @@ impl DaemonChats {
         let api_key = runtime.resolve_api_key(&params.provider_id)?;
         without_message_threads(&mut model);
         let thinking = turn_thinking_level(&self.agent_dir, &model, params.thinking_level.as_deref());
+        let turn_advisor = match workspace_authority.clone().filter(|_| bot_runtime.is_none()) {
+            Some(authority) => Some(self.turn_advisor(&model, authority).await),
+            None => None,
+        };
+        let system_prompt = match &turn_advisor {
+            Some(advisor) => advisor.instruct(system_prompt),
+            None => system_prompt,
+        };
 
         let attended = bot_runtime.is_none() && !unattended;
         let long_retention = attended
@@ -5851,7 +5787,6 @@ impl DaemonChats {
         let mut separator = false;
 
         let mut recovery = Recovery::new(recovery_settings.retry);
-        let mut advised = false;
 
         // Main model/tool loop
         loop {
@@ -6037,7 +5972,7 @@ impl DaemonChats {
                         messages: &messages,
                         hook_stopped: hook_stopped_turn,
                         visuals: turn_visuals,
-                        advised: &mut advised,
+                        advisor: turn_advisor.as_ref(),
                         authority: &assert_authority,
                         send,
                     };
@@ -6319,7 +6254,7 @@ impl DaemonChats {
             messages,
             hook_stopped,
             visuals,
-            advised,
+            advisor,
             authority,
             send,
         } = ctx;
@@ -6535,11 +6470,10 @@ impl DaemonChats {
                 run,
                 messages,
                 visuals: params.one_shot.is_none().then_some(visuals),
-                advised,
+                advisor,
                 authority,
-                dispatch_authority: self.workspace_authority(workspace, pinned_workspace, unattended),
             };
-            let answered = self.answer_own_tool(call).await?;
+            let answered = call.answer().await?;
             answered.map(|ToolCallExecution { content, details, is_error, .. }| (content, details, is_error))
         };
 

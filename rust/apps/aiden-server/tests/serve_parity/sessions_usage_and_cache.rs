@@ -8,13 +8,12 @@ use aiden_agent_runtime::journal::JournalSession;
 use aiden_agent_runtime::session::SessionPort as _;
 use aiden_server::serve_parity::sessions_usage_cache::{
     PromptCacheResponse, PromptCacheSessionEntry, PromptCacheTelemetry, PromptCacheUsage, SessionManager, UsageIoHooks,
-    execute_cli_advisor_attempt, export_session, import_session, live_messages, message_text, pi_detect_cache_miss,
+    export_session, import_session, live_messages, message_text, pi_detect_cache_miss,
     prompt_cache_warms_since_last_response, record_usage, record_usage_record, record_usages, record_usages_with_hooks,
     usage_summary,
 };
 use aiden_server::serve_parity::state::atomic_json;
 use serde_json::{Value, json};
-use tokio_util::sync::CancellationToken;
 
 use super::support::temp_dir;
 
@@ -410,41 +409,6 @@ async fn failed_advisor_attempts_retain_unknown_usage_and_persist_idempotently()
     assert_eq!(summary["totals"]["cancelledRequests"], 1);
     assert_eq!(summary["totals"]["unmeteredRequests"], 2);
     assert_eq!(summary["totals"]["unpricedHostedRequests"], 2);
-}
-
-/// ts: CLI advisor failures and cancellation persist unknown attempts before marking usage
-#[tokio::test]
-async fn cli_advisor_failures_and_cancellation_persist_unknown_attempts() {
-    for mode in ["failed", "cancelled", "persistence-failed"] {
-        let dir = temp_dir();
-        if mode == "persistence-failed" {
-            fs::create_dir(dir.path().join("usage.json")).unwrap();
-        }
-        let cancel = CancellationToken::new();
-        let _ignored = execute_cli_advisor_attempt(dir.path(), "advisor-fixture", "reviewer", cancel, |tok| {
-            if mode == "cancelled" {
-                tok.cancel();
-            }
-            Err("Provider failed before response".to_owned())
-        })
-        .await
-        .unwrap();
-        let doc: Value =
-            serde_json::from_str(&fs::read_to_string(dir.path().join("advisor/advisor-attempts.json")).unwrap())
-                .unwrap();
-        let attempt = &doc["attempts"][0];
-        assert_eq!(attempt["state"], if mode == "cancelled" { "cancelled" } else { "failed" });
-        assert_eq!(attempt["usageRecorded"], mode != "persistence-failed");
-        if mode != "persistence-failed" {
-            let summary = usage_summary(dir.path()).await.unwrap();
-            assert_eq!(summary["totals"]["requests"], 1);
-            assert_eq!(summary["totals"]["unmeteredRequests"], 1);
-            assert_eq!(summary["totals"]["unpricedHostedRequests"], 1);
-            let ledger: Value =
-                serde_json::from_str(&fs::read_to_string(dir.path().join("usage.json")).unwrap()).unwrap();
-            assert_eq!(ledger["accountedAttempts"].as_array().unwrap().len(), 1);
-        }
-    }
 }
 
 /// ts: prompt-cache miss detection agrees with Pi's detectCacheMiss over a mixed session

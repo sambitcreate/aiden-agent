@@ -21,8 +21,8 @@ use aiden_composer_core::ask_user_question::{
 };
 use aiden_json::{Object, Value, json};
 use aiden_pi_ai::{
-    AssistantMessage, Content, ImageContent, Message, MessageContent, Model, StopReason, TextContent, ToolCall,
-    ToolResultMessage, TranscriptContext, UserMessage,
+    AssistantMessage, Content, ImageContent, Message, MessageContent, Model, StopReason, SystemMessage, TextContent,
+    ToolCall, ToolResultMessage, TranscriptContext, UserMessage,
 };
 use aiden_tools::seam::{ExecutionMode, ReplayPolicy};
 use async_trait::async_trait;
@@ -1751,9 +1751,15 @@ impl AgentTool for AdvisorTool {
                 timeout_ms: ADVISOR_TIMEOUT_MS,
                 continuation: None,
             };
-            outcome = self
-                .consult_once(runtime.as_ref(), TranscriptContext { messages: projection.messages }, options, &signal)
-                .await;
+            let mut messages = vec![Message::System(SystemMessage {
+                content: MessageContent::Text(ADVISOR_REVIEWER_SYSTEM_PROMPT.to_owned()),
+                sections: None,
+                tools_added: None,
+                tools_removed: None,
+                timestamp: 0.0,
+            })];
+            messages.extend(projection.messages);
+            outcome = self.consult_once(runtime.as_ref(), TranscriptContext { messages }, options, &signal).await;
         }
         let Some(outcome) = outcome else {
             return Ok(normal_result(

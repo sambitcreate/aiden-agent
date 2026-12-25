@@ -5,6 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "test fixtures panic on malformed setup")]
 
 mod serve_daemon_turns {
+    pub mod advisor;
     pub mod compaction;
     pub mod connector_changes;
     pub mod daemon_turns_core;
