@@ -143,7 +143,7 @@ async fn a_paired_phone_sends_to_a_default_mode_bot_chat_only_while_the_server_o
 
     let daemon = DaemonChats::new(&dir);
     let bots = open_live_bots(&dir, daemon.clone()).await;
-    daemon.set_bots(bots.daemon_bot_runtime());
+    daemon.set_bots(bots.old_chat_admission());
 
     let bot_id = create_custom_bot(&bots, "Ada", "Help briefly", &Ticked::default()).await;
     let chat_id = create_bot_chat(&bots, &bot_id, "test").await;

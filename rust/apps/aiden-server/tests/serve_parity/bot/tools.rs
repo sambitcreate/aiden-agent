@@ -5,7 +5,6 @@ use aiden_bot_runtime::bot_tool_assembly::bot_image_reference;
 use aiden_core::EnvSnapshot;
 use aiden_hooks::{HookScope, HookService, HookServiceDeps};
 use aiden_server::daemon_turns::DaemonChats;
-use aiden_server::serve_parity::state::{atomic_json, read_json_value};
 use aiden_server::serve_startup::CliBots;
 use base64::Engine as _;
 use serde_json::{Value, json};
@@ -30,15 +29,7 @@ fn tool_names(request: &str) -> Vec<String> {
 async fn a_picture_is_shown_to_the_model_the_person_chose_for_pictures() {
     let tmp = temp_dir();
     let host = Host::open(tmp.path()).await;
-    let models = host.dir.join("models.json");
-    let mut saved = read_json_value(&models, json!(null)).unwrap();
-    let offered = saved["providers"]["cli-test"]["models"].as_array_mut().unwrap();
-    let mut eyes = offered[0].clone();
-    offered[0]["input"] = json!(["text"]);
-    eyes["id"] = json!("eyes");
-    eyes["name"] = json!("Eyes");
-    offered.push(eyes);
-    atomic_json(&models, &saved).unwrap();
+    host.add_picture_model();
     let mut access = custom_access(&host.bots, &Ticked { model: "Eyes", ..Ticked::default() }).await;
     let eyes = json!({ "providerId": access["custom"]["providerId"], "modelId": access["custom"]["modelId"] });
     access = custom_access(&host.bots, &Ticked::default()).await;
