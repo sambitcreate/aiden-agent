@@ -14,7 +14,7 @@ use aiden_profile::RuntimeProfileInput;
 use crate::app::{AppPaths, LaunchEnv};
 
 /// The variables the launch reads (and nothing else).
-pub const ENV_NAMES: [&str; 38] = [
+pub const ENV_NAMES: [&str; 40] = [
     "HOME",
     "XDG_CONFIG_HOME",
     "AIDEN_CONFIG_DIR",

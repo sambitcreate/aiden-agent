@@ -265,6 +265,11 @@ impl Default for CodexProviderOptions {
     }
 }
 
+const SIGN_IN_REQUIRED: CodexRuntimeError = CodexRuntimeError {
+    code: CodexRuntimeErrorCode::SignInRequired,
+    message: "Sign in with ChatGPT in Settings → Providers to use Codex.",
+};
+
 /// `CodexAuthAttempt`.
 #[derive(Debug, Clone)]
 struct Attempt {
@@ -810,10 +815,7 @@ impl CodexProviderService {
             let error = match self.resolve_auth(model, &mut attempt, request) {
                 Ok(auth) => {
                     self.update_local_attention(&attempt, false);
-                    return auth.map(|auth| (attempt, auth)).ok_or(Failure::Runtime(CodexRuntimeError {
-                        code: CodexRuntimeErrorCode::SignInRequired,
-                        message: "Sign in with ChatGPT in Settings → Providers to use Codex.",
-                    }));
+                    return auth.map(|auth| (attempt, auth)).ok_or(Failure::Runtime(SIGN_IN_REQUIRED));
                 }
                 Err(error) => error,
             };
@@ -890,8 +892,16 @@ impl CodexProviderService {
     /// ([`Self::stream_simple`]), where Stop reaches it.
     ///
     /// # Errors
-    /// Codex no longer has the model.
+    /// Codex no longer has the model, or nobody is signed in.
     pub fn runtime_model(&self, id: &str) -> Result<Model, CodexRuntimeError> {
+        let model = self.catalog_model(id)?;
+        if matches!(self.0.models.signed_in(), Ok(false)) {
+            return Err(SIGN_IN_REQUIRED);
+        }
+        Ok(model)
+    }
+
+    fn catalog_model(&self, id: &str) -> Result<Model, CodexRuntimeError> {
         self.model(id).ok_or(CodexRuntimeError {
             code: CodexRuntimeErrorCode::ModelUnavailable,
             message: "That Codex model is no longer available. Choose another model and try again.",
@@ -903,7 +913,7 @@ impl CodexProviderService {
     /// # Errors
     /// What to tell the person.
     pub fn prepare_runtime_model(&self, id: &str, signal: Option<&CancelToken>) -> Result<Model, CodexRuntimeError> {
-        let model = self.runtime_model(id)?;
+        let model = self.catalog_model(id)?;
         match self.prepare_auth(&model, signal) {
             Ok(_) => Ok(model),
             Err(Failure::Runtime(error)) => Err(error),

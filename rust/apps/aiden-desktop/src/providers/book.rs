@@ -7,6 +7,7 @@ use aiden_chat_orchestration::projection::Deployment;
 use aiden_pi_ai::{AbortHandle, Model};
 use aiden_provider_prefs::custom_model_options::stored_max_images;
 use aiden_provider_prefs::types::Provider;
+use aiden_providers::provider_list::OPENAI_CODEX_PROVIDER_ID;
 use aiden_providers::runtime::AuthResult;
 
 use crate::turns::generation::build_model;
@@ -55,8 +56,13 @@ impl ProviderBook {
         auth.ok_or_else(|| format!("Provider is not configured: {provider_id}"))
     }
 
-    /// `assertBuiltinModelAvailable`.
+    /// `assertBuiltinModelAvailable`, and Codex's own check (`model-runtime.ts:61-72`).
     pub(crate) fn assert_model_available(&self, provider_id: &str, model_id: &str) -> Result<(), String> {
+        if provider_id == OPENAI_CODEX_PROVIDER_ID
+            && let Some(codex) = self.3.get()
+        {
+            return codex.service.runtime_model(model_id).map(drop).map_err(|error| error.message.to_owned());
+        }
         self.4.get().map_or(Ok(()), |accounts| accounts.assert_model_available(provider_id, model_id))
     }
 
@@ -107,6 +113,10 @@ impl ModelCatalog for ProviderBook {
             return Some((native, deployment));
         }
         Some((build_model(&provider, model), deployment))
+    }
+
+    fn assert_available(&self, provider_id: &str, model: &str) -> Result<(), String> {
+        self.assert_model_available(provider_id, model)
     }
 
     fn max_images_override(&self, provider_id: &str, model: &str) -> Option<f64> {
