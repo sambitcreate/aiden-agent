@@ -3604,12 +3604,9 @@ impl App {
         if let Some(sent) = aiden_feature_composer::detach_pending_send(self) {
             self.detached_sends.insert(sent.chat_id.clone(), sent);
         }
-        let mut edit = std::mem::take(&mut self.composer.edit);
         // A message that was only being looked at is nobody's draft, in this chat or the next.
-        let history = std::mem::take(&mut self.composer.history);
-        if history.open {
-            edit = rune::TextEdit::new(&history.saved_draft);
-        }
+        aiden_feature_composer::close_history_for_external_update(self);
+        let edit = std::mem::take(&mut self.composer.edit);
         let attachments = std::mem::take(&mut self.composer.attachments);
         let previous = std::mem::replace(&mut self.composer_owner, owner.clone());
         // NOTE O-browser5a: grabbed browser elements stay with their chat's draft, in memory only.
