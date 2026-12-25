@@ -171,10 +171,11 @@ fn reveal_handoff(app: &mut App) -> bool {
     let pane = &app.bots_ui.chat_pane;
     let tab = &app.bots_ui.computer_tab;
     let live = !pane.live_stale && pane.snapshot().is_some_and(|shown| app.bots_ui.live_epochs.contains(&shown.epoch));
-    if !live || tab.floating || !pane.handoff_on_computer() {
+    if !live || tab.floating {
         return false;
     }
-    let Some(wait_id) = pane.handoff().map(|handoff| handoff.wait_id.clone()) else { return false };
+    let handoff = pane.handoff().filter(|handoff| handoff.target.as_deref() == Some("computer"));
+    let Some(wait_id) = handoff.map(|handoff| handoff.wait_id.clone()) else { return false };
     if !app.bots_ui.computer_tab.on_phone_handoff_takeover(&wait_id, live) {
         return false;
     }

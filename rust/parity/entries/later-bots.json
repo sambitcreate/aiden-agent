@@ -4611,7 +4611,8 @@
     "status": "ported",
     "rust": [
       "rust/apps/aiden-desktop/tests/e2e/bot_computer_tab.rs",
-      "rust/apps/aiden-desktop/tests/e2e/bot_computers/mod.rs"
+      "rust/apps/aiden-desktop/tests/e2e/bot_computers/mod.rs",
+      "rust/apps/aiden-desktop/tests/e2e/bot_computers/screen.rs"
     ],
     "portedAgainst": {
       "commit": "ca3c74642",

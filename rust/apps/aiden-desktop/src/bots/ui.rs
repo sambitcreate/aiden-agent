@@ -6765,7 +6765,8 @@ mod tests {
         assert!(app.bots_ui.computer_tab.viewer_grants_requested.iter().any(|request| request.start));
         super::super::computer_screen::handle(&mut app, BotComputerTabAction::TakeOver);
         assert!(app.bots_ui.computer_tab.control_busy);
-        let wheel = BotComputerInput::Wheel { x: 0.5, y: 0.5, dx: 0.0, dy: 30.0 };
+        let wheel =
+            aiden_feature_bots_pages::computer_tab::BotComputerInput::Wheel { x: 0.5, y: 0.5, dx: 0.0, dy: 30.0 };
         super::super::computer_screen::handle(&mut app, BotComputerTabAction::ScreenInput(wheel));
         assert_eq!(
             app.bots_ui.computer_tab.computer.as_ref().expect("computer").controller,

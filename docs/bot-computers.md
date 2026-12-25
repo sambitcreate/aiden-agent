@@ -534,7 +534,14 @@ Mac with the Rust app, and a Bot's rules cover what it does on its own computer.
   computer tools.
 - What the Electron app saved stays as it is. Settings still lists the disk used and offers Remove
   everything.
+- A Bot whose Custom access includes its computer keeps chatting and running routines, only without
+  the computer, and that access stays saved.
 - The first launch still removes macOS Bot computers, as described above.
+
+The live screen, in the Computer view and floating over the chat, uses the Simulator's stream client
+and floating player (`rust/apps/aiden-desktop/src/devices/computer_screen.rs` and
+`src/bots/computer_screen.rs`), and connects through the same loopback viewer with its short-lived
+grants.
 
 Two things behave differently from the Electron app on purpose: a name that is refused while making
 or renaming a computer puts the keyboard back in the name field, and `update_bot` refuses a change
