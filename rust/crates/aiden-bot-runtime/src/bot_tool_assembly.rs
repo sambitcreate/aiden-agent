@@ -279,7 +279,7 @@ use crate::bot_approvals::{
 use crate::bot_execution_scope::bot_execution_scope;
 use crate::bot_tool_policy::{BotToolAuthority, BotTurnFacts};
 use crate::connector_calendar_policy::calendar_watch_call_allowed;
-use crate::connector_identity::{servers_by_tool, serving_connection};
+use crate::connector_identity::{GrantedTools, servers_by_tool, serving_connection};
 use crate::contracts::{
     BOT_HANDOFF_ACTION_MAX_CHARS, BOT_HANDOFF_WHY_MAX_CHARS, BotHandoffRule, HandoffOpenUrl, is_bot_handoff_open_url,
     normalize_bot_handoff_action, rule_ask_unattended_block, rule_unattended_block, without_bot_handoff_controls,
@@ -553,7 +553,6 @@ pub struct BotToolFactsInput {
 /// `createBotToolFacts`: exact identity joins against a fresh catalog and the live inventory.
 pub fn create_bot_tool_facts(input: BotToolFactsInput) -> BotToolFacts {
     let authority = input.authority.clone();
-    type GrantedTools = (BTreeMap<String, BotRuntimeMcpToolAuthority>, BTreeMap<String, String>);
     let mcp_tools_once: Arc<Mutex<Option<Result<GrantedTools, String>>>> = Arc::new(Mutex::new(None));
     let skills_once: Arc<Mutex<Option<Result<(HashSet<String>, Option<SkillRegistrySnapshotRecord>), String>>>> =
         Arc::new(Mutex::new(None));
@@ -586,10 +585,8 @@ pub fn create_bot_tool_facts(input: BotToolFactsInput) -> BotToolFacts {
             computed.map_err(crate::error::BotError::new)
         })
     };
-    let mcp_fn = {
-        let granted = Arc::clone(&granted_mcp);
-        Arc::new(move || granted().map(|(tools, _)| tools))
-    };
+    let granted = Arc::clone(&granted_mcp);
+    let mcp_fn = Arc::new(move || granted().map(|(tools, _)| tools));
     let mcp_server = Arc::new(move |name: &str| granted_mcp().map(|(_, servers)| servers.get(name).cloned()));
     let skills_fn = {
         let authority = authority.clone();

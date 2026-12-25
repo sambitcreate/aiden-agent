@@ -55,10 +55,11 @@ pub fn retain_connector(mcp: &Arc<McpManager>) -> RetainConnector {
     })
 }
 
+/// Reads the kind of one saved issue of a Bot.
+pub type IssueKindOf = dyn Fn(&str, &str) -> Result<Option<String>, String> + Send + Sync;
+
 /// The kind of a saved issue, for notices from before they named the capability their card needs.
-pub fn issue_kind(
-    bots: Arc<DesktopBotRuntime>,
-) -> Arc<dyn Fn(&str, &str) -> Result<Option<String>, String> + Send + Sync> {
+pub fn issue_kind(bots: Arc<DesktopBotRuntime>) -> Arc<IssueKindOf> {
     Arc::new(move |bot_id, issue_id| {
         let issue = bots.services.issues.list(bot_id, false)?.into_iter().find(|issue| issue.id == issue_id);
         let kind = issue.map(|issue| serde_json::to_value(issue.kind)).transpose().map_err(|e| e.to_string())?;

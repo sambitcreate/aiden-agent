@@ -99,17 +99,18 @@ impl PiRuntime {
         let abort = self.stream_shutdown.new_abort();
         let gate_abort = aiden_limits::usage_limit_gate::AbortSignal::new();
         let active_abort: Arc<Mutex<Option<AbortHandle>>> = Arc::new(Mutex::new(None));
-        let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // Closed when the request has ended, however it ended.
+        let (open, ended) = std::sync::mpsc::channel::<()>();
         {
             // pi's `AbortSignal` is a flag: watch it while the request (or its wait) is open, on a thread
             // of its own. A Stop that waits for this reply to end may hold the caller's runtime.
             let abort = abort.clone();
             let gate_abort = gate_abort.clone();
             let active_abort = Arc::clone(&active_abort);
-            let finished = Arc::clone(&finished);
             std::thread::spawn(move || {
-                while !abort.is_aborted() && !finished.load(std::sync::atomic::Ordering::Acquire) {
-                    std::thread::sleep(std::time::Duration::from_millis(25));
+                let tick = std::time::Duration::from_millis(25);
+                while !abort.is_aborted() && ended.recv_timeout(tick) == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                {
                 }
                 if abort.is_aborted() {
                     gate_abort.abort();
@@ -121,6 +122,7 @@ impl PiRuntime {
         }
         let runtime = self.clone();
         std::thread::spawn(move || {
+            let _open = open;
             run_usage_limited_attempts(
                 runtime,
                 bridge,
@@ -138,7 +140,6 @@ impl PiRuntime {
                 },
                 |attempt_runtime| request.send(attempt_runtime),
             );
-            finished.store(true, std::sync::atomic::Ordering::Release);
         });
         (aiden_pi_ai::EventStream::new(rx, abort.clone()), abort)
     }

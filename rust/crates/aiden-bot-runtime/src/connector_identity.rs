@@ -14,6 +14,9 @@ use aiden_mcp::identity::McpAgentTool;
 use crate::bot_tool_policy::BotToolFacts;
 use crate::error::BotResult;
 
+/// Each granted tool by its model-facing name, and the server behind each name.
+pub(crate) type GrantedTools = (BTreeMap<String, BotRuntimeMcpToolAuthority>, BTreeMap<String, String>);
+
 /// The server behind each model-facing tool name.
 pub(crate) fn servers_by_tool(built: &[McpAgentTool]) -> BTreeMap<String, String> {
     let named = |tool: &McpAgentTool| Some((tool.name.clone(), tool.identity.as_ref()?.server_id.clone()));

@@ -13,6 +13,9 @@ pub struct HomeSkillReviews {
     offered: Arc<Mutex<HashSet<String>>>,
 }
 
+/// Hears about the skills in a Bot's folder that nobody approved.
+pub type FoundSkills = dyn Fn(&[DiscoveredSkillInput]) + Send + Sync;
+
 impl HomeSkillReviews {
     pub fn new(proposals: &Arc<BotSkillProposalService>) -> Self {
         Self { proposals: Arc::clone(proposals), offered: Arc::default() }
@@ -26,7 +29,7 @@ impl HomeSkillReviews {
 
     /// Asks about the skills of `bot_id` that were left out of its turn. The card is written to the Bot's
     /// conversation, so it is made beside the turn: it neither holds the turn up nor can it fail it.
-    pub fn callback(&self, bot_id: &str) -> Box<dyn Fn(&[DiscoveredSkillInput]) + Send + Sync> {
+    pub fn callback(&self, bot_id: &str) -> Box<FoundSkills> {
         let (reviews, bot_id) = (self.clone(), bot_id.to_owned());
         Box::new(move |found| {
             let new: Vec<BotSkillDraft> = found

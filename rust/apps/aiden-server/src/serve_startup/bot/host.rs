@@ -253,7 +253,7 @@ pub(in crate::serve_startup) fn open_bot_service(
                 host.owner().map_err(failed)?.durable_model(&bot_id).map_err(failed)
             })
         })),
-        spending_refusal: Some(Arc::new(move |bot_id| {
+        spending_refusal: Some(Arc::new(move |bot_id, _| {
             let host = Arc::clone(&limits);
             Box::pin(async move { host.owner()?.spending_refusal(&bot_id, None) })
         })),
