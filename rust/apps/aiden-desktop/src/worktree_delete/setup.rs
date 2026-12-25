@@ -227,7 +227,7 @@ impl SetupRun {
                 return;
             }
         };
-        for notice in ran.notices {
+        for notice in aiden_hooks::hook_lines_for_log(&ran.notices) {
             eprintln!("aiden: hooks: {notice}");
         }
         if !ran.ran_hooks.is_empty() {

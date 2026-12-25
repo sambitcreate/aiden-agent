@@ -1,12 +1,14 @@
 //! port-of: main/services/bot-runtime/bot-execution.test.ts
 
 #![allow(clippy::all)]
-
 mod error_summary;
 
 mod full_turn_parity {
+    mod compaction;
+    mod guidance;
     mod provider_errors;
     mod release;
+    mod sources;
     use std::collections::{HashMap, HashSet, VecDeque};
     use std::future::Future;
     use std::path::{Path, PathBuf};
@@ -19,8 +21,8 @@ mod full_turn_parity {
     use aiden_bot_runtime::bot_execution::error_summary::BotProviderErrorSettingsSection;
     use aiden_bot_runtime::bot_execution::{
         BOT_EXECUTION_DEFERRED_DOC_KIND, BOT_EXECUTION_INPUT_KEY, BOT_EXECUTION_MEMOS_DOC_KIND, BotAcknowledgeOutcome,
-        BotBackgroundExecutionModels, BotConnectorConnectionState, BotConnectorWatchRestriction, BotCostConsent,
-        BotDispatchCoordinator, BotExecutionCompactionConfig, BotExecutionError, BotExecutionErrorKind,
+        BotBackgroundExecutionModels, BotBeforeCompactHook, BotConnectorConnectionState, BotConnectorWatchRestriction,
+        BotCostConsent, BotDispatchCoordinator, BotExecutionCompactionConfig, BotExecutionError, BotExecutionErrorKind,
         BotExecutionPort, BotExecutionProviderErrorCallback, BotExecutionResumeStatus, BotExecutionRetryConfig,
         BotExecutionRuntimeV2, BotExecutionService, BotExecutionServiceOptions, BotExecutionStreamRequest,
         BotExecutionTransport, BotFallbackReason, BotSubagentReplyClocks, assert_bot_execution_connector_source,
@@ -300,6 +302,7 @@ mod full_turn_parity {
         now: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
         build_registry: Option<Arc<dyn Fn(&str) -> DurableRegistry + Send + Sync>>,
         clocks: Option<Arc<BotSubagentReplyClocks>>,
+        before_compact: Option<BotBeforeCompactHook>,
     }
 
     #[derive(Clone)]
@@ -462,7 +465,7 @@ mod full_turn_parity {
                 execution_blocked: blocked_cb,
                 provider_error: options.provider_error.clone(),
                 on_background_compaction_enter: background_enter,
-                before_compact: None,
+                before_compact: options.before_compact.clone(),
                 per_turn_tools,
                 poll_interval_ms: Some(2),
                 now,
@@ -1525,16 +1528,7 @@ mod full_turn_parity {
             claim_id: String,
             submission_id: String,
         ) -> BoxFuture<Result<(), String>> {
-            if let Some(claim) = self.claims.lock().unwrap().values_mut().find(|claim| claim.id == claim_id) {
-                if let Some(existing) = &claim.submission_id
-                    && existing != &submission_id
-                {
-                    return Box::pin(async { Err("Execution submission mismatch.".to_owned()) });
-                }
-                claim.submission_id = Some(submission_id);
-            }
-            self.save_authority();
-            Box::pin(async { Ok(()) })
+            sources::record_submission(self, claim_id, submission_id)
         }
     }
 
@@ -1556,6 +1550,7 @@ mod full_turn_parity {
             now: Some(Arc::new(|| 1_700_000_000_000)),
             build_registry: None,
             clocks: None,
+            before_compact: None,
         }
     }
 
@@ -5735,41 +5730,6 @@ mod full_turn_parity {
             s.await_reply(&sent.submission_id, BotSignal::new()).await.unwrap(),
             BotExecutionReplyOutcome::Completed { .. }
         ));
-        s.shutdown().await;
-    }
-
-    /// Compaction must summarize what was said, and the answer must still see the current message.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn compaction_summarizes_the_real_conversation() {
-        let dir = tempfile::tempdir().unwrap();
-        let transport = ScriptedTransport::new();
-        let port = TestPort::new(Arc::clone(&transport), None);
-        let bodies = Arc::new(Mutex::new(Vec::<String>::new()));
-        for text in ["They like pears.", "Pears it is."] {
-            let bodies = Arc::clone(&bodies);
-            transport.push_stream(Arc::new(move |request, _| {
-                bodies.lock().unwrap().push(serde_json::to_string(&request.messages).unwrap());
-                Box::pin(async move { Ok(make_msg(text, 0.01, StopReason::Stop)) })
-            }));
-        }
-        let mut opts = base_options(dir.path().join("session.sqlite"), Arc::clone(&port));
-        opts.compaction = BotExecutionCompactionConfig { enabled: true, ..BotExecutionCompactionConfig::default() };
-        let s = BotExecutionSession::open(opts).await.unwrap();
-        for _ in 0..4 {
-            s.append_seed_entry("proof.seed", &"I like pears. ".repeat(250)).unwrap();
-        }
-        let sent = s.send(BotExecutionSendInput::new("A", "Which fruit?")).await.unwrap();
-        assert!(matches!(
-            s.await_reply(&sent.submission_id, BotSignal::new()).await.unwrap(),
-            BotExecutionReplyOutcome::Completed { .. }
-        ));
-        let bodies = bodies.lock().unwrap().clone();
-        assert_eq!(bodies.len(), 2);
-        assert!(bodies[0].contains("I like pears."), "the summary request must carry the conversation");
-        assert!(!bodies[0].contains("Which fruit?"), "the message being answered is kept, not summarized");
-        assert!(bodies[1].contains("Which fruit?"));
-        assert!(bodies[1].contains("They like pears."), "the answer must see the summary");
-        assert!(!bodies[1].contains("I like pears."), "the answer must not resend what was summarized");
         s.shutdown().await;
     }
 }

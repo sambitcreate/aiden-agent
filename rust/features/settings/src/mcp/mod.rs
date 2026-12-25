@@ -108,6 +108,8 @@ impl<T> From<Result<T, String>> for McpHostCall<T> {
 #[derive(Debug, Clone)]
 pub struct McpEditorState {
     pub original: McpServer,
+    /// What uses this connector, read when the editor opened.
+    pub dependents: McpServerDependents,
     pub is_new: bool,
     pub dialog: DialogState,
     pub name: TextEdit,
@@ -169,6 +171,7 @@ impl McpEditorState {
             None => (false, false, false, None),
         };
         Self {
+            dependents: McpServerDependents::default(),
             name: TextEdit::new(&server.name),
             description: TextEdit::new(server.description.as_deref().unwrap_or("")),
             transport: server.transport,
@@ -476,10 +479,22 @@ impl PresetSetupState {
     }
 }
 
+/// Who uses a connector and the verb that follows them: "Bot “Ada” uses", or `None` for nobody.
+pub(crate) fn dependents_who_use(dependents: &McpServerDependents) -> Option<String> {
+    let names = |list: &[aiden_mcp::dependents::McpDependent]| -> Vec<String> {
+        list.iter().map(|dependent| dependent.name.clone()).collect()
+    };
+    let (schedules, bots) = (names(&dependents.schedules), names(&dependents.bots));
+    let summary = aiden_mcp::preset_state::mcp_dependents_summary(&schedules, &bots)?;
+    Some(format!("{summary} {}", if schedules.len() + bots.len() == 1 { "uses" } else { "use" }))
+}
+
 /// Remove confirmation dialog state.
 #[derive(Debug, Clone)]
 pub struct McpRemoveState {
     pub server: McpServer,
+    /// What uses it, read when the confirmation opened.
+    pub dependents: McpServerDependents,
     pub dialog: DialogState,
     pub busy: bool,
     pub error: Option<String>,

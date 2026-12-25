@@ -26,9 +26,19 @@ fn vendored_filename(name: &str) -> Option<&'static str> {
     }
 }
 
-/// Default directory for vendored generative-UI libraries (`resources/generative-ui`).
+/// Where the vendored generative-UI libraries are: with the installed program (`generative-ui/` beside
+/// it as in the npm package, or among an app's resources), else this repository's
+/// `resources/generative-ui`.
 pub fn generative_ui_library_directory() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../resources/generative-ui")
+    let program = std::env::current_exe().ok();
+    program
+        .and_then(|program| installed_library_directory(program.parent()?))
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../resources/generative-ui"))
+}
+
+fn installed_library_directory(program_folder: &Path) -> Option<PathBuf> {
+    let places = ["generative-ui", "resources/generative-ui", "../Resources/generative-ui"];
+    places.iter().map(|place| program_folder.join(place)).find(|place| place.is_dir())
 }
 
 /// `generativeUiLibraryPath` against the default directory.

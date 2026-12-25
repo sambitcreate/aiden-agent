@@ -258,7 +258,13 @@ This protects file tools only. `run_command` isn't blocked: a workspace hook who
 
 Phones and paired Macs don't configure hooks; hooks run on the host that runs the chat. A phone routine step for hooks is a planned follow-up.
 
-**Rust app:** a Bot's routines run RoutineRun and RoutineFailed hooks on the desktop and on `aiden serve`. A Bot's other hooks don't run yet on the desktop, so a PreToolUse hook doesn't block a Bot's tools there. On `aiden serve`, only global PreToolUse and PostToolUse hooks run for a Bot, not the ones set for that Bot.
+**Rust app:** Bots run the global hooks and that Bot's own hooks as the table says, on the desktop and on `aiden serve`, on turns started by you, a routine, a wake-up, another Bot or a paired Mac's Bot. These differ from the Electron app:
+
+- Two tool calls never share a hook's answer. In the Electron app a model that uses a call id again gets the earlier answer back.
+- PostToolUse also runs for a Bot's tool that failed, and for a `codemode` script as a whole. Each call the script makes asks the PreToolUse hooks for itself, with a `tool_use_id` of `<script's id>/c1`, `/c2` and so on.
+- The Rust app doesn't compact a Bot's conversation yet, on the desktop or on `aiden serve`. So PreCompact doesn't fire for Bots, and their SessionStart fires only on the first turn after Aiden or the server starts, never with `compact`.
+- A Stop hook's next instruction is saved in the conversation right after the reply it answers; a message that already waits is answered instead. The instruction counts as nobody's message: the chat doesn't show it, Retry sends your own words again, and the Bot neither learns from it nor finds it with recall.
+- Once a Bot's folder can't be read, the next call one of its hooks could match is blocked, also when earlier hooks already ran there.
 
 ## Differences from Claude Code
 

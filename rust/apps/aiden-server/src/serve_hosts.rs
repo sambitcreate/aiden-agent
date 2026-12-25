@@ -1930,7 +1930,7 @@ impl CliBackgroundSubagents {
             if !result.ran_hooks.is_empty() {
                 hook_git.invalidate_worktree_display_cache(created.worktree_path);
             }
-            for notice in &result.notices {
+            for notice in &aiden_hooks::hook_lines_for_log(&result.notices) {
                 if let Some(sink) = &hook_notice_sink {
                     sink(notice);
                 } else {

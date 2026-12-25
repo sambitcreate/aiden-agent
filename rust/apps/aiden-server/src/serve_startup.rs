@@ -216,6 +216,7 @@ use tokio::time::{Instant, sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
 use crate::active_bot_turns::ActiveBotTurns;
+use crate::bot::hooks::{BotTurnHooks, HookedCall, Verdict, log_hook_lines};
 use crate::bot_sessions::{BotInput, BotSessions};
 use crate::daemon_turns::{
     BackgroundSubagentsPort, CliModelRuntime, CliModelStreamFn, DaemonApprovalDecision, DaemonBotRuntime, DaemonChats,
@@ -244,7 +245,7 @@ use crate::serve_lifetime::{
 };
 use crate::serve_parity::bots_and_subagents::{CliBotAvatars, CliBotSpending};
 use crate::serve_parity::daemon_hooks_remote::daemon_approval_summary;
-use crate::serve_parity::mcp_and_oauth::{CliMcpPool, McpAgentToolHandle};
+use crate::serve_parity::mcp_and_oauth::{CliMcpPool, McpAgentToolHandle, mcp_turn_sign_ins};
 use crate::stopping::{self, Surfaces};
 
 mod bot_turn_run;
@@ -3355,6 +3356,9 @@ fn clone_assembled_child_tool(t: &AssembledChildTool) -> AssembledChildTool {
     }
 }
 
+/// Hears about each helper that ran.
+type HelperEnded = Arc<dyn Fn(&SubagentTaskResult) + Send + Sync>;
+
 /// Live Bot subagent tool (`createBotSubagentTool` in `packages/cli/src/bot-subagents.ts`):
 /// - Filters parent tools strictly to read-only [`SUBAGENT_READ_TOOL_NAMES`] (`read_file`,
 ///   `list_dir`, `glob`, `grep`); helpers can NEVER mutate files or run shell commands.
@@ -3374,6 +3378,7 @@ pub struct BotSubagentTool {
     read_tools: Arc<Vec<AssembledChildTool>>,
     revalidate: Arc<dyn Fn() -> Result<(), String> + Send + Sync>,
     env: HashMap<String, String>,
+    ended: Option<HelperEnded>,
 }
 
 impl BotSubagentTool {
@@ -3409,7 +3414,14 @@ impl BotSubagentTool {
             read_tools: Arc::new(read_tools),
             revalidate: Arc::new(revalidate_before_effect),
             env,
+            ended: None,
         }
+    }
+
+    /// Tell `ended` how each helper that ran ended.
+    pub(crate) fn when_ended(mut self, ended: impl Fn(&SubagentTaskResult) + Send + Sync + 'static) -> Self {
+        self.ended = Some(Arc::new(ended));
+        self
     }
 
     /// Returns the names of tools available to this Bot's subagent helpers (read-only only).
@@ -3506,6 +3518,9 @@ impl BotSubagentTool {
             env: self.env.clone(),
         })
         .await;
+        if let Some(ended) = &self.ended {
+            ended(&output.result);
+        }
         Ok(output.result)
     }
 }
@@ -3548,6 +3563,11 @@ struct PendingBotApproval {
     summary: String,
     created_at: i64,
     responder: Arc<Mutex<Option<tokio::sync::oneshot::Sender<bool>>>>,
+}
+
+/// The folder a Bot works in.
+pub(crate) fn bot_folder(agent_dir: &Path, bot_id: &str) -> PathBuf {
+    agent_dir.join("bots").join(bot_id).join("workspace")
 }
 
 fn pin_dir_identity(path: &Path) -> Option<PinnedWorkspaceRootIdentity> {
@@ -3854,6 +3874,20 @@ struct DurableBotToolExecutor {
     approval_tools: HashSet<String>,
     routine_context: Option<crate::bot_routines_proactive::CliRoutineTurnContext>,
     admission: BotToolAdmissionPort,
+    hooks: Arc<BotTurnHooks>,
+    /// Counts what this turn's scripts call.
+    script_calls: AtomicU64,
+}
+
+const BOT_CALL_DECLINED: &str = "The person declined this action.";
+const BOT_CONNECTION_TOOL_CHANGED: &str = "Error: The connection tool changed before invocation.";
+
+/// What the PreToolUse hooks, and the person a hook asked, say about a call.
+enum HooksSay {
+    /// It may not run, and why.
+    No(String),
+    /// It may run. `asked` when a hook heard of it, so time may have passed.
+    Yes { addition: Option<String>, asked: bool },
 }
 
 impl DurableBotToolExecutor {
@@ -3892,11 +3926,15 @@ impl DurableBotToolExecutor {
         args: &Value,
         cancel: &CancellationToken,
     ) -> Result<bool, String> {
-        let wait_id = format!("wait_{}", &uuid::Uuid::new_v4().to_string().replace('-', "")[..16]);
         let summary = match label {
             Some(lbl) => format!("Allow {lbl}?"),
             None => daemon_approval_summary(tool_name, args),
         };
+        self.ask_person(summary, cancel).await
+    }
+
+    async fn ask_person(&self, summary: String, cancel: &CancellationToken) -> Result<bool, String> {
+        let wait_id = format!("wait_{}", &uuid::Uuid::new_v4().to_string().replace('-', "")[..16]);
         let created_at = self.clock.now_ms();
         let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
         {
@@ -3941,14 +3979,196 @@ impl DurableBotToolExecutor {
         if from_codemode {
             bot_script_may_call(name)?;
         }
-        if let Some(tools) = self.routine_tools.as_ref().filter(|_| BotTurnRoutineTools::owns(name)) {
-            (self.admission.revalidate_before_effect)()?;
-            return tools.call(call_id, name, args, cancel).await;
-        }
-        if let Some(refusal) = self.routine_context.as_ref().and_then(|turn| turn.refusal(name)) {
+        let refused = match self.planning_tools(name) {
+            Some(tools) => tools.refuses(name)?,
+            None => self.routine_context.as_ref().and_then(|turn| turn.refusal(name)),
+        };
+        if let Some(refusal) = refused {
             return Ok((refusal, true));
         }
+        if !self.offers(name) {
+            return Ok((format!("Error: Tool {name} is not granted to this Bot."), true));
+        }
         (self.admission.revalidate_before_effect)()?;
+        // Each call of a script is a call of its own to the person's hooks.
+        let hook_id = match from_codemode {
+            true => format!("{call_id}/c{}", self.script_calls.fetch_add(1, Ordering::Relaxed) + 1),
+            false => call_id.to_owned(),
+        };
+        let call = HookedCall { id: &hook_id, name, args };
+        // Hooks hear only of calls Aiden's own rules allow, and can only tighten them.
+        if let Some(refusal) = self.refusal(name, args).await? {
+            return Ok((refusal, true));
+        }
+        let (addition, asked) = match self.ask_hooks(call, cancel).await? {
+            HooksSay::No(why) => return Ok((why, true)),
+            HooksSay::Yes { addition, asked } => (addition, asked),
+        };
+        // A hook, and above all its card, holds the call: decide on today's rules.
+        if asked && let Some(refusal) = self.refusal(name, args).await? {
+            return Ok((refusal, true));
+        }
+        if let Some(refusal) = self.unless_approved(name, args, cancel).await? {
+            return Ok((refusal, true));
+        }
+        self.run_hooked(call, cancel, addition, self.run_tool(call_id, name, args, cancel)).await
+    }
+
+    /// The tools this Bot plans its work with, when `name` is one of them.
+    fn planning_tools(&self, name: &str) -> Option<&BotTurnRoutineTools> {
+        self.routine_tools.as_ref().filter(|_| BotTurnRoutineTools::owns(name))
+    }
+
+    fn offers(&self, name: &str) -> bool {
+        matches!(name, "bot_memory" | "bot_recall")
+            || self.planning_tools(name).is_some()
+            || self.admitted_specs.iter().any(|spec| spec.name == name)
+            || self.web_search_tool.as_ref().is_some_and(|tool| tool.name == name)
+            || self.admitted_mcp.iter().any(|(handle, _)| handle.name == name)
+            || self.admitted_skills.iter().any(|skill| skill.tool_name == name)
+            || (name == "analyze_image" && self.vision_grant.is_some())
+            || (name == "subagents" && self.subagent_tool.is_some())
+    }
+
+    /// Runs one call Aiden's rules allow between the person's PreToolUse and PostToolUse hooks. No hook
+    /// hears of a call that never ran.
+    async fn with_hooks(
+        &self,
+        call: HookedCall<'_>,
+        cancel: &CancellationToken,
+        run: impl Future<Output = Result<(String, bool), String>>,
+    ) -> Result<(String, bool), String> {
+        match self.ask_hooks(call, cancel).await? {
+            HooksSay::No(why) => Ok((why, true)),
+            HooksSay::Yes { addition, .. } => self.run_hooked(call, cancel, addition, run).await,
+        }
+    }
+
+    /// Asks the PreToolUse hooks about a call, and the person when a hook wants that.
+    async fn ask_hooks(&self, call: HookedCall<'_>, cancel: &CancellationToken) -> Result<HooksSay, String> {
+        let before = self.hooks.before(call, cancel).await?;
+        log_hook_lines(&self.bot_id, &before.notices);
+        match before.verdict {
+            Verdict::Run => {}
+            Verdict::Block(why) => return Ok(HooksSay::No(why)),
+            Verdict::Ask(why) => {
+                if !self.ask_person(why, cancel).await? {
+                    return Ok(HooksSay::No(BOT_CALL_DECLINED.to_owned()));
+                }
+            }
+        }
+        (self.admission.revalidate_before_effect)()?;
+        Ok(HooksSay::Yes { addition: before.addition, asked: before.asked })
+    }
+
+    /// Runs a call and adds what the hooks before and after it have for the model.
+    async fn run_hooked(
+        &self,
+        call: HookedCall<'_>,
+        cancel: &CancellationToken,
+        addition: Option<String>,
+        run: impl Future<Output = Result<(String, bool), String>>,
+    ) -> Result<(String, bool), String> {
+        let (text, is_error) = match run.await {
+            Err(error) if !cancel.is_cancelled() => (format!("Error: {error}"), true),
+            ran => ran?,
+        };
+        let additions = [addition, self.after_call(call, &text, is_error, cancel).await];
+        let told = std::iter::once(text).chain(additions.into_iter().flatten().filter(|text| !text.is_empty()));
+        Ok((told.collect::<Vec<_>>().join("\n\n"), is_error))
+    }
+
+    /// What the PostToolUse hooks add for the model to a result.
+    async fn after_call(
+        &self,
+        call: HookedCall<'_>,
+        text: &str,
+        is_error: bool,
+        cancel: &CancellationToken,
+    ) -> Option<String> {
+        if cancel.is_cancelled() {
+            return None;
+        }
+        let after = self.hooks.after(call, text, is_error, cancel).await;
+        log_hook_lines(&self.bot_id, &after.notices);
+        after.addition
+    }
+
+    /// Why Aiden refuses a call without asking anyone.
+    async fn refusal(&self, name: &str, args: &Value) -> Result<Option<String>, String> {
+        if self.admitted_specs.iter().any(|spec| spec.name == name) {
+            let nobody_to_ask = self.routine_context.is_some() && self.requires_approval(name, false);
+            return Ok(
+                nobody_to_ask.then(|| crate::bot_routines_proactive::CLI_ROUTINE_STEP_APPROVAL_REFUSED.to_owned())
+            );
+        }
+        // Schema-fenced MCP tools (always approval-gated + re-verified against stored grant facts).
+        let Some((handle, stored_facts)) = self.admitted_mcp.iter().find(|(handle, _)| handle.name == name) else {
+            return Ok(None);
+        };
+        let live_desc = handle.live_remote_descriptor().await.unwrap_or(None);
+        if !bot_mcp_live_tool_matches_grant(stored_facts, Some(&handle.remote_descriptor))
+            || !bot_mcp_live_tool_matches_grant(stored_facts, live_desc.as_ref())
+        {
+            return Ok(Some(BOT_CONNECTION_TOOL_CHANGED.to_owned()));
+        }
+        let Some(routine_ctx) = &self.routine_context else { return Ok(None) };
+        let verified_desc = live_desc.as_ref().unwrap_or(&handle.remote_descriptor);
+        // Asked at every call: the person can take a read back while the turn runs.
+        let approved_reads = match (&self.routine_tools, &routine_ctx.task_id) {
+            (Some(tools), Some(task_id)) => tools.approved_reads(task_id).await,
+            _ => None,
+        };
+        let checked = crate::bot_routines_proactive::check_cli_routine_mcp_call(
+            approved_reads.as_deref(),
+            &handle.server_id,
+            verified_desc,
+            args,
+        );
+        Ok(checked.err().map(|reason| reason.to_owned()))
+    }
+
+    /// Asks the person about a call that needs their approval. Returns why it may not run after all.
+    async fn unless_approved(
+        &self,
+        name: &str,
+        args: &Value,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, String> {
+        let connection = self.admitted_mcp.iter().find(|(handle, _)| handle.name == name);
+        let connection = connection.filter(|_| !self.admitted_specs.iter().any(|spec| spec.name == name));
+        let asks = match connection {
+            Some(_) => self.routine_context.is_none() && self.requires_approval(name, true),
+            None => self.admitted_specs.iter().any(|spec| spec.name == name) && self.requires_approval(name, false),
+        };
+        if !asks {
+            return Ok(None);
+        }
+        let label = connection.map(|(handle, _)| handle.label.as_str());
+        if !self.request_approval(name, label, args, cancel).await? {
+            return Ok(Some(BOT_CALL_DECLINED.to_owned()));
+        }
+        (self.admission.revalidate_before_effect)()?;
+        if let Some((handle, stored_facts)) = connection {
+            let live_desc = handle.live_remote_descriptor().await.unwrap_or(None);
+            if !bot_mcp_live_tool_matches_grant(stored_facts, live_desc.as_ref()) {
+                return Ok(Some(BOT_CONNECTION_TOOL_CHANGED.to_owned()));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Runs a call that may run.
+    async fn run_tool(
+        &self,
+        call_id: &str,
+        name: &str,
+        args: &Value,
+        cancel: &CancellationToken,
+    ) -> Result<(String, bool), String> {
+        if let Some(tools) = self.planning_tools(name) {
+            return tools.call(call_id, name, args, cancel).await;
+        }
 
         // Built-in Bot memory tools.
         if name == "bot_memory" {
@@ -3990,16 +4210,6 @@ impl DurableBotToolExecutor {
 
         // Granted file / shell tools (wrapped via `protect_admitted_bot_tool`).
         if let Some(spec) = self.admitted_specs.iter().find(|s| s.name == name) {
-            if self.requires_approval(name, false) {
-                if self.routine_context.is_some() {
-                    return Ok((crate::bot_routines_proactive::CLI_ROUTINE_STEP_APPROVAL_REFUSED.to_owned(), true));
-                }
-                let approved = self.request_approval(name, None, args, cancel).await?;
-                if !approved {
-                    return Ok(("The person declined this action.".to_owned(), true));
-                }
-                (self.admission.revalidate_before_effect)()?;
-            }
             return match execute_spec_tool_protected(spec, &self.admission, call_id, args, cancel).await {
                 Ok(text) => Ok((text, false)),
                 Err(err) => Ok((format!("Error: {err}"), true)),
@@ -4016,40 +4226,8 @@ impl DurableBotToolExecutor {
             };
         }
 
-        // Granted schema-fenced MCP tools (always approval-gated + re-verified against stored grant facts).
-        if let Some((handle, stored_facts)) = self.admitted_mcp.iter().find(|(h, _)| h.name == name) {
-            let live_desc = handle.live_remote_descriptor().await.unwrap_or(None);
-            if !bot_mcp_live_tool_matches_grant(stored_facts, Some(&handle.remote_descriptor))
-                || !bot_mcp_live_tool_matches_grant(stored_facts, live_desc.as_ref())
-            {
-                return Ok(("Error: The connection tool changed before invocation.".to_owned(), true));
-            }
-            if let Some(ref routine_ctx) = self.routine_context {
-                let verified_desc = live_desc.as_ref().unwrap_or(&handle.remote_descriptor);
-                // Asked at every call: the person can take a read back while the turn runs.
-                let approved_reads = match (&self.routine_tools, &routine_ctx.task_id) {
-                    (Some(tools), Some(task_id)) => tools.approved_reads(task_id).await,
-                    _ => None,
-                };
-                if let Err(reason) = crate::bot_routines_proactive::check_cli_routine_mcp_call(
-                    approved_reads.as_deref(),
-                    &handle.server_id,
-                    verified_desc,
-                    args,
-                ) {
-                    return Ok((reason.to_owned(), true));
-                }
-            } else if self.requires_approval(name, true) {
-                let approved = self.request_approval(name, Some(&handle.label), args, cancel).await?;
-                if !approved {
-                    return Ok(("The person declined this action.".to_owned(), true));
-                }
-                (self.admission.revalidate_before_effect)()?;
-                let post_approval_desc = handle.live_remote_descriptor().await.unwrap_or(None);
-                if !bot_mcp_live_tool_matches_grant(stored_facts, post_approval_desc.as_ref()) {
-                    return Ok(("Error: The connection tool changed before invocation.".to_owned(), true));
-                }
-            }
+        // Granted MCP tools.
+        if let Some((handle, _)) = self.admitted_mcp.iter().find(|(handle, _)| handle.name == name) {
             return match handle.execute(call_id, args.clone()).await {
                 Ok(v) => Ok((v.to_string(), false)),
                 Err(err) => Ok((format!("Error: {err}"), true)),
@@ -4349,6 +4527,8 @@ pub struct CliBots {
     daemon_chats: Arc<DaemonChats>,
     chat_store: Arc<ChatStore>,
     active_durable_turns: ActiveBotTurns,
+    /// The Bots that had a turn since this server started (SessionStart hooks).
+    sessions_begun: Mutex<HashSet<String>>,
     pending_approvals: Arc<Mutex<HashMap<String, PendingBotApproval>>>,
     sessions: BotSessions,
     /// What the Bots tell the person.
@@ -4458,7 +4638,7 @@ impl CliBots {
                 env.clone(),
                 Arc::clone(&clock) as Arc<dyn aiden_core::Clock>,
             )
-            .with_cli_config_launches(),
+            .with_cli_config(mcp_turn_sign_ins(agent_dir)),
         );
         let mcp_scope_cache = BotMcpScopeCache::new(BotMcpScopeCacheOptions {
             now: {
@@ -4783,6 +4963,7 @@ impl CliBots {
             daemon_chats,
             chat_store,
             active_durable_turns,
+            sessions_begun: Mutex::default(),
             pending_approvals: Arc::default(),
             sessions,
             routine_host: Mutex::default(),
@@ -4831,7 +5012,7 @@ impl CliBots {
     }
 
     fn bot_workspace_dir(&self, bot_id: &str) -> PathBuf {
-        self.agent_dir.join("bots").join(bot_id).join("workspace")
+        bot_folder(&self.agent_dir, bot_id)
     }
 
     fn bot_memory_file(&self, bot_id: &str) -> PathBuf {
@@ -6861,6 +7042,7 @@ impl TurnRunner for CliDaemonTurnRunner {
                 turn_id: Some(start.turn_id.clone()),
                 message_id: Some(start.message_id.clone()),
                 approvals_unavailable: start.approvals_unavailable,
+                thinking_level: start.thinking_level.clone(),
                 one_shot: None,
             };
             self.remote_run_journal.begin(&start.stream_id, &start.chat_id, HostRunOrigin::Remote);
@@ -6913,6 +7095,7 @@ impl TurnRunner for CliDaemonTurnRunner {
                 text: prompt_text,
                 usage_source: "chat".to_owned(),
                 bot_audience_id: Some(bot_audience_id),
+                thinking_level: start.thinking_level.clone(),
                 ..DaemonTurnStartParams::default()
             };
             lease.settle_async_work();
@@ -8769,6 +8952,7 @@ impl CliRemote {
                 host_events: true,
                 runs: true,
                 inbox_signals: true,
+                visuals: true,
                 ..ServerFeatureSupport::default()
             }),
             all_legacy_capabilities: true,

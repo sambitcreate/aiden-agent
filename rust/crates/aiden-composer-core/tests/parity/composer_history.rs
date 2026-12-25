@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use aiden_composer_core::history::{
     BOT_FAILED_TURN_TEXT, BOT_SILENT_REPLY, BotEntry, CLOSED_COMPOSER_HISTORY, ReplyStatus,
     composer_history_from_bot_entries, composer_history_from_messages, detach_composer_history,
-    dismiss_composer_history, format_history_prompt_preview, format_history_reply_preview, open_composer_history,
-    reconcile_composer_history, resolve_composer_history_index, select_composer_history_entry,
+    dismiss_composer_history, follow_composer_history, format_history_prompt_preview, format_history_reply_preview,
+    open_composer_history, reconcile_composer_history, resolve_composer_history_index, select_composer_history_entry,
     step_composer_history_down, step_composer_history_up,
 };
 use aiden_json::{Value, json};
@@ -300,4 +300,21 @@ fn history_state_transitions_open_step_up_down_clamp_restore_draft_select_detach
     assert!(fallback.open);
     assert_eq!(fallback.active_id.as_deref(), Some("u1"));
     assert_eq!(reconcile_composer_history(&[], &up1.state), CLOSED_COMPOSER_HISTORY);
+}
+
+/// rust-only (the effect on `reconciledHistory` in renderer/components/composer.tsx:1373-1385).
+#[test]
+fn open_history_follows_the_sent_messages() {
+    let entries = composer_history_from_messages(
+        &[plain("u1", "user", "First prompt"), plain("u2", "user", "Second prompt")],
+        None,
+    );
+    let open = open_composer_history(&entries, "draft").expect("open");
+    assert_eq!(follow_composer_history(&entries, &open.state), None, "nothing changed");
+    assert_eq!(follow_composer_history(&entries[..1], &CLOSED_COMPOSER_HISTORY), None);
+    let moved = follow_composer_history(&entries[..1], &open.state).expect("the highlighted message is gone");
+    assert_eq!((moved.text.as_str(), moved.state.active_id.as_deref()), ("First prompt", Some("u1")));
+    assert_eq!(moved.state.saved_draft, "draft");
+    let closed = follow_composer_history(&[], &moved.state).expect("no messages are left");
+    assert_eq!((closed.text.as_str(), closed.state), ("draft", CLOSED_COMPOSER_HISTORY));
 }

@@ -868,27 +868,7 @@ impl SettingsHost for App {
         Ok(true)
     }
     fn mcp_dependents(&self, server_id: &str) -> aiden_mcp::dependents::McpServerDependents {
-        // NOTE S-final2: `mcp:dependents` — the scheduled tasks whose approved MCP scope names the
-        // server (`scheduledTasksUsingMcpServer`), from the task list the scheduler keeps current;
-        // Bots (v0.4) come from the controls, which have none yet.
-        let scopes: Vec<aiden_mcp::dependents::ScheduledTaskScope> = self
-            .scheduled
-            .view_state
-            .tasks
-            .iter()
-            .map(|task| aiden_mcp::dependents::ScheduledTaskScope {
-                id: task.id.clone(),
-                name: task.name.clone(),
-                mcp_server_ids: task.mcp_server_ids.clone(),
-                mcp_server_bindings: task
-                    .mcp_server_bindings
-                    .as_ref()
-                    .map(|bindings| bindings.iter().map(|binding| binding.id.clone()).collect()),
-            })
-            .collect();
-        let mut dependents = super::mcp_controls::mcp_controls(self).dependents(server_id).unwrap_or_default();
-        dependents.schedules = aiden_mcp::dependents::scheduled_tasks_using_mcp_server(server_id, &scopes);
-        dependents
+        crate::bots::settings_links::mcp_dependents(self, server_id)
     }
     fn mcp_mac_app_status(&self, preset_id: &str) -> aiden_feature_settings::mcp::McpMacAppStatusView {
         super::mcp_controls::mcp_controls(self).mac_app_status(preset_id).map_or_else(
@@ -1144,6 +1124,18 @@ impl SettingsHost for App {
         account_id: Option<&str>,
     ) -> Result<aiden_feature_settings::web_search::WebFetchSnapshot, String> {
         super::web_search::web_fetch_set_extract_account_id(self, account_id)
+    }
+    fn bots_detailed_activity(&self) -> bool {
+        crate::bots::settings_links::some_bot_is_detailed(self)
+    }
+    fn remote_access_bots_enabled(&self) -> bool {
+        crate::bots::settings_links::bots_offered(self)
+    }
+    fn web_search_bots_enabled(&self) -> bool {
+        crate::bots::settings_links::bots_offered(self)
+    }
+    fn web_search_navigate_grants(&mut self, target: &str, _tx: &mut rune::Tx) {
+        crate::bots::settings_links::open_grants(self, target);
     }
     fn web_search_open_url(&mut self, url: &str) {
         drop(self.open_external(url));

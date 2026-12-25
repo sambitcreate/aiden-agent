@@ -406,6 +406,14 @@ pub fn resume(app: &mut App, chat_id: &str) {
     app.sync();
 }
 
+/// A new reply resumes a queue that holds nothing (`handleSend` in `chat-pane.tsx`): Stop pauses it
+/// even then, and what is queued next would wait for a Resume nobody offered.
+pub(crate) fn resume_empty(app: &mut App, chat_id: &str) {
+    if queued_count(app, chat_id) == 0 && paused(app, chat_id) {
+        resume(app, chat_id);
+    }
+}
+
 /// Stop pauses this chat's queued follow-ups instead of erasing them (`onStop` in
 /// `chat-pane.tsx`): the person can resume or delete them.
 pub fn pause_for_stop(app: &mut App, chat_id: &str) {
@@ -466,11 +474,6 @@ pub fn tick(app: &mut App) -> bool {
         }
     }
     app.queue.observed_live = live.clone();
-    // `composer.tsx`: the per-reply busy mode choice resets once generation settles.
-    if !app.open_chat_busy() && app.turns.busy_mode != aiden_composer_core::submission::BusySendMode::Queue {
-        app.turns.busy_mode = aiden_composer_core::submission::BusySendMode::Queue;
-        changed = true;
-    }
     if app.services.background.is_some() {
         // `deliverQueuedMessage`'s `isCurrent`: only the open chat delivers its queue ("Open this
         // chat to continue its queue."), and only once the chat's admission lease and background
