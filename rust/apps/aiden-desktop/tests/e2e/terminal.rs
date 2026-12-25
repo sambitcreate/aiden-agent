@@ -5,7 +5,7 @@
 //! without emitting literal `c`, command execution and `<userData>/terminal-history/<sha256>.log`
 //! persistence, clear view, inert closing transition, and horizontal split with settled height.
 
-use aiden_core::OpenRequest;
+use aiden_core::{Clock as _, OpenRequest, SystemClock};
 use aiden_desktop::terminal::{
     DEFAULT_DRAWER_HEIGHT, MIN_DRAWER_HEIGHT, TERMINAL_CLEAR_KEY, TERMINAL_DRAWER_KEY, TERMINAL_FIND_BAR_KEY,
     TERMINAL_FIND_COUNT_KEY, TERMINAL_FIND_INPUT_KEY, TERMINAL_FIND_NEXT_KEY, TERMINAL_FIND_PREV_KEY,
@@ -15,8 +15,25 @@ use aiden_desktop::terminal::{
 use aiden_e2e::{AppHarness, Options};
 use aiden_keymap::CommandId;
 use aiden_keymap::overrides::KeybindingMutation;
+use aiden_terminal::sessions::{AUDIT_FAILED, WORKSPACE_EXIT_TIMEOUT};
 
 pub(crate) mod hosting;
+
+/// `closeForWorkspaceAndWait(id)`, as a worktree's removal asks the window for it.
+pub(crate) fn close_workspace_and_wait(app: &mut AppHarness, workspace_id: &str) -> Result<(), String> {
+    let clock = SystemClock::new();
+    let deadline = clock.monotonic() + WORKSPACE_EXIT_TIMEOUT;
+    loop {
+        if let Some(wait) = app.with_app(|s| s.terminal.close_workspace_to_wait(workspace_id)) {
+            return wait();
+        }
+        if clock.monotonic() >= deadline {
+            return Err(AUDIT_FAILED.to_owned());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        app.pump();
+    }
+}
 
 pub(crate) fn terminal_output_text(app: &AppHarness) -> String {
     app.h

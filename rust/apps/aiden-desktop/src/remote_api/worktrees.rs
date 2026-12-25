@@ -1,64 +1,55 @@
 //! Managed worktrees a paired phone makes and removes (`worktrees: workspaceWorktreeApplicationService`
-//! in `aiden-remote-service-main.ts`): the window's own application service, run on the window.
+//! in `aiden-remote-service-main.ts`): the window's own application service, run on the request's thread.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
 use aiden_json::{Object, Value};
 use aiden_remote_host::files::WorkspaceOwner;
 use aiden_remote_host::git::{RemoteWorktreesPort, ValidateWorktree};
-use aiden_remote_host::{HostError, HostResult};
+use aiden_remote_host::operations::ActionError;
+use aiden_remote_host::{HostError, HostResult, ServiceError};
 use aiden_remote_proto::ErrorCode;
 use aiden_worktrees::WorktreeServiceError;
 
 use super::DesktopRemoteDeps;
-use crate::app::App;
-use crate::app_proposals::Window;
+use crate::worktree_delete::{ManagedWorktrees, WINDOW_UNAVAILABLE};
 
-struct WindowWorktrees {
-    window: Window,
+struct PhoneWorktrees(ManagedWorktrees);
+
+/// Runs `work` here. A thread that also drives the runtime's other work hands that on first: Git and
+/// the window can both keep this one waiting.
+pub(super) fn waiting<T>(work: impl FnOnce() -> T) -> T {
+    let shared = tokio::runtime::Handle::try_current()
+        .is_ok_and(|runtime| runtime.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
+    if shared { tokio::task::block_in_place(work) } else { work() }
 }
 
-impl WindowWorktrees {
-    /// Runs `task` on the window. The window may itself wait for the async runtime, so the thread
-    /// that waits here must not hold up the runtime's other work.
-    fn on_window<T: Send + 'static>(
-        &self,
-        task: impl FnOnce(&mut App) -> HostResult<T> + Send + 'static,
-    ) -> HostResult<T> {
-        let call = || self.window.call(move |app| Ok(task(app)));
-        let shared = tokio::runtime::Handle::try_current()
-            .is_ok_and(|runtime| runtime.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
-        let answer = if shared { tokio::task::block_in_place(call) } else { call() };
-        answer.map_err(HostError::msg)?
-    }
-}
-
-impl RemoteWorktreesPort for WindowWorktrees {
-    fn create(
-        &self,
-        _owner: &WorkspaceOwner,
-        source_workspace_id: &str,
-        branch: &str,
-        name: &str,
-    ) -> HostResult<Value> {
-        let [source, branch, name] = [source_workspace_id, branch, name].map(str::to_owned);
-        self.on_window(move |app| {
-            let name = Some(name.as_str());
-            crate::worktree_delete::create_named_worktree(app, &source, &branch, name).map_err(|error| refusal(&error))
-        })
+impl RemoteWorktreesPort for PhoneWorktrees {
+    fn create(&self, owner: &WorkspaceOwner, source_workspace_id: &str, branch: &str, name: &str) -> HostResult<Value> {
+        waiting(|| self.0.create(Some(owner), source_workspace_id, branch, Some(name))).map_err(|error| refusal(&error))
     }
 
-    fn remove(&self, _owner: &WorkspaceOwner, workspace_id: &str, validate: ValidateWorktree) -> HostResult<Value> {
-        let workspace_id = workspace_id.to_owned();
-        self.on_window(move |app| {
-            let removed = crate::worktree_delete::remove_checked(app, &workspace_id, validate)?;
-            Ok(aiden_json::json!({ "branchDeleted": removed.branch_deleted }))
-        })
+    fn remove(
+        &self,
+        owner: &WorkspaceOwner,
+        workspace_id: &str,
+        validate: ValidateWorktree,
+    ) -> Result<Value, ActionError> {
+        let checked = Checked::new(validate);
+        let mut check = |workspace: &Value| workspace.as_object().map_or(Ok(()), |workspace| checked.check(workspace));
+        match waiting(|| self.0.remove(Some(owner), workspace_id, Some(&mut check))) {
+            Ok(removed) => Ok(aiden_json::json!({ "branchDeleted": removed.branch_deleted })),
+            // Nothing was removed yet: the same request may be sent again.
+            Err(error) if error.code.as_deref() == Some(WINDOW_UNAVAILABLE) => Err(ActionError::NotExecuted(
+                HostError::Service(ServiceError::new(ErrorCode::WorkspaceChanging, error.message, 409).retryable()),
+            )),
+            Err(error) => Err(checked.refusal(&error).into()),
+        }
     }
 }
 
 /// `mapGitError` over what the worktree service reports.
-pub(crate) fn refusal(error: &WorktreeServiceError) -> HostError {
+fn refusal(error: &WorktreeServiceError) -> HostError {
     let git = |message: &str| HostError::service(ErrorCode::GitCapabilityDenied, message, 409);
     // `ManagedWorktreeProcessActiveError`: nothing changed yet, and the phone may try again.
     if error.message.contains("terminal process") {
@@ -78,8 +69,7 @@ pub(crate) fn refusal(error: &WorktreeServiceError) -> HostError {
             HostError::service(ErrorCode::InvalidRequest, "The Git request is invalid.", 400)
         }
         Some("aborted") => HostError::Service(
-            aiden_remote_host::ServiceError::new(ErrorCode::OperationStale, "The Git operation was cancelled.", 409)
-                .retryable(),
+            ServiceError::new(ErrorCode::OperationStale, "The Git operation was cancelled.", 409).retryable(),
         ),
         Some("not_repo") => git("This workspace is not a Git repository."),
         Some(_) => git("This Git operation is not available for the current workspace state."),
@@ -91,17 +81,17 @@ pub(crate) fn refusal(error: &WorktreeServiceError) -> HostError {
 }
 
 /// Keeps the refusal of `validate` through the worktree service, whose own errors carry no wire code.
-pub(crate) struct Checked {
+struct Checked {
     validate: ValidateWorktree,
     refused: Mutex<Option<HostError>>,
 }
 
 impl Checked {
-    pub(crate) fn new(validate: ValidateWorktree) -> Self {
+    fn new(validate: ValidateWorktree) -> Self {
         Self { validate, refused: Mutex::default() }
     }
 
-    pub(crate) fn check(&self, workspace: &Object) -> Result<(), WorktreeServiceError> {
+    fn check(&self, workspace: &Object) -> Result<(), WorktreeServiceError> {
         (self.validate)(workspace).map_err(|error| {
             let message = error.to_string();
             *self.refused.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
@@ -110,7 +100,7 @@ impl Checked {
     }
 
     /// What the phone is told about `error`.
-    pub(crate) fn refusal(self, error: &WorktreeServiceError) -> HostError {
+    fn refusal(self, error: &WorktreeServiceError) -> HostError {
         let refused = self.refused.into_inner().unwrap_or_else(PoisonError::into_inner);
         refused.unwrap_or_else(|| refusal(error))
     }
@@ -118,5 +108,5 @@ impl Checked {
 
 /// `options.worktrees`.
 pub(super) fn managed_worktrees(deps: &DesktopRemoteDeps) -> Arc<dyn RemoteWorktreesPort> {
-    Arc::new(WindowWorktrees { window: Window::new(deps.ui.clone()) })
+    Arc::new(PhoneWorktrees(deps.worktrees.clone()))
 }

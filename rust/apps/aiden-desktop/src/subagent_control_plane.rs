@@ -337,10 +337,12 @@ pub(crate) async fn manage(
     Ok(parsed)
 }
 
-/// Whether the chat's run is a V2 run the control plane can address.
-pub(crate) fn is_v2_run(runtime: &DesktopSubagentRuntime, chat_id: &str, run_id: &str) -> bool {
-    runtime
-        .snapshots_for_chat(chat_id)
-        .iter()
-        .any(|s| matches!(s, SubagentRunSnapshot::V2(_)) && snapshot_fields(s).run_id == run_id)
+/// Whether [`manage`] is the way to a run. It also answers for the runs an earlier app left, which
+/// only the saved runs still know; a live run of the older kind has no binding there.
+pub(crate) fn is_addressable(runtime: &DesktopSubagentRuntime, chat_id: &str, run_id: &str) -> bool {
+    control_for(runtime).is_some()
+        && !runtime
+            .snapshots_for_chat(chat_id)
+            .iter()
+            .any(|run| matches!(run, SubagentRunSnapshot::V1(_)) && snapshot_fields(run).run_id == run_id)
 }

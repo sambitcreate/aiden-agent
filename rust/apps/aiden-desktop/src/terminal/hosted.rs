@@ -44,11 +44,11 @@ impl TerminalState {
         self.hosting.close(workspace_id, &self.sessions);
     }
 
-    /// `closeForWorkspaceAndWait(id)`: ends the workspace's shells and waits for them, refusing
-    /// while one is still exiting or left a job behind.
-    pub fn close_workspace_and_wait(&mut self, workspace_id: &str) -> Result<(), String> {
+    /// `closeForWorkspaceAndWait(id)`: ends the workspace's shells. What it returns waits for them on
+    /// another thread, and refuses while one is still exiting or left a job behind; `None`: ask again.
+    pub fn close_workspace_to_wait(&mut self, workspace_id: &str) -> Option<aiden_terminal::pty::AwaitExits> {
         self.leave(workspace_id);
-        self.hosting.close_and_wait(workspace_id, &self.sessions)
+        self.hosting.close_to_wait(workspace_id, &self.sessions)
     }
 
     fn leave(&mut self, workspace_id: &str) {

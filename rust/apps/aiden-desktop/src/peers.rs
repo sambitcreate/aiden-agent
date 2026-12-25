@@ -10,8 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use aiden_core::{Clock, Platform};
 use aiden_feature_peers::peer_project_clone_dialog::{
-    PeerCloneTransferIpc, PeerCloneTransferOutcome, PeerCloneTransferRefs, PeerProjectCloneDialogState,
-    PeerProjectCloneHandlers, available_clone_hosts, peer_project_clone_dialog, run_peer_clone_transfer,
+    PeerCloneTransferOutcome, PeerCloneTransferRefs, PeerProjectCloneDialogState,
 };
 use aiden_feature_peers::remote_chat_view::{RemoteChatViewHandlers, RemoteChatViewSnapshot};
 use aiden_feature_peers::remote_connection_popover::{
@@ -57,11 +56,15 @@ use async_trait::async_trait;
 use rune::{El, Tx, col, text};
 use tokio_util::sync::CancellationToken;
 
+mod clone_dialog;
 mod failure_log;
 mod new_chat_send;
 pub(crate) mod open;
 
+pub use clone_dialog::peer_clone_overlay;
+
 use crate::app::App;
+use crate::remote_chat::background;
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -212,31 +215,6 @@ impl PeerHostTransport for DesktopPeerTransport {
     }
 }
 
-/// NOTE O-peers5: the clone dialog's IPC in the app: the selected host's adapter approves the
-/// folder, `workspaces:peerClone` / `workspaces:peerCloneCancel` go through the real
-/// [`aiden_peer::handlers::PeerProjectCloneHandlers`] with the window as the owner.
-struct DesktopCloneIpc {
-    adapter: Arc<RemoteHostAdapter>,
-    handlers: Arc<aiden_peer::handlers::PeerProjectCloneHandlers>,
-    owner: Arc<dyn aiden_peer::handlers::PeerDocumentOwner>,
-}
-
-#[async_trait]
-impl PeerCloneTransferIpc for DesktopCloneIpc {
-    async fn select_folder(&self, location: &str) -> Result<String, String> {
-        self.adapter.ready().await;
-        self.adapter.select_folder(location).await.map(|selection| selection.selection).map_err(|e| e.message)
-    }
-
-    async fn peer_clone(&self, input: Value) -> Result<PeerOperationOutcome, String> {
-        self.handlers.clone_project(Some(&self.owner), &input).await
-    }
-
-    fn cancel_peer_clone(&self, clone_id: &str) {
-        drop(self.handlers.cancel(Some(&self.owner), clone_id));
-    }
-}
-
 /// Optional test-only fault injection and host fixture overrides (never set in production).
 #[derive(Default)]
 pub struct PeerTestFaults {
@@ -258,6 +236,8 @@ pub enum PeerBackgroundEvent {
     Pairing(aiden_feature_settings::remote_access::peer_hosts::PeerPairingEvent),
     /// A settled `workspaces:peerClone` for the dialog's transfer `clone_id`.
     CloneFinished { clone_id: String, host_id: String, outcome: PeerCloneTransferOutcome },
+    /// What the open clone dialog asked for arrived.
+    CloneRead(clone_dialog::CloneRead),
     /// A settled `createBotChat` for a paired computer's Bot: the new chat's id.
     BotChatOpened { request_id: u64, result: Result<String, String> },
     /// NOTE O-peers7: a settled `adapter.models()` read for the new chat on `host_id`.
@@ -709,8 +689,10 @@ impl DesktopPeersHost {
         tokio::runtime::Handle::try_current().ok().or_else(|| lock(&self.rt_handle).clone())
     }
 
-    /// A connection to `view`'s computer; call it inside [`Self::run_async`], where its status read runs.
+    /// A connection to `view`'s computer. Its status read runs on the desktop runtime.
     pub(crate) fn host_adapter(&self, view: &PeerHostView) -> Arc<RemoteHostAdapter> {
+        let runtime = self.runtime_handle();
+        let _entered = runtime.as_ref().map(tokio::runtime::Handle::enter);
         let transport = lock(&self.faults).override_transport.clone();
         RemoteHostAdapter::new(
             view,
@@ -1248,220 +1230,6 @@ impl DesktopPeersHost {
         Some(snap)
     }
 
-    /// Opens the "Add project to another computer" dialog for a local Git workspace.
-    pub fn open_clone_dialog(&mut self, workspace_id: &str) {
-        self.refresh_sync();
-        let mut state = PeerProjectCloneDialogState::open_for(workspace_id);
-        let available = available_clone_hosts(&self.cached_hosts, &self.cached_statuses);
-        state.target_host_id = available.first().map(|h| h.id.clone());
-
-        let override_src = lock(&self.faults).override_clone_source.clone();
-        if let Some(src) = override_src {
-            state.source = Some(src);
-            state.source_loading = false;
-        } else {
-            let ps = Arc::clone(&self.project_source);
-            let wid = workspace_id.to_owned();
-            match self.run_async(async move { ps.preview(&wid).await }) {
-                Ok(src) => {
-                    state.source = Some(src);
-                    state.source_loading = false;
-                }
-                Err(err) => {
-                    state.source_error = Some(err);
-                    state.source_loading = false;
-                }
-            }
-        }
-
-        let override_roots = lock(&self.faults).override_roots.clone();
-        if let Some(roots) = override_roots {
-            state.roots = roots;
-        } else if let Some(target_id) = state.target_host_id.clone() {
-            let mgr = Arc::clone(&self.manager);
-            let outcome = self.run_async(async move {
-                let op = aiden_json::json!({ "operation": "roots" });
-                mgr.call(&target_id, &op, None, None).await
-            });
-            if let PeerOperationOutcome::Ok { value, .. } = outcome
-                && let Some(arr) = value.get("roots").and_then(Value::as_array)
-            {
-                state.roots = arr
-                    .iter()
-                    .filter_map(|r| {
-                        let o = r.as_object()?;
-                        Some(HostBrowserRoot {
-                            id: o.get("id")?.as_str()?.to_owned(),
-                            label: o.get("label")?.as_str()?.to_owned(),
-                            location: o.get("location")?.as_str()?.to_owned(),
-                        })
-                    })
-                    .collect();
-            }
-        }
-
-        self.close_clone_dialog();
-        self.clone_refs = Arc::new(PeerCloneTransferRefs::default());
-        self.clone_dialog = Some(state);
-    }
-
-    fn clone_adapter(&self) -> Option<Arc<RemoteHostAdapter>> {
-        let host_id = self.clone_dialog.as_ref()?.target_host_id.clone()?;
-        let view = self.cached_hosts.iter().find(|h| h.id == host_id)?;
-        let handle = self.runtime_handle();
-        let _enter = handle.as_ref().map(tokio::runtime::Handle::enter);
-        Some(RemoteHostAdapter::new(
-            view,
-            Arc::clone(&self.transport) as Arc<dyn PeerHostTransport>,
-            Some(Arc::clone(&self.adapter_registry)),
-        ))
-    }
-
-    /// `RemoteFolderList.onOpen`: shows a folder on the paired computer and reads its first page.
-    pub fn clone_open_place(&mut self, place: Option<aiden_peer::hosts::remote_new_chat::HostFolderPlace>) {
-        let Some(d) = self.clone_dialog.as_mut() else {
-            return;
-        };
-        d.place = place.clone();
-        d.pages.clear();
-        d.has_more = false;
-        d.folders_error = None;
-        let Some(place) = place else {
-            return;
-        };
-        let Some(adapter) = self.clone_adapter() else {
-            return;
-        };
-        let location = place.location.location.clone();
-        let page = self.run_async(async move {
-            adapter.ready().await;
-            adapter.children(&location, None).await
-        });
-        if let Some(d) = self.clone_dialog.as_mut() {
-            match page {
-                Ok(page) => {
-                    d.has_more = page.next_cursor.is_some();
-                    d.pages = vec![page];
-                }
-                Err(err) => d.folders_error = Some(err.message),
-            }
-        }
-    }
-
-    /// `RemoteFolderList.onLoadMore`: the next page of the open folder.
-    pub fn clone_load_more(&mut self) {
-        let Some(d) = self.clone_dialog.as_ref() else {
-            return;
-        };
-        let (Some(place), Some(cursor)) = (d.place.clone(), d.pages.last().and_then(|p| p.next_cursor.clone())) else {
-            return;
-        };
-        let Some(adapter) = self.clone_adapter() else {
-            return;
-        };
-        let page = self.run_async(async move {
-            adapter.ready().await;
-            adapter.children(&place.location.location, Some(&cursor)).await
-        });
-        if let Some(d) = self.clone_dialog.as_mut() {
-            match page {
-                Ok(page) => {
-                    d.has_more = page.next_cursor.is_some();
-                    d.pages.push(page);
-                }
-                Err(err) => d.folders_error = Some(err.message),
-            }
-        }
-    }
-
-    /// `PeerProjectCloneDialog.submit` off the UI thread (NOTE O-peers5: through the shared
-    /// [`run_peer_clone_transfer`], the TS component's own refs and branches): the transfer runs on
-    /// the desktop runtime so the window stays live and Stop (`workspaces:peerCloneCancel`) can
-    /// interrupt it; the result lands as [`PeerBackgroundEvent::CloneFinished`]. Returns `false`
-    /// when nothing was started.
-    pub fn clone_submit_begin(&mut self) -> bool {
-        let Some(handle) = lock(&self.rt_handle).clone() else {
-            return false;
-        };
-        let Some(adapter) = self.clone_adapter() else {
-            return false;
-        };
-        let clone_id = format!("clone_{}", aiden_peer::mint_peer_idempotency_key().replace('-', ""));
-        let refs = Arc::clone(&self.clone_refs);
-        let Some(request) =
-            self.clone_dialog.as_mut().and_then(|d| d.start_transfer(&refs, &clone_id, &self.cached_hosts))
-        else {
-            return false;
-        };
-        let host_id = request.host_id.clone();
-        let ipc = DesktopCloneIpc {
-            adapter,
-            handlers: Arc::clone(&self.clone_handlers),
-            owner: Arc::clone(&self.window_owner),
-        };
-        let events = Arc::clone(&self.background);
-        let wake = Arc::clone(&self.ui_wake);
-        handle.spawn(async move {
-            let outcome = run_peer_clone_transfer(&ipc, &refs, request).await;
-            lock(&events).push(PeerBackgroundEvent::CloneFinished { clone_id, host_id, outcome });
-            wake();
-        });
-        true
-    }
-
-    /// Lands a settled transfer on the dialog; returns the created workspace `(id, name)` when
-    /// the dialog should hand off to the new chat (`onCreated(host.id, workspace); onClose()`).
-    pub fn clone_finished(&mut self, clone_id: &str, outcome: PeerCloneTransferOutcome) -> Option<(String, String)> {
-        let (_host, workspace_id, name) = self.clone_dialog.as_mut()?.finish_transfer(clone_id, outcome)?;
-        Some((workspace_id, name))
-    }
-
-    /// `PeerProjectCloneDialog`'s Stop: cancels the running transfer (`workspaces:peerCloneCancel`).
-    pub fn clone_stop(&mut self) {
-        let Some(adapter) = self.clone_adapter() else {
-            return;
-        };
-        if let Some(d) = self.clone_dialog.as_mut() {
-            d.stop_requested = true;
-        }
-        let ipc = DesktopCloneIpc {
-            adapter,
-            handlers: Arc::clone(&self.clone_handlers),
-            owner: Arc::clone(&self.window_owner),
-        };
-        self.clone_refs.stop(&ipc);
-    }
-
-    /// Closes the clone dialog. A transfer it started is cancelled (the TS unmount effect).
-    pub fn close_clone_dialog(&mut self) {
-        if self.clone_dialog.take().is_none() {
-            return;
-        }
-        let refs = std::mem::take(&mut self.clone_refs);
-        struct CancelOnly(
-            Arc<aiden_peer::handlers::PeerProjectCloneHandlers>,
-            Arc<dyn aiden_peer::handlers::PeerDocumentOwner>,
-        );
-        #[async_trait]
-        impl PeerCloneTransferIpc for CancelOnly {
-            async fn select_folder(&self, _: &str) -> Result<String, String> {
-                Err("Project transfer stopped.".to_owned())
-            }
-            async fn peer_clone(&self, _: Value) -> Result<PeerOperationOutcome, String> {
-                Err("Project transfer stopped.".to_owned())
-            }
-            fn cancel_peer_clone(&self, clone_id: &str) {
-                drop(self.0.cancel(Some(&self.1), clone_id));
-            }
-        }
-        refs.unmount(&CancelOnly(Arc::clone(&self.clone_handlers), Arc::clone(&self.window_owner)));
-    }
-
-    /// True if there is at least one connected paired host capable of cloning projects.
-    pub fn has_clone_hosts(&self) -> bool {
-        !available_clone_hosts(&self.cached_hosts, &self.cached_statuses).is_empty()
-    }
-
     pub fn platform_str(&self) -> Option<&'static str> {
         match self.platform {
             Platform::MacOs => Some("darwin"),
@@ -1580,14 +1348,14 @@ pub fn sync_remote_composer(app: &mut App) {
     app.composer_snap.has_messages = !live.transcript.messages.is_empty();
 }
 
-/// NOTE O-peers2: `answer(openQuestion, response)` on a remote chat: the composer's answer goes
-/// to the host through `ChatSessionControl::answer_question` off the UI thread. `false` when the
-/// window shows a local chat.
+/// `answer(openQuestion, response)` on a remote chat: the composer's answer goes to the host off
+/// the window's thread, and an answer that did not arrive says why. `false` when the window shows
+/// a local chat.
 pub fn answer_question_from_composer(
     app: &mut App,
     response: &aiden_composer_core::ask_user_question::AskUserQuestionResponse,
 ) -> bool {
-    let Some(PeerRoute::Chat { .. }) = active_peer_route(app) else {
+    let Some(PeerRoute::Chat { host_id, chat_id }) = active_peer_route(app) else {
         return false;
     };
     let Some((_, session, ctrl)) = app.peers.active_session.clone() else {
@@ -1603,15 +1371,12 @@ pub fn answer_question_from_composer(
         idempotency_key: None,
     };
     app.composer.question.submitting = true;
-    let wake = Arc::clone(&app.peers.ui_wake);
-    if let Some(handle) = lock(&app.peers.rt_handle).clone() {
-        handle.spawn(async move {
-            drop(ctrl.answer_question(input).await);
-            wake();
-        });
-    } else {
-        drop(app.peers.run_async(async move { ctrl.answer_question(input).await }));
-    }
+    let key = crate::remote_chat::chat_key(&host_id, &chat_id);
+    background::run(app, async move { ctrl.answer_question(input).await }, move |app, _tx, result| {
+        if let Err(error) = result {
+            crate::remote_chat::report_control_error(app, &key, &error, "Aiden could not send that answer.");
+        }
+    });
     true
 }
 
@@ -1919,6 +1684,7 @@ pub fn poll_background(s: &mut App) -> bool {
                 folder_page_loaded(s, &host_id, &location, first, page);
             }
             PeerBackgroundEvent::FolderCreated { host_id, result } => folder_created(s, &host_id, result),
+            PeerBackgroundEvent::CloneRead(read) => s.peers.clone_read(read),
             PeerBackgroundEvent::CloneFinished { clone_id, host_id, outcome } => {
                 // `onCreated`: open the paired computer's new chat in the cloned project.
                 if let Some((workspace_id, _name)) = s.peers.clone_finished(&clone_id, outcome) {
@@ -1934,49 +1700,6 @@ pub fn poll_background(s: &mut App) -> bool {
     }
     // NOTE O-peers8: the new chat's send hold follows its host state between full syncs.
     sync_new_chat_readiness(s) || changed
-}
-
-/// Renders the `PeerProjectCloneDialog` modal overlay when open.
-pub fn peer_clone_overlay(app: &App, look: &aiden_feature_settings::Look) -> Option<El> {
-    let state = app.peers.clone_dialog.as_ref()?;
-    if !state.open {
-        return None;
-    }
-    peer_project_clone_dialog::<App>(
-        state,
-        &app.peers.cached_hosts,
-        &app.peers.cached_statuses,
-        app.viewport(),
-        PeerProjectCloneHandlers {
-            on_select_host: Box::new(|s, host_id, _tx| {
-                if let Some(d) = s.peers.clone_dialog.as_mut() {
-                    d.target_host_id = Some(host_id.to_owned());
-                    d.place = None;
-                }
-            }),
-            on_open_place: Box::new(|s, place, _tx| s.peers.clone_open_place(place)),
-            on_load_more: Box::new(|s, _tx| s.peers.clone_load_more()),
-            on_toggle_file: Box::new(|s, name| {
-                if let Some(d) = s.peers.clone_dialog.as_mut() {
-                    d.toggle_file(name);
-                }
-            }),
-            on_submit: Box::new(|s, _tx| {
-                let Some(host_id) = s.peers.clone_dialog.as_ref().and_then(|d| d.target_host_id.clone()) else {
-                    return;
-                };
-                // NOTE O-peers2: the transfer runs off the UI thread; `poll_background` opens
-                // the new chat once it lands.
-                let _ = host_id;
-                s.peers.clone_submit_begin();
-            }),
-            on_stop: Box::new(|s, _tx| s.peers.clone_stop()),
-            on_close: Box::new(|s, _tx| s.peers.close_clone_dialog()),
-        },
-        &look.m,
-        &look.p,
-        &look.t,
-    )
 }
 
 /// Renders the sidebar `RemoteHostStatusList` (below primary nav) when paired hosts exist.
@@ -2300,7 +2023,7 @@ fn open_new_chat(app: &App) -> Option<RemoteNewChatViewSnapshot> {
 pub fn new_chat_remote_context(app: &App) -> Option<El> {
     let nc = open_new_chat(app)?;
     let (p, t, _) = crate::hosts::kit(app);
-    let starting = nc.snapshot.as_ref().is_some_and(|s| s.starting);
+    let starting = first_send_pending(app);
     let host = &nc.host.host;
     let mut bar = rune::row().items_center().gap(2.0).min_w(0.0).shrink();
     if let Some(machine) = machine_picker_trigger(app, &host.id, starting) {
@@ -2320,6 +2043,16 @@ pub fn new_chat_remote_context(app: &App) -> Option<El> {
     Some(bar)
 }
 
+/// `firstSendPending` on `/host/<id>/new`: from the press until that computer answered, the project
+/// it may have to make first included.
+pub fn first_send_pending(app: &App) -> bool {
+    open_new_chat(app).is_some_and(|new_chat| {
+        new_chat.snapshot.as_ref().is_some_and(|s| s.starting)
+            || app.composer.sending
+            || app.detached_sends.contains_key(&background::draft_owner(app))
+    })
+}
+
 /// The composer's model slot on `/host/<id>/new`: `RemoteModelPicker`; the thinking slot is
 /// empty (the composer gets no `thinkingControl`). `None` when the window shows no new remote chat.
 pub fn new_chat_composer_slot(app: &App, slot: aiden_feature_composer::ComposerSlot) -> Option<Option<El>> {
@@ -2333,7 +2066,7 @@ pub fn new_chat_composer_slot(app: &App, slot: aiden_feature_composer::ComposerS
                 nc.models.as_ref(),
                 nc.models_loading,
                 nc.model.as_ref(),
-                nc.snapshot.as_ref().is_some_and(|s| s.starting),
+                first_send_pending(app),
                 open,
                 app.viewport().0,
                 |s: &mut App, _tx: &mut Tx| toggle_new_chat_menu(s, NewChatMenu::Model),

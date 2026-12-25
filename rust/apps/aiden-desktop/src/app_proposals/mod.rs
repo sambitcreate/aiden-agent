@@ -88,8 +88,8 @@ impl DesktopAppProposals {
             Arc::clone(&s.env.ids),
         ));
         for &kind in ProposalKind::ALL {
-            let window = host.window.clone();
-            service.register(kind, Arc::new(move |context| commit_on(&window, kind, context)));
+            let host = Arc::clone(&host);
+            service.register(kind, Arc::new(move |context| commit_on(&host, kind, context)));
         }
         let git = Arc::clone(&s.services.git);
         let reviews = ToolReviews::open(git, host.window.clone(), &s.services.chat_workspaces);
@@ -122,13 +122,17 @@ impl DesktopAppProposals {
     }
 }
 
-/// Runs one approved change on the window, where the person's own clicks run.
-fn commit_on(window: &Window, kind: ProposalKind, context: &CommitContext<'_>) -> Result<CommitResult, String> {
+/// Runs one approved change on the window, where the person's own clicks run, or here when it waits
+/// for Git.
+fn commit_on(host: &Host, kind: ProposalKind, context: &CommitContext<'_>) -> Result<CommitResult, String> {
     context.assert_current()?;
     let change =
         Approved { kind, payload: context.payload.clone(), secrets: context.secrets.clone(), remote: context.remote };
+    if let Some(done) = commit::off_window(host, &change) {
+        return done;
+    }
     let is_current = Arc::clone(&context.is_current);
-    window.call(move |s| {
+    host.window.call(move |s| {
         // The answer can wait for the window, and its device can be unpaired meanwhile.
         if !is_current() {
             return Err(OWNER_GONE.to_owned());

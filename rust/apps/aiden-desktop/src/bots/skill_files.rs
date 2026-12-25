@@ -3,6 +3,7 @@
 //! Bot's grant names a skill by the registry's identity, and a turn refuses all of the Bot's skills
 //! when one of them has another.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use aiden_bots::skill_inventory::DiscoveredSkillInput;
@@ -39,4 +40,54 @@ pub(super) fn on_disk(home: Option<&Path>, config_dir: &Path, bot_homes: &[PathB
     files.sort();
     files.dedup();
     files
+}
+
+/// The skill names in use for a Bot and where each comes from (`botSkillNameSources`). A skill of
+/// this computer hides one of the same name in the Bot's own folder.
+pub(super) fn name_sources(
+    home: Option<&Path>,
+    config_dir: &Path,
+    bot_home: &Path,
+    configured: impl Iterator<Item = String>,
+) -> HashMap<String, String> {
+    let of = |root: Option<&Path>, source: &str| {
+        let mut found = discover(home, config_dir, root);
+        found.retain(|skill| skill.source == source);
+        found.into_iter().map(|skill| (skill.name, skill.source))
+    };
+    let mut sources: HashMap<String, String> = of(Some(bot_home), "workspace").collect();
+    sources.extend(of(None, "global"));
+    sources.extend(configured.map(|name| (name, "configured".to_owned())));
+    sources
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_skill_of_this_computer_hides_a_bots_own_of_the_same_name() {
+        let root = tempfile::tempdir().expect("a temporary folder");
+        let (home, config, bot_home) =
+            (root.path().join("home"), root.path().join("home/.aiden"), root.path().join("bot"));
+        let skill = |folder: &Path, name: &str| {
+            let folder = folder.join("skills").join(name);
+            std::fs::create_dir_all(&folder).expect("a skill folder");
+            let text = format!("---\nname: {name}\ndescription: Test\n---\nDo it.\n");
+            std::fs::write(folder.join("SKILL.md"), text).expect("a skill file");
+        };
+        for name in ["both", "own", "everywhere"] {
+            skill(&bot_home.join(".aiden"), name);
+        }
+        for name in ["both", "everywhere", "global"] {
+            skill(&config, name);
+        }
+        let configured = ["everywhere".to_owned()].into_iter();
+        let sources = name_sources(Some(&home), &config, &bot_home, configured);
+        let source = |name: &str| sources.get(name).map(String::as_str);
+        assert_eq!(source("both"), Some("global"), "the Bot may not change a skill it does not run");
+        assert_eq!(source("own"), Some("workspace"));
+        assert_eq!(source("global"), Some("global"));
+        assert_eq!(source("everywhere"), Some("configured"));
+    }
 }

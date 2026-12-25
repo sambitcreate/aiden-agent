@@ -32,7 +32,7 @@ mod ingest;
 mod processes;
 mod tail;
 
-pub use hosting::{EndTerminals, Hosting};
+pub use hosting::{AwaitExits, EndTerminals, Hosting};
 pub use in_helper::DetachedPty;
 use in_helper::HostedShell;
 use ingest::Ingest;

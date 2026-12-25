@@ -66,15 +66,34 @@ pub fn commit_rename<H: ShellHost>(s: &mut H, tx: &mut Tx) {
     if next.is_empty() || s.ui().dialog_state.busy {
         return;
     }
-    let remote = remote_chat(s, &chat).filter(|_| !from_title);
-    let result = match remote {
-        Some(r) => s.rename_remote_chat(&r.host_id, &r.chat_id, &next),
-        None if from_title => s.rename_open_chat(&next),
-        None => s.rename_chat(&chat, &next),
-    };
+    if let Some(remote) = remote_chat(s, &chat).filter(|_| !from_title) {
+        match s.rename_remote_chat(&chat, &remote, &next) {
+            Ok(()) => s.ui_mut().dialog_state.busy = true,
+            Err(error) => {
+                close(s, tx);
+                s.ui_mut().notice = Some(error);
+            }
+        }
+        return;
+    }
+    let result = if from_title { s.rename_open_chat(&next) } else { s.rename_chat(&chat, &next) };
     match result {
         Ok(()) => close(s, tx),
         Err(e) => s.ui_mut().notice = Some(if e.is_empty() { "Couldn't rename this chat.".to_owned() } else { e }),
+    }
+}
+
+/// The paired computer answered what [`commit_rename`] asked about the row `row`.
+pub fn settle_remote_rename<H: ShellHost>(s: &mut H, row: &str, result: Result<(), String>, tx: &mut Tx) {
+    let open = matches!(&s.ui().dialog, Some(ShellDialog::Rename { chat, .. }) if chat == row);
+    if open {
+        s.ui_mut().dialog_state.busy = false;
+        if result.is_ok() {
+            close(s, tx);
+        }
+    }
+    if let Err(error) = result {
+        s.ui_mut().notice = Some(error);
     }
 }
 
@@ -143,7 +162,7 @@ pub fn shell_dialog<H: ShellHost>(h: &H, look: &Look) -> Option<El> {
                     cancel_label: None,
                     confirm_label: Some("Save"),
                     confirm_hidden: false,
-                    confirm_disabled: edit.text.trim().is_empty(),
+                    confirm_disabled: edit.text.trim().is_empty() || state.busy,
                     confirm_destructive: false,
                     on_cancel: Box::new(|s: &mut H, tx: &mut Tx| close(s, tx)),
                     on_confirm: Box::new(|s: &mut H, tx: &mut Tx| commit_rename(s, tx)),

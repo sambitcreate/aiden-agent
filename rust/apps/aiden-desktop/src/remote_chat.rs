@@ -56,7 +56,8 @@ mod send;
 pub mod skills;
 pub use empty::{REMOTE_CHAT_RETRY_KEY, empty_state, empty_state_fingerprint};
 use lineage::{current_lineage, feed_row_lineage, holds_send, lineage_view, mapped_lineage};
-use send::{report_control_error, send_turn};
+pub(crate) use send::report_control_error;
+use send::send_turn;
 pub use send::{send, stop};
 
 use crate::app::App;
@@ -159,9 +160,11 @@ pub struct RemoteChatUi {
     /// Picture reads sent to hosts: how many, and the most at once (`REMOTE_IMAGE_READS_PER_HOST`).
     image_read_stats: Arc<ImageReadStats>,
     decoded: Mutex<BTreeMap<String, Option<rune::Image>>>,
-    pub forking: bool,
-    pub failure_busy: bool,
-    pub fork_summary_busy: bool,
+    /// The chats, by [`chat_key`], whose fork is being made, whose failed reply is being tried
+    /// again, and whose fork summary is being changed. Each stays busy while another chat is open.
+    forking: BTreeSet<String>,
+    failure_busy: BTreeSet<String>,
+    fork_summary_busy: BTreeSet<String>,
     pub thinking: aiden_feature_models::thinking::ThinkingUi,
     /// The pane snapshot for the dock and header (title, lineage, notices).
     pub pane: Option<RemoteChatViewSnapshot>,
@@ -194,7 +197,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn chat_key(host_id: &str, chat_id: &str) -> String {
+pub(crate) fn chat_key(host_id: &str, chat_id: &str) -> String {
     format!("{host_id}\u{0}{chat_id}")
 }
 
@@ -339,7 +342,7 @@ pub fn refresh(app: &mut App) {
     let fork_offered = summary.is_some() && caps.contains(&HostChatCapability::Fork);
     let fork_busy_reason = if run_live || control.sending {
         Some("Finish the current response or approval before forking".to_owned())
-    } else if app.peers.remote_ui.forking {
+    } else if app.peers.remote_ui.forking.contains(&key) {
         Some("A fork is already being made".to_owned())
     } else {
         ctrl.refusal(HostChatCapability::Fork)
@@ -354,7 +357,7 @@ pub fn refresh(app: &mut App) {
         .filter(|_| caps.contains(&HostChatCapability::Send))
         .map(|m| FailureActions {
             message_id: m.id.clone(),
-            busy: app.peers.remote_ui.failure_busy
+            busy: app.peers.remote_ui.failure_busy.contains(&key)
                 || control.sending
                 || ctrl.refusal(HostChatCapability::Send).is_some()
                 || fence,
@@ -449,8 +452,6 @@ fn listen(app: &mut App, session: &Arc<RemoteChatSession>, ctrl: &Arc<ChatSessio
 fn reset_for(app: &mut App, key: &str, ctrl: &Arc<ChatSessionControl>) {
     let ui = &mut app.peers.remote_ui;
     ui.key = Some(key.to_owned());
-    ui.forking = false;
-    ui.failure_busy = false;
     ui.menu = None;
     *lock(&ui.context) = ContextRead::default();
     *lock(&ui.lineage) = LineageQuery::default();
@@ -768,13 +769,14 @@ fn fork_at(
     if let Some(reason) = app.peers.remote_ui.transcript.fork_busy_reason.clone() {
         return Err(format!("{reason}."));
     }
-    app.peers.remote_ui.forking = true;
+    let source = chat_key(&host_id, &chat_id);
+    app.peers.remote_ui.forking.insert(source.clone());
     let revision = app.peers.shown_snapshot(&session).transcript.revision;
     let position = if position == ForkPosition::Before { "before" } else { "after" };
     let message_id = message_id.to_owned();
     let request = async move { ctrl.fork(message_id, position, summary, revision.as_deref()).await };
     background::run(app, request, move |app, tx, result| {
-        app.peers.remote_ui.forking = false;
+        app.peers.remote_ui.forking.remove(&source);
         let forked = match result {
             Ok(forked) => forked,
             Err(error) => return then(app, tx, Err(remote_fork_error_message(&error, &label))),
@@ -813,14 +815,17 @@ pub fn provider_failure_action(app: &mut App, action: ProviderFailureAction) -> 
         _ => None,
     };
     let Some(text) = follow_up else { return true };
-    app.peers.remote_ui.failure_busy = true;
-    let settle = |app: &mut App, result: Result<(), String>| {
+    let Some((host_id, chat_id, ..)) = open_binding(app) else { return true };
+    let key = chat_key(&host_id, &chat_id);
+    app.peers.remote_ui.failure_busy.insert(key.clone());
+    let settle = move |app: &mut App, result: Result<(), String>| {
         if let Err(err) = result {
             app.toast_error_now(if err.is_empty() { "Couldn't try that again." } else { &err }, None);
         }
-        app.peers.remote_ui.failure_busy = false;
+        app.peers.remote_ui.failure_busy.remove(&key);
     };
-    if let Err(err) = send_turn(app, text, &[], None, move |app, _tx, result| settle(app, result)) {
+    let asked = settle.clone();
+    if let Err(err) = send_turn(app, text, &[], None, move |app, _tx, result| asked(app, result)) {
         settle(app, Err(err));
     }
     refresh(app);
@@ -879,7 +884,7 @@ pub fn fork_summary_slot(app: &App, after_message_id: &str) -> Option<Option<El>
     }
     let open = app.transcript_ui.fork_summary_open.contains(&summary.after_message_id);
     let options = aiden_feature_transcript::fork_summary::ForkSummaryCardOptions {
-        busy: app.peers.remote_ui.fork_summary_busy,
+        busy: app.peers.remote_ui.fork_summary_busy.contains(&chat_key(&host_id, &chat_id)),
         open,
         now_s: (app.now() as f64) / 1_000.0,
     };
@@ -904,8 +909,8 @@ pub fn fork_summary_fingerprint(app: &App) -> Option<u64> {
         return None;
     }
     let mut h = DefaultHasher::new();
-    app.peers.remote_ui.fork_summary_busy.hash(&mut h);
     if let Some((host_id, chat_id, ..)) = open_binding(app) {
+        app.peers.remote_ui.fork_summary_busy.contains(&chat_key(&host_id, &chat_id)).hash(&mut h);
         let row = feed_row(app, &host_id, &chat_id);
         let lineage = current_lineage(app, &chat_key(&host_id, &chat_id), row.as_ref());
         if let Some(summary) =
@@ -947,8 +952,9 @@ fn run_fork_summary_action(
         ForkSummaryAction::Retry => "retry",
         ForkSummaryAction::Skip => "skip",
     };
-    let Some((_, _, _, _, ctrl)) = open_binding(app) else { return };
-    app.peers.remote_ui.fork_summary_busy = true;
+    let Some((host_id, chat_id, _, _, ctrl)) = open_binding(app) else { return };
+    let key = chat_key(&host_id, &chat_id);
+    app.peers.remote_ui.fork_summary_busy.insert(key.clone());
     let update = lock(&app.peers.remote_ui.lineage).begin_update();
     let failed = |app: &mut App, err: HostChatControlError| {
         let message = if err.message.is_empty() { "Couldn't update the fork's summary." } else { &err.message };
@@ -956,7 +962,7 @@ fn run_fork_summary_action(
     };
     if verb == "cancel" {
         background::run(app, async move { ctrl.cancel_fork_summary().await }, move |app, _tx, result| {
-            app.peers.remote_ui.fork_summary_busy = false;
+            app.peers.remote_ui.fork_summary_busy.remove(&key);
             match result {
                 Ok(false) => app.toast_now(ToastKind::Info, "The summary already finished.", None),
                 Ok(true) => {}
@@ -968,7 +974,7 @@ fn run_fork_summary_action(
         // the chat is read again (`beginUpdate`).
         let lineage = Arc::clone(&app.peers.remote_ui.lineage);
         background::run(app, async move { ctrl.fork_summary(verb).await }, move |app, _tx, result| {
-            app.peers.remote_ui.fork_summary_busy = false;
+            app.peers.remote_ui.fork_summary_busy.remove(&key);
             match result {
                 Ok(answer) => {
                     let forked = answer.forked_from.as_ref().and_then(mapped_lineage);

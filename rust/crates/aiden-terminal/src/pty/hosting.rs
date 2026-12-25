@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Duration;
 
 use aiden_core::{Clock, SystemClock};
@@ -18,6 +18,9 @@ const ADOPTION_PAUSE: Duration = Duration::from_secs(1);
 
 /// The part of a quit that waits, for a thread of its own.
 pub type EndTerminals = Box<dyn FnOnce() + Send>;
+
+/// Waits for a workspace's closed shells and says why its folder cannot be removed yet.
+pub type AwaitExits = Box<dyn FnOnce() -> Result<(), String> + Send>;
 
 /// Tells the app that shells may have arrived.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -186,35 +189,27 @@ impl Hosting {
         }
     }
 
-    /// Ends the workspace's shells and waits until none of them, and none of their jobs, is left
-    /// (`terminateDaemonWorkspacePtys`). Close its panes first.
-    pub fn close_and_wait(&mut self, workspace_id: &str, sessions: &WorkspaceSessions) -> Result<(), String> {
-        let clock = SystemClock::new();
-        let deadline = clock.monotonic() + WORKSPACE_EXIT_TIMEOUT;
-        let left = || deadline.saturating_sub(clock.monotonic());
+    /// Ends the workspace's shells (`terminateDaemonWorkspacePtys`). The work it returns waits until
+    /// none of them, and none of their jobs, is left: it is for another thread than the window's.
+    /// `None` while the helper is still answering what it runs: ask again once [`Self::take_arrived`]
+    /// had a turn. Close the panes first.
+    pub fn close_to_wait(&mut self, workspace_id: &str, sessions: &WorkspaceSessions) -> Option<AwaitExits> {
         self.close_known(workspace_id, sessions);
-        let awaited: Vec<_> = self.arriving.extract_if(.., |arrival| arrival.may_bring(workspace_id)).collect();
-        let mut missing = false;
-        for arrival in awaited {
-            match arrival.shells.recv_timeout(left()) {
-                Ok(shells) => {
-                    self.welcome(shells, &arrival.closed, sessions);
-                }
-                Err(RecvTimeoutError::Timeout) => {
-                    self.arriving.push(arrival);
-                    missing = true;
-                }
-                Err(RecvTimeoutError::Disconnected) => {}
+        if self.may_arrive(workspace_id) {
+            return None;
+        }
+        let (helper, workspace_id, sessions) = (self.helper.clone(), workspace_id.to_owned(), sessions.clone());
+        Some(Box::new(move || {
+            let clock = SystemClock::new();
+            let deadline = clock.monotonic() + WORKSPACE_EXIT_TIMEOUT;
+            let left = || deadline.saturating_sub(clock.monotonic());
+            if let Some(helper) = &helper {
+                let strays =
+                    strays(helper, Some(&workspace_id), left(), &sessions).map_err(|_| AUDIT_FAILED.to_owned())?;
+                strays.into_iter().for_each(|shell| shell.close(&sessions));
             }
-        }
-        if missing {
-            return Err(AUDIT_FAILED.to_owned());
-        }
-        if let Some(helper) = &self.helper {
-            let strays = strays(helper, Some(workspace_id), left(), sessions).map_err(|_| AUDIT_FAILED.to_owned())?;
-            strays.into_iter().for_each(|shell| shell.close(sessions));
-        }
-        sessions.wait_for_workspace(workspace_id, left())
+            sessions.wait_for_workspace(&workspace_id, left())
+        }))
     }
 
     /// Ends every shell, or with `restarting` leaves the helper's to the next app. All of it waits,

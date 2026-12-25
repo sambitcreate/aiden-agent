@@ -217,6 +217,8 @@ pub struct ShellCores {
     pub native_full_screen_seen: bool,
     /// Window changes a chat asked for, for the next event to carry out.
     pub(crate) window_asks: Vec<aiden_shell::window_controls::WindowAction>,
+    /// A window task opened a new chat: its message box takes focus.
+    pub(crate) focus_composer_asked: bool,
     pub app_navigation: AidenAppNavigation,
     pub readiness: RendererReadinessGate,
     pub guarded_history: GuardedHistory,
@@ -375,6 +377,7 @@ impl ShellCores {
             native_maximized_seen: false,
             native_full_screen_seen: false,
             window_asks: Vec::new(),
+            focus_composer_asked: false,
             app_navigation: AidenAppNavigation::new(),
             readiness: RendererReadinessGate::new(),
             guarded_history: GuardedHistory::new("/"),

@@ -2315,21 +2315,18 @@ impl DesktopBotServices {
             }),
             approvals: skill_approvals.clone(),
             existing_sources: Arc::new(move |bot_id| {
-                let mut existing = HashMap::new();
-                for configured in configured_skills_from_stores(&existing_ctx.stores) {
-                    existing.insert(configured.name, "configured".to_owned());
-                }
                 let home = existing_ctx.host_env.get().map(|env| env.home.clone());
                 let bot_home = existing_ctx
                     .managed_workspace
                     .resolve(bot_id)
-                    .ok()
-                    .map(|resolved| PathBuf::from(resolved.home_path));
-                let found = skill_files::discover(home.as_deref(), &existing_ctx.config_dir, bot_home.as_deref());
-                for skill in found {
-                    existing.entry(skill.name).or_insert(skill.source);
-                }
-                Ok(existing)
+                    .map(|resolved| PathBuf::from(resolved.home_path))
+                    .map_err(|error| error.to_string())?;
+                Ok(skill_files::name_sources(
+                    home.as_deref(),
+                    &existing_ctx.config_dir,
+                    &bot_home,
+                    configured_skills_from_stores(&existing_ctx.stores).into_iter().map(|skill| skill.name),
+                ))
             }),
             append_entry: {
                 let sessions = ctx.sessions.clone();

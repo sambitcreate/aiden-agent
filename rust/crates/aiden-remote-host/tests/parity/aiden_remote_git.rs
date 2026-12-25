@@ -12,6 +12,7 @@ use aiden_remote_host::files::{
 };
 use aiden_remote_host::git::{RemoteGitOptions, RemoteGitService, RemoteWorktreesPort, map_git_error};
 use aiden_remote_host::handles::SystemFilesystem;
+use aiden_remote_host::operations::ActionError;
 use aiden_remote_host::workspace_application::RemoteGitApplication;
 use pretty_assertions::assert_eq;
 
@@ -177,7 +178,7 @@ struct FakeWorktrees {
     creates: Arc<AtomicUsize>,
     deletes: Arc<AtomicUsize>,
     create_failure: Mutex<Option<HostError>>,
-    delete_failure: Mutex<Option<HostError>>,
+    delete_failure: Mutex<Option<ActionError>>,
     managed: Object,
 }
 
@@ -204,7 +205,7 @@ impl RemoteWorktreesPort for FakeWorktrees {
         _owner: &WorkspaceOwner,
         workspace_id: &str,
         validate: aiden_remote_host::git::ValidateWorktree,
-    ) -> aiden_remote_host::HostResult<Value> {
+    ) -> Result<Value, ActionError> {
         assert_eq!(workspace_id, "workspace-managed");
         validate(&self.managed)?;
         if let Some(failure) = lock(&self.delete_failure).clone() {
@@ -401,11 +402,22 @@ fn remote_git_keeps_paths_and_snapshot_internals_on_the_mac_and_safely_completes
         &aiden_json::json!({ "confirmedForeground": true }),
     ));
     assert_eq!(wrong_revision.code(), Some(aiden_remote_proto::ErrorCode::RevisionConflict));
-    *lock(&fake.delete_failure) = Some(HostError::service(
+    // What the worktree service reports as not started leaves the key free too.
+    let window_busy = HostError::service(aiden_remote_proto::ErrorCode::WorkspaceChanging, "Aiden is busy.", 409);
+    *lock(&fake.delete_failure) = Some(ActionError::NotExecuted(window_busy.clone()));
+    let refused = rejected(service.delete_managed_worktree(
+        "device-1",
+        "workspace-managed",
+        &revision,
+        "worktree-delete-key-busy-0001",
+        &aiden_json::json!({ "confirmedForeground": true }),
+    ));
+    assert_eq!(refused, window_busy);
+    *lock(&fake.delete_failure) = Some(ActionError::Failed(HostError::service(
         aiden_remote_proto::ErrorCode::GitCapabilityDenied,
         "The terminal process is still exiting.",
         409,
-    ));
+    )));
     let busy = rejected(service.delete_managed_worktree(
         "device-1",
         "workspace-managed",

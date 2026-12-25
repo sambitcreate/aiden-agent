@@ -86,6 +86,8 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 pub struct DesktopRemoteDeps {
     /// The window's workspace service: a phone's change stops the same things the window's does.
     pub workspaces: Arc<aiden_remote_host::workspace_service::WorkspaceService>,
+    /// The window's managed worktrees.
+    pub(crate) worktrees: crate::worktree_delete::ManagedWorktrees,
     /// `workspaceMutationGate`, the one the window's workspace changes hold.
     pub workspace_mutations: Arc<aiden_skills::workspace_gate::WorkspaceMutationGate>,
     /// The desktop's chat store (the same files the window reads and writes).
@@ -1382,15 +1384,9 @@ impl DesktopRemoteRuntime {
         }
         // `deviceSupportsQuestionPrompts`: a live device that negotiated `questions:respond`
         // gets the turn's `ask_user_question` prompts; any other has the call refused.
-        service =
-            service.with_question_prompts(device_question_prompts(Arc::clone(registry))).with_forks(desktop_forks(
-                self.deps.chats.clone(),
-                Arc::clone(&turns),
-                workspaces.clone(),
-                Arc::clone(&self.deps.deletion),
-                self.deps.fork_summaries.get(),
-                Arc::clone(&self.deps.sessions),
-            ));
+        service = service
+            .with_question_prompts(device_question_prompts(Arc::clone(registry)))
+            .with_forks(desktop_forks(&self.deps, Arc::clone(&turns), workspaces.clone()));
         // Revision 64: a phone hears why a chat's folder is gone before its turn is stored, and a
         // device that negotiated Continue in a new chat may continue the chat elsewhere.
         service = service
@@ -1580,9 +1576,17 @@ fn desktop_chat_analytics(registry: Arc<StateRegistry>, workspaces: Arc<Workspac
                 },
             );
         })),
-        // NOTE S-green: compile fix for D-remote-a3's new ChatAnalytics.skill; the desktop has no
-        // skill_used reporter yet (D-remote-a3 to wire it).
-        skill: None,
+        skill: Some(Arc::new(SkillReports)),
+    }
+}
+
+/// A paired device's skill turn is counted like one sent from this window (`reportSkillUsed`).
+struct SkillReports;
+
+impl aiden_skills::invocation::SkillAnalytics for SkillReports {
+    fn report_skill_used(&self, event: &aiden_skills::invocation::SkillUsedEvent) {
+        let props = crate::turns::skills::skill_used_props(event);
+        aiden_analytics::report::report_analytics_event("skill_used", Some(&props));
     }
 }
 
@@ -1680,14 +1684,20 @@ fn device_question_prompts(registry: Arc<StateRegistry>) -> aiden_remote_server:
 /// and the source's workspace must still be in the catalog. The fork keeps the source's Pi
 /// journal through the cut, so its first turn reuses the frozen chat head and the prompt cache.
 fn desktop_forks(
-    store: Arc<ChatStore>,
+    deps: &DesktopRemoteDeps,
     turns: Arc<dyn TurnRunner>,
     workspaces: Arc<Workspaces>,
-    deletion: Arc<aiden_chats::deletion::ChatDeletionGate>,
-    fork_summaries: Option<aiden_chat_orchestration::fork_summary::ForkSummaryService>,
-    sessions: Arc<Sessions>,
 ) -> aiden_remote_server::chats::ForkDeps {
     use aiden_remote_host::ports::WorkspacesPort as _;
+    let (store, deletion) = (Arc::clone(&deps.chats), Arc::clone(&deps.deletion));
+    let fork_summaries = deps.fork_summaries.get();
+    let staged = crate::turns::recovery::StagedArtifacts {
+        images: Arc::clone(&deps.display_image_artifacts),
+        html: Arc::clone(deps.window_extensions.generative_ui_artifacts()),
+        settlement: Arc::clone(&deps.post_turn_settlement),
+        chats: Arc::clone(&deps.chats),
+    };
+    let mutations = Arc::clone(&deps.workspace_mutations);
     let mut forks = aiden_remote_server::chats::StoreForks::new(
         store,
         Arc::new(move |chat_id: &str| !deletion.is_deleting(chat_id) && !turns.is_busy(chat_id)),
@@ -1697,9 +1707,11 @@ fn desktop_forks(
         },
     )
     // Revision 64: a fork may continue a chat whose folder is gone in another workspace.
-    .with_continue(desktop_workspace_folder_missing(Arc::clone(&workspaces)));
+    .with_continue(desktop_workspace_folder_missing(Arc::clone(&workspaces)))
+    .with_no_workspace(phone_chats::no_workspace(deps))
+    .with_blocked_reason(Arc::new(move |chat_id: &str| worktrees::waiting(|| staged.copy_refusal(chat_id))));
     // A host without persistent journals (tests) keeps the visible-history rebuild.
-    if let Some(store) = sessions.pi_store() {
+    if let Some(store) = deps.sessions.pi_store() {
         forks = forks.with_journal(Arc::new(aiden_chat_orchestration::fork_journal::StoreForkJournal::new(store)));
     }
     if let Some(summaries) = fork_summaries.clone() {
@@ -1707,9 +1719,8 @@ fn desktop_forks(
     }
     aiden_remote_server::chats::ForkDeps {
         service: Arc::new(forks),
-        admit_workspace: Arc::new(|_: &str| aiden_remote_server::chats::WorkspaceAdmission {
-            is_aborted: Box::new(|| false),
-            release: Box::new(|| {}),
+        admit_workspace: Arc::new(move |workspace_id: &str| {
+            aiden_remote_server::chats::WorkspaceAdmission::at(&mutations, workspace_id)
         }),
         summaries: fork_summaries
             .map(|summaries| Arc::new(summaries) as Arc<dyn aiden_remote_server::chats::ForkSummaryActions>),

@@ -2634,6 +2634,19 @@ pub struct WorkspaceAdmission {
     pub release: Box<dyn FnOnce() + Send>,
 }
 
+impl WorkspaceAdmission {
+    /// `workspaceMutationGate.admit(workspaceId)`: aborted once the workspace starts to change, and
+    /// from the start while it is changing.
+    pub fn at(gate: &Arc<aiden_skills::WorkspaceMutationGate>, workspace_id: &str) -> Self {
+        let Ok(admission) = gate.admit(workspace_id) else {
+            return Self { is_aborted: Box::new(|| true), release: Box::new(|| {}) };
+        };
+        let admission = Arc::new(admission);
+        let held = Arc::clone(&admission);
+        Self { is_aborted: Box::new(move || held.aborted()), release: Box::new(move || admission.release()) }
+    }
+}
+
 /// `ChatForkCaller`: the Remote surface's checks around the copy.
 pub trait ForkCaller {
     /// `admitWorkspace(workspaceId)`.
@@ -3132,6 +3145,9 @@ impl ChatService {
     }
 }
 
+/// `blockedReason(chatId)`: what the person is told when a chat cannot be copied yet.
+pub type CopyRefusal = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
 /// `startSummary(chatId)`: begin summarizing a fork whose summary is pending.
 pub type StartForkSummary = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -3150,6 +3166,10 @@ pub struct StoreForks {
     /// `workspaceFolderMissing`: `Some` when this host can continue a chat whose folder is gone
     /// (revision 64).
     continue_folder_missing: Option<WorkspaceFolderMissing>,
+    /// `prepareWorkspace` and `releaseUnusedWorkspace`: a No workspace chat's copy gets a private
+    /// folder of its own.
+    no_workspace: Option<NoWorkspace>,
+    blocked_reason: Option<CopyRefusal>,
     active: std::sync::atomic::AtomicBool,
 }
 
@@ -3168,6 +3188,8 @@ impl StoreForks {
             journal: None,
             start_summary: None,
             continue_folder_missing: None,
+            no_workspace: None,
+            blocked_reason: None,
             active: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -3192,6 +3214,20 @@ impl StoreForks {
     #[must_use]
     pub fn with_summaries(mut self, start_summary: StartForkSummary) -> Self {
         self.start_summary = Some(start_summary);
+        self
+    }
+
+    /// `prepareWorkspace`: a copy of a No workspace chat lands in a fresh private folder.
+    #[must_use]
+    pub fn with_no_workspace(mut self, no_workspace: NoWorkspace) -> Self {
+        self.no_workspace = Some(no_workspace);
+        self
+    }
+
+    /// `blockedReason`: why a chat cannot be copied yet, such as an unrecovered visual artifact.
+    #[must_use]
+    pub fn with_blocked_reason(mut self, blocked_reason: CopyRefusal) -> Self {
+        self.blocked_reason = Some(blocked_reason);
         self
     }
 
@@ -3248,6 +3284,31 @@ impl aiden_chats::fork::ChatForkDeps for StoreForks {
         Ok((self.workspace_exists)(workspace_id))
     }
 
+    fn prepare_workspace(
+        &self,
+        source_workspace_id: &str,
+    ) -> Result<Option<aiden_chats::fork::WorkspaceAssignment>, aiden_chats::fork::ChatForkError> {
+        let Some(no_workspace) = &self.no_workspace else { return Ok(None) };
+        let held = (no_workspace.target)(source_workspace_id).map_err(unavailable)?;
+        let workspace_id = held.workspace_id.clone();
+        let held = HeldAssignment(Mutex::new(Some(held)));
+        Ok(Some(aiden_chats::fork::WorkspaceAssignment {
+            workspace_id,
+            release: Some(Box::new(move || held.release())),
+        }))
+    }
+
+    fn release_unused_workspace(&self, workspace_id: &str) -> Result<(), aiden_chats::fork::ChatForkError> {
+        self.no_workspace
+            .as_ref()
+            .map_or(Ok(()), |no_workspace| (no_workspace.release)(workspace_id))
+            .map_err(unavailable)
+    }
+
+    fn blocked_reason(&self, chat_id: &str) -> Result<Option<String>, aiden_chats::fork::ChatForkError> {
+        Ok(self.blocked_reason.as_ref().and_then(|blocked| blocked(chat_id)))
+    }
+
     fn supports_summaries(&self) -> bool {
         self.start_summary.is_some()
     }
@@ -3269,6 +3330,28 @@ impl aiden_chats::fork::ChatForkDeps for StoreForks {
     fn journal(&self) -> Option<&dyn aiden_chats::fork::ChatForkJournal> {
         self.journal.as_ref().map(|journal| journal.as_ref() as &dyn aiden_chats::fork::ChatForkJournal)
     }
+}
+
+/// A private folder held for a copy. Dropped without [`Self::release`], when nobody knows whether
+/// the copy was saved, it is never given to another chat.
+struct HeldAssignment(Mutex<Option<ChatAssignment>>);
+
+impl HeldAssignment {
+    fn release(&self) {
+        drop(lock_or_recover(&self.0).take());
+    }
+}
+
+impl Drop for HeldAssignment {
+    fn drop(&mut self) {
+        if let Some(held) = lock_or_recover(&self.0).take() {
+            held.keep();
+        }
+    }
+}
+
+fn unavailable(error: HostError) -> aiden_chats::fork::ChatForkError {
+    aiden_chats::fork::ChatForkError::new(aiden_chats::fork::ChatForkErrorCode::Unavailable, error.to_string())
 }
 
 /// The Remote caller as an [`aiden_chats::fork::ChatForkCaller`]; its own refusals keep their

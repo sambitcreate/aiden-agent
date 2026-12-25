@@ -823,6 +823,13 @@ impl DesktopSubagentRuntime {
     /// through `parseSubagentManagementResultV2`, and both snapshots reach the chat (React
     /// `applyManagedSnapshot`).
     pub async fn manage_rerun(self: &Arc<Self>, chat_id: &str, run_id: &str, action: &str) -> Result<Value, String> {
+        if control_plane::is_addressable(self, chat_id, run_id) {
+            let request = serde_json::json!({ "version": 2, "action": action, "runId": run_id });
+            return control_plane::manage(self, chat_id, request).await.and_then(|parsed| {
+                let text = serde_json::to_string(&parsed).map_err(|e| e.to_string())?;
+                aiden_json::parse(&text).map_err(|e| e.to_string())
+            });
+        }
         let Some(SubagentRunSnapshot::V2(run)) =
             self.snapshots_for_chat(chat_id).into_iter().find(|s| snapshot_fields(s).run_id == run_id)
         else {
@@ -832,13 +839,6 @@ impl DesktopSubagentRuntime {
                 "This subagent cannot be run again.".to_owned()
             });
         };
-        if control_plane::control_for(self).is_some() {
-            let request = serde_json::json!({ "version": 2, "action": action, "runId": run_id });
-            return control_plane::manage(self, chat_id, request).await.and_then(|parsed| {
-                let text = serde_json::to_string(&parsed).map_err(|e| e.to_string())?;
-                aiden_json::parse(&text).map_err(|e| e.to_string())
-            });
-        }
         let host = supervisor_bridge::background_host::host_for(self);
         let (source, snapshot) = match action {
             "detach" => host.control_detach(chat_id, &run.workspace_id, run_id).await?,
@@ -2858,9 +2858,7 @@ impl SubagentComposerPillHost for App {
         }
         self.subagents_ui.commit_stop_state(begun.state);
         // A V2 run stops through `subagents:manage` (`SubagentControlMainV2.executeForDocument`).
-        if control_plane::is_v2_run(&self.services.subagents, &chat_id, &run_id)
-            && control_plane::control_for(&self.services.subagents).is_some()
-        {
+        if control_plane::is_addressable(&self.services.subagents, &chat_id, &run_id) {
             let runtime = Arc::clone(&self.services.subagents);
             spawn_helper_task(self, async move {
                 let request = serde_json::json!({ "version": 2, "action": "stop", "runId": run_id });

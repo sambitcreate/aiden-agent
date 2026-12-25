@@ -129,7 +129,7 @@ fn a_pane_that_loses_its_shell_gives_it_back_to_find_again() {
     drop(lose(&mut app));
     assert!(session_has_members(shell));
     show();
-    assert_eq!(app.hosting.close_and_wait("ws", &app.sessions), Ok(()));
+    assert_eq!(app.remove_workspace("ws"), Ok(()));
     assert!(!session_has_members(shell));
     app.quit(Vec::new(), false);
 }
@@ -146,7 +146,7 @@ fn a_shell_the_helper_started_too_late_is_not_left_behind() {
     eventually("the pane to give up", || late.phase() == TerminalPhase::Exited);
     assert!(!late.take_opened(), "no second shell is started without the helper");
     assert!(late.failure().is_some());
-    let refused = app.hosting.close_and_wait("ws", &app.sessions);
+    let refused = app.remove_workspace("ws");
     assert!(refused.unwrap_err().contains("could not verify"), "nobody can tell what runs there");
 
     helper.signal("-CONT");
@@ -159,7 +159,7 @@ fn a_shell_the_helper_started_too_late_is_not_left_behind() {
     });
     eventually("only the first shell", || helper.shells().len() == 1);
     app.hosting.detach([first, late]);
-    assert_eq!(app.hosting.close_and_wait("ws", &app.sessions), Ok(()));
+    assert_eq!(app.remove_workspace("ws"), Ok(()));
     assert_eq!(helper.shells(), []);
     app.quit(Vec::new(), false);
 }
@@ -182,7 +182,7 @@ fn shells_nobody_here_knows_of_are_shown_or_ended() {
     drop(pane);
 
     let ended = helper.start_unknown(temp.path()).pid.unwrap();
-    assert_eq!(app.hosting.close_and_wait("ws", &app.sessions), Ok(()));
+    assert_eq!(app.remove_workspace("ws"), Ok(()));
     assert!(!session_has_members(shown) && !session_has_members(ended));
 
     // And the next app hears of one this app never did.
@@ -244,14 +244,14 @@ fn a_workspace_removed_before_its_shells_arrive_ends_them() {
     let temp = tempfile::tempdir().unwrap();
     let (mut app, shell, show) = handed_out_of_reach(temp.path());
     // Not while nobody can say what runs there.
-    let refused = app.hosting.close_and_wait("ws", &app.sessions);
+    let refused = app.remove_workspace("ws");
     assert!(refused.unwrap_err().contains("could not verify"));
     show();
     eventually("the shell to end as it arrives", || {
         assert!(!app.arrived(), "it is not shown");
         !session_has_members(shell)
     });
-    assert_eq!(app.hosting.close_and_wait("ws", &app.sessions), Ok(()));
+    assert_eq!(app.remove_workspace("ws"), Ok(()));
     app.quit(Vec::new(), false);
 
     // Once the helper answers, the removal itself waits for them.
@@ -260,7 +260,7 @@ fn a_workspace_removed_before_its_shells_arrive_ends_them() {
     let shell = pane.shell_pid().unwrap();
     app.quit(vec![pane], true);
     let mut app = App::launch(temp.path());
-    assert_eq!(app.hosting.close_and_wait("ws", &app.sessions), Ok(()));
+    assert_eq!(app.remove_workspace("ws"), Ok(()));
     assert!(!session_has_members(shell));
     app.quit(Vec::new(), false);
 }

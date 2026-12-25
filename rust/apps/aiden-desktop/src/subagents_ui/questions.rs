@@ -60,7 +60,7 @@ impl DesktopSubagentRuntime {
     /// `stopForChat(owner, runId)`: a Stop that comes from outside the window. A V2 run stops through
     /// the control plane, as the panel's own Stop does; an older one through [`Self::manage_stop`].
     pub(crate) async fn stop_for_chat(self: &Arc<Self>, chat_id: &str, run_id: &str) -> Result<(), String> {
-        if control_plane::is_v2_run(self, chat_id, run_id) && control_plane::control_for(self).is_some() {
+        if control_plane::is_addressable(self, chat_id, run_id) {
             let request = serde_json::json!({ "version": 2, "action": "stop", "runId": run_id });
             return control_plane::manage(self, chat_id, request).await.map(drop);
         }

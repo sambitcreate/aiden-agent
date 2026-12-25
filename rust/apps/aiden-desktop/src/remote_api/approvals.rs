@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use aiden_approvals::approval_mode::{ApprovalMode, effective_approval_mode, parse_approval_mode};
+use aiden_approvals::approval_mode::{ApprovalMode, effective_approval_mode};
 use aiden_approvals::approval_rules::{ApprovalRuleAddInput, ApprovalRuleChangeInput, ApprovalRuleRowRef};
 use aiden_json::Value;
 use aiden_provider_prefs::model_picker_data::is_usable;
@@ -33,21 +33,11 @@ impl WindowApprovals {
     }
 }
 
-/// `writeMode(mode)`: saved as the window saves it, counted, and shown everywhere at once.
+/// `writeMode(mode)`: saved, and counted, as the window saves it, and shown everywhere at once.
 fn save_mode(app: &mut App, mode: &str) -> Result<(), String> {
-    let saved_mode = |app: &App| {
-        let document = app.services.stores.settings.load().ok()?;
-        parse_approval_mode(document.get("settings")?.get("approvalMode"))
-    };
-    let before = saved_mode(app);
     app.services.settings.set(&aiden_json::json!({ "approvalMode": mode })).map_err(|error| error.to_string())?;
     app.reload_settings();
     app.sync();
-    let after = saved_mode(app);
-    if let Some(mode) = after.filter(|_| after != before) {
-        let props = aiden_json::json!({ "mode": mode.as_str(), "scope": "global" });
-        app.services.analytics.track_raw("approval_mode_changed", props.as_object());
-    }
     Ok(())
 }
 

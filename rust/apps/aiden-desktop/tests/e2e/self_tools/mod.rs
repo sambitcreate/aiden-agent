@@ -228,7 +228,7 @@ fn a_chats_terminal_runs_on_behind_another_workspace() {
         open_new_chat(&mut app, &shop);
         app.wait_until("Shop's own terminals again", |a| a.state().terminal.panes.is_empty());
         let website = app.state().terminal.all_panes().next().expect("the chat's").workspace_id.clone();
-        assert_eq!(app.with_app(|s| s.terminal.close_workspace_and_wait(&website)), Ok(()));
+        assert_eq!(crate::terminal::close_workspace_and_wait(&mut app, &website), Ok(()));
         assert!(!is_running(shell), "it ends with its workspace");
         assert_eq!(app.state().terminal.all_panes().count(), 0);
     }

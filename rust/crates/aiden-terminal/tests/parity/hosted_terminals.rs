@@ -13,7 +13,7 @@ use std::time::Duration;
 use aiden_core::{Clock, Platform, SystemClock};
 use aiden_terminal::helper::{Config, Trust};
 use aiden_terminal::pty::{DetachedPty, Hosting};
-use aiden_terminal::sessions::{MAX_TERMINAL_SESSIONS, WORKSPACE_EXIT_TIMEOUT, WorkspaceSessions};
+use aiden_terminal::sessions::{AUDIT_FAILED, MAX_TERMINAL_SESSIONS, WORKSPACE_EXIT_TIMEOUT, WorkspaceSessions};
 use aiden_terminal::{LocalPty, PtySpec, TerminalPhase};
 
 use crate::Must;
@@ -59,6 +59,22 @@ impl App {
         let config = Config::new(user_data, helper.to_owned(), Trust::Development);
         hosting.start(config, Arc::new(SystemClock::new()), &sessions, Arc::new(|| {}));
         Self { user_data: user_data.to_owned(), sessions, hosting }
+    }
+
+    /// `closeForWorkspaceAndWait(id)`, as a worktree's removal asks for it.
+    fn remove_workspace(&mut self, workspace_id: &str) -> Result<(), String> {
+        let clock = SystemClock::new();
+        let deadline = clock.monotonic() + WORKSPACE_EXIT_TIMEOUT;
+        loop {
+            if let Some(wait) = self.hosting.close_to_wait(workspace_id, &self.sessions) {
+                return wait();
+            }
+            if clock.monotonic() >= deadline {
+                return Err(AUDIT_FAILED.to_owned());
+            }
+            std::thread::park_timeout(Duration::from_millis(10));
+            self.hosting.take_arrived(&self.sessions);
+        }
     }
 
     fn history(&self) -> PathBuf {
@@ -257,7 +273,7 @@ fn a_removed_workspace_ends_its_hidden_shells() {
     app.hosting.detach([pane]);
     app.hosting.close("another", &app.sessions);
     assert!(session_has_members(shell));
-    assert_eq!(app.hosting.close_and_wait("ws", &app.sessions), Ok(()));
+    assert_eq!(app.remove_workspace("ws"), Ok(()));
     assert!(!session_has_members(shell));
     app.quit(Vec::new(), false);
 }

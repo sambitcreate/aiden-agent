@@ -262,8 +262,16 @@ impl SidebarHost for App {
     fn mark_remote_chat_read(&mut self, host_id: &str, chat_id: &str, _tx: &mut Tx) {
         crate::peer_sidebar::mark_chat_read(self, host_id, chat_id);
     }
-    fn rename_remote_chat(&mut self, host_id: &str, chat_id: &str, title: &str) -> Result<(), String> {
-        crate::peer_sidebar::rename_chat(self, host_id, chat_id, title)
+    fn rename_remote_chat(
+        &mut self,
+        row: &str,
+        chat: &aiden_shell::host::SidebarRemoteChatRef,
+        title: &str,
+    ) -> Result<(), String> {
+        let row = row.to_owned();
+        crate::peer_sidebar::rename_chat(self, &chat.host_id, &chat.chat_id, title, move |s, tx, result| {
+            aiden_shell::dialogs::settle_remote_rename(s, &row, result, tx);
+        })
     }
     fn triage_remote_chat(
         &mut self,

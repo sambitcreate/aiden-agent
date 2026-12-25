@@ -131,7 +131,7 @@ pub fn stop(app: &mut App) -> bool {
 }
 
 /// `reportControlError`: a toast, unless the reconciliation banner already explains it.
-pub(super) fn report_control_error(app: &mut App, key: &str, error: &HostChatControlError, fallback: &str) {
+pub(crate) fn report_control_error(app: &mut App, key: &str, error: &HostChatControlError, fallback: &str) {
     // `key` is the chat that was asked: the window can show another one by now.
     let explained = open_binding(app).is_some_and(|(host_id, chat_id, _, _, ctrl)| {
         chat_key(&host_id, &chat_id) == key && ctrl.get_snapshot().unresolved.is_some()

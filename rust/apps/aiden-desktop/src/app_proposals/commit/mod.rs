@@ -14,6 +14,7 @@ mod workspaces;
 use aiden_app_proposals::{CommitResult, ProposalKind, Secrets};
 use aiden_json::{Object, Value};
 
+use super::host::Host;
 use crate::app::App;
 
 pub use hooks::scope_name as hook_scope_name;
@@ -49,6 +50,16 @@ impl Approved {
     }
 }
 
+/// The changes that wait for Git and apply themselves on the card's own thread; `None` for one that
+/// belongs on the window.
+pub fn off_window(host: &Host, change: &Approved) -> Option<Committed> {
+    match change.kind {
+        ProposalKind::WorkspaceWorktreeCreate => Some(workspaces::create_worktree(host, change)),
+        ProposalKind::WorkspaceWorktreeRemove => Some(workspaces::remove_worktree(host, change)),
+        _ => None,
+    }
+}
+
 /// Applies an approved change.
 pub fn apply(s: &mut App, change: &Approved) -> Committed {
     use ProposalKind as K;
@@ -61,8 +72,8 @@ pub fn apply(s: &mut App, change: &Approved) -> Committed {
         K::ProviderSettings => providers::settings(s, change),
         K::WorkspaceAdd => workspaces::add(s, change),
         K::WorkspaceRemove => workspaces::remove(s, change),
-        K::WorkspaceWorktreeCreate => workspaces::create_worktree(s, change),
-        K::WorkspaceWorktreeRemove => workspaces::remove_worktree(s, change),
+        // [`off_window`] applies these.
+        K::WorkspaceWorktreeCreate | K::WorkspaceWorktreeRemove => Err("Invalid proposal payload.".to_owned()),
         K::WorkspaceToggleMcp => workspaces::toggle(s, change),
         K::BotCreate => bots::create(s, change),
         K::BotMcpGrant => bots::grant(s, change),

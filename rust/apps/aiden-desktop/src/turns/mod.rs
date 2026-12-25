@@ -1222,12 +1222,7 @@ impl App {
             // is saved; a user skill reports only its source, a bundled one its lowercased name.
             if let Some(prepared) = prepared_skill.as_ref() {
                 let event = aiden_skills::invocation::skill_used_event(&prepared.provenance);
-                let mut props = Object::new();
-                props.insert("source", event.source.into());
-                if let Some(skill_id) = event.skill_id {
-                    props.insert("skill_id", skill_id.into());
-                }
-                self.services.analytics.track_raw("skill_used", Some(&props));
+                self.services.analytics.track_raw("skill_used", Some(&skills::skill_used_props(&event)));
             }
             // `turn.settleAsyncWork()`: the append is settled, so the lease can hand off.
             guard.settle()?;
