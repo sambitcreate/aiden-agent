@@ -15,7 +15,8 @@ use aiden_xtask::packaging::audit::{
     verify_binary_unwind_check,
 };
 use aiden_xtask::packaging::helpers::{
-    LINUX_REQUIRED_HELPERS, MACOS_MINIMAL_HELPERS, MACOS_SIGNED_HELPER_APPS, verify_elf_arch, verify_macho_arch,
+    LINUX_REQUIRED_HELPERS, MACOS_MINIMAL_HELPERS, MACOS_SIGNED_HELPER_APPS, PTY_HELPER, verify_elf_arch,
+    verify_macho_arch,
 };
 use aiden_xtask::packaging::linux::{LinuxPackageConfig, LinuxPackageFormat, package_linux_release};
 use aiden_xtask::packaging::macos::{MacPackageConfig, package_macos_release};
@@ -270,11 +271,16 @@ fn seed_linux_speech_packages(root: &Path) {
     std::fs::write(sherpa.join("libonnxruntime.so.1"), elf_x64_bytes()).unwrap();
 }
 
+/// Cargo leaves the terminal helper beside the app, which these tests put beside `root`.
+fn helper_folder<'a>(root: &'a Path, native: &'a Path, helper: &str) -> &'a Path {
+    if helper == PTY_HELPER { root.parent().unwrap() } else { native }
+}
+
 fn seed_macos_helpers(root: &Path) -> VendorPins {
     let native = root.join("build/native");
     std::fs::create_dir_all(&native).unwrap();
     for helper in MACOS_MINIMAL_HELPERS {
-        std::fs::write(native.join(helper), macho_arm64_bytes()).unwrap();
+        std::fs::write(helper_folder(root, &native, helper).join(helper), macho_arm64_bytes()).unwrap();
     }
     // Decoy test/fixture/stamp files that MUST NEVER be bundled.
     std::fs::write(native.join("aiden-worktree-remover-test"), macho_arm64_bytes()).unwrap();
@@ -311,7 +317,7 @@ fn seed_linux_helpers(root: &Path) {
     let native = root.join("build/native");
     std::fs::create_dir_all(&native).unwrap();
     for helper in LINUX_REQUIRED_HELPERS {
-        std::fs::write(native.join(helper), elf_x64_bytes()).unwrap();
+        std::fs::write(helper_folder(root, &native, helper).join(helper), elf_x64_bytes()).unwrap();
     }
     std::fs::write(native.join("aiden-worktree-remover-test"), elf_x64_bytes()).unwrap();
     std::fs::write(native.join("aiden-worktree-remover.stamp"), b"stamp").unwrap();
@@ -450,6 +456,15 @@ fn macos_signed_packaging_enforces_post_staple_zip_broker_signing_entitlements_a
     assert!(find_ent("Contents/Helpers/CuaDriver.app").unwrap().ends_with("entitlements.computer-use.plist"));
     assert!(find_ent("Aiden Foundation Models Helper.app").unwrap().ends_with("entitlements.mac.inherit.plist"));
     assert!(find_ent("Aiden CUA-S1 Forms Helper.app").unwrap().ends_with("entitlements.mac.inherit.plist"));
+    // The app starts its terminal helper only under this name, so the build proves it verifies.
+    let pty = sign_calls.iter().find(|(_, target)| target.ends_with("Contents/Helpers/aiden-pty")).unwrap().0;
+    assert!(pty.windows(2).any(|pair| pair == ["--identifier", "aiden-pty"]), "{pty:?}");
+    let requirement = format!(
+        "-R=anchor apple generic and identifier \"aiden-pty\" and certificate leaf[subject.OU] = \"{AIDEN_SIGNING_TEAM_ID}\""
+    );
+    assert!(calls.iter().any(|call| {
+        call.args.contains(&requirement) && call.args.last().is_some_and(|target| target.ends_with("Helpers/aiden-pty"))
+    }));
     assert!(find_ent("Aiden Agent.app").unwrap().ends_with("entitlements.mac.plist"));
     assert!(sign_calls.iter().any(|(_, t)| t.ends_with("libtranscribe.dylib")));
     assert!(!sign_calls.iter().any(|(_, t)| t.ends_with("cua-driver")), "pinned cua-driver must NEVER be re-signed");

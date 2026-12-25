@@ -780,6 +780,7 @@ name = "aiden-core"
 version = "0.1.0"
 dependencies = [
  "pretty_assertions",
+ "rustix",
  "serde",
  "serde_json",
  "uuid",
@@ -2759,8 +2760,13 @@ version = "0.1.0"
 dependencies = [
  "aiden-core",
  "aiden-fs",
+ "base64",
  "pretty_assertions",
+ "rustix",
+ "serde",
+ "serde_json",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

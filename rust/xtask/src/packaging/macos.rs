@@ -291,6 +291,7 @@ pub fn package_macos_release(
     copy_macos_resources(config, &resources_dir)?;
     let helpers = bundle_macos_helpers(
         &config.repo_root,
+        &config.binary_path,
         &app_bundle,
         &config.arch,
         config.require_browser_engine,
