@@ -3,7 +3,7 @@
 
 use aiden_bots::open_work::stop::BotLinkedWorkStopOutcome;
 
-use super::{BotSessionFailure, BotSessionService, BotSessionState, ServiceInner};
+use super::{BotSessionFailure, BotSessionService, BotSessionState, SEND_STOPPED, ServiceInner, lock};
 use crate::bot_linked_work::{LINKED_STOP_DEADLINE, stop_linked_bot_work};
 use crate::durable_harness::DurableConversation;
 
@@ -96,6 +96,9 @@ impl BotSessionService {
         target: BotStopTarget<'_>,
         on_stopped: Option<F>,
     ) -> Result<BotStopOutcome, BotSessionFailure> {
+        if target == BotStopTarget::Current {
+            self.inner.stop_sending(bot_id);
+        }
         let _lane = self.inner.lane(bot_id).await;
         let unfinished = self.inner.unfinished(bot_id).await?;
         let Some(BotSessionState::Running { submission_id }) = unfinished else {
@@ -121,6 +124,14 @@ impl BotSessionService {
 }
 
 impl ServiceInner {
+    /// Ends the wait of the inputs that are not accepted yet. A later one is not touched.
+    pub(super) fn stop_sending(&self, bot_id: &str) {
+        let sending = lock(&self.sending).remove(bot_id);
+        if let Some(sending) = sending {
+            sending.abort(SEND_STOPPED);
+        }
+    }
+
     /// Tell the host the run ended, then publish what the Bot does now. A message that kept its place
     /// may already be running.
     async fn run_stopped<F: FnOnce()>(

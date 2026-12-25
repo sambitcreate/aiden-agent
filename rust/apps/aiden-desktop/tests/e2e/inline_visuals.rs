@@ -318,7 +318,7 @@ impl Drop for StubSidecar {
     }
 }
 
-fn process_alive(pid: &str) -> bool {
+pub(crate) fn process_alive(pid: &str) -> bool {
     let alive = std::process::Command::new("/bin/kill")
         .args(["-0", pid])
         .stderr(std::process::Stdio::null())

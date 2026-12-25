@@ -464,7 +464,8 @@ impl DesktopBotCatalog {
             load_notice_status: Some(Arc::new(move |audience| notices.notice_status(audience))),
             list_providers: Some(Arc::new(move || {
                 providers_for_list
-                    .all()
+                    .listed()
+                    .ok_or_else(|| message("Your AI models are still loading. Try again."))?
                     .into_iter()
                     .map(|provider| {
                         let mut value = serde_json::to_value(&provider).map_err(message)?;
@@ -737,9 +738,17 @@ impl DesktopBotCatalog {
     /// Attach the desktop's shared OAuth/secret-aware [`McpManager`] so Bot capability snapshots
     /// read live MCP server configurations and inspect verified MCP tool scopes.
     pub fn set_mcp_manager(&self, manager: Arc<McpManager>) {
+        // A connector that comes up is there for the next message, however it failed before.
+        let scopes = self.mcp_scope_cache.clone();
+        drop(manager.on_connected(Arc::new(move |server_id: &str| scopes.forget_failure(server_id))));
         *self.mcp_manager.lock().unwrap_or_else(PoisonError::into_inner) = Some(manager);
         self.mcp_scope_cache.clear();
         self.inventory_leases.invalidate(BotRuntimeInventoryMutation::McpConfiguration);
+    }
+
+    /// Whether reading what the Bots may use would wait for this connector's answer.
+    pub(super) fn waits_for_connector(&self, server_id: &str) -> bool {
+        self.mcp_scope_cache.is_unknown(server_id)
     }
 
     /// Invalidate cached Bot inventory leases after the desktop attaches or updates providers/runtime.

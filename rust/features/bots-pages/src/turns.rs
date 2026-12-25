@@ -140,6 +140,13 @@ pub enum BotNoticeKind {
     SessionReset,
 }
 
+/// A connector the Bot worked without, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotLeftOutConnector {
+    pub name: String,
+    pub reason: String,
+}
+
 /// Routines skipped while paused.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -344,6 +351,13 @@ pub enum BotTranscriptEntry {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<i64>,
     },
+    /// Connectors the Bot may use that this turn worked without.
+    ConnectorsLeftOut {
+        id: String,
+        connectors: Vec<BotLeftOutConnector>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<i64>,
+    },
     Issue {
         id: String,
         #[serde(default)]
@@ -385,6 +399,7 @@ impl BotTranscriptEntry {
             | Self::MemoryTidy { id, .. }
             | Self::WakeUp { id, .. }
             | Self::RoutinesSkipped { id, .. }
+            | Self::ConnectorsLeftOut { id, .. }
             | Self::Issue { id, .. } => id,
         }
     }
@@ -414,6 +429,7 @@ impl BotTranscriptEntry {
             | Self::MemoryTidy { at, .. }
             | Self::WakeUp { at, .. }
             | Self::RoutinesSkipped { at, .. }
+            | Self::ConnectorsLeftOut { at, .. }
             | Self::Issue { at, .. } => *at,
         }
     }

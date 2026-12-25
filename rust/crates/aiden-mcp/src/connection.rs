@@ -6,13 +6,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::marker::PhantomData;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use aiden_core::{Clock, SweepPhase, SystemClock, Warmth, WarmthConfig, WarmthTracker};
 use futures_util::future::BoxFuture;
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 use crate::rpc::McpError;
 
@@ -188,7 +188,27 @@ struct Attempt<T, E> {
     close: RecordClose<T>,
     cancelled: AtomicBool,
     closed_after_connect: AtomicBool,
+    /// Callers waiting for the outcome. Raised under the cache's lock.
+    waiting: AtomicUsize,
+    /// Nobody wants the outcome: the connect itself is given up.
+    unwanted: Notify,
     done: watch::Sender<Option<Result<Arc<T>, E>>>,
+}
+
+/// One caller's wait for an attempt.
+struct Waiting<T, E>(Arc<Attempt<T, E>>);
+
+impl<T, E> Waiting<T, E> {
+    fn new(attempt: &Arc<Attempt<T, E>>) -> Self {
+        attempt.waiting.fetch_add(1, Ordering::SeqCst);
+        Self(attempt.clone())
+    }
+}
+
+impl<T, E> Drop for Waiting<T, E> {
+    fn drop(&mut self) {
+        self.0.waiting.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl<T, E> Attempt<T, E> {
@@ -274,8 +294,8 @@ impl<T: Send + Sync + 'static, E: ConnectionError> Default for GenerationBoundCo
 
 enum Admission<T, E> {
     Ready(Arc<T>),
-    Join(Arc<Attempt<T, E>>),
-    Start(Arc<Attempt<T, E>>),
+    Join(Waiting<T, E>),
+    Start(Waiting<T, E>),
 }
 
 impl<T: Send + Sync + 'static, E: ConnectionError> GenerationBoundConnectionCache<T, E> {
@@ -423,7 +443,7 @@ impl<T: Send + Sync + 'static, E: ConnectionError> GenerationBoundConnectionCach
             } else if let Some(in_flight) =
                 state.pending.get(id).filter(|attempt| attempt.generation == generation).cloned()
             {
-                Admission::Join(in_flight)
+                Admission::Join(Waiting::new(&in_flight))
             } else {
                 let attempt = Arc::new(Attempt {
                     generation,
@@ -431,20 +451,40 @@ impl<T: Send + Sync + 'static, E: ConnectionError> GenerationBoundConnectionCach
                     close: Arc::new(close),
                     cancelled: AtomicBool::new(false),
                     closed_after_connect: AtomicBool::new(false),
+                    waiting: AtomicUsize::new(0),
+                    unwanted: Notify::new(),
                     done: watch::channel(None).0,
                 });
                 state.pending.insert(id.to_owned(), attempt.clone());
-                Admission::Start(attempt)
+                Admission::Start(Waiting::new(&attempt))
             }
         };
-        let attempt = match admission {
+        let waiting = match admission {
             Admission::Ready(value) => return Ok(value),
-            Admission::Join(attempt) => return wait_for_attempt(&attempt).await,
-            Admission::Start(attempt) => attempt,
+            Admission::Join(waiting) => return wait_for_attempt(&waiting.0).await,
+            Admission::Start(waiting) => waiting,
         };
         self.inner.lifecycle(id, ConnectionLifecycleEvent::Connecting);
-        tokio::spawn(run_cache_attempt(self.inner.clone(), id.to_owned(), attempt.clone(), connect));
-        wait_for_attempt(&attempt).await
+        tokio::spawn(run_cache_attempt(self.inner.clone(), id.to_owned(), waiting.0.clone(), connect));
+        wait_for_attempt(&waiting.0).await
+    }
+
+    /// Ends the attempt to connect `id` when no caller waits for it any more (the person stopped the
+    /// turn that did), and closes what it opened. The generation stays, so the next caller connects
+    /// anew. Returns whether there was one.
+    pub async fn end_unwanted_attempt(&self, id: &str) -> bool {
+        let attempt = {
+            let mut state = self.inner.state();
+            if !state.pending.get(id).is_some_and(|attempt| attempt.waiting.load(Ordering::SeqCst) == 0) {
+                return false;
+            }
+            state.pending.remove(id)
+        };
+        let Some(attempt) = attempt else { return false };
+        self.inner.lifecycle(id, ConnectionLifecycleEvent::Closed);
+        attempt.unwanted.notify_one();
+        attempt.cancel().await;
+        true
     }
 
     /// Disconnect `id`, superseding its generation (`disconnect`). Waits, up to the bound, for a
@@ -558,7 +598,14 @@ async fn run_cache_attempt<T, E>(
         Arc::new(move || on_transport_closed(&inner, &attempt, &id))
     };
     let generation = attempt.generation;
-    let connecting = connect(attempt.value.clone(), is_current, on_closed);
+    let connect = connect(attempt.value.clone(), is_current, on_closed);
+    let connecting = async {
+        tokio::select! {
+            biased;
+            () = attempt.unwanted.notified() => Err(E::superseded()),
+            connected = connect => connected,
+        }
+    };
     let result = match inner.bounds.connect_timeout_ms {
         Some(ms) => match tokio::time::timeout(Duration::from_millis(ms), connecting).await {
             Ok(result) => result,

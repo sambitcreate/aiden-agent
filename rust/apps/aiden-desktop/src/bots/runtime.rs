@@ -1476,8 +1476,9 @@ impl DesktopBotRuntime {
                     };
                     services.note_bot_run_progress(&bot_id);
                     let existing = locked(&handles).get(&bot_id).cloned();
+                    let turn_error = |message| services.connectors.turn_error(&bot_id, message);
                     if let Some(handle) = existing {
-                        handle.refresh().await?;
+                        handle.refresh().await.map_err(turn_error)?;
                     } else {
                         let bot_name = ctx
                             .bot_store
@@ -1489,7 +1490,8 @@ impl DesktopBotRuntime {
                         let steering = compaction_slot.get();
                         let (_, handle) =
                             prepare_bot_turn_runtime_inner(&ctx, &services, steering, &bot_id, &bot_name, &registry)
-                                .await?;
+                                .await
+                                .map_err(turn_error)?;
                         locked(&handles).insert(bot_id.clone(), handle);
                     }
                     Ok(registry.tool_names().into_iter().filter_map(|name| registry.tool(&name)).collect())

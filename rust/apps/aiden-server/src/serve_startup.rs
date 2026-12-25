@@ -4680,7 +4680,6 @@ impl CliBots {
     /// servers with captured per-tool grant facts, webSearch) and bumps the independent rollback
     /// anchor.
     pub async fn update_access(&self, bot_id: &str, grant: &Value) -> Result<Value, String> {
-        let anchor = self.bump_anchor()?;
         let mcp_fp = self.mcp_config_fingerprint();
         let mut stored = grant.clone();
 
@@ -4704,24 +4703,31 @@ impl CliBots {
                 if !mcp_ids.contains(sid) {
                     continue;
                 }
-                if let Ok(handles) = mcp_pool.agent_tools(&srv).await {
-                    let mut server_tools = Map::new();
-                    for handle in handles {
-                        if !custom_allow.is_empty()
-                            && !custom_allow.contains(&handle.name)
-                            && !custom_allow.contains(&handle.remote_descriptor.name)
-                        {
-                            continue;
-                        }
-                        if let Some(facts) = bot_mcp_live_tool_grant_facts(&handle.remote_descriptor)
-                            && let Ok(facts_val) = serde_json::to_value(&facts)
-                        {
-                            server_tools.insert(handle.remote_descriptor.name.clone(), facts_val);
-                        }
+                // Kept as a grant without tools, it would leave the Bot without them and say nothing.
+                let handles = match mcp_pool.agent_tools(&srv).await {
+                    Ok(handles) => handles,
+                    Err(reason) => {
+                        mcp_pool.close().await;
+                        let name = srv["name"].as_str().unwrap_or(sid);
+                        return Err(format!("MCP server \"{name}\" is unavailable: {reason}"));
                     }
-                    if !server_tools.is_empty() {
-                        per_server.insert(sid.to_owned(), Value::Object(server_tools));
+                };
+                let mut server_tools = Map::new();
+                for handle in handles {
+                    if !custom_allow.is_empty()
+                        && !custom_allow.contains(&handle.name)
+                        && !custom_allow.contains(&handle.remote_descriptor.name)
+                    {
+                        continue;
                     }
+                    if let Some(facts) = bot_mcp_live_tool_grant_facts(&handle.remote_descriptor)
+                        && let Ok(facts_val) = serde_json::to_value(&facts)
+                    {
+                        server_tools.insert(handle.remote_descriptor.name.clone(), facts_val);
+                    }
+                }
+                if !server_tools.is_empty() {
+                    per_server.insert(sid.to_owned(), Value::Object(server_tools));
                 }
             }
             mcp_pool.close().await;
@@ -4768,6 +4774,7 @@ impl CliBots {
             }
         }
 
+        let anchor = self.bump_anchor()?;
         if let Some(obj) = stored.as_object_mut() {
             obj.insert("anchorGeneration".to_owned(), Value::Number(anchor.into()));
             obj.insert("mcpFingerprint".to_owned(), Value::String(mcp_fp));

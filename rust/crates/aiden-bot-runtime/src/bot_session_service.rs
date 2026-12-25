@@ -351,12 +351,14 @@ pub struct BotExecutionAdmission {
 
 /// Execution hooks installed by [`crate::bot_execution::create_bot_execution_service`].
 pub trait BotSessionExecution: Send + Sync {
-    /// Admit a claim and resolve its model before the input is submitted.
+    /// Admit a claim and resolve its model before the input is submitted. `stop` ends what it waits
+    /// for, and the input is refused with [`SEND_STOPPED`].
     fn admit(
         &self,
         bot_id: &str,
         input: &BotSendInput,
         conversation: &DurableConversation,
+        stop: BotSignal,
     ) -> BoxFuture<Result<BotExecutionAdmission, BotSessionFailure>>;
     /// Record the durable submission id on the claim and its task binding document.
     fn record_submission(
@@ -401,6 +403,9 @@ pub trait BotSessionExecution: Send + Sync {
     /// Wrap the registry's tools for the active execution scope after tool preparation.
     fn prepare_registry(&self, bot_id: &str);
 }
+
+/// Why an input was refused when the person stopped the Bot before it was accepted.
+pub const SEND_STOPPED: &str = "You stopped this message before it was sent.";
 
 /// Host callbacks of [`create_bot_session_service_with_hooks`]. Each one left out keeps the TS default.
 #[derive(Clone, Default)]
@@ -471,6 +476,8 @@ struct ServiceInner {
     pending_deletes_lane: AsyncMutex<()>,
     /// Request ids sent with `quiet` or `hidden` in this process; durable prefixes cover restarts.
     quiet_inputs: Mutex<HashMap<String, HashSet<String>>>,
+    /// What stops the inputs that are not accepted yet, by Bot.
+    sending: Mutex<HashMap<String, BotSignal>>,
     deleted: Mutex<HashSet<String>>,
     /// Interrupted turns whose Resume was refused because the Bot's access changed.
     blocked: Mutex<HashMap<String, String>>,
@@ -736,6 +743,7 @@ pub fn create_bot_session_service_with_hooks(
             pending_deletes,
             pending_deletes_lane: AsyncMutex::new(()),
             quiet_inputs: Mutex::new(HashMap::new()),
+            sending: Mutex::new(HashMap::new()),
             deleted: Mutex::new(deleted),
             blocked: Mutex::new(HashMap::new()),
             suspending: Mutex::new(HashSet::new()),
@@ -1302,6 +1310,7 @@ impl BotSessionService {
         check_provenance(bot_id, &input)?;
         let peer = verified_peer(bot_id, &input, inner.hooks.execution.is_some())?;
         let releases_claim = input.routine_origin.is_none() && peer.is_none();
+        let stop = lock(&inner.sending).entry(bot_id.to_owned()).or_default().clone();
         let _lane = inner.lane(bot_id).await;
         let conversation = inner.open(bot_id).await?;
         let mut input = input;
@@ -1352,7 +1361,7 @@ impl BotSessionService {
         }
         let mut execution_claim_id: Option<String> = None;
         let model = if let Some(execution) = inner.hooks.execution.clone() {
-            let admitted = match execution.admit(bot_id, &input, &conversation).await {
+            let admitted = match execution.admit(bot_id, &input, &conversation, stop).await {
                 Ok(admitted) => admitted,
                 Err(error) => {
                     if releases_claim {
@@ -1647,6 +1656,7 @@ impl BotSessionService {
     /// [`Self::pause`] with the reason a refusal carries.
     pub async fn try_pause(&self, bot_id: &str, by: BotPauseOrigin) -> Result<(), BotSessionFailure> {
         let inner = &self.inner;
+        inner.stop_sending(bot_id);
         let _lane = inner.lane(bot_id).await;
         inner.assert_open(bot_id)?;
         inner.pause_store.pause(bot_id, by).map_err(BotSessionFailure::plain)?;
@@ -1906,6 +1916,7 @@ impl BotSessionService {
     /// opens again meanwhile.
     pub async fn delete_bot(&self, bot_id: &str) -> Result<(), String> {
         let inner = &self.inner;
+        inner.stop_sending(bot_id);
         let _lane = inner.lane(bot_id).await;
         if inner.is_shut_down() {
             return Err("The Bot runtime is shutting down.".to_owned());
@@ -2050,6 +2061,8 @@ impl BotSessionService {
     /// Shut down all harnesses and release the profile lock.
     pub async fn shutdown(&self) -> Result<(), String> {
         self.inner.shut_down.store(true, Ordering::SeqCst);
+        let sending: Vec<String> = lock(&self.inner.sending).keys().cloned().collect();
+        sending.iter().for_each(|bot_id| self.inner.stop_sending(bot_id));
         self.inner.run_access.clear_all();
         self.inner.host.shutdown().await.map_err(|e| e.to_string())
     }

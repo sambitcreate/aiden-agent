@@ -1,23 +1,33 @@
-//! What scheduled checks and MCP push-event triggers need of [`super::McpManager`]: an all-or-nothing
-//! tool listing for an unattended check, a hold on a connection that is already open, and word of
-//! every connection that opens.
+//! What work with exact connectors and MCP push-event triggers need of [`super::McpManager`]: an
+//! all-or-nothing tool listing for a Bot's turn, a routine or an unattended check, a hold on a
+//! connection that is already open, and word of every connection that opens.
 
+use std::collections::HashMap;
+use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use aiden_agent_core::AgentTool;
+use aiden_agent_core::CancelSignal;
 use aiden_mcp::assistant::McpWorkspace;
 use aiden_mcp::discovery::{
     DiscoveryServer, MCP_DISCOVERY_DEADLINES, McpServerDiscoveryResult, Settled, mcp_server_discovery_budget_ms,
     merge_mcp_server_discovery, race_deadline,
 };
+use aiden_mcp::failure_diagnostics::McpDiagnosticServer;
 use aiden_mcp::identity::McpToolNamingServer;
+use aiden_mcp::inventory::bot_connector_inventory_server;
 use aiden_mcp::rpc::McpError;
 use aiden_mcp::server::McpServer;
 
-use super::{McpManager, lock};
+use super::{McpManager, McpTurnTools, lock};
+
+/// Why a stopped caller of [`McpManager::strict_tools`] has no tools.
+const STOPPED: &str = "This operation was aborted";
 
 type ConnectedListener = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// The servers to ask, and the naming set of all.
+type AskedServers = (Vec<McpServer>, Vec<McpToolNamingServer>);
 
 /// `connectedListeners`.
 #[derive(Default)]
@@ -32,6 +42,15 @@ impl ConnectedListeners {
         for listener in listeners {
             listener(server_id);
         }
+    }
+}
+
+/// The Stop of a caller that no longer waits.
+struct CancelOnDrop(CancelSignal);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
     }
 }
 
@@ -55,14 +74,62 @@ impl McpManager {
         self.has_existing_connector(server_id).then(|| self.activity.begin(server_id))
     }
 
-    /// `collectMcpAgentTools(servers, { strict: true })` for an unattended check: every server in
-    /// `scope` (`None` = every configured one) answers live, or the check has no tools at all.
-    /// Never served from a kept catalog. `workspace_id` is the task's, for a server kept for some.
+    /// `collectMcpAgentTools(servers, { strict: true })`: every server in `scope` (`None` = every
+    /// configured one) answers live, or the caller gets the reason and no tools at all. For work that
+    /// was given exact connectors: a Bot's turn, a routine or an unattended check.
+    ///
+    /// Never served from a kept catalog, and tried at once even when the server failed a moment ago.
+    /// `workspace_id` is the task's, for a server kept for some workspaces. Cancelling `stop` ends the
+    /// wait at once, and every attempt to connect that only this caller waited for.
     pub fn strict_tools(
         &self,
         scope: Option<&[String]>,
         workspace_id: Option<&str>,
-    ) -> Result<Vec<Arc<dyn AgentTool>>, String> {
+        stop: Option<&CancelSignal>,
+    ) -> Result<McpTurnTools, String> {
+        let Some((servers, naming)) = self.strict_servers(scope, workspace_id)? else {
+            return Ok(McpTurnTools::default());
+        };
+        self.run_on_runtime(|| self.discover_unless_stopped(&servers, &naming, stop))
+            .map_err(|error| error.message().to_owned())
+    }
+
+    /// [`Self::strict_tools`] that holds no thread. Dropping the future is the Stop.
+    pub async fn strict_tools_or_drop(
+        self: &Arc<Self>,
+        scope: Option<&[String]>,
+        workspace_id: Option<&str>,
+    ) -> Result<McpTurnTools, String> {
+        let Some((servers, naming)) = self.strict_servers(scope, workspace_id)? else {
+            return Ok(McpTurnTools::default());
+        };
+        let dropped = CancelOnDrop(CancelSignal::new());
+        let (manager, stop) = (Arc::clone(self), dropped.0.clone());
+        let discovery = self
+            .mcp_runtime()
+            .spawn(async move { manager.discover_unless_stopped(&servers, &naming, Some(&stop)).await });
+        discovery.await.map_err(|error| error.to_string())?.map_err(|error| error.message().to_owned())
+    }
+
+    /// Asks the servers in `scope` once, as a chat's turn does: one that doesn't answer is remembered
+    /// and shown like any other failure, and one that failed a moment ago is left alone. Dropping the
+    /// future is the Stop.
+    pub async fn try_connectors_or_drop(self: &Arc<Self>, scope: &[String]) {
+        let Some((servers, naming)) = self.turn_servers(Some(scope), None, false) else { return };
+        let dropped = CancelOnDrop(CancelSignal::new());
+        let (manager, stop) = (Arc::clone(self), dropped.0.clone());
+        let asked = self.mcp_runtime().spawn(async move {
+            manager.unless_stopped(&servers, &stop, manager.discover_turn_tools(&servers, &naming, false)).await;
+        });
+        drop(asked.await);
+    }
+
+    /// The servers `scope` names, or why one of them can't be used here.
+    fn strict_servers(
+        &self,
+        scope: Option<&[String]>,
+        workspace_id: Option<&str>,
+    ) -> Result<Option<AskedServers>, String> {
         self.reconcile_for_admission()?;
         let all = self.configured_servers();
         let selected = aiden_mcp::selection::selected_mcp_servers(&all, scope, workspace_id)?;
@@ -73,21 +140,59 @@ impl McpManager {
             );
         }
         let workspace = workspace_id.map(|id| McpWorkspace { id: Some(id.to_owned()), disabled: Vec::new() });
-        let Some((active, naming)) = self.turn_servers(scope, workspace.as_ref(), false) else { return Ok(Vec::new()) };
-        self.run_on_runtime(|| self.discover_strictly(&active, &naming)).map_err(|error| error.message().to_owned())
+        let Some((mut active, naming)) = self.turn_servers(scope, workspace.as_ref(), false) else {
+            return Ok(None);
+        };
+        // A watch only uses connections that are already open.
+        if bot_connector_inventory_server().is_some() {
+            active.retain(|server| self.has_existing_connector(&server.id));
+        }
+        Ok(Some((active, naming)))
+    }
+
+    async fn discover_unless_stopped(
+        &self,
+        servers: &[McpServer],
+        naming: &[McpToolNamingServer],
+        stop: Option<&CancelSignal>,
+    ) -> Result<McpTurnTools, McpError> {
+        let Some(stop) = stop else { return self.discover_strictly(servers, naming).await };
+        let found = self.unless_stopped(servers, stop, self.discover_strictly(servers, naming)).await;
+        found.unwrap_or_else(|| Err(McpError::io(STOPPED)))
+    }
+
+    /// What `discovery` of `servers` found, unless `stop` came first: then nobody waits any more, and
+    /// the attempts to connect end too.
+    async fn unless_stopped<T>(
+        &self,
+        servers: &[McpServer],
+        stop: &CancelSignal,
+        discovery: impl Future<Output = T>,
+    ) -> Option<T> {
+        tokio::select! {
+            biased;
+            () = stop.cancelled() => {}
+            found = discovery => return Some(found),
+        }
+        for server in servers {
+            let (clients, id) = (Arc::clone(&self.clients), server.id.clone());
+            tokio::spawn(async move { clients.end_unwanted_attempt(&id).await });
+        }
+        None
     }
 
     async fn discover_strictly(
         &self,
         servers: &[McpServer],
         naming: &[McpToolNamingServer],
-    ) -> Result<Vec<Arc<dyn AgentTool>>, McpError> {
+    ) -> Result<McpTurnTools, McpError> {
         let budget_ms = mcp_server_discovery_budget_ms(MCP_DISCOVERY_DEADLINES);
         let attempts = servers.iter().map(|server| async move {
-            self.recent_failures.clear(&server.id);
             let generation = self.clients.generation(&server.id);
             let live = async {
                 self.ensure_connected(server).await?;
+                // The failure of an earlier attempt says nothing about the connection that is open now.
+                self.recent_failures.clear(&server.id);
                 let tools = self.discover_server(server, naming).await?;
                 if tools.from_cache { Err(McpError::io("The MCP connection was superseded.")) } else { Ok(tools) }
             };
@@ -96,12 +201,13 @@ impl McpManager {
                 Err(error) => Err(error),
             };
             // `discoverMcpServer` remembers and shows a strict failure like any other.
-            if let Err(error) = &result {
-                self.live_reconnector().record_failure(&server.id, generation, error);
+            match &result {
+                Ok(_) => self.diagnostics().recovered(&McpDiagnosticServer::from(server)),
+                Err(error) => self.live_reconnector().record_failure(&server.id, generation, error),
             }
             result
         });
-        let mut executables = std::collections::HashMap::new();
+        let mut executables = HashMap::new();
         let mut settled = Vec::new();
         for result in futures_util::future::join_all(attempts).await {
             settled.push(match result {
@@ -114,7 +220,13 @@ impl McpManager {
         }
         let named: Vec<DiscoveryServer> =
             servers.iter().map(|server| DiscoveryServer::new(server.name.clone())).collect();
-        let merged = merge_mcp_server_discovery(&named, &settled, true, None)?;
-        Ok(merged.iter().filter_map(|tool| executables.remove(&tool.name)).collect())
+        let mut turn = McpTurnTools::default();
+        for tool in merge_mcp_server_discovery(&named, &settled, true, None)? {
+            if let Some(executable) = executables.remove(&tool.name) {
+                turn.tools.push(self.exposed.expose(executable, &tool));
+                turn.metadata.push(tool);
+            }
+        }
+        Ok(turn)
     }
 }

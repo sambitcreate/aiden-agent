@@ -5,9 +5,10 @@ use std::sync::{Arc, Mutex};
 use aiden_bot_runtime::bot_input_entry::{BOT_PERSON_INPUT_KIND, BOT_ROUTINE_INPUT_KIND};
 use aiden_bot_runtime::durable_harness::{ASSISTANT_ENTRY_KIND, EntryRecord, TOOL_RESULT_ENTRY_KIND};
 use aiden_bot_runtime::live_projection::{
-    BOT_LIVE_COLLAPSE_THRESHOLD, BotLiveEvent, BotLivePhase, BotLivePhaseInputs, BotToolResultStatus,
-    BotTranscriptEntry, compute_bot_live_phase, create_bot_live_projection, filter_queued_person_ids,
-    last_bot_reply_time, project_bot_transcript, recent_bot_reply_times,
+    BOT_LIVE_COLLAPSE_THRESHOLD, BotLeftOutConnector, BotLiveEvent, BotLivePhase, BotLivePhaseInputs,
+    BotToolResultStatus, BotTranscriptEntry, LiveTranscriptEntry, compute_bot_live_phase, connectors_left_out_notice,
+    create_bot_live_projection, filter_queued_person_ids, last_bot_reply_time, project_bot_transcript,
+    project_bot_transcript_full, recent_bot_reply_times,
 };
 use serde_json::json;
 
@@ -140,6 +141,26 @@ fn a_routine_turn_projects_its_label_and_a_silent_answer_hides_its_turn() {
         assistant_entry(3, "Found an alert", "stop", 12),
     ]);
     assert!(matches!(&loud[0], BotTranscriptEntry::Routine { label, .. } if label == "Hourly"));
+}
+
+/// rust-only: a turn says which connectors it worked without, and a silent routine doesn't
+#[test]
+fn a_turn_says_which_connectors_it_worked_without() {
+    let left_out = BotLeftOutConnector { name: "Mail".into(), reason: "It did not answer in time.".into() };
+    let turn = |answer: &str| {
+        let entries = [
+            entry(1, "aiden.bot-notice", Some(json!({ "notice": "routine", "label": "Hourly" })), vec![], 10),
+            user_entry(2, BOT_ROUTINE_INPUT_KIND, "check", Some("routine:r1:1"), 11),
+            entry(3, "aiden.bot-notice", Some(connectors_left_out_notice(std::slice::from_ref(&left_out))), vec![], 12),
+            assistant_entry(4, answer, "stop", 13),
+        ];
+        project_bot_transcript_full(&entries, None).into_iter().find_map(|entry| match entry {
+            LiveTranscriptEntry::ConnectorsLeftOut { connectors, .. } => Some(connectors),
+            _ => None,
+        })
+    };
+    assert_eq!(turn("Found an alert"), Some(vec![left_out.clone()]));
+    assert_eq!(turn("[SILENT]"), None);
 }
 
 /// rust-only: a repeated phase is sent once

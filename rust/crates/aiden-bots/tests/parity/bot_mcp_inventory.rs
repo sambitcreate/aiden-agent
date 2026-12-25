@@ -556,6 +556,38 @@ fn repeated_bot_snapshots_inspect_each_mcp_server_once_within_the_ttl_and_again_
     }));
 }
 
+/// rust-only: a connector that failed is asked again as soon as it is known to be connected, not after the
+/// pause a failure starts
+#[test]
+fn a_connector_that_comes_up_is_asked_again_at_once() {
+    let cache = BotMcpScopeCache::new(BotMcpScopeCacheOptions::default());
+    let (up, asked) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+    let (up_c, asked_c) = (Arc::clone(&up), Arc::clone(&asked));
+    let deps = BotMcpInventoryDeps {
+        list_servers: Arc::new(|| Ok(vec![stdio_server("alpha")])),
+        credential_signature: Arc::new(|server, _| Ok(hash(&server.id))),
+        inspect_tools: Arc::new(move |_, _| {
+            asked_c.fetch_add(1, Ordering::SeqCst);
+            if up_c.load(Ordering::SeqCst) { Ok(vec![read_tool("alpha_read")]) } else { Err("not there".into()) }
+        }),
+        reconcile_incarnations: fixed_incarnations(),
+        deadline_ms: None,
+        scope_cache: Some(cache.clone()),
+        report_failure: None,
+    };
+    let scopes = || resolve_bot_mcp_inventory(&BotAbortSignal::new(), &deps).unwrap();
+    assert!(cache.is_unknown("alpha"));
+    assert!(scopes().is_empty());
+    assert!(!cache.is_unknown("alpha"), "it is known to be away");
+    up.store(true, Ordering::SeqCst);
+    assert!(scopes().is_empty(), "still paused");
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    cache.forget_failure("alpha");
+    assert!(cache.is_unknown("alpha"));
+    assert_eq!(scopes().len(), 1);
+    assert!(!cache.is_unknown("alpha"));
+}
+
 /// ts: a slow or failing MCP server drops only its own Bot scope and keeps its last good scope briefly
 #[test]
 fn a_slow_or_failing_mcp_server_drops_only_its_own_bot_scope_and_keeps_its_last_good_scope_briefly() {

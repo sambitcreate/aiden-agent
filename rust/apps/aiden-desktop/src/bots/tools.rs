@@ -1481,6 +1481,7 @@ pub struct DesktopBotServices {
     clock: Arc<dyn Clock>,
     mcp_manager: Mutex<Arc<McpManager>>,
     mcp_metadata: Arc<Mutex<HashMap<String, Vec<McpAgentTool>>>>,
+    pub(super) connectors: super::connectors::BotRunConnectors,
     banner_hub: Arc<BannerHub>,
     window_focused: Arc<AtomicBool>,
     attention_hub: Arc<AttentionHub>,
@@ -2666,6 +2667,7 @@ impl DesktopBotServices {
             clock: Arc::clone(&ctx.clock),
             mcp_manager,
             mcp_metadata,
+            connectors: super::connectors::BotRunConnectors::default(),
             banner_hub,
             window_focused,
             attention_hub,
@@ -2811,6 +2813,7 @@ impl DesktopBotServices {
     /// The Bot's run is over: the watchdog stops watching it. Returns whether there was one.
     pub fn run_ended(&self, bot_id: &str) -> bool {
         let ended = locked(&self.active_runs).remove(bot_id);
+        self.connectors.run_ended(bot_id);
         self.run_watchdog.note_run_ended();
         ended.is_some()
     }
@@ -4061,11 +4064,13 @@ impl BotToolAssemblySources for DesktopBotToolSources {
 
         // 0. Real MCP/Composio connector tools: discovered from the configured servers the Bot's
         // authority grants and classified through the Bot rules facts.
-        if !authority.connections.is_empty() {
-            let manager = self.services.mcp_manager();
-            let scope: Vec<String> =
-                authority.connections.iter().map(|connection| connection.source_id.clone()).collect();
-            let built = manager.turn_tools_admitting(Some(&scope), None, false, false);
+        let manager = self.services.mcp_manager();
+        let scope: Vec<String> = authority.connections.iter().map(|connection| connection.source_id.clone()).collect();
+        let built = self.services.connectors.tools(&manager, bot_id, &scope).await?;
+        if authority.access_mode == "full" {
+            self.services.connectors.tell_left_out(&manager, &self.ctx.sessions, bot_id, &scope).await;
+        }
+        if !scope.is_empty() {
             locked(&self.services.mcp_metadata).insert(bot_id.to_owned(), built.metadata.clone());
             let live: BTreeMap<String, aiden_bots::mcp_inventory::BotMcpRemoteTool> = built
                 .metadata

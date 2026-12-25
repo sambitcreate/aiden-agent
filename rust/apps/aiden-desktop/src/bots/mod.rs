@@ -14,6 +14,7 @@ pub mod computer_screen;
 pub(crate) mod computers;
 pub mod connect_cards;
 mod connector_transport;
+mod connectors;
 mod execution_issues;
 pub mod execution_port;
 pub mod file_access;

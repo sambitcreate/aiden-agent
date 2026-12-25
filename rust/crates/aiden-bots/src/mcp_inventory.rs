@@ -16,7 +16,7 @@ use aiden_mcp::exposure::{is_mcp_tool_hidden, mcp_server_offers_tools};
 use aiden_mcp_oauth::cleanup::mcp_authority_connection_snapshot;
 use aiden_shared::js::locale_compare;
 use aiden_subagent_tools::mcp::read::normalize_subagent_mcp_inventory_v2;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::capability::abort::BotAbortSignal;
 use crate::capability::shared::bot_capability_facts_fingerprint;
@@ -524,7 +524,11 @@ impl CacheInner {
             let mut report_payload = None;
             {
                 let mut st = me.state.lock().unwrap_or_else(|e| e.into_inner());
-                st.inflight.remove(&key);
+                // One that `forget_failure` let go says nothing about the connection that is open now.
+                let current = st.inflight.get(&key).is_some_and(|flight| Arc::ptr_eq(flight, &fl));
+                if current {
+                    st.inflight.remove(&key);
+                }
                 match &outcome {
                     Ok(tools) => {
                         if (me.opts.generation)() == cur_gen {
@@ -543,7 +547,7 @@ impl CacheInner {
                         }
                     }
                     Err(err) => {
-                        if !unusable && (me.opts.generation)() == cur_gen {
+                        if current && !unusable && (me.opts.generation)() == cur_gen {
                             me.record_failure_locked(&mut st, &srv.id, &fp_s, cur_gen, err);
                         }
                         if background_report {
@@ -668,6 +672,30 @@ impl BotMcpScopeCache {
     pub fn last_good(&self, server_id: &str, connection_fingerprint: &str) -> Option<Vec<BotMcpScopeTool>> {
         let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         self.inner.last_good_locked(&st, server_id, connection_fingerprint)
+    }
+
+    /// Whether [`Self::inspect`] would hold its caller while `server_id` is asked: nothing is known of
+    /// it, neither its tools nor that it failed.
+    pub fn is_unknown(&self, server_id: &str) -> bool {
+        let generation = (self.inner.opts.generation)();
+        let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let known = st.entries.get(server_id).is_some_and(|entry| {
+            entry.generation == generation && (self.inner.opts.now)() - entry.verified_at < self.inner.opts.grace_ms
+        });
+        !known && !st.failures.contains_key(server_id)
+    }
+
+    /// Forgets that `server_id` failed or had no tools, also in a look that has not ended yet, so the
+    /// next one asks it again.
+    pub fn forget_failure(&self, server_id: &str) {
+        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.failures.remove(server_id);
+        let id = Value::from(server_id);
+        st.inflight
+            .retain(|key, _| serde_json::from_str::<Vec<Value>>(key).is_ok_and(|parts| parts.first() != Some(&id)));
+        if st.entries.get(server_id).is_some_and(|entry| entry.tools.is_empty()) {
+            st.entries.remove(server_id);
+        }
     }
 
     /// Clear all cached scopes and failure records.

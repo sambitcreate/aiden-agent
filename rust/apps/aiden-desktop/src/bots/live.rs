@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use aiden_bot_runtime::bot_session_service::SEND_STOPPED;
 use aiden_bot_runtime::live_projection::{
     BotLiveSnapshot as RuntimeSnapshot, BotLiveSummary, LiveTranscriptEntry, SessionBotLiveEvent,
     SessionBotLiveProjection, apply_bot_live_event,
@@ -378,7 +379,11 @@ fn land(app: &mut App, outcome: BotUiOutcome) {
             (Some(request_id), Ok(())) => app.bots_ui.chat_pane.on_send_ack(&request_id),
             (Some(request_id), Err(error)) => {
                 super::composer_sync::before_give_back(app, &request_id);
-                app.bots_ui.chat_pane.on_send_failed(&request_id, &error);
+                if error == SEND_STOPPED {
+                    app.bots_ui.chat_pane.on_send_stopped(&request_id);
+                } else {
+                    app.bots_ui.chat_pane.on_send_failed(&request_id, &error);
+                }
             }
             (None, Ok(())) => {}
             (None, Err(error)) => app.toast_error_now(&error, None),
@@ -640,6 +645,9 @@ fn pane_entry(entry: &LiveTranscriptEntry) -> Result<BotTranscriptEntry, String>
         E::RoutinesSkipped { since, routines, .. } => {
             json!({ "type": "routines_skipped", "since": since, "routines": routines })
         }
+        E::ConnectorsLeftOut { connectors, .. } => {
+            json!({ "type": "connectors_left_out", "connectors": connectors })
+        }
     };
     wire["id"] = json!(entry.id());
     if let Some(at) = entry_at(entry) {
@@ -672,7 +680,7 @@ fn entry_at(entry: &LiveTranscriptEntry) -> Option<i64> {
         | E::SkillProposal { at, .. }
         | E::Issue { at, .. }
         | E::RoutinesSkipped { at, .. } => *at,
-        E::Notice { .. } | E::ConnectCard { .. } | E::SharedImage { .. } => None,
+        E::Notice { .. } | E::ConnectCard { .. } | E::SharedImage { .. } | E::ConnectorsLeftOut { .. } => None,
     }
 }
 

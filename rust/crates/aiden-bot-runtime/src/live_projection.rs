@@ -151,6 +151,21 @@ pub struct BotSkippedRoutine {
     pub count: u64,
 }
 
+/// A connector a Bot worked without, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotLeftOutConnector {
+    pub name: String,
+    pub reason: String,
+}
+
+/// The `aiden.bot-notice` payload that says which connectors a turn worked without. The Electron app
+/// skips notices it doesn't know.
+pub fn connectors_left_out_notice(connectors: &[BotLeftOutConnector]) -> Value {
+    json!({ "notice": CONNECTORS_LEFT_OUT_NOTICE, "connectors": connectors })
+}
+
+const CONNECTORS_LEFT_OUT_NOTICE: &str = "connectors_left_out";
+
 /// The card or line a `aiden.bot-notice` entry shows, if it shows one.
 fn projected_notice(entry: &EntryRecord) -> Option<BotTranscriptEntry> {
     let data = entry.data.as_ref()?;
@@ -1241,6 +1256,11 @@ pub enum LiveTranscriptEntry {
         routines: Vec<BotSkippedRoutine>,
         at: Option<i64>,
     },
+    /// Connectors the Bot may use that this turn worked without.
+    ConnectorsLeftOut {
+        id: String,
+        connectors: Vec<BotLeftOutConnector>,
+    },
 }
 
 impl LiveTranscriptEntry {
@@ -1270,7 +1290,8 @@ impl LiveTranscriptEntry {
             | Self::SettingsChange { id, .. }
             | Self::SkillProposal { id, .. }
             | Self::Issue { id, .. }
-            | Self::RoutinesSkipped { id, .. } => id,
+            | Self::RoutinesSkipped { id, .. }
+            | Self::ConnectorsLeftOut { id, .. } => id,
         }
     }
 
@@ -2348,6 +2369,14 @@ fn project_range(
                 }
                 Some(notice @ ("interrupted" | "session_reset")) => {
                     mapped.push((LiveTranscriptEntry::Notice { id, notice: notice.to_owned() }, current_turn));
+                }
+                Some(CONNECTORS_LEFT_OUT_NOTICE) => {
+                    let connectors = data.get("connectors").and_then(Value::as_array).into_iter().flatten();
+                    let connectors: Vec<BotLeftOutConnector> =
+                        connectors.filter_map(|entry| serde_json::from_value(entry.clone()).ok()).collect();
+                    if !connectors.is_empty() {
+                        mapped.push((LiveTranscriptEntry::ConnectorsLeftOut { id, connectors }, current_turn));
+                    }
                 }
                 Some("routines_skipped") => {
                     if let Some(since) = data.get("since").and_then(Value::as_i64)

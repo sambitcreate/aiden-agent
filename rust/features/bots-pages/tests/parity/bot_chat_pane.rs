@@ -25,6 +25,7 @@ use rune::{Cx, El, Key, KeyEvent, Mods, TextEdit};
 use super::{all_text, click_role, field, has_role_name, kit, mount_with, set_text, states, subtree_text};
 
 mod issue_card;
+mod stopped_send;
 
 struct PaneHarness {
     pane: BotChatPaneState,

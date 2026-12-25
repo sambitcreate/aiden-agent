@@ -2668,6 +2668,55 @@ async fn durable_bot_refuses_new_mcp_tool_added_after_grant() {
     mcp_srv.close();
 }
 
+/// main packages/cli/src/bots.ts `loadBotMcpTools`: one granted connection that is away refuses the message
+/// with the reason; the model is not asked to answer without its tools
+#[tokio::test]
+async fn a_bot_names_the_granted_connection_that_is_away() {
+    let _tmp = temp_dir();
+    let dir = _tmp.path().to_path_buf();
+    let tool = json!({ "name": "ping", "inputSchema": { "type": "object", "properties": {} } });
+    let (near, _) = mutable_http_mcp_server(Arc::new(Mutex::new(vec![tool.clone()]))).await;
+    let (far, _) = mutable_http_mcp_server(Arc::new(Mutex::new(vec![tool]))).await;
+    let server = |id: &str, name: &str, url: &str| json!({ "id": id, "name": name, "transport": "http", "url": url, "enabled": true });
+    let servers = json!([server("srv-a", "Near", &near.base_url()), server("srv-b", "Far away", &far.base_url())]);
+    atomic_json(&dir.join("aiden-mcp.json"), &servers).unwrap();
+    let requests: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let asked = Arc::clone(&requests);
+    let llm = LoopbackServer::start_sync(move |_m, _p, _h, body| {
+        asked.lock().unwrap().push(serde_json::from_str(&body).unwrap_or(Value::Null));
+        (200, "text/event-stream".into(), openai_sse_text("Answered.", "stop"))
+    })
+    .await;
+    write_models_json_for(&dir, "cli-test", "openai-completions", &llm.base_url(), "test");
+    let daemon = DaemonChats::new(&dir);
+    let _ = enable_cli_durable_bots(&dir, &daemon, &LegacyBotChatFence::new(), 500).await.unwrap();
+    let bots = open_live_bots(&dir, daemon.clone()).await;
+    bots.acknowledge_notice(true).unwrap();
+    let bot = json!({ "name": "Reader", "instructions": "Read.", "providerId": "cli-test", "model": "test" });
+    let bot = bots.create_bot(&bot).await.unwrap();
+    let bot_id = bot["id"].as_str().unwrap().to_owned();
+    bots.update_access(&bot_id, &json!({ "mcpServers": ["srv-a", "srv-b"] })).await.unwrap();
+    let answered = bots.send_durable(&bot_id, "First", Some("req-away-1"), None).await.unwrap();
+    assert_eq!(answered["reply"], json!("Answered."));
+    let asked = requests.lock().unwrap().len();
+
+    far.close();
+    bots.stop().await;
+    let daemon = DaemonChats::new(&dir);
+    let _ = enable_cli_durable_bots(&dir, &daemon, &LegacyBotChatFence::new(), 500).await.unwrap();
+    let bots = open_live_bots(&dir, daemon.clone()).await;
+    let refused = bots.send_durable(&bot_id, "Second", Some("req-away-2"), None).await;
+    let refused = format!("{refused:?}");
+    assert!(refused.contains("MCP server \\\"Far away\\\" is unavailable: "), "{refused}");
+    assert_eq!(requests.lock().unwrap().len(), asked, "the model was not asked");
+    // The same connection cannot be given to a Bot while its tools are not known.
+    let refused = bots.update_access(&bot_id, &json!({ "mcpServers": ["srv-b"] })).await.unwrap_err();
+    assert!(refused.starts_with("MCP server \"Far away\" is unavailable: "), "{refused}");
+    bots.stop().await;
+    llm.close();
+    near.close();
+}
+
 #[tokio::test]
 async fn durable_bot_refuses_drifted_mcp_tool_schema_after_grant() {
     let _tmp = temp_dir();

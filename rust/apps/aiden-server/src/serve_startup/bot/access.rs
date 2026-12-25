@@ -2,8 +2,12 @@
 //! and helpers, read from its grant each time (`admitted` in `packages/cli/src/bot-durable.ts`).
 
 use aiden_mcp::identity::has_mcp_agent_tool_name_shape;
+use futures_util::{StreamExt as _, TryStreamExt as _};
 
 use super::super::*;
+
+/// `MAX_CONCURRENT_BOT_MCP_LOADS` in packages/cli/src/bots.ts.
+const CONNECTIONS_AT_ONCE: usize = 4;
 
 /// A skill the Bot may read.
 #[derive(Clone)]
@@ -82,7 +86,7 @@ impl CliBots {
         }
         let mcp = match wanted {
             Some(name) if !has_mcp_agent_tool_name_shape(name) => Vec::new(),
-            _ => self.granted_connections(bot_id, &grant).await,
+            _ => self.granted_connections(bot_id, &grant, wanted.is_some()).await?,
         };
         let skills = match wanted {
             Some(name) if !name.starts_with("skill_") => Vec::new(),
@@ -388,12 +392,14 @@ impl CliBots {
     }
 
     /// The connection tools with a stored grant that their live descriptor still matches. The grant is
-    /// never taken from the live descriptor.
+    /// never taken from the live descriptor. Every granted connection has to answer (`loadBotMcpTools` in
+    /// packages/cli/src/bots.ts), except for `one_call`.
     async fn granted_connections(
         &self,
         bot_id: &str,
         grant: &Value,
-    ) -> Vec<(McpAgentToolHandle, BotRuntimeMcpToolAuthority)> {
+        one_call: bool,
+    ) -> Result<Vec<(McpAgentToolHandle, BotRuntimeMcpToolAuthority)>, String> {
         let policy = self.capability_store.get_bot_policy(bot_id).ok();
         let policy_binding = self.capability_store.get_bot_binding(bot_id).ok().flatten();
         let policy_custom = policy.as_ref().and_then(|p| p.custom.as_ref());
@@ -467,40 +473,40 @@ impl CliBots {
             }
             _ => {}
         }
-        let mut admitted_mcp: Vec<(McpAgentToolHandle, BotRuntimeMcpToolAuthority)> = Vec::new();
-        if !granted_mcp_ids.is_empty() && (!stored_mcp_tool_grants.is_empty() || !stored_unscoped_mcp_grants.is_empty())
-        {
-            for srv in self.host.mcp.offered_servers().await {
-                let sid = srv.get("id").and_then(Value::as_str).unwrap_or("");
-                if !granted_mcp_ids.contains(sid) {
-                    continue;
-                }
-                if let Ok(handles) = self.host.mcp.agent_tools(&srv).await {
-                    for handle in handles {
-                        let stored_grant = stored_mcp_tool_grants
-                            .get(&(sid.to_owned(), handle.remote_descriptor.name.clone()))
-                            .or_else(|| {
-                                stored_unscoped_mcp_grants.iter().find(|g| g.name == handle.remote_descriptor.name)
-                            })
-                            .cloned();
-                        let Some(stored_facts) = stored_grant else {
-                            continue;
-                        };
-                        if !bot_mcp_live_tool_matches_grant(&stored_facts, Some(&handle.remote_descriptor)) {
-                            continue;
-                        }
-                        if !custom_tool_allowlist.is_empty()
-                            && !custom_tool_allowlist.contains(&handle.name)
-                            && !custom_tool_allowlist.contains(&handle.remote_descriptor.name)
-                        {
-                            continue;
-                        }
-                        admitted_mcp.push((handle, stored_facts));
-                    }
-                }
-            }
+        if granted_mcp_ids.is_empty() || (stored_mcp_tool_grants.is_empty() && stored_unscoped_mcp_grants.is_empty()) {
+            return Ok(Vec::new());
         }
-        admitted_mcp
+        let servers = self.host.mcp.list_servers().await?.into_iter();
+        let servers = servers.filter(|server| server["id"].as_str().is_some_and(|id| granted_mcp_ids.contains(id)));
+        let loads = servers.map(|server| async move {
+            let loaded = if server["enabled"].as_bool() == Some(false) {
+                Err("MCP connection changed or was disabled.".to_owned())
+            } else {
+                self.host.mcp.agent_tools(&server).await
+            };
+            loaded.or_else(|reason| {
+                // A call only needs the connection that has its tool.
+                if one_call {
+                    return Ok(Vec::new());
+                }
+                let name = server["name"].as_str().or(server["id"].as_str()).unwrap_or_default();
+                Err(format!("MCP server \"{name}\" is unavailable: {reason}"))
+            })
+        });
+        let handles: Vec<Vec<McpAgentToolHandle>> =
+            futures_util::stream::iter(loads).buffered(CONNECTIONS_AT_ONCE).try_collect().await?;
+        let admitted = handles.into_iter().flatten().filter_map(|handle| {
+            let remote = &handle.remote_descriptor;
+            let grant = stored_mcp_tool_grants
+                .get(&(handle.server_id.clone(), remote.name.clone()))
+                .or_else(|| stored_unscoped_mcp_grants.iter().find(|grant| grant.name == remote.name))?
+                .clone();
+            let chosen = custom_tool_allowlist.is_empty()
+                || custom_tool_allowlist.contains(&handle.name)
+                || custom_tool_allowlist.contains(&remote.name);
+            (chosen && bot_mcp_live_tool_matches_grant(&grant, Some(remote))).then_some((handle, grant))
+        });
+        Ok(admitted.collect())
     }
 
     async fn granted_skills(&self, bot_id: &str, grant: &Value) -> Vec<BotSkill> {

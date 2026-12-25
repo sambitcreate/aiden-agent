@@ -11,6 +11,7 @@ use aiden_generation_core::settlement::{EmptyCancelledReply, VisibleAssistantOut
 use aiden_json::Value;
 use aiden_protocol::GenerationCancellationOrigin;
 
+use super::starting::StartingStop;
 use super::{GenerationService, Inner, Live, lock};
 
 /// One run's take-back state (`takeBackOnEmpty`, `midFlightInputCommitted`).
@@ -24,6 +25,11 @@ impl TakeBack {
     /// Input sent during the run is in the chat, after the prompt: nothing can be taken back.
     pub(super) fn input_committed(&self) {
         self.input_committed.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the Stop that ended the run asked for its prompt back.
+    pub(super) fn ask(&self, asked: bool) {
+        self.asked.store(asked, Ordering::SeqCst);
     }
 }
 
@@ -86,6 +92,10 @@ impl GenerationService {
     pub(super) fn cancel(&self, stream_id: &str, owner: &GenerationOwner, origin: CancelOrigin) {
         let resolved_origin = origin.recorded();
         let owner_filter = origin.is_user_stop().then_some(owner.id.as_str());
+        match self.stop_starting(stream_id, owner, origin) {
+            StartingStop::Unknown => {}
+            StartingStop::NotOwner | StartingStop::Stopped => return,
+        }
         let harness = {
             let live = lock(&self.0.live);
             let Some(entry) = live.get(stream_id) else {
@@ -103,7 +113,7 @@ impl GenerationService {
             if entry.stop(resolved_origin) {
                 let asked =
                     origin == CancelOrigin::UserStopTakeBack && entry.owner.kind == GenerationOwnerKind::Renderer;
-                entry.take_back.asked.store(asked, Ordering::SeqCst);
+                entry.take_back.ask(asked);
             }
             entry.harness.clone()
         };

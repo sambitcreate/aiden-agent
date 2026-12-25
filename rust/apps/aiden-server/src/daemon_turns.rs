@@ -6767,11 +6767,12 @@ where
         // Gone, off, hidden from the model or kept for some workspaces: the run stops here.
         aiden_mcp::selection::selected_mcp_servers(&mcp_mgr.configured_servers(), Some(&task.mcp_server_ids), None)
             .map_err(|_| "An approved scheduled MCP connection is unavailable.".to_owned())?;
-        let ids_c = task.mcp_server_ids.clone();
-        let mgr_c = Arc::clone(&mcp_mgr);
-        let mcp_tools = tokio::task::spawn_blocking(move || mgr_c.turn_tools(Some(&ids_c), None, false).tools)
-            .await
-            .map_err(|e| e.to_string())?;
+        // A stop ends the wait for servers that do not answer, and the attempts to reach them.
+        let mcp_tools = tokio::select! {
+            biased;
+            () = external_cancel.cancelled() => return Err("Scheduled inference cancelled.".to_owned()),
+            tools = mcp_mgr.strict_tools_or_drop(Some(&task.mcp_server_ids), None) => tools?.tools,
+        };
         for tool in mcp_tools {
             declared_tools.push(tool_declaration(tool.as_ref()));
             extra_tools.push(tool);

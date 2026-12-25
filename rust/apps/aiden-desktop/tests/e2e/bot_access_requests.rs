@@ -41,6 +41,11 @@ const ACCESS_WHY: &str = "To sort this year's receipts without changing the rest
 /// Creates a real Bot with custom access (Bot home only, no full-Mac grant) through
 /// `BotApplicationService` without running a self-introduction turn, so zero LLM completions fire.
 pub(crate) fn create_custom_bot(app: &mut AppHarness, name: &str) -> String {
+    create_custom_bot_with(app, name, &[])
+}
+
+/// [`create_custom_bot`] that may also use the connectors with these names.
+pub(crate) fn create_custom_bot_with(app: &mut AppHarness, name: &str, connectors: &[&str]) -> String {
     app.wait_until("Bot capability store initialized", |a| a.state().services.bots.access_notice().is_ok());
     app.state().services.bots.acknowledge_notice("continue_full", false).expect("acknowledge bot access notice");
     let runtime = Arc::clone(&app.state().services.bots.runtime);
@@ -59,6 +64,11 @@ pub(crate) fn create_custom_bot(app: &mut AppHarness, name: &str) -> String {
         .find(|scope| scope.kind == BotFileScopeKind::BotHome)
         .map(|scope| scope.id.clone())
         .expect("bot_home file scope");
+    let connection_ids = connectors.iter().map(|name| {
+        let found = catalog.catalog.connections.iter().find(|connection| connection.label == *name);
+        found.unwrap_or_else(|| panic!("no connector {name}: {:?}", catalog.catalog.connections)).id.clone()
+    });
+    let connection_ids = connection_ids.collect();
     let bot = runtime
         .app_service
         .create_bot(CreateBotApplicationInput {
@@ -78,7 +88,7 @@ pub(crate) fn create_custom_bot(app: &mut AppHarness, name: &str) -> String {
                     model_id,
                     file_scope_ids: vec![bot_home_scope],
                     shell_enabled: false,
-                    connection_ids: Vec::new(),
+                    connection_ids,
                     skill_ids: Vec::new(),
                     other_capability_ids: Vec::new(),
                 }),

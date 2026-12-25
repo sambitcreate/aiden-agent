@@ -1770,7 +1770,6 @@ impl App {
         }
         app.terminal.restore_height(&app.paths.user_data, app.viewport().1);
         app.reload_settings();
-        crate::hosts::approval_rules::refresh_cache(&mut app);
         crate::hosts::approval_rules::follow(&app);
         {
             let pref = match app.appearance.linux_title_bar {

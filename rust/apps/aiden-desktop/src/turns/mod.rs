@@ -26,6 +26,7 @@ pub mod model_load;
 pub mod model_operations;
 mod page_rule;
 pub mod post_turn;
+mod provider_book;
 pub mod queue;
 pub mod recovery;
 pub(crate) mod reply_visuals;
