@@ -1141,6 +1141,8 @@ impl SidecarBrowserEngine {
                     }
                 })
                 .map_err(|e| BrowserEngineError::Protocol(e.to_string()))?;
+            // They were the old process's pages'.
+            self.favicons.lock().unwrap_or_else(|e| e.into_inner()).clear();
             *guard = Some(SidecarProcess { child, stdin, waiters });
             self.generation.fetch_add(1, Ordering::SeqCst);
         }

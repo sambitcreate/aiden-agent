@@ -40,6 +40,7 @@ mod browser_tools;
 mod browser_ui_state;
 mod dev_tools_window;
 mod engine_bot_browser;
+mod engine_favicons;
 mod engine_frames;
 mod engine_google_sign_in;
 mod engine_partitions;

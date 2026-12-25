@@ -7,6 +7,20 @@ use std::time::Duration;
 
 use super::{BrowserEngineError, SidecarBrowserEngine, SidecarProcess, SidecarRequest};
 
+impl BrowserEngineError {
+    /// [`favicon_image`](super::BrowserEngine::favicon_image) ended without a verdict about the icon:
+    /// with its page or engine, or because the tab asked again (`page_icon.rs` in the engine).
+    pub fn is_favicon_unanswered(&self) -> bool {
+        match self {
+            Self::ProcessCrashed(_) => true,
+            Self::CommandFailed(why) => {
+                matches!(why.as_str(), "The favicon ended with its page." | "The tab asked for a favicon again.")
+            }
+            _ => false,
+        }
+    }
+}
+
 impl SidecarBrowserEngine {
     pub(super) fn rpc(&self, method: &str, params: serde_json::Value) -> Result<serde_json::Value, BrowserEngineError> {
         self.rpc_within(self.rpc_timeout, method, params)

@@ -28,15 +28,15 @@ fn bundled_browser_engine() -> std::path::PathBuf {
     path
 }
 
-fn png() -> Vec<u8> {
+pub(crate) fn png() -> Vec<u8> {
     let image = image::RgbaImage::from_pixel(16, 16, image::Rgba([0, 160, 255, 255]));
     let mut out = std::io::Cursor::new(Vec::new());
     image.write_to(&mut out, image::ImageFormat::Png).expect("png");
     out.into_inner()
 }
 
-/// `/good` links a real PNG icon, `/bad` an icon whose bytes are not an image, `/late` a real one
-/// that is only sent once `late` is dropped.
+/// `/good` links a real PNG icon, `/bad` an icon whose bytes are not an image, `/late` and `/later` a
+/// real one that is only sent once `late` is dropped.
 fn spawn_site(late: Arc<Mutex<()>>) -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let port = listener.local_addr().expect("addr").port();
@@ -60,7 +60,7 @@ fn spawn_site(late: Arc<Mutex<()>>) -> u16 {
                         "text/html",
                         b"<!doctype html><title>Bad icon</title><link rel=icon href=/bad.png><h1>Bad</h1>".to_vec(),
                     ),
-                    "/late" => (
+                    "/late" | "/later" => (
                         "text/html",
                         b"<!doctype html><title>Late icon</title><link rel=icon href=/late.png><h1>Late</h1>".to_vec(),
                     ),
@@ -174,6 +174,30 @@ fn a_favicon_that_takes_long_still_arrives() {
     assert!(!favicon_shown(&app, &late_tab), "nothing was sent yet");
     drop(held);
     app.wait_until("the late favicon", move |a| favicon_shown(a, &late_tab));
+}
+
+/// A load that ended with its page says nothing about the icon.
+#[test]
+fn a_favicon_still_arrives_when_the_tab_goes_to_another_page_of_the_site_meanwhile() {
+    let late = Arc::new(Mutex::new(()));
+    let held = late.lock().expect("the late icon");
+    let port = spawn_site(Arc::clone(&late));
+    let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
+    app.finish_lm_studio_onboarding();
+    let (tab, other) = open_two_tabs(&mut app, port, ["late", "good"]);
+    app.wait_until("the other tab's favicon", |a| tab_favicon(a, &tab).is_some() && favicon_shown(a, &other));
+
+    let ws = app.h.state().active_browser_workspace_id();
+    let service = Arc::clone(&app.h.state().services.browser);
+    service.navigate_tab(&ws, &tab, &format!("http://127.0.0.1:{port}/later")).expect("the site's next page");
+    let watch = aiden_e2e::Stopwatch::start();
+    while !watch.passed(Duration::from_secs(1)) {
+        app.pump();
+        pause(Duration::from_millis(20));
+    }
+    assert!(!favicon_shown(&app, &tab), "nothing was sent yet");
+    drop(held);
+    app.wait_until("the late favicon", move |a| favicon_shown(a, &tab));
 }
 
 /// Light and dark snapshots of the app (scratch profile) when `AIDEN_SNAP_DIR` is set.

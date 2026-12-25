@@ -12,32 +12,49 @@ use aiden_e2e::{AppHarness, Options};
 
 use super::bundled_browser_engine;
 
-/// A page that asks for `/beat` as long as its script runs, and has a field to type in.
+/// A page that asks for `/beat` as long as its script runs, and has a field to type in. Its icon
+/// is sent from the second load on; at the first one the request stays open.
 struct Page {
     port: u16,
     loads: Arc<AtomicU64>,
     beats: Arc<AtomicU64>,
+    icons: Arc<AtomicU64>,
 }
 
 impl Page {
     fn serve() -> Self {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let port = listener.local_addr().expect("addr").port();
-        let page = Self { port, loads: Arc::default(), beats: Arc::default() };
-        let (loads, beats) = (Arc::clone(&page.loads), Arc::clone(&page.beats));
+        let page = Self { port, loads: Arc::default(), beats: Arc::default(), icons: Arc::default() };
+        let (loads, beats, icons) = (Arc::clone(&page.loads), Arc::clone(&page.beats), Arc::clone(&page.icons));
         std::thread::spawn(move || {
             use std::io::{Read, Write};
+            let mut held = Vec::new();
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { break };
                 let mut buf = [0u8; 2048];
                 let read = stream.read(&mut buf).unwrap_or_default();
                 let request = String::from_utf8_lossy(&buf[..read]);
+                if request.starts_with("GET /icon.png") {
+                    if loads.load(Ordering::SeqCst) < 2 {
+                        held.push(stream);
+                        icons.fetch_add(1, Ordering::SeqCst);
+                        continue;
+                    }
+                    let icon = crate::browser_favicon::png();
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        icon.len()
+                    );
+                    drop(stream.write_all(&[head.into_bytes(), icon].concat()));
+                    continue;
+                }
                 if request.starts_with("GET /beat") {
                     beats.fetch_add(1, Ordering::SeqCst);
                 } else if request.starts_with("GET /article") {
                     loads.fetch_add(1, Ordering::SeqCst);
                 }
-                let body = "<!doctype html><title>Residency fixture</title><input autofocus>\
+                let body = "<!doctype html><title>Residency fixture</title><link rel=icon href=/icon.png><input autofocus>\
                     <script>setInterval(() => fetch('/beat', { cache: 'no-store' }), 100)</script>";
                 drop(stream.write_all(
                     format!(
@@ -75,7 +92,7 @@ struct Fixture {
     service: Arc<BrowserService>,
     ws: String,
     clock: FakeClock,
-    _app: AppHarness,
+    app: AppHarness,
 }
 
 impl Fixture {
@@ -91,7 +108,7 @@ impl Fixture {
         let service = Arc::clone(&app.h.state().services.browser);
         let clock = FakeClock::new(0);
         service.set_residency_clock(Arc::new(clock.clone()));
-        Self { service, ws, clock, _app: app }
+        Self { service, ws, clock, app }
     }
 
     fn open_hidden(&self, url: &str) -> String {
@@ -118,6 +135,17 @@ impl Fixture {
 
     fn state(&self, tab: &str) -> TabResidency {
         self.service.tab_residency(tab)
+    }
+
+    /// Runs the app for `ms`, with the tabs as the service has them now.
+    fn run_app(&mut self, ms: u64) {
+        let state = self.service.get_state(&self.ws);
+        self.app.h.update(|app, _| app.accept_browser_snapshot(state));
+        let watch = aiden_e2e::Stopwatch::start();
+        while !watch.passed(Duration::from_millis(ms)) {
+            self.app.pump();
+            aiden_e2e::pause(Duration::from_millis(20));
+        }
     }
 }
 
@@ -171,4 +199,29 @@ fn typed_text_keeps_a_frozen_page_open() {
     f.idle(40);
     assert!(matches!(f.state(&tab), TabResidency::Frozen { .. }), "{:?}", f.state(&tab));
     assert_eq!(f.service.tab_residency_blockers(&tab), [ResidencyBlocker::TypedText]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_icon_that_never_came_does_not_wake_its_hibernated_tab() {
+    let page = Page::serve();
+    let mut f = Fixture::launch();
+    let tab = f.open_hidden(&page.url());
+    let icon = format!("http://127.0.0.1:{}/icon.png", page.port);
+    f.run_app(2_000);
+    assert!(page.icons.load(Ordering::SeqCst) > 0, "the icon is being loaded");
+    f.idle(20);
+    assert!(f.state(&tab).is_hibernated(), "{:?} {:?}", f.state(&tab), f.service.tab_residency_blockers(&tab));
+
+    // The app's request ended with the page, and it may ask again after half a second.
+    f.run_app(3_000);
+    assert!(f.state(&tab).is_hibernated(), "{:?}", f.state(&tab));
+    assert_eq!(page.loads.load(Ordering::SeqCst), 1, "the page was not opened again");
+    assert!(!f.app.state().browser.favicons.failed(&icon), "nor does the icon count as failed");
+
+    f.service.present_tab(&f.ws, &tab, true, None, None);
+    f.sweep();
+    f.run_app(3_000);
+    assert_eq!(page.loads.load(Ordering::SeqCst), 2);
+    assert!(f.app.state().browser.favicons.image(&icon).is_some(), "the page that is back brings its icon");
 }

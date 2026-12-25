@@ -1686,9 +1686,9 @@ fn emit_tab_update(sink: &EventSink, tab_id: &str, m: &TabMeta) {
     );
 }
 
-/// NOTE O-browser13: one favicon download's PNG bytes (or failure), filled by CEF's
-/// `DownloadImage` callback on the UI thread.
-pub type FaviconSlot = Arc<Mutex<Option<Result<Vec<u8>, String>>>>;
+/// NOTE O-browser13: one favicon download's PNG bytes (or its failure's HTTP status), filled by
+/// CEF's `DownloadImage` callback on the UI thread.
+pub type FaviconSlot = Arc<Mutex<Option<Result<Vec<u8>, i32>>>>;
 
 use cef::{DownloadImageCallback, ImplDownloadImageCallback, WrapDownloadImageCallback};
 
@@ -1719,8 +1719,7 @@ cef::wrap_download_image_callback! {
                     bytes
                 })
                 .filter(|bytes| !bytes.is_empty());
-            let result = png.ok_or_else(|| format!("The favicon did not load (HTTP {http_status_code})."));
-            *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+            *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(png.ok_or(http_status_code));
         }
     }
 }
