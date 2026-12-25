@@ -10,7 +10,7 @@ use aiden_voice::local_speech::catalog::SPEECH_MODELS;
 use aiden_voice_native::SpeechWorkerCommand;
 use serde_json::{Value, json};
 
-use super::support::{ANALYTICS_REPORTER, run_real_aiden_binary, temp_dir};
+use super::support::{ANALYTICS_REPORTER, real_aiden_command, run_real_aiden_binary, temp_dir};
 
 /// ts: CLI speech uses an isolated worker and rejects uninstalled models without downloading
 #[tokio::test]
@@ -73,6 +73,27 @@ fn aiden_speech_lists_mains_models_and_refuses_what_is_not_installed() {
         assert!(out.stdout.is_empty() && stderr.contains(reason), "{args:?}: {stderr}");
     }
     assert!(!agent_dir.join("voice-models/.partial").exists(), "nothing was downloaded");
+}
+
+/// rust-only: a model that is there without an engine to run it is a failure, not a transcript
+/// with no words.
+#[test]
+fn a_recording_the_engine_could_not_hear_is_an_error_and_never_empty_text() {
+    let dir = temp_dir();
+    let agent_dir = dir.path().join("agent");
+    let spec = SPEECH_MODELS.iter().find(|m| m.id == "parakeet-v3").unwrap();
+    let installed = agent_dir.join("voice-models").join(spec.id);
+    fs::create_dir_all(&installed).unwrap();
+    fs::set_permissions(&agent_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    for (_, file) in spec.files {
+        fs::write(installed.join(file), "").unwrap();
+    }
+    fs::write(dir.path().join("note.pcm"), vec![0_u8; 32_000]).unwrap();
+    let mut aiden = real_aiden_command(&agent_dir, dir.path(), &["speech", "transcribe", "note.pcm", spec.id]);
+    let out = aiden.env("SHERPA_ONNX_LIBRARY", dir.path().join("gone.dylib")).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(out.stdout.is_empty() && stderr.contains("On-device engine failed to load"), "{stderr}");
 }
 
 /// aiden-remote-speech-core.ts:233-234: a decode that heard something counts as voice used, by fixed
