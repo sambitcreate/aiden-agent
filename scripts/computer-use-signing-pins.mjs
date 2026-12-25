@@ -11,17 +11,17 @@ export const CUA_DRIVER_HELPER_EXECUTABLE = "aiden-cua-broker";
 export const CUA_DRIVER_ARTIFACT_PROVENANCE = Object.freeze({
   schemaVersion: 1,
   upstream: "https://github.com/trycua/cua",
-  tag: "cua-driver-rs-v0.38.0",
-  sourceCommit: "85e2b1318bd77ccf3cfa88ccdf875a4bb7eaed19",
-  version: "0.38.0",
+  tag: "cua-driver-rs-v0.84.1",
+  sourceCommit: "7146d0d8ae3869bc5ddff8738603231f3a50bcbc",
+  version: "0.84.1",
   platform: "darwin",
   architecture: "universal",
-  asset: "cua-driver-rs-0.38.0-darwin-universal-binary.tar.gz",
-  url: "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.38.0/cua-driver-rs-0.38.0-darwin-universal-binary.tar.gz",
-  archiveBytes: 53_208_248,
-  sha256: "2bb8dc4a7e69185ffd04c4a9c0eab590bd2c54b72c2c1be13ab675be4f487732",
-  binaryBytes: 80_571_376,
-  binarySha256: "92067848d0eeb9de76929fbd06a137af801b0ff6caedbb3109bd7a6cc84a1f9f",
+  asset: "cua-driver-rs-0.84.1-darwin-universal-binary.tar.gz",
+  url: "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.84.1/cua-driver-rs-0.84.1-darwin-universal-binary.tar.gz",
+  archiveBytes: 46_761_587,
+  sha256: "51da6089c180b22dece979ccb0c18601b3b5943835b7332ffaf562a5be12cf64",
+  binaryBytes: 57_123_936,
+  binarySha256: "000aa657665192698111adec176cd84f22cc46c29cf0feedab797609cd4756bf",
   upstreamSigningIdentifier: "cua-driver",
   upstreamSigningTeamId: "YCK386LBJ7",
   license: "MIT",
@@ -39,17 +39,17 @@ export const CUA_DRIVER_SIGNING_TEAM_ID = CUA_DRIVER_ARTIFACT_PROVENANCE.upstrea
 export const CUA_DRIVER_LINUX_ARM64_ARTIFACT_PROVENANCE = Object.freeze({
   schemaVersion: 1,
   upstream: "https://github.com/trycua/cua",
-  tag: "cua-driver-rs-v0.38.0",
-  sourceCommit: "85e2b1318bd77ccf3cfa88ccdf875a4bb7eaed19",
-  version: "0.38.0",
+  tag: "cua-driver-rs-v0.84.1",
+  sourceCommit: "7146d0d8ae3869bc5ddff8738603231f3a50bcbc",
+  version: "0.84.1",
   platform: "linux",
   architecture: "arm64",
-  asset: "cua-driver-rs-0.38.0-linux-arm64-binary.tar.gz",
-  url: "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.38.0/cua-driver-rs-0.38.0-linux-arm64-binary.tar.gz",
-  archiveBytes: 36_674_648,
-  sha256: "80c9ae66bc7322052dd426c6133c96086b33894bf06c972bca8215384400b33d",
-  binaryBytes: 56_512_184,
-  binarySha256: "26e9eee8165e9ce7b614b5e3d68e5d963231385a82b65236406718b5ce1ff936",
+  asset: "cua-driver-rs-0.84.1-linux-arm64-binary.tar.gz",
+  url: "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.84.1/cua-driver-rs-0.84.1-linux-arm64-binary.tar.gz",
+  archiveBytes: 29_594_397,
+  sha256: "a78b0641a23af47b96608c13b7b1fe01635a0e5f6a9a1b6a5bb9340519a33769",
+  binaryBytes: 34_385_040,
+  binarySha256: "e4efa6c995d5d040758e21df2e2e11d6c2cd3cf8fea2c30aa96d3e83503df243",
   license: "MIT",
   releaseChannel: "pre-release",
 });
@@ -65,8 +65,8 @@ export const CUA_DRIVER_LINUX_ARM64_SHA256 =
 // it runs, and scripts/generate-cua-launch-requirement.mjs embeds both in the
 // kernel launch constraint. Order is significant for byte-exact DER output.
 export const CUA_DRIVER_CDHASHES = Object.freeze({
-  arm64: "b067c86ef1ca3e63a8c86eba9fe29d61bd00ad68",
-  x86_64: "a273d47d66883acc9583285e0089b65478e21434",
+  arm64: "12d82e9efdbca7febe1a36a140946ed43f17947c",
+  x86_64: "036e31e4a8d789b9f1a1323c0e1ab0d0a4701118",
 });
 
 // Upstream publishes a cosign (Sigstore) bundle next to each release asset.
@@ -74,14 +74,14 @@ export const CUA_DRIVER_CDHASHES = Object.freeze({
 // the explicit, optional `--verify-sigstore` vendor step (requires `cosign`).
 export const CUA_DRIVER_SIGSTORE_BUNDLE = Object.freeze({
   url: `${CUA_DRIVER_ARTIFACT_PROVENANCE.url}.sigstore.json`,
-  sha256: "8f43c122bcc719f8d95478265e286195fa0b6407a68457e21f7deefcd7488085",
+  sha256: "73c490c5858b851dda69bc2fb74dc69e9abdc831e6216236d9fdd0261f863f1a",
   certificateIdentity: `https://github.com/trycua/cua/.github/workflows/cd-rust-cua-driver.yml@refs/tags/${CUA_DRIVER_ARTIFACT_PROVENANCE.tag}`,
   certificateOidcIssuer: "https://token.actions.githubusercontent.com",
 });
 
 export const CUA_DRIVER_LINUX_ARM64_SIGSTORE_BUNDLE = Object.freeze({
   url: `${CUA_DRIVER_LINUX_ARM64_ARTIFACT_PROVENANCE.url}.sigstore.json`,
-  sha256: "d6c0d3cfc225a04ea466eb0fa00c5cba6b6ee23644035903e749bd6b8304fb92",
+  sha256: "bd5bf61016595c82ee71a4671812a6d6912e01e9a99cbe3eabd1d177b62e4b2b",
   certificateIdentity: `https://github.com/trycua/cua/.github/workflows/cd-rust-cua-driver.yml@refs/tags/${CUA_DRIVER_LINUX_ARM64_ARTIFACT_PROVENANCE.tag}`,
   certificateOidcIssuer: "https://token.actions.githubusercontent.com",
 });

@@ -13,7 +13,7 @@ use super::helpers::{MACOS_BROWSER_ENGINE_APP, MACOS_MINIMAL_HELPERS, MACOS_SIGN
 use super::{AIDEN_SIGNING_TEAM_ID, CommandRunner, sha256_file_hex};
 
 /// Pinned `cua-driver` binary SHA-256 (`scripts/computer-use-signing-pins.mjs:22`).
-pub const CUA_DRIVER_BINARY_SHA256: &str = "92067848d0eeb9de76929fbd06a137af801b0ff6caedbb3109bd7a6cc84a1f9f";
+pub const CUA_DRIVER_BINARY_SHA256: &str = "000aa657665192698111adec176cd84f22cc46c29cf0feedab797609cd4756bf";
 /// Pinned `cua-driver` upstream signing identifier (`scripts/computer-use-signing-pins.mjs:23`).
 pub const CUA_DRIVER_SIGNING_IDENTIFIER: &str = "cua-driver";
 /// Pinned `cua-driver` upstream Apple Team ID (`scripts/computer-use-signing-pins.mjs:24`).
