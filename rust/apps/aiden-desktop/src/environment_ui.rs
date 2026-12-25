@@ -7,8 +7,6 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 pub mod files;
 pub mod launcher;
@@ -28,7 +26,6 @@ use aiden_shell_core::environment_panel::{
     parse_environment_panel_tab, restore_environment_chat_navigation, reveal_browser_for_chat,
     save_environment_chat_tabs, save_environment_review_mode,
 };
-use aiden_shell_core::history::BlockerId;
 use aiden_shell_core::route::Route;
 use aiden_theme::generated::RADII;
 use aiden_ui::components::button::{Button, Size, Variant};
@@ -443,8 +440,6 @@ pub struct EnvironmentUi {
     /// The New tab page shows every tool ("More tools…"), and its address field holds focus.
     pub launcher_more: bool,
     pub launcher_url_focused: bool,
-    pub nav_blocker_id: Option<BlockerId>,
-    pub dirty_flag: Arc<AtomicBool>,
     /// Workspace settings dialog state.
     pub workspace_settings_open: bool,
     pub workspace_settings_workspace_id: Option<String>,
@@ -504,8 +499,6 @@ impl Default for EnvironmentUi {
             file_saved_notice: false,
             launcher_more: false,
             launcher_url_focused: false,
-            nav_blocker_id: None,
-            dirty_flag: Arc::new(AtomicBool::new(false)),
             workspace_settings_open: false,
             workspace_settings_workspace_id: None,
             workspace_settings_ui: aiden_feature_settings::workspace_settings::WorkspaceSettingsUi::default(),
@@ -1497,23 +1490,6 @@ impl App {
         }
     }
 
-    pub fn update_file_nav_blocker(&mut self, dirty: bool) {
-        self.environment_ui.dirty_flag.store(dirty, Ordering::SeqCst);
-        if dirty && self.environment_ui.nav_blocker_id.is_none() {
-            let flag = Arc::clone(&self.environment_ui.dirty_flag);
-            let id = self.add_navigation_blocker(Box::new(move |_| {
-                if flag.load(Ordering::SeqCst) {
-                    aiden_shell_core::history::BlockerDecision::Block
-                } else {
-                    aiden_shell_core::history::BlockerDecision::Allow
-                }
-            }));
-            self.environment_ui.nav_blocker_id = Some(id);
-        } else if !dirty && let Some(id) = self.environment_ui.nav_blocker_id.take() {
-            self.remove_navigation_blocker(id);
-        }
-    }
-
     /// Checks out `branch` in the active workspace's Git repo (or holds in `git_busy` when
     /// `hold_next_checkout` is enabled for testing).
     pub fn checkout_branch(&mut self, branch: &str) {
@@ -1611,7 +1587,7 @@ impl App {
                     if started.is_some() {
                         self.new_chat(Some(id));
                     } else {
-                        aiden_feature_composer::ComposerHost::select_workspace(self, id);
+                        self.enter_workspace(id);
                     }
                 }
                 self.refresh_workspace_git_probe();
@@ -2668,7 +2644,7 @@ impl App {
             }
         });
         self.close_workspace_settings();
-        App::navigate(self, aiden_shell_core::route::Route::Settings { section: Some(section.id().to_owned()) });
+        self.go_to(Route::Settings { section: Some(section.id().to_owned()) });
         // Arriving starts a visit with no way back but the app; this one leads back to the dialog.
         if matches!(self.route(), aiden_shell_core::route::Route::Settings { .. }) {
             self.settings_ui.workspace_return = return_ctx;

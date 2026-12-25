@@ -20,9 +20,12 @@ use crate::handlers::{
 };
 use crate::keys::{MenuEdit, cef_mods, menu_edit, send_key};
 use crate::protocol::{DownloadInfo, EnginePageInfo, WireCookie};
+use deferred::{Deferred, PendingCommand};
 
+mod deferred;
 mod design_page;
 mod lifecycle;
+mod profiles;
 
 const BASE_BG_COLOR: u32 = 0xFFFF_FFFF;
 
@@ -111,9 +114,10 @@ pub struct EngineManager {
     /// NOTE O-browser14: the load the last RPC started and waits for; the main loop answers it
     /// later (`take_deferred` / `poll_deferred`) so other commands keep running meanwhile, as
     /// Electron's `loadURL` promise does.
-    deferred: Option<PendingLoad>,
+    deferred: Option<Deferred>,
     /// NOTE O-browser14: deferred replies by request id.
     pending_loads: Vec<(u64, PendingLoad)>,
+    pending_commands: Vec<(u64, PendingCommand)>,
     /// NOTE O-browser14 (test hooks only): one-shot DevTools reply scripts by tab
     /// (`test_cdp_script`), TS's patched `debugger.sendCommand`.
     cdp_scripts: HashMap<String, CdpScript>,
@@ -199,6 +203,7 @@ impl EngineManager {
             test_hooks: false,
             deferred: None,
             pending_loads: Vec::new(),
+            pending_commands: Vec::new(),
             cdp_scripts: HashMap::new(),
             queued_loads: Vec::new(),
             design: design_page::DesignPages::default(),
@@ -222,20 +227,23 @@ impl EngineManager {
     }
 
     /// NOTE O-browser14: the load the RPC just handled waits for; its reply is deferred.
-    pub fn take_deferred(&mut self) -> Option<PendingLoad> {
+    pub fn take_deferred(&mut self) -> Option<Deferred> {
         self.deferred.take()
     }
 
-    /// NOTE O-browser14: answer request `id` when `load` finishes.
-    pub fn defer(&mut self, id: u64, load: PendingLoad) {
-        self.pending_loads.push((id, load));
+    /// NOTE O-browser14: answer request `id` when what it waits for finishes.
+    pub fn defer(&mut self, id: u64, waits_for: Deferred) {
+        match waits_for {
+            Deferred::Load(load) => self.pending_loads.push((id, load)),
+            Deferred::Command(command) => self.pending_commands.push((id, command)),
+        }
     }
 
     /// NOTE O-browser14: the deferred replies whose loads finished (or timed out, or whose tab
     /// closed), as `wait_for_load` used to decide inside the RPC.
     pub fn poll_deferred(&mut self) -> Vec<(u64, Result<Value, String>)> {
         let now = Instant::now();
-        let mut done = Vec::new();
+        let mut done = self.poll_commands();
         let tabs = &self.tabs;
         self.pending_loads.retain_mut(|(id, load)| {
             if !tabs.contains_key(&load.tab_id) {
@@ -260,13 +268,13 @@ impl EngineManager {
     }
 
     fn defer_load(&mut self, tab_id: &str, meta: Arc<Mutex<TabMeta>>, prev_seq: u64, timeout: Option<Duration>) {
-        self.deferred = Some(PendingLoad {
+        self.deferred = Some(Deferred::Load(PendingLoad {
             tab_id: tab_id.to_owned(),
             meta,
             prev_seq,
             deadline: timeout.map(|t| Instant::now() + t),
             settle_until: None,
-        });
+        }));
     }
 
     pub fn has_tabs(&self) -> bool {
@@ -313,15 +321,7 @@ impl EngineManager {
         params: Value,
         timeout: Duration,
     ) -> Result<Value, String> {
-        let id = self.next_cdp_id.fetch_add(1, Ordering::Relaxed);
-        let mut message = json!({ "id": id, "method": method, "params": params });
-        if let Some(session) = session.filter(|s| !s.is_empty()) {
-            message["sessionId"] = json!(session);
-        }
-        let payload = message.to_string();
-        if tab.host.send_dev_tools_message(Some(payload.as_bytes())) != 1 {
-            return Err("DevTools message rejected by browser host".to_owned());
-        }
+        let id = self.send_cdp(tab, session, method, params)?;
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
             Self::pump_once();
@@ -446,10 +446,6 @@ impl EngineManager {
         }
     }
 
-    fn context_for_profile(&mut self, profile_id: &str) -> Option<RequestContext> {
-        self.context_for_partition(profile_id, None)
-    }
-
     /// `session.fromPartition(browserPartition(profile))`: the `default` profile is the global
     /// context; another profile whose `partition` is `persist:<name>` keeps its own on-disk
     /// context in `<root>/<name>`; any other profile (incognito, guest pages) is
@@ -458,14 +454,17 @@ impl EngineManager {
         if profile_id == "default" || profile_id.is_empty() {
             return None;
         }
-        if let Some(existing) = self.private_contexts.get(profile_id) {
+        let on_disk = partition
+            .and_then(|p| p.strip_prefix("persist:"))
+            .filter(|name| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+        // One made in memory, without the partition, never stands in for a profile kept on disk.
+        if let Some(existing) = self.private_contexts.get(profile_id)
+            && (on_disk.is_none() || profiles::is_on_disk(existing))
+        {
             return Some(existing.clone());
         }
         self.retired_contexts.remove(profile_id);
-        if let Some(name) = partition.and_then(|p| p.strip_prefix("persist:"))
-            && !name.is_empty()
-            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        {
+        if let Some(name) = on_disk {
             // CEF's Chrome runtime only creates a profile directly under `root_cache_path`.
             let path = self.profile_root.join(name);
             std::fs::create_dir_all(&path).ok();
@@ -2104,7 +2103,9 @@ impl EngineManager {
                     }
                     return Ok(json!({}));
                 }
-                self.cdp_call(tab, method, cdp_params, Duration::from_secs(10))
+                let waits = PendingCommand::new(self.send_cdp(tab, None, method, cdp_params)?, tab_id, method, tab);
+                self.deferred = Some(Deferred::Command(waits));
+                Ok(Value::Null)
             }
             // NOTE O-browser9 (O-browser8 REQUEST): `guest.isCrashed()`, `isLoadingMainFrame()` and
             // `getURL()` as Chromium reports them, not as the last `tab_update` said.
@@ -2220,19 +2221,17 @@ impl EngineManager {
     }
 
     fn cmd_cookies_list(&mut self, params: Value) -> Result<Value, String> {
-        let profile_id = params.get("profileId").and_then(Value::as_str).unwrap_or("default");
         let url = params.get("url").and_then(Value::as_str);
-        let ctx = self.context_for_profile(profile_id);
+        let ctx = self.cookie_context(&params)?;
         let cookies = crate::cookies::list_cookies(ctx.as_ref(), url);
         Ok(json!({ "cookies": cookies }))
     }
 
     fn cmd_cookies_set(&mut self, params: Value) -> Result<Value, String> {
-        let profile_id = params.get("profileId").and_then(Value::as_str).unwrap_or("default");
         let cookies: Vec<WireCookie> =
             serde_json::from_value(params.get("cookies").cloned().unwrap_or_else(|| json!([])))
                 .map_err(|e| e.to_string())?;
-        let ctx = self.context_for_profile(profile_id);
+        let ctx = self.cookie_context(&params)?;
         let mut imported = 0u32;
         for c in &cookies {
             if crate::cookies::set_cookie(ctx.as_ref(), c) {
@@ -2243,10 +2242,9 @@ impl EngineManager {
     }
 
     fn cmd_cookie_delete(&mut self, params: Value) -> Result<Value, String> {
-        let profile_id = params.get("profileId").and_then(Value::as_str).unwrap_or("default");
         let url = params.get("url").and_then(Value::as_str).unwrap_or("");
         let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-        let ctx = self.context_for_profile(profile_id);
+        let ctx = self.cookie_context(&params)?;
         crate::cookies::delete_cookies(ctx.as_ref(), url, name);
         Ok(json!({ "ok": true }))
     }
@@ -2278,9 +2276,8 @@ impl EngineManager {
     }
 
     fn cmd_clear_site(&mut self, params: Value) -> Result<Value, String> {
-        let profile_id = params.get("profileId").and_then(Value::as_str).unwrap_or("default");
         let url = params.get("url").and_then(Value::as_str).unwrap_or("");
-        let ctx = self.context_for_profile(profile_id);
+        let ctx = self.cookie_context(&params)?;
         crate::cookies::delete_cookies(ctx.as_ref(), url, "");
         Ok(json!({ "ok": true }))
     }

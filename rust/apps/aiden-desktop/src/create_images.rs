@@ -782,7 +782,7 @@ fn lifecycle_guard(s: &App) -> LifecycleGuard {
     let design = &s.design_pane.shell.sync;
     guard.set(
         CloseGuardSurface::Editor,
-        GuardPatch { git_busy: Some(s.environment_ui.git_busy), ..held(s.environment_ui.any_unsaved_file(), false) },
+        GuardPatch { git_busy: Some(s.environment_ui.git_busy), ..held(!s.unsaved_files().is_empty(), false) },
     );
     guard.set(
         CloseGuardSurface::Images,
@@ -930,9 +930,7 @@ fn close_prompt(s: &App) -> Option<CloseGuardPrompt> {
             buttons: vec!["Keep Aiden Open"],
         }),
         Closing::Saving { .. } => Some(close_guard_saving_prompt(&sources, CloseGuardAction::Close)),
-        Closing::Discard(_) => {
-            Some(close_guard_discard_prompt(&sources, s.environment_ui.open_file.as_deref(), CloseGuardAction::Close))
-        }
+        Closing::Discard(_) => Some(close_guard_discard_prompt(&sources, &s.unsaved_files(), CloseGuardAction::Close)),
         Closing::Requests(_, in_flight) => {
             let prompt = image_run_quit_confirmation(*in_flight)?;
             Some(CloseGuardPrompt {

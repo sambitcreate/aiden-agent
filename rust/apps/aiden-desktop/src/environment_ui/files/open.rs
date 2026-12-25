@@ -8,6 +8,7 @@ use aiden_kernel::{Feature, KernelBuilder, KernelError, OverlayRegistration, Slo
 use aiden_remote_host::workspace_files::{
     WorkspaceFileErrorCode, WorkspaceFileKind, read_workspace_file, write_workspace_file_installing,
 };
+use aiden_shell_core::route::Route;
 use aiden_ui::components::overlay::{AlertFrame, DialogActions, DialogLayer, DialogState, alert_dialog, dialog_footer};
 use rune::{El, TextEdit, Tx};
 
@@ -153,7 +154,6 @@ impl App {
     fn leave_open_file(&mut self, tx: &mut Tx) {
         let left = self.environment_ui.open_file.take();
         self.environment_ui.clear_editor();
-        self.update_file_nav_blocker(false);
         self.focus_file_row(left.as_deref().unwrap_or_default(), tx);
     }
 
@@ -186,7 +186,6 @@ impl App {
         expand_file_ancestors(path, &mut ui.files_expanded);
         ui.open_file = Some(path.to_owned());
         self.read_open_file();
-        self.update_file_nav_blocker(false);
         self.sync_file_rows();
         if self.files_compact() {
             tx.focus_when_shown(FILE_BACK_KEY, tx.focus_visible());
@@ -255,7 +254,6 @@ impl App {
                 ui.file_saved_notice = true;
                 ui.files.saved_until = Some(until);
                 ui.measure_editor();
-                self.update_file_nav_blocker(false);
                 self.toast_now(ToastKind::Success, &format!("Saved {name}"), None);
                 if let Some(warning) = document.warning {
                     self.toast_now(ToastKind::Warning, &warning, None);
@@ -281,11 +279,33 @@ impl App {
         ui.open_file.is_some() && ui.file_load_error.is_none() && !ui.git_busy
     }
 
+    /// Whether the open file's edits keep the person where they are: only where the editor, with its
+    /// Save, can be on screen. Elsewhere the edits wait for their chat.
+    pub(crate) fn file_holds(&self) -> bool {
+        self.environment_ui.file_dirty && matches!(self.route(), Route::Home | Route::Chat { .. })
+    }
+
+    /// Why the person can't leave this chat now (`navigationBlockedReason`, root-view.tsx). An
+    /// unsaved file comes on screen, so that what the notice asks for is at hand.
+    pub(crate) fn held_reason(&mut self) -> Option<String> {
+        let reason = self.settings_blocked_reason()?;
+        self.environment_ui.files.reveal = self.file_holds() && !self.files_on_screen();
+        Some(reason)
+    }
+
     /// Whether the open file's edits or running Git work keep the person in this chat. Says why.
     pub(crate) fn held_by_open_work(&mut self) -> bool {
-        let Some(reason) = self.settings_blocked_reason() else { return false };
+        let Some(reason) = self.held_reason() else { return false };
         self.toast_now(ToastKind::Info, &reason, None);
         true
+    }
+
+    /// [`App::navigate`] as the person asks for it: unfinished work holds them here. Every way out
+    /// of a chat that a person takes goes through this or asks [`App::held_by_open_work`] itself.
+    pub(crate) fn go_to(&mut self, route: Route) {
+        if !self.held_by_open_work() {
+            self.navigate(route);
+        }
     }
 
     /// The person typed in the editor: a failed write may be tried again, but a file that changed
@@ -295,7 +315,6 @@ impl App {
         ui.file_save_error.take_if(|error| !error.changed_on_disk);
         ui.file_saved_notice = false;
         ui.measure_editor();
-        self.update_file_nav_blocker(self.environment_ui.file_dirty);
     }
 }
 

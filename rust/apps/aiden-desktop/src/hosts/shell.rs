@@ -33,6 +33,18 @@ pub(crate) fn app_icon_pixels() -> Option<rune::Pixels> {
     })
 }
 
+/// Opens a new chat on a paired computer, in its project `workspace_id` when one is given.
+pub(crate) fn go_to_new_remote_chat(s: &mut App, host_id: &str, workspace_id: Option<&str>) {
+    if s.held_by_open_work() {
+        return;
+    }
+    s.peers.open_remote_new_chat(host_id);
+    if let (Some(ws), Some(nc)) = (workspace_id, s.peers.active_new_chat.as_mut()) {
+        nc.project = ws.to_owned();
+    }
+    s.navigate(Route::parse(&format!("/host/{host_id}/new")));
+}
+
 impl SidebarHost for App {
     fn sidebar(&self) -> &SidebarData {
         &self.sidebar
@@ -96,6 +108,9 @@ impl SidebarHost for App {
         crate::command_palette::open(self, crate::command_palette::PaletteMode::Workspaces, tx);
     }
     fn navigate(&mut self, path: &str, tx: &mut Tx) {
+        if self.held_by_open_work() {
+            return;
+        }
         if path == crate::bots::ui::BOTS_PATH {
             self.navigate_to_bot_list();
         } else {
@@ -128,6 +143,9 @@ impl SidebarHost for App {
         self.delete_chat_entry(id)
     }
     fn add_workspace_folder(&mut self, path: PathBuf, _tx: &mut Tx) {
+        if self.held_by_open_work() {
+            return;
+        }
         match crate::workspaces::add_folder(self, &path) {
             Ok(id) => {
                 self.composer_snap.active_workspace_id = Some(id);
@@ -263,6 +281,9 @@ impl SidebarHost for App {
         self.peers.sidebar_store.rows.as_ref()
     }
     fn open_remote_chat(&mut self, host_id: &str, chat_id: &str, _tx: &mut Tx) {
+        if self.held_by_open_work() {
+            return;
+        }
         crate::remote_chat::hold::open(self, host_id, chat_id, None);
     }
     fn mark_remote_chat_read(&mut self, host_id: &str, chat_id: &str, _tx: &mut Tx) {
@@ -290,11 +311,7 @@ impl SidebarHost for App {
         crate::peer_sidebar::refresh_rows(self);
     }
     fn new_remote_chat(&mut self, host_id: &str, workspace_id: Option<&str>, _tx: &mut Tx) {
-        self.peers.open_remote_new_chat(host_id);
-        if let (Some(ws), Some(nc)) = (workspace_id, self.peers.active_new_chat.as_mut()) {
-            nc.project = ws.to_owned();
-        }
-        App::navigate(self, Route::parse(&format!("/host/{host_id}/new")));
+        go_to_new_remote_chat(self, host_id, workspace_id);
     }
     fn sidebar_stamp_extra(&self) -> u64 {
         use std::collections::hash_map::DefaultHasher;
@@ -480,7 +497,7 @@ impl ChatTopBarHost for App {
         Some((source_id, source_title))
     }
     fn open_fork_source(&mut self, source_chat_id: &str, _tx: &mut Tx) {
-        self.navigate(aiden_shell_core::route::Route::Chat { chat_id: source_chat_id.to_owned() });
+        self.go_to(Route::Chat { chat_id: source_chat_id.to_owned() });
     }
     fn started_by_chat(&self) -> Option<(String, Option<String>)> {
         let meta = self.services.chats.get_meta(self.open_chat_id()?).ok().flatten()?;
@@ -488,7 +505,7 @@ impl ChatTopBarHost for App {
         Some((aiden_shell::host::started_by_label(lead.lead()), lead.path()))
     }
     fn open_started_by_chat(&mut self, lead_path: &str, _tx: &mut Tx) {
-        App::navigate(self, Route::parse(lead_path));
+        self.go_to(Route::parse(lead_path));
     }
     fn workspace_chip_menu_info(&self) -> Option<aiden_shell::host::WorkspaceChipMenuInfo> {
         App::workspace_chip_menu_info(self)

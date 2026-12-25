@@ -8,13 +8,14 @@ use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::components::text::empty_state;
 use aiden_ui::pal::Tone;
 use aiden_ui::{Pal, Type};
-use rune::{El, ScrollSpec, Tx, col, el, icon, row, text, text_input};
+use rune::{Color, El, ScrollSpec, Tx, col, el, icon, row, text, text_input};
 
 use super::open::GIT_BUSY_REASON;
 use super::tree::{PANE_HEADER_HEIGHT, centered, rule};
 use crate::app::App;
 use crate::environment_ui::{
-    FILE_BACK_KEY, FILE_EDITOR_KEY, FILE_OPEN_IN_BROWSER_KEY, FILE_SAVE_KEY, FILE_WRAP_KEY, FileSaveError,
+    EnvironmentUi, FILE_BACK_KEY, FILE_EDITOR_KEY, FILE_OPEN_IN_BROWSER_KEY, FILE_SAVE_KEY, FILE_WRAP_KEY,
+    FileSaveError,
 };
 
 pub(in crate::environment_ui) fn editor_pane(s: &App, compact: bool, reduced: bool, p: &Pal, t: &Type) -> El {
@@ -90,6 +91,7 @@ fn editor_header(s: &App, path: &str, compact: bool, reduced: bool, p: &Pal, t: 
         .on_press(|s: &mut App, _| s.save_open_workspace_file())
         .build(p, t)
         .help(save_help(s));
+    let status = editor_status(s);
     row()
         .w_full()
         .h(PANE_HEADER_HEIGHT)
@@ -109,7 +111,12 @@ fn editor_header(s: &App, path: &str, compact: bool, reduced: bool, p: &Pal, t: 
                 .help(path.to_owned()),
         )
         .child(
-            text(editor_status(s)).key("environment-file-status").role("status").font(t.mini).color(p.text3).nowrap(),
+            text(status)
+                .key("environment-file-status")
+                .role("status")
+                .font(t.small)
+                .color(editor_status_ink(ui, p))
+                .nowrap(),
         )
         .children(open_in_browser)
         .child(wrap)
@@ -140,6 +147,17 @@ fn editor_status(s: &App) -> &'static str {
         "Saved"
     } else {
         ""
+    }
+}
+
+/// `color={saveError ? "red" : dirty ? "secondary" : "tertiary"}`.
+fn editor_status_ink(ui: &EnvironmentUi, p: &Pal) -> Color {
+    if ui.file_save_error.is_some() {
+        p.status(Tone::Red).ink
+    } else if ui.file_dirty {
+        p.text2
+    } else {
+        p.text3
     }
 }
 

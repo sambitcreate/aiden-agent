@@ -743,6 +743,12 @@ pub fn move_to(s: &mut App, next: TerminalPlacement, tx: &mut Tx) {
         }
         TerminalPlacement::Bottom => {
             s.close_environment_terminal_tab(tx);
+            // A floating panel would lie over the drawer (`onTerminal`, environment-panel.tsx).
+            let docked =
+                s.environment_ui.is_docked(s.environment_container_width()) && !s.is_open_chat_design_mode_on();
+            if s.environment_ui.tools_open && !docked {
+                s.close_environment_panel(tx);
+            }
         }
     }
     tx.focus(TERMINAL_INPUT_KEY, false);

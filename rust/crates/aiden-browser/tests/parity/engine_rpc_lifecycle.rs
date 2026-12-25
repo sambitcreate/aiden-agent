@@ -155,3 +155,32 @@ fn a_cache_that_takes_longer_than_one_command_to_empty_is_waited_for() {
     assert!(error.to_string().contains("timed out"), "{error}");
     engine.shutdown();
 }
+
+/// Without the partition the engine cannot tell a saved profile from a private one.
+#[test]
+fn every_cookie_request_names_its_profile_and_partition() {
+    let log = tempfile::NamedTempFile::new().expect("log");
+    let (_dir, bin) = stub(&format!(
+        r#"while IFS= read -r line; do
+  printf '%s\n' "$line" >> '{}'
+  id=${{line#*'"id":'}}; id=${{id%%,*}}
+  printf '{{"id":%d,"result":{{"imported":1}}}}\n' "$id"
+done"#,
+        log.path().display()
+    ));
+    let engine = SidecarBrowserEngine::with_binary(bin).with_rpc_timeout(Duration::from_secs(5));
+    assert_eq!(engine.import_cookies("profile-work", vec![json!({ "name": "k" })]).expect("import"), 1);
+    engine.cookies_list(None).expect("list");
+    engine.cookies_delete(None, None).expect("delete");
+    let asked = std::fs::read_to_string(log.path()).expect("log");
+    let asked: Vec<serde_json::Value> =
+        asked.lines().map(|line| serde_json::from_str(line).expect("request")).collect();
+    let named: Vec<_> = asked
+        .iter()
+        .filter(|request| request["method"].as_str().is_some_and(|method| method.contains("cookie")))
+        .map(|request| (request["params"]["profileId"].clone(), request["params"]["partition"].clone()))
+        .collect();
+    let of = |id: &str| (json!(id), json!(aiden_browser::core_helpers::browser_partition(id, false)));
+    assert_eq!(named, [of("profile-work"), of("default"), of("default")]);
+    engine.shutdown();
+}

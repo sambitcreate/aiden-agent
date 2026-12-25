@@ -5,12 +5,15 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::{Mutex, PoisonError};
 
 use aiden_feature_models::ModelsHost as _;
+use aiden_shell::host::TopBarToolTab;
+use aiden_shell_core::close_guard_prompt::UnsavedFile;
 use rune::TextEdit;
 
 use super::index::{FileIndex, FileRows};
-use crate::app::App;
+use crate::app::{App, ToastKind};
 use crate::environment_ui::{EnvironmentUi, FileSaveError};
 
 /// Files' own state beside the open file.
@@ -27,6 +30,8 @@ pub struct FilesUi {
     pub rows: FileRows,
     /// A link to this path waits for a listing that may have it.
     pub(in crate::environment_ui) awaited: Option<String>,
+    /// The person was held here by the open file: the next frame shows it.
+    pub(in crate::environment_ui) reveal: bool,
     /// The panel was on screen and free to list at the last frame.
     pub(in crate::environment_ui) shown: bool,
     /// When "Saved" leaves the editor's header.
@@ -34,6 +39,21 @@ pub struct FilesUi {
     pub(in crate::environment_ui) gutter: Gutter,
     /// What the other folders left behind.
     sessions: HashMap<PathBuf, FilesSession>,
+}
+
+/// The unsaved file of each workspace folder, as last seen on screen: what runs beside the window
+/// (a paired phone's requests) checks here before it takes a workspace away.
+#[derive(Debug, Default)]
+pub struct UnsavedFiles(Mutex<HashMap<PathBuf, String>>);
+
+impl UnsavedFiles {
+    pub fn file_in(&self, folder: &Path) -> Option<String> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).get(folder).cloned()
+    }
+
+    fn publish(&self, files: HashMap<PathBuf, String>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = files;
+    }
 }
 
 /// One folder's Files, put aside.
@@ -109,9 +129,10 @@ impl EnvironmentUi {
         session.draft.as_ref().and(session.open_file.as_deref())
     }
 
-    /// Whether any folder holds an unsaved edit: closing the window loses the ones put aside too.
-    pub fn any_unsaved_file(&self) -> bool {
-        self.file_dirty || self.files.sessions.values().any(|session| session.draft.is_some())
+    /// Every folder that holds an unsaved edit, with the file.
+    fn unsaved_by_folder(&self) -> HashMap<PathBuf, String> {
+        let folders = self.files_workspace_folder.iter().chain(self.files.sessions.keys());
+        folders.filter_map(|folder| Some((folder.clone(), self.unsaved_file_in(folder)?.to_owned()))).collect()
     }
 
     /// The editor holds other text now: its unsaved state and line numbers follow.
@@ -153,6 +174,32 @@ impl EnvironmentUi {
 }
 
 impl App {
+    /// Every file with unsaved edits, the one Files shows first: closing the window loses the ones
+    /// put aside too.
+    pub fn unsaved_files(&self) -> Vec<UnsavedFile> {
+        let ui = &self.environment_ui;
+        let open = ui.files_workspace_folder.as_deref().and_then(|folder| ui.unsaved_file_in(folder));
+        let mut aside: Vec<_> = ui
+            .files
+            .sessions
+            .keys()
+            .filter_map(|folder| {
+                let path = ui.unsaved_file_in(folder)?.to_owned();
+                Some(UnsavedFile { path, workspace: Some(self.workspace_name_of(folder)) })
+            })
+            .collect();
+        aside.sort_by(|a, b| (&a.workspace, &a.path).cmp(&(&b.workspace, &b.path)));
+        open.map(|path| UnsavedFile { path: path.to_owned(), workspace: None }).into_iter().chain(aside).collect()
+    }
+
+    /// The name of the workspace that `folder` belongs to, or the folder's own.
+    fn workspace_name_of(&self, folder: &Path) -> String {
+        self.workspaces
+            .iter()
+            .find(|workspace| workspace.folder_path.as_deref().map(Path::new) == Some(folder))
+            .map_or_else(|| folder.display().to_string(), |workspace| workspace.name.clone())
+    }
+
     /// Files follows the workspace on screen: the folder it showed is put aside with its unsaved
     /// edits, and the new one comes back as it was left. True when the folder changed.
     pub(crate) fn sync_files_folder(&mut self) -> bool {
@@ -183,7 +230,6 @@ impl App {
         } else {
             self.read_open_file();
         }
-        self.update_file_nav_blocker(self.environment_ui.file_dirty);
         self.sync_file_rows();
         true
     }
@@ -196,13 +242,36 @@ impl App {
         if ui.files_workspace_folder.as_deref() == Some(folder) {
             ui.open_file = None;
             ui.clear_editor();
-            self.update_file_nav_blocker(false);
+        }
+    }
+
+    /// A workspace can go without its window asking: a paired computer or an approved proposal
+    /// removed it, or its folder was replaced. What Files kept for a folder no workspace has any
+    /// more can't be reached again, so it goes too, and an edit lost that way is named.
+    pub(crate) fn forget_files_of_removed_workspaces(&mut self) {
+        let ui = &self.environment_ui;
+        let kept = ui.files.sessions.keys().chain(ui.files.indexes.keys()).chain(&ui.files_workspace_folder);
+        let gone: BTreeSet<PathBuf> = kept
+            .filter(|folder| {
+                !self.workspaces.iter().any(|w| w.folder_path.as_deref().map(Path::new) == Some(folder.as_path()))
+            })
+            .cloned()
+            .collect();
+        for folder in gone {
+            if let Some(file) = self.environment_ui.unsaved_file_in(&folder) {
+                let note = format!("The unsaved edit to {file} went with its workspace");
+                self.toast_now(ToastKind::Warning, &note, Some(&folder.display().to_string()));
+            }
+            self.forget_files_of(&folder);
         }
     }
 
     /// Once a frame: Files lists its folder when it comes on screen, "Saved" leaves after a moment,
     /// and the open file's unsaved state follows its text.
     pub(crate) fn files_tick(&mut self, tx: &mut rune::Tx) -> bool {
+        if std::mem::take(&mut self.environment_ui.files.reveal) {
+            self.show_environment_tools(TopBarToolTab::Files, None, None, tx);
+        }
         let shown = self.files_on_screen() && !self.environment_ui.git_busy;
         if shown && !self.environment_ui.files.shown {
             self.list_folder_if_stale();
@@ -219,10 +288,10 @@ impl App {
             let dirty = self.environment_ui.file_editor.text != self.environment_ui.file_saved_content;
             if was != dirty {
                 self.environment_ui.measure_editor();
-                self.update_file_nav_blocker(dirty);
                 changed = true;
             }
         }
+        self.workspace_changes.unsaved.publish(self.environment_ui.unsaved_by_folder());
         let blocked = self.settings_blocked_reason();
         if self.sidebar.settings_blocked != blocked {
             self.sidebar.settings_blocked = blocked;

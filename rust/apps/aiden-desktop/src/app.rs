@@ -1334,18 +1334,6 @@ impl Services {
 }
 
 impl App {
-    /// Open a Bot conversation (`/bots/<bot_id>`), pausing any active keep-going goal on the
-    /// currently open chat before switching.
-    pub fn open_bot_route(&mut self, bot_id: &str) {
-        if let Some(chat_id) = self.open_chat_id().map(str::to_owned) {
-            self.pause_goal(&chat_id);
-        }
-        let bot = self.services.bots.get_bot(bot_id).ok().flatten();
-        self.bots_ui.open_bot(bot.as_ref(), bot_id);
-        self.services.bots.watch_bot(bot_id);
-        self.navigate(Route::NotFound { pathname: format!("/bots/{bot_id}") });
-    }
-
     /// Replace the current route (e.g. `/bots` index redirect) with `/bots/<bot_id>` without
     /// pushing a duplicate history entry.
     pub fn replace_bot_route(&mut self, bot_id: &str) {
@@ -1977,6 +1965,7 @@ impl App {
         let remote_runtime =
             Arc::new(crate::remote_api::DesktopRemoteRuntime::new(crate::remote_api::DesktopRemoteDeps {
                 workspaces: Arc::clone(&self.workspace_changes.service),
+                unsaved_files: Arc::clone(&self.workspace_changes.unsaved),
                 workspace_mutations: Arc::clone(&self.workspace_changes.mutations),
                 chat_delete_guard: Arc::new(|_chat_id: &str| Ok(())),
                 chat_bots: s.bots.capabilities.bots.then(|| crate::bots::remote::build_chat_bots(&s.bots.runtime)),
@@ -2385,7 +2374,9 @@ impl App {
 
     pub fn reload_workspaces(&mut self) {
         self.app_controls.generation += 1;
-        let local = self.services.stores.local.load().unwrap_or(Value::Null);
+        let listed = self.services.stores.local.load();
+        let known = listed.is_ok();
+        let local = listed.unwrap_or(Value::Null);
         self.workspaces = local
             .get("workspaces")
             .and_then(Value::as_array)
@@ -2411,6 +2402,9 @@ impl App {
             })
             .collect();
         self.rebuild_workspace_index();
+        if known {
+            self.forget_files_of_removed_workspaces();
+        }
         if self.composer_snap.active_workspace_id.is_none() {
             let last = self.settings.as_ref().and_then(|s| s.last_workspace_id.clone());
             self.composer_snap.active_workspace_id = last

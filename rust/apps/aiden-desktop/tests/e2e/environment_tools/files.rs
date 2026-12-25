@@ -9,12 +9,11 @@ use aiden_desktop::environment_ui::{
     EnvironmentTab, FILE_BACK_KEY, FILE_EDITOR_KEY, FILE_REFRESH_KEY, FILE_SAVE_KEY, FILE_WRAP_KEY,
 };
 use aiden_e2e::{AppHarness, Options};
-use aiden_feature_composer::ComposerHost;
 
-const WORKSPACE: &str = "Aiden E2E workspace";
+pub(super) const WORKSPACE: &str = "Aiden E2E workspace";
 const SEARCH: &str = "files-search-input";
 
-fn launch(options: Options, seed: impl FnOnce(&Path)) -> AppHarness {
+pub(super) fn launch(options: Options, seed: impl FnOnce(&Path)) -> AppHarness {
     let mut app = AppHarness::launch(options);
     app.finish_lm_studio_onboarding();
     app.resize((1600.0, 900.0));
@@ -23,7 +22,7 @@ fn launch(options: Options, seed: impl FnOnce(&Path)) -> AppHarness {
     app
 }
 
-fn open_files(app: &mut AppHarness) {
+pub(super) fn open_files(app: &mut AppHarness) {
     app.h.update(|s, tx| s.open_environment_tab(EnvironmentTab::Files, tx));
     app.wait_until("the listing", |a| a.state().file_index().is_some_and(|index| !index.loading));
     app.pump();
@@ -33,25 +32,25 @@ fn row(app: &AppHarness, path: &str) -> bool {
     app.h.by_key(&format!("file-row-{path}")).is_some()
 }
 
-fn open(app: &mut AppHarness, path: &str) {
+pub(super) fn open(app: &mut AppHarness, path: &str) {
     app.click_key(&format!("file-row-{path}"));
     app.wait_until("the editor", |a| a.state().environment_ui.open_file.as_deref() == Some(path));
     app.pump();
 }
 
-fn editor_text(app: &AppHarness) -> &str {
+pub(super) fn editor_text(app: &AppHarness) -> &str {
     &app.state().environment_ui.file_editor.text
 }
 
 /// Opens `workspace`'s draft chat and its own Files tab.
-fn select(app: &mut AppHarness, workspace: &str) {
+pub(super) fn select(app: &mut AppHarness, workspace: &str) {
     let id = app.state().workspaces.iter().find(|w| w.name == workspace).expect("workspace").id.clone();
-    app.h.update(move |s, _| s.select_workspace(&id));
+    app.h.update(move |s, _| s.enter_workspace(&id));
     app.pump();
     open_files(app);
 }
 
-fn folder(app: &AppHarness, workspace: &str) -> PathBuf {
+pub(super) fn folder(app: &AppHarness, workspace: &str) -> PathBuf {
     let entry = app.state().workspaces.iter().find(|w| w.name == workspace).expect("workspace");
     PathBuf::from(entry.folder_path.as_deref().expect("folder"))
 }
@@ -95,20 +94,6 @@ fn an_unsaved_edit_waits_for_its_workspace() {
     fs::write(home.join("docs/notes.md"), "changed outside\n").expect("change");
     select(&mut app, WORKSPACE);
     app.wait_until("the file on disk", |a| editor_text(a) == "changed outside\n");
-}
-
-/// An edit in another workspace's folder is still an edit the person can lose.
-#[test]
-fn quitting_asks_about_an_unsaved_edit_in_another_workspace() {
-    let mut app = launch(Options::default().with_workspace(WORKSPACE).with_workspace("Second"), |dir| {
-        fs::write(dir.join("notes.md"), "first\n").expect("notes");
-    });
-    open(&mut app, "notes.md");
-    app.fill(FILE_EDITOR_KEY, "edited\n");
-    select(&mut app, "Second");
-    let home = folder(&app, WORKSPACE);
-    assert_eq!(app.state().environment_ui.unsaved_file_in(&home), Some("notes.md"));
-    assert!(app.state().environment_ui.any_unsaved_file());
 }
 
 /// Another chat, a new one and Settings wait until the open file is saved (`openChat`,

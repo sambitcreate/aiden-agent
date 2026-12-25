@@ -164,9 +164,6 @@ pub fn commit(s: &mut App, tx: &mut Tx) {
     match result {
         Ok(result) => {
             s.design_pane.discard_refused_canvas(&target.id);
-            if let Some(folder) = &target.folder {
-                s.forget_files_of(folder.as_ref());
-            }
             s.worktree_delete.target = None;
             s.toast_now(
                 aiden_ui::toast::ToastKind::Success,
@@ -643,6 +640,10 @@ impl WorkspaceWorktreeDependencies for DesktopWorktrees<'_> {
         // `removeWorkspace`: the record goes, then its artifacts (`removeWorkspaceArtifacts`).
         crate::artifacts_ui::remove_workspace_artifacts(&self.app.paths.user_data, workspace_id);
         forget_worktree_rules(self.app, workspace_id);
+        // The question named the unsaved edit, so it goes without another word.
+        if let Some(folder) = self.app.workspace_by_id(workspace_id).and_then(|w| w.folder_path.clone()) {
+            self.app.forget_files_of(folder.as_ref());
+        }
         Ok(())
     }
     fn begin_workspace_mutation(&mut self, workspace_id: &str) {

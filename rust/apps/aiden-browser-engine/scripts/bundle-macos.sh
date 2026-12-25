@@ -13,7 +13,8 @@ REPO_DIR="$(cd "$RUST_DIR/.." && pwd)"
 PROFILE="${AIDEN_BROWSER_ENGINE_PROFILE:-debug}"
 DEST_APP="${1:-$RUST_DIR/target/Aiden Browser Engine.app}"
 
-export PATH="/opt/homebrew/bin:$HOME/.cargo/bin:$PATH"
+# rustup first: its cargo follows rust-toolchain.toml, Homebrew's does not.
+export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
 export CEF_PATH="${CEF_PATH:-$HOME/.local/share/cef}"
 mkdir -p "$CEF_PATH"
 
@@ -23,9 +24,11 @@ if [[ "$PROFILE" == "release" ]]; then
 fi
 
 echo "Building aiden-browser-engine ($PROFILE)..."
-(cd "$RUST_DIR" && "$REPO_DIR/.orch/slot" cargo build "${BUILD_FLAGS[@]}")
+SLOT="$REPO_DIR/.orch/slot" # queues builds where several share one machine
+[[ -x "$SLOT" ]] || SLOT=env
+(cd "$RUST_DIR" && "$SLOT" cargo build "${BUILD_FLAGS[@]}")
 
-BIN_DIR="$RUST_DIR/target/$PROFILE"
+BIN_DIR="${CARGO_TARGET_DIR:-$RUST_DIR/target}/$PROFILE"
 MAIN_BIN="$BIN_DIR/aiden-browser-engine"
 HELPER_BIN="$BIN_DIR/aiden-browser-engine-helper"
 CEF_DIR="$("$MAIN_BIN" --print-cef-dir)"

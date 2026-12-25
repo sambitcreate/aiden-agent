@@ -1,9 +1,12 @@
 //! Clearing what profiles kept: the Browser menu's Clear cookies and Clear cache, a deleted
-//! profile's data, and private sessions.
+//! profile's data, and private sessions. While a profile is being deleted nothing else may open or
+//! change it.
 
+use std::collections::HashSet;
+use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
-use super::{BrowserEngine, BrowserEngineError, BrowserService, SidecarBrowserEngine, UserAction};
+use super::{BrowserEngine, BrowserEngineError, BrowserService, BrowserServiceInner, SidecarBrowserEngine, UserAction};
 use crate::types::BrowserState;
 
 /// How often one clear is asked for: about a minute at the engine's 10 s a command.
@@ -37,6 +40,54 @@ pub enum BrowsingData {
     Sites,
     /// `clear_cache`: the HTTP cache.
     Cache,
+}
+
+/// `params` for a command on what `profile_id` keeps. The engine needs the partition too: a profile
+/// may have no open page yet, and without it its cookies would live in memory only.
+pub(super) fn of_profile(profile_id: &str, mut params: serde_json::Value) -> serde_json::Value {
+    params["profileId"] = profile_id.into();
+    params["partition"] = crate::core_helpers::browser_partition(profile_id, profile_id == "incognito").into();
+    params
+}
+
+/// `deletingProfiles`: the profiles whose data is being erased.
+#[derive(Default)]
+pub(super) struct DeletingProfiles(Mutex<HashSet<String>>);
+
+/// The profile counts as being deleted until this goes, however the deletion ends.
+struct Deleting<'a> {
+    profiles: &'a DeletingProfiles,
+    profile_id: &'a str,
+}
+
+impl DeletingProfiles {
+    fn start<'a>(&'a self, profile_id: &'a str) -> Result<Deleting<'a>, BrowserEngineError> {
+        if self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(profile_id.to_owned()) {
+            return Ok(Deleting { profiles: self, profile_id });
+        }
+        Err(Self::refusal(profile_id))
+    }
+
+    /// An error while `profile_id` is being deleted (`profile()` and `browserSession()`).
+    pub(super) fn refuse(&self, profile_id: &str) -> Result<(), BrowserEngineError> {
+        let deleting = self.0.lock().unwrap_or_else(|e| e.into_inner()).contains(profile_id);
+        if deleting { Err(Self::refusal(profile_id)) } else { Ok(()) }
+    }
+
+    fn refusal(profile_id: &str) -> BrowserEngineError {
+        let why = if crate::bot_profile::is_bot_browser_profile_id(profile_id) {
+            "This Bot's browser is being deleted."
+        } else {
+            "This browser profile is being deleted."
+        };
+        BrowserEngineError::CommandFailed(why.to_owned())
+    }
+}
+
+impl Drop for Deleting<'_> {
+    fn drop(&mut self) {
+        self.profiles.0.lock().unwrap_or_else(|e| e.into_inner()).remove(self.profile_id);
+    }
 }
 
 impl SidecarBrowserEngine {
@@ -125,13 +176,14 @@ impl BrowserService {
     /// default profile falls back to `default`). A failed erase keeps the profile and returns the
     /// engine's message, which the panel shows.
     pub fn delete_profile(&self, workspace_id: &str, profile_id: &str) -> Result<BrowserState, String> {
+        if !profile_id.starts_with("profile-") && self.knows_profile(profile_id) {
+            return Err("Built-in profiles cannot be deleted.".to_owned());
+        }
+        let deleting = self.deleting.start(profile_id).map_err(|e| e.to_string())?;
         let tabs: Vec<(String, String)> = {
             let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(profile) = guard.profiles.iter().find(|p| p.id == profile_id) else {
+            if !guard.profiles.iter().any(|p| p.id == profile_id) {
                 return Err("Browser profile not found.".to_owned());
-            };
-            if !profile.id.starts_with("profile-") {
-                return Err("Built-in profiles cannot be deleted.".to_owned());
             }
             guard
                 .workspaces
@@ -154,16 +206,58 @@ impl BrowserService {
             ws.revision += 1;
         }
         self.save(&guard);
+        drop(deleting);
         Ok(self.build_state(&guard, workspace_id))
+    }
+
+    /// Delete a Bot's browser data (`clearBotProfile`): close its tabs (in its managed workspace
+    /// and wherever its profile is open), clear the profile's storage/cache/auth through the
+    /// engine, and forget the workspace admission. Idempotent, and works after a restart with
+    /// no tabs.
+    pub fn clear_bot_profile(&self, bot_id: &str) -> Result<(), BrowserEngineError> {
+        let profile_id =
+            crate::bot_profile::bot_browser_profile_id(bot_id).map_err(BrowserEngineError::CommandFailed)?;
+        let _deleting = self.deleting.start(&profile_id)?;
+        self.close_bot_tabs(bot_id);
+        self.engine().clear_profile_data(&profile_id)?;
+        crate::bot_workspaces::forget_bot_browser_workspace(bot_id);
+        Ok(())
+    }
+
+    fn knows_profile(&self, profile_id: &str) -> bool {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).profiles.iter().any(|p| p.id == profile_id)
+    }
+
+    /// Whether a page that was opened in `profile_id` may stay: not when the profile was deleted, or
+    /// began to be, while the page opened.
+    pub(super) fn still_open_to(
+        &self,
+        inner: &BrowserServiceInner,
+        workspace_id: &str,
+        profile_id: &str,
+    ) -> Result<(), BrowserEngineError> {
+        self.deleting.refuse(profile_id)?;
+        let gone = if crate::bot_profile::is_bot_browser_profile_id(profile_id) {
+            crate::bot_workspaces::bot_id_for_browser_workspace(workspace_id).is_none()
+        } else {
+            !inner.profiles.iter().any(|p| p.id == profile_id)
+        };
+        if gone { Err(BrowserEngineError::CommandFailed("Browser profile not found.".to_owned())) } else { Ok(()) }
+    }
+
+    /// Adds `cookies` (engine cookie objects) to a profile (`import_cookies`); returns how many it took.
+    pub fn import_cookies(&self, profile_id: &str, cookies: Vec<serde_json::Value>) -> Result<usize, String> {
+        self.deleting.refuse(profile_id).map_err(|e| e.to_string())?;
+        if !self.knows_profile(profile_id) {
+            return Err("Browser profile not found.".to_owned());
+        }
+        self.engine().import_cookies(profile_id, cookies).map_err(|e| e.to_string())
     }
 
     /// Clear a profile's site data or cache (`clear_cookies`, `clear_cache`). Its tabs stay open.
     pub fn clear_browsing_data(&self, profile_id: &str, data: BrowsingData) -> Result<(), String> {
-        let known = {
-            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            guard.profiles.iter().any(|p| p.id == profile_id)
-        };
-        if !known {
+        self.deleting.refuse(profile_id).map_err(|e| e.to_string())?;
+        if !self.knows_profile(profile_id) {
             return Err("Browser profile not found.".to_owned());
         }
         self.engine().clear_browsing_data(profile_id, data).map_err(|e| e.to_string())

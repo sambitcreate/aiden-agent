@@ -125,9 +125,7 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
             }
         }),
         CommandHandler::new(CommandId::SettingsOpen, |s: &mut App, _| {
-            if !s.held_by_open_work() {
-                s.navigate(Route::Settings { section: None });
-            }
+            s.go_to(Route::Settings { section: None });
         }),
         CommandHandler::new(CommandId::FileSave, |s: &mut App, _| s.save_open_workspace_file())
             .enabled_when(App::can_save_open_file),
@@ -298,7 +296,7 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
             s.design_live_enabled() && s.is_open_chat_design_mode_on() && !matches!(s.route(), Route::Settings { .. })
         }),
         CommandHandler::new(CommandId::ImagesOpen, |s: &mut App, _| {
-            s.navigate(Route::parse("/images"));
+            s.go_to(Route::parse("/images"));
         })
         .enabled_when(App::create_images_enabled),
     ];

@@ -700,7 +700,7 @@ impl App {
         match outcome {
             OpenOutcome::Done(result) => Ok(result),
             OpenOutcome::Pending(request) => {
-                let status = if self.modal_open() {
+                let status = if self.modal_open() || self.held_by_open_work() {
                     "blocked"
                 } else {
                     self.navigate(Route::parse(&request.path));

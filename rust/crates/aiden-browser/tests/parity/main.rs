@@ -39,6 +39,7 @@ mod browser_snapshot_budget;
 mod browser_tools;
 mod browser_ui_state;
 mod clear_browsing_data;
+mod deleting_profiles;
 mod dev_tools_window;
 mod engine_bot_browser;
 mod engine_frames;

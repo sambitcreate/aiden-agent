@@ -120,6 +120,10 @@ fn the_workspace_terminal_hosts_libghostty_vt_instead_of_xterm_js() {
     let tabs = app.state().services.browser.get_state(&workspace_id);
     assert!(format!("{tabs:?}").contains("https://example.com/docs"), "Aiden's browser has the page: {tabs:?}");
 
+    // Aiden's browser came up in the Environment, which floats over the drawer's buttons here.
+    app.h.update(|s, tx| s.close_environment_panel(tx));
+    app.pump();
+
     // Clear empties the screen and its scrollback (`CSI 3J CSI 2J CSI H`).
     app.with_app(|s| {
         s.terminal.panes[0].with_screen_mut(|vt| {

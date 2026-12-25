@@ -510,7 +510,9 @@ pub fn workbench_panel<S: 'static>(panel: WorkbenchPanel<S>, look: &WorkbenchLoo
     surface = if inline {
         surface.h_full()
     } else {
-        let sheet = surface
+        // The sheet lies over the chat: a press on its blank space stays on it.
+        let sheet = if open { surface.on_background_press(|_: &mut S| {}) } else { surface };
+        let sheet = sheet
             .pin(None, Some(FLOATING_TOP), Some(FLOATING_EDGE), Some(FLOATING_EDGE))
             .radius(RADII.sheet)
             .clip_rounded(RADII.sheet)

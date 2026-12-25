@@ -117,3 +117,34 @@ fn a_deleted_profiles_data_is_erased_with_the_engine_running_or_stopped() {
     assert_eq!(eval(&engine, "tab", KEPT), "|null|");
     engine.shutdown();
 }
+
+/// Emptying a large cache takes seconds. The engine goes on with other requests meanwhile, or the next
+/// browser action would stand still, and the app's window with it.
+#[test]
+fn a_command_that_takes_long_does_not_hold_up_another_page() {
+    let (origin, _) = site();
+    let engine = Arc::new(SidecarBrowserEngine::with_binary(bundled_browser_engine()).ephemeral());
+    for tab in ["busy", "free"] {
+        engine.create_page(UserAction::explicit(), "ws", tab, "default", Some(&origin)).expect("open the site");
+    }
+    let (told, ended) = std::sync::mpsc::channel();
+    let long = {
+        let engine = Arc::clone(&engine);
+        std::thread::spawn(move || {
+            // Answers when the page is told to go on, as a clear does when the disk is done.
+            let wait = "new Promise((done) => { document.title = 'waiting'; window.goOn = done; })";
+            let command =
+                json!({ "method": "Runtime.evaluate", "params": { "expression": wait, "awaitPromise": true } });
+            told.send(engine.interact("busy", "cdp", command)).expect("the test listens");
+        })
+    };
+    while eval(&engine, "busy", "document.title") != "waiting" {
+        assert!(ended.try_recv().is_err(), "the command ended before the page was told to go on");
+    }
+    assert_eq!(eval(&engine, "free", "document.title"), "Site");
+    assert!(ended.try_recv().is_err(), "both answers came while the command was still open");
+    eval(&engine, "busy", "window.goOn(); 'told'");
+    ended.recv().expect("an answer").expect("the command ends well");
+    long.join().expect("thread");
+    engine.shutdown();
+}

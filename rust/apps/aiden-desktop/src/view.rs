@@ -106,7 +106,7 @@ fn draft_empty_state(s: &App) -> El {
                         .size(Size::Small)
                         .reduced(m.reduced)
                         .on_press(|s: &mut App, _| {
-                            s.navigate(Route::Settings { section: Some("providers".to_owned()) });
+                            s.go_to(Route::Settings { section: Some("providers".to_owned()) });
                         })
                         .build(&p, &t),
                 ),
@@ -704,7 +704,7 @@ fn shortcuts_dialog(s: &App) -> Option<El> {
                     s.replace_route_in_history(target);
                     s.after_navigation();
                 } else {
-                    s.navigate(target);
+                    s.go_to(target);
                 }
             }),
         },
