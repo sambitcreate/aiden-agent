@@ -16,6 +16,7 @@ use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
+use crate::canvas_store::watch::end_os_watcher;
 use crate::design_md::component_refs::ComponentRefWatchTarget;
 use crate::design_md::locate::{
     DESIGN_MD_NAME, DesignMdInvalidReason, DesignMdSource, LocatedDesignMd, OverrideWait, folders_up, locate_design_md,
@@ -431,12 +432,9 @@ struct NotifyWatchHandle {
 
 impl WatchHandle for NotifyWatchHandle {
     fn close(&self) {
-        if let Ok(mut slot) = self.watcher.lock() {
-            slot.take();
-        }
-        if let Ok(mut err_slot) = self.error_listener.lock() {
-            err_slot.take();
-        }
+        end_os_watcher(&self.watcher);
+        let listener = self.error_listener.lock().ok().and_then(|mut slot| slot.take());
+        drop(listener);
     }
 
     fn on_error(&self, listener: WatchErrorListener) {
@@ -448,9 +446,7 @@ impl WatchHandle for NotifyWatchHandle {
 
 impl Drop for NotifyWatchHandle {
     fn drop(&mut self) {
-        if let Ok(mut slot) = self.watcher.lock() {
-            slot.take();
-        }
+        end_os_watcher(&self.watcher);
     }
 }
 
@@ -467,7 +463,8 @@ pub fn classify_notify_event_kind(kind: EventKind, need_rescan: bool) -> Option<
 }
 
 /// Real native OS non-recursive directory watcher powered by `notify` (FSEvents on macOS, inotify on Linux).
-fn native_notify_watch(path: &Path, listener: WatchEventListener) -> Result<Arc<dyn WatchHandle>, String> {
+/// Its close does not wait for an event that is being delivered, so one may still arrive after it.
+pub fn native_notify_watch(path: &Path, listener: WatchEventListener) -> Result<Arc<dyn WatchHandle>, String> {
     // inotify names events under the path it was given (`/proc/self/fd/N` for a pinned folder on
     // Linux), FSEvents under the real path, so an event may arrive under either.
     let watched_dirs = [std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()), path.to_path_buf()];
@@ -496,11 +493,10 @@ fn native_notify_watch(path: &Path, listener: WatchEventListener) -> Result<Arc<
                 }
             }
             Err(err) => {
-                let code = code_of_notify_error(&err);
-                if let Ok(guard) = err_slot.lock()
-                    && let Some(ref cb) = *guard
-                {
-                    cb(&code);
+                // The listener closes this watch, which takes the listener out of its slot: call it with the slot free.
+                let on_error = err_slot.lock().ok().and_then(|slot| slot.clone());
+                if let Some(on_error) = on_error {
+                    on_error(&code_of_notify_error(&err));
                 }
             }
         }
