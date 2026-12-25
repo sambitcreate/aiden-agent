@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 /// The hooks of one turn.
 pub(crate) struct BotTurnHooks {
-    service: Option<Arc<HookService>>,
+    service: Arc<HookService>,
     bot_id: String,
     folder: PathBuf,
     /// Names this run of the turn. A model may use a call id again, so every call is counted too.
@@ -70,21 +70,21 @@ pub(crate) fn hook_name(tool: &str) -> &str {
 }
 
 impl BotTurnHooks {
-    pub(crate) fn new(service: Option<Arc<HookService>>, bot_id: &str, folder: PathBuf) -> Self {
+    pub(crate) fn new(service: Arc<HookService>, bot_id: &str, folder: PathBuf) -> Self {
         let run = uuid::Uuid::new_v4().simple().to_string();
         Self { service, bot_id: bot_id.to_owned(), folder, run, calls: AtomicU64::new(0) }
     }
 
     /// While the Bot's folder can't be read its hooks can't run, so a call one could match doesn't either.
-    fn surface(&self) -> Option<SurfaceHooks> {
-        let dispatcher: Arc<dyn HookDispatcher> = Arc::new(self.service.as_ref()?.dispatcher().clone());
+    fn surface(&self) -> SurfaceHooks {
+        let dispatcher: Arc<dyn HookDispatcher> = Arc::new(self.service.dispatcher().clone());
         let dispatcher = Arc::new(move || Arc::clone(&dispatcher));
         let bot_id = self.bot_id.clone();
         let report: HookLinesReporter = Arc::new(move |lines| log_hook_lines(&bot_id, &lines));
-        Some(match std::fs::read_dir(&self.folder) {
+        match std::fs::read_dir(&self.folder) {
             Ok(_) => bot_surface_hooks(&self.bot_id, &self.folder.to_string_lossy(), dispatcher, Some(report)),
             Err(error) => bot_hooks_without_folder(&self.bot_id, &error.to_string(), dispatcher, Some(report)),
-        })
+        }
     }
 
     async fn dispatch(
@@ -94,7 +94,7 @@ impl BotTurnHooks {
         payload: HookPayload,
         cancel: &CancellationToken,
     ) -> Option<HookOutcome> {
-        let hooks = self.surface().filter(|hooks| hooks.has(event, tool))?;
+        let hooks = Some(self.surface()).filter(|hooks| hooks.has(event, tool))?;
         let count = self.calls.fetch_add(1, Ordering::Relaxed);
         let key = format!("{}:bot:{}:{}:{count}", event.as_str(), self.bot_id, self.run);
         hooks.dispatch(event, payload, Some(key), Some(cancel.clone()), None).await

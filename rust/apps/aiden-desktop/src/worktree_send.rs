@@ -970,7 +970,7 @@ impl FirstMessageWorktreeDependencies for Creator {
         _source_workspace_id: &str,
         record: &FirstMessageWorktreeRecord,
     ) -> Result<String, String> {
-        let worktrees = self.worker.git.list_worktrees(&self.worker.repository).map_err(|e| e.message)?;
+        let worktrees = self.worker.git.list_worktrees(&self.worker.repository, None).map_err(|e| e.message)?;
         let Some(entry) = worktrees.iter().find(|e| e.branch.as_deref() == Some(record.branch.as_str())) else {
             return Ok(format!("The unsaved worktree {} is already gone.", record.branch));
         };

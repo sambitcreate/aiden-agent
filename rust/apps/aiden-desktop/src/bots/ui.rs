@@ -1064,13 +1064,14 @@ impl BotsUiState {
     }
 }
 
-/// Opens a Bot's chat. A panel left open by another Bot reads its tab again for this one.
+/// Opens a Bot's chat and follows it. A panel left open by another Bot reads its tab again for this one.
 pub(crate) fn show_bot(app: &mut App, bot_id: &str) {
     let bot = app.services.bots.get_bot(bot_id).ok().flatten();
     if app.bots_ui.open_bot(bot.as_ref(), bot_id) && app.bots_ui.panel_open {
         let tab = app.bots_ui.panel_tab.clone();
         load_bot_panel(app, &tab);
     }
+    app.services.bots.watch_bot(bot_id);
 }
 
 impl BotModelPickerHost for App {
@@ -4042,7 +4043,7 @@ fn save_bot_access(
                 provider_id: only_web_search.then_some(provider_id),
                 model_id: only_web_search.then_some(model_id),
                 custom: (!only_web_search).then_some(custom),
-                vision_model: photo_model, // none keeps the saved one
+                vision_model: photo_model.map(Some), // none keeps the saved one
             },
         })
         .map_err(|e| e.to_string())?;

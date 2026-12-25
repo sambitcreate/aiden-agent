@@ -10,16 +10,23 @@
 
 mod serve_parity {
     pub mod bot {
+        pub mod access;
+        pub mod access_files;
         pub mod cut_short;
+        pub mod erase;
         pub mod hooks;
+        pub mod limits;
         pub mod outside_words;
         pub mod phone_errors;
+        pub mod phones;
         pub mod planning;
         pub mod queue;
         pub mod routine_hooks;
         pub mod routine_turns;
         pub mod routines;
+        pub mod setup;
         pub mod shared_store;
+        pub mod tools;
     }
     pub mod bots_and_subagents;
     pub mod cli_admin_and_credentials;
