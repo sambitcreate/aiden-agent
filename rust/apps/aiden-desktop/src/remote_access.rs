@@ -211,6 +211,8 @@ pub struct DesktopRemoteHost {
     /// Shared one-use Remote attachment store used across workspace chats and Bot sessions so
     /// capacity caps and device revocation apply uniformly.
     attachments: Arc<aiden_remote_host::attachments::AttachmentStore>,
+    /// The phone requests this profile has handled, read when the first Remote service needs it.
+    operations: Arc<aiden_remote_host::operations::ProfileOperations>,
 }
 
 /// NOTE R-sched-B: what the MCP server needs from the Remote runtime (`createRuntime`'s `state`,
@@ -238,6 +240,11 @@ impl DesktopRemoteHost {
                 ..aiden_remote_host::attachments::AttachmentStoreOptions::default()
             },
         ));
+        let operations = Arc::new(aiden_remote_host::operations::ProfileOperations::desktop(
+            config.user_data.clone(),
+            Arc::clone(&config.clock),
+            Arc::new(OsRandom),
+        ));
         Self {
             config,
             inner: Mutex::new(None),
@@ -255,6 +262,7 @@ impl DesktopRemoteHost {
             bots: Arc::default(),
             app_cards: Mutex::default(),
             attachments,
+            operations,
         }
     }
 
@@ -262,6 +270,11 @@ impl DesktopRemoteHost {
     /// capacity limits and device revocation cleanup.
     pub fn attachment_store(&self) -> Arc<aiden_remote_host::attachments::AttachmentStore> {
         Arc::clone(&self.attachments)
+    }
+
+    /// The ledger every Remote service of this profile records its requests in.
+    pub fn operations(&self) -> Arc<aiden_remote_host::operations::ProfileOperations> {
+        Arc::clone(&self.operations)
     }
 
     /// NOTE Fix-H1-live: supplies the settings/credential readers and launch environment the

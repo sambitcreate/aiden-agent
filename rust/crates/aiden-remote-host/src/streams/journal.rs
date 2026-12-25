@@ -1,5 +1,5 @@
-//! The stream journal: `aiden-remote-streams-v1.json` (live) and its archive file, written archive
-//! first. Snapshot validation, merging, and revoked-device removal.
+//! The stream journal: finished streams in `<name>.json` and running ones in `<name>-live.json`,
+//! written finished first. Snapshot validation, merging, and revoked-device removal.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -20,10 +20,10 @@ pub const MAX_EVENTS_PER_STREAM: usize = 4_096;
 pub const MAX_STREAM_EVENT_BYTES: usize = 8 * 1_024 * 1_024;
 /// `MAX_AIDEN_REMOTE_STREAM_SNAPSHOT_BYTES`.
 pub const MAX_SNAPSHOT_BYTES: usize = 16 * 1_024 * 1_024;
-/// Live journal file.
-pub const LIVE_FILE: &str = "aiden-remote-streams-v1.json";
-/// Archive journal file (terminal streams).
-pub const ARCHIVE_FILE: &str = "aiden-remote-streams-archive-v1.json";
+/// The desktop's stream journal (`main/services/aiden-remote-service-main.ts`).
+pub const DESKTOP_JOURNAL_FILE: &str = "aiden-remote-streams-v1.json";
+/// `aiden serve`'s stream journal (`packages/cli/src/remote-chats.ts`).
+pub const SERVER_JOURNAL_FILE: &str = "remote-streams.json";
 
 /// `AidenRemoteStreamJournalWrite`: the archive (when changed) is written before the live file.
 #[derive(Debug, Clone, PartialEq)]
@@ -374,5 +374,40 @@ impl StreamJournal {
             self.archive.save(archive, &|| true).map_err(|e| HostError::msg(e.to_string()))?;
         }
         self.live.save(write.live, &|| true).map_err(|e| HostError::msg(e.to_string()))
+    }
+
+    /// `replace(snapshot)`: the whole journal, for example after startup revocation cleanup.
+    pub fn replace(&self, snapshot: &Value) -> HostResult<()> {
+        self.save(JournalWrite {
+            archive: Some(snapshot_value(streams_of(snapshot), Vec::new())),
+            live: snapshot_value(Vec::new(), index_of(snapshot)),
+        })
+    }
+
+    /// Writes the service's changes, off the async threads.
+    pub fn writer(self: Arc<Self>) -> super::service::PersistJournal {
+        Arc::new(move |write| {
+            let journal = Arc::clone(&self);
+            Box::pin(async move {
+                let saved = tokio::task::spawn_blocking(move || journal.save(write))
+                    .await
+                    .unwrap_or_else(|error| Err(HostError::msg(error.to_string())));
+                saved.inspect_err(|error| eprintln!("aiden: could not save the Remote stream journal: {error}"))
+            })
+        })
+    }
+
+    /// The streams of a starting host: everything saved but what an unpaired device ran, which is
+    /// dropped from disk as well (`aiden-remote-service-main.ts:712-722`).
+    pub fn restore(&self, revoked: &HashSet<String>) -> HostResult<Value> {
+        let loaded = self.load()?;
+        let kept = remove_revoked_device_streams(&loaded, revoked)?;
+        if self.archive.loaded_from_corrupt_file().unwrap_or(false)
+            || self.live.loaded_from_corrupt_file().unwrap_or(false)
+            || streams_of(&kept).len() != streams_of(&loaded).len()
+        {
+            self.replace(&kept)?;
+        }
+        Ok(kept)
     }
 }

@@ -18,16 +18,21 @@ use indexmap::IndexMap;
 use tokio::sync::watch;
 
 use super::journal::{
-    JournalWrite, MAX_EVENTS_PER_STREAM, MAX_SNAPSHOT_BYTES, MAX_STREAM_EVENT_BYTES, MAX_STREAMS, parse_snapshot,
-    snapshot_value, stream_value, turn_entry,
+    JournalWrite, MAX_EVENTS_PER_STREAM, MAX_SNAPSHOT_BYTES, MAX_STREAM_EVENT_BYTES, MAX_STREAMS, StreamJournal,
+    parse_snapshot, snapshot_value, stream_value, turn_entry,
 };
 use super::project::{
     MAX_COALESCED_DELTA_EVENT_BYTES, RunContentProjection, RunProjectionContext, RunProjectionState, StreamState,
     bounded_text, is_coalescible_delta, merge_delta_payload, notification_of, project_run_content_notification,
 };
 use crate::error::{HostError, HostResult, ServiceError};
-use crate::operations::{ActionError, DurableOwner, IdempotencyLedger, LedgerError, OperationScope, execute_durable};
+use crate::operations::{
+    ActionError, DurableOwner, IdempotencyLedger, LedgerError, OperationLedger, OperationScope, execute_durable,
+};
+use crate::state::StateRegistry;
 use crate::util::{BoxFut, b64url, sha256};
+
+mod persist;
 
 /// `TERMINAL_RETENTION_MS`.
 pub const TERMINAL_RETENTION_MS: i64 = 24 * 60 * 60 * 1_000;
@@ -48,6 +53,8 @@ const IMMEDIATE: [&str; 6] =
 
 /// Persists one journal write (archive first, then live).
 pub type PersistJournal = Arc<dyn Fn(JournalWrite) -> BoxFut<'static, HostResult<()>> + Send + Sync>;
+/// `onPersistenceError(error)`.
+pub type OnPersistenceError = Arc<dyn Fn(&HostError) + Send + Sync>;
 /// `cancel(streamId, ownerDocumentId)`.
 pub type CancelRun = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
 /// `approve(approvalId, decision, ownerDocumentId, scope?)`.
@@ -109,8 +116,11 @@ pub struct StreamOptions {
     pub snapshot: Option<Value>,
     /// Journal writer.
     pub persist: Option<PersistJournal>,
-    /// Coalescing window for non-boundary events.
-    pub persist_coalesce_ms: i64,
+    /// Hears of every journal write that failed; the next change is written again.
+    pub on_persistence_error: Option<OnPersistenceError>,
+    /// Coalescing window for non-boundary events (`None`: [`DEFAULT_PERSIST_COALESCE_MS`], longer
+    /// while the running replies are large).
+    pub persist_coalesce_ms: Option<i64>,
     /// Idempotency for cancel and approval responses.
     pub idempotency: Option<DurableOwner>,
     /// Chat changed.
@@ -140,7 +150,8 @@ impl StreamOptions {
             approve,
             snapshot: None,
             persist: None,
-            persist_coalesce_ms: DEFAULT_PERSIST_COALESCE_MS,
+            on_persistence_error: None,
+            persist_coalesce_ms: None,
             idempotency: None,
             notify_chat_changed: None,
             notify_approval_changed: None,
@@ -276,7 +287,9 @@ struct State {
     questions: IndexMap<String, Question>,
     persist_dirty: bool,
     persist_running: bool,
-    persist_timer: bool,
+    /// The timer whose write is due, by number.
+    persist_timer: Option<u64>,
+    persist_timers: u64,
     archive_key: Option<String>,
     persistence_error: Option<HostError>,
 }
@@ -286,6 +299,9 @@ struct Shared {
     options: StreamOptions,
     durable: DurableOwner,
     idle: watch::Sender<u64>,
+    /// The runtime the service was made on: a run publishes from threads that have none, and its
+    /// stream is still saved and its cards still expire.
+    runtime: Option<tokio::runtime::Handle>,
 }
 
 /// `AidenRemoteStreamStatus`.
@@ -856,6 +872,28 @@ pub fn is_idempotency_key(key: &str) -> bool {
     (16..=128).contains(&key.len()) && key.bytes().all(|b| (0x21..=0x7e).contains(&b))
 }
 
+const STREAM_NOT_PREPARED: &str = "Aiden could not prepare this stream request.";
+const STREAM_UNRECORDED: &str = "The stream request outcome is unknown.";
+
+impl StreamOptions {
+    /// Keeps the streams in the host's `journal` (minus what the unpaired devices of `registry`
+    /// ran) and their handled requests in its `operations`, so a phone reads a finished or cut-off
+    /// reply again after a restart.
+    pub async fn restore_from(
+        &mut self,
+        journal: StreamJournal,
+        registry: &StateRegistry,
+        operations: &OperationLedger,
+    ) -> HostResult<()> {
+        let revoked = registry.snapshot().await?.devices.into_iter().filter(|device| device.revoked_at.is_some());
+        let journal = Arc::new(journal);
+        self.snapshot = Some(journal.restore(&revoked.map(|device| device.id).collect())?);
+        self.persist = Some(journal.writer());
+        self.idempotency = Some(operations.owner(STREAM_NOT_PREPARED, STREAM_UNRECORDED));
+        Ok(())
+    }
+}
+
 impl StreamService {
     /// `new AidenRemoteStreamService(options)`.
     pub fn new(options: StreamOptions) -> HostResult<Self> {
@@ -864,17 +902,16 @@ impl StreamService {
             let counter = Arc::new(std::sync::atomic::AtomicU64::new(0));
             let ids =
                 Arc::new(move || format!("op_stream_{}", counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
-            let ledger = IdempotencyLedger::new(None, crate::operations::LedgerOptions::new(now, ids))
-                .unwrap_or_else(|_| unreachable_ledger());
-            DurableOwner::new(
-                ledger,
-                None,
-                "Aiden could not prepare this stream request.",
-                "The stream request outcome is unknown.",
-            )
+            let ledger = IdempotencyLedger::empty(crate::operations::LedgerOptions::new(now, ids));
+            DurableOwner::new(ledger, None, STREAM_NOT_PREPARED, STREAM_UNRECORDED)
         });
-        let shared =
-            Arc::new(Shared { state: Mutex::new(State::default()), options, durable, idle: watch::channel(0).0 });
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State::default()),
+            options,
+            durable,
+            idle: watch::channel(0).0,
+            runtime: tokio::runtime::Handle::try_current().ok(),
+        });
         if let Some(snapshot) = shared.options.snapshot.clone() {
             Shared::restore(&shared, &snapshot)?;
         }
@@ -1592,42 +1629,6 @@ impl StreamService {
     pub fn snapshot_bytes(&self) -> usize {
         snapshot_bytes(&lock(&self.shared))
     }
-
-    /// `settlePersistence()`: flushes pending writes and surfaces the last persistence error.
-    pub async fn settle_persistence(&self) -> HostResult<()> {
-        let mut idle = self.shared.idle.subscribe();
-        loop {
-            let (busy, timer) = {
-                let state = lock(&self.shared);
-                (state.persist_running || state.persist_dirty, state.persist_timer)
-            };
-            if timer {
-                lock(&self.shared).persist_timer = false;
-                Shared::persist(&self.shared);
-                continue;
-            }
-            if !busy {
-                break;
-            }
-            if idle.changed().await.is_err() {
-                break;
-            }
-        }
-        match lock(&self.shared).persistence_error.clone() {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
-    }
-}
-
-fn unreachable_ledger() -> IdempotencyLedger {
-    // A fresh ledger has no snapshot and cannot fail; this keeps the constructor infallible.
-    let now: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(|| 0);
-    let ids: Arc<dyn Fn() -> String + Send + Sync> = Arc::new(|| "op_fallback".to_owned());
-    match IdempotencyLedger::new(None, crate::operations::LedgerOptions::new(now, ids)) {
-        Ok(ledger) => ledger,
-        Err(_) => unreachable_ledger(),
-    }
 }
 
 fn obj_state(state: &str) -> Object {
@@ -2060,7 +2061,7 @@ impl Shared {
     }
 
     fn schedule_question_expiry(this: &Arc<Self>, prompt_id: &str, expires_at: i64, delay: i64) {
-        let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
+        let Some(handle) = this.runtime() else { return };
         let weak = Arc::downgrade(this);
         let id = prompt_id.to_owned();
         handle.spawn(async move {
@@ -2189,7 +2190,7 @@ impl Shared {
     }
 
     fn schedule_expiry(this: &Arc<Self>, approval_id: &str, expires_at: i64, lifetime: i64) {
-        let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
+        let Some(handle) = this.runtime() else { return };
         let weak = Arc::downgrade(this);
         let id = approval_id.to_owned();
         handle.spawn(async move {
@@ -2227,7 +2228,7 @@ impl Shared {
                 && let (Some((open_seq, opened_at)), Some(tail)) = (stream.open_delta, stream.events.back())
                 && tail.sequence == open_seq
                 && tail.event_type == event_type
-                && now - opened_at < this.options.persist_coalesce_ms
+                && now - opened_at < this.options.persist_coalesce_ms.unwrap_or(DEFAULT_PERSIST_COALESCE_MS)
                 && let Some(merged) = merge_delta_payload(event_type, &tail.payload, &payload)
             {
                 let candidate = Event { payload: merged, ..tail.clone() }.sized(stream_id);
@@ -2301,101 +2302,6 @@ impl Shared {
         } else {
             Self::schedule_persist(this);
         }
-    }
-
-    fn journal_write(state: &State) -> (JournalWrite, String) {
-        let mut live = Vec::new();
-        let mut archive = Vec::new();
-        let mut keys = Vec::new();
-        for stream in state.streams.values() {
-            if stream.state.is_terminal() {
-                keys.push(format!(
-                    "{}:{}:{}:{}:{}:{}",
-                    stream.stream_id,
-                    stream.state.as_str(),
-                    stream.updated_at,
-                    stream.events.len(),
-                    stream.events.front().map_or(0, |e| e.sequence),
-                    stream.last_sequence()
-                ));
-                archive.push(stream_snapshot(stream));
-            } else {
-                live.push(stream_snapshot(stream));
-            }
-        }
-        let key = keys.join("|");
-        let archive = (state.archive_key.as_deref() != Some(key.as_str())).then(|| snapshot_value(archive, Vec::new()));
-        (JournalWrite { live: snapshot_value(live, turn_index_values(state)), archive }, key)
-    }
-
-    fn persist(this: &Arc<Self>) {
-        let Some(persist) = this.options.persist.clone() else { return };
-        {
-            let mut state = lock(this);
-            state.persist_timer = false;
-            state.persist_dirty = true;
-            if state.persist_running {
-                return;
-            }
-            state.persist_running = true;
-        }
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            lock(this).persist_running = false;
-            return;
-        };
-        let shared = Arc::clone(this);
-        handle.spawn(async move {
-            loop {
-                let (write, key) = {
-                    let mut state = lock(&shared);
-                    if !state.persist_dirty {
-                        state.persist_running = false;
-                        break;
-                    }
-                    state.persist_dirty = false;
-                    Self::journal_write(&state)
-                };
-                match persist(write).await {
-                    Ok(()) => {
-                        let mut state = lock(&shared);
-                        state.archive_key = Some(key);
-                        state.persistence_error = None;
-                    }
-                    Err(error) => {
-                        let mut state = lock(&shared);
-                        state.persistence_error = Some(error);
-                        state.persist_running = false;
-                        state.persist_dirty = false;
-                        break;
-                    }
-                }
-            }
-            shared.idle.send_modify(|v| *v += 1);
-        });
-    }
-
-    fn schedule_persist(this: &Arc<Self>) {
-        if this.options.persist.is_none() {
-            return;
-        }
-        {
-            let mut state = lock(this);
-            if state.persist_timer {
-                return;
-            }
-            state.persist_timer = true;
-        }
-        let Ok(handle) = tokio::runtime::Handle::try_current() else { return };
-        let weak = Arc::downgrade(this);
-        let delay = u64::try_from(this.options.persist_coalesce_ms).unwrap_or(0);
-        handle.spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-            if let Some(shared) = weak.upgrade()
-                && lock(&shared).persist_timer
-            {
-                Self::persist(&shared);
-            }
-        });
     }
 }
 
