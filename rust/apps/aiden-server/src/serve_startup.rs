@@ -239,14 +239,10 @@ use crate::serve_parity::daemon_hooks_remote::daemon_approval_summary;
 use crate::serve_parity::mcp_and_oauth::{CliMcpPool, McpAgentToolHandle};
 use crate::stopping::{self, Surfaces};
 
-mod bot_access;
-mod bot_host;
-mod bot_snapshot;
-mod bot_turn_tools;
-mod bot_turns;
+mod bot;
 mod routine_host;
 
-use bot_host::{BotHost, PENDING_PURGE, open_bot_service};
+use bot::host::{BotHost, PENDING_PURGE, open_bot_service};
 use routine_host::CliRoutineHost;
 
 /// Usage string for `aiden serve` (`SERVE_USAGE` in `serve-command.ts`).

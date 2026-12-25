@@ -4,13 +4,13 @@
 
 use std::sync::Arc;
 
-use aiden_bot_runtime::bot_host_tools::{HostTool, Outcome, failed, off_thread};
 use aiden_bot_runtime::bot_proactive_tools::{
     BotAwaitEventToolDeps, bot_await_event_candidate, routine_no_update_candidate,
 };
 use aiden_bot_runtime::bot_routines_tool::{
     BotRoutinesDirectPolicy, BotRoutinesToolDeps, bot_routines_candidate_with_direct,
 };
+use aiden_bot_runtime::tools::host::{HostTool, Outcome, failed, off_thread};
 use aiden_bot_runtime::tools::{
     BotToolCall, BotToolCandidate, BotToolReplay, arguments_to_serde, error_tool_result, text_result, to_aiden,
 };
@@ -18,7 +18,7 @@ use aiden_bots::routine_notes::{ROUTINE_NOTES_TOOL_NAME, routine_notes_tool_decl
 use aiden_bots::wake_ups::{execute_wake_up_tool, wake_up_tool_declaration};
 use serde_json::Value;
 
-use super::super::bot_turn_tools::single_routine;
+use super::super::bot::tools::single_routine;
 use super::{CliBots, CliRoutineHost};
 use crate::serve_lifetime::read_json;
 

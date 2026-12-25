@@ -25,7 +25,7 @@ use aiden_schedule::types::{PendingRoutineFire, ScheduledRun, ScheduledTask};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use super::bot_snapshot::all_entries;
+use super::bot::snapshot::all_entries;
 use super::{CliBots, CliScheduler};
 use crate::bot_routines_proactive::{CLI_ROUTINE_DURABLE_REQUIRED, cli_bot_routine_request_id};
 use crate::serve_hosts::CliBotRoutineExecutorFn;

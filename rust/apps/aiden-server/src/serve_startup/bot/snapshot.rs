@@ -4,13 +4,13 @@ use aiden_bot_runtime::durable_harness::{
     DurableConversation, EntryRecord, EntryScanOrder, SYSTEM_ENTRY_KIND, SubmissionRecord,
 };
 
-use super::*;
+use super::super::*;
 
 /// How many entries are read at once.
 const PAGE: usize = 500;
 
 /// Every entry of `conversation`, oldest first.
-pub(super) fn all_entries(conversation: &DurableConversation) -> Result<Vec<EntryRecord>, String> {
+pub(in crate::serve_startup) fn all_entries(conversation: &DurableConversation) -> Result<Vec<EntryRecord>, String> {
     let (mut entries, mut cursor) = (Vec::new(), None);
     loop {
         let page = conversation.entries(EntryScanOrder::Ascending, PAGE, cursor).map_err(|error| error.to_string())?;
@@ -23,7 +23,7 @@ pub(super) fn all_entries(conversation: &DurableConversation) -> Result<Vec<Entr
 }
 
 /// The name of a message: the id it was sent with, or the one it got.
-pub(super) fn name_of(submission: &SubmissionRecord) -> String {
+pub(in crate::serve_startup) fn name_of(submission: &SubmissionRecord) -> String {
     submission.request_id.clone().unwrap_or_else(|| submission.id.to_string())
 }
 

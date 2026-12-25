@@ -51,6 +51,20 @@ impl Host {
     }
 }
 
+/// rust-only: a turn has no limit of steps, as in the npm CLI and the desktop app (bot-durable.ts:178-300
+/// sets none; this server ended a turn after 16), and every step is kept
+#[tokio::test]
+async fn a_bot_works_for_as_many_steps_as_it_needs() {
+    let tmp = temp_dir();
+    let host = Host::open(tmp.path()).await;
+    host.script((0..20).map(|_| Reply::Call("bot_recall", json!({ "query": "tea" }))));
+    host.script([Reply::Say("Found it.")]);
+    assert_eq!(host.say("Keep looking").await.unwrap().unwrap()["reply"], "Found it.");
+    let session = host.status().await;
+    assert_eq!(session["entries"].as_array().unwrap().len(), 1 + 20 * 2 + 1, "the message, each step, the answer");
+    host.close().await;
+}
+
 /// rust-only: Stop ends the turn for good, so nothing waits for Resume, and the Bot goes on with the
 /// message behind it (packages/cli/src/bots.ts:909-911, `stop` in bot-session-service.ts)
 #[tokio::test]

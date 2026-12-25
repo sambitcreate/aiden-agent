@@ -10,17 +10,16 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use aiden_agent_core::signal::CancelSignal;
-use aiden_agent_core::tool::{AgentTool, AgentToolResult, SpecTool, ToolFailure, ToolUpdates};
+use aiden_agent_core::tool::{AgentTool, AgentToolResult, SpecTool, ToolUpdates};
 use aiden_bot_runtime::bot_execution::bot_execution_runtime;
-use aiden_bot_runtime::bot_host_tools::{HostTool, Outcome, conversation, failed, off_thread};
 use aiden_bot_runtime::bot_proactive_tools::{entry_brings_outside_content, extract_user_text};
 use aiden_bot_runtime::bot_session_service::BotSessionService;
 use aiden_bot_runtime::bot_tool_assembly::{
     BotImageAttachment, VisionAnalysisAuthority, VisionDependencies, image_attachments_from_entries, inspect_image_tool,
 };
 use aiden_bot_runtime::durable_harness::{DurableConversation, EntryRecord};
-use aiden_bot_runtime::error::BotSignal;
 use aiden_bot_runtime::live_projection::{BOT_PEER_MESSAGE_ENTRY_KIND, BOT_SHARED_IMAGE_ENTRY_KIND};
+use aiden_bot_runtime::tools::host::{HostTool, Outcome, conversation, failed, off_thread};
 use aiden_bot_runtime::tools::{BotToolCall, BotToolCandidate, BotToolReplay, arguments_to_serde, to_aiden, to_serde};
 use aiden_bots::managed_workspace::BotManagedWorkspaceIncarnation;
 use aiden_bots::messages::candidate::{MessageBotOfferDeps, message_bot_offer};

@@ -2980,49 +2980,6 @@ async fn durable_bot_replays_cross_turn_tool_history_and_thinking_blocks() {
     ant_srv.close();
 }
 
-/// rust-only: a turn has no limit of steps, as in the npm CLI and the desktop app (bot-durable.ts:178-300 sets
-/// none; this server ended a turn after 16), and every step is kept
-#[tokio::test]
-async fn a_durable_bot_works_for_as_many_steps_as_it_needs() {
-    let _tmp = temp_dir();
-    let dir = _tmp.path().to_path_buf();
-
-    let round_counter = Arc::new(AtomicUsize::new(0));
-    let rc = Arc::clone(&round_counter);
-    let llm_srv = LoopbackServer::start_sync(move |_m, _p, _h, _body| {
-        let n = rc.fetch_add(1, Ordering::SeqCst) + 1;
-        let reply = if n > 20 {
-            openai_sse_text("Found it.", "stop")
-        } else {
-            openai_sse_tool_call(&format!("call_loop_{n}"), "bot_recall", &json!({ "query": "tea" }))
-        };
-        (200, "text/event-stream".into(), reply)
-    })
-    .await;
-    write_models_json_for(&dir, "cli-test", "openai-completions", &llm_srv.base_url(), "test");
-
-    let daemon = DaemonChats::new(&dir);
-    let fence = LegacyBotChatFence::new();
-    let _ = enable_cli_durable_bots(&dir, &daemon, &fence, 500).await.unwrap();
-    let bots = open_live_bots(&dir, daemon.clone()).await;
-    bots.acknowledge_notice(true).unwrap();
-
-    let bot = bots.create_bot(&json!({ "name": "LoopBot", "providerId": "cli-test", "model": "test" })).await.unwrap();
-    let bot_id = bot["id"].as_str().unwrap().to_owned();
-
-    let answer = bots.send_durable(&bot_id, "Keep looking", Some("req-loop"), None).await.unwrap();
-    assert_eq!(answer["reply"], json!("Found it."));
-    assert_eq!(round_counter.load(Ordering::SeqCst), 21);
-
-    let session = bots.durable_session_snapshot(&bot_id).await.unwrap();
-    let entries = session["entries"].as_array().unwrap();
-    assert_eq!(entries.len(), 1 + 20 * 2 + 1, "the message, 20 steps with their results, and the answer");
-    assert_eq!(session["status"], json!("idle"));
-
-    bots.stop().await;
-    llm_srv.close();
-}
-
 #[tokio::test]
 async fn durable_bot_refuses_approved_location_when_policy_revision_changes() {
     let _tmp = temp_dir();

@@ -12,14 +12,14 @@ use aiden_bot_runtime::error::BotSignal;
 use aiden_bots::messages::shared::{BOT_MESSAGE_LIMITS, bot_message_request_id};
 use tokio::time::sleep;
 
-use super::bot_host::STOPPING;
-use super::bot_snapshot::name_of;
-use super::*;
+use super::super::*;
+use super::host::STOPPING;
+use super::snapshot::name_of;
 
 /// How a turn that waits for the person refuses unattended messages.
 const WAITS_FOR_RESUME: &str = "Bot turn was interrupted. Resume or dismiss before sending a new message.";
 /// What a Bot without a model answers.
-pub(super) const NO_BOUND_MODEL: &str = "has no bound model";
+pub(in crate::serve_startup) const NO_BOUND_MODEL: &str = "has no bound model";
 /// A turn is between two states for less than this.
 const SETTLING: Duration = Duration::from_millis(50);
 /// How long whoever waits for an answer goes without looking again.
@@ -131,7 +131,7 @@ impl CliBots {
     }
 
     /// Sends another Bot's message, named by its delivery, and waits for the answer.
-    pub(super) async fn deliver_bot_message(
+    pub(in crate::serve_startup) async fn deliver_bot_message(
         self: &Arc<Self>,
         to_bot_id: &str,
         (from_bot_id, from_name): (&str, &str),
@@ -213,14 +213,18 @@ impl CliBots {
     }
 
     /// Refuses a routine's fire the Bot can't take now. One it already has is never refused.
-    pub(super) fn may_take_fire(self: &Arc<Self>, bot_id: &str, request_id: &str) -> Result<(), BotSendError> {
+    pub(in crate::serve_startup) fn may_take_fire(
+        self: &Arc<Self>,
+        bot_id: &str,
+        request_id: &str,
+    ) -> Result<(), BotSendError> {
         self.host.bind(self);
         let bot = self.durable_bot(bot_id)?;
         self.may_work(bot_id, &bot, run_id_of(Some(request_id)))
     }
 
     /// Whether the message sent as `request_id` ended without an answer because someone stopped it.
-    pub(super) async fn was_dismissed(&self, bot_id: &str, request_id: &str) -> bool {
+    pub(in crate::serve_startup) async fn was_dismissed(&self, bot_id: &str, request_id: &str) -> bool {
         let Ok(Some(submission_id)) = self.bot_service.submission_for_request(bot_id, request_id).await else {
             return false;
         };
@@ -259,7 +263,7 @@ impl CliBots {
 
     /// Answers the messages waiting for `bot_id` when nothing else will: the server took them and
     /// stopped before their turn began. A turn that had begun waits for the person.
-    pub(super) async fn answer_queued(self: &Arc<Self>, bot_id: &str) {
+    pub(in crate::serve_startup) async fn answer_queued(self: &Arc<Self>, bot_id: &str) {
         self.host.bind(self);
         if self.stopping.is_cancelled() || self.is_paused(bot_id).unwrap_or(true) {
             return;
@@ -281,7 +285,7 @@ impl CliBots {
 
     /// Goes on with the messages this computer took before it last stopped, and finishes deletions a
     /// stop cut short.
-    pub(super) async fn answer_all_queued(self: &Arc<Self>) {
+    pub(in crate::serve_startup) async fn answer_all_queued(self: &Arc<Self>) {
         self.host.bind(self);
         if !self.is_durable_active() {
             return;
@@ -293,14 +297,18 @@ impl CliBots {
     }
 
     /// Tries again to answer the messages whose turn could not start.
-    pub(super) async fn answer_unsaved(self: &Arc<Self>) {
+    pub(in crate::serve_startup) async fn answer_unsaved(self: &Arc<Self>) {
         for bot_id in self.conversing_bots() {
             self.answer_queued(&bot_id).await;
         }
     }
 
     /// Returns once a message's turn ended, or it can't go on until the person acts.
-    pub(super) async fn settled(self: &Arc<Self>, bot_id: &str, submission_id: &str) -> Result<TurnEnd, String> {
+    pub(in crate::serve_startup) async fn settled(
+        self: &Arc<Self>,
+        bot_id: &str,
+        submission_id: &str,
+    ) -> Result<TurnEnd, String> {
         let id: u64 = submission_id.parse().map_err(|_| "This reply is no longer tracked.".to_owned())?;
         let mut held = false;
         loop {
@@ -379,7 +387,7 @@ impl CliBots {
 
     /// Starts the interrupted turn again and returns its submission id. None when `request_id` did so
     /// before.
-    pub(super) async fn start_resume(
+    pub(in crate::serve_startup) async fn start_resume(
         self: &Arc<Self>,
         bot_id: &str,
         request_id: Option<&str>,
@@ -421,7 +429,7 @@ impl CliBots {
     }
 
     /// Stops what `bot_id` does now, in its durable session or an old chat. A stopped turn is over.
-    pub(super) async fn stop_bot_active_turns(self: &Arc<Self>, bot_id: &str) {
+    pub(in crate::serve_startup) async fn stop_bot_active_turns(self: &Arc<Self>, bot_id: &str) {
         self.host.bind(self);
         if self.is_durable_active()
             && let Err(failure) = self.bot_service.stop_with_outcome(bot_id, BotStopTarget::Current).await
@@ -433,7 +441,7 @@ impl CliBots {
     }
 
     /// Stops the turns of the Bot's chats from before durable sessions.
-    pub(super) async fn stop_old_chats(&self, bot_id: &str) {
+    pub(in crate::serve_startup) async fn stop_old_chats(&self, bot_id: &str) {
         let Ok(chats) = self.chat_store.list(None) else { return };
         let bot_chat_ids: Vec<String> = chats
             .iter()
@@ -449,7 +457,7 @@ impl CliBots {
     }
 
     /// The name of the turn `bot_id` was cut off from, if one waits for Resume.
-    pub(super) async fn interrupted_turn(&self, bot_id: &str) -> Option<String> {
+    pub(in crate::serve_startup) async fn interrupted_turn(&self, bot_id: &str) -> Option<String> {
         let conversation = self.bot_service.conversation(bot_id).await.ok()?;
         if !conversation.running_inputs().is_empty() {
             return None;
@@ -460,7 +468,12 @@ impl CliBots {
 
     /// Ends one message for good, whether it waits, runs or was cut short. With `keep_waiting` a
     /// message that has not started still gets its answer.
-    pub(super) async fn cancel_submission(self: &Arc<Self>, bot_id: &str, submission_id: &str, keep_waiting: bool) {
+    pub(in crate::serve_startup) async fn cancel_submission(
+        self: &Arc<Self>,
+        bot_id: &str,
+        submission_id: &str,
+        keep_waiting: bool,
+    ) {
         if let Err(error) = self.try_cancel_submission(bot_id, submission_id, keep_waiting).await {
             eprintln!("aiden: a message of Bot {bot_id} could not be cancelled: {error}");
         }

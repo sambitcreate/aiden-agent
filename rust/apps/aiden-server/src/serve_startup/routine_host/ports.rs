@@ -13,7 +13,7 @@ use aiden_bots::scheduled_routines::{
     BotRoutineSubmissionOutcome, BotSessionState,
 };
 
-use super::super::bot_turns::TurnEnd;
+use super::super::bot::turns::TurnEnd;
 use super::CliBots;
 
 /// How soon a cancelled run stops waiting for its Bot.

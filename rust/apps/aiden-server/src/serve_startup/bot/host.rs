@@ -32,12 +32,12 @@ use aiden_bots::memory::tool::with_bot_memory_ingress;
 use aiden_bots::system_prompt::bot_routine_guidance;
 use tokio::sync::{Notify, broadcast};
 
-use super::bot_turns::NO_BOUND_MODEL;
-use super::*;
+use super::super::*;
+use super::turns::NO_BOUND_MODEL;
 
-pub(super) type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+pub(in crate::serve_startup) type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
-pub(super) const STOPPING: &str = "Aiden is stopping.";
+pub(in crate::serve_startup) const STOPPING: &str = "Aiden is stopping.";
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -47,15 +47,15 @@ fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 type TurnHelper = (Vec<String>, Arc<BotSubagentTool>);
 
 /// What the durable Bots of one server share.
-pub(super) struct BotHost {
+pub(in crate::serve_startup) struct BotHost {
     agent_dir: PathBuf,
     /// The Bots, once something runs them. A copy that only looks at Bots has none.
     owner: OnceLock<Weak<CliBots>>,
-    pub(super) memory: Arc<dyn BotMemoryRuntime>,
+    pub(in crate::serve_startup) memory: Arc<dyn BotMemoryRuntime>,
     memory_files: Arc<FileBotMemoryStore>,
-    pub(super) models: BotRuntimeModels,
+    pub(in crate::serve_startup) models: BotRuntimeModels,
     /// The connections every Bot shares while the server runs.
-    pub(super) mcp: CliMcpPool,
+    pub(in crate::serve_startup) mcp: CliMcpPool,
     registries: Mutex<HashMap<String, DurableRegistry>>,
     extensions: Mutex<HashMap<String, BotExtensionRuntimeHandle>>,
     /// Whose turn each Bot answers now, for what it spends.
@@ -65,7 +65,7 @@ pub(super) struct BotHost {
     /// Bots that are being deleted.
     closing: Mutex<HashSet<String>>,
     /// Told whenever a Bot's conversation or state changed.
-    pub(super) changed: Notify,
+    pub(in crate::serve_startup) changed: Notify,
     events: broadcast::Sender<(String, Value)>,
     /// Bots whose screens are being told, with whether they changed again meanwhile.
     telling: Mutex<HashMap<String, bool>>,
@@ -73,7 +73,7 @@ pub(super) struct BotHost {
 }
 
 impl BotHost {
-    pub(super) fn new(agent_dir: &Path) -> Arc<Self> {
+    pub(in crate::serve_startup) fn new(agent_dir: &Path) -> Arc<Self> {
         let memory_files = Arc::new(FileBotMemoryStore::new(agent_dir));
         Arc::new(Self {
             agent_dir: agent_dir.to_path_buf(),
@@ -95,7 +95,7 @@ impl BotHost {
     }
 
     /// Lets the Bots' turns reach `bots`.
-    pub(super) fn bind(&self, bots: &Arc<CliBots>) {
+    pub(in crate::serve_startup) fn bind(&self, bots: &Arc<CliBots>) {
         drop(self.owner.set(Arc::downgrade(bots)));
     }
 
@@ -103,21 +103,21 @@ impl BotHost {
         self.owner.get().and_then(Weak::upgrade).ok_or_else(|| STOPPING.to_owned())
     }
 
-    pub(super) fn subscribe(&self) -> broadcast::Receiver<(String, Value)> {
+    pub(in crate::serve_startup) fn subscribe(&self) -> broadcast::Receiver<(String, Value)> {
         self.events.subscribe()
     }
 
     /// The Bot takes no more work: it is being deleted.
-    pub(super) fn close(&self, bot_id: &str) {
+    pub(in crate::serve_startup) fn close(&self, bot_id: &str) {
         locked(&self.closing).insert(bot_id.to_owned());
     }
 
     /// Whether `bot_id` is being deleted, also when an earlier run could not finish it.
-    pub(super) fn is_closing(&self, bot_id: &str) -> bool {
+    pub(in crate::serve_startup) fn is_closing(&self, bot_id: &str) -> bool {
         locked(&self.closing).contains(bot_id) || bot_session_deletion_pending(&self.agent_dir, bot_id).unwrap_or(true)
     }
 
-    pub(super) fn forget(&self, bot_id: &str) {
+    pub(in crate::serve_startup) fn forget(&self, bot_id: &str) {
         self.memory.forget_bot(bot_id);
         self.models.forget(bot_id);
         locked(&self.registries).remove(bot_id);
@@ -127,7 +127,7 @@ impl BotHost {
     }
 
     /// The helper of the turn that answers `run`, made once.
-    pub(super) fn helper(
+    pub(in crate::serve_startup) fn helper(
         &self,
         bot_id: &str,
         run: &[String],
@@ -181,20 +181,20 @@ impl BotHost {
     }
 
     /// Whether `bot_id` has a conversation, brought over yet or not.
-    pub(super) fn has_session(&self, bot_id: &str) -> bool {
+    pub(in crate::serve_startup) fn has_session(&self, bot_id: &str) -> bool {
         let session =
             bot_directory_name(bot_id).map(|name| self.agent_dir.join("bots").join(name).join("session.sqlite"));
         session.is_ok_and(|session| session.exists()) || self.old_session(bot_id).exists()
     }
 
     /// Where an earlier version of this server kept the conversation of `bot_id`.
-    pub(super) fn old_session(&self, bot_id: &str) -> PathBuf {
+    pub(in crate::serve_startup) fn old_session(&self, bot_id: &str) -> PathBuf {
         self.agent_dir.join("bot-service").join("sessions").join(format!("{bot_id}.json"))
     }
 }
 
 /// The service that runs the Bots' conversations. Nothing is opened or locked yet.
-pub(super) fn open_bot_service(
+pub(in crate::serve_startup) fn open_bot_service(
     host: &Arc<BotHost>,
     bot_store: Arc<BotStore>,
     clock: Arc<dyn aiden_core::Clock>,
@@ -272,7 +272,7 @@ fn known_bots(bot_store: &BotStore) -> Result<HashSet<String>, String> {
 }
 
 /// The folder in `bots` that names deleted Bots.
-pub(super) const PENDING_PURGE: &str = "pending-purge";
+pub(in crate::serve_startup) const PENDING_PURGE: &str = "pending-purge";
 
 impl BotHost {
     /// Installs the Bot's tools, sections and checks, or reads them again for the next turn.
@@ -450,7 +450,11 @@ impl CliBots {
     }
 
     /// Why `bot_id` may not spend more, for its month or for the routine `run`.
-    pub(super) fn spending_refusal(&self, bot_id: &str, run: Option<&str>) -> Result<Option<String>, String> {
+    pub(in crate::serve_startup) fn spending_refusal(
+        &self,
+        bot_id: &str,
+        run: Option<&str>,
+    ) -> Result<Option<String>, String> {
         let bot = self.get_bot(bot_id)?;
         let name = bot.as_ref().and_then(|bot| bot.get("name")).and_then(Value::as_str);
         self.spending.refusal(bot_id, name, run)
@@ -529,7 +533,7 @@ impl CliBots {
     }
 
     /// One provider request, written to this computer's usage.
-    pub(super) async fn ask_model(
+    pub(in crate::serve_startup) async fn ask_model(
         &self,
         resolved: ResolvedCliRuntime,
         context: Context,
@@ -551,7 +555,7 @@ impl CliBots {
     }
 
     /// Tells everyone who waits for `bot_id` or watches it that it changed.
-    pub(super) fn bot_changed(self: &Arc<Self>, bot_id: &str) {
+    pub(in crate::serve_startup) fn bot_changed(self: &Arc<Self>, bot_id: &str) {
         self.host.changed.notify_waiters();
         let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
         {

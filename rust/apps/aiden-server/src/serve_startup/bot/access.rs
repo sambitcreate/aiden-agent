@@ -3,27 +3,27 @@
 
 use aiden_mcp::identity::has_mcp_agent_tool_name_shape;
 
-use super::*;
+use super::super::*;
 
 /// A skill the Bot may read.
 #[derive(Clone)]
-pub(super) struct BotSkill {
-    pub(super) tool_name: String,
-    pub(super) label: String,
-    pub(super) description: String,
-    pub(super) instructions: String,
-    pub(super) path: PathBuf,
+pub(in crate::serve_startup) struct BotSkill {
+    pub(in crate::serve_startup) tool_name: String,
+    pub(in crate::serve_startup) label: String,
+    pub(in crate::serve_startup) description: String,
+    pub(in crate::serve_startup) instructions: String,
+    pub(in crate::serve_startup) path: PathBuf,
 }
 
 /// Which calls wait for the person. A connection's call always does.
-pub(super) struct BotApprovalRules {
+pub(in crate::serve_startup) struct BotApprovalRules {
     all_writes: bool,
     shell: bool,
     tools: HashSet<String>,
 }
 
 impl BotApprovalRules {
-    pub(super) fn asks(&self, tool_name: &str) -> bool {
+    pub(in crate::serve_startup) fn asks(&self, tool_name: &str) -> bool {
         self.tools.contains(tool_name)
             || match tool_name {
                 "write_file" | "edit_file" => self.all_writes,
@@ -34,19 +34,19 @@ impl BotApprovalRules {
 }
 
 /// Everything one Bot may use.
-pub(super) struct BotAccess {
-    pub(super) working_dir: PathBuf,
+pub(in crate::serve_startup) struct BotAccess {
+    pub(in crate::serve_startup) working_dir: PathBuf,
     /// File tools, `run_command` and `web_search`.
-    pub(super) specs: Vec<ToolSpec>,
-    pub(super) mcp: Vec<(McpAgentToolHandle, BotRuntimeMcpToolAuthority)>,
-    pub(super) skills: Vec<BotSkill>,
+    pub(in crate::serve_startup) specs: Vec<ToolSpec>,
+    pub(in crate::serve_startup) mcp: Vec<(McpAgentToolHandle, BotRuntimeMcpToolAuthority)>,
+    pub(in crate::serve_startup) skills: Vec<BotSkill>,
     /// The provider and model that read images.
-    pub(super) vision: Option<(String, String)>,
-    pub(super) subagents: bool,
-    pub(super) codemode: bool,
-    pub(super) messages_bots: bool,
-    pub(super) admission: BotToolAdmissionPort,
-    pub(super) model: (String, String, ResolvedCliRuntime),
+    pub(in crate::serve_startup) vision: Option<(String, String)>,
+    pub(in crate::serve_startup) subagents: bool,
+    pub(in crate::serve_startup) codemode: bool,
+    pub(in crate::serve_startup) messages_bots: bool,
+    pub(in crate::serve_startup) admission: BotToolAdmissionPort,
+    pub(in crate::serve_startup) model: (String, String, ResolvedCliRuntime),
 }
 
 /// Where the Bot may work, and its file tools and command line there.
@@ -68,7 +68,11 @@ impl CliBots {
     }
 
     /// What `bot_id` may use now. With `wanted` only the part that holds that tool is looked up.
-    pub(super) async fn bot_access(&self, bot_id: &str, wanted: Option<&str>) -> Result<BotAccess, String> {
+    pub(in crate::serve_startup) async fn bot_access(
+        &self,
+        bot_id: &str,
+        wanted: Option<&str>,
+    ) -> Result<BotAccess, String> {
         let bot = self.get_bot(bot_id)?.ok_or_else(|| "This Bot no longer exists.".to_owned())?;
         let grant = self.verify_bot_authority(bot_id)?;
         let model = self.resolve_bound_bot_model(bot_id, &bot)?;
@@ -120,18 +124,18 @@ impl CliBots {
     }
 
     /// Whether `bot_id` may call its tools from a script.
-    pub(super) fn bot_may_script(&self, bot_id: &str) -> Result<bool, String> {
+    pub(in crate::serve_startup) fn bot_may_script(&self, bot_id: &str) -> Result<bool, String> {
         Ok(self.verify_bot_authority(bot_id)?.get("codemode").and_then(Value::as_bool) != Some(false))
     }
 
     /// The folder `bot_id` works in now.
-    pub(super) fn bot_working_dir(&self, bot_id: &str) -> Result<PathBuf, String> {
+    pub(in crate::serve_startup) fn bot_working_dir(&self, bot_id: &str) -> Result<PathBuf, String> {
         let bot = self.get_bot(bot_id)?.ok_or_else(|| "This Bot no longer exists.".to_owned())?;
         let grant = self.verify_bot_authority(bot_id)?;
         Ok(self.bot_places(bot_id, &bot, &grant)?.working_dir)
     }
 
-    pub(super) fn bot_approval_rules(&self, bot_id: &str) -> Result<BotApprovalRules, String> {
+    pub(in crate::serve_startup) fn bot_approval_rules(&self, bot_id: &str) -> Result<BotApprovalRules, String> {
         let bot = self.get_bot(bot_id)?.ok_or_else(|| "This Bot no longer exists.".to_owned())?;
         let grant = self.verify_bot_authority(bot_id)?;
         let approval_required_all_writes = grant.get("approvalRequired").and_then(Value::as_bool).unwrap_or(false)

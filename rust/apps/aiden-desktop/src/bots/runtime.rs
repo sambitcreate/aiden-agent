@@ -66,7 +66,6 @@ use aiden_bot_runtime::bot_extension::{
     bot_memory_agent_tool, install_bot_extension_runtime,
 };
 use aiden_bot_runtime::bot_handoffs::{BotHandoffs, create_bot_handoffs};
-use aiden_bot_runtime::bot_host_tools::recall_candidate;
 use aiden_bot_runtime::bot_pause_steps::{BotPauseStep, LegacyChatWorkHost};
 use aiden_bot_runtime::bot_questions::{BotQuestions, create_bot_questions};
 use aiden_bot_runtime::bot_session_service::{
@@ -85,6 +84,7 @@ use aiden_bot_runtime::live_projection::{
     SessionLiveProjectionDeps, create_bot_run_starts, create_bot_turn_intents, create_session_live_projection,
     wire_bot_live_turn_intents,
 };
+use aiden_bot_runtime::tools::host::recall_candidate;
 use aiden_bot_runtime::tools::{BotToolCandidate, BotToolReplay};
 use aiden_bots::application_service::{
     AppApprovedFoldersPort, AppBotStorePort, AppLifecycleJournalPort, BotApplicationDeps, BotApplicationError,

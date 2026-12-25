@@ -6,9 +6,9 @@ use aiden_bot_runtime::bot_approvals::BotApprovalRequest;
 use aiden_bot_runtime::bot_extension::{
     BOT_CODEMODE_TOOL_NAME, BotRuntimePolicyDecision, BotRuntimeRequirement, BotRuntimeToolCheck, bot_memory_agent_tool,
 };
-use aiden_bot_runtime::bot_host_tools::{HostTool, Outcome, failed, recall_candidate};
 use aiden_bot_runtime::bot_tool_policy::composio_service_call_requires_foreground;
 use aiden_bot_runtime::error::BotSignal;
+use aiden_bot_runtime::tools::host::{HostTool, Outcome, failed, recall_candidate};
 use aiden_bot_runtime::tools::{
     BotToolCall, BotToolCandidate, BotToolReplay, arguments_to_serde, error_tool_result, text_result,
 };
@@ -20,8 +20,8 @@ use aiden_bots::system_prompt::BOT_ROUTINES_TOOL_NAME;
 use aiden_bots::wake_ups::BOT_WAKE_UP_TOOL_NAME;
 use aiden_mcp::identity::has_mcp_agent_tool_name_shape;
 
-use super::bot_access::BotAccess;
-use super::*;
+use super::super::*;
+use super::access::BotAccess;
 use crate::bot_routines_proactive::{
     CLI_ROUTINE_APPROVAL_REFUSED, CLI_ROUTINE_STEP_APPROVAL_REFUSED, check_cli_routine_mcp_call,
     routine_task_id_from_request,
@@ -47,7 +47,7 @@ fn answered(text: String, is_error: bool) -> AgentToolResult {
 }
 
 /// The one routine every input of a turn belongs to.
-pub(super) fn single_routine(request_ids: &[Option<String>]) -> Option<&str> {
+pub(in crate::serve_startup) fn single_routine(request_ids: &[Option<String>]) -> Option<&str> {
     let mut tasks = request_ids.iter().map(|id| id.as_deref().and_then(routine_task_id_from_request));
     let first = tasks.next()??;
     tasks.all(|task| task == Some(first)).then_some(first)
@@ -75,7 +75,10 @@ fn tool(name: &str, description: &str, parameters: aiden_json::Value) -> Tool {
 
 impl CliBots {
     /// Every tool `bot_id` is offered now.
-    pub(super) async fn bot_tools(self: &Arc<Self>, bot_id: &str) -> Result<Vec<BotToolCandidate>, String> {
+    pub(in crate::serve_startup) async fn bot_tools(
+        self: &Arc<Self>,
+        bot_id: &str,
+    ) -> Result<Vec<BotToolCandidate>, String> {
         let access = self.bot_access(bot_id, None).await?;
         let mut tools = Vec::new();
         for spec in &access.specs {
@@ -152,7 +155,7 @@ impl CliBots {
     }
 
     /// Whether this call may run, and whether the person is asked first.
-    pub(super) async fn check_bot_tool(
+    pub(in crate::serve_startup) async fn check_bot_tool(
         &self,
         bot_id: &str,
         call: BotRuntimeToolCheck,
@@ -218,7 +221,7 @@ impl CliBots {
     }
 
     /// Shows the person one question and waits for the answer.
-    pub(super) async fn ask_person(
+    pub(in crate::serve_startup) async fn ask_person(
         self: &Arc<Self>,
         request: BotApprovalRequest,
     ) -> Result<BotApprovalDecision, String> {

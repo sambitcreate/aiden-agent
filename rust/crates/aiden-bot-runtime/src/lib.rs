@@ -47,7 +47,6 @@ pub mod bot_handoff_notifications;
 pub mod bot_handoff_open;
 pub mod bot_handoff_tool;
 pub mod bot_handoffs;
-pub mod bot_host_tools;
 pub mod bot_input_entry;
 pub mod bot_intro;
 pub mod bot_legacy_chat_pause;
