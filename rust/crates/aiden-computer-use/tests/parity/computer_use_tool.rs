@@ -1,6 +1,6 @@
 //! port-of: main/services/computer-use/computer-use-tool.test.ts
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -24,8 +24,7 @@ use aiden_computer_use::safety::normalize_computer_use_args;
 use aiden_computer_use::state_machine::TargetPlatform;
 use aiden_computer_use::tool::{
     BOT_COMPUTER_USE_REVOKED_REASON, BotClassifiableComputerUseAction, BotComputerUseAccess, bot_computer_use_approval,
-    computer_use_system_prompt_section, computer_use_tool_descriptor, computer_use_tool_parameters_schema,
-    validate_computer_use_tool_arguments,
+    computer_use_tool_descriptor, computer_use_tool_parameters_schema, validate_computer_use_tool_arguments,
 };
 
 /// `SCREENSHOT_SENTINEL`: the JPEG header the fake driver returns for Safari's 200x100 window at 2x.
@@ -2059,42 +2058,11 @@ async fn capture_forwards_a_bounded_max_image_dimension_and_caps_elements_locall
     h.controller.close().await;
 }
 
-/// ts: the system prompt carries Computer Use guidance only when the tool is offered
+/// The schema half of main's "the system prompt carries Computer Use guidance only when the tool is
+/// offered". The prompt half runs the real prompt builders in aiden-chat-orchestration
+/// (`tests/parity/prompt/computer_use_guidance.rs`).
 #[test]
-fn the_system_prompt_carries_computer_use_guidance_only_when_the_tool_is_offered() {
-    let with: BTreeSet<String> = ["computer_use", "shell"].into_iter().map(str::to_owned).collect();
-    let without: BTreeSet<String> = ["shell"].into_iter().map(str::to_owned).collect();
-    let unscoped: BTreeSet<String> = ["computer_use"].into_iter().map(str::to_owned).collect();
-    // The suffix the chat system prompt appends (`chat-system-prompt.ts` `computerUseSuffix`).
-    let without_suffix = computer_use_system_prompt_section(&without).unwrap_or_default();
-    assert!(!regex::Regex::new("computer_use|cua-driver").unwrap().is_match(without_suffix));
-    for offered in [&with, &unscoped] {
-        let prompt = computer_use_system_prompt_section(offered).unwrap();
-        assert!(prompt.contains("computer_use"));
-        let guidance = &prompt[prompt.find("computer_use").unwrap()..];
-        // The rules the controller depends on: recapture, verify, untrusted content.
-        for pattern in [
-            r"(?i)latest capture",
-            r"\bverify\b",
-            r"(?i)untrusted",
-            r"(?i)foreground",
-            // cua-driver behavior the model must plan around.
-            r"changes_only read never carries or keeps element numbers",
-            r"take a full capture before acting by number",
-            r"(?i)closed menus do not appear in captures",
-            r"(?i)never contain line breaks or tabs",
-            r"only after a foreground_required error",
-            r"write_not_applied[^.;]*another route",
-            r"select_menu_would_raise_window[^.;]*use set_value",
-            r"screen_locked[^.;]*wait for the user to unlock",
-            r"For any action, use delivery_mode foreground only after a foreground_required error",
-            r"drag_released[^.;]*capture and check",
-            r"parent AXRow[^.;]*parent_index",
-        ] {
-            assert!(regex::Regex::new(pattern).unwrap().is_match(guidance), "missing: {pattern}");
-        }
-    }
-    // The parameter schema repeats the rules where the model fills each field.
+fn the_parameter_schema_repeats_the_rules_where_the_model_fills_each_field() {
     let schema = computer_use_tool_parameters_schema();
     let props = schema.as_object().unwrap().get("properties").unwrap().as_object().unwrap();
     let describe = |field: &str| -> String {
@@ -2411,6 +2379,7 @@ async fn what_a_windows_capture_showed_doesnt_follow_the_bot_to_another_window()
     h.controller.close().await;
 }
 
+mod cancellation;
 mod driver_model;
 mod key_repeat;
 mod refusals;

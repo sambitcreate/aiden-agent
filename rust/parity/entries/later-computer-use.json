@@ -545,6 +545,7 @@
     "milestone": "v0.4",
     "status": "ported",
     "rust": [
+      "rust/crates/aiden-chat-orchestration/tests/parity/prompt/computer_use_guidance.rs",
       "rust/crates/aiden-computer-use/tests/parity/computer_use_tool.rs",
       "rust/crates/aiden-computer-use/tests/parity/computer_use_tool/refusals.rs"
     ],

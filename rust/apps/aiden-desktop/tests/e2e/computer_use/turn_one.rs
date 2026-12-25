@@ -4,6 +4,7 @@
 //! A chat's first turn keeps its answer and its waiting approval card when the chat's new
 //! workspace arrives, or when Quick Chat hands it to the main window (#1245).
 
+use aiden_chat_orchestration::prompt::COMPUTER_USE_AGENT_GUIDANCE;
 use aiden_computer_use::fake_driver::FakeCuaDriver;
 use aiden_core::Platform;
 use aiden_desktop::app::App;
@@ -228,4 +229,34 @@ fn an_allowed_repeated_key_press_runs_through_the_app() {
     let result = turn.state().results.get(1).map(|(_, v)| aiden_json::to_string(v)).unwrap_or_default();
     assert_eq!(driver.calls().iter().filter(|call| call.name == "press_key").count(), 4, "{result}");
     assert!(result.contains("completed"), "{result}");
+}
+
+/// What the model is sent in a real turn: main's Computer Use rules, once, and only while the tool
+/// is offered.
+#[test]
+fn a_turn_tells_the_model_the_computer_use_rules_once_and_only_with_the_tool() {
+    let system_text = |app: &AppHarness| {
+        let request = app
+            .provider
+            .requests()
+            .into_iter()
+            .rfind(|r| r.method == "POST" && r.url.ends_with("/chat/completions") && r.body.get("tools").is_some())
+            .expect("the turn's request");
+        let messages = request.body.get("messages").and_then(Value::as_array).expect("messages").clone();
+        messages.first().and_then(|m| m.get("content")).and_then(Value::as_str).expect("a system head").to_owned()
+    };
+    let (mut app, _driver) = launched();
+    app.send("With Computer Use");
+    app.wait_until("first answer", |a| a.state().open_chat_id().is_some() && !a.state().open_chat_busy());
+    let with = system_text(&app);
+    assert_eq!(with.matches(COMPUTER_USE_AGENT_GUIDANCE).count(), 1, "{with}");
+    assert_eq!(with.matches("For native macOS apps use computer_use").count(), 1, "one version only");
+
+    app.state().services.computer_use.set_enabled(false).expect("turn computer use off");
+    app.click_button("New Agent");
+    app.wait_until("on a draft", |a| a.state().open_chat_id().is_none());
+    app.send("Without Computer Use");
+    app.wait_until("second answer", |a| a.state().open_chat_id().is_some() && !a.state().open_chat_busy());
+    let without = system_text(&app);
+    assert!(!without.contains("cua-driver"), "{without}");
 }

@@ -8,6 +8,7 @@ use std::time::Duration;
 use aiden_json::{Object, Value};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::AbortOnDropHandle;
 
 use crate::contract::{CuaDriverError, FORM_FILL_UNAVAILABLE_MESSAGE};
 use crate::driver::{CuaDriverCallOptions, CuaDriverHostFactory, CuaDriverHostLike, CuaDriverSessionLike};
@@ -372,7 +373,7 @@ impl ComputerUseController {
         if !computer_use_needs_approval(&normalized) {
             return Ok(None);
         }
-        let signal = self.signal_for(caller_cancel);
+        let (signal, _link) = self.signal_for(caller_cancel);
         let action = normalized.get("action").and_then(Value::as_str).unwrap_or("");
         let normalized_val = Value::Object(normalized.clone());
         if action == "focus_app" {
@@ -463,22 +464,21 @@ impl ComputerUseController {
         let args = normalize_computer_use_args(raw_args)?;
         let normalized_val = Value::Object(args.clone());
         let consumed = self.grants.consume(tool_call_id, &normalized_val)?;
-        let signal = self.signal_for(caller_cancel);
+        let (signal, _link) = self.signal_for(caller_cancel);
         let action = args.get("action").and_then(Value::as_str).unwrap_or("");
         let result = match action {
             "capture" => self.capture(&args, &signal).await,
             "wait" => {
                 let seconds = args.get("seconds").and_then(Value::as_f64).unwrap_or(1.0);
-                wait_for(Duration::from_secs_f64(seconds), &signal).await?;
-                let mut payload = Object::new();
-                payload.insert("ok", Value::Bool(true));
-                payload.insert("action", Value::from("wait"));
-                payload.insert("seconds", Value::from(seconds));
-                Ok(text_result(
-                    payload,
-                    ComputerUseResultDetails { action: "wait".to_owned(), ..Default::default() },
-                    None,
-                ))
+                // No `?` here: a cancelled wait stops the controller below, like any other action.
+                wait_for(Duration::from_secs_f64(seconds), &signal).await.map_err(ControllerError::from).map(|()| {
+                    let mut payload = Object::new();
+                    payload.insert("ok", Value::Bool(true));
+                    payload.insert("action", Value::from("wait"));
+                    payload.insert("seconds", Value::from(seconds));
+                    let details = ComputerUseResultDetails { action: "wait".to_owned(), ..Default::default() };
+                    text_result(payload, details, None)
+                })
             }
             "list_apps" => self.list_apps_result(&args, &signal).await,
             "list_windows" => self.list_windows_result(&args, &signal).await,
@@ -567,20 +567,25 @@ impl ComputerUseController {
         }
     }
 
-    fn signal_for(&self, caller: Option<CancellationToken>) -> CancellationToken {
-        let combined = self.lifecycle.child_token();
-        if let Some(caller) = caller {
-            if caller.is_cancelled() {
-                combined.cancel();
-            } else {
-                let child = combined.clone();
-                tokio::spawn(async move {
-                    caller.cancelled().await;
-                    child.cancel();
-                });
-            }
+    /// One token that fires when the caller stops the call or this controller closes
+    /// (`AbortSignal.any`), and the task that carries the close over to it. Keep the handle for as
+    /// long as the operation runs: dropping it ends the task.
+    ///
+    /// The token is a child of the caller's, so Stop is seen at once. A close that has not reached
+    /// it yet is still refused by `assert_usable` before every driver call.
+    fn signal_for(&self, caller: Option<CancellationToken>) -> (CancellationToken, Option<AbortOnDropHandle<()>>) {
+        let Some(caller) = caller else { return (self.lifecycle.child_token(), None) };
+        let combined = caller.child_token();
+        if self.lifecycle.is_cancelled() {
+            combined.cancel();
+            return (combined, None);
         }
-        combined
+        let (lifecycle, linked) = (self.lifecycle.clone(), combined.clone());
+        let link = tokio::spawn(async move {
+            lifecycle.cancelled().await;
+            linked.cancel();
+        });
+        (combined, Some(AbortOnDropHandle::new(link)))
     }
 
     async fn get_session(&self, signal: &CancellationToken) -> Result<Arc<dyn CuaDriverSessionLike>, ControllerError> {

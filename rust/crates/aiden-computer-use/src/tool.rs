@@ -1,8 +1,7 @@
-//! Consolidated `computer_use` agent tool schema, validation, system prompt guidance,
+//! Consolidated `computer_use` agent tool schema, validation,
 //! and Bot rules approval adapter (`main/services/computer-use/tool.ts`,
 //! `schema.ts`, and `main/services/bot-runtime/bot-computer-use-approval.ts`).
 
-use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, LazyLock};
@@ -12,7 +11,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
-use crate::contract::{COMPUTER_USE_AGENT_GUIDANCE, COMPUTER_USE_TOOL_DESCRIPTION, COMPUTER_USE_TOOL_NAME};
+use crate::contract::{COMPUTER_USE_TOOL_DESCRIPTION, COMPUTER_USE_TOOL_NAME};
 use crate::controller::{ComputerUseApprovalDescriptor, ComputerUseApprovalElement, ComputerUseController};
 use crate::safety::normalize_computer_use_args;
 
@@ -66,13 +65,6 @@ pub fn computer_use_tool_descriptor() -> ComputerUseToolDescriptor {
 /// (`validateToolArguments` contract).
 pub fn validate_computer_use_tool_arguments(arguments: &Value) -> Result<Object, String> {
     normalize_computer_use_args(arguments).map_err(|err| format!("Validation failed for tool \"computer_use\": {err}"))
-}
-
-/// Returns the Computer Use system prompt section when `computer_use` is in
-/// `offered_tools`, or `None` when it is not offered.
-#[must_use]
-pub fn computer_use_system_prompt_section(offered_tools: &BTreeSet<String>) -> Option<&'static str> {
-    if offered_tools.contains(COMPUTER_USE_TOOL_NAME) { Some(COMPUTER_USE_AGENT_GUIDANCE) } else { None }
 }
 
 /// Classifier action summary for a durable Bot's Computer Use call (`BotClassifiableAction`).
