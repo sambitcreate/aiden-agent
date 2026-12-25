@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use aiden_acp::antigravity::AntigravityService;
 use aiden_acp::client_files::capture_root_identity;
@@ -44,15 +44,44 @@ use crate::turns::extensions::DesktopExtensions;
 
 const DEFAULT_CHAT_WORKSPACE_ID: &str = "default-chat";
 
+/// What one yes-or-no card of a helper asks.
+pub struct BoolApproval {
+    /// The run the card belongs to.
+    pub stream_id: String,
+    /// The helper's tool call.
+    pub tool_call_id: String,
+    /// The tool.
+    pub tool_name: String,
+    /// The card's headline.
+    pub summary: String,
+    /// What the card decides on (`ApprovalPrompt.details`): the command, the diff, the arguments.
+    pub details: Option<Value>,
+}
+
 /// Shared registry of pending ACP permission approval cards so [`crate::app::App::decide`]
 /// answers them with the same desktop approval UI as native tool calls.
 #[derive(Default)]
 pub struct DesktopAcpApprovals {
     pending: Mutex<HashMap<String, oneshot::Sender<ApprovalDecision>>>,
     scopes: Mutex<HashMap<(String, String), GenerationApprovalScope>>,
+    /// The paired phones' streams: a card of a phone's own run is asked on that phone too.
+    phones: OnceLock<Weak<crate::remote_api::DesktopRemoteMirror>>,
 }
 
 impl DesktopAcpApprovals {
+    /// Connects the paired phones' streams (once, when Remote access is set up).
+    pub fn attach_phones(&self, phones: &Arc<crate::remote_api::DesktopRemoteMirror>) {
+        drop(self.phones.set(Arc::downgrade(phones)));
+    }
+
+    /// Shows or withdraws a card in the window and, for a phone's own run, on that phone.
+    fn publish(&self, ui: &UiSender, event: GenerationEvent) {
+        if let Some(phones) = self.phones.get().and_then(Weak::upgrade) {
+            phones.publish_generation(&event);
+        }
+        ui.send(UiEvent::Turns(Event::Generation(Box::new(event))));
+    }
+
     /// Resolves a pending ACP approval card. Returns `true` if `approval_id` belonged to an ACP turn.
     pub fn resolve(&self, approval_id: &str, decision: ApprovalDecision) -> bool {
         let sender = self.pending.lock().unwrap_or_else(PoisonError::into_inner).remove(approval_id);
@@ -64,37 +93,35 @@ impl DesktopAcpApprovals {
 
     /// Sends a real desktop [`ApprovalPrompt`] card for a subagent or ACP action and resolves via
     /// [`Self::resolve`] (`App::decide`), withdrawing the card on answer or cancellation.
-    #[allow(clippy::too_many_arguments)]
     pub async fn request_bool_approval(
         &self,
         ui: &UiSender,
         ids: &Arc<dyn IdSource>,
         owner: &GenerationOwner,
-        stream_id: &str,
-        tool_call_id: &str,
-        tool_name: &str,
-        summary: &str,
+        card: BoolApproval,
         cancel: CancellationToken,
     ) -> Result<bool, String> {
         let approval_id = format!("subagent-approval-{}", ids.uuid());
         let (tx, rx) = oneshot::channel::<ApprovalDecision>();
         self.register(approval_id.clone(), tx);
 
-        ui.send(UiEvent::Turns(Event::Generation(Box::new(GenerationEvent {
+        let BoolApproval { stream_id, tool_call_id, tool_name, summary, details } = card;
+        let prompt = GenerationEvent {
             owner: owner.clone(),
-            stream_id: stream_id.to_owned(),
+            stream_id: stream_id.clone(),
             body: GenerationEventBody::Approval(ApprovalPrompt {
                 approval_id: approval_id.clone(),
-                tool_call_id: tool_call_id.to_owned(),
-                tool_name: tool_name.to_owned(),
-                summary: JsString::from(summary.to_owned()),
-                details: None,
+                tool_call_id,
+                tool_name,
+                summary: JsString::from(summary),
+                details,
                 preview: None,
                 reading: None,
                 scopes: Some(vec![ToolApprovalScope::Once]),
                 auto_would_judge: false,
             }),
-        }))));
+        };
+        self.publish(ui, prompt);
 
         let (allowed, withdrawn_outcome) = tokio::select! {
             res = rx => match res {
@@ -109,11 +136,8 @@ impl DesktopAcpApprovals {
             }
         };
 
-        ui.send(UiEvent::Turns(Event::Generation(Box::new(GenerationEvent {
-            owner: owner.clone(),
-            stream_id: stream_id.to_owned(),
-            body: GenerationEventBody::ApprovalWithdrawn { approval_id, outcome: withdrawn_outcome },
-        }))));
+        let withdrawn = GenerationEventBody::ApprovalWithdrawn { approval_id, outcome: withdrawn_outcome };
+        self.publish(ui, GenerationEvent { owner: owner.clone(), stream_id, body: withdrawn });
 
         Ok(allowed)
     }
@@ -185,7 +209,7 @@ impl GenerationApprovalPort for DesktopAcpApprovalPort {
                 .collect()
         });
 
-        self.ui.send(UiEvent::Turns(Event::Generation(Box::new(GenerationEvent {
+        let card = GenerationEvent {
             owner: self.owner.clone(),
             stream_id: prompt.stream_id.clone(),
             body: GenerationEventBody::Approval(ApprovalPrompt {
@@ -199,7 +223,8 @@ impl GenerationApprovalPort for DesktopAcpApprovalPort {
                 scopes,
                 auto_would_judge: false,
             }),
-        }))));
+        };
+        self.approvals.publish(&self.ui, card);
 
         let (outcome, withdrawn_outcome) = tokio::select! {
             res = rx => match res {
@@ -227,11 +252,9 @@ impl GenerationApprovalPort for DesktopAcpApprovalPort {
             }
         };
 
-        self.ui.send(UiEvent::Turns(Event::Generation(Box::new(GenerationEvent {
-            owner: self.owner.clone(),
-            stream_id: prompt.stream_id,
-            body: GenerationEventBody::ApprovalWithdrawn { approval_id, outcome: withdrawn_outcome },
-        }))));
+        let withdrawn = GenerationEventBody::ApprovalWithdrawn { approval_id, outcome: withdrawn_outcome };
+        let event = GenerationEvent { owner: self.owner.clone(), stream_id: prompt.stream_id, body: withdrawn };
+        self.approvals.publish(&self.ui, event);
 
         outcome
     }
@@ -427,7 +450,7 @@ mod tests {
     use aiden_shared::tool_approval_scope::ToolApprovalScope;
     use tokio_util::sync::CancellationToken;
 
-    use super::{DesktopAcpApprovalPort, DesktopAcpApprovals, effective_acp_permission};
+    use super::{BoolApproval, DesktopAcpApprovalPort, DesktopAcpApprovals, effective_acp_permission};
     use crate::app::{UiEvent, UiSender, WakeSlot};
     use crate::turns::Event;
 
@@ -522,10 +545,13 @@ mod tests {
             &ui,
             &ids,
             &owner,
-            "stream-sub-1",
-            "tc-2",
-            "write_file",
-            "Write src/lib.rs",
+            BoolApproval {
+                stream_id: "stream-sub-1".to_owned(),
+                tool_call_id: "tc-2".to_owned(),
+                tool_name: "write_file".to_owned(),
+                summary: "Write src/lib.rs".to_owned(),
+                details: Some(aiden_json::json!({ "kind": "subagent-workspace-write" })),
+            },
             CancellationToken::new(),
         );
         let resolver2 = tokio::task::spawn_blocking(move || {
@@ -537,6 +563,7 @@ mod tests {
                 panic!("expected approval card");
             };
             assert_eq!(prompt.tool_name, "write_file");
+            assert!(prompt.details.is_some(), "the card must carry what it decides on");
             assert!(approvals_bg2.resolve(&prompt.approval_id, ApprovalDecision::Deny));
         });
         let allowed = bool_fut.await.unwrap();

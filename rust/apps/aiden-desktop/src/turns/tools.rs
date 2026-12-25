@@ -876,13 +876,17 @@ impl WorkspaceTools {
             .ok()
             .flatten()
             .and_then(|m| m.get("providerId").and_then(Value::as_str).map(str::to_owned));
+        // A routine, handoff or other turn that no person started may not delegate.
+        let subagent_turn = self.turn_audiences.of(chat_id);
+        let subagent_excluded: std::collections::HashSet<String> =
+            subagent_turn.excluded_tool_names.iter().cloned().collect();
         let subagents_allowed = aiden_subagents::eligibility::subagents_allowed_for_generation(
             &aiden_subagents::eligibility::SubagentEligibilityInput {
-                assistant_mode: false,
+                assistant_mode: subagent_turn.assistant,
                 provider_id: subagent_provider_id.as_deref(),
                 allow_subagents: self.subagents_enabled,
-                usage_source: Some("chat"),
-                excluded_tool_names: None,
+                usage_source: Some(subagent_turn.usage_source.as_deref().unwrap_or("chat")),
+                excluded_tool_names: Some(&subagent_excluded),
                 workspace_id: workspace_id.as_deref(),
                 folder_path: subagent_workspace_root.as_deref().and_then(|p| p.to_str()),
                 permission: permission.as_deref().unwrap_or("ask"),

@@ -1986,6 +1986,7 @@ impl App {
                 post_turn_settlement: Arc::clone(&s.post_turn_settlement),
                 fork_summaries: s.fork_summaries.clone(),
                 titles: s.titles.clone(),
+                helper_cards: Arc::clone(&s.acp_approvals),
                 tool_folders: s.tool_folders.clone(),
                 chat_workspaces: s.chat_workspaces.clone(),
                 skills: s.skills.clone(),
@@ -2015,6 +2016,7 @@ impl App {
                 attachments: s.remote.attachment_store(),
             }));
         remote_runtime.set_provider_services(s.provider_services.clone());
+        s.acp_approvals.attach_phones(&remote_runtime.mirror());
         // NOTE D-remote-d: `/server/keep-awake` reads and applies this window's controller.
         remote_runtime.set_keep_awake(self.keep_awake.slot());
         // NOTE R-remote/F3: `answerQuestionnaireAsHost` — a paired controller answers a window
@@ -2061,6 +2063,8 @@ impl App {
         s.extensions.set_pi_runtime(pi_runtime.clone());
         s.btw.set_pi_runtime(pi_runtime.clone());
         s.subagents.set_pi_runtime(pi_runtime.clone());
+        // A started chat's helpers stay within its lead's limit, like its own turn.
+        s.subagents.attach_started_chats(Arc::clone(&s.child_chats.links));
         s.bots.set_pi_runtime(pi_runtime.clone());
         s.bots.runtime.attach_quit_fence(s.quit.clone());
         s.bots.runtime.attach_host(
@@ -3560,11 +3564,7 @@ impl App {
         let mut state = std::mem::take(&mut self.approvals);
         state.clear_answered();
         if !previous.is_empty() {
-            if let Some(pending) = state.pending.clone()
-                && self.detach_local_approval_on_leave(&previous, &pending)
-            {
-                state.pending = None;
-            }
+            state.keep_waiting(|pending| !self.detach_local_approval_on_leave(&previous, pending));
             if state.pending.is_some() {
                 self.approvals_by_chat.insert(previous, state);
             }

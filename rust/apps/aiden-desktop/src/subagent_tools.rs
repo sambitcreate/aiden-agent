@@ -24,21 +24,19 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use aiden_approvals::approval_mode::{ApprovalMode, MacGrantClass, effective_approval_mode, workspace_approval_policy};
 use aiden_chat_orchestration::mcp::load_mcp_servers_from_value;
 use aiden_config::PortableConfigStores;
 use aiden_core::{Clock, EnvSnapshot, IdSource};
 use aiden_feature_settings::subagents::{
     AgentApprovalStatus, ApproveWatchdogRequest, RevokeWatchdogRequest, WatchdogGuidanceItem, WatchdogGuidanceListView,
 };
-use aiden_generation_core::contracts::{GenerationOwner, GenerationOwnerKind};
 use aiden_json::Value;
 use aiden_mcp::rpc::McpClient;
 use aiden_mcp::server::{McpServer, McpTransport};
 use aiden_subagent_tools::file_mutation::workspace_write::{
     ManagedWorktreeInfo, RequestApprovalFn as WorkspaceWriteRequestApprovalFn, SubagentWorkspaceWriteApprovalBrokerV2,
-    SubagentWorkspaceWriteApprovalBrokerV2Input, SubagentWorkspaceWriteToolBindingV2, WorkspaceOperationRegistry,
-    WorkspacePermission, WorkspaceRecord, WorkspaceWriteToolDescriptor, create_subagent_workspace_write_tools,
+    SubagentWorkspaceWriteApprovalBrokerV2Input, WorkspaceOperationRegistry, WorkspacePermission, WorkspaceRecord,
+    create_subagent_workspace_write_tools,
 };
 use aiden_subagent_tools::mcp::client_core::{
     IsolatedSubagentMcpClient, IsolatedSubagentMcpClientDependencies, MakeTransportOptions, McpClientIsolatedAdapter,
@@ -59,16 +57,15 @@ use aiden_subagent_tools::mcp::read::{
     SubagentMcpReadErrorCode, SubagentMcpReadHost, create_read_only_subagent_mcp_tools,
 };
 use aiden_subagent_tools::shell::broker::{
-    ShellRequestApprovalFn, ShellToolDescriptor, SubagentShellBrokerV2, SubagentShellBrokerV2Input,
-    SubagentShellProfile, create_subagent_shell_tool, subagent_shell_profile,
+    ShellRequestApprovalFn, SubagentShellBrokerV2, SubagentShellBrokerV2Input, SubagentShellProfile,
+    subagent_shell_profile,
 };
 use aiden_subagent_tools::watchdog::child_lsp::WorkspaceLspPrepass;
 use aiden_subagent_tools::watchdog::core::{
     SubagentWatchdogCadence, SubagentWatchdogSettings, resolve_effective_subagent_watchdog_config,
 };
 use aiden_subagent_tools::watchdog::runner::{
-    AcceptanceGateEvaluation, CreateSubagentWatchdogControllerInput, SubagentWatchdogController, WatchdogInvokeFn,
-    evaluate_subagent_acceptance_gate,
+    CreateSubagentWatchdogControllerInput, SubagentWatchdogController, WatchdogInvokeFn,
 };
 use aiden_subagent_tools::watchdog::trust::{
     SubagentWatchdogGuidanceListResponse, SubagentWatchdogService, SubagentWatchdogWorkspaceRef, dispatch_watchdog_ipc,
@@ -105,6 +102,7 @@ use aiden_subagents::authority_v2::{SubagentAuthorityV2, SubagentMcpScopeV2, Sub
 use aiden_subagents::child_runtime::SubagentLspPrepass;
 use aiden_subagents::feature_flag::{subagent_lsp_prepass_enabled, subagent_watchdog_enabled};
 use aiden_subagents::run_store_v2::SubagentRunStoreV2;
+use aiden_subagents::wire::SubagentRole;
 use aiden_web::search::core::{WebSearchRequest, WebSearchResultSet, normalize_web_search_error};
 use aiden_web::search::registry::CredentialMode;
 use aiden_web::search::{AdapterRequest, ExaAdapter, SearchAdapter};
@@ -114,8 +112,10 @@ use tokio_util::sync::CancellationToken;
 use crate::app::UiSender;
 use crate::turns::acp::DesktopAcpApprovals;
 
+pub mod approval_cards;
 pub mod child_grant;
 pub mod child_mcp_read;
+pub mod prior_effects;
 #[cfg(test)]
 mod retry_authority_tests;
 
@@ -580,90 +580,6 @@ impl DesktopSubagentTools {
         ))
     }
 
-    /// Approval callback for subagent workspace-write brokers, routing to real desktop approval cards.
-    pub fn write_approval_callback(&self, stream_id: String) -> WorkspaceWriteRequestApprovalFn {
-        let ui = self.ui.clone();
-        let ids = Arc::clone(&self.ids);
-        let approvals = Arc::clone(&self.approvals);
-        Arc::new(move |desc, cancel, _owner| {
-            let ui = ui.clone();
-            let ids = Arc::clone(&ids);
-            let approvals = Arc::clone(&approvals);
-            let stream_id = stream_id.clone();
-            Box::pin(async move {
-                let owner = GenerationOwner { kind: GenerationOwnerKind::Renderer, id: "desktop".to_owned() };
-                approvals
-                    .request_bool_approval(
-                        &ui,
-                        &ids,
-                        &owner,
-                        &stream_id,
-                        &desc.tool_call_id,
-                        &desc.tool_name,
-                        &desc.summary,
-                        cancel,
-                    )
-                    .await
-            })
-        })
-    }
-
-    /// Approval callback for subagent shell brokers, routing to real desktop approval cards.
-    pub fn shell_approval_callback(&self, stream_id: String) -> ShellRequestApprovalFn {
-        let ui = self.ui.clone();
-        let ids = Arc::clone(&self.ids);
-        let approvals = Arc::clone(&self.approvals);
-        Arc::new(move |desc, cancel, _owner| {
-            let ui = ui.clone();
-            let ids = Arc::clone(&ids);
-            let approvals = Arc::clone(&approvals);
-            let stream_id = stream_id.clone();
-            Box::pin(async move {
-                let owner = GenerationOwner { kind: GenerationOwnerKind::Renderer, id: "desktop".to_owned() };
-                approvals
-                    .request_bool_approval(
-                        &ui,
-                        &ids,
-                        &owner,
-                        &stream_id,
-                        &desc.tool_call_id,
-                        &desc.tool_name,
-                        &desc.summary,
-                        cancel,
-                    )
-                    .await
-            })
-        })
-    }
-
-    /// Approval callback for subagent MCP mutation brokers, routing to real desktop approval cards.
-    pub fn mcp_mutation_approval_callback(&self, stream_id: String) -> RequestMutationApprovalFn {
-        let ui = self.ui.clone();
-        let ids = Arc::clone(&self.ids);
-        let approvals = Arc::clone(&self.approvals);
-        Arc::new(move |desc, cancel, _owner| {
-            let ui = ui.clone();
-            let ids = Arc::clone(&ids);
-            let approvals = Arc::clone(&approvals);
-            let stream_id = stream_id.clone();
-            Box::pin(async move {
-                let owner = GenerationOwner { kind: GenerationOwnerKind::Renderer, id: "desktop".to_owned() };
-                approvals
-                    .request_bool_approval(
-                        &ui,
-                        &ids,
-                        &owner,
-                        &stream_id,
-                        &desc.tool_call_id,
-                        &desc.tool_name,
-                        &desc.summary,
-                        cancel,
-                    )
-                    .await
-            })
-        })
-    }
-
     /// TS `resolveProductionSubagentMcpInventory`: the remote MCP servers and tools a helper may
     /// request this turn (bounded discovery deadline, cached per server and credential revision).
     /// Empty unless the V2 store and the child-MCP rollout are on. Blocks the caller for at most
@@ -718,35 +634,6 @@ impl DesktopSubagentTools {
         std::thread::scope(|scope| scope.spawn(discover).join().ok().flatten()).unwrap_or_default()
     }
 
-    /// Approval callback for subagent outbound (web search / read-only MCP) brokers, routing to
-    /// real desktop approval cards (TS `prepareOutboundApproval` -> `input.requestApproval`).
-    pub fn outbound_approval_callback(&self, stream_id: String) -> OutboundApprovalCallback {
-        let ui = self.ui.clone();
-        let ids = Arc::clone(&self.ids);
-        let approvals = Arc::clone(&self.approvals);
-        Arc::new(move |prompt, cancel, _owner| {
-            let ui = ui.clone();
-            let ids = Arc::clone(&ids);
-            let approvals = Arc::clone(&approvals);
-            let stream_id = stream_id.clone();
-            Box::pin(async move {
-                let owner = GenerationOwner { kind: GenerationOwnerKind::Renderer, id: "desktop".to_owned() };
-                approvals
-                    .request_bool_approval(
-                        &ui,
-                        &ids,
-                        &owner,
-                        &stream_id,
-                        &prompt.tool_call_id,
-                        &prompt.tool_name,
-                        &prompt.summary,
-                        cancel,
-                    )
-                    .await
-            })
-        })
-    }
-
     /// TS `createSubagentOutboundApprovalBrokerV2`: one owner-bound, one-shot user grant per exact
     /// child web/MCP-read call, recorded in the shared approval ledger on the app clock.
     pub fn create_outbound_approval_broker(
@@ -768,7 +655,6 @@ impl DesktopSubagentTools {
         )
     }
 
-    /// Resolves a live [`WorkspaceRecord`] from `PortableConfigStores` with effective approval permission.
     /// The saved workspace record (`configStore.getWorkspace(id)`), for admission checks.
     pub(crate) fn workspace_object(&self, workspace_id: &str) -> Option<aiden_json::Object> {
         let doc = self.stores.local.load().ok()?;
@@ -779,6 +665,7 @@ impl DesktopSubagentTools {
             .cloned()
     }
 
+    /// Resolves a live [`WorkspaceRecord`] from `PortableConfigStores` with effective approval permission.
     pub fn resolve_workspace_record(
         &self,
         workspace_id: &str,
@@ -832,36 +719,19 @@ impl DesktopSubagentTools {
         })
     }
 
-    /// Creates a live [`SubagentWorkspaceWriteApprovalBrokerV2`] bound to `workspace` and desktop stores.
-    pub fn create_workspace_write_broker(
-        self: &Arc<Self>,
-        grant: &ChildGrant,
-        child_id: String,
-        child_label: String,
-        workspace: WorkspaceRecord,
-        request_approval: WorkspaceWriteRequestApprovalFn,
-        run_signal: Option<CancellationToken>,
-    ) -> Result<SubagentWorkspaceWriteApprovalBrokerV2, String> {
-        self.create_workspace_write_broker_with_grant(
-            grant,
-            child_id,
-            child_label,
-            workspace,
-            request_approval,
-            run_signal,
-            None,
-        )
-    }
-
-    /// [`Self::create_workspace_write_broker`] with a background launch's upfront write run grant
-    /// (TS `preGrantedRunGrant: entry.runGrants.writeRunGrant`).
+    /// The broker every file change of a helper goes through, in `workspace`. Only an implementer
+    /// can be granted the whole run at once; any other role asks for each change.
+    /// `parent_permission` is what the launching turn may do. `pre_granted_run_grant` is a
+    /// background launch's upfront grant (TS `entry.runGrants.writeRunGrant`).
     #[allow(clippy::too_many_arguments, reason = "mirrors the TS write broker input one field per argument")]
     pub fn create_workspace_write_broker_with_grant(
         self: &Arc<Self>,
         grant: &ChildGrant,
         child_id: String,
         child_label: String,
+        role: SubagentRole,
         workspace: WorkspaceRecord,
+        parent_permission: WorkspacePermission,
         request_approval: WorkspaceWriteRequestApprovalFn,
         run_signal: Option<CancellationToken>,
         pre_granted_run_grant: Option<Arc<aiden_approvals::subagent_run_grant::SubagentRunGrantV2>>,
@@ -876,7 +746,7 @@ impl DesktopSubagentTools {
             authority: grant.authority().clone(),
             child_id,
             child_label,
-            parent_permission: Some(workspace.permission),
+            parent_permission: Some(parent_permission),
             workspace,
             workspace_root,
             bindings,
@@ -892,36 +762,22 @@ impl DesktopSubagentTools {
             binary: None,
             test_hooks: None,
             run_signal,
-            implementer_run_grant: true,
+            implementer_run_grant: role == SubagentRole::Implementer,
             pre_granted_run_grant,
             registry: Some(Arc::clone(&self.workspace_operations)),
             now: Some(Arc::new(move || clock.now_ms())),
         })
     }
 
-    /// Creates a live [`SubagentShellBrokerV2`] bound to `workspace` and desktop stores.
-    pub fn create_shell_broker(
-        self: &Arc<Self>,
-        grant: &ChildGrant,
-        child_id: String,
-        child_label: String,
-        workspace: WorkspaceRecord,
-        request_approval: ShellRequestApprovalFn,
-        run_signal: Option<CancellationToken>,
-    ) -> Result<SubagentShellBrokerV2, String> {
-        self.create_shell_broker_with_grant(grant, child_id, child_label, workspace, request_approval, run_signal, None)
-    }
-
     /// TS `sharedShellGrant`: an implementer's run-scoped shell grant, created once per run and
     /// shared by its shell broker and its acceptance host verifier (`preGrantedShellRunGrant`).
-    /// `Full` when the workspace is Full (granted from the start), else `Ask`.
+    /// `Full` when the workspace and the turn are Full (granted from the start), else `Ask`.
     pub fn implementer_shell_run_grant(
         &self,
         authority: &SubagentAuthorityV2,
-        workspace: &WorkspaceRecord,
+        permission: WorkspacePermission,
     ) -> Arc<aiden_approvals::subagent_run_grant::SubagentRunGrantV2> {
-        use aiden_subagent_tools::file_mutation::workspace_write::WorkspacePermission;
-        let permission = if workspace.permission == WorkspacePermission::Full {
+        let permission = if permission == WorkspacePermission::Full {
             aiden_approvals::gate::GateAccess::Full
         } else {
             aiden_approvals::gate::GateAccess::Ask
@@ -935,14 +791,18 @@ impl DesktopSubagentTools {
         ))
     }
 
-    /// [`Self::create_shell_broker`] with a shared run grant (TS `sharedShellGrant`).
+    /// The broker every shell command of a helper goes through, as
+    /// [`Self::create_workspace_write_broker_with_grant`]; its run grant is shared with the
+    /// acceptance verifier (TS `sharedShellGrant`).
     #[allow(clippy::too_many_arguments, reason = "mirrors the TS shell broker input one field per argument")]
     pub fn create_shell_broker_with_grant(
         self: &Arc<Self>,
         grant: &ChildGrant,
         child_id: String,
         child_label: String,
+        role: SubagentRole,
         workspace: WorkspaceRecord,
+        parent_permission: WorkspacePermission,
         request_approval: ShellRequestApprovalFn,
         run_signal: Option<CancellationToken>,
         pre_granted_run_grant: Option<Arc<aiden_approvals::subagent_run_grant::SubagentRunGrantV2>>,
@@ -956,7 +816,7 @@ impl DesktopSubagentTools {
             authority: grant.authority().clone(),
             child_id,
             child_label,
-            parent_permission: Some(workspace.permission),
+            parent_permission: Some(parent_permission),
             workspace,
             workspace_root,
             ledger: Arc::clone(&self.approval_ledger),
@@ -972,7 +832,7 @@ impl DesktopSubagentTools {
             run_shell: None,
             binary: None,
             run_signal,
-            implementer_run_grant: true,
+            implementer_run_grant: role == SubagentRole::Implementer,
             pre_granted_run_grant,
             registry: Some(Arc::clone(&self.workspace_operations)),
             now: Some(Arc::new(move || clock.now_ms())),
@@ -1086,7 +946,7 @@ impl DesktopSubagentTools {
             current_authority: grant.current(),
             consume_network_operation: grant.consume(),
             request_approval,
-            find_prior_unknown_effect: Arc::new(|_| Box::pin(async { Ok(false) })),
+            find_prior_unknown_effect: prior_effects::find_prior_unknown_mutation(self.run_store_v2.clone()),
             run_signal,
             now: Some(Arc::new(move || clock.now_ms())),
             random_uuid: None,
@@ -1094,11 +954,13 @@ impl DesktopSubagentTools {
         })
     }
 
-    /// Executes a workflow `runs.host(...)` command through the real `SubagentShellBrokerV2`.
+    /// Executes a workflow `runs.host(...)` command through the real `SubagentShellBrokerV2`, with
+    /// no more than the turn's own `parent_permission`.
     #[allow(clippy::too_many_arguments)]
     pub async fn run_workflow_host_command(
         self: &Arc<Self>,
         workspace: WorkspaceRecord,
+        parent_permission: WorkspacePermission,
         chat_id: String,
         generation_id: String,
         workflow_id: String,
@@ -1113,9 +975,11 @@ impl DesktopSubagentTools {
         let ws_root = workspace.folder_path.as_deref().map(PathBuf::from);
         let clock = Arc::clone(&self.clock);
         let ctx = WorkflowHostShellBrokerContext {
-            parent_permission: workspace.permission,
+            parent_permission,
             workspace,
-            shell_enabled: true,
+            // The V2 store holds the durable record of the command (`runWorkflowHostCommand`).
+            shell_enabled: self.run_store_v2.is_some()
+                && aiden_subagents::feature_flag::subagent_child_shell_enabled(&self.env_map),
             chat_id: chat_id.clone(),
             generation_id,
             owner_document_id: format!("doc-{chat_id}"),
@@ -1182,19 +1046,6 @@ impl DesktopSubagentTools {
             lsp_prepass: v.get("lspPrepass").and_then(Value::as_bool),
         });
         resolve_effective_subagent_watchdog_config(wd_settings.as_ref(), &self.env_map)
-    }
-
-    /// Evaluates the boundary acceptance gate (LSP blockers + boundary Watchdog verdict).
-    pub async fn evaluate_child_watchdog_boundary(
-        &self,
-        controller: &SubagentWatchdogController,
-        changed_files: Vec<String>,
-        lsp_blockers: Vec<String>,
-        summary: String,
-        signal: Option<CancellationToken>,
-    ) -> AcceptanceGateEvaluation {
-        evaluate_subagent_acceptance_gate(true, lsp_blockers, changed_files, summary, None, Some(controller), signal)
-            .await
     }
 
     /// Dispatches a Settings/IPC watchdog guidance action (`list`, `approve`, `revoke`).
@@ -1351,19 +1202,6 @@ impl DesktopSubagentTools {
         parse_workflow_script_request(raw, options)
     }
 
-    /// Creates the bounded subagent workspace-write tool descriptors and bindings (`write_file`, `edit_file`).
-    pub fn create_workspace_write_tools(
-        &self,
-        implementer: bool,
-    ) -> (Vec<WorkspaceWriteToolDescriptor>, Vec<SubagentWorkspaceWriteToolBindingV2>) {
-        create_subagent_workspace_write_tools(implementer)
-    }
-
-    /// Creates the inert subagent shell tool descriptor (must be wrapped by the main-owned shell broker).
-    pub fn create_shell_tool(&self, implementer: bool) -> ShellToolDescriptor {
-        create_subagent_shell_tool(implementer)
-    }
-
     /// Returns a snapshot of the process environment captured at open time.
     /// The profile folder (`app.getPath("userData")`).
     pub(crate) fn user_data_dir(&self) -> &Path {
@@ -1371,7 +1209,7 @@ impl DesktopSubagentTools {
     }
 
     /// The portable config stores (`settings.json`, `config.json`) this runtime reads settings from.
-    pub fn config_stores(&self) -> &PortableConfigStores {
+    pub fn config_stores(&self) -> &Arc<PortableConfigStores> {
         &self.stores
     }
 
@@ -1517,19 +1355,11 @@ pub fn resolve_workspace_record_in(
         .map(|p| p.to_string_lossy().into_owned())
         .or_else(|| ws.and_then(|w| w.get("folderPath").and_then(Value::as_str)).map(str::to_owned))?;
     let canonical = std::fs::canonicalize(&folder).map(|p| p.to_string_lossy().into_owned()).unwrap_or(folder);
-    let settings_inner = settings_doc.as_ref().and_then(|d| d.get("settings"));
-    let global_mode = effective_approval_mode(settings_inner, true);
-    let policy = workspace_approval_policy(ws, global_mode);
-    let permission = if policy.chat_only {
-        WorkspacePermission::Read
-    } else if policy.mode == ApprovalMode::Never
-        && policy.mac_grants.contains(&MacGrantClass::Files)
-        && policy.mac_grants.contains(&MacGrantClass::Shell)
-    {
-        WorkspacePermission::Full
-    } else {
-        WorkspacePermission::Ask
-    };
+    let permission = crate::subagents_ui::turn_permission::permission_under(
+        ws,
+        settings_doc.as_ref().and_then(|d| d.get("settings")),
+        None,
+    );
     let name = ws
         .and_then(|w| w.get("name").and_then(Value::as_str))
         .filter(|s| !s.is_empty())

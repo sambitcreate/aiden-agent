@@ -136,6 +136,8 @@ pub struct WorkflowCustomAgentBinding {
     pub name: String,
     pub digest: String,
     pub prompt_body: String,
+    /// TS `narrowed.readToolCeiling`: the read tools the agent declares.
+    pub read_tool_ceiling: Vec<String>,
     pub allowed_write_tools: Option<Vec<String>>,
 }
 
@@ -884,7 +886,10 @@ impl WorkflowSupervisor {
                 definition: &definition,
                 requested_role: task.role,
                 requested_capabilities: to_requested_capabilities(&requested),
-                inherited_read_ceiling: Vec::new(),
+                inherited_read_ceiling: aiden_subagents::capability_profile::SUBAGENT_READ_TOOL_NAMES
+                    .iter()
+                    .map(|name| (*name).to_owned())
+                    .collect(),
                 requested_max_turns: task.max_turns,
                 default_max_turns: MAX_SUBAGENT_CHILD_TURNS,
                 requested_model: task.model.clone(),
@@ -910,6 +915,7 @@ impl WorkflowSupervisor {
                 name: definition.name.clone(),
                 digest: definition.digest.clone(),
                 prompt_body: definition.prompt_body.clone(),
+                read_tool_ceiling: narrowed.read_tool_ceiling,
                 allowed_write_tools: narrowed.allowed_write_tools,
             },
             caps,
@@ -1911,7 +1917,13 @@ impl WorkflowSupervisor {
         if !allow_acceptance {
             deps.gates_disabled = true;
         }
-        let attestation_required = allow_acceptance && task.acceptance.is_some();
+        let attestation_required = allow_acceptance
+            && aiden_subagents::supervisor::acceptance_attestation_required(
+                &deps,
+                aiden_subagents::wire::SubagentExecutionModeV2::Foreground,
+                &task,
+                &authority,
+            );
         let max_turns = task.max_turns.unwrap_or(MAX_SUBAGENT_CHILD_TURNS);
         let consume = prepared.consume_network_operation.clone();
         let counting_usage = Arc::clone(&usage);

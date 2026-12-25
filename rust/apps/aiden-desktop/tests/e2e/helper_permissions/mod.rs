@@ -1,0 +1,196 @@
+//! Rust-only: what a helper, a workflow stage and a started chat's helper may do without asking, in
+//! Ask, Auto and Full, driven through the real `subagent` tool against the loopback fake provider.
+//! The rules are main's (`f50cd3847e`):
+//!
+//! - `subagent-foreground-persistence-v2.ts` / `subagent-background-bridge.ts`
+//!   `implementerRunGrant: role === "implementer"`: only an implementer gets one grant for its run.
+//!   Every shell command and file change of another role asks on its own, in Full too
+//!   (`subagent-shell-broker-v2.ts` `beforeToolCall`).
+//! - `parentPermission`: Full only when the workspace and the turn are both Full, so a started
+//!   chat's lower approval limit reaches its helpers.
+//! - `subagent-child-runner.ts` 783-800: the project's own language server runs only for an
+//!   implementer with shell access in Full with an acceptance gate.
+
+mod started_chat;
+mod workflow_stages;
+
+use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario};
+use aiden_fake_provider::ToolScenarioHandle;
+use aiden_json::{Object, Value};
+
+pub(crate) fn object(val: Value) -> Object {
+    val.as_object().expect("json object").clone()
+}
+
+/// The three ways a workspace can be set up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mode {
+    Ask,
+    Auto,
+    Full,
+}
+
+pub(crate) const MODES: [Mode; 3] = [Mode::Ask, Mode::Auto, Mode::Full];
+
+/// An app past onboarding whose workspace runs in `mode`.
+pub(crate) fn launch(mode: Mode) -> AppHarness {
+    let permission = if mode == Mode::Full { "full" } else { "ask" };
+    let mut app = AppHarness::launch(
+        Options::default().with_workspace("Aiden E2E workspace").with_workspace_permission(permission),
+    );
+    app.finish_lm_studio_onboarding();
+    let global = match mode {
+        Mode::Ask => "ask",
+        Mode::Auto => "auto",
+        Mode::Full => return app,
+    };
+    // Onboarding gives the starter workspace its own mode; follow the global one set here.
+    app.h.update(|s, _| {
+        aiden_feature_composer::ComposerHost::change_workspace_approvals(
+            s,
+            aiden_feature_composer::ComposerApprovalsPatch { approval_mode: Some(None), permission: None },
+        )
+        .expect("follow global mode");
+        s.services.settings.set(&aiden_json::json!({ "approvalMode": global })).expect("mode saved");
+    });
+    app.pump();
+    app
+}
+
+pub(crate) fn call(name: &str, arguments: Value) -> ScriptedCall {
+    ScriptedCall { name: name.to_owned(), arguments: object(arguments) }
+}
+
+pub(crate) fn scenario(
+    app: &AppHarness,
+    prompt: &str,
+    calls: Vec<ScriptedCall>,
+    final_text: &str,
+) -> ToolScenarioHandle {
+    app.provider
+        .enqueue_tool_scenario(ToolScenario { prompt: prompt.to_owned(), calls, final_text: final_text.to_owned() })
+        .expect("enqueue scenario")
+}
+
+/// The allow button of the approval card on screen (`chat-approval-card.tsx:786-801`: "Allow for
+/// run" for an implementer's run grant, else "Allow once").
+pub(crate) fn allow_button(app: &AppHarness) -> Option<&'static str> {
+    ["Allow once", "Allow for run"].into_iter().find(|name| app.button(name).is_some())
+}
+
+/// What the open card shows: the texts of every live element, joined.
+fn screen(app: &AppHarness) -> String {
+    app.h.elements().iter().filter(|e| !e.inert).filter_map(|e| e.text.clone()).collect::<Vec<_>>().join("\n")
+}
+
+/// Allows every card until `done` is on screen. Returns each card as `(allow label, screen text)`.
+pub(crate) fn allow_until(app: &mut AppHarness, done: &str) -> Vec<(String, String)> {
+    let mut cards = Vec::new();
+    loop {
+        app.wait_until("a card or the end of the turn", |a| allow_button(a).is_some() || a.has_text_containing(done));
+        let Some(label) = allow_button(app) else { return cards };
+        cards.push((label.to_owned(), screen(app)));
+        assert!(cards.len() < 12, "cards never end: {cards:?}");
+        app.click_button(label);
+        app.pump();
+    }
+}
+
+/// Runs one foreground helper with `calls` and allows its cards; returns the cards and the child.
+fn run_helper(
+    app: &mut AppHarness,
+    role: &str,
+    capabilities: Value,
+    calls: Vec<ScriptedCall>,
+) -> (Vec<(String, String)>, ToolScenarioHandle) {
+    let marker = format!("E2E helper permission child ({role})");
+    let child = scenario(app, &marker, calls, "The child is finished.");
+    let prompt = format!("Helper permissions: hand this to a {role}.");
+    scenario(
+        app,
+        &prompt,
+        vec![call(
+            "subagent",
+            aiden_json::json!({
+                "execution": "foreground",
+                "capabilities": capabilities,
+                "tasks": [{ "role": role, "label": "Check the notes", "task": marker }]
+            }),
+        )],
+        "The lead has its answer.",
+    );
+    app.send_with_button(&prompt);
+    let cards = allow_until(app, "The lead has its answer.");
+    let state = child.state();
+    assert!(state.error.is_none() && state.completed, "{state:?}");
+    (cards, child)
+}
+
+fn shell_only() -> Value {
+    aiden_json::json!({ "workspaceRead": true, "workspaceWrite": false, "shell": true, "web": false, "mcp": [] })
+}
+
+/// F-A: a scout's every command waits for its own card with the exact command, whatever the mode.
+#[test]
+fn each_command_of_a_helper_that_is_no_implementer_asks_with_the_command_shown() {
+    for mode in MODES {
+        let mut app = launch(mode);
+        let calls = vec![
+            call("run_command", aiden_json::json!({ "command": "echo first-scout-command" })),
+            call("run_command", aiden_json::json!({ "command": "echo second-scout-command" })),
+        ];
+        let (cards, child) = run_helper(&mut app, "scout", shell_only(), calls);
+        assert_eq!(cards.len(), 2, "{mode:?}: one card for each command: {cards:?}");
+        for (card, command) in cards.iter().zip(["echo first-scout-command", "echo second-scout-command"]) {
+            assert_eq!(card.0, "Allow once", "{mode:?}");
+            assert!(card.1.contains(command), "{mode:?}: the card shows `{command}`: {}", card.1);
+        }
+        let results = aiden_json::to_string(&child.state().results[1].1);
+        assert!(results.contains("second-scout-command"), "{mode:?}: {results}");
+    }
+}
+
+/// F-A: a reviewer's every file change waits for its own card with the path and the change.
+#[test]
+fn each_file_change_of_a_helper_that_is_no_implementer_asks_with_the_change_shown() {
+    for mode in MODES {
+        let mut app = launch(mode);
+        let capabilities = aiden_json::json!({ "workspaceRead": true, "workspaceWrite": true, "shell": false, "web": false, "mcp": [] });
+        let calls = vec![
+            call("write_file", aiden_json::json!({ "path": "first-note.md", "content": "first reviewer line\n" })),
+            call("write_file", aiden_json::json!({ "path": "second-note.md", "content": "second reviewer line\n" })),
+        ];
+        let (cards, _child) = run_helper(&mut app, "reviewer", capabilities, calls);
+        assert_eq!(cards.len(), 2, "{mode:?}: one card for each change: {cards:?}");
+        for (card, (path, line)) in
+            cards.iter().zip([("first-note.md", "first reviewer line"), ("second-note.md", "second reviewer line")])
+        {
+            assert_eq!(card.0, "Allow once", "{mode:?}");
+            assert!(card.1.contains(path) && card.1.contains(line), "{mode:?}: {}", card.1);
+        }
+        assert_eq!(
+            std::fs::read_to_string(app.workspace_dir().join("second-note.md")).expect("written"),
+            "second reviewer line\n"
+        );
+    }
+}
+
+/// An implementer keeps main's one grant for its run: a single "Allow for run" card in Ask and
+/// Auto, none in Full.
+#[test]
+fn an_implementers_commands_share_one_grant_for_the_run() {
+    for mode in MODES {
+        let mut app = launch(mode);
+        let calls = vec![
+            call("run_command", aiden_json::json!({ "command": "echo first-implementer-command" })),
+            call("run_command", aiden_json::json!({ "command": "echo second-implementer-command" })),
+        ];
+        let (cards, _child) = run_helper(&mut app, "implementer", shell_only(), calls);
+        if mode == Mode::Full {
+            assert!(cards.is_empty(), "{cards:?}");
+        } else {
+            assert_eq!(cards.len(), 1, "{mode:?}: {cards:?}");
+            assert_eq!(cards[0].0, "Allow for run", "{mode:?}");
+        }
+    }
+}

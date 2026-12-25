@@ -72,8 +72,8 @@ impl SubagentLspPrepass for WorkspaceLspPrepass {
             if files.is_empty() {
                 return None;
             }
-            let budget = u64::try_from(budget.as_millis()).unwrap_or(u64::MAX);
             let baseline_snapshots = self.baselines().clone();
+            let budget = u64::try_from(budget.as_millis()).unwrap_or(u64::MAX);
             let found = run_workspace_lsp_prepass(RunWorkspaceLspPrepassInput {
                 workspace_root: self.root.clone(),
                 changed_files: files,

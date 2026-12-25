@@ -81,6 +81,20 @@ pub struct BackgroundRetryChatRecord {
     pub provider_id: Option<String>,
     pub model: Option<String>,
     pub thinking_level: Option<String>,
+    /// What a lead chat allowed at most when it started this chat (`none`, `ask` or `full`).
+    pub permission_limit: Option<String>,
+}
+
+/// A workspace's permission, lowered to a started chat's limit. Main re-runs a started chat's
+/// helpers with the workspace's own permission, above what the chat itself may do.
+pub(crate) fn permission_within(workspace: &str, limit: Option<&str>) -> String {
+    let lowest = [Some(workspace), limit].into_iter().flatten();
+    let rank = |permission: &str| match permission {
+        "full" => 2,
+        "ask" => 1,
+        _ => 0,
+    };
+    ["none", "ask", "full"][lowest.map(rank).min().unwrap_or(0)].to_owned()
 }
 
 /// `{ chatId, workspaceId }`.
@@ -202,7 +216,8 @@ impl BackgroundRetryResumeAdapter {
             return Err("The workspace for this background subagent is no longer available.".to_owned());
         };
         (deps.validate_workspace)(workspace.clone()).await?;
-        if workspace.permission == "none" {
+        let permission = permission_within(&workspace.permission, chat.permission_limit.as_deref());
+        if permission == "none" {
             return Err("Workspace access has been revoked for this chat.".to_owned());
         }
         let folder_path = workspace.folder_path.clone().unwrap_or_default();
@@ -223,7 +238,7 @@ impl BackgroundRetryResumeAdapter {
         let wants_shell = prior_caps.shell;
         // Fail closed: re-running a background writer from an idle chat or Remote under Ask
         // permission has no interactive upfront approval prompt.
-        if (wants_write || wants_shell) && workspace.permission != "full" {
+        if (wants_write || wants_shell) && permission != "full" {
             return Err(
                 "Re-running a writing background helper requires Full workspace permission or a new launch from chat."
                     .to_owned(),
@@ -304,7 +319,7 @@ impl BackgroundRetryResumeAdapter {
                 mcp: false,
                 delegation: false,
             },
-            workspace_permission: &workspace.permission,
+            workspace_permission: &permission,
             workspace_egress_approval: if allow_write {
                 WorkspaceEgressApproval::PerCall
             } else {
@@ -349,6 +364,7 @@ impl BackgroundRetryResumeAdapter {
                 prior,
                 instruction,
                 workspace: &workspace,
+                permission: &permission,
                 runtime,
                 thinking_level,
                 granted,
@@ -532,7 +548,7 @@ impl BackgroundRetryResumeAdapter {
         let plan = BackgroundApprovalPlan {
             ledger,
             effective_workspace: effective_workspace.clone(),
-            parent_permission: a.workspace.permission.clone(),
+            parent_permission: a.permission.to_owned(),
             workspace_root: effective_root.clone(),
             child_id: a.child_id.clone(),
             child_label: snapshot.label.clone(),
@@ -568,7 +584,7 @@ impl BackgroundRetryResumeAdapter {
                 response_model_verification,
                 create_watchdog_controller: None,
                 workspace_root: effective_root,
-                permission: a.workspace.permission.clone(),
+                permission: a.permission.to_owned(),
                 inherited_ceiling: SUBAGENT_READ_TOOL_NAMES.iter().map(|s| (*s).to_owned()).collect(),
                 custom_agent_allowed_write_tools: None,
                 request: Some(task_request),
@@ -595,6 +611,7 @@ struct LaunchAllocated<'a> {
     prior: &'a BackgroundSubagentRunV2,
     instruction: Option<&'a str>,
     workspace: &'a LiveSubagentWorkspace,
+    permission: &'a str,
     runtime: ResolvedSubagentModelRuntime,
     thinking_level: String,
     granted: SubagentCapabilitySetV2,

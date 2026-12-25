@@ -21,7 +21,7 @@ mod reply;
 pub mod schedule;
 pub mod subagent;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 
 use aiden_approvals::card_model::{ApprovalCardSource, CardPreview, CommandReading};
 use aiden_composer_core::keys::ShortcutTarget;
@@ -177,6 +177,8 @@ pub enum LiveVoiceApprovalMode {
 pub struct ApprovalsState {
     /// The approval on the card.
     pub pending: Option<PendingApproval>,
+    /// The approvals behind it, oldest first (helpers that work side by side each ask).
+    pub waiting: VecDeque<PendingApproval>,
     /// How many approvals wait (the card shows "1 of N").
     pub pending_count: usize,
     /// Who is waiting ("Aiden", or a Bot's name).
@@ -199,6 +201,7 @@ impl Default for ApprovalsState {
     fn default() -> Self {
         Self {
             pending: None,
+            waiting: VecDeque::new(),
             pending_count: 0,
             requester: "Aiden".to_owned(),
             always_option: None,
@@ -225,13 +228,75 @@ impl ApprovalsState {
         self.pending = Some(pending);
     }
 
+    /// Shows `pending`, or lines it up behind the card already waiting (`approvals` in
+    /// `chat-pane.tsx`: the first one is on the card).
+    pub fn enqueue(&mut self, pending: PendingApproval) {
+        if self.pending.as_ref().is_none_or(|shown| shown.approval_id == pending.approval_id) {
+            self.present(pending, 1 + self.waiting.len());
+            return;
+        }
+        match self.waiting.iter_mut().find(|waiting| waiting.approval_id == pending.approval_id) {
+            Some(waiting) => *waiting = pending,
+            None => self.waiting.push_back(pending),
+        }
+        self.pending_count = 1 + self.waiting.len();
+    }
+
+    /// Every waiting approval, the one on the card first.
+    pub fn all(&self) -> impl Iterator<Item = &PendingApproval> {
+        self.pending.iter().chain(&self.waiting)
+    }
+
+    /// Whether `approval_id` is on the card or behind it.
+    #[must_use]
+    pub fn waits_for(&self, approval_id: &str) -> bool {
+        self.all().any(|pending| pending.approval_id == approval_id)
+    }
+
+    /// Drops the waiting approvals `keep` refuses.
+    pub fn keep_waiting(&mut self, mut keep: impl FnMut(&PendingApproval) -> bool) {
+        let shown = self.pending.take().filter(|pending| keep(pending));
+        self.waiting.retain(|pending| keep(pending));
+        self.pending = shown;
+        if self.pending.is_none() {
+            self.show_next();
+        } else {
+            self.pending_count = 1 + self.waiting.len();
+        }
+    }
+
+    /// Puts the next waiting approval on the card. `false` when none waits.
+    fn show_next(&mut self) -> bool {
+        self.pending = None;
+        self.pending_count = 0;
+        let Some(next) = self.waiting.pop_front() else { return false };
+        self.present(next, 1 + self.waiting.len());
+        true
+    }
+
+    /// Takes `approval_id` out of the line behind the card.
+    fn drop_waiting(&mut self, approval_id: &str) {
+        let before = self.waiting.len();
+        self.waiting.retain(|pending| pending.approval_id != approval_id);
+        if self.waiting.len() != before {
+            self.pending_count = 1 + self.waiting.len();
+        }
+    }
+
     /// The host settled the reply: success collapses the card to its answered line; failure
     /// keeps the card with the error and lets the person try again.
     pub fn settle(&mut self, approval_id: &str, result: Result<(), String>) {
+        if self.pending.as_ref().is_some_and(|shown| shown.approval_id != approval_id) {
+            if result.is_ok() {
+                self.drop_waiting(approval_id);
+            }
+            return;
+        }
         if let Some(status) = self.reply.settle(approval_id, result) {
-            self.pending = None;
-            self.pending_count = 0;
             self.ui.menu_open = false;
+            if self.show_next() {
+                return;
+            }
             self.answered = Some(status);
             self.ui.answered_until_ms = None;
         }
@@ -240,11 +305,14 @@ impl ApprovalsState {
     /// The approval went away unanswered (withdrawn, or the run ended).
     pub fn withdraw(&mut self, approval_id: &str) {
         if self.pending.as_ref().is_some_and(|p| p.approval_id == approval_id) {
-            self.pending = None;
-            self.pending_count = 0;
+            if self.show_next() {
+                return;
+            }
             self.reply.present("");
             self.answered = Some(ApprovalStatus::Stale);
             self.ui.answered_until_ms = None;
+        } else {
+            self.drop_waiting(approval_id);
         }
     }
 
@@ -405,6 +473,35 @@ mod tests {
 
         assert_eq!(state.tick(14_000), None);
         assert_eq!(state.answered, None);
+    }
+
+    #[test]
+    fn approvals_asked_side_by_side_are_answered_one_after_the_other() {
+        let on_card = |state: &ApprovalsState| state.pending.as_ref().map(|p| p.approval_id.clone());
+        let mut state = ApprovalsState::default();
+        for id in ["a1", "a2", "a3", "a4"] {
+            state.enqueue(PendingApproval::new(id, "run_command", "Run it"));
+        }
+        assert_eq!((on_card(&state).as_deref(), state.pending_count), (Some("a1"), 4));
+
+        // One behind the card goes away on its own.
+        state.withdraw("a3");
+        assert_eq!((on_card(&state).as_deref(), state.pending_count), (Some("a1"), 3));
+
+        // The answered card makes room for the next one, which starts with no answer.
+        assert!(state.reply.decide("a1", Decision::Allow, None).is_some());
+        state.settle("a1", Ok(()));
+        assert_eq!((on_card(&state).as_deref(), state.pending_count), (Some("a2"), 2));
+        assert!(!state.reply.is_deciding());
+        assert_eq!(state.answered, None);
+        state.withdraw("a1");
+        assert_eq!(on_card(&state).as_deref(), Some("a2"), "the settled card's withdrawal takes nothing else away");
+
+        // Leaving the chat keeps only what still can be answered.
+        state.keep_waiting(|pending| pending.approval_id == "a4");
+        assert_eq!((on_card(&state).as_deref(), state.pending_count), (Some("a4"), 1));
+        state.withdraw("a4");
+        assert_eq!((on_card(&state), state.answered), (None, Some(ApprovalStatus::Stale)));
     }
 
     #[test]
