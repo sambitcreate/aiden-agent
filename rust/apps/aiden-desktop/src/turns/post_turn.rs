@@ -370,7 +370,11 @@ impl Drop for HeldChatDeletion {
 }
 
 fn finish_delete_chat_entry(app: &mut App, id: &str, held: Option<HeldChatDeletion>) -> Result<(), String> {
-    if app.turns.live.contains_key(id) || app.turns.manual_compacting.contains_key(id) {
+    // A reply that this window did not start (a phone's, a scheduled task's) counts as well: the
+    // window's thread must not wait for it to stop.
+    let replying =
+        app.services.background.as_ref().is_some_and(|started| started.service.stream_id_for_chat(id).is_some());
+    if replying || app.turns.live.contains_key(id) || app.turns.manual_compacting.contains_key(id) {
         return Err("Finish or stop the current run before deleting this chat.".to_owned());
     }
     if held.is_none() && app.services.deleting_chats.is_deleting(id) {

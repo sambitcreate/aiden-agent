@@ -104,10 +104,12 @@ impl DesktopGenerationControl {
         self.held_deletions.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Stops the chat's live replies (`cancelChatGenerations`). The window refuses to delete a chat
-    /// whose reply it shows; a paired phone deletes it all the same, as in main.
-    async fn stop_replies(&self, chat_id: &str) -> bool {
-        let Some(service) = &self.service else { return true };
+    /// Stops the chat's live replies (`cancelChatGenerations`), if any, and says whether they ended.
+    /// Only a paired phone's delete gets here with one: the window refuses such a chat, so it never
+    /// waits for this.
+    async fn stop_replies(&self, chat_id: &str) -> Option<bool> {
+        let service = self.service.as_ref()?;
+        service.stream_id_for_chat(chat_id)?;
         for (stream_id, _) in service.live_turns().iter().filter(|(_, live_chat)| live_chat == chat_id) {
             service.cancel_as_host(stream_id, GenerationCancellationOrigin::ChatDeletion);
         }
@@ -116,7 +118,7 @@ impl DesktopGenerationControl {
                 tokio::time::sleep(REPLY_POLL).await;
             }
         };
-        tokio::time::timeout(REPLY_GRACE, ended).await.is_ok()
+        Some(tokio::time::timeout(REPLY_GRACE, ended).await.is_ok())
     }
 }
 
@@ -169,11 +171,13 @@ impl ChatGenerationControl for DesktopGenerationControl {
             let replies = self.stop_replies(chat_id).await;
             (replies, self.helpers.stop_chat_helpers(chat_id).await)
         })?;
-        if !(replies && helpers) {
+        if replies == Some(false) || !helpers {
             return Err("Aiden could not stop this chat before deletion.".to_owned());
         }
-        // What the stopped reply left to do still finds its chat.
-        self.drain_post_turn_settlement(chat_id);
+        if replies.is_some() {
+            // What the stopped reply left to do still finds its chat.
+            self.drain_post_turn_settlement(chat_id);
+        }
         Ok(())
     }
 
