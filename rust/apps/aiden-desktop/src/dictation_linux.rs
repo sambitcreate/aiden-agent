@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use aiden_core::Clock;
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_voice::paste::PasteDeliveryResult;
 use aiden_voice::paste_linux::{
     ClipboardKind, KEY_TOOL_TIMEOUT_MS, LinuxPasteDeps, LinuxPaster, LinuxRunOptions, LinuxRunResult, wl_copy_command,
@@ -42,7 +43,7 @@ fn run_tool(file: &str, args: &[String], options: &LinuxRunOptions, limit: usize
     if let Some(env) = &options.env {
         command.envs(env);
     }
-    let mut child = match command.spawn() {
+    let mut child = match command.spawn_locked() {
         Ok(child) => child,
         Err(error) => return LinuxRunResult::SpawnError(error.to_string()),
     };
@@ -76,17 +77,18 @@ fn run_tool(file: &str, args: &[String], options: &LinuxRunOptions, limit: usize
     let mut status = None;
     for _ in 0..steps {
         match child.try_wait() {
-            Ok(Some(done)) => {
+            // `close`: the tool ended and nothing it started still holds its output.
+            Ok(Some(done)) if stdout.is_finished() && stderr.is_finished() => {
                 status = Some(done);
                 break;
             }
-            Ok(None) => {
+            Ok(_) => {
                 let _timed_out = tick.recv_timeout(POLL).is_err();
             }
             Err(error) => return LinuxRunResult::SpawnError(error.to_string()),
         }
     }
-    let Some(status) = status.or_else(|| child.try_wait().ok().flatten()) else {
+    let Some(status) = status else {
         drop(child.kill());
         drop(child.wait());
         return LinuxRunResult::Timeout;
@@ -215,7 +217,7 @@ impl LiveLinuxPasteDeps {
 /// exit is waited for and nothing is captured.
 fn run_clipboard_writer(path: &str, args: &[String], text: &str) -> bool {
     let Ok(mut child) =
-        Command::new(path).args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+        Command::new(path).args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn_locked()
     else {
         return false;
     };
@@ -639,7 +641,7 @@ impl LinuxPortalHost {
                 return Err("Desktop shortcut setup was cancelled.".into());
             }
             let mut child = portal_helper_command(helper, preferred_trigger, environment)
-                .spawn()
+                .spawn_locked()
                 .map_err(|e| format!("Could not start Linux portal helper: {e}"))?;
             (child.stdout.take(), portal.begin_bind(|| Ok(SystemPortalChild(child))))
         };
@@ -739,6 +741,9 @@ mod tests {
     fn a_tool_that_hangs_is_killed_at_its_timeout() {
         let result = run_linux_tool("/bin/sleep", &["5".to_owned()], &opts(None, 100));
         assert_eq!(result, LinuxRunResult::Timeout);
+        // So is the wait for one that ended while a program it started keeps its output open.
+        let left = ["-c".to_owned(), "sleep 5 & exit 0".to_owned()];
+        assert_eq!(run_linux_tool("/bin/sh", &left, &opts(None, 100)), LinuxRunResult::Timeout);
     }
 
     #[test]
@@ -867,7 +872,7 @@ mod tests {
         let ended = portal_helper(
             dir.path(),
             "echo '{\"type\":\"bound\",\"triggerDescription\":\"\"}'\n\
-             while [ ! -e end ]; do sleep 0.05; done\necho '{\"type\":\"error\",\"code\":\"unavailable\"}'\nexit 2",
+             while [ ! -e end ] && [ -d \"$PWD\" ]; do sleep 0.05; done\necho '{\"type\":\"error\",\"code\":\"unavailable\"}'\nexit 2",
         );
         assert_eq!(bind(&host, &ended, &BTreeMap::new()), Ok(()));
         std::fs::write(dir.path().join("end"), "").expect("end the session");
@@ -884,13 +889,14 @@ mod tests {
         let bound = "echo $$ > pid\necho '{\"type\":\"bound\",\"triggerDescription\":\"\"}'";
         let polite = portal_helper(
             dir.path(),
-            &format!("trap 'echo closed > session; exit 0' TERM\n{bound}\nwhile :; do sleep 0.05; done"),
+            &format!("trap 'echo closed > session; exit 0' TERM\n{bound}\nwhile [ -d \"$PWD\" ]; do sleep 0.05; done"),
         );
         assert_eq!(bind(&host, &polite, &BTreeMap::new()), Ok(()));
         host.close();
         wait_until("the helper's own cleanup", || dir.path().join("session").exists());
 
-        let stubborn = portal_helper(dir.path(), &format!("trap '' TERM\n{bound}\nwhile :; do sleep 0.05; done"));
+        let stubborn =
+            portal_helper(dir.path(), &format!("trap '' TERM\n{bound}\nwhile [ -d \"$PWD\" ]; do sleep 0.05; done"));
         assert_eq!(bind(&host, &stubborn, &BTreeMap::new()), Ok(()));
         let pid = std::fs::read_to_string(dir.path().join("pid")).expect("the helper's pid");
         let pid = rustix::process::Pid::from_raw(pid.trim().parse().expect("a pid")).expect("a live pid");
@@ -903,7 +909,10 @@ mod tests {
     fn oversized_portal_stdout_line_fails_closed_without_unbounded_buffering() {
         let dir = tempfile::tempdir().expect("temp dir");
         // Emit >4096 bytes with no newline and keep the pipe open: must fail closed promptly.
-        let flood = portal_helper(dir.path(), "head -c 8192 /dev/zero | tr '\\0' 'x'\nwhile :; do sleep 0.05; done");
+        let flood = portal_helper(
+            dir.path(),
+            "head -c 8192 /dev/zero | tr '\\0' 'x'\nwhile [ -d \"$PWD\" ]; do sleep 0.05; done",
+        );
         let host = LinuxPortalHost::with_platform_override(true, true, Some(flood));
         let err = bind(&host, host.helper_path.as_deref().expect("helper"), &BTreeMap::new());
         assert_eq!(err, Err("Invalid desktop shortcut response.".into()));
@@ -917,7 +926,7 @@ mod tests {
         // Helper waits for a file before answering `bound`, proving caller returns immediately.
         let slow = portal_helper(
             dir.path(),
-            "printf '%s ' \"$@\" > args\nwhile [ ! -e go ]; do sleep 0.02; done\necho '{\"type\":\"bound\",\"triggerDescription\":\"Super+D\"}'\nread -r _",
+            "printf '%s ' \"$@\" > args\nwhile [ ! -e go ] && [ -d \"$PWD\" ]; do sleep 0.02; done\necho '{\"type\":\"bound\",\"triggerDescription\":\"Super+D\"}'\nread -r _",
         );
         let host = Arc::new(LinuxPortalHost::with_platform_override(true, true, Some(slow)));
         let (done_tx, done_rx) = channel();
@@ -939,7 +948,7 @@ mod tests {
         assert_eq!(host.trigger_description(), None);
 
         // Closing while a second bind is pending cancels it immediately (well under timeout).
-        let stalled = portal_helper(dir.path(), "while :; do sleep 0.05; done");
+        let stalled = portal_helper(dir.path(), "while [ -d \"$PWD\" ]; do sleep 0.05; done");
         let host2 = Arc::new(LinuxPortalHost::with_platform_override(true, true, Some(stalled)));
         let (done2_tx, done2_rx) = channel();
         host2.start_bind_async_with(None, BTreeMap::new(), 60_000, move |res| {
@@ -984,7 +993,7 @@ mod tests {
         let helper = portal_helper(
             dir.path(),
             "echo '{\"type\":\"bound\",\"triggerDescription\":\"\"}'\n\
-             while [ ! -e press ]; do sleep 0.02; done\necho '{\"type\":\"activated\"}'\nread -r _",
+             while [ ! -e press ] && [ -d \"$PWD\" ]; do sleep 0.02; done\necho '{\"type\":\"activated\"}'\nread -r _",
         );
         let host = LinuxPortalHost::with_platform_override(true, true, None);
         let clock = Arc::new(aiden_core::FakeClock::new(1_000));

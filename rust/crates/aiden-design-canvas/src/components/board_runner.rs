@@ -1222,7 +1222,7 @@ pub async fn start_board_vite_server(options: BoardRunnerOptions) -> Result<Star
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    let mut child = cmd.spawn().map_err(|e| {
+    let mut child = aiden_core::spawn_lock::with_spawn_lock(|| cmd.spawn()).map_err(|e| {
         for f in &temp_files {
             drop(std::fs::remove_file(f));
         }

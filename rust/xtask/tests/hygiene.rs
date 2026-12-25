@@ -4,7 +4,7 @@ use std::path::Path;
 
 use aiden_xtask::hygiene::{
     HygieneReport, check_desktop_ceilings, check_file_size, check_folder_shape, check_net_trust, check_private_strings,
-    count_app_effective_fields, run,
+    check_spawn_lock, count_app_effective_fields, run,
 };
 use aiden_xtask::paths::Repo;
 
@@ -286,6 +286,95 @@ fn net_trust_enforces_aiden_net_trust_and_ignores_comments_strings_and_tests() {
     let mut report = HygieneReport::default();
     check_net_trust(&repo, &mut report).unwrap();
     assert!(report.errors.iter().any(|e| e.contains("stale baseline entry")), "{report:?}");
+}
+
+#[test]
+fn spawn_lock_refuses_starts_and_listeners_outside_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = Repo::at(dir.path());
+    let check = || {
+        let mut report = HygieneReport::default();
+        check_spawn_lock(&repo, &mut report).unwrap();
+        report.errors
+    };
+
+    // Locked calls, calls of the same name on other things, comments, strings and tests pass.
+    write(
+        dir.path(),
+        "rust/crates/demo/src/ok.rs",
+        r#"
+        // Command::new("ls").output()
+        use std::process::Command;
+        pub fn prod(client: Client, thread: std::thread::Builder) {
+            let _ = Command::new("ls").arg("Command::new(1).spawn()").output_locked();
+            let _ = with_spawn_lock(|| {
+                let mut command = Command::new("ls");
+                command.spawn()
+            });
+            let (a, b) = with_spawn_lock(UnixStream::pair).unwrap();
+            let status = client.get("https://x").status();
+            let _ = thread.spawn(move || status);
+            let _ = self.spawn();
+        }
+        #[cfg(test)]
+        mod tests {
+            fn helper() { let _ = std::net::TcpListener::bind("127.0.0.1:0"); }
+        }
+        "#,
+    );
+    write(
+        dir.path(),
+        "rust/crates/aiden-testkit/src/lib.rs",
+        "pub fn t() { let _ = Command::new(\"git\").output(); }\n",
+    );
+    assert_eq!(check(), Vec::<String>::new());
+
+    let starts = [
+        r#"let _ = std::process::Command::new("ls").arg("-l").output();"#,
+        "let _ = Command::new(\"ls\")\n    .args([1, 2])\n    .stdin(Stdio::null())\n    .status();",
+        r#"let mut ls = Command::new("ls"); let _ = ls.status();"#,
+        "fn run(ls: &mut Command) { drop(ls.output()); }",
+        "fn git(dir: &Path) -> Command { make(dir) }\nfn g() { let mut ls = git(dir); drop(ls.output()); }",
+        "fn git(dir: &Path) -> std::io::Result<Command> { make(dir) }\nfn g() { drop(git(dir)?.arg(1).status()); }",
+        "let mut ls = tokio::process::Command::from(program); let _ = ls.output().await;",
+        r#"let mut ls =
+            crate::programs::list(dir); drop(ls.output());"#,
+        "let child = build(program)?.spawn()?;",
+        r#"let _ = tokio::net::TcpListener::bind("127.0.0.1:0").await;"#,
+        "let _ = UnixListener::bind(&path);",
+        "let _ = UnixStream::pair();",
+        "let _ = std::io::pipe();",
+        r#"drop(with_spawn_lock(|| ())); let _ = Command::new("ls").spawn();"#,
+    ];
+    // A function of another file that returns a command.
+    let programs = "pub fn list(dir: &Path) -> Option<std::process::Command> { make(dir) }\n";
+    write(dir.path(), "rust/crates/demo/src/programs.rs", programs);
+    for start in starts {
+        write(
+            dir.path(),
+            "rust/crates/demo/src/bad.rs",
+            &format!("use std::process::Command;\nfn f() {{\n{start}\n}}\n"),
+        );
+        let errors = check();
+        assert_eq!(errors.len(), 1, "{start}: {errors:?}");
+        assert!(errors[0].starts_with("spawn-lock: rust/crates/demo/src/bad.rs:"), "{errors:?}");
+    }
+
+    // The baseline only goes down: more hits, fewer hits and no hits all fail until it is right.
+    let baseline = |count: usize| {
+        let line = format!("rust/crates/demo/src/bad.rs {count}\n");
+        write(dir.path(), "rust/xtask/baselines/spawn-lock-exceptions.txt", &line);
+    };
+    baseline(1);
+    assert_eq!(check(), Vec::<String>::new());
+    baseline(2);
+    assert!(check()[0].contains("lower its baseline from 2"), "{:?}", check());
+    baseline(1);
+    let two = r#"fn f() { drop(Command::new("a").spawn()); drop(Command::new("b").spawn()); }"#;
+    write(dir.path(), "rust/crates/demo/src/bad.rs", two);
+    assert!(check()[0].contains("has 2 start(s)"), "{:?}", check());
+    write(dir.path(), "rust/crates/demo/src/bad.rs", "fn f() {}\n");
+    assert!(check()[0].contains("stale baseline entry"), "{:?}", check());
 }
 
 #[test]

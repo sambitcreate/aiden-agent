@@ -10,6 +10,7 @@ mod limit;
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::process::Stdio;
 use std::time::Duration;
 
 use aiden_core::Platform;
@@ -37,12 +38,23 @@ fn held() -> Held {
     Held { descriptors: std::fs::read_dir("/dev/fd").expect("the descriptor folder").count(), threads: threads() }
 }
 
+/// Runs a helper to its end. It starts through the app's own start lock: a helper of the app that starts
+/// at the same moment could otherwise inherit the pipe and keep it open.
+fn output_of(program: &str, args: &[&str]) -> std::io::Result<std::process::Output> {
+    let mut command = std::process::Command::new(program);
+    command.args(args);
+    finish(command)
+}
+
+fn finish(mut command: std::process::Command) -> std::io::Result<std::process::Output> {
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    aiden_core::spawn_lock::spawn(&mut command)?.wait_with_output()
+}
+
 /// `ps -M` prints one line per thread under a heading.
 #[cfg(target_os = "macos")]
 fn threads() -> usize {
-    let output = std::process::Command::new("ps")
-        .args(["-M", "-p", &std::process::id().to_string()])
-        .output()
+    let output = output_of("ps", &["-M", "-p", &std::process::id().to_string()])
         .expect("ps starts: a process past OPEN_MAX descriptors cannot start one");
     String::from_utf8_lossy(&output.stdout).lines().count().saturating_sub(1)
 }
@@ -69,9 +81,7 @@ fn settled(limit: Held) -> Held {
 /// Every descriptor by kind and file name (`lsof`'s `TYPE NAME`), to say in a failure what leaked.
 fn open_files() -> BTreeMap<String, usize> {
     let mut files = BTreeMap::new();
-    let Ok(output) =
-        std::process::Command::new("lsof").args(["-n", "-P", "-w", "-p", &std::process::id().to_string()]).output()
-    else {
+    let Ok(output) = output_of("lsof", &["-n", "-P", "-w", "-p", &std::process::id().to_string()]) else {
         return files;
     };
     for line in String::from_utf8_lossy(&output.stdout).lines().skip(1) {
@@ -165,21 +175,35 @@ fn watch_a_simulator(app: &mut AppHarness, hub: &FakeDeviceBackend) {
 fn run_child(test: &str) {
     let dir = tempfile::tempdir().expect("marker dir");
     std::fs::write(dir.path().join(CHILD_MARKER), "").expect("write child marker");
-    let output = std::process::Command::new(std::env::current_exe().expect("current_exe"))
-        .args(["--exact", test, "--nocapture"])
-        .current_dir(dir.path())
-        .output()
-        .expect("spawn the child");
+    let mut command = std::process::Command::new(std::env::current_exe().expect("current_exe"));
+    command.args(["--exact", test, "--nocapture"]).current_dir(dir.path());
+    let output = finish(command).expect("spawn the child");
     let log = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     assert!(output.status.success(), "{test} failed:\n{log}");
     assert_eq!(std::fs::read_to_string(dir.path().join("finished")).unwrap_or_default(), "yes", "{test}:\n{log}");
 }
+
+/// Looks this computer's own name up, as a running search does for each computer it finds. The first
+/// lookup opens three descriptors that macOS keeps for the whole process (a socket to its name service
+/// and one to sort the addresses, and the network policy), and in a round it depends on what the search
+/// happens to find in time.
+#[cfg(target_os = "macos")]
+fn look_up_a_name() {
+    use aiden_peer::lan_addresses::{LookupOptions, system_lookup};
+    let output = output_of("scutil", &["--get", "LocalHostName"]).expect("this computer's name");
+    let name = format!("{}.local", String::from_utf8_lossy(&output.stdout).trim());
+    drop(system_lookup()(&name, LookupOptions { all: true, family: None }));
+}
+
+#[cfg(not(target_os = "macos"))]
+fn look_up_a_name() {}
 
 /// Uses and closes the app `round` by `round`, and expects each close to give back what it took.
 fn assert_closing_leaves_nothing(round: impl Fn()) {
     for _ in 0..WARM_UP {
         round();
     }
+    look_up_a_name();
     // Long enough for the warm-up's own threads to end; `settled` waits for the later ones.
     pause(Duration::from_secs(3));
     let before = held();

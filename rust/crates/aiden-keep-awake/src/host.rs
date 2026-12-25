@@ -3,7 +3,11 @@
 //! Electron). Both are best effort; an unreadable value is `0` / AC, as Electron's are on a host
 //! that cannot answer.
 
+use std::process::Command;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use aiden_core::run_bounded_command;
 
 use crate::controller::IdleSeconds;
 
@@ -14,9 +18,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The window asks for the idle time on its own thread, so a tool that does not answer counts as
+/// no answer.
+const ANSWER_WITHIN: Duration = Duration::from_secs(1);
+const MAX_ANSWER_BYTES: u64 = 1024 * 1024;
+
 fn command_stdout(program: &str, args: &[&str]) -> Option<String> {
-    let output = std::process::Command::new(program).args(args).output().ok()?;
-    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    run_bounded_command(Command::new(program).args(args), ANSWER_WITHIN, MAX_ANSWER_BYTES).ok()
 }
 
 fn mac_idle_seconds() -> Option<i64> {

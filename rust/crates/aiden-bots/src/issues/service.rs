@@ -322,7 +322,7 @@ impl InFlightRaise {
     }
 }
 
-type ChangeListener = Box<dyn Fn(&str) + Send + Sync>;
+type ChangeListener = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Bot issue service (`createBotIssueService`).
 #[derive(Clone)]
@@ -346,9 +346,13 @@ impl ServiceInner {
             g.1.iter().map(|(id, _)| *id).collect()
         };
         for id in ids {
-            let g = self.listeners.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((_, cb)) = g.1.iter().find(|(lid, _)| *lid == id) {
-                cb(bot_id);
+            // Called with no lock held: a listener may subscribe, or end its own subscription.
+            let listener = {
+                let g = self.listeners.lock().unwrap_or_else(|e| e.into_inner());
+                g.1.iter().find(|(lid, _)| *lid == id).map(|(_, listener)| Arc::clone(listener))
+            };
+            if let Some(listener) = listener {
+                listener(bot_id);
             }
         }
     }
@@ -925,7 +929,7 @@ impl BotIssueService {
         let mut g = self.inner.listeners.lock().unwrap_or_else(|e| e.into_inner());
         let id = g.0;
         g.0 += 1;
-        g.1.push((id, Box::new(listener)));
+        g.1.push((id, Arc::new(listener)));
         let inner = self.inner.clone();
         move || {
             inner.listeners.lock().unwrap_or_else(|e| e.into_inner()).1.retain(|(lid, _)| *lid != id);
