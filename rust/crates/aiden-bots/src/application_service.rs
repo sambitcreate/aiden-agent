@@ -44,6 +44,11 @@ use crate::plans::domain::{
 use crate::plans::model::without_bot_handoff_controls;
 use crate::types::{BotCreateInput, BotDefinition, BotUpdateInput};
 
+mod access_update;
+mod vision_model;
+use vision_model::resolve_vision_model_binding;
+pub use vision_model::vision_model_choice;
+
 /// Drift refusal message for folder grants (`BOT_FOLDER_GRANT_DRIFT_MESSAGE`).
 pub const BOT_FOLDER_GRANT_DRIFT_MESSAGE: &str =
     "Some of this Bot's access changed since you last saved it. Review it in the Bot's settings first.";
@@ -284,9 +289,10 @@ pub struct AppBotAccessUpdate {
     /// Custom selection when `access_mode == "custom"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom: Option<BotCustomSelection>,
-    /// Optional companion vision model `(provider_id, model_id)`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub vision_model: Option<(String, String)>,
+    /// The companion vision model `(provider_id, model_id)`: `None` keeps the saved one, `Some(None)`
+    /// takes it away.
+    #[serde(skip)]
+    pub vision_model: Option<Option<(String, String)>>,
 }
 
 /// Chat access update command (`BotChatAccessUpdate`).
@@ -3307,8 +3313,11 @@ fn serialize_bot_access_update(access: &AppBotAccessUpdate) -> Result<Value, Bot
             serde_json::to_value(custom).map_err(|e| BotApplicationError::Other(e.to_string()))?,
         );
     }
-    if let Some((provider_id, model_id)) = &access.vision_model {
-        map.insert("visionModel".into(), serde_json::json!({ "providerId": provider_id, "modelId": model_id }));
+    if let Some(vision_model) = &access.vision_model {
+        let chosen = vision_model
+            .as_ref()
+            .map(|(provider_id, model_id)| serde_json::json!({ "providerId": provider_id, "modelId": model_id }));
+        map.insert("visionModel".into(), chosen.unwrap_or(Value::Null));
     }
     Ok(Value::Object(map))
 }
@@ -3348,29 +3357,6 @@ fn resolve_provider_model_binding(
         catalog_revision: &access.catalog_revision,
         snapshot: full_snapshot,
         require_images: None,
-    })
-    .map(Some)
-    .map_err(map_capability_error)
-}
-
-fn resolve_vision_model_binding(
-    access: &AppBotAccessUpdate,
-    snapshot: Option<&BotCapabilityCatalogSnapshot>,
-) -> Result<Option<BoundBotProviderModel>, BotApplicationError> {
-    let Some((provider_id, model_id)) = &access.vision_model else {
-        return Ok(None);
-    };
-    let Some(full_snapshot) = snapshot else {
-        return Err(BotApplicationError::CapabilityUnavailable(
-            "Bot capability catalog snapshot is required to bind a companion vision model.".into(),
-        ));
-    };
-    bind_bot_provider_model(&BindBotProviderModelInput {
-        provider_id,
-        model_id,
-        catalog_revision: &access.catalog_revision,
-        snapshot: full_snapshot,
-        require_images: Some(true),
     })
     .map(Some)
     .map_err(map_capability_error)

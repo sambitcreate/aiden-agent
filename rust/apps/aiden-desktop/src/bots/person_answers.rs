@@ -32,8 +32,7 @@ pub(super) fn ask_person(
             let window =
                 tokio::task::spawn_blocking(move || messages.announce_waiting(&bot_id, &ids, &summary, &wait_id))
                     .await
-                    .map_err(|error| error.to_string())?
-                    .unwrap_or(None);
+                    .map_err(|error| error.to_string())??;
             if window.is_some_and(|window| window.expired) {
                 return Ok(BotApprovalDecision {
                     id: request.wait_id,

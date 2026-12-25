@@ -158,6 +158,6 @@ impl BotRoutineExecutorPorts for CliRoutinePorts {
 
     fn hook_cwd(&self, bot_id: &str) -> Option<String> {
         // The folder the Bot's own turns work in.
-        Some(self.bots().ok()?.bot_workspace_dir(bot_id).to_string_lossy().into_owned())
+        self.bots().ok()?.managed_workspace.resolve(bot_id).ok().map(|home| home.home_path)
     }
 }

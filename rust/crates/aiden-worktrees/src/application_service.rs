@@ -70,9 +70,14 @@ impl WorktreeServiceError {
         Self { preserved: true, ..Self::with_code(code, message) }
     }
 
-    /// `GitManagedWorktreeDeleteError`.
+    /// `GitManagedWorktreeDeleteError`, which has the code of its cause.
     pub fn managed_delete(message: impl Into<String>, attempted: bool, cause: Option<WorktreeServiceError>) -> Self {
-        Self { destructive_mutation_attempted: Some(attempted), cause: cause.map(Box::new), ..Self::new(message) }
+        Self {
+            code: cause.as_ref().and_then(|cause| cause.code.clone()),
+            destructive_mutation_attempted: Some(attempted),
+            cause: cause.map(Box::new),
+            ..Self::new(message)
+        }
     }
 
     fn snapshot_cleanup(cause: WorktreeServiceError) -> Self {

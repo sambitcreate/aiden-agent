@@ -806,6 +806,12 @@ impl GitService {
         self.read.cached_repository_identity(folder)
     }
 
+    /// `invalidateWorktreeDisplayCache`: the next status read of `worktree` runs Git, for files
+    /// something else changed there (a WorktreeSetup hook).
+    pub fn invalidate_worktree_display_cache(&self, worktree: &Path) {
+        self.read.invalidate_folder(worktree);
+    }
+
     /// A raw (uncached) status read for callers already inside a mutation.
     pub(crate) fn raw_status(&self, repo: &RepositoryPaths, cancel: Option<&CancelToken>) -> Result<GitInfo, GitError> {
         let raw = self.run(

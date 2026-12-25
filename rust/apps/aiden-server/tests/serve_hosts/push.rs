@@ -20,8 +20,8 @@ use aiden_schedule::types::{
 use crate::client::Client;
 use crate::push_relay::{Relay, registration};
 use crate::support::{
-    HOST_ANALYTICS_LOCK, ServeFixture, WORKSPACE_ID, fake_provider, issue_input, start_host, start_host_alerting,
-    wait_until,
+    HOST_ANALYTICS_LOCK, ServeFixture, WORKSPACE_ID, create_durable_bot, fake_provider, issue_input, start_host,
+    start_host_alerting, wait_until,
 };
 
 const API: &str = "/api/aiden/v1";
@@ -163,12 +163,7 @@ async fn a_bots_routine_alerts_a_phone_and_waits_for_the_bots_quiet_hours() {
     let phone = host.registry().issue_device(phone).await.unwrap();
     assert_eq!(register(&client.unwrap(), &phone.credential, &"a".repeat(64)).await.0, 200);
 
-    host.bots.acknowledge_notice(true).unwrap();
-    let bot = serde_json::json!({
-        "name": "Scout", "instructions": "", "providerId": LM_STUDIO_PROVIDER_ID, "model": E2E_MODEL_ID,
-    });
-    let bot = host.bots.create_bot(&bot).await.unwrap()["id"].as_str().unwrap().to_owned();
-    host.bots.command(&["enable-durable".to_owned()]).await.unwrap();
+    let bot = create_durable_bot(&host, &fixture, "Scout", "Watch the release.").await;
     let quiet = |start: &str, end: &str| {
         let quiet_hours = BotQuietHours { enabled: true, start: start.to_owned(), end: end.to_owned() };
         BotInterruptions { quiet_hours, daily_limit: 5 }
