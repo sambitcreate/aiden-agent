@@ -14,6 +14,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_json::Object;
 use aiden_voice::local_speech::catalog::{SpeechModelFamily, SpeechModelSpec};
 use aiden_voice::local_speech::lane::{LaneAbortError, LaneTaskId, LocalSpeechLane};
@@ -58,7 +59,7 @@ impl Worker {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .spawn()
+            .spawn_locked()
             .map_err(|e| format!("The on-device transcription worker couldn't start: {e}"))?;
         let (Some(stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {

@@ -48,7 +48,7 @@ pub use icons::{
     COMPOSIO_ICON_PATH, IMCP_ICON_PATH, PLUGIN_ICON_CATALOG_IDS, PLUGIN_ICON_SLUGS, PresetIconMark, SIMPLE_ICON_PATHS,
     UMAMI_ICON_PATH, mcp_preset_icon, plugin_icon_initial, preset_icon_mark,
 };
-pub use probe::{McpProbe, finish_probe};
+pub use probe::{McpProbe, finish_mac_app_check, finish_probe};
 pub use view::page;
 
 /// Options passed to `mcp:save`.
@@ -348,7 +348,10 @@ pub struct PresetSetupState {
     pub cancelled_sign_in: bool,
     pub closed: bool,
     pub sign_in_save_pending: bool,
+    /// `None` until the first check of the app answers.
     pub mac_app: Option<McpMacAppStatusView>,
+    /// The check of the Mac app this dialog is waiting for (`status.isFetching`).
+    pub mac_app_check: Option<u64>,
     pub mac_app_test_failed: bool,
     pub focused_field: Option<String>,
     /// The `Connection details` disclosure (Name and Server address).
@@ -356,11 +359,7 @@ pub struct PresetSetupState {
 }
 
 impl PresetSetupState {
-    pub fn open_for(
-        state: McpPresetStateRecord,
-        existing: Option<McpServer>,
-        mac_app: Option<McpMacAppStatusView>,
-    ) -> Self {
+    pub fn open_for(state: McpPresetStateRecord, existing: Option<McpServer>) -> Self {
         let initial_self_hosted = state.preset.self_hosted.is_some()
             && !state.invalid_record
             && aiden_mcp::catalog::is_self_hosted_connector_url(
@@ -401,7 +400,8 @@ impl PresetSetupState {
             cancelled_sign_in: false,
             closed: false,
             sign_in_save_pending: false,
-            mac_app,
+            mac_app: None,
+            mac_app_check: None,
             mac_app_test_failed: false,
             focused_field: None,
             details_open: false,

@@ -2,6 +2,8 @@
 //! installed and whether it is open. Aiden never installs, updates or quits the app, and opens it
 //! only when the person chooses Open in Settings → Connectors.
 
+use std::time::Duration;
+
 use async_trait::async_trait;
 
 use crate::catalog::ConnectorCatalogEntry;
@@ -175,13 +177,7 @@ fn check_trusted_imcp_server(file: &std::path::Path) -> bool {
         .and_then(|exe| exe.parent().map(|dir| dir.join("aiden-imcp-launcher")))
         .filter(|path| path.is_file());
     match launcher {
-        Some(launcher) => std::process::Command::new(launcher)
-            .arg("--check")
-            .arg(file)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success()),
+        Some(launcher) => run(std::process::Command::new(launcher).arg("--check").arg(file)).is_some(),
         None => false,
     }
 }
@@ -209,13 +205,10 @@ impl Default for SystemMacAppProbe {
     }
 }
 
-fn run(file: &str, args: &[&str]) -> bool {
-    std::process::Command::new(file)
-        .args(args)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .is_ok_and(|output| output.status.success())
+/// `run`: what `command` printed when it succeeded; one that takes longer than main gives it, or
+/// says more, has failed (`timeout: 5_000, maxBuffer: 64 * 1024`).
+fn run(command: &mut std::process::Command) -> Option<String> {
+    aiden_core::run_bounded_command(command, Duration::from_secs(5), 64 * 1024).ok()
 }
 
 #[async_trait]
@@ -247,39 +240,22 @@ impl McpMacAppProbe for SystemMacAppProbe {
 
     async fn bundle_info(&self, bundle: &str, key: BundleInfoKey) -> Option<String> {
         let plist = format!("{bundle}/Contents/Info.plist");
-        let output = std::process::Command::new("/usr/bin/plutil")
-            .args(["-extract", key.as_str(), "raw", "-o", "-", &plist])
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        let mut plutil = std::process::Command::new("/usr/bin/plutil");
+        let value = run(plutil.args(["-extract", key.as_str(), "raw", "-o", "-", &plist]))?.trim().to_owned();
         (!value.is_empty()).then_some(value)
     }
 
     async fn is_running(&self, process_name: &str) -> bool {
-        // `pgrep -U <uid> -x <name>`: only this user's process with exactly that name. Shells
-        // rarely export `UID`, so ask `/usr/bin/id` (fixed path) for the real user id.
-        let uid = std::process::Command::new("/usr/bin/id")
-            .arg("-u")
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-            .filter(|uid| !uid.is_empty() && uid.bytes().all(|byte| byte.is_ascii_digit()))
-            .unwrap_or_default();
-        let args: Vec<&str> =
-            if uid.is_empty() { vec!["-x", process_name] } else { vec!["-U", uid.as_str(), "-x", process_name] };
-        run("/usr/bin/pgrep", &args)
+        // `pgrep -U <uid> -x <name>`: only this user's process with exactly that name.
+        let mut pgrep = std::process::Command::new("/usr/bin/pgrep");
+        #[cfg(unix)]
+        pgrep.args(["-U", &rustix::process::getuid().as_raw().to_string()]);
+        run(pgrep.args(["-x", process_name])).is_some()
     }
 
     async fn open(&self, bundle: &str) -> Result<(), String> {
-        if run("/usr/bin/open", &[bundle]) { Ok(()) } else { Err(format!("Couldn’t open {bundle}.")) }
+        let opened = run(std::process::Command::new("/usr/bin/open").arg(bundle));
+        opened.map(drop).ok_or_else(|| format!("Couldn’t open {bundle}."))
     }
 }
 
@@ -287,4 +263,26 @@ impl McpMacAppProbe for SystemMacAppProbe {
 /// checks the launch approval and Mac app status before this).
 pub fn is_local_stdio(server: &McpServer) -> bool {
     server.transport == McpTransport::Stdio && server.command.is_some()
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// rust-only: main runs each with `execFile(file, args, { timeout: 5_000, maxBuffer: 64 * 1024 })` (mcp-mac-apps.ts:109-119)
+    #[test]
+    fn a_check_whose_program_does_not_answer_has_failed() {
+        let (done, answers) = std::sync::mpsc::channel();
+        for script in ["exec sleep 60", "echo co.dododo.iMCP; sleep 20 & exit 0", "yes"] {
+            let done = done.clone();
+            std::thread::spawn(move || {
+                done.send((script, run(std::process::Command::new("/bin/sh").args(["-c", script])))).ok();
+            });
+        }
+        for _ in 0..3 {
+            let (script, answer) = answers.recv_timeout(Duration::from_secs(30)).expect("every check ends");
+            assert_eq!(answer, None, "{script}");
+        }
+        assert_eq!(run(std::process::Command::new("/bin/echo").arg("1.4")).as_deref(), Some("1.4\n"));
+    }
 }

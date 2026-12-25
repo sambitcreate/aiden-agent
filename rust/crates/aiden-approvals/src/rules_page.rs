@@ -414,7 +414,9 @@ impl ApprovalRuleBook {
     }
 
     fn notify(&self) {
-        for (_, listener) in lock(&self.listeners).iter() {
+        // Called with no lock held: a listener may subscribe or stop listening.
+        let listeners = lock(&self.listeners).clone();
+        for (_, listener) in listeners {
             // A listener's failure is caught in TS; nothing here can panic.
             drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| listener())));
         }

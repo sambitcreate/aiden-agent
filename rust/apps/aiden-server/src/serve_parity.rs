@@ -2146,8 +2146,8 @@ pub mod mcp_and_oauth {
         let (issuer, auth_endpoint, token_endpoint) = (meta.issuer, meta.authorization_endpoint, meta.token_endpoint);
 
         let loopback = options.loopback.unwrap_or_else(|| cli_mcp_oauth_loopback(server, None));
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", loopback.port))
-            .await
+        let listener = aiden_core::spawn_lock::bind_nonblocking(("127.0.0.1", loopback.port))
+            .and_then(tokio::net::TcpListener::from_std)
             .map_err(|e| format!("Cannot bind OAuth loopback listener: {e}"))?;
         let bound_port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let redirect_uri = if loopback.port == 0 {
