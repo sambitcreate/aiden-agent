@@ -135,8 +135,10 @@ fn leave_out_resent(entries: &mut Vec<EntryRecord>, resent: &HashSet<u64>) {
     }
 }
 
-/// Where the failed reply is, when the turn that wrote `after` did nothing but answer and fail.
+/// Where the last failed reply is, when the turn that wrote `after` did nothing but answer and fail.
+/// A turn leaves one failed reply for each time it asked the model again.
 fn only_failed(after: &[EntryRecord]) -> Option<usize> {
+    let mut failed = None;
     for (index, entry) in after.iter().enumerate() {
         // What only the model reads may stand between the message and its reply.
         if entry.kind == SYSTEM_ENTRY_KIND {
@@ -144,13 +146,18 @@ fn only_failed(after: &[EntryRecord]) -> Option<usize> {
         }
         let shown = shown_entry(entry, None);
         if shown["stopReason"] == "error" {
-            return Some(index);
-        }
-        if !by_hook(&shown) && (shown["role"] != "assistant" || !shown["toolCalls"].is_null()) {
-            return None;
+            failed = Some(index);
+        } else if shown["role"] == "assistant" {
+            if !shown["toolCalls"].is_null() {
+                return None;
+            }
+            // An answer after a failure is the turn's own when it ends there.
+            failed = None;
+        } else if !by_hook(&shown) {
+            break;
         }
     }
-    None
+    failed
 }
 
 /// Whether a Stop hook wrote this message. It belongs to the turn of the message before it.
@@ -220,3 +227,6 @@ fn snapshot_of(
     }
     Ok(doc)
 }
+
+#[cfg(test)]
+mod tests;
