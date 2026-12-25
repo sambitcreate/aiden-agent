@@ -103,6 +103,26 @@ async fn cli_advisor_failures_and_cancellation_persist_unknown_attempts() {
     }
 }
 
+/// rust-only: two chats share the journal, so one consultation does not end another's record. Main opens
+/// the file anew for every turn, which marks what still runs as unknown (advisor.ts:71)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn consultations_of_two_chats_keep_their_own_attempts() {
+    let f = DaemonFixture::new(FixtureOptions::default()).await;
+    for step in [call_tool("advisor", ask(&f)), hang_after("")] {
+        f.server.push_step(step);
+    }
+    let waiting =
+        begin_turn(&f.daemon, &f.workspace, &f.provider_id, "waiting", BeginTurnOpts::default()).await.unwrap();
+    f.server.wait_for_requests(2).await;
+    turn(&f, "done", vec![call_tool("advisor", ask(&f)), reply("Go on."), reply("Finished")]).await;
+    let states = || attempts(&f.dir).iter().map(|attempt| text(attempt, "state").to_owned()).collect::<Vec<_>>();
+    assert_eq!(states(), ["dispatch_started", "completed"]);
+    assert!(f.daemon.cancel(&waiting.stream_id, &waiting.owner.document_id));
+    f.daemon.wait_for_chat_idle("waiting").await;
+    assert_eq!(states(), ["cancelled", "completed"]);
+    f.daemon.stop().await;
+}
+
 /// rust-only: without a journal nothing is sent, and the turn goes on (advisor.ts:213-222)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_consultation_starts_without_its_journal() {

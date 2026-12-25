@@ -30,7 +30,7 @@ pub(super) fn is_local_provider(provider_id: &str) -> bool {
 }
 
 /// Builds a [`UsageRequestRecord`] from a completed, failed, or cancelled [`AssistantMessage`].
-fn usage_record_for(source: &str, message: &AssistantMessage, now_ms: f64) -> UsageRequestRecord {
+pub(super) fn usage_record_for(source: &str, message: &AssistantMessage) -> UsageRequestRecord {
     let tokens = reported_tokens(Some(&message.usage));
     let has_cost = tokens.is_some() || message.usage.cost.total > 0.0;
     let status = match message.stop_reason {
@@ -38,9 +38,9 @@ fn usage_record_for(source: &str, message: &AssistantMessage, now_ms: f64) -> Us
         StopReason::Error | StopReason::Length => UsageRequestStatus::Failed,
         _ => UsageRequestStatus::Completed,
     };
-    let timestamp = if message.timestamp > 0.0 { message.timestamp } else { now_ms };
     UsageRequestRecord {
-        timestamp: Some(timestamp),
+        // Without one the store takes the time it is recorded at.
+        timestamp: (message.timestamp > 0.0).then_some(message.timestamp),
         source: source.to_owned(),
         provider_id: message.provider.clone(),
         provider_label: message.provider.clone(),
@@ -108,30 +108,14 @@ fn store(ledger: Arc<Ledger>) -> UsageStore {
 /// Records every produced assistant message's usage under the cross-process `usage-writer` lease
 /// into `<agentDir>/usage.json` (`packages/cli/src/usage-ledger.ts` `recordUsages`).
 pub fn record_usages(agent_dir: &Path, source: &str, messages: &[AssistantMessage]) -> Result<(), String> {
-    let now_ms = SystemClock::new().now_ms() as f64;
-    let records: Vec<UsageRequestRecord> = messages.iter().map(|m| usage_record_for(source, m, now_ms)).collect();
+    let records: Vec<UsageRequestRecord> = messages.iter().map(|m| usage_record_for(source, m)).collect();
     commit(agent_dir, &records, None)
 }
 
-/// Records what one advisor attempt used, once (`recordUsage` with an attempt id).
-pub(super) fn record_attempt(agent_dir: &Path, attempt_id: &str, used: AttemptUsage<'_>) -> Result<(), String> {
-    let record = match used {
-        AttemptUsage::Reported(message) => {
-            usage_record_for(ADVISOR_USAGE_SOURCE, message, SystemClock::new().now_ms() as f64)
-        }
-        AttemptUsage::Unreported(record) => record,
-    };
+/// Records what one advisor attempt used, once (`recordUsageRecord` with an attempt id).
+pub(super) fn record_attempt(agent_dir: &Path, attempt_id: &str, record: UsageRequestRecord) -> Result<(), String> {
     let key = sha256_hex(format!("{}\0{attempt_id}", record.source).as_bytes());
     commit(agent_dir, &[record], Some(key))
-}
-
-/// The source an advisor attempt is recorded under.
-pub(super) const ADVISOR_USAGE_SOURCE: &str = "advisor";
-
-/// What is known about the cost of one attempt.
-pub(super) enum AttemptUsage<'a> {
-    Reported(&'a AssistantMessage),
-    Unreported(UsageRequestRecord),
 }
 
 fn commit(agent_dir: &Path, records: &[UsageRequestRecord], attempt: Option<String>) -> Result<(), String> {
@@ -156,9 +140,12 @@ fn write(ledger: &Arc<Ledger>, records: &[UsageRequestRecord]) -> Result<(), Str
         }
     }
     let store = store(Arc::clone(ledger));
-    let failed = records.iter().filter_map(|record| store.record(record).err()).last();
+    let mut written = Ok(());
+    for record in records {
+        written = store.record(record).and(written);
+    }
     store.flush()?;
-    failed.map_or(Ok(()), Err)
+    written
 }
 
 /// Reads the aggregated `"all"` usage summary from `<agentDir>/usage.json`.

@@ -1,6 +1,6 @@
 //! The person's MCP connectors in `aiden run` when they do not work.
 
-use super::super::connector_changes::{changed_lists, echo_after};
+use super::super::connector_changes::{Watched, changed_lists, echo_after};
 use super::super::http_mcp::{HttpMcp, Mcp};
 use super::super::turn_content::unreconciled_servers;
 use super::*;
@@ -44,7 +44,7 @@ async fn connectors_that_do_not_work_are_reported() {
 /// more of them (packages/cli/src/mcp.ts, `connection`)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_connector_changed_during_a_run_takes_no_more_calls() {
-    let mcp = HttpMcp::start(Mcp::KeepsItsStreamOpen);
+    let mcp = Watched::start();
     let (listed, changes) = changed_lists(&mcp);
     for (index, (what, list)) in changes.into_iter().enumerate() {
         let sandbox = Sandbox::new(vec![echo_after(|| {})]);

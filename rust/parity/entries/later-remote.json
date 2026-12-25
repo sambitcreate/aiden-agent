@@ -1211,13 +1211,15 @@
       "rust/apps/aiden-server/tests/serve_daemon_turns/compaction.rs",
       "rust/apps/aiden-server/tests/serve_daemon_turns/daemon_turns_core.rs",
       "rust/apps/aiden-server/tests/serve_daemon_turns/daemon_turns_hooks_cache.rs",
-      "rust/apps/aiden-server/tests/serve_daemon_turns/daemon_turns_security.rs"
+      "rust/apps/aiden-server/tests/serve_daemon_turns/daemon_turns_security.rs",
+      "rust/apps/aiden-server/tests/serve_daemon_turns/turn_features.rs",
+      "rust/apps/aiden-server/tests/serve_daemon_turns/connector_changes.rs"
     ],
     "portedAgainst": {
       "commit": "bdb4b26c6",
       "sha256": "9626782cfdb6efb538cc5f87e634e69d168c38a2f752eb8eda59f4025c255568"
     },
-    "reason": "All 105 daemon_turns/runtime/extensions cases pass in rust/apps/aiden-server/tests/serve_daemon_turns/ (real workspace coding/todo/web_search/MCP tools with agent_run_command_env secret stripping and ServerArtifactsTools, auth.json/models.json/env credential resolution, Pi v4 JournalSession replay & compaction retaining preparation.retained_tail, OS flock stale-lock recovery, real tokio background warming timers, bounded run_journals, generation watchdog & logged usage recording). Shipped aiden-server binary dispatches phone/MCP/Telegram turns and LLM schedules directly onto live daemon_turns::DaemonChats and run_scheduled_inference_with_env."
+    "reason": "All 105 daemon_turns/runtime/extensions cases pass in rust/apps/aiden-server/tests/serve_daemon_turns/ (real workspace coding/todo/web_search/MCP tools with agent_run_command_env secret stripping, auth.json/models.json/env credential resolution, Pi v4 JournalSession replay & compaction retaining preparation.retained_tail, OS flock stale-lock recovery, real tokio background warming timers, bounded run_journals, generation watchdog & logged usage recording). Shipped aiden-server binary dispatches phone/MCP/Telegram turns and LLM schedules directly onto live daemon_turns::DaemonChats and run_scheduled_inference_with_env. Turns offer render_ui and render_artifact and put their pictures on the reply (turn_features.rs), think as the phone asked, and use the sign-ins of `aiden mcp login` (connector_changes.rs)."
   },
   {
     "ts": "packages/cli/tests/extensions.test.mjs",
@@ -1281,7 +1283,8 @@
       "rust/apps/aiden-server/tests/serve_parity/sessions_usage_and_cache.rs",
       "rust/apps/aiden-server/tests/serve_parity/mcp_and_oauth.rs",
       "rust/apps/aiden-server/tests/serve_parity/daemon_hooks_and_remote.rs",
-      "rust/apps/aiden-server/tests/serve_parity/bots_and_subagents.rs"
+      "rust/apps/aiden-server/tests/serve_parity/bots_and_subagents.rs",
+      "rust/apps/aiden-server/tests/serve_daemon_turns/advisor.rs"
     ],
     "excludedCases": [
       {
@@ -1295,7 +1298,7 @@
       "commit": "a3bc08229",
       "sha256": "a12ad4ca15d77377abc0c90c070b291ca93b3df2556b449fd70afc1463fb7dd1"
     },
-    "reason": "All 121 runtime cases of packages/cli/tests/parity.test.mjs pass in rust/apps/aiden-server/tests/serve_parity/ directly on live production code with zero shadow runtimes: stores/lifecycle on serve_startup::serve_owned, schedules/watchdog/ReplyMeter on serve_startup::CliScheduler and daemon_turns::{GenerationWatchdog, ReplyMeter}, durable Bots (authority-gated file/shell/schema-fenced MCP/skills/vision/subagents/codemode, spending enforcement, pending approvals, multi-provider transport, usage recording, full tool-turn history) and Remote/hooks on serve_startup::{CliBots, BotSubagentTool, CliRemote}, subagents on serve_hosts::run_cli_subagent, daemon/todo on daemon_turns::DaemonChats and aiden_extensions::rpiv_todo, CLI admin cases on CARGO_BIN_EXE_aiden-server, deterministic schema-drift-fenced CliMcpPool, and outbound TLS via aiden_net_trust."
+    "reason": "All 121 runtime cases of packages/cli/tests/parity.test.mjs pass in rust/apps/aiden-server/tests/serve_parity/ directly on live production code with zero shadow runtimes: stores/lifecycle on serve_startup::serve_owned, schedules/watchdog/ReplyMeter on serve_startup::CliScheduler and daemon_turns::{GenerationWatchdog, ReplyMeter}, durable Bots (authority-gated file/shell/schema-fenced MCP/skills/vision/subagents/codemode, spending enforcement, pending approvals, multi-provider transport, usage recording, full tool-turn history) and Remote/hooks on serve_startup::{CliBots, BotSubagentTool, CliRemote}, subagents on serve_hosts::run_cli_subagent, daemon/todo on daemon_turns::DaemonChats and aiden_extensions::rpiv_todo, CLI admin cases on CARGO_BIN_EXE_aiden-server, deterministic schema-drift-fenced CliMcpPool, and outbound TLS via aiden_net_trust. The advisor's failed and cancelled attempts run through a served turn in serve_daemon_turns/advisor.rs."
   },
   {
     "ts": "packages/cli/tests/reachability.test.mjs",

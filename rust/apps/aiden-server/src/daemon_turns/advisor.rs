@@ -29,7 +29,7 @@ use aiden_pi_ai::types::{
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
-use super::usage::{ADVISOR_USAGE_SOURCE, AttemptUsage, is_local_provider, record_attempt};
+use super::usage::{is_local_provider, record_attempt, usage_record_for};
 use super::{
     CliAuthorityCheck, CliModelRuntime, DaemonChats, DiagnosticLogger, ResolvedCliRuntime, ToolCallExecution,
     assistant_text, lock,
@@ -180,8 +180,7 @@ impl AdvisorRuntimeDependencies for TurnAdvisorDeps {
         _runtime: &dyn AdvisorResolvedRuntime,
         attempt_id: &str,
     ) -> Result<(), String> {
-        let (dir, message, attempt) = (self.state_dir.clone(), message.clone(), attempt_id.to_owned());
-        recorded(move || record_attempt(&dir, &attempt, AttemptUsage::Reported(&message))).await
+        self.count(attempt_id, usage_record_for(ADVISOR_TOOL_NAME, message)).await
     }
 
     async fn record_unreported_usage(
@@ -200,7 +199,7 @@ impl AdvisorRuntimeDependencies for TurnAdvisorDeps {
         let record = UsageRequestRecord {
             cost_status: UsageCostStatus::Unavailable,
             ..unreported_usage_record(
-                ADVISOR_USAGE_SOURCE,
+                ADVISOR_TOOL_NAME,
                 &provider.id,
                 &provider.label,
                 &model.id,
@@ -210,8 +209,7 @@ impl AdvisorRuntimeDependencies for TurnAdvisorDeps {
                 None,
             )
         };
-        let (dir, attempt) = (self.state_dir.clone(), attempt_id.to_owned());
-        recorded(move || record_attempt(&dir, &attempt, AttemptUsage::Unreported(record))).await
+        self.count(attempt_id, record).await
     }
 
     fn report_failure(&self, area: &str, error: &str) {
@@ -221,8 +219,12 @@ impl AdvisorRuntimeDependencies for TurnAdvisorDeps {
     }
 }
 
-async fn recorded(write: impl FnOnce() -> Result<(), String> + Send + 'static) -> Result<(), String> {
-    tokio::task::spawn_blocking(write).await.unwrap_or_else(|error| Err(error.to_string()))
+impl TurnAdvisorDeps {
+    async fn count(&self, attempt_id: &str, record: UsageRequestRecord) -> Result<(), String> {
+        let (dir, attempt) = (self.state_dir.clone(), attempt_id.to_owned());
+        let written = tokio::task::spawn_blocking(move || record_attempt(&dir, &attempt, record));
+        written.await.unwrap_or_else(|error| Err(error.to_string()))
+    }
 }
 
 /// The advisor of one turn, which consults once.

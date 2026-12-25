@@ -96,8 +96,11 @@ async fn preview_visual_omits_image_for_text_only_model() {
     });
     let capture: PreviewCaptureFn =
         Arc::new(|_, _| Box::pin(async { VisualPreviewOutcome::Captured { image: png_image(Some(64), vec![]) } }));
-    let tool =
-        create_preview_visual_tool(PreviewVisualToolOptions { drawn, capture: Some(capture), supports_images: false });
+    let tool = create_preview_visual_tool(PreviewVisualToolOptions {
+        drawn,
+        capture: Some(capture),
+        supports_images: false,
+    });
 
     let (text, imgs) = run_preview(tool.as_ref(), "Tiny").await.unwrap();
     assert_eq!(imgs, 0);
@@ -121,8 +124,11 @@ async fn preview_visual_caps_failed_attempts_per_version() {
         calls_c.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { VisualPreviewOutcome::Timeout { timeout_ms: 8000, queued: false } })
     });
-    let tool =
-        create_preview_visual_tool(PreviewVisualToolOptions { drawn, capture: Some(capture), supports_images: true });
+    let tool = create_preview_visual_tool(PreviewVisualToolOptions {
+        drawn,
+        capture: Some(capture),
+        supports_images: true,
+    });
 
     for _ in 0..MAX_FAILED_PREVIEWS_PER_VERSION {
         let (msg, imgs) = run_preview(tool.as_ref(), "Slow").await.unwrap();
