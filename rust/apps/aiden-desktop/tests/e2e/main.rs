@@ -54,9 +54,9 @@ mod command_palette;
 mod command_palette_contract;
 mod command_palette_modes;
 // NOTE H1-live: Live voice and app control e2e.
+mod compaction_preferences;
 mod live_app_control;
 mod live_voice;
-mod compaction_preferences;
 // NOTE R-voice2: composer dictation guards (port of composer-dictation.test.tsx).
 mod composer_dictation;
 #[cfg(target_os = "macos")]
@@ -324,7 +324,6 @@ mod editor_preference;
 mod environment_docked_chat_column;
 mod environment_overview;
 mod focus_regions;
-#[cfg(target_os = "macos")]
 #[cfg(target_os = "macos")]
 mod html_guest_expand;
 mod html_guest_worker;
