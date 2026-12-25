@@ -128,10 +128,11 @@ impl Ending {
     }
 
     /// Ends the process now. Everything a normal end would do is skipped, and still no command, hook
-    /// or temporary state may be left behind.
+    /// or temporary state may be left behind. The commands go last: a run whose command has ended goes
+    /// on, and would write its state again.
     fn force(&self, code: i32) -> ! {
-        aiden_tools::running_groups::kill_running_groups();
         self.temporary_state.remove().ok();
+        aiden_tools::running_groups::kill_running_groups();
         exit(code)
     }
 
