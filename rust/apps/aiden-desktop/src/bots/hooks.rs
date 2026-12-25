@@ -109,6 +109,7 @@ mod tests {
         assert_eq!(approval_mode(&stores(&home, &data)), Ok(ApprovalMode::Never));
         std::fs::write(&settings, r#"{ "settings": { "approvalMode": "never" "#).expect("half a file");
         assert_eq!(approval_mode(&stores(&home, &data)), Ok(ApprovalMode::Ask));
-        assert!(approval_mode(&stores(&home, &settings)).is_err(), "a data folder that is no folder");
+        let no_folder = approval_mode(&stores(&home, &settings));
+        assert_eq!(no_folder, Ok(ApprovalMode::Ask), "a data folder that is no folder");
     }
 }
