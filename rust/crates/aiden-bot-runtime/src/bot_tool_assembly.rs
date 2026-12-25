@@ -234,7 +234,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::mcp::rule_facts::{McpRuleFacts, page_text_bot_rule};
+use crate::mcp::rule_facts::McpRuleFacts;
+pub use crate::mcp::rule_facts::page_text_bot_rule;
 use aiden_agent_core::signal::CancelSignal;
 use aiden_agent_core::tool::{AgentTool, AgentToolResult, ToolFailure, ToolUpdates};
 use aiden_approvals::approval_judge::approval_judge_action;

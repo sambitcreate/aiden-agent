@@ -117,7 +117,10 @@ pub fn end_workspace_session(
         }),
         aiden_hooks::WorkspaceChatHookOptions {
             on_messages: Some(Arc::new(move |lines: Vec<String>| {
-                eprintln!("aiden: SessionEnd hooks for a {label}: {}", lines.join("\n"));
+                eprintln!(
+                    "aiden: SessionEnd hooks for a {label}: {}",
+                    aiden_hooks::hook_lines_for_log(&lines).join("\n")
+                );
             })),
         },
     );

@@ -1445,7 +1445,10 @@ fn routine_hooks(
     Arc::new(move |ran| {
         let _on_runtime = handle.enter();
         aiden_hooks::observe_bot_routine_hooks(&hooks, &ran.event, &ran.cwd, &ran.payload, |bot_id, lines| {
-            eprintln!("aiden: Bot {bot_id} routine hook messages: {}", lines.join("\n"));
+            eprintln!(
+                "aiden: Bot {bot_id} routine hook messages: {}",
+                aiden_hooks::hook_lines_for_log(&lines).join("\n")
+            );
         });
     })
 }

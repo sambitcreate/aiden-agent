@@ -75,7 +75,7 @@ fn rules_remote_tool(tool: &BotMcpRemoteTool) -> RulesRemoteTool {
 }
 
 /// A rules-page rule in words as the Bot rule the classifier reads (`pageTextBotRule`).
-pub(crate) fn page_text_bot_rule(rule: &ApprovalRule) -> BotRule {
+pub fn page_text_bot_rule(rule: &ApprovalRule) -> BotRule {
     BotRule {
         id: format!("custom.{}", rule.id),
         action_class: None,

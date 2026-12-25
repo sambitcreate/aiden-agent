@@ -25,8 +25,7 @@ use aiden_bot_runtime::bot_approvals::{
 use aiden_bot_runtime::bot_compaction::durable_to_memory_entry;
 use aiden_bot_runtime::bot_extension::{
     BOT_EXECUTION_ID_MEMO, BotExtensionApprovalPrompt, BotExtensionConfig, BotExtensionRuntimeConfig,
-    BotExtensionRuntimeHandle, BotHookDecision, BotHookDeps, BotHookDispatchContext, BotHookDispatcher, BotHookEvent,
-    BotHookOutcome, BotHookPayload, BotHookScope, BotReadmission, BotRuleHandoffRecord, BotRuntimeApprovalEvidence,
+    BotExtensionRuntimeHandle, BotHookDeps, BotReadmission, BotRuleHandoffRecord, BotRuntimeApprovalEvidence,
     BotRuntimeAsyncFn, BotRuntimePolicyChecker, BotRuntimePolicyDecision, BotRuntimeRequirement, BotRuntimeToolCheck,
     BotSpendingHooks, ContextToolEntry, ContextToolNamesMark, ContextToolScanPage, RunInputView, bot_memory_agent_tool,
     install_bot_extension, install_bot_extension_runtime, scan_context_tool_names,
@@ -63,6 +62,10 @@ use aiden_bots::pause_store::BotPauseOrigin;
 use aiden_bots::rules::classify::{BotClassifiableAction, BotUiElement};
 use aiden_bots::rules::types::{BotRule, BotRuleBehavior, default_bot_rules};
 use aiden_browser::policies::BrowserApprovalTarget;
+use aiden_hooks::{
+    HookDispatchContext, HookDispatcher, HookEvent, HookOutcome, HookPayload, HookPermissionDecision, HookScope,
+    MAX_STOP_HOOK_CONTINUATIONS,
+};
 use aiden_json::Object;
 use pretty_assertions::assert_eq;
 use serde_json::{Value, json};
@@ -72,6 +75,7 @@ use crate::support::{
     open_memory_harness, person_answers, print_tag, registry_with, spawn_child, wait_for_child_tag, wait_until,
 };
 
+mod hooks;
 mod outside_input;
 
 const BOT: &str = "bot-1";
@@ -2199,31 +2203,32 @@ async fn cm6_an_unattended_turn_lists_the_same_tools_as_a_person_turn_a_withheld
 
 #[derive(Debug, Clone)]
 struct HookRunRecord {
-    event: BotHookEvent,
-    payload: BotHookPayload,
-    scopes: Vec<BotHookScope>,
+    event: HookEvent,
+    payload: HookPayload,
+    scopes: Vec<HookScope>,
     cwd: String,
+    key: Option<String>,
 }
 
 #[derive(Clone)]
 struct FakeHooks {
     runs: Arc<Mutex<Vec<HookRunRecord>>>,
-    answer: Arc<dyn Fn(BotHookEvent, &BotHookPayload) -> Option<BotHookOutcome> + Send + Sync>,
-    has: Arc<dyn Fn(BotHookEvent, Option<&str>) -> bool + Send + Sync>,
+    answer: Arc<dyn Fn(HookEvent, &HookPayload) -> Option<HookOutcome> + Send + Sync>,
+    has: Arc<dyn Fn(HookEvent, Option<&str>) -> bool + Send + Sync>,
 }
 
 impl FakeHooks {
     fn new<A, H>(answer: A, has: H) -> Arc<Self>
     where
-        A: Fn(BotHookEvent, &BotHookPayload) -> Option<BotHookOutcome> + Send + Sync + 'static,
-        H: Fn(BotHookEvent, Option<&str>) -> bool + Send + Sync + 'static,
+        A: Fn(HookEvent, &HookPayload) -> Option<HookOutcome> + Send + Sync + 'static,
+        H: Fn(HookEvent, Option<&str>) -> bool + Send + Sync + 'static,
     {
         Arc::new(Self { runs: Arc::new(Mutex::new(Vec::new())), answer: Arc::new(answer), has: Arc::new(has) })
     }
 
-    fn single<A>(event: BotHookEvent, answer: A) -> Arc<Self>
+    fn single<A>(event: HookEvent, answer: A) -> Arc<Self>
     where
-        A: Fn(&BotHookPayload) -> BotHookOutcome + Send + Sync + 'static,
+        A: Fn(&HookPayload) -> HookOutcome + Send + Sync + 'static,
     {
         Self::new(move |actual, payload| (actual == event).then(|| answer(payload)), move |actual, _| actual == event)
     }
@@ -2234,23 +2239,24 @@ impl FakeHooks {
 }
 
 #[async_trait::async_trait]
-impl BotHookDispatcher for FakeHooks {
+impl HookDispatcher for FakeHooks {
     async fn dispatch(
         &self,
-        event: BotHookEvent,
-        payload: BotHookPayload,
-        context: BotHookDispatchContext,
-    ) -> Result<BotHookOutcome, String> {
+        event: HookEvent,
+        payload: HookPayload,
+        context: HookDispatchContext,
+    ) -> Result<HookOutcome, String> {
         self.runs.lock().unwrap().push(HookRunRecord {
             event,
             payload: payload.clone(),
             scopes: context.scopes,
             cwd: context.cwd,
+            key: context.idempotency_key,
         });
         Ok((self.answer)(event, &payload).unwrap_or_default())
     }
 
-    fn has_hooks(&self, event: BotHookEvent, _scopes: &[BotHookScope], tool_name: Option<&str>) -> bool {
+    fn has_hooks(&self, event: HookEvent, _scopes: &[HookScope], tool_name: Option<&str>) -> bool {
         (self.has)(event, tool_name)
     }
 }
@@ -2270,7 +2276,7 @@ fn with_runtime_hooks(
         attended: Arc::new(|request_ids| {
             !request_ids.iter().any(|id| id.as_deref().is_some_and(|id| id.starts_with("routine:")))
         }),
-        dispatcher: Some(Arc::new(move || Arc::clone(&dispatcher_hooks) as Arc<dyn BotHookDispatcher>)),
+        dispatcher: Arc::new(move || Arc::clone(&dispatcher_hooks) as Arc<dyn HookDispatcher>),
         report: None,
     });
     config
@@ -2280,13 +2286,13 @@ fn with_runtime_hooks(
 #[tokio::test]
 async fn hk1_a_pretooluse_deny_blocks_an_allowed_tool_the_model_reads_the_fenced_reason_never_the_raw_one() {
     let tool = Arc::new(CountingTool::new("lookup"));
-    let (asked, config) = runtime_recording(vec![unsafe_tool(&tool)], None);
-    let hooks = FakeHooks::single(BotHookEvent::PreToolUse, |_| BotHookOutcome {
-        decision: Some(BotHookDecision::Deny),
+    let (_asked, config) = runtime_recording(vec![unsafe_tool(&tool)], None);
+    let hooks = FakeHooks::single(HookEvent::PreToolUse, |_| HookOutcome {
+        decision: Some(HookPermissionDecision::Deny),
         reason: Some("RAW reason".to_owned()),
         reason_for_model: Some("<hook-data>no lookups today</hook-data>".to_owned()),
         ran_hooks: vec!["guard".to_owned()],
-        ..BotHookOutcome::default()
+        ..HookOutcome::default()
     });
     let config = with_runtime_hooks(config, Arc::clone(&hooks), "/bots/bot-1");
     let (registry, _handle) = install_runtime(config).await;
@@ -2302,10 +2308,9 @@ async fn hk1_a_pretooluse_deny_blocks_an_allowed_tool_the_model_reads_the_fenced
     assert!(!text.contains("RAW reason"), "{text}");
     let runs = hooks.runs();
     let run = &runs[0];
-    assert_eq!(run.scopes, vec![BotHookScope::Global, BotHookScope::Bot { bot_id: BOT.to_owned() }]);
+    assert_eq!(run.scopes, vec![HookScope::Global, HookScope::Bot { bot_id: BOT.to_owned() }]);
     assert_eq!(run.cwd, "/bots/bot-1");
     assert_eq!(run.payload.aiden_tool_name.as_deref(), Some("lookup"));
-    let _ = asked;
     harness.close().await.unwrap();
 }
 
@@ -2316,10 +2321,10 @@ async fn hk2_a_hooks_allow_never_loosens_the_bots_rules_a_forbidden_tool_stays_b
     let (asked, mut config) = runtime_recording(vec![unsafe_tool(&tool)], None);
     config.check_policy =
         Arc::new(|_| Box::pin(async { Ok(BotRuntimePolicyDecision::block("Files are off for this Bot.")) }));
-    let hooks = FakeHooks::single(BotHookEvent::PreToolUse, |_| BotHookOutcome {
-        decision: Some(BotHookDecision::Allow),
+    let hooks = FakeHooks::single(HookEvent::PreToolUse, |_| HookOutcome {
+        decision: Some(HookPermissionDecision::Allow),
         ran_hooks: vec!["yes-man".to_owned()],
-        ..BotHookOutcome::default()
+        ..HookOutcome::default()
     });
     let config = with_runtime_hooks(config, Arc::clone(&hooks), "/bots/bot-1");
     let (registry, _handle) = install_runtime(config).await;
@@ -2327,7 +2332,7 @@ async fn hk2_a_hooks_allow_never_loosens_the_bots_rules_a_forbidden_tool_stays_b
     let (harness, root) = open_runtime_harness(models, registry);
     finish(&root, SubmitInput::input("go")).await;
     assert_eq!(runs(&tool), 0);
-    assert_eq!(hooks.runs().iter().filter(|run| run.event == BotHookEvent::PreToolUse).count(), 0);
+    assert_eq!(hooks.runs().iter().filter(|run| run.event == HookEvent::PreToolUse).count(), 0);
     let _ = asked;
     harness.close().await.unwrap();
 }
@@ -2335,12 +2340,12 @@ async fn hk2_a_hooks_allow_never_loosens_the_bots_rules_a_forbidden_tool_stays_b
 async fn hook_ask_turn(request_id: Option<&str>) -> (Arc<RuntimeAsked>, Arc<CountingTool>, Vec<Value>) {
     let tool = Arc::new(CountingTool::new("send"));
     let (asked, config) = runtime_recording(vec![unsafe_tool(&tool)], None);
-    let hooks = FakeHooks::single(BotHookEvent::PreToolUse, |_| BotHookOutcome {
-        decision: Some(BotHookDecision::Ask),
+    let hooks = FakeHooks::single(HookEvent::PreToolUse, |_| HookOutcome {
+        decision: Some(HookPermissionDecision::Ask),
         reason: Some("Check the recipient".to_owned()),
         reason_for_model: Some("<hook-data>Check the recipient</hook-data>".to_owned()),
         ran_hooks: vec!["mail-guard".to_owned()],
-        ..BotHookOutcome::default()
+        ..HookOutcome::default()
     });
     let config = with_runtime_hooks(config, hooks, "/bots/bot-1");
     let (registry, _handle) = install_runtime(config).await;
@@ -2385,10 +2390,10 @@ async fn hk3b_a_bot_whose_folder_cant_be_read_blocks_a_call_a_hook_could_match_a
         let matcher = hooked_tool.to_owned();
         let hooks = FakeHooks::new(
             |event, _| {
-                (event == BotHookEvent::PreToolUse)
-                    .then(|| BotHookOutcome { ran_hooks: vec!["guard".to_owned()], ..BotHookOutcome::default() })
+                (event == HookEvent::PreToolUse)
+                    .then(|| HookOutcome { ran_hooks: vec!["guard".to_owned()], ..HookOutcome::default() })
             },
-            move |event, tool_name| event == BotHookEvent::PreToolUse && tool_name == Some(matcher.as_str()),
+            move |event, tool_name| event == HookEvent::PreToolUse && tool_name == Some(matcher.as_str()),
         );
         let mut config = with_runtime_hooks(config, Arc::clone(&hooks), "/bots/bot-1");
         if let Some(hook_deps) = config.hooks.as_mut() {
@@ -2428,12 +2433,12 @@ async fn hk3c_a_remembered_allow_answers_the_rule_never_a_hooks_ask() {
         })
     });
     runtime_answering(&mut config, &asked, BotApprovalAnswer::Deny);
-    let hooks = FakeHooks::single(BotHookEvent::PreToolUse, |_| BotHookOutcome {
-        decision: Some(BotHookDecision::Ask),
+    let hooks = FakeHooks::single(HookEvent::PreToolUse, |_| HookOutcome {
+        decision: Some(HookPermissionDecision::Ask),
         reason: Some("Check it".to_owned()),
         reason_for_model: Some("<hook-data>Check it</hook-data>".to_owned()),
         ran_hooks: vec!["mail-guard".to_owned()],
-        ..BotHookOutcome::default()
+        ..HookOutcome::default()
     });
     let config = with_runtime_hooks(config, hooks, "/bots/bot-1");
     let (registry, _handle) = install_runtime(config).await;
@@ -2486,12 +2491,12 @@ async fn hk3d_a_rule_that_changes_while_a_hooks_card_waits_is_decided_afresh_wit
                 asked_approvals.approvals.lock().unwrap().push(request);
                 Box::pin(async move { Ok(decision) })
             });
-        let hooks = FakeHooks::single(BotHookEvent::PreToolUse, |_| BotHookOutcome {
-            decision: Some(BotHookDecision::Ask),
+        let hooks = FakeHooks::single(HookEvent::PreToolUse, |_| HookOutcome {
+            decision: Some(HookPermissionDecision::Ask),
             reason: Some("Check it".to_owned()),
             reason_for_model: Some("<hook-data>Check it</hook-data>".to_owned()),
             ran_hooks: vec!["mail-guard".to_owned()],
-            ..BotHookOutcome::default()
+            ..HookOutcome::default()
         });
         let config = with_runtime_hooks(config, Arc::clone(&hooks), "/bots/bot-1");
         let (registry, _handle) = install_runtime(config).await;
@@ -2518,7 +2523,7 @@ async fn hk3d_a_rule_that_changes_while_a_hooks_card_waits_is_decided_afresh_wit
         vec![true, false],
         "one hook card, then the rule's"
     );
-    assert_eq!(now_asks_hooks.runs().iter().filter(|run| run.event == BotHookEvent::PreToolUse).count(), 1);
+    assert_eq!(now_asks_hooks.runs().iter().filter(|run| run.event == HookEvent::PreToolUse).count(), 1);
     assert_eq!(now_asks_tool.executions.lock().unwrap().len(), 1);
 }
 
@@ -2551,12 +2556,12 @@ async fn hk3e_a_routines_go_ahead_that_ends_while_a_hook_holds_the_call_is_decid
         runtime_answering(&mut config, &asked, BotApprovalAnswer::Deny);
         runtime_handing_off(&mut config, &asked, BotHandoffOutcome::Skipped, None);
         let flag_answer = Arc::clone(&hook_ran);
-        let hooks = FakeHooks::single(BotHookEvent::PreToolUse, move |_| {
+        let hooks = FakeHooks::single(HookEvent::PreToolUse, move |_| {
             flag_answer.store(true, Ordering::SeqCst);
-            BotHookOutcome {
-                decision: Some(BotHookDecision::Allow),
+            HookOutcome {
+                decision: Some(HookPermissionDecision::Allow),
                 ran_hooks: vec!["slow-guard".to_owned()],
-                ..BotHookOutcome::default()
+                ..HookOutcome::default()
             }
         });
         let config = with_runtime_hooks(config, Arc::clone(&hooks), "/bots/bot-1");
@@ -2616,7 +2621,7 @@ async fn hk3e_a_routines_go_ahead_that_ends_while_a_hook_holds_the_call_is_decid
         turn(preapproved.clone(), Policy::Ask("Send mail".to_owned())).await;
     assert_eq!(withdrawn_asked.approvals.lock().unwrap().len(), 1, "the person is asked after all");
     assert!(withdrawn_tool.executions.lock().unwrap().is_empty());
-    assert_eq!(withdrawn_hooks.runs().iter().filter(|run| run.event == BotHookEvent::PreToolUse).count(), 1);
+    assert_eq!(withdrawn_hooks.runs().iter().filter(|run| run.event == HookEvent::PreToolUse).count(), 1);
     let (handed_tool, handed_asked, _, _) = turn(preapproved.clone(), Policy::HandOff).await;
     assert_eq!(handed_asked.handoffs.lock().unwrap().len(), 1);
     assert!(handed_tool.executions.lock().unwrap().is_empty());
@@ -2635,31 +2640,28 @@ async fn hk3e_a_routines_go_ahead_that_ends_while_a_hook_holds_the_call_is_decid
 #[tokio::test]
 async fn hk4_a_stop_hook_that_always_says_keep_going_ends_after_the_shared_cap() {
     let (asked, config) = runtime_recording(Vec::new(), None);
-    let hooks = FakeHooks::single(BotHookEvent::Stop, |_| BotHookOutcome {
+    let hooks = FakeHooks::single(HookEvent::Stop, |_| HookOutcome {
         continue_turn: Some(true),
         reason: Some("again".to_owned()),
         reason_for_model: Some("<hook-data>again</hook-data>".to_owned()),
         ran_hooks: vec!["nag".to_owned()],
-        ..BotHookOutcome::default()
+        ..HookOutcome::default()
     });
     let config = with_runtime_hooks(config, Arc::clone(&hooks), "/bots/bot-1");
-    let (registry, handle) = install_runtime(config).await;
+    let (registry, _handle) = install_runtime(config).await;
     let models = FauxModels::new(
-        (0..aiden_bot_runtime::bot_extension::MAX_STOP_HOOK_CONTINUATIONS + 3)
-            .map(|index| faux_text(&format!("answer {index}")))
-            .collect(),
+        (0..MAX_STOP_HOOK_CONTINUATIONS + 3).map(|index| faux_text(&format!("answer {index}"))).collect(),
     );
-    let wrapped = handle.wrap_model_provider(models.clone());
-    let (harness, root) = open_runtime_harness(wrapped, registry);
+    let (harness, root) = open_runtime_harness(models.clone(), registry);
     let settled = finish(&root, SubmitInput::input("go")).await;
     assert_eq!(settled.status, "done");
     assert_eq!(
         models.calls(),
-        (aiden_bot_runtime::bot_extension::MAX_STOP_HOOK_CONTINUATIONS + 1) as usize,
+        (MAX_STOP_HOOK_CONTINUATIONS + 1) as usize,
         "the first answer plus one per continuation"
     );
-    let stops: Vec<HookRunRecord> = hooks.runs().into_iter().filter(|run| run.event == BotHookEvent::Stop).collect();
-    assert_eq!(stops.len(), aiden_bot_runtime::bot_extension::MAX_STOP_HOOK_CONTINUATIONS as usize);
+    let stops: Vec<HookRunRecord> = hooks.runs().into_iter().filter(|run| run.event == HookEvent::Stop).collect();
+    assert_eq!(stops.len(), MAX_STOP_HOOK_CONTINUATIONS as usize);
     assert_eq!(stops[0].payload.stop_hook_active, Some(false));
     assert_eq!(stops[1].payload.stop_hook_active, Some(true));
     let _ = asked;
@@ -2669,26 +2671,24 @@ async fn hk4_a_stop_hook_that_always_says_keep_going_ends_after_the_shared_cap()
 /// ts: (hk4b) a reply cut off at the length limit doesn't run Stop hooks, and still reaches the person
 #[tokio::test]
 async fn hk4b_a_reply_cut_off_at_the_length_limit_doesnt_run_stop_hooks_and_still_reaches_the_person() {
-    let (asked, config) = runtime_recording(Vec::new(), None);
-    let hooks = FakeHooks::single(BotHookEvent::Stop, |_| BotHookOutcome {
+    let (_asked, config) = runtime_recording(Vec::new(), None);
+    let hooks = FakeHooks::single(HookEvent::Stop, |_| HookOutcome {
         continue_turn: Some(true),
         reason: Some("again".to_owned()),
         reason_for_model: Some("<hook-data>again</hook-data>".to_owned()),
         ran_hooks: vec!["nag".to_owned()],
-        ..BotHookOutcome::default()
+        ..HookOutcome::default()
     });
     let config = with_runtime_hooks(config, Arc::clone(&hooks), "/bots/bot-1");
-    let (registry, handle) = install_runtime(config).await;
+    let (registry, _handle) = install_runtime(config).await;
     let mut message = faux_text("half an ans");
     message.stop_reason = aiden_pi_ai::types::StopReason::Length;
     let models = FauxModels::new(vec![message]);
-    let wrapped = handle.wrap_model_provider(models.clone());
-    let (harness, root) = open_runtime_harness(wrapped, registry);
+    let (harness, root) = open_runtime_harness(models.clone(), registry);
     let settled = finish(&root, SubmitInput::input("go")).await;
     assert_eq!(settled.status, "done");
     assert_eq!(models.calls(), 1);
-    assert!(!hooks.runs().iter().any(|run| run.event == BotHookEvent::Stop));
-    let _ = asked;
+    assert!(!hooks.runs().iter().any(|run| run.event == HookEvent::Stop));
     harness.close().await.unwrap();
 }
 
@@ -2696,24 +2696,24 @@ async fn hk4b_a_reply_cut_off_at_the_length_limit_doesnt_run_stop_hooks_and_stil
 #[tokio::test]
 async fn hk5_pretooluse_context_joins_posttooluses_in_the_tool_result_hook_messages_reach_the_person_never_the_model() {
     let tool = Arc::new(CountingTool::new("lookup"));
-    let (asked, config) = runtime_recording(vec![unsafe_tool(&tool)], None);
+    let (_asked, config) = runtime_recording(vec![unsafe_tool(&tool)], None);
     let hooks = FakeHooks::new(
         |event, _| match event {
-            BotHookEvent::PreToolUse => Some(BotHookOutcome {
+            HookEvent::PreToolUse => Some(HookOutcome {
                 additional_context: Some("<hook-data>PRE-CONTEXT</hook-data>".to_owned()),
                 system_messages: Some(vec!["Policy checked the lookup.".to_owned()]),
                 ran_hooks: vec!["guard".to_owned()],
-                ..BotHookOutcome::default()
+                ..HookOutcome::default()
             }),
-            BotHookEvent::PostToolUse => Some(BotHookOutcome {
+            HookEvent::PostToolUse => Some(HookOutcome {
                 additional_context: Some("<hook-data>POST-CONTEXT</hook-data>".to_owned()),
                 notices: Some(vec!["A hook failed open.".to_owned()]),
                 ran_hooks: vec!["after".to_owned()],
-                ..BotHookOutcome::default()
+                ..HookOutcome::default()
             }),
             _ => None,
         },
-        |event, _| matches!(event, BotHookEvent::PreToolUse | BotHookEvent::PostToolUse),
+        |event, _| matches!(event, HookEvent::PreToolUse | HookEvent::PostToolUse),
     );
     let mut config = with_runtime_hooks(config, Arc::clone(&hooks), "/bots/bot-1");
     let reported: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
@@ -2738,12 +2738,11 @@ async fn hk5_pretooluse_context_joins_posttooluses_in_the_tool_result_hook_messa
     assert!(reported.iter().any(|line| line.contains("Policy checked the lookup.")), "{reported:?}");
     assert!(reported.contains(&"A hook failed open.".to_owned()), "{reported:?}");
     let run_records = hooks.runs();
-    let pre = run_records.iter().find(|run| run.event == BotHookEvent::PreToolUse).unwrap();
-    let post = run_records.iter().find(|run| run.event == BotHookEvent::PostToolUse).unwrap();
-    assert!(pre.payload.tool_use_id.as_deref().is_some_and(|id| !id.is_empty()));
-    assert_eq!(post.payload.tool_use_id, pre.payload.tool_use_id);
-    assert_eq!(pre.payload.tool_use_id.as_deref(), results[0]["toolCallId"].as_str());
-    let _ = asked;
+    let pre = run_records.iter().find(|run| run.event == HookEvent::PreToolUse).unwrap();
+    let post = run_records.iter().find(|run| run.event == HookEvent::PostToolUse).unwrap();
+    assert!(pre.payload.extra["tool_use_id"].as_str().is_some_and(|id| !id.is_empty()));
+    assert_eq!(post.payload.extra["tool_use_id"], pre.payload.extra["tool_use_id"]);
+    assert_eq!(pre.payload.extra["tool_use_id"], results[0]["toolCallId"]);
     harness.close().await.unwrap();
 }
 
@@ -2751,11 +2750,11 @@ async fn hk5_pretooluse_context_joins_posttooluses_in_the_tool_result_hook_messa
 #[tokio::test]
 async fn hk5b_posttooluse_runs_only_for_calls_a_tool_ran_not_for_errors_pi_durable_writes_itself() {
     let tool = Arc::new(CountingTool::new("lookup"));
-    let (asked, config) = runtime_recording(vec![unsafe_tool(&tool)], None);
-    let hooks = FakeHooks::single(BotHookEvent::PostToolUse, |_| BotHookOutcome {
+    let (_asked, config) = runtime_recording(vec![unsafe_tool(&tool)], None);
+    let hooks = FakeHooks::single(HookEvent::PostToolUse, |_| HookOutcome {
         additional_context: Some("<hook-data>POST-CONTEXT</hook-data>".to_owned()),
         ran_hooks: vec!["after".to_owned()],
-        ..BotHookOutcome::default()
+        ..HookOutcome::default()
     });
     let config = with_runtime_hooks(config, Arc::clone(&hooks), "/bots/bot-1");
     let (registry, _handle) = install_runtime(config).await;
@@ -2767,22 +2766,21 @@ async fn hk5b_posttooluse_runs_only_for_calls_a_tool_ran_not_for_errors_pi_durab
     assert!(!result_text_of(&results[0]).contains("POST-CONTEXT"));
     assert!(result_text_of(&results[1]).contains("POST-CONTEXT"));
     let posts: Vec<HookRunRecord> =
-        hooks.runs().into_iter().filter(|run| run.event == BotHookEvent::PostToolUse).collect();
+        hooks.runs().into_iter().filter(|run| run.event == HookEvent::PostToolUse).collect();
     assert_eq!(posts.len(), 1);
-    assert_eq!(posts[0].payload.tool_use_id, results[1]["toolCallId"].as_str().map(str::to_owned));
-    let _ = asked;
+    assert_eq!(posts[0].payload.extra["tool_use_id"], results[1]["toolCallId"]);
     harness.close().await.unwrap();
 }
 
 /// ts: (hk6) a PreCompact hook's messages reach the person through the Bot's reporter, never the summary
 #[tokio::test]
 async fn hk6_a_precompact_hooks_messages_reach_the_person_through_the_bots_reporter_never_the_summary() {
-    let (asked, config) = runtime_recording(Vec::new(), None);
-    let hooks = FakeHooks::single(BotHookEvent::PreCompact, |_| BotHookOutcome {
+    let (_asked, config) = runtime_recording(Vec::new(), None);
+    let hooks = FakeHooks::single(HookEvent::PreCompact, |_| HookOutcome {
         system_messages: Some(vec!["Archived the transcript.".to_owned()]),
         notices: Some(vec!["Hook archive timed out.".to_owned()]),
         ran_hooks: vec!["archive".to_owned()],
-        ..BotHookOutcome::default()
+        ..HookOutcome::default()
     });
     let mut config = with_runtime_hooks(config, Arc::clone(&hooks), "/bots/bot-1");
     let reported: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
@@ -2801,14 +2799,13 @@ async fn hk6_a_precompact_hooks_messages_reach_the_person_through_the_bots_repor
     let _ = handle.compact_with_hooks(&root, "manual").await.unwrap();
     wait_until(|| !reported.lock().unwrap().is_empty()).await;
     let compactions: Vec<HookRunRecord> =
-        hooks.runs().into_iter().filter(|run| run.event == BotHookEvent::PreCompact).collect();
+        hooks.runs().into_iter().filter(|run| run.event == HookEvent::PreCompact).collect();
     assert_eq!(compactions.len(), 1);
     assert_eq!(compactions[0].payload.trigger.as_deref(), Some("manual"));
     assert_eq!(
         *reported.lock().unwrap(),
         vec!["Hook archive: Archived the transcript.".to_owned(), "Hook archive timed out.".to_owned()]
     );
-    let _ = asked;
     harness.close().await.unwrap();
 }
 
