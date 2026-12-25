@@ -39,6 +39,9 @@ async fn limits_an_earlier_version_kept_hold_the_bot_until_its_access_is_saved_a
         (&meta, json!({ "customTools": ["read_file"] })),
         (&meta, json!({ "approvalMode": "always" })),
         (&meta, json!({ "accessMode": "custom" })),
+        (&grants, json!("custom")),
+        (&meta, json!(["read_file"])),
+        (&meta, json!(null)),
     ];
     for (file, limits) in kept {
         atomic_json(file, &json!({ (host.bot_id.clone()): limits, "bot:other": other })).unwrap();
@@ -53,13 +56,20 @@ async fn limits_an_earlier_version_kept_hold_the_bot_until_its_access_is_saved_a
     }
 
     // Nobody knows what such a file limited, so saving again does not help.
-    fs::write(&grants, "{").unwrap();
-    assert!(send(&host, "Hello").await.is_err());
-    tick(&host.bots, &host.bot_id, &Ticked::default()).await;
-    assert!(send(&host, "Hello").await.is_err());
+    for (file, unreadable) in
+        [(&grants, "{"), (&grants, "[]"), (&grants, "null"), (&meta, "{"), (&meta, r#"["read_file"]"#), (&meta, "null")]
+    {
+        fs::write(file, unreadable).unwrap();
+        for when in ["before", "after"] {
+            let refused = send(&host, "Hello").await.unwrap_err();
+            assert!(refused.contains("Cannot read"), "{unreadable} {when} its access was saved: {refused}");
+            tick(&host.bots, &host.bot_id, &Ticked::default()).await;
+        }
+        assert_eq!(fs::read_to_string(file).unwrap(), unreadable);
+        fs::remove_file(file).unwrap();
+    }
     assert_eq!(host.asked(), 0);
 
-    fs::remove_file(&grants).unwrap();
     host.script([Reply::Say("Hi.")]);
     assert_eq!(send(&host, "Hello").await.unwrap()["reply"], "Hi.");
     host.close().await;

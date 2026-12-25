@@ -158,3 +158,44 @@ async fn only_models_the_server_can_ask_are_offered() {
     assert_eq!(offered().await, named(&["cli-test", "no-key"]));
     host.close().await;
 }
+
+/// rust-only: main leaves out what stands beside `access` (packages/cli/src/bots.ts:931-973). Earlier
+/// versions of this server had limits there
+#[tokio::test(flavor = "multi_thread")]
+async fn a_limit_beside_the_access_is_refused_too() {
+    let tmp = temp_dir();
+    let host = Host::open(tmp.path()).await;
+    let chat_id = create_bot_chat(&host.bots, &host.bot_id, "test").await;
+    let current = async || host.bots.command(&["access".into(), host.bot_id.clone()]).await.unwrap();
+    let chat = || host.bots.capability_store.get_chat_policy(&chat_id).unwrap();
+    let (before, chat_before) = (current().await, chat());
+    let full = full_access(&host.bots, "cli-test", "Test").await;
+    let avatar = json!({ "version": 1, "shape": "wisp", "color": "lilac" });
+    let bot = json!({ "name": "Eve", "instructions": "Help", "avatar": avatar });
+    let inherit = json!({
+        "mode": "inherit",
+        "catalogRevision": full["catalogRevision"],
+        "expectedBotPolicyRevision": chat_before.bot_policy_revision,
+    });
+    let chat_file = json!({
+        "botId": host.bot_id, "chatId": chat_id, "expectedRevision": chat_before.revision, "access": inherit,
+    });
+    let files: [(&[&str], Value); 3] = [
+        (&["create"], json!({ "bot": bot, "access": full })),
+        (&["chat-access"], chat_file),
+        (&["access", &host.bot_id], json!({ "expectedRevision": before["revision"], "access": full })),
+    ];
+    for (command, file) in &files {
+        for (key, limit) in [("allowedTools", json!(["read_file"])), ("readOnly", json!(true)), ("note", json!(null))] {
+            let refused = with_file(&host.bots, command, &with(file, &[(key, limit)])).await.unwrap_err();
+            assert!(refused.contains(&format!("unsupported fields ({key})")), "{command:?}: {refused}");
+        }
+    }
+    assert_eq!(host.bots.list_bots().unwrap().len(), 1, "no Bot was made");
+    assert_eq!((current().await, chat()), (before, chat_before), "nothing was saved");
+    // Without the limit each is saved.
+    for (command, file) in &files {
+        let _ = with_file(&host.bots, command, file).await.unwrap();
+    }
+    host.close().await;
+}

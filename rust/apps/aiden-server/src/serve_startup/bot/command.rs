@@ -31,6 +31,17 @@ fn needed(raw: &Value, key: &str) -> Result<String, String> {
     raw.get(key).and_then(Value::as_str).map(str::to_owned).ok_or_else(|| format!("{key} is required."))
 }
 
+/// A file that says what a Bot may use. Earlier versions of this server had limits beside `access`, so a
+/// key that is not `known` is refused, where main leaves it out.
+fn access_file(file: Option<&str>, usage: &str, known: &[&str]) -> Result<Value, String> {
+    let raw: Value = require_json_file(file, usage)?;
+    let keys = raw.as_object().ok_or_else(|| usage.to_owned())?.keys();
+    match keys.into_iter().find(|key| !known.contains(&key.as_str())) {
+        Some(key) => Err(format!("The file contains unsupported fields ({key}). {usage}")),
+        None => Ok(raw),
+    }
+}
+
 impl CliBots {
     /// Asks the shared Bot service, off the async threads.
     pub(in crate::serve_startup) async fn with_application<T: Send + 'static>(
@@ -188,7 +199,7 @@ impl CliBots {
                 printed(&self.with_application(move |application| application.create_chat(&chat)).await?)
             }
             "chat-access" => {
-                let raw: Value = require_json_file(id, usage::CHAT_ACCESS)?;
+                let raw = access_file(id, usage::CHAT_ACCESS, &["botId", "chatId", "expectedRevision", "access"])?;
                 let (bot_id, chat_id) = (needed(&raw, "botId")?, needed(&raw, "chatId")?);
                 let expected = needed(&raw, "expectedRevision")?;
                 let access = raw.get("access").cloned().ok_or_else(|| "access is required.".to_owned())?;
@@ -229,7 +240,7 @@ impl CliBots {
     }
 
     async fn create_from_file(&self, file: Option<&str>) -> Result<Value, String> {
-        let raw: Value = require_json_file(file, usage::CREATE)?;
+        let raw = access_file(file, usage::CREATE, &["bot", "access"])?;
         let bot = raw.get("bot").cloned().ok_or_else(|| usage::CREATE.to_owned())?;
         let bot: BotCreateInput =
             serde_json::from_value(bot).map_err(|error| format!("Invalid Bot configuration: {error}"))?;
@@ -249,7 +260,7 @@ impl CliBots {
         if file.is_none() {
             return printed(&self.with_application(move |application| application.bot_access(&bot_id)).await?);
         }
-        let raw: Value = require_json_file(file, usage::ACCESS)?;
+        let raw = access_file(file, usage::ACCESS, &["expectedRevision", "access"])?;
         let access = raw.get("access").ok_or_else(|| "access is required.".to_owned())?;
         let input = UpdateBotAccessInput {
             audience_id: CLI_BOT_OWNER_AUDIENCE_ID.to_owned(),

@@ -373,27 +373,39 @@ fn old_limit_files(agent_dir: &Path) -> [PathBuf; 2] {
     [agent_dir.join("authority").join("bot-grants.json"), agent_dir.join("bot-service").join("bot-meta.json")]
 }
 
+/// What such a file says of each Bot. One that is no list of Bots may have limited any of them.
+fn old_limits(file: &Path) -> Result<serde_json::Map<String, Value>, String> {
+    match read_json(file)? {
+        None => Ok(serde_json::Map::new()),
+        Some(Value::Object(saved)) => Ok(saved),
+        Some(_) => Err(format!("Cannot read {}: it does not say which Bot its limits are for.", file.display())),
+    }
+}
+
 /// A Bot must not get more than such a file left it, and what the file says has no equal here.
 fn refuse_old_limits(agent_dir: &Path, bot_id: &str) -> Result<(), String> {
     let [grants, meta] = old_limit_files(agent_dir);
-    if read_json::<Value>(&grants)?.is_some_and(|grants| grants.get(bot_id).is_some()) {
+    let (grants, meta) = (old_limits(&grants)?, old_limits(&meta)?);
+    let limited = |saved: &Value| {
+        let Some(saved) = saved.as_object() else { return true };
+        let limits = |key: &str| saved.get(key).filter(|limit| !limit.is_null());
+        ["customTools", "allowedTools", "approvalRequired", "approvalMode"]
+            .into_iter()
+            .any(|key| limits(key).is_some_and(|limit| *limit != json!([]) && *limit != json!(false)))
+            || limits("accessMode").is_some_and(|mode| *mode != json!("full") && *mode != json!("default"))
+    };
+    if grants.contains_key(bot_id) || meta.get(bot_id).is_some_and(limited) {
         return Err(OLD_LIMITS_CHANGED.to_owned());
     }
-    let meta = read_json::<Value>(&meta)?.unwrap_or_default();
-    let limits = |key: &str| meta[bot_id].get(key).filter(|limit| !limit.is_null());
-    let limited = ["customTools", "allowedTools", "approvalRequired", "approvalMode"]
-        .into_iter()
-        .any(|key| limits(key).is_some_and(|limit| *limit != json!([]) && *limit != json!(false)))
-        || limits("accessMode").is_some_and(|mode| *mode != json!("full") && *mode != json!("default"));
-    if limited { Err(OLD_LIMITS_CHANGED.to_owned()) } else { Ok(()) }
+    Ok(())
 }
 
 /// The person looked at the access of `bot_id` and saved it, or the Bot is gone. One file it can't read
 /// or change does not keep the other.
 pub(in crate::serve_startup) fn forget_old_limits(agent_dir: &Path, bot_id: &str) -> Result<(), String> {
     let forget = |file: &PathBuf| -> Result<(), String> {
-        let Some(mut saved) = read_json::<Value>(file)? else { return Ok(()) };
-        if saved.as_object_mut().is_some_and(|saved| saved.remove(bot_id).is_some()) {
+        let mut saved = old_limits(file)?;
+        if saved.remove(bot_id).is_some() {
             atomic_json(file, &saved)?;
         }
         Ok(())

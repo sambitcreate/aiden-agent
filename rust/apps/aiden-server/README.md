@@ -150,7 +150,9 @@ Earlier versions of this server kept grants in `authority/bot-grants.json`, the 
 `authority/bot-notice.json` and extra limits in `bot-meta.json`. These aren't brought over. The notice has
 to be answered again, and a Bot that had limits there refuses to work until its access is saved again. An
 access file for `aiden bots create`, `access` or `chat-access` with a key or value this version does not
-know is refused, so a limit in it is never dropped.
+know is refused, so a limit in it is never dropped. That also holds for keys beside `access`, which the
+npm CLI ignores. If one of the two old limit files can't be read or isn't a JSON object, no Bot works
+until it is repaired or removed.
 
 Each turn and each tool call asks for the Bot's access anew. A changed grant, connection, sign-in,
 provider or approved folder ends the work that stood on the old one. Paired phones can change a Bot's
