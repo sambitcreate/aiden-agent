@@ -170,9 +170,11 @@ fn what_a_hidden_shell_printed_can_be_read_as_text() {
     let temp = tempfile::tempdir().unwrap();
     let mut app = App::launch(temp.path());
     let mut pane = app.open();
-    let (go, done) = (temp.path().join("go"), temp.path().join("done"));
-    pane.write_input(b"while [ ! -e go ]; do sleep 0.1; done; echo $((50 + 1))-hidden; sleep 1; touch done\r");
-    eventually("the job", || pane.foreground_command().as_deref() == Some("sleep"));
+    let [started, go, done] = ["started", "go", "done"].map(|name| temp.path().join(name));
+    pane.write_input(
+        b"touch started; while [ ! -e go ]; do sleep 0.1; done; echo $((50 + 1))-hidden; sleep 1; touch done\r",
+    );
+    eventually("the job", || started.exists());
     app.hosting.detach([pane]);
     fs::write(&go, "").unwrap();
     eventually("the job to end", || done.exists());
