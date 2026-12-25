@@ -74,6 +74,20 @@ When the person presses Stop in `ChatPane` on a pane-owned local turn before any
 
 In the Rust app the same rules live in `rust/apps/aiden-desktop/src/turns/take_back.rs`. The window records the saved message id on the live turn, Stop sends `CancelOrigin::UserStopTakeBack`, and the terminal event's `empty_output` carries main's answer. Leaving the chat before the run settles leaves the prompt there without a reply. A start that fails for a reason of its own (context full, too many images, missing model) while Stop is pressed still shows its error and keeps the prompt. The window takes the prompt out and fills the composer in one step on its own thread, so it compares the composer itself and needs no draft revision: text typed and deleted again before the run settles still counts as an empty composer.
 
+## Who may run a slash command (Rust app)
+
+Commands like `/goal` and `/until` act on the computer, and `/until` runs a shell command without an approval card. The Rust app therefore runs one only from text the person typed or pasted into the message box. The Electron app reads the text alone.
+
+- Text that Aiden Live, a connector's app, a visual, a page or a saved message puts in the box is words. No command list opens for it, and Send delivers it as an ordinary message. That stays so when it is edited with Delete or undo, or left and found again in another chat.
+- The person typing or pasting in the box, or emptying it, makes the draft theirs again.
+- When Aiden Live presses Send, Enter or a row of the command list for a command the person typed, nothing runs. The draft stays, and the box says "Press Send yourself to run a command."
+- Dictated words can finish a command whose name was typed. Speech alone starts none.
+- A command whose send failed comes back as a command; any other text comes back as words.
+- Prompts from the prompt history and from **Edit in fork** are words, because the chat does not record who wrote them. One that Send would run as a command is shown as a quote (`> /goal ...`). What an app or a visual stages is quoted whenever its first word begins with `/` and is not a path.
+- A Bot chat's command list follows the same rule.
+
+The record is `TypedText` in `rust/crates/aiden-ui/src/typed_text.rs`. It is closed by default: code that writes to a message box and says nothing makes the text words. Drafts are kept in memory only, so a restart leaves none.
+
 ## Desktop question countdown
 
 While a question with a deadline is open, the desktop composer shows one countdown above the question card. Chat updates preserve the current answer and update that countdown in place. Answering or dismissing the question removes the countdown; a later question starts with its own card and countdown.

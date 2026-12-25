@@ -453,7 +453,7 @@ fn a_draft_written_by_an_app_is_quoted_when_it_begins_with_a_command() {
     for begun in ["/setting", "/", "/se\npage", "\u{a0}/unt npm test", "/no-such-command"] {
         assert!(quote_leading_command(begun).starts_with("> /"), "{begun:?}");
     }
-    for words in ["Summarize card 9", "/tmp/report.txt is empty", "either/or", "/Users/ada", "See /goal", ""] {
+    for words in ["Summarize card 9", "/tmp/report.txt is empty", "either/or", "/opt/tools", "See /goal", ""] {
         assert_eq!(quote_leading_command(words), words);
     }
 }

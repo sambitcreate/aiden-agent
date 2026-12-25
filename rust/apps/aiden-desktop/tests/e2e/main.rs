@@ -46,6 +46,8 @@ mod chat_titles;
 mod chat_top_bar;
 mod chat_top_bar_presence;
 mod codex_sign_in;
+#[path = "command/authorship.rs"]
+mod command_authorship;
 #[path = "command/output_live.rs"]
 mod command_output_live;
 mod command_palette;
@@ -54,9 +56,8 @@ mod command_palette_modes;
 // NOTE H1-live: Live voice and app control e2e.
 mod live_app_control;
 mod live_voice;
-// NOTE R-voice2: composer dictation guards (port of composer-dictation.test.tsx).
 mod compaction_preferences;
-mod composer_command_authorship;
+// NOTE R-voice2: composer dictation guards (port of composer-dictation.test.tsx).
 mod composer_dictation;
 #[cfg(target_os = "macos")]
 mod computer_use_status_probe;
@@ -134,6 +135,8 @@ mod remote_schedules;
 mod remote_speech;
 mod remote_window_approval;
 mod remote_window_question;
+#[path = "scheduled/check_secrets.rs"]
+mod scheduled_check_secrets;
 #[path = "scheduled/checks.rs"]
 mod scheduled_checks;
 mod scheduled_storage_mcp;
@@ -155,7 +158,6 @@ mod skill_analytics;
 mod analytics_save_events;
 mod chat_transition_v0_3;
 mod chats_that_run_chats;
-mod check_script_secrets;
 mod quick_chat_approval;
 mod subagent_background;
 mod subagent_helper_chat;
