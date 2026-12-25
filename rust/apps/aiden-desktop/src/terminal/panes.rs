@@ -231,6 +231,14 @@ fn outline(s: &App, pane: &LocalPty, selection_action_visible: bool) -> Terminal
     }
 }
 
+fn window_height(s: &App) -> f32 {
+    s.viewport().1.max(MIN_DRAWER_HEIGHT + MIN_CHAT_HEIGHT)
+}
+
+pub(super) fn drawer_height(s: &App) -> f32 {
+    clamp_drawer_height(s.terminal.height, window_height(s))
+}
+
 /// The terminal drawer.
 pub(super) fn draw(s: &App, p: &Pal, t: &Type, m: &Motion) -> Option<El> {
     active_workspace_info(s)?;
@@ -247,13 +255,12 @@ pub(super) fn draw(s: &App, p: &Pal, t: &Type, m: &Motion) -> Option<El> {
         let platform = aiden_keymap::accelerator::KeyboardPlatform::from_host(s.env.platform);
         aiden_keymap::accelerator::pretty_accelerator_for_platform(Some(binding), platform)
     });
-    let window_height = s.viewport().1.max(MIN_DRAWER_HEIGHT + MIN_CHAT_HEIGHT);
     let props = TerminalDrawerProps {
         placement: s.terminal.placement,
         colors: colors(s),
         hide_shortcut,
-        height: clamp_drawer_height(s.terminal.height, window_height),
-        window_height,
+        height: drawer_height(s),
+        window_height: window_height(s),
         closing: s.terminal.is_closing(),
         can_open: true,
         split_direction: s.terminal.split_direction,

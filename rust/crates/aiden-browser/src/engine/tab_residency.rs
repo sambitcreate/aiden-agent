@@ -382,6 +382,7 @@ impl BrowserService {
     }
 
     fn open_page_again(&self, workspace_id: &str, tab: &BrowserTab, wait: bool) -> Result<(), BrowserEngineError> {
+        self.deleting.refuse(&tab.profile_id)?;
         let preview = self.begin_preview_navigation(workspace_id, Some(&tab.url))?;
         self.crash_recovery.navigation_started(&tab.id, &tab.url);
         let engine = self.engine();

@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_feature_composer::{
-    ComposerHost, WorkspaceCloneOutcome, WorkspaceClonePreview, WorkspaceCloneProgress, WorkspaceCloneRequest,
-    WorkspaceEntry, WorkspacePathInspection,
+    WorkspaceCloneOutcome, WorkspaceClonePreview, WorkspaceCloneProgress, WorkspaceCloneRequest, WorkspaceEntry,
+    WorkspacePathInspection,
 };
 use aiden_git::{CancelToken, ExecPlatform, GitExecutableResolver, env::git_environment};
 use aiden_remote_host::workspace_intake as intake_core;
@@ -167,11 +167,14 @@ pub fn open_workspace_path(
     create: bool,
     relative_to_workspace_id: Option<&str>,
 ) -> Result<WorkspaceEntry, String> {
-    let inspection = inspect_path(app, query, relative_to_workspace_id);
-    match inspection {
+    // Before a folder is made or registered for a workspace the person can't go to yet.
+    if let Some(reason) = app.held_reason() {
+        return Err(reason);
+    }
+    match inspect_path(app, query, relative_to_workspace_id) {
         WorkspacePathInspection::Invalid { reason, .. } => Err(reason),
         WorkspacePathInspection::ExistingWorkspace { workspace_id, .. } => {
-            ComposerHost::select_workspace(app, &workspace_id);
+            app.enter_workspace(&workspace_id);
             app.workspaces
                 .iter()
                 .find(|w| w.id == workspace_id)
@@ -181,7 +184,7 @@ pub fn open_workspace_path(
         WorkspacePathInspection::Folder { path, .. } => {
             let id = crate::workspaces::add_folder_by_path(app, Path::new(&path))?;
             app.reload_workspaces();
-            ComposerHost::select_workspace(app, &id);
+            app.enter_workspace(&id);
             app.workspaces.iter().find(|w| w.id == id).cloned().ok_or_else(|| "Workspace not found.".to_owned())
         }
         WorkspacePathInspection::Creatable { path } => {
@@ -202,7 +205,7 @@ pub fn open_workspace_path(
             match crate::workspaces::add_folder_by_path(app, &target) {
                 Ok(id) => {
                     app.reload_workspaces();
-                    ComposerHost::select_workspace(app, &id);
+                    app.enter_workspace(&id);
                     app.workspaces.iter().find(|w| w.id == id).cloned().ok_or_else(|| "Workspace not found.".to_owned())
                 }
                 Err(err) => {
@@ -609,6 +612,7 @@ mod tests {
     use super::*;
     use crate::app::{AppPaths, LaunchEnv};
     use aiden_core::{EnvSnapshot, FakeClock, Platform, SequentialIds};
+    use aiden_feature_composer::ComposerHost;
     use std::sync::Arc;
 
     fn test_app(allow_file_clone: bool) -> (App, tempfile::TempDir) {

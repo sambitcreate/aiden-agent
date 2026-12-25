@@ -434,6 +434,8 @@ pub struct WorkbenchPanel<S> {
     pub notice: Option<El>,
     /// Floats over the content even where there is room beside it.
     pub floating: bool,
+    /// What stands below the content, which the floating sheet leaves free.
+    pub floating_above: f32,
     pub view: WorkbenchView,
 }
 
@@ -510,8 +512,10 @@ pub fn workbench_panel<S: 'static>(panel: WorkbenchPanel<S>, look: &WorkbenchLoo
     surface = if inline {
         surface.h_full()
     } else {
-        let sheet = surface
-            .pin(None, Some(FLOATING_TOP), Some(FLOATING_EDGE), Some(FLOATING_EDGE))
+        // The sheet lies over the chat: a press on its blank space stays on it.
+        let sheet = if open { surface.on_background_press(|_: &mut S| {}) } else { surface };
+        let sheet = sheet
+            .pin(None, Some(FLOATING_TOP), Some(FLOATING_EDGE), Some(panel.floating_above + FLOATING_EDGE))
             .radius(RADII.sheet)
             .clip_rounded(RADII.sheet)
             .paint_order(55);
