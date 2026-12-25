@@ -371,20 +371,22 @@ fn authorization_server_metadata_urls(authorization_server_url: &str) -> Vec<Str
 }
 
 /// `discoverAuthorizationServerMetadata`: the first document one of the server's places has. A 4xx or
-/// a 502 there means "not here" (`isDiscoveryMiss`). An issuer that names another server is refused.
+/// a 502 there means "not here" (`isDiscoveryMiss`), and `None` that no place has one
+/// ([`DiscoveryState::authorization_server`]). An issuer that names another server is refused.
+///
+/// # Errors
+/// Returns an error for any other answer, and on a network failure: the server may have a document.
 pub fn discover_authorization_server_metadata(
     http: &dyn HttpClient,
     authorization_server_url: &str,
     timeout: Duration,
-) -> Result<AuthorizationServerMetadata, McpOAuthFailure> {
-    let mut last_status = 404;
+) -> Result<Option<AuthorizationServerMetadata>, McpOAuthFailure> {
     for candidate in authorization_server_metadata_urls(authorization_server_url) {
         let response = http.send(&HttpRequest::get(&candidate).with_timeout(timeout))?;
         if response.truncated {
             return Err(McpOAuthFailure::plain(TRANSPORT_LIMIT_EXCEEDED));
         }
         if is_discovery_miss(response.status) {
-            last_status = response.status;
             continue;
         }
         if !(200..300).contains(&response.status) {
@@ -397,9 +399,9 @@ pub fn discover_authorization_server_metadata(
         if !same_mcp_oauth_issuer(Some(&metadata.issuer), Some(authorization_server_url)) {
             return Err(McpOAuthFailure::issuer_mismatch());
         }
-        return Ok(metadata);
+        return Ok(Some(metadata));
     }
-    Err(McpOAuthFailure::plain(format!("OAuth metadata request failed (HTTP {last_status}).")))
+    Ok(None)
 }
 
 /// The discovery one sign-in uses: a configured metadata document when the server names one,
@@ -453,21 +455,13 @@ pub fn discover_mcp_oauth(
         .map_err(McpOAuthFailure::plain)?;
     ensure_current(options.is_current)?;
     let metadata = discover_authorization_server_metadata(http, &authorization_server_url, options.timeout)?;
-    for endpoint in [
-        Some(metadata.issuer.as_str()),
-        Some(metadata.authorization_endpoint.as_str()),
-        Some(metadata.token_endpoint.as_str()),
-        metadata.registration_endpoint.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    {
+    for endpoint in metadata.iter().flat_map(AuthorizationServerMetadata::addresses) {
         parse_mcp_oauth_endpoint_url(endpoint, Some(options.service_url)).map_err(McpOAuthFailure::plain)?;
     }
     ensure_current(options.is_current)?;
     Ok(DiscoveryState {
         authorization_server_url,
-        authorization_server_metadata: Some(metadata),
+        authorization_server_metadata: metadata,
         resource_metadata_url: options.resource_metadata_url.clone(),
         resource_metadata,
         extra: Object::new(),
@@ -1057,11 +1051,17 @@ mod tests {
     }
 
     /// What discovery found for `issuer`, and the addresses it asked.
-    fn discovery(issuer: &str, answer: fn(&HttpRequest) -> HttpResponse) -> (Result<String, String>, Vec<String>) {
+    fn discovery(
+        issuer: &str,
+        answer: fn(&HttpRequest) -> HttpResponse,
+    ) -> (Result<Option<String>, String>, Vec<String>) {
         let http = recording(answer);
         let found = discover_authorization_server_metadata(&http, issuer, Duration::from_secs(1));
         let asked = http.requests.lock().unwrap().iter().map(|request| request.url.clone()).collect();
-        (found.map(|found| found.token_endpoint).map_err(|failure| failure.message().to_owned()), asked)
+        (
+            found.map(|found| found.map(|found| found.token_endpoint)).map_err(|failure| failure.message().to_owned()),
+            asked,
+        )
     }
 
     #[test]
@@ -1076,7 +1076,7 @@ mod tests {
             _ => HttpResponse::json(404, "{}"),
         };
         let (found, asked) = discovery(REALM, below);
-        assert_eq!(found, Ok(format!("{REALM}/token")));
+        assert_eq!(found, Ok(Some(format!("{REALM}/token"))));
         assert_eq!(asked, everywhere);
         let another = |request: &HttpRequest| match request.url.starts_with(REALM) {
             true => described_as("https://as.example.test/realms/other"),
@@ -1084,7 +1084,7 @@ mod tests {
         };
         assert!(discovery(REALM, another).0.is_err(), "the issuer is checked there too");
         let (found, asked) = discovery("https://as.example.test", |_| HttpResponse::json(410, "{}"));
-        assert_eq!(found, Err("OAuth metadata request failed (HTTP 410).".to_owned()));
+        assert_eq!(found, Ok(None));
         assert_eq!(asked.len(), 2, "an issuer without a path has two places");
     }
 

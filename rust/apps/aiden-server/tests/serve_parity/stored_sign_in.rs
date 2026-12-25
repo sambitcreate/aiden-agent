@@ -211,6 +211,7 @@ async fn a_sign_in_is_made_only_where_it_can_be_renewed() {
         ("at the first place", plain(), None),
         ("refused there", FakeOAuthOptions { first_place_answers: Some(403), ..plain() }, None),
         ("below the issuer's path", FakeOAuthOptions { issuer_path: "/realms/acme", ..plain() }, None),
+        ("not described at all", FakeOAuthOptions { undescribed: true, ..plain() }, None),
         (
             "an error at the first place",
             FakeOAuthOptions { first_place_answers: Some(500), ..plain() },

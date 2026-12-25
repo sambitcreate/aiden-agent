@@ -305,9 +305,7 @@ fn discover(server: &McpServer, resource_metadata_url: Option<String>) -> Result
     };
     let found = discover_mcp_oauth(&http, &options)?;
     let resource = select_resource(service_url, found.resource_metadata.as_ref())?;
-    let authority = found
-        .authorization_server_metadata
-        .ok_or_else(|| McpOAuthFailure::plain("The authorization server describes no token endpoint."))?;
+    let authority = found.authorization_server()?;
     Ok(Discovered { http, authority, resource })
 }
 

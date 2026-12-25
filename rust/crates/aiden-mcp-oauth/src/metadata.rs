@@ -57,6 +57,14 @@ impl AuthorizationServerMetadata {
         Value::Object(object)
     }
 
+    /// Every address it names, its issuer included.
+    pub(crate) fn addresses(&self) -> impl Iterator<Item = &str> {
+        [&self.issuer, &self.authorization_endpoint, &self.token_endpoint]
+            .into_iter()
+            .chain(&self.registration_endpoint)
+            .map(String::as_str)
+    }
+
     /// `authorization_response_iss_parameter_supported === true`.
     pub fn requires_authorization_response_iss(&self) -> bool {
         self.extra.get("authorization_response_iss_parameter_supported").and_then(Value::as_bool) == Some(true)
@@ -152,6 +160,30 @@ pub struct DiscoveryState {
 }
 
 impl DiscoveryState {
+    /// Where the authorization server is asked: as its document says, or, when it has none, at the
+    /// addresses Pi falls back to (`flow.js`: `/authorize`, `/token` and `/register` of its origin).
+    ///
+    /// # Errors
+    /// Returns an error when the selected server is not an address.
+    pub fn authorization_server(&self) -> Result<AuthorizationServerMetadata, McpOAuthFailure> {
+        if let Some(metadata) = &self.authorization_server_metadata {
+            return Ok(metadata.clone());
+        }
+        let url = url::Url::parse(&self.authorization_server_url);
+        let at = |path: &str| url.as_ref().ok().and_then(|url| url.join(path).ok()).map(String::from);
+        let (Some(authorization_endpoint), Some(token_endpoint)) = (at("/authorize"), at("/token")) else {
+            return Err(McpOAuthFailure::plain("OAuth discovery is unavailable."));
+        };
+        Ok(AuthorizationServerMetadata {
+            issuer: self.authorization_server_url.clone(),
+            authorization_endpoint,
+            token_endpoint,
+            registration_endpoint: at("/register"),
+            response_types_supported: vec!["code".to_owned()],
+            extra: Object::new(),
+        })
+    }
+
     /// The document as JSON.
     pub fn to_value(&self) -> Value {
         let mut object = Object::new();
@@ -243,15 +275,7 @@ pub fn load_mcp_oauth_metadata_override(
     let Some(metadata) = parse_authorization_server_metadata(&parsed) else {
         return Err(McpOAuthFailure::plain("OAuth metadata document is invalid."));
     };
-    for endpoint in [
-        Some(metadata.issuer.as_str()),
-        Some(metadata.authorization_endpoint.as_str()),
-        Some(metadata.token_endpoint.as_str()),
-        metadata.registration_endpoint.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    {
+    for endpoint in metadata.addresses() {
         parse_mcp_oauth_endpoint_url(endpoint, Some(options.service_url)).map_err(McpOAuthFailure::plain)?;
     }
     // A missing protected-resource document is tolerated; an insecure endpoint it names is not.

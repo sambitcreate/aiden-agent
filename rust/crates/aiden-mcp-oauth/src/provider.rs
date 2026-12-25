@@ -765,9 +765,8 @@ impl McpOAuthProvider {
             Ok(None) => return Err(BackgroundAuthError::Other("OAuth discovery is unavailable.".to_owned())),
             Err(error) => return Err(error),
         };
-        let Some(metadata) = discovery.authorization_server_metadata else {
-            return Err(BackgroundAuthError::Other("OAuth discovery is unavailable.".to_owned()));
-        };
+        let metadata =
+            discovery.authorization_server().map_err(|error| BackgroundAuthError::Other(error.message().to_owned()))?;
         // A metadata-document client stores no registration: the document URL is the client id.
         let client = match self.client_information()? {
             Some(client) => client,
@@ -1256,10 +1255,7 @@ pub fn authorize_mcp_server(
             .discovery_state()
             .map_err(|error| McpOAuthFailure::plain(error.to_string()))?
             .ok_or_else(|| McpOAuthFailure::plain("OAuth discovery is unavailable."))?;
-        let metadata = discovery
-            .authorization_server_metadata
-            .clone()
-            .ok_or_else(|| McpOAuthFailure::plain("OAuth discovery is unavailable."))?;
+        let metadata = discovery.authorization_server()?;
         let client = match identity.clone() {
             McpOAuthClientIdentity::PreRegistered { client_id, client_secret } => {
                 provider.configured_client(&client_id, client_secret.as_deref()).map_err(McpOAuthFailure::plain)?

@@ -550,6 +550,8 @@ pub struct FakeOAuthOptions {
     pub issuer_path: &'static str,
     /// What its first place of the metadata answers in place of the document.
     pub first_place_answers: Option<u16>,
+    /// It has no metadata document at all.
+    pub undescribed: bool,
     /// The path of the resource it says the connector is, in place of the connector's own.
     pub other_resource: Option<&'static str>,
     pub omit_iss_in_authorize: bool,
@@ -637,9 +639,14 @@ impl FakeOAuthServer {
                                     .unwrap()
                             };
 
+                            let undescribed = opts_r.undescribed
+                                && (path.contains("openid-configuration") || path.contains("oauth-authorization"));
+                            if undescribed {
+                                return Ok::<_, std::convert::Infallible>(json_resp(404, json!({})));
+                            }
                             let issuer = format!("{base_r}{}", opts_r.issuer_path);
                             if path == "/.well-known/oauth-protected-resource" {
-                                return Ok::<_, std::convert::Infallible>(json_resp(
+                                return Ok(json_resp(
                                     200,
                                     json!({
                                         "resource": format!("{base_r}{}", opts_r.other_resource.unwrap_or("/mcp")),

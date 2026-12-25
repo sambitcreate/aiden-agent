@@ -262,6 +262,7 @@ async fn a_turn_renews_as_the_client_the_sign_in_was_made_with() {
         described: ("/realms/acme", "/realms/acme/.well-known/openid-configuration"),
         ..PUBLIC
     };
+    let undescribed = Known { described: ("", "nowhere"), ..known("registered", Some("s"), "client_secret_basic") };
     let second_place = Known { described: ("", "/.well-known/openid-configuration"), ..PUBLIC };
     let cases = [
         ("registered, public", registered(None, None), PUBLIC),
@@ -271,6 +272,8 @@ async fn a_turn_renews_as_the_client_the_sign_in_was_made_with() {
         ("registered, for one resource", registered(None, None), Known { resource: true, ..PUBLIC }),
         ("registered, described below the issuer's path", registered(None, None), realm),
         ("registered, refused at the first place", registered(None, None), second_place),
+        ("registered, not described", registered(None, None), Known { described: ("", "nowhere"), ..PUBLIC }),
+        ("registered, with a secret, not described", registered(Some("s"), None), undescribed),
         ("the entry's, by header", None, known("own-client", Some("own secret"), basic)),
         ("the entry's, in the form", None, known("own-client", Some("own secret"), post)),
         ("the entry's, public", None, known("own-client", None, "none")),
