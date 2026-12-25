@@ -372,11 +372,7 @@ impl AidenRemoteSpeechDependencies for DesktopSpeech {
 
     fn record_usage(&self, record: RemoteSpeechUsageRecord) -> BoxFut<'_, HostResult<()>> {
         self.blocking(move |parts| {
-            parts
-                .usage
-                .record(&record.into_usage_request())
-                .map(drop)
-                .map_err(|e| HostError::msg(e.to_string()))
+            parts.usage.record(&record.into_usage_request()).map(drop).map_err(|e| HostError::msg(e.to_string()))
         })
     }
 }

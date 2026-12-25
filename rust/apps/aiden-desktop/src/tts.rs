@@ -341,7 +341,9 @@ impl DesktopTtsState {
             provider: Arc::clone(&provider) as Arc<dyn TtsProviderPort>,
             emit,
             record_usage: Some(Arc::new(move |report| record_usage(&usage, &report))),
-            record_analytics: None,
+            record_analytics: Some(Arc::new(|_, mode, engine| {
+                aiden_analytics::feature_reports::report_voice_used(mode, engine);
+            })),
             clock: Arc::new(SystemTtsClock::default()),
         });
         let owner = TtsOwner::desktop("desktop-main");

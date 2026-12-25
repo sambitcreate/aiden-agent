@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use aiden_live::assistant_live_controller::{
-    AudioNodePort, CaptureContextPort, DisplayFrameSourcePort, MicrophoneStreamPort, MicrophoneTrackPort,
-    PlaybackBufferPort, PlaybackContextPort, PlaybackSourcePort, WorkletMessage, WorkletPort,
+    AssistantLiveError, AudioNodePort, CaptureContextPort, DisplayFrameSourcePort, MicrophoneStreamPort,
+    MicrophoneTrackPort, PlaybackBufferPort, PlaybackContextPort, PlaybackSourcePort, WorkletMessage, WorkletPort,
 };
 use aiden_live::live_session_bus::BoxFuture;
 use aiden_live::media_core::{
@@ -23,6 +23,7 @@ use aiden_live::media_core::{
 };
 use aiden_voice::wav_audio::WavStreamTail;
 
+use super::audio_devices::{CaptureRecorder, LiveAudio};
 use super::{live_runtime, locked};
 
 /// Live's microphone rate; the tail resamples whatever the device wrote to it.
@@ -47,19 +48,7 @@ const PLAYBACK_LEAD_FRAMES: u64 = PLAYBACK_RATE as u64 / 25;
 // ---------------------------------------------------------------------------------------------
 // Microphone.
 
-/// What writes the capture file.
-pub(super) trait CaptureRecorder: Send {
-    /// Ends the recording and drops what it wrote.
-    fn cancel(&self);
-}
-
-impl CaptureRecorder for rune::Recorder {
-    fn cancel(&self) {
-        rune::Recorder::cancel(self);
-    }
-}
-
-type StartRecorder = Arc<dyn Fn(&Path) -> Result<Box<dyn CaptureRecorder>, String> + Send + Sync>;
+type StartRecorder = Arc<dyn Fn(&Path) -> Result<Box<dyn CaptureRecorder>, AssistantLiveError> + Send + Sync>;
 
 /// The microphone Live opens for a session. Each session gets its own [`Capture`].
 pub(super) struct LiveMicrophone {
@@ -70,22 +59,13 @@ pub(super) struct LiveMicrophone {
 }
 
 impl LiveMicrophone {
-    /// The real microphone, capturing under `<user_data>/live-capture`.
-    pub(super) fn device(user_data: &Path) -> Arc<Self> {
+    /// The session's microphone, capturing under `<user_data>/live-capture`.
+    pub(super) fn device(user_data: &Path, audio: &Arc<LiveAudio>) -> Arc<Self> {
         // Audio a crash left behind, and the file an earlier build wrote beside the profile.
         remove_captures(&capture_dir(user_data));
         drop(std::fs::remove_file(user_data.join("live-mic.wav")));
-        Self::new(
-            capture_dir(user_data),
-            Arc::new(|path| {
-                let recorder = rune::Recorder::to_file(path).sample_rate(16_000).channels(1);
-                recorder.start();
-                match recorder.state() {
-                    rune::RecorderState::Failed(error) => Err(error),
-                    _ => Ok(Box::new(recorder) as Box<dyn CaptureRecorder>),
-                }
-            }),
-        )
+        let audio = Arc::clone(audio);
+        Self::new(capture_dir(user_data), Arc::new(move |path| audio.record(path)))
     }
 
     fn new(dir: PathBuf, start_recorder: StartRecorder) -> Arc<Self> {
@@ -93,7 +73,7 @@ impl LiveMicrophone {
     }
 
     /// Starts recording. A capture still open is stopped first.
-    pub(super) fn open(&self) -> Result<Arc<dyn MicrophoneStreamPort>, String> {
+    pub(super) fn open(&self) -> Result<Arc<dyn MicrophoneStreamPort>, AssistantLiveError> {
         self.stop();
         create_private_dir(&self.dir)?;
         let number = self.sequence.fetch_add(1, Ordering::SeqCst) + 1;
@@ -381,22 +361,30 @@ impl CaptureContextPort for CaptureContext {
 // ---------------------------------------------------------------------------------------------
 // Speakers.
 
-type OpenOutput = Arc<dyn Fn(rune::AudioOutputSpec) -> Result<rune::AudioOutput, String> + Send + Sync>;
+type OpenOutput = Arc<dyn Fn(rune::AudioOutputSpec, &str) -> Result<rune::AudioOutput, String> + Send + Sync>;
 
 /// Live's speech output (`AudioContext` at 24 kHz). The device opens when a session prepares it.
 pub(super) struct PlaybackContext {
     open: OpenOutput,
+    device: Mutex<String>,
     output: Mutex<Option<rune::AudioOutput>>,
 }
 
 impl PlaybackContext {
-    /// The system's default output.
-    pub(super) fn device() -> Arc<Self> {
-        Self::new(Arc::new(|spec| rune::AudioOutput::open(spec).map_err(|error| error.to_string())))
+    /// The session's speaker.
+    pub(super) fn device(audio: &Arc<LiveAudio>) -> Arc<Self> {
+        let (device, audio) = (audio.session_output(), Arc::clone(audio));
+        let open = move |spec: rune::AudioOutputSpec, device: &str| {
+            audio.open_output(spec, device).map_err(|error| match error {
+                AssistantLiveError::Device(message) | AssistantLiveError::Message(message) => message,
+                AssistantLiveError::Cancelled => "The speaker was not opened.".to_owned(),
+            })
+        };
+        Self::new(Arc::new(open), device)
     }
 
-    fn new(open: OpenOutput) -> Arc<Self> {
-        Arc::new(Self { open, output: Mutex::new(None) })
+    fn new(open: OpenOutput, device: String) -> Arc<Self> {
+        Arc::new(Self { open, device: Mutex::new(device), output: Mutex::new(None) })
     }
 
     fn output(&self) -> Result<rune::AudioOutput, String> {
@@ -407,7 +395,7 @@ impl PlaybackContext {
         let spec = rune::AudioOutputSpec::new(rune::SampleFormat::I16, PLAYBACK_RATE, 1)
             .app_name("Aiden")
             .stream_name("Aiden Live");
-        let opened = (self.open)(spec)?;
+        let opened = (self.open)(spec, &locked(&self.device))?;
         *output = Some(opened.clone());
         Ok(opened)
     }
@@ -420,7 +408,8 @@ impl PlaybackContextPort for Playback {
     fn state(&self) -> String {
         "running".to_owned()
     }
-    fn set_sink_id(&self, _device_id: String) -> BoxFuture<Result<(), String>> {
+    fn set_sink_id(&self, device_id: String) -> BoxFuture<Result<(), String>> {
+        *locked(&self.0.device) = device_id;
         // Opening here lets a missing or busy output fail the start instead of playing nothing.
         let opened = self.0.output().map(drop);
         Box::pin(async move { opened })

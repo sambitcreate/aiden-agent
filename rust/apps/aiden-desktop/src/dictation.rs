@@ -49,7 +49,7 @@ use aiden_voice::cleanup::{
 };
 use aiden_voice::coordinator::{
     CoordinatorTimerKind, DictationCoordinator, DictationCoordinatorDeps, DictationProgress, DictationStage,
-    DictationStatePayload, HistoryWriteResult, TimerId,
+    DictationStatePayload, HistoryWriteResult, TimerId, VoiceUsedEvent,
 };
 use aiden_voice::dictionary::{apply_dictation_dictionary, parse_dictation_dictionary};
 use aiden_voice::history::{DictationHistoryAudioPolicy, DictationHistoryPolicy, resolve_dictation_history_policy};
@@ -922,6 +922,9 @@ impl DictationCoordinatorDeps for DesktopDictationDeps {
     }
     fn clear_timer(&mut self, id: TimerId) {
         self.timers.retain(|(t, _)| *t != id);
+    }
+    fn on_analytics(&mut self, event: VoiceUsedEvent) {
+        aiden_analytics::feature_reports::report_voice_used(event.mode, event.engine);
     }
     fn log_error(&mut self, message: &str, error: &str) {
         self.logs.push(format!("{message} {error}"));

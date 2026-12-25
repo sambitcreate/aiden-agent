@@ -2,6 +2,8 @@
 
 use std::io::Write;
 
+use aiden_feature_live::settings::LiveAudioDevices;
+
 use super::*;
 
 /// A recorder that writes whatever the test appends.
@@ -121,7 +123,7 @@ fn a_crash_leftover_is_removed_and_other_files_stay() {
         std::fs::write(captures.join(name), b"x").unwrap();
     }
     std::fs::write(dir.path().join("live-mic.wav"), b"x").unwrap();
-    drop(LiveMicrophone::device(dir.path()));
+    drop(LiveMicrophone::device(dir.path(), &LiveAudio::new(LiveAudioDevices::default())));
     assert!(!captures.join("mic-3.wav").exists());
     assert!(!captures.join("frame-1.png").exists());
     assert!(!dir.path().join("live-mic.wav").exists());
@@ -129,9 +131,10 @@ fn a_crash_leftover_is_removed_and_other_files_stay() {
 }
 
 fn silent() -> Playback {
-    Playback(PlaybackContext::new(Arc::new(|spec| {
-        rune::AudioOutput::open_silent(spec).map_err(|error| error.to_string())
-    })))
+    Playback(PlaybackContext::new(
+        Arc::new(|spec, _| rune::AudioOutput::open_silent(spec).map_err(|error| error.to_string())),
+        "default".to_owned(),
+    ))
 }
 
 fn source(playback: &Playback, samples: usize) -> (Arc<dyn PlaybackSourcePort>, Arc<AtomicBool>) {
@@ -176,7 +179,7 @@ fn stopping_a_reply_silences_it_and_never_reports_it_ended() {
 
 #[test]
 fn an_output_that_cannot_open_fails_the_start() {
-    let playback = Playback(PlaybackContext::new(Arc::new(|_| Err("no speakers".to_owned()))));
+    let playback = Playback(PlaybackContext::new(Arc::new(|_, _| Err("no speakers".to_owned())), "default".to_owned()));
     assert_eq!(
         live_runtime().expect("live runtime").block_on(playback.set_sink_id("default".to_owned())),
         Err("no speakers".to_owned())
