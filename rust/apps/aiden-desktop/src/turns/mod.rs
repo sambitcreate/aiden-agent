@@ -1965,6 +1965,10 @@ impl App {
         self.services.interrupted_waits.forget(&pending.approval_id, None);
         self.services.run_records.resolve_attention(&pending.approval_id);
         crate::dock_badge::record_detached_approval(self, chat_id, pending.summary.clone());
+        // A helper's or ACP agent's card is not the gate's: its own wait ends here.
+        if self.services.acp_approvals.resolve(&pending.approval_id, ApprovalDecision::Detached) {
+            return true;
+        }
         if let Some(background) = &self.services.background {
             background.commands.send(AgentCommand::Approve {
                 approval_id: pending.approval_id.clone(),
@@ -2204,7 +2208,7 @@ impl App {
                         ),
                     },
                 );
-                self.approvals_of(&chat_id).present(pending, 1);
+                self.approvals_of(&chat_id).enqueue(pending);
                 self.services.child_chats.runs.set_approval(
                     &chat_id,
                     &event.stream_id,
@@ -2512,7 +2516,7 @@ pub fn apply_event(s: &mut App, event: Event) {
                 s.note_workspace_allow(&approval_id);
             }
             let result = if settled { Ok(()) } else { Err("This approval is no longer waiting.".to_owned()) };
-            let holds = |state: &ApprovalsState| state.pending.as_ref().is_some_and(|p| p.approval_id == approval_id);
+            let holds = |state: &ApprovalsState| state.waits_for(&approval_id);
             if holds(&s.approvals) || s.approvals_by_chat.values().all(|state| !holds(state)) {
                 s.approvals.settle(&approval_id, result);
             } else if let Some(state) = s.approvals_by_chat.values_mut().find(|state| holds(state)) {

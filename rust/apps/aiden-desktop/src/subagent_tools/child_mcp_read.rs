@@ -9,10 +9,12 @@ use tokio::sync::OnceCell;
 use tokio_util::sync::CancellationToken;
 
 use super::DesktopSubagentTools;
+use super::child_grant::ChildGrant;
 
 /// The read tools a child was granted, built per server when first used.
 pub struct ChildMcpReadTools {
     tools: Arc<DesktopSubagentTools>,
+    grant: ChildGrant,
     signal: CancellationToken,
     servers: Vec<(SubagentMcpScopeV2, OnceCell<Vec<ReadOnlySubagentMcpTool>>)>,
 }
@@ -20,8 +22,13 @@ pub struct ChildMcpReadTools {
 impl ChildMcpReadTools {
     /// Keeps `scopes` for one child; contacts no server yet.
     #[must_use]
-    pub fn new(tools: Arc<DesktopSubagentTools>, scopes: Vec<SubagentMcpScopeV2>, signal: CancellationToken) -> Self {
-        Self { tools, signal, servers: scopes.into_iter().map(|scope| (scope, OnceCell::new())).collect() }
+    pub fn new(
+        tools: Arc<DesktopSubagentTools>,
+        grant: ChildGrant,
+        scopes: Vec<SubagentMcpScopeV2>,
+        signal: CancellationToken,
+    ) -> Self {
+        Self { tools, grant, signal, servers: scopes.into_iter().map(|scope| (scope, OnceCell::new())).collect() }
     }
 
     /// Whether the child was granted this tool for reading.
@@ -41,7 +48,9 @@ impl ChildMcpReadTools {
         let (scope, built) =
             self.servers.iter().find(|(scope, _)| scope.server_id == server_id).ok_or_else(unavailable)?;
         let tools = built
-            .get_or_try_init(|| self.tools.build_child_mcp_read_tools(vec![scope.clone()], self.signal.clone()))
+            .get_or_try_init(|| {
+                self.tools.build_child_mcp_read_tools(&self.grant, vec![scope.clone()], self.signal.clone())
+            })
             .await?;
         tools.iter().find(|tool| tool.label == tool_name).ok_or_else(unavailable)
     }

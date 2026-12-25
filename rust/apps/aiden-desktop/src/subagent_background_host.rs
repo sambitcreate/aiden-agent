@@ -42,14 +42,13 @@ use aiden_subagent_tools::background::retry_resume::{
     BackgroundRetryChatRecord, BackgroundRetryResumeAdapter, BackgroundRetryResumeDependencies, BackgroundRunScope,
     create_background_retry_resume_adapter,
 };
-use aiden_subagent_tools::file_mutation::workspace_write::{WorkspacePermission, WorkspaceRecord};
+use aiden_subagent_tools::file_mutation::workspace_write::WorkspaceRecord;
 use aiden_subagents::authority_v2::SubagentAuthorityV2;
 use aiden_subagents::background_runtime::{
     AcceptBackgroundRunInput, BackgroundChildCompletion, BackgroundChildDriver, BackgroundLifecycleHooks,
     BackgroundManagementAction, BackgroundManagementRequest, BackgroundSubagentCoordinatorV2,
     BackgroundSubagentLifecycleV2, BackgroundSubagentStorePort, MemoryBackgroundSubagentStore,
 };
-use aiden_subagents::capability_profile::SUBAGENT_READ_TOOL_NAMES;
 use aiden_subagents::contracts::{
     SubagentManagementToolAction, SubagentTaskRequest, SubagentTaskResult, SubagentTaskStatus, SubagentToolRequest,
 };
@@ -73,6 +72,7 @@ use aiden_transcript_core::subagent_transcript::SubagentTranscriptEntry;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
+use super::super::turn_permission::{lower, saved_permission};
 use super::super::{AppEvent, DesktopSubagentRuntime, SubagentsEvent, UiEvent, now_ms};
 use super::{DesktopSupervisorHooks, DesktopTranscriptSink, RunAuthorities};
 
@@ -318,6 +318,8 @@ impl DesktopBackgroundDriver {
         request.task = full_task;
         let workspace_root =
             Some(launch.execution.workspace_root.clone()).filter(|r| !r.is_empty()).map(std::path::PathBuf::from);
+        let permission =
+            if launch.execution.permission.is_empty() { "ask".to_owned() } else { launch.execution.permission.clone() };
         let authorities: RunAuthorities = Arc::new(Mutex::new(HashMap::new()));
         authorities.lock().unwrap_or_else(PoisonError::into_inner).insert(snapshot.run_id.clone(), authority.clone());
         // The lifecycle owns this run's snapshots (CAS revisions); the projector only feeds
@@ -346,6 +348,7 @@ impl DesktopBackgroundDriver {
             write_grants: Arc::default(),
             pinned_response_model_verification: launch.execution.response_model_verification.clone(),
             foreground: None,
+            parent_permission: saved_permission(&permission),
             compaction: crate::turns::context_lifecycle::turn_compaction_preferences(
                 runtime.subagent_tools.config_stores(),
             ),
@@ -374,8 +377,6 @@ impl DesktopBackgroundDriver {
             );
             Arc::new(aiden_subagents::transcript_store::SubagentTranscriptRecorder::new(options))
         };
-        let permission =
-            if launch.execution.permission.is_empty() { "ask".to_owned() } else { launch.execution.permission.clone() };
         // TS background runtime `execution.createWatchdogController(...)` for depth-1 runs: the
         // child's mid-run checks.
         let watchdog_controller = hooks
@@ -742,17 +743,29 @@ pub(crate) fn existing_host(runtime: &DesktopSubagentRuntime) -> Option<Arc<Desk
     hosts().lock().unwrap_or_else(PoisonError::into_inner).iter().find(|(k, _)| *k == key).map(|(_, h)| Arc::clone(h))
 }
 
+/// TS `inheritedSubagentReadToolCeiling(options.excludeToolNames)`: the read tools a chat's turn has
+/// itself, so its helpers get no more.
+pub(super) fn turn_read_tools(runtime: &DesktopSubagentRuntime, chat_id: &str) -> Vec<String> {
+    let excluded = runtime.turn_audiences().of(chat_id).excluded_tool_names.into_iter().collect();
+    aiden_subagents::capability_profile::inherited_subagent_read_tool_ceiling(Some(&excluded))
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// What `chat_id` may do in its workspace now, for a re-run that no turn of the chat starts.
+fn chat_permission_limit(runtime: &DesktopSubagentRuntime, chat_id: &str, meta: &aiden_json::Object) -> String {
+    let workspace_id = chat_meta_str(meta, "workspaceId").filter(|id| !id.is_empty());
+    let workspace_id = workspace_id.as_deref().unwrap_or(aiden_chats::DEFAULT_WORKSPACE_ID);
+    super::workspace_permission_str(runtime.chat_permission(chat_id, workspace_id)).to_owned()
+}
+
 fn live_workspace_from_record(record: &WorkspaceRecord) -> LiveSubagentWorkspace {
     LiveSubagentWorkspace {
         id: record.id.clone(),
         name: record.name.clone(),
         folder_path: record.folder_path.clone(),
-        permission: match record.permission {
-            WorkspacePermission::Full => "full",
-            WorkspacePermission::Ask => "ask",
-            WorkspacePermission::Read => "none",
-        }
-        .to_owned(),
+        permission: super::workspace_permission_str(record.permission).to_owned(),
         managed_worktree: record.managed_worktree.clone(),
         created_at: record.updated_at,
         updated_at: record.updated_at,
@@ -1183,7 +1196,9 @@ impl DesktopBackgroundHost {
                 Box::pin(async move {
                     let rt = rt.upgrade()?;
                     let meta = rt.chats.get_meta(&chat_id).ok().flatten()?;
+                    let permission_limit = chat_permission_limit(&rt, &chat_id, &meta);
                     Some(BackgroundRetryChatRecord {
+                        permission_limit: Some(permission_limit),
                         id: chat_id,
                         workspace_id: chat_meta_str(&meta, "workspaceId"),
                         bot_id: chat_meta_str(&meta, "botId"),
@@ -1556,6 +1571,11 @@ impl DesktopBackgroundHost {
             else {
                 return Err("Background subagents need a workspace folder for this chat.".to_owned());
             };
+            // TS `resolveEffectivePermission`: the lower of the workspace's and the turn's own.
+            let effective_permission = lower(
+                live_ws.permission,
+                runtime.turn_permission(&hooks.chat_id, &hooks.generation_id, &hooks.workspace_id),
+            );
             // TS resolves the custom agent once, against the live workspace folder.
             let custom = match task.agent.as_deref() {
                 Some(name) => {
@@ -1583,7 +1603,7 @@ impl DesktopBackgroundHost {
                     &task,
                     &c.definition,
                     requested,
-                    SUBAGENT_READ_TOOL_NAMES.iter().map(|s| (*s).to_owned()).collect(),
+                    turn_read_tools(runtime, &hooks.chat_id),
                 )?;
                 task = normalized.task;
                 custom_read_ceiling = Some(normalized.read_tool_ceiling);
@@ -1607,10 +1627,9 @@ impl DesktopBackgroundHost {
                     shell_binary: true,
                     web_enabled: aiden_subagents::feature_flag::subagent_child_web_enabled(&env),
                     mcp_mutations_enabled: aiden_subagents::feature_flag::subagent_child_mcp_mutations_enabled(&env),
-                    effective_permission: live_ws.permission,
+                    effective_permission,
                 },
             )?;
-            let effective_permission = live_ws.permission;
             let folder = live_ws.folder_path.clone().map(std::path::PathBuf::from);
             let is_git_repo = match (worktree_manager, folder.as_ref()) {
                 (Some(manager), Some(folder)) => manager.is_git_repository(folder).await,
@@ -1668,11 +1687,7 @@ impl DesktopBackgroundHost {
                 &requested,
                 &available_mcp,
             )?;
-            let permission_str = match effective_permission {
-                WorkspacePermission::Read => "none",
-                WorkspacePermission::Ask => "ask",
-                WorkspacePermission::Full => "full",
-            };
+            let permission_str = super::workspace_permission_str(effective_permission);
             let has_root = ws.folder_path.as_deref().is_some_and(|f| !f.is_empty());
             let permits_lanes = matches!(permission_str, "ask" | "full");
             let allow_write =
@@ -1787,7 +1802,7 @@ impl DesktopBackgroundHost {
             let approval_plan = aiden_subagent_tools::background::launch::BackgroundApprovalPlan {
                 ledger: Arc::default(),
                 effective_workspace: live_workspace_from_record(&ws),
-                parent_permission: live_workspace_from_record(&ws).permission,
+                parent_permission: permission_str.to_owned(),
                 workspace_root: ws.folder_path.clone().unwrap_or_default(),
                 child_id: child_id.clone(),
                 child_label: task.label.clone(),
@@ -1890,11 +1905,11 @@ impl DesktopBackgroundHost {
                     runtime: child_runtime.clone(),
                     thinking_level,
                     workspace_root,
-                    permission: live_workspace_from_record(&ws).permission,
+                    permission: permission_str.to_owned(),
                     // TS `inheritedCeiling: narrowed.readToolCeiling` for a custom agent.
                     inherited_ceiling: custom_read_ceiling
                         .clone()
-                        .unwrap_or_else(|| SUBAGENT_READ_TOOL_NAMES.iter().map(|s| (*s).to_owned()).collect()),
+                        .unwrap_or_else(|| turn_read_tools(runtime, &hooks.chat_id)),
                     // TS `customAgentAllowedWriteTools: narrowed.allowedWriteTools`.
                     custom_agent_allowed_write_tools: custom_allowed_write_tools.clone(),
                     request: Some(task.clone()),
@@ -1960,8 +1975,11 @@ impl DesktopBackgroundHost {
             workspace: live_workspace_from_record(&ws),
             owner_document_id: format!("chat-{}", hooks.chat_id),
             get_owner_document_id: None,
-            generation_permission: None,
-            inherited_ceiling: SUBAGENT_READ_TOOL_NAMES.iter().map(|s| (*s).to_owned()).collect(),
+            generation_permission: Some(
+                super::workspace_permission_str(runtime.turn_permission(chat_id, generation_id, workspace_id))
+                    .to_owned(),
+            ),
+            inherited_ceiling: turn_read_tools(runtime, chat_id),
             lsp_prepass_enabled: None,
             create_watchdog_controller: None,
             // TS `detachForegroundRun: (runId) => subagentSupervisor?.getDetachableForegroundRun(runId)`.
@@ -2371,6 +2389,7 @@ fn foreground_retry_deps(
                 let rt = rt.upgrade()?;
                 let meta = rt.chats.get_meta(&chat_id).ok().flatten()?;
                 Some(SubagentRetryChatRecord {
+                    permission_limit: Some(chat_permission_limit(&rt, &chat_id, &meta)),
                     id: chat_id.clone(),
                     workspace_id: chat_meta_str(&meta, "workspaceId"),
                     bot_id: chat_meta_str(&meta, "botId"),
@@ -2486,6 +2505,7 @@ async fn run_retry_child(
         write_grants: Arc::default(),
         pinned_response_model_verification: input.response_model_verification.clone(),
         foreground: None,
+        parent_permission: saved_permission(&input.permission),
         compaction: crate::turns::context_lifecycle::turn_compaction_preferences(
             runtime.subagent_tools.config_stores(),
         ),

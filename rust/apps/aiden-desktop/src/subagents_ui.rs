@@ -13,44 +13,24 @@ use aiden_core::IdSource;
 use aiden_feature_composer::{SubagentComposerPillHost, SubagentPillUiState, subagent_composer_pill};
 use aiden_json::{Object, Value};
 use aiden_mcp::assistant::McpWorkspace;
-use aiden_pi_ai::{
-    AssistantMessage, AssistantMessageEvent, Content, Message, MessageContent, Tool, ToolResultMessage, UserMessage,
-};
-use aiden_subagent_tools::file_mutation::workspace_write::{
-    SUBAGENT_EDIT_FILE_TOOL_NAME, SUBAGENT_WRITE_FILE_TOOL_NAME, SubagentWorkspaceWriteApprovalBrokerV2,
-    WorkspacePermission, WorkspaceWriteBeforeToolCallContext, WorkspaceWriteExecuteInput,
-};
-use aiden_subagent_tools::mcp::mutation::{
-    McpMutationBeforeToolCallContext, McpMutationExecuteInput, SubagentMcpMutationBrokerV2,
-};
-use aiden_subagent_tools::shell::broker::{
-    SUBAGENT_RUN_COMMAND_TOOL_NAME, ShellBeforeToolCallContext, ShellExecuteInput, SubagentShellBrokerV2,
-};
-use aiden_subagent_tools::watchdog::core::SubagentWatchdogStatus as ToolWatchdogStatus;
-use aiden_subagent_tools::watchdog::lsp_prepass_io::RunWorkspaceLspPrepassInput;
-use aiden_subagent_tools::watchdog::runner::SubagentWatchdogCallOutcome;
+use aiden_pi_ai::{Content, Message};
+use aiden_subagent_tools::file_mutation::workspace_write::WorkspacePermission;
 use aiden_subagent_tools::workflow::script_orchestrator::ParseWorkflowScriptRequestOptions;
 use aiden_subagents::authority_v2::{SubagentAuthorityV2, SubagentBudgetV2, SubagentCapabilitySetV2};
 use aiden_subagents::event_projector::LiveSubagentContextUsage;
 use aiden_subagents::feature_flag::SUBAGENTS_FEATURE_FLAG;
-use aiden_subagents::role_catalog::{SubagentRolePromptAuthority, subagent_role_system_prompt, subagent_task_prompt};
 use aiden_subagents::run_store_v2::SubagentPrivateRunManifestV2;
 use aiden_subagents::subagent_tool::{SubagentToolDeclarationOptions, create_subagent_tool};
 use aiden_subagents::wire::{
-    SubagentContextModeV2, SubagentExecutionModeV2, SubagentMessageReferenceItemV1, SubagentMessageReferenceV1,
-    SubagentMilestoneKind, SubagentRole, SubagentRunSnapshot, SubagentRunSnapshotV2, SubagentRunState,
-    SubagentRunStateV2, SubagentWorkflowLaneStatus, SubagentWorkflowMetaV1,
+    SubagentExecutionModeV2, SubagentMessageReferenceItemV1, SubagentMessageReferenceV1, SubagentRole,
+    SubagentRunSnapshot, SubagentRunSnapshotV2, SubagentRunState, SubagentRunStateV2,
 };
-use aiden_tools::seam::{ToolCall, ToolContent, ToolSpec};
-use aiden_tools::subagent_coding::{SubagentCodingObserver, SubagentToolName, build_subagent_coding_tools};
 use aiden_transcript_core::subagent_context_usage::{SubagentContextUsageStore, active_subagent_context_usage};
 use aiden_transcript_core::subagent_helper_chat::{
     HelperApprovalDetails, HelperChatApproval, HelperChatEffect, HelperChatOpener, MainChatWaitingKind,
     SubagentHelperChatStore, resolve_collapse_focus,
 };
-use aiden_transcript_core::subagent_transcript::{
-    SubagentTranscriptChange, SubagentTranscriptEntry, SubagentTranscriptUpdateV1, SubagentTranscriptV1,
-};
+use aiden_transcript_core::subagent_transcript::{SubagentTranscriptUpdateV1, SubagentTranscriptV1};
 use aiden_transcript_core::subagent_view::{
     SubagentPillController, SubagentPillModel, SubagentRunView, SubagentViewState, snapshot_fields,
 };
@@ -77,6 +57,8 @@ use crate::turns::generation::PiRuntime;
 #[path = "subagent_supervisor_bridge.rs"]
 mod supervisor_bridge;
 // NOTE O-subcore5: run_pipeline / run_workflow / resume_workflow run through WorkflowSupervisor.
+#[path = "subagent_turn_permission.rs"]
+pub(crate) mod turn_permission;
 #[path = "subagent_workflow_bridge.rs"]
 mod workflow_bridge;
 // NOTE Gate-sub-d: `subagents:manage` and foreground control bindings (SubagentControlMainV2).
@@ -222,7 +204,7 @@ pub struct SubagentsUi {
     /// The panel surface that last held focus (`focusedSurfaceRef`).
     pub panel_focus_surface: Option<aiden_feature_subagents::panel_state::SubagentPanelFocusSurface>,
     /// The approvals last handed to the helper store (`syncApprovals` sees the same list once).
-    pub helper_approvals: Option<(Option<String>, Arc<Vec<HelperChatApproval>>)>,
+    pub helper_approvals: Option<(Vec<String>, Arc<Vec<HelperChatApproval>>)>,
     /// Whether "Done" group in status groups is expanded.
     pub completed_group_open: bool,
     /// Coalesced re-reads of helpers' saved conversations and their failures.
@@ -408,10 +390,11 @@ pub struct DesktopSubagentRuntime {
     /// Each chat's current turn start options (TS `chatTurnAudience(options)`), recorded by the
     /// tool catalog when the generation starts: the one source of "is this turn unattended".
     turn_audiences: Arc<crate::turn_audience::TurnAudiences>,
+    /// What each chat's current turn may do at most (`generationPermission`).
+    turn_permissions: turn_permission::TurnPermissions,
     /// TS llm-client `subagentMcpInventory`: the remote MCP scopes the chat's current turn
     /// discovered for helpers; the declaration offers them and launches resolve against them.
     mcp_inventories: Mutex<HashMap<String, Vec<aiden_subagents::authority_v2::SubagentMcpScopeV2>>>,
-    cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
     histories: Mutex<HashMap<String, Vec<Message>>>,
     snapshots: Mutex<HashMap<String, Vec<SubagentRunSnapshot>>>,
     manifests: Mutex<HashMap<String, SubagentPrivateRunManifestV2>>,
@@ -421,10 +404,8 @@ pub struct DesktopSubagentRuntime {
         Mutex<HashMap<String, aiden_subagents::foreground_persistence::SubagentAcceptanceProgressUpdate>>,
     transcripts: Mutex<HashMap<String, SubagentTranscriptV1>>,
     batches: Mutex<HashMap<String, Arc<ChatBatchCoordinator>>>,
-    /// Workflow stage runs' terminal snapshots, held until the lanes executor settles the stage
-    /// (TS `onStageSettled`: `updateWorkflowProgress` lands before `complete`/`finishRun`, so the
-    /// one terminal snapshot already carries the stage's settled workflow meta). Run id -> chat.
-    settling_stage_terminals: Mutex<HashMap<String, (String, SubagentRunSnapshotV2)>>,
+    /// TS foreground persistence `workflowMetaByRunId`: where each workflow stage run stands.
+    stage_progress: Mutex<HashMap<String, supervisor_bridge::stage_runs::StageProgress>>,
     /// `workflowResumeHandoffs`: explicit resumes handed to a chat turn (the panel's Resume).
     workflow_resume_handoffs: OnceLock<Arc<aiden_subagent_tools::workflow::resume_service::WorkflowResumeHandoffs>>,
     /// NOTE O-subui7: every child session this runtime created, so quitting can abort their model
@@ -461,16 +442,16 @@ impl DesktopSubagentRuntime {
             subagent_tools,
             pi_runtime: LateSlot::default(),
             turn_contexts: Mutex::new(HashMap::new()),
+            turn_permissions: turn_permission::TurnPermissions::default(),
             mcp_inventories: Mutex::new(HashMap::new()),
             turn_audiences: Arc::default(),
-            cancels: Mutex::new(HashMap::new()),
             histories: Mutex::new(HashMap::new()),
             snapshots: Mutex::new(HashMap::new()),
             manifests: Mutex::new(HashMap::new()),
             acceptance_progress: Mutex::new(HashMap::new()),
             transcripts: Mutex::new(HashMap::new()),
             batches: Mutex::new(HashMap::new()),
-            settling_stage_terminals: Mutex::new(HashMap::new()),
+            stage_progress: Mutex::new(HashMap::new()),
             workflow_resume_handoffs: OnceLock::new(),
             live_children: Mutex::new(Vec::new()),
             runtime_registry: OnceLock::new(),
@@ -766,6 +747,7 @@ impl DesktopSubagentRuntime {
             && tools
                 .resolve_workspace_record(workspace_id, workspace_root)
                 .is_some_and(|ws| ws.permission != WorkspacePermission::Read)
+            && self.chat_permission(chat_id, workspace_id) != WorkspacePermission::Read
             && !self.turn_audience(chat_id).bot
     }
 
@@ -780,16 +762,9 @@ impl DesktopSubagentRuntime {
         (format!("gen-{}", self.ids.uuid()), provider, model)
     }
 
-    fn next_child_id(&self) -> String {
-        format!("child-{}", self.ids.uuid())
-    }
-
     /// Cancels an active foreground or background run by `run_id`.
     pub fn stop_run(&self, chat_id: &str, run_id: &str) -> Result<(), String> {
-        let flag = self.cancels.lock().unwrap_or_else(PoisonError::into_inner).get(run_id).cloned();
-        if let Some(cancel) = flag {
-            cancel.store(true, Ordering::SeqCst);
-        } else if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
             // Background runtime runs stop through the coordinator (lifecycle CAS + child abort);
             // supervised runs (the `subagent` task path) stop through their SubagentSupervisor.
             let run_id = run_id.to_owned();
@@ -974,6 +949,14 @@ impl DesktopSubagentRuntime {
         run_id: &str,
     ) -> Option<aiden_subagents::foreground_persistence::SubagentAcceptanceProgressUpdate> {
         self.acceptance_progress.lock().unwrap_or_else(PoisonError::into_inner).get(run_id).copied()
+    }
+
+    fn set_stage_progress(&self, run_id: &str, progress: supervisor_bridge::stage_runs::StageProgress) {
+        self.stage_progress.lock().unwrap_or_else(PoisonError::into_inner).insert(run_id.to_owned(), progress);
+    }
+
+    fn stage_progress(&self, run_id: &str) -> Option<supervisor_bridge::stage_runs::StageProgress> {
+        self.stage_progress.lock().unwrap_or_else(PoisonError::into_inner).get(run_id).cloned()
     }
 
     /// Records the immutable V2 private run manifest minted for `run_id`.
@@ -1222,9 +1205,11 @@ impl DesktopSubagentRuntime {
         let tools = &self.subagent_tools;
         let env = tools.env_map();
         let v2 = tools.run_store_v2.is_some();
-        let writable_workspace = tools
-            .resolve_workspace_record(&workspace_id, workspace_root.as_deref())
-            .is_some_and(|ws| ws.folder_path.is_some() && ws.permission != WorkspacePermission::Read);
+        self.note_turn_permission(&chat_id, &generation_id, &workspace_id);
+        let writable_workspace = self.chat_permission(&chat_id, &workspace_id) != WorkspacePermission::Read
+            && tools
+                .resolve_workspace_record(&workspace_id, workspace_root.as_deref())
+                .is_some_and(|ws| ws.folder_path.is_some() && ws.permission != WorkspacePermission::Read);
         let write_enabled =
             v2 && writable_workspace && aiden_subagents::feature_flag::subagent_child_write_enabled(env);
         let shell_enabled =
@@ -1412,696 +1397,6 @@ fn parse_role(raw: Option<&str>) -> SubagentRole {
         "implementer" => SubagentRole::Implementer,
         _ => SubagentRole::Scout,
     }
-}
-
-fn child_submit_result_tool(output_schema: &Value) -> Tool {
-    Tool {
-        name: "submit_result".to_owned(),
-        description: "Submit structured JSON output for this stage.".to_owned(),
-        parameters: aiden_json::json!({
-            "type": "object",
-            "properties": { "result": output_schema },
-            "required": ["result"]
-        }),
-        constrained_sampling: None,
-    }
-}
-
-struct ChildRunOutcome {
-    label: String,
-    role: SubagentRole,
-    state: SubagentRunStateV2,
-    text: String,
-    submitted_result: Option<Value>,
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn run_one_child(
-    runtime: Arc<DesktopSubagentRuntime>,
-    chat_id: String,
-    workspace_id: String,
-    workspace_root: Option<PathBuf>,
-    generation_id: String,
-    group_id: String,
-    provider_id: String,
-    model_id: String,
-    run_id: String,
-    role: SubagentRole,
-    label: String,
-    task: String,
-    execution: SubagentExecutionModeV2,
-    previous_run_id: Option<String>,
-    output_schema: Option<Value>,
-    workflow: Option<SubagentWorkflowMetaV1>,
-    custom_agent: Option<aiden_subagents::role_catalog::SubagentCustomAgentPrompt>,
-    authority: Option<aiden_subagents::authority_v2::SubagentAuthorityV2>,
-) -> ChildRunOutcome {
-    let started_at = runtime.subagent_tools.now_ms();
-    let cancel = Arc::new(AtomicBool::new(false));
-    runtime.cancels.lock().unwrap_or_else(PoisonError::into_inner).insert(run_id.clone(), Arc::clone(&cancel));
-
-    let child_id = runtime.next_child_id();
-    let mut snap = SubagentRunSnapshotV2 {
-        version: 2,
-        run_id: run_id.clone(),
-        group_id,
-        generation_id,
-        child_id,
-        chat_id: chat_id.clone(),
-        workspace_id,
-        revision: 1,
-        role,
-        label: label.clone(),
-        task_preview: task.chars().take(240).collect(),
-        state: SubagentRunStateV2::Running,
-        activity: Some("Working".to_owned()),
-        started_at,
-        updated_at: started_at,
-        finished_at: None,
-        model_id: model_id.clone(),
-        provider_id: Some(provider_id.clone()),
-        thinking_level: None,
-        model_selection: None,
-        turns: 1,
-        tools: 0,
-        tokens: 0,
-        usage: None,
-        warnings: Vec::new(),
-        milestones: Some(vec![SubagentMilestoneKind::Reading]),
-        latest_text: None,
-        terminal_markdown: None,
-        error: None,
-        projection_notices: None,
-        depth: 1,
-        parent_run_id: None,
-        execution,
-        context: SubagentContextModeV2::Fresh,
-        authority_revision: 1,
-        retry_of_run_id: None,
-        worktree_summary: None,
-        agent_name: custom_agent.as_ref().map(|agent| agent.name.clone()),
-        acceptance_status: None,
-        watchdog_status: None,
-        workflow: workflow.clone(),
-        can_resume_workflow: None,
-    };
-
-    let manifest = build_v2_native_manifest(
-        &snap,
-        workspace_root.is_some(),
-        role == SubagentRole::Implementer && workspace_root.is_some(),
-        role == SubagentRole::Implementer,
-    );
-    runtime.register_manifest(manifest);
-
-    let mut transcript = SubagentTranscriptV1 {
-        version: 1,
-        run_id: run_id.clone(),
-        revision: 1,
-        trimmed: false,
-        entries: vec![
-            SubagentTranscriptEntry::Task { text: task.clone(), previous_run_id: previous_run_id.clone() },
-            SubagentTranscriptEntry::Message {
-                text: String::new(),
-                steps: Vec::new(),
-                started_at: started_at as f64,
-                finished_at: None,
-            },
-        ],
-    };
-
-    runtime.emit_snapshot(&chat_id, SubagentRunSnapshot::V2(Box::new(snap.clone())));
-    runtime.emit_transcript(&chat_id, transcript.clone());
-    if execution == SubagentExecutionModeV2::Background {
-        runtime.ui.send(UiEvent::App(AppEvent::Subagents(SubagentsEvent::BackgroundCountChanged {
-            chat_id: chat_id.clone(),
-        })));
-    }
-
-    // Build messages (replaying previousRunId history when continuing an earlier helper).
-    let mut messages: Vec<Message> = if let Some(ref prev_id) = previous_run_id {
-        runtime.histories.lock().unwrap_or_else(PoisonError::into_inner).get(prev_id).cloned().unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    messages.push(Message::User(UserMessage {
-        content: MessageContent::Text(subagent_task_prompt(&task)),
-        timestamp: started_at as f64,
-    }));
-
-    // Build real workspace-pinned read-only coding tools (`aiden_tools::subagent_coding`).
-    let coding_specs: Vec<ToolSpec> = workspace_root
-        .as_deref()
-        .and_then(|root| {
-            build_subagent_coding_tools(
-                root,
-                &[
-                    SubagentToolName::ReadFile,
-                    SubagentToolName::ListDir,
-                    SubagentToolName::Glob,
-                    SubagentToolName::Grep,
-                ],
-                SubagentCodingObserver::default(),
-            )
-            .ok()
-        })
-        .unwrap_or_default();
-    let mut tools: Vec<Tool> = coding_specs
-        .iter()
-        .map(|spec| Tool {
-            name: spec.name.clone(),
-            description: spec.description.clone(),
-            parameters: spec.parameters.clone(),
-            constrained_sampling: None,
-        })
-        .collect();
-    let run_cancel_token = tokio_util::sync::CancellationToken::new();
-    let workspace_record =
-        runtime.subagent_tools.resolve_workspace_record(&snap.workspace_id, workspace_root.as_deref());
-    // TS: the child runs under the grant its preparation minted (foreground persistence
-    // `prepareRun`), never one of its own; no grant means read-only tools only.
-    let child_authority = authority.filter(|_| workspace_record.is_some());
-    let write_broker: Option<SubagentWorkspaceWriteApprovalBrokerV2> =
-        if child_authority.as_ref().is_some_and(|auth| auth.capabilities.workspace_write) {
-            if let (Some(auth), Some(ws)) = (child_authority.clone(), workspace_record.clone()) {
-                let approval = runtime.subagent_tools.write_approval_callback(snap.generation_id.clone());
-                runtime
-                    .subagent_tools
-                    .create_workspace_write_broker(
-                        auth,
-                        snap.child_id.clone(),
-                        label.clone(),
-                        ws,
-                        approval,
-                        Some(run_cancel_token.clone()),
-                    )
-                    .ok()
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-    let shell_broker: Option<SubagentShellBrokerV2> =
-        if child_authority.as_ref().is_some_and(|auth| auth.capabilities.shell) {
-            if let (Some(auth), Some(ws)) = (child_authority.clone(), workspace_record.clone()) {
-                let approval = runtime.subagent_tools.shell_approval_callback(snap.generation_id.clone());
-                runtime
-                    .subagent_tools
-                    .create_shell_broker(
-                        auth,
-                        snap.child_id.clone(),
-                        label.clone(),
-                        ws,
-                        approval,
-                        Some(run_cancel_token.clone()),
-                    )
-                    .ok()
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-    let web_proxy_tool = child_authority.as_ref().and_then(|auth| runtime.subagent_tools.create_web_proxy_tool(auth));
-    let mcp_read_tools = child_authority.as_ref().map(|auth| auth.capabilities.mcp.clone()).unwrap_or_default();
-    let mcp_read_tools = runtime
-        .subagent_tools
-        .build_child_mcp_read_tools(mcp_read_tools, run_cancel_token.clone())
-        .await
-        .unwrap_or_default();
-    let mcp_mutation_broker: Option<SubagentMcpMutationBrokerV2> = child_authority.clone().and_then(|auth| {
-        let approval = runtime.subagent_tools.mcp_mutation_approval_callback(snap.generation_id.clone());
-        runtime
-            .subagent_tools
-            .create_mcp_mutation_broker(
-                auth,
-                snap.child_id.clone(),
-                label.clone(),
-                Vec::new(),
-                approval,
-                Some(run_cancel_token.clone()),
-            )
-            .ok()
-    });
-    if role == SubagentRole::Implementer && workspace_root.is_some() {
-        let (write_descs, _) = runtime.subagent_tools.create_workspace_write_tools(true);
-        for desc in write_descs {
-            tools.push(Tool {
-                name: desc.name.to_owned(),
-                description: desc.description.to_owned(),
-                parameters: desc.parameters,
-                constrained_sampling: None,
-            });
-        }
-        let shell_desc = runtime.subagent_tools.create_shell_tool(true);
-        tools.push(Tool {
-            name: shell_desc.name.to_owned(),
-            description: shell_desc.description.to_owned(),
-            parameters: shell_desc.parameters,
-            constrained_sampling: None,
-        });
-    }
-    if let Some(ref web) = web_proxy_tool {
-        tools.push(Tool {
-            name: web.name.clone(),
-            description: web.description.clone(),
-            parameters: web.parameters.clone(),
-            constrained_sampling: None,
-        });
-    }
-    for mcp_tool in &mcp_read_tools {
-        tools.push(Tool {
-            name: mcp_tool.name.clone(),
-            description: mcp_tool.description.clone(),
-            parameters: Value::Object(mcp_tool.parameters.clone()),
-            constrained_sampling: None,
-        });
-    }
-    let mut changed_files: Vec<String> = Vec::new();
-    if let Some(ref schema) = output_schema {
-        tools.push(child_submit_result_tool(schema));
-    }
-
-    let system_prompt = subagent_role_system_prompt(
-        role,
-        &SubagentRolePromptAuthority {
-            workspace_read: !coding_specs.is_empty(),
-            structured_output_required: output_schema.is_some(),
-            custom_agent,
-            ..SubagentRolePromptAuthority::default()
-        },
-    );
-
-    let mut accumulated = String::new();
-    let mut submitted_result: Option<Value> = None;
-    let mut final_state = SubagentRunStateV2::Completed;
-    let mut final_error: Option<String> = None;
-
-    // Up to 2 turns if the child invokes `submit_result` tool and then writes final text.
-    for _turn in 0..2 {
-        if cancel.load(Ordering::SeqCst) {
-            final_state = SubagentRunStateV2::Stopped;
-            break;
-        }
-        let Some(pi_runtime) = runtime.pi_runtime.get() else {
-            final_state = SubagentRunStateV2::Failed;
-            final_error = Some("Model runtime is not ready.".to_owned());
-            break;
-        };
-        let stream_res = crate::subagent_inference::stream_helper_call(
-            &pi_runtime,
-            &provider_id,
-            &model_id,
-            None,
-            system_prompt.clone(),
-            messages.clone(),
-            tools.clone(),
-        );
-        let (mut stream, abort) = match stream_res {
-            Ok(pair) => pair,
-            Err(err) => {
-                final_state = SubagentRunStateV2::Failed;
-                final_error = Some(err);
-                break;
-            }
-        };
-
-        let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel::<AssistantMessageEvent>();
-        let cancel_bg = Arc::clone(&cancel);
-        let abort_bg = abort.clone();
-        let reader_handle = tokio::task::spawn_blocking(move || {
-            let poll = std::time::Duration::from_millis(25);
-            loop {
-                if cancel_bg.load(Ordering::SeqCst) {
-                    abort_bg.abort();
-                    break;
-                }
-                let ev = match stream.next_event_timeout(poll) {
-                    Ok(Some(ev)) => ev,
-                    Ok(None) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-                };
-                if ev_tx.send(ev).is_err() {
-                    abort_bg.abort();
-                    break;
-                }
-            }
-        });
-
-        let mut tool_calls: Vec<(String, String, Value)> = Vec::new();
-        let mut assistant_msg: Option<AssistantMessage> = None;
-
-        while let Some(ev) = ev_rx.recv().await {
-            if cancel.load(Ordering::SeqCst) {
-                abort.abort();
-                final_state = SubagentRunStateV2::Stopped;
-                break;
-            }
-            match ev {
-                AssistantMessageEvent::TextDelta { delta, .. } => {
-                    accumulated.push_str(&delta);
-                    let now = runtime.subagent_tools.now_ms();
-                    snap.revision += 1;
-                    snap.updated_at = now;
-                    snap.latest_text = Some(accumulated.clone());
-                    runtime.emit_snapshot(&chat_id, SubagentRunSnapshot::V2(Box::new(snap.clone())));
-
-                    let base_rev = transcript.revision;
-                    transcript.revision += 1;
-                    let msg_entry = SubagentTranscriptEntry::Message {
-                        text: accumulated.clone(),
-                        steps: Vec::new(),
-                        started_at: started_at as f64,
-                        finished_at: None,
-                    };
-                    if let Some(slot) = transcript.entries.get_mut(1) {
-                        *slot = msg_entry.clone();
-                    }
-                    runtime.emit_transcript_update(
-                        &chat_id,
-                        SubagentTranscriptUpdateV1 {
-                            version: 1,
-                            run_id: run_id.clone(),
-                            base_revision: base_rev,
-                            revision: transcript.revision,
-                            trimmed: false,
-                            entry_count: transcript.entries.len(),
-                            changes: vec![SubagentTranscriptChange { index: 1, entry: msg_entry }],
-                        },
-                    );
-                }
-                AssistantMessageEvent::Done { message, .. } => {
-                    // TS strict response-model verification (supervisor workflow path passes
-                    // `responseModelVerification` to `runSubagentChild`): a mismatched turn fails the
-                    // child before any of its tool calls run.
-                    if let Some(policy) = crate::subagent_model_policy::live_response_model_verification(
-                        &runtime.subagent_tools,
-                        &provider_id,
-                        &model_id,
-                    ) && let aiden_subagents::model_selection::SubagentResponseModelVerification::Failed {
-                        message: reason,
-                        ..
-                    } = aiden_subagents::model_selection::verify_subagent_response_model(
-                        &policy.expected_provider_id,
-                        &policy.expected_model_id,
-                        Some(message.model.as_str()),
-                        policy.aliases.as_ref(),
-                    ) {
-                        abort.abort();
-                        final_state = SubagentRunStateV2::Failed;
-                        final_error = Some(reason);
-                        break;
-                    }
-                    for block in &message.content {
-                        if let Content::ToolCall(tc) = block {
-                            tool_calls.push((tc.id.clone(), tc.name.clone(), Value::Object(tc.arguments.clone())));
-                        } else if let Content::Text(t) = block
-                            && accumulated.is_empty()
-                            && !t.text.is_empty()
-                        {
-                            accumulated.push_str(&t.text);
-                        }
-                    }
-                    assistant_msg = Some(message);
-                }
-                AssistantMessageEvent::Error { error, .. } => {
-                    if cancel.load(Ordering::SeqCst) {
-                        final_state = SubagentRunStateV2::Stopped;
-                    } else {
-                        final_state = SubagentRunStateV2::Failed;
-                        final_error = error.error_message.or_else(|| Some("Subagent request failed.".to_owned()));
-                    }
-                }
-                _ => {}
-            }
-        }
-        drop(reader_handle.await);
-
-        if final_state != SubagentRunStateV2::Completed || tool_calls.is_empty() {
-            if let Some(msg) = assistant_msg {
-                messages.push(Message::Assistant(msg));
-            }
-            break;
-        }
-
-        if let Some(msg) = assistant_msg {
-            messages.push(Message::Assistant(msg));
-        }
-        snap.tools += tool_calls.len() as u32;
-        for (call_id, name, args) in tool_calls {
-            let (reply, is_error) = if name == "submit_result" {
-                let res = args.get("result").cloned().unwrap_or(args.clone());
-                submitted_result = Some(res);
-                ("Result recorded.".to_owned(), false)
-            } else if matches!(name.as_str(), SUBAGENT_WRITE_FILE_TOOL_NAME | SUBAGENT_EDIT_FILE_TOOL_NAME)
-                && let Some(ref broker) = write_broker
-            {
-                if let Some(blocked) = broker
-                    .before_tool_call(
-                        WorkspaceWriteBeforeToolCallContext {
-                            tool_call_id: call_id.clone(),
-                            tool_name: name.clone(),
-                            args: args.clone(),
-                        },
-                        Some(&run_cancel_token),
-                    )
-                    .await
-                {
-                    (blocked.reason, true)
-                } else {
-                    match broker
-                        .execute(WorkspaceWriteExecuteInput {
-                            tool_call_id: call_id.clone(),
-                            tool_name: name.clone(),
-                            arguments: args.clone(),
-                            signal: Some(run_cancel_token.clone()),
-                        })
-                        .await
-                    {
-                        Ok(res) => {
-                            if let Some(path) = args.get("path").and_then(Value::as_str)
-                                && !changed_files.iter().any(|p| p == path)
-                            {
-                                changed_files.push(path.to_owned());
-                            }
-                            (res.text, false)
-                        }
-                        Err(err) => (err, true),
-                    }
-                }
-            } else if name == SUBAGENT_RUN_COMMAND_TOOL_NAME
-                && let Some(ref broker) = shell_broker
-            {
-                if let Some(blocked) = broker
-                    .before_tool_call(
-                        ShellBeforeToolCallContext {
-                            tool_call_id: call_id.clone(),
-                            tool_name: name.clone(),
-                            arguments: args.clone(),
-                        },
-                        Some(&run_cancel_token),
-                    )
-                    .await
-                {
-                    (blocked.reason, true)
-                } else {
-                    match broker
-                        .execute(ShellExecuteInput {
-                            tool_call_id: call_id.clone(),
-                            tool_name: name.clone(),
-                            arguments: args.clone(),
-                            signal: Some(run_cancel_token.clone()),
-                        })
-                        .await
-                    {
-                        Ok(res) => (res.text, res.is_error),
-                        Err(err) => (err, true),
-                    }
-                }
-            } else if let Some(ref web) = web_proxy_tool
-                && name == web.name
-            {
-                match web.execute(&args, Some(&run_cancel_token)).await {
-                    Ok(text) => (text, false),
-                    Err(err) => (err, true),
-                }
-            } else if let Some(mcp_tool) = mcp_read_tools.iter().find(|t| t.name == name) {
-                match mcp_tool.execute(&args, Some(&run_cancel_token)).await {
-                    Ok(text) => (text, false),
-                    Err(err) => (err.message, true),
-                }
-            } else if let Some(ref broker) = mcp_mutation_broker
-                && name.starts_with("mcp_")
-            {
-                if let Some(blocked) = broker
-                    .before_tool_call(
-                        McpMutationBeforeToolCallContext {
-                            tool_call_id: call_id.clone(),
-                            tool_name: name.clone(),
-                            args: args.clone(),
-                        },
-                        Some(&run_cancel_token),
-                    )
-                    .await
-                {
-                    (blocked.reason, true)
-                } else {
-                    match broker
-                        .execute(McpMutationExecuteInput {
-                            tool_call_id: call_id.clone(),
-                            tool_name: name.clone(),
-                            arguments: args.clone(),
-                            signal: Some(run_cancel_token.clone()),
-                        })
-                        .await
-                    {
-                        Ok(res) => (res, false),
-                        Err(err) => (err, true),
-                    }
-                }
-            } else if let Some(spec) = coding_specs.iter().find(|s| s.name == name).cloned() {
-                let call = ToolCall::new(call_id.clone(), args);
-                match tokio::task::spawn_blocking(move || (spec.execute)(&call, None)).await {
-                    Ok(Ok(res)) => {
-                        let body = res.content.into_iter().map(|ToolContent::Text(t)| t).collect::<Vec<_>>().join("\n");
-                        (body, false)
-                    }
-                    Ok(Err(err)) => (err.message, true),
-                    Err(_) => ("Tool execution failed.".to_owned(), true),
-                }
-            } else {
-                (format!("Tool `{name}` is not available to this subagent."), true)
-            };
-            messages.push(Message::ToolResult(ToolResultMessage {
-                tool_call_id: call_id,
-                tool_name: name,
-                content: vec![Content::text(reply)],
-                details: None,
-                is_error,
-                timestamp: runtime.subagent_tools.now_ms() as f64,
-            }));
-        }
-    }
-
-    run_cancel_token.cancel();
-    if let Some(broker) = write_broker {
-        broker.shutdown().await;
-    }
-    if let Some(broker) = shell_broker {
-        broker.shutdown().await;
-    }
-    if let Some(broker) = mcp_mutation_broker {
-        broker.shutdown().await;
-    }
-
-    runtime.cancels.lock().unwrap_or_else(PoisonError::into_inner).remove(&run_id);
-    if final_state == SubagentRunStateV2::Completed {
-        if role == SubagentRole::Implementer
-            && let Some(ref root) = workspace_root
-        {
-            let prepass = runtime
-                .subagent_tools
-                .run_lsp_prepass(RunWorkspaceLspPrepassInput {
-                    workspace_root: root.clone(),
-                    changed_files: changed_files.clone(),
-                    baseline_snapshots: HashMap::new(),
-                    signal: None,
-                    timeout_ms: Some(2_000),
-                    settle_ms: Some(100),
-                    enabled: true,
-                    standard_path_dirs: None,
-                })
-                .await;
-            let lsp_blockers: Vec<String> = prepass
-                .map(|r| {
-                    r.blockers
-                        .into_iter()
-                        .map(|f| format!("{}:{}:{}: {}", f.relative_path, f.line, f.column, f.message))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let wd_ctrl = runtime.subagent_tools.create_watchdog_controller(
-                root.clone(),
-                true,
-                Arc::new(|_, _, _, _, _, _, _| {
-                    Box::pin(async {
-                        SubagentWatchdogCallOutcome::Unavailable {
-                            reason: "Watchdog model invocation requires a configured watchdog model.".to_owned(),
-                        }
-                    })
-                }),
-            );
-            if wd_ctrl.enabled {
-                let eval = runtime
-                    .subagent_tools
-                    .evaluate_child_watchdog_boundary(
-                        &wd_ctrl,
-                        changed_files.clone(),
-                        lsp_blockers,
-                        accumulated.clone(),
-                        None,
-                    )
-                    .await;
-                snap.watchdog_status = eval.watchdog_status.map(|s| match s {
-                    ToolWatchdogStatus::Passed => aiden_subagents::wire::SubagentWatchdogStatus::Passed,
-                    ToolWatchdogStatus::Concern => aiden_subagents::wire::SubagentWatchdogStatus::Concern,
-                    ToolWatchdogStatus::Blocked => aiden_subagents::wire::SubagentWatchdogStatus::Blocked,
-                    ToolWatchdogStatus::Unavailable => aiden_subagents::wire::SubagentWatchdogStatus::Unavailable,
-                });
-            }
-        }
-        runtime.histories.lock().unwrap_or_else(PoisonError::into_inner).insert(run_id.clone(), messages);
-    }
-
-    let finished_at = runtime.subagent_tools.now_ms();
-    snap.revision += 1;
-    snap.state = final_state;
-    snap.activity = None;
-    snap.updated_at = finished_at;
-    snap.finished_at = Some(finished_at);
-    if !accumulated.is_empty() {
-        snap.terminal_markdown = Some(accumulated.clone());
-        snap.latest_text = Some(accumulated.clone());
-    }
-    snap.error = final_error;
-    if let Some(ref mut wf) = snap.workflow
-        && wf.lane_status == SubagentWorkflowLaneStatus::Running
-    {
-        wf.lane_status = match final_state {
-            SubagentRunStateV2::Completed => SubagentWorkflowLaneStatus::Completed,
-            SubagentRunStateV2::Failed | SubagentRunStateV2::TimedOut => SubagentWorkflowLaneStatus::Failed,
-            _ => SubagentWorkflowLaneStatus::Skipped,
-        };
-    }
-
-    transcript.revision += 1;
-    if let Some(slot) = transcript.entries.get_mut(1) {
-        *slot = SubagentTranscriptEntry::Message {
-            text: accumulated.clone(),
-            steps: Vec::new(),
-            started_at: started_at as f64,
-            finished_at: Some(finished_at as f64),
-        };
-    }
-
-    if snap.workflow.is_some() {
-        runtime
-            .settling_stage_terminals
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(snap.run_id.clone(), (chat_id.clone(), snap));
-    } else {
-        runtime.emit_snapshot(&chat_id, SubagentRunSnapshot::V2(Box::new(snap)));
-    }
-    runtime.emit_transcript(&chat_id, transcript);
-    if execution == SubagentExecutionModeV2::Background {
-        runtime.ui.send(UiEvent::App(AppEvent::Subagents(SubagentsEvent::BackgroundCountChanged {
-            chat_id: chat_id.clone(),
-        })));
-    }
-
-    ChildRunOutcome { label, role, state: final_state, text: accumulated, submitted_result }
 }
 
 #[async_trait]
@@ -3121,13 +2416,12 @@ pub fn announcer_frame(s: &mut App, tx: &mut Tx) -> bool {
 /// chat's approval card and question, and each mounted chat's scroll follow.
 fn helper_chat_frame(s: &mut App, tx: &mut Tx) {
     if let Some(chat_id) = s.open_chat_id().map(str::to_owned) {
-        let pending_id = s.approvals.pending.as_ref().map(|pending| pending.approval_id.clone());
-        let fresh = s.subagents_ui.helper_approvals.as_ref().is_none_or(|(id, _)| *id != pending_id);
+        let waiting: Vec<String> = s.approvals.all().map(|pending| pending.approval_id.clone()).collect();
+        let fresh = s.subagents_ui.helper_approvals.as_ref().is_none_or(|(ids, _)| *ids != waiting);
         if fresh {
             let approvals: Vec<HelperChatApproval> = s
                 .approvals
-                .pending
-                .iter()
+                .all()
                 .map(|pending| HelperChatApproval {
                     approval_id: pending.approval_id.clone(),
                     details: HelperApprovalDetails::from_json(
@@ -3139,7 +2433,7 @@ fn helper_chat_frame(s: &mut App, tx: &mut Tx) {
                     ),
                 })
                 .collect();
-            s.subagents_ui.helper_approvals = Some((pending_id, Arc::new(approvals)));
+            s.subagents_ui.helper_approvals = Some((waiting, Arc::new(approvals)));
         }
         let approvals = s.subagents_ui.helper_approvals.as_ref().map(|(_, list)| Arc::clone(list)).unwrap_or_default();
         let deciding = s
