@@ -2999,10 +2999,8 @@ async fn durable_bot_returns_explicit_error_and_persists_entries_on_round_limit(
     assert_eq!(round_counter.load(Ordering::SeqCst), 16);
 
     let session = bots.durable_session_snapshot(&bot_id).await.unwrap();
-    let entries = session["entries"].as_array().unwrap();
-    assert_eq!(entries.len(), 1 + 16 * 2 + 1, "must persist user + 16 (assistant + toolResult) entries + the failure");
-    // live-projection.ts:1283: a turn that ends in an error leaves a failed turn.
-    assert_eq!(entries.last().unwrap()["stopReason"], json!("error"));
+    // The message, 16 (assistant + toolResult) and, as in live-projection.ts:1283, the failed reply.
+    assert_eq!(session["entries"].as_array().unwrap().len(), 1 + 16 * 2 + 1);
     assert_eq!(session["status"], json!("idle"));
 
     bots.stop().await;

@@ -106,8 +106,8 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     f.server.push_step(reply("Ready."));
     turn(&f, "camera", BeginTurnOpts::default()).await;
     let tools = f.server.request_bodies()[0].get("tools").and_then(Value::as_array).cloned().unwrap();
-    let names = tools.iter().filter_map(|tool| tool.get("function")?.get("name")?.as_str());
-    let take = names.filter(|name| name.contains("take")).last().expect("the server's tool").to_owned();
+    let mut names = tools.iter().filter_map(|tool| tool.get("function")?.get("name")?.as_str());
+    let take = names.rfind(|name| name.contains("take")).expect("the server's tool").to_owned();
     f.server.push_step(call_tool(&take, json!({})));
     let next = BeginTurnOpts { stream_id: Some("camera-2".to_owned()), create: false, ..Default::default() };
     turn(&f, "camera", next).await;

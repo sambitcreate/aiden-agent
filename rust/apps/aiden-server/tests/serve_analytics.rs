@@ -297,6 +297,13 @@ impl Harness {
         until("the server's analytics start", || self.calls().iter().any(|call| call == "flush")).await;
     }
 
+    /// A server that starts, sends and stops. One that stops while it still starts sends nothing.
+    async fn serve_once(&self, launch: ServerLaunch) {
+        let run = self.started(launch);
+        self.up().await;
+        run.finish().await;
+    }
+
     async fn reported(&self, count: usize) {
         let reports = || self.sent().iter().filter(|m| m.event == "$exception").count();
         until("the error is reported", || reports() >= count).await;
@@ -378,12 +385,7 @@ os.close(fd)
             .stderr(Stdio::inherit())
             .spawn()
             .expect("python3 must spawn consent lock holder");
-        let clock = SystemClock::new();
-        let deadline = clock.monotonic() + Duration::from_secs(10);
-        while !entered.exists() {
-            assert!(clock.monotonic() < deadline, "the holder took the lock");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        until("the holder took the lock", || entered.exists()).await;
         Self { child, resume_file }
     }
 
@@ -419,7 +421,7 @@ fn make_frame(app_dir: &Path, func: &str, rel: &str, line: u32, col: u32) -> Str
 async fn the_first_server_on_a_terminal_shows_the_notice_once_records_it_and_starts_sending() {
     let _lock = GLOBAL_SEAM_LOCK.lock().await;
     let h = Harness::new(HarnessOpts { is_tty: true, ..HarnessOpts::default() });
-    h.started(ServerLaunch::Foreground).finish().await;
+    h.serve_once(ServerLaunch::Foreground).await;
     assert_eq!(h.stderr(), SERVER_ANALYTICS_NOTICE);
     let notice = read_state(&h.agent_dir).get("noticeShownAt").and_then(Value::as_str).unwrap().to_owned();
     assert!(!notice.is_empty());
@@ -427,7 +429,7 @@ async fn the_first_server_on_a_terminal_shows_the_notice_once_records_it_and_sta
 
     let again =
         Harness::new(HarnessOpts { is_tty: true, agent_dir: Some(h.agent_dir.clone()), ..HarnessOpts::default() });
-    again.started(ServerLaunch::Foreground).finish().await;
+    again.serve_once(ServerLaunch::Foreground).await;
     assert_eq!(again.stderr(), "", "the notice is one-time");
     assert_eq!(event_names(&again.sent()), vec!["server_started"]);
 }
@@ -448,7 +450,7 @@ async fn a_server_with_no_terminal_that_never_showed_the_notice_stays_silent_and
 async fn a_server_with_no_terminal_sends_once_the_notice_was_shown_earlier() {
     let _lock = GLOBAL_SEAM_LOCK.lock().await;
     let h = Harness::new(HarnessOpts { is_tty: false, state: Some(allowed_state()), ..HarnessOpts::default() });
-    h.started(ServerLaunch::Service).finish().await;
+    h.serve_once(ServerLaunch::Service).await;
     assert_eq!(h.stderr(), "");
     let launches: Vec<&str> = h
         .sent()
@@ -473,7 +475,7 @@ async fn the_notice_from_a_service_install_or_a_daemon_terminal_lets_the_detache
         agent_dir: Some(install.agent_dir.clone()),
         ..HarnessOpts::default()
     });
-    service.started(ServerLaunch::Service).finish().await;
+    service.serve_once(ServerLaunch::Service).await;
     assert_eq!(event_names(&service.sent()), vec!["server_started"]);
 
     let terminal = Harness::new(HarnessOpts { is_tty: true, ..HarnessOpts::default() });
@@ -520,7 +522,7 @@ async fn server_started_carries_only_the_launch_and_the_shared_fields() {
     let _lock = GLOBAL_SEAM_LOCK.lock().await;
     for launch in [ServerLaunch::Foreground, ServerLaunch::Daemon, ServerLaunch::Service] {
         let h = Harness::new(HarnessOpts { state: Some(allowed_state()), ..HarnessOpts::default() });
-        h.started(launch).finish().await;
+        h.serve_once(launch).await;
         let sent = h.sent();
         assert_eq!(sent.len(), 1);
         let msg = &sent[0];
@@ -563,7 +565,7 @@ fn how_a_server_was_started_is_read_from_its_service_manager() {
 async fn the_install_id_is_created_on_the_first_send_kept_afterwards_and_stored_in_its_own_file() {
     let _lock = GLOBAL_SEAM_LOCK.lock().await;
     let h = Harness::new(HarnessOpts { state: Some(allowed_state()), ..HarnessOpts::default() });
-    h.started(ServerLaunch::Foreground).finish().await;
+    h.serve_once(ServerLaunch::Foreground).await;
     assert_eq!(read_state(&h.agent_dir).get("installId").and_then(Value::as_str), Some(NEW_ID));
 
     let next = Harness::new(HarnessOpts {
@@ -571,7 +573,7 @@ async fn the_install_id_is_created_on_the_first_send_kept_afterwards_and_stored_
         random_uuid: Some(Arc::new(|| panic!("the existing ID must be kept"))),
         ..HarnessOpts::default()
     });
-    next.started(ServerLaunch::Foreground).finish().await;
+    next.serve_once(ServerLaunch::Foreground).await;
     assert_eq!(next.sent()[0].distinct_id, NEW_ID);
     assert!(!h.agent_dir.join("settings.json").exists(), "Pi's settings file is not touched");
 }
@@ -730,7 +732,7 @@ async fn telemetry_on_answers_the_notice_and_a_later_send_uses_a_new_install_id(
     let report = telemetry_command(&h.agent_dir, &["on"], &h.context).await.unwrap();
     assert_eq!((report.enabled, report.sending), (true, true));
     assert!(read_state(&h.agent_dir).get("noticeShownAt").is_some());
-    h.started(ServerLaunch::Foreground).finish().await;
+    h.serve_once(ServerLaunch::Foreground).await;
     assert_eq!(h.sent()[0].distinct_id, NEW_ID);
 }
 
@@ -826,11 +828,7 @@ async fn an_opt_out_racing_a_server_s_first_start_stays_off_and_the_server_can_t
         ..HarnessOpts::default()
     });
     let run = h.started(ServerLaunch::Foreground);
-    let clock = SystemClock::new();
-    let deadline = clock.monotonic() + Duration::from_secs(5);
-    while opt_out_handle.lock().unwrap().is_none() && clock.monotonic() < deadline {
-        settle().await;
-    }
+    until("the server writes an install ID", || opt_out_handle.lock().unwrap().is_some()).await;
     let handle = opt_out_handle.lock().unwrap().take().expect("the server wrote an install ID");
     tokio::task::spawn_blocking(move || handle.join().unwrap()).await.unwrap();
 
@@ -1399,7 +1397,7 @@ async fn a_crash_loop_stops_reporting_for_the_day_instead_of_flooding_the_projec
         now: Some(Arc::new(move || base_now + 86_400_000)),
         ..HarnessOpts::default()
     });
-    tomorrow.started(ServerLaunch::Foreground).finish().await;
+    tomorrow.serve_once(ServerLaunch::Foreground).await;
     assert_eq!(event_names(&tomorrow.sent()), vec!["server_started"]);
 }
 
@@ -1464,11 +1462,7 @@ async fn a_keyed_client_reaches_only_posthog_and_stops_the_moment_the_switch_is_
         ..HarnessOpts::default()
     });
     let run = h.started(ServerLaunch::Foreground);
-    let clock = SystemClock::new();
-    let deadline = clock.monotonic() + Duration::from_secs(3);
-    while requests.lock().unwrap().is_empty() && clock.monotonic() < deadline {
-        settle().await;
-    }
+    until("the first request", || !requests.lock().unwrap().is_empty()).await;
     assert_eq!(requests.lock().unwrap().len(), 1);
     let url = requests.lock().unwrap()[0].0.clone();
     assert!(url.starts_with("https://us.i.posthog.com/"), "unexpected url: {url}");
@@ -1522,11 +1516,7 @@ async fn a_keyed_client_verifies_consent_under_the_consent_lock_and_sends_nothin
         ..HarnessOpts::default()
     });
     let run = h.started(ServerLaunch::Foreground);
-    let clock = SystemClock::new();
-    let deadline = clock.monotonic() + Duration::from_secs(3);
-    while requests.lock().unwrap().is_empty() && clock.monotonic() < deadline {
-        settle().await;
-    }
+    until("the first request", || !requests.lock().unwrap().is_empty()).await;
     assert_eq!(requests.lock().unwrap().len(), 1);
     assert_eq!(*lock_free_during_post.lock().unwrap(), vec![true]);
 
@@ -1612,11 +1602,12 @@ async fn a_keyed_client_delivers_what_is_queued_at_exit_while_the_switch_stays_o
         ..HarnessOpts::default()
     });
     let run = h.started(ServerLaunch::Foreground);
+    until("the first request", || !requests.lock().unwrap().is_empty()).await;
     let mut props = Object::new();
     props.insert("search_provider", "brave".into());
     report_analytics_event("web_search_used", Some(&props));
     run.finish().await;
-    assert!(!requests.lock().unwrap().is_empty());
+    assert!(requests.lock().unwrap().iter().any(|(_, body)| body.contains("web_search_used")));
 }
 
 /// Subprocess entrypoint invoked by [`a_real_crash_keeps_its_exit_code_and_message_and_waits_at_most_the_flush_cap`].
@@ -1630,7 +1621,7 @@ fn crash_subprocess_entry() {
     let app_dir = PathBuf::from(env.get("AIDEN_TEST_CRASH_APP_DIR").unwrap());
 
     struct StdoutLineTransport {
-        hang_flush: bool,
+        up: mpsc::Sender<()>,
     }
     impl ServiceTransport for StdoutLineTransport {
         fn capture(&self, message: AnalyticsMessage) {
@@ -1647,9 +1638,8 @@ fn crash_subprocess_entry() {
             true
         }
         fn flush(&self) {
-            if self.hang_flush {
-                park_forever();
-            }
+            let _ignored = self.up.send(());
+            park_forever();
         }
         fn shutdown(&self, _timeout: Duration) {}
         fn discard(&self) {}
@@ -1657,13 +1647,14 @@ fn crash_subprocess_entry() {
 
     let crash_host = if kind == "rejection" { Some(Arc::new(CrashHost::new())) } else { None };
     let _run = if mode == "analytics" {
+        let (up, is_up) = mpsc::channel();
         let context = ServerAnalyticsContext {
             agent_dir,
             app_dir: app_dir.clone(),
             env: env_from(&[]),
             stderr: Arc::new(ProcessStderr { tty: Some(false) }),
             build_config: None,
-            create_transport: Some(Arc::new(|_| Ok(Arc::new(StdoutLineTransport { hang_flush: true })))),
+            create_transport: Some(Arc::new(move |_| Ok(Arc::new(StdoutLineTransport { up: up.clone() })))),
             poster: None,
             now: None,
             random_uuid: Some(Arc::new(|| NEW_ID.to_owned())),
@@ -1677,8 +1668,8 @@ fn crash_subprocess_entry() {
         };
         let run = start_server_analytics(ServerLaunch::Foreground, &context);
         run.ready();
-        // Give activation thread time to finish before triggering the crash.
-        wait_blocking(Duration::from_millis(80));
+        // The first flush follows the activation.
+        is_up.recv_timeout(Duration::from_secs(30)).unwrap();
         Some(run)
     } else {
         None
@@ -1846,9 +1837,10 @@ async fn report_event_never_loses_events_racing_activation() {
     for handle in handles {
         handle.join().unwrap();
     }
+    let searches = || transport.sent().iter().filter(|m| m.event == "web_search_used").count();
+    until("the events are sent", || searches() >= 40).await;
     run.finish().await;
-    let count = transport.sent().iter().filter(|m| m.event == "web_search_used").count();
-    assert_eq!(count, 40, "no event may be dropped across the Pending -> Ready transition");
+    assert_eq!(searches(), 40, "no event may be dropped across the Pending -> Ready transition");
 }
 
 struct StubRandom(AtomicU8);
@@ -2442,17 +2434,7 @@ async fn spawned_tokio_task_panic_does_not_hang_finish_and_keeps_analytics_attac
         h.context.rethrow = None;
 
         let run = h.started(ServerLaunch::Foreground);
-        let activate_clock = SystemClock::new();
-        let activate_deadline = activate_clock.monotonic() + Duration::from_secs(3);
-        while !transport.sent().iter().any(|m| m.event == "server_started")
-            && activate_clock.monotonic() < activate_deadline
-        {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert!(
-            transport.sent().iter().any(|m| m.event == "server_started"),
-            "analytics must activate before testing caught task panic"
-        );
+        h.up().await;
 
         let join_err = tokio::spawn(async {
             panic!("task boom in /Users/jane/project/secret.rs");
@@ -2514,12 +2496,7 @@ async fn non_main_std_thread_panics_are_survivable_and_concurrent_panics_queue_b
     h.context.rethrow = None;
 
     let run = h.started(ServerLaunch::Foreground);
-    let clock = SystemClock::new();
-    let deadline = clock.monotonic() + Duration::from_secs(3);
-    while !transport.sent().iter().any(|m| m.event == "server_started") && clock.monotonic() < deadline {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert!(transport.sent().iter().any(|m| m.event == "server_started"));
+    h.up().await;
 
     let barrier = Arc::new(std::sync::Barrier::new(2));
     let b1 = Arc::clone(&barrier);
@@ -2541,10 +2518,7 @@ async fn non_main_std_thread_panics_are_survivable_and_concurrent_panics_queue_b
     assert!(th1.join().is_err());
     assert!(th2.join().is_err());
 
-    let wait_deadline = clock.monotonic() + Duration::from_secs(3);
-    while transport.sent().iter().filter(|m| m.event == "$exception").count() < 2 && clock.monotonic() < wait_deadline {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    h.reported(2).await;
     let exceptions: Vec<_> = transport.sent().into_iter().filter(|m| m.event == "$exception").collect();
     assert_eq!(exceptions.len(), 2, "both concurrent survivable std::thread panics must be captured: {exceptions:?}");
     for ex in &exceptions {
