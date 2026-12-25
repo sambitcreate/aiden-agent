@@ -1091,11 +1091,9 @@ impl WorkspaceTools {
             tools.extend(device_agent_tools(&context).into_iter().filter(|tool| !excluded.contains(tool.name())));
         }
         // A turn that may not have the canvas tools never inherits an earlier turn's held ones.
-        if let Some(design) = &self.design {
-            if turn.is_some() {
-                design.canvas_turns.end(chat_id);
-                drop(design.design_md_turns.take(chat_id));
-            }
+        if let Some(design) = self.design.as_ref().filter(|_| turn.is_some()) {
+            design.canvas_turns.end(chat_id);
+            drop(design.design_md_turns.take(chat_id));
         }
         // Live Design Mode tools (`canvas_*`, `design_system`, `design_app`, `design_mode`).
         if let Some(design) = &self.design
@@ -2904,6 +2902,7 @@ mod tests {
             write,
             run,
             None,
+            None,
         );
         assert!(matches!(free, ApprovalNeed::Allow), "the workspace alone lets it write: {free:?}");
 
@@ -2919,6 +2918,7 @@ mod tests {
             write,
             run,
             Some(&ask),
+            None,
         );
         assert!(matches!(narrowed, ApprovalNeed::Ask(_)), "the lead's Ask ceiling makes it ask: {narrowed:?}");
     }
