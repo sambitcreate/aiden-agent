@@ -45,7 +45,6 @@ mod bot_mcp_inventory;
 mod bot_memory_recall;
 mod bot_memory_review;
 mod bot_memory_scan;
-mod bot_memory_serve_import;
 mod bot_memory_store;
 mod bot_memory_tool;
 mod bot_messages_courier;

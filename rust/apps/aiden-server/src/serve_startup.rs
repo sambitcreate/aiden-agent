@@ -109,7 +109,7 @@ use aiden_remote_host::host_runs::{
 use aiden_remote_host::inbox_hints::InboxHints;
 use aiden_remote_host::lan_hostname::{LanPlatform, lan_hostnames};
 use aiden_remote_host::memory_settings::MemorySettingsPort;
-use aiden_remote_host::operations::{IdempotencyLedger, LedgerOptions};
+use aiden_remote_host::operations::{OperationLedger, ProfileOperations};
 use aiden_remote_host::pairing::{PairingState, PairingStatus, PairingTransport};
 use aiden_remote_host::ports::{HostRunsPort, ModelsPort, SchedulesPort, WorkspacesPort};
 use aiden_remote_host::progress_events::ChatProgressEvents;
@@ -118,8 +118,9 @@ use aiden_remote_host::state::{
     ConnectionMode, DeviceType, IssueDeviceInput, StateDependencies, StateDocument, StateRegistry, StateStorage,
     SystemStateDependencies, create_default_state,
 };
-use aiden_remote_host::streams::{JournalWrite, Pull, StreamOptions, StreamService};
-use aiden_remote_host::util::{BoxFut, b64url};
+use aiden_remote_host::streams::journal::{SERVER_JOURNAL_FILE, StreamJournal};
+use aiden_remote_host::streams::{Pull, StreamOptions, StreamService};
+use aiden_remote_host::util::BoxFut;
 use aiden_remote_host::workspaces::{
     RemoteWorkspaceService, WorkspaceApplicationPort, WorkspaceLifecycle, WorkspaceServiceOptions,
 };
@@ -144,7 +145,7 @@ use aiden_remote_server::chats::{
 use aiden_remote_server::devices::HostBots;
 use aiden_remote_server::features::ServerFeatureSupport;
 use aiden_remote_server::router::{RouterExtensions, UsageSource};
-use aiden_remote_server::schedules::ScheduleServicePort;
+use aiden_remote_server::schedules::{SavedScheduleOperations, ScheduleServicePort};
 use aiden_remote_server::server::BindMode;
 use aiden_remote_server::sse::{SseCursor, SseTiming};
 use aiden_remote_server::tailscale::{
@@ -4093,6 +4094,7 @@ pub(crate) fn build_cli_remote_schedule_port(
     env: EnvSnapshot,
     now: Arc<dyn Fn() -> i64 + Send + Sync>,
     on_change: Arc<dyn Fn() + Send + Sync>,
+    operations: &OperationLedger,
 ) -> Arc<dyn SchedulesPort> {
     struct StartupScheduleAppDeps {
         scheduler: Arc<CliScheduler>,
@@ -4613,7 +4615,8 @@ pub(crate) fn build_cli_remote_schedule_port(
         on_change,
     })));
     let remote_port = Arc::new(StartupRemoteScheduleAppPort { app, scheduler, agent_dir, env, now: Arc::clone(&now) });
-    let remote_svc = AidenRemoteScheduleService::new(remote_port, Some(now), None);
+    let remote_svc = AidenRemoteScheduleService::new(remote_port, Some(now), None)
+        .with_operations(Arc::new(SavedScheduleOperations::new(operations)));
     Arc::new(ScheduleServicePort::new(remote_svc))
 }
 
@@ -4864,35 +4867,6 @@ async fn revoke_device_runtime(
     Ok(revoked)
 }
 
-/// The record of the changes phones asked this server for (`operations` in
-/// `packages/cli/src/remote.ts:372-378`). It is written before and after each change.
-fn open_remote_operations(
-    agent_dir: &Path,
-    options: &LedgerOptions,
-) -> Result<(IdempotencyLedger, aiden_remote_host::operations::durable::PersistLedger), String> {
-    let file = agent_dir.join("remote-operations.json");
-    let saved = read_json::<Value>(&file)?.map(|saved| serde_to_aiden_json(&saved));
-    let ledger = IdempotencyLedger::new(saved.as_ref(), options.clone())
-        .map_err(|code| format!("Aiden could not restore its operation ledger ({}).", code.as_str()))?;
-    let (asked, written) = (AtomicU64::new(0), Arc::new(Mutex::new(0_u64)));
-    let persist: aiden_remote_host::operations::durable::PersistLedger = Arc::new(move |snapshot| {
-        let (file, written) = (file.clone(), Arc::clone(&written));
-        let turn = asked.fetch_add(1, Ordering::SeqCst) + 1;
-        let write = tokio::task::spawn_blocking(move || -> Result<(), String> {
-            let mut written = written.lock().unwrap_or_else(PoisonError::into_inner);
-            // A later record holds everything an earlier one does.
-            if turn < *written {
-                return Ok(());
-            }
-            atomic_json(&file, &aiden_json_to_serde(&snapshot))?;
-            *written = turn;
-            Ok(())
-        });
-        Box::pin(async move { write.await.map_err(|error| HostError::msg(error.to_string()))?.map_err(HostError::msg) })
-    });
-    Ok((ledger, persist))
-}
-
 struct CliRemoteDeps {
     workspaces: Arc<CliWorkspaceRuntime>,
     daemon_chats: Arc<DaemonChats>,
@@ -5000,79 +4974,28 @@ impl CliRemote {
         let streams_clock = Arc::clone(&clock);
         let cancel_chats = Arc::clone(&daemon_chats);
         let approve_chats = Arc::clone(&daemon_chats);
-        let stream_journal_path = agent_dir.join("remote-streams.json");
-        let persisted_archive: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
-        let persist_path = stream_journal_path.clone();
-        let persist_archive_ref = Arc::clone(&persisted_archive);
-        let persist_journal: Arc<dyn Fn(JournalWrite) -> BoxFut<'static, HostResult<()>> + Send + Sync> =
-            Arc::new(move |write: JournalWrite| {
-                let path = persist_path.clone();
-                let archive_ref = Arc::clone(&persist_archive_ref);
-                Box::pin(async move {
-                    let live_serde = aiden_json_to_serde(&write.live);
-                    let live_streams = live_serde.get("streams").and_then(Value::as_array).cloned().unwrap_or_default();
-                    let archive_streams = {
-                        let mut guard = archive_ref.lock().unwrap_or_else(PoisonError::into_inner);
-                        if let Some(ref arch) = write.archive {
-                            let arch_serde = aiden_json_to_serde(arch);
-                            *guard = arch_serde.get("streams").and_then(Value::as_array).cloned().unwrap_or_default();
-                        }
-                        guard.clone()
-                    };
-                    let mut combined = live_streams;
-                    combined.extend(archive_streams);
-                    let mut doc = json!({ "version": 1, "streams": combined });
-                    if let Some(turns) = live_serde.get("turns")
-                        && let Some(obj) = doc.as_object_mut()
-                    {
-                        obj.insert("turns".to_owned(), turns.clone());
-                    }
-                    atomic_json(&path, &doc).map_err(HostError::msg)?;
-                    Ok(())
-                })
-            });
-        let make_stream_options = |snapshot: Option<aiden_json::Value>| -> StreamOptions {
-            let clk = Arc::clone(&streams_clock);
-            let cc = Arc::clone(&cancel_chats);
-            let ac = Arc::clone(&approve_chats);
-            StreamOptions {
-                now: Arc::new(move || clk.now_ms()),
-                cancel: Arc::new(move |stream_id, owner| cc.cancel(stream_id, owner)),
-                approve: Arc::new(move |approval_id, decision, owner, _scope| {
-                    let mapped = match decision {
-                        ApprovalDecision::Allow => DaemonApprovalDecision::Allow,
-                        ApprovalDecision::Deny => DaemonApprovalDecision::Deny,
-                    };
-                    ac.approve(approval_id, mapped, owner)
-                }),
-                snapshot,
-                persist: Some(Arc::clone(&persist_journal)),
-                persist_coalesce_ms: 50,
-                idempotency: None,
-                notify_chat_changed: None,
-                notify_approval_changed: None,
-                is_chat_audience: Arc::new(|device_id: &str| device_id.starts_with("chat:")),
-                approval_lifetime_ms: None,
-                respond_question: None,
-                submit_input: None,
-                approval_can_allow: None,
-            }
-        };
-        let streams = if stream_journal_path.exists() {
-            let raw = fs::read_to_string(&stream_journal_path).ok();
-            let parsed = raw.as_deref().and_then(|s| aiden_json::parse(s).ok());
-            match parsed.and_then(|snap| StreamService::new(make_stream_options(Some(snap))).ok()) {
-                Some(svc) => svc,
-                None => {
-                    let rescue = agent_dir.join(format!("remote-streams.json.invalid-{}", clock.now_ms()));
-                    drop(fs::rename(&stream_journal_path, &rescue));
-                    drop(atomic_json(&stream_journal_path, &json!({ "version": 1, "streams": [] })));
-                    StreamService::new(make_stream_options(None)).map_err(|e| e.to_string())?
-                }
-            }
-        } else {
-            StreamService::new(make_stream_options(None)).map_err(|e| e.to_string())?
-        };
+        let mut stream_options = StreamOptions::new(
+            Arc::new(move || streams_clock.now_ms()),
+            Arc::new(move |stream_id, owner| cancel_chats.cancel(stream_id, owner)),
+            Arc::new(move |approval_id, decision, owner, _scope| {
+                let mapped = match decision {
+                    ApprovalDecision::Allow => DaemonApprovalDecision::Allow,
+                    ApprovalDecision::Deny => DaemonApprovalDecision::Deny,
+                };
+                approve_chats.approve(approval_id, mapped, owner)
+            }),
+        );
+        let journal_warn = Arc::clone(&stderr);
+        stream_options.on_persistence_error =
+            Some(Arc::new(move |_| journal_warn("aiden: Remote stream persistence failed.\n")));
+        // Every Remote service records the requests it handled in one saved ledger, so a phone's
+        // retry after a restart replays; a ledger that cannot be read keeps Remote from starting.
+        let operations = ProfileOperations::server(agent_dir, Arc::clone(&clock), Arc::clone(&random))
+            .open()
+            .map_err(|error| format!("Could not read the saved Remote requests: {error}"))?;
+        let journal = StreamJournal::new(SERVER_JOURNAL_FILE, agent_dir);
+        stream_options.restore_from(journal, &state, &operations).await.map_err(|error| error.to_string())?;
+        let streams = StreamService::new(stream_options).map_err(|error| error.to_string())?;
 
         // Live server analytics reporter shared by ChatService and loopback `/mcp`.
         let analytics_for_mcp: AnalyticsReport = Arc::new(|event: &str, props: serde_json::Value| {
@@ -5327,19 +5250,12 @@ impl CliRemote {
                     Box::pin(async move { reg.device_has_capability(&id, Capability::ChatContinueInNewChat).await })
                 })
             })
-            .with_bots(bots.chat_bots_port()),
+            .with_bots(bots.chat_bots_port())
+            .with_operations(&operations),
         );
 
-        // One record of what phones asked for, so that no service carries out a repeated request again.
-        let ledger_ids = Arc::clone(&random);
-        let ledger_options = LedgerOptions::new(
-            Arc::clone(&now_fn),
-            Arc::new(move || format!("op_{}", ledger_ids.bytes(24).map(|b| b64url(&b)).unwrap_or_default())),
-        );
-        let (ledger, persist_ledger) = open_remote_operations(agent_dir, &ledger_options)?;
         let remote_bots = bots.remote_bot_service(bot::remote::RemoteBotDeps {
-            ledger: ledger.clone(),
-            persist: Arc::clone(&persist_ledger),
+            operations: &operations,
             streams: streams.clone(),
             models: Arc::clone(&models_port),
         });
@@ -5767,8 +5683,8 @@ impl CliRemote {
             application: Arc::clone(&workspaces) as Arc<dyn WorkspaceApplicationPort>,
             selection: Some(Arc::clone(&browser) as Arc<dyn aiden_remote_host::workspaces::WorkspaceSelectionPort>),
             clone: None,
-            idempotency: ledger,
-            persist_idempotency: Some(persist_ledger),
+            idempotency: operations.ledger.clone(),
+            persist_idempotency: Some(Arc::clone(&operations.persist)),
             approval_mode: Arc::new(|| ApprovalMode::Ask),
             notify_changed: Some(Arc::clone(&workspaces_changed)),
             git_summaries: None,
@@ -5788,6 +5704,7 @@ impl CliRemote {
                 let hints = inbox_hints.clone();
                 Arc::new(move || hints.notify(InboxHintDomain::Schedules))
             },
+            &operations,
         );
         let memory_settings: Arc<dyn MemorySettingsPort> =
             Arc::new(aiden_remote_host::memory_settings::MemorySettingsService::new(
@@ -5819,10 +5736,7 @@ impl CliRemote {
                     usage: Some(api_usage),
                     settle: Some(Arc::new(move || {
                         api_hints.service().disconnect_all();
-                        let s = settle_streams.clone();
-                        Box::pin(async move {
-                            drop(s.settle_persistence().await);
-                        })
+                        settle_streams.save_before_stop()
                     })),
                 })
             })
@@ -6261,11 +6175,17 @@ impl CliRemote {
         Ok(())
     }
 
-    /// Stops MCP and Remote HTTPS listeners and settles in-flight work.
+    /// Stops MCP and the Remote HTTPS listeners. The replies end in between: a connected phone still
+    /// hears how its reply ended, and the streams are saved with that ending.
     pub async fn stop(&self) {
-        // Close MCP listener first so no outside app starts a turn while the rest stops.
-        self.mcp.stop().await;
-        self.inbox_hints.service().close();
+        let replies = async {
+            // The MCP listener closes first, so no outside app starts a turn while the rest stops.
+            self.mcp.stop().await;
+            self.inbox_hints.service().close();
+            self.daemon_chats.stop().await;
+        };
+        // Replies that do not end in time are named by whoever stops the chats themselves.
+        drop(tokio::time::timeout(stopping::CHATS, replies).await);
         self.service.stop_and_settle().await;
     }
 

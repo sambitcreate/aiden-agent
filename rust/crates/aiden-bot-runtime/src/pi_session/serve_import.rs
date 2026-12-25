@@ -3,8 +3,9 @@
 //!
 //! One commit holds everything and the mark that it is done, so a crash leaves either all of it or
 //! none. The mark also stands beside the session: a damaged session is moved aside for an empty one,
-//! which must not run the messages of that time again. The JSON file is only read. A turn it holds that never ended waits for Resume, as it did
-//! there; a message sent again under the id it had is still the same message.
+//! which must not run the messages of that time again. The JSON file is only read. A turn it holds
+//! that never ended waits for Resume, as it did there; a message sent again under the id it had is
+//! still the same message.
 
 use std::path::{Path, PathBuf};
 

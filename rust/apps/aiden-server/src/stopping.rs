@@ -17,15 +17,16 @@ use crate::daemon_turns::DaemonChats;
 use crate::serve_startup::{CliBots, CliRemote, CliScheduler, OutputSink};
 
 /// Background subagents get 3 s of this, then the replies are cut short and saved.
-const CHATS: Duration = Duration::from_secs(8);
+pub(crate) const CHATS: Duration = Duration::from_secs(8);
 const BOTS: Duration = Duration::from_secs(6);
-const REMOTE: Duration = Duration::from_secs(6);
+/// Remote waits for the chats, so that phones hear how their replies ended, and then saves the streams.
+const REMOTE: Duration = CHATS.saturating_add(Duration::from_millis(1_500));
 /// The runs get 5 s of this (`stopAndSettle`), then the connectors close.
 const SCHEDULER: Duration = Duration::from_secs(7);
 /// Commands a client already sent.
 const COMMANDS: Duration = Duration::from_millis(1_500);
 /// A stop that outlives every deadline above ends here, before `aiden serve stop` kills it.
-const CEILING: Duration = Duration::from_secs(13);
+const CEILING: Duration = Duration::from_secs(14);
 
 /// What serves turns while the server runs.
 pub(crate) struct Surfaces<'a> {

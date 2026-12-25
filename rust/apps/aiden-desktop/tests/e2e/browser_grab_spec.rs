@@ -333,11 +333,14 @@ fn has_painted_image(app: &AppHarness, node: &Node) -> bool {
 }
 
 fn launch_with_engine() -> AppHarness {
+    launch_with(std::sync::Arc::new(
+        aiden_browser::engine::SidecarBrowserEngine::with_binary(bundled_browser_engine()).ephemeral(),
+    ))
+}
+
+fn launch_with(engine: std::sync::Arc<aiden_browser::engine::SidecarBrowserEngine>) -> AppHarness {
     let mut app = AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace"));
     app.finish_lm_studio_onboarding();
-    let engine = std::sync::Arc::new(
-        aiden_browser::engine::SidecarBrowserEngine::with_binary(bundled_browser_engine()).ephemeral(),
-    );
     app.h.update(move |s, _| s.services.browser.set_engine_for_tests(engine));
     app
 }
@@ -504,7 +507,7 @@ fn click_grab(app: &mut AppHarness, tab_id: &str) {
 fn shortcut_unstoppable_escape_shift_click_multi_grab_dev_tools_open_capture_and_navigation_tab_cleanup_work_reliably()
 {
     let url = start_fixture_server();
-    let mut app = launch_with_engine();
+    let mut app = launch_with(crate::browser_panel_grab::engine_that_hides_dev_tools());
     let tab_id = open_browser_fixture(&mut app, &url, "React Grab fixture");
 
     // 1. Activate grab via keyboard shortcut from the focused page (`guest.focus()`: the live

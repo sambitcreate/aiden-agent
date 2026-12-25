@@ -47,13 +47,11 @@ use aiden_bots::suggest_connection::ConnectCardStatus;
 use aiden_bots::types::{BotCreateInput, BotDefinition, BotUpdateInput};
 use aiden_chats::ChatStore;
 use aiden_config::{ConfigRoots, PortableConfigStores, StoreHooks};
-use aiden_core::{Clock as _, IdSource as _};
+use aiden_core::Clock as _;
 use aiden_json::{Object, Value, json};
 use aiden_limits::spending_service::SpendingService;
 use aiden_remote_host::attachments::{AttachmentStore, AttachmentStoreOptions};
-use aiden_remote_host::operations::contract::{IdempotencyLedger, LedgerOptions};
-use aiden_remote_host::operations::durable::PersistLedger;
-use aiden_remote_host::operations::store::open_operation_ledger;
+use aiden_remote_host::operations::{OperationLedger, ProfileOperations};
 use aiden_remote_host::util::BoxFut;
 use aiden_remote_host::{HostError, ServiceError};
 use aiden_remote_proto::ErrorCode;
@@ -514,37 +512,6 @@ impl TaskTriggerWebhook for DesktopTaskTriggerWebhook {
                 )
                 .await
         })
-    }
-}
-
-/// Open the profile's durable Remote Bot idempotency ledger (`aiden-remote-operations-v1.json`),
-/// with its snapshot writer. An unreadable file falls back to a fresh ledger; the next write
-/// replaces it.
-#[allow(clippy::expect_used, reason = "an empty ledger with default options cannot fail")]
-fn open_bot_ledger(runtime: &DesktopBotRuntime) -> (IdempotencyLedger, Option<PersistLedger>) {
-    let options = LedgerOptions::new(
-        Arc::new(|| aiden_core::SystemClock::new().now_ms()),
-        Arc::new(|| format!("op_bot_{}", aiden_core::RandomIds.uuid())),
-    );
-    match open_operation_ledger(runtime.profile_dir.clone(), options.clone()) {
-        Ok((store, ledger)) => {
-            let store = Arc::new(store);
-            let persist: PersistLedger = Arc::new(move |snapshot: Value| {
-                let store = Arc::clone(&store);
-                Box::pin(async move {
-                    tokio::task::spawn_blocking(move || {
-                        store.save(snapshot, &|| true).map_err(|error| HostError::msg(error.to_string()))
-                    })
-                    .await
-                    .map_err(|error| HostError::msg(error.to_string()))?
-                })
-            });
-            (ledger, Some(persist))
-        }
-        Err(error) => {
-            eprintln!("aiden-desktop: the Bot Remote idempotency ledger could not be restored ({error}); starting one");
-            (IdempotencyLedger::new(None, options).expect("an empty ledger has nothing to refuse"), None)
-        }
     }
 }
 
@@ -1412,17 +1379,24 @@ pub fn build_remote_bots_extensions(
     runtime: &Arc<DesktopBotRuntime>,
     spending: Option<Arc<SpendingService>>,
 ) -> RemoteBotsExtensions {
-    build_remote_bots_extensions_with_attachments(runtime, spending, None)
+    let operations = ProfileOperations::desktop(
+        runtime.profile_dir.clone(),
+        Arc::clone(&runtime.tool_ctx.clock),
+        Arc::new(aiden_remote_crypto::OsRandom),
+    );
+    build_remote_bots_extensions_with_attachments(runtime, spending, None, &operations.open_or_refuse())
 }
 
 /// Build the full [`RemoteBotsExtensions`] bundle sharing `attachments` with the host's Remote
-/// Access layer (`AttachmentStore` shared across workspace chats and Bot sessions).
+/// Access layer (`AttachmentStore` shared across workspace chats and Bot sessions), and recording
+/// its requests in the profile's shared `operations`.
 pub fn build_remote_bots_extensions_with_attachments(
     runtime: &Arc<DesktopBotRuntime>,
     spending: Option<Arc<SpendingService>>,
     attachments: Option<Arc<AttachmentStore>>,
+    operations: &OperationLedger,
 ) -> RemoteBotsExtensions {
-    let (ledger, persist_idempotency) = open_bot_ledger(runtime);
+    let (ledger, persist_idempotency) = (operations.ledger.clone(), Some(Arc::clone(&operations.persist)));
     let mut options = BotServiceOptions::new(Arc::new(DesktopBotApplicationPort {
         runtime: Arc::clone(runtime),
         app_service: runtime.app_service.clone(),
@@ -3042,7 +3016,12 @@ mod tests {
             )
             .expect("upload");
         let id = uploaded.get("id").and_then(aiden_json::Value::as_str).expect("attachment id").to_owned();
-        let ext = build_remote_bots_extensions_with_attachments(&runtime, None, Some(Arc::clone(&store)));
+        let ext = build_remote_bots_extensions_with_attachments(
+            &runtime,
+            None,
+            Some(Arc::clone(&store)),
+            &app.services.remote.operations().open_or_refuse(),
+        );
         assert!(ext.sessions.is_some());
         // Revoking the paired device purges its staged attachments from the shared store.
         store.revoke_device(TEST_DEVICE_ID);

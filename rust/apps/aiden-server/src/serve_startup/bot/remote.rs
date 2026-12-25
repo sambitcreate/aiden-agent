@@ -7,7 +7,6 @@ use aiden_bots::inbox_projection::{
 };
 use aiden_bots::runtime_authority::assert_bot_runtime_provider_selection;
 use aiden_bots::runtime_inventory_lease::BotRuntimeInventoryLease;
-use aiden_remote_host::operations::durable::PersistLedger;
 use aiden_remote_proto::ErrorCode;
 use aiden_remote_server::bots::files::{AidenRemoteBotFileService, BotFileChatLookup};
 use aiden_remote_server::bots::handoffs::BotHandoffAudience;
@@ -22,10 +21,10 @@ fn host_error(error: impl std::fmt::Display) -> HostError {
 }
 
 /// What a phone's Bot service needs of the rest of this server.
-pub(in crate::serve_startup) struct RemoteBotDeps {
-    /// Remembers what phones asked, so that a repeated request is never carried out twice.
-    pub(in crate::serve_startup) ledger: IdempotencyLedger,
-    pub(in crate::serve_startup) persist: PersistLedger,
+pub(in crate::serve_startup) struct RemoteBotDeps<'a> {
+    /// Remembers what phones asked every service of this server, so that a repeated request is never
+    /// carried out twice.
+    pub(in crate::serve_startup) operations: &'a OperationLedger,
     /// What each chat does now, for the device that asks.
     pub(in crate::serve_startup) streams: StreamService,
     /// The models of this server, and its usual one.
@@ -195,7 +194,7 @@ impl CliBots {
 
     pub(in crate::serve_startup) fn remote_bot_service(
         self: &Arc<Self>,
-        deps: RemoteBotDeps,
+        deps: RemoteBotDeps<'_>,
     ) -> Arc<AidenRemoteBotService> {
         let mut options = BotServiceOptions::new(Arc::new(CliRemoteBotPort {
             app: self.application.clone(),
@@ -203,8 +202,8 @@ impl CliBots {
             models: Arc::clone(&self.capability_store),
             changes: self.mutation_gate.clone(),
         }));
-        options.idempotency = Some(deps.ledger);
-        options.persist_idempotency = Some(deps.persist);
+        options.idempotency = Some(deps.operations.ledger.clone());
+        options.persist_idempotency = Some(Arc::clone(&deps.operations.persist));
         options.avatar = Some(Arc::new(BotAvatarAdapterPort(self.avatars.adapter())));
         if self.is_durable_active() {
             options.messaging = Some(Arc::new(MessagingSwitch(Arc::clone(self))));
