@@ -7,8 +7,10 @@
 //! desktop's [`ChatDeletionGate`] (TS `llmClient.beginChatDeletion`) and the process-wide turn
 //! admission for the append fence.
 
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use aiden_chat_orchestration::ChatTurnAdmission;
 use aiden_chats::application::design::{
@@ -16,26 +18,25 @@ use aiden_chats::application::design::{
 };
 use aiden_chats::application::{
     AppResult, ChatApplicationDeps, ChatApplicationStore, ChatDeletionJournal, ChatFollowThrough,
-    ChatGenerationControl, ChatInboxStateStores, NoWorkspaceReservation, Release, StagedArtifactStore,
-    WorkspaceMutationAdmission, WorkspaceMutationAdmit, WorkspaceOperationRegistry,
+    ChatGenerationControl, ChatInboxStateStores, ChatMutationOptions, NoWorkspaceReservation, Release,
+    StagedArtifactStore, WorkspaceMutationAdmission, WorkspaceMutationAdmit, WorkspaceOperationRegistry,
 };
 use aiden_chats::{ChatReadMarkerStore, ChatStore, ChatTriageStore};
 use aiden_config::PortableConfigStores;
 use aiden_json::{Object, Value};
+use aiden_protocol::GenerationCancellationOrigin;
 
 use crate::app::InterruptedWaits;
+use crate::turns::post_turn::HeldChatDeletion;
+
+/// `CHAT_CANCEL_SETTLEMENT_GRACE_MS`: how long a deleted chat's replies may take to stop.
+const REPLY_GRACE: Duration = Duration::from_secs(5);
+/// How often a chat's replies are looked at while they stop.
+const REPLY_POLL: Duration = Duration::from_millis(25);
 
 impl crate::app::App {
     /// The chat application service over this window's stores (`createChatApplicationService`).
     pub fn chat_application(&self) -> aiden_chats::application::ChatApplicationService<DesktopChatApplicationDeps> {
-        self.chat_application_holding(None)
-    }
-
-    /// [`Self::chat_application`] for the deletion of a chat the caller already closed.
-    pub(crate) fn chat_application_holding(
-        &self,
-        held_deletion: Option<crate::turns::post_turn::HeldChatDeletion>,
-    ) -> aiden_chats::application::ChatApplicationService<DesktopChatApplicationDeps> {
         let deps = Arc::new(DesktopChatApplicationDeps {
             store: Arc::clone(&self.services.chats),
             home: self.paths.home.clone(),
@@ -44,7 +45,7 @@ impl crate::app::App {
                 service: self.services.background.as_ref().map(|background| background.service.clone()),
                 admission: self.services.admission.clone(),
                 deleting: Arc::clone(&self.services.deleting_chats),
-                held_deletion: std::sync::Mutex::new(held_deletion),
+                held_deletions: Mutex::default(),
                 moves: self.workspace_changes.chat_moves.clone(),
                 post_turn_settlement: Arc::clone(&self.services.post_turn_settlement),
                 helpers: Arc::clone(&self.services.subagents),
@@ -83,8 +84,8 @@ pub struct DesktopGenerationControl {
     pub admission: ChatTurnAdmission,
     /// `chatDeletionGate`.
     pub deleting: Arc<aiden_chats::deletion::ChatDeletionGate>,
-    /// The chat this service is about to delete, already closed by the caller.
-    pub(crate) held_deletion: std::sync::Mutex<Option<crate::turns::post_turn::HeldChatDeletion>>,
+    /// The chats this service is about to delete, already closed by the caller.
+    held_deletions: Mutex<HashMap<String, HeldChatDeletion>>,
     /// `chatWorkspaceMutationGate`: a chat changing workspaces starts no reply.
     pub moves: aiden_chats::application::chat_workspace_gate::ChatWorkspaceMutationGate,
     /// `postTurnSettlementQueue`: drained before chat moves, attaches, and deletes (`#1165`).
@@ -97,6 +98,25 @@ pub struct DesktopGenerationControl {
 impl DesktopGenerationControl {
     fn busy(&self, chat_id: &str) -> bool {
         self.deleting.is_deleting(chat_id) || self.service.as_ref().is_some_and(|service| service.is_busy(chat_id))
+    }
+
+    fn held_deletions(&self) -> MutexGuard<'_, HashMap<String, HeldChatDeletion>> {
+        self.held_deletions.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Stops the chat's live replies (`cancelChatGenerations`). The window refuses to delete a chat
+    /// whose reply it shows; a paired phone deletes it all the same, as in main.
+    async fn stop_replies(&self, chat_id: &str) -> bool {
+        let Some(service) = &self.service else { return true };
+        for (stream_id, _) in service.live_turns().iter().filter(|(_, live_chat)| live_chat == chat_id) {
+            service.cancel_as_host(stream_id, GenerationCancellationOrigin::ChatDeletion);
+        }
+        let ended = async {
+            while service.stream_id_for_chat(chat_id).is_some() {
+                tokio::time::sleep(REPLY_POLL).await;
+            }
+        };
+        tokio::time::timeout(REPLY_GRACE, ended).await.is_ok()
     }
 }
 
@@ -131,7 +151,7 @@ impl ChatGenerationControl for DesktopGenerationControl {
     }
 
     fn begin_chat_deletion(&self, chat_id: &str) -> Release {
-        let held = self.held_deletion.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        let held = self.held_deletions().remove(chat_id);
         let release = match held {
             Some(held) => held.into_release(),
             None => self.deleting.begin_owned(chat_id).ok(),
@@ -144,14 +164,17 @@ impl ChatGenerationControl for DesktopGenerationControl {
     }
 
     fn cancel_chat(&self, chat_id: &str) -> AppResult<()> {
-        // The window refuses deleting a chat whose run is live before it reaches the service, and
-        // a paired phone's run is the phone's stop (the same rule the fork path keeps). Helpers in
-        // the background may still work or wait for an answer.
-        if self.subagents_core.block_on(self.helpers.stop_chat_helpers(chat_id))? {
-            Ok(())
-        } else {
-            Err("Aiden could not stop this chat before deletion.".to_owned())
+        // Helpers in the background may still work or wait for an answer.
+        let (replies, helpers) = self.subagents_core.block_on(async {
+            let replies = self.stop_replies(chat_id).await;
+            (replies, self.helpers.stop_chat_helpers(chat_id).await)
+        })?;
+        if !(replies && helpers) {
+            return Err("Aiden could not stop this chat before deletion.".to_owned());
         }
+        // What the stopped reply left to do still finds its chat.
+        self.drain_post_turn_settlement(chat_id);
+        Ok(())
     }
 
     fn drain_post_turn_settlement(&self, chat_id: &str) {
@@ -249,6 +272,23 @@ impl DesktopChatApplicationDeps {
             }
             Ok(())
         })
+    }
+
+    /// Deletes a chat; `held` is the caller's own closing of it to new turns.
+    pub(crate) fn remove_chat(
+        self: &Arc<Self>,
+        chat_id: &str,
+        held: Option<HeldChatDeletion>,
+        options: &ChatMutationOptions<'_>,
+    ) -> AppResult<()> {
+        if let Some(held) = held {
+            self.generation.held_deletions().insert(chat_id.to_owned(), held);
+        }
+        let removed = self.service().remove(chat_id, options);
+        // Refused before the deletion began: the chat opens again.
+        let unused = self.generation.held_deletions().remove(chat_id);
+        drop(unused);
+        removed
     }
 
     /// The service over these stores.

@@ -62,6 +62,7 @@ use aiden_remote_server::turn_start::{RemoteTurnEngine, RemoteTurnRoutes, start_
 use aiden_shared::tool_approval_scope::ToolApprovalScope;
 use aiden_skills::HostSkills;
 
+pub(crate) mod chat_deletion;
 pub mod inbox_hints;
 mod media;
 pub mod push;
@@ -93,9 +94,7 @@ pub struct DesktopRemoteDeps {
     pub usage: Arc<UsageStore>,
     /// The desktop's persistent Pi journals.
     pub sessions: Arc<Sessions>,
-    /// The desktop's tool-effect records.
-    pub effects: Arc<aiden_agent_runtime::effects::EffectStore>,
-    /// The window's `chatDeletionGate` and post-turn settlement queue drained on phone delete.
+    /// The window's `chatDeletionGate` and post-turn settlement queue.
     pub deletion: Arc<aiden_chats::deletion::ChatDeletionGate>,
     pub post_turn_settlement: Arc<aiden_chat_orchestration::PostTurnSettlementQueue>,
     /// The window's fork-summary service (set once the background runtime starts).
@@ -166,8 +165,8 @@ pub struct DesktopRemoteDeps {
     /// Sends the alerts of paired phones, and what this computer's Bots alert about.
     pub push_sender: Arc<dyn aiden_remote_server::push::PushSender>,
     pub bot_push: Option<push::BotPushSources>,
-    /// Optional guard refusing deletion of an active chat.
-    pub chat_delete_guard: aiden_remote_server::chat_deletion::ChatDeleteGuard,
+    /// Holds the chat service that a phone's delete goes through.
+    pub workspace_runtime: Arc<crate::workspace_host::WorkspaceRuntime>,
     /// Shared attachment store across workspace chats and Bot sessions (revoked on device unlink).
     pub attachments: Arc<aiden_remote_host::attachments::AttachmentStore>,
 }
@@ -1315,31 +1314,20 @@ impl DesktopRemoteRuntime {
             Arc::new(move || ids.uuid()) as Arc<dyn Fn() -> String + Send + Sync>
         };
         let on_deleted: aiden_remote_server::chat_deletion::OnChatDeleted = {
-            let (sessions, effects, ui) =
-                (Arc::clone(&self.deps.sessions), Arc::clone(&self.deps.effects), self.deps.ui.clone());
-            let (helpers, runtime) = (Arc::clone(&self.deps.helpers), tokio::runtime::Handle::current());
+            let ui = self.deps.ui.clone();
             Arc::new(move |chat_id: &str| {
-                // Before the phone hears that the chat is gone: what a helper asked is refused by then.
-                if !runtime.block_on(helpers.stop_chat_helpers(chat_id)) {
-                    eprintln!("aiden: a helper of a deleted chat did not stop in time");
-                }
-                if let Err(error) = effects.delete_chat(chat_id) {
-                    eprintln!("aiden: could not delete the chat's tool effects: {error}");
-                }
-                if let Err(error) = sessions.delete_chat(chat_id) {
-                    eprintln!("aiden: could not delete the chat's journal: {error}");
-                }
                 ui.try_send(UiEvent::App(AppEvent::RemoteChatDeleted { chat_id: chat_id.to_owned() }));
             })
         };
-        let before_delete = crate::turns::post_turn::before_remote_delete(Arc::clone(&self.deps.post_turn_settlement));
         let gated_chats = aiden_remote_server::chat_deletion::GatedChats::new(
             self.deps.chats.clone(),
             Arc::clone(&self.deps.deletion),
             on_deleted,
         )
-        .with_guard(Arc::clone(&self.deps.chat_delete_guard))
-        .with_before_delete(before_delete);
+        .with_remover(chat_deletion::remover(
+            Arc::clone(&self.deps.workspace_runtime),
+            Arc::clone(&self.deps.deletion),
+        ));
         let mut service = ChatService::new(ChatServiceDeps {
             store: Arc::new(gated_chats),
             streams: streams.clone(),

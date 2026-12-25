@@ -1969,7 +1969,7 @@ impl App {
             Arc::new(crate::remote_api::DesktopRemoteRuntime::new(crate::remote_api::DesktopRemoteDeps {
                 workspaces: Arc::clone(&self.workspace_changes.service),
                 workspace_mutations: Arc::clone(&self.workspace_changes.mutations),
-                chat_delete_guard: Arc::new(|_chat_id: &str| Ok(())),
+                workspace_runtime: Arc::clone(&self.workspace_changes.runtime),
                 chat_bots: s.bots.capabilities.bots.then(|| crate::bots::remote::build_chat_bots(&s.bots.runtime)),
                 bot_feed: s
                     .remote
@@ -1987,7 +1987,6 @@ impl App {
                 changes: s.remote_changes.clone(),
                 usage: s.limits.usage.clone(),
                 sessions: s.sessions.clone(),
-                effects: s.effects.clone(),
                 deletion: s.deleting_chats.clone(),
                 post_turn_settlement: Arc::clone(&s.post_turn_settlement),
                 fork_summaries: s.fork_summaries.clone(),
@@ -2243,7 +2242,8 @@ impl App {
             suppress_graceful_shutdown: Arc::clone(&self.suppress_graceful_shutdown),
             stream_shutdown,
         });
-        // The window's chat service is bound to the replies and hooks that just started.
+        // The chat services are bound to the replies and hooks that just started.
+        self.workspace_changes.runtime.chat_application.set(self.chat_application());
         self.quick_chat_bridge.attach_runtime(self.quick_chat_runtime());
         crate::foundation_models::check_status(self);
         crate::singleton::deep_link::mark_ready_and_flush(self);

@@ -128,6 +128,8 @@ mod quitting;
 mod read_aloud;
 mod read_marks_and_ui_errors;
 mod remote_access_lifecycle;
+#[path = "remote/chat_deletion.rs"]
+mod remote_chat_deletion;
 mod remote_connection_popover;
 mod remote_desktop_host_feed;
 mod remote_desktop_workspace;
