@@ -55,7 +55,7 @@ pub(super) struct ServeWorktrees {
 
 impl ServeWorktrees {
     fn transaction<'a>(&'a self, owner: &'a WorkspaceOwner) -> Transaction<'a> {
-        Transaction { parts: self, owner, admitted: BTreeMap::new(), changing: BTreeMap::new(), refused: None }
+        Transaction { parts: self, owner, admitted: BTreeMap::new(), changing: BTreeMap::new() }
     }
 
     fn refusal(&self, error: &WorktreeServiceError) -> HostError {
@@ -148,8 +148,6 @@ struct Transaction<'a> {
     admitted: BTreeMap<String, Admitted>,
     /// The workspaces this transaction holds closed to new work.
     changing: BTreeMap<String, WorkspaceMutation>,
-    /// Why a workspace could not be closed to new work: someone else is changing it.
-    refused: Option<String>,
 }
 
 impl Transaction<'_> {
@@ -400,11 +398,10 @@ impl WorkspaceWorktreeDependencies for Transaction<'_> {
     fn remove_workspace(&mut self, workspace_id: &str) -> ServiceResult<()> {
         Ok(self.host().remove_workspace(workspace_id)?)
     }
-    fn begin_workspace_mutation(&mut self, workspace_id: &str) {
-        match self.host().mutations.begin(workspace_id) {
-            Ok(mutation) => drop(self.changing.insert(workspace_id.to_owned(), mutation)),
-            Err(refusal) => self.refused = Some(refusal.to_string()),
-        }
+    fn begin_workspace_mutation(&mut self, workspace_id: &str) -> ServiceResult<()> {
+        let mutation = self.host().mutations.begin(workspace_id).map_err(|refusal| refusal.to_string())?;
+        self.changing.insert(workspace_id.to_owned(), mutation);
+        Ok(())
     }
     fn finish_workspace_mutation(&mut self, workspace_id: &str) {
         self.changing.remove(workspace_id);
@@ -413,10 +410,6 @@ impl WorkspaceWorktreeDependencies for Transaction<'_> {
         self.host().mutations.is_changing(Some(workspace_id))
     }
     fn cancel_workspace_operations(&mut self, workspace_id: &str, _except: &CancelToken) -> ServiceResult<()> {
-        // The first step after `begin_workspace_mutation`: nothing has stopped yet.
-        if let Some(refused) = self.refused.take() {
-            return Err(refused.into());
-        }
         let own = self.admitted.get(workspace_id).map(|admitted| admitted.admission.as_ref());
         Ok(self.host().operations.cancel_and_settle(workspace_id, own, None)?)
     }

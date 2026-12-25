@@ -12,7 +12,7 @@ use aiden_testkit::git::Repo;
 
 use crate::support::{Overrides, fixture_git, fixture_service, write_script};
 
-fn initial_repository() -> Repo {
+pub(crate) fn initial_repository() -> Repo {
     let repo = Repo::init();
     repo.write("README.md", "initial\n");
     repo.git(&["add", "README.md"]);
@@ -20,7 +20,7 @@ fn initial_repository() -> Repo {
     repo
 }
 
-fn service_for(repo: &Repo) -> aiden_git::GitService {
+pub(crate) fn service_for(repo: &Repo) -> aiden_git::GitService {
     fixture_service(repo.root(), None, None)
 }
 

@@ -97,6 +97,26 @@ fn removing_a_worktree_says_what_would_be_lost() {
 }
 
 #[test]
+fn a_new_worktrees_card_shows_the_name_it_will_get() {
+    let reply = Reply::new();
+    let port = Arc::new(Port::default());
+    let tool = aiden_manage_workspaces_tool(Arc::clone(&reply.turn), Privilege::Ask, FolderRules::default(), port);
+    let shown = |name: Option<&str>| {
+        let mut args = json!({ "action": "propose_worktree_create", "workspaceId": "ws-1" });
+        if let Some(name) = name {
+            args.as_object_mut().unwrap().insert("name", name.into());
+        }
+        let out = answer(&tool, args);
+        let named = reply.payload(&out).get("name").cloned();
+        let row = reply.card(&out).details.into_iter().find(|row| row.label == "Name").map(|row| row.value);
+        assert_eq!(named.as_ref().and_then(Value::as_str), row.as_deref());
+        row
+    };
+    assert_eq!(shown(Some(" production ")).as_deref(), Some("production"));
+    assert_eq!(shown(None), None);
+}
+
+#[test]
 fn a_folder_is_judged_by_its_name_alone_and_never_resolved_for_the_model() {
     let (home, blocked) = (Path::new("/home/dev"), [PathBuf::from("/opt/aiden/userData")]);
     let check = |folder: &str| assert_safe_workspace_folder(folder, Some(home), &blocked);

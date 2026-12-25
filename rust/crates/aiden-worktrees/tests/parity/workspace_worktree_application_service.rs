@@ -92,6 +92,8 @@ struct Fake {
     lifecycle_seen: Option<Option<ManagedWorktreeDeletionLifecycle>>,
     fail_git_deletion: bool,
     jobs_still_running: bool,
+    /// Another change holds the workspace.
+    already_changing: bool,
     capacity_paths: Vec<PathBuf>,
     workspace_path_exists: bool,
     /// `resolveRootSourceWorkspaceId`: `None` keeps the trait's own answer.
@@ -137,6 +139,7 @@ impl Fake {
             lifecycle_seen: None,
             fail_git_deletion: false,
             jobs_still_running: false,
+            already_changing: false,
             capacity_paths: Vec::new(),
             workspace_path_exists: false,
             root_source: None,
@@ -378,8 +381,12 @@ impl WorkspaceWorktreeDependencies for Fake {
         self.design_grants.revoke_root(workspace_root);
     }
 
-    fn begin_workspace_mutation(&mut self, _workspace_id: &str) {
+    fn begin_workspace_mutation(&mut self, _workspace_id: &str) -> ServiceResult<()> {
+        if self.already_changing {
+            return Err("The workspace is already changing.".into());
+        }
         self.events.push("begin-mutation".to_owned());
+        Ok(())
     }
 
     fn finish_workspace_mutation(&mut self, _workspace_id: &str) {
@@ -1000,6 +1007,25 @@ fn restoring_a_deleted_worktree_on_a_nearly_full_disk_brings_the_checkout_back_w
     assert_eq!(service.dependencies.create_admissions, vec![(PathBuf::from(worktree_path), expected_reserve())]);
     assert_eq!(service.dependencies.provisioned, 0, "nothing is copied without room for it");
     assert_eq!(service.dependencies.logged.len(), 1, "the skipped copies are logged");
+}
+
+/// rust-only: main's `beginWorkspaceMutation` throws while another change holds the workspace, before anything is touched
+#[test]
+fn a_worktree_another_change_holds_is_neither_deleted_nor_restored() {
+    let mut service = create_workspace_worktree_application_service(Fake::new(hook_source()));
+    let created = service.create(OWNER, "workspace-source", "feature/mobile", Some("Mobile")).unwrap();
+    service.dependencies.events.clear();
+    service.dependencies.already_changing = true;
+    service.dependencies.restore = Some(Box::new(|| created_mobile("feature/mobile")));
+
+    for force in [false, true] {
+        let refused = service.remove(OWNER, &id_of(&created), None, force).unwrap_err();
+        assert_eq!(refused.message, "The workspace is already changing.");
+    }
+    let refused = service.restore_deleted(OWNER, &id_of(&created)).unwrap_err();
+    assert_eq!(refused.message, "The workspace is already changing.");
+    // No work stopped, no snapshot, no deletion, and the other change's paused schedules stay paused.
+    assert_eq!(service.dependencies.events, Vec::<String>::new());
 }
 
 fn source_of(workspace: &Value) -> Option<String> {

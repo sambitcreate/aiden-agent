@@ -34,6 +34,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+mod cards;
 mod turns;
 
 use turns::{
@@ -3964,6 +3965,20 @@ struct OpeningCell {
     result: Mutex<Option<Result<Arc<Feed>, Arc<FailedOpening>>>>,
 }
 
+impl OpeningCell {
+    async fn opened(&self) -> Result<Arc<Feed>, Arc<FailedOpening>> {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if let Some(res) = self.result.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                return res;
+            }
+            notified.await;
+        }
+    }
+}
+
 type FeedWork = Box<dyn FnOnce() -> LiveBoxFuture<()> + Send>;
 
 struct FeedState {
@@ -3988,6 +4003,7 @@ struct FeedState {
     transcript_checkpoint: BotTranscriptCheckpoint,
     base_entries_ref: Option<Arc<Vec<EntryRecord>>>,
     base_entries: Vec<Arc<LiveTranscriptEntry>>,
+    cards: cards::ResolvedCards,
     observed_entries_ref: Option<Arc<Vec<EntryRecord>>>,
     projected_from_ref: Option<Arc<Vec<EntryRecord>>>,
     run_active: bool,
@@ -4041,12 +4057,6 @@ impl Feed {
         let rx = self.enqueue(Box::new(|| Box::pin(async {})));
         let _ = rx.await;
     }
-}
-
-fn awaits_card_status(entries: &[Arc<LiveTranscriptEntry>]) -> bool {
-    entries
-        .iter()
-        .any(|e| matches!(e.as_ref(), LiveTranscriptEntry::ConnectCard { card, .. } if card.status == BotConnectCardStatus::Pending))
 }
 
 fn same_arc_entry(left: &Arc<LiveTranscriptEntry>, right: &Arc<LiveTranscriptEntry>) -> bool {
@@ -4325,68 +4335,6 @@ impl ProjectionCore {
         }
     }
 
-    async fn resolve_cards(&self, feed: &Feed, entries: &[Arc<LiveTranscriptEntry>]) -> Vec<Arc<LiveTranscriptEntry>> {
-        let Some(ref resolver) = self.deps.connect_card_status else {
-            return entries.to_vec();
-        };
-        if !awaits_card_status(entries) {
-            return entries.to_vec();
-        }
-        let previous_entries = feed.inner.lock().unwrap_or_else(|e| e.into_inner()).entries.clone();
-        let mut resolved = Vec::with_capacity(entries.len());
-        for (idx, entry) in entries.iter().enumerate() {
-            let LiveTranscriptEntry::ConnectCard { id, card } = entry.as_ref() else {
-                resolved.push(Arc::clone(entry));
-                continue;
-            };
-            if card.status != BotConnectCardStatus::Pending {
-                resolved.push(Arc::clone(entry));
-                continue;
-            }
-            let status = resolver(feed.bot_id.clone(), card.clone()).await.unwrap_or(card.status);
-            if status == card.status {
-                resolved.push(Arc::clone(entry));
-                continue;
-            }
-            if let Some(prev) = previous_entries.get(idx)
-                && let LiveTranscriptEntry::ConnectCard { id: prev_id, card: prev_card } = prev.as_ref()
-                && prev_id == id
-                && prev_card.plugin_id == card.plugin_id
-                && prev_card.reason == card.reason
-                && prev_card.status == status
-            {
-                resolved.push(Arc::clone(prev));
-                continue;
-            }
-            resolved.push(Arc::new(LiveTranscriptEntry::ConnectCard {
-                id: id.clone(),
-                card: BotConnectCardEntry { plugin_id: card.plugin_id.clone(), reason: card.reason.clone(), status },
-            }));
-        }
-        resolved
-    }
-
-    async fn project_frame(
-        &self,
-        feed: &Feed,
-        entries: &Arc<Vec<EntryRecord>>,
-    ) -> (Vec<Arc<LiveTranscriptEntry>>, bool) {
-        let base_entries = {
-            let mut s = feed.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if s.base_entries_ref.as_ref().is_some_and(|r| Arc::ptr_eq(r, entries)) {
-                s.base_entries.clone()
-            } else {
-                let projected = project_bot_transcript_full_arc(entries, Some(&mut s.transcript_checkpoint));
-                s.base_entries = projected.clone();
-                s.base_entries_ref = Some(Arc::clone(entries));
-                projected
-            }
-        };
-        let resolved = self.resolve_cards(feed, &base_entries).await;
-        let stable = self.deps.connect_card_status.is_none() || !awaits_card_status(&base_entries);
-        (resolved, stable)
-    }
-
     fn apply_entries(self: &Arc<Self>, feed: &Feed, next: Vec<Arc<LiveTranscriptEntry>>) {
         let (prefix_kept, appended) = {
             let mut s = feed.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -4434,10 +4382,9 @@ impl ProjectionCore {
         let mut unwatched_entry_progress = false;
         if should_project {
             if !same_projected_ref {
-                let (projected, stable) = self.project_frame(&feed, &entries).await;
+                let projected = self.project_frame(&feed, &entries).await;
                 self.apply_entries(&feed, projected);
-                feed.inner.lock().unwrap_or_else(|e| e.into_inner()).projected_from_ref =
-                    if stable { Some(Arc::clone(&entries)) } else { None };
+                feed.inner.lock().unwrap_or_else(|e| e.into_inner()).projected_from_ref = Some(Arc::clone(&entries));
             }
         } else if !same_observed_ref {
             feed.inner.lock().unwrap_or_else(|e| e.into_inner()).observed_entries_ref = Some(Arc::clone(&entries));
@@ -4601,15 +4548,7 @@ impl ProjectionCore {
                 core.opened_feed(&bot_id, &cell, res);
             });
         }
-        loop {
-            let notified = cell.notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if let Some(res) = cell.result.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-                return res;
-            }
-            notified.await;
-        }
+        cell.opened().await
     }
 
     /// Move subscribers that outlived the previous feed to the new epoch, then release the waiters.
@@ -4750,6 +4689,7 @@ impl ProjectionCore {
                 transcript_checkpoint: create_bot_transcript_checkpoint(),
                 base_entries_ref: None,
                 base_entries: Vec::new(),
+                cards: cards::ResolvedCards::default(),
                 observed_entries_ref: Some(Arc::clone(&initial_entries)),
                 projected_from_ref: None,
                 run_active: live_run_active(&initial_docs),
@@ -4761,11 +4701,11 @@ impl ProjectionCore {
         *feed_holder.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(&feed));
 
         if self.has_ui_viewers(bot_id) {
-            let (projected, stable) = self.project_frame(&feed, &initial_entries).await;
+            let projected = self.project_frame(&feed, &initial_entries).await;
             let mut s = feed.inner.lock().unwrap_or_else(|e| e.into_inner());
             s.entries = projected;
             s.projected = true;
-            s.projected_from_ref = if stable { Some(Arc::clone(&initial_entries)) } else { None };
+            s.projected_from_ref = Some(Arc::clone(&initial_entries));
         }
 
         {
@@ -4832,40 +4772,42 @@ impl ProjectionCore {
                     return;
                 }
                 let (is_projected, frame_entries, awaits_cards) = {
-                    let s = feed_c.inner.lock().unwrap_or_else(|e| e.into_inner());
-                    (s.projected, Arc::clone(&s.frame_entries), awaits_card_status(&s.base_entries))
+                    let mut s = feed_c.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    if !s.projected {
+                        s.cards = cards::ResolvedCards::default();
+                    }
+                    (s.projected, Arc::clone(&s.frame_entries), cards::awaited(&s.base_entries))
                 };
                 if !is_projected {
-                    let (projected, stable) = core.project_frame(&feed_c, &frame_entries).await;
+                    let projected = core.project_frame(&feed_c, &frame_entries).await;
                     let mut s = feed_c.inner.lock().unwrap_or_else(|e| e.into_inner());
                     s.entries = projected;
                     s.projected = true;
-                    s.projected_from_ref = if stable { Some(frame_entries) } else { None };
+                    s.projected_from_ref = Some(frame_entries);
                     return;
                 }
                 if !already_projected_on_open || core.deps.connect_card_status.is_none() || !awaits_cards {
                     return;
                 }
-                let Ok(conv) = (core.deps.conversation)(feed_c.bot_id.clone()).await else {
-                    return;
-                };
-                let Ok(raw_entries) = conv.context().await else {
-                    return;
-                };
-                let entries_arc = Arc::new(raw_entries);
-                let base_entries = {
-                    let mut s = feed_c.inner.lock().unwrap_or_else(|e| e.into_inner());
-                    let projected = project_bot_transcript_full_arc(&entries_arc, Some(&mut s.transcript_checkpoint));
-                    s.base_entries = projected.clone();
-                    s.base_entries_ref = Some(entries_arc);
-                    projected
-                };
-                let resolved = core.resolve_cards(&feed_c, &base_entries).await;
-                core.apply_entries(&feed_c, resolved);
-                feed_c.inner.lock().unwrap_or_else(|e| e.into_inner()).projected_from_ref = None;
+                core.reread(&feed_c).await;
             })
         }));
         let _ = rx.await;
+    }
+
+    /// Project the transcript as the store has it now, with every card's current status. These
+    /// entries came from a fresh read, not the frame, so the next frame projects again.
+    async fn reread(self: &Arc<Self>, feed: &Arc<Feed>) {
+        let Ok(conv) = (self.deps.conversation)(feed.bot_id.clone()).await else {
+            return;
+        };
+        let Ok(raw_entries) = conv.context().await else {
+            return;
+        };
+        feed.inner.lock().unwrap_or_else(|e| e.into_inner()).cards = cards::ResolvedCards::default();
+        let projected = self.project_frame(feed, &Arc::new(raw_entries)).await;
+        self.apply_entries(feed, projected);
+        feed.inner.lock().unwrap_or_else(|e| e.into_inner()).projected_from_ref = None;
     }
 
     async fn reproject(self: &Arc<Self>, feed: &Arc<Feed>) {
@@ -4880,23 +4822,7 @@ impl ProjectionCore {
                 if !is_projected {
                     return;
                 }
-                let Ok(conv) = (core.deps.conversation)(feed_c.bot_id.clone()).await else {
-                    return;
-                };
-                let Ok(raw_entries) = conv.context().await else {
-                    return;
-                };
-                let entries_arc = Arc::new(raw_entries);
-                let base_entries = {
-                    let mut s = feed_c.inner.lock().unwrap_or_else(|e| e.into_inner());
-                    let projected = project_bot_transcript_full_arc(&entries_arc, Some(&mut s.transcript_checkpoint));
-                    s.base_entries = projected.clone();
-                    s.base_entries_ref = Some(entries_arc);
-                    projected
-                };
-                let resolved = core.resolve_cards(&feed_c, &base_entries).await;
-                core.apply_entries(&feed_c, resolved);
-                feed_c.inner.lock().unwrap_or_else(|e| e.into_inner()).projected_from_ref = None;
+                core.reread(&feed_c).await;
             })
         }));
         let _ = rx.await;
