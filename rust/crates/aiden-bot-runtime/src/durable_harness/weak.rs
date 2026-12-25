@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex, Weak};
 use serde_json::Value;
 
 use super::{
-    AfterTurnHook, BeforeRequestHook, BeforeToolCallHook, ConversationInner, DurableConversation, DurableExtension,
-    DurableRegistry, DurableSection, DurableTool, ToolExecutionApi, ToolExecutionResult,
+    AfterTurnHook, AnswerHook, BeforeRequestHook, BeforeToolCallHook, ConversationInner, DurableConversation,
+    DurableExtension, DurableRegistry, DurableSection, DurableTool, ToolExecutionApi, ToolExecutionResult,
 };
 use crate::error::BotSignal;
 
@@ -34,6 +34,7 @@ pub(crate) struct WeakDurableRegistry {
     sections: Weak<Mutex<Vec<DurableSection>>>,
     before_request_hooks: Weak<Mutex<Vec<BeforeRequestHook>>>,
     before_tool_call_hooks: Weak<Mutex<Vec<BeforeToolCallHook>>>,
+    answer_hooks: Weak<Mutex<Vec<AnswerHook>>>,
     after_turn_hooks: Weak<Mutex<Vec<AfterTurnHook>>>,
 }
 
@@ -45,6 +46,7 @@ impl DurableRegistry {
             sections: Arc::downgrade(&self.sections),
             before_request_hooks: Arc::downgrade(&self.before_request_hooks),
             before_tool_call_hooks: Arc::downgrade(&self.before_tool_call_hooks),
+            answer_hooks: Arc::downgrade(&self.answer_hooks),
             after_turn_hooks: Arc::downgrade(&self.after_turn_hooks),
         }
     }
@@ -59,6 +61,7 @@ impl WeakDurableRegistry {
             sections: self.sections.upgrade()?,
             before_request_hooks: self.before_request_hooks.upgrade()?,
             before_tool_call_hooks: self.before_tool_call_hooks.upgrade()?,
+            answer_hooks: self.answer_hooks.upgrade()?,
             after_turn_hooks: self.after_turn_hooks.upgrade()?,
         })
     }
