@@ -131,3 +131,49 @@ fn a_started_chats_workflow_stage_keeps_the_leads_lower_limit() {
     let cards = allow_until(&mut app, "The started chat's pipeline settled.");
     assert_eq!(cards.len(), 1, "the lead's Ask limit reaches the stage: {cards:?}");
 }
+
+/// The same for a background helper that the started chat runs again: it asks for its grant anew.
+#[test]
+fn a_started_chats_helper_run_again_keeps_the_leads_lower_limit() {
+    let mut app = started_chat_with_a_lower_limit();
+    let task = "E2E started chat helper to run twice";
+    scenario(&app, task, Vec::new(), "First pass done.");
+    let prompt = "Helper permissions: start one in the background.";
+    let settled = "The helper is on it.";
+    scenario(
+        &app,
+        prompt,
+        vec![call(
+            "subagent",
+            aiden_json::json!({
+                "execution": "background",
+                "capabilities": super::shell_only(),
+                "tasks": [{ "role": "implementer", "label": "Run twice", "task": task, "acceptance": "none" }]
+            }),
+        )],
+        settled,
+    );
+    app.send_with_button(prompt);
+    assert_eq!(allow_until(&mut app, settled).len(), 1, "its commands were allowed once");
+    let first_run = |a: &AppHarness| {
+        a.state()
+            .open_chat_subagent_views()
+            .iter()
+            .find(|v| v.label == "Run twice" && v.terminal)
+            .map(|v| v.run_id.clone())
+    };
+    app.wait_until("the first run ends", |a| first_run(a).is_some());
+    let run_id = first_run(&app).expect("the first run");
+
+    let prompt = "Helper permissions: run it once more.";
+    scenario(
+        &app,
+        prompt,
+        vec![call("subagent", aiden_json::json!({ "action": "retry", "runId": run_id }))],
+        "That is settled.",
+    );
+    app.send_with_button(prompt);
+    let cards = allow_until(&mut app, "That is settled.");
+    assert_eq!(cards.len(), 1, "the second run asks again: {cards:?}");
+    assert_eq!(cards[0].0, "Allow for run");
+}

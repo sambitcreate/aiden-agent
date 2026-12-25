@@ -958,6 +958,9 @@ pub struct BuildProductionChildToolsInput {
     /// tool the authority grants, `Some` mounts (and binds approvals for) only those listed.
     pub allowed_write_tools: Option<Vec<String>>,
     pub network_budget: Option<Arc<Mutex<SubagentNetworkBudgetV2>>>,
+    /// TS `consumeNetworkOperation`: the executors spend the run's budget themselves, as each
+    /// request goes out, so that a card the person denies costs nothing.
+    pub executors_spend_network: bool,
     pub mcp_mutations_enabled: bool,
     pub shell_enabled: bool,
     pub executors: ProductionChildToolExecutors,
@@ -1061,6 +1064,7 @@ pub fn build_production_subagent_child_tools(
                 .to_owned());
         }
     }
+    let executors_spend = input.executors_spend_network;
     let budget = input.network_budget.unwrap_or_else(|| Arc::new(Mutex::new(SubagentNetworkBudgetV2::new())));
     let clock = input.clock.unwrap_or_else(|| Arc::new(SystemClock::new()));
 
@@ -1207,7 +1211,7 @@ pub fn build_production_subagent_child_tools(
                     if !live.capabilities.web {
                         return Err("Subagent web authority expired or revoked.".to_owned());
                     }
-                    if !b.lock().await.consume(&live).unwrap_or(false) {
+                    if !executors_spend && !b.lock().await.consume(&live).unwrap_or(false) {
                         return Err("Subagent network budget exhausted.".to_owned());
                     }
                     let Some(exec) = exec_fn else {
@@ -1260,7 +1264,7 @@ pub fn build_production_subagent_child_tools(
                     let rem_name = rem_name.clone();
                     Box::pin(async move {
                         let live = check_live_authority(&a, cur_fn.as_ref(), &clk, "MCP")?;
-                        if !b.lock().await.consume(&live).unwrap_or(false) {
+                        if !executors_spend && !b.lock().await.consume(&live).unwrap_or(false) {
                             return Err("Subagent network budget exhausted.".to_owned());
                         }
                         let Some(exec) = exec_fn else {

@@ -51,7 +51,8 @@ impl DesktopSupervisorHooks {
             identity.child_id.clone(),
             self.chat_id.clone(),
             self.workspace_id.clone(),
-            task.task.clone(),
+            // `task: canonical.taskPreview`: a long task is saved as its snapshot shows it.
+            aiden_subagents::event_projector::subagent_task_preview(&task.task),
             authority.clone(),
         );
         // TS `outputSchemaDigests`: the manifest keeps only the schema digest.

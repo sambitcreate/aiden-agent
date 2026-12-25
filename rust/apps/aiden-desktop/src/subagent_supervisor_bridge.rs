@@ -1602,6 +1602,7 @@ impl SupervisorHooks for DesktopSupervisorHooks {
                     read_tool_ceiling: read_tool_ceiling.clone(),
                     allowed_write_tools: allowed_write_tools.clone(),
                     network_budget: None,
+                    executors_spend_network: true,
                     mcp_mutations_enabled: mcp_mutations,
                     shell_enabled,
                     executors: executors.clone(),
