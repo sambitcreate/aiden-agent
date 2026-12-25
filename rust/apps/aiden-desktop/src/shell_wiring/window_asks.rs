@@ -6,6 +6,7 @@ use aiden_shell::window_controls::WindowAction;
 
 use super::WindowStateSnapshot;
 use crate::app::App;
+use crate::app_proposals::WindowTask;
 
 fn shown(state: WindowStateSnapshot) -> Value {
     json!({ "maximized": state.maximized, "fullScreen": state.full_screen })
@@ -58,8 +59,9 @@ impl App {
         self.navigation.main_window.bring_forward();
     }
 
-    /// Carries out what was asked for.
-    pub(crate) fn run_window_asks(&mut self, tx: &mut rune::Tx) {
+    /// Runs a chat's work on the window, then carries out what it asked of the window itself.
+    pub(crate) fn run_window_task(&mut self, task: WindowTask, tx: &mut rune::Tx) {
+        task.run(self);
         for action in std::mem::take(&mut self.shell_cores.window_asks) {
             self.run_window_control_action(action, tx);
         }

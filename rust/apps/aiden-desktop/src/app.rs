@@ -3849,10 +3849,7 @@ impl App {
                     self.external_editors.discovering = false;
                 }
                 AppEvent::AppControlPanelShown { chat_id, panel } => self.app_controls.show(chat_id, panel),
-                AppEvent::WindowTask(task) => {
-                    task.run(self);
-                    self.run_window_asks(tx);
-                }
+                AppEvent::WindowTask(task) => self.run_window_task(task, tx),
                 AppEvent::AppControlChanged { control, value } => {
                     self.apply_app_control_change(&control, &value);
                 }
