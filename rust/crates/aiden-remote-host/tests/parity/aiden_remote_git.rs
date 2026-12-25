@@ -194,7 +194,7 @@ impl RemoteWorktreesPort for FakeWorktrees {
         &self,
         _owner: &WorkspaceOwner,
         workspace_id: &str,
-        validate: &(dyn Fn(&Object) -> aiden_remote_host::HostResult<()> + Send + Sync),
+        validate: aiden_remote_host::git::ValidateWorktree,
     ) -> aiden_remote_host::HostResult<Value> {
         assert_eq!(workspace_id, "workspace-managed");
         validate(&self.managed)?;

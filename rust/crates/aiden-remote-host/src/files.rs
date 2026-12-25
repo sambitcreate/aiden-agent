@@ -273,6 +273,20 @@ pub trait FilesApplication: Send + Sync {
         device_id: &str,
         workspace_id: &str,
         action: &mut dyn FnMut(&WorkspaceDirectory, &(dyn Fn() -> bool + Send + Sync)) -> HostResult<Value>,
+    ) -> HostResult<Value> {
+        self.run_cancellable(owner, device_id, workspace_id, Box::new(|| ()), action)
+    }
+
+    /// [`Self::run`] for work that cannot ask the predicate, such as a running program: `cancel`
+    /// is called once, from any thread, when the operation is cancelled.
+    #[allow(clippy::type_complexity, reason = "callback seam shape mirrors the TS dependency")]
+    fn run_cancellable(
+        &self,
+        owner: &dyn aiden_chats::application::WorkspaceOperationDocumentOwner,
+        device_id: &str,
+        workspace_id: &str,
+        cancel: Box<dyn FnOnce() + Send>,
+        action: &mut dyn FnMut(&WorkspaceDirectory, &(dyn Fn() -> bool + Send + Sync)) -> HostResult<Value>,
     ) -> HostResult<Value>;
 }
 
@@ -353,19 +367,32 @@ impl WorkspaceEnvironmentService {
     }
 }
 
+/// `workspaceId(value)`: `^[A-Za-z0-9_-]{1,128}$`.
+fn require_workspace_id(value: &str) -> HostResult<()> {
+    let known = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-');
+    if (1..=128).contains(&value.len()) && value.bytes().all(known) {
+        return Ok(());
+    }
+    Err(HostError::msg("The workspace identifier is invalid."))
+}
+
 impl FilesApplication for WorkspaceEnvironmentService {
-    fn run(
+    fn run_cancellable(
         &self,
         owner: &dyn aiden_chats::application::WorkspaceOperationDocumentOwner,
         _device_id: &str,
         workspace_id: &str,
+        cancel: Box<dyn FnOnce() + Send>,
         action: &mut dyn FnMut(&WorkspaceDirectory, &(dyn Fn() -> bool + Send + Sync)) -> HostResult<Value>,
     ) -> HostResult<Value> {
+        require_workspace_id(workspace_id)?;
         if (self.changing)(workspace_id) {
             return Err(HostError::msg("The workspace is changing. Try again in a moment."));
         }
         let admission =
             aiden_chats::application::admit_owned_workspace_operation(&self.operations, owner, workspace_id);
+        // A cancellation before this line is seen below, before `action` starts.
+        admission.on_abort(cancel);
         let result = (|| {
             let resolved = self.resolve(workspace_id)?;
             if owner.is_destroyed() || admission.aborted() || (self.changing)(workspace_id) {

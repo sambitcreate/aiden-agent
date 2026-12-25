@@ -1,0 +1,121 @@
+//! `AidenRemoteFileService` as `aiden serve` wires it.
+
+use aiden_json::{Value, json};
+use aiden_remote_proto::Capability;
+
+use super::{Phone, Project, Serving, refused, route, text};
+use crate::support::{HOST_ANALYTICS_LOCK, WORKSPACE_ID};
+
+/// The file links a phone was given, by name.
+async fn link(serving: &Serving, phone: &Phone, name: &str) -> Option<String> {
+    let listed = serving.get(phone, &route("files")).await;
+    let entries = listed.get("entries").and_then(Value::as_array).unwrap();
+    let entry = entries.iter().find(|entry| text(entry, &["displayPath"]) == name)?;
+    Some(text(entry, &["id"]).to_owned())
+}
+
+async fn save(serving: &Serving, phone: &Phone, id: &str, content: &str, version: &str) -> (u16, Value) {
+    let body = json!({ "content": content, "expectedVersion": version });
+    serving.send(phone, "PUT", &route(&format!("files/{id}")), &[], Some(&body)).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_lists_reads_and_saves_the_projects_files() {
+    let _analytics_guard = HOST_ANALYTICS_LOCK.lock().await;
+    let project = Project::new();
+    std::fs::create_dir(project.folder().join("src")).unwrap();
+    std::fs::write(project.folder().join("src/main.rs"), "fn main() {}\n").unwrap();
+    let serving = project.start().await;
+    let phone = serving.pair("Phone", None).await;
+
+    let id = link(&serving, &phone, "notes.md").await.expect("notes.md is listed");
+    assert!(link(&serving, &phone, "src/main.rs").await.is_some());
+    let document = serving.get(&phone, &route(&format!("files/{id}"))).await;
+    assert_eq!(text(&document, &["content"]), "first\n");
+    let version = text(&document, &["version"]).to_owned();
+    let (status, saved) = save(&serving, &phone, &id, "from the phone\n", &version).await;
+    assert_eq!(status, 200, "{}", aiden_json::to_string(&saved));
+    assert_eq!(std::fs::read_to_string(project.folder().join("notes.md")).unwrap(), "from the phone\n");
+
+    // A save over a version the phone never saw changes nothing.
+    std::fs::write(project.folder().join("notes.md"), "from the computer\n").unwrap();
+    let (status, _) = save(&serving, &phone, &id, "lost update\n", &version).await;
+    assert_eq!(status, 409);
+    assert_eq!(std::fs::read_to_string(project.folder().join("notes.md")).unwrap(), "from the computer\n");
+    serving.host.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_reaches_nothing_outside_the_project_and_no_protected_file() {
+    let _analytics_guard = HOST_ANALYTICS_LOCK.lock().await;
+    let project = Project::new();
+    let outside = project.serve.root.path().join("private.txt");
+    std::fs::write(&outside, "private\n").unwrap();
+    std::os::unix::fs::symlink(&outside, project.folder().join("way-out.txt")).unwrap();
+    std::os::unix::fs::symlink(project.serve.root.path(), project.folder().join("folder-out")).unwrap();
+    std::fs::create_dir_all(project.folder().join(".aiden")).unwrap();
+    std::fs::write(project.folder().join(".aiden/hooks.json"), "{}\n").unwrap();
+    std::fs::write(project.folder().join("swapped.txt"), "inside\n").unwrap();
+    let serving = project.start().await;
+    let phone = serving.pair("Phone", None).await;
+
+    for name in ["way-out.txt", "folder-out/private.txt"] {
+        let Some(id) = link(&serving, &phone, name).await else { continue };
+        let (status, body) = serving.send(&phone, "GET", &route(&format!("files/{id}")), &[], None).await;
+        assert!((400..500).contains(&status), "{name}: {status} {}", aiden_json::to_string(&body));
+    }
+    // A file that becomes a link after it was listed.
+    let id = link(&serving, &phone, "swapped.txt").await.unwrap();
+    let version = text(&serving.get(&phone, &route(&format!("files/{id}"))).await, &["version"]).to_owned();
+    std::fs::remove_file(project.folder().join("swapped.txt")).unwrap();
+    std::os::unix::fs::symlink(&outside, project.folder().join("swapped.txt")).unwrap();
+    let (status, body) = serving.send(&phone, "GET", &route(&format!("files/{id}")), &[], None).await;
+    assert!((400..500).contains(&status), "{status} {}", aiden_json::to_string(&body));
+    let (status, _) = save(&serving, &phone, &id, "overwritten\n", &version).await;
+    assert!((400..500).contains(&status), "{status}");
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "private\n");
+
+    // What runs on the computer is only changed there.
+    if let Some(id) = link(&serving, &phone, ".aiden/hooks.json").await {
+        let document = serving.get(&phone, &route(&format!("files/{id}"))).await;
+        refused(save(&serving, &phone, &id, "[]\n", text(&document, &["version"])).await, 403, "capability_denied");
+    }
+    assert_eq!(std::fs::read_to_string(project.folder().join(".aiden/hooks.json")).unwrap(), "{}\n");
+    refused(serving.send(&phone, "GET", &route("files/..%2F..%2Fprivate.txt"), &[], None).await, 404, "not_found");
+    serving.host.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_link_works_only_for_its_phone_while_that_phone_and_the_folder_are_allowed() {
+    let _analytics_guard = HOST_ANALYTICS_LOCK.lock().await;
+    let project = Project::new();
+    let serving = project.start().await;
+    let phone = serving.pair("Phone", None).await;
+    let other = serving.pair("Other", None).await;
+    let blind = serving.pair("Blind", Some(vec![Capability::ServerRead, Capability::WorkspaceRead])).await;
+    let reader = serving
+        .pair("Reader", Some(vec![Capability::ServerRead, Capability::WorkspaceRead, Capability::FilesRead]))
+        .await;
+
+    refused(serving.send(&blind, "GET", &route("files"), &[], None).await, 403, "capability_denied");
+    let id = link(&serving, &reader, "notes.md").await.unwrap();
+    let version = text(&serving.get(&reader, &route(&format!("files/{id}"))).await, &["version"]).to_owned();
+    refused(save(&serving, &reader, &id, "x", &version).await, 403, "capability_denied");
+
+    let id = link(&serving, &phone, "notes.md").await.unwrap();
+    let file = route(&format!("files/{id}"));
+    refused(serving.send(&other, "GET", &file, &[], None).await, 403, "handle_wrong_device");
+
+    // The folder's access is taken away on the computer.
+    project.serve.add_workspace(WORKSPACE_ID, "project", project.folder(), "none");
+    let (status, _) = serving.send(&phone, "GET", &file, &[], None).await;
+    assert_ne!(status, 200);
+    let (status, _) = serving.send(&phone, "GET", &route("files"), &[], None).await;
+    assert_ne!(status, 200);
+    project.serve.add_workspace(WORKSPACE_ID, "project", project.folder(), "ask");
+
+    serving.host.revoke_device(&phone.device_id).await.unwrap();
+    let (status, _) = serving.send(&phone, "GET", &route("files"), &[], None).await;
+    assert_eq!(status, 401);
+    serving.host.stop().await;
+}
