@@ -1727,6 +1727,8 @@ impl DesktopBotRuntime {
         drop(execution_peers.set(Arc::downgrade(&runtime)));
         runtime.services.set_banner_sink(Some(Arc::new(DesktopBotBannerSink { env: env.clone() })));
         runtime.services.set_peer_host(Some(super::peer_tool_host::peer_tool_host(&runtime)));
+        let notes = super::computers::MemoryMigrationNotes(Arc::clone(&runtime.memory));
+        runtime.bot_computers.reconcile(Arc::new(notes));
         runtime
     }
 

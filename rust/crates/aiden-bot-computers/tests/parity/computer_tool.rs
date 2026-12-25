@@ -26,8 +26,11 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
+mod elements;
+mod linux;
+
 const XK_SHIFT: u32 = 0xffe1;
-const XK_SUPER: u32 = 0xffeb;
+const XK_CONTROL: u32 = 0xffe3;
 const BOT_ID: &str = "ada";
 
 /* ───────────────────────────── fake screen ───────────────────────────── */
@@ -346,6 +349,8 @@ struct FakeDriverShared {
     bridges: AtomicUsize,
     calls: Mutex<Vec<(String, Value)>>,
     exit_on_click: bool,
+    /// What `get_window_state` lists instead of its two buttons.
+    elements: Option<Value>,
 }
 
 struct FakeDriverFactory(Arc<FakeDriverShared>);
@@ -368,6 +373,7 @@ fn driver_schema() -> aiden_json::Value {
         "element_token",
         "button",
         "modifier",
+        "delivery_mode",
         "target",
     ]
     .into_iter()
@@ -474,10 +480,10 @@ impl CuaDriverSessionLike for FakeDriverSession {
                 "content": [],
                 "structuredContent": {
                     "snapshot_id": "snap1",
-                    "elements": [
+                    "elements": self.0.elements.clone().unwrap_or_else(|| json!([
                         {"element_index": 0, "role": "AXButton", "label": "First", "element_token": "s1234abcd:0"},
                         {"element_index": 1, "role": "AXButton", "label": "Second", "element_token": "s1234abcd:1"}
-                    ]
+                    ]))
                 }
             }),
             "click" | "double_click" | "right_click" => {
@@ -510,6 +516,7 @@ fn guest_lane(options: GuestOptions) -> (Harness, Arc<FakeDriverShared>) {
         bridges: AtomicUsize::new(0),
         calls: Mutex::new(Vec::new()),
         exit_on_click: options.exit_on_click,
+        elements: options.elements,
     });
     let factory: Arc<dyn CuaDriverHostFactory> = Arc::new(FakeDriverFactory(Arc::clone(&shared)));
     let harness = Harness::new(HarnessOptions { guest_driver: Some(factory), ..Default::default() });
@@ -519,6 +526,7 @@ fn guest_lane(options: GuestOptions) -> (Harness, Arc<FakeDriverShared>) {
 #[derive(Default)]
 struct GuestOptions {
     exit_on_click: bool,
+    elements: Option<Value>,
 }
 
 impl FakeDriverShared {
@@ -835,10 +843,10 @@ async fn key_chords_hold_their_modifiers_around_the_key_destructive_shortcuts_ar
     assert_eq!(
         h.fake.events(),
         vec![
-            ScreenEvent::Key { keysym: XK_SUPER, down: true },
+            ScreenEvent::Key { keysym: XK_CONTROL, down: true },
             ScreenEvent::Key { keysym: 0x73, down: true },
             ScreenEvent::Key { keysym: 0x73, down: false },
-            ScreenEvent::Key { keysym: XK_SUPER, down: false },
+            ScreenEvent::Key { keysym: XK_CONTROL, down: false },
         ]
     );
     h.fake.events.lock().unwrap().clear();
@@ -938,7 +946,7 @@ async fn an_element_click_goes_through_the_guest_driver_and_the_numbers_end_once
 /// ts: an element click whose guest bridge dropped after the guest got it may have happened: the Bot looks before any retry
 #[tokio::test]
 async fn an_element_click_whose_guest_bridge_dropped_may_have_happened_the_bot_looks_before_any_retry() {
-    let (h, driver) = guest_lane(GuestOptions { exit_on_click: true });
+    let (h, driver) = guest_lane(GuestOptions { exit_on_click: true, ..Default::default() });
     let _ = h.call(json!({"action": "capture", "app": "Safari"})).await;
     let clicked = h.call(json!({"action": "click", "element": 1, "intent": "Click Second"})).await;
     assert_eq!(driver.calls().iter().filter(|(name, _)| name == "click").count(), 1, "the guest received the click");

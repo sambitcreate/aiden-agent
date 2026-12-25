@@ -1,7 +1,7 @@
 //! Desktop Bot computers service wiring (`main/services/bot-computers/*`, Plan §10).
 //!
 //! Enforces AGENTS.md Network/Privacy & Plan §10 invariants:
-//! - Linux VMs only in v0.5.
+//! - Linux guests only: the macOS computers earlier versions made are deleted on the first launch.
 //! - Manual-only: listing/status/startup/onboarding NEVER downloads a restore image or starts a VM.
 //! - A Bot computer starts ONLY for its tool call, routine, Computer tab, or sign-in card.
 //! - Set up and Update base build/start the base computer only.
@@ -11,9 +11,10 @@ use aiden_bot_computers::control::BotComputerControlRegistry;
 use aiden_bot_computers::guest_driver::SshGuestDriverHostFactory;
 use aiden_bot_computers::host::{
     BotComputerDirProvider, BotComputerHostDependencies, BotComputerHostService, BotComputerSecrets,
-    GuestDriverExecutableProvider, HostPlatformInfo, HostSupport, SystemLumeResolver, SystemLumeRunner,
-    SystemVncExposureProbe,
+    DeleteComputerOptions, GuestDriverExecutableProvider, HostPlatformInfo, HostSupport, MigrationNoteWriter,
+    SystemLumeResolver, SystemLumeRunner, SystemVncExposureProbe,
 };
+use aiden_bot_computers::lease::ComputerLease;
 use aiden_bot_computers::resources::{BotComputerResourceProbe, available_memory_bytes, parse_vm_stat};
 use aiden_bot_computers::rfb_screen::{BotComputerImageEncoder, DefaultImageEncoder, LoopbackRfbConnector, RfbScreen};
 use aiden_bot_computers::sessions::{BotComputerActivity, BotComputerScreenFactory, BotComputerSessionsRegistry};
@@ -21,14 +22,18 @@ use aiden_bot_computers::shared::{
     BotComputerUnsupportedReason, BotComputersSettingsPatch, BotComputersStatus, bot_computer_setup_busy,
 };
 use aiden_bot_computers::ssh::SystemProcessRunner;
-use aiden_bot_computers::types::{BotComputerConnection, BotComputerError, BotComputerScreen, BotComputerViewerGrant};
+use aiden_bot_computers::types::{
+    BotComputerConnection, BotComputerError, BotComputerErrorCode, BotComputerScreen, BotComputerViewerGrant,
+};
 use aiden_bot_computers::viewer_main::{BotComputerViewer, BotComputerViewerDependencies};
 use aiden_bot_runtime::bot_computer_candidates::{
     BotComputerHostServices, BotComputerSessionServices, BotComputerToolServices,
 };
 use aiden_bot_runtime::error::BotResult;
 use aiden_core::Platform;
+use aiden_feature_settings::bot_computers::BotComputersChange;
 use async_trait::async_trait;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
@@ -178,10 +183,15 @@ impl GuestDriverExecutableProvider for VendoredGuestDriver {
                 });
             }
         }
-        aiden_computer_use::binary::resolve_vendored_cua_driver_executable(&self.path_options(), Some(token))
-            .await
-            .map(|path| path.to_string_lossy().into_owned())
-            .map_err(|error| error.message)
+        // It hashes the whole file.
+        let options = self.path_options();
+        tokio::task::spawn_blocking(move || {
+            aiden_computer_use::binary::resolve_vendored_linux_cua_driver_executable(&options, Some(&token))
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .map(|path| path.to_string_lossy().into_owned())
+        .map_err(|error| error.message)
     }
 }
 
@@ -209,9 +219,7 @@ impl BotComputerScreenFactory for DesktopRfbScreenFactory {
         RfbScreen::connect(Arc::new(connector), Arc::clone(&self.encoder), Duration::from_secs(15), Some(cancel))
             .await
             .map(|screen| screen as Arc<dyn BotComputerScreen>)
-            .map_err(|message| {
-                BotComputerError::new(aiden_bot_computers::types::BotComputerErrorCode::StartFailed, message)
-            })
+            .map_err(|message| BotComputerError::new(BotComputerErrorCode::StartFailed, message))
     }
 }
 
@@ -229,8 +237,20 @@ pub fn bot_credential_boundary_script(selector: &str) -> String {
 struct HostHooks {
     on_setup_ready: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     on_removed: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    migration_notes: Mutex<Option<Arc<dyn MigrationNoteWriter>>>,
 }
 
+#[async_trait]
+impl MigrationNoteWriter for HostHooks {
+    async fn write(&self, bot_id: &str, note: &str) -> Result<(), String> {
+        let writer = locked(&self.migration_notes).clone();
+        writer.ok_or_else(|| "Bot memory is not open yet.".to_owned())?.write(bot_id, note).await
+    }
+}
+
+/// Set up downloads Debian and builds a base computer with it. Tests cover that lane with fakes
+/// only, so it stays off until a real Mac has run it once (docs/bot-computers.md).
+const SET_UP_OFF: bool = true;
 /// Quit's whole budget for Bot computers (`shutdownBotComputers(4_000)` in `main/index.ts`).
 const SHUTDOWN_BUDGET: Duration = Duration::from_millis(4_000);
 /// `VIEWER_CLOSE_BUDGET_MS`: a viewer that won't close can't hold up the stops.
@@ -312,190 +332,6 @@ impl UiSignal {
     }
 }
 
-/// Connection status for the base-computer live screen pixel stream.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum BaseScreenStreamStatus {
-    #[default]
-    Connecting,
-    Live,
-    Disconnected(String),
-}
-
-struct BaseScreenFrameState {
-    pixels: rune::Pixels,
-    device_id: Option<String>,
-    frame_size: Option<(u32, u32)>,
-    frame_count: u64,
-    status: BaseScreenStreamStatus,
-    reader_cancel: Option<CancelToken>,
-    reader_task: Option<tokio::task::JoinHandle<()>>,
-}
-
-impl Default for BaseScreenFrameState {
-    fn default() -> Self {
-        Self {
-            pixels: rune::Pixels::new(),
-            device_id: None,
-            frame_size: None,
-            frame_count: 0,
-            status: BaseScreenStreamStatus::Connecting,
-            reader_cancel: None,
-            reader_task: None,
-        }
-    }
-}
-
-impl BaseScreenFrameState {
-    fn stop_reader(&mut self) {
-        if let Some(cancel) = self.reader_cancel.take() {
-            cancel.cancel();
-        }
-        if let Some(task) = self.reader_task.take() {
-            task.abort();
-        }
-    }
-
-    fn reset(&mut self) {
-        self.stop_reader();
-        self.pixels = rune::Pixels::new();
-        self.device_id = None;
-        self.frame_size = None;
-        self.frame_count = 0;
-        self.status = BaseScreenStreamStatus::Connecting;
-    }
-
-    fn update_rgba(&mut self, device_id: &str, width: u32, height: u32, rgba: Vec<u8>) {
-        self.pixels.set(width, height, rgba);
-        self.device_id = Some(device_id.to_owned());
-        self.frame_size = Some((width, height));
-        self.frame_count = self.frame_count.saturating_add(1);
-        self.status = BaseScreenStreamStatus::Live;
-    }
-}
-
-/// Extract the next complete JPEG frame (`0xFF 0xD8` .. `0xFF 0xD9`) from an MJPEG byte buffer.
-fn take_next_jpeg_frame(buffer: &mut Vec<u8>) -> Option<Vec<u8>> {
-    let start = buffer.windows(2).position(|w| w == [0xFF, 0xD8])?;
-    if start > 0 {
-        buffer.drain(..start);
-    }
-    let end_rel = buffer[2..].windows(2).position(|w| w == [0xFF, 0xD9])?;
-    let end = 2 + end_rel + 2;
-    Some(buffer.drain(..end).collect())
-}
-
-async fn stream_base_screen_mjpeg(
-    grant: BotComputerViewerGrant,
-    frames: Arc<Mutex<BaseScreenFrameState>>,
-    signal: Arc<UiSignal>,
-    cancel: CancelToken,
-) {
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-
-    let authority = grant
-        .grant
-        .origin
-        .strip_prefix("http://")
-        .or_else(|| grant.grant.origin.strip_prefix("https://"))
-        .unwrap_or(&grant.grant.origin)
-        .trim_end_matches('/')
-        .to_owned();
-    let device_id = grant.device_id.clone();
-    let mut stream = match tokio::select! {
-        () = cancel.cancelled() => return,
-        res = tokio::net::TcpStream::connect(&authority) => res,
-    } {
-        Ok(stream) => stream,
-        Err(error) => {
-            locked(&frames).status = BaseScreenStreamStatus::Disconnected(error.to_string());
-            signal.raise();
-            return;
-        }
-    };
-    let req = format!(
-        "GET /vendor/serve-sim/helper/{}/stream.mjpeg?host={}&t={} HTTP/1.1\r\nHost: {authority}\r\nOrigin: file://\r\nConnection: close\r\n\r\n",
-        grant.device_id, grant.host_id, grant.grant.token,
-    );
-    if let Err(error) = stream.write_all(req.as_bytes()).await {
-        if !cancel.is_cancelled() {
-            locked(&frames).status = BaseScreenStreamStatus::Disconnected(error.to_string());
-            signal.raise();
-        }
-        return;
-    }
-    let mut buf = Vec::with_capacity(64 * 1024);
-    let mut chunk = [0u8; 16 * 1024];
-    let mut headers_done = false;
-    loop {
-        let read = tokio::select! {
-            () = cancel.cancelled() => return,
-            res = stream.read(&mut chunk) => res,
-        };
-        let n = match read {
-            Ok(0) => {
-                if !cancel.is_cancelled() {
-                    locked(&frames).status =
-                        BaseScreenStreamStatus::Disconnected("The screen stream ended.".to_owned());
-                    signal.raise();
-                }
-                return;
-            }
-            Ok(n) => n,
-            Err(error) => {
-                if !cancel.is_cancelled() {
-                    locked(&frames).status = BaseScreenStreamStatus::Disconnected(error.to_string());
-                    signal.raise();
-                }
-                return;
-            }
-        };
-        buf.extend_from_slice(&chunk[..n]);
-        if !headers_done {
-            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                let header = String::from_utf8_lossy(&buf[..pos]);
-                if !header.starts_with("HTTP/1.1 200") && !header.starts_with("HTTP/1.0 200") {
-                    let status_line = header.lines().next().unwrap_or("HTTP error").to_owned();
-                    locked(&frames).status = BaseScreenStreamStatus::Disconnected(status_line);
-                    signal.raise();
-                    return;
-                }
-                buf.drain(..pos + 4);
-                headers_done = true;
-            } else if buf.len() > 16 * 1024 {
-                locked(&frames).status = BaseScreenStreamStatus::Disconnected("Malformed stream header.".to_owned());
-                signal.raise();
-                return;
-            } else {
-                continue;
-            }
-        }
-        while let Some(jpeg) = take_next_jpeg_frame(&mut buf) {
-            if let Ok(decoded) = image::load_from_memory(&jpeg) {
-                let rgba = decoded.to_rgba8();
-                locked(&frames).update_rgba(&device_id, rgba.width(), rgba.height(), rgba.into_raw());
-                signal.raise();
-            }
-        }
-        // Prevent unbounded growth if a non-JPEG heartbeat arrives without a delimiter.
-        if buf.len() > 8 * 1024 * 1024 {
-            buf.clear();
-        }
-    }
-}
-
-/// What main answered when Settings asked for the base computer's screen.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum BaseScreenLoan {
-    #[default]
-    Idle,
-    Asking,
-    Lent {
-        host_id: String,
-        device_id: String,
-    },
-    Refused(String),
-}
-
 /// The service's own runtime. It keeps running between calls: idle stops, the viewer proxy and
 /// setup all make progress while the window does something else.
 enum RuntimeSlot {
@@ -507,7 +343,7 @@ enum RuntimeSlot {
 /// Desktop-owned Bot computers coordinator wired into `AppServices` and Settings → Bot computers.
 ///
 /// Every method is safe to call on the UI thread: a long step (Set up, Update base, element
-/// control) is started and reported through the status. Only Remove everything waits for its end.
+/// control) is started and reported through the status.
 pub struct DesktopBotComputers {
     data_dir: PathBuf,
     supported: RwLock<bool>,
@@ -520,10 +356,8 @@ pub struct DesktopBotComputers {
     /// Keeps `feed` current for the installed host; replaced with it.
     watcher: Mutex<Option<tokio::task::JoinHandle<()>>>,
     signal: Arc<UiSignal>,
-    /// The base computer's screen, as last lent to Settings.
-    base_screen: Arc<Mutex<BaseScreenLoan>>,
-    /// Live RFB/MJPEG decoded pixel buffer for the base computer's screen.
-    base_screen_frames: Arc<Mutex<BaseScreenFrameState>>,
+    /// How the changes asked for in Settings ended, oldest first.
+    finished: Arc<Mutex<VecDeque<Result<(), String>>>>,
     runtime: Mutex<RuntimeSlot>,
     key_store: Arc<OnceLock<Arc<KeyStore>>>,
     hooks: Arc<HostHooks>,
@@ -547,6 +381,7 @@ fn production_dependencies(
     deps.lume_resolver = Arc::new(SystemLumeResolver::current());
     deps.lume_runner = Arc::new(SystemLumeRunner);
     deps.support = Arc::new(move || support);
+    deps.set_up_off = SET_UP_OFF;
     deps.secrets = Arc::new(ProviderKeyStoreSecrets { user_data: user_data.clone(), shared: key_store });
     deps.bot_computer_dir = Arc::new(DesktopBotDirProvider { user_data });
     deps.resources = Arc::new(SystemResourceProbe);
@@ -573,6 +408,7 @@ fn production_dependencies(
             callback();
         }
     }));
+    deps.migration_notes = Some(Arc::clone(hooks) as Arc<dyn MigrationNoteWriter>);
     deps.log = Some(Arc::new(log_line));
     // `process.env` in TS; the child environments allow only the locale, temp and user names.
     deps.env = aiden_core::EnvSnapshot::capture_all().iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
@@ -604,12 +440,11 @@ fn build_viewer(
     };
     let screen_factory: Arc<dyn BotComputerScreenFactory> =
         Arc::new(DesktopRfbScreenFactory { encoder: Arc::new(DefaultImageEncoder), recordings_dir, log: log.clone() });
-    sessions.set_screen_factory(Arc::clone(&screen_factory));
+    sessions.set_screen_factory(screen_factory);
     Arc::new(BotComputerViewer::new(BotComputerViewerDependencies {
         host: Arc::new(host),
         sessions: Arc::new(sessions),
         control: Arc::new(control),
-        base_screen: Some(screen_factory),
         bot_name: None,
         allowed_origins: vec!["file://".to_owned()],
         log,
@@ -619,8 +454,7 @@ fn build_viewer(
 impl DesktopBotComputers {
     /// Construct the desktop Bot computers service for `data_dir`.
     /// NEVER spawns a VM or starts any download on creation. A Mac that never set Bot computers up
-    /// starts no thread either; one that did gets TS's startup check (`reconcileBotComputers`),
-    /// which only stops VMs an earlier launch left running and marks interrupted ones for Reset.
+    /// starts no thread either; one that did gets the startup check from [`Self::reconcile`].
     ///
     /// `supported` is the app's macOS flag; like `hostPlatformCapabilities().botComputers` it is
     /// narrowed to Apple silicon, and `hostSupport()`'s macOS-version check decides whether Set up
@@ -642,9 +476,6 @@ impl DesktopBotComputers {
         );
         #[allow(clippy::expect_used, reason = "fails only for a malformed restore-image pin, which is compiled in")]
         let host = BotComputerHostService::from_deps(deps).expect("production Bot computers host");
-        // Only macOS guests can be built here, and Aiden has replaced those with Linux ones.
-        // Remove this once the Linux lane runs (docs/electron-cutover.md, Bot computers).
-        host.turn_off_set_up();
         let sessions = build_sessions(host.clone(), control.clone(), activity.clone());
         let viewer = build_viewer(host.clone(), sessions.clone(), control.clone(), &data_dir);
         let service = Self {
@@ -658,16 +489,12 @@ impl DesktopBotComputers {
             feed: RwLock::new(Arc::default()),
             watcher: Mutex::new(None),
             signal: Arc::default(),
-            base_screen: Arc::default(),
-            base_screen_frames: Arc::default(),
+            finished: Arc::default(),
             runtime: Mutex::new(RuntimeSlot::NotStarted),
             key_store,
             hooks,
         };
         service.follow(&service.host());
-        if supported && service.data_dir.join("vms").exists() {
-            service.reconcile();
-        }
         service
     }
 
@@ -689,7 +516,14 @@ impl DesktopBotComputers {
         self.signal.changed.swap(false, Ordering::SeqCst)
     }
 
-    fn reconcile(&self) {
+    /// The startup check (`reconcileBotComputers`), once Bot memory can take the note a migrated Bot
+    /// gets. It deletes the macOS computers of earlier versions, stops computers an earlier launch
+    /// left running and marks interrupted ones for Reset. It never starts one or downloads anything.
+    pub fn reconcile(&self, migration_notes: Arc<dyn MigrationNoteWriter>) {
+        *locked(&self.hooks.migration_notes) = Some(migration_notes);
+        if !self.supported() || !self.data_dir.exists() {
+            return;
+        }
         let host = self.host();
         if let Some(handle) = self.handle() {
             handle.spawn(async move {
@@ -845,7 +679,7 @@ impl DesktopBotComputers {
 
     /// Runs `work` on the service's runtime and waits for it. The work keeps its own thread, so
     /// this is safe from the UI thread and from another runtime's worker.
-    fn run<T, F>(&self, work: F) -> Result<T, String>
+    pub(crate) fn run<T, F>(&self, work: F) -> Result<T, String>
     where
         T: Send + 'static,
         F: Future<Output = Result<T, BotComputerError>> + Send + 'static,
@@ -932,27 +766,6 @@ impl DesktopBotComputers {
         self.start("Updating the base computer", async move { host.update_base().await })
     }
 
-    /// Starts adding element control to the base. Returns at once.
-    pub fn set_up_element_control(&self) -> Result<(), String> {
-        let host = self.host();
-        self.start("Setting up element control", async move { host.set_up_element_control().await })
-    }
-
-    pub fn check_permissions(&self) -> Result<(), String> {
-        let handle = self.handle().ok_or_else(|| QUITTING.to_owned())?;
-        let _context = handle.enter();
-        self.host().check_permissions();
-        Ok(())
-    }
-
-    pub fn skip_permissions(&self) -> Result<(), String> {
-        let handle = self.handle().ok_or_else(|| QUITTING.to_owned())?;
-        let _context = handle.enter();
-        self.host().skip_permissions();
-        self.refresh_now();
-        Ok(())
-    }
-
     pub fn update_settings(&self, patch: BotComputersSettingsPatch) -> Result<(), String> {
         let host = self.host();
         let saved = self.run(async move { host.update_settings(patch).await }).map(|_| ());
@@ -960,13 +773,38 @@ impl DesktopBotComputers {
         saved
     }
 
-    /// Stops and deletes every VM, the base and the download. Waits for the end, because the page
-    /// says "removed" when this returns.
-    pub fn remove_everything(&self) -> Result<(), String> {
-        let host = self.host();
-        let removed = self.run(async move { host.remove_everything().await });
-        self.refresh_now();
-        removed
+    /// Starts a change from Settings. [`Self::take_finished`] says how it ended, and the status
+    /// shows it by then.
+    pub fn change(&self, change: BotComputersChange) {
+        let Some(handle) = self.handle() else {
+            locked(&self.finished).push_back(Err(QUITTING.to_owned()));
+            return self.signal.raise();
+        };
+        self.watch();
+        let (host, feed) = (self.host(), self.feed());
+        let (finished, signal) = (Arc::clone(&self.finished), Arc::clone(&self.signal));
+        handle.spawn(async move {
+            let result = match change {
+                BotComputersChange::DismissMigrationNotice => host.dismiss_migration_notice().await,
+                BotComputersChange::RemoveEverything => host.remove_everything().await,
+                BotComputersChange::Create { name } => host.create_computer(name.as_deref()).await.map(drop),
+                BotComputersChange::Rename { id, name } => host.rename_computer(&id, &name).await.map(drop),
+                // The dialog said who is using it.
+                BotComputersChange::Reset { id } => host.reset_computer(&id, true).await.map(drop),
+                BotComputersChange::Delete { id } => {
+                    host.delete_computer(&id, DeleteComputerOptions { force: true, creation_token: None }).await
+                }
+            };
+            let ticket = feed.request();
+            drop(tokio::task::spawn_blocking(move || feed.wait(PRESS_WAIT, |state| state.answered >= ticket)).await);
+            locked(&finished).push_back(result.map_err(|error| error.message));
+            signal.raise();
+        });
+    }
+
+    /// The oldest change that ended since the last call.
+    pub fn take_finished(&self) -> Option<Result<(), String>> {
+        locked(&self.finished).pop_front()
     }
 
     /// Lend the Computer tab a device stream grant; `start` boots a stopped computer as a viewer.
@@ -974,90 +812,6 @@ impl DesktopBotComputers {
     pub fn viewer_grant(&self, bot_id: &str, start: bool) -> Result<BotComputerViewerGrant, String> {
         let (viewer, bot_id) = (self.viewer(), bot_id.to_owned());
         self.run(async move { viewer.grant(&bot_id, start, None).await })
-    }
-
-    /// Whether main lends Settings the base computer's screen while setup waits for the person's
-    /// grants. The first call asks once, off the UI thread; the event loop wakes with the answer.
-    pub fn base_screen(&self) -> BaseScreenLoan {
-        let mut loan = locked(&self.base_screen);
-        if *loan == BaseScreenLoan::Idle {
-            let Some(handle) = self.handle() else { return BaseScreenLoan::Refused(QUITTING.to_owned()) };
-            *loan = BaseScreenLoan::Asking;
-            let (viewer, slot, frames, signal) = (
-                self.viewer(),
-                Arc::clone(&self.base_screen),
-                Arc::clone(&self.base_screen_frames),
-                Arc::clone(&self.signal),
-            );
-            let reader_handle = handle.clone();
-            handle.spawn(async move {
-                let grant_res = viewer.grant_base().await;
-                let (answer, granted) = match grant_res {
-                    Ok(grant) => (
-                        BaseScreenLoan::Lent { host_id: grant.host_id.clone(), device_id: grant.device_id.clone() },
-                        Some(grant),
-                    ),
-                    Err(error) => (BaseScreenLoan::Refused(error.message), None),
-                };
-                let accepted = {
-                    let mut loan = locked(&slot);
-                    // Setup moved on while this was asked.
-                    if *loan == BaseScreenLoan::Asking {
-                        *loan = answer;
-                        true
-                    } else {
-                        false
-                    }
-                };
-                if accepted && let Some(grant) = granted {
-                    let cancel = CancelToken::new();
-                    let task_frames = Arc::clone(&frames);
-                    let task_signal = Arc::clone(&signal);
-                    let task_cancel = cancel.clone();
-                    let task = reader_handle.spawn(async move {
-                        stream_base_screen_mjpeg(grant, task_frames, task_signal, task_cancel).await;
-                    });
-                    let mut state = locked(&frames);
-                    state.stop_reader();
-                    state.status = BaseScreenStreamStatus::Connecting;
-                    state.reader_cancel = Some(cancel);
-                    state.reader_task = Some(task);
-                }
-                signal.raise();
-            });
-        }
-        loan.clone()
-    }
-
-    /// Forgets the last answer, so the next [`Self::base_screen`] asks again.
-    pub fn forget_base_screen(&self) {
-        *locked(&self.base_screen) = BaseScreenLoan::Idle;
-        locked(&self.base_screen_frames).reset();
-    }
-
-    /// Feed a decoded RGBA frame into the base-computer screen buffer and wake the UI.
-    pub fn push_base_screen_frame(&self, device_id: &str, width: u32, height: u32, rgba: Vec<u8>) {
-        locked(&self.base_screen_frames).update_rgba(device_id, width, height, rgba);
-        self.signal.raise();
-    }
-
-    /// Decode an encoded image frame (JPEG/PNG) into the base-computer screen buffer and wake the UI.
-    pub fn push_base_screen_jpeg(&self, device_id: &str, encoded: &[u8]) -> Result<(), String> {
-        let decoded = image::load_from_memory(encoded).map_err(|e| e.to_string())?;
-        let rgba = decoded.to_rgba8();
-        self.push_base_screen_frame(device_id, rgba.width(), rgba.height(), rgba.into_raw());
-        Ok(())
-    }
-
-    /// Mark the base-computer screen stream as disconnected with a human-readable reason.
-    pub fn set_base_screen_disconnected(&self, reason: impl Into<String>) {
-        locked(&self.base_screen_frames).status = BaseScreenStreamStatus::Disconnected(reason.into());
-        self.signal.raise();
-    }
-
-    /// Current decoded pixel dimensions of the base-computer screen, if a live frame has arrived.
-    pub fn base_screen_frame_size(&self) -> Option<(u32, u32)> {
-        locked(&self.base_screen_frames).frame_size
     }
 
     pub fn viewer_proxy_origin(&self) -> Option<String> {
@@ -1153,86 +907,9 @@ impl DesktopBotComputers {
         )
     }
 
-    /// Render the live base-computer viewer surface when setup has lent a base-screen grant.
-    ///
-    /// Draws decoded RFB/MJPEG pixels via [`rune::Pixels`] once frames arrive, or a clean
-    /// loading/disconnected state while the stream connects or drops.
-    pub fn base_screen_surface(
-        &self,
-        host_id: &str,
-        device_id: &str,
-        look: &aiden_feature_settings::Look,
-    ) -> Option<Box<rune::El>> {
-        let (pixels, frame_size, status) = {
-            let state = locked(&self.base_screen_frames);
-            (state.pixels.clone(), state.frame_size, state.status.clone())
-        };
-        let label = format!("Base computer screen ({host_id}/{device_id})");
-        let surface = match (status, frame_size) {
-            (BaseScreenStreamStatus::Live, Some((width, height))) => rune::col()
-                .key("bot-computers-base-screen-live")
-                .role("region")
-                .label(label.clone())
-                .w_full()
-                .h(240.0)
-                .radius(aiden_theme::generated::RADII.card)
-                .fill(look.p.well)
-                .child(
-                    rune::el()
-                        .key("bot-computers-base-screen-frame")
-                        .role("img")
-                        .label(format!("{label} ({width}×{height})"))
-                        .w_full()
-                        .h_full()
-                        .pixels(&pixels),
-                ),
-            (BaseScreenStreamStatus::Disconnected(reason), _) => rune::col()
-                .key("bot-computers-base-screen-live")
-                .role("region")
-                .label(label)
-                .w_full()
-                .h(240.0)
-                .radius(aiden_theme::generated::RADII.card)
-                .fill(look.p.well)
-                .items_center()
-                .justify_center()
-                .gap(4.0)
-                .child(rune::text("Base computer screen disconnected").font(look.t.small_strong).color(look.p.text))
-                .child(rune::text(reason).font(look.t.mini).color(look.p.text3)),
-            _ => {
-                let origin = self.viewer_proxy_origin().unwrap_or_default();
-                rune::col()
-                    .key("bot-computers-base-screen-live")
-                    .role("region")
-                    .label(label)
-                    .w_full()
-                    .h(240.0)
-                    .radius(aiden_theme::generated::RADII.card)
-                    .fill(look.p.well)
-                    .items_center()
-                    .justify_center()
-                    .gap(4.0)
-                    .child(
-                        rune::text("Connecting to base computer screen…").font(look.t.small_strong).color(look.p.text),
-                    )
-                    .child(
-                        rune::text(if origin.is_empty() {
-                            format!("Stream {device_id}")
-                        } else {
-                            format!("{origin} · {device_id}")
-                        })
-                        .font(look.t.mini)
-                        .color(look.p.text3),
-                    )
-            }
-        };
-        Some(Box::new(surface))
-    }
-
     /// Quit (`shutdownBotComputers`): ends what is still launching, closes the viewers, then stops
     /// every running computer, all within [`SHUTDOWN_BUDGET`]. Later calls do nothing.
     pub fn shutdown(&self) {
-        locked(&self.base_screen_frames).stop_reader();
         let slot = std::mem::replace(&mut *locked(&self.runtime), RuntimeSlot::Closed);
         let RuntimeSlot::Running(runtime) = slot else { return };
         let began = monotonic_now();
@@ -1244,7 +921,7 @@ impl DesktopBotComputers {
                 log_line("The viewer did not close in time.");
             }
             let left = SHUTDOWN_BUDGET.saturating_sub(began.elapsed());
-            host.shutdown(u64::try_from(left.as_millis()).unwrap_or(0)).await;
+            host.shutdown(left).await;
             tx.send(()).ok();
         });
         // The stops are bounded above; the extra moment only covers a busy machine.
@@ -1271,6 +948,15 @@ struct DesktopComputerToolHost {
 impl BotComputerHostServices for DesktopComputerToolHost {
     async fn computer(&self, bot_id: &str) -> BotResult<Option<aiden_bot_computers::shared::BotComputerStatus>> {
         Ok(self.host.computer(bot_id).await)
+    }
+
+    async fn acquire_lease(
+        &self,
+        bot_id: &str,
+        cancel: Option<CancelToken>,
+        on_progress: Option<Arc<dyn for<'a> Fn(&'a str) + Send + Sync>>,
+    ) -> Result<Option<ComputerLease>, BotComputerError> {
+        self.host.acquire_lease(bot_id, cancel.as_ref(), on_progress).await.map(|lease| Some(lease.into()))
     }
 
     async fn ensure_running(
@@ -1331,6 +1017,15 @@ impl BotComputerSessionServices for DesktopComputerToolHost {
 
 #[async_trait]
 impl aiden_bot_computers::computer_tool::ComputerToolHostPort for DesktopComputerToolHost {
+    async fn acquire_lease(
+        &self,
+        bot_id: &str,
+        cancel: Option<CancelToken>,
+        on_progress: Option<Arc<dyn for<'a> Fn(&'a str) + Send + Sync>>,
+    ) -> Result<Option<ComputerLease>, BotComputerError> {
+        self.host.acquire_lease(bot_id, cancel.as_ref(), on_progress).await.map(|lease| Some(lease.into()))
+    }
+
     async fn ensure_running(
         &self,
         bot_id: &str,
@@ -1372,6 +1067,15 @@ impl aiden_bot_computers::computer_tool::ComputerToolHostPort for DesktopCompute
 
 #[async_trait]
 impl aiden_bot_computers::computer_shell_tool::ShellHostPort for DesktopComputerToolHost {
+    async fn acquire_lease(
+        &self,
+        bot_id: &str,
+        cancel: Option<CancelToken>,
+        on_progress: Option<Arc<dyn for<'a> Fn(&'a str) + Send + Sync>>,
+    ) -> Result<Option<ComputerLease>, BotComputerError> {
+        self.host.acquire_lease(bot_id, cancel.as_ref(), on_progress).await.map(|lease| Some(lease.into()))
+    }
+
     async fn ensure_running(
         &self,
         bot_id: &str,
@@ -1379,6 +1083,16 @@ impl aiden_bot_computers::computer_shell_tool::ShellHostPort for DesktopComputer
         cancel: Option<CancelToken>,
     ) -> Result<BotComputerConnection, BotComputerError> {
         self.host.ensure_running(bot_id, reason, cancel).await
+    }
+
+    async fn ensure_running_with_progress(
+        &self,
+        bot_id: &str,
+        reason: aiden_bot_computers::types::BotComputerStartReason,
+        cancel: Option<CancelToken>,
+        on_progress: Option<Arc<dyn for<'a> Fn(&'a str) + Send + Sync>>,
+    ) -> Result<BotComputerConnection, BotComputerError> {
+        self.host.ensure_running_with_progress(bot_id, reason, cancel, on_progress).await
     }
 
     async fn run_guest_command(
@@ -1394,84 +1108,5 @@ impl aiden_bot_computers::computer_shell_tool::ShellHostPort for DesktopComputer
 
     fn touch(&self, bot_id: &str) {
         self.host.touch(bot_id);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use aiden_rune_test::Harness;
-
-    fn test_look() -> aiden_feature_settings::Look {
-        let scheme = aiden_theme::Scheme::Dark;
-        aiden_feature_settings::Look {
-            p: aiden_ui::Pal::fallback(scheme),
-            t: aiden_ui::Type::at(14.0, 12.0),
-            m: aiden_ui::Motion::new(true),
-        }
-    }
-
-    #[test]
-    fn base_screen_surface_renders_connecting_live_pixels_and_disconnected() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let svc = Arc::new(DesktopBotComputers::new(dir.path().to_path_buf(), false));
-
-        // Initial state: connecting (never the old static placeholder text).
-        let h_connecting = Harness::mount(
-            Arc::clone(&svc),
-            |s, _| *s.base_screen_surface("bot-computer", "aiden-base", &test_look()).expect("surface"),
-            (640.0, 320.0),
-            true,
-        );
-        assert!(h_connecting.by_key("bot-computers-base-screen-live").is_some());
-        assert!(h_connecting.by_key("bot-computers-base-screen-frame").is_none());
-        assert!(h_connecting.by_label("Connecting to base computer screen…").is_some());
-        assert!(h_connecting.by_label("Base computer live screen connected").is_none());
-
-        // Feed a real encoded PNG/JPEG frame: switches to live pixel image rendering.
-        let img = image::RgbaImage::from_pixel(32, 24, image::Rgba([40, 120, 220, 255]));
-        let mut encoded = Vec::new();
-        image::DynamicImage::ImageRgba8(img)
-            .write_to(&mut std::io::Cursor::new(&mut encoded), image::ImageFormat::Png)
-            .expect("encode png");
-        svc.push_base_screen_jpeg("aiden-base", &encoded).expect("push frame");
-        assert_eq!(svc.base_screen_frame_size(), Some((32, 24)));
-
-        let h_live = Harness::mount(
-            Arc::clone(&svc),
-            |s, _| *s.base_screen_surface("bot-computer", "aiden-base", &test_look()).expect("surface"),
-            (640.0, 320.0),
-            true,
-        );
-        assert!(h_live.by_key("bot-computers-base-screen-frame").is_some());
-        assert!(h_live.by_role("img", "Base computer screen (bot-computer/aiden-base) (32×24)").is_some());
-        assert!(h_live.by_label("Base computer live screen connected").is_none());
-
-        // Disconnected state renders cleanly.
-        svc.set_base_screen_disconnected("VNC connection closed");
-        let h_disc = Harness::mount(
-            Arc::clone(&svc),
-            |s, _| *s.base_screen_surface("bot-computer", "aiden-base", &test_look()).expect("surface"),
-            (640.0, 320.0),
-            true,
-        );
-        assert!(h_disc.by_label("Base computer screen disconnected").is_some());
-        assert!(h_disc.by_label("VNC connection closed").is_some());
-
-        // Forgetting the screen clears frame dimensions and returns to connecting.
-        svc.forget_base_screen();
-        assert_eq!(svc.base_screen_frame_size(), None);
-    }
-
-    #[test]
-    fn take_next_jpeg_frame_extracts_complete_frames_from_mjpeg_stream() {
-        let mut buf =
-            b"--frame\r\nContent-Type: image/jpeg\r\n\r\n\xFF\xD8\x01\x02\xFF\xD9\r\n--frame\r\n\xFF\xD8\x03".to_vec();
-        let first = take_next_jpeg_frame(&mut buf).expect("first frame");
-        assert_eq!(first, vec![0xFF, 0xD8, 0x01, 0x02, 0xFF, 0xD9]);
-        assert!(take_next_jpeg_frame(&mut buf).is_none());
-        buf.extend_from_slice(&[0x04, 0xFF, 0xD9]);
-        let second = take_next_jpeg_frame(&mut buf).expect("second frame");
-        assert_eq!(second, vec![0xFF, 0xD8, 0x03, 0x04, 0xFF, 0xD9]);
     }
 }

@@ -1,13 +1,14 @@
 //! Bot Computer tab & floating viewer (`renderer/main/bots/bot-computer-tab.tsx`),
 //! wired directly to `aiden_bot_computers::shared` viewer/state types.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use aiden_bot_computers::shared::{
     BotComputerController, BotComputerPointer, BotComputerRunState, BotComputerStatus, BotComputerViewerRequest,
     bot_computer_state_label,
 };
 use aiden_ui::components::button::{Button, Size, Variant};
+use aiden_ui::components::text::{BadgeColor, badge};
 use aiden_ui::pal::Tone;
 use aiden_ui::{Pal, Type};
 use rune::{El, Key, KeyEvent, Tx, col, el, row, text};
@@ -37,6 +38,9 @@ pub fn bot_computer_overview_status(comp: &BotComputerStatus) -> String {
         BotComputerRunState::Running => {
             if comp.controller == BotComputerController::Person {
                 "You’re using it".to_owned()
+            } else if let Some(place) = comp.queue_position {
+                // What another Bot does there isn't this Bot's activity.
+                format!("Waiting its turn (#{place})")
             } else {
                 comp.activity
                     .as_deref()
@@ -63,6 +67,8 @@ pub fn bot_computer_overview_status(comp: &BotComputerStatus) -> String {
 pub struct BotComputerTabState {
     pub bot_id: String,
     pub bot_name: String,
+    /// Every Bot's name, to say who else is on a shared computer.
+    pub bot_names: BTreeMap<String, String>,
     pub supported: bool,
     pub panel_open: bool,
     pub saved_tab: BotPanelTab,
@@ -97,6 +103,7 @@ impl BotComputerTabState {
         Self {
             bot_id: bot_id.into(),
             bot_name: bot_name.into(),
+            bot_names: BTreeMap::new(),
             supported,
             panel_open,
             saved_tab,
@@ -113,6 +120,36 @@ impl BotComputerTabState {
             control_busy: false,
             stream_error: None,
             live_screen: false,
+        }
+    }
+
+    /// What the computer is called: its own name when Bots share it.
+    fn computer_title(&self, comp: &BotComputerStatus) -> String {
+        if comp.shared { comp.computer_name.clone() } else { format!("{}'s computer", self.bot_name) }
+    }
+
+    /// The other Bot whose turn it is: its name, or `None` inside when that isn't known.
+    fn other_holder(&self, comp: &BotComputerStatus) -> Option<Option<&str>> {
+        let holder = comp.active_bot_id.as_deref().filter(|id| *id != self.bot_id)?;
+        Some(self.bot_names.get(holder).map(String::as_str))
+    }
+
+    /// Who drives the screen while a Bot does.
+    fn driver<'a>(&'a self, comp: &BotComputerStatus) -> &'a str {
+        self.other_holder(comp).map_or(self.bot_name.as_str(), |name| name.unwrap_or("Another Bot"))
+    }
+
+    /// Who has the shared computer, and this Bot's place in line for it.
+    fn queue_message(&self, comp: &BotComputerStatus) -> Option<String> {
+        let computer = &comp.computer_name;
+        let holder = self.other_holder(comp);
+        match (comp.queue_position, holder) {
+            (Some(place), Some(holder)) => {
+                Some(format!("Waiting for {} on {computer} (queue #{place})", holder.unwrap_or("another Bot")))
+            }
+            (Some(place), None) => Some(format!("Queued on {computer} (#{place})")),
+            (None, Some(holder)) => Some(format!("{} is using {computer}", holder.unwrap_or("Another Bot"))),
+            (None, None) => None,
         }
     }
 
@@ -322,7 +359,7 @@ pub fn bot_computer_activity_card<S: 'static>(
         return el();
     }
     let subtitle = bot_computer_overview_status(comp);
-    Button::new("bot-computer-card", format!("{}'s computer · {subtitle}", state.bot_name))
+    Button::new("bot-computer-card", format!("{} · {subtitle}", state.computer_title(comp)))
         .size(Size::Small)
         .variant(Variant::Filled)
         .on_press(move |s: &mut S, _tx| on_action(s, BotComputerTabAction::OpenComputerCard))
@@ -360,6 +397,18 @@ pub fn bot_computer_tab_view<S: 'static>(
 
     // The tab never streams at the same time as the floating screen.
     if !state.floating {
+        if let Some(message) = state.queue_message(comp) {
+            let accent = p.status(Tone::Accent);
+            panel = panel.child(
+                el().key("bot-computer-queue")
+                    .role("status")
+                    .px(12.0)
+                    .py(8.0)
+                    .radius(12.0)
+                    .fill(accent.surface)
+                    .child(text(message).font(t.small).color(accent.ink)),
+            );
+        }
         return panel.child(computer_body(state, comp, &on_action, false, p, t));
     }
     let cb_dock_tab = on_action.clone();
@@ -368,7 +417,7 @@ pub fn bot_computer_tab_view<S: 'static>(
             .key("bot-computer-floating")
             .gap(6.0)
             .child(
-                text(format!("{}'s computer is floating over the chat", state.bot_name)).font(t.strong).color(p.text),
+                text(format!("{} is floating over the chat", state.computer_title(comp))).font(t.strong).color(p.text),
             )
             .child(
                 Button::new("bot-computer-dock-tab", "Dock in this tab")
@@ -438,6 +487,7 @@ fn computer_body<S: 'static>(
         return render_live_screen(state, comp, on_action, in_float, p, t);
     }
     let stale = comp.state == BotComputerRunState::Stale;
+    let name_badge = computer_name_badge(comp, p, t);
     let (title, why) = if stale {
         (
             format!("{name}'s computer didn't finish being made"),
@@ -449,6 +499,7 @@ fn computer_body<S: 'static>(
     let mut body = col()
         .key("bot-computer-state")
         .gap(6.0)
+        .child(row().child(name_badge))
         .child(text(title).font(t.strong).color(p.text))
         .child(text(why).font(t.small).color(p.text2));
     if let Some(error) = &state.start_error {
@@ -471,6 +522,11 @@ fn computer_body<S: 'static>(
     body
 }
 
+fn computer_name_badge(comp: &BotComputerStatus, p: &Pal, t: &Type) -> El {
+    let color = if comp.shared { BadgeColor::Blue } else { BadgeColor::Gray };
+    el().key("bot-computer-name").child(badge(comp.computer_name.clone(), color, false, p, t))
+}
+
 fn render_live_screen<S: 'static>(
     state: &BotComputerTabState,
     comp: &BotComputerStatus,
@@ -480,11 +536,12 @@ fn render_live_screen<S: 'static>(
     t: &Type,
 ) -> El {
     let person_drives = comp.controller == BotComputerController::Person;
-    let owner = format!("{}'s computer", state.bot_name);
+    let owner = state.computer_title(comp);
+    let driver = state.driver(comp);
     let screen_label = if person_drives {
         format!("{owner} screen. Click or drag to use the mouse; type to send keys while focused.")
     } else {
-        format!("{owner} screen. {} is using it; click or type here to take over.", state.bot_name)
+        format!("{owner} screen. {driver} is using it; click or type here to take over.")
     };
     let status_line = if person_drives {
         format!("You're using {}", owner)
@@ -494,7 +551,7 @@ fn render_live_screen<S: 'static>(
             .map(str::trim)
             .filter(|activity| !activity.is_empty())
             .map(str::to_owned)
-            .unwrap_or_else(|| format!("{owner} is running"))
+            .unwrap_or_else(|| format!("{}'s computer is running", state.bot_name))
     };
 
     let mut controls = row().gap(8.0);
@@ -532,7 +589,7 @@ fn render_live_screen<S: 'static>(
     let stream_status = if state.stream_error.is_some() {
         "Disconnected".to_owned()
     } else if state.live_screen {
-        if person_drives { format!("You're using {owner}") } else { format!("{} is using {owner}", state.bot_name) }
+        if person_drives { format!("You're using {owner}") } else { format!("{driver} is using {owner}") }
     } else {
         "Connecting…".to_owned()
     };
@@ -544,7 +601,13 @@ fn render_live_screen<S: 'static>(
         .label(screen_label)
         .focusable(true)
         .gap(6.0)
-        .child(text(status_line.clone()).font(t.small).color(p.text2))
+        .child(
+            row()
+                .items_center()
+                .gap(8.0)
+                .child(computer_name_badge(comp, p, t))
+                .child(text(status_line).font(t.small).color(p.text2)),
+        )
         .child(
             el().key("bot-computer-stream-status")
                 .role("status")
@@ -554,9 +617,10 @@ fn render_live_screen<S: 'static>(
     // A lost stream covers these with Reconnect.
     let overlays = state.stream_error.is_none();
     if !person_drives && overlays {
-        screen = screen.child(el().key("bot-computer-read-only").child(
-            text(format!("{} is using it · Click or type to take over", state.bot_name)).font(t.small).color(p.text2),
-        ));
+        screen = screen
+            .child(el().key("bot-computer-read-only").child(
+                text(format!("{driver} is using it · Click or type to take over")).font(t.small).color(p.text2),
+            ));
     }
 
     if let Some((left, top)) = state.pointer_percent().filter(|_| overlays) {

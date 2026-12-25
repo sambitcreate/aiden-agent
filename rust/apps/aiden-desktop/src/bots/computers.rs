@@ -3,6 +3,7 @@
 //! `bot-computer-section.tsx`, `bot-computers-main.ts`).
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use aiden_bot_computers::host::{BotComputerHostService, MigrationNoteWriter};
@@ -11,7 +12,10 @@ use aiden_bot_computers::types::{BotComputerError, BotComputerStopReason};
 use aiden_bots::memory::service::BotMemoryRuntime;
 use aiden_bots::memory::store::{BotMemoryApplyOptions, BotMemoryOperation};
 use aiden_bots::memory::types::BotMemoryTarget;
+use aiden_feature_bots_pages::ActionCallback;
 use aiden_feature_bots_pages::computer_section::{BotComputerSectionAction, BotComputerWork, left_behind_notice};
+use aiden_settings_core::section::SettingsSection;
+use aiden_shell_core::route::Route;
 use aiden_ui::toast::ToastKind;
 use async_trait::async_trait;
 use serde::Deserialize as _;
@@ -21,7 +25,6 @@ use super::DesktopBots;
 use super::live::BotUiOutcome;
 use super::panel::BotPanelPart;
 use crate::app::App;
-use crate::nav::Route;
 
 /// Puts the one-line "your computer is Linux now" note in a Bot's memory
 /// (`botComputerMigrationNoteWriter`). A note memory refused is tried again on the next launch.
@@ -98,13 +101,18 @@ impl DesktopBots {
     }
 }
 
+/// What the Computer section's buttons do.
+pub(super) fn section_actions() -> ActionCallback<App, BotComputerSectionAction> {
+    Rc::new(section_action)
+}
+
 /// A button of the Computer section.
-pub(super) fn section_action(app: &mut App, action: BotComputerSectionAction) {
+fn section_action(app: &mut App, action: BotComputerSectionAction) {
     let Some(bot_id) = app.bots_ui.active_bot_id.clone() else { return };
     if let Some(work) = app.bots_ui.computer_section.apply(action) {
         let task = match work {
             BotComputerWork::OpenSettings => {
-                app.navigate(Route::Settings { section: Some("bot-computers".to_owned()) });
+                app.navigate(Route::Settings { section: Some(SettingsSection::BotComputers.id().to_owned()) });
                 None
             }
             BotComputerWork::Refresh => {

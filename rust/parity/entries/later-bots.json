@@ -87,7 +87,15 @@
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "7e72e140f0e5ff558bf63864435d1f999ab5257c89962633ad38ff5db3ec415f"
-    }
+    },
+    "excludedCases": [
+      {
+        "title": "element control starts at once; while it waits, Settings can see the base, check again or skip",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "main #946 (f50cd3847e) made Bot computers Linux: there is no macOS guest, so no permission prompts and no element-control step to wait in, skip or repeat."
+      }
+    ]
   },
   {
     "ts": "main/handlers/bot-connector-watches.test.ts",
@@ -678,7 +686,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-bot-computers/tests/parity/computer_shell_tool.rs"
+      "rust/crates/aiden-bot-computers/tests/parity/computer_shell_tool.rs",
+      "rust/crates/aiden-bot-computers/tests/parity/computer_shell_tool/linux.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
@@ -693,7 +702,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-bot-computers/tests/parity/computer_tool.rs"
+      "rust/crates/aiden-bot-computers/tests/parity/computer_tool.rs",
+      "rust/crates/aiden-bot-computers/tests/parity/computer_tool/linux.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
@@ -729,7 +739,99 @@
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "64182d71bdb70fbae47802b1a6242db7f9640547b49b827236a9028d37f8893a"
-    }
+    },
+    "excludedCases": [
+      {
+        "title": "a copy with the right hash still isn't placed unless its signature checks out",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "coveredBy": [
+          "aiden_bot_computers::parity::guest_driver_install::a_copy_is_placed_only_when_its_hash_is_the_pinned_one"
+        ],
+        "reason": "main #946 (f50cd3847e, guest-driver-install.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
+      },
+      {
+        "title": "the guest deletes a copy whose hash doesn't match the pin",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "coveredBy": [
+          "aiden_bot_computers::parity::guest_driver_install::a_copy_is_placed_only_when_its_hash_is_the_pinned_one"
+        ],
+        "reason": "main #946 (f50cd3847e, guest-driver-install.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
+      },
+      {
+        "title": "a failed guest check stops the install and says which one",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "coveredBy": [
+          "aiden_bot_computers::parity::guest_driver_install::a_driver_that_isnt_the_pinned_one_stops_the_install"
+        ],
+        "reason": "main #946 (f50cd3847e, guest-driver-install.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
+      },
+      {
+        "title": "install locates the guest home, streams the vendored file, verifies it there, then loads the agent",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "coveredBy": [
+          "aiden_bot_computers::parity::guest_driver_install::install_copies_the_vendored_driver_checks_it_and_starts_its_service"
+        ],
+        "reason": "main #946 (f50cd3847e, guest-driver-install.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
+      },
+      {
+        "title": "the driver's licence notice is copied beside it once the copy passed its checks",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "coveredBy": [
+          "aiden_bot_computers::parity::guest_driver_install::install_copies_the_vendored_driver_checks_it_and_starts_its_service"
+        ],
+        "reason": "main #946 (f50cd3847e, guest-driver-install.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
+      },
+      {
+        "title": "suspending removes the enabled file so the agent isn't kept alive, and leaves no dead daemon's socket behind",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "coveredBy": [
+          "aiden_bot_computers::parity::guest_driver_install::the_bridge_runs_the_driver_with_a_clean_environment_until_a_sign_in_stops_it"
+        ],
+        "reason": "main #946 (f50cd3847e, guest-driver-install.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
+      },
+      {
+        "title": "the bridge starts a stopped daemon, waits for its socket, then runs the pinned driver with a clean environment",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "coveredBy": [
+          "aiden_bot_computers::parity::guest_driver_install::the_bridge_runs_the_driver_with_a_clean_environment_until_a_sign_in_stops_it"
+        ],
+        "reason": "main #946 (f50cd3847e, guest-driver-install.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
+      },
+      {
+        "title": "without the daemon's socket the bridge gives up, bounded, with exit 69",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "coveredBy": [
+          "aiden_bot_computers::parity::guest_driver_install::the_bridge_runs_the_driver_with_a_clean_environment_until_a_sign_in_stops_it"
+        ],
+        "reason": "main #946 (f50cd3847e, guest-driver-install.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
+      },
+      {
+        "title": "the agent runs the daemon from absolute paths in the GUI session, kept alive only while enabled",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "coveredBy": [
+          "aiden_bot_computers::parity::guest_driver_install::the_service_runs_on_the_desktop_session_from_absolute_paths_without_telemetry"
+        ],
+        "reason": "main #946 (f50cd3847e, guest-driver-install.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
+      },
+      {
+        "title": "the guest location must be a plain home under /Users",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "coveredBy": [
+          "aiden_bot_computers::parity::guest_driver_install::only_a_plain_home_under_home_is_a_guest_location"
+        ],
+        "reason": "main #946 (f50cd3847e, guest-driver-install.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
+      }
+    ]
   },
   {
     "ts": "main/services/bot-computers/guest-driver.test.ts",
@@ -756,12 +858,65 @@
     "status": "ported",
     "reason": "Ported 1:1 (all 43 TS cases, 300+ assertions) against fake Lume/fetch/SSH/guest driver: Set up downloads/verifies/provisions/deletes the pinned image, resources, update-base, idle/slots/queues/quit budgets, reconcile. DesktopBotComputers now wires the real Lume/restore/SSH/guest-driver/VNC-exposure dependencies behind this host.",
     "rust": [
-      "rust/crates/aiden-bot-computers/tests/parity/host.rs"
+      "rust/crates/aiden-bot-computers/tests/parity/host/computers.rs",
+      "rust/crates/aiden-bot-computers/tests/parity/host/driver.rs",
+      "rust/crates/aiden-bot-computers/tests/parity/host/launches.rs",
+      "rust/crates/aiden-bot-computers/tests/parity/host/leases.rs",
+      "rust/crates/aiden-bot-computers/tests/parity/host/migration.rs",
+      "rust/crates/aiden-bot-computers/tests/parity/host/pool.rs",
+      "rust/crates/aiden-bot-computers/tests/parity/host/running.rs",
+      "rust/crates/aiden-bot-computers/tests/parity/host/screens.rs",
+      "rust/crates/aiden-bot-computers/tests/parity/host/set_up.rs",
+      "rust/crates/aiden-bot-computers/tests/parity/host/workspaces.rs"
     ],
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "ecf6041635d1af74d1e8c998e43865fe15bce6bf71aa4968fb848f11d077829c"
-    }
+    },
+    "excludedCases": [
+      {
+        "title": "Set up installs the guest driver, waits in the base's live view for the grants, and records element control",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "coveredBy": [
+          "aiden_bot_computers::parity::host::driver::set_up_installs_and_checks_the_driver_and_every_computer_made_from_the_base_has_it"
+        ],
+        "reason": "main #946 (f50cd3847e, host.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
+      },
+      {
+        "title": "a guest driver that can't be installed leaves a working base that acts on the screen only",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "coveredBy": [
+          "aiden_bot_computers::parity::host::driver::without_a_working_driver_set_up_still_finishes_and_bots_use_the_screen"
+        ],
+        "reason": "main #946 (f50cd3847e, host.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
+      },
+      {
+        "title": "Skip during the probe after the grants also finishes without element control",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "main #946 (f50cd3847e) made Bot computers Linux: there is no macOS guest, so no permission prompts and no element-control step to wait in, skip or repeat."
+      },
+      {
+        "title": "Skip ends the permission step at once, even while the guest is still answering the first check",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "main #946 (f50cd3847e) made Bot computers Linux: there is no macOS guest, so no permission prompts and no element-control step to wait in, skip or repeat."
+      },
+      {
+        "title": "element control setup waits for a computer still being copied from the base before it boots the base",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "main #946 (f50cd3847e) made Bot computers Linux: there is no macOS guest, so no permission prompts and no element-control step to wait in, skip or repeat."
+      },
+      {
+        "title": "skipping the grants keeps the screen-only lane, and element control can be set up later on the ready base",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "main #946 (f50cd3847e) made Bot computers Linux: there is no macOS guest, so no permission prompts and no element-control step to wait in, skip or repeat."
+      }
+    ]
   },
   {
     "ts": "main/services/bot-computers/integration.test.ts",
@@ -870,7 +1025,45 @@
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "ef262510acbdd3b4a58c15c5cb44ee0a31f86ab4b26850dda76b4b4b55ded585"
-    }
+    },
+    "excludedCases": [
+      {
+        "title": "guest passwords are 32 unambiguous characters and kcpassword pads with a terminator",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "coveredBy": [
+          "aiden_bot_computers::parity::provision::guest_passwords_are_32_unambiguous_characters"
+        ],
+        "reason": "main #946 (f50cd3847e, provision.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title. A Linux guest has no kcpassword."
+      },
+      {
+        "title": "the guest driver installs and waits for its grants with the rotated password, before the base shuts down",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "coveredBy": [
+          "aiden_bot_computers::parity::host::driver::set_up_installs_and_checks_the_driver_and_every_computer_made_from_the_base_has_it"
+        ],
+        "reason": "main #946 (f50cd3847e) made Bot computers Linux: there is no macOS guest, so no permission prompts and no element-control step to wait in, skip or repeat."
+      },
+      {
+        "title": "the new password is stored before the guest changes, travels only on stdin, and unlocks sudo afterwards",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "coveredBy": [
+          "aiden_bot_computers::parity::provision::every_step_runs_in_order_and_the_password_only_travels_on_stdin"
+        ],
+        "reason": "main #946 (f50cd3847e, provision.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
+      },
+      {
+        "title": "the steps run in order: key and host key over lume ssh, the rest over Aiden's ssh, then shut down",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "coveredBy": [
+          "aiden_bot_computers::parity::provision::every_step_runs_in_order_and_the_password_only_travels_on_stdin"
+        ],
+        "reason": "main #946 (f50cd3847e, provision.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
+      }
+    ]
   },
   {
     "ts": "main/services/bot-computers/release.test.ts",
@@ -878,14 +1071,13 @@
     "spec": "docs/plans/rust-rune-port-plan.md",
     "kind": "unit",
     "milestone": "v0.5",
-    "status": "ported",
-    "rust": [
-      "rust/crates/aiden-bot-computers/tests/parity/release.rs"
-    ],
-    "portedAgainst": {
-      "commit": "1fb9dd7cd",
-      "sha256": "3628850f7eb3a1d9b82712db69c102eff04b3770b2dc7d9c8e326ae19139e78a"
-    }
+    "status": "not-applicable",
+    "naCategory": "replaced",
+    "reason": "main #946 (f50cd3847e, release.test.ts) replaced both cases: the pinned image is a Debian Linux one, no longer an Apple restore image, and the guest is no longer macOS. The coveredBy tests are its two new cases.",
+    "coveredBy": [
+      "aiden_bot_computers::parity::release::the_linux_image_and_its_package_mirrors_are_pinned",
+      "aiden_bot_computers::parity::release::bot_computers_require_macos_14_or_later_on_apple_silicon"
+    ]
   },
   {
     "ts": "main/services/bot-computers/resources.test.ts",
@@ -971,7 +1163,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "rust": [
-      "rust/crates/aiden-bot-computers/tests/parity/ssh.rs"
+      "rust/crates/aiden-bot-computers/tests/parity/ssh.rs",
+      "rust/crates/aiden-bot-computers/tests/parity/screen_tunnel.rs"
     ],
     "reason": "Cases ported; reached via SystemProcessRunner and the wired host provisioning/guest commands in the desktop.",
     "portedAgainst": {
@@ -1022,7 +1215,15 @@
     "portedAgainst": {
       "commit": "1fb9dd7cd",
       "sha256": "47a4be878e9ad4dc52bc485d8659a94eac8e2e0f3a20bf4f30585774289039a8"
-    }
+    },
+    "excludedCases": [
+      {
+        "title": "Settings sees the base computer only while setup waits for the person, and its view ends with that step",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "main #946 (f50cd3847e) made Bot computers Linux: there is no macOS guest, so no permission prompts and no element-control step to wait in, skip or repeat."
+      }
+    ]
   },
   {
     "ts": "main/services/bot-computers/vnc-des.test.ts",
@@ -2412,6 +2613,26 @@
     },
     "rust": [
       "rust/crates/aiden-bot-runtime/tests/parity/bot_computer_handoff.rs"
+    ],
+    "excludedCases": [
+      {
+        "title": "Open takes the computer over, stops the screen helper, then opens the site in Safari",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "coveredBy": [
+          "aiden_bot_runtime::parity::bot_computer_handoff::open_takes_the_computer_over_stops_what_the_bot_left_running_then_opens_the_site"
+        ],
+        "reason": "main #946 (f50cd3847e, bot-computer-handoff.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
+      },
+      {
+        "title": "the open command passes the site to Safari as one argument",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "coveredBy": [
+          "aiden_bot_runtime::parity::bot_computer_handoff::the_open_script_starts_chromium_on_the_guests_desktop_with_the_url_as_one_argument"
+        ],
+        "reason": "main #946 (f50cd3847e, bot-computer-handoff.test.ts) made Bot computers Linux and replaced this macOS case. The replacement case runs under its new title."
+      }
     ]
   },
   {
@@ -4389,7 +4610,8 @@
     "milestone": "v0.5",
     "status": "ported",
     "rust": [
-      "rust/apps/aiden-desktop/tests/e2e/bot_computer_tab.rs"
+      "rust/apps/aiden-desktop/tests/e2e/bot_computer_tab.rs",
+      "rust/apps/aiden-desktop/tests/e2e/bot_computers.rs"
     ],
     "portedAgainst": {
       "commit": "ca3c74642",

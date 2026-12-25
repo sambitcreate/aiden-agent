@@ -1,4 +1,4 @@
-//! Per-Bot screen session registry, pointer registry, and activity tracker
+//! The screens open on Bot computers, each Bot's last pointer, and what each Bot is doing
 //! (`main/services/bot-computers/sessions.ts`).
 
 use async_trait::async_trait;
@@ -120,7 +120,8 @@ fn screen_open_cancelled() -> BotComputerError {
     BotComputerError::new(BotComputerErrorCode::Cancelled, "Opening the computer's screen was cancelled.")
 }
 
-/// Per-Bot screen, pointer, and activity registry (`createBotComputerSessions`).
+/// Screens, pointers and activity (`createBotComputerSessions`). Bots on one computer share its
+/// screen, so screens are kept per VM; pointers and activity belong to the Bot.
 #[derive(Clone)]
 pub struct BotComputerSessionsRegistry {
     host: Arc<dyn SessionsHostPort>,
@@ -128,7 +129,10 @@ pub struct BotComputerSessionsRegistry {
     pub activity: BotComputerActivity,
     bot_name: Option<BotNameLookup>,
     factory: Arc<Mutex<Option<Arc<dyn BotComputerScreenFactory>>>>,
+    /// By VM name.
     screens: Arc<Mutex<HashMap<String, Arc<SharedOpen>>>>,
+    /// The VM each Bot last opened a screen on.
+    opened_on: Arc<Mutex<HashMap<String, String>>>,
     pointers: Arc<Mutex<HashMap<String, BotComputerPointer>>>,
 }
 
@@ -146,24 +150,14 @@ impl BotComputerSessionsRegistry {
             bot_name,
             factory: Arc::new(Mutex::new(None)),
             screens: Arc::new(Mutex::new(HashMap::new())),
+            opened_on: Arc::new(Mutex::new(HashMap::new())),
             pointers: Arc::new(Mutex::new(HashMap::new())),
         };
-        let weak_reg = reg.clone();
+        let listening = reg.clone();
         host.on_change(Arc::new(move |bot_id| {
-            let reg = weak_reg.clone();
-            let ids: Vec<String> = match bot_id {
-                Some(id) => vec![id.to_owned()],
-                None => reg.screens.lock().unwrap().keys().cloned().collect(),
-            };
-            crate::host::spawn_detached(async move {
-                for id in ids {
-                    let state = reg.host.computer(&id).await.map(|c| c.state);
-                    if state != Some(BotComputerRunState::Running) {
-                        reg.drop_screen(&id);
-                        reg.pointers.lock().unwrap().remove(&id);
-                    }
-                }
-            });
+            let reg = listening.clone();
+            let bot_id = bot_id.map(str::to_owned);
+            crate::host::spawn_detached(async move { reg.host_changed(bot_id).await });
         }));
         reg
     }
@@ -176,8 +170,52 @@ impl BotComputerSessionsRegistry {
         }
     }
 
-    pub fn drop_screen(&self, bot_id: &str) {
-        let removed = self.screens.lock().unwrap().remove(bot_id);
+    /// Closes the screen of a computer no Bot is running on any more, and forgets the pointers of
+    /// Bots whose own computer stopped.
+    async fn host_changed(&self, bot_id: Option<String>) {
+        let vm_names: Vec<String> = match &bot_id {
+            Some(bot_id) => self.opened_on.lock().unwrap().get(bot_id).cloned().into_iter().collect(),
+            None => self.screens.lock().unwrap().keys().cloned().collect(),
+        };
+        // Bots with a pointer but no screen of their own: input can arrive before one opens.
+        let alone: Vec<String> = {
+            let opened_on = self.opened_on.lock().unwrap();
+            let pointers = self.pointers.lock().unwrap();
+            pointers
+                .keys()
+                .filter(|id| !opened_on.contains_key(*id) && bot_id.as_ref().is_none_or(|bot_id| bot_id == *id))
+                .cloned()
+                .collect()
+        };
+        for id in alone {
+            self.running_on(&id).await;
+        }
+        for vm_name in vm_names {
+            let bots: Vec<String> = {
+                let opened_on = self.opened_on.lock().unwrap();
+                opened_on.iter().filter(|(_, vm)| **vm == vm_name).map(|(id, _)| id.clone()).collect()
+            };
+            let mut in_use = false;
+            for id in bots {
+                in_use |= self.running_on(&id).await.as_deref() == Some(&vm_name);
+            }
+            if !in_use {
+                self.drop_screen(&vm_name);
+            }
+        }
+    }
+
+    /// The VM this Bot's computer runs in now. One that isn't running loses its pointer.
+    async fn running_on(&self, bot_id: &str) -> Option<String> {
+        let computer = self.host.computer(bot_id).await.filter(|c| c.state == BotComputerRunState::Running);
+        if computer.is_none() {
+            self.pointers.lock().unwrap().remove(bot_id);
+        }
+        computer.map(|computer| computer.vm_name)
+    }
+
+    fn drop_screen(&self, vm_name: &str) {
+        let removed = self.screens.lock().unwrap().remove(vm_name);
         if let Some(entry) = removed {
             let mut rx = entry.result.clone();
             crate::host::spawn_detached(async move {
@@ -213,15 +251,17 @@ impl BotComputerSessionsRegistry {
         connection: BotComputerConnection,
         cancel: Option<CancelToken>,
     ) -> Result<Arc<dyn BotComputerScreen>, BotComputerError> {
+        let vm_name = connection.vm_name.clone();
+        self.opened_on.lock().unwrap().insert(bot_id.to_owned(), vm_name.clone());
         let key = connection_key(&connection);
         let entry = {
-            let existing = self.screens.lock().unwrap().get(bot_id).cloned();
+            let existing = self.screens.lock().unwrap().get(&vm_name).cloned();
             if let Some(cached) = existing
                 && cached.key == key
             {
                 cached
             } else {
-                self.drop_screen(bot_id);
+                self.drop_screen(&vm_name);
                 if cancel.as_ref().is_some_and(CancelToken::is_cancelled) {
                     return Err(screen_open_cancelled());
                 }
@@ -235,9 +275,9 @@ impl BotComputerSessionsRegistry {
                     settled: std::sync::atomic::AtomicBool::new(false),
                     result: rx,
                 });
-                self.screens.lock().unwrap().insert(bot_id.to_owned(), Arc::clone(&shared));
+                self.screens.lock().unwrap().insert(vm_name.clone(), Arc::clone(&shared));
                 let screens_map = Arc::clone(&self.screens);
-                let bot_id_owned = bot_id.to_owned();
+                let opened_vm = vm_name.clone();
                 let shared_bg = Arc::clone(&shared);
                 tokio::spawn(async move {
                     let res = factory.open(&connection, open_cancel).await;
@@ -250,8 +290,8 @@ impl BotComputerSessionsRegistry {
                         }
                         Err(_) => {
                             let mut map = screens_map.lock().unwrap();
-                            if map.get(&bot_id_owned).is_some_and(|e| Arc::ptr_eq(e, &shared_bg)) {
-                                map.remove(&bot_id_owned);
+                            if map.get(&opened_vm).is_some_and(|e| Arc::ptr_eq(e, &shared_bg)) {
+                                map.remove(&opened_vm);
                             }
                         }
                     }
@@ -304,8 +344,8 @@ impl BotComputerSessionsRegistry {
                         entry.abandoned.store(true, std::sync::atomic::Ordering::SeqCst);
                         entry.cancel.cancel();
                         let mut map = self.screens.lock().unwrap();
-                        if map.get(bot_id).is_some_and(|e| Arc::ptr_eq(e, &entry)) {
-                            map.remove(bot_id);
+                        if map.get(&vm_name).is_some_and(|e| Arc::ptr_eq(e, &entry)) {
+                            map.remove(&vm_name);
                         }
                     }
                 }

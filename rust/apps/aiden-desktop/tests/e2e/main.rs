@@ -92,6 +92,7 @@ mod interrupted_reply_resume;
 mod keep_going_goals;
 mod keep_going_goals_computer_use;
 mod keyboard_shortcuts_dialog;
+mod linux_computer_fakes;
 mod linux_window_controls;
 mod lmstudio_chat_attachments;
 mod managed_worktree_delete_restore;

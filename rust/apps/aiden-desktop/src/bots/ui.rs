@@ -53,7 +53,7 @@ use aiden_feature_bots_pages::chat_pause::{
     BotChatPauseAction, BotChatPauseState, BotSessionState, bot_chat_pause_slot,
 };
 use aiden_feature_bots_pages::computer_section::{
-    BotComputerSectionAction, BotComputerSectionState, bot_computer_section,
+    BotComputerSectionState, BotComputerSectionView, bot_computer_section,
 };
 use aiden_feature_bots_pages::computer_tab::{
     BotComputerTabAction, BotComputerTabState, bot_computer_activity_card, bot_computer_tab_view,
@@ -117,7 +117,7 @@ use aiden_feature_bots_pages::chat_places::{
     started_chat_working,
 };
 
-use super::panel::{BotComputerTask, BotPanelPart};
+use super::panel::BotPanelPart;
 use super::pending_changes::{Attempt, ChangeSlot, NotSent, SavedChange};
 use super::runtime::DESKTOP_AUDIENCE_ID;
 use crate::app::App;
@@ -866,13 +866,8 @@ impl BotsUiState {
             delete_confirm: None,
             browser_tab: default_browser_tab(),
             computer_section: BotComputerSectionState {
-                bot_id: String::new(),
-                bot_name: String::new(),
                 supported: cfg!(target_os = "macos"),
-                status: None,
-                status_error: false,
-                acting: false,
-                confirm: None,
+                ..BotComputerSectionState::default()
             },
             computer_tab: BotComputerTabState::new(
                 String::new(),
@@ -1696,11 +1691,8 @@ fn bot_side_panel_view(
             // Real Bot computer section (`aiden_feature_bots_pages::computer_section`).
             body = body.child(bot_computer_section::<App>(
                 &s.bots_ui.computer_section,
-                Rc::new(|app: &mut App, action: BotComputerSectionAction| {
-                    handle_bot_computer_section_action(app, action);
-                }),
-                p,
-                t,
+                &super::computers::section_actions(),
+                BotComputerSectionView { viewport: s.viewport(), m: &look.m, p, t },
             ));
             body = body.child(
                 Button::new("ba-disable-tool-btn", "Disable a tool")
@@ -1790,11 +1782,8 @@ fn bot_side_panel_view(
             } else {
                 body = body.child(bot_computer_section::<App>(
                     &s.bots_ui.computer_section,
-                    Rc::new(|app: &mut App, action: BotComputerSectionAction| {
-                        handle_bot_computer_section_action(app, action);
-                    }),
-                    p,
-                    t,
+                    &super::computers::section_actions(),
+                    BotComputerSectionView { viewport: s.viewport(), m: &kit(s).2, p, t },
                 ));
             }
         }
@@ -2105,55 +2094,6 @@ fn handle_bot_browser_action(app: &mut App, action: BotBrowserToolbarAction) {
         }
     }
     app.bots_ui.browser_tab.apply_toolbar_action(&action);
-    app.sync();
-}
-
-fn handle_bot_computer_section_action(app: &mut App, action: BotComputerSectionAction) {
-    let bot_id = app.bots_ui.active_bot_id.clone();
-    match action {
-        BotComputerSectionAction::OpenSettings => {
-            app.navigate(Route::Settings { section: Some("bot-computers".to_owned()) });
-        }
-        BotComputerSectionAction::Give => {
-            app.bots_ui.computer_section.acting = true;
-            app.bots_ui.computer_section.confirm = None;
-            if let Some(bot_id) = bot_id {
-                app.services.bots.bot_computer_task_async(&bot_id, BotComputerTask::Give);
-            }
-        }
-        BotComputerSectionAction::Stop => {
-            app.bots_ui.computer_section.acting = true;
-            if let Some(bot_id) = bot_id {
-                app.services.bots.bot_computer_task_async(&bot_id, BotComputerTask::Stop);
-            }
-        }
-        BotComputerSectionAction::OpenConfirm(confirm) => {
-            app.bots_ui.computer_section.confirm = Some(confirm);
-        }
-        BotComputerSectionAction::CancelConfirm => {
-            app.bots_ui.computer_section.confirm = None;
-        }
-        BotComputerSectionAction::ConfirmReset => {
-            app.bots_ui.computer_section.confirm = None;
-            app.bots_ui.computer_section.acting = true;
-            if let Some(bot_id) = bot_id {
-                app.services.bots.bot_computer_task_async(&bot_id, BotComputerTask::Reset);
-            }
-        }
-        BotComputerSectionAction::ConfirmRemove => {
-            app.bots_ui.computer_section.confirm = None;
-            app.bots_ui.computer_section.acting = true;
-            if let Some(bot_id) = bot_id {
-                app.services.bots.bot_computer_task_async(&bot_id, BotComputerTask::Remove);
-            }
-        }
-        BotComputerSectionAction::RetryStatus => {
-            app.bots_ui.computer_section.status_error = false;
-            if let Some(bot_id) = bot_id {
-                app.services.bots.bot_computer_refresh_async(&bot_id);
-            }
-        }
-    }
     app.sync();
 }
 
@@ -6847,36 +6787,35 @@ mod tests {
 
     #[test]
     fn computer_section_and_tab_actions_use_the_real_bot_computer_service() {
+        use aiden_feature_bots_pages::computer_section::{BotComputerConfirm, BotComputerSectionAction as Action};
         let (_dir, mut app) = test_app();
-        handle_bot_computer_section_action(
-            &mut app,
-            BotComputerSectionAction::OpenConfirm(
-                aiden_feature_bots_pages::computer_section::BotComputerConfirm::Reset,
-            ),
-        );
-        assert_eq!(
-            app.bots_ui.computer_section.confirm,
-            Some(aiden_feature_bots_pages::computer_section::BotComputerConfirm::Reset)
-        );
-        handle_bot_computer_section_action(&mut app, BotComputerSectionAction::CancelConfirm);
+        let press = super::super::computers::section_actions();
+        press(&mut app, Action::Reset);
+        assert_eq!(app.bots_ui.computer_section.confirm, Some(BotComputerConfirm::Reset));
+        press(&mut app, Action::CancelConfirm);
         assert!(app.bots_ui.computer_section.confirm.is_none());
-        handle_bot_computer_section_action(&mut app, BotComputerSectionAction::Give);
-        assert!(app.bots_ui.computer_section.acting);
-        handle_bot_computer_section_action(&mut app, BotComputerSectionAction::ConfirmRemove);
+        press(&mut app, Action::Remove);
+        press(&mut app, Action::Confirm);
         assert!(app.bots_ui.computer_section.acting);
         assert!(app.bots_ui.computer_section.confirm.is_none());
 
         let status = serde_json::json!({
             "supported": true,
             "status": {
-                "setup": { "kind": "ready", "baseVersion": "26.6.2", "baseBuild": "25G83", "updateAvailable": false },
-                "settings": { "maxRunning": 2, "idleStopMinutes": 10 },
+                "setup": {
+                    "kind": "ready", "baseVersion": "13", "baseBuild": "20261123-2671", "updateAvailable": false
+                },
+                "settings": { "maxRunning": 2, "idleStopMinutes": 10, "defaultComputerMode": "shared" },
                 "diskUsedBytes": 0,
+                "vms": [],
                 "computers": [{
                     "botId": "bot-ui-test",
                     "vmName": "aiden-bot-0123456789abcdef",
+                    "computerId": "aiden-bot-0123456789abcdef",
+                    "computerName": "Planner's computer",
+                    "shared": false,
                     "state": "running",
-                    "baseBuild": "25G83",
+                    "baseBuild": "20261123-2671",
                     "outdated": false,
                     "controller": "bot",
                     "activity": "Clicking Save"
@@ -6886,7 +6825,8 @@ mod tests {
                     "baseDiskBytes": 1,
                     "setupFreeBytes": 1,
                     "memoryPerComputerBytes": 1,
-                    "baseVersion": "26.6.2"
+                    "baseVersion": "13",
+                    "maxRunningLimit": 2
                 }
             }
         });
@@ -6894,6 +6834,7 @@ mod tests {
         assert!(!app.bots_ui.computer_section.acting);
         assert!(app.bots_ui.computer_section.status.is_some());
         assert!(app.bots_ui.computer_tab.computer.is_some());
+        assert!(app.bots_ui.chat_pane.computers.settled, "the chat's cards know the computers too");
 
         app.bots_ui.computer_tab.supported = true;
         handle_bot_computer_tab_action(&mut app, BotComputerTabAction::StartComputer);

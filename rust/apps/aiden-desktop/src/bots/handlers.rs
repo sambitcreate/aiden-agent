@@ -1729,14 +1729,20 @@ mod tests {
                 let bot_id = bot_id.to_owned();
                 Box::pin(async move {
                     Some(BotComputerStatus {
+                        // Nothing assigned this Bot a computer, so control goes by the Bot's id.
+                        computer_id: bot_id.clone(),
                         bot_id,
                         vm_name: "aiden-bot-test".to_owned(),
+                        computer_name: "Research".to_owned(),
+                        shared: false,
                         state: BotComputerRunState::Stopped,
                         base_build: "v1".to_owned(),
                         outdated: false,
                         last_used_at: None,
                         controller: BotComputerController::Bot,
                         activity: None,
+                        active_bot_id: None,
+                        queue_position: None,
                     })
                 })
             }

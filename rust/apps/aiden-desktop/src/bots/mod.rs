@@ -8,6 +8,7 @@ pub mod authority;
 pub mod bubble_feed;
 pub mod bubbles;
 pub(crate) mod chat_sync;
+pub(crate) mod computers;
 pub mod connect_cards;
 mod connector_transport;
 mod execution_issues;

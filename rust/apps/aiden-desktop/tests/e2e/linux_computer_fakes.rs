@@ -14,9 +14,9 @@ use aiden_bot_computers::host::{
 use aiden_bot_computers::lume_cli::{LumeCommand, LumeInvocation, LumeRunResult, RunLumeOptions};
 use aiden_bot_computers::resources::BotComputerResourceProbe;
 use aiden_bot_computers::restore_image_download::{RestoreImageFetcher, RestoreImageSpec};
+use aiden_bot_computers::screen_tunnel::{GuestVncTunnel, GuestVncTunnelOpener};
 use aiden_bot_computers::ssh::{GuestSshTarget, ProcessRunner};
 use aiden_bot_computers::types::{BotComputerError, BotComputerErrorCode};
-use aiden_bot_computers::vnc_tunnel::{GuestVncTunnel, GuestVncTunnelOpener};
 use aiden_e2e::AppHarness;
 use serde_json::{Value, json};
 

@@ -67,9 +67,6 @@ rust/crates/aiden-artifacts/src/tool.rs 1664
 rust/crates/aiden-artifacts/tests/parity/runner.rs 1736
 rust/crates/aiden-artifacts/tests/parity/tool.rs 1908
 rust/crates/aiden-artifacts/tests/parity/workspace_artifacts.rs 1647
-rust/crates/aiden-bot-computers/src/computer_tool.rs 1789
-rust/crates/aiden-bot-computers/src/host.rs 3809
-rust/crates/aiden-bot-computers/tests/parity/host.rs 3747
 rust/crates/aiden-bot-routine-events/src/connector_service.rs 1557
 rust/crates/aiden-bot-routine-events/src/connector_watch_composio_probe.rs 1710
 rust/crates/aiden-bot-routine-events/tests/parity/composio_calendar_contract.rs 2191

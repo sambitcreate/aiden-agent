@@ -9,6 +9,7 @@
 
 pub mod assistant_turn_stats;
 pub mod attachment_contract;
+pub mod bot_computer_target;
 pub mod bot_routine_thinking;
 pub mod bots;
 pub mod browser_element_grab;

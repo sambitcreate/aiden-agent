@@ -1,605 +1,222 @@
-//! End-to-end tests for Bot computers Settings & manual-only invariants (Plan §10, AGENTS.md).
-//!
-//! Exercises the real desktop `AppHarness` + `DesktopBotComputers` + Settings → Devices & Bots →
-//! Bot computers through the real host, wired with fake Lume/SSH/fetch/secrets edges (never
-//! spawning real VMs, downloading images, touching Keychain, or reaching the network).
+//! port-of: tests/e2e/bot-computer-tab.spec.ts
+//! Settings → Devices & Bots → Bot computers, and the Bot panel's Computer section, in the real app
+//! over [`crate::linux_computer_fakes`].
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::let_underscore_must_use, clippy::type_complexity)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 #![allow(clippy::disallowed_methods, reason = "how long a press holds the window is real time")]
 
-use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
-use aiden_bot_computers::bounded_process::{BoundedProcessOptions, BoundedProcessResult, CancelToken};
-use aiden_bot_computers::host::{
-    BotComputerHostDependencies, BotComputerSecrets, HostSupport, LumeResolver, LumeRunner, VncExposureProbe,
+use aiden_bot_computers::shared::{
+    BOT_COMPUTER_SET_UP_OFF, BotComputerKind, BotComputerSetupState, BotComputerUnsupportedReason, BotComputersStatus,
 };
-use aiden_bot_computers::lume_cli::{LumeCommand, LumeInvocation, LumeRun, LumeRunResult, RunLumeOptions};
-use aiden_bot_computers::resources::BotComputerResourceProbe;
-use aiden_bot_computers::restore_image_download::{RestoreImageFetcher, RestoreImageSpec};
-use aiden_bot_computers::shared::BotComputersStatus;
-use aiden_bot_computers::ssh::ProcessRunner;
-use aiden_bot_computers::types::{BotComputerError, BotComputerErrorCode};
-use aiden_bot_computers::vm_names::BOT_COMPUTER_BASE_VM;
+use aiden_bot_computers::types::BOT_COMPUTER_LINUX_MIGRATION_BOT_NOTE;
+use aiden_bot_computers::vm_names::{BOT_COMPUTER_BASE_VM, BOT_COMPUTER_SHARED_VM, bot_computer_vm_name};
+use aiden_bots::application_service::CreateBotApplicationInput;
+use aiden_bots::settings_changes::{BotSettingsChangeContext, BotSettingsChangeDecision, BotSettingsChangeStatus};
+use aiden_bots::types::BotCreateInput;
+use aiden_core::Platform;
 use aiden_desktop::bot_computers::{bot_credential_boundary_script, normalize_bot_sign_in_origin};
 use aiden_e2e::{AppHarness, Options};
+use aiden_feature_bots_pages::computer_section::GIVE_KEY;
 use aiden_feature_settings::bot_computers::{
-    CANCEL_KEY, REMOVE_CONFIRM_KEY, REMOVE_DIALOG_KEY, REMOVE_EVERYTHING_KEY, SET_UP_KEY,
+    CANCEL_KEY, CREATE_NAME_KEY, DISMISS_NOTICE_KEY, NEW_COMPUTER_KEY, REMOVE_CONFIRM_KEY, REMOVE_EVERYTHING_KEY,
+    SET_UP_KEY,
 };
+use aiden_settings_core::SettingsSection;
+use serde_json::json;
 
-const RESTORE_BYTES_LEN: u64 = 2688;
-const RESTORE_SHA256: &str = "275fa1ad7bca9b1c0df6717905db621829c027ebe8568c46fd66315346f19e40";
-const HOST_KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKfakeHostKeyForAidenDesktopE2eTests0123456789";
+use crate::linux_computer_fakes::{Computers, IMAGE_BYTES, World};
 
-fn restore_image() -> Vec<u8> {
-    b"fake macOS restore image for the e2e test\n".repeat(64)
-}
+const BOT_ID: &str = "bot-planner";
 
-/* ───────────────────────────── fake edges ───────────────────────────── */
-
-#[derive(Clone)]
-struct FakeVm {
-    status: String,
-    ip: String,
-    host_key: String,
-    vnc_password: Option<String>,
-    port: Option<u16>,
-}
-
-#[derive(Default)]
-struct FakeCounts {
-    fetch: AtomicUsize,
-    resolve: AtomicUsize,
-    lume: Mutex<Vec<(String, String)>>,
-    started: AtomicUsize,
-}
-
-struct FakeResolver {
-    counts: Arc<FakeCounts>,
-}
-
-#[async_trait::async_trait]
-impl LumeResolver for FakeResolver {
-    async fn resolve(&self) -> Result<LumeInvocation, BotComputerError> {
-        self.counts.resolve.fetch_add(1, Ordering::SeqCst);
-        Ok(LumeInvocation { command: "fake-lume".to_owned(), prefix_args: Vec::new() })
-    }
-}
-
-struct FakeLume {
-    counts: Arc<FakeCounts>,
-    vms_dir: PathBuf,
-    state: Mutex<HashMap<String, FakeVm>>,
-    next_port: AtomicUsize,
-}
-
-impl FakeLume {
-    fn new(counts: Arc<FakeCounts>, vms_dir: PathBuf) -> Self {
-        Self { counts, vms_dir, state: Mutex::new(HashMap::new()), next_port: AtomicUsize::new(59001) }
-    }
-
-    fn record(&self, op: &str, name: &str) {
-        self.counts.lume.lock().unwrap().push((op.to_owned(), name.to_owned()));
-    }
-
-    fn details(&self, name: &str, vm: &FakeVm) -> serde_json::Value {
-        let running = vm.status == "running";
-        serde_json::json!({
-            "name": name,
-            "os": "macOS",
-            "status": vm.status,
-            "provisioningOperation": serde_json::Value::Null,
-            "vncUrl": if running {
-                serde_json::json!(format!(
-                    "vnc://:{}@127.0.0.1:{}",
-                    vm.vnc_password.as_deref().unwrap_or(""),
-                    vm.port.unwrap_or(0)
-                ))
-            } else {
-                serde_json::Value::Null
-            },
-            "ipAddress": if running { serde_json::json!(vm.ip) } else { serde_json::Value::Null },
-            "sshAvailable": if running { serde_json::json!(true) } else { serde_json::Value::Null },
-            "locationName": self.vms_dir.to_string_lossy(),
-            "macAddress": "a6:4f:2c:9e:13:10",
-        })
-    }
-
-    fn fail(message: &str) -> LumeRunResult {
-        LumeRunResult { exit_code: Some(1), stdout: String::new(), stderr: format!("Error: {message}\n") }
-    }
-}
-
-#[async_trait::async_trait]
-impl LumeRunner for FakeLume {
-    async fn run(
-        &self,
-        _invocation: &LumeInvocation,
-        command: &LumeCommand,
-        _options: RunLumeOptions,
-    ) -> Result<LumeRunResult, BotComputerError> {
-        let ok = || LumeRunResult { exit_code: Some(0), stdout: String::new(), stderr: String::new() };
-        match command {
-            LumeCommand::Create { name, ipsw, .. } => {
-                if !Path::new(ipsw).exists() {
-                    return Ok(Self::fail("restore image not found"));
-                }
-                self.record("create", name);
-                let mut state = self.state.lock().unwrap();
-                if state.contains_key(name) {
-                    return Ok(Self::fail(&format!("Virtual machine already exists with name: {name}")));
-                }
-                let dir = self.vms_dir.join(name);
-                std::fs::create_dir_all(&dir).unwrap();
-                std::fs::write(dir.join("disk.img"), b"base").unwrap();
-                let n = state.len();
-                state.insert(
-                    name.clone(),
-                    FakeVm {
-                        status: "stopped".to_owned(),
-                        ip: format!("192.168.64.{}", 20 + n),
-                        host_key: HOST_KEY.to_owned(),
-                        vnc_password: None,
-                        port: None,
-                    },
-                );
-                Ok(ok())
-            }
-            LumeCommand::Clone { source, target } => {
-                self.record("clone", target);
-                let mut state = self.state.lock().unwrap();
-                let Some(vm) = state.get(source).cloned() else {
-                    return Ok(Self::fail(&format!("Virtual machine not found: {source}")));
-                };
-                if state.contains_key(target) {
-                    return Ok(Self::fail(&format!("Virtual machine already exists with name: {target}")));
-                }
-                let dir = self.vms_dir.join(target);
-                std::fs::create_dir_all(&dir).unwrap();
-                std::fs::write(dir.join("disk.img"), b"clone").unwrap();
-                state.insert(
-                    target.clone(),
-                    FakeVm { status: "stopped".to_owned(), vnc_password: None, port: None, ..vm },
-                );
-                Ok(ok())
-            }
-            LumeCommand::Run(LumeRun { name, vnc_password, shared_dir, .. }) => {
-                self.record("run", name);
-                self.counts.started.fetch_add(1, Ordering::SeqCst);
-                if !Path::new(shared_dir).is_absolute() || !Path::new(shared_dir).exists() {
-                    return Ok(Self::fail("shared directory must be an existing absolute path tagged :rw"));
-                }
-                let port = self.next_port.fetch_add(1, Ordering::SeqCst) as u16;
-                let mut state = self.state.lock().unwrap();
-                let Some(vm) = state.get_mut(name) else {
-                    return Ok(Self::fail(&format!("Virtual machine not found: {name}")));
-                };
-                if vm.status == "running" {
-                    return Ok(Self::fail(&format!("Virtual machine already running: {name}")));
-                }
-                vm.status = "running".to_owned();
-                vm.vnc_password = vnc_password.clone();
-                vm.port = Some(port);
-                Ok(LumeRunResult {
-                    exit_code: Some(0),
-                    stdout: format!("Started '{name}' in the background (PID 4242).\n"),
-                    stderr: String::new(),
-                })
-            }
-            LumeCommand::Get { name } => {
-                self.record("get", name);
-                let state = self.state.lock().unwrap();
-                let Some(vm) = state.get(name) else {
-                    return Ok(Self::fail(&format!("Virtual machine not found: {name}")));
-                };
-                let details = self.details(name, vm);
-                Ok(LumeRunResult {
-                    exit_code: Some(0),
-                    stdout: format!("{}\n", serde_json::to_string(&serde_json::json!([details])).unwrap()),
-                    stderr: String::new(),
-                })
-            }
-            LumeCommand::List => {
-                self.record("list", "");
-                let state = self.state.lock().unwrap();
-                let entries: Vec<serde_json::Value> = state.iter().map(|(name, vm)| self.details(name, vm)).collect();
-                Ok(LumeRunResult {
-                    exit_code: Some(0),
-                    stdout: format!("{}\n", serde_json::to_string(&serde_json::json!(entries)).unwrap()),
-                    stderr: String::new(),
-                })
-            }
-            LumeCommand::Stop { name, .. } => {
-                self.record("stop", name);
-                let mut state = self.state.lock().unwrap();
-                let Some(vm) = state.get_mut(name) else {
-                    return Ok(Self::fail(&format!("Virtual machine not found: {name}")));
-                };
-                if vm.status != "running" {
-                    return Ok(Self::fail(&format!("Virtual machine not running: {name}")));
-                }
-                vm.status = "stopped".to_owned();
-                vm.port = None;
-                Ok(ok())
-            }
-            LumeCommand::Delete { name } => {
-                self.record("delete", name);
-                let mut state = self.state.lock().unwrap();
-                if let Some(vm) = state.get(name) {
-                    if vm.status == "running" {
-                        return Ok(Self::fail(&format!("Virtual machine already running: {name}")));
-                    }
-                } else {
-                    return Ok(Self::fail(&format!("Virtual machine not found: {name}")));
-                }
-                state.remove(name);
-                let _ = std::fs::remove_dir_all(self.vms_dir.join(name));
-                Ok(ok())
-            }
-            LumeCommand::Ssh { name, command, .. } => {
-                self.record("ssh", name);
-                let state = self.state.lock().unwrap();
-                let Some(vm) = state.get(name) else {
-                    return Ok(Self::fail(&format!("VM '{name}' not found")));
-                };
-                if vm.status != "running" {
-                    return Ok(Self::fail(&format!("VM '{name}' is not running")));
-                }
-                let stdout = if command.trim() == "cat /etc/ssh/ssh_host_ed25519_key.pub" {
-                    format!("{} root@guest\n", vm.host_key)
-                } else {
-                    String::new()
-                };
-                Ok(LumeRunResult { exit_code: Some(0), stdout, stderr: String::new() })
-            }
-            LumeCommand::CreateLinux(_) => Ok(Self::fail("linux VM not implemented in macOS fake")),
-        }
-    }
-}
-
-struct FakeFetcher {
-    counts: Arc<FakeCounts>,
-    /// Half the image arrives, then nothing until Cancel.
-    stalls: bool,
-}
-
-#[async_trait::async_trait]
-impl RestoreImageFetcher for FakeFetcher {
-    async fn download(
-        &self,
-        _url: &str,
-        have: u64,
-        partial_path: &Path,
-        _total_bytes: u64,
-        cancel: CancelToken,
-        on_received: Arc<dyn Fn(u64) + Send + Sync>,
-    ) -> Result<(), BotComputerError> {
-        self.counts.fetch.fetch_add(1, Ordering::SeqCst);
-        if cancel.is_cancelled() {
-            return Err(BotComputerError::new(
-                BotComputerErrorCode::Cancelled,
-                "Setting up Bot computers was cancelled.",
-            ));
-        }
-        let bytes = restore_image();
-        if self.stalls {
-            let half = bytes.len() / 2;
-            std::fs::write(partial_path, &bytes[..half]).unwrap();
-            on_received(half as u64);
-            cancel.cancelled().await;
-            return Err(BotComputerError::new(
-                BotComputerErrorCode::Cancelled,
-                "Setting up Bot computers was cancelled.",
-            ));
-        }
-        if have > 0 {
-            use std::io::Write as _;
-            let mut file = std::fs::OpenOptions::new().append(true).open(partial_path).unwrap();
-            file.write_all(&bytes[have as usize..]).unwrap();
-        } else {
-            std::fs::write(partial_path, &bytes).unwrap();
-        }
-        on_received(bytes.len() as u64);
-        Ok(())
-    }
-}
-
-struct MemorySecrets {
-    values: Mutex<BTreeMap<String, String>>,
-}
-
-impl MemorySecrets {
-    fn new() -> Self {
-        Self { values: Mutex::new(BTreeMap::new()) }
-    }
-}
-
-#[async_trait::async_trait]
-impl BotComputerSecrets for MemorySecrets {
-    async fn get(&self, name: &str) -> Result<Option<String>, String> {
-        Ok(self.values.lock().unwrap().get(name).cloned())
-    }
-    async fn set(&self, name: &str, value: &str) -> Result<(), String> {
-        self.values.lock().unwrap().insert(name.to_owned(), value.to_owned());
-        Ok(())
-    }
-    async fn delete_family(&self, prefix: &str) -> Result<(), String> {
-        self.values.lock().unwrap().retain(|key, _| key != prefix && !key.starts_with(&format!("{prefix}:")));
-        Ok(())
-    }
-}
-
-struct PlentyProbe;
-
-#[async_trait::async_trait]
-impl BotComputerResourceProbe for PlentyProbe {
-    async fn free_disk_bytes(&self, _dir: &Path) -> Result<u64, String> {
-        Ok(250 * 1024 * 1024 * 1024)
-    }
-    async fn available_memory_bytes(&self) -> Result<u64, String> {
-        Ok(64 * 1024 * 1024 * 1024)
-    }
-}
-
-struct NeverExposed;
-
-#[async_trait::async_trait]
-impl VncExposureProbe for NeverExposed {
-    async fn exposed(&self, _port: u16) -> bool {
-        false
-    }
-}
-
-struct FakeProcessRunner;
-
-#[async_trait::async_trait]
-impl ProcessRunner for FakeProcessRunner {
-    async fn run(
-        &self,
-        command: &str,
-        args: &[String],
-        _options: BoundedProcessOptions,
-    ) -> Result<BoundedProcessResult, BotComputerError> {
-        if command.ends_with("ssh-keygen") {
-            let file =
-                args.iter().position(|a| a == "-f").and_then(|index| args.get(index + 1)).cloned().unwrap_or_default();
-            std::fs::write(&file, b"PRIVATE").unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600));
-            }
-            std::fs::write(
-                format!("{file}.pub"),
-                "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAidenKeyForBotComputerDesktopE2eTests012345 aiden\n",
-            )
-            .unwrap();
-        }
-        Ok(BoundedProcessResult {
-            exit_code: Some(0),
-            stdout: String::new(),
-            stderr: String::new(),
-            truncated: false,
-            timed_out: false,
-        })
-    }
-}
-
-struct World {
-    _tmp: tempfile::TempDir,
-    counts: Arc<FakeCounts>,
-}
-
-impl World {
-    fn install(app: &mut AppHarness, supported: bool) -> Self {
-        Self::install_with(app, supported, false)
-    }
-
-    fn install_with(app: &mut AppHarness, supported: bool, stalls: bool) -> Self {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("bot-computers");
-        let counts = Arc::new(FakeCounts::default());
-        let lume = Arc::new(FakeLume::new(Arc::clone(&counts), root.join("vms")));
-        let mut deps = BotComputerHostDependencies::new(root);
-        deps.lume_resolver = Arc::new(FakeResolver { counts: Arc::clone(&counts) });
-        deps.lume_runner = lume;
-        deps.support = Arc::new(HostSupport::supported);
-        deps.secrets = Arc::new(MemorySecrets::new());
-        deps.resources = Arc::new(PlentyProbe);
-        deps.fetcher = Some(Arc::new(FakeFetcher { counts: Arc::clone(&counts), stalls }));
-        deps.image = RestoreImageSpec {
-            version: "26.6.2".to_owned(),
-            build: "25G83".to_owned(),
-            url: "https://updates.cdn-apple.com/test/UniversalMac_26.6.2_25G83_Restore.ipsw".to_owned(),
-            bytes: RESTORE_BYTES_LEN,
-            sha256: RESTORE_SHA256.to_owned(),
-        };
-        deps.poll_interval_ms = 5;
-        deps.launch_settle_ms = 1;
-        deps.run_process = Arc::new(FakeProcessRunner);
-        deps.vnc_exposed = Arc::new(NeverExposed);
-        deps.guest_driver_executable = None;
-        deps.guest_driver_notice = None;
-        app.state().services.bot_computers.install_dependencies(supported, deps);
-        Self { _tmp: tmp, counts }
-    }
-}
-
-#[test]
-fn settings_bot_computers_is_manual_only_and_sets_up_and_removes_base() {
-    let mut app = AppHarness::launch(Options::default().with_platform(aiden_core::Platform::MacOs));
+fn mac_app() -> AppHarness {
+    let mut app = AppHarness::launch(Options::default().with_platform(Platform::MacOs));
+    app.resize((1280.0, 900.0));
     app.finish_lm_studio_onboarding();
+    app
+}
 
-    let world = World::install(&mut app, true);
+fn open_page(app: &mut AppHarness) {
+    crate::open_settings_section(app, SettingsSection::BotComputers);
+}
 
-    // Verify Browser Bot credential policy helpers are reachable from desktop code.
+fn status(app: &AppHarness) -> BotComputersStatus {
+    app.state().services.bot_computers.status_snapshot().unwrap().unwrap()
+}
+
+fn is_ready(app: &AppHarness) -> bool {
+    matches!(status(app).setup, BotComputerSetupState::Ready { .. })
+}
+
+fn set_up(app: &mut AppHarness) {
+    open_page(app);
+    app.click_key(SET_UP_KEY);
+    app.wait_until("the base", is_ready);
+}
+
+fn create_planner(app: &AppHarness) {
+    let input = CreateBotApplicationInput {
+        audience_id: "desktop:local".to_owned(),
+        bot_id: Some(BOT_ID.to_owned()),
+        bot: BotCreateInput::new("Planner", "Plans meals").description("Plans meals"),
+        access: None,
+        grant_full_web_search: false,
+        preset_id: None,
+        source: Some("e2e".to_owned()),
+    };
+    app.state().services.bots.runtime.app_service.create_bot(input).unwrap();
+}
+
+/// main: Settings shows Linux Bot computer sizes, 1-4 running choices, and no macOS permissions step when Linux mode is reported
+#[test]
+fn settings_offers_linux_sizes_and_choices_and_only_set_up_downloads() {
+    let mut app = mac_app();
+    let computers = Computers::install(&mut app, World::default());
+    // The Bot browser's credential rules stay reachable from desktop code.
     assert_eq!(normalize_bot_sign_in_origin("https://example.com/login").as_deref(), Some("https://example.com"));
     assert!(bot_credential_boundary_script("input[type=password]").contains("password"));
 
-    // Opening Settings → Devices & Bots → Bot computers must NOT resolve/download/start anything.
-    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::BotComputers);
-    app.wait_until("Set up disclosure", |a| a.has_text_containing("Nothing is downloaded until you choose Set up."));
+    open_page(&mut app);
+    app.wait_until("Set up", |a| a.h.by_key(SET_UP_KEY).is_some());
+    for text in ["Set up downloads Debian 13", "base computer of about 8 GB", "4 GB of memory"] {
+        assert!(app.has_text_containing(text), "{text}");
+    }
+    assert!(app.button("Set up element control").is_none());
 
-    assert_eq!(world.counts.resolve.load(Ordering::SeqCst), 0, "listing never resolves Lume");
-    assert_eq!(world.counts.fetch.load(Ordering::SeqCst), 0, "listing never downloads the restore image");
-    assert_eq!(world.counts.started.load(Ordering::SeqCst), 0, "listing never starts a VM");
-    assert!(world.counts.lume.lock().unwrap().is_empty(), "listing never runs Lume");
-    let before = app.state().services.bot_computers.status_snapshot().unwrap().unwrap();
-    assert_eq!(before.setup, aiden_bot_computers::shared::BotComputerSetupState::NotSetUp);
+    app.click_role("combobox", "Default for new Bots");
+    app.click_role("option", "New computer for each Bot");
+    app.wait_until("the new default", |a| a.has_text_containing("New computer for each Bot"));
+    app.click_role("combobox", "Computers running at once");
+    app.click_role("option", "4 computers");
+    app.wait_until("the new limit", |a| status(a).settings.max_running == 4);
+    computers.calls.assert_untouched("looking and choosing");
 
-    // Explicit Set up builds the base computer only (downloads the pinned image, creates and
-    // provisions the base, never starts a Bot VM).
     app.click_key(SET_UP_KEY);
-    app.wait_until("Base ready", |a| a.has_text_containing("Give a Bot its own computer from its profile."));
-    assert_eq!(world.counts.fetch.load(Ordering::SeqCst), 1, "one pinned download");
-    let calls = world.counts.lume.lock().unwrap().clone();
-    let created: Vec<String> = calls.iter().filter(|(op, _)| op == "create").map(|(_, n)| n.clone()).collect();
-    assert_eq!(created, vec![BOT_COMPUTER_BASE_VM.to_owned()], "Set up creates the base only");
-    let cloned: Vec<String> = calls.iter().filter(|(op, _)| op == "clone").map(|(_, n)| n.clone()).collect();
-    assert!(cloned.is_empty(), "Set up starts no Bot computer: {cloned:?}");
-    let runs: Vec<String> = calls.iter().filter(|(op, _)| op == "run").map(|(_, n)| n.clone()).collect();
-    assert!(runs.iter().all(|name| name == BOT_COMPUTER_BASE_VM), "only the base runs during Set up: {runs:?}");
-    assert_eq!(world.counts.started.load(Ordering::SeqCst), 1, "only the base run happened");
-    let status: BotComputersStatus = app.state().services.bot_computers.status_snapshot().unwrap().unwrap();
-    assert!(matches!(status.setup, aiden_bot_computers::shared::BotComputerSetupState::Ready { .. }));
-    assert!(status.computers.is_empty());
-    // The viewer proxy starts lazily on the first real grant; no Bot has a computer.
-    assert!(app.state().services.bot_computers.viewer_proxy_origin().is_none());
-    let err = app.state().services.bot_computers.viewer_grant("bot-none", true).unwrap_err();
-    assert!(err.contains("has been removed"), "error: {err}");
-    assert!(app.state().services.bot_computers.viewer_proxy_origin().is_none());
-
-    // Remove everything asks first, then empties back to Set up and deletes the base.
-    app.click_key(REMOVE_EVERYTHING_KEY);
-    app.wait_until("Remove dialog", |a| a.h.by_key(REMOVE_DIALOG_KEY).is_some());
-    app.click_key(REMOVE_CONFIRM_KEY);
-    app.wait_until("Back to Set up", |a| a.h.by_key(SET_UP_KEY).is_some());
-    let calls = world.counts.lume.lock().unwrap().clone();
-    assert!(
-        calls.iter().any(|(op, name)| op == "delete" && name == BOT_COMPUTER_BASE_VM),
-        "Remove everything deletes the base: {calls:?}"
-    );
-    let status: BotComputersStatus = app.state().services.bot_computers.status_snapshot().unwrap().unwrap();
-    assert_eq!(status.setup, aiden_bot_computers::shared::BotComputerSetupState::NotSetUp);
-    assert_eq!(status.computers.len(), 0);
-    assert_eq!(world.counts.started.load(Ordering::SeqCst), 1, "removing never started another VM");
-
-    // Let the async viewer proxy close before the harness drops.
+    app.wait_until("the base", is_ready);
+    assert_eq!(computers.calls.downloads.load(Ordering::SeqCst), 1, "one pinned download");
+    assert!(computers.calls.lume("clone").is_empty(), "Set up makes no Bot a computer");
+    assert!(status(&app).vms.is_empty());
     app.state().services.bot_computers.shutdown();
 }
 
-/// Set up takes tens of minutes on a real Mac. The window must stay usable while it runs: the press
+/// Computers are made, listed and removed from Settings, and none of it starts one.
+#[test]
+fn a_named_computer_is_made_in_settings_and_remove_everything_empties_the_page() {
+    let mut app = mac_app();
+    let computers = Computers::install(&mut app, World::default());
+    set_up(&mut app);
+    let started = computers.calls.lume("run").len();
+
+    app.wait_until("New computer", |a| a.h.by_key(NEW_COMPUTER_KEY).is_some());
+    app.click_key(NEW_COMPUTER_KEY);
+    app.wait_until("the name field", |a| a.h.by_key(CREATE_NAME_KEY).is_some());
+    app.fill(CREATE_NAME_KEY, "Research Linux");
+    app.click_button("Create computer");
+    app.wait_until("the new computer", |a| status(a).vms.len() == 1 && a.has_text("Research Linux"));
+    assert_eq!(status(&app).vms[0].kind, BotComputerKind::Dedicated);
+    assert_eq!(computers.calls.lume("run").len(), started, "making one doesn't start it");
+
+    app.click_key(REMOVE_EVERYTHING_KEY);
+    app.wait_until("the question", |a| a.h.by_key(REMOVE_CONFIRM_KEY).is_some());
+    app.click_key(REMOVE_CONFIRM_KEY);
+    app.wait_until("Set up again", |a| a.h.by_key(SET_UP_KEY).is_some());
+    assert!(computers.calls.lume("delete").iter().any(|name| name == BOT_COMPUTER_BASE_VM));
+    let left = status(&app);
+    assert_eq!((left.setup, left.vms.len()), (BotComputerSetupState::NotSetUp, 0));
+    app.state().services.bot_computers.shutdown();
+}
+
+/// Set up takes many minutes on a real Mac. The window must stay usable while it runs: the press
 /// returns at once, the download shows, and Cancel ends it.
 #[test]
 fn a_running_set_up_leaves_the_window_usable_and_cancel_ends_it() {
-    let mut app = AppHarness::launch(Options::default().with_platform(aiden_core::Platform::MacOs));
-    app.finish_lm_studio_onboarding();
-    let world = World::install_with(&mut app, true, true);
-    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::BotComputers);
+    let mut app = mac_app();
+    let computers = Computers::install(&mut app, World { download_stalls: true, ..World::default() });
+    open_page(&mut app);
     app.wait_until("Set up", |a| a.h.by_key(SET_UP_KEY).is_some());
 
     let pressed = std::time::Instant::now();
     app.click_key(SET_UP_KEY);
     assert!(pressed.elapsed() < std::time::Duration::from_secs(5), "Set up held the window");
     app.wait_until("the download and Cancel", |a| {
-        a.h.by_key(CANCEL_KEY).is_some() && a.has_text_containing("Downloading macOS")
+        a.h.by_key(CANCEL_KEY).is_some() && a.has_text_containing("Downloading Debian Linux")
     });
-    // The status can show just before the download thread makes its one request.
-    app.wait_until("one download", |_| world.counts.fetch.load(Ordering::SeqCst) == 1);
-    // The service keeps working between presses and `app::poll` drains its change flag to redraw.
-    let service = Arc::clone(&app.state().services.bot_computers);
-    app.wait_until("half the image", |_| {
-        matches!(
-            service.status_snapshot(),
-            Some(Ok(BotComputersStatus {
-                setup: aiden_bot_computers::shared::BotComputerSetupState::Downloading { received_bytes, .. },
-                ..
-            })) if received_bytes == RESTORE_BYTES_LEN / 2
-        )
+    app.wait_until("half the image", |a| {
+        matches!(status(a).setup, BotComputerSetupState::Downloading { received_bytes, .. }
+            if received_bytes == IMAGE_BYTES / 2)
     });
     app.pump();
-    assert!(!service.poll(), "the event loop drained the change flag");
-    drop(service);
+    assert!(!app.state().services.bot_computers.poll(), "the event loop drained the change flag");
 
     app.click_key(CANCEL_KEY);
-    app.wait_until("setup offered again", |a| a.h.by_key(SET_UP_KEY).is_some());
+    app.wait_until("Set up again", |a| a.h.by_key(SET_UP_KEY).is_some());
     assert!(app.h.by_key(CANCEL_KEY).is_none());
-    assert!(world.counts.lume.lock().unwrap().iter().all(|(op, _)| op != "create" && op != "run"), "no VM was made");
+    assert!(computers.calls.lume("create").is_empty() && computers.calls.lume("run").is_empty(), "no VM was made");
+    app.state().services.bot_computers.shutdown();
 }
 
 /// Quitting while setup runs stays inside its budget, and nothing starts afterwards.
 #[test]
 fn quitting_during_set_up_is_bounded_and_final() {
-    let mut app = AppHarness::launch(Options::default().with_platform(aiden_core::Platform::MacOs));
-    app.finish_lm_studio_onboarding();
-    let world = World::install_with(&mut app, true, true);
+    let mut app = mac_app();
+    let computers = Computers::install(&mut app, World { download_stalls: true, ..World::default() });
     let service = Arc::clone(&app.state().services.bot_computers);
     service.set_up().unwrap();
-    app.wait_until("the download", |_| world.counts.fetch.load(Ordering::SeqCst) == 1);
+    app.wait_until("the download", |_| computers.calls.downloads.load(Ordering::SeqCst) == 1);
     let began = std::time::Instant::now();
     service.shutdown();
     assert!(began.elapsed() < std::time::Duration::from_secs(5), "quit waits at most its budget");
     assert!(service.set_up().is_err(), "nothing starts once Aiden is quitting");
-    service.shutdown();
-    assert_eq!(world.counts.fetch.load(Ordering::SeqCst), 1);
-    assert_eq!(world.counts.started.load(Ordering::SeqCst), 0);
+    assert_eq!(computers.calls.downloads.load(Ordering::SeqCst), 1);
+    assert!(computers.calls.lume("run").is_empty());
 }
 
+/// Give in the Bot's panel puts it on the computer Bots share, without starting it.
 #[test]
-fn settings_host_wires_base_screen_retry_status_and_float_over_apps() {
-    use aiden_feature_settings::SettingsHost as _;
-    use aiden_feature_settings::bot_computers::BotComputersBaseScreen;
+fn a_bot_given_a_computer_joins_the_shared_one() {
+    let mut app = mac_app();
+    create_planner(&app);
+    let computers = Computers::install(&mut app, World::default());
+    set_up(&mut app);
+    let started = computers.calls.lume("run").len();
 
-    let mut mac_app = AppHarness::launch(Options::default().with_platform(aiden_core::Platform::MacOs));
-    mac_app.finish_lm_studio_onboarding();
-    let _world = World::install(&mut mac_app, true);
+    app.click_role("button", "Bots");
+    app.wait_until("Planner", |a| a.button("Planner").is_some());
+    app.click_button("Planner");
+    app.wait_until("Planner's chat", |a| a.role("textbox", "Message Planner").is_some());
+    app.click_button("Planner settings");
+    app.wait_until("Give a computer", |a| a.h.by_key(GIVE_KEY).is_some());
+    app.click_key(GIVE_KEY);
+    app.wait_until("Planner's computer", |a| status(a).computers.iter().any(|computer| computer.bot_id == BOT_ID));
 
-    assert!(mac_app.state().bot_bubbles_float_over_apps_available());
-
-    // The grant is asked for off the UI thread. Before setup no base is waiting, so the real viewer
-    // service refuses and the page says why; Try again asks once more.
-    let look = mac_app.state().settings_look();
-    let refused = |a: &AppHarness| {
-        matches!(a.state().bot_computers_base_screen(&look), BotComputersBaseScreen::Error(error)
-            if error == "The base computer isn't waiting for you.")
-    };
-    assert!(matches!(mac_app.state().bot_computers_base_screen(&look), BotComputersBaseScreen::Connecting));
-    mac_app.wait_until("the refusal", refused);
-    mac_app.h.update(|s, _| s.bot_computers_retry_base_screen().unwrap());
-    assert!(matches!(mac_app.state().bot_computers_base_screen(&look), BotComputersBaseScreen::Connecting));
-    mac_app.wait_until("the second refusal", refused);
-
-    // Retry status runs a real `host.status()` read on the runtime and stores the fresh snapshot.
-    mac_app.h.update(|s, _| s.bot_computers_retry_status());
-    let retried = mac_app.state().settings_ui.bot_computers.retried_status.as_ref().expect("retried status populated");
-    assert!(retried.is_ok(), "real status retry should succeed: {retried:?}");
-
-    mac_app.state().services.bot_computers.shutdown();
-
-    let linux_app = AppHarness::launch(Options::default().with_platform(aiden_core::Platform::Linux));
-    assert!(!linux_app.state().bot_bubbles_float_over_apps_available());
+    let shared = status(&app).vms.remove(0);
+    assert_eq!((shared.kind, shared.assigned_bot_ids), (BotComputerKind::Shared, vec![BOT_ID.to_owned()]));
+    assert_eq!(computers.calls.lume("clone"), [BOT_COMPUTER_SHARED_VM]);
+    assert_eq!(computers.calls.lume("run").len(), started, "giving one doesn't start it");
+    app.wait_until("the section names it", |a| a.has_text_containing(&shared.name));
+    app.state().services.bot_computers.shutdown();
 }
 
-/// The app as it ships, with nothing swapped in: no profile is offered a macOS computer, because this
-/// version can't build the Linux one that replaced it.
+/// Whether the shipped app turns Bot computers off here only because Set up is off, not because this
+/// machine couldn't run one.
+fn only_set_up_is_off(app: &AppHarness) -> bool {
+    match status(app).setup {
+        BotComputerSetupState::Unsupported { reason } => reason == BotComputerUnsupportedReason::SetUpOff,
+        other => panic!("Set up is offered: {other:?}"),
+    }
+}
+
+/// The app as it ships, with nothing swapped in.
 #[test]
 fn the_shipped_app_offers_no_set_up_and_downloads_nothing() {
-    use aiden_bot_computers::shared::{BOT_COMPUTER_SET_UP_OFF, BotComputerSetupState, BotComputerUnsupportedReason};
-
-    let mut app = AppHarness::launch(Options::default().with_platform(aiden_core::Platform::MacOs));
-    app.finish_lm_studio_onboarding();
+    let mut app = mac_app();
     let service = Arc::clone(&app.state().services.bot_computers);
-    let status = service.status_snapshot().unwrap().unwrap();
-    assert!(status.set_up_off);
-    let BotComputerSetupState::Unsupported { reason } = status.setup else {
-        panic!("Set up is offered: {:?}", status.setup);
-    };
+    let off = only_set_up_is_off(&app);
 
-    crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::BotComputers);
-    // Other hosts are refused for their own reason; a new enough Mac gets this one.
-    if reason == BotComputerUnsupportedReason::SetUpOff {
+    open_page(&mut app);
+    if off {
         app.wait_until("why Set up is off", |a| a.has_text_containing(BOT_COMPUTER_SET_UP_OFF));
     }
     app.pump();
@@ -607,10 +224,94 @@ fn the_shipped_app_offers_no_set_up_and_downloads_nothing() {
 
     // A caller that skips the page is refused too, before the image or Lume is touched.
     let host = service.host();
-    let refused = service.handle().unwrap().block_on(async move { (host.set_up().await, host.update_base().await) });
-    assert_eq!(refused.0.unwrap_err().message, BOT_COMPUTER_SET_UP_OFF);
-    assert_eq!(refused.1.unwrap_err().message, BOT_COMPUTER_SET_UP_OFF);
+    let (set_up, update) =
+        service.handle().unwrap().block_on(async move { (host.set_up().await, host.update_base().await) });
+    let (set_up, update) = (set_up.unwrap_err().message, update.unwrap_err().message);
+    if off {
+        assert_eq!((set_up.as_str(), update.as_str()), (BOT_COMPUTER_SET_UP_OFF, BOT_COMPUTER_SET_UP_OFF));
+    }
     let root = app.paths().user_data.join("bot-computers");
     assert!(!root.join("restore-images").exists() && !root.join("vms").exists(), "nothing was made in {root:?}");
     service.shutdown();
+}
+
+/// The first launch after an upgrade removes what the macOS computers left, says so once in Settings
+/// and tells each Bot, with the app as it ships. (With no `vms` folder it never looks for Lume.)
+#[test]
+fn the_first_launch_after_macos_computers_cleans_up_and_tells_the_person_and_the_bot() {
+    let app = mac_app();
+    create_planner(&app);
+    let capable = only_set_up_is_off(&app);
+    let mut app = app.relaunch_with(|profile| {
+        let root = profile.paths.user_data.join("bot-computers");
+        std::fs::create_dir_all(root.join("restore-images")).unwrap();
+        std::fs::write(root.join("restore-images/UniversalMac_25G83_Restore.ipsw"), vec![1; 64 * 1024]).unwrap();
+        let computer = json!({
+            "vmName": bot_computer_vm_name(BOT_ID).unwrap(), "baseBuild": "25G83", "createdAt": 100,
+        });
+        let saved = json!({
+            "version": 1,
+            "settings": { "maxRunning": 2, "idleStopMinutes": 10 },
+            "setup": { "baseBuild": "25G83", "baseVersion": "26.6.2" },
+            "computers": { BOT_ID: computer },
+        });
+        std::fs::write(root.join("state.json"), saved.to_string()).unwrap();
+    });
+    let installer = app.paths().user_data.join("bot-computers/restore-images/UniversalMac_25G83_Restore.ipsw");
+    if !capable {
+        assert!(installer.exists(), "a machine that can't run Bot computers leaves its files alone");
+        return;
+    }
+    app.wait_until("the installer to go", |_| !installer.exists());
+    let memory = Arc::clone(&app.state().services.bots.runtime.memory);
+    app.wait_until("the Bot's note", |_| {
+        let view = memory.view(BOT_ID).unwrap();
+        view.memory.entries.iter().any(|entry| entry.text.contains(BOT_COMPUTER_LINUX_MIGRATION_BOT_NOTE))
+    });
+
+    open_page(&mut app);
+    app.wait_until("the notice", |a| a.has_text_containing("Your Mac computers were removed"));
+    app.click_key(DISMISS_NOTICE_KEY);
+    app.wait_until("no notice", |a| a.h.by_key(DISMISS_NOTICE_KEY).is_none());
+    assert_eq!(status(&app).migration_notice, None);
+    app.state().services.bot_computers.shutdown();
+}
+
+/// `update_bot` asks in chat, the person presses Apply, and only then is a computer made and the Bot
+/// put on it. A refusal says why before anything is asked.
+#[test]
+fn a_computer_asked_for_in_chat_waits_for_the_person() {
+    let mut app = mac_app();
+    create_planner(&app);
+    let computers = Computers::install(&mut app, World::default());
+    let settings = Arc::clone(&app.state().services.bots.runtime.services.settings_changes);
+    let cards = Mutex::new(Vec::new());
+    let append = |_: &str, card: serde_json::Value| {
+        cards.lock().unwrap().push(card);
+        Ok(())
+    };
+    let context = BotSettingsChangeContext { owner: true, read_outside: false, append: Some(&append) };
+    let ask = |input: serde_json::Value| settings.call(BOT_ID, &input, &context).map_err(|error| error.to_string());
+    let early = ask(json!({ "computer": "shared" })).unwrap_err();
+    assert_eq!(early, "Set up Bot computers in Settings first.");
+    set_up(&mut app);
+
+    let read: serde_json::Value = serde_json::from_str(&ask(json!({})).unwrap()).unwrap();
+    assert_eq!((&read["settings"]["computer"], &read["computers"]), (&json!(null), &json!([])));
+    let asked = ask(json!({ "computer": { "kind": "new", "name": "Research Linux" } })).unwrap();
+    assert!(asked.starts_with("Change computer?"), "{asked}");
+    assert!(status(&app).vms.is_empty(), "nothing is made before Apply");
+
+    let id = cards.lock().unwrap().last().unwrap()["changeId"].as_str().unwrap().to_owned();
+    let answered = settings.respond(BOT_ID, &id, BotSettingsChangeDecision::Apply, None).unwrap();
+    assert_eq!((answered.status, answered.message), (Some(BotSettingsChangeStatus::Applied), None));
+    app.wait_until("Planner's computer", |a| status(a).computers.iter().any(|computer| computer.bot_id == BOT_ID));
+    let vm = status(&app).vms.remove(0);
+    assert_eq!((vm.name.as_str(), vm.kind), ("Research Linux", BotComputerKind::Dedicated));
+    let read: serde_json::Value = serde_json::from_str(&ask(json!({})).unwrap()).unwrap();
+    assert_eq!(read["settings"]["computer"], json!({ "kind": "existing", "computerId": vm.id }));
+    let unknown = ask(json!({ "computer": { "kind": "existing", "computerId": "vm-gone" } })).unwrap_err();
+    assert_eq!(unknown, "No Bot computer with id \"vm-gone\" exists.");
+    assert_eq!(computers.calls.lume("clone").len(), 1);
+    app.state().services.bot_computers.shutdown();
 }

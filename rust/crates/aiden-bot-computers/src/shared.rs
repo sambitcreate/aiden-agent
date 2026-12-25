@@ -1,6 +1,10 @@
 //! Renderer-safe Bot-computer status, settings, viewer grants, and formatting helpers
 //! (`renderer/shared/bot-computers.ts`).
 
+pub use aiden_shared::bot_computer_target::{
+    BOT_COMPUTER_SHARED_DEFAULT_NAME, BOT_COMPUTER_SHARED_ID, BotComputerAssignTarget, BotComputerKind,
+    is_safe_bot_computer_key, parse_bot_computer_assign_target, parse_bot_computer_id, parse_bot_computer_name,
+};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -15,8 +19,13 @@ pub const BOT_COMPUTER_VIEWER_SCROLL_TAG: u8 = 0x20;
 /// Broadcast channel for status updates.
 pub const BOT_COMPUTERS_CHANGED_CHANNEL: &str = "botComputers:changed";
 
-/// Allowed values for `maxRunning`.
-pub const BOT_COMPUTER_MAX_RUNNING_CHOICES: &[u8] = &[1, 2];
+/// Allowed values for `maxRunning`, up to the host's own limit.
+pub const BOT_COMPUTER_MAX_RUNNING_CHOICES: &[u8] = &[1, 2, 3, 4];
+
+/// Offered "Computers running at once" values up to the host's limit (`botComputerMaxRunningChoices`).
+pub fn bot_computer_max_running_choices(limit: u8) -> &'static [u8] {
+    &BOT_COMPUTER_MAX_RUNNING_CHOICES[..usize::from(limit).min(BOT_COMPUTER_MAX_RUNNING_CHOICES.len())]
+}
 
 /// Allowed values for `idleStopMinutes`.
 pub const BOT_COMPUTER_IDLE_STOP_CHOICES: &[u32] = &[5, 10, 15, 30, 60];
@@ -37,18 +46,12 @@ pub mod channels {
     pub const TAKE_OVER: &str = "botComputers:takeOver";
     pub const GIVE_BACK: &str = "botComputers:giveBack";
     pub const POINTER: &str = "botComputers:pointer";
-    pub const SET_UP_ELEMENT_CONTROL: &str = "botComputers:setUpElementControl";
-    pub const CHECK_PERMISSIONS: &str = "botComputers:checkPermissions";
-    pub const SKIP_PERMISSIONS: &str = "botComputers:skipPermissions";
-    pub const BASE_VIEWER_GRANT: &str = "botComputers:baseViewerGrant";
-}
-
-/// Guest permissions reported while building the base (`BotComputerGuestPermissions`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BotComputerGuestPermissions {
-    pub accessibility: bool,
-    pub screen_recording: bool,
+    pub const DISMISS_MIGRATION_NOTICE: &str = "botComputers:dismissMigrationNotice";
+    pub const ASSIGN_COMPUTER: &str = "botComputers:assignComputer";
+    pub const CREATE_COMPUTER: &str = "botComputers:createComputer";
+    pub const RENAME_COMPUTER: &str = "botComputers:renameComputer";
+    pub const DELETE_COMPUTER: &str = "botComputers:deleteComputer";
+    pub const RESET_COMPUTER: &str = "botComputers:resetComputer";
 }
 
 /// Base build step (`BotComputerBuildStep`).
@@ -58,7 +61,6 @@ pub enum BotComputerBuildStep {
     Create,
     Provision,
     GuestDriver,
-    Permissions,
 }
 
 /// Unsupported platform reason (`reason` field of `BotComputerSetupState::Unsupported`).
@@ -67,17 +69,11 @@ pub enum BotComputerBuildStep {
 pub enum BotComputerUnsupportedReason {
     Platform,
     HostOs,
-    /// A newer Aiden moved Bot computers to Linux; this version can't run those yet.
-    LinuxComputers,
-    /// No base computer, and this version may not build one: it can only build the macOS kind that
-    /// Aiden has since replaced with Linux.
+    /// Set up is turned off in this version of Aiden.
     SetUpOff,
 }
 
-/// Shown wherever this version would otherwise touch Linux Bot computers.
-pub const BOT_COMPUTER_LINUX_UNSUPPORTED: &str = "A newer version of Aiden moved Bot computers to Linux. This version can't run them yet, so it leaves them as they are.";
-
-/// Shown wherever Set up or Update base would otherwise be offered.
+/// Shown wherever Set up would otherwise be offered while it is turned off.
 pub const BOT_COMPUTER_SET_UP_OFF: &str =
     "Bot computers are moving to Linux. This version of Aiden can't set them up yet, so it downloads nothing.";
 
@@ -97,18 +93,15 @@ pub enum BotComputerSetupState {
     Verifying,
     BuildingBase {
         step: BotComputerBuildStep,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        permissions: Option<BotComputerGuestPermissions>,
     },
     #[serde(rename_all = "camelCase")]
     Ready {
         base_version: String,
         base_build: String,
         update_available: bool,
+        /// The base's guest driver passed its probe: Bots can act on screen elements, not only pixels.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         element_control: Option<bool>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        element_control_note: Option<String>,
     },
     Failed {
         message: String,
@@ -136,12 +129,52 @@ pub enum BotComputerController {
     Person,
 }
 
+/// Whether a new Bot joins the shared computer or gets its own (`BotComputerDefaultMode`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BotComputerDefaultMode {
+    #[default]
+    Shared,
+    Dedicated,
+}
+
+/// One Linux computer, whoever uses it (`BotComputerVmStatus`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotComputerVmStatus {
+    pub id: String,
+    pub name: String,
+    pub kind: BotComputerKind,
+    pub vm_name: String,
+    pub state: BotComputerRunState,
+    pub base_build: String,
+    pub outdated: bool,
+    pub assigned_bot_ids: Vec<String>,
+    /// The Bot whose turn it is on this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_bot_id: Option<String>,
+    /// Bots waiting for their turn, in order.
+    pub queued_bot_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_used_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used_at: Option<u64>,
+    pub controller: BotComputerController,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<String>,
+}
+
 /// Status of one Bot's computer (`BotComputerStatus`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotComputerStatus {
     pub bot_id: String,
     pub vm_name: String,
+    /// The computer this Bot is on: `"shared"`, or a dedicated one's id.
+    pub computer_id: String,
+    pub computer_name: String,
+    /// Other Bots use it, or may.
+    pub shared: bool,
     pub state: BotComputerRunState,
     pub base_build: String,
     pub outdated: bool,
@@ -150,6 +183,12 @@ pub struct BotComputerStatus {
     pub controller: BotComputerController,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<String>,
+    /// The Bot whose turn it is on this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_bot_id: Option<String>,
+    /// This Bot's place in the line for its turn, from 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_position: Option<usize>,
 }
 
 /// User-configurable Bot computers settings (`BotComputersSettings`).
@@ -158,11 +197,12 @@ pub struct BotComputerStatus {
 pub struct BotComputersSettings {
     pub max_running: u8,
     pub idle_stop_minutes: u32,
+    pub default_computer_mode: BotComputerDefaultMode,
 }
 
 impl Default for BotComputersSettings {
     fn default() -> Self {
-        Self { max_running: 2, idle_stop_minutes: 10 }
+        Self { max_running: 2, idle_stop_minutes: 10, default_computer_mode: BotComputerDefaultMode::Shared }
     }
 }
 
@@ -174,6 +214,8 @@ pub struct BotComputersSettingsPatch {
     pub max_running: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_stop_minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_computer_mode: Option<BotComputerDefaultMode>,
 }
 
 /// Up-front disk/memory requirements (`BotComputersRequirements`).
@@ -185,6 +227,15 @@ pub struct BotComputersRequirements {
     pub setup_free_bytes: u64,
     pub memory_per_computer_bytes: u64,
     pub base_version: String,
+    /// The most computers this Mac's memory allows at once (1 to 4).
+    pub max_running_limit: u8,
+}
+
+/// Shown once after an upgrade removed macOS Bot computers (`BotComputersMigrationNotice`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotComputersMigrationNotice {
+    pub freed_bytes: u64,
 }
 
 /// Aggregate Bot computers status (`BotComputersStatus`).
@@ -196,11 +247,13 @@ pub struct BotComputersStatus {
     pub disk_used_bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub free_disk_bytes: Option<u64>,
+    /// Every Linux computer, shared and dedicated.
+    pub vms: Vec<BotComputerVmStatus>,
     pub computers: Vec<BotComputerStatus>,
     pub requirements: BotComputersRequirements,
-    /// This version builds no base computer, so nothing may promise that Set up can bring one back.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub set_up_off: bool,
+    /// Present until Set up finishes, Remove everything runs, or the person dismisses it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migration_notice: Option<BotComputersMigrationNotice>,
 }
 
 /// Live loopback device stream grant (`DeviceStreamGrant`).
@@ -270,8 +323,40 @@ pub fn approximate_bot_computer_bytes(bytes: u64) -> String {
     format!("about {}", format_harness_bytes(bytes))
 }
 
+/// Freed space in whole GB (`formatBotComputerFreedSpace`).
+pub fn format_bot_computer_freed_space(bytes: u64) -> String {
+    match bytes {
+        0 => "0 GB".to_owned(),
+        1_000_000_000.. => format!("{} GB", (bytes as f64 / 1_000_000_000.0).round() as u64),
+        _ => format_bot_computer_bytes(bytes),
+    }
+}
+
+/// The one-time Settings notice after macOS Bot computers were removed (`botComputersMigrationNoticeText`).
+pub fn bot_computers_migration_notice_text(freed_bytes: u64) -> String {
+    let freed = match freed_bytes {
+        0 => String::new(),
+        bytes => format!(" and freed {}", format_bot_computer_freed_space(bytes)),
+    };
+    format!("Bot computers now run Linux. Your Mac computers were removed{freed}. Set up to continue.")
+}
+
+/// `{ force?: boolean }` for deleting or resetting a computer (`parseBotComputerDeleteOptions`,
+/// `parseBotComputerResetOptions`). `action` is "Delete" or "Reset".
+pub fn parse_bot_computer_force(action: &str, value: Option<&Value>) -> Result<bool, String> {
+    let malformed = || format!("{action} computer options must be {{ force?: boolean }}.");
+    let Some(value) = value else {
+        return Ok(false);
+    };
+    let input = value.as_object().filter(|input| input.keys().all(|key| key == "force")).ok_or_else(malformed)?;
+    input.get("force").map_or(Ok(false), |force| force.as_bool().ok_or_else(malformed))
+}
+
 /// Validate a settings patch (`parseBotComputersSettingsPatch`).
-pub fn parse_bot_computers_settings_patch(value: &Value) -> Result<BotComputersSettingsPatch, String> {
+pub fn parse_bot_computers_settings_patch(
+    value: &Value,
+    max_running_limit: u8,
+) -> Result<BotComputersSettingsPatch, String> {
     let Some(obj) = value.as_object() else {
         return Err("Bot computer settings must be an object.".to_owned());
     };
@@ -279,11 +364,14 @@ pub fn parse_bot_computers_settings_patch(value: &Value) -> Result<BotComputersS
     for (key, entry) in obj {
         match key.as_str() {
             "maxRunning" => {
-                let n = entry.as_u64().filter(|&v| v == 1 || v == 2);
-                let Some(n) = n else {
-                    return Err("At most one or two Bot computers can run at once.".to_owned());
+                let n = entry.as_u64().and_then(|v| u8::try_from(v).ok());
+                let Some(n) = n.filter(|n| (1..=max_running_limit).contains(n)) else {
+                    return Err(match max_running_limit {
+                        1 => "At most one Bot computer can run at once on this Mac.".to_owned(),
+                        limit => format!("At most {limit} Bot computers can run at once on this Mac."),
+                    });
                 };
-                patch.max_running = Some(n as u8);
+                patch.max_running = Some(n);
             }
             "idleStopMinutes" => {
                 let n = entry.as_u64().and_then(|v| u32::try_from(v).ok());
@@ -291,6 +379,13 @@ pub fn parse_bot_computers_settings_patch(value: &Value) -> Result<BotComputersS
                     return Err("Choose one of the offered idle stop times.".to_owned());
                 };
                 patch.idle_stop_minutes = Some(n);
+            }
+            "defaultComputerMode" => {
+                patch.default_computer_mode = Some(match entry.as_str() {
+                    Some("shared") => BotComputerDefaultMode::Shared,
+                    Some("dedicated") => BotComputerDefaultMode::Dedicated,
+                    _ => return Err("Default computer mode must be \"shared\" or \"dedicated\".".to_owned()),
+                });
             }
             other => return Err(format!("Unknown Bot computer setting: {other}")),
         }
@@ -387,38 +482,36 @@ pub fn parse_bot_computer_pointer(value: &Value) -> Option<BotComputerPointer> {
 pub fn bot_computer_setup_summary(setup: &BotComputerSetupState) -> String {
     match setup {
         BotComputerSetupState::Unsupported { reason } => match reason {
-            BotComputerUnsupportedReason::HostOs => "Bot computers need macOS 26 or later on this Mac.".to_owned(),
+            BotComputerUnsupportedReason::HostOs => "Bot computers need macOS 14 or later on this Mac.".to_owned(),
             BotComputerUnsupportedReason::Platform => "Bot computers need a Mac with Apple silicon.".to_owned(),
-            BotComputerUnsupportedReason::LinuxComputers => BOT_COMPUTER_LINUX_UNSUPPORTED.to_owned(),
             BotComputerUnsupportedReason::SetUpOff => BOT_COMPUTER_SET_UP_OFF.to_owned(),
         },
         BotComputerSetupState::NotSetUp => "Not set up.".to_owned(),
         BotComputerSetupState::Downloading { received_bytes, total_bytes } => {
             if *total_bytes > 0 {
                 format!(
-                    "Downloading macOS {} of {}…",
+                    "Downloading Debian Linux {} of {}…",
                     format_harness_bytes(*received_bytes),
                     format_harness_bytes(*total_bytes)
                 )
             } else {
-                "Downloading macOS…".to_owned()
+                "Downloading Debian Linux…".to_owned()
             }
         }
         BotComputerSetupState::Verifying => "Checking the download…".to_owned(),
-        BotComputerSetupState::BuildingBase { step, .. } => {
+        BotComputerSetupState::BuildingBase { step } => {
             let copy = match step {
-                BotComputerBuildStep::Create => "Installing macOS on the base computer",
+                BotComputerBuildStep::Create => "Setting up Debian Linux on the base computer",
                 BotComputerBuildStep::Provision => "Preparing the base computer",
                 BotComputerBuildStep::GuestDriver => "Installing Aiden's helper in the base computer",
-                BotComputerBuildStep::Permissions => "Waiting for permissions in the base computer",
             };
             format!("{copy}…")
         }
         BotComputerSetupState::Ready { base_version, update_available, .. } => {
             if *update_available {
-                format!("Ready. A newer base (macOS {base_version}) is available.")
+                format!("Ready. A newer base (Debian {base_version}) is available.")
             } else {
-                format!("Ready (macOS {base_version}).")
+                format!("Ready (Debian {base_version}).")
             }
         }
         BotComputerSetupState::Failed { message, .. } => message.clone(),

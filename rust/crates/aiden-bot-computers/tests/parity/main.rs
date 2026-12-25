@@ -26,6 +26,7 @@ mod restore_image_download;
 mod rfb_client;
 mod rfb_screen;
 mod rfb_screen_main;
+mod screen_tunnel;
 mod shared_bot_computers;
 mod ssh;
 mod store;

@@ -3,7 +3,8 @@
 use std::rc::Rc;
 
 use aiden_bot_computers::shared::{
-    BotComputerController, BotComputerPointer, BotComputerRunState, BotComputerStatus, BotComputerViewerRequest,
+    BOT_COMPUTER_SHARED_ID, BotComputerController, BotComputerPointer, BotComputerRunState, BotComputerStatus,
+    BotComputerViewerRequest,
 };
 use aiden_feature_bots_pages::browser_tab::{
     BotBrowserTabInfo, BotBrowserTabState, BotPanelTab, bot_browser_activity_card_for,
@@ -13,7 +14,7 @@ use aiden_feature_bots_pages::computer_tab::{
 };
 use rune::{Cx, El, col};
 
-use super::{all_text, has_role_name, kit, mount_with};
+use super::{all_text, has_role_name, kit, mount_with, subtree_text};
 
 const VM: &str = "aiden-bot-0123456789abcdef";
 
@@ -25,12 +26,30 @@ fn make_computer(
     BotComputerStatus {
         bot_id: "bot-1".to_owned(),
         vm_name: VM.to_owned(),
+        computer_id: VM.to_owned(),
+        computer_name: "Planner's computer".to_owned(),
+        shared: false,
         state,
-        base_build: "25G83".to_owned(),
+        base_build: "20261123-2671".to_owned(),
         outdated: false,
         last_used_at: None,
         controller,
         activity: activity.map(str::to_owned),
+        active_bot_id: None,
+        queue_position: None,
+    }
+}
+
+/// The computer other Bots use too, whose turn it is, and Planner's place in line.
+fn shared_computer(active: Option<&str>, place: Option<usize>, activity: Option<&str>) -> BotComputerStatus {
+    BotComputerStatus {
+        vm_name: "aiden-vm-shared".to_owned(),
+        computer_id: BOT_COMPUTER_SHARED_ID.to_owned(),
+        computer_name: "Shared computer".to_owned(),
+        shared: true,
+        active_bot_id: active.map(str::to_owned),
+        queue_position: place,
+        ..make_computer(BotComputerRunState::Running, BotComputerController::Bot, activity)
     }
 }
 
@@ -459,4 +478,59 @@ fn a_computer_that_started_after_a_failed_start_shows_its_screen() {
     let h = mount_with(st, view);
     assert!(has_role_name(&h, "button", "Take over"));
     assert!(!all_text(&h).contains("Not enough free memory."));
+}
+
+/// main: on the shared computer the Activity card names that computer and says when the Bot is waiting its turn
+#[test]
+fn on_the_shared_computer_the_activity_card_names_that_computer_and_says_when_the_bot_is_waiting_its_turn() {
+    let mut st = make_state(true, true, BotPanelTab::Activity);
+    st.tab.on_computer_status(Some(shared_computer(None, None, None)));
+    let mut h = mount_with(st, view);
+    assert!(has_role_name(&h, "button", "Shared computer · Running"), "other Bots use it too: {}", all_text(&h));
+
+    h.update(|s, _| {
+        s.tab.on_computer_status(Some(shared_computer(Some("bot-2"), Some(1), Some("Ben is using Chromium"))))
+    });
+    h.settle();
+    assert!(has_role_name(&h, "button", "Shared computer · Waiting its turn (#1)"), "{}", all_text(&h));
+    assert!(!all_text(&h).contains("Ben is using Chromium"), "another Bot's activity is not this Bot's");
+}
+
+/// main: a shared computer shows its name badge and a live queue banner when another Bot holds it
+#[test]
+fn a_shared_computer_shows_its_name_badge_and_a_live_queue_banner_when_another_bot_holds_it() {
+    let mut st = make_state(true, true, BotPanelTab::Computer);
+    st.tab.bot_names =
+        [("bot-1", "Planner"), ("bot-2", "Researcher")].map(|(id, name)| (id.to_owned(), name.to_owned())).into();
+    st.tab.on_computer_status(Some(shared_computer(Some("bot-2"), Some(1), None)));
+    let mut h = mount_with(st, view);
+    assert_eq!(subtree_text(&h, "bot-computer-name"), "Shared computer");
+    assert_eq!(subtree_text(&h, "bot-computer-queue"), "Waiting for Researcher on Shared computer (queue #1)");
+    assert_eq!(subtree_text(&h, "bot-computer-read-only"), "Researcher is using it · Click or type to take over");
+    assert!(has_role_name(
+        &h,
+        "application",
+        "Shared computer screen. Researcher is using it; click or type here to take over."
+    ));
+
+    for (active, place, message) in [
+        (Some("bot-9"), Some(2), "Waiting for another Bot on Shared computer (queue #2)"),
+        (None, Some(1), "Queued on Shared computer (#1)"),
+        (Some("bot-2"), None, "Researcher is using Shared computer"),
+        (Some("bot-1"), None, ""),
+    ] {
+        h.update(|s, _| s.tab.on_computer_status(Some(shared_computer(active, place, None))));
+        h.settle();
+        assert_eq!(subtree_text(&h, "bot-computer-queue"), message);
+    }
+
+    h.update(|s, _| {
+        s.tab.on_computer_status(Some(BotComputerStatus {
+            controller: BotComputerController::Person,
+            ..shared_computer(None, None, None)
+        }))
+    });
+    h.settle();
+    assert!(all_text(&h).contains("You're using Shared computer"));
+    assert_eq!(subtree_text(&h, "bot-computer-queue"), "");
 }
