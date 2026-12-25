@@ -2,9 +2,10 @@
 //! (`packages/cli/src/remote.ts:742-790`, `remote-worktrees.ts`): every route over loopback TLS.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use aiden_core::EnvSnapshot;
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_fake_provider::{E2E_MODEL_ID, LM_STUDIO_PROVIDER_ID};
 use aiden_json::{Value, json};
 use aiden_remote_host::state::DeviceType;
@@ -32,7 +33,11 @@ fn git(folder: &Path, args: &[&str]) -> String {
         .current_dir(folder)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn_locked()
+        .and_then(std::process::Child::wait_with_output)
         .unwrap();
     assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
     String::from_utf8(output.stdout).unwrap().trim().to_owned()
