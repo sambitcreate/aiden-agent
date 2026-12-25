@@ -355,11 +355,9 @@ impl CliBots {
 
         let mcp_pool = CliMcpPool::new(&self.agent_dir);
         let mut admitted_mcp: Vec<(McpAgentToolHandle, BotRuntimeMcpToolAuthority)> = Vec::new();
-        if !granted_mcp_ids.is_empty()
-            && (!stored_mcp_tool_grants.is_empty() || !stored_unscoped_mcp_grants.is_empty())
-            && let Ok(servers) = mcp_pool.list_servers().await
+        if !granted_mcp_ids.is_empty() && (!stored_mcp_tool_grants.is_empty() || !stored_unscoped_mcp_grants.is_empty())
         {
-            for srv in servers {
+            for srv in mcp_pool.offered_servers().await {
                 let sid = srv.get("id").and_then(Value::as_str).unwrap_or("");
                 if !granted_mcp_ids.contains(sid) {
                     continue;
