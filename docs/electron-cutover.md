@@ -88,9 +88,11 @@ Packaging layout and build automation belong to `rust/PACKAGING.md` (W10-1). At 
 - **macOS (`.app/Contents/Helpers/` & `Contents/Frameworks/`, matching `package.json:523-534` and [rust/PACKAGING.md](../rust/PACKAGING.md)):**
   - Helper `.app` bundles: `Contents/Helpers/Aiden Foundation Models Helper.app` (`scripts/build-foundation-models-helper.mjs`), `Contents/Helpers/Aiden CUA-S1 Forms Helper.app` (`scripts/build-cua-s1-forms-helper.mjs`), plus `native/computer-use-broker` (and externally managed `CuaDriver.app` / `lume.app` in `signIgnore`).
   - POSIX C helpers: `aiden-imcp-launcher`, `aiden-lease-flock`, `aiden-worktree-file-io`, `aiden-worktree-remover`, `aiden-bot-inbox-writer`, `aiden-subagent-run-store`, `aiden-subagent-file-mutator`, `aiden-subagent-shell-runner`.
+  - Terminal helper: `aiden-pty` (`rust/crates/aiden-terminal/src/helper`), in place of Electron's vendored `opencode-pty`.
   - Browser sidecar: `Aiden Browser Engine.app` (opt-in CEF 156.4.0 sidecar, signed & notarized).
 - **Linux (AppImage / DEB / RPM):**
   - Linux C helpers: `global-shortcuts-portal` (`native/global-shortcuts-portal`), `secret-service-authority` (`native/secret-service-authority`), `aiden-package-install` (`Helpers/aiden-package-install` for `pkexec` DEB/RPM self-update), plus the POSIX C helpers (`lease-flock`, `worktree-file-io`, `worktree-remover`, `bot-inbox-writer`, `subagent-run-store`, `subagent-file-mutator`, `subagent-shell-runner`).
+  - Terminal helper: `aiden-pty`, as on macOS.
   - Browser sidecar: Linux CEF sidecar binary & resources.
 
 ---

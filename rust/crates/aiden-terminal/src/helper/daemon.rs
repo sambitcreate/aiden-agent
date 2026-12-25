@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::net::Shutdown;
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -23,10 +23,9 @@ use rustix::process::Signal;
 use super::private::{ensure_private_directory, socket_path, write_private};
 use super::protocol::{
     AUTHENTICATION_FAILED, CreatePty, Envelope, HANDOFF_TTL_MS, IMPLEMENTATION, PROTOCOL_VERSION, REVISION,
-    Registration, Request, Response, Role, StreamEvent, decode_base64, encode_base64, read_json, write_json,
-    write_output,
+    Registration, Request, Response, StreamEvent, decode_base64, encode_base64, read_json, write_json, write_output,
 };
-use super::shell::{Next, Shell, Subscription};
+use super::shell::{Attached, Next, Shell, Subscription};
 use crate::pty::KILL_GRACE_MS;
 use crate::vt::VtScreen;
 
@@ -40,8 +39,8 @@ const MAX_CONNECTIONS: usize = 128;
 const MAX_SHELLS: usize = 64;
 /// Shell output per frame.
 const OUTPUT_FRAME_BYTES: usize = 64 * 1024;
-/// A checkpoint this size still fits a frame once it is base64.
-const MAX_CHECKPOINT_BYTES: usize = 5 * 1024 * 1024;
+/// A checkpoint this size still fits a frame with all the output kept, once both are base64.
+const MAX_CHECKPOINT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CHECKPOINT_SCROLLBACK_BYTES: usize = 3 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
@@ -122,10 +121,11 @@ pub fn run(options: &Options) -> io::Result<()> {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid terminal helper name"));
     }
     // Leave the app's session, so nothing that ends the app's process group ends the shells.
-    drop(rustix::process::setsid());
+    rustix::process::setsid().ok();
     ensure_private_directory(&options.root)?;
     let directory = options.root.join(&options.name);
-    fs::create_dir(&directory)?;
+    // Private from the first moment: the app may look at it before anything else happens here.
+    fs::DirBuilder::new().mode(0o700).create(&directory)?;
     ensure_private_directory(&directory)?;
     let socket = socket_path(&directory, &options.name)?;
     let served = serve(options, &directory, &socket);
@@ -216,7 +216,7 @@ impl Daemon {
 
     fn accept(self: &Arc<Self>, listener: &UnixListener) {
         loop {
-            drop(poll(&mut [PollFd::new(listener, PollFlags::IN)], None));
+            poll(&mut [PollFd::new(listener, PollFlags::IN)], None).ok();
             // macOS sets close-on-exec after accepting, so no shell may start in between.
             let accepted = aiden_core::spawn_lock::with_spawn_lock(|| listener.accept());
             let Ok((stream, _)) = accepted else { continue };
@@ -261,9 +261,12 @@ impl Daemon {
                 return write_json(&mut stream, &Response::Error { message });
             }
             match envelope.request {
-                Request::Subscribe { id, offset, attachment_id, role, takeover } => match self.shell(id) {
+                Request::Subscribe { id, offset, attachment_id, role, takeover, checkpoint } => match self.shell(id) {
                     // From here on the connection carries the shell's output.
-                    Ok(shell) => return stream_output(stream, &shell, &attachment_id, offset, role, takeover),
+                    Ok(shell) => {
+                        let attached = shell.attach(&attachment_id, offset, role, takeover, checkpoint);
+                        return stream_output(stream, &shell, attached);
+                    }
                     Err(message) => write_json(&mut stream, &Response::Error { message })?,
                 },
                 Request::Shutdown => {
@@ -273,7 +276,13 @@ impl Daemon {
                 }
                 request => {
                     let response = self.answer(request, connection);
-                    write_json(&mut stream, &response.unwrap_or_else(|message| Response::Error { message }))?;
+                    let response = response.unwrap_or_else(|message| Response::Error { message });
+                    let answered = write_json(&mut stream, &response);
+                    if let (Err(_), Response::Created { process }) = (&answered, &response) {
+                        // The app gave up waiting, so nobody will ever know of this shell.
+                        drop(self.terminate(process.id));
+                    }
+                    answered?;
                 }
             }
         }
@@ -420,15 +429,11 @@ impl Daemon {
 fn stream_output(
     mut stream: &UnixStream,
     shell: &Arc<Shell>,
-    attachment_id: &str,
-    offset: u64,
-    role: Role,
-    takeover: bool,
+    (attached, subscription): (Attached, Subscription),
 ) -> io::Result<()> {
-    let (attached, subscription) = shell.attach(attachment_id, offset, role, takeover);
     let subscription = Arc::new(Mutex::new(subscription));
     let response = Response::Attached {
-        process: shell.info(),
+        process: attached.process,
         role: attached.role,
         generation: attached.generation,
         requested_offset: attached.requested,
@@ -436,6 +441,7 @@ fn stream_output(
         end_offset: attached.end,
         truncated: attached.available > attached.requested,
         replay_base64: encode_base64(&attached.replay),
+        checkpoint_base64: attached.checkpoint.as_deref().map(encode_base64),
     };
     let sent = write_json(&mut stream, &response).and_then(|()| {
         // The client says nothing more: a read that returns means it is gone.

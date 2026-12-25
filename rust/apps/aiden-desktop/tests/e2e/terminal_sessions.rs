@@ -94,8 +94,7 @@ fn an_opened_terminal_counts_once_and_one_that_could_not_start_counts_nothing() 
     let folder = app.workspace_dir().to_path_buf();
     std::fs::rename(&folder, folder.with_extension("moved")).expect("move the folder");
     app.click_key(TERMINAL_NEW_TAB_KEY);
-    app.wait_until("the failed start", |a| {
-        a.state().terminal.panes.get(1).is_some_and(|pane| pane.phase() == aiden_terminal::TerminalPhase::Exited)
-    });
+    app.wait_until("the reason", |a| a.has_text_containing("Failed to start terminal"));
+    assert_eq!(app.state().terminal.panes.len(), 1, "it leaves no tab");
     assert_eq!(opened_lines(&app), 1);
 }
