@@ -50,9 +50,17 @@ pub(crate) struct Calls {
     pub(crate) resolves: AtomicUsize,
     pub(crate) memory_checks: AtomicUsize,
     lume: Mutex<Vec<(&'static str, String)>>,
+    /// The folder each started VM shares with this Mac, in order.
+    shared: Mutex<Vec<(String, String)>>,
 }
 
 impl Calls {
+    /// The folder `name` shared with this Mac when it was started last.
+    pub(crate) fn shared_dir(&self, name: &str) -> Option<String> {
+        let shared = self.shared.lock().unwrap();
+        shared.iter().rev().find(|(started, _)| started == name).map(|(_, dir)| dir.clone())
+    }
+
     /// The names given to each `lume <op>`, in order.
     pub(crate) fn lume(&self, op: &str) -> Vec<String> {
         let calls = self.lume.lock().unwrap();
@@ -75,23 +83,30 @@ pub(crate) struct World {
     pub(crate) free_memory: u64,
     /// As the app ships: no Set up, and no computer starts.
     pub(crate) set_up_off: bool,
+    pub(crate) support: HostSupport,
 }
 
 impl Default for World {
     fn default() -> Self {
-        Self { download_stalls: false, free_memory: 64 * GIB, set_up_off: false }
+        Self { download_stalls: false, free_memory: 64 * GIB, set_up_off: false, support: HostSupport::supported() }
     }
 }
 
 /// The app's Bot computers over fakes.
 pub(crate) struct Computers {
     _folder: tempfile::TempDir,
+    lume: Arc<FakeLume>,
     pub(crate) calls: Arc<Calls>,
 }
 
 impl Computers {
     pub(crate) fn install(app: &mut AppHarness, world: World) -> Self {
         Self::install_over(app, world, None)
+    }
+
+    /// Lume has `name` from an earlier launch, stopped.
+    pub(crate) fn have_vm(&self, name: &str) {
+        self.lume.add(name);
     }
 
     /// With what an earlier launch saved.
@@ -108,7 +123,7 @@ impl Computers {
         let deps = BotComputerHostDependencies {
             lume_resolver: Arc::new(FakeResolver(Arc::clone(&calls))),
             lume_runner: Arc::clone(&lume) as _,
-            support: Arc::new(HostSupport::supported),
+            support: Arc::new(move || world.support),
             set_up_off: world.set_up_off,
             secrets: Arc::new(MemorySecrets::default()),
             resources: Arc::new(FakeProbe { calls: Arc::clone(&calls), free_memory: world.free_memory }),
@@ -128,7 +143,7 @@ impl Computers {
             ..BotComputerHostDependencies::new(root)
         };
         app.state().services.bot_computers.install_dependencies(true, deps);
-        Self { _folder: folder, calls }
+        Self { _folder: folder, lume, calls }
     }
 }
 
@@ -232,6 +247,7 @@ impl LumeRunner for FakeLume {
             LumeCommand::CreateLinux(_) | LumeCommand::Clone { .. } => self.add(name),
             LumeCommand::Run(run) => {
                 assert_eq!(run.vnc_password, None, "Lume's own screen server stays off");
+                self.calls.shared.lock().unwrap().push((name.to_owned(), run.shared_dir.clone()));
                 self.switch(name, true)
             }
             LumeCommand::Stop { .. } => self.switch(name, false),

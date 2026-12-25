@@ -1991,9 +1991,14 @@ impl BotChatPaneState {
         })
     }
 
+    /// The waiting hand-off is on the Bot's computer.
+    pub fn handoff_on_computer(&self) -> bool {
+        self.handoff().is_some_and(|handoff| handoff.target.as_deref() == Some("computer"))
+    }
+
     /// A waiting card names a Bot computer.
     pub fn needs_computers(&self) -> bool {
-        self.handoff().is_some_and(|handoff| handoff.target.as_deref() == Some("computer"))
+        self.handoff_on_computer()
             || self.entries().iter().any(|entry| match entry {
                 BotTranscriptEntry::SettingsChange { change, status, .. } if status == "pending" => {
                     crate::shared_computers::names_a_computer(change)

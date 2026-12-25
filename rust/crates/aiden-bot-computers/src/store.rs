@@ -381,6 +381,13 @@ fn apply_changes(raw: &mut Value, before: Option<&Value>, after: &Value) {
     }
 }
 
+/// Replaces a file only the person may read: flushed before the swap, so a power cut leaves the old
+/// one or the new one whole, and nothing staged stays behind when it fails.
+pub(crate) fn write_private_file(path: &Path, data: &[u8]) -> Result<(), String> {
+    let options = aiden_fs::durable::WriteAtomic { mode: Some(0o600), mkdir_mode: Some(0o700), ..Default::default() };
+    aiden_fs::durable::write_file_atomic(path, data, options).map_err(|error| error.to_string())
+}
+
 /// Serialized, atomic JSON store (`createBotComputersStore`).
 #[derive(Debug, Clone)]
 pub struct BotComputersStore {
@@ -416,25 +423,9 @@ impl BotComputersStore {
     }
 
     fn save_sync(&self, state: &Value) -> Result<(), String> {
-        if let Some(parent) = self.file.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
-            }
-        }
         let mut json = serde_json::to_string_pretty(state).map_err(|e| e.to_string())?;
         json.push('\n');
-        let tmp = self.file.with_extension(format!("json.tmp.{}", uuid::Uuid::new_v4()));
-        std::fs::write(&tmp, json.as_bytes()).map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
-        }
-        std::fs::rename(&tmp, &self.file).map_err(|e| e.to_string())?;
-        Ok(())
+        write_private_file(&self.file, json.as_bytes())
     }
 
     /// The file for a change. One from an unknown version is refused: its fields may mean

@@ -560,7 +560,9 @@ async fn with_set_up_off_no_computer_electron_set_up_starts() {
         let off = BotComputerSetupState::Unsupported { reason: BotComputerUnsupportedReason::SetUpOff };
         let status = host.status().await.unwrap();
         assert_eq!((status.setup, status.vms.len(), status.computers.len()), (off, 2, 2));
-        assert!(!host.base_ready().await, "no Bot is offered a computer");
+        assert!(!host.may_start(), "no Bot is offered a computer");
+        // main: host.ts:2378-2380. A Bot whose saved access names its computer keeps that access.
+        assert!(host.base_ready().await, "the base Electron set up is still there");
 
         let (shared, own) = ("bot-planner", "bot-grocer");
         let mut refused = Vec::new();

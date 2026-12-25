@@ -11,7 +11,7 @@ use std::time::Duration;
 use aiden_bot_computers::bounded_process::CancelToken;
 use aiden_bot_computers::computer_tool::{
     BOT_COMPUTER_CAPTURE_MAX_EDGE, BOT_COMPUTER_CAPTURE_QUALITY, BotComputerTool, BotComputerToolState,
-    BotComputerToolTurn, ComputerToolHostPort, ScreenOpenError,
+    BotComputerToolTurn, ComputerToolHostPort, ScreenOpenError, bot_computer_parameters_schema,
 };
 use aiden_bot_computers::control::{BOT_COMPUTER_GIVE_BACK_NOTE, BotComputerControlRegistry};
 use aiden_bot_computers::shared::{BotComputerController, BotComputerPointer};
@@ -358,6 +358,14 @@ struct FakeDriverFactory(Arc<FakeDriverShared>);
 struct FakeDriverHost(Arc<FakeDriverShared>);
 
 struct FakeDriverSession(Arc<FakeDriverShared>);
+
+/// The fixture is `JSON.stringify(BotComputerParameters)` from main's `computer-schema.ts` (f50cd3847e).
+/// Some providers refuse a choice without a `type`, and a model needs to hear that `action` is required.
+#[test]
+fn the_published_parameters_are_mains() {
+    let main: Value = serde_json::from_str(include_str!("../fixtures/computer-tool-schema.json")).unwrap();
+    assert_eq!(bot_computer_parameters_schema(), main);
+}
 
 fn driver_schema() -> aiden_json::Value {
     let props: serde_json::Map<String, Value> = [

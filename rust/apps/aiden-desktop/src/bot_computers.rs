@@ -24,7 +24,8 @@ use aiden_bot_computers::shared::{
 };
 use aiden_bot_computers::ssh::SystemProcessRunner;
 use aiden_bot_computers::types::{
-    BotComputerConnection, BotComputerError, BotComputerErrorCode, BotComputerScreen, BotComputerViewerGrant,
+    BotComputerConnection, BotComputerError, BotComputerErrorCode, BotComputerPointer, BotComputerScreen,
+    BotComputerViewerGrant,
 };
 use aiden_bot_computers::viewer_main::{BotComputerViewer, BotComputerViewerDependencies};
 use aiden_bot_runtime::bot_computer_candidates::{
@@ -105,6 +106,12 @@ fn desktop_support(supported: bool) -> HostSupport {
     .support()
 }
 
+/// Whether this is a machine Bot computers exist on at all (`hostPlatformCapabilities().botComputers`).
+/// A Mac whose macOS is too old is one: Settings and the Bot's page say why it can't run them.
+fn has_bot_computers(support: &HostSupport) -> bool {
+    support.reason != Some(BotComputerUnsupportedReason::Platform)
+}
+
 type KeyStore = aiden_secrets::provider_keys::ProviderKeyStore;
 
 /// The app's key store once it is shared, otherwise one over the same file, made on first use.
@@ -139,17 +146,6 @@ impl BotComputerSecrets for ProviderKeyStoreSecrets {
 
     async fn delete_family(&self, prefix: &str) -> Result<(), String> {
         self.store().delete_key_family(prefix).map_err(|error| error.to_string())
-    }
-}
-
-struct DesktopBotDirProvider {
-    user_data: PathBuf,
-}
-
-#[async_trait]
-impl BotComputerDirProvider for DesktopBotDirProvider {
-    async fn bot_computer_dir(&self, bot_id: &str) -> Result<PathBuf, String> {
-        Ok(self.user_data.join("bots").join(bot_id).join("home").join("Computer"))
     }
 }
 
@@ -237,6 +233,9 @@ pub fn bot_credential_boundary_script(selector: &str) -> String {
 /// A Bot's name by its id, or `None` when it is gone.
 pub type BotNames = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
+/// Where a Bot keeps its files, or why that can't be told.
+pub type BotHomes = Arc<dyn Fn(&str) -> Result<PathBuf, String> + Send + Sync>;
+
 /// What Bot computers ask of the Bot runtime, which starts after them.
 #[derive(Clone)]
 pub struct BotRuntimeHooks {
@@ -244,6 +243,7 @@ pub struct BotRuntimeHooks {
     /// computer never does.
     pub inventory_changed: Arc<dyn Fn() + Send + Sync>,
     pub bot_name: BotNames,
+    pub bot_home: BotHomes,
     pub migration_notes: Arc<dyn MigrationNoteWriter>,
 }
 
@@ -271,8 +271,27 @@ impl HostHooks {
         deps.on_setup_ready = Some(Arc::new(move || ready.inventory_changed()));
         deps.on_removed = Some(Arc::new(move || removed.inventory_changed()));
         deps.bot_name = Some(Arc::clone(self) as Arc<dyn BotNameProvider>);
+        deps.bot_computer_dir = Arc::clone(self) as Arc<dyn BotComputerDirProvider>;
+        deps.analytics_set_up = Some(Arc::new(report_set_up));
         deps.migration_notes = Some(Arc::clone(self) as Arc<dyn MigrationNoteWriter>);
     }
+}
+
+/// `<botHome>/Computer`: the one folder of the Bot's shared into its computer.
+#[async_trait]
+impl BotComputerDirProvider for HostHooks {
+    async fn bot_computer_dir(&self, bot_id: &str) -> Result<PathBuf, String> {
+        let hooks = self.get().ok_or_else(|| "The Bots' folders are not open yet.".to_owned())?;
+        let bot_id = bot_id.to_owned();
+        let home = tokio::task::spawn_blocking(move || (hooks.bot_home)(&bot_id));
+        Ok(home.await.map_err(|error| error.to_string())??.join("Computer"))
+    }
+}
+
+/// Counts a finished Set up (`bot_computer_set_up`), never an Update base.
+fn report_set_up(element_control: bool) {
+    let props = aiden_json::json!({ "element_control": element_control });
+    aiden_analytics::report::report_analytics_event("bot_computer_set_up", props.as_object());
 }
 
 #[async_trait]
@@ -427,8 +446,7 @@ fn production_dependencies(
     deps.lume_runner = Arc::new(SystemLumeRunner);
     deps.support = Arc::new(move || support);
     deps.set_up_off = SET_UP_OFF;
-    deps.secrets = Arc::new(ProviderKeyStoreSecrets { user_data: user_data.clone(), shared: key_store });
-    deps.bot_computer_dir = Arc::new(DesktopBotDirProvider { user_data });
+    deps.secrets = Arc::new(ProviderKeyStoreSecrets { user_data, shared: key_store });
     deps.resources = Arc::new(SystemResourceProbe);
     deps.run_process = Arc::new(SystemProcessRunner);
     deps.vnc_exposed = Arc::new(SystemVncExposureProbe);
@@ -499,7 +517,7 @@ impl DesktopBotComputers {
     /// is offered or the page says why not.
     pub fn new(data_dir: PathBuf, supported: bool) -> Self {
         let support = desktop_support(supported);
-        let supported = support.ok;
+        let supported = has_bot_computers(&support);
         let control = BotComputerControlRegistry::new();
         let activity = BotComputerActivity::new();
         let hooks = Arc::new(HostHooks::default());
@@ -632,14 +650,14 @@ impl DesktopBotComputers {
     /// Replace the host, sessions and viewer with an explicit dependency set (tests / e2e).
     /// Keeps this coordinator's control and activity registries so every layer shares them.
     pub fn install_dependencies(&self, supported: bool, mut deps: BotComputerHostDependencies) {
-        let ok = supported && (deps.support)().ok;
+        let supported = supported && has_bot_computers(&(deps.support)());
         deps.control = Some(self.control.clone());
         deps.activity = Some(self.activity.clone());
         self.hooks.attach(&mut deps);
         #[allow(clippy::expect_used, reason = "fails only for a malformed restore-image pin, which is compiled in")]
         let host = BotComputerHostService::from_deps(deps).expect("Bot computers host");
         if let Ok(mut guard) = self.supported.write() {
-            *guard = ok;
+            *guard = supported;
         }
         self.wire(host);
     }
@@ -667,11 +685,12 @@ impl DesktopBotComputers {
         Arc::clone(&self.viewer.read().unwrap_or_else(PoisonError::into_inner))
     }
 
+    /// Whether this computer is one Bot computers run on. Its status says whether they can.
     pub fn supported(&self) -> bool {
         self.supported.read().map(|g| *g).unwrap_or(false)
     }
 
-    /// Whether Bots can be offered a computer: a base is ready and starting is allowed. An unreadable
+    /// Whether a base is set up here, which decides what a Bot's saved access may name. An unreadable
     /// state counts as no. Asked for every turn, so a profile without Bot computers starts no thread.
     pub fn base_ready(&self) -> bool {
         let host = self.host();
@@ -685,6 +704,11 @@ impl DesktopBotComputers {
         let (supported, services, bot_id) = (self.supported(), self.tool_services(), bot_id.to_owned());
         supported
             && self.run(async move { Ok(bot_has_computer(&bot_id, || true, || services.host).await) }).unwrap_or(false)
+    }
+
+    /// Whether a turn may use the Bot's computer: it has one, and computers may start here.
+    pub fn bot_can_use_computer(&self, bot_id: &str) -> bool {
+        self.host().may_start() && self.bot_has_computer(bot_id)
     }
 
     pub fn tool_state(&self) -> Arc<BotComputerToolState> {
@@ -865,6 +889,11 @@ impl DesktopBotComputers {
         self.viewer().mint_proxy_grant()
     }
 
+    /// Where `bot_id` last acted on its computer's screen.
+    pub(crate) fn last_pointer(&self, bot_id: &str) -> Option<BotComputerPointer> {
+        self.sessions_snapshot().last_pointer(bot_id)
+    }
+
     fn sessions_snapshot(&self) -> BotComputerSessionsRegistry {
         self.sessions.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
@@ -1000,7 +1029,7 @@ impl BotComputerSessionServices for DesktopComputerToolHost {
             .map_err(aiden_bot_computers::computer_tool::ScreenOpenError::Bot)
     }
 
-    fn record_pointer(&self, bot_id: &str, pointer: aiden_bot_computers::types::BotComputerPointer) {
+    fn record_pointer(&self, bot_id: &str, pointer: BotComputerPointer) {
         self.sessions.record_pointer(bot_id, pointer);
     }
 

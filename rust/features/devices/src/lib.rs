@@ -34,8 +34,8 @@ pub use host_diagnostics::{
     device_host_updates, host_status_text, hosts_needing_attention, tool_version_summary,
 };
 pub use mini_player::{
-    DEVICE_MINI_PLAYER_CHROME_HEIGHT, DEVICE_MINI_PLAYER_KEY, DeviceMiniPlayerRect, device_mini_player,
-    device_mini_player_source, floating_device_kind,
+    DEVICE_MINI_PLAYER_CHROME_HEIGHT, DEVICE_MINI_PLAYER_KEY, DeviceMiniPlayerRect, MiniPlayerFit, device_mini_player,
+    device_mini_player_source, drag_floating_player, floating_device_kind,
 };
 pub use panel::{
     DEVICES_PANEL_KEY, DEVICES_SCREEN_KEY, acquire_viewer_grant, apply_event_feed_updates, device_status_label,

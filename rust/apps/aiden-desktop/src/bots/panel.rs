@@ -531,28 +531,6 @@ impl DesktopBots {
         });
     }
 
-    /// Requests a watch-only viewer grant for the live Computer screen (`start: false`).
-    pub fn viewer_grant_async(self: &Arc<Self>, bot_id: &str, start: bool) {
-        let bot_id = bot_id.to_owned();
-        self.run(|bots| async move {
-            let computers = Arc::clone(&bots.runtime.bot_computers);
-            let id = bot_id.clone();
-            let granted = tokio::task::spawn_blocking(move || computers.viewer_grant(&id, start))
-                .await
-                .map_err(|error| error.to_string())
-                .and_then(|result| result.map(drop));
-            if start {
-                let result = match granted {
-                    Ok(()) => bots.fresh_computer_status().await,
-                    Err(error) => Err(error),
-                };
-                bots.live.report(BotUiOutcome::Panel { bot_id, part: BotPanelPart::Computer, result });
-            } else if let Err(error) = granted {
-                bots.live.report(BotUiOutcome::Stop { result: Err(error) });
-            }
-        });
-    }
-
     /// Takes over or gives back the Bot's computer, then reads the status again.
     pub fn computer_control_async(self: &Arc<Self>, bot_id: &str, take_over: bool) {
         let bot_id = bot_id.to_owned();
@@ -829,7 +807,7 @@ pub(super) fn land(app: &mut App, part: BotPanelPart, result: Result<Value, Stri
         app.bots_ui.routines_load_error = shown.is_err();
     }
     if part == BotPanelPart::Computer && shown.is_ok() {
-        super::ui::drain_computer_grants(app);
+        super::computer_screen::drain_starts(app);
     }
     if let Err(error) = shown {
         match part {

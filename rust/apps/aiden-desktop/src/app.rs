@@ -4354,7 +4354,7 @@ pub fn poll(s: &mut App, _now: f64, tx: &mut rune::Tx) -> bool {
     changed |= crate::devices::poll(s, tx);
     let computers_changed = s.services.bot_computers.poll();
     changed |= computers_changed;
-    changed |= crate::bots::computers::poll(s, computers_changed);
+    changed |= crate::bots::computers::poll(s, computers_changed, tx);
     while let Some(result) = s.services.bot_computers.take_finished() {
         aiden_feature_settings::bot_computers::change_finished(s, result, tx);
     }

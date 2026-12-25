@@ -27,8 +27,11 @@ use aiden_feature_settings::bot_computers::{
 use aiden_settings_core::SettingsSection;
 use serde_json::json;
 
+mod fake_screen;
 pub(crate) mod fakes;
+mod screen;
 mod turns;
+mod wiring;
 
 use fakes::{Computers, IMAGE_BYTES, World, electron_state};
 
@@ -258,7 +261,10 @@ fn the_shipped_app_starts_no_computer_that_electron_set_up() {
     });
     let service = Arc::clone(&app.state().services.bot_computers);
     let off = only_set_up_is_off(&app);
-    assert_eq!((service.bot_has_computer(BOT_ID), service.base_ready()), (true, false));
+    // main host.ts:2378-2380 and bot-capability-services-main.ts:306-310: the base Electron made is
+    // there, so a saved access that names the computer stays valid. Only its use is off.
+    assert_eq!((service.bot_has_computer(BOT_ID), service.base_ready()), (true, true));
+    assert!(!service.bot_can_use_computer(BOT_ID));
     let tools = service.tool_services();
     let refused = service
         .handle()

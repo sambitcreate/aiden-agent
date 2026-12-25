@@ -186,7 +186,12 @@ pub(super) fn no_computers(app: &mut App) {
 
 /// Shows the newest status when the service reports a change (`botComputers:changed`), and reads it
 /// once when a card in the open chat needs it. Reading never starts a computer.
-pub(crate) fn poll(app: &mut App, changed: bool) -> bool {
+pub(crate) fn poll(app: &mut App, changed: bool, tx: &mut rune::Tx) -> bool {
+    let status = poll_status(app, changed);
+    super::computer_screen::poll(app, tx) | status
+}
+
+fn poll_status(app: &mut App, changed: bool) -> bool {
     let Some(bot_id) = app.bots_ui.active_bot_id.clone() else { return false };
     if changed && app.bots_ui.computer_section.status.is_some() {
         if let Some(Ok(status)) = app.services.bot_computers.status_snapshot() {

@@ -304,3 +304,22 @@ async fn a_state_file_from_an_unknown_version_is_never_written() {
     assert!(store.clear().await.is_err());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
 }
+
+/// rust-only: a save that fails leaves no half-written file beside the old one
+#[tokio::test]
+async fn a_failed_save_leaves_nothing_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("bot-computers").join("state.json");
+    let store = BotComputersStore::new(&file);
+    store.update(|state| state.settings.max_running = 3).await.unwrap();
+    let blocked = file.clone();
+    // A folder with something in it can't be replaced by a file.
+    let failed = store.update(move |state| {
+        std::fs::remove_file(&blocked).unwrap();
+        std::fs::create_dir_all(blocked.join("inside")).unwrap();
+        state.settings.max_running = 4;
+    });
+    assert!(failed.await.is_err());
+    let left: Vec<_> = std::fs::read_dir(file.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left, ["state.json"]);
+}

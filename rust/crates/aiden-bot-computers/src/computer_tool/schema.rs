@@ -70,18 +70,17 @@ pub fn bot_computer_parameters_schema() -> Value {
         "maxItems": 2,
         "description": "[x, y] in pixels of the newest capture."
     });
-    let modifier = serde_json::json!({
-        "anyOf": [
-            {"const": "cmd"}, {"const": "command"}, {"const": "shift"}, {"const": "option"},
-            {"const": "alt"}, {"const": "ctrl"}, {"const": "control"}
-        ]
-    });
+    // Each choice names its type: some providers refuse a bare `const`.
+    let one_of = |choices: &[&str]| -> Vec<Value> {
+        choices.iter().map(|choice| serde_json::json!({"type": "string", "const": choice})).collect()
+    };
+    let modifiers = one_of(&["cmd", "command", "shift", "option", "alt", "ctrl", "control"]);
     serde_json::json!({
         "type": "object",
-        "additionalProperties": false,
+        "required": ["action"],
         "properties": {
             "action": {
-                "anyOf": BOT_COMPUTER_ACTIONS.iter().map(|a| serde_json::json!({"const": a})).collect::<Vec<_>>(),
+                "anyOf": one_of(BOT_COMPUTER_ACTIONS),
                 "description": "capture: a screenshot. click, double_click, right_click, drag, scroll: the pointer. type: text. key: one key chord. wait: pause. verify: a fresh screenshot to check the result against expect."
             },
             "intent": {
@@ -93,15 +92,16 @@ pub fn bot_computer_parameters_schema() -> Value {
             "coordinate": coordinate,
             "from_coordinate": coordinate,
             "to_coordinate": coordinate,
-            "modifiers": {"type": "array", "items": modifier, "maxItems": 4, "uniqueItems": true, "description": "Clicks and drags only: keys held during the action."},
-            "direction": {"anyOf": [{"const": "up"}, {"const": "down"}, {"const": "left"}, {"const": "right"}]},
+            "modifiers": {"type": "array", "items": {"anyOf": modifiers}, "maxItems": 4, "uniqueItems": true, "description": "Clicks and drags only: keys held during the action."},
+            "direction": {"anyOf": one_of(&["up", "down", "left", "right"])},
             "amount": {"type": "integer", "minimum": 1, "maximum": 50, "default": 3, "description": "scroll only: wheel steps."},
             "text": {"type": "string", "minLength": 1, "maxLength": BOT_COMPUTER_TEXT_MAX_CHARS, "description": "type only: the text to type. It can never contain line breaks or tabs; send Return or Tab with key as its own step."},
             "keys": {"type": "string", "minLength": 1, "maxLength": 256, "description": "key only: one key with optional modifiers joined by \"+\", e.g. \"return\", \"tab\" or \"ctrl+s\" (Command/cmd maps to Ctrl)."},
-            "seconds": {"type": "number", "minimum": 0, "maximum": BOT_COMPUTER_WAIT_MAX_SECONDS, "default": 1, "description": "wait only."},
+            "seconds": {"type": "number", "minimum": 0, "maximum": 30, "default": 1, "description": "wait only."},
             "expect": {"type": "string", "minLength": 1, "maxLength": BOT_COMPUTER_EXPECT_MAX_CHARS, "description": "verify only: what the screen should now show."},
             "capture_after": {"type": "boolean", "description": "Return a fresh screenshot after the action."},
-        }
+        },
+        "additionalProperties": false,
     })
 }
 

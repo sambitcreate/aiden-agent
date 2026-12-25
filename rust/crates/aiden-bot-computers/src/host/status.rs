@@ -196,8 +196,15 @@ impl BotComputerHostService {
         })
     }
 
+    /// Whether a base is set up on a Mac that can run one (`baseReady`). True while Set up is off
+    /// too: a Bot whose saved access names its computer keeps that access and goes on working.
     pub async fn base_ready(&self) -> bool {
-        self.ensure_supported().is_ok() && self.read_state().await.is_ok_and(|state| ready(&state))
+        (self.deps.support)().ok && self.read_state().await.is_ok_and(|state| ready(&state))
+    }
+
+    /// Whether any computer may start here. No Bot is offered one otherwise.
+    pub fn may_start(&self) -> bool {
+        self.ensure_supported().is_ok()
     }
 
     /// One Bot's computer, if it has one.

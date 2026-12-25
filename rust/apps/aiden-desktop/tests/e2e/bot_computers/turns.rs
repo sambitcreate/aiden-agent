@@ -12,7 +12,8 @@ use aiden_bot_computers::types::BotComputerStartReason;
 use aiden_bot_computers::vm_names::BOT_COMPUTER_SHARED_VM;
 use aiden_bot_runtime::bot_handoffs::BotHandoffRequest;
 use aiden_bot_runtime::contracts::{BotHandoffKind, BotHandoffSource, BotHandoffTarget, HandoffOpenUrl};
-use aiden_bots::application_service::CreateBotApplicationInput;
+use aiden_bots::application_service::{AppBotAccessUpdate, CreateBotApplicationInput};
+use aiden_bots::capability::shared::{BotCustomSelection, BotFileScopeKind};
 use aiden_bots::scheduled_routines::{BotRoutineCreateInput, BotRoutineRunNowInput, BotRoutineSchedule};
 use aiden_bots::settings_changes::BotSettingsChangeContext;
 use aiden_bots::types::BotCreateInput;
@@ -29,22 +30,31 @@ use crate::bot_computers::fakes::{Computers, GUEST_ANSWER, GUEST_COMMAND, World,
 const BOT_ID: &str = "bot-planner";
 
 fn app_with_planner() -> AppHarness {
+    let app = app_ready_for_bots();
+    create_planner(&app, None);
+    app
+}
+
+fn app_ready_for_bots() -> AppHarness {
     let mut app = AppHarness::launch(Options::default().with_platform(Platform::MacOs));
     app.resize((1280.0, 900.0));
     app.finish_lm_studio_onboarding();
     app.wait_until("the Bot store", |a| a.state().services.bots.access_notice().is_ok());
     app.state().services.bots.acknowledge_notice("continue_full", false).expect("full access");
+    app
+}
+
+fn create_planner(app: &AppHarness, access: Option<AppBotAccessUpdate>) {
     let input = CreateBotApplicationInput {
         audience_id: DESKTOP_AUDIENCE_ID.to_owned(),
         bot_id: Some(BOT_ID.to_owned()),
         bot: BotCreateInput::new("Planner", "Plans meals").description("Plans meals"),
-        access: None,
+        access,
         grant_full_web_search: false,
         preset_id: None,
         source: Some("e2e".to_owned()),
     };
     app.state().services.bots.runtime.app_service.create_bot(input).unwrap();
-    app
 }
 
 fn status(app: &AppHarness) -> BotComputersStatus {
@@ -145,7 +155,8 @@ fn a_computer_electron_set_up_starts_for_nobody_while_set_up_is_off() {
     let service = Arc::clone(&app.state().services.bot_computers);
     let quiet = |when: &str| computers.calls.assert_untouched(when);
     assert!(service.bot_has_computer(BOT_ID), "Electron gave Planner one");
-    assert!(!service.base_ready());
+    // main host.ts:2378-2380: a base that is there counts as set up; only its use is off.
+    assert!(service.base_ready() && !service.bot_can_use_computer(BOT_ID));
 
     open_planner(&mut app);
     for (at, prompt) in ["What does your computer run?", "Look at your computer every morning."].iter().enumerate() {
@@ -221,5 +232,61 @@ fn a_computer_electron_set_up_starts_for_nobody_while_set_up_is_off() {
     app.wait_until("nothing left", |a| status(a).vms.is_empty() && status(a).computers.is_empty());
     assert!(!service.bot_has_computer(BOT_ID));
     assert!(computers.calls.lume("run").is_empty());
+    service.shutdown();
+}
+
+/// A Bot whose own Custom access names the computer keeps working while Set up is off: it chats and
+/// its routines run, only without the computer, and its saved access stays as it was
+/// (main bot-capability-services-main.ts:306-310: the base alone decides whether the access is valid).
+#[test]
+fn custom_access_to_a_computer_stays_valid_while_set_up_is_off() {
+    let mut app = app_ready_for_bots();
+    let saved = electron_state();
+    let computers = Computers::install_over(&mut app, World { set_up_off: true, ..World::default() }, Some(&saved));
+    let service = Arc::clone(&app.state().services.bot_computers);
+    let runtime = Arc::clone(&app.state().services.bots.runtime);
+    let catalog = runtime.capability_catalog_snapshot().unwrap();
+    let provider = catalog.catalog.providers.iter().find(|provider| !provider.models.is_empty()).unwrap();
+    let computer = catalog.resources.other_capabilities.iter().find(|other| other.kind == "computer").unwrap();
+    let home = catalog.catalog.file_scopes.iter().find(|scope| scope.kind == BotFileScopeKind::BotHome).unwrap();
+    let access = AppBotAccessUpdate {
+        access_mode: "custom".to_owned(),
+        catalog_revision: catalog.catalog.revision.clone(),
+        confirmed_foreground: None,
+        web_search_enabled: None,
+        provider_id: None,
+        model_id: None,
+        vision_model: None,
+        custom: Some(BotCustomSelection {
+            provider_id: provider.id.clone(),
+            model_id: provider.models[0].id.clone(),
+            file_scope_ids: vec![home.id.clone()],
+            shell_enabled: false,
+            connection_ids: Vec::new(),
+            skill_ids: Vec::new(),
+            other_capability_ids: vec![computer.option.id.clone()],
+        }),
+    };
+    create_planner(&app, Some(access));
+    let access = || format!("{:?}", runtime.app_service.bot_access(BOT_ID).unwrap());
+    let before = access();
+    assert!(before.contains(&computer.option.id), "{before}");
+
+    open_planner(&mut app);
+    for (at, prompt) in ["What does your computer run?", "Look at your computer every morning."].iter().enumerate() {
+        let turn = script_command(&app, prompt);
+        if at == 0 {
+            app.fill("bcp-composer", prompt);
+            app.press("Enter");
+        } else {
+            run_routine(&app, prompt);
+        }
+        // The model was asked, so the turn ran; it was only never offered the computer.
+        app.wait_until("the turn to reach the model", |_| turn.state().completed || turn.state().error.is_some());
+        let error = turn.state().error.expect("no computer_shell to call");
+        assert!(error.contains("did not advertise required tool computer_shell"), "{error}");
+    }
+    assert_eq!(access(), before, "the saved access stays as it was");
+    computers.calls.assert_untouched("a turn while Set up is off");
     service.shutdown();
 }

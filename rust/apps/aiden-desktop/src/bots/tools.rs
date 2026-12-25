@@ -3296,7 +3296,7 @@ impl DesktopBotToolSources {
                 let authority = runtime_authority_of(admission)?;
                 let locations = bot_file_locations(&authority, &facts_ctx.profile_dir).map_err(PlanError::new)?;
                 let has_computer = Self::has_other_capability(&authority, "computer")
-                    && facts_ctx.bot_computers.bot_has_computer(bot_id);
+                    && facts_ctx.bot_computers.bot_can_use_computer(bot_id);
                 Ok(plans::BotToolFacts::new(
                     admission.authority.clone(),
                     facts_ctx.supports_images(&authority),
@@ -4018,7 +4018,7 @@ impl BotToolAssemblySources for DesktopBotToolSources {
         let admission_authority = authority.clone();
         let file_locations = bot_file_locations(&authority, &self.ctx.profile_dir)?.len();
         let has_computer =
-            Self::has_other_capability(&authority, "computer") && self.ctx.bot_computers.bot_has_computer(bot_id);
+            Self::has_other_capability(&authority, "computer") && self.ctx.bot_computers.bot_can_use_computer(bot_id);
         let catalog_ctx = self.ctx.clone();
         let catalog_bot = bot_id.to_owned();
         let catalog_authority = authority.clone();

@@ -57,6 +57,7 @@ use aiden_bot_runtime::bot_app_adapters::{
 use aiden_bot_runtime::bot_approval_tallies::BotApprovalTallies;
 use aiden_bot_runtime::bot_approvals::{BotApprovals, BotApprovalsOptions, create_bot_approvals};
 use aiden_bot_runtime::bot_browser_service::AidenBrowserBotService;
+use aiden_bot_runtime::bot_computer_handoff::BotComputerHandoffOpener;
 use aiden_bot_runtime::bot_execution::{
     BotExecutionCompactionConfig, BotExecutionPort, BotExecutionService, BotExecutionServiceOptions,
     BotSubagentReplyClocks, bot_execution_runtime, create_bot_execution_service,
@@ -806,6 +807,8 @@ pub struct DesktopBotRuntime {
     pub(super) startup: BotStartup,
     pub event_routines: BotEventRoutineStore,
     pub bot_computers: Arc<DesktopBotComputers>,
+    /// One for the window and the phone: see [`super::computer_handoff`].
+    pub(super) computer_handoff: OnceLock<BotComputerHandoffOpener>,
     pub services: Arc<DesktopBotServices>,
     pub(super) tool_ctx: DesktopBotToolContext,
     remote: Arc<LateSlot<Arc<DesktopRemoteHost>>>,
@@ -1708,6 +1711,7 @@ impl DesktopBotRuntime {
             }))),
             event_routines,
             bot_computers,
+            computer_handoff: OnceLock::new(),
             services,
             tool_ctx,
             remote: remote_slot,
@@ -1728,11 +1732,16 @@ impl DesktopBotRuntime {
         runtime.services.set_banner_sink(Some(Arc::new(DesktopBotBannerSink { env: env.clone() })));
         runtime.services.set_peer_host(Some(super::peer_tool_host::peer_tool_host(&runtime)));
         let bots = Arc::clone(&runtime.bot_store);
+        let homes = Arc::clone(&runtime.managed_workspace);
         runtime.bot_computers.reconcile(BotRuntimeHooks {
             inventory_changed: Arc::new(move || {
                 leases_for_computers.invalidate(BotRuntimeInventoryMutation::InventoryChanged);
             }),
             bot_name: Arc::new(move |bot_id| bots.get(bot_id).ok().flatten().map(|bot| bot.name)),
+            bot_home: Arc::new(move |bot_id| {
+                let home = homes.resolve(bot_id).map_err(|error| error.to_string())?;
+                Ok(PathBuf::from(home.home_path))
+            }),
             migration_notes: Arc::new(super::computers::MemoryMigrationNotes(Arc::clone(&runtime.memory))),
         });
         runtime

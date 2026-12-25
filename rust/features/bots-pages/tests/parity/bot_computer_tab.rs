@@ -10,9 +10,10 @@ use aiden_feature_bots_pages::browser_tab::{
     BotBrowserTabInfo, BotBrowserTabState, BotPanelTab, bot_browser_activity_card_for,
 };
 use aiden_feature_bots_pages::computer_tab::{
-    BotComputerTabAction, BotComputerTabState, bot_computer_activity_card, bot_computer_tab_view,
+    BotComputerFloatPlace, BotComputerInput, BotComputerTabAction, BotComputerTabState, bot_computer_activity_card,
+    bot_computer_float_view, bot_computer_tab_view,
 };
-use rune::{Cx, El, col};
+use rune::{Cx, El, col, el};
 
 use super::{all_text, has_role_name, kit, mount_with, subtree_text};
 
@@ -58,6 +59,7 @@ struct State {
     take_over_calls: usize,
     give_back_calls: usize,
     pointer_polls: usize,
+    inputs: Vec<BotComputerInput>,
 }
 
 fn view(s: &State, _: &mut Cx<State>) -> El {
@@ -84,7 +86,9 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
             }
             BotComputerTabAction::FloatOverChat => st.tab.float_over_chat(),
             BotComputerTabAction::DockInPanel => st.tab.dock_in_panel(),
-            BotComputerTabAction::ScreenInput => {
+            BotComputerTabAction::CloseFloating => st.tab.close_floating(),
+            BotComputerTabAction::ScreenInput(input) => {
+                st.inputs.push(input);
                 st.tab.on_screen_input();
                 if let Some(c) = st.tab.computer.as_mut()
                     && c.controller != BotComputerController::Person
@@ -94,15 +98,14 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
             }
             BotComputerTabAction::ReconnectScreen => st.tab.reconnect_stream(),
         });
-    if s.tab.active_tab == BotPanelTab::Computer {
-        bot_computer_tab_view(&s.tab, cb, &p, &t)
+    let float = BotComputerFloatPlace { rect: [40.0, 300.0, 480.0, 336.0], chrome: 36.0, place: None };
+    let floating = bot_computer_float_view(&s.tab, cb.clone(), float, el(), &p, &t);
+    let panel = if s.tab.active_tab == BotPanelTab::Computer {
+        bot_computer_tab_view(&s.tab, cb, el(), &p, &t)
     } else {
-        col().child(bot_computer_activity_card(&s.tab, cb.clone(), &p, &t)).child(if s.tab.floating {
-            bot_computer_tab_view(&s.tab, cb, &p, &t)
-        } else {
-            rune::el()
-        })
-    }
+        bot_computer_activity_card(&s.tab, cb, &p, &t)
+    };
+    col().child(panel).children(floating)
 }
 
 fn make_state(supported: bool, panel_open: bool, saved_tab: BotPanelTab) -> State {
@@ -111,6 +114,7 @@ fn make_state(supported: bool, panel_open: bool, saved_tab: BotPanelTab) -> Stat
         take_over_calls: 0,
         give_back_calls: 0,
         pointer_polls: 0,
+        inputs: Vec::new(),
     }
 }
 
@@ -322,14 +326,15 @@ fn overview_view(s: &OverviewState, _: &mut Cx<OverviewState>) -> El {
             BotComputerTabAction::OpenComputerCard => st.computer.open_from_activity(),
             BotComputerTabAction::BackToActivity => st.computer.back_to_activity(),
             BotComputerTabAction::StartComputer => st.computer.start(),
-            BotComputerTabAction::TakeOver | BotComputerTabAction::ScreenInput => st.computer.on_screen_input(),
+            BotComputerTabAction::TakeOver | BotComputerTabAction::ScreenInput(_) => st.computer.on_screen_input(),
             BotComputerTabAction::GiveBack => {}
             BotComputerTabAction::FloatOverChat => st.computer.float_over_chat(),
             BotComputerTabAction::DockInPanel => st.computer.dock_in_panel(),
+            BotComputerTabAction::CloseFloating => st.computer.close_floating(),
             BotComputerTabAction::ReconnectScreen => st.computer.reconnect_stream(),
         });
     if s.computer.active_tab == BotPanelTab::Computer {
-        bot_computer_tab_view(&s.computer, comp_cb, &p, &t)
+        bot_computer_tab_view(&s.computer, comp_cb, el(), &p, &t)
     } else {
         let browser_cb: aiden_feature_bots_pages::SimpleCallback<OverviewState> = Rc::new(|st: &mut OverviewState| {
             st.opened_browser += 1;
@@ -404,7 +409,7 @@ fn escape_docks_the_floating_screen_and_a_hidden_document_pauses_then_re_grants_
     h.click("bot-computer-float-btn");
     h.settle();
     assert!(h.state().tab.floating);
-    h.focus("bot-computer-float-bot-1");
+    h.focus("bot-computer-dock");
     h.press("Escape");
     h.settle();
     assert!(!h.state().tab.floating);
@@ -533,4 +538,51 @@ fn a_shared_computer_shows_its_name_badge_and_a_live_queue_banner_when_another_b
     h.settle();
     assert!(all_text(&h).contains("You're using Shared computer"));
     assert_eq!(subtree_text(&h, "bot-computer-queue"), "");
+}
+
+/// rust-only: what the person does on the screen reaches the computer as main's stream client sends it
+/// (`use-device-stream.ts`, `use-device-screen-wheel.ts`): points across the picture, keys with what is
+/// held, and a wheel the DOM's way round. Tab and Command shortcuts stay with Aiden.
+#[test]
+fn clicks_keys_and_wheel_on_the_screen_are_handed_over() {
+    let mut st = make_state(true, true, BotPanelTab::Computer);
+    st.tab.on_computer_status(Some(make_computer(BotComputerRunState::Running, BotComputerController::Person, None)));
+    let mut h = mount_with(st, view);
+    let key = format!("bot-computer-screen-{VM}");
+    let screen = h.by_key(&key).expect("screen");
+    assert!((screen.info.rect[2] / screen.info.rect[3] - 1.6).abs() < 0.02, "1440 by 900 until a frame says otherwise");
+    let (x, y) = screen.center();
+    h.rt.pointer_down(x, y);
+    h.rt.pointer_up(x, y);
+    h.settle();
+    let sent = h.state().inputs.clone();
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [
+                BotComputerInput::Pointer { phase: "begin", x, y },
+                ..,
+                BotComputerInput::Pointer { phase: "end", .. }
+            ] if (x - 0.5).abs() < 0.01 && (y - 0.5).abs() < 0.01
+        ),
+        "{sent:?}"
+    );
+
+    h.update(|s, _| s.inputs.clear());
+    h.rt.wheel_event(rune::WheelEvent::new(0.0, -30.0).at(x, y));
+    h.settle();
+    let sent = h.state().inputs.clone();
+    assert!(
+        matches!(sent.as_slice(), [BotComputerInput::Wheel { x, dy, .. }] if *dy > 0.0 && (x - 0.5).abs() < 0.01),
+        "{sent:?}"
+    );
+
+    h.update(|s, _| s.inputs.clear());
+    h.focus(&key);
+    for press in ["Escape", "ctrl+c", "cmd+c", "Tab"] {
+        h.press(press);
+    }
+    h.settle();
+    let key = |code: &str, ctrl| BotComputerInput::Key { code: code.to_owned(), ctrl, alt: false, shift: false };
+    assert_eq!(h.state().inputs, [key("Escape", false), key("text:c", true)]);
 }

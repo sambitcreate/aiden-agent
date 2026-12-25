@@ -55,9 +55,7 @@ use aiden_feature_bots_pages::chat_pause::{
 use aiden_feature_bots_pages::computer_section::{
     BotComputerSectionState, BotComputerSectionView, bot_computer_section,
 };
-use aiden_feature_bots_pages::computer_tab::{
-    BotComputerTabAction, BotComputerTabState, bot_computer_activity_card, bot_computer_tab_view,
-};
+use aiden_feature_bots_pages::computer_tab::{BotComputerTabAction, BotComputerTabState, bot_computer_activity_card};
 use aiden_feature_bots_pages::connector_watches::{
     BotConnectorWatchCreateInput, BotConnectorWatchEnableInput, BotConnectorWatchIdentityInput,
     BotConnectorWatchUpdateInput, BotConnectorWatchesState, ConnectorWatchAction, ConnectorWatchDraft,
@@ -590,6 +588,7 @@ pub struct BotsUiState {
     pub computer_section: BotComputerSectionState,
     pub computer_tab: BotComputerTabState,
     pub computer_tab_grants_seen: usize,
+    pub computer_screen: super::computer_screen::ComputerScreenUi,
     pub routines: Vec<BotScheduledRoutine>,
     pub routines_load_error: bool,
     /// Routines whose "Fix with Aiden" request is on its way.
@@ -877,6 +876,7 @@ impl BotsUiState {
                 BotPanelTab::Activity,
             ),
             computer_tab_grants_seen: 0,
+            computer_screen: Default::default(),
             routines: Vec::new(),
             routines_load_error: false,
             fixing_routines: HashSet::new(),
@@ -1018,7 +1018,7 @@ impl BotsUiState {
         self.chat_header.bot_id = bot_id.to_owned();
         self.browser_tab.workspace_id = format!("bot:{bot_id}");
         self.computer_section.bot_id = bot_id.to_owned();
-        self.computer_tab.bot_id = bot_id.to_owned();
+        super::computer_screen::follow_bot(self, bot_id);
         self.memory_page.bot_id = bot_id.to_owned();
         self.memory_page.view.bot_id = bot_id.to_owned();
         self.open_work_page.snapshot.bot_id = bot_id.to_owned();
@@ -1385,7 +1385,7 @@ fn bot_chat_pane_route_view(s: &App, collapsed_header_inset: Option<f32>) -> El 
 }
 
 /// Where the Bot panel goes: beside the chat while the chat keeps a usable column, else over it.
-fn bot_panel_layout(s: &App) -> crate::environment_ui::PanelLayout {
+pub(super) fn bot_panel_layout(s: &App) -> crate::environment_ui::PanelLayout {
     // Below the split view's breakpoint the sidebar is a sheet over the page and takes no room.
     let container = if s.shell.split.state().compact() { s.viewport().0 } else { s.environment_container_width() };
     let bounds = aiden_shell_core::environment_layout::BOT_PANEL_WIDTH_BOUNDS;
@@ -1569,7 +1569,7 @@ fn bot_side_panel_view(
                     .child(bot_computer_activity_card::<App>(
                         &s.bots_ui.computer_tab,
                         Rc::new(|app: &mut App, action: BotComputerTabAction| {
-                            handle_bot_computer_tab_action(app, action);
+                            super::computer_screen::handle(app, action);
                         }),
                         p,
                         t,
@@ -1771,14 +1771,7 @@ fn bot_side_panel_view(
         }
         "computer" => {
             if s.bots_ui.computer_tab.computer.is_some() {
-                body = body.child(bot_computer_tab_view::<App>(
-                    &s.bots_ui.computer_tab,
-                    Rc::new(|app: &mut App, action: BotComputerTabAction| {
-                        handle_bot_computer_tab_action(app, action);
-                    }),
-                    p,
-                    t,
-                ));
+                body = body.child(super::computer_screen::tab_view(s, p, t));
             } else {
                 body = body.child(bot_computer_section::<App>(
                     &s.bots_ui.computer_section,
@@ -2094,76 +2087,6 @@ fn handle_bot_browser_action(app: &mut App, action: BotBrowserToolbarAction) {
         }
     }
     app.bots_ui.browser_tab.apply_toolbar_action(&action);
-    app.sync();
-}
-
-pub(super) fn drain_computer_grants(app: &mut App) {
-    let seen = app.bots_ui.computer_tab_grants_seen.min(app.bots_ui.computer_tab.viewer_grants_requested.len());
-    let requests: Vec<_> = app.bots_ui.computer_tab.viewer_grants_requested[seen..].to_vec();
-    app.bots_ui.computer_tab_grants_seen = app.bots_ui.computer_tab.viewer_grants_requested.len();
-    let Some(bot_id) = app.bots_ui.active_bot_id.clone() else { return };
-    for request in requests {
-        if request.start {
-            app.services.bots.start_computer_async(&bot_id);
-        } else {
-            app.services.bots.viewer_grant_async(&bot_id, false);
-        }
-    }
-}
-
-fn handle_bot_computer_tab_action(app: &mut App, action: BotComputerTabAction) {
-    let bot_id = app.bots_ui.active_bot_id.clone();
-    match action {
-        BotComputerTabAction::OpenComputerCard => {
-            open_bot_panel(app, "computer");
-            app.bots_ui.computer_tab.open_from_activity();
-            drain_computer_grants(app);
-        }
-        BotComputerTabAction::BackToActivity => {
-            app.bots_ui.computer_tab.back_to_activity();
-            app.bots_ui.panel_tab = "settings".to_owned();
-        }
-        BotComputerTabAction::StartComputer => {
-            app.bots_ui.computer_tab.start();
-            drain_computer_grants(app);
-        }
-        BotComputerTabAction::TakeOver => {
-            app.bots_ui.computer_tab.control_busy = true;
-            if let Some(bot_id) = bot_id {
-                app.services.bots.computer_control_async(&bot_id, true);
-            }
-        }
-        BotComputerTabAction::GiveBack => {
-            app.bots_ui.computer_tab.control_busy = true;
-            if let Some(bot_id) = bot_id {
-                app.services.bots.computer_control_async(&bot_id, false);
-            }
-        }
-        BotComputerTabAction::FloatOverChat => {
-            app.bots_ui.computer_tab.float_over_chat();
-            drain_computer_grants(app);
-        }
-        BotComputerTabAction::DockInPanel => {
-            app.bots_ui.computer_tab.dock_in_panel();
-            drain_computer_grants(app);
-        }
-        BotComputerTabAction::ScreenInput => {
-            let bot_drives = app.bots_ui.computer_tab.computer.as_ref().is_some_and(|computer| {
-                computer.state == aiden_bot_computers::shared::BotComputerRunState::Running
-                    && computer.controller == aiden_bot_computers::shared::BotComputerController::Bot
-            });
-            app.bots_ui.computer_tab.on_screen_input();
-            if bot_drives && let Some(bot_id) = bot_id {
-                app.services.bots.computer_control_async(&bot_id, true);
-            }
-        }
-        BotComputerTabAction::ReconnectScreen => {
-            app.bots_ui.computer_tab.reconnect_stream();
-            if let Some(bot_id) = bot_id {
-                app.services.bots.viewer_grant_async(&bot_id, false);
-            }
-        }
-    }
     app.sync();
 }
 
@@ -3516,7 +3439,7 @@ fn chat_places_view(s: &App, state: &BotChatPlacesDialogState) -> El {
 }
 
 /// Shows a panel tab and reads what it is about.
-fn open_bot_panel(app: &mut App, tab: &str) {
+pub(super) fn open_bot_panel(app: &mut App, tab: &str) {
     flush_memory_delete(app);
     app.bots_ui.panel_open = true;
     app.bots_ui.panel_tab = tab.to_owned();
@@ -6837,24 +6760,25 @@ mod tests {
         assert!(app.bots_ui.chat_pane.computers.settled, "the chat's cards know the computers too");
 
         app.bots_ui.computer_tab.supported = true;
-        handle_bot_computer_tab_action(&mut app, BotComputerTabAction::StartComputer);
+        super::super::computer_screen::handle(&mut app, BotComputerTabAction::StartComputer);
         assert!(app.bots_ui.computer_tab.starting);
         assert!(app.bots_ui.computer_tab.viewer_grants_requested.iter().any(|request| request.start));
-        handle_bot_computer_tab_action(&mut app, BotComputerTabAction::TakeOver);
+        super::super::computer_screen::handle(&mut app, BotComputerTabAction::TakeOver);
         assert!(app.bots_ui.computer_tab.control_busy);
-        handle_bot_computer_tab_action(&mut app, BotComputerTabAction::ScreenInput);
+        let wheel = BotComputerInput::Wheel { x: 0.5, y: 0.5, dx: 0.0, dy: 30.0 };
+        super::super::computer_screen::handle(&mut app, BotComputerTabAction::ScreenInput(wheel));
         assert_eq!(
             app.bots_ui.computer_tab.computer.as_ref().expect("computer").controller,
             aiden_bot_computers::shared::BotComputerController::Person
         );
-        handle_bot_computer_tab_action(&mut app, BotComputerTabAction::FloatOverChat);
+        super::super::computer_screen::handle(&mut app, BotComputerTabAction::FloatOverChat);
         assert!(app.bots_ui.computer_tab.floating);
-        handle_bot_computer_tab_action(&mut app, BotComputerTabAction::DockInPanel);
+        super::super::computer_screen::handle(&mut app, BotComputerTabAction::DockInPanel);
         assert!(!app.bots_ui.computer_tab.floating);
         app.bots_ui.computer_tab.on_stream_error("lost");
-        handle_bot_computer_tab_action(&mut app, BotComputerTabAction::ReconnectScreen);
+        super::super::computer_screen::handle(&mut app, BotComputerTabAction::ReconnectScreen);
         assert!(app.bots_ui.computer_tab.stream_error.is_none());
-        handle_bot_computer_tab_action(&mut app, BotComputerTabAction::BackToActivity);
+        super::super::computer_screen::handle(&mut app, BotComputerTabAction::BackToActivity);
         assert_eq!(app.bots_ui.panel_tab, "settings");
         assert_no_refusal(&app);
     }
