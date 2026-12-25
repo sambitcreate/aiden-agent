@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use super::{BotSessionErrorReason, BotSessionFailure, ServiceInner};
+use crate::bot_linked_work::parse_submission_id;
 use crate::durable_harness::DurableConversation;
 
 const SHARED_STOP: &str = "This peer task shares inputs. Use its linked exchange Stop to preserve the other work.";
@@ -67,21 +68,66 @@ impl ServiceInner {
         }))
     }
 
-    /// The same for the interrupted turn a Dismiss ends.
-    pub(super) async fn dismiss_peer_work(
+    /// The same for the interrupted turn a Dismiss ends. `true` when it had such work.
+    async fn dismiss_peer_work(
+        &self,
+        bot_id: &str,
+        conversation: &DurableConversation,
+        submission_id: &str,
+    ) -> Result<bool, BotSessionFailure> {
+        if self.hooks.peer_work.is_none() {
+            return Ok(false);
+        }
+        let Some(id) = parse_submission_id(submission_id) else { return Ok(false) };
+        let ids = request_ids(conversation, &[id])?;
+        let placed = conversation.placed_inputs().map_err(BotSessionFailure::plain)?;
+        self.refuse_shared_peer_turn(bot_id, placed.len().max(1), &ids, SHARED_DISMISS).await?;
+        self.stop_peer_work(bot_id, ids).await
+    }
+
+    /// Settle the interrupted turn a Dismiss ends, and nothing behind it when it had work with other Bots:
+    /// what waits there may belong to another task.
+    pub(super) async fn settle_dismissed(
         &self,
         bot_id: &str,
         conversation: &DurableConversation,
         submission_id: &str,
     ) -> Result<(), BotSessionFailure> {
-        if self.hooks.peer_work.is_none() {
+        let shared = self.dismiss_peer_work(bot_id, conversation, submission_id).await?;
+        match parse_submission_id(submission_id) {
+            Some(id) if shared => conversation.dismiss(id),
+            _ => conversation.abort().await,
+        }
+        .map_err(BotSessionFailure::plain)
+    }
+
+    /// A new message ends the interrupted turn, and comes after the messages that waited behind it. The Bot
+    /// is prepared to run.
+    pub(super) async fn dismiss_before_send(
+        &self,
+        bot_id: &str,
+        conversation: &DurableConversation,
+        submission_id: &str,
+    ) -> Result<(), BotSessionFailure> {
+        self.dismiss_interrupted_with_execution(bot_id, conversation, submission_id).await?;
+        conversation.run_waiting().await.map(drop).map_err(BotSessionFailure::plain)
+    }
+
+    /// Go on with the messages a dismissed turn left waiting. They were accepted, so one that cannot be
+    /// prepared still gets its turn, which says why it fails.
+    pub(super) async fn run_waiting(
+        &self,
+        bot_id: &str,
+        conversation: &DurableConversation,
+    ) -> Result<(), BotSessionFailure> {
+        if conversation.submissions_with_status("queued").map_err(BotSessionFailure::plain)?.is_empty() {
             return Ok(());
         }
-        let Some(id) = crate::bot_linked_work::parse_submission_id(submission_id) else { return Ok(()) };
-        let ids = request_ids(conversation, &[id])?;
-        let placed = conversation.placed_inputs().map_err(BotSessionFailure::plain)?;
-        self.refuse_shared_peer_turn(bot_id, placed.len().max(1), &ids, SHARED_DISMISS).await?;
-        self.stop_peer_work(bot_id, ids).await.map(drop)
+        if let Err(error) = self.prepare_to_run(bot_id, conversation).await {
+            self.report(bot_id, &error.message);
+        }
+        self.assert_open(bot_id)?;
+        conversation.run_waiting().await.map(drop).map_err(BotSessionFailure::plain)
     }
 
     /// Stop what one accepted input started for other Bots.
@@ -91,7 +137,7 @@ impl ServiceInner {
         conversation: &DurableConversation,
         submission_id: &str,
     ) -> Result<(), BotSessionFailure> {
-        let Some(id) = crate::bot_linked_work::parse_submission_id(submission_id) else { return Ok(()) };
+        let Some(id) = parse_submission_id(submission_id) else { return Ok(()) };
         self.stop_peer_work(bot_id, request_ids(conversation, &[id])?).await.map(drop)
     }
 

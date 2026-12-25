@@ -53,7 +53,8 @@ impl PiRuntime {
         let count = move |answer: &AssistantMessage| {
             meter.count(Some(answer.usage.cost.total));
         };
-        Ok(self.waiting_stream(bridge, model, UsageOwner::Chat(chat_id.to_owned()), request, count))
+        let send = move |runtime: &Self| request.send(runtime);
+        Ok(self.waiting_stream(bridge, model, UsageOwner::Chat(chat_id.to_owned()), send, count))
     }
 
     /// One request of a Bot's reply, routine or background work: it waits out provider usage limits as the
@@ -70,29 +71,35 @@ impl PiRuntime {
         messages: Vec<Message>,
         tools: Vec<aiden_pi_ai::Tool>,
     ) -> Result<(aiden_pi_ai::EventStream, AbortHandle), String> {
-        let harness = aiden_acp::shared::is_acp_harness_provider(provider_id);
-        let Some(bridge) = self.usage_limits.clone().filter(|_| !harness) else {
-            return self.stream_child_with_thinking(
-                provider_id,
-                model_id,
-                thinking_level,
-                system_prompt,
-                messages,
-                tools,
-            );
-        };
-        let model = resolve_model_runtime_with(&self.dependencies(None), provider_id, model_id, None, None)?.model;
         let request = ChildRequest::new(provider_id, model_id, thinking_level, system_prompt, messages, tools);
-        Ok(self.waiting_stream(bridge, model, UsageOwner::Bot(bot_id.to_owned()), request, |_| {}))
+        if aiden_acp::shared::is_acp_harness_provider(provider_id) {
+            return request.send(self);
+        }
+        let model = resolve_model_runtime_with(&self.dependencies(None), provider_id, model_id, None, None)?.model;
+        self.stream_for_bot(bot_id, model, move |runtime| request.send(runtime))
     }
 
-    /// `request` on a thread of its own, sent again after each usage limit it waits out.
+    /// [`Self::stream_child_for_bot`] for a request that `send` makes its own way: with the runtime it is
+    /// given, whose client reports each response to the wait.
+    pub fn stream_for_bot(
+        &self,
+        bot_id: &str,
+        model: Model,
+        send: impl Fn(&Self) -> Result<(aiden_pi_ai::EventStream, AbortHandle), String> + Send + 'static,
+    ) -> Result<(aiden_pi_ai::EventStream, AbortHandle), String> {
+        match self.usage_limits.clone() {
+            Some(bridge) => Ok(self.waiting_stream(bridge, model, UsageOwner::Bot(bot_id.to_owned()), send, |_| {})),
+            None => send(self),
+        }
+    }
+
+    /// What `send` asks, on a thread of its own, sent again after each usage limit it waits out.
     fn waiting_stream(
         &self,
         bridge: Arc<UsageLimitWaitBridge>,
         model: Model,
         owner: UsageOwner,
-        request: ChildRequest,
+        send: impl Fn(&Self) -> Result<(aiden_pi_ai::EventStream, AbortHandle), String> + Send + 'static,
         count: impl Fn(&AssistantMessage) + Send + 'static,
     ) -> (aiden_pi_ai::EventStream, AbortHandle) {
         let (tx, rx) = std::sync::mpsc::channel::<AssistantMessageEvent>();
@@ -138,7 +145,7 @@ impl PiRuntime {
                     }
                     tx.send(event).is_ok()
                 },
-                |attempt_runtime| request.send(attempt_runtime),
+                send,
             );
         });
         (aiden_pi_ai::EventStream::new(rx, abort.clone()), abort)

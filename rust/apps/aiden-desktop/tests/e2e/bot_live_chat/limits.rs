@@ -16,10 +16,10 @@ use aiden_limits::spending_core::SpendingOwner;
 use super::outside_content::{ask, call, create_bot, launch, open};
 use super::pause_and_stop::{block_on, running, say_notes};
 
-const BOT: &str = "bot-limited";
-const AN_HOUR: &[(&str, &str)] = &[("retry-after", "3600")];
+pub(super) const BOT: &str = "bot-limited";
+pub(super) const AN_HOUR: &[(&str, &str)] = &[("retry-after", "3600")];
 
-fn held(app: &AppHarness) -> bool {
+pub(super) fn held(app: &AppHarness) -> bool {
     app.state().services.limits.gate.waits().iter().any(|wait| wait.owner == UsageOwner::Bot(BOT.to_owned()))
 }
 
@@ -45,7 +45,7 @@ fn run_routine(app: &AppHarness, prompt: &str) -> String {
     routine.id
 }
 
-fn asked(app: &AppHarness, words: &str) -> usize {
+pub(super) fn asked(app: &AppHarness, words: &str) -> usize {
     app.provider.requests().iter().filter(|request| format!("{:?}", request.body).contains(words)).count()
 }
 

@@ -3172,6 +3172,7 @@ impl BotExtensionRuntimeConfig {
         let bot_id = bot_id.into();
         let mut config =
             Self::new(bot_id.clone(), assembly_policy_checker(bot_id.clone(), assembly.clone()), request_approval);
+        config.now = assembly.clock();
         config.plan_coverage = assembly.plan_port().is_some();
         let ingress_bot = bot_id.clone();
         config.turn_allows = Some(Arc::new(move |tool_name, request_ids| {

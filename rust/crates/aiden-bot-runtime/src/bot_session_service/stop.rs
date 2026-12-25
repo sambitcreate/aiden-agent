@@ -129,7 +129,9 @@ impl BotSessionService {
         let peer = self.inner.stop_running_peer_work(bot_id, &conversation, &running).await?;
         if only || matches!(peer, Ok(true)) {
             let outcome = stop_only(&conversation, &submission_id).await;
-            if outcome != BotStopOutcome::Stopped {
+            // A person's Stop goes on: the other Bots' work ended, and this turn is told to. A turn that
+            // another input joined since goes on running.
+            if outcome != BotStopOutcome::Stopped && (only || outcome == BotStopOutcome::MixedInputs) {
                 return Ok(outcome);
             }
         } else {

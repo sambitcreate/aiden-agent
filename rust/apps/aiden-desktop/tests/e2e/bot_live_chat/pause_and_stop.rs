@@ -5,7 +5,8 @@
 use std::sync::Arc;
 
 use aiden_bot_handlers::ipc::RendererDocumentOwner;
-use aiden_bot_runtime::bot_session_service::BotSessionState;
+use aiden_bot_runtime::bot_linked_work::LINKED_STOP_DEADLINE;
+use aiden_bot_runtime::bot_session_service::{BotSessionState, BotStopOutcome, BotStopTarget};
 use aiden_bots::memory::review::BotMemoryReviewOutcome;
 use aiden_bots::scheduled_routines::{BotRoutineCreateInput, BotRoutineSchedule, ScheduledRun};
 use aiden_desktop::bots::routine_events::host_for_profile;
@@ -21,6 +22,12 @@ const REQUEST: &str = "Please count every spoon in the kitchen.";
 
 pub(super) fn block_on<T>(work: impl Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime").block_on(work)
+}
+
+/// [`block_on`] for work that goes on after its answer: it runs with the app's own.
+pub(super) fn on_app<T: Send + 'static>(app: &AppHarness, work: impl Future<Output = T> + Send + 'static) -> T {
+    let app = app.state().services.background.as_ref().expect("the app's runtime");
+    block_on(app.runtime.handle().spawn(work)).expect("the work")
 }
 
 fn pause(app: &mut AppHarness, bot: &str) {
@@ -99,6 +106,44 @@ fn stopping_a_reply_stops_what_it_asked_another_bot_for() {
 
     app.click_button("Stop generating");
     app.wait_until("both replies ended", |a| !running(a, SENDER) && !running(a, RECEIVER));
+}
+
+/// rust-only: Stop also counts when the reply is slow to end: the window is told so and the Bot is let go
+/// (`stopWithOutcome` in `bot-session-service.ts`)
+#[test]
+fn stopping_a_reply_that_is_slow_to_end_still_stops_it() {
+    let mut app = launch(Options::default().empty());
+    create_bot(&app, SENDER);
+    create_bot(&app, RECEIVER);
+    let pair = approve_peer(&app, SENDER, RECEIVER);
+    save_hook(&app, of(SENDER), "PreToolUse", Some("bot_recall"), asks("Wait here"));
+    let _never_finished = app.provider.enqueue_streamed_reply(REQUEST).expect("a reply that hangs");
+    open(&mut app, SENDER);
+    // The call can't hear Stop while its card is being shown.
+    let runtime = Arc::clone(&app.state().services.bots.runtime);
+    let (showing, shown) = std::sync::mpsc::channel();
+    let unsubscribe = runtime.approvals.on_change(move |bot| {
+        if bot == SENDER && showing.send(()).is_ok() {
+            std::thread::sleep(LINKED_STOP_DEADLINE + std::time::Duration::from_secs(2));
+        }
+    });
+    let prompt = "Have the spoons counted, then look back.";
+    app.provider
+        .enqueue_tool_scenario(ToolScenario {
+            prompt: prompt.to_owned(),
+            calls: vec![message(&pair), call("bot_recall", json!({ "query": "spoons" }))],
+            final_text: "Counted.".to_owned(),
+        })
+        .expect("scripted reply");
+    app.fill("bcp-composer", prompt);
+    app.press("Enter");
+    app.wait_until("the call is stuck", |_| shown.try_recv().is_ok());
+    drop(shown);
+
+    let stopped = block_on(runtime.sessions.stop_with_outcome(SENDER, BotStopTarget::Current));
+    assert_eq!(stopped.expect("Stop"), BotStopOutcome::Stopped);
+    app.wait_until("both replies ended", |a| !running(a, SENDER) && !running(a, RECEIVER));
+    unsubscribe.call();
 }
 
 /// Says enough to `bot` that its memory is due for a review.

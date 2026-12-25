@@ -19,7 +19,7 @@ use crate::bot_access_requests::{create_custom_bot, share_folder};
 use crate::remote_restart_and_media::pair;
 
 /// A Bot that may use only its own folder, its chat open, and a Receipts folder it has to ask for.
-fn asking_for_receipts() -> (AppHarness, String) {
+pub(super) fn asking_for_receipts() -> (AppHarness, String) {
     let mut app = AppHarness::launch(Options::default().empty().with_env("AIDEN_REMOTE_LOOPBACK_ONLY", "1"));
     app.finish_lm_studio_onboarding();
     std::fs::create_dir_all(app.paths().home.join("Documents").join("Receipts")).expect("the Receipts folder");
@@ -33,7 +33,7 @@ fn open(app: &mut AppHarness, bot: &str) {
     app.wait_until("the Bot's chat opens", |a| a.state().bots_ui.chat_pane.bot_found);
 }
 
-fn request() -> ScriptedCall {
+pub(super) fn request() -> ScriptedCall {
     call("request_access", json!({ "path": "~/Documents/Receipts", "why": "To sort the receipts." }))
 }
 
@@ -46,7 +46,7 @@ fn send(app: &mut AppHarness, prompt: &str) -> ToolScenarioHandle {
     scenario
 }
 
-fn waiting(app: &AppHarness, bot: &str) -> Vec<BotPendingAccessRequest> {
+pub(super) fn waiting(app: &AppHarness, bot: &str) -> Vec<BotPendingAccessRequest> {
     app.state().services.bots.runtime.services.access_requests.pending(Some(bot))
 }
 

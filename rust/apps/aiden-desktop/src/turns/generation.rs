@@ -938,7 +938,7 @@ impl PiRuntime {
         let mut client = self.client.clone();
         if let Some(hook) = on_response {
             let observed_model = model.clone();
-            client = client.with_response_observer(Arc::new(move |status, _headers| hook(status, &observed_model)));
+            client = client.and_response_observer(Arc::new(move |status, _headers| hook(status, &observed_model)));
         }
         let stream = aiden_pi_ai::transport::stream_simple(&client, model, context, &options, abort.clone())?;
         Ok((stream, abort))

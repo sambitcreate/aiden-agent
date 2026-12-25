@@ -1110,8 +1110,7 @@ impl ServiceInner {
         conversation: &DurableConversation,
         submission_id: &str,
     ) -> Outcome<()> {
-        self.dismiss_peer_work(bot_id, conversation, submission_id).await?;
-        conversation.abort().await.map_err(BotSessionFailure::plain)?;
+        self.settle_dismissed(bot_id, conversation, submission_id).await?;
         write_notice(conversation, json!({ "notice": "interrupted", "submissionId": submission_id }))?;
         lock(&self.blocked).remove(bot_id);
         Ok(())
@@ -1386,7 +1385,7 @@ impl BotSessionService {
             inner.prepare_to_run(bot_id, &conversation).await?
         };
         if let BotSessionState::Interrupted { submission_id } = &before
-            && let Err(error) = inner.dismiss_interrupted_with_execution(bot_id, &conversation, submission_id).await
+            && let Err(error) = inner.dismiss_before_send(bot_id, &conversation, submission_id).await
         {
             if execution_claim_id.is_some()
                 && releases_claim
@@ -1879,6 +1878,7 @@ impl BotSessionService {
         if let Some(on_stopped) = &inner.hooks.on_stopped {
             on_stopped(bot_id);
         }
+        inner.run_waiting(bot_id, &conversation).await?;
         Ok((true, inner.publish_current(bot_id).await?))
     }
 

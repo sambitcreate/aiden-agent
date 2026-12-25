@@ -422,6 +422,26 @@ impl FakeProvider {
         Ok(())
     }
 
+    /// [`FakeProvider::rate_limit_completions`] for requests without tools.
+    pub fn rate_limit_tool_free_completions(
+        &self,
+        prompt: &str,
+        count: u32,
+        headers: &[(&str, &str)],
+    ) -> Result<(), FakeProviderError> {
+        if prompt.trim().is_empty() || count < 1 {
+            return misuse("A rate limit needs a prompt and a positive count.");
+        }
+        let headers = headers.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect();
+        self.shared.lock().tool_free_failures.push(Limited {
+            prompt: prompt.to_owned(),
+            remaining: count,
+            headers,
+            status: 429,
+        });
+        Ok(())
+    }
+
     /// `cutOffCompletions`.
     pub fn cut_off_completions(&self, prompt: &str, parts: &[CutOffPart]) -> Result<(), FakeProviderError> {
         let mut inner = self.shared.lock();
@@ -659,7 +679,7 @@ fn complete(shared: &Shared, stream: &mut TcpStream, body: &Value) -> io::Result
             inner.tool_free_failures.iter_mut().find(|l| l.remaining > 0 && user_text.contains(&l.prompt))
     {
         limit.remaining -= 1;
-        let status = limit.status;
+        let (status, mut headers) = (limit.status, limit.headers.clone());
         let holding = inner.holding.then_some(inner.release_generation);
         drop(inner);
         if let Some(generation) = holding {
@@ -668,7 +688,7 @@ fn complete(shared: &Shared, stream: &mut TcpStream, body: &Value) -> io::Result
                 inner = shared.wait(inner);
             }
         }
-        let headers = vec![("content-type".to_owned(), "application/json; charset=utf-8".to_owned())];
+        headers.push(("content-type".to_owned(), "application/json; charset=utf-8".to_owned()));
         return http::write_response(
             stream,
             status,

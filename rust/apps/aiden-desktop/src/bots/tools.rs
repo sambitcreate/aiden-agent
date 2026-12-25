@@ -236,6 +236,7 @@ use crate::turns::generation::{PiRuntime, ProviderBook};
 
 mod closing;
 mod helper_ends;
+mod model_calls;
 mod settings;
 
 fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -3423,7 +3424,7 @@ impl AgentTool for DesktopSubagentTool {
         let stop = CancellationToken::new();
         // However this call ends, its helpers end with it.
         let _stop_on_drop = stop.clone().drop_guard();
-        let declaration = (self.make)(stop, self.owner.clone());
+        let declaration = (self.make)(stop, model_calls::task_spending_owner(&self.owner));
         let stopped = async {
             match &self.stop {
                 Some(bot) => tokio::select! { () = bot.cancelled() => {}, () = signal.cancelled() => {} },
@@ -3543,84 +3544,6 @@ fn in_process_provider_for_pi(
             }
         });
         Ok(rx)
-    })
-}
-
-fn subagent_pi_stream(
-    pi_runtime: Arc<Mutex<Option<PiRuntime>>>,
-    providers: ProviderBook,
-    owner: SpendingOwner,
-    provider_id: String,
-    model_id: String,
-) -> aiden_bots::subagent_bot_runtime::SubagentStreamSimple {
-    Arc::new(move |_model, context, options| {
-        let pi = locked(&pi_runtime).clone();
-        let context = context.clone();
-        let options = options.clone();
-        let provider_id = provider_id.clone();
-        let model_id = model_id.clone();
-        let (providers, owner) = (providers.clone(), owner.clone());
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || {
-                let Some(pi) = pi else {
-                    return aiden_subagents::inference_process::InferenceAssistantMessage::error_for_model(
-                        &Value::Null,
-                        "error",
-                        "Model runtime is not ready yet.",
-                    );
-                };
-                let messages = context.messages;
-                let system_prompt = context.system_prompt.unwrap_or_default();
-                match pi.stream_child_with_thinking(
-                    &provider_id,
-                    &model_id,
-                    options.reasoning.as_deref(),
-                    system_prompt,
-                    messages,
-                    context.tools.unwrap_or_default(),
-                ) {
-                    Ok((stream, _abort)) => match stream.result() {
-                        Some(message) => {
-                            record_bot_tool_call(
-                                &pi,
-                                &providers,
-                                &owner,
-                                "subagent",
-                                &provider_id,
-                                &model_id,
-                                &message,
-                            );
-                            let value = assistant_message_wire_value(&message);
-                            serde_json::from_value(value).unwrap_or_else(|_| {
-                                aiden_subagents::inference_process::InferenceAssistantMessage::error_for_model(
-                                    &Value::Null,
-                                    "error",
-                                    "The helper reply could not be read.",
-                                )
-                            })
-                        }
-                        None => aiden_subagents::inference_process::InferenceAssistantMessage::error_for_model(
-                            &Value::Null,
-                            "error",
-                            "The model returned no response.",
-                        ),
-                    },
-                    Err(error) => aiden_subagents::inference_process::InferenceAssistantMessage::error_for_model(
-                        &Value::Null,
-                        "error",
-                        &error,
-                    ),
-                }
-            })
-            .await
-            .unwrap_or_else(|error| {
-                aiden_subagents::inference_process::InferenceAssistantMessage::error_for_model(
-                    &Value::Null,
-                    "error",
-                    &error.to_string(),
-                )
-            })
-        })
     })
 }
 
@@ -3819,13 +3742,17 @@ async fn execute_subagent_tool(
         models: provider.as_ref().map(|provider| provider.models.clone()).unwrap_or_default(),
         deployment: provider.as_ref().and_then(|provider| provider.deployment.clone()),
     };
-    let direct_stream = subagent_pi_stream(
-        Arc::clone(&ctx.pi_runtime),
-        ctx.providers.clone(),
-        owner.clone(),
-        provider_id.clone(),
-        model_id.clone(),
-    );
+    // Every request goes through the isolated worker below, as in main.
+    let direct_stream: aiden_bots::subagent_bot_runtime::SubagentStreamSimple = Arc::new(|model, _, _| {
+        let model = serde_json::to_value(model).unwrap_or_default();
+        Box::pin(async move {
+            aiden_subagents::inference_process::InferenceAssistantMessage::error_for_model(
+                &model,
+                "error",
+                "A helper's request needs its isolated worker.",
+            )
+        })
+    });
     let get_auth: aiden_bots::subagent_bot_runtime::SubagentGetAuth = Arc::new(|_model, _request| {
         Box::pin(async {
             Ok(Some(aiden_bots::subagent_bot_runtime::SubagentAuthResolution {
@@ -3853,9 +3780,11 @@ async fn execute_subagent_tool(
         source_runtime.prepare_isolated_stream =
             Some(codex_prepare_isolated_stream(codex, pi.clone(), Arc::clone(&codex_on_response)));
     }
+    let sending = Arc::new(Mutex::new(Some(pi.clone())));
+    let waiting = model_calls::waiting_helpers(pi, owner, Arc::clone(&sending));
     let isolation = aiden_bots::subagent_bot_runtime::SubagentInferenceIsolation::new(Arc::new(
         aiden_subagents::inference_in_process::in_process_inference_owner(in_process_provider_for_pi(
-            Arc::clone(&ctx.pi_runtime),
+            sending,
             ctx.providers.clone(),
             owner.clone(),
             codex_on_response,
@@ -3926,7 +3855,7 @@ async fn execute_subagent_tool(
             &handle,
             &isolation,
             &source_runtime,
-            None,
+            Some(Arc::clone(&waiting)),
             None,
         )
         .await;
@@ -4466,7 +4395,7 @@ impl BotToolAssemblySources for DesktopBotToolSources {
             > = Arc::new(move |provider_id: String, model_id: String, _signal| {
                 let pi_runtime = Arc::clone(&resolve_pi);
                 let revalidate = Arc::clone(&resolve_revalidate);
-                let (providers, owner) = (vision_providers.clone(), vision_owner.clone());
+                let (providers, owner) = (vision_providers.clone(), model_calls::task_spending_owner(&vision_owner));
                 Box::pin(async move {
                     if let Some(execution) = bot_execution_runtime() {
                         let claim = execution.claim();
@@ -4495,8 +4424,7 @@ impl BotToolAssemblySources for DesktopBotToolSources {
                     > = Arc::new(move |content: Vec<Value>, signal: Option<aiden_bot_runtime::error::BotSignal>| {
                         let pi = pi_for_complete.clone();
                         let (providers, owner) = (providers.clone(), owner.clone());
-                        let provider_id = provider_id.clone();
-                        let model_id = model_id.clone();
+                        let (provider_id, model_id, model) = (provider_id.clone(), model_id.clone(), model.clone());
                         Box::pin(async move {
                             tokio::task::spawn_blocking(move || {
                                 let mut parts = Vec::new();
@@ -4532,22 +4460,25 @@ impl BotToolAssemblySources for DesktopBotToolSources {
                                     content: aiden_pi_ai::types::MessageContent::Blocks(parts),
                                     timestamp: 0.0,
                                 });
-                                let (stream, abort) = pi
-                                    .stream_side_call(
-                                        &provider_id,
-                                        &model_id,
-                                        aiden_agent_runtime::side_call_prefix::one_off_call_options(
-                                            aiden_pi_ai::SimpleStreamOptions {
-                                                temperature: Some(0.1),
-                                                max_tokens: Some(max_tokens),
-                                                ..aiden_pi_ai::SimpleStreamOptions::default()
-                                            },
-                                        ),
-                                        VISION_SYSTEM_PROMPT.to_owned(),
-                                        vec![user],
-                                        Vec::new(),
-                                    )
-                                    .map_err(|error| error.to_string())?;
+                                let options = aiden_agent_runtime::side_call_prefix::one_off_call_options(
+                                    aiden_pi_ai::SimpleStreamOptions {
+                                        temperature: Some(0.1),
+                                        max_tokens: Some(max_tokens),
+                                        ..aiden_pi_ai::SimpleStreamOptions::default()
+                                    },
+                                );
+                                let (asked_provider, asked_model) = (provider_id.clone(), model_id.clone());
+                                let (stream, abort) =
+                                    pi.stream_for_bot(model_calls::paying_bot(&owner), model, move |runtime| {
+                                        runtime.stream_side_call(
+                                            &asked_provider,
+                                            &asked_model,
+                                            options.clone(),
+                                            VISION_SYSTEM_PROMPT.to_owned(),
+                                            vec![user.clone()],
+                                            Vec::new(),
+                                        )
+                                    })?;
                                 if let Some(signal) = &signal {
                                     signal.add_listener(move || abort.abort());
                                 }

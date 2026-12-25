@@ -288,6 +288,7 @@ use crate::proactive::context_read::run_read_outside;
 use crate::tools::connector_identity::{GrantedTools, servers_by_tool, serving_connection};
 use crate::tools::{BotLiveApproval, BotToolCall, arguments_to_serde};
 
+mod clock;
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 /// `assertCurrent()` of a call.

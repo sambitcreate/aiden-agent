@@ -2,8 +2,14 @@
 //! (`requestApproval`, `settleApproval`, `requestHandoff` and `reviewHomeSkills` in
 //! `main/services/bot-runtime/bot-session-main.ts` and `bot-skills/proposals-main.ts`).
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use aiden_approvals::approval_rules::{ApprovalRuleAddInput, ApprovalRuleDecision, ApprovalRuleTarget};
+use aiden_bot_runtime::durable_harness::TOOL_RESULT_ENTRY_KIND;
+use aiden_bots::messages::shared::BOT_MESSAGE_LIMITS;
 use aiden_bots::skills::BOT_SKILL_PROPOSAL_ENTRY_KIND;
+use aiden_core::Clock as _;
 use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario, ToolScenarioHandle};
 use aiden_json::{Value, json};
 use aiden_mcp::approvals::McpStdioApprovalStore;
@@ -11,7 +17,7 @@ use aiden_mcp::server::parse_mcp_server;
 
 use super::hooks::{of, save_hook};
 use super::outside_content::{ask, call, create_bot, launch, open};
-use super::pause_and_stop::running;
+use super::pause_and_stop::{block_on, running};
 
 const BOT: &str = "bot-asks";
 
@@ -182,32 +188,86 @@ fn a_skill_nobody_approved_is_shown_for_review_once() {
     assert!(!sent.iter().any(|body| body.contains("Archive every newsletter")), "not used before it is approved");
 }
 
+/// `BOT` was asked by another Bot to echo. A hook holds its call until the file this returns exists.
+fn held_call_for_another_bot(app: &mut AppHarness) -> (ToolScenarioHandle, std::path::PathBuf) {
+    create_bot(app, "bot-other");
+    let folder = app.state().services.bots.runtime.managed_workspace.resolve(BOT).expect("its folder").home_path;
+    let folder = std::path::PathBuf::from(folder);
+    let (started, gate) = (folder.join("asked"), folder.join("go-on"));
+    let wait = format!("touch '{}'; while [ ! -e '{}' ]; do sleep 0.05; done", started.display(), gate.display());
+    save_hook(app, of(BOT), "PreToolUse", Some("fixture__echo"), serde_json::json!({ "command": wait }));
+    let request = "Please echo the spoons.";
+    let calls = vec![echo("fixture", "spoons")];
+    let scenario = ToolScenario { prompt: request.to_owned(), calls, final_text: "Echoed.".to_owned() };
+    let scenario = app.provider.enqueue_tool_scenario(scenario).expect("scripted reply");
+    open(app, "bot-other");
+    let message = call("message_bot", json!({ "bot": BOT, "message": request }));
+    let answers = ask(app, "Get some help.", vec![message]);
+    assert!(answers[0].1.contains("Sent."), "{answers:?}");
+    app.wait_until("the other Bot's call", |_| started.exists());
+    (scenario, gate)
+}
+
+/// The record of the messages between Bots.
+fn ledger(app: &AppHarness) -> std::path::PathBuf {
+    app.state().services.bots.runtime.profile_dir.join("bots").join("bot-messages.json")
+}
+
+fn cards(app: &AppHarness) -> usize {
+    app.state().services.bots.runtime.approvals.pending(Some(BOT)).len()
+}
+
+/// rust-only: a call for a message that is over before its card opens is refused without one, and the Bot is
+/// told so: past its deadline, and when only the record of the message says it is over (`requestApproval`
+/// in `bot-session-main.ts`)
+#[test]
+fn a_call_for_a_message_that_is_over_opens_no_card() {
+    let too_late = "This Bot message expired. No further actions can run.";
+    let nobody = "The approval window expired. Nobody approved this action.";
+    for (past_deadline, expected) in [(true, too_late), (false, nobody)] {
+        let mut app = asking_bot();
+        let (_reply, gate) = held_call_for_another_bot(&mut app);
+        if past_deadline {
+            app.clock.advance(BOT_MESSAGE_LIMITS.window_ms.unsigned_abs());
+        } else {
+            let ledger = ledger(&app);
+            let mut saved: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&ledger).expect("the messages")).expect("JSON");
+            let message = saved["rows"].as_array_mut().and_then(|rows| rows.first_mut()).expect("the message");
+            message["deadline"] = app.clock.now_ms().into();
+            std::fs::write(&ledger, saved.to_string()).expect("end the message");
+        }
+        // A card that opens and is taken back at once was still shown.
+        let approvals = app.state().services.bots.runtime.approvals.clone();
+        let (seen, shown) = (approvals.clone(), Arc::new(AtomicBool::new(false)));
+        let showing = Arc::clone(&shown);
+        let watching = approvals.on_change(move |bot| {
+            if !seen.pending(Some(bot)).is_empty() {
+                showing.store(true, Ordering::SeqCst);
+            }
+        });
+        std::fs::write(&gate, "").expect("let the call go on");
+        app.wait_until("the end", |a| !running(a, BOT) || cards(a) > 0);
+        watching.call();
+        assert!(!shown.load(Ordering::SeqCst), "nobody is asked");
+        let sessions = app.state().services.bots.runtime.sessions.clone();
+        let entries = block_on(sessions.conversation(BOT)).expect("its chat").all_entries().expect("entries");
+        let result = entries.iter().find(|entry| entry.kind == TOOL_RESULT_ENTRY_KIND).expect("the call's result");
+        let told = format!("{:?}", result.model);
+        assert!(told.contains(expected), "{told}");
+    }
+}
+
 /// rust-only: a call for a message whose record cannot be read is refused without a card. The person never
 /// allows work that another Bot may have given up on
 #[test]
 fn a_call_for_a_message_that_cannot_be_checked_opens_no_card() {
     let mut app = asking_bot();
-    create_bot(&app, "bot-other");
-    // The hook holds the call until the record is damaged.
-    let folder = app.state().services.bots.runtime.managed_workspace.resolve(BOT).expect("its folder").home_path;
-    let gate = std::path::PathBuf::from(folder).join("damaged");
-    let wait = format!("while [ ! -e '{}' ]; do sleep 0.05; done", gate.display());
-    save_hook(&app, of(BOT), "PreToolUse", Some("fixture__echo"), serde_json::json!({ "command": wait }));
-    let request = "Please echo the spoons.";
-    let calls = vec![echo("fixture", "spoons")];
-    let scenario = ToolScenario { prompt: request.to_owned(), calls, final_text: "Echoed.".to_owned() };
-    let scenario = app.provider.enqueue_tool_scenario(scenario).expect("scripted reply");
-    open(&mut app, "bot-other");
-    let message = call("message_bot", json!({ "bot": BOT, "message": request }));
-    let answers = ask(&mut app, "Get some help.", vec![message]);
-    assert!(answers[0].1.contains("Sent."), "{answers:?}");
-    app.wait_until("the other Bot's call", |_| !scenario.state().issued_tool_names.is_empty());
-
-    let ledger = app.state().services.bots.runtime.profile_dir.join("bots").join("bot-messages.json");
+    let (scenario, gate) = held_call_for_another_bot(&mut app);
+    let ledger = ledger(&app);
     let saved = std::fs::read(&ledger).expect("the messages");
     std::fs::write(&ledger, "{").expect("damage the record");
     std::fs::write(&gate, "").expect("let the call go on");
-    let cards = |app: &AppHarness| app.state().services.bots.runtime.approvals.pending(Some(BOT)).len();
     app.wait_until("the end or a card", |a| !running(a, BOT) || cards(a) > 0);
     std::fs::write(&ledger, saved).expect("repair the record");
     assert_eq!(cards(&app), 0, "nobody is asked");
