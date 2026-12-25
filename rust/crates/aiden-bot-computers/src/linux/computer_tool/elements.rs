@@ -37,12 +37,12 @@ fn clean_text(value: Option<&Value>, max: usize) -> Option<String> {
     }
 }
 
-/// What cua-driver 0.38.0 writes for a number a control holds: Rust's `{:?}` of an `f64`.
+/// What cua-driver 0.84.1 writes for a number a control holds: Rust's `{:?}` of an `f64`.
 static NUMBER_VALUE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:-?(?:[0-9]+(?:\.[0-9]+)?(?:e-?[0-9]+)?|inf)|NaN)$").expect("valid number value regex")
 });
 
-/// Whether an element takes typed text, from the fields cua-driver 0.38.0 reports for a Linux
+/// Whether an element takes typed text, from the fields cua-driver 0.84.1 reports for a Linux
 /// element (`role`, `value`, `enabled`, `selected`). A disabled or selectable control never does.
 /// `entry` is the text entry role. `text` also names static text, so only one that holds text of
 /// its own counts: an empty or numeric one stays unknown, and Backspace there reads as deleting.

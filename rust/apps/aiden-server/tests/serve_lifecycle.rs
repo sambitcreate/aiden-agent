@@ -9,6 +9,8 @@ mod e2e;
 mod http_mcp;
 #[path = "serve_lifecycle/lifetime.rs"]
 mod lifetime;
+#[path = "serve_lifecycle/log_size.rs"]
+mod log_size;
 #[path = "serve_lifecycle/mcp_groups.rs"]
 mod mcp_groups;
 #[path = "serve_lifecycle/scheduled_watch.rs"]

@@ -14,6 +14,7 @@ use aiden_mcp::rpc::{McpError, McpErrorKind};
 use tokio_util::sync::CancellationToken;
 
 use super::{DaemonChats, lock, read_json_optional};
+use crate::serve_parity::mcp_and_oauth::mcp_files_ready;
 
 /// How long a turn's connectors may take to close. A local server still running then is killed.
 const CLOSE_BUDGET: Duration = Duration::from_secs(3);
@@ -91,10 +92,13 @@ fn parse_cli_mcp_servers(value: &Value) -> Result<Vec<aiden_mcp::server::McpServ
 /// processes per run.
 pub fn shared_cli_mcp_manager(agent_dir: &Path, env: &EnvSnapshot) -> Arc<McpManager> {
     let mcp_path = agent_dir.join("aiden-mcp.json");
-    let mcp_path_c = mcp_path.clone();
+    let config_dir = agent_dir.to_path_buf();
     let manager = McpManager::new(
         Arc::new(move || {
-            let value = read_json_optional(&mcp_path_c).ok().flatten();
+            if !mcp_files_ready(&config_dir) {
+                return Vec::new();
+            }
+            let value = read_json_optional(&mcp_path).ok().flatten();
             value.and_then(|value| parse_cli_mcp_servers(&value).ok()).unwrap_or_default()
         }),
         agent_dir.join("mcp-stdio-approvals.json"),
@@ -106,8 +110,12 @@ pub fn shared_cli_mcp_manager(agent_dir: &Path, env: &EnvSnapshot) -> Arc<McpMan
 }
 
 /// Connections for the servers in `<agentDir>/aiden-mcp.json`; `None` when none is on. `Err` when the
-/// list can't be read.
+/// list can't be read. While an old `mcp.json` can't be moved over there is none either, and
+/// [`mcp_files_ready`] says why.
 pub(super) fn load_cli_mcp_manager(agent_dir: &Path, env: &EnvSnapshot) -> Result<Option<Arc<McpManager>>, String> {
+    if !mcp_files_ready(agent_dir) {
+        return Ok(None);
+    }
     let Some(value) = read_json_optional(&agent_dir.join("aiden-mcp.json"))? else { return Ok(None) };
     let any = parse_cli_mcp_servers(&value)?.iter().any(|server| server.enabled);
     Ok(any.then(|| shared_cli_mcp_manager(agent_dir, env)))

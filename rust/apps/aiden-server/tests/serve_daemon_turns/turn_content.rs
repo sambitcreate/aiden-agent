@@ -4,8 +4,9 @@
 use aiden_chats::store::AppendMeta;
 use aiden_core::EnvSnapshot;
 use aiden_json::{Value, json};
-use aiden_server::daemon_turns::{atomic_json, create_daemon_chat};
+use aiden_server::daemon_turns::{atomic_json, create_daemon_chat, shared_cli_mcp_manager};
 
+use super::http_mcp::unreconciled_servers;
 use super::support::{
     BeginTurnOpts, DaemonFixture, FixtureOptions, answer, assistant_messages, begin_turn, call_tool, call_tools,
     hang_after, reply,
@@ -115,6 +116,28 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     for part in ["SHOT_TEXT", "HOOK_NOTE", PIXEL] {
         assert!(sent.contains(part), "{part}: {sent}");
     }
+    f.daemon.stop().await;
+}
+
+/// rust-only: with an old `mcp.json` that can't be moved over, neither a chat nor what scheduled runs
+/// share starts a server; once the lists are reconciled the next turn does, without a restart
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_server_starts_while_two_lists_are_not_reconciled() {
+    let f = DaemonFixture::new(FixtureOptions::default()).await;
+    let started = unreconciled_servers(&f.dir);
+    f.server.push_step(reply("One."));
+    turn(&f, "lists", BeginTurnOpts::default()).await;
+    let dir = f.dir.clone();
+    let scheduled = move || shared_cli_mcp_manager(&dir, &EnvSnapshot::default()).turn_tools(None, None, false);
+    let offered = tokio::task::spawn_blocking(scheduled).await.unwrap();
+    assert!(offered.tools.is_empty() && offered.unavailable.is_empty());
+    assert!(!started.exists(), "half of the servers were used");
+
+    std::fs::remove_file(f.dir.join("mcp.json")).unwrap();
+    f.server.push_step(reply("Two."));
+    let next = BeginTurnOpts { stream_id: Some("lists-2".to_owned()), create: false, ..Default::default() };
+    turn(&f, "lists", next).await;
+    assert!(started.exists());
     f.daemon.stop().await;
 }
 

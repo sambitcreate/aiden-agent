@@ -17,6 +17,7 @@ mod serve_daemon_turns {
     pub mod recovery;
     pub mod run_command;
     pub mod runtime;
+    pub mod stored_key_masking;
     pub mod support;
     pub mod turn_content;
 }

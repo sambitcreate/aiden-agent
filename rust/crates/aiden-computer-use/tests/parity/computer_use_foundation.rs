@@ -445,7 +445,7 @@ impl BridgePairLauncher for InProcessLauncher {
                         "result": {
                             "protocolVersion": "2024-11-05",
                             "capabilities": { "tools": {} },
-                            "serverInfo": { "name": "fake-cua-driver", "version": "0.38.0" }
+                            "serverInfo": { "name": "fake-cua-driver", "version": "0.84.1" }
                         }
                     })),
                     "tools/list" => {
@@ -667,13 +667,21 @@ fn build_cua_driver_environment_strips_secrets_and_disables_telemetry_and_update
 /// ts: tool catalog parsing retains pinned versions, exact schemas, and capabilities
 #[test]
 fn tool_catalog_parsing_retains_pinned_versions_exact_schemas_and_capabilities() {
-    // The unfiltered 0.38.0 tools/list wire shape, including fields Aiden ignores
+    // The unfiltered 0.84.1 tools/list wire shape, including fields Aiden ignores
     // (`enforcement_adapters`, per-tool `risk` and `outputSchema`) and the batch,
-    // script, guide and browser tools the broker would drop.
+    // script, guide, browser, display and cursor tools the broker would drop.
     let listing = tool_list_result(&ALL_FIXTURE_TOOLS);
     let tools = listing.as_object().unwrap().get("tools").unwrap().as_array().unwrap().clone();
     let tool_name = |tool: &Value| tool.as_object().unwrap().get("name").and_then(Value::as_str).unwrap().to_owned();
-    for upstream_only in ["run_steps", "run_script", "get_guide", "browser_select"] {
+    for upstream_only in [
+        "run_steps",
+        "run_script",
+        "get_guide",
+        "browser_select",
+        "browser_motion_policy",
+        "agent_display",
+        "set_agent_cursor_badge",
+    ] {
         assert!(tools.iter().any(|tool| tool_name(tool) == upstream_only), "{upstream_only}");
     }
     let with_tools = |tools: Vec<Value>| {
@@ -701,7 +709,7 @@ fn tool_catalog_parsing_retains_pinned_versions_exact_schemas_and_capabilities()
     );
     assert_eq!(catalog.tools.get("get_window_state").unwrap().read_only, Some(true));
     assert_eq!(catalog.tools.get("click").unwrap().destructive, Some(true));
-    // 0.38 admits `session` on every closed schema, so every tool receives it.
+    // 0.84.1 admits `session` on every closed schema, so every tool receives it.
     for name in CUA_DRIVER_ALLOWED_TOOLS {
         assert!(cua_driver_tool_declares_session(catalog.tools.get(name).unwrap()).unwrap(), "{name}");
     }
@@ -1169,7 +1177,7 @@ async fn session_rejects_non_allowlisted_tools_and_private_broker_arguments() {
 
 /// ts: schema-driven session injection binds every 0.38.0 tool call to Aiden's session
 #[tokio::test]
-async fn schema_driven_session_injection_binds_every_0_36_0_tool_call_to_aidens_session() {
+async fn schema_driven_session_injection_binds_every_tool_call_to_aidens_session() {
     let dir = TempDir::new().unwrap();
     let (host, launcher) = make_host(dir.path(), FakeBridgeConfig::default(), |_| {});
     let session = host.create_typed_session(CancellationToken::new()).await.unwrap();
@@ -1215,24 +1223,24 @@ async fn schema_driven_session_injection_binds_every_0_36_0_tool_call_to_aidens_
     }
     assert!(
         !launcher.events().iter().any(|e| e.kind == "driver-refused-arguments"),
-        "all calls must satisfy the strict 0.38.0 schemas"
+        "all calls must satisfy the strict 0.84.1 schemas"
     );
 }
 
 /// ts: the 0.38.0 fake refuses the removed element_index and unknown arguments as invalid_arguments
 #[tokio::test]
-async fn the_0_36_0_fake_refuses_the_removed_element_index_and_unknown_arguments_as_invalid_arguments() {
+async fn the_0_84_1_fake_refuses_removed_options_and_unknown_arguments_as_invalid_arguments() {
     let dir = TempDir::new().unwrap();
     let (host, _) = make_host(dir.path(), FakeBridgeConfig::default(), |_| {});
     let session = host.create_typed_session(CancellationToken::new()).await.unwrap();
-    for bad in [
-        json!({"pid": 42, "window_id": 7, "element_index": 0}),
-        json!({"pid": 42, "window_id": 7, "snapshot_id": "s00000001", "element_token": "s00000001:0"}),
+    for (tool, bad) in [
+        ("click", json!({"pid": 42, "window_id": 7, "element_index": 0})),
+        ("click", json!({"pid": 42, "window_id": 7, "snapshot_id": "s00000001", "element_token": "s00000001:0"})),
+        ("get_window_state", json!({"pid": 42, "window_id": 7, "capture_mode": "ax"})),
+        ("get_window_state", json!({"pid": 42, "window_id": 7, "max_dimension": 1024})),
     ] {
-        let res = session
-            .call_tool("click", bad.as_object().unwrap().clone(), CuaDriverCallOptions::default())
-            .await
-            .unwrap();
+        let res =
+            session.call_tool(tool, bad.as_object().unwrap().clone(), CuaDriverCallOptions::default()).await.unwrap();
         assert_eq!(res.as_object().unwrap().get("isError"), Some(&Value::Bool(true)));
         assert_eq!(
             res.as_object()

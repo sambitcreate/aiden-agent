@@ -1,6 +1,6 @@
 //! The person's MCP connectors in `aiden run` when they do not work.
 
-use super::super::http_mcp::{HttpMcp, Mcp};
+use super::super::http_mcp::{HttpMcp, Mcp, unreconciled_servers};
 use super::*;
 
 /// rust-only: a connector that can't start and a list that can't be read are reported, and the run
@@ -36,6 +36,24 @@ async fn connectors_that_do_not_work_are_reported() {
         assert_eq!(ended.code, Some(0), "{}", ended.stderr);
         assert!(ended.stderr.contains("aiden: MCP servers unavailable ("), "{unreadable}: {}", ended.stderr);
     }
+}
+
+/// rust-only: with an old `mcp.json` that can't be moved over, a run starts no server and says why
+/// (packages/cli/src/mcp.ts, `storeFor`)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_server_starts_while_two_lists_are_not_reconciled() {
+    let sandbox = Sandbox::new(Vec::new());
+    let started = unreconciled_servers(&sandbox.agent_dir);
+    let ended = sandbox.run(&MODEL).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let reason = "aiden: MCP servers unavailable (Both mcp.json and aiden-mcp.json contain Aiden servers.";
+    assert!(ended.stderr.contains(reason), "{}", ended.stderr);
+    assert!(!started.exists(), "half of the servers were used");
+
+    fs::remove_file(sandbox.agent_dir.join("mcp.json")).unwrap();
+    let ended = sandbox.run(&MODEL).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert!(started.exists(), "{}", ended.stderr);
 }
 
 /// rust-only: a run with a remote connector prints its answer and ends, although the connector keeps
