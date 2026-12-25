@@ -589,11 +589,17 @@ async fn with_set_up_off_no_computer_electron_set_up_starts() {
             );
         }
         let driver = host.guest_driver(shared).await.expect("the driver Electron installed");
-        assert!(driver.create_host(CancellationToken::new()).await.is_err());
+        let opened = driver.create_host(CancellationToken::new()).await.unwrap();
+        let refused = opened.create_session(CancellationToken::new()).await.err().expect("a refusal");
+        assert!(refused.to_string().contains(BOT_COMPUTER_SET_UP_OFF), "{refused}");
+        opened.shutdown().await.unwrap();
 
-        assert!(context.ops().iter().all(|op| op == "ls"), "nothing was made or started: {:?}", context.ops());
+        assert!(context.ops().iter().all(|op| op == "list"), "nothing was made or started: {:?}", context.ops());
         assert!(context.ssh_calls().is_empty() && context.fetches().is_empty());
-        assert_eq!(context.saved(), state);
+        // The first launch only notes that there were no macOS computers to remove.
+        let mut kept = context.saved();
+        assert_eq!(kept.as_object_mut().unwrap().remove("macosMigration").unwrap()["freedBytes"], 0);
+        assert_eq!(kept, state);
 
         host.remove_everything().await.unwrap();
         assert!(context.vm_names().is_empty(), "{:?}", context.vm_names());

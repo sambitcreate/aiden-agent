@@ -46,7 +46,7 @@ fn state_with_unknown_fields() -> Value {
         "settings": { "maxRunning": 3, "idleStopMinutes": 15, "defaultComputerMode": "dedicated", "later": 1 },
         "setup": {
             "guestOs": "linux", "baseBuild": BUILD, "baseVersion": "13",
-            "guestDriver": { "version": "0.38.0", "home": "/home/lume", "uid": 1000 },
+            "guestDriver": { "version": "0.84.1", "home": "/home/lume", "uid": 1000 },
             "later": [1]
         },
         "vms": {
@@ -154,7 +154,7 @@ fn bots_share_a_computer_or_have_their_own_and_a_missing_computer_is_nobodys() {
 #[test]
 fn the_guest_driver_is_kept_for_a_base_and_its_computers_only_when_it_is_well_formed() {
     for (home, uid) in [("/Users/aiden", 501), ("/home/lume", 1000)] {
-        let driver = BotComputerGuestDriverRecord { version: "0.38.0".to_owned(), home: home.to_owned(), uid };
+        let driver = BotComputerGuestDriverRecord { version: "0.84.1".to_owned(), home: home.to_owned(), uid };
         let entry = |digit: &str, guest_driver: Value| {
             json!({ "vmName": format!("aiden-bot-{}", digit.repeat(16)), "baseBuild": BUILD, "createdAt": 1,
                 "guestDriver": guest_driver })
@@ -163,7 +163,7 @@ fn the_guest_driver_is_kept_for_a_base_and_its_computers_only_when_it_is_well_fo
             "setup": { "guestOs": "linux", "baseBuild": BUILD, "guestDriver": driver },
             "computers": {
                 "ada": entry("a", json!(driver)),
-                "bea": entry("b", json!({ "version": "0.38.0", "home": "/var/root", "uid": uid })),
+                "bea": entry("b", json!({ "version": "0.84.1", "home": "/var/root", "uid": uid })),
                 "cy": entry("c", json!({ "version": "latest", "home": home, "uid": uid })),
             },
         }));

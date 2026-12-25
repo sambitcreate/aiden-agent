@@ -437,7 +437,7 @@ On Linux, element control requires no macOS TCC permission prompts and is set up
 automatically during **Set up** and **Update base**.
 
 - **Installed during Set up and Update base.** Aiden copies its pinned Linux
-  arm64 `cua-driver` 0.38.0 executable
+  arm64 `cua-driver` 0.84.1 executable
   (`resources/computer-use/cua-driver-linux-arm64-artifact.json`) into the base
   at `~/.local/share/aiden/cua-driver/cua-driver` along with its MIT notice
   (`LICENSE.cua-driver.md`). The guest verifies the copy with `/usr/bin/sha256sum`
@@ -459,7 +459,7 @@ automatically during **Set up** and **Update base**.
   `right_click` take `element` in place of `coordinate`; screenshots, `type`,
   `key`, `drag` and `scroll` stay on the VNC screen lane. The driver is reached
   over Aiden's own SSH, one `cua-driver mcp --embedded` bridge per session, and
-  the exact 0.38.0 tool catalog is checked before any call.
+  the exact 0.84.1 tool catalog is checked before any call.
 
 ## Signing in on a Bot's computer
 

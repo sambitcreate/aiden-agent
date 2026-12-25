@@ -264,8 +264,7 @@ fn the_shipped_app_starts_no_computer_that_electron_set_up() {
         .handle()
         .unwrap()
         .block_on(async move { tools.host.ensure_running(BOT_ID, BotComputerStartReason::Tool, None, None).await })
-        .err()
-        .expect("no start");
+        .expect_err("no start");
     if off {
         assert_eq!(refused.message, BOT_COMPUTER_SET_UP_OFF);
         open_page(&mut app);

@@ -5,7 +5,7 @@
 use aiden_bot_computers::computer_tool::{BotComputerElement, parse_bot_computer_element_capture};
 use serde_json::json;
 
-/// main: parseBotComputerElementCapture derives editability from the fields cua-driver 0.38.0 emits, without keeping value
+/// main: parseBotComputerElementCapture derives editability from the fields cua-driver 0.84.1 emits, without keeping value
 #[test]
 fn editability_comes_from_the_fields_cua_driver_emits_and_the_value_is_never_kept() {
     // Per row: what the driver wrote for a Linux AT-SPI element, and whether it takes typed text.

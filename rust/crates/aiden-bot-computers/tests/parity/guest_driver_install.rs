@@ -320,8 +320,15 @@ struct Driver {
 impl GuestDriverToolCaller for Driver {
     async fn call_tool(&self, name: &str, _args: Value) -> Result<Value, String> {
         Ok(match name {
+            // Everything 0.84.1's Linux `check_permissions` reports. A Wayland session does not replace
+            // X11, which is how the driver reaches the screen.
             "check_permissions" => json!({"structuredContent": {
-                "x11": self.x11, "atspi": self.atspi, "xsend_event": self.x11, "wayland": false
+                "x11": self.x11,
+                "wayland": !self.x11,
+                "wayland_enabled": false,
+                "atspi": self.atspi,
+                "dbus_session_bus_address": self.atspi.then_some("unix:path=/run/user/1000/bus"),
+                "xsend_event": self.x11,
             }}),
             "health_report" => json!({"structuredContent": {
                 "driver_version": CUA_DRIVER_VERSION, "schema_version": CUA_DRIVER_TOOL_SCHEMA

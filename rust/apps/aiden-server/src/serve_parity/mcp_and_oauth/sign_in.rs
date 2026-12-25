@@ -1,0 +1,236 @@
+//! The stored browser sign-in of one MCP server (`packages/cli/src/mcp.ts` over
+//! `main/services/mcp-oauth-session.ts`). A sign-in belongs to one server entry and to the address,
+//! authorization server and client it was made with. For any other it counts as signed out, so a
+//! token never goes out under another account.
+
+use std::path::Path;
+use std::time::Duration;
+
+use aiden_mcp::server::McpServer;
+use aiden_mcp_oauth::identity::mcp_oauth_binding_for_server as binding_for_server;
+use aiden_mcp_oauth::session::{
+    ClientInformation, McpOAuthSession, OAuthTokens, mcp_oauth_sign_in_state, session_matches_mcp_binding,
+    session_with_refreshed_mcp_tokens, session_with_saved_mcp_tokens,
+};
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+
+use super::super::credentials::{InsightCredentials, with_credential_writer_lease};
+use super::super::state::http_request;
+use super::super::{now_ms, sha256_hex, sj_to_aj};
+use super::{discover_oauth_metadata, resolve_client_secret, validate_oauth_endpoint};
+
+/// Where the stored session keeps the address that renews its tokens. Main finds it again instead.
+const TOKEN_ENDPOINT: &str = "tokenEndpoint";
+/// How long a refresh waits for another process's refresh of the same sign-in.
+const REFRESH_LEASE_WAIT_MS: u64 = 30_000;
+
+fn text<'v>(server: &'v Value, key: &str) -> Option<&'v str> {
+    server.get(key).and_then(Value::as_str)
+}
+
+/// Whether `server` is used through a browser sign-in.
+pub(super) fn needs_sign_in(server: &Value) -> bool {
+    server.get("oauth").is_some_and(|oauth| oauth == &Value::Bool(true) || oauth.is_object())
+}
+
+/// The entry of `credentials/insights.json` with a server's sign-in (`mcpCredentialId`).
+pub fn mcp_credential_id(server: &Value) -> String {
+    let id = text(server, "id").unwrap_or_default();
+    let url = text(server, "url").unwrap_or("undefined");
+    let metadata_url = server
+        .get("authServerMetadataUrl")
+        .map(|metadata_url| format!("\0{}", json!([metadata_url, null])))
+        .unwrap_or_default();
+    format!("mcp-{}", sha256_hex(format!("{id}\0{url}{metadata_url}").as_bytes()))
+}
+
+/// The entry development builds of this app used. It named only the address, so servers there
+/// shared one sign-in. It is never read, only deleted.
+fn shared_credential_id(server: &Value) -> String {
+    let key = text(server, "url").filter(|url| !url.is_empty()).or_else(|| text(server, "id")).unwrap_or_default();
+    format!("mcp-oauth-{}", &sha256_hex(key.as_bytes())[..32])
+}
+
+/// What a sign-in of `server` must have been made with (`mcpOAuthBindingForServer`).
+///
+/// # Errors
+/// Returns an error for a server without a usable address.
+pub fn mcp_oauth_binding_for_server(server: &Value) -> Result<String, String> {
+    binding_for_server(&McpServer::from_value(&sj_to_aj(server)))
+}
+
+/// Deletes the sign-in of `server`.
+pub(super) async fn delete_sign_in(agent_dir: &Path, server: &Value) -> Result<(), String> {
+    InsightCredentials::new(agent_dir).delete(&mcp_credential_id(server)).await?;
+    delete_shared_sign_in(agent_dir, server).await
+}
+
+/// Deletes what a development build stored for the address of `server`.
+pub(super) async fn delete_shared_sign_in(agent_dir: &Path, server: &Value) -> Result<(), String> {
+    let credentials = InsightCredentials::new(agent_dir);
+    let shared = shared_credential_id(server);
+    if credentials.list().await?.contains(&shared) { credentials.delete(&shared).await } else { Ok(()) }
+}
+
+/// The stored session of `server`, empty without one (`readOAuthSession`).
+async fn stored_session(agent_dir: &Path, server: &Value) -> Result<McpOAuthSession, String> {
+    let Some(stored) = InsightCredentials::new(agent_dir).read(&mcp_credential_id(server)).await? else {
+        return Ok(McpOAuthSession::default());
+    };
+    McpOAuthSession::from_json_text(&stored).map_err(|_| {
+        let id = text(server, "id").unwrap_or_default();
+        format!(
+            "Aiden could not read the saved sign-in for MCP server {id} in credentials/insights.json. Run aiden mcp login {id} again."
+        )
+    })
+}
+
+/// The session and tokens to use for `server` now.
+///
+/// # Errors
+/// Returns what to do when nobody signed in, or when the sign-in was made with another address,
+/// authorization server or client.
+pub(super) async fn current_sign_in(
+    agent_dir: &Path,
+    server: &Value,
+) -> Result<(McpOAuthSession, OAuthTokens), String> {
+    let binding = mcp_oauth_binding_for_server(server)?;
+    let session = stored_session(agent_dir, server).await?;
+    match session.tokens.clone().filter(|_| mcp_oauth_sign_in_state(&session, Some(&binding)).authorized) {
+        Some(tokens) => Ok((session, tokens)),
+        None => Err(format!("Sign in with aiden mcp login {}.", text(server, "id").unwrap_or_default())),
+    }
+}
+
+/// Which sign-in `session` is: a refresh keeps it, a new sign-in changes it (`oauthIncarnation`).
+pub(super) fn incarnation(session: &McpOAuthSession) -> String {
+    session.grant_id.clone().unwrap_or_else(|| {
+        let client = session.client_information.as_ref().map(|client| aiden_json::to_string(&client.to_value()));
+        sha256_hex(client.as_deref().unwrap_or("null").as_bytes())
+    })
+}
+
+/// Saves a finished sign-in in place of the last one. `answer` is the token endpoint's answer.
+pub(super) async fn save_sign_in(
+    agent_dir: &Path,
+    server: &Value,
+    token_endpoint: &str,
+    client: ClientInformation,
+    answer: &[u8],
+) -> Result<(), String> {
+    let binding = mcp_oauth_binding_for_server(server)?;
+    let mut session = McpOAuthSession::bound(binding.as_str());
+    session.client_information = Some(client);
+    session.grant_id = Some(uuid::Uuid::new_v4().to_string());
+    session.extra.insert(TOKEN_ENDPOINT, aiden_json::Value::from(token_endpoint));
+    let session = session_with_saved_mcp_tokens(&session, &binding, &tokens(answer)?, None, now_ms() as f64);
+    InsightCredentials::new(agent_dir).write(&mcp_credential_id(server), &session.to_json_text()).await?;
+    delete_shared_sign_in(agent_dir, server).await
+}
+
+fn tokens(answer: &[u8]) -> Result<OAuthTokens, String> {
+    serde_json::from_slice::<Value>(answer)
+        .ok()
+        .and_then(|answer| OAuthTokens::from_value(&sj_to_aj(&answer)))
+        .filter(|tokens| !tokens.access_token.is_empty())
+        .ok_or_else(|| "The OAuth server did not answer with an access token.".to_owned())
+}
+
+/// Renews the tokens of `server` after it refused `refused`, once across all `aiden` processes: one
+/// that waited finds the tokens the other saved. A sign-in or sign-out meanwhile is left alone.
+pub(super) async fn refresh_sign_in(
+    agent_dir: &Path,
+    server: &Value,
+    refused: &str,
+    cancel: &CancellationToken,
+) -> Result<(), String> {
+    let credential_id = mcp_credential_id(server);
+    let lease = agent_dir.join("credentials").join(format!("{credential_id}-refresh"));
+    with_credential_writer_lease(&lease, REFRESH_LEASE_WAIT_MS, || async {
+        let binding = mcp_oauth_binding_for_server(server)?;
+        let (session, current) = current_sign_in(agent_dir, server).await?;
+        if current.access_token != refused {
+            return Ok(());
+        }
+        let refresh_token = current
+            .refresh_token
+            .filter(|token| !token.is_empty())
+            .ok_or_else(|| "MCP OAuth session has no refresh_token.".to_owned())?;
+        let token_endpoint = match session.extra.get(TOKEN_ENDPOINT).and_then(aiden_json::Value::as_str) {
+            Some(endpoint) => endpoint.to_owned(),
+            None => discover_oauth_metadata(server, cancel)
+                .await?
+                .get("token_endpoint")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Missing token_endpoint.".to_owned())?
+                .to_owned(),
+        };
+        let _ = validate_oauth_endpoint(&token_endpoint, "token_endpoint")?;
+        let client = session.client_information.clone().unwrap_or_default();
+        let client_secret = resolve_client_secret(agent_dir, server).await?.or(client.client_secret);
+        let mut fields = vec![
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token.as_str()),
+            ("client_id", client.client_id.as_str()),
+        ];
+        fields.extend(client_secret.as_deref().map(|secret| ("client_secret", secret)));
+        let form = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(fields).finish();
+        let response = http_request(
+            "POST",
+            &token_endpoint,
+            &[("content-type".to_owned(), "application/x-www-form-urlencoded".to_owned())],
+            form.into_bytes(),
+            Duration::from_secs(15),
+            false,
+            cancel,
+        )
+        .await?;
+        if !(200..300).contains(&response.status) {
+            return Err(format!("OAuth refresh failed (HTTP {}).", response.status));
+        }
+        let mut renewed = tokens(&response.body)?;
+        // An answer without a new refresh token keeps the old one in use.
+        renewed.refresh_token = renewed.refresh_token.or(Some(refresh_token));
+        let observed = session.observed_tokens();
+        InsightCredentials::new(agent_dir)
+            .update(&credential_id, move |stored| {
+                let stored = stored?;
+                let next = McpOAuthSession::from_json_text(stored)
+                    .ok()
+                    .filter(|session| session_matches_mcp_binding(session, &binding))
+                    .and_then(|session| {
+                        let now = now_ms() as f64;
+                        session_with_refreshed_mcp_tokens(&session, &binding, observed.as_ref(), &renewed, None, now)
+                    });
+                Some(next.map_or_else(|| stored.to_owned(), |session| session.to_json_text()))
+            })
+            .await
+    })
+    .await
+}
+
+/// What a Bot's permission for `server` stands on (`mcpCredentialSignature`): its connection and its
+/// sign-in. A token refresh or another name keeps it.
+///
+/// # Errors
+/// Returns an error if the credential store cannot be read.
+pub async fn mcp_credential_signature(agent_dir: &Path, server: &Value) -> Result<String, String> {
+    let sign_in = if needs_sign_in(server) {
+        let stored = InsightCredentials::new(agent_dir).read(&mcp_credential_id(server)).await?;
+        match stored.map(|stored| McpOAuthSession::from_json_text(&stored)) {
+            None => json!("absent"),
+            Some(Err(_)) => json!("unreadable"),
+            Some(Ok(session)) => {
+                let binding = mcp_oauth_binding_for_server(server).ok();
+                let signed_in = mcp_oauth_sign_in_state(&session, binding.as_deref()).authorized;
+                json!({ "signedIn": signed_in, "incarnation": incarnation(&session) })
+            }
+        }
+    } else {
+        Value::Null
+    };
+    let connection =
+        ["transport", "url", "headers", "authServerMetadataUrl", "oauthClientId"].map(|key| server.get(key));
+    Ok(sha256_hex(json!({ "connection": connection, "oauth": sign_in }).to_string().as_bytes()))
+}
