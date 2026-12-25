@@ -159,7 +159,8 @@ async fn a_hook_that_asks_waits_for_the_person() {
 }
 
 /// rust-only: a hook that fails lets the call run unless it must block then, and a call a hook could
-/// match does not run once the Bot's folder is gone, while others do
+/// match does not run once the Bot's folder is gone. Then the Bot has no access left either (`admitted`,
+/// bot-durable.ts:238-258), so its turn ends
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failing_hook_and_a_missing_folder_block_as_they_must() {
     let tmp = temp_dir();
@@ -181,20 +182,15 @@ async fn a_failing_hook_and_a_missing_folder_block_as_they_must() {
     let tmp = temp_dir();
     let on = Hooked::open(tmp.path()).await;
     on.own("PreToolUse", Some("bot_memory"), "exit 0").await;
-    on.own("PreToolUse", Some("bot_recall"), "chmod 300 \"$PWD\"").await;
-    let calls = [
-        recall(),
-        remember("Likes tea."),
-        Reply::Call("routine_notes", json!({ "action": "delete", "key": "tea" })),
-        Reply::Say("Done."),
-    ];
-    on.host.script(calls);
-    on.say(&on.host.bot_id, "I like tea.", None).await;
-    assert!(!on.folder().exists());
-    assert_eq!(on.memory(&on.host.bot_id), "", "{:?}", on.answers().await);
+    on.own("PreToolUse", Some("bot_recall"), "mv \"$PWD\" ../../../gone").await;
+    let note = json!({ "target": "memory", "operations": [{ "action": "add", "content": "Likes tea." }] });
+    let calls = vec![("bot_recall", json!({ "query": "tea" })), ("bot_memory", note)];
+    on.host.script([Reply::Calls(calls), Reply::Say("Done.")]);
+    assert!(on.host.bots.send_durable(&on.host.bot_id, "I like tea.", None, None).await.is_err());
+    assert!(!on.folder().exists() && on.host.dir.join("gone").exists());
+    assert_eq!((on.memory(&on.host.bot_id), on.host.asked()), (String::new(), 1));
     let answers = on.answers().await;
-    assert!(answers[1].contains("folder could not be read"), "{answers:?}");
-    assert!(!answers[2].contains("folder could not be read"), "no hook matches this one: {answers:?}");
+    assert!(answers.len() == 2 && answers.iter().all(|answer| answer.contains("Tool call blocked")), "{answers:?}");
     on.host.close().await;
 }
 
