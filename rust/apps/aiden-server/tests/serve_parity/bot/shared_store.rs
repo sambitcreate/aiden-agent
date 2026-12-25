@@ -269,6 +269,10 @@ async fn a_watching_phone_sees_each_turn_begin_and_end() {
     assert!(failed.contains("no reply left"), "{failed}");
     let ended =
         until("the failed turn", &|now| now["status"] == "idle" && now["entries"][0]["content"] == "Hello").await;
+    assert_eq!(
+        (&ended["entries"][1]["role"], &ended["entries"][1]["stopReason"]),
+        (&json!("assistant"), &json!("error"))
+    );
     assert!(!ended.to_string().contains("no reply left"), "{ended}");
 
     let hold = Arc::new(tokio::sync::Notify::new());

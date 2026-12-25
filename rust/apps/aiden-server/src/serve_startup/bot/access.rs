@@ -463,10 +463,12 @@ impl CliBots {
             _ => {}
         }
         let mut admitted_mcp: Vec<(McpAgentToolHandle, BotRuntimeMcpToolAuthority)> = Vec::new();
-        if !granted_mcp_ids.is_empty()
-            && (!stored_mcp_tool_grants.is_empty() || !stored_unscoped_mcp_grants.is_empty())
-            && let Ok(servers) = self.host.mcp.list_servers().await
+        if !granted_mcp_ids.is_empty() && (!stored_mcp_tool_grants.is_empty() || !stored_unscoped_mcp_grants.is_empty())
         {
+            let servers = self.host.mcp.list_servers().await.unwrap_or_else(|error| {
+                eprintln!("aiden: this turn of a Bot goes on without its MCP servers: {error}");
+                Vec::new()
+            });
             for srv in servers {
                 let sid = srv.get("id").and_then(Value::as_str).unwrap_or("");
                 if !granted_mcp_ids.contains(sid) {
