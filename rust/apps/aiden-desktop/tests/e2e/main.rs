@@ -355,6 +355,7 @@ mod subagent_nested_delegation;
 mod subagent_outbound_approval;
 mod subagent_turn_audience;
 mod subagent_usage_limits;
+mod subagent_watchdog;
 mod switch_to_auto;
 mod terminal_close_request;
 mod terminal_drawer;

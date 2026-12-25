@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use aiden_agent_testkit::text_reply;
 use aiden_json::Value;
+use aiden_pi_ai::AssistantMessage;
 use aiden_subagent_tools::watchdog::core::{
     BuildSubagentWatchdogPromptInput, ComputeSubagentChangeSignatureInput, MAX_WATCHDOG_CONSECUTIVE_BLOCKERS,
     MAX_WATCHDOG_REVIEWS_PER_RUN, SubagentWatchdogCadence, SubagentWatchdogFinding, SubagentWatchdogRunTracker,
@@ -20,8 +22,8 @@ use aiden_subagent_tools::watchdog::core::{
 };
 use aiden_subagent_tools::watchdog::runner::{
     CreateSubagentWatchdogControllerInput, RunSubagentWatchdogCallInput, SubagentWatchdogCallOutcome,
-    SubagentWatchdogController, WatchdogBoundaryDecision, WatchdogMidRunAction, WatchdogModelResponse,
-    evaluate_subagent_acceptance_gate, run_subagent_watchdog_call, supervisor_watchdog_controller,
+    SubagentWatchdogController, WatchdogBoundaryDecision, WatchdogMidRunAction, evaluate_subagent_acceptance_gate,
+    run_subagent_watchdog_call, supervisor_watchdog_controller,
 };
 use aiden_subagent_tools::watchdog::trust::{
     MAX_WATCHDOG_GUIDANCE_BYTES, ReadContainedWatchdogFileResult, SubagentWatchdogService,
@@ -43,6 +45,11 @@ use tokio_util::sync::CancellationToken;
 
 fn env_map(pairs: &[(&str, &str)]) -> HashMap<String, String> {
     pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
+}
+
+/// A watchdog model's answer.
+fn watchdog_reply(model: &str, text: &str) -> AssistantMessage {
+    AssistantMessage { model: model.to_owned(), ..text_reply(text) }
 }
 
 fn json_val(s: &str) -> Value {
@@ -426,16 +433,10 @@ async fn run_subagent_watchdog_call_enforces_isolation_non_acp_spending_model_an
         model_aliases: HashMap::new(),
         check_spending_refusal: None,
         record_usage: Some(Arc::new(move |_| {
-            let uc = Arc::clone(&uc);
-            Box::pin(async move {
-                uc.fetch_add(1, Ordering::SeqCst);
-            })
+            uc.fetch_add(1, Ordering::SeqCst);
         })),
         record_spending: Some(Arc::new(move |_| {
-            let sc = Arc::clone(&sc);
-            Box::pin(async move {
-                sc.fetch_add(1, Ordering::SeqCst);
-            })
+            sc.fetch_add(1, Ordering::SeqCst);
         })),
         caller: Arc::new(move |req, _| {
             let ct = Arc::clone(&ct);
@@ -443,12 +444,7 @@ async fn run_subagent_watchdog_call_enforces_isolation_non_acp_spending_model_an
             Box::pin(async move {
                 ct.store(req.tools_count, Ordering::SeqCst);
                 cm.store(req.max_tokens as usize, Ordering::SeqCst);
-                Ok(WatchdogModelResponse {
-                    observed_model: Some("claude-sonnet-4".to_owned()),
-                    stop_reason: "stop".to_owned(),
-                    text: r#"{"severity":"pass","scopeDrift":false,"findings":[]}"#.to_owned(),
-                    had_tool_calls: false,
-                })
+                Ok(watchdog_reply("claude-sonnet-4", r#"{"severity":"pass","scopeDrift":false,"findings":[]}"#))
             })
         }),
         signal: None,
@@ -486,12 +482,7 @@ async fn run_subagent_watchdog_call_enforces_isolation_non_acp_spending_model_an
             let ad = Arc::clone(&ad);
             Box::pin(async move {
                 ad.store(true, Ordering::SeqCst);
-                Ok(WatchdogModelResponse {
-                    observed_model: None,
-                    stop_reason: "stop".to_owned(),
-                    text: "{}".to_owned(),
-                    had_tool_calls: false,
-                })
+                Ok(watchdog_reply("", "{}"))
             })
         }),
         signal: None,
@@ -528,12 +519,7 @@ async fn run_subagent_watchdog_call_enforces_isolation_non_acp_spending_model_an
             let sd = Arc::clone(&sd);
             Box::pin(async move {
                 sd.store(true, Ordering::SeqCst);
-                Ok(WatchdogModelResponse {
-                    observed_model: Some("claude-sonnet-4".to_owned()),
-                    stop_reason: "stop".to_owned(),
-                    text: "{}".to_owned(),
-                    had_tool_calls: false,
-                })
+                Ok(watchdog_reply("claude-sonnet-4", "{}"))
             })
         }),
         signal: None,
@@ -563,20 +549,12 @@ async fn run_subagent_watchdog_call_enforces_isolation_non_acp_spending_model_an
         model_aliases: HashMap::new(),
         check_spending_refusal: None,
         record_usage: Some(Arc::new(move |_| {
-            let mu = Arc::clone(&mu);
-            Box::pin(async move {
-                mu.fetch_add(1, Ordering::SeqCst);
-            })
+            mu.fetch_add(1, Ordering::SeqCst);
         })),
         record_spending: None,
         caller: Arc::new(|_, _| {
             Box::pin(async {
-                Ok(WatchdogModelResponse {
-                    observed_model: Some("wrong-cheaper-model".to_owned()),
-                    stop_reason: "stop".to_owned(),
-                    text: r#"{"severity":"pass","scopeDrift":false,"findings":[]}"#.to_owned(),
-                    had_tool_calls: false,
-                })
+                Ok(watchdog_reply("wrong-cheaper-model", r#"{"severity":"pass","scopeDrift":false,"findings":[]}"#))
             })
         }),
         signal: None,
@@ -1291,12 +1269,7 @@ async fn run_subagent_watchdog_call_handles_late_rejection_and_post_completion_a
         record_spending: None,
         caller: Arc::new(|_, _| {
             Box::pin(async {
-                Ok(WatchdogModelResponse {
-                    observed_model: Some("claude-sonnet-4".to_owned()),
-                    stop_reason: "stop".to_owned(),
-                    text: r#"{"severity":"pass","scopeDrift":false,"findings":[]}"#.to_owned(),
-                    had_tool_calls: false,
-                })
+                Ok(watchdog_reply("claude-sonnet-4", r#"{"severity":"pass","scopeDrift":false,"findings":[]}"#))
             })
         }),
         signal: Some(parent_token.clone()),

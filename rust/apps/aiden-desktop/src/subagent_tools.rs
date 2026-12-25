@@ -876,14 +876,13 @@ impl DesktopSubagentTools {
     pub fn create_watchdog_controller(
         &self,
         workspace_root: PathBuf,
-        allow_watchdog: bool,
+        config: aiden_subagent_tools::watchdog::core::EffectiveSubagentWatchdogConfig,
         invoke: WatchdogInvokeFn,
     ) -> SubagentWatchdogController {
-        let config = self.effective_watchdog_config();
         let watchdog_svc = Arc::clone(&self.watchdog);
         SubagentWatchdogController::new(CreateSubagentWatchdogControllerInput {
             config,
-            allow_watchdog,
+            allow_watchdog: true,
             workspace_root,
             load_approved_guidance: Some(Arc::new(move |root| watchdog_svc.load_approved_guidance_for_workspace(root))),
             invoke,

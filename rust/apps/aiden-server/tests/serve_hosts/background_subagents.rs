@@ -21,8 +21,7 @@ use aiden_subagent_tools::watchdog::lsp_prepass_io::{
     RunWorkspaceLspPrepassInput, run_workspace_lsp_prepass, snapshot_workspace_lsp_baseline_file,
 };
 use aiden_subagent_tools::watchdog::runner::{
-    RunSubagentWatchdogCallInput, SubagentWatchdogCallOutcome, WatchdogModelRequest, WatchdogModelResponse,
-    run_subagent_watchdog_call,
+    RunSubagentWatchdogCallInput, SubagentWatchdogCallOutcome, WatchdogModelRequest, run_subagent_watchdog_call,
 };
 use aiden_subagent_tools::watchdog::trust::{WATCHDOG_GUIDANCE_TRUST_FILENAME, compute_watchdog_guidance_digest};
 use aiden_subagent_tools::workflow::lanes_core::{
@@ -1806,12 +1805,9 @@ async fn cli_bundle_enforces_watchdog_md_o_nofollow_toctou_digest_trust_additive
             let st = Arc::clone(&st);
             Box::pin(async move {
                 *st.lock().unwrap() = Some(req.tools_count);
-                Ok(WatchdogModelResponse {
-                    observed_model: Some("gpt-4.1-mini".to_owned()),
-                    stop_reason: "stop".to_owned(),
-                    text: serde_json::json!({ "severity": "pass", "scopeDrift": false, "findings": [] }).to_string(),
-                    had_tool_calls: false,
-                })
+                Ok(aiden_agent_testkit::text_reply(
+                    &serde_json::json!({ "severity": "pass", "scopeDrift": false, "findings": [] }).to_string(),
+                ))
             })
         }),
         timeout_ms: None,
