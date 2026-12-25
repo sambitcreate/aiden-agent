@@ -9,12 +9,10 @@ use std::process::Command;
 
 use aiden_desktop::environment_ui::{NEW_WORKTREE_NAME_KEY, WORKTREE_CREATE_KEY};
 use aiden_desktop::view::COMPOSER_INPUT_KEY;
-use aiden_e2e::AppHarness;
-use aiden_git::executable::{ExecPlatform, GitExecutableResolver};
-use aiden_git::service::{GitService, GitServiceOptions};
+use aiden_e2e::{AppHarness, Options};
 use aiden_json::json;
 
-use crate::remote_restart_and_media::{Phone, launch_and_pair, text};
+use crate::remote_restart_and_media::{Phone, pair, text};
 
 fn git(cwd: &Path, args: &[&str]) {
     let output = Command::new("git")
@@ -26,10 +24,10 @@ fn git(cwd: &Path, args: &[&str]) {
     assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
 }
 
-/// A repository whose Git waits before a command while this holds it. It gives up after 20 s, so a
+/// The app's Git, which waits before a command while this holds it. It gives up after 20 s, so a
 /// window that Git holds fails its test instead of hanging it.
 struct SlowGit {
-    folder: PathBuf,
+    folder: tempfile::TempDir,
 }
 
 impl SlowGit {
@@ -38,52 +36,46 @@ impl SlowGit {
     /// What a removal asks first: whether anything in the worktree would be lost.
     const LOOK: &'static str = "--ignored=matching";
 
-    fn in_repository(app: &mut AppHarness) -> Self {
+    fn new() -> Self {
+        let folder = tempfile::tempdir().expect("a folder for the slow Git");
+        let program = folder.path().join("git");
+        let at = folder.path().display();
+        let script = format!(
+            "#!/bin/sh\ntries=0\nwhile [ -e '{at}/hold' ] && [ $tries -lt 400 ]; do\n  \
+             case \" $* \" in *\" $(cat '{at}/hold') \"*) ;; *) break ;; esac\n  : > '{at}/waiting'\n  \
+             tries=$((tries + 1))\n  sleep 0.05\ndone\nexec /usr/bin/git \"$@\"\n"
+        );
+        std::fs::write(&program, script).expect("the slow Git");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("a program");
+        Self { folder }
+    }
+
+    /// An app over a repository that uses this Git.
+    fn launch(&self) -> AppHarness {
+        let options = Options::default().with_workspace("Slow repository").with_env("AIDEN_REMOTE_LOOPBACK_ONLY", "1");
+        let mut app = AppHarness::launch(options.with_programs(self.folder.path().to_path_buf()));
         let repository = app.workspace_dir().to_path_buf();
         git(&repository, &["init", "-q", "-b", "main"]);
         std::fs::write(repository.join("README.md"), "# Slow\n").expect("a file");
         git(&repository, &["add", "-A"]);
         git(&repository, &["commit", "-q", "-m", "Initial commit"]);
-        let folder = repository.join(".git").join("slow");
-        std::fs::create_dir_all(&folder).expect("a folder for the slow Git");
-        let program = folder.join("git");
-        let at = folder.display();
-        let script = format!(
-            "#!/bin/sh\ntries=0\nwhile [ -e '{at}/hold' ] && [ $tries -lt 400 ]; do\n  \
-             case \" $* \" in *\" $(cat '{at}/hold') \"*) ;; *) break ;; esac\n  : > '{at}/waiting'\n  \
-             tries=$((tries + 1))\n  sleep 0.05\ndone\nexec git \"$@\"\n"
-        );
-        std::fs::write(&program, script).expect("the slow Git");
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("a program");
-        app.h.update(|s, _| {
-            let clock = std::sync::Arc::clone(&s.env.clock);
-            let slow = GitService::new(GitServiceOptions {
-                git_binary: Some(program.to_string_lossy().into_owned()),
-                max_buffer_bytes: None,
-                read_timeout_ms: None,
-                env: aiden_core::EnvSnapshot::from_pairs(s.env.child_env.iter().cloned()),
-                platform: if cfg!(target_os = "macos") { ExecPlatform::Darwin } else { ExecPlatform::Linux },
-                clock: std::sync::Arc::clone(&clock),
-                resolver: std::sync::Arc::new(GitExecutableResolver::system(clock)),
-            });
-            s.services.git = std::sync::Arc::new(aiden_worktrees::git_remover::with_native_remover(slow));
-        });
-        Self { folder }
+        app.finish_lm_studio_onboarding();
+        app
     }
 
     fn hold(&self, command: &str) {
-        let _ = std::fs::remove_file(self.folder.join("waiting"));
-        let next = self.folder.join("next");
+        let _ = std::fs::remove_file(self.folder.path().join("waiting"));
+        let next = self.folder.path().join("next");
         std::fs::write(&next, command).expect("the command to hold");
-        std::fs::rename(next, self.folder.join("hold")).expect("Git is held");
+        std::fs::rename(next, self.folder.path().join("hold")).expect("Git is held");
     }
 
     fn waiting(&self) -> bool {
-        self.folder.join("waiting").exists()
+        self.folder.path().join("waiting").exists()
     }
 
     fn release(&self) {
-        std::fs::remove_file(self.folder.join("hold")).expect("Git goes on");
+        std::fs::remove_file(self.folder.path().join("hold")).expect("Git goes on");
     }
 }
 
@@ -101,8 +93,9 @@ fn managed(app: &AppHarness) -> Option<(String, PathBuf)> {
 #[test]
 fn the_window_goes_on_while_git_makes_and_removes_a_phones_worktree() {
     let _remote_ports = aiden_e2e::hold_remote_port_range();
-    let (mut app, phone) = launch_and_pair();
-    let slow = SlowGit::in_repository(&mut app);
+    let slow = SlowGit::new();
+    let mut app = slow.launch();
+    let phone = pair(&mut app, "iphone", true);
     let ask = |phone: &Phone, request: Box<dyn FnOnce(Phone) -> (u16, String) + Send>| {
         let phone = phone.clone();
         std::thread::spawn(move || request(phone))
@@ -155,9 +148,8 @@ fn the_window_goes_on_while_git_makes_and_removes_a_phones_worktree() {
 
 #[test]
 fn the_window_goes_on_while_git_makes_and_removes_its_own_worktree() {
-    let mut app = AppHarness::launch(aiden_e2e::Options::default().with_workspace("Slow repository"));
-    let slow = SlowGit::in_repository(&mut app);
-    app.finish_lm_studio_onboarding();
+    let slow = SlowGit::new();
+    let mut app = slow.launch();
     app.resize((1600.0, 800.0));
     app.h.update(|s, _| {
         s.refresh_workspace_git_probe();

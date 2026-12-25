@@ -48,7 +48,8 @@ fn workspace_record(app: &AppHarness, id: &str) -> Value {
 fn a_phones_fork_of_a_chat_without_a_workspace_gets_a_folder_of_its_own() {
     let _remote_ports = aiden_e2e::hold_remote_port_range();
     let (mut app, phone) = launch_and_pair();
-    let new_chat = json!({ "workspaceId": phone.workspace(), "noWorkspace": true });
+    // The folder the phone names is gone, so its chat starts in one of its own.
+    let new_chat = json!({ "workspaceId": "workspace-gone-0001", "noWorkspace": true });
     let (status, chat) = phone.post("/chats", "fork-folder-key-0001", &new_chat);
     assert_eq!(status, 201, "{chat:?}");
     let (chat_id, source) = (text(&chat, "id").to_owned(), text(&chat, "workspaceId").to_owned());

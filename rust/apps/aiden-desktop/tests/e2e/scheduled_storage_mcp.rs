@@ -187,7 +187,6 @@ fn remove_directories_with(
 /// (`storage-usage-main.ts:88`), so the person goes on meanwhile.
 #[test]
 fn the_window_goes_on_while_storage_removes_a_worktree() {
-    use std::sync::atomic::{AtomicBool, Ordering};
     let mut app = AppHarness::launch(Options::default().with_workspace("Website"));
     app.finish_lm_studio_onboarding();
     let repo = pushed_repository(&app);
@@ -198,22 +197,24 @@ fn the_window_goes_on_while_storage_removes_a_worktree() {
     app.wait_until("the idle worktree", |a| a.button("Remove large").is_some());
     app.click_button("Remove large");
     app.wait_until("the review", |a| a.starting_with("button", "Remove 1 \u{b7} ").is_some());
-    let removing = std::sync::Arc::new(AtomicBool::new(false));
+    // Git sets the folder aside before its files go, then its own record of the worktree.
+    let set_aside = std::sync::Arc::new(std::sync::OnceLock::new());
     let (go_on, held) = std::sync::mpsc::channel::<()>();
-    let (began, held) = (std::sync::Arc::clone(&removing), std::sync::Mutex::new(held));
+    let (began, held) = (std::sync::Arc::clone(&set_aside), std::sync::Mutex::new(held));
     remove_directories_with(&mut app, move |request| {
-        began.store(true, Ordering::SeqCst);
+        began.get_or_init(|| request.path.to_path_buf());
         // A window that waits for this fails its test instead of hanging it.
-        drop(held.lock().expect("the gate").recv_timeout(std::time::Duration::from_secs(20)));
+        let _ = held.lock().expect("the gate").recv_timeout(std::time::Duration::from_secs(20));
         remove_directory(request)
     });
     app.click_starting("button", "Remove 1 \u{b7} ");
-    app.wait_until("the removal", |_| removing.load(Ordering::SeqCst));
+    app.wait_until("the removal", |_| set_aside.get().is_some());
     app.wait_until("the window says so", |a| a.has_text("Removing\u{2026}"));
     let known = |app: &AppHarness| app.state().services.stores.get_workspace(&id).expect("workspaces").is_some();
-    assert!(known(&app) && folder.exists(), "it is still being removed while the window draws");
-    go_on.send(()).expect("the removal goes on");
-    app.wait_until("the worktree to go", |app| !known(app) && !folder.exists());
+    let files = set_aside.get().expect("the folder that goes");
+    assert!(known(&app) && files.exists(), "it is still being removed while the window draws");
+    drop(go_on);
+    app.wait_until("the worktree to go", |app| !known(app) && !folder.exists() && !files.exists());
 }
 
 /// rust-only: a clean-up that stops half-way (a quit, a crash, a stuck disk) is finished at the next

@@ -26,8 +26,8 @@ use aiden_json::Value;
 use aiden_peer::hosts::chat_intent_ledger::{ChatIntentLedger, ChatIntentPersistence};
 use aiden_peer::hosts::chat_session_control::ChatSessionControl;
 use aiden_peer::hosts::host_chat_adapter::{
-    HostAvailability, HostChatAdapter as _, HostChatApprovalInput, HostChatCapability, HostChatControlError,
-    HostChatStatus, SavedChatIntent, Unsubscribe,
+    HostAvailability, HostChatAdapter as _, HostChatCapability, HostChatControlError, HostChatStatus, SavedChatIntent,
+    Unsubscribe,
 };
 use aiden_peer::hosts::host_resources::HostBrowserRoot;
 use aiden_peer::hosts::new_chat_targets::{

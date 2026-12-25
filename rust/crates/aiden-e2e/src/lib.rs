@@ -100,6 +100,8 @@ pub struct Options {
     pub fake_openrouter: bool,
     /// The program the app runs as, whose helpers it uses. Without one it has none.
     pub executable: Option<PathBuf>,
+    /// A folder whose programs the app starts instead of this computer's, such as its own `git`.
+    pub programs: Option<PathBuf>,
 }
 
 impl Default for Options {
@@ -118,6 +120,7 @@ impl Default for Options {
             chat_titles: true,
             fake_openrouter: false,
             executable: None,
+            programs: None,
         }
     }
 }
@@ -175,6 +178,12 @@ impl Options {
     /// Runs the app as `executable`, so its terminals run in the helper beside it.
     pub fn with_executable(mut self, executable: PathBuf) -> Self {
         self.executable = Some(executable);
+        self
+    }
+
+    /// Puts the programs in `folder` before this computer's.
+    pub fn with_programs(mut self, folder: PathBuf) -> Self {
+        self.programs = Some(folder);
         self
     }
 
@@ -526,16 +535,16 @@ impl AppHarness {
                 env_pairs.push((k.clone(), v.clone()));
             }
         }
+        let path = options
+            .programs
+            .as_ref()
+            .map_or_else(|| "/usr/bin:/bin".to_owned(), |folder| format!("{}:/usr/bin:/bin", folder.display()));
         let env = LaunchEnv {
             platform: options.platform.unwrap_or_else(Platform::current),
             env_snapshot: aiden_core::EnvSnapshot::from_pairs(env_pairs),
             clock: clock.clone(),
             ids: Arc::new(SequentialIds::new(0, 7)),
-            child_env: vec![
-                ("HOME".into(), home),
-                ("PATH".into(), "/usr/bin:/bin".into()),
-                ("LANG".into(), "C".into()),
-            ],
+            child_env: vec![("HOME".into(), home), ("PATH".into(), path), ("LANG".into(), "C".into())],
             dark: options.dark,
             viewport: options.viewport,
             version: "0.1.0".into(),
@@ -793,7 +802,7 @@ impl AppHarness {
         let mut looks = 0;
         while let Some(read) = self.state().git_queries.reading().filter(|read| *read != self.held_git_read) {
             self.signal.wait(5);
-            self.h.advance(0.0);
+            self.h.rt.frame(0.0);
             looks += 1;
             match self.state().git_queries.reading() {
                 Some(same) if same == read && looks >= GIT_ANSWER_LOOKS => self.held_git_read = read,
@@ -801,7 +810,7 @@ impl AppHarness {
                 _ => {
                     looks = 0;
                     // What follows from the answer (cards that come or go) is drawn too.
-                    self.h.advance(0.0);
+                    self.h.rt.frame(0.0);
                 }
             }
         }
