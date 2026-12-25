@@ -27,6 +27,8 @@ pub struct CardAsker {
     pub stream_id: String,
     /// It works in the background, so it goes on, and its card stays, when that run ends.
     pub background: bool,
+    /// The helper's own run, which a person can move to the background while it works.
+    pub helper_run: Option<String>,
 }
 
 /// Shows the cards of one run's helpers.
@@ -49,9 +51,7 @@ impl HelperCards {
         cancel: CancellationToken,
     ) -> Result<bool, String> {
         let owner = GenerationOwner { kind: GenerationOwnerKind::Renderer, id: "desktop".to_owned() };
-        let CardAsker { chat_id, stream_id, background } = self.asker;
-        let background_chat = background.then_some(chat_id);
-        let card = BoolApproval { stream_id, background_chat, tool_call_id, tool_name, summary, details };
+        let card = BoolApproval { asker: self.asker, tool_call_id, tool_name, summary, details };
         self.approvals.request_bool_approval(&self.ui, &self.ids, &owner, card, cancel).await
     }
 }
@@ -67,6 +67,12 @@ fn card_details(details: &impl Serialize) -> Result<Option<Value>, String> {
 impl DesktopSubagentTools {
     fn helper_cards(&self, asker: CardAsker) -> HelperCards {
         HelperCards { ui: self.ui.clone(), ids: Arc::clone(&self.ids), approvals: Arc::clone(&self.approvals), asker }
+    }
+
+    /// The person moved a helper to the background: it is a background helper from now on, and its cards,
+    /// an open one too, stay when the run that started it ends.
+    pub fn moved_to_background(&self, helper_run: &str) {
+        self.approvals.moved_to_background(helper_run);
     }
 
     /// The card of a helper's file change: the diff, or the grant for the whole run.

@@ -1078,7 +1078,8 @@ impl Services {
             Arc::clone(&mcp),
         );
         let acp_approvals = Arc::new(crate::turns::acp::DesktopAcpApprovals::default());
-        acp_approvals.attach_runs(&host_runs, run_records.clone());
+        let owed_runs = aiden_chat_orchestration::owed_turn_approvals::OwedTurnRuns::new();
+        acp_approvals.attach_runs(&host_runs, run_records.clone(), owed_runs.clone());
         let subagents_core = Arc::new(crate::subagents_core::DesktopSubagentCore::open(
             &paths.user_data,
             &env.env_snapshot,
@@ -1221,7 +1222,7 @@ impl Services {
             run_records,
             progress_events,
             todo_snapshots,
-            owed_runs: aiden_chat_orchestration::owed_turn_approvals::OwedTurnRuns::new(),
+            owed_runs,
             detached_prompts: Arc::default(),
             titles: Arc::default(),
             limits,

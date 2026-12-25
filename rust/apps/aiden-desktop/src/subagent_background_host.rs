@@ -821,6 +821,8 @@ fn detachable_from_supervisor(
     runtime: &DesktopSubagentRuntime,
     run: SupervisorDetachableRun,
 ) -> DetachableForegroundSubagentRun {
+    let (tools, helper_run) = (Arc::clone(&runtime.subagent_tools), run.run_id.clone());
+    let mark_detached = Arc::clone(&run.mark_detached);
     DetachableForegroundSubagentRun {
         // The child is already running on its resolved model; an unresolvable pair keeps ids.
         runtime: resolve_model_runtime_on(runtime, &run.provider_id, &run.model_id)
@@ -850,7 +852,11 @@ fn detachable_from_supervisor(
         wait_for_result: run.wait_for_result,
         steer: Some(run.steer),
         cancel: run.cancel,
-        mark_detached: run.mark_detached,
+        // Its cards stay from here on; only then may the run that started it end.
+        mark_detached: Arc::new(move |background_run| {
+            tools.moved_to_background(&helper_run);
+            mark_detached(background_run);
+        }),
     }
 }
 
@@ -1770,6 +1776,7 @@ impl DesktopBackgroundHost {
                         chat_id: hooks.chat_id.clone(),
                         stream_id: hooks.generation_id.clone(),
                         background: false,
+                        helper_run: None,
                     })),
                     run_signal: None,
                     now: Some(runtime.subagent_tools.now_fn()),

@@ -212,6 +212,7 @@ impl WorkflowSupervisorHooks for DesktopWorkflowHooks {
             chat_id: self.scope.chat_id.clone(),
             stream_id: self.scope.generation_id.clone(),
             background: false,
+            helper_run: None,
         });
         tools
             .run_workflow_host_command(

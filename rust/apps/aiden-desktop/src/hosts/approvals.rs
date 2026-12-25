@@ -27,11 +27,7 @@ impl ApprovalsHost for App {
             .is_some_and(|owner| owner.kind == GenerationOwnerKind::Remote);
         // An owed turn's card is a host card in TS (no window owns the run): the window answers it
         // through `remote:respondApprovalFromHost` → `decideOwedTurnApproval`, with its checks.
-        let is_owed = self
-            .services
-            .host_runs
-            .run_for_prompt(&reply.approval_id)
-            .is_some_and(|run_id| self.services.owed_runs.contains(&run_id));
+        let is_owed = self.services.owed_runs.owns_prompt(&self.services.host_runs, &reply.approval_id);
         if is_remote || is_owed {
             // `remote:respondApprovalFromHost`: route paired-phone approvals through
             // `StreamService::respond_approval_from_host` so chat-id, expiry, and scope checks

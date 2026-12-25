@@ -44,7 +44,7 @@ fn ask_for_command(app: &mut AppHarness, role: &str, command: &str) -> (String, 
 }
 
 /// The run of the open chat that waits on a card, with the card's id.
-fn waiting_run(app: &AppHarness) -> Option<(String, String)> {
+pub(super) fn waiting_run(app: &AppHarness) -> Option<(String, String)> {
     let chat_id = app.state().open_chat_id()?;
     let mut runs = app.state().services.host_runs.list().into_iter();
     let run =
@@ -53,13 +53,13 @@ fn waiting_run(app: &AppHarness) -> Option<(String, String)> {
 }
 
 /// The phone shows full cards from here on.
-fn show_full_cards(port: u32, credential: &str) {
+pub(super) fn show_full_cards(port: u32, credential: &str) {
     let accepts = aiden_json::json!({"accepts": ["runs:control", "runs:observe", "approval:cards"]});
     let (status, negotiated) = post(port, "/device/capabilities", credential, "negotiate-key-cards003", &accepts);
     assert_eq!(status, 200, "negotiate: {negotiated:?}");
 }
 
-fn answer(port: u32, credential: &str, run: &(String, String), key: &str, decision: &str) -> (u16, Value) {
+pub(super) fn answer(port: u32, credential: &str, run: &(String, String), key: &str, decision: &str) -> (u16, Value) {
     post(
         port,
         &format!("/runs/{}/approvals/{}/respond", run.0, run.1),
@@ -70,11 +70,16 @@ fn answer(port: u32, credential: &str, run: &(String, String), key: &str, decisi
 }
 
 /// What the phone's live view of the run has sent so far.
-fn run_events(port: u32, credential: &str, run_id: &str) -> String {
+pub(super) fn run_events(port: u32, credential: &str, run_id: &str) -> String {
+    events_of(port, credential, &format!("/runs/{run_id}/events"))
+}
+
+/// What the event stream at `path` has sent so far.
+pub(super) fn events_of(port: u32, credential: &str, path: &str) -> String {
     let output = Command::new("curl")
         .args(["-s", "-k", "-N", "--max-time", "3", "-H", "aiden-protocol-version: 1", "-H"])
         .arg(format!("authorization: Bearer {credential}"))
-        .arg(format!("https://127.0.0.1:{port}/api/aiden/v1/runs/{run_id}/events"))
+        .arg(format!("https://127.0.0.1:{port}/api/aiden/v1{path}"))
         .output()
         .expect("curl runs");
     String::from_utf8_lossy(&output.stdout).into_owned()

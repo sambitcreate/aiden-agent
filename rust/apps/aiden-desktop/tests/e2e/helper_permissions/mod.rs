@@ -12,6 +12,8 @@
 //!   implementer with shell access in Full with an acceptance gate.
 
 mod background_cards;
+mod card_ends;
+mod card_moves;
 mod connector_cards;
 mod phone_cards;
 mod started_chat;
@@ -147,7 +149,8 @@ fn each_command_of_a_helper_that_is_no_implementer_asks_with_the_command_shown()
             call("run_command", aiden_json::json!({ "command": "echo second-scout-command" })),
         ];
         let (cards, child) = run_helper(&mut app, "scout", shell_only(), calls);
-        assert_eq!(cards.len(), 2, "{mode:?}: one card for each command: {cards:?}");
+        let told = child.state().results;
+        assert_eq!(cards.len(), 2, "{mode:?}: one card for each command: {cards:?}, {told:?}");
         for (card, command) in cards.iter().zip(["echo first-scout-command", "echo second-scout-command"]) {
             assert_eq!(card.0, "Allow once", "{mode:?}");
             assert!(card.1.contains(command), "{mode:?}: the card shows `{command}`: {}", card.1);

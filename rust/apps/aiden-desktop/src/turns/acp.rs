@@ -39,6 +39,7 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use crate::app::{UiEvent, UiSender};
+use crate::subagent_tools::approval_cards::CardAsker;
 use crate::turns::Event;
 use crate::turns::extensions::DesktopExtensions;
 
@@ -49,11 +50,8 @@ const DEFAULT_CHAT_WORKSPACE_ID: &str = "default-chat";
 
 /// What one yes-or-no card of a helper asks.
 pub struct BoolApproval {
-    /// The run the card belongs to.
-    pub stream_id: String,
-    /// The chat of a helper that works in the background: it goes on when the run ends, and its card
-    /// stays with it. `None` when the run's end also ends the question.
-    pub background_chat: Option<String>,
+    /// The helper.
+    pub asker: CardAsker,
     /// The helper's tool call.
     pub tool_call_id: String,
     /// The tool.
@@ -70,6 +68,8 @@ struct PendingCard {
     stream_id: String,
     /// A background helper asks: the run's end does not end the question.
     background: bool,
+    /// The card of a helper that a person can move to the background.
+    helper: Option<background_cards::HelperCard>,
 }
 
 /// Shared registry of pending ACP permission approval cards so [`crate::app::App::decide`]
@@ -141,7 +141,8 @@ impl DesktopAcpApprovals {
         card: BoolApproval,
         cancel: CancellationToken,
     ) -> Result<bool, String> {
-        let BoolApproval { stream_id, background_chat, tool_call_id, tool_name, summary, details } = card;
+        let BoolApproval { asker, tool_call_id, tool_name, summary, details } = card;
+        let CardAsker { chat_id, stream_id, .. } = asker.clone();
         let approval_id = format!("subagent-approval-{}", ids.uuid());
         let prompt = ApprovalPrompt {
             approval_id: approval_id.clone(),
@@ -155,8 +156,7 @@ impl DesktopAcpApprovals {
             auto_would_judge: false,
         };
         let (answer, answered) = oneshot::channel::<ApprovalDecision>();
-        let background = background_chat.is_some();
-        self.register(approval_id.clone(), PendingCard { answer, stream_id: stream_id.clone(), background });
+        let background = self.register_helper_card(ui, asker, answer, &prompt);
         if !background && self.run_ended(&stream_id) {
             // main: a card asked for a generation that ended fails at once.
             self.remove(&approval_id);
@@ -170,12 +170,11 @@ impl DesktopAcpApprovals {
             approval_id,
             outcome: ApprovalOutcome::Cancelled,
         };
-        match background_chat {
-            Some(chat_id) => self.open_background_card(ui, chat_id, prompt),
-            None => {
-                let body = GenerationEventBody::Approval(prompt);
-                self.publish(ui, GenerationEvent { owner: owner.clone(), stream_id, body });
-            }
+        if background {
+            self.open_background_card(ui, chat_id, prompt);
+        } else {
+            let body = GenerationEventBody::Approval(prompt);
+            self.publish(ui, GenerationEvent { owner: owner.clone(), stream_id, body });
         }
 
         let decision = tokio::select! {
@@ -255,7 +254,7 @@ impl GenerationApprovalPort for DesktopAcpApprovalPort {
     ) -> GenerationToolApprovalOutcome {
         let approval_id = format!("acp-approval-{}", self.ids.uuid());
         let (tx, rx) = oneshot::channel::<ApprovalDecision>();
-        let asker = PendingCard { answer: tx, stream_id: prompt.stream_id.clone(), background: false };
+        let asker = PendingCard { answer: tx, stream_id: prompt.stream_id.clone(), background: false, helper: None };
         self.approvals.register(approval_id.clone(), asker);
 
         let scopes = prompt.scopes.map(|list| {
@@ -604,8 +603,12 @@ mod tests {
             &ids,
             &owner,
             BoolApproval {
-                stream_id: "stream-sub-1".to_owned(),
-                background_chat: None,
+                asker: crate::subagent_tools::approval_cards::CardAsker {
+                    chat_id: "chat-sub-1".to_owned(),
+                    stream_id: "stream-sub-1".to_owned(),
+                    background: false,
+                    helper_run: None,
+                },
                 tool_call_id: "tc-2".to_owned(),
                 tool_name: "write_file".to_owned(),
                 summary: "Write src/lib.rs".to_owned(),

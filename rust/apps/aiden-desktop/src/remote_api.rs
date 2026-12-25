@@ -287,6 +287,9 @@ impl DesktopRemoteMirror {
         }
         if let GenerationEventBody::ApprovalWithdrawn { approval_id, .. } = &event.body {
             self.deps.run_records.resolve_attention(approval_id);
+            // The phone's stream lets go of a card that was answered here or withdrawn.
+            let withdrawn = aiden_json::json!({ "approvalId": approval_id.as_str() });
+            route.controller.owner.send("chat:approval-withdrawn", &withdrawn).ok();
             self.deps.ui.try_send(UiEvent::App(AppEvent::PendingAttentionChanged));
         }
         if terminal {
@@ -1063,12 +1066,12 @@ impl DesktopRemoteRuntime {
 
     /// Whether `approval_id` belongs to a run tracked in `owed_runs` (no owning window).
     fn is_owed_turn_approval(&self, approval_id: &str) -> bool {
-        self.deps.host_runs.run_for_prompt(approval_id).is_some_and(|run_id| self.deps.owed_runs.contains(&run_id))
+        self.deps.owed_runs.owns_prompt(&self.deps.host_runs, approval_id)
     }
 
     /// Whether `prompt_id` is a question belonging to a run tracked in `owed_runs` (no owning window).
     fn is_owed_turn_question(&self, prompt_id: &str) -> bool {
-        self.deps.host_runs.run_for_prompt(prompt_id).is_some_and(|run_id| self.deps.owed_runs.contains(&run_id))
+        self.deps.owed_runs.owns_prompt(&self.deps.host_runs, prompt_id)
     }
 
     /// `llmClient.answerOwedTurnQuestion`: verifies `has_owed_turn_question` (matching chat and
@@ -1286,6 +1289,11 @@ impl DesktopRemoteRuntime {
                 lock(&engine).as_ref().map(|engine| engine.service.clone())
             }))
         });
+        // A background helper's card waits for the helper, not for the phone's turn it is shown with.
+        stream_options.outlives_stream = Some({
+            let cards = Arc::clone(&self.deps.helper_cards);
+            Arc::new(move |approval_id: &str| cards.outlives_turn(approval_id))
+        });
         // `POST /questions/{id}/respond`: settles a phone turn's `ask_user_question` prompt.
         stream_options.respond_question = Some({
             let extensions = Arc::clone(&self.deps.extensions);
@@ -1307,7 +1315,12 @@ impl DesktopRemoteRuntime {
         let on_deleted: aiden_remote_server::chat_deletion::OnChatDeleted = {
             let (sessions, effects, ui) =
                 (Arc::clone(&self.deps.sessions), Arc::clone(&self.deps.effects), self.deps.ui.clone());
+            let (helpers, runtime) = (Arc::clone(&self.deps.helpers), tokio::runtime::Handle::current());
             Arc::new(move |chat_id: &str| {
+                // Before the phone hears that the chat is gone: what a helper asked is refused by then.
+                if !runtime.block_on(helpers.stop_chat_helpers(chat_id)) {
+                    eprintln!("aiden: a helper of a deleted chat did not stop in time");
+                }
                 if let Err(error) = effects.delete_chat(chat_id) {
                     eprintln!("aiden: could not delete the chat's tool effects: {error}");
                 }
@@ -1802,10 +1815,7 @@ impl RemoteTurnRoutes for DesktopRemoteTurns {
     }
 
     fn register(&self, start: &TurnStart, controller: Arc<RemoteGenerationOwnerController>) {
-        // `recordRunBegin(registry, streamId, chatId, owner)` with a remote owner.
-        self.deps.run_records.begin(&start.stream_id, &start.chat_id, RunRecordOrigin::Remote);
-        self.deps.progress_events.begin(&start.chat_id, &start.stream_id);
-        self.deps.helpers.register_turn(&start.chat_id, &start.stream_id, &start.provider_id, &start.model_id);
+        // The route comes first: whoever finds the run in a journal can tell whose it is.
         self.mirror.insert_route(
             start.stream_id.clone(),
             Route {
@@ -1815,6 +1825,10 @@ impl RemoteTurnRoutes for DesktopRemoteTurns {
                 model: start.model_id.clone(),
             },
         );
+        // `recordRunBegin(registry, streamId, chatId, owner)` with a remote owner.
+        self.deps.run_records.begin(&start.stream_id, &start.chat_id, RunRecordOrigin::Remote);
+        self.deps.progress_events.begin(&start.chat_id, &start.stream_id);
+        self.deps.helpers.register_turn(&start.chat_id, &start.stream_id, &start.provider_id, &start.model_id);
         // The open window follows the phone's run live (its saved message shows at once).
         self.deps.ui.try_send(UiEvent::App(AppEvent::RemoteTurnStarted {
             chat_id: start.chat_id.clone(),
@@ -1822,6 +1836,7 @@ impl RemoteTurnRoutes for DesktopRemoteTurns {
             provider_id: start.provider_id.clone(),
             model: start.model_id.clone(),
         }));
+        self.deps.helper_cards.run_began(&start.chat_id);
     }
 
     fn forget(&self, stream_id: &str) {
