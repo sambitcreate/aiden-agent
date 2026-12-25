@@ -19,8 +19,8 @@ use aiden_json::{Value, json};
 use aiden_server::daemon_turns::{
     CLI_APP_TOPICS, CLI_COMMANDS, CliModelRuntime, CliWorkspace, DELETED_WORKING_DIRECTORY_MESSAGE,
     DaemonApprovalDecision, DaemonChats, DaemonChatsOptions, DaemonStoragePort, DaemonTurnLease, DaemonTurnOwnerClient,
-    DaemonTurnStartParams, DiagnosticLogger, DiskDaemonStorage, SERVE_USAGE, WorkspaceAccess, acquire_lease,
-    atomic_json, cli_app_topic_snapshot, create_daemon_chat, read_json_optional, resolve_cli_agent_dir,
+    DaemonTurnStartParams, DiagnosticLogger, DiskDaemonStorage, SERVE_USAGE, VisualDrawing, WorkspaceAccess,
+    acquire_lease, atomic_json, cli_app_topic_snapshot, create_daemon_chat, read_json_optional, resolve_cli_agent_dir,
     static_cli_answer, unknown_command_message, workspace_command, write_stdout_quiet_on_epipe,
 };
 use aiden_server::serve_lifetime::DaemonLaunchSpec;
@@ -478,6 +478,7 @@ pub struct FixtureOptions {
     pub env: Option<EnvSnapshot>,
     pub max_retained_run_journals: Option<usize>,
     pub on_diagnostic: Option<DiagnosticLogger>,
+    pub visual_drawing: VisualDrawing,
 }
 
 impl DaemonFixture {
@@ -548,6 +549,7 @@ impl DaemonFixture {
         if let Some(cap) = opts.max_retained_run_journals {
             daemon_opts.max_retained_run_journals = cap;
         }
+        daemon_opts.visual_drawing = opts.visual_drawing;
         if let Some(diag) = opts.on_diagnostic {
             daemon_opts.on_diagnostic = Some(diag);
         }
@@ -861,6 +863,7 @@ pub struct BeginTurnOpts {
     pub approve_memory: bool,
     /// What the chat stores with the message beside its text.
     pub stored: Value,
+    pub thinking_level: Option<String>,
 }
 
 impl Default for BeginTurnOpts {
@@ -877,6 +880,7 @@ impl Default for BeginTurnOpts {
             approvals_unavailable: false,
             approve_memory: false,
             stored: json!({}),
+            thinking_level: None,
         }
     }
 }
@@ -930,6 +934,7 @@ pub async fn begin_turn(
                 turn_id: opts.turn_id,
                 message_id: None,
                 approvals_unavailable: opts.approvals_unavailable,
+                thinking_level: opts.thinking_level,
                 one_shot: None,
             },
             owner.clone(),

@@ -1030,9 +1030,8 @@ fn save_discovery_authorization_url_and_metadata_overrides_reject_loopback_http_
     let _ = DiscoveryOptions {
         service_url: remote_service,
         service_headers: headers.clone(),
-        metadata_url: None,
         timeout: Duration::from_secs(5),
-        is_current: None,
+        ..Default::default()
     };
     let _ = ids();
     let _ = mcp_interactive_authorization_scope(Some("https://mcp.example.test/mcp"), Some("files.read"));
@@ -1363,9 +1362,8 @@ mod issuer_bound_flow {
             &DiscoveryOptions {
                 service_url: SERVICE,
                 service_headers: headers.clone(),
-                metadata_url: None,
                 timeout: Duration::from_secs(5),
-                is_current: None,
+                ..Default::default()
             },
         )
         .expect("discovery");
@@ -1441,9 +1439,8 @@ mod issuer_bound_flow {
             &DiscoveryOptions {
                 service_url: SERVICE,
                 service_headers: headers.clone(),
-                metadata_url: None,
                 timeout: Duration::from_secs(5),
-                is_current: None,
+                ..Default::default()
             },
         )
         .expect("the root issuer was accepted");
@@ -1551,9 +1548,8 @@ mod issuer_bound_flow {
                     &DiscoveryOptions {
                         service_url: "https://resource.example.test/mcp",
                         service_headers: headers.clone(),
-                        metadata_url: None,
                         timeout: Duration::from_secs(5),
-                        is_current: None,
+                        ..Default::default()
                     },
                 );
                 let requested = requested.lock().unwrap_or_else(PoisonError::into_inner).clone();

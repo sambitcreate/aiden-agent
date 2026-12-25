@@ -1267,7 +1267,7 @@ fn write_exclusive_private_file(path: &Path, content: &str) -> Result<(), String
     file.write_all(content.as_bytes()).map_err(|e| e.to_string())
 }
 
-/// Server-side `render_artifact` and `render_ui` tools (`createArtifactsExtension`).
+/// Server-side `render_artifact` and `render_ui` tools of one response (`createArtifactsExtension`).
 pub struct ServerArtifactsTools {
     agent_dir: PathBuf,
     library_dir: PathBuf,
@@ -1294,11 +1294,6 @@ impl ServerArtifactsTools {
             library_cache: options.library_cache,
             response_count: Mutex::new(0),
         }
-    }
-
-    /// Resets the per-response artifact counter (`before_agent_start`).
-    pub fn reset_response(&self) {
-        *self.response_count.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = 0;
     }
 
     fn read_library(&self, name: &str) -> Result<String, String> {
