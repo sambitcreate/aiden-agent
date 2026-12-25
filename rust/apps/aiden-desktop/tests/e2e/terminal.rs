@@ -16,6 +16,8 @@ use aiden_e2e::{AppHarness, Options};
 use aiden_keymap::CommandId;
 use aiden_keymap::overrides::KeybindingMutation;
 
+pub(crate) mod hosting;
+
 pub(crate) fn terminal_output_text(app: &AppHarness) -> String {
     app.h
         .elements()

@@ -25,8 +25,10 @@ use tokio::net::UnixStream;
 use tokio::sync::Notify;
 use tokio::time::{Instant, sleep, timeout};
 
+mod log_rotation;
 mod mcp_groups;
 
+pub use log_rotation::{SERVE_LOG_MAX_BYTES, ServeLogRotation, rotate_serve_log};
 pub use mcp_groups::{McpGroupRecording, record_serve_mcp_groups};
 
 /// Name of the serve lease directory under `<agentDir>`.
@@ -1442,6 +1444,7 @@ pub async fn start_daemon(
     }
     let log_path = agent_dir.join(SERVE_LOG);
     harden_private_file(&log_path)?;
+    rotate_serve_log(agent_dir);
     let log_stdout = OpenOptions::new()
         .create(true)
         .append(true)

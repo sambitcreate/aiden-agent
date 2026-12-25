@@ -294,7 +294,13 @@ fn populate_install_tree(
     // Canonical executable name on Linux is `aiden-agent` (`package.json` `build.linux.executableName`).
     copy_regular_file(&config.binary_path, &install_root.join(AIDEN_PACKAGE_NAME), 0o755)?;
     copy_linux_resources(config, format, &install_root.join("resources"))?;
-    bundle_linux_helpers(&config.repo_root, install_root, &config.arch, config.verify_binary_format)?;
+    bundle_linux_helpers(
+        &config.repo_root,
+        &config.binary_path,
+        install_root,
+        &config.arch,
+        config.verify_binary_format,
+    )?;
     if let Err(problems) = audit_staged_tree_with_options(install_root, true, config.distribution) {
         return Err(format!("Linux payload audit failed ({}):\n{}", format.package_type_str(), problems.join("\n")));
     }

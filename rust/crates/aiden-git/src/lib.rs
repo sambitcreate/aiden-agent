@@ -32,6 +32,7 @@ pub mod repository_identity;
 pub mod review;
 pub mod runner;
 pub mod service;
+mod worktree_capacity;
 pub mod worktree_states;
 pub mod worktrees;
 

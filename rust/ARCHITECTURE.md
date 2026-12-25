@@ -127,6 +127,11 @@ macOS cannot start a process once a descriptor number passes `OPEN_MAX` (10,240)
 `ulimit -n` says, so a leak shows up as "Bad file descriptor" in an unrelated place. The `open_files`
 end-to-end tests count descriptors and threads over many launches.
 
+macOS starts a Finder app with a soft limit of 256 open files. `aiden_core::raise_open_file_limit()`
+is the first line of `main` in `aiden-desktop` and `aiden-server` (`serve` and `run`): it raises the
+soft limit to 65,536 or the hard limit, whichever is lower. Programs Aiden starts inherit it, as the
+children of Electron and the CLI inherit the limit Node raises. It gives room; it does not hide a leak.
+
 ### One rustls provider: ring
 
 `rustls`, `tokio-rustls` and `rcgen` are declared with `default-features = false` plus their

@@ -11,7 +11,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -20,7 +19,7 @@ use aiden_core::{Clock, EnvSnapshot, SystemClock};
 use aiden_remote_crypto::{OsRandom, RandomSource, open_aes_gcm, seal_aes_gcm};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -487,6 +486,7 @@ pub mod credentials {
     use super::*;
     use aiden_secrets::SecretsError;
     use aiden_secrets::pi_store::validate_credential;
+    use aiden_secrets::stored_secrets::{credential_secrets, remember_stored_secrets, retain_stored_secrets};
 
     /// Portable file cipher implementing `aiden_secrets::Cipher` using the exact TS layout:
     /// 32-byte key at `<agentDir>/credentials/wrapping-key` (mode `0600`), ciphertext formatted as
@@ -615,6 +615,24 @@ pub mod credentials {
         res
     }
 
+    fn stored_form(entry: &Value) -> Option<&str> {
+        entry.as_str().or_else(|| entry.get("ciphertext").and_then(Value::as_str))
+    }
+
+    /// Stop masking what a credential document no longer holds.
+    fn forget_changed_secrets(file: &Path, doc: &Value) {
+        let entries = doc.get("entries").and_then(Value::as_object);
+        retain_stored_secrets(file, |id| entries.and_then(|entries| entries.get(id)).and_then(stored_form));
+    }
+
+    /// The secrets of a stored value: those of a JSON record, else the value itself.
+    fn named_secrets(value: &str) -> Vec<String> {
+        match aiden_json::parse(value) {
+            Ok(aiden_json::Value::Object(record)) => credential_secrets(&record),
+            _ => vec![value.to_owned()],
+        }
+    }
+
     /// Named encrypted secret store at `<agentDir>/credentials/insights.json`, using the exact
     /// TS CLI wire format (`{ version: 1, entries: { <id>: { ciphertext } } }`) encrypted via
     /// [`CliFileCipher`] (`credentials/wrapping-key` + `aiden-remote-crypto` AES-256-GCM).
@@ -664,10 +682,15 @@ pub mod credentials {
         /// Returns an error if the stored entry cannot be decrypted or read.
         pub async fn read(&self, source: &str) -> Result<Option<String>, String> {
             let doc = read_json_value(&self.file, json!({ "version": 1, "entries": {} }))?;
+            forget_changed_secrets(&self.file, &doc);
             let Some(entry) = doc.get("entries").and_then(Value::as_object).and_then(|e| e.get(source)) else {
                 return Ok(None);
             };
-            self.decode_entry(entry)
+            let value = self.decode_entry(entry)?;
+            if let (Some(stored), Some(value)) = (stored_form(entry), &value) {
+                remember_stored_secrets(&self.file, source, stored, named_secrets(value));
+            }
+            Ok(value)
         }
 
         /// Lists stored credential names without decrypting any values.
@@ -704,7 +727,7 @@ pub mod credentials {
                     return Err("This credential changed while the operation was in progress.".to_owned());
                 }
                 let mut doc = read_json_value(&file, json!({ "version": 1, "entries": {} }))?;
-                let enc = cipher.encrypt_string(&value_owned)?;
+                let enc = BASE64_STANDARD.encode(cipher.encrypt_string(&value_owned)?);
                 let entries = doc
                     .as_object_mut()
                     .ok_or_else(|| "Invalid insights credential store.".to_owned())?
@@ -712,8 +735,9 @@ pub mod credentials {
                     .or_insert_with(|| json!({}))
                     .as_object_mut()
                     .ok_or_else(|| "Invalid insights entries map.".to_owned())?;
-                entries.insert(source_owned, json!({ "ciphertext": BASE64_STANDARD.encode(enc) }));
+                entries.insert(source_owned.clone(), json!({ "ciphertext": enc }));
                 atomic_json(&file, &doc)?;
+                remember_stored_secrets(&file, &source_owned, &enc, named_secrets(&value_owned));
                 #[cfg(unix)]
                 {
                     let _ignored = fs::set_permissions(&file, fs::Permissions::from_mode(0o600));
@@ -758,6 +782,7 @@ pub mod credentials {
                     .transpose()?
                     .flatten();
                 let next = mutate(cur_val.as_deref());
+                let mut saved = None;
                 let entries = doc
                     .as_object_mut()
                     .ok_or_else(|| "Invalid insights credential store.".to_owned())?
@@ -770,11 +795,17 @@ pub mod credentials {
                         entries.remove(&source_owned);
                     }
                     Some(v) => {
-                        let enc = this.cipher.encrypt_string(&v)?;
-                        entries.insert(source_owned, json!({ "ciphertext": BASE64_STANDARD.encode(enc) }));
+                        let enc = BASE64_STANDARD.encode(this.cipher.encrypt_string(&v)?);
+                        entries.insert(source_owned.clone(), json!({ "ciphertext": enc }));
+                        saved = Some((enc, v));
                     }
                 }
                 atomic_json(&this.file, &doc)?;
+                // The new secret is masked before the last one is forgotten.
+                if let Some((enc, value)) = &saved {
+                    remember_stored_secrets(&this.file, &source_owned, enc, named_secrets(value));
+                }
+                forget_changed_secrets(&this.file, &doc);
                 #[cfg(unix)]
                 {
                     let _ignored = fs::set_permissions(&this.file, fs::Permissions::from_mode(0o600));
@@ -814,6 +845,7 @@ pub mod credentials {
                     entries.remove(&source_owned);
                 }
                 atomic_json(&file, &doc)?;
+                forget_changed_secrets(&file, &doc);
                 Ok(())
             })
             .await
@@ -903,9 +935,18 @@ pub mod credentials {
             let res = (|| -> Result<T, String> {
                 self.migrate_if_needed()?;
                 let mut doc = read_json_value(&self.file, json!({ "version": 1, "entries": {} }))?;
+                let before = doc.get("entries").cloned();
                 let (out, dirty) = op(&mut doc)?;
                 if dirty {
                     atomic_json(&self.file, &doc)?;
+                    // The new secrets are masked before the last ones are forgotten.
+                    for (id, entry) in doc.get("entries").and_then(Value::as_object).into_iter().flatten() {
+                        let changed = before.as_ref().and_then(|before| before.get(id)) != Some(entry);
+                        if changed && let Ok(credential) = self.decrypt_entry(entry) {
+                            self.remember(id, entry, &credential);
+                        }
+                    }
+                    forget_changed_secrets(&self.file, &doc);
                     #[cfg(unix)]
                     {
                         let _ignored = fs::set_permissions(&self.file, fs::Permissions::from_mode(0o600));
@@ -1021,10 +1062,20 @@ pub mod credentials {
         pub async fn read(&self, provider_id: &str) -> Result<Option<Value>, String> {
             self.ready().await?;
             let doc = read_json_value(&self.file, json!({ "version": 1, "entries": {} }))?;
+            forget_changed_secrets(&self.file, &doc);
             let Some(entry) = doc.get("entries").and_then(Value::as_object).and_then(|e| e.get(provider_id)) else {
                 return Ok(None);
             };
-            Ok(Some(self.decrypt_entry(entry)?))
+            let credential = self.decrypt_entry(entry)?;
+            self.remember(provider_id, entry, &credential);
+            Ok(Some(credential))
+        }
+
+        /// Mask the secrets of a credential the file holds.
+        fn remember(&self, provider_id: &str, entry: &Value, credential: &Value) {
+            if let Some(stored) = stored_form(entry) {
+                remember_stored_secrets(&self.file, provider_id, stored, named_secrets(&credential.to_string()));
+            }
         }
 
         /// Lists stored provider credentials (`[{ providerId, type }]`).
@@ -1117,7 +1168,13 @@ pub mod providers_and_config {
     use super::state::{JsonStore, acquire_lease, atomic_json, http_request, read_json_value};
     use super::*;
 
+    mod models_config;
+    mod provider_import;
+    pub(crate) mod worktrees;
+
     pub use aiden_pi_ai::catalog::{PI_DEFAULT_MODEL_PER_PROVIDER, pi_default_model_for};
+    pub use provider_import::import_providers;
+    pub use worktrees::worktree_command;
 
     /// Fixed models.dev catalog URL (credential-free, no redirects).
     pub const MODELS_DEV_URL: &str = "https://models.dev/api.json";
@@ -1196,31 +1253,6 @@ pub mod providers_and_config {
             }
             _ => Err("Usage: catalog models-dev status | fetch".to_owned()),
         }
-    }
-
-    /// Validates and atomically imports `models.json` without touching the previous file on error.
-    ///
-    /// # Errors
-    /// Returns an error if the provider configuration fails schema validation.
-    pub async fn import_providers(agent_dir: &Path, input: &Value) -> Result<Value, String> {
-        let providers = input
-            .get("providers")
-            .and_then(Value::as_object)
-            .ok_or_else(|| "Provider configuration must have a providers object.".to_owned())?;
-        for (id, entry) in providers {
-            let obj = entry.as_object().ok_or_else(|| format!("Provider {id} must be an object."))?;
-            if let Some(models) = obj.get("models")
-                && !models.is_array()
-            {
-                return Err(format!("Provider {id} models must be an array."));
-            }
-        }
-        let target = agent_dir.join("models.json");
-        let lease = acquire_lease(&target, None)?;
-        let res = atomic_json(&target, input);
-        drop(lease);
-        res?;
-        Ok(input.clone())
     }
 
     /// Migrates legacy `azure-openai-responses` provider keys in `models.json`, `settings.json`,
@@ -1722,78 +1754,6 @@ pub mod providers_and_config {
         /// Stops the isolated speech worker cleanly.
         pub async fn stop(&self) {}
     }
-
-    /// Creates, lists, and removes managed git worktrees under `<agentDir>/worktrees/` via real `git`.
-    ///
-    /// # Errors
-    /// Returns an error if git fails or a removal target is outside Aiden's managed worktree root.
-    pub fn worktree_command(agent_dir: &Path, cwd: &Path, args: &[String]) -> Result<Value, String> {
-        let action = args.first().map(String::as_str).unwrap_or("list");
-        let root = agent_dir.join("worktrees");
-        fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-        let canonical_root = fs::canonicalize(&root).map_err(|e| e.to_string())?;
-        let git = |git_args: &[&str]| -> Result<String, String> {
-            let out = Command::new("git")
-                .args(git_args)
-                .current_dir(cwd)
-                .output()
-                .map_err(|e| format!("Failed to run git: {e}"))?;
-            if !out.status.success() {
-                return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
-            }
-            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-        };
-        match action {
-            "create" => {
-                let branch = args
-                    .get(1)
-                    .map(String::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .ok_or_else(|| "Usage: worktree create <branch>".to_owned())?;
-                let slug = branch.replace(['/', ' '], "-");
-                let wt_path = canonical_root.join(format!("{slug}-{}", &uuid::Uuid::new_v4().to_string()[..8]));
-                let wt_str = wt_path.to_string_lossy().into_owned();
-                let _ignored = git(&["worktree", "add", "-b", branch, &wt_str])?;
-                let real = fs::canonicalize(&wt_path).unwrap_or(wt_path);
-                Ok(json!({ "path": real.to_string_lossy(), "branch": branch }))
-            }
-            "list" => {
-                let raw = git(&["worktree", "list", "--porcelain"])?;
-                let mut entries = Vec::new();
-                for block in raw.split("\n\n") {
-                    let mut path = None;
-                    let mut branch = None;
-                    for line in block.lines() {
-                        if let Some(p) = line.strip_prefix("worktree ") {
-                            path = Some(p.trim().to_owned());
-                        } else if let Some(b) = line.strip_prefix("branch refs/heads/") {
-                            branch = Some(b.trim().to_owned());
-                        }
-                    }
-                    if let Some(p) = path
-                        && let Ok(real) = fs::canonicalize(&p)
-                        && real.starts_with(&canonical_root)
-                        && real != canonical_root
-                    {
-                        entries.push(json!({ "path": real.to_string_lossy(), "branch": branch }));
-                    }
-                }
-                Ok(Value::Array(entries))
-            }
-            "remove" => {
-                let target =
-                    args.get(1).map(String::as_str).ok_or_else(|| "Usage: worktree remove <path>".to_owned())?;
-                let real = fs::canonicalize(target).map_err(|e| format!("Worktree path not found: {e}"))?;
-                if !real.starts_with(&canonical_root) || real == canonical_root {
-                    return Err("Refusing to remove a worktree outside Aiden's managed worktree directory.".to_owned());
-                }
-                let target_str = real.to_string_lossy().into_owned();
-                let _ignored = git(&["worktree", "remove", "--force", &target_str])?;
-                Ok(json!({ "removed": target }))
-            }
-            _ => Err("Usage: worktree create <branch> | list | remove <path>".to_owned()),
-        }
-    }
 }
 
 // =================================================================================================
@@ -1809,461 +1769,14 @@ pub mod sessions_usage_cache {
         UsageDatabase, UsageRequestRecord, UsageTokens, normalize_usage_database, summary_from_database,
     };
 
+    mod journal;
+    mod transfer;
+    pub use journal::SessionManager;
+    pub use transfer::{
+        export_session, export_session_file, import_session, live_messages, message_text, search_sessions,
+    };
+
     const MAX_ACCOUNTED_ATTEMPTS: usize = 10_000;
-
-    /// One entry in a Pi JSONL session tree.
-    #[derive(Debug, Clone, Serialize, Deserialize)]
-    pub struct SessionEntry {
-        /// Unique entry identifier.
-        pub id: String,
-        /// Parent entry id (`None` for root).
-        pub parent_id: Option<String>,
-        /// Entry type (`"message"`, `"compaction"`, `"session_info"`, `"custom"`).
-        #[serde(rename = "type")]
-        pub entry_type: String,
-        /// Message payload for `"message"` entries.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub message: Option<Value>,
-        /// Summary text for `"compaction"` entries.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub summary: Option<String>,
-        /// Session title for `"session_info"` entries.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub name: Option<String>,
-        /// Custom entry kind (e.g. `"aiden.attachments"`).
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub custom_type: Option<String>,
-        /// Custom entry data payload.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        pub data: Option<Value>,
-    }
-
-    /// Pi session tree manager supporting branching, active-branch projection, and JSONL persistence.
-    #[derive(Debug, Clone)]
-    pub struct SessionManager {
-        cwd: PathBuf,
-        session_file: Option<PathBuf>,
-        entries: Vec<SessionEntry>,
-        leaf_id: Option<String>,
-        next_seq: u64,
-    }
-
-    impl SessionManager {
-        /// Creates an in-memory session rooted at `cwd`.
-        pub fn in_memory(cwd: &Path) -> Self {
-            Self { cwd: cwd.to_path_buf(), session_file: None, entries: Vec::new(), leaf_id: None, next_seq: 1 }
-        }
-
-        /// Creates a file-backed session inside `sessions_dir`.
-        pub fn create(cwd: &Path, sessions_dir: &Path) -> Self {
-            let _ignored = fs::create_dir_all(sessions_dir);
-            let file = sessions_dir.join(format!("session-{}.jsonl", uuid::Uuid::new_v4()));
-            let mgr = Self {
-                cwd: cwd.to_path_buf(),
-                session_file: Some(file),
-                entries: Vec::new(),
-                leaf_id: None,
-                next_seq: 1,
-            };
-            let _ignored = mgr.persist();
-            mgr
-        }
-
-        /// Opens a persisted JSONL session file.
-        ///
-        /// # Errors
-        /// Returns an error if the file cannot be read or parsed.
-        pub fn open(path: &Path) -> Result<Self, String> {
-            let raw = fs::read_to_string(path).map_err(|e| format!("Cannot open session {}: {e}", path.display()))?;
-            let mut cwd = PathBuf::from(".");
-            let mut entries = Vec::new();
-            let mut leaf_id = None;
-            for line in raw.lines().filter(|l| !l.trim().is_empty()) {
-                let val: Value = serde_json::from_str(line).map_err(|e| format!("Corrupt session line: {e}"))?;
-                if val.get("type").and_then(Value::as_str) == Some("session") {
-                    if let Some(c) = val.get("cwd").and_then(Value::as_str) {
-                        cwd = PathBuf::from(c);
-                    }
-                    continue;
-                }
-                if let Ok(entry) = serde_json::from_value::<SessionEntry>(val) {
-                    leaf_id = Some(entry.id.clone());
-                    entries.push(entry);
-                }
-            }
-            let next_seq = (entries.len() as u64) + 1;
-            Ok(Self { cwd, session_file: Some(path.to_path_buf()), entries, leaf_id, next_seq })
-        }
-
-        /// Path to the backing session file, if file-backed.
-        pub fn get_session_file(&self) -> Option<&Path> {
-            self.session_file.as_deref()
-        }
-
-        fn next_id(&mut self) -> String {
-            let id = format!("e{}", self.next_seq);
-            self.next_seq += 1;
-            id
-        }
-
-        /// Appends a message entry onto the current leaf and persists if file-backed.
-        pub fn append_message(&mut self, message: Value) -> String {
-            let id = self.next_id();
-            let entry = SessionEntry {
-                id: id.clone(),
-                parent_id: self.leaf_id.clone(),
-                entry_type: "message".to_owned(),
-                message: Some(message),
-                summary: None,
-                name: None,
-                custom_type: None,
-                data: None,
-            };
-            self.entries.push(entry);
-            self.leaf_id = Some(id.clone());
-            let _ignored = self.persist();
-            id
-        }
-
-        /// Appends a compaction entry onto the active branch.
-        pub fn append_compaction(&mut self, summary: &str) -> String {
-            let id = self.next_id();
-            let entry = SessionEntry {
-                id: id.clone(),
-                parent_id: self.leaf_id.clone(),
-                entry_type: "compaction".to_owned(),
-                message: None,
-                summary: Some(summary.to_owned()),
-                name: None,
-                custom_type: None,
-                data: None,
-            };
-            self.entries.push(entry);
-            self.leaf_id = Some(id.clone());
-            let _ignored = self.persist();
-            id
-        }
-
-        /// Sets the session's display title on the active branch.
-        pub fn append_session_info(&mut self, name: &str) -> String {
-            let id = self.next_id();
-            let entry = SessionEntry {
-                id: id.clone(),
-                parent_id: self.leaf_id.clone(),
-                entry_type: "session_info".to_owned(),
-                message: None,
-                summary: None,
-                name: Some(name.to_owned()),
-                custom_type: None,
-                data: None,
-            };
-            self.entries.push(entry);
-            self.leaf_id = Some(id.clone());
-            let _ignored = self.persist();
-            id
-        }
-
-        /// Appends a custom metadata entry (e.g., assistant attachments stored outside model context).
-        pub fn append_custom(&mut self, custom_type: &str, data: Value) -> String {
-            let id = self.next_id();
-            let entry = SessionEntry {
-                id: id.clone(),
-                parent_id: self.leaf_id.clone(),
-                entry_type: "custom".to_owned(),
-                message: None,
-                summary: None,
-                name: None,
-                custom_type: Some(custom_type.to_owned()),
-                data: Some(data),
-            };
-            self.entries.push(entry);
-            self.leaf_id = Some(id.clone());
-            let _ignored = self.persist();
-            id
-        }
-
-        /// Switches the active leaf pointer to `entry_id`.
-        pub fn branch(&mut self, entry_id: &str) {
-            self.leaf_id = Some(entry_id.to_owned());
-        }
-
-        /// Returns all entries along the active branch from root to leaf.
-        pub fn get_branch(&self) -> Vec<SessionEntry> {
-            let by_id: HashMap<&str, &SessionEntry> = self.entries.iter().map(|e| (e.id.as_str(), e)).collect();
-            let mut chain = Vec::new();
-            let mut cursor = self.leaf_id.as_deref();
-            let mut visited = HashSet::new();
-            while let Some(id) = cursor {
-                if !visited.insert(id) {
-                    break;
-                }
-                if let Some(entry) = by_id.get(id) {
-                    chain.push((*entry).clone());
-                    cursor = entry.parent_id.as_deref();
-                } else {
-                    break;
-                }
-            }
-            chain.reverse();
-            chain
-        }
-
-        /// Returns the latest `session_info` title on the active branch (or across all entries).
-        pub fn get_session_name(&self) -> Option<String> {
-            self.get_branch()
-                .iter()
-                .rev()
-                .chain(self.entries.iter().rev())
-                .find_map(|e| (e.entry_type == "session_info").then(|| e.name.clone()).flatten())
-        }
-
-        /// Projects active-branch messages for model context (never leaking out-of-band attachments).
-        pub fn build_session_context_messages(&self) -> Vec<Value> {
-            self.get_branch()
-                .into_iter()
-                .filter(|e| e.entry_type == "message")
-                .filter_map(|e| e.message)
-                .map(|mut msg| {
-                    if let Some(obj) = msg.as_object_mut() {
-                        obj.remove("attachments");
-                    }
-                    msg
-                })
-                .collect()
-        }
-
-        /// Persists the session file as JSONL if file-backed.
-        ///
-        /// # Errors
-        /// Returns an error if writing the file fails.
-        pub fn persist(&self) -> Result<(), String> {
-            let Some(ref file) = self.session_file else {
-                return Ok(());
-            };
-            if let Some(parent) = file.parent() {
-                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            let mut out =
-                format!("{}\n", json!({ "type": "session", "version": 3, "cwd": self.cwd.to_string_lossy() }));
-            for entry in &self.entries {
-                out.push_str(&serde_json::to_string(entry).map_err(|e| e.to_string())?);
-                out.push('\n');
-            }
-            fs::write(file, out).map_err(|e| format!("Cannot write session {}: {e}", file.display()))
-        }
-    }
-
-    /// Extracts plain text from a Pi message `content` field (string or content-part array).
-    pub fn message_text(content: &Value) -> String {
-        if let Some(s) = content.as_str() {
-            return s.to_owned();
-        }
-        if let Some(arr) = content.as_array() {
-            return arr.iter().filter_map(|p| p.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n");
-        }
-        String::new()
-    }
-
-    /// Returns active-branch live messages (`liveMessages`).
-    pub fn live_messages(manager: &SessionManager) -> Vec<Value> {
-        manager.build_session_context_messages()
-    }
-
-    /// Exports only the active branch to `target` in `aiden.chat.export` v1 format, delegating
-    /// canonical export projection to `aiden_chats::export::project_aiden_chat_export`.
-    ///
-    /// # Errors
-    /// Returns an error if export projection or writing fails.
-    pub fn export_session(manager: &SessionManager, target: &Path) -> Result<(), String> {
-        let branch = manager.get_branch();
-        let mut attachments_by_entry: HashMap<String, Value> = HashMap::new();
-        for entry in &manager.entries {
-            if entry.entry_type == "custom"
-                && entry.custom_type.as_deref() == Some("aiden.attachments")
-                && let Some(data) = &entry.data
-                && let Some(for_id) = data.get("entryId").and_then(Value::as_str)
-                && let Some(atts) = data.get("attachments")
-            {
-                attachments_by_entry.insert(for_id.to_owned(), atts.clone());
-            }
-        }
-        let messages: Vec<Value> = branch
-            .iter()
-            .filter(|e| e.entry_type == "message")
-            .filter_map(|e| {
-                let m = e.message.as_ref()?;
-                let role = m.get("role").and_then(Value::as_str)?;
-                if role != "user" && role != "assistant" {
-                    return None;
-                }
-                let mut out = json!({
-                    "id": e.id,
-                    "role": role,
-                    "content": message_text(m.get("content").unwrap_or(&Value::Null)),
-                    "createdAt": m.get("timestamp").and_then(Value::as_i64).unwrap_or_else(now_ms),
-                });
-                if let Some(atts) = attachments_by_entry.get(&e.id).or_else(|| m.get("attachments"))
-                    && atts.as_array().is_some_and(|a| !a.is_empty())
-                {
-                    out["attachments"] = atts.clone();
-                }
-                Some(out)
-            })
-            .collect();
-        let title = manager.get_session_name().unwrap_or_else(|| "Untitled chat".to_owned());
-        let chat_obj = json!({
-            "id": uuid::Uuid::new_v4().to_string(),
-            "title": title,
-            "createdAt": now_ms(),
-            "updatedAt": now_ms(),
-            "messages": messages,
-        });
-        let aj_chat = sj_to_aj(&chat_obj).as_object().cloned().unwrap_or_default();
-        let projected = aiden_chats::export::project_aiden_chat_export(&aj_chat, &iso_utc(now_ms()))?;
-        let mut exported = aj_to_sj(&projected);
-        // Preserve assistant attachment payloads on the exported chat messages (portable round trip).
-        if let Some(out_msgs) =
-            exported.get_mut("chat").and_then(|c| c.get_mut("messages")).and_then(Value::as_array_mut)
-        {
-            for (dst, src) in out_msgs.iter_mut().zip(messages.iter()) {
-                if let Some(atts) = src.get("attachments")
-                    && let Some(obj) = dst.as_object_mut()
-                {
-                    obj.insert("attachments".to_owned(), atts.clone());
-                }
-            }
-        }
-        atomic_json(target, &exported)
-    }
-
-    /// Imports either a portable `aiden.chat.export` JSON file, a CLI JSONL journal, or a desktop
-    /// v4 JSONL journal into an independent CLI session file without modifying `source`.
-    ///
-    /// # Errors
-    /// Returns an error if `source` cannot be read or parsed.
-    pub fn import_session(agent_dir: &Path, cwd: &Path, source: &Path) -> Result<Value, String> {
-        let raw = fs::read_to_string(source).map_err(|e| format!("Cannot read {}: {e}", source.display()))?;
-        let sessions_dir = agent_dir.join("sessions");
-        let mut mgr = SessionManager::create(cwd, &sessions_dir);
-        let mut imported_count = 0usize;
-
-        if let Ok(doc) = serde_json::from_str::<Value>(&raw)
-            && doc.get("schema").and_then(Value::as_str) == Some("aiden.chat.export")
-        {
-            if let Some(title) = doc.get("chat").and_then(|c| c.get("title")).and_then(Value::as_str) {
-                mgr.append_session_info(title);
-            }
-            if let Some(msgs) = doc.get("chat").and_then(|c| c.get("messages")).and_then(Value::as_array) {
-                for m in msgs {
-                    let role = m.get("role").and_then(Value::as_str).unwrap_or("user");
-                    let content = m.get("content").cloned().unwrap_or(Value::String(String::new()));
-                    let ts = m.get("createdAt").and_then(Value::as_i64).unwrap_or_else(now_ms);
-                    let entry_id = mgr.append_message(json!({ "role": role, "content": content, "timestamp": ts }));
-                    if let Some(atts) = m.get("attachments")
-                        && atts.as_array().is_some_and(|a| !a.is_empty())
-                    {
-                        mgr.append_custom("aiden.attachments", json!({ "entryId": entry_id, "attachments": atts }));
-                    }
-                    imported_count += 1;
-                }
-            }
-        } else {
-            // JSONL: either desktop v4 (`kind: "header", v: 4`) or CLI v3 (`type: "session"`).
-            let mut is_desktop_v4 = false;
-            let mut cli_entry_map: HashMap<String, String> = HashMap::new();
-            for line in raw.lines().filter(|l| !l.trim().is_empty()) {
-                let val: Value = serde_json::from_str(line).map_err(|e| format!("Invalid journal JSONL: {e}"))?;
-                if val.get("kind").and_then(Value::as_str) == Some("header") {
-                    is_desktop_v4 = true;
-                    if let Some(title) = val.get("metadata").and_then(|m| m.get("title")).and_then(Value::as_str) {
-                        mgr.append_session_info(title);
-                    }
-                    continue;
-                }
-                if is_desktop_v4 {
-                    if let Some(msg) = val.get("message") {
-                        let role = msg.get("role").and_then(Value::as_str).unwrap_or("");
-                        if role == "system" {
-                            // Private model context (e.g. `design-canvas-status`) is not a conversation message.
-                            continue;
-                        }
-                        if role == "user" || role == "assistant" {
-                            let content = message_text(msg.get("content").unwrap_or(&Value::Null));
-                            let ts = msg.get("timestamp").and_then(Value::as_i64).unwrap_or_else(now_ms);
-                            mgr.append_message(json!({ "role": role, "content": content, "timestamp": ts }));
-                            imported_count += 1;
-                        }
-                    }
-                    continue;
-                }
-                match val.get("type").and_then(Value::as_str) {
-                    Some("session_info") => {
-                        if let Some(name) = val.get("name").and_then(Value::as_str) {
-                            mgr.append_session_info(name);
-                        }
-                    }
-                    Some("message") => {
-                        if let Some(msg) = val.get("message") {
-                            let old_id = val.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
-                            let new_id = mgr.append_message(msg.clone());
-                            if !old_id.is_empty() {
-                                cli_entry_map.insert(old_id, new_id);
-                            }
-                            imported_count += 1;
-                        }
-                    }
-                    Some("custom") if val.get("custom_type").and_then(Value::as_str) == Some("aiden.attachments") => {
-                        if let Some(mut data) = val.get("data").cloned() {
-                            if let Some(old_ref) = data.get("entryId").and_then(Value::as_str)
-                                && let Some(new_ref) = cli_entry_map.get(old_ref)
-                                && let Some(obj) = data.as_object_mut()
-                            {
-                                obj.insert("entryId".to_owned(), Value::String(new_ref.clone()));
-                            }
-                            mgr.append_custom("aiden.attachments", data);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        mgr.persist()?;
-        let path_str = mgr.get_session_file().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-        Ok(json!({ "path": path_str, "messages": imported_count }))
-    }
-
-    /// Searches persisted sessions under `<agentDir>/sessions` for `query`.
-    ///
-    /// # Errors
-    /// Returns an error if the sessions directory cannot be read.
-    pub fn search_sessions(agent_dir: &Path, query: &str) -> Result<Value, String> {
-        let sessions_dir = agent_dir.join("sessions");
-        if !sessions_dir.exists() {
-            return Ok(json!([]));
-        }
-        let needle = query.to_lowercase();
-        let mut hits = Vec::new();
-        for entry in fs::read_dir(&sessions_dir).map_err(|e| e.to_string())? {
-            let entry = entry.map_err(|e| e.to_string())?;
-            let path = entry.path();
-            if path.extension().and_then(|s| s.to_str()) != Some("jsonl") {
-                continue;
-            }
-            if let Ok(mgr) = SessionManager::open(&path) {
-                for msg in mgr.build_session_context_messages() {
-                    let preview = message_text(msg.get("content").unwrap_or(&Value::Null));
-                    if preview.to_lowercase().contains(&needle) {
-                        hits.push(json!({
-                            "path": path.to_string_lossy(),
-                            "preview": preview,
-                        }));
-                        break;
-                    }
-                }
-            }
-        }
-        Ok(Value::Array(hits))
-    }
 
     /// Injectable I/O failure hooks for testing transient usage ledger failures without double-counting.
     #[derive(Clone, Default)]
@@ -2876,21 +2389,29 @@ pub mod sessions_usage_cache {
 /// MCP server validation, presets, migration, SSE retirement, pooled connections over real
 /// `aiden_mcp::transport::StdioTransport` + `ureq` TLS HTTP, Composio, and OAuth PKCE/OIDC/DCR.
 pub mod mcp_and_oauth {
-    use super::credentials::{InsightCredentials, with_credential_writer_lease};
-    use super::state::{acquire_lease, atomic_json, http_request, is_loopback_url, read_json_value};
+    use super::credentials::InsightCredentials;
+    use super::state::{http_request, is_loopback_url, read_json_value};
     use super::*;
     use aiden_mcp::rpc::{McpClient, McpRequester, Transport};
     use aiden_mcp::schema::normalize_mcp_tool_input_schema;
     use aiden_mcp::secret_groups::McpServerSecretScope;
-    use aiden_mcp::server::{
-        McpServer, is_mcp_loopback_service_url, parse_mcp_oauth_metadata_url, parse_mcp_server,
-        validate_mcp_server_metadata,
-    };
+    use aiden_mcp::server::{McpServer, is_mcp_loopback_service_url, parse_mcp_oauth_metadata_url};
     use aiden_mcp::transport::{McpStdioTransportOptions, StdioTransport};
+    use aiden_mcp_oauth::session::ClientInformation;
     use aiden_shared::redaction::redact_diagnostic_text;
 
+    mod command;
+    mod migration;
     mod presets;
+    mod sign_in;
+    pub use command::{mcp_command, mcp_command_with_warnings, prune_retired_mcp_servers};
+    pub(crate) use migration::{mcp_files_ready, report_mcp_unavailable};
+    pub use migration::{
+        migrate_aiden_mcp_config, migrate_aiden_mcp_config_once, migrate_aiden_mcp_config_with_hooks,
+        validate_mcp_server,
+    };
     pub use presets::{cli_mcp_presets, is_mac_app_connector};
+    pub use sign_in::{mcp_credential_id, mcp_credential_signature, mcp_oauth_binding_for_server};
 
     /// Prefix used for encrypted OAuth client-secret markers stored in `aiden-mcp.json`.
     pub const MCP_FIELD_SECRET_PREFIX: &str = "aiden-secret:v1:";
@@ -2902,92 +2423,6 @@ pub mod mcp_and_oauth {
     pub const MCP_INVENTORY_BYTE_BUDGET: usize = 1024 * 1024;
     /// Maximum tools admitted from one MCP server.
     pub const MCP_INVENTORY_MAX_TOOLS: usize = 512;
-
-    /// Validates an MCP server record using `aiden_mcp::server::{parse_mcp_server, validate_mcp_server_metadata}`.
-    ///
-    /// # Errors
-    /// Returns an error matching Aiden's MCP validation rules.
-    pub fn validate_mcp_server(server: &Value) -> Result<McpServer, String> {
-        let obj = server.as_object().ok_or_else(|| "MCP server must be a JSON object.".to_owned())?;
-        let id = obj.get("id").and_then(Value::as_str).ok_or_else(|| "MCP server requires a string id.".to_owned())?;
-        if id.starts_with('-') || id.starts_with('+') {
-            return Err("MCP server id cannot begin with '-' or '+'.".to_owned());
-        }
-        if id.contains('/') || id.contains("..") || id.trim().is_empty() {
-            return Err("MCP server id must be a safe identifier.".to_owned());
-        }
-        let name = obj
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| "MCP server needs a non-empty name.".to_owned())?;
-        if name.starts_with('-') {
-            return Err("MCP server name cannot begin with '-'.".to_owned());
-        }
-        if is_mac_app_connector(server) {
-            return Err("This connector works only in Aiden Agent on your Mac.".to_owned());
-        }
-        let transport = obj.get("transport").and_then(Value::as_str).unwrap_or("");
-        match transport {
-            "stdio" => {
-                if obj.get("command").and_then(Value::as_str).map(str::trim).unwrap_or("").is_empty() {
-                    return Err("Stdio MCP server needs a command.".to_owned());
-                }
-            }
-            "http" => {
-                let raw_url = obj
-                    .get("url")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| "HTTP MCP server needs a url.".to_owned())?;
-                let parsed = url::Url::parse(raw_url).map_err(|_| format!("MCP url is not a valid URL: {raw_url}"))?;
-                if parsed.scheme() != "https" && !(parsed.scheme() == "http" && is_loopback_url(&parsed)) {
-                    return Err("Remote MCP HTTP servers must use HTTPS.".to_owned());
-                }
-            }
-            other => return Err(format!("Unknown MCP transport \"{other}\".")),
-        }
-        if let Some(exposure) = obj.get("exposure").and_then(Value::as_str)
-            && !matches!(exposure, "direct" | "auto" | "hidden")
-        {
-            return Err(format!("Invalid MCP exposure \"{exposure}\"."));
-        }
-        if let Some(hidden) = obj.get("hiddenTools").and_then(Value::as_array) {
-            let mut seen = HashSet::new();
-            for item in hidden {
-                let s = item.as_str().ok_or_else(|| "Hidden MCP tools must be strings.".to_owned())?;
-                if !seen.insert(s) {
-                    return Err(format!("Hidden MCP tools contains duplicate \"{s}\"."));
-                }
-            }
-        }
-        if let Some(meta_url) = obj.get("authServerMetadataUrl").and_then(Value::as_str) {
-            let service_url = obj.get("url").and_then(Value::as_str);
-            let _ = parse_mcp_oauth_metadata_url(meta_url, service_url)?;
-        }
-        let aj = sj_to_aj(server);
-        let parsed = parse_mcp_server(&aj)?;
-        validate_mcp_server_metadata(&parsed)?;
-        Ok(parsed)
-    }
-
-    /// Computes the stable OAuth authorization binding for an MCP server.
-    pub fn mcp_oauth_binding_for_server(server: &Value) -> String {
-        let url = server.get("url").and_then(Value::as_str).unwrap_or("");
-        let meta = server.get("authServerMetadataUrl").and_then(Value::as_str).unwrap_or("");
-        let client_id = server.get("oauthClientId").and_then(Value::as_str).unwrap_or("");
-        sha256_hex(format!("{url}|{meta}|{client_id}").as_bytes())
-    }
-
-    /// Computes the credential slot id in `credentials/insights.json` for an MCP server.
-    pub fn mcp_credential_id(server: &Value) -> String {
-        let url = server.get("url").and_then(Value::as_str).unwrap_or("");
-        let id = server.get("id").and_then(Value::as_str).unwrap_or("");
-        let key = if !url.is_empty() { url } else { id };
-        format!("mcp-oauth-{}", &sha256_hex(key.as_bytes())[..32])
-    }
 
     /// Computes the credential slot id for an encrypted `aiden-secret:v1:<hex>` client-secret marker.
     pub fn client_secret_credential_id(marker: &str) -> String {
@@ -3014,38 +2449,6 @@ pub mod mcp_and_oauth {
             return Err("Stored OAuth client secret is missing from encrypted credentials.".to_owned());
         };
         Ok(Some(val))
-    }
-
-    /// Computes the Bot credential signature for `server` — ignoring token refreshes and display
-    /// fields (`name`, `description`), while changing on sign-in grant, sign-out, or header edits.
-    ///
-    /// # Errors
-    /// Returns an error if credentials cannot be read.
-    pub async fn mcp_credential_signature(agent_dir: &Path, server: &Value) -> Result<String, String> {
-        let url = server.get("url").and_then(Value::as_str).unwrap_or("");
-        let transport = server.get("transport").and_then(Value::as_str).unwrap_or("");
-        let headers = server.get("headers").cloned().unwrap_or(Value::Null);
-        let cred_id = mcp_credential_id(server);
-        let stored = InsightCredentials::new(agent_dir).read(&cred_id).await?;
-        let grant_identity = match stored {
-            None => "unsigned".to_owned(),
-            Some(raw) => {
-                if let Ok(parsed) = serde_json::from_str::<Value>(&raw) {
-                    if let Some(grant_id) = parsed.get("grantId").and_then(Value::as_str) {
-                        format!("grant:{grant_id}")
-                    } else if parsed.get("signedIn").and_then(Value::as_bool) == Some(true)
-                        || parsed.get("tokens").is_some()
-                    {
-                        "signed-in".to_owned()
-                    } else {
-                        "unsigned".to_owned()
-                    }
-                } else {
-                    "signed-in".to_owned()
-                }
-            }
-        };
-        Ok(sha256_hex(format!("{transport}|{url}|{headers}|{grant_identity}").as_bytes()))
     }
 
     /// Loopback callback configuration for MCP OAuth sign-in.
@@ -3079,209 +2482,6 @@ pub mod mcp_and_oauth {
         }
     }
 
-    fn redact_server_for_listing(server: &Value) -> Value {
-        let mut obj = server.as_object().cloned().unwrap_or_default();
-        if obj.contains_key("env") {
-            obj.remove("env");
-        }
-        if obj.contains_key("headers") {
-            obj.remove("headers");
-        }
-        if let Some(secret) = obj.remove("oauthClientSecret")
-            && secret.as_str().is_some_and(|s| s.starts_with(MCP_FIELD_SECRET_PREFIX))
-        {
-            obj.insert("hasOAuthClientSecret".to_owned(), Value::Bool(true));
-        }
-        Value::Object(obj)
-    }
-
-    /// Migrates legacy array `mcp.json` into `aiden-mcp.json` while keeping native `{ "mcpServers": ... }`
-    /// untouched, preserving exact legacy bytes at `mcp.pre-pi-1.json` (mode `0600`), and safely claiming
-    /// the source without removing concurrent replacements.
-    ///
-    /// # Errors
-    /// Returns an error if validation fails, records conflict, or another process holds the lease.
-    pub fn migrate_aiden_mcp_config(agent_dir: &Path) -> Result<Vec<String>, String> {
-        migrate_aiden_mcp_config_with_hooks(
-            agent_dir,
-            |s| {
-                let transport = s.get("transport").and_then(Value::as_str).unwrap_or("");
-                if transport == "sse" {
-                    return Ok(());
-                }
-                validate_mcp_server(s).map(|_| ())
-            },
-            |src, dst| fs::rename(src, dst).map_err(|e| e.to_string()),
-        )
-    }
-
-    /// Same as [`migrate_aiden_mcp_config`] with injectable per-server validator and claim rename hook.
-    ///
-    /// # Errors
-    /// Returns an error on validation failure, conflict, concurrent modification, or lease contention.
-    pub fn migrate_aiden_mcp_config_with_hooks<V, R>(
-        agent_dir: &Path,
-        mut validate: V,
-        mut claim_rename: R,
-    ) -> Result<Vec<String>, String>
-    where
-        V: FnMut(&Value) -> Result<(), String>,
-        R: FnMut(&Path, &Path) -> Result<(), String>,
-    {
-        let mut warnings = Vec::new();
-        let legacy = agent_dir.join("mcp.json");
-        let dest = agent_dir.join("aiden-mcp.json");
-        if !legacy.exists() {
-            return Ok(warnings);
-        }
-        let raw_bytes = match fs::read(&legacy) {
-            Ok(bytes) => bytes,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(warnings),
-            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
-                warnings.push(format!("aiden: skipped MCP migration; {} is unreadable (EACCES).", legacy.display()));
-                return Ok(warnings);
-            }
-            Err(err) => return Err(format!("Cannot read mcp.json: {err}")),
-        };
-        let parsed: Value = match serde_json::from_slice(&raw_bytes) {
-            Ok(v) => v,
-            Err(e) => {
-                warnings.push(format!("aiden: skipped MCP migration; mcp.json is not valid JSON ({e})"));
-                return Ok(warnings);
-            }
-        };
-        // Native pi `mcp.json` is an object (`{ "mcpServers": ... }`), NOT an Aiden array.
-        let Some(servers) = parsed.as_array() else {
-            return Ok(warnings);
-        };
-        let lease = acquire_lease(&dest, None)?;
-        let res = (|| -> Result<Vec<String>, String> {
-            let initial_hash = sha256_hex(&raw_bytes);
-            if dest.exists() {
-                let existing = read_json_value(&dest, json!([]))?;
-                if existing != parsed {
-                    return Err(
-                        "Both mcp.json and aiden-mcp.json exist with different servers. Reconcile them manually."
-                            .to_owned(),
-                    );
-                }
-                let _ignored = fs::remove_file(&legacy);
-                return Ok(warnings);
-            }
-            for s in servers {
-                validate(s)?;
-            }
-            // Write exact legacy bytes backup privately (0600) and write migrated destination.
-            let backup = agent_dir.join("mcp.pre-pi-1.json");
-            {
-                let mut opts = OpenOptions::new();
-                opts.write(true).create(true).truncate(true);
-                #[cfg(unix)]
-                opts.mode(0o600);
-                let mut f = opts.open(&backup).map_err(|e| format!("Cannot write backup: {e}"))?;
-                f.write_all(&raw_bytes).map_err(|e| e.to_string())?;
-                f.sync_all().map_err(|e| e.to_string())?;
-                #[cfg(unix)]
-                {
-                    let _ignored = fs::set_permissions(&backup, fs::Permissions::from_mode(0o600));
-                }
-            }
-            atomic_json(&dest, &parsed)?;
-
-            // Check if legacy source changed during validation BEFORE claiming.
-            let before_claim_bytes = fs::read(&legacy).ok();
-            if before_claim_bytes.as_deref().map(sha256_hex).as_deref() != Some(initial_hash.as_str()) {
-                return Err("mcp.json changed during migration; preserved the replacement.".to_owned());
-            }
-
-            // Claim source by moving it into a private `.mcp-migration-<uuid>/mcp.json` (0700 dir)
-            // so any open descriptor still writes to the claimed inode without being unlinked.
-            let recovery_dir = agent_dir.join(format!(".mcp-migration-{}", uuid::Uuid::new_v4()));
-            fs::create_dir_all(&recovery_dir).map_err(|e| e.to_string())?;
-            #[cfg(unix)]
-            {
-                let _ignored = fs::set_permissions(&recovery_dir, fs::Permissions::from_mode(0o700));
-            }
-            let claimed = recovery_dir.join("mcp.json");
-            claim_rename(&legacy, &claimed)?;
-
-            // Verify claimed file still matches the migrated snapshot; if a replacement was written
-            // right before rename, restore it to `legacy` if `legacy` does not yet hold another file,
-            // and fail cleanly without deleting either file!
-            let claimed_bytes = fs::read(&claimed).unwrap_or_default();
-            if sha256_hex(&claimed_bytes) != initial_hash {
-                if !legacy.exists() {
-                    let _ignored = fs::rename(&claimed, &legacy);
-                }
-                return Err("mcp.json changed during migration; preserved the replacement.".to_owned());
-            }
-            Ok(warnings)
-        })();
-        drop(lease);
-        res
-    }
-
-    /// Prunes retired `transport: "sse"` servers from `aiden-mcp.json` and deletes unshared
-    /// credentials/client-secrets. If credential deletion fails, keeps the retired entry until a
-    /// subsequent read succeeds.
-    pub async fn prune_retired_mcp_servers(agent_dir: &Path) -> Vec<String> {
-        let mut warnings = Vec::new();
-        let dest = agent_dir.join("aiden-mcp.json");
-        if !dest.exists() {
-            return warnings;
-        }
-        let Ok(doc) = read_json_value(&dest, json!([])) else {
-            return warnings;
-        };
-        let Some(servers) = doc.as_array() else {
-            return warnings;
-        };
-        let (retired, live): (Vec<&Value>, Vec<&Value>) =
-            servers.iter().partition(|s| s.get("transport").and_then(Value::as_str) == Some("sse"));
-        if retired.is_empty() {
-            return warnings;
-        }
-        let live_cred_ids: HashSet<String> = live.iter().map(|s| mcp_credential_id(s)).collect();
-        let live_secret_markers: HashSet<String> = live
-            .iter()
-            .filter_map(|s| s.get("oauthClientSecret").and_then(Value::as_str).map(ToOwned::to_owned))
-            .collect();
-        let creds = InsightCredentials::new(agent_dir);
-        let mut remaining_retired: Vec<&Value> = Vec::new();
-        for entry in retired {
-            let mut failed = false;
-            let cid = mcp_credential_id(entry);
-            if !live_cred_ids.contains(&cid)
-                && let Err(e) = creds.delete(&cid).await
-            {
-                warnings.push(format!("aiden: could not remove retired SSE MCP servers yet ({e})"));
-                failed = true;
-            }
-            if !failed
-                && let Some(marker) = entry.get("oauthClientSecret").and_then(Value::as_str)
-                && marker.starts_with(MCP_FIELD_SECRET_PREFIX)
-                && !live_secret_markers.contains(marker)
-                && let Err(e) = creds.delete(&client_secret_credential_id(marker)).await
-            {
-                warnings.push(format!("aiden: could not remove retired SSE MCP servers yet ({e})"));
-                failed = true;
-            }
-            if failed {
-                remaining_retired.push(entry);
-            } else {
-                warnings.push(format!(
-                    "aiden: removed retired SSE MCP server {}",
-                    entry.get("id").and_then(Value::as_str).unwrap_or("unknown")
-                ));
-            }
-        }
-        if remaining_retired.is_empty() {
-            let kept: Vec<Value> = live.into_iter().cloned().collect();
-            let _ignored = atomic_json(&dest, &kept);
-        }
-        warnings
-    }
-
     fn load_mcp_records_raw(agent_dir: &Path) -> Result<Vec<Value>, String> {
         let dest = agent_dir.join("aiden-mcp.json");
         let doc = read_json_value(&dest, json!([]))?;
@@ -3292,137 +2492,6 @@ pub mod mcp_and_oauth {
             return Ok(arr.clone());
         }
         Ok(Vec::new())
-    }
-
-    /// Runs `aiden mcp <action>` and returns `(result, warnings)`.
-    ///
-    /// # Errors
-    /// Returns an error on invalid arguments, validation failure, or lease contention.
-    pub async fn mcp_command_with_warnings(agent_dir: &Path, args: &[String]) -> Result<(Value, Vec<String>), String> {
-        let action = args.first().map(String::as_str).unwrap_or("list");
-        let mut warnings = Vec::new();
-        match action {
-            "presets" => return Ok((Value::Array(cli_mcp_presets()), warnings)),
-            "preset" => {
-                let id = args.get(1).map(String::as_str).unwrap_or("");
-                presets::check_preset(id)?;
-                let preset = cli_mcp_presets().into_iter().find(|p| p.get("id").and_then(Value::as_str) == Some(id));
-                return Ok((preset.ok_or_else(|| "MCP preset not found.".to_owned())?, warnings));
-            }
-            _ => {}
-        }
-
-        // Only run migration if legacy `mcp.json` is an Aiden array (never block reads when absent/native).
-        let legacy = agent_dir.join("mcp.json");
-        if legacy.exists() {
-            warnings.extend(migrate_aiden_mcp_config(agent_dir)?);
-        }
-        warnings.extend(prune_retired_mcp_servers(agent_dir).await);
-
-        let dest = agent_dir.join("aiden-mcp.json");
-        match action {
-            "list" => {
-                let records = load_mcp_records_raw(agent_dir)?;
-                let visible: Vec<Value> = records
-                    .into_iter()
-                    .filter(|s| s.get("transport").and_then(Value::as_str) != Some("sse"))
-                    .map(|s| redact_server_for_listing(&s))
-                    .collect();
-                Ok((Value::Array(visible), warnings))
-            }
-            "add" => {
-                let file = args.get(1).ok_or_else(|| "Usage: mcp add <file>".to_owned())?;
-                let raw = fs::read_to_string(file).map_err(|e| format!("Cannot read {file}: {e}"))?;
-                let mut record: Value = serde_json::from_str(&raw).map_err(|e| format!("Invalid JSON: {e}"))?;
-                let _validated = validate_mcp_server(&record)?;
-
-                // Encrypt plaintext `oauthClientSecret` into `InsightCredentials` before persisting.
-                if let Some(secret) = record
-                    .get("oauthClientSecret")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.starts_with(MCP_FIELD_SECRET_PREFIX))
-                    .map(ToOwned::to_owned)
-                {
-                    let hex = hex_encode(&OsRandom.bytes(16).map_err(|e| e.to_string())?);
-                    let marker = format!("{MCP_FIELD_SECRET_PREFIX}{hex}");
-                    InsightCredentials::new(agent_dir).write(&client_secret_credential_id(&marker), &secret).await?;
-                    if let Some(obj) = record.as_object_mut() {
-                        obj.insert("oauthClientSecret".to_owned(), Value::String(marker));
-                    }
-                }
-
-                let id = record.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
-                let lease = acquire_lease(&dest, None)?;
-                let mut list = load_mcp_records_raw(agent_dir)?;
-                let previous = list.iter().find(|s| s.get("id").and_then(Value::as_str) == Some(&id)).cloned();
-                if let Some(slot) = list.iter_mut().find(|s| s.get("id").and_then(Value::as_str) == Some(&id)) {
-                    *slot = record.clone();
-                } else {
-                    list.push(record.clone());
-                }
-                let save_res = atomic_json(&dest, &list);
-                drop(lease);
-                save_res?;
-
-                // If endpoint URL changed, delete the old endpoint's stored OAuth credential.
-                if let Some(prev) = previous {
-                    let old_cid = mcp_credential_id(&prev);
-                    let new_cid = mcp_credential_id(&record);
-                    if old_cid != new_cid {
-                        let _ignored = InsightCredentials::new(agent_dir).delete(&old_cid).await;
-                    }
-                }
-                Ok((redact_server_for_listing(&record), warnings))
-            }
-            "remove" => {
-                let id = args.get(1).ok_or_else(|| "Usage: mcp remove <id>".to_owned())?;
-                let lease = acquire_lease(&dest, None)?;
-                let mut list = load_mcp_records_raw(agent_dir)?;
-                let removed = list.iter().find(|s| s.get("id").and_then(Value::as_str) == Some(id.as_str())).cloned();
-                list.retain(|s| s.get("id").and_then(Value::as_str) != Some(id.as_str()));
-                let save_res = atomic_json(&dest, &list);
-                drop(lease);
-                save_res?;
-                if let Some(rem) = removed {
-                    let creds = InsightCredentials::new(agent_dir);
-                    let _ignored = creds.delete(&mcp_credential_id(&rem)).await;
-                    if let Some(marker) = rem.get("oauthClientSecret").and_then(Value::as_str)
-                        && marker.starts_with(MCP_FIELD_SECRET_PREFIX)
-                    {
-                        let _ignored = creds.delete(&client_secret_credential_id(marker)).await;
-                    }
-                }
-                Ok((json!({ "removed": id }), warnings))
-            }
-            "logout" => {
-                let id = args.get(1).ok_or_else(|| "Usage: mcp logout <id>".to_owned())?;
-                let list = load_mcp_records_raw(agent_dir)?;
-                if let Some(srv) = list.iter().find(|s| s.get("id").and_then(Value::as_str) == Some(id.as_str())) {
-                    let _ignored = InsightCredentials::new(agent_dir).delete(&mcp_credential_id(srv)).await;
-                }
-                Ok((json!({ "signedOut": id }), warnings))
-            }
-            "login" => {
-                let id = args.get(1).ok_or_else(|| "Usage: mcp login <id>".to_owned())?;
-                let list = load_mcp_records_raw(agent_dir)?;
-                let srv = list
-                    .into_iter()
-                    .find(|s| s.get("id").and_then(Value::as_str) == Some(id.as_str()))
-                    .ok_or_else(|| format!("Unknown MCP server \"{id}\"."))?;
-                let _res = mcp_login(agent_dir, &srv, McpLoginOptions::default()).await?;
-                Ok((json!({ "signedIn": id }), warnings))
-            }
-            _ => Err("Usage: mcp list | presets | preset <id> | add <file> | remove <id> | login <id> | logout <id>"
-                .to_owned()),
-        }
-    }
-
-    /// Runs `aiden mcp <action>` returning the JSON result.
-    ///
-    /// # Errors
-    /// Returns an error if the command fails.
-    pub async fn mcp_command(agent_dir: &Path, args: &[String]) -> Result<Value, String> {
-        mcp_command_with_warnings(agent_dir, args).await.map(|(v, _)| v)
     }
 
     /// Performs an outbound HTTP/HTTPS GET via `ureq` TLS (rejecting non-loopback `http://`).
@@ -3609,8 +2678,9 @@ pub mod mcp_and_oauth {
         };
 
         // Determine client_id & client_secret (pre-registered or Dynamic Client Registration).
-        let (client_id, effective_secret) = if let Some(cid) = pre_registered_id {
-            (cid, client_secret)
+        // A configured client's secret stays in its own entry, where `mcp add` can replace it.
+        let (client_id, effective_secret, registered_secret) = if let Some(cid) = pre_registered_id {
+            (cid, client_secret, None)
         } else {
             let reg_ep = meta
                 .get("registration_endpoint")
@@ -3644,7 +2714,7 @@ pub mod mcp_and_oauth {
                 .ok_or_else(|| "DCR response missing client_id.".to_owned())?
                 .to_owned();
             let csec = reg_json.get("client_secret").and_then(Value::as_str).map(ToOwned::to_owned);
-            (cid, csec)
+            (cid, csec.clone(), csec)
         };
 
         let state_token = hex_encode(&OsRandom.bytes(16).map_err(|e| e.to_string())?);
@@ -3752,19 +2822,9 @@ pub mod mcp_and_oauth {
         if !(200..300).contains(&token_resp.status) {
             return Err(format!("OAuth token exchange failed (HTTP {}).", token_resp.status));
         }
-        let tokens: Value = serde_json::from_slice(&token_resp.body).map_err(|e| e.to_string())?;
-        let mut client_info = json!({ "client_id": client_id });
-        if let Some(ref sec) = effective_secret {
-            client_info["client_secret"] = Value::String(sec.clone());
-        }
-        let session = json!({
-            "authorizationBinding": mcp_oauth_binding_for_server(server),
-            "grantId": uuid::Uuid::new_v4().to_string(),
-            "tokenEndpoint": token_endpoint,
-            "clientInformation": client_info,
-            "tokens": tokens,
-        });
-        InsightCredentials::new(agent_dir).write(&mcp_credential_id(server), &session.to_string()).await?;
+        let mut client = ClientInformation::new(client_id);
+        client.client_secret = registered_secret;
+        sign_in::save_sign_in(agent_dir, server, &token_endpoint, client, &token_resp.body).await?;
         Ok(json!({ "authorized": true }))
     }
 
@@ -3823,18 +2883,8 @@ pub mod mcp_and_oauth {
     }
 
     enum McpBackend {
-        Stdio {
-            client: Arc<McpClient>,
-            transport: Arc<StdioTransport>,
-        },
-        Http {
-            url: String,
-            headers: BTreeMap<String, String>,
-            oauth: bool,
-            cred_id: String,
-            server_snapshot: Value,
-            agent_dir: PathBuf,
-        },
+        Stdio { client: Arc<McpClient>, transport: Arc<StdioTransport> },
+        Http { url: String, headers: BTreeMap<String, String>, oauth: bool, server_snapshot: Value, agent_dir: PathBuf },
     }
 
     /// A live pooled MCP server connection (stdio via `aiden_mcp::transport::StdioTransport` or
@@ -3896,7 +2946,7 @@ pub mod mcp_and_oauth {
                         .map_err(|e| e.to_string())?;
                     Ok(aj_to_sj(&res))
                 }
-                McpBackend::Http { url, headers, oauth, cred_id, server_snapshot, agent_dir } => {
+                McpBackend::Http { url, headers, oauth, server_snapshot, agent_dir } => {
                     let cancel = CancellationToken::new();
                     let body = json!({
                         "jsonrpc": "2.0",
@@ -3915,25 +2965,10 @@ pub mod mcp_and_oauth {
                         }
                         let mut presented_token = None;
                         if *oauth {
-                            let raw = InsightCredentials::new(agent_dir).read(cred_id).await?.ok_or_else(|| {
-                                format!(
-                                    "MCP server {} requires sign-in. Run `aiden mcp login {}`.",
-                                    self.server_id, self.server_id
-                                )
-                            })?;
-                            let session: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-                            if let Some(tokens) = session.get("tokens") {
-                                self.secrets.replace_tokens(&sj_to_aj(tokens));
-                            }
-                            if let Some(tok) = session
-                                .get("tokens")
-                                .and_then(|t| t.get("access_token"))
-                                .and_then(Value::as_str)
-                                .or_else(|| session.get("accessToken").and_then(Value::as_str))
-                            {
-                                presented_token = Some(tok.to_owned());
-                                req_headers.push(("authorization".to_owned(), format!("Bearer {tok}")));
-                            }
+                            let (_, tokens) = sign_in::current_sign_in(agent_dir, server_snapshot).await?;
+                            self.secrets.replace_tokens(&tokens.to_value());
+                            req_headers.push(("authorization".to_owned(), format!("Bearer {}", tokens.access_token)));
+                            presented_token = Some(tokens.access_token);
                         }
                         let resp = http_request(
                             "POST",
@@ -3945,15 +2980,11 @@ pub mod mcp_and_oauth {
                             &cancel,
                         )
                         .await?;
-                        if resp.status == 401 && *oauth && attempt == 0 {
-                            refresh_oauth_token_cross_process(
-                                agent_dir,
-                                server_snapshot,
-                                cred_id,
-                                presented_token.as_deref(),
-                                &cancel,
-                            )
-                            .await?;
+                        if resp.status == 401
+                            && attempt == 0
+                            && let Some(refused) = &presented_token
+                        {
+                            sign_in::refresh_sign_in(agent_dir, server_snapshot, refused, &cancel).await?;
                             continue;
                         }
                         if !(200..300).contains(&resp.status) {
@@ -4040,99 +3071,6 @@ pub mod mcp_and_oauth {
         }
     }
 
-    async fn refresh_oauth_token_cross_process(
-        agent_dir: &Path,
-        server: &Value,
-        cred_id: &str,
-        stale_access_token: Option<&str>,
-        cancel: &CancellationToken,
-    ) -> Result<(), String> {
-        let lock_path = agent_dir.join("credentials").join(format!("{cred_id}-refresh"));
-        let agent_dir_owned = agent_dir.to_path_buf();
-        let cred_id_owned = cred_id.to_owned();
-        let stale_owned = stale_access_token.map(ToOwned::to_owned);
-        let server_owned = server.clone();
-        let cancel_c = cancel.clone();
-        with_credential_writer_lease(&lock_path, 30_000, || async move {
-            let creds = InsightCredentials::new(&agent_dir_owned);
-            let raw = creds
-                .read(&cred_id_owned)
-                .await?
-                .ok_or_else(|| "MCP OAuth session missing during refresh.".to_owned())?;
-            let mut session: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-            let current_access = session
-                .get("tokens")
-                .and_then(|t| t.get("access_token"))
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned);
-            // Another process already renewed the token while we waited for the flock lease!
-            if current_access.is_some() && current_access != stale_owned {
-                return Ok(());
-            }
-            let refresh_token = session
-                .get("tokens")
-                .and_then(|t| t.get("refresh_token"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| "MCP OAuth session has no refresh_token.".to_owned())?
-                .to_owned();
-            let token_endpoint = match session.get("tokenEndpoint").and_then(Value::as_str) {
-                Some(ep) => ep.to_owned(),
-                None => {
-                    let meta = discover_oauth_metadata(&server_owned, &cancel_c).await?;
-                    meta.get("token_endpoint")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| "Missing token_endpoint.".to_owned())?
-                        .to_owned()
-                }
-            };
-            let _ = validate_oauth_endpoint(&token_endpoint, "token_endpoint")?;
-            let client_id = session
-                .get("clientInformation")
-                .and_then(|c| c.get("client_id"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            let client_secret = session
-                .get("clientInformation")
-                .and_then(|c| c.get("client_secret"))
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned)
-                .or(resolve_client_secret(&agent_dir_owned, &server_owned).await?);
-
-            let form_bytes = {
-                let mut form = url::form_urlencoded::Serializer::new(String::new());
-                form.append_pair("grant_type", "refresh_token")
-                    .append_pair("refresh_token", &refresh_token)
-                    .append_pair("client_id", &client_id);
-                if let Some(ref sec) = client_secret {
-                    form.append_pair("client_secret", sec);
-                }
-                form.finish().into_bytes()
-            };
-            let resp = http_request(
-                "POST",
-                &token_endpoint,
-                &[("content-type".to_owned(), "application/x-www-form-urlencoded".to_owned())],
-                form_bytes,
-                Duration::from_secs(15),
-                false,
-                &cancel_c,
-            )
-            .await?;
-            if !(200..300).contains(&resp.status) {
-                return Err(format!("OAuth refresh failed (HTTP {}).", resp.status));
-            }
-            let new_tokens: Value = serde_json::from_slice(&resp.body).map_err(|e| e.to_string())?;
-            if let Some(obj) = session.as_object_mut() {
-                obj.insert("tokens".to_owned(), new_tokens);
-            }
-            creds.write(&cred_id_owned, &session.to_string()).await?;
-            Ok(())
-        })
-        .await
-    }
-
     type CredentialReadHook =
         Arc<dyn Fn(&str) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync>;
 
@@ -4170,14 +3108,27 @@ pub mod mcp_and_oauth {
         /// Lists active, CLI-compatible configured servers (pruning retired SSE entries and omitting Mac app connectors).
         ///
         /// # Errors
-        /// Returns an error if config migration or reading fails.
+        /// Returns an error if config migration or reading fails. A failed migration is tried again
+        /// by the next call, so repaired files are used without a restart.
         pub async fn list_servers(&self) -> Result<Vec<Value>, String> {
-            let _ = prune_retired_mcp_servers(&self.agent_dir).await;
+            let mut warnings = migrate_aiden_mcp_config_once(&self.agent_dir)?;
+            warnings.extend(prune_retired_mcp_servers(&self.agent_dir).await);
+            for warning in warnings {
+                eprintln!("{warning}");
+            }
             let raw = load_mcp_records_raw(&self.agent_dir)?;
             Ok(raw
                 .into_iter()
                 .filter(|s| s.get("transport").and_then(Value::as_str) != Some("sse") && !is_mac_app_connector(s))
                 .collect())
+        }
+
+        /// [`Self::list_servers`] for a Bot: none, with the reason printed, when they cannot be used.
+        pub async fn offered_servers(&self) -> Vec<Value> {
+            self.list_servers().await.unwrap_or_else(|error| {
+                report_mcp_unavailable(&error);
+                Vec::new()
+            })
         }
 
         fn config_fingerprint(server: &Value) -> String {
@@ -4192,6 +3143,7 @@ pub mod mcp_and_oauth {
                 "description": server.get("description"),
                 "enabled": server.get("enabled"),
                 "oauth": server.get("oauth"),
+                "authServerMetadataUrl": server.get("authServerMetadataUrl"),
                 "oauthClientId": server.get("oauthClientId"),
                 "oauthClientSecret": server.get("oauthClientSecret"),
             });
@@ -4199,8 +3151,7 @@ pub mod mcp_and_oauth {
         }
 
         async fn current_grant_id(&self, server: &Value) -> Result<Option<String>, String> {
-            let is_oauth = server.get("oauth").is_some_and(|v| v == &Value::Bool(true) || v.is_object());
-            if !is_oauth {
+            if !sign_in::needs_sign_in(server) {
                 return Ok(None);
             }
             let _ = resolve_client_secret(&self.agent_dir, server).await?;
@@ -4211,13 +3162,8 @@ pub mod mcp_and_oauth {
             if self.closed.load(Ordering::SeqCst) {
                 return Err("MCP pool is closed.".to_owned());
             }
-            let cred_id = mcp_credential_id(server);
-            let Some(raw) = InsightCredentials::new(&self.agent_dir).read(&cred_id).await? else {
-                return Err(format!("MCP server {id} is not signed in. Run `aiden mcp login {id}`."));
-            };
-            let parsed: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-            let grant = parsed.get("grantId").and_then(Value::as_str).unwrap_or("default-grant").to_owned();
-            Ok(Some(grant))
+            let (session, _) = sign_in::current_sign_in(&self.agent_dir, server).await?;
+            Ok(Some(sign_in::incarnation(&session)))
         }
 
         /// Returns or establishes a live connection to `server`, coalescing concurrent callers and
@@ -4375,7 +3321,7 @@ pub mod mcp_and_oauth {
                         .and_then(Value::as_object)
                         .map(|o| o.iter().filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned()))).collect())
                         .unwrap_or_default();
-                    let oauth = server.get("oauth").is_some_and(|v| v == &Value::Bool(true) || v.is_object());
+                    let oauth = sign_in::needs_sign_in(server);
                     let conn = Arc::new(McpLiveConnection {
                         server_id: id.to_owned(),
                         incarnation_id: inc,
@@ -4385,7 +3331,6 @@ pub mod mcp_and_oauth {
                             url,
                             headers,
                             oauth,
-                            cred_id: mcp_credential_id(server),
                             server_snapshot: server.clone(),
                             agent_dir: self.agent_dir.clone(),
                         },
@@ -4651,7 +3596,10 @@ pub mod mcp_and_oauth {
         startup_budget_ms: u64,
     ) -> (CliMcpPool, Vec<McpAgentToolHandle>, String) {
         let pool = CliMcpPool::new(agent_dir);
-        let servers = pool.list_servers().await.unwrap_or_default();
+        let servers = match pool.list_servers().await {
+            Ok(servers) => servers,
+            Err(error) => return (pool, Vec::new(), format!("aiden: MCP servers unavailable ({error}).\n")),
+        };
         let enabled: Vec<Value> =
             servers.into_iter().filter(|s| s.get("enabled").and_then(Value::as_bool) != Some(false)).collect();
         let mut handles = Vec::new();
