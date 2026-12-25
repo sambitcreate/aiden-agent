@@ -107,7 +107,7 @@ fn as_stream(
             _ => AssistantMessageEvent::Done { reason, message },
         };
         // The reader is gone when the helper was stopped.
-        let _ = events.send(event);
+        events.send(event).ok();
     });
     (EventStream::new(stream, abort.clone()), abort)
 }

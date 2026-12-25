@@ -122,9 +122,12 @@ fn stopping_a_reply_that_is_slow_to_end_still_stops_it() {
     // The call can't hear Stop while its card is being shown.
     let runtime = Arc::clone(&app.state().services.bots.runtime);
     let (showing, shown) = std::sync::mpsc::channel();
+    let (answer, held) = std::sync::mpsc::channel::<()>();
+    let held = std::sync::Mutex::new(held);
     let unsubscribe = runtime.approvals.on_change(move |bot| {
         if bot == SENDER && showing.send(()).is_ok() {
-            std::thread::sleep(LINKED_STOP_DEADLINE + std::time::Duration::from_secs(2));
+            let past_the_deadline = LINKED_STOP_DEADLINE + std::time::Duration::from_secs(2);
+            held.lock().expect("held").recv_timeout(past_the_deadline).ok();
         }
     });
     let prompt = "Have the spoons counted, then look back.";
@@ -141,6 +144,7 @@ fn stopping_a_reply_that_is_slow_to_end_still_stops_it() {
     drop(shown);
 
     let stopped = block_on(runtime.sessions.stop_with_outcome(SENDER, BotStopTarget::Current));
+    drop(answer);
     assert_eq!(stopped.expect("Stop"), BotStopOutcome::Stopped);
     app.wait_until("both replies ended", |a| !running(a, SENDER) && !running(a, RECEIVER));
     unsubscribe.call();
