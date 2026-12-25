@@ -1,7 +1,6 @@
 //! Which words keep a durable Bot on `aiden serve` from planning its own work with no card
 //! (`main/services/bot-settings-changes/tool.ts:117-141`).
 
-use aiden_server::serve_parity::state::{atomic_json, read_json_value};
 use serde_json::{Value, json};
 
 use crate::serve_parity::bot::planning::{daily, say};
@@ -64,7 +63,7 @@ async fn a_bot_looks_at_its_routines_before_it_plans() {
 #[tokio::test]
 async fn what_a_connection_said_keeps_a_bot_from_planning() {
     let tmp = temp_dir();
-    let host = Host::open(tmp.path()).await;
+    let mut host = Host::open(tmp.path()).await;
     let _scheduler = host.scheduler();
     let (calendar, calls) = host.connect_calendar(&["list_events"]).await;
 
@@ -89,9 +88,9 @@ async fn what_a_connection_said_keeps_a_bot_from_planning() {
     assert_eq!(host.cards("aiden.routine-proposal").await[0]["name"], instruction, "the person decides on a card");
 
     // The conversation is shortened: nothing of the connection's answer is left in it.
-    let mut session = read_json_value(&host.session_file(), Value::Null).unwrap();
-    session["entries"] = json!([]);
-    atomic_json(&host.session_file(), &session).unwrap();
+    host.bots.stop().await;
+    host.leave_old_session(Vec::new(), json!({}));
+    let _scheduler = host.restart().await;
     let answers = host.ask("Brief me each morning.", vec![routines(daily("Brief")), say()]).await;
     assert_eq!(host.names(), ["Digest", "Brief"], "{answers}");
     let calls = vec![list(), routines(daily("From the list")), open_wait(), say()];

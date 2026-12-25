@@ -4028,6 +4028,16 @@ pub mod bots_and_subagents {
             self.service.after_dispatch(&input, Some(cost_usd)).map_err(|e| e.to_string())
         }
 
+        /// Forgets what a deleted Bot spent.
+        ///
+        /// # Errors
+        /// Returns an error if `spending.json` can't be read or written.
+        pub fn forget_bot(&self, bot_id: &str) -> Result<(), String> {
+            let _recorded = self.recording.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = (CliSpendingPersistence { file: self.spending_file() }).load()?;
+            self.service.forget_bot(bot_id).map_err(|error| error.to_string())
+        }
+
         /// Returns the `spending.json` path.
         pub fn spending_file(&self) -> PathBuf {
             self.agent_dir.join("spending.json")

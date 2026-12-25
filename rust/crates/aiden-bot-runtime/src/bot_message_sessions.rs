@@ -23,7 +23,8 @@ use crate::bot_session_service::{
 use crate::error::BotSignal;
 
 #[allow(clippy::expect_used, reason = "joining sync-to-async tokio bridge thread")]
-pub(crate) fn block_on_handle<F>(handle: &Handle, fut: F) -> F::Output
+/// Runs `fut` on `handle` from synchronous code, also from inside a runtime.
+pub fn block_on_handle<F>(handle: &Handle, fut: F) -> F::Output
 where
     F: Future + Send + 'static,
     F::Output: Send + 'static,

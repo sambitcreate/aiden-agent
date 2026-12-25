@@ -1,6 +1,7 @@
 //! Which tools a Bot may use, and which need the person's approval
 //! (`main/services/bot-runtime/bot-tool-policy.ts`).
 
+pub use aiden_composio::service_tool::composio_service_call_requires_foreground;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -620,7 +621,7 @@ pub async fn bot_tool_verdict_with_peer(
         }
         if (turn.routine || turn.retired_ingress || turn.peer || turn.chat_bridge)
             && let Some(args) = args
-            && aiden_composio::service_tool::composio_service_call_requires_foreground(args)
+            && composio_service_call_requires_foreground(args)
         {
             let raw = match &facts.mcp_tool_descriptor {
                 Some(decode) => decode(name)?,
