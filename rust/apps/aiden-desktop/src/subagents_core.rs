@@ -689,7 +689,7 @@ mod tests {
     fn snapshot(run_id: &str, revision: u64, state: SubagentRunStateV2, text: Option<&str>) -> SubagentRunSnapshot {
         let terminal = state.is_terminal();
         // A live helper snapshot. `authority_revision: 0` matches the dispatcher's default
-        // manifest (no V2 authority). `subagents_ui::run_one_child` emits revision 1 with no
+        // manifest (no V2 authority). `DesktopSupervisorHooks::run_child` emits revision 1 with no
         // authority, which the V2 store rejects: live runs persist only once the tool mints a
         // V2-native authority manifest through the supervisor (R-subcore REQUEST G-subui).
         SubagentRunSnapshot::V2(Box::new(SubagentRunSnapshotV2 {
