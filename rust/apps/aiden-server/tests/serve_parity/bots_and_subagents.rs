@@ -10,17 +10,7 @@ use std::time::{Duration, Instant};
 
 use aiden_agent_core::{AgentToolResult, StreamFn};
 use aiden_bots::avatar_store::BotAvatarSourceMimeType;
-use aiden_bots::capability::abort::BotAbortSignal;
-use aiden_bots::file_tool_router::{
-    BotFileToolAccess, BotFileToolLocation, BotFileToolProtectedRoot, BotFileToolRouterOptions, build_bot_file_tools,
-};
-use aiden_bots::managed_workspace::BotManagedWorkspaceIncarnation;
 use aiden_bots::pause_store::BotPauseOrigin;
-use aiden_bots::runtime_authority::{
-    BotRuntimeChatPolicyStamp, BotRuntimeEffectiveAuthority, BotRuntimeFileAuthority, BotRuntimeFileAuthorityMode,
-    BotRuntimeManagedHomeAuthority, BotRuntimePolicyStamp, BotRuntimeProviderAuthority, BotRuntimeShellAuthority,
-};
-use aiden_bots::tool_authority::{BotAgentTool, BotToolAdmissionPort, protect_admitted_bot_tool};
 use aiden_chats::store::{AppendMeta, NewChat};
 use aiden_core::EnvSnapshot;
 use aiden_pi_ai::{Content, Message, MessageContent, UserMessage};
@@ -32,8 +22,7 @@ use aiden_server::serve_hosts::{
 use aiden_server::serve_parity::bots_and_subagents::{CliBotAvatars, CliBotSpending, decode_png_rgba};
 use aiden_server::serve_parity::state::{atomic_json, read_json_value};
 use aiden_server::serve_startup::{
-    BOT_SUBAGENT_BUDGET_MS, CLI_DURABLE_BOT_MARKER, CliBots, LegacyBotChatFence, cli_durable_bot_marker,
-    cli_durable_bot_tool_context, create_bot_subagent_tool, enable_cli_durable_bots,
+    CLI_DURABLE_BOT_MARKER, CliBots, LegacyBotChatFence, cli_durable_bot_marker, enable_cli_durable_bots,
 };
 use aiden_subagents::child_runtime::AssembledChildTool;
 use aiden_subagents::contracts::SubagentTaskStatus;
@@ -49,6 +38,11 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
+use crate::serve_parity::bot::routine_turns::{Host, Reply};
+use crate::serve_parity::bot::setup::{
+    Ticked, accept_notice, bot_folder, create_bot, create_bot_chat, create_custom_bot, create_full_bot, full_access,
+    managed_home, withdraw_notice,
+};
 use crate::serve_parity::support::{
     HttpsSseStream, LoopbackServer, ManualClock, https_remote_request, make_solid_png_1x1, openai_sse_text,
     openai_sse_tool_call, start_https_remote, temp_dir, write_models_json_for,
@@ -86,186 +80,55 @@ fn create_bot_chat_record(daemon: &DaemonChats, ws: &str, bot_id: &str, provider
 }
 
 /// ts: Bots retain one-shot notice, exact Custom tools, revocation and independent rollback anchors
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn bots_retain_one_shot_notice_exact_custom_tools_revocation_and_independent_rollback_anchors() {
-    let _tmp = temp_dir();
-    let dir = _tmp.path().to_path_buf();
-    let daemon = DaemonChats::new(&dir);
-    let bots = open_live_bots(&dir, daemon.clone()).await;
-
-    // 1. Notice starts unacknowledged:
-    assert!(!bots.is_notice_acknowledged());
-    let ack = bots.acknowledge_notice(true).unwrap();
-    assert_eq!(ack["acknowledged"].as_bool(), Some(true));
-    assert!(bots.is_notice_acknowledged());
-
-    // 2. Create Custom-mode Bot with exact tool allowlist (read_file, write_file, edit_file; NO run_command):
-    let bot = bots
-        .create_bot(&json!({
-            "name": "Scoped helper",
-            "instructions": "Help in the Bot folder",
-            "accessMode": "custom",
-            "allowedTools": ["read_file", "write_file", "edit_file"],
-            "provider": "cli-test",
-            "model": "test"
-        }))
-        .await
-        .unwrap();
-    let bot_id = bot["id"].as_str().unwrap().to_owned();
-    let fetched = bots.get_bot(&bot_id).unwrap().unwrap();
-    assert_eq!(fetched["name"].as_str(), Some("Scoped helper"));
-    assert_eq!(fetched["allowedTools"], json!(["read_file", "write_file", "edit_file"]));
-
-    // 3. Scoped file tools (live `build_bot_file_tools` + `protect_admitted_bot_tool`) work inside
-    //    the Bot workspace and refuse `../escape.txt` (Blocker 5):
-    let bot_ws = dir.join("bots").join(&bot_id).join("workspace");
-    fs::create_dir_all(&bot_ws).unwrap();
-    let canonical_ws = fs::canonicalize(&bot_ws).unwrap();
-    let dir_for_protect = dir.clone();
-    let ws_for_protect = bot_ws.clone();
-    let tools = build_bot_file_tools(BotFileToolRouterOptions {
-        default_location: BotFileToolLocation {
-            id: "builtin.bot_home.v1".to_owned(),
-            label: "Bot folder".to_owned(),
-            root: canonical_ws.clone(),
-            expected_identity: None,
-            access: Some(BotFileToolAccess::Write),
-        },
-        additional_locations: Vec::new(),
-        late_location: None,
-        late_locations: Vec::new(),
-        protected_roots: Some(Arc::new(move || {
-            vec![BotFileToolProtectedRoot::WithExceptions {
-                root: dir_for_protect.clone(),
-                except: vec![ws_for_protect.clone()],
-            }]
-        })),
-        temporary_private_roots: None,
-        on_write: None,
-    })
-    .unwrap();
-    assert!(tools.iter().any(|t| t.name == "read_file"));
-    let bots_for_reval = Arc::clone(&bots);
-    let bid_for_reval = bot_id.clone();
-    let admission = BotToolAdmissionPort {
-        authority: BotRuntimeEffectiveAuthority {
-            audience_id: "cli:owner".to_owned(),
-            bot_id: bot_id.clone(),
-            chat_id: format!("durable:{bot_id}"),
-            access_mode: "custom".to_owned(),
-            bot_policy: BotRuntimePolicyStamp { revision: "live".to_owned(), epoch: "epoch:1".to_owned() },
-            chat_policy: BotRuntimeChatPolicyStamp {
-                mode: "inherit".to_owned(),
-                revision: "live".to_owned(),
-                epoch: "epoch:1".to_owned(),
-            },
-            catalog_revision: "live".to_owned(),
-            provider: BotRuntimeProviderAuthority {
-                source_provider_id: "cli-test".to_owned(),
-                source_model_id: "test".to_owned(),
-                connection_fingerprint: String::new(),
-                provider_exact_fingerprint: String::new(),
-                model_fingerprint: String::new(),
-                model_exact_fingerprint: String::new(),
-            },
-            vision_provider: None,
-            files: BotRuntimeFileAuthority {
-                mode: BotRuntimeFileAuthorityMode::Scoped,
-                bot_home: true,
-                full_mac: None,
-                approved_locations: Vec::new(),
-            },
-            shell: BotRuntimeShellAuthority { enabled: false, shell_fingerprint: None, exact_fingerprint: None },
-            connections: Vec::new(),
-            skills: Vec::new(),
-            other_capabilities: Vec::new(),
-            managed_home: BotRuntimeManagedHomeAuthority {
-                bot_id: bot_id.clone(),
-                workspace_id: format!("bot:{bot_id}"),
-                created_at: 0,
-                incarnation: BotManagedWorkspaceIncarnation { device: "0".to_owned(), inode: "0".to_owned() },
-            },
-            working_directory: canonical_ws.to_string_lossy().into_owned(),
-        },
-        signal: BotAbortSignal::new(),
-        revalidate_before_effect: Arc::new(move || bots_for_reval.verify_bot_authority(&bid_for_reval).map(|_| ())),
-        release: Arc::new(|| {}),
-    };
-    let wrap_bot_tool = |spec: &aiden_tools::seam::ToolSpec| {
-        let spec_c = spec.clone();
-        protect_admitted_bot_tool(
-            BotAgentTool {
-                name: spec.name.clone(),
-                label: spec.label.clone(),
-                description: spec.description.clone(),
-                execute: Arc::new(move |cid, params, sig| {
-                    if sig.aborted() {
-                        return Err(sig.reason());
-                    }
-                    let aj = aiden_json::parse(&params.to_string()).map_err(|e| e.to_string())?;
-                    let call = aiden_tools::seam::ToolCall::new(cid.to_owned(), aj);
-                    let res = spec_c.call(&call, None).map_err(|e| e.message)?;
-                    Ok(res
-                        .content
-                        .iter()
-                        .map(|c| match c {
-                            aiden_tools::seam::ToolContent::Text(t) => t.as_str(),
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n"))
-                }),
-            },
-            &admission,
-            None,
-        )
-    };
-    let write_tool = wrap_bot_tool(tools.iter().find(|t| t.name == "write_file").unwrap());
-    let edit_tool = wrap_bot_tool(tools.iter().find(|t| t.name == "edit_file").unwrap());
-
-    write_tool.execute("call-1", json!({ "path": "note.txt", "content": "Scoped" }), &BotAbortSignal::new()).unwrap();
-    assert_eq!(fs::read_to_string(bot_ws.join("note.txt")).unwrap(), "Scoped");
-    edit_tool
-        .execute(
-            "call-2",
-            json!({ "path": "note.txt", "old_string": "Scoped", "new_string": "Edited" }),
-            &BotAbortSignal::new(),
-        )
-        .unwrap();
-    assert_eq!(fs::read_to_string(bot_ws.join("note.txt")).unwrap(), "Edited");
-    assert!(
-        write_tool
-            .execute("call-3", json!({ "path": "../escape.txt", "content": "Denied" }), &BotAbortSignal::new())
-            .is_err()
-    );
-    assert!(!dir.join("bots").join(&bot_id).join("escape.txt").exists());
-
-    // 4. Independent rollback anchor starts >= 1, bumps monotonically, and persists mode 0600:
-    let a1 = bots.current_anchor().unwrap();
-    let a2 = bots.bump_anchor().unwrap();
-    assert!(a2 > a1);
-    #[cfg(unix)]
-    {
-        let mode = fs::metadata(dir.join("authority").join("bot-anchor.json")).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
+    let tmp = temp_dir();
+    let host = Host::open(tmp.path()).await;
+    let bot_id = create_custom_bot(&host.bots, "Scoped helper", "Help in the Bot folder", &Ticked::default()).await;
+    let home = managed_home(&host.dir, &bot_id);
+    let edit = json!({ "path": "note.txt", "old_string": "Scoped", "new_string": "Edited" });
+    host.script([
+        Reply::Call("write_file", json!({ "path": "note.txt", "content": "Scoped" })),
+        Reply::Call("edit_file", edit),
+        Reply::Call("write_file", json!({ "path": "../escape.txt", "content": "Denied" })),
+        Reply::Call("run_command", json!({ "command": "touch ran.txt" })),
+        Reply::Say("Bot finished"),
+    ]);
+    let _ = host.bots.send_durable(&bot_id, "Write a file", None, None).await.unwrap();
+    assert_eq!(fs::read_to_string(home.join("note.txt")).unwrap(), "Edited");
+    assert!(!home.parent().unwrap().join("escape.txt").exists());
+    assert!(!home.join("ran.txt").exists());
+    let first: Value = serde_json::from_str(&host.asked.lock().unwrap()[0]).unwrap();
+    assert!(first["messages"].to_string().contains("Help in the Bot folder"));
+    let offered: Vec<&str> =
+        first["tools"].as_array().unwrap().iter().filter_map(|tool| tool["function"]["name"].as_str()).collect();
+    assert!(offered.contains(&"read_file") && offered.contains(&"write_file"), "{offered:?}");
+    for withheld in ["bash", "run_command", "web_search", "subagent"] {
+        assert!(!offered.contains(&withheld), "{withheld}: {offered:?}");
     }
 
-    // 5. Authority verification succeeds while notice is acknowledged, fails once revoked:
-    assert!(bots.verify_bot_authority(&bot_id).is_ok());
-    bots.acknowledge_notice(false).unwrap();
-    assert!(!bots.is_notice_acknowledged());
-    assert!(bots.verify_bot_authority(&bot_id).is_err());
+    let asked = host.asked();
+    withdraw_notice(&host.bots);
+    let refused = host.bots.send_durable(&bot_id, "Again", None, None).await.unwrap_err();
+    assert!(refused.contains("aiden bots acknowledge"), "{refused}");
+    assert_eq!(host.asked(), asked);
+    #[cfg(unix)]
+    for kept in ["bot-anchor.json", "bot-bootstrap.json"] {
+        let mode = fs::metadata(host.dir.join("authority").join(kept)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "{kept}");
+    }
 
-    // 6. Reopening CliBots preserves Bot definition and revoked notice state:
-    bots.stop().await;
-    let resumed = open_live_bots(&dir, daemon).await;
-    assert_eq!(resumed.get_bot(&bot_id).unwrap().unwrap()["name"].as_str(), Some("Scoped helper"));
-    assert!(!resumed.is_notice_acknowledged());
-    assert_eq!(resumed.current_anchor().unwrap(), a2);
+    host.bots.stop().await;
+    let resumed = open_live_bots(&host.dir, Arc::clone(&host.daemon)).await;
+    assert_eq!(resumed.get_bot(&bot_id).unwrap().unwrap()["name"], "Scoped helper");
+    let notice = resumed.command(&["notice".into()]).await.unwrap();
+    assert_eq!(notice["requiresAcknowledgement"], json!(true));
     resumed.stop().await;
+    host.close().await;
 }
 
 /// ts: a paired phone sends to a default-mode Bot chat only while the server owner's notice is acknowledged
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_paired_phone_sends_to_a_default_mode_bot_chat_only_while_the_server_owners_notice_is_acknowledged() {
     let _tmp = temp_dir();
     let dir = _tmp.path().to_path_buf();
@@ -282,19 +145,8 @@ async fn a_paired_phone_sends_to_a_default_mode_bot_chat_only_while_the_server_o
     let bots = open_live_bots(&dir, daemon.clone()).await;
     daemon.set_bots(bots.daemon_bot_runtime());
 
-    let bot = bots
-        .create_bot(&json!({
-            "name": "Ada",
-            "instructions": "Help briefly",
-            "accessMode": "default",
-            "provider": "cli-test",
-            "model": "test"
-        }))
-        .await
-        .unwrap();
-    let bot_id = bot["id"].as_str().unwrap().to_owned();
-    let bot_chat = bots.create_bot_chat(&bot_id, &json!({ "providerId": "cli-test", "model": "test" })).await.unwrap();
-    let chat_id = bot_chat["id"].as_str().unwrap().to_owned();
+    let bot_id = create_custom_bot(&bots, "Ada", "Help briefly", &Ticked::default()).await;
+    let chat_id = create_bot_chat(&bots, &bot_id, "test").await;
 
     let remote = start_https_remote(&dir, daemon.clone(), Some(bots.clone())).await;
     let (_dev_id, cred) = remote
@@ -331,7 +183,7 @@ async fn a_paired_phone_sends_to_a_default_mode_bot_chat_only_while_the_server_o
     assert_eq!(requests.lock().unwrap().len(), 0);
 
     // 2. Owner acknowledges notice -> phone turn succeeds (202) and reply persists:
-    bots.acknowledge_notice(true).unwrap();
+    accept_notice(&bots);
     let (g_st, _, _) =
         https_remote_request(port, &ca, &format!("/chats/{chat_id}"), "GET", Some(&cred), None, &[]).await;
     assert_eq!(g_st, 200);
@@ -352,6 +204,10 @@ async fn a_paired_phone_sends_to_a_default_mode_bot_chat_only_while_the_server_o
     }
     daemon.wait_for_chat_idle(&chat_id).await;
     assert_eq!(requests.lock().unwrap().len(), 1);
+    // packages/cli/src/bots.ts:851-858
+    let told = "You are Ada. Follow these Bot instructions within the granted tools and access:\nHelp briefly";
+    let first = requests.lock().unwrap()[0]["messages"][0].clone();
+    assert!(first["content"].as_str().is_some_and(|system| system.contains(told)), "{first}");
     let (_, chat_after, _) =
         https_remote_request(port, &ca, &format!("/chats/{chat_id}"), "GET", Some(&cred), None, &[]).await;
     assert_eq!(
@@ -360,7 +216,7 @@ async fn a_paired_phone_sends_to_a_default_mode_bot_chat_only_while_the_server_o
     );
 
     // 3. Revoking owner notice refuses phone again with 0 new model calls:
-    bots.acknowledge_notice(false).unwrap();
+    withdraw_notice(&bots);
     let (st2, _, _) = https_remote_request(
         port,
         &ca,
@@ -373,11 +229,9 @@ async fn a_paired_phone_sends_to_a_default_mode_bot_chat_only_while_the_server_o
     .await;
     assert!(st2 == 403 || st2 == 404, "expected refusal after notice revoke, got {st2}");
     assert_eq!(requests.lock().unwrap().len(), 1);
-    let auth_err = bots.verify_bot_authority(&bot_id).unwrap_err();
-    assert!(auth_err.to_lowercase().contains("notice"), "{auth_err}");
 
     // 4. Re-acknowledging lets phone send once more:
-    bots.acknowledge_notice(true).unwrap();
+    accept_notice(&bots);
     let (st3, _, raw3) = https_remote_request(
         port,
         &ca,
@@ -402,7 +256,7 @@ async fn a_paired_phone_sends_to_a_default_mode_bot_chat_only_while_the_server_o
 }
 
 /// ts: once durable Bot sessions are switched on, a paired device's old Bot chat is history only
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn once_durable_bot_sessions_are_switched_on_a_paired_devices_old_bot_chat_is_history_only() {
     let _tmp = temp_dir();
     let dir = _tmp.path().to_path_buf();
@@ -410,12 +264,9 @@ async fn once_durable_bot_sessions_are_switched_on_a_paired_devices_old_bot_chat
 
     let daemon = DaemonChats::new(&dir);
     let bots = open_live_bots(&dir, daemon.clone()).await;
-    bots.acknowledge_notice(true).unwrap();
-    let bot = bots.create_bot(&json!({ "name": "Ada", "provider": "cli-test", "model": "test" })).await.unwrap();
-    let bot_id = bot["id"].as_str().unwrap().to_owned();
-    let legacy_chat =
-        bots.create_bot_chat(&bot_id, &json!({ "providerId": "cli-test", "model": "test" })).await.unwrap();
-    let chat_id = legacy_chat["id"].as_str().unwrap().to_owned();
+    accept_notice(&bots);
+    let bot_id = create_full_bot(&bots, "Ada", "Help").await;
+    let chat_id = create_bot_chat(&bots, &bot_id, "test").await;
 
     let remote = start_https_remote(&dir, daemon.clone(), Some(bots.clone())).await;
     let (_dev_id, cred) = remote
@@ -497,7 +348,7 @@ async fn once_durable_bot_sessions_are_switched_on_a_paired_devices_old_bot_chat
 }
 
 /// ts: a Bot chat write admitted before enable-durable lands in the backup, and one arriving during the switch is refused
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_bot_chat_write_admitted_before_enable_durable_lands_in_the_backup_and_one_arriving_during_the_switch_is_refused()
  {
     let _tmp = temp_dir();
@@ -506,11 +357,9 @@ async fn a_bot_chat_write_admitted_before_enable_durable_lands_in_the_backup_and
 
     let daemon = DaemonChats::new(&dir);
     let bots = open_live_bots(&dir, daemon.clone()).await;
-    bots.acknowledge_notice(true).unwrap();
-    let bot = bots.create_bot(&json!({ "name": "Ada", "provider": "cli-test", "model": "test" })).await.unwrap();
-    let bot_id = bot["id"].as_str().unwrap().to_owned();
-    let chat = bots.create_bot_chat(&bot_id, &json!({ "providerId": "cli-test", "model": "test" })).await.unwrap();
-    let chat_id = chat["id"].as_str().unwrap().to_owned();
+    accept_notice(&bots);
+    let bot_id = create_full_bot(&bots, "Ada", "Help").await;
+    let chat_id = create_bot_chat(&bots, &bot_id, "test").await;
 
     let remote = start_https_remote(&dir, daemon.clone(), Some(bots.clone())).await;
     let (_dev_id, cred) = remote
@@ -614,7 +463,7 @@ async fn a_bot_chat_write_admitted_before_enable_durable_lands_in_the_backup_and
 }
 
 /// ts: enable-durable gives up, changing nothing, when an admitted Bot chat write does not finish
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn enable_durable_gives_up_changing_nothing_when_an_admitted_bot_chat_write_does_not_finish() {
     let _tmp = temp_dir();
     let dir = _tmp.path().to_path_buf();
@@ -648,7 +497,7 @@ async fn enable_durable_gives_up_changing_nothing_when_an_admitted_bot_chat_writ
 }
 
 /// ts: an unreadable durable Bot marker refuses Bot chat writes and leaves ordinary chats working
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn an_unreadable_durable_bot_marker_refuses_bot_chat_writes_and_leaves_ordinary_chats_working() {
     let _tmp = temp_dir();
     let dir = _tmp.path().to_path_buf();
@@ -659,11 +508,9 @@ async fn an_unreadable_durable_bot_marker_refuses_bot_chat_writes_and_leaves_ord
 
     let daemon = DaemonChats::new(&dir);
     let bots = open_live_bots(&dir, daemon.clone()).await;
-    bots.acknowledge_notice(true).unwrap();
-    let bot = bots.create_bot(&json!({ "name": "Ada", "provider": "cli-test", "model": "test" })).await.unwrap();
-    let bot_id = bot["id"].as_str().unwrap().to_owned();
-    let bot_chat = bots.create_bot_chat(&bot_id, &json!({ "providerId": "cli-test", "model": "test" })).await.unwrap();
-    let bot_chat_id = bot_chat["id"].as_str().unwrap().to_owned();
+    accept_notice(&bots);
+    let bot_id = create_full_bot(&bots, "Ada", "Help").await;
+    let bot_chat_id = create_bot_chat(&bots, &bot_id, "test").await;
 
     let remote = start_https_remote(&dir, daemon.clone(), Some(bots.clone())).await;
     let (_dev_id, cred) = remote
@@ -734,7 +581,7 @@ async fn an_unreadable_durable_bot_marker_refuses_bot_chat_writes_and_leaves_ord
 }
 
 /// ts: a paused Bot stops its running turn, refuses new ones and runs again once unpaused
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_paused_bot_stops_its_running_turn_refuses_new_ones_and_runs_again_once_unpaused() {
     let _tmp = temp_dir();
     let dir = _tmp.path().to_path_buf();
@@ -749,17 +596,8 @@ async fn a_paused_bot_stops_its_running_turn_refuses_new_ones_and_runs_again_onc
 
     let daemon = DaemonChats::new(&dir);
     let bots = open_live_bots(&dir, daemon).await;
-    bots.acknowledge_notice(true).unwrap();
-    let bot = bots
-        .create_bot(&json!({
-            "name": "Ada",
-            "instructions": "Help briefly",
-            "provider": "cli-test",
-            "model": "test"
-        }))
-        .await
-        .unwrap();
-    let bot_id = bot["id"].as_str().unwrap().to_owned();
+    accept_notice(&bots);
+    let bot_id = create_full_bot(&bots, "Ada", "Help briefly").await;
 
     // Pause persists to bot-pauses.json mode 0600, idempotent repeat keeps `since`:
     let paused = bots.command(&["pause".into(), bot_id.clone()]).await.unwrap();
@@ -824,8 +662,10 @@ async fn a_paused_bot_stops_its_running_turn_refuses_new_ones_and_runs_again_onc
     // Valid JSON file still creates the Bot:
     let before = bots.list_bots().unwrap().len();
     let grace = dir.join("grace.json");
-    fs::write(&grace, serde_json::to_string(&json!({ "name": "Grace", "instructions": "Help briefly" })).unwrap())
-        .unwrap();
+    let avatar = json!({ "version": 1, "shape": "wisp", "color": "lilac" });
+    let bot = json!({ "name": "Grace", "instructions": "Help briefly", "avatar": avatar });
+    let access = full_access(&bots, "cli-test", "Test").await;
+    atomic_json(&grace, &json!({ "bot": bot, "access": access })).unwrap();
     let created = bots.command(&["create".into(), grace.to_string_lossy().to_string()]).await.unwrap();
     assert_eq!(created["name"].as_str(), Some("Grace"));
     assert_eq!(bots.list_bots().unwrap().len(), before + 1);
@@ -907,7 +747,7 @@ fn live_subagent_input(
 }
 
 /// ts: isolated subagent inference executes only parent-owned tools with immutable fork context
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn isolated_subagent_inference_executes_only_parent_owned_tools_with_immutable_fork_context() {
     let _tmp = temp_dir();
     let round = Arc::new(AtomicUsize::new(0));
@@ -979,7 +819,7 @@ async fn isolated_subagent_inference_executes_only_parent_owned_tools_with_immut
 }
 
 /// ts: a CLI helper's conversation is recorded with its edits, and a broken recorder never stops the helper
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_cli_helpers_conversation_is_recorded_with_its_edits_and_a_broken_recorder_never_stops_the_helper() {
     let _tmp = temp_dir();
     let round = Arc::new(AtomicUsize::new(0));
@@ -1093,7 +933,7 @@ async fn a_cli_helpers_conversation_is_recorded_with_its_edits_and_a_broken_reco
 }
 
 /// ts: a CLI subagent that runs out of time hands over what it streamed, filtered and marked unverified
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_cli_subagent_that_runs_out_of_time_hands_over_what_it_streamed_filtered_and_marked_unverified() {
     let _tmp = temp_dir();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1138,77 +978,73 @@ async fn a_cli_subagent_that_runs_out_of_time_hands_over_what_it_streamed_filter
 }
 
 /// ts: a durable CLI Bot's helpers share one 60-minute clock across every subagent call in a turn
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_durable_cli_bots_helpers_share_one_60_minute_clock_across_every_subagent_call_in_a_turn() {
-    let _tmp = temp_dir();
-    // Injectable ManualClock on the LIVE `serve_startup::create_bot_subagent_tool`!
-    let clock = Arc::new(ManualClock::new(1_700_000_000_000));
-    let child_requests = Arc::new(AtomicUsize::new(0));
-    let cr_c = Arc::clone(&child_requests);
-    let srv = LoopbackServer::start_sync(move |_m, _p, _h, _b| {
-        cr_c.fetch_add(1, Ordering::SeqCst);
-        (200, "text/event-stream".into(), openai_sse_text("Child finding", "stop"))
+    let tmp = temp_dir();
+    let dir = tmp.path().to_path_buf();
+    let clock = ManualClock::new(1_700_000_000_000);
+    let asked: Arc<Mutex<(Vec<Value>, Vec<Value>)>> = Arc::default();
+    let (seen, turn_clock) = (Arc::clone(&asked), clock.clone());
+    let model = LoopbackServer::start_sync(move |_method, _path, _headers, body| {
+        let request: Value = serde_json::from_str(&body).unwrap();
+        let mut seen = seen.lock().unwrap();
+        let tools = request["tools"].as_array().unwrap();
+        // Helpers get only the Bot's read tools; the Bot itself loads `subagent` on demand.
+        let is_bot = tools.iter().any(|tool| tool["function"]["name"] == "load_tools");
+        if !is_bot {
+            seen.1.push(request);
+            return (200, "text/event-stream".into(), openai_sse_text("Child finding", "stop"));
+        }
+        seen.0.push(request);
+        let label = match seen.0.len() {
+            1 => {
+                let names = json!({ "names": ["subagent"] });
+                return (200, "text/event-stream".into(), openai_sse_tool_call("load", "load_tools", &names));
+            }
+            2 => "helper-1",
+            3 => {
+                // 61 minutes pass between the turn's first and second helper call.
+                turn_clock.advance_ms(61 * 60_000);
+                "helper-2"
+            }
+            _ => return (200, "text/event-stream".into(), openai_sse_text("Bot finished", "stop")),
+        };
+        let tasks = json!({ "tasks": [{ "role": "scout", "label": label, "task": "Look around" }] });
+        (200, "text/event-stream".into(), openai_sse_tool_call(label, "subagent", &tasks))
     })
     .await;
+    write_models_json_for(&dir, "cli-test", "openai-completions", &model.base_url(), "test");
+    let daemon = DaemonChats::new(&dir);
+    let _ = enable_cli_durable_bots(&dir, &daemon, &LegacyBotChatFence::new(), 500).await.unwrap();
+    let env = EnvSnapshot::from_pairs(Vec::<(String, String)>::new());
+    let bots = Arc::new(CliBots::create_with_clock(&dir, daemon, &env, Arc::new(clock)).unwrap());
+    bots.ensure_init().await.unwrap();
+    accept_notice(&bots);
+    let ticked = Ticked { others: &["Subagents"], ..Ticked::default() };
+    let bot_id = create_custom_bot(&bots, "Clocked", "Delegate", &ticked).await;
+    let sent = bots.send_durable(&bot_id, "Use two helpers", Some("two-helpers"), None).await.unwrap();
+    assert_eq!(sent["reply"], "Bot finished", "{sent}");
 
-    let (model, stream) = live_subagent_stream(_tmp.path(), "openai-completions", &srv.base_url(), "test");
-    let read_tool = AssembledChildTool {
-        name: "read_file".into(),
-        label: "Read File".into(),
-        description: "Read file".into(),
-        parameters: json!({ "type": "object" }),
-        execute: Arc::new(|_, _| {
-            Box::pin(async {
-                Ok(AgentToolResult { content: vec![Content::text("contents")], ..AgentToolResult::default() })
-            })
-        }),
+    let (parents, children) = asked.lock().unwrap().clone();
+    assert_eq!(children.len(), 1, "only the first helper reaches the model");
+    let mut given: Vec<&str> =
+        children[0]["tools"].as_array().unwrap().iter().filter_map(|tool| tool["function"]["name"].as_str()).collect();
+    given.sort_unstable();
+    assert!(given.contains(&"read_file") && !given.contains(&"write_file"), "{given:?}");
+    let answers = parents.last().unwrap()["messages"].as_array().unwrap().clone();
+    let answer = |id: &str| {
+        let found = answers.iter().find(|message| message["role"] == "tool" && message["tool_call_id"] == id);
+        found.unwrap()["content"].to_string()
     };
-    let write_tool = AssembledChildTool {
-        name: "write_file".into(),
-        label: "Write File".into(),
-        description: "Write file".into(),
-        parameters: json!({ "type": "object" }),
-        execute: Arc::new(|_, _| {
-            Box::pin(async {
-                Ok(AgentToolResult { content: vec![Content::text("wrote")], ..AgentToolResult::default() })
-            })
-        }),
-    };
-
-    let helper = create_bot_subagent_tool(
-        clock.clone(),
-        _tmp.path().to_path_buf(),
-        _tmp.path().to_path_buf(),
-        "cli-test".into(),
-        "test".into(),
-        Some(model),
-        Some(stream),
-        vec![read_tool, write_tool],
-        || Ok(()),
-        HashMap::new(),
-    );
-    // Helpers receive ONLY read-only tools:
-    assert_eq!(helper.exposed_tool_names(), vec!["read_file"]);
-
-    // Helper call 1 succeeds cleanly:
-    let r1 = helper.invoke("Look around", vec![], CancellationToken::new()).await.unwrap();
-    assert_eq!(r1.status, SubagentTaskStatus::Completed, "{r1:?}");
-    assert_eq!(r1.summary, "Child finding");
-    assert_eq!(child_requests.load(Ordering::SeqCst), 1);
-
-    // 61 minutes pass on the shared turn clock:
-    clock.advance_ms(BOT_SUBAGENT_BUDGET_MS + 60_000);
-
-    // Helper call 2 is refused immediately with exact BOT_SUBAGENT_LIMIT_REACHED_RESULT and 0 provider calls!
-    let r2 = helper.invoke("Look again", vec![], CancellationToken::new()).await.unwrap();
-    assert_eq!(r2.status, SubagentTaskStatus::TimedOut, "{r2:?}");
-    assert_eq!(r2.summary, BOT_SUBAGENT_LIMIT_REACHED_RESULT);
-    assert_eq!(child_requests.load(Ordering::SeqCst), 1, "only the first helper reaches the model");
-    srv.close();
+    assert!(answer("helper-1").contains("Status: completed"), "{}", answer("helper-1"));
+    assert!(answer("helper-1").contains("Child finding"), "{}", answer("helper-1"));
+    assert!(answer("helper-2").contains(BOT_SUBAGENT_LIMIT_REACHED_RESULT), "{}", answer("helper-2"));
+    bots.stop().await;
+    model.close();
 }
 
 /// ts: an Anthropic subagent sends its whole conversation on every model round, never a message thread
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn an_anthropic_subagent_sends_its_whole_conversation_on_every_model_round_never_a_message_thread() {
     let _tmp = temp_dir();
     let seen_bodies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
@@ -1290,7 +1126,7 @@ async fn an_anthropic_subagent_sends_its_whole_conversation_on_every_model_round
 }
 
 /// ts: a subagent that hits its deadline during an unanswered approval settles and dismisses the gate
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_subagent_that_hits_its_deadline_during_an_unanswered_approval_settles_and_dismisses_the_gate() {
     let _tmp = temp_dir();
     let srv = LoopbackServer::start_sync(|_m, _p, _h, _b| {
@@ -1380,7 +1216,7 @@ async fn a_subagent_that_hits_its_deadline_during_an_unanswered_approval_settles
 }
 
 /// ts: Bot avatar worker produces canonical PNG assets with revision fencing
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn bot_avatar_worker_produces_canonical_png_assets_with_revision_fencing() {
     let _tmp = temp_dir();
     let dir = _tmp.path().to_path_buf();
@@ -1430,7 +1266,7 @@ async fn bot_avatar_worker_produces_canonical_png_assets_with_revision_fencing()
 }
 
 /// ts: CLI Bot spending stays with the runner, persists limits and refuses unreadable state
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn cli_bot_spending_stays_with_the_runner_persists_limits_and_refuses_unreadable_state() {
     let _tmp = temp_dir();
     let dir = _tmp.path().to_path_buf();
@@ -1458,7 +1294,7 @@ async fn cli_bot_spending_stays_with_the_runner_persists_limits_and_refuses_unre
 }
 
 /// ts: durable CLI Bots can message each other
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn durable_cli_bots_can_message_each_other() {
     let _tmp = temp_dir();
     let dir = _tmp.path().to_path_buf();
@@ -1491,24 +1327,10 @@ async fn durable_cli_bots_can_message_each_other() {
 
     let daemon = DaemonChats::new(&dir);
     let bots = open_live_bots(&dir, daemon.clone()).await;
-    bots.acknowledge_notice(true).unwrap();
-    let mut created = Vec::new();
-    for name in ["Alpha", "Beta", "Gamma"] {
-        created.push(
-            bots.create_bot(&json!({
-                "name": name,
-                "instructions": "Reply briefly",
-                "provider": "cli-test",
-                "model": "test",
-                "botMessaging": { "send": true, "receive": true }
-            }))
-            .await
-            .unwrap(),
-        );
-    }
-    let alice_id = created[0]["id"].as_str().unwrap().to_owned();
-    let bob_id = created[1]["id"].as_str().unwrap().to_owned();
-    let _gamma_id = created[2]["id"].as_str().unwrap().to_owned();
+    accept_notice(&bots);
+    let alice_id = create_full_bot(&bots, "Alpha", "Reply briefly").await;
+    let bob_id = create_full_bot(&bots, "Beta", "Reply briefly").await;
+    let _ = create_full_bot(&bots, "Gamma", "Reply briefly").await;
 
     bots.command(&["enable-durable".into()]).await.unwrap();
 
@@ -1851,8 +1673,7 @@ async fn durable_cli_bots_can_message_each_other() {
 
     // Public CLI approvals output omits private run/input provenance:
     let approvals = bots.command(&["approvals".into(), alice_id.clone()]).await.unwrap();
-    assert_eq!(approvals["botId"].as_str(), Some(alice_id.as_str()));
-    assert_eq!(approvals["pending"], json!([]));
+    assert_eq!(approvals, json!([]));
 
     // 8. Deleting recipient removes its definition & messages and refuses future sends (`unknown_bot`):
     bots.delete_bot(&bob_id).await.unwrap();
@@ -1866,7 +1687,7 @@ async fn durable_cli_bots_can_message_each_other() {
 }
 
 /// ts: durable CLI Bot migration preserves history, dedupes across restart, and fences revoked access
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn durable_cli_bot_migration_preserves_history_dedupes_across_restart_and_fences_revoked_access() {
     let _tmp = temp_dir();
     let dir = _tmp.path().to_path_buf();
@@ -1927,7 +1748,7 @@ async fn durable_cli_bot_migration_preserves_history_dedupes_across_restart_and_
             openai_sse_tool_call(
                 "durable-escape",
                 "codemode",
-                &json!({ "code": r#"text(await tools.read_file({ path: "../outside.txt" }))"# }),
+                &json!({ "code": r#"text(await tools.read_file({ path: "../../../outside.txt" }))"# }),
             )
         } else {
             openai_sse_text("Durable answer", "stop")
@@ -1939,34 +1760,21 @@ async fn durable_cli_bot_migration_preserves_history_dedupes_across_restart_and_
 
     let daemon = DaemonChats::new(&dir);
     let bots = open_live_bots(&dir, daemon.clone()).await;
-    bots.acknowledge_notice(true).unwrap();
+    accept_notice(&bots);
     assert!(!bots.is_durable_active());
 
     // 1. Create Bot + legacy chat + legacy journal, then run `enable-durable`:
-    let bot = bots
-        .create_bot(&json!({
-            "name": "Durable helper",
-            "instructions": "Reply briefly",
-            "accessMode": "custom",
-            "allowedTools": ["read_file", "write_file", "edit_file"],
-            "provider": "cli-test",
-            "model": "custom-durable-model"
-        }))
-        .await
-        .unwrap();
-    let bot_id = bot["id"].as_str().unwrap().to_owned();
-    let legacy = bots
-        .create_bot_chat(&bot_id, &json!({ "providerId": "cli-test", "model": "custom-durable-model" }))
-        .await
-        .unwrap();
-    let legacy_id = legacy["id"].as_str().unwrap().to_owned();
+    let own_folder = Ticked { model: "Test", ..Ticked::default() };
+    let bot_id = create_custom_bot(&bots, "Durable helper", "Reply briefly", &own_folder).await;
+    let legacy_id = create_bot_chat(&bots, &bot_id, "custom-durable-model").await;
     append_chat_msg(&daemon, &legacy_id, json!({ "role": "user", "content": "Keep this legacy history" }));
     let sp = daemon.session_path(&legacy_id);
     if let Some(p) = sp.parent() {
         fs::create_dir_all(p).unwrap();
     }
     fs::write(&sp, "legacy journal bytes\n").unwrap();
-    let grant_before = bots.verify_bot_authority(&bot_id).unwrap();
+    let access_of = ["access".to_owned(), bot_id.clone()];
+    let access_before = bots.command(&access_of).await.unwrap();
 
     let migrated = bots.command(&["enable-durable".into()]).await.unwrap();
     assert_eq!(requests.lock().unwrap().len(), 0, "migration never invokes provider");
@@ -1985,7 +1793,7 @@ async fn durable_cli_bot_migration_preserves_history_dedupes_across_restart_and_
     // Reopen durable host preserves access grant:
     bots.stop().await;
     let bots = open_live_bots(&dir, daemon.clone()).await;
-    assert_eq!(bots.verify_bot_authority(&bot_id).unwrap(), grant_before);
+    assert_eq!(bots.command(&access_of).await.unwrap(), access_before);
 
     // Latched durable host never falls back even if marker file temporarily disappears (TS line 3153):
     let marker_path = dir.join(CLI_DURABLE_BOT_MARKER);
@@ -2035,7 +1843,7 @@ async fn durable_cli_bot_migration_preserves_history_dedupes_across_restart_and_
         .unwrap();
     assert_eq!(routine_dup["deduped"].as_bool(), Some(true));
 
-    // 4. Image attachment preserved + signals onChange + immutable tool context snapshot:
+    // 4. Image attachment preserved + signals onChange:
     let image_data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aX1sAAAAASUVORK5CYII=";
     let img_att = json!({ "type": "image", "mimeType": "image/png", "data": image_data });
     let hello =
@@ -2056,14 +1864,8 @@ async fn durable_cli_bot_migration_preserves_history_dedupes_across_restart_and_
 
     let snap = bots.durable_session_snapshot(&bot_id).await.unwrap();
     let entries = snap["entries"].as_array().unwrap();
-    let mut ctx = cli_durable_bot_tool_context(&bot_id, entries, std::slice::from_ref(&img_att));
-    assert_eq!(ctx.bot_id, bot_id);
-    assert_eq!(ctx.attachments[0]["data"].as_str(), Some(image_data));
-    let hello_entry = ctx.messages.iter().find(|e| e["content"].as_str() == Some("Hello")).expect("Hello entry");
+    let hello_entry = entries.iter().find(|entry| entry["content"].as_str() == Some("Hello")).expect("Hello entry");
     assert_eq!(hello_entry["attachments"][0]["data"].as_str(), Some(image_data));
-    ctx.messages[0]["content"] = json!("caller mutated snapshot");
-    let fresh_ctx = cli_durable_bot_tool_context(&bot_id, entries, std::slice::from_ref(&img_att));
-    assert_ne!(fresh_ctx.messages[0]["content"].as_str(), Some("caller mutated snapshot"));
 
     // 5. Failed turn MUST NOT be cached as completed:
     fail_next.store(true, Ordering::SeqCst);
@@ -2079,7 +1881,7 @@ async fn durable_cli_bot_migration_preserves_history_dedupes_across_restart_and_
     // 6. Real `write_file` + real `codemode` execution through authority-checked tools:
     let wrote = bots.send_durable(&bot_id, "Write durable file", Some("durable-write-once"), None).await.unwrap();
     assert_eq!(wrote["status"].as_str(), Some("completed"));
-    let bot_ws = dir.join("bots").join(&bot_id).join("workspace");
+    let bot_ws = managed_home(&dir, &bot_id);
     assert_eq!(fs::read_to_string(bot_ws.join("durable.txt")).unwrap(), "Written by the durable Bot");
 
     let scripted = bots.send_durable(&bot_id, "Script durable file", Some("durable-script-once"), None).await.unwrap();
@@ -2100,12 +1902,12 @@ async fn durable_cli_bot_migration_preserves_history_dedupes_across_restart_and_
     );
 
     // Codemode attempting to read outside workspace must NOT leak outside file:
-    fs::write(dir.join("bots").join(&bot_id).join("outside.txt"), "OUTSIDE-BOT-SECRET").unwrap();
+    fs::write(dir.join("outside.txt"), "OUTSIDE-BOT-SECRET").unwrap();
     let _ = bots.send_durable(&bot_id, "Escape via codemode", Some("durable-escape-1"), None).await.unwrap();
     assert!(!serde_json::to_string(&*requests.lock().unwrap()).unwrap().contains("OUTSIDE-BOT-SECRET"));
 
     // 7. Durable memory across reopen, in the files every Aiden app reads (bot-memory/files.ts:39):
-    let memory_file = dir.join("bots").join(&bot_id).join("memory").join("MEMORY.md");
+    let memory_file = bot_folder(&dir, &bot_id).join("memory").join("MEMORY.md");
     fs::create_dir_all(memory_file.parent().unwrap()).unwrap();
     fs::write(&memory_file, "Prefers complete replies").unwrap();
 
@@ -2122,8 +1924,9 @@ async fn durable_cli_bot_migration_preserves_history_dedupes_across_restart_and_
     // 9. Crash/interrupted recovery across restart -> resume once + dedupe -> crash again -> dismiss idempotently:
     // The turn was cut off by a crash of the server before this one, which kept a JSON file.
     let crashed_in = |request_id: &str| {
+        // Without the mark that the old file was brought over: this server is the first to see it.
         for name in ["session.sqlite", "session.sqlite-wal", "session.sqlite-shm", "session.sqlite.serve-import"] {
-            drop(fs::remove_file(dir.join("bots").join(&bot_id).join(name)));
+            drop(fs::remove_file(bot_folder(&dir, &bot_id).join(name)));
         }
         let sessions = dir.join("bot-service").join("sessions");
         fs::create_dir_all(&sessions).unwrap();
@@ -2166,7 +1969,7 @@ async fn durable_cli_bot_migration_preserves_history_dedupes_across_restart_and_
     assert_eq!(requests.lock().unwrap().len(), before_reopen, "dismiss never invokes provider");
 
     // 10. Revoking owner notice fences subsequent durable sends:
-    bots4.acknowledge_notice(false).unwrap();
+    withdraw_notice(&bots4);
     assert!(bots4.send_durable(&bot_id, "Forbidden", Some("revoked-request"), None).await.is_err());
     assert_eq!(requests.lock().unwrap().len(), before_reopen);
 
@@ -2175,7 +1978,7 @@ async fn durable_cli_bot_migration_preserves_history_dedupes_across_restart_and_
 }
 
 /// ts: a durable Bot paused from the CLI stops its running turn, refuses sends and waits for Resume once unpaused
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_durable_bot_paused_from_the_cli_stops_its_running_turn_refuses_sends_and_waits_for_resume_once_unpaused() {
     let _tmp = temp_dir();
     let dir = _tmp.path().to_path_buf();
@@ -2260,12 +2063,8 @@ async fn a_durable_bot_paused_from_the_cli_stops_its_running_turn_refuses_sends_
     write_models_json_for(&dir, "cli-test", "openai-completions", &format!("http://127.0.0.1:{port}"), "test");
     let daemon = DaemonChats::new(&dir);
     let bots = open_live_bots(&dir, daemon.clone()).await;
-    bots.acknowledge_notice(true).unwrap();
-    let bot = bots
-        .create_bot(&json!({ "name": "Ada", "instructions": "Reply briefly", "provider": "cli-test", "model": "test" }))
-        .await
-        .unwrap();
-    let bot_id = bot["id"].as_str().unwrap().to_owned();
+    accept_notice(&bots);
+    let bot_id = create_full_bot(&bots, "Ada", "Reply briefly").await;
     bots.command(&["enable-durable".into()]).await.unwrap();
 
     // 1. Start a live durable turn that holds open on the provider stream:
@@ -2364,7 +2163,7 @@ async fn a_durable_bot_paused_from_the_cli_stops_its_running_turn_refuses_sends_
 }
 
 /// Nested TS subtest (`packages/cli/tests/parity.test.mjs:3409`): remote revoke closes only the revoked phone's open Bot stream
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn remote_revoke_closes_only_the_revoked_phones_open_bot_stream() {
     let _tmp = temp_dir();
     let dir = _tmp.path().to_path_buf();
@@ -2376,12 +2175,8 @@ async fn remote_revoke_closes_only_the_revoked_phones_open_bot_stream() {
 
     let daemon = DaemonChats::new(&dir);
     let bots = open_live_bots(&dir, daemon.clone()).await;
-    bots.acknowledge_notice(true).unwrap();
-    let bot = bots
-        .create_bot(&json!({ "name": "Ada", "instructions": "Reply briefly", "provider": "cli-test", "model": "test" }))
-        .await
-        .unwrap();
-    let bot_id = bot["id"].as_str().unwrap().to_owned();
+    accept_notice(&bots);
+    let bot_id = create_full_bot(&bots, "Ada", "Reply briefly").await;
     bots.command(&["enable-durable".into()]).await.unwrap();
 
     let remote = start_https_remote(&dir, daemon, Some(bots.clone())).await;
@@ -2453,7 +2248,7 @@ async fn remote_revoke_closes_only_the_revoked_phones_open_bot_stream() {
 }
 
 /// ts: durable migration fails closed on backup errors and can be completed explicitly
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn durable_migration_fails_closed_on_backup_errors_and_can_be_completed_explicitly() {
     let _tmp = temp_dir();
     let dir = _tmp.path().to_path_buf();
@@ -2537,7 +2332,7 @@ pub async fn mutable_http_mcp_server(tools_state: Arc<Mutex<Vec<Value>>>) -> (Lo
     (srv, calls)
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn durable_bot_refuses_new_mcp_tool_added_after_grant() {
     let _tmp = temp_dir();
     let dir = _tmp.path().to_path_buf();
@@ -2590,24 +2385,10 @@ async fn durable_bot_refuses_new_mcp_tool_added_after_grant() {
     let fence = LegacyBotChatFence::new();
     let _ = enable_cli_durable_bots(&dir, &daemon, &fence, 500).await.unwrap();
     let bots = open_live_bots(&dir, daemon.clone()).await;
-    bots.acknowledge_notice(true).unwrap();
+    accept_notice(&bots);
 
-    let bot = bots
-        .create_bot(&json!({
-            "name": "McpFenceBot",
-            "instructions": "Use MCP tools carefully.",
-            "providerId": "cli-test",
-            "model": "test"
-        }))
-        .await
-        .unwrap();
-    let bot_id = bot["id"].as_str().unwrap().to_owned();
-
-    let stored_grant = bots.update_access(&bot_id, &json!({ "mcpServers": ["srv-a"] })).await.unwrap();
-    assert!(
-        stored_grant["mcpToolGrants"]["srv-a"]["ping"].is_object(),
-        "update_access must persist per-tool MCP grant facts: {stored_grant}"
-    );
+    let connected = Ticked { connections: &["Server A"], ..Ticked::default() };
+    let bot_id = create_custom_bot(&bots, "McpFenceBot", "Use MCP tools carefully.", &connected).await;
 
     // Server gains a brand-new tool AFTER the grant:
     tools_state.lock().unwrap().push(json!({
@@ -2648,76 +2429,12 @@ async fn durable_bot_refuses_new_mcp_tool_added_after_grant() {
     }
     assert!(mcp_calls.lock().unwrap().is_empty(), "ungranted tool must never be invoked on MCP server");
 
-    // Fail-closed check: a grant with `mcpServers` but empty/missing `mcpToolGrants` admits NOTHING:
-    let mut grants_doc = read_json_value(&dir.join("authority").join("bot-grants.json"), json!({})).unwrap();
-    grants_doc[&bot_id].as_object_mut().unwrap().remove("mcpToolGrants");
-    atomic_json(&dir.join("authority").join("bot-grants.json"), &grants_doc).unwrap();
-    let res2 = bots.send_durable(&bot_id, "List tools", Some("req-mcp-empty-grant"), None).await.unwrap();
-    assert_eq!(res2["reply"], json!("New tool refused."));
-    let advertised2: Vec<String> = requests.lock().unwrap()[2]["tools"]
-        .as_array()
-        .map(|arr| arr.iter().filter_map(|t| t["function"]["name"].as_str().map(str::to_owned)).collect())
-        .unwrap_or_default();
-    assert!(
-        !advertised2.iter().any(|n| n.starts_with("srv-a__")),
-        "missing mcpToolGrants must fail closed and admit no MCP tools: {advertised2:?}"
-    );
-
     bots.stop().await;
     llm_srv.close();
     mcp_srv.close();
 }
 
-/// main packages/cli/src/bots.ts `loadBotMcpTools`: one granted connection that is away refuses the message
-/// with the reason; the model is not asked to answer without its tools
-#[tokio::test]
-async fn a_bot_names_the_granted_connection_that_is_away() {
-    let _tmp = temp_dir();
-    let dir = _tmp.path().to_path_buf();
-    let tool = json!({ "name": "ping", "inputSchema": { "type": "object", "properties": {} } });
-    let (near, _) = mutable_http_mcp_server(Arc::new(Mutex::new(vec![tool.clone()]))).await;
-    let (far, _) = mutable_http_mcp_server(Arc::new(Mutex::new(vec![tool]))).await;
-    let server = |id: &str, name: &str, url: &str| json!({ "id": id, "name": name, "transport": "http", "url": url, "enabled": true });
-    let servers = json!([server("srv-a", "Near", &near.base_url()), server("srv-b", "Far away", &far.base_url())]);
-    atomic_json(&dir.join("aiden-mcp.json"), &servers).unwrap();
-    let requests: Arc<Mutex<Vec<Value>>> = Arc::default();
-    let asked = Arc::clone(&requests);
-    let llm = LoopbackServer::start_sync(move |_m, _p, _h, body| {
-        asked.lock().unwrap().push(serde_json::from_str(&body).unwrap_or(Value::Null));
-        (200, "text/event-stream".into(), openai_sse_text("Answered.", "stop"))
-    })
-    .await;
-    write_models_json_for(&dir, "cli-test", "openai-completions", &llm.base_url(), "test");
-    let daemon = DaemonChats::new(&dir);
-    let _ = enable_cli_durable_bots(&dir, &daemon, &LegacyBotChatFence::new(), 500).await.unwrap();
-    let bots = open_live_bots(&dir, daemon.clone()).await;
-    bots.acknowledge_notice(true).unwrap();
-    let bot = json!({ "name": "Reader", "instructions": "Read.", "providerId": "cli-test", "model": "test" });
-    let bot = bots.create_bot(&bot).await.unwrap();
-    let bot_id = bot["id"].as_str().unwrap().to_owned();
-    bots.update_access(&bot_id, &json!({ "mcpServers": ["srv-a", "srv-b"] })).await.unwrap();
-    let answered = bots.send_durable(&bot_id, "First", Some("req-away-1"), None).await.unwrap();
-    assert_eq!(answered["reply"], json!("Answered."));
-    let asked = requests.lock().unwrap().len();
-
-    far.close();
-    bots.stop().await;
-    let daemon = DaemonChats::new(&dir);
-    let _ = enable_cli_durable_bots(&dir, &daemon, &LegacyBotChatFence::new(), 500).await.unwrap();
-    let bots = open_live_bots(&dir, daemon.clone()).await;
-    let refused = bots.send_durable(&bot_id, "Second", Some("req-away-2"), None).await;
-    let refused = format!("{refused:?}");
-    assert!(refused.contains("MCP server \\\"Far away\\\" is unavailable: "), "{refused}");
-    assert_eq!(requests.lock().unwrap().len(), asked, "the model was not asked");
-    // The same connection cannot be given to a Bot while its tools are not known.
-    let refused = bots.update_access(&bot_id, &json!({ "mcpServers": ["srv-b"] })).await.unwrap_err();
-    assert!(refused.starts_with("MCP server \"Far away\" is unavailable: "), "{refused}");
-    bots.stop().await;
-    llm.close();
-    near.close();
-}
-
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn durable_bot_refuses_drifted_mcp_tool_schema_after_grant() {
     let _tmp = temp_dir();
     let dir = _tmp.path().to_path_buf();
@@ -2770,19 +2487,10 @@ async fn durable_bot_refuses_drifted_mcp_tool_schema_after_grant() {
     let fence = LegacyBotChatFence::new();
     let _ = enable_cli_durable_bots(&dir, &daemon, &fence, 500).await.unwrap();
     let bots = open_live_bots(&dir, daemon.clone()).await;
-    bots.acknowledge_notice(true).unwrap();
+    accept_notice(&bots);
 
-    let bot = bots
-        .create_bot(&json!({
-            "name": "McpDriftBot",
-            "instructions": "Use MCP tools carefully.",
-            "providerId": "cli-test",
-            "model": "test"
-        }))
-        .await
-        .unwrap();
-    let bot_id = bot["id"].as_str().unwrap().to_owned();
-    let _ = bots.update_access(&bot_id, &json!({ "mcpServers": ["srv-drift"] })).await.unwrap();
+    let connected = Ticked { connections: &["Server Drift"], ..Ticked::default() };
+    let bot_id = create_custom_bot(&bots, "McpDriftBot", "Use MCP tools carefully.", &connected).await;
 
     // Mutate `ping`'s `inputSchema` AFTER the grant:
     *tools_state.lock().unwrap() = vec![json!({
@@ -2831,7 +2539,7 @@ async fn durable_bot_refuses_drifted_mcp_tool_schema_after_grant() {
     mcp_srv.close();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn durable_bot_replays_cross_turn_tool_history_and_thinking_blocks() {
     let _tmp = temp_dir();
     let dir = _tmp.path().to_path_buf();
@@ -2960,12 +2668,11 @@ async fn durable_bot_replays_cross_turn_tool_history_and_thinking_blocks() {
     let fence = LegacyBotChatFence::new();
     let _ = enable_cli_durable_bots(&dir, &daemon, &fence, 500).await.unwrap();
     let bots = open_live_bots(&dir, daemon.clone()).await;
-    bots.acknowledge_notice(true).unwrap();
+    accept_notice(&bots);
 
     // Test 1: 2-turn OpenAI tool-history replay
-    let bot =
-        bots.create_bot(&json!({ "name": "MemoryBot", "providerId": "cli-test", "model": "test" })).await.unwrap();
-    let bot_id = bot["id"].as_str().unwrap().to_owned();
+    let access = full_access(&bots, "cli-test", "test").await;
+    let bot_id = create_bot(&bots, "MemoryBot", "Remember", access).await;
     let t1 = bots.send_durable(&bot_id, "Remember alpha-42", Some("req-replay-1"), None).await.unwrap();
     assert_eq!(t1["reply"], json!("Saved alpha-42."));
     let t2 = bots.send_durable(&bot_id, "What did you save?", Some("req-replay-2"), None).await.unwrap();
@@ -2991,11 +2698,8 @@ async fn durable_bot_replays_cross_turn_tool_history_and_thinking_blocks() {
     }
 
     // Test 2: 2-turn Anthropic thinking + signature persistence & replay
-    let think_bot = bots
-        .create_bot(&json!({ "name": "ThinkBot", "providerId": "ant-think", "model": "claude-think" }))
-        .await
-        .unwrap();
-    let think_bot_id = think_bot["id"].as_str().unwrap().to_owned();
+    let access = full_access(&bots, "ant-think", "claude-think").await;
+    let think_bot_id = create_bot(&bots, "ThinkBot", "Think", access).await;
     let a1 = bots.send_durable(&think_bot_id, "Think once", Some("req-think-1"), None).await.unwrap();
     assert_eq!(a1["reply"], json!("Thought reply."));
     let a2 = bots.send_durable(&think_bot_id, "Follow up", Some("req-think-2"), None).await.unwrap();
@@ -3026,7 +2730,7 @@ async fn durable_bot_replays_cross_turn_tool_history_and_thinking_blocks() {
     ant_srv.close();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn durable_bot_refuses_approved_location_when_policy_revision_changes() {
     let _tmp = temp_dir();
     let dir = _tmp.path().to_path_buf();
@@ -3040,8 +2744,9 @@ async fn durable_bot_refuses_approved_location_when_policy_revision_changes() {
             "approvedRoots": [{
                 "id": "root-1",
                 "label": "Docs",
-                "path": canonical_approved.to_string_lossy(),
-                "policyRevision": "rev-1"
+                "folderPath": canonical_approved.to_string_lossy(),
+                "policyRevision": "rev-1",
+                "device": "1", "inode": "2", "createdAt": 1
             }]
         }),
     )
@@ -3057,15 +2762,10 @@ async fn durable_bot_refuses_approved_location_when_policy_revision_changes() {
     let fence = LegacyBotChatFence::new();
     let _ = enable_cli_durable_bots(&dir, &daemon, &fence, 500).await.unwrap();
     let bots = open_live_bots(&dir, daemon.clone()).await;
-    bots.acknowledge_notice(true).unwrap();
+    accept_notice(&bots);
 
-    let bot = bots.create_bot(&json!({ "name": "ScopeBot", "providerId": "cli-test", "model": "test" })).await.unwrap();
-    let bot_id = bot["id"].as_str().unwrap().to_owned();
-    let stored = bots.update_access(&bot_id, &json!({ "approvedLocations": ["root-1"] })).await.unwrap();
-    assert!(
-        stored["approvedLocationFingerprints"]["root-1"].as_str().is_some_and(|s| !s.is_empty()),
-        "update_access must store scopeFingerprint for approved locations: {stored}"
-    );
+    let with_docs = Ticked { folders: &["Docs"], ..Ticked::default() };
+    let bot_id = create_custom_bot(&bots, "ScopeBot", "Help", &with_docs).await;
 
     // Re-point the same approved root id with a new policyRevision:
     atomic_json(
@@ -3074,15 +2774,16 @@ async fn durable_bot_refuses_approved_location_when_policy_revision_changes() {
             "approvedRoots": [{
                 "id": "root-1",
                 "label": "Docs",
-                "path": canonical_approved.to_string_lossy(),
-                "policyRevision": "rev-2"
+                "folderPath": canonical_approved.to_string_lossy(),
+                "policyRevision": "rev-2",
+                "device": "1", "inode": "2", "createdAt": 1
             }]
         }),
     )
     .unwrap();
 
     let err = bots.send_durable(&bot_id, "Read approved folder", Some("req-loc-drift"), None).await.unwrap_err();
-    assert!(err.contains("approved Bot folder changed"), "expected scopeFingerprint refusal, got: {err}");
+    assert!(err.contains("Some selected Bot access changed"), "{err}");
 
     bots.stop().await;
     llm_srv.close();

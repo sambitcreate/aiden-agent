@@ -383,7 +383,7 @@ impl ModelCatalog for ProviderBook {
         // `models.find(provider, id)`: a harness model comes from `provider.getModels()`, so the
         // agent's native id per reasoning level (`thinkingLevelMap`) survives into the turn.
         if provider_id == aiden_acp::antigravity::ANTIGRAVITY_PROVIDER_ID
-            && let Some(live) = self.1.get().and_then(|p| p.get_models().into_iter().find(|m| m.id == model))
+            && let Some(live) = self.antigravity_model(model)
         {
             return Some((live, deployment));
         }

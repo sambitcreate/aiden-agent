@@ -4,7 +4,9 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use aiden_bot_runtime::bot_message_sessions::block_on_handle;
-use aiden_bot_runtime::bot_routine_sessions::{BotRoutineSessionHooks, BotSessionServiceRoutinePorts};
+use aiden_bot_runtime::bot_routine_sessions::{
+    BotRoutineSessionHooks, BotSessionServiceRoutinePorts, routine_state_of, stopped_with_run,
+};
 use aiden_bots::capability::abort::BotAbortSignal;
 use aiden_bots::proactive::{BotWaitStore, RoutineNoUpdateTracker, render_active_bot_waits};
 use aiden_bots::routine_notes::BotRoutineNotesStore;
@@ -76,7 +78,14 @@ fn outcome_of(end: TurnEnd) -> BotRoutineSubmissionOutcome {
 
 impl BotRoutineExecutorPorts for CliRoutinePorts {
     fn state(&self, bot_id: &str) -> Result<BotSessionState, String> {
-        self.sessions.state(bot_id)
+        // Whether its model can be used is asked with the send, which a cancelled run ends.
+        let (bots, reading) = (self.bots()?, bot_id.to_owned());
+        let sessions = bots.bot_service.clone();
+        let state = block_on_handle(&self.runtime, async move { sessions.routine_state(&reading).await })?;
+        match routine_state_of(state) {
+            BotSessionState::Idle if !bots.has_model(bot_id)? => Ok(BotSessionState::NeedsModel),
+            state => Ok(state),
+        }
     }
 
     fn submission_for_request(&self, bot_id: &str, request_id: &str) -> Result<Option<String>, String> {
@@ -89,14 +98,29 @@ impl BotRoutineExecutorPorts for CliRoutinePorts {
         Ok(known)
     }
 
-    fn send(&self, bot_id: &str, request: BotRoutineSendRequest) -> Result<BotRoutineSendResult, BotRoutineSendError> {
+    fn send(
+        &self,
+        bot_id: &str,
+        request: BotRoutineSendRequest,
+        signal: &BotAbortSignal,
+    ) -> Result<BotRoutineSendResult, BotRoutineSendError> {
         let bots = self.bots().map_err(BotRoutineSendError::plain)?;
-        bots.may_take_fire(bot_id, &request.request_id).map_err(|error| BotRoutineSendError {
+        let taking = {
+            let (bots, bot_id, request_id) = (Arc::clone(&bots), bot_id.to_owned(), request.request_id.clone());
+            let run = signal.clone();
+            async move { stopped_with_run(&run, |stop| bots.may_take_fire(&bot_id, &request_id, stop)).await }
+        };
+        block_on_handle(&self.runtime, taking).map_err(|error| BotRoutineSendError {
             message: error.message,
             reason: error.reason.map(ToOwned::to_owned),
             authority: None,
         })?;
-        self.sessions.send(bot_id, request)
+        let sent = self.sessions.send(bot_id, request, signal)?;
+        if !sent.deduped {
+            let bot_id = bot_id.to_owned();
+            block_on_handle(&self.runtime, async move { bots.tell_left_out(&bot_id).await });
+        }
+        Ok(sent)
     }
 
     fn await_reply(
@@ -158,6 +182,6 @@ impl BotRoutineExecutorPorts for CliRoutinePorts {
 
     fn hook_cwd(&self, bot_id: &str) -> Option<String> {
         // The folder the Bot's own turns work in.
-        Some(self.bots().ok()?.bot_workspace_dir(bot_id).to_string_lossy().into_owned())
+        self.bots().ok()?.managed_workspace.resolve(bot_id).ok().map(|home| home.home_path)
     }
 }

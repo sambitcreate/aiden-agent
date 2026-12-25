@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_tts::{AudioContextPort, AudioContextState, AudioSourcePort, DecodedAudioBuffer, validate_wav_container};
 
 /// How often a playing segment's process is checked for its end.
@@ -232,7 +233,7 @@ impl Shared {
             .stdin(Stdio::from(input))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn()?;
+            .spawn_locked()?;
         if inner.state == AudioContextState::Suspended {
             signal(&child, Signal::Pause)?;
         }

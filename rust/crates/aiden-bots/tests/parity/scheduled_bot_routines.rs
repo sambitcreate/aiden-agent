@@ -173,7 +173,12 @@ impl BotRoutineExecutorPorts for FakeSession {
         Ok(self.st.lock().unwrap().submissions.get(request_id).cloned())
     }
 
-    fn send(&self, bot_id: &str, req: BotRoutineSendRequest) -> Result<BotRoutineSendResult, BotRoutineSendError> {
+    fn send(
+        &self,
+        bot_id: &str,
+        req: BotRoutineSendRequest,
+        _: &BotAbortSignal,
+    ) -> Result<BotRoutineSendResult, BotRoutineSendError> {
         let ov = self.st.lock().unwrap().send_override.clone();
         if let Some(f) = ov {
             return f(bot_id, req);

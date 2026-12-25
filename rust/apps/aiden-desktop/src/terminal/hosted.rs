@@ -8,7 +8,7 @@ use aiden_core::{Clock, SystemClock};
 use aiden_kernel::TeardownWork;
 use aiden_terminal::admit_terminal_session;
 use aiden_terminal::helper::{Config, HELPER_BINARY, PtyHelper, Trust};
-use aiden_terminal::pty::PtySpec;
+use aiden_terminal::pty::{EndWorkspace, PtySpec};
 use aiden_terminal::sessions::MAX_TERMINAL_SESSIONS;
 use rune::Tx;
 
@@ -49,6 +49,13 @@ impl TerminalState {
     pub fn close_workspace_and_wait(&mut self, workspace_id: &str) -> Result<(), String> {
         self.leave(workspace_id);
         self.hosting.close_and_wait(workspace_id, &self.sessions)
+    }
+
+    /// Ends the workspace's shells. What it returns waits for them on any thread; `None` while some
+    /// may still arrive (`close_from_elsewhere`).
+    pub(crate) fn close_workspace_to_wait(&mut self, workspace_id: &str) -> Option<EndWorkspace> {
+        self.leave(workspace_id);
+        self.hosting.close_to_wait(workspace_id, &self.sessions)
     }
 
     fn leave(&mut self, workspace_id: &str) {

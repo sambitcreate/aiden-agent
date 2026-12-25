@@ -10,6 +10,7 @@ use aiden_providers::pi_catalog_refresh::PiModelsRegistry;
 use tokio::sync::watch;
 
 use crate::providers::codex::DesktopCodex;
+
 /// The configured providers, shared with the service threads.
 #[derive(Clone, Default)]
 pub struct ProviderBook(
@@ -25,6 +26,11 @@ impl ProviderBook {
     /// discovered, with each model's `thinkingLevelMap`) the registry resolves models from.
     pub fn attach_antigravity(&self, provider: Arc<AcpHarnessProvider>) {
         drop(self.1.set(provider));
+    }
+
+    /// Google Antigravity's own record of `model`, once its catalog is there.
+    pub(super) fn antigravity_model(&self, model: &str) -> Option<Model> {
+        self.1.get()?.get_models().into_iter().find(|live| live.id == model)
     }
 
     /// Registers Pi's model registry: the pinned catalogs under their pi.dev overlay, and the

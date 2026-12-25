@@ -4,7 +4,12 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::sync::Arc;
 
+use aiden_bots::scheduled_routines::{
+    BotRoutineCreateInput, BotRoutineDeleteInput, BotRoutineRunNowInput, BotRoutineSchedule,
+};
+use aiden_desktop::bots::routine_events::{DesktopBotEventRoutinesHost, host_for_profile};
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options};
 use aiden_json::json;
 use aiden_mcp::server::{McpServer, McpTransport};
@@ -194,32 +199,25 @@ fn a_reply_without_a_signed_out_connector_says_so() {
     assert!(reason.starts_with("MCP server requires authorization."), "{}", &reason[..reason.len().min(300)]);
 }
 
-/// Long before a silent connector's 10 seconds are over.
-const SOON_MS: u64 = 5_000;
-
 /// Presses Stop once the connector was started, and waits for its process to go.
 fn stop_while_it_waits(app: &mut AppHarness, connector: &ShellConnector, starts: usize) {
     app.wait_until("the connector to be started", |_| connector.starts() > starts);
     app.wait_until("Stop", |a| a.button("Stop generating").is_some());
     app.click_button("Stop generating");
-    assert!(
-        app.try_wait_until(SOON_MS, &|a| a.button("Stop generating").is_none()),
-        "it still waits: {}",
-        app.h.tree()
-    );
-    assert!(app.try_wait_until(SOON_MS, &|_| !connector.runs()), "the connector still starts");
+    app.wait_until("the wait to end", |a| a.button("Stop generating").is_none());
+    connector.wait_for_the_start_to_end(app);
 }
 
 /// rust-only: Stop ends a Bot's wait for a connector that never answers at once, and the start of the
 /// connector with it; the words come back. Main passes no signal there (bot-tool-sources-main.ts:460)
 #[test]
 fn stop_ends_the_wait_for_a_silent_connector() {
-    let app = launch(Options::default().empty());
+    let mut app = launch(Options::default().empty());
     never_ask(&app);
-    let connector = ShellConnector::add_silent(&app);
     create_bot(&app, BOT);
-    let mut app = app.relaunch();
     open(&mut app, BOT);
+    // Nobody but the Bot asks it: Aiden's own first look at it would go on after the Stop.
+    let connector = ShellConnector::add_silent(&app);
     let prompt = "Echo the first line.";
     send(&mut app, prompt);
     stop_while_it_waits(&mut app, &connector, 0);
@@ -273,4 +271,68 @@ fn stop_ends_a_reply_that_waits_for_a_silent_connector() {
     assert!(offered(&app, prompt).is_empty(), "the model was not asked");
     connector.set_ready(true);
     echo(&mut app, "Echo the third line.");
+}
+
+/// Creates a daily routine of `bot` and runs it now. Returns its id.
+fn run_routine(host: &DesktopBotEventRoutinesHost, bot: &str, prompt: &str) -> String {
+    let routine = host
+        .routines()
+        .create(BotRoutineCreateInput {
+            bot_id: bot.to_owned(),
+            name: "Digest".to_owned(),
+            schedule: BotRoutineSchedule::Daily { time: "09:00".to_owned() },
+            prompt: prompt.to_owned(),
+            timezone: Some("UTC".to_owned()),
+            source_proposal_id: None,
+            wake_up: None,
+            enabled: Some(true),
+        })
+        .expect("create the routine");
+    let run =
+        BotRoutineRunNowInput { bot_id: bot.to_owned(), routine_id: routine.id.clone(), expected_updated_at: None };
+    let _ = host.routines().run_now(run).expect("run it now");
+    routine.id
+}
+
+/// rust-only: deleting a routine whose run waits for a connector that never answers ends the run and the
+/// start of the connector at once. Main ends the run but goes on with the send (`abortable`,
+/// scheduled-bot-routines.ts:500-513)
+#[test]
+fn deleting_a_routine_ends_its_wait_for_a_silent_connector() {
+    let mut app = launch(Options::default().empty());
+    create_bot(&app, BOT);
+    open(&mut app, BOT);
+    // Nobody but the routine asks it.
+    let connector = ShellConnector::add_silent(&app);
+    let host = host_for_profile(&app.state().paths.user_data).expect("the routine host");
+    let prompt = "Write the digest.";
+    let id = run_routine(&host, BOT, prompt);
+    app.wait_until("the connector to be started", |_| connector.starts() > 0);
+    let delete = BotRoutineDeleteInput { bot_id: BOT.to_owned(), id, expected_updated_at: None };
+    host.routines().delete(delete).expect("delete it");
+    connector.wait_for_the_start_to_end(&mut app);
+    assert!(offered(&app, prompt).is_empty(), "the model was not asked");
+}
+
+/// rust-only: a routine of a Bot with chosen access fails with the name of the connector that is away, and
+/// the model is not asked
+#[test]
+fn a_routine_without_its_connector_fails_with_its_name() {
+    let mut app = launch(Options::default().empty());
+    let connector = ShellConnector::add_that_needs_to_be_ready(&app);
+    connector.set_ready(true);
+    connect_as_a_save_does(&mut app, &connector.server.id);
+    let bot = create_custom_bot_with(&mut app, BOT, &["Fixture"]);
+    connector.set_ready(false);
+    app.state().services.mcp.disconnect(&connector.server.id);
+    let host = host_for_profile(&app.state().paths.user_data).expect("the routine host");
+    let prompt = "Write the digest.";
+    let starts = connector.starts();
+    let id = run_routine(&host, &bot, prompt);
+    let runs = Arc::clone(&app.state().services.bots.runtime.schedule_store);
+    app.wait_until("the failed run", |_| !runs.runs(&id).is_empty());
+    let run = runs.runs(&id).remove(0);
+    assert!(run.error.as_deref().is_some_and(|error| error.contains(UNAVAILABLE)), "{run:?}");
+    assert_eq!(connector.starts(), starts + 1, "it was asked once");
+    assert!(offered(&app, prompt).is_empty(), "the model was not asked");
 }

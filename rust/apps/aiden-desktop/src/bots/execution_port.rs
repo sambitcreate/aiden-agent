@@ -569,7 +569,8 @@ impl DesktopBotExecutionDeps {
         if !unknown.is_empty() {
             tokio::select! {
                 biased;
-                () = stop.cancelled() => {}
+                // A look at the catalog that shared the wait ends with it. That says nothing of them.
+                () = stop.cancelled() => unknown.iter().for_each(|id| runtime.catalog.ask_connector_again(id)),
                 () = manager.try_connectors_or_drop(&unknown) => {}
             }
         }

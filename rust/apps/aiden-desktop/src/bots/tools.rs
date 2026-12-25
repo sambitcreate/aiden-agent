@@ -4003,10 +4003,18 @@ impl BotToolAssemblySources for DesktopBotToolSources {
             file_locations,
             has_computer,
             catalog: Arc::new(move || {
-                let snapshot = catalog_ctx
-                    .catalog
-                    .runtime_snapshot(Some(&catalog_bot), None, &[])
-                    .map_err(|error| error.to_string())?;
+                // With what the Bot holds, as its admission reads it (bot-runtime-authority-main.ts:80):
+                // any other view has its own revision, and that would end the turn as "access changed".
+                let binding = catalog_ctx.capability_store.get_bot_binding(&catalog_bot).map_err(|e| e.to_string())?;
+                let retained: Vec<_> = std::iter::once(&catalog_authority.provider)
+                    .chain(&catalog_authority.vision_provider)
+                    .map(|model| (model.source_provider_id.clone(), model.source_model_id.clone()))
+                    .collect();
+                let snapshot = catalog_ctx.catalog.runtime_snapshot(
+                    Some(&catalog_bot),
+                    binding.as_ref().map(std::slice::from_ref),
+                    &retained,
+                )?;
                 let mut connections = snapshot.resources.connections;
                 for synthesized in synthesized_connection_resources(&catalog_authority) {
                     if !connections.iter().any(|connection| {

@@ -1230,8 +1230,13 @@ pub trait BotRoutineExecutorPorts: Send + Sync {
     fn state(&self, bot_id: &str) -> Result<BotSessionState, String>;
     /// Look up existing submission ID by request ID.
     fn submission_for_request(&self, bot_id: &str, request_id: &str) -> Result<Option<String>, String>;
-    /// Submit a routine prompt.
-    fn send(&self, bot_id: &str, req: BotRoutineSendRequest) -> Result<BotRoutineSendResult, BotRoutineSendError>;
+    /// Submit a routine prompt. `signal` ends the wait until the Bot takes it.
+    fn send(
+        &self,
+        bot_id: &str,
+        req: BotRoutineSendRequest,
+        signal: &BotAbortSignal,
+    ) -> Result<BotRoutineSendResult, BotRoutineSendError>;
     /// Await the reply for a submission (respecting `signal`).
     fn await_reply(
         &self,
@@ -1241,6 +1246,10 @@ pub trait BotRoutineExecutorPorts: Send + Sync {
     ) -> Result<BotRoutineSubmissionOutcome, String>;
     /// Mark a submission silent.
     fn mark_silent(&self, bot_id: &str, submission_id: &str) -> Result<(), String>;
+    /// Waits for what [`Self::claim_execution`] reads. `signal` ends the wait.
+    fn prepare_execution(&self, _bot_id: &str, _signal: &BotAbortSignal) -> Result<(), BotRoutineSendError> {
+        Ok(())
+    }
     /// Optional execution claim publication (runs before `state`).
     fn claim_execution(&self, _bot_id: &str, _input: &BotRoutineExecutionClaimInput) -> Option<Result<String, String>> {
         None
@@ -1334,6 +1343,22 @@ enum ExecError {
     Plain(String),
 }
 
+/// What a run ends with when the Bot could not take its prompt.
+fn send_failure(error: BotRoutineSendError) -> ExecError {
+    if error.reason.is_none() && error.authority.is_none() {
+        return ExecError::Plain(error.message);
+    }
+    ExecError::Failure {
+        failure: classify_bot_routine_failure(BotRoutineFailureInput {
+            session_reason: error.reason.as_deref(),
+            authority: error.authority.as_deref(),
+            detail: Some(&error.message),
+            reason: None,
+        }),
+        message: error.message,
+    }
+}
+
 struct ExecOutcome {
     result: String,
     reason: Option<String>,
@@ -1407,6 +1432,13 @@ impl BotRoutineExecutor {
                 routine_timing: timing.clone(),
                 retry_of: retry_of.clone(),
             };
+            if let Err(error) = ports.prepare_execution(bot_id, signal) {
+                return Err(if signal.aborted() {
+                    ExecError::Plain("Routine was cancelled.".into())
+                } else {
+                    send_failure(error)
+                });
+            }
             if let Some(res) = ports.claim_execution(bot_id, &claim_in) {
                 has_claim_execution = true;
                 if signal.aborted() {
@@ -1527,9 +1559,10 @@ impl BotRoutineExecutor {
                 if_not_interrupted: true,
                 label,
             };
-            match ports.send(bot_id, send_req) {
+            match ports.send(bot_id, send_req, signal) {
                 Ok(sub) => sub,
                 Err(err) => {
+                    let err = if signal.aborted() { BotRoutineSendError::plain("Routine was cancelled.") } else { err };
                     if let Some(ref reason) = err.reason
                         && (reason == "bot_paused" || reason == "paused_by_person")
                     {
@@ -1551,18 +1584,7 @@ impl BotRoutineExecutor {
                             Ok(None) => {}
                         }
                     }
-                    if err.reason.is_some() || err.authority.is_some() {
-                        return Err(ExecError::Failure {
-                            failure: classify_bot_routine_failure(BotRoutineFailureInput {
-                                session_reason: err.reason.as_deref(),
-                                authority: err.authority.as_deref(),
-                                detail: Some(&err.message),
-                                reason: None,
-                            }),
-                            message: err.message,
-                        });
-                    }
-                    return Err(ExecError::Plain(err.message));
+                    return Err(send_failure(err));
                 }
             }
         };

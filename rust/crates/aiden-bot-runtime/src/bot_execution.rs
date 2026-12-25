@@ -3784,7 +3784,26 @@ struct SessionExecution {
     inner: Arc<ExecutionInner>,
 }
 
+/// Why an input was refused before it was accepted.
+fn refusal(stop: &BotSignal, error: BotExecutionError) -> BotSessionFailure {
+    if stop.aborted() || error.kind == BotExecutionErrorKind::Aborted {
+        BotSessionFailure::with(BotSessionErrorReason::Unavailable, SEND_STOPPED)
+    } else {
+        BotSessionFailure::with(BotSessionErrorReason::ModelError, error.message)
+    }
+}
+
 impl BotSessionExecution for SessionExecution {
+    fn prepare(
+        &self,
+        bot_id: &str,
+        connector_server_id: Option<String>,
+        stop: BotSignal,
+    ) -> BoxFuture<Result<(), BotSessionFailure>> {
+        let prepared = self.inner.port.prepare_claim(bot_id.to_owned(), connector_server_id, stop.clone());
+        Box::pin(async move { prepared.await.map_err(|error| refusal(&stop, error)) })
+    }
+
     fn admit(
         &self,
         bot_id: &str,
@@ -3811,13 +3830,7 @@ impl BotSessionExecution for SessionExecution {
             };
             let model_error = |message: String| BotSessionFailure::with(BotSessionErrorReason::ModelError, message);
             let connector = claim_input.connector_server_id.clone();
-            let refused = |error: BotExecutionError| {
-                if stop.aborted() || error.kind == BotExecutionErrorKind::Aborted {
-                    BotSessionFailure::with(BotSessionErrorReason::Unavailable, SEND_STOPPED)
-                } else {
-                    model_error(error.message)
-                }
-            };
+            let refused = |error| refusal(&stop, error);
             inner.port.prepare_claim(bot_id.clone(), connector, stop.clone()).await.map_err(refused)?;
             let claim = inner.port.claim(bot_id.clone(), claim_input).await.map_err(|error| {
                 model_error(if error.message.is_empty() {

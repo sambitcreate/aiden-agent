@@ -685,6 +685,12 @@ impl BotMcpScopeCache {
         !known && !st.failures.contains_key(server_id)
     }
 
+    /// Whether `server_id` failed long enough ago to be asked again.
+    pub fn is_due(&self, server_id: &str) -> bool {
+        let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.failures.get(server_id).is_some_and(|failure| (self.inner.opts.now)() >= failure.retry_at)
+    }
+
     /// Forgets that `server_id` failed or had no tools, also in a look that has not ended yet, so the
     /// next one asks it again.
     pub fn forget_failure(&self, server_id: &str) {

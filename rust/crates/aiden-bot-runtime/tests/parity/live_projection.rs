@@ -680,6 +680,8 @@ fn a_pending_plan_reads_as_waiting() {
 // =========================================================================
 
 mod full_live_parity {
+    mod cards;
+
     use std::collections::{HashMap, HashSet, VecDeque};
     use std::future::Future;
     use std::pin::Pin;
@@ -3964,163 +3966,9 @@ mod full_live_parity {
         live.close().await;
     }
 
-    /// ts: a pending connect card picks up its new status from a frame that only streams reply text
-    #[tokio::test]
-    async fn a_pending_connect_card_picks_up_its_new_status_from_a_frame_that_only_streams_reply_text() {
-        let dismissed = Arc::new(AtomicBool::new(false));
-        let dismissed_c = Arc::clone(&dismissed);
-        let card_entry = entry(
-            1,
-            BOT_CONNECT_CARD_ENTRY_KIND,
-            Some(json!({ "type": "connect_card", "pluginId": "notion", "reason": "Notes", "status": "pending" })),
-            vec![],
-        );
-        let conv = FakeConversation::new("conv:a", vec![card_entry.clone()], HashMap::new());
-        let conv_c = Arc::clone(&conv);
-        let proj = create_session_live_projection(SessionLiveProjectionDeps {
-            conversation: Arc::new(move |_| {
-                let c = Arc::clone(&conv_c);
-                Box::pin(async move { Ok(c as Arc<dyn LiveConversationPort>) })
-            }),
-            state: Arc::new(|_| Box::pin(async { Ok(BotLiveSessionState::Running { submission_id: "1".to_owned() }) })),
-            question: None,
-            handoff: None,
-            access_request: None,
-            plan: None,
-            quiet_inputs: Arc::new(|_, _| Box::pin(async { Ok(HashMap::new()) })),
-            approval_pending: None,
-            issue_pending: None,
-            now: None,
-            run_starts: None,
-            connect_card_status: Some(Arc::new(move |_, card| {
-                let dis = dismissed_c.load(Ordering::SeqCst);
-                Box::pin(async move {
-                    Ok(if dis && card.plugin_id == "notion" { BotConnectCardStatus::Dismissed } else { card.status })
-                })
-            })),
-            schedule: None,
-            max_pending: None,
-            classify_retry_ms: None,
-            new_epoch: None,
-            on_run_settled: None,
-            on_error: None,
-        });
-        let tape = Recorder::new();
-        let sub = proj.subscribe("bot:a", tape.sink()).await.unwrap();
-        tape.start(sub.snapshot.clone());
-        let card_status = |rec: &Recorder| {
-            rec.view().and_then(|v| {
-                v.entries.iter().find_map(|e| match e.as_ref() {
-                    LiveTranscriptEntry::ConnectCard { card, .. } => Some(card.status),
-                    _ => None,
-                })
-            })
-        };
-        assert_eq!(card_status(&tape), Some(BotConnectCardStatus::Pending));
-
-        // Stream reply text frame (same entries, no new entry).
-        dismissed.store(true, Ordering::SeqCst);
-        let mut docs = HashMap::new();
-        docs.insert(
-            "pi.live".to_owned(),
-            json!({ "run": { "inputs": [1] }, "generation": { "message": { "content": [{ "type": "text", "text": "word word" }] } } }),
-        );
-        conv.emit_frame(vec![card_entry], docs).await;
-        wait_for(|| card_status(&tape) == Some(BotConnectCardStatus::Dismissed), "dismissed on stream frame").await;
-        assert_eq!(tape.view().unwrap().entries.len(), 1);
-        assert!(tape.view().unwrap().partial.is_some());
-        sub.unsubscribe();
-        proj.close(None).await;
-    }
-
     // ---------------------------------------------------------------------
     // Group B (Batch 2): Questions, hand-offs, Stop/Resume, queued inputs
     // ---------------------------------------------------------------------
-
-    /// ts: a durable pending connect card that resolved to connected still re-resolves when status reverts on streaming frames or late subscribe
-    #[tokio::test]
-    async fn a_durable_pending_connect_card_that_resolved_to_connected_still_re_resolves_when_status_reverts_on_streaming_frames_or_late_subscribe()
-     {
-        let live_status = Arc::new(Mutex::new(BotConnectCardStatus::Connected));
-        let status_c = Arc::clone(&live_status);
-        let card_entry = entry(
-            1,
-            BOT_CONNECT_CARD_ENTRY_KIND,
-            Some(json!({ "type": "connect_card", "pluginId": "notion", "reason": "Notes", "status": "pending" })),
-            vec![],
-        );
-        let conv = FakeConversation::new("conv:a", vec![card_entry.clone()], HashMap::new());
-        let conv_c = Arc::clone(&conv);
-        let proj = create_session_live_projection(SessionLiveProjectionDeps {
-            conversation: Arc::new(move |_| {
-                let c = Arc::clone(&conv_c);
-                Box::pin(async move { Ok(c as Arc<dyn LiveConversationPort>) })
-            }),
-            state: Arc::new(|_| Box::pin(async { Ok(BotLiveSessionState::Running { submission_id: "1".to_owned() }) })),
-            question: None,
-            handoff: None,
-            access_request: None,
-            plan: None,
-            quiet_inputs: Arc::new(|_, _| Box::pin(async { Ok(HashMap::new()) })),
-            approval_pending: None,
-            issue_pending: None,
-            now: None,
-            run_starts: None,
-            connect_card_status: Some(Arc::new(move |_, card| {
-                let st = *status_c.lock().unwrap();
-                Box::pin(async move { Ok(if card.plugin_id == "notion" { st } else { card.status }) })
-            })),
-            schedule: None,
-            max_pending: None,
-            classify_retry_ms: None,
-            new_epoch: None,
-            on_run_settled: None,
-            on_error: None,
-        });
-        let card_status_of = |entries: &[Arc<LiveTranscriptEntry>]| {
-            entries.iter().find_map(|e| match e.as_ref() {
-                LiveTranscriptEntry::ConnectCard { card, .. } => Some(card.status),
-                _ => None,
-            })
-        };
-        let tape = Recorder::new();
-        let first = proj.subscribe("bot:a", tape.sink()).await.unwrap();
-        tape.start(first.snapshot.clone());
-        assert_eq!(card_status_of(&tape.view().unwrap().entries), Some(BotConnectCardStatus::Connected));
-
-        *live_status.lock().unwrap() = BotConnectCardStatus::NeedsAccess;
-        let second = proj.subscribe("bot:a", Recorder::new().sink()).await.unwrap();
-        assert_eq!(card_status_of(&second.snapshot.entries), Some(BotConnectCardStatus::NeedsAccess));
-        wait_for(
-            || card_status_of(&tape.view().unwrap().entries) == Some(BotConnectCardStatus::NeedsAccess),
-            "needs_access pushed",
-        )
-        .await;
-        second.unsubscribe();
-
-        *live_status.lock().unwrap() = BotConnectCardStatus::Connected;
-        proj.refresh("bot:a").await;
-        wait_for(
-            || card_status_of(&tape.view().unwrap().entries) == Some(BotConnectCardStatus::Connected),
-            "connected restored",
-        )
-        .await;
-
-        *live_status.lock().unwrap() = BotConnectCardStatus::Pending;
-        let mut docs = HashMap::new();
-        docs.insert(
-            "pi.live".to_owned(),
-            json!({ "run": { "inputs": [1] }, "generation": { "message": { "content": [{ "type": "text", "text": "streaming" }] } } }),
-        );
-        conv.emit_frame(vec![card_entry], docs).await;
-        wait_for(
-            || card_status_of(&tape.view().unwrap().entries) == Some(BotConnectCardStatus::Pending),
-            "reverted pending status",
-        )
-        .await;
-        first.unsubscribe();
-        proj.close(None).await;
-    }
 
     /// ts: a waiting question reaches subscribers and late joiners, and its answer replaces it with a reply
     #[tokio::test]

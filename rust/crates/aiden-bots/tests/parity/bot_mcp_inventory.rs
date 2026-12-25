@@ -560,7 +560,10 @@ fn repeated_bot_snapshots_inspect_each_mcp_server_once_within_the_ttl_and_again_
 /// pause a failure starts
 #[test]
 fn a_connector_that_comes_up_is_asked_again_at_once() {
-    let cache = BotMcpScopeCache::new(BotMcpScopeCacheOptions::default());
+    let clock = Arc::new(AtomicI64::new(1_000));
+    let now = Arc::clone(&clock);
+    let options = BotMcpScopeCacheOptions { now: Arc::new(move || now.load(Ordering::SeqCst)), ..Default::default() };
+    let cache = BotMcpScopeCache::new(options);
     let (up, asked) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
     let (up_c, asked_c) = (Arc::clone(&up), Arc::clone(&asked));
     let deps = BotMcpInventoryDeps {
@@ -579,6 +582,10 @@ fn a_connector_that_comes_up_is_asked_again_at_once() {
     assert!(cache.is_unknown("alpha"));
     assert!(scopes().is_empty());
     assert!(!cache.is_unknown("alpha"), "it is known to be away");
+    assert!(!cache.is_due("alpha"));
+    clock.fetch_add(30_000, Ordering::SeqCst);
+    assert!(cache.is_due("alpha"), "the pause is over");
+    clock.fetch_sub(30_000, Ordering::SeqCst);
     up.store(true, Ordering::SeqCst);
     assert!(scopes().is_empty(), "still paused");
     assert_eq!(asked.load(Ordering::SeqCst), 1);

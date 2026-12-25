@@ -1013,6 +1013,7 @@ dependencies = [
 name = "aiden-devices"
 version = "0.1.0"
 dependencies = [
+ "aiden-core",
  "aiden-net-trust",
  "aiden-remote-tls",
  "base64",
@@ -1168,6 +1169,7 @@ dependencies = [
  "aiden-icons",
  "aiden-json",
  "aiden-rune-test",
+ "aiden-schedule",
  "aiden-theme",
  "aiden-ui",
  "pretty_assertions",
@@ -1784,6 +1786,7 @@ dependencies = [
 name = "aiden-keep-awake"
 version = "0.1.0"
 dependencies = [
+ "aiden-core",
  "aiden-json",
  "pretty_assertions",
 ]
@@ -2626,6 +2629,7 @@ version = "0.1.0"
 dependencies = [
  "aiden-core",
  "async-trait",
+ "futures-util",
  "pretty_assertions",
  "regex",
  "serde",
@@ -2924,6 +2928,7 @@ dependencies = [
 name = "aiden-voice-native"
 version = "0.1.0"
 dependencies = [
+ "aiden-core",
  "aiden-json",
  "aiden-voice",
  "libloading 0.8.9",

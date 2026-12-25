@@ -391,6 +391,7 @@ fn e2e_recording_a_shortcut_releases_the_quick_chat_global_shortcut_until_it_end
 
     crate::open_settings_section(&mut app, aiden_settings_core::SettingsSection::Shortcut);
     app.pump();
+    assert!(app.has_text("Global · Active"), "the page knows what the system granted");
     let record = aiden_feature_settings::shortcuts::record_key(CommandId::QuickChatToggle);
     let key = record.clone();
     app.h.update(move |_, tx| tx.scroll_into_view(&key));

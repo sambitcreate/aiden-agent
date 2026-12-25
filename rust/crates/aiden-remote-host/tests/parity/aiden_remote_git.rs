@@ -85,13 +85,18 @@ fn fixture() -> Fixture {
 }
 
 fn git_service() -> Arc<aiden_git::GitService> {
+    git_service_running(None)
+}
+
+/// A service that runs `binary` instead of Git.
+fn git_service_running(binary: Option<String>) -> Arc<aiden_git::GitService> {
     let clock: Arc<dyn aiden_core::Clock> = Arc::new(aiden_core::SystemClock::new());
     let env = aiden_core::EnvSnapshot::from_pairs([
         ("PATH".to_owned(), "/usr/bin:/bin:/usr/local/bin".to_owned()),
         ("HOME".to_owned(), std::env::temp_dir().join("aiden-git-test-home").to_string_lossy().into_owned()),
     ]);
     Arc::new(aiden_git::GitService::new(aiden_git::GitServiceOptions {
-        git_binary: None,
+        git_binary: binary,
         max_buffer_bytes: None,
         read_timeout_ms: Some(20_000),
         env,
@@ -104,12 +109,17 @@ fn git_service() -> Arc<aiden_git::GitService> {
 struct Built {
     service: RemoteGitService,
     workspaces: Arc<Mutex<Vec<Object>>>,
+    owners: Arc<WorkspaceOwnerRegistry>,
     git: Arc<aiden_git::GitService>,
     create_count: Arc<AtomicUsize>,
     delete_count: Arc<AtomicUsize>,
 }
 
 fn build(repo: &Path, managed: Option<(Object, Arc<FakeWorktrees>)>) -> Built {
+    build_over(repo, managed, git_service())
+}
+
+fn build_over(repo: &Path, managed: Option<(Object, Arc<FakeWorktrees>)>, git: Arc<aiden_git::GitService>) -> Built {
     let store = Arc::new(Store {
         workspaces: Mutex::new(HashMap::from([("workspace-1".to_owned(), workspace_row("workspace-1", repo, false))])),
     });
@@ -121,7 +131,6 @@ fn build(repo: &Path, managed: Option<(Object, Arc<FakeWorktrees>)>) -> Built {
         Arc::new(|_: &Object| Ok(())),
         Arc::new(SystemFilesystem),
     ));
-    let git = git_service();
     let application = Arc::new(RemoteGitApplication::new(environment, Arc::clone(&git), Arc::clone(&owners)));
     let workspaces = Arc::new(Mutex::new(vec![workspace_row("workspace-1", repo, false)]));
     let (worktrees, create_count, delete_count): (
@@ -139,7 +148,7 @@ fn build(repo: &Path, managed: Option<(Object, Arc<FakeWorktrees>)>) -> Built {
     };
     let service = RemoteGitService::new(RemoteGitOptions {
         application,
-        owners,
+        owners: Arc::clone(&owners),
         worktrees,
         list_workspaces: {
             let workspaces = Arc::clone(&workspaces);
@@ -160,7 +169,7 @@ fn build(repo: &Path, managed: Option<(Object, Arc<FakeWorktrees>)>) -> Built {
         now: Arc::new(|| 10_000),
         on_pushed: None,
     });
-    Built { service, workspaces, git, create_count, delete_count }
+    Built { service, workspaces, owners, git, create_count, delete_count }
 }
 
 #[derive(Default)]
@@ -194,7 +203,7 @@ impl RemoteWorktreesPort for FakeWorktrees {
         &self,
         _owner: &WorkspaceOwner,
         workspace_id: &str,
-        validate: &(dyn Fn(&Object) -> aiden_remote_host::HostResult<()> + Send + Sync),
+        validate: aiden_remote_host::git::ValidateWorktree,
     ) -> aiden_remote_host::HostResult<Value> {
         assert_eq!(workspace_id, "workspace-managed");
         validate(&self.managed)?;
@@ -573,4 +582,38 @@ fn a_repository_with_no_commits_says_so_in_its_branch_list() {
         .collect();
     assert_eq!(names, vec!["main"]);
     let _ = map_git_error;
+}
+
+/// `worktrees(cwd, signal)`: listing the worktrees stops with the phone, not at Git's own time limit.
+#[cfg(unix)]
+#[test]
+fn a_removed_phones_worktree_list_stops() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::time::Duration;
+
+    let fixture = fixture();
+    let folder = fixture.repo.parent().unwrap();
+    let (reached, binary) = (folder.join("reached"), folder.join("git"));
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *'worktree list'*) touch '{}'; exec sleep 60;; esac\nexec /usr/bin/git \"$@\"\n",
+        reached.display()
+    );
+    std::fs::write(&binary, script).unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let built = build_over(&fixture.repo, None, git_service_running(Some(binary.to_string_lossy().into_owned())));
+
+    let service = &built.service;
+    std::thread::scope(|scope| {
+        let (answered, answer) = std::sync::mpsc::channel();
+        scope.spawn(move || answered.send(service.worktrees("device-1", "workspace-1")).unwrap());
+        let mut looks = 0;
+        while !reached.exists() && looks < 1_000 {
+            assert!(answer.recv_timeout(Duration::from_millis(10)).is_err(), "the listing waits for Git");
+            looks += 1;
+        }
+        assert!(reached.exists(), "Git was asked for the worktrees");
+        built.owners.revoke_device("device-1");
+        // Far less than the service's own limit of 20 seconds.
+        rejected(answer.recv_timeout(Duration::from_secs(10)).expect("the listing stops"));
+    });
 }

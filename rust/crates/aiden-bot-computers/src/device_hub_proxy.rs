@@ -209,7 +209,9 @@ fn refused_upgrade_bytes(status: u16, reason: &str) -> Vec<u8> {
 
 /// Start the loopback device hub proxy (`startDeviceHubProxy` for the Bot computer hub).
 pub async fn start_device_hub_proxy(options: DeviceHubProxyOptions) -> Result<Arc<DeviceHubProxy>, String> {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await.map_err(|e| e.to_string())?;
+    let listener = aiden_core::spawn_lock::bind_nonblocking(("127.0.0.1", 0))
+        .and_then(TcpListener::from_std)
+        .map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let registration = aiden_mcp_oauth::loopback::register_listening_port(port);
     let now_ms = options.now_ms.unwrap_or_else(|| {

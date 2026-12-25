@@ -56,34 +56,4 @@ impl ScheduleStore {
         )
         .await
     }
-
-    /// Detach a chat that moved to a different workspace from any task posting into it or owning it.
-    pub async fn detach_moved_chat(&self, chat_id: &str, new_workspace_id: Option<&str>) -> Result<usize, String> {
-        self.update_tasks(
-            |draft, now_ms| {
-                let mut touched = 0usize;
-                for task in draft.iter_mut() {
-                    if task.workspace_id.as_deref() == new_workspace_id {
-                        continue;
-                    }
-                    let mut changed = false;
-                    if task.origin_chat_id.as_deref() == Some(chat_id) {
-                        task.origin_chat_id = None;
-                        changed = true;
-                    }
-                    if task.chat_id.as_deref() == Some(chat_id) {
-                        task.chat_id = None;
-                        changed = true;
-                    }
-                    if changed {
-                        task.updated_at = next_task_revision(now_ms, Some(task.updated_at));
-                        touched += 1;
-                    }
-                }
-                Ok(if touched > 0 { Mutation::Commit(touched) } else { Mutation::Skip(0) })
-            },
-            &always_current,
-        )
-        .await
-    }
 }

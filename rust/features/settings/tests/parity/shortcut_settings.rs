@@ -74,6 +74,21 @@ fn a_conflicting_chord_is_refused_and_can_replace_the_owner_then_reset() {
     ));
 }
 
+/// rust-only: shortcut-settings.tsx:148-153: the row says why the system refused its shortcut
+#[test]
+fn a_refused_global_shortcut_says_why_on_its_row() {
+    use aiden_feature_settings::GlobalShortcutState as State;
+    const WHY: &str = "⇧⌘Space is unavailable. Another app may be using it.";
+    let mut host = FakeSettingsHost::new(SettingsSection::Shortcut);
+    host.global_states = vec![
+        (CommandId::QuickChatToggle, State::Unavailable(Some(WHY.into()))),
+        (CommandId::AssistantOpen, State::Active),
+    ];
+    let h = mount_shortcuts(host);
+    assert!(h.by_role("alert", WHY).is_some());
+    assert!(has_text(&h, copy::GLOBAL_UNAVAILABLE) && has_text(&h, copy::GLOBAL_ACTIVE));
+}
+
 #[test]
 fn a_command_without_any_chord_cannot_be_enabled_and_tab_or_escape_cancel_recording() {
     let mut h = mount_shortcuts(FakeSettingsHost::new(SettingsSection::Shortcut));

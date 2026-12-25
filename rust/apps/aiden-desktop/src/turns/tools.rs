@@ -390,18 +390,16 @@ impl ToolCatalog for WorkspaceTools {
     }
 
     fn mcp_turn(&self, chat_id: &str, turn: &TurnToolContext<'_>) -> Result<McpTurnTools, String> {
-        let Some(mcp) = &self.mcp else { return Ok(McpTurnTools::default()) };
         // NOTE R-sched-A1: a scheduled run reaches only the servers bound to its full-access task.
-        let scheduled_scope = crate::schedule_runtime::scheduled_mcp_scope(chat_id);
-        if matches!(scheduled_scope, Some(None)) {
-            return Ok(McpTurnTools::default());
-        }
+        let scheduled = crate::schedule_runtime::scheduled_mcp_scope(chat_id);
+        let mcp = self.mcp.as_ref().filter(|_| !matches!(scheduled, Some(None)));
+        let Some(mcp) = mcp else { return Ok(McpTurnTools::default()) };
         let workspace_id =
             self.workspaces.lock().unwrap_or_else(PoisonError::into_inner).get(chat_id).map(|(id, _)| id.clone());
         // `strict: ctx.mcpServerIds !== undefined`: a routine runs with every connector it names or
         // says which one is missing. Chats, and old tasks that use every connector, go on without one.
-        if let Some(ids) = scheduled_scope.clone().flatten().flatten() {
-            return mcp.strict_tools(Some(&ids), workspace_id.as_deref(), turn.stop);
+        if let Some(Some(Some(ids))) = &scheduled {
+            return mcp.strict_tools(Some(ids), workspace_id.as_deref(), turn.stop);
         }
         let local_doc = self.stores.local.load().ok();
         // `canUseProviderAuthenticatedMcp`: a connector using a provider's saved API key only runs
@@ -409,20 +407,18 @@ impl ToolCatalog for WorkspaceTools {
         // other headless turns never discover it.
         let has_folder = self.folders.lock().unwrap_or_else(PoisonError::into_inner).contains_key(chat_id);
         let allow_provider_auth = turn.renderer_attended()
+            && scheduled.is_none()
             && has_folder
             && self.chat_workspace_access(chat_id, local_doc.as_ref(), workspace_id.as_deref()).as_deref()
                 != Some("none");
         let workspace = mcp_workspace(local_doc.as_ref(), workspace_id.as_deref());
         // `mcpDeferral`: only the workspace codemode lane defers servers behind codemode and
         // tool_search; every other chat declares its connectors' tools directly.
-        let codemode = self.codemode_lane(chat_id, turn);
-        let allow_provider_auth = allow_provider_auth && scheduled_scope.is_none();
-        if codemode {
-            // `collectMcpAgentTools(..., { deferral })`: a slow server joins the turn late through
-            // codemode / tool_search instead of holding its start.
+        if self.codemode_lane(chat_id, turn) {
+            // `collectMcpAgentTools(..., { deferral })`: a slow server joins the turn late.
             return Ok(mcp.turn_tools_deferring(None, Some(&workspace), allow_provider_auth));
         }
-        Ok(mcp.turn_tools_admitting(None, Some(&workspace), codemode, allow_provider_auth))
+        Ok(mcp.turn_tools_admitting(None, Some(&workspace), false, allow_provider_auth))
     }
 }
 

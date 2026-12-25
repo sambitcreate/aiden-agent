@@ -275,7 +275,12 @@ impl BotRoutineExecutorPorts for Session {
     fn submission_for_request(&self, _: &str, _: &str) -> Result<Option<String>, String> {
         Ok(None)
     }
-    fn send(&self, _: &str, request: BotRoutineSendRequest) -> Result<BotRoutineSendResult, BotRoutineSendError> {
+    fn send(
+        &self,
+        _: &str,
+        request: BotRoutineSendRequest,
+        _: &BotAbortSignal,
+    ) -> Result<BotRoutineSendResult, BotRoutineSendError> {
         let mut sent = self.sent.lock().unwrap();
         sent.push(request.request_id);
         Ok(BotRoutineSendResult { submission_id: format!("sub-{}", sent.len()), deduped: false })

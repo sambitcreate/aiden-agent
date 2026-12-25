@@ -3,9 +3,18 @@
 //! (`packages/cli/src/bot-durable.ts:178-860`).
 
 pub(super) mod access;
+pub(super) mod authority;
+pub(super) mod command;
+mod connections;
+pub(super) mod erase;
+pub(super) mod helper;
 mod hooks;
 pub(super) mod host;
+pub(super) mod inventory;
+mod old_folder;
+pub(super) mod open;
 pub(super) mod phone;
+pub(super) mod remote;
 pub(super) mod snapshot;
 pub(super) mod tools;
 pub(super) mod turns;

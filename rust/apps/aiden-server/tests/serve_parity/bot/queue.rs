@@ -54,7 +54,7 @@ impl Host {
 
 /// rust-only: a turn has no limit of steps, as in the npm CLI and the desktop app (bot-durable.ts:178-300
 /// sets none; this server ended a turn after 16), and every step is kept
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_bot_works_for_as_many_steps_as_it_needs() {
     let tmp = temp_dir();
     let host = Host::open(tmp.path()).await;
@@ -68,7 +68,7 @@ async fn a_bot_works_for_as_many_steps_as_it_needs() {
 
 /// rust-only: Stop ends the turn for good and withdraws the messages behind it, so nothing waits for
 /// Resume, and the Bot answers the next one (packages/cli/src/bots.ts:909-911, bot-session-service.ts:300-310)
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_stopped_turn_is_over() {
     let tmp = temp_dir();
     let host = Host::open(tmp.path()).await;
@@ -89,7 +89,7 @@ async fn a_stopped_turn_is_over() {
 
 /// rust-only: messages sent while the Bot answers wait their turn, in order; a pause holds them until
 /// the person resumes, dismisses, or writes again (bot-session-service.ts:1369, 1452)
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn messages_to_a_busy_bot_wait_their_turn() {
     let tmp = temp_dir();
     let host = Host::open(tmp.path()).await;
@@ -134,7 +134,7 @@ async fn messages_to_a_busy_bot_wait_their_turn() {
 
 /// rust-only: Resume goes on from the last finished step with the message's own picture
 /// (bot-session-service.ts:1579)
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn resume_sends_the_messages_picture_again() {
     let tmp = temp_dir();
     let host = Host::open(tmp.path()).await;
@@ -160,7 +160,7 @@ async fn resume_sends_the_messages_picture_again() {
 
 /// rust-only: cancelling a fire that already runs ends the Bot's turn too, so the Bot goes on with
 /// its next message and nothing looks at the fire again
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_cancelled_routine_leaves_nothing_behind() {
     let tmp = temp_dir();
     let host = Host::open(tmp.path()).await;
@@ -234,7 +234,7 @@ async fn a_restarted_server_goes_on_with_messages_and_fires() {
 
 /// rust-only: a routine that comes due while the Bot's own turn writes down a charge is not refused for a
 /// charge of unknown cost: only one that was never finished is (spending-service.ts, `block`)
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_charge_being_written_refuses_nobody() {
     let tmp = temp_dir();
     let host = Host::open(tmp.path()).await;

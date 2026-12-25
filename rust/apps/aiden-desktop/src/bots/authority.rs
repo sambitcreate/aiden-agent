@@ -746,6 +746,11 @@ impl DesktopBotCatalog {
         self.inventory_leases.invalidate(BotRuntimeInventoryMutation::McpConfiguration);
     }
 
+    /// Forgets that this connector failed: the next message asks it again.
+    pub(super) fn ask_connector_again(&self, server_id: &str) {
+        self.mcp_scope_cache.forget_failure(server_id);
+    }
+
     /// Whether reading what the Bots may use would wait for this connector's answer.
     pub(super) fn waits_for_connector(&self, server_id: &str) -> bool {
         self.mcp_scope_cache.is_unknown(server_id)

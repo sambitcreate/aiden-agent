@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use aiden_core::Clock;
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_voice::paste::PasteDeliveryResult;
 use aiden_voice::paste_linux::{
     ClipboardKind, KEY_TOOL_TIMEOUT_MS, LinuxPasteDeps, LinuxPaster, LinuxRunOptions, LinuxRunResult, wl_copy_command,
@@ -42,7 +43,7 @@ fn run_tool(file: &str, args: &[String], options: &LinuxRunOptions, limit: usize
     if let Some(env) = &options.env {
         command.envs(env);
     }
-    let mut child = match command.spawn() {
+    let mut child = match command.spawn_locked() {
         Ok(child) => child,
         Err(error) => return LinuxRunResult::SpawnError(error.to_string()),
     };
@@ -76,17 +77,18 @@ fn run_tool(file: &str, args: &[String], options: &LinuxRunOptions, limit: usize
     let mut status = None;
     for _ in 0..steps {
         match child.try_wait() {
-            Ok(Some(done)) => {
+            // `close`: the tool ended and nothing it started still holds its output.
+            Ok(Some(done)) if stdout.is_finished() && stderr.is_finished() => {
                 status = Some(done);
                 break;
             }
-            Ok(None) => {
+            Ok(_) => {
                 let _timed_out = tick.recv_timeout(POLL).is_err();
             }
             Err(error) => return LinuxRunResult::SpawnError(error.to_string()),
         }
     }
-    let Some(status) = status.or_else(|| child.try_wait().ok().flatten()) else {
+    let Some(status) = status else {
         drop(child.kill());
         drop(child.wait());
         return LinuxRunResult::Timeout;
@@ -215,7 +217,7 @@ impl LiveLinuxPasteDeps {
 /// exit is waited for and nothing is captured.
 fn run_clipboard_writer(path: &str, args: &[String], text: &str) -> bool {
     let Ok(mut child) =
-        Command::new(path).args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+        Command::new(path).args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn_locked()
     else {
         return false;
     };
@@ -639,7 +641,7 @@ impl LinuxPortalHost {
                 return Err("Desktop shortcut setup was cancelled.".into());
             }
             let mut child = portal_helper_command(helper, preferred_trigger, environment)
-                .spawn()
+                .spawn_locked()
                 .map_err(|e| format!("Could not start Linux portal helper: {e}"))?;
             (child.stdout.take(), portal.begin_bind(|| Ok(SystemPortalChild(child))))
         };
@@ -739,6 +741,9 @@ mod tests {
     fn a_tool_that_hangs_is_killed_at_its_timeout() {
         let result = run_linux_tool("/bin/sleep", &["5".to_owned()], &opts(None, 100));
         assert_eq!(result, LinuxRunResult::Timeout);
+        // So is the wait for one that ended while a program it started keeps its output open.
+        let left = ["-c".to_owned(), "sleep 5 & exit 0".to_owned()];
+        assert_eq!(run_linux_tool("/bin/sh", &left, &opts(None, 100)), LinuxRunResult::Timeout);
     }
 
     #[test]

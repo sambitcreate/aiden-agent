@@ -901,16 +901,11 @@ fn workspace_folder(stores: &PortableConfigStores, workspace_id: &str) -> Option
 }
 
 fn run_git(folder: &Path, args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(folder)
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    // The window waits for some of these, so Git has the time limit of a display read.
+    let limit = std::time::Duration::from_millis(aiden_git::service::DEFAULT_READ_TIMEOUT_MS);
+    let mut git = std::process::Command::new("git");
+    git.arg("-C").arg(folder).args(args).env("GIT_TERMINAL_PROMPT", "0");
+    aiden_core::run_bounded_command(&mut git, limit, 1024 * 1024).ok().map(|text| text.trim().to_owned())
 }
 
 /// TS `gitInfo(folder)` as the pull request service reads it: repo, branch, any remote.

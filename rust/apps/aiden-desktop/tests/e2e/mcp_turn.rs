@@ -134,6 +134,15 @@ impl ShellConnector {
             .map_or_else(|_| Vec::new(), |text| text.lines().map(str::to_owned).collect())
     }
 
+    /// Waits for the process of a start that was ended early to go. One that runs into its 10 seconds
+    /// counts as a failure of the connector.
+    pub(crate) fn wait_for_the_start_to_end(&self, app: &mut AppHarness) {
+        app.wait_until("the connector's process to go", |_| !self.runs());
+        let known = app.state().services.mcp.live_statuses();
+        let failure = known.iter().filter(|status| status.server_id == self.server.id).find_map(|s| s.error.as_ref());
+        assert_eq!(failure, None, "it ran until its time was over");
+    }
+
     /// Whether a process of any start is still there.
     pub(crate) fn runs(&self) -> bool {
         self.pids().iter().any(|pid| crate::inline_visuals::process_alive(pid))

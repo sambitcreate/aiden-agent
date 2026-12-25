@@ -1334,9 +1334,7 @@ impl App {
         if let Some(chat_id) = self.open_chat_id().map(str::to_owned) {
             self.pause_goal(&chat_id);
         }
-        let bot = self.services.bots.get_bot(bot_id).ok().flatten();
-        self.bots_ui.open_bot(bot.as_ref(), bot_id);
-        self.services.bots.watch_bot(bot_id);
+        crate::bots::ui::show_bot(self, bot_id);
         self.navigate(Route::NotFound { pathname: format!("/bots/{bot_id}") });
     }
 
@@ -1346,9 +1344,7 @@ impl App {
         if let Some(chat_id) = self.open_chat_id().map(str::to_owned) {
             self.pause_goal(&chat_id);
         }
-        let bot = self.services.bots.get_bot(bot_id).ok().flatten();
-        self.bots_ui.open_bot(bot.as_ref(), bot_id);
-        self.services.bots.watch_bot(bot_id);
+        crate::bots::ui::show_bot(self, bot_id);
         self.replace_route(Route::NotFound { pathname: format!("/bots/{bot_id}") });
     }
     /// Opens the profile at `paths` with the launch environment `env`. Nothing runs in the
@@ -3509,11 +3505,9 @@ impl App {
             }
             Some(crate::bots::ui::DesktopBotsRoute::Bot { bot_id }) => {
                 self.bots_ui.bots_home_entered_at_ms = None;
-                let bot = self.services.bots.get_bot(&bot_id).ok().flatten();
-                self.bots_ui.open_bot(bot.as_ref(), &bot_id);
+                crate::bots::ui::show_bot(self, &bot_id);
                 let now = self.now();
                 self.bots_ui.chat_pane.on_mount(now);
-                self.services.bots.watch_bot(&bot_id);
             }
             Some(_) => {
                 self.bots_ui.bots_home_entered_at_ms = None;
@@ -3555,6 +3549,9 @@ impl App {
         }
         crate::profile_page::sync_route(self);
         crate::remote_chat::hold::follow_route(self);
+        let chat = matches!(self.route(), Route::Home | Route::Chat { .. }).then(|| self.composer_chat_id());
+        self.app_controls.proposals.follow_chat(chat);
+        crate::turns::queue::follow_route(self);
         self.sync();
     }
 
@@ -3866,6 +3863,7 @@ impl App {
                     }
                 }
                 AppEvent::McpStatusChanged { status } => {
+                    self.app_controls.proposals.sign_ins_changed();
                     self.settings_ui.mcp.apply_live_status(status);
                 }
                 AppEvent::PendingAttentionChanged => {

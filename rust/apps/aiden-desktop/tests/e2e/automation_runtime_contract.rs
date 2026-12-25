@@ -284,8 +284,8 @@ fn stop_ends_a_run_that_waits_for_a_silent_connector() {
     app.h.update(|s, _| s.navigate(aiden_shell_core::route::Route::Chat { chat_id: chat_id.clone() }));
     app.wait_until("Stop", |a| a.button("Stop generating").is_some());
     app.click_button("Stop generating");
-    let ended = app.try_wait_until(5_000, &|a| recorded_runs(a, &task_id).len() == 1 && !connector.runs());
-    assert!(ended, "{:?} runs: {}", recorded_runs(&app, &task_id), connector.runs());
+    app.wait_until("the end of the run", |a| recorded_runs(a, &task_id).len() == 1);
+    connector.wait_for_the_start_to_end(&mut app);
     let runs = recorded_runs(&app, &task_id);
     assert_eq!(run_field(&runs[0], "result"), Some("blocked"), "{runs:?}");
     assert!(declared_tools(&app, prompt).is_empty(), "the model was not asked");

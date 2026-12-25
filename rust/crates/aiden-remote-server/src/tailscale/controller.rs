@@ -1048,10 +1048,13 @@ impl TailscaleCommandRunner for SystemTailscaleRunner {
             } else if force {
                 command.env("TAILSCALE_BE_CLI", "1");
             }
-            let output = tokio::time::timeout(Duration::from_secs(15), command.output())
-                .await
-                .map_err(|_| "ETIMEDOUT".to_owned())?
-                .map_err(|error| error.to_string())?;
+            let output = tokio::time::timeout(
+                Duration::from_secs(15),
+                aiden_core::spawn_lock::with_spawn_lock(|| command.output()),
+            )
+            .await
+            .map_err(|_| "ETIMEDOUT".to_owned())?
+            .map_err(|error| error.to_string())?;
             if !output.status.success() {
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 if stderr.contains("Access denied: serve config denied") && stderr.contains("tailscale set --operator=")
@@ -1295,7 +1298,13 @@ async fn run_locked<T>(port: u16, future: impl std::future::Future<Output = Resu
 
 async fn acquire_route_lock_at(port: u16, attempts: usize, retry_ms: u64) -> Result<tokio::net::UdpSocket, String> {
     for attempt in 0..attempts {
-        match tokio::net::UdpSocket::bind(("127.0.0.1", port)).await {
+        // A program that inherited this socket would keep the lock for as long as it runs.
+        let bound = aiden_core::spawn_lock::with_spawn_lock(|| std::net::UdpSocket::bind(("127.0.0.1", port)));
+        let bound = bound.and_then(|socket| {
+            socket.set_nonblocking(true)?;
+            tokio::net::UdpSocket::from_std(socket)
+        });
+        match bound {
             Ok(socket) => return Ok(socket),
             Err(error) => {
                 if attempt + 1 < attempts {

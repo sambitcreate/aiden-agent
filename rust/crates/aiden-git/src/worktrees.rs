@@ -154,8 +154,13 @@ pub fn parse_worktree_list_porcelain(stdout: &str) -> Vec<WorktreeListEntry> {
 
 impl GitService {
     /// Lists registered worktrees for `repo_path`.
-    pub fn list_worktrees(&self, repo_path: &Path) -> Result<Vec<WorktreeListEntry>, GitError> {
-        let out = self.run(repo_path, &["worktree", "list", "--porcelain"], &RunOptions::default())?;
+    pub fn list_worktrees(
+        &self,
+        repo_path: &Path,
+        cancel: Option<&crate::CancelToken>,
+    ) -> Result<Vec<WorktreeListEntry>, GitError> {
+        let options = RunOptions { cancel, ..RunOptions::default() };
+        let out = self.run(repo_path, &["worktree", "list", "--porcelain"], &options)?;
         if out.exit_code != 0 {
             return Err(GitError::new(GitErrorCode::CommandFailed, out.stderr.trim()));
         }
@@ -175,7 +180,7 @@ impl GitService {
         if !self.branch_exists(repo_path, branch).unwrap_or(false) {
             return false;
         }
-        let Ok(worktrees) = self.list_worktrees(repo_path) else {
+        let Ok(worktrees) = self.list_worktrees(repo_path, None) else {
             return false;
         };
         let target_canonical = std::fs::canonicalize(worktree_path).unwrap_or_else(|_| worktree_path.to_path_buf());
@@ -366,12 +371,12 @@ impl GitService {
         cancel: Option<&crate::CancelToken>,
     ) -> Result<u64, GitError> {
         if self.repository_paths(cwd, cancel)?.is_none() {
-            return Err(GitError::new(GitErrorCode::NotRepo, "This workspace is not a Git repository."));
+            return Err(not_a_repository());
         }
         let branch_ref = format!("refs/heads/{branch}");
         let upstream = self.run(
             cwd,
-            &["rev-parse", "--abbrev-ref", "--symbolic-full-name", &format!("{branch_ref}@{{upstream}}")],
+            &["rev-parse", "--abbrev-ref", "--symbolic-full-name", &format!("{branch}@{{upstream}}")],
             &RunOptions { allow_exit_codes: &[128], cancel, ..RunOptions::default() },
         );
         if let Ok(upstream) = upstream
@@ -384,7 +389,7 @@ impl GitService {
                     &["rev-list", "--count", &format!("{tracking}..{branch_ref}")],
                     &RunOptions { cancel, ..RunOptions::default() },
                 )?;
-                return Ok(counts.stdout.trim().parse().unwrap_or(0));
+                return commit_count(&counts.stdout);
             }
         }
         let remotes = self.run(
@@ -406,8 +411,20 @@ impl GitService {
         }
         let borrowed: Vec<&str> = args.iter().map(String::as_str).collect();
         let count = self.run(cwd, &borrowed, &RunOptions { cancel, ..RunOptions::default() })?;
-        Ok(count.stdout.trim().parse().unwrap_or(0))
+        commit_count(&count.stdout)
     }
+}
+
+pub(crate) fn not_a_repository() -> GitError {
+    GitError::new(GitErrorCode::NotRepo, "This workspace is not a Git repository.")
+}
+
+/// What `rev-list --count` said. Anything but a number is a failed read, never "none".
+pub(crate) fn commit_count(stdout: &str) -> Result<u64, GitError> {
+    stdout
+        .trim()
+        .parse()
+        .map_err(|_| GitError::new(GitErrorCode::CommandFailed, "Git did not count the branch's commits."))
 }
 
 #[cfg(test)]
@@ -513,7 +530,7 @@ prunable gitdir file points to non-existent location
         assert!(created.worktree_path.is_dir());
         let info = git.info(&created.worktree_path, None).expect("git info");
         assert_eq!(info.branch.as_deref(), Some("aiden/fix-the-login-bug"));
-        let listed = git.list_worktrees(&repo).expect("list");
+        let listed = git.list_worktrees(&repo, None).expect("list");
         assert!(listed.iter().any(|w| w.branch.as_deref() == Some("aiden/other") && w.prunable));
         assert_eq!(listed.iter().filter(|w| w.branch.as_deref() == Some("aiden/fix-the-login-bug")).count(), 1);
 

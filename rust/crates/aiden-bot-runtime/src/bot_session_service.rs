@@ -144,7 +144,7 @@ impl BotSessionFailure {
         Self { reason: Some(reason), message: message.into(), authority: None }
     }
 
-    pub(crate) fn plain(error: impl std::fmt::Display) -> Self {
+    pub fn plain(error: impl std::fmt::Display) -> Self {
         Self { reason: None, message: error.to_string(), authority: None }
     }
 }
@@ -222,6 +222,8 @@ pub struct BotSendInput {
     pub chat_bridge: Option<BotChatBridgeInput>,
     /// The failed routine this text asks about; must match `request_id`.
     pub routine_repair: Option<BotRoutineRepairInput>,
+    /// Ends the wait until this input is accepted, as a Stop of the Bot does.
+    pub stop: Option<BotSignal>,
 }
 
 impl BotSendInput {
@@ -244,6 +246,7 @@ impl BotSendInput {
             peer_origin: None,
             chat_bridge: None,
             routine_repair: None,
+            stop: None,
         }
     }
 
@@ -351,6 +354,15 @@ pub struct BotExecutionAdmission {
 
 /// Execution hooks installed by [`crate::bot_execution::create_bot_execution_service`].
 pub trait BotSessionExecution: Send + Sync {
+    /// Waits for what a claim for `bot_id` reads. `stop` ends the wait.
+    fn prepare(
+        &self,
+        _bot_id: &str,
+        _connector_server_id: Option<String>,
+        _stop: BotSignal,
+    ) -> BoxFuture<Result<(), BotSessionFailure>> {
+        Box::pin(async { Ok(()) })
+    }
     /// Admit a claim and resolve its model before the input is submitted. `stop` ends what it waits
     /// for, and the input is refused with [`SEND_STOPPED`].
     fn admit(
@@ -402,6 +414,18 @@ pub trait BotSessionExecution: Send + Sync {
     fn install_registry(&self, bot_id: &str, registry: &DurableRegistry);
     /// Wrap the registry's tools for the active execution scope after tool preparation.
     fn prepare_registry(&self, bot_id: &str);
+}
+
+/// What `work` ends with, unless the person stops the Bot first.
+async fn unless_stopped<T>(
+    stop: &BotSignal,
+    work: impl Future<Output = Result<T, BotSessionFailure>>,
+) -> Result<T, BotSessionFailure> {
+    tokio::select! {
+        biased;
+        () = stop.cancelled() => Err(BotSessionFailure::with(BotSessionErrorReason::Unavailable, SEND_STOPPED)),
+        done = work => done,
+    }
 }
 
 /// Why an input was refused when the person stopped the Bot before it was accepted.
@@ -913,6 +937,12 @@ impl AgentTool for BoundSuggestConnectionTool {
 }
 
 impl ServiceInner {
+    /// What stops an input of `bot_id` that is not accepted yet: a Stop of the Bot, or the input's `own`.
+    fn stops_sending(&self, bot_id: &str, own: Option<BotSignal>) -> BotSignal {
+        let stop = lock(&self.sending).entry(bot_id.to_owned()).or_default().clone();
+        own.map_or(stop.clone(), |own| BotSignal::any(&[stop, own]))
+    }
+
     /// Wait for this Bot's earlier commands to finish.
     async fn lane(&self, bot_id: &str) -> OwnedMutexGuard<()> {
         let lane = Arc::clone(lock(&self.lanes).entry(bot_id.to_owned()).or_default());
@@ -1298,6 +1328,36 @@ impl BotSessionService {
         crate::bot_proactive_tools::consume_routine_no_update_in_conversation(&conversation, request_id)
     }
 
+    /// Does `work` for an input that is about to be sent. A Stop of the Bot or the input's own `stop` ends
+    /// it as they end the send.
+    ///
+    /// # Errors
+    /// What `work` fails with, or [`SEND_STOPPED`].
+    pub async fn before_sending<T>(
+        &self,
+        bot_id: &str,
+        stop: Option<BotSignal>,
+        work: impl Future<Output = Result<T, BotSessionFailure>>,
+    ) -> Result<T, BotSessionFailure> {
+        unless_stopped(&self.inner.stops_sending(bot_id, stop), work).await
+    }
+
+    /// Waits for what a claim for `bot_id` reads, for a caller that claims before it sends. A Stop of the
+    /// Bot or `stop` ends the wait.
+    ///
+    /// # Errors
+    /// Why the Bot can't take the input, or [`SEND_STOPPED`].
+    pub async fn prepare_claim(
+        &self,
+        bot_id: &str,
+        connector_server_id: Option<String>,
+        stop: BotSignal,
+    ) -> Result<(), BotSessionFailure> {
+        let Some(execution) = self.inner.hooks.execution.clone() else { return Ok(()) };
+        let stop = self.inner.stops_sending(bot_id, Some(stop));
+        execution.prepare(bot_id, connector_server_id, stop).await
+    }
+
     /// Submit an input message to `bot_id`.
     pub async fn send(&self, bot_id: &str, input: BotSendInput) -> Result<BotSendResult, String> {
         self.try_send(bot_id, input).await.map_err(|error| error.message)
@@ -1310,10 +1370,10 @@ impl BotSessionService {
         check_provenance(bot_id, &input)?;
         let peer = verified_peer(bot_id, &input, inner.hooks.execution.is_some())?;
         let releases_claim = input.routine_origin.is_none() && peer.is_none();
-        let stop = lock(&inner.sending).entry(bot_id.to_owned()).or_default().clone();
-        let _lane = inner.lane(bot_id).await;
-        let conversation = inner.open(bot_id).await?;
         let mut input = input;
+        let stop = inner.stops_sending(bot_id, input.stop.take());
+        let _lane = unless_stopped(&stop, async { Ok(inner.lane(bot_id).await) }).await?;
+        let conversation = inner.open(bot_id).await?;
         if inner.hooks.execution.is_some() && input.when_busy.as_deref() == Some("steer") {
             // Each message is bound to its own model choice, so it can't join a turn that is bound to
             // another. Electron refuses it here; the message goes next instead.
@@ -1361,7 +1421,7 @@ impl BotSessionService {
         }
         let mut execution_claim_id: Option<String> = None;
         let model = if let Some(execution) = inner.hooks.execution.clone() {
-            let admitted = match execution.admit(bot_id, &input, &conversation, stop).await {
+            let admitted = match execution.admit(bot_id, &input, &conversation, stop.clone()).await {
                 Ok(admitted) => admitted,
                 Err(error) => {
                     if releases_claim {
@@ -1370,7 +1430,8 @@ impl BotSessionService {
                     return Err(error);
                 }
             };
-            if let Err(error) = inner.prepare_run_with_model(bot_id, &conversation, admitted.model.clone()).await {
+            let prepared = inner.prepare_run_with_model(bot_id, &conversation, admitted.model.clone());
+            if let Err(error) = unless_stopped(&stop, prepared).await {
                 if releases_claim {
                     let _ = execution.release_unsubmitted(bot_id, input.request_id.as_deref()).await;
                 }
@@ -1379,7 +1440,7 @@ impl BotSessionService {
             execution_claim_id = Some(admitted.claim_id);
             admitted.model
         } else {
-            inner.prepare_to_run(bot_id, &conversation).await?
+            unless_stopped(&stop, inner.prepare_to_run(bot_id, &conversation)).await?
         };
         if let BotSessionState::Interrupted { submission_id } = &before
             && let Err(error) = inner.dismiss_interrupted_with_execution(bot_id, &conversation, submission_id).await
@@ -1829,7 +1890,12 @@ impl BotSessionService {
             return Ok(BotResumeResult { resumed: false, replayed: false, blocked: Some(reason) });
         }
         lock(&inner.blocked).remove(bot_id);
-        inner.prepare_to_run(bot_id, &conversation).await?;
+        let stop = inner.stops_sending(bot_id, None);
+        let prepared = unless_stopped(&stop, inner.prepare_to_run(bot_id, &conversation)).await;
+        if stop.aborted() {
+            return Ok(BotResumeResult { resumed: false, replayed: false, blocked: None });
+        }
+        let _ = prepared?;
         inner.assert_open(bot_id)?;
         let opened = inner.host.open(bot_id).await.map_err(BotSessionFailure::plain)?;
         opened.harness.resume().await.map_err(BotSessionFailure::plain)?;

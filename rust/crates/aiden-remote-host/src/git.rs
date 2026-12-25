@@ -66,6 +66,19 @@ fn safe_display_path(value: &str) -> Option<String> {
     valid.then(|| value.to_owned())
 }
 
+/// `^<prefix>[A-Za-z0-9_-]{43}$`.
+fn is_handle(value: &str, prefix: &str) -> bool {
+    value.strip_prefix(prefix).is_some_and(|token| {
+        token.len() == 43 && token.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+    })
+}
+
+/// `boundedString(record[key], maximum)`: some text, at most `maximum` characters.
+fn field(record: &Object, key: &str, maximum: usize) -> Option<String> {
+    let value = record.get(key).and_then(Value::as_str)?;
+    (!value.is_empty() && value.chars().nth(maximum).is_none()).then(|| value.to_owned())
+}
+
 fn bounded(value: &str, maximum: usize) -> String {
     value.chars().take(maximum).collect()
 }
@@ -112,7 +125,9 @@ pub fn map_git_error(error: &GitError) -> HostError {
         GitErrorCode::InvalidInput | GitErrorCode::InvalidRef => {
             HostError::service(ErrorCode::InvalidRequest, "The Git request is invalid.", 400)
         }
-        GitErrorCode::Aborted => HostError::service(ErrorCode::OperationStale, "The Git operation was cancelled.", 409),
+        GitErrorCode::Aborted => HostError::Service(
+            ServiceError::new(ErrorCode::OperationStale, "The Git operation was cancelled.", 409).retryable(),
+        ),
         GitErrorCode::NotRepo => {
             HostError::service(ErrorCode::GitCapabilityDenied, "This workspace is not a Git repository.", 409)
         }
@@ -124,6 +139,9 @@ pub fn map_git_error(error: &GitError) -> HostError {
     }
 }
 
+/// Refuses a branch change when the branches are not the ones the device saw.
+pub type CheckBranches<'a> = &'a dyn Fn(&GitBranches) -> HostResult<()>;
+
 /// The Git operations the Remote surface projects, run against the resolved workspace folder.
 pub trait GitApplication: Send + Sync {
     /// `git.review`.
@@ -132,10 +150,16 @@ pub trait GitApplication: Send + Sync {
     fn diff(&self, device_id: &str, workspace_id: &str, input: &DiffInput) -> HostResult<FileDiff>;
     /// `git.branches`.
     fn branches(&self, device_id: &str, workspace_id: &str) -> HostResult<GitBranches>;
-    /// `git.checkout`.
-    fn checkout(&self, device_id: &str, workspace_id: &str, branch: &str) -> HostResult<()>;
-    /// `git.createBranch`.
-    fn create_branch(&self, device_id: &str, workspace_id: &str, name: &str) -> HostResult<()>;
+    /// `git.checkout`, right after `check` passed on the current branches.
+    fn checkout(&self, device_id: &str, workspace_id: &str, branch: &str, check: CheckBranches<'_>) -> HostResult<()>;
+    /// `git.createBranch`, right after `check` passed on the current branches.
+    fn create_branch(
+        &self,
+        device_id: &str,
+        workspace_id: &str,
+        name: &str,
+        check: CheckBranches<'_>,
+    ) -> HostResult<()>;
     /// `git.commit`.
     fn commit(&self, device_id: &str, workspace_id: &str, input: &CommitInput) -> HostResult<CommitResult>;
     /// `git.pushCapability`.
@@ -151,17 +175,15 @@ pub trait GitApplication: Send + Sync {
     fn worktrees(&self, device_id: &str, workspace_id: &str) -> HostResult<Vec<aiden_git::WorktreeListEntry>>;
 }
 
+/// Refuses a deletion whose workspace changed after the device last read it.
+pub type ValidateWorktree = Arc<dyn Fn(&Object) -> HostResult<()> + Send + Sync>;
+
 /// The managed-worktree application surface (`WorkspaceWorktreeApplicationService`).
 pub trait RemoteWorktreesPort: Send + Sync {
     /// `worktrees.create(owner, sourceWorkspaceId, branch, name)`.
     fn create(&self, owner: &WorkspaceOwner, source_workspace_id: &str, branch: &str, name: &str) -> HostResult<Value>;
     /// `worktrees.remove(owner, workspaceId, validate)`.
-    fn remove(
-        &self,
-        owner: &WorkspaceOwner,
-        workspace_id: &str,
-        validate: &(dyn Fn(&Object) -> HostResult<()> + Send + Sync),
-    ) -> HostResult<Value>;
+    fn remove(&self, owner: &WorkspaceOwner, workspace_id: &str, validate: ValidateWorktree) -> HostResult<Value>;
 }
 
 /// `AidenRemoteGitService` options.
@@ -191,11 +213,7 @@ struct Snapshot {
     workspace_id: String,
     expires_at: i64,
     files: HashMap<String, String>,
-    expected_snapshot: Option<String>,
-    branches_digest: Option<String>,
-    comparison: Option<Comparison>,
-    capability: Option<PushCapability>,
-    omitted_files: bool,
+    data: SnapshotData,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,6 +224,7 @@ enum SnapshotKind {
     Push,
 }
 
+#[derive(Clone)]
 struct SnapshotData {
     expected_snapshot: Option<String>,
     branches_digest: Option<String>,
@@ -294,19 +313,27 @@ impl RemoteGitService {
                 workspace_id: workspace_id.to_owned(),
                 expires_at: self.now() + SNAPSHOT_TTL_MS,
                 files: mapped,
-                expected_snapshot,
-                branches_digest,
-                comparison,
-                capability,
-                omitted_files: omitted,
+                data: SnapshotData {
+                    expected_snapshot,
+                    branches_digest,
+                    comparison,
+                    capability,
+                    omitted_files: omitted,
+                },
             },
         );
         Ok((snapshot_id, projected, omitted))
     }
 
-    fn snapshot(&self, device_id: &str, workspace_id: &str, snapshot_id: &str, kind: SnapshotKind) -> HostResult<()> {
+    fn snapshot(
+        &self,
+        device_id: &str,
+        workspace_id: &str,
+        snapshot_id: &str,
+        kind: SnapshotKind,
+    ) -> HostResult<SnapshotData> {
         self.prune();
-        if snapshot_id.len() != 48 || !snapshot_id.starts_with("snap_") {
+        if !is_handle(snapshot_id, "snap_") {
             return Err(HostError::service(ErrorCode::HandleInvalid, "This Git snapshot is invalid.", 400));
         }
         let snapshots = lock(&self.snapshots);
@@ -331,22 +358,11 @@ impl RemoteGitService {
                 409,
             ));
         }
-        Ok(())
-    }
-
-    fn snapshot_data(&self, snapshot_id: &str) -> Option<SnapshotData> {
-        let snapshots = lock(&self.snapshots);
-        snapshots.get(&digest(snapshot_id)).map(|snapshot| SnapshotData {
-            expected_snapshot: snapshot.expected_snapshot.clone(),
-            branches_digest: snapshot.branches_digest.clone(),
-            comparison: snapshot.comparison.clone(),
-            capability: snapshot.capability.clone(),
-            omitted_files: snapshot.omitted_files,
-        })
+        Ok(snapshot.data.clone())
     }
 
     fn file_path(&self, snapshot_id: &str, file_id: &str) -> HostResult<String> {
-        if file_id.len() != 48 || !file_id.starts_with("file_") {
+        if !is_handle(file_id, "file_") {
             return Err(HostError::service(ErrorCode::HandleInvalid, "This Git file link is invalid.", 400));
         }
         let snapshots = lock(&self.snapshots);
@@ -382,6 +398,81 @@ impl RemoteGitService {
                 LedgerError::Action(error) => error,
                 other => map_ledger_error(other),
             }),
+        }
+    }
+
+    /// The first answer to a change whose review is no longer known here: reviews end with the
+    /// server and after ten minutes, but its saved requests stay, and a phone that lost the answer
+    /// must learn that the change was made. Without a saved answer, `refusal`.
+    fn answer_again(
+        &self,
+        device_id: &str,
+        route: &str,
+        workspace_id: &str,
+        key: &str,
+        input: &Value,
+        refusal: HostError,
+    ) -> HostResult<Value> {
+        if !self.options.idempotency.holds(&OperationScope::new(device_id, route, workspace_id, key)) {
+            return Err(refusal);
+        }
+        let not_again = async move { Err(ActionError::NotExecuted(refusal)) };
+        self.execute_idempotent(device_id, route, workspace_id, key, input, not_again)
+    }
+
+    /// The changes this device reviewed and may commit.
+    fn reviewed_changes(&self, device_id: &str, workspace_id: &str, snapshot_id: &str) -> HostResult<String> {
+        let data = self.snapshot(device_id, workspace_id, snapshot_id, SnapshotKind::Review)?;
+        let Some(expected_snapshot) = data.expected_snapshot else {
+            return Err(HostError::service(
+                ErrorCode::GitCapabilityDenied,
+                "Commit is unavailable for this review.",
+                409,
+            ));
+        };
+        if data.omitted_files {
+            return Err(HostError::service(ErrorCode::GitCapabilityDenied, HIDDEN_CHANGES_REASON, 409));
+        }
+        Ok(expected_snapshot)
+    }
+
+    /// The push the computer offered this device, when `remote` and `branch` are still its target.
+    fn offered_push(
+        &self,
+        device_id: &str,
+        workspace_id: &str,
+        snapshot_id: &str,
+        remote: &str,
+        branch: &str,
+    ) -> HostResult<PushInput> {
+        let data = self.snapshot(device_id, workspace_id, snapshot_id, SnapshotKind::Push)?;
+        let Some(capability) = data.capability.filter(|capability| capability.allowed) else {
+            return Err(HostError::service(
+                ErrorCode::GitCapabilityDenied,
+                "Push is not available for this workspace state.",
+                409,
+            ));
+        };
+        let known = |value: Option<String>| value.filter(|value| !value.is_empty());
+        let same_target = capability.suggested_remote.as_deref() == Some(remote)
+            && capability.destination_branch.as_deref() == Some(branch);
+        let identity = known(capability.remote_identities.get(remote).cloned());
+        match (known(capability.branch), known(capability.expected_head), identity) {
+            (Some(expected_branch), Some(expected_head), Some(expected_remote_identity)) if same_target => {
+                Ok(PushInput {
+                    destination_branch: branch.to_owned(),
+                    expected_branch,
+                    expected_head,
+                    expected_remote_identity,
+                    remote: remote.to_owned(),
+                    set_upstream: capability.upstream.is_none(),
+                })
+            }
+            _ => Err(HostError::service(
+                ErrorCode::OperationStale,
+                "The reviewed push destination changed. Refresh Git and try again.",
+                409,
+            )),
         }
     }
 
@@ -466,20 +557,13 @@ impl RemoteGitService {
         if !Self::exact_keys(&record, &["snapshotId", "fileId"]) {
             return Err(HostError::service(ErrorCode::InvalidRequest, "The Git diff request is invalid.", 400));
         }
-        let Some(snapshot_id) = record.get("snapshotId").and_then(Value::as_str).map(str::to_owned) else {
+        let Some(snapshot_id) = field(&record, "snapshotId", 128) else {
             return Err(HostError::service(ErrorCode::InvalidRequest, "The Git diff request is invalid.", 400));
         };
-        let Some(file_id) = record.get("fileId").and_then(Value::as_str) else {
+        let Some(file_id) = field(&record, "fileId", 128) else {
             return Err(HostError::service(ErrorCode::InvalidRequest, "The Git diff request is invalid.", 400));
         };
-        self.snapshot(device_id, workspace_id, &snapshot_id, SnapshotKind::Review)?;
-        let Some(data) = self.snapshot_data(&snapshot_id) else {
-            return Err(HostError::service(
-                ErrorCode::HandleExpired,
-                "This Git snapshot expired. Refresh Git and try again.",
-                410,
-            ));
-        };
+        let data = self.snapshot(device_id, workspace_id, &snapshot_id, SnapshotKind::Review)?;
         let Some(expected_snapshot) = data.expected_snapshot else {
             return Err(HostError::service(
                 ErrorCode::GitCapabilityDenied,
@@ -487,7 +571,7 @@ impl RemoteGitService {
                 409,
             ));
         };
-        let display_path = self.file_path(&snapshot_id, file_id)?;
+        let display_path = self.file_path(&snapshot_id, &file_id)?;
         let diff = self.options.application.diff(
             device_id,
             workspace_id,
@@ -553,33 +637,32 @@ impl RemoteGitService {
         if !Self::exact_keys(&record, &["branch", "snapshotId", "confirmedForeground"]) {
             return Err(HostError::service(ErrorCode::InvalidRequest, "The branch checkout request is invalid.", 400));
         }
-        let Some(branch) = record.get("branch").and_then(Value::as_str).map(str::to_owned) else {
+        let Some(branch) = field(&record, "branch", 500) else {
             return Err(HostError::service(ErrorCode::InvalidRequest, "The branch checkout request is invalid.", 400));
         };
-        let Some(snapshot_id) = record.get("snapshotId").and_then(Value::as_str).map(str::to_owned) else {
+        let Some(snapshot_id) = field(&record, "snapshotId", 128) else {
             return Err(HostError::service(ErrorCode::InvalidRequest, "The branch checkout request is invalid.", 400));
         };
         require_confirmation(&record)?;
-        self.snapshot(device_id, workspace_id, &snapshot_id, SnapshotKind::Branches)?;
-        let Some(data) = self.snapshot_data(&snapshot_id) else {
-            return Err(HostError::service(
-                ErrorCode::HandleExpired,
-                "This Git snapshot expired. Refresh Git and try again.",
-                410,
-            ));
+        let input = Value::Object(record);
+        let route = "POST /git/checkout";
+        let data = match self.snapshot(device_id, workspace_id, &snapshot_id, SnapshotKind::Branches) {
+            Ok(data) => data,
+            Err(refusal) => return self.answer_again(device_id, route, workspace_id, key, &input, refusal),
         };
-        let input = Value::Object(record.clone());
         let application = Arc::clone(&self.options.application);
-        self.execute_idempotent(device_id, "POST /git/checkout", workspace_id, key, &input, async move {
-            let current = application.branches(device_id, workspace_id).map_err(ActionError::Failed)?;
-            if data.branches_digest.as_deref() != Some(branches_digest(&current).as_str()) {
-                return Err(ActionError::Failed(HostError::service(
+        self.execute_idempotent(device_id, route, workspace_id, key, &input, async move {
+            let unchanged = |current: &GitBranches| -> HostResult<()> {
+                if data.branches_digest.as_deref() == Some(branches_digest(current).as_str()) {
+                    return Ok(());
+                }
+                Err(HostError::service(
                     ErrorCode::OperationStale,
                     "The branch list changed. Refresh Git and try again.",
                     409,
-                )));
-            }
-            application.checkout(device_id, workspace_id, &branch).map_err(ActionError::Failed)?;
+                ))
+            };
+            application.checkout(device_id, workspace_id, &branch, &unchanged).map_err(ActionError::Failed)?;
             Ok(Self::result_body(
                 &operation_id(),
                 "succeeded",
@@ -596,25 +679,27 @@ impl RemoteGitService {
         if !Self::exact_keys(&record, &["name", "startPoint", "confirmedForeground"]) {
             return Err(HostError::service(ErrorCode::InvalidRequest, "The branch creation request is invalid.", 400));
         }
-        let Some(name) = record.get("name").and_then(Value::as_str).map(str::to_owned) else {
+        let Some(name) = field(&record, "name", 200) else {
             return Err(HostError::service(ErrorCode::InvalidRequest, "The branch creation request is invalid.", 400));
         };
-        let Some(start_point) = record.get("startPoint").and_then(Value::as_str).map(str::to_owned) else {
+        let Some(start_point) = field(&record, "startPoint", 500) else {
             return Err(HostError::service(ErrorCode::InvalidRequest, "The branch creation request is invalid.", 400));
         };
         require_confirmation(&record)?;
         let input = Value::Object(record.clone());
         let application = Arc::clone(&self.options.application);
         self.execute_idempotent(device_id, "POST /git/branches", workspace_id, key, &input, async move {
-            let branches = application.branches(device_id, workspace_id).map_err(ActionError::Failed)?;
-            if start_point != branches.current.as_deref().unwrap_or("HEAD") {
-                return Err(ActionError::Failed(HostError::service(
+            let unchanged = |branches: &GitBranches| -> HostResult<()> {
+                if start_point == branches.current.as_deref().unwrap_or("HEAD") {
+                    return Ok(());
+                }
+                Err(HostError::service(
                     ErrorCode::OperationStale,
                     "The branch start point changed. Refresh Git and try again.",
                     409,
-                )));
-            }
-            application.create_branch(device_id, workspace_id, &name).map_err(ActionError::Failed)?;
+                ))
+            };
+            application.create_branch(device_id, workspace_id, &name, &unchanged).map_err(ActionError::Failed)?;
             Ok(Self::result_body(
                 &operation_id(),
                 "succeeded",
@@ -631,10 +716,10 @@ impl RemoteGitService {
         if !Self::exact_keys(&record, &["snapshotId", "message", "scope", "confirmedForeground"]) {
             return Err(HostError::service(ErrorCode::InvalidRequest, "The Git commit request is invalid.", 400));
         }
-        let Some(snapshot_id) = record.get("snapshotId").and_then(Value::as_str).map(str::to_owned) else {
+        let Some(snapshot_id) = field(&record, "snapshotId", 128) else {
             return Err(HostError::service(ErrorCode::InvalidRequest, "The Git commit request is invalid.", 400));
         };
-        let Some(message) = record.get("message").and_then(Value::as_str).map(str::to_owned) else {
+        let Some(message) = field(&record, "message", 20_000) else {
             return Err(HostError::service(ErrorCode::InvalidRequest, "The Git commit request is invalid.", 400));
         };
         let Some(scope) = record.get("scope").and_then(Value::as_str).map(str::to_owned) else {
@@ -644,27 +729,14 @@ impl RemoteGitService {
             return Err(HostError::service(ErrorCode::InvalidRequest, "The Git commit request is invalid.", 400));
         }
         require_confirmation(&record)?;
-        self.snapshot(device_id, workspace_id, &snapshot_id, SnapshotKind::Review)?;
-        let Some(data) = self.snapshot_data(&snapshot_id) else {
-            return Err(HostError::service(
-                ErrorCode::HandleExpired,
-                "This Git snapshot expired. Refresh Git and try again.",
-                410,
-            ));
+        let input = Value::Object(record);
+        let route = "POST /git/commit";
+        let expected_snapshot = match self.reviewed_changes(device_id, workspace_id, &snapshot_id) {
+            Ok(expected_snapshot) => expected_snapshot,
+            Err(refusal) => return self.answer_again(device_id, route, workspace_id, key, &input, refusal),
         };
-        let Some(expected_snapshot) = data.expected_snapshot else {
-            return Err(HostError::service(
-                ErrorCode::GitCapabilityDenied,
-                "Commit is unavailable for this review.",
-                409,
-            ));
-        };
-        if data.omitted_files {
-            return Err(HostError::service(ErrorCode::GitCapabilityDenied, HIDDEN_CHANGES_REASON, 409));
-        }
-        let input = Value::Object(record.clone());
         let application = Arc::clone(&self.options.application);
-        self.execute_idempotent(device_id, "POST /git/commit", workspace_id, key, &input, async move {
+        self.execute_idempotent(device_id, route, workspace_id, key, &input, async move {
             let result = application
                 .commit(
                     device_id,
@@ -679,7 +751,8 @@ impl RemoteGitService {
             let branch = bounded(&result.branch, 500);
             let commit = bounded(&result.commit, 128);
             let mut fields: Vec<(&str, &str)> = vec![("branch", &branch), ("commitId", &commit)];
-            let warning = result.warning.as_deref().map(|warning| bounded(warning, 500));
+            let warning =
+                result.warning.as_deref().filter(|warning| !warning.is_empty()).map(|warning| bounded(warning, 500));
             if let Some(warning) = &warning {
                 fields.push(("warning", warning));
             }
@@ -738,80 +811,37 @@ impl RemoteGitService {
         if !Self::exact_keys(&record, &["snapshotId", "remote", "branch", "confirmedForeground"]) {
             return Err(HostError::service(ErrorCode::InvalidRequest, "The Git push request is invalid.", 400));
         }
-        let Some(snapshot_id) = record.get("snapshotId").and_then(Value::as_str).map(str::to_owned) else {
+        let Some(snapshot_id) = field(&record, "snapshotId", 128) else {
             return Err(HostError::service(ErrorCode::InvalidRequest, "The Git push request is invalid.", 400));
         };
-        let Some(remote) = record.get("remote").and_then(Value::as_str).map(str::to_owned) else {
+        let Some(remote) = field(&record, "remote", 200) else {
             return Err(HostError::service(ErrorCode::InvalidRequest, "The Git push request is invalid.", 400));
         };
-        if record.get("branch").and_then(Value::as_str).is_none() {
+        let Some(branch) = field(&record, "branch", 500) else {
             return Err(HostError::service(ErrorCode::InvalidRequest, "The Git push request is invalid.", 400));
-        }
+        };
         require_confirmation(&record)?;
-        self.snapshot(device_id, workspace_id, &snapshot_id, SnapshotKind::Push)?;
-        let Some(data) = self.snapshot_data(&snapshot_id) else {
-            return Err(HostError::service(
-                ErrorCode::HandleExpired,
-                "This Git snapshot expired. Refresh Git and try again.",
-                410,
-            ));
+        let input = Value::Object(record);
+        let route = "POST /git/push";
+        let push = match self.offered_push(device_id, workspace_id, &snapshot_id, &remote, &branch) {
+            Ok(push) => push,
+            Err(refusal) => return self.answer_again(device_id, route, workspace_id, key, &input, refusal),
         };
-        let Some(capability) = data.capability else {
-            return Err(HostError::service(
-                ErrorCode::GitCapabilityDenied,
-                "Push is not available for this workspace state.",
-                409,
-            ));
-        };
-        if !capability.allowed {
-            return Err(HostError::service(
-                ErrorCode::GitCapabilityDenied,
-                "Push is not available for this workspace state.",
-                409,
-            ));
-        }
-        let identity = capability.remote_identities.get(&remote).cloned();
-        if record.get("remote").and_then(Value::as_str) != capability.suggested_remote.as_deref()
-            || record.get("branch").and_then(Value::as_str) != capability.destination_branch.as_deref()
-            || capability.branch.is_none()
-            || capability.expected_head.is_none()
-            || identity.is_none()
-        {
-            return Err(HostError::service(
-                ErrorCode::OperationStale,
-                "The reviewed push destination changed. Refresh Git and try again.",
-                409,
-            ));
-        }
-        let input = Value::Object(record.clone());
         let application = Arc::clone(&self.options.application);
         let on_pushed = self.options.on_pushed.clone();
-        self.execute_idempotent(device_id, "POST /git/push", workspace_id, key, &input, async move {
-            let result = application
-                .push(
-                    device_id,
-                    workspace_id,
-                    &PushInput {
-                        destination_branch: capability.destination_branch.clone().unwrap_or_default(),
-                        expected_branch: capability.branch.clone().unwrap_or_default(),
-                        expected_head: capability.expected_head.clone().unwrap_or_default(),
-                        expected_remote_identity: identity.clone().unwrap_or_default(),
-                        remote: remote.clone(),
-                        set_upstream: capability.upstream.is_none(),
-                    },
-                )
-                .map_err(ActionError::Failed)?;
+        self.execute_idempotent(device_id, route, workspace_id, key, &input, async move {
+            let result = application.push(device_id, workspace_id, &push).map_err(ActionError::Failed)?;
             if let Some(on_pushed) = &on_pushed {
                 on_pushed(&result);
             }
             let branch = bounded(&result.branch, 500);
             let commit = bounded(&result.commit, 128);
             let mut fields: Vec<(&str, &str)> = vec![("branch", &branch), ("commitId", &commit)];
-            let warning = result.warning.as_deref().map(|warning| bounded(warning, 500));
+            let warning =
+                result.warning.as_deref().filter(|warning| !warning.is_empty()).map(|warning| bounded(warning, 500));
             if let Some(warning) = &warning {
                 fields.push(("warning", warning));
             }
-            let _ = &branch;
             Ok(Self::result_body(
                 &operation_id(),
                 "succeeded",
@@ -828,7 +858,7 @@ impl RemoteGitService {
         if !Self::exact_keys(&record, &["baseRef"]) {
             return Err(HostError::service(ErrorCode::InvalidRequest, "The Git comparison request is invalid.", 400));
         }
-        let Some(base_ref) = record.get("baseRef").and_then(Value::as_str).map(str::to_owned) else {
+        let Some(base_ref) = field(&record, "baseRef", 500) else {
             return Err(HostError::service(ErrorCode::InvalidRequest, "The Git comparison request is invalid.", 400));
         };
         let comparison = self.options.application.compare(device_id, workspace_id, &base_ref)?;
@@ -857,24 +887,17 @@ impl RemoteGitService {
         if !Self::exact_keys(&record, &["comparisonId", "fileId"]) {
             return Err(HostError::service(ErrorCode::InvalidRequest, "The comparison diff request is invalid.", 400));
         }
-        let Some(comparison_id) = record.get("comparisonId").and_then(Value::as_str).map(str::to_owned) else {
+        let Some(comparison_id) = field(&record, "comparisonId", 128) else {
             return Err(HostError::service(ErrorCode::InvalidRequest, "The comparison diff request is invalid.", 400));
         };
-        let Some(file_id) = record.get("fileId").and_then(Value::as_str) else {
+        let Some(file_id) = field(&record, "fileId", 128) else {
             return Err(HostError::service(ErrorCode::InvalidRequest, "The comparison diff request is invalid.", 400));
         };
-        self.snapshot(device_id, workspace_id, &comparison_id, SnapshotKind::Comparison)?;
-        let Some(data) = self.snapshot_data(&comparison_id) else {
-            return Err(HostError::service(
-                ErrorCode::HandleExpired,
-                "This Git snapshot expired. Refresh Git and try again.",
-                410,
-            ));
-        };
+        let data = self.snapshot(device_id, workspace_id, &comparison_id, SnapshotKind::Comparison)?;
         let Some(comparison) = data.comparison else {
             return Err(HostError::service(ErrorCode::OperationStale, "This comparison is stale.", 409));
         };
-        let display_path = self.file_path(&comparison_id, file_id)?;
+        let display_path = self.file_path(&comparison_id, &file_id)?;
         let diff = self.options.application.comparison_diff(
             device_id,
             workspace_id,
@@ -915,10 +938,8 @@ impl RemoteGitService {
         let mut projected = Vec::new();
         for worktree in worktrees {
             let Some(workspace) = registered.iter().find(|workspace| {
-                workspace.get("folderPath").and_then(Value::as_str).is_some_and(|folder| {
-                    std::fs::canonicalize(folder).ok().is_some_and(|canonical| canonical == worktree.path)
-                        || std::path::Path::new(folder) == worktree.path
-                })
+                let folder = workspace.get("folderPath").and_then(Value::as_str);
+                folder.and_then(|folder| std::fs::canonicalize(folder).ok()).is_some_and(|real| real == worktree.path)
             }) else {
                 continue;
             };
@@ -944,10 +965,10 @@ impl RemoteGitService {
         if !Self::exact_keys(&record, &["branch", "name", "confirmedForeground"]) {
             return Err(HostError::service(ErrorCode::InvalidRequest, "The managed-worktree request is invalid.", 400));
         }
-        let Some(branch) = record.get("branch").and_then(Value::as_str).map(str::to_owned) else {
+        let Some(branch) = field(&record, "branch", 500) else {
             return Err(HostError::service(ErrorCode::InvalidRequest, "The managed-worktree request is invalid.", 400));
         };
-        let Some(name) = record.get("name").and_then(Value::as_str).map(str::to_owned) else {
+        let Some(name) = field(&record, "name", 120) else {
             return Err(HostError::service(ErrorCode::InvalidRequest, "The managed-worktree request is invalid.", 400));
         };
         require_confirmation(&record)?;
@@ -1011,7 +1032,7 @@ impl RemoteGitService {
         self.execute_idempotent(device_id, "DELETE /git/managed-worktree", &workspace_id, key, &input, async move {
             let workspace_id = workspace_id_for_action;
             let owner = owners.owner(device_id);
-            let validate = |workspace: &Object| -> HostResult<()> {
+            let validate: ValidateWorktree = Arc::new(move |workspace: &Object| {
                 let current = workspace_revision(workspace);
                 assert_revision(&revision, &current).map_err(|_| {
                     HostError::Service(
@@ -1023,8 +1044,8 @@ impl RemoteGitService {
                         .detail("currentRevision", current.as_str()),
                     )
                 })
-            };
-            let result = match worktrees.remove(owner.as_ref(), &workspace_id, &validate) {
+            });
+            let result = match worktrees.remove(owner.as_ref(), &workspace_id, validate) {
                 Ok(result) => result,
                 Err(error) if error.as_service_error().message.contains("terminal process") => {
                     // The terminal drain refused before Git or workspace metadata changed: forget
@@ -1048,16 +1069,24 @@ impl RemoteGitService {
     }
 }
 
-/// Poll a future that never suspends (every action here is synchronous work wrapped in an
-/// async block for the durable ledger's signature).
+/// Wakes the thread that waits in [`block_on`].
+struct Unpark(std::thread::Thread);
+
+impl std::task::Wake for Unpark {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+/// Runs `future` to its end on this thread, which sleeps while the ledger is being written.
 fn block_on<F: std::future::Future>(future: F) -> F::Output {
-    let waker = futures_util::task::noop_waker();
+    let waker = std::task::Waker::from(Arc::new(Unpark(std::thread::current())));
     let mut context = std::task::Context::from_waker(&waker);
     let mut future = std::pin::pin!(future);
     loop {
         match future.as_mut().poll(&mut context) {
             std::task::Poll::Ready(value) => return value,
-            std::task::Poll::Pending => std::thread::yield_now(),
+            std::task::Poll::Pending => std::thread::park(),
         }
     }
 }

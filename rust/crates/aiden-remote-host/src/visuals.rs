@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::time::Duration;
 
+use aiden_core::spawn_lock::SpawnLocked as _;
 use aiden_core::{Clock as _, EnvSnapshot, IdSource as _, RandomIds, SystemClock};
 use aiden_fs::{WriteAtomic, write_file_atomic};
 use aiden_genui_core::aiden_ui::{
@@ -591,7 +592,7 @@ fn render_now(options: &RenderServerVisualOptions) -> Option<CapturedImage> {
         cmd.env(k, v);
     }
 
-    let mut child = cmd.spawn().ok()?;
+    let mut child = cmd.spawn_locked().ok()?;
     let stdin = child.stdin.take()?;
     let stdout = child.stdout.take()?;
     let child = Arc::new(Mutex::new(child));

@@ -162,6 +162,17 @@ pub mod state {
         serve_lifetime::acquire_lease(file, false, argv_override)
     }
 
+    /// One gate per file: two stores of this process take turns, not refuse as if another process had it.
+    fn gate_of(file: &Path) -> Arc<tokio::sync::Mutex<()>> {
+        type Gate = std::sync::Weak<tokio::sync::Mutex<()>>;
+        static GATES: Mutex<BTreeMap<PathBuf, Gate>> = Mutex::new(BTreeMap::new());
+        let mut gates = GATES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        gates.retain(|_, gate| gate.strong_count() > 0);
+        let gate = gates.get(file).and_then(Gate::upgrade).unwrap_or_default();
+        gates.insert(file.to_owned(), Arc::downgrade(&gate));
+        gate
+    }
+
     /// Serialized, lease-guarded, atomic JSON document store (`JsonStore` in `state.ts`).
     #[derive(Clone)]
     pub struct JsonStore {
@@ -173,7 +184,8 @@ pub mod state {
     impl JsonStore {
         /// Creates a store backed by `file` with fallback `default`.
         pub fn new(file: impl Into<PathBuf>, default: Value) -> Self {
-            Self { file: file.into(), default, gate: Arc::new(tokio::sync::Mutex::new(())) }
+            let file = file.into();
+            Self { gate: gate_of(&file), file, default }
         }
 
         /// Path of the backing file.
@@ -1982,6 +1994,7 @@ pub mod mcp_and_oauth {
     use super::credentials::InsightCredentials;
     use super::state::{http_request, read_json_value};
     use super::*;
+    use aiden_mcp::discovery::{MCP_DISCOVERY_DEADLINES, race_deadline};
     use aiden_mcp::rpc::{McpClient, McpRequester, Transport};
     use aiden_mcp::schema::normalize_mcp_tool_input_schema;
     use aiden_mcp::secret_groups::McpServerSecretScope;
@@ -1989,6 +2002,7 @@ pub mod mcp_and_oauth {
     use aiden_mcp::transport::{McpStdioTransportOptions, StdioTransport};
     use aiden_mcp_oauth::session::ClientInformation;
     use aiden_shared::redaction::redact_diagnostic_text;
+    use std::sync::PoisonError;
 
     mod command;
     mod migration;
@@ -2134,8 +2148,8 @@ pub mod mcp_and_oauth {
         let (issuer, auth_endpoint, token_endpoint) = (meta.issuer, meta.authorization_endpoint, meta.token_endpoint);
 
         let loopback = options.loopback.unwrap_or_else(|| cli_mcp_oauth_loopback(server, None));
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", loopback.port))
-            .await
+        let listener = aiden_core::spawn_lock::bind_nonblocking(("127.0.0.1", loopback.port))
+            .and_then(tokio::net::TcpListener::from_std)
             .map_err(|e| format!("Cannot bind OAuth loopback listener: {e}"))?;
         let bound_port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let redirect_uri = if loopback.port == 0 {
@@ -2364,18 +2378,15 @@ pub mod mcp_and_oauth {
         list_changed_version: Arc<AtomicU64>,
         list_changed_notify: Arc<tokio::sync::Notify>,
         cached_inventory: tokio::sync::Mutex<Option<Vec<Value>>>,
+        /// The server said it tells of every change to its tools, so what it listed holds until then
+        /// (`createMcpToolInventoryCache` in main/services/mcp-tool-inventory.ts:611). Over HTTP nothing
+        /// listens for that, so there the tools are listed again each time.
+        tells_of_changes: bool,
         /// The server's runtime secrets, unregistered with the connection.
         secrets: McpServerSecretScope,
     }
 
     impl McpLiveConnection {
-        /// Marks this live connection's tool inventory dirty (e.g. on `notifications/tools/list_changed`).
-        pub fn mark_list_changed(&self) {
-            self.list_dirty.store(true, Ordering::SeqCst);
-            self.list_changed_version.fetch_add(1, Ordering::SeqCst);
-            self.list_changed_notify.notify_waiters();
-        }
-
         /// Returns the monotonic counter of `notifications/tools/list_changed` events observed.
         pub fn list_changed_version(&self) -> u64 {
             self.list_changed_version.load(Ordering::SeqCst)
@@ -2508,7 +2519,8 @@ pub mod mcp_and_oauth {
 
         async fn inventory(&self) -> Result<Vec<Value>, String> {
             let mut guard = self.cached_inventory.lock().await;
-            if !self.list_dirty.load(Ordering::SeqCst)
+            if self.tells_of_changes
+                && !self.list_dirty.load(Ordering::SeqCst)
                 && let Some(ref cached) = *guard
             {
                 return Ok(cached.clone());
@@ -2538,6 +2550,60 @@ pub mod mcp_and_oauth {
     type CredentialReadHook =
         Arc<dyn Fn(&str) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync>;
 
+    fn remote_descriptor(tool: &Value) -> aiden_bots::mcp_inventory::BotMcpRemoteTool {
+        let part = |key: &str| tool.get(key).map(sj_to_aj);
+        aiden_bots::mcp_inventory::BotMcpRemoteTool {
+            name: tool.get("name").and_then(Value::as_str).unwrap_or("").to_owned(),
+            description: tool.get("description").and_then(Value::as_str).map(ToOwned::to_owned),
+            input_schema: part("inputSchema"),
+            output_schema: part("outputSchema"),
+            annotations: part("annotations"),
+            execution: part("execution"),
+        }
+    }
+
+    /// The connects under way, by server id.
+    type Connects = Arc<Mutex<HashMap<String, Arc<tokio::sync::Notify>>>>;
+
+    /// One connect under way. When it ends, also because nobody waits for it any more, the callers that
+    /// waited for it look again.
+    struct Connecting {
+        connects: Connects,
+        id: String,
+    }
+
+    impl Connecting {
+        /// The connect of `id`, or the end of the one another caller makes.
+        fn begin(connects: &Connects, id: &str) -> Result<Self, tokio::sync::futures::OwnedNotified> {
+            let mut under_way = connects.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(other) = under_way.get(id) {
+                return Err(Arc::clone(other).notified_owned());
+            }
+            under_way.insert(id.to_owned(), Arc::default());
+            Ok(Self { connects: Arc::clone(connects), id: id.to_owned() })
+        }
+    }
+
+    /// A server program that has not answered yet. It ends when nobody waits for its answer any more.
+    struct Starting(Option<Arc<StdioTransport>>);
+
+    impl Drop for Starting {
+        fn drop(&mut self) {
+            if let (Some(transport), Ok(runtime)) = (self.0.take(), tokio::runtime::Handle::try_current()) {
+                drop(runtime.spawn(async move { transport.close().await }));
+            }
+        }
+    }
+
+    impl Drop for Connecting {
+        fn drop(&mut self) {
+            let ended = self.connects.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.id);
+            if let Some(ended) = ended {
+                ended.notify_waiters();
+            }
+        }
+    }
+
     /// Pooled CLI MCP client manager backed by real `aiden_mcp::transport::StdioTransport` and
     /// `ureq` TLS HTTP transport.
     #[derive(Clone)]
@@ -2546,7 +2612,7 @@ pub mod mcp_and_oauth {
         closed: Arc<AtomicBool>,
         next_inc: Arc<AtomicU64>,
         connections: Arc<tokio::sync::Mutex<HashMap<String, Arc<McpLiveConnection>>>>,
-        inflight: Arc<tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Notify>>>>,
+        inflight: Connects,
         credential_read_hook: Option<CredentialReadHook>,
     }
 
@@ -2558,7 +2624,7 @@ pub mod mcp_and_oauth {
                 closed: Arc::new(AtomicBool::new(false)),
                 next_inc: Arc::new(AtomicU64::new(1)),
                 connections: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
-                inflight: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+                inflight: Connects::default(),
                 credential_read_hook: None,
             }
         }
@@ -2661,43 +2727,36 @@ pub mod mcp_and_oauth {
                     }
                 }
                 // Coalesce concurrent connects for the same server id.
-                let wait_notify = {
-                    let mut inflight = self.inflight.lock().await;
-                    if let Some(n) = inflight.get(&id) {
-                        Some(Arc::clone(n))
-                    } else {
-                        inflight.insert(id.clone(), Arc::new(tokio::sync::Notify::new()));
-                        None
+                let connecting = match Connecting::begin(&self.inflight, &id) {
+                    Ok(connecting) => connecting,
+                    Err(other) => {
+                        other.await;
+                        if self.closed.load(Ordering::SeqCst) {
+                            return Err("MCP pool is closed.".to_owned());
+                        }
+                        continue;
                     }
                 };
-                if let Some(notify) = wait_notify {
-                    notify.notified().await;
-                    if self.closed.load(Ordering::SeqCst) {
-                        return Err("MCP pool is closed.".to_owned());
-                    }
-                    continue;
+                let opening = self.open_connection(server, &id, fp, grant_id);
+                let opened =
+                    race_deadline(opening, MCP_DISCOVERY_DEADLINES.connect_ms, "The MCP connection", None).await;
+                let conn = opened.map_err(|error| error.message().to_owned())??;
+                if self.closed.load(Ordering::SeqCst) {
+                    conn.close().await;
+                    return Err("MCP pool is closed.".to_owned());
                 }
-
-                let connect_res = self.open_connection(server, &id, fp.clone(), grant_id.clone()).await;
-                let notify = self.inflight.lock().await.remove(&id);
-                if let Ok(ref conn) = connect_res {
-                    if self.closed.load(Ordering::SeqCst) {
-                        conn.close().await;
-                        if let Some(n) = notify {
-                            n.notify_waiters();
-                        }
-                        return Err("MCP pool is closed.".to_owned());
-                    }
-                    let old = self.connections.lock().await.insert(id.clone(), Arc::clone(conn));
-                    if let Some(prev) = old {
-                        prev.close().await;
-                    }
+                let old = self.connections.lock().await.insert(id.clone(), Arc::clone(&conn));
+                drop(connecting);
+                if let Some(prev) = old {
+                    prev.close().await;
                 }
-                if let Some(n) = notify {
-                    n.notify_waiters();
-                }
-                return connect_res;
+                return Ok(conn);
             }
+        }
+
+        /// Whether `id` is connected.
+        pub(crate) async fn is_open(&self, id: &str) -> bool {
+            self.connections.lock().await.contains_key(id)
         }
 
         async fn open_connection(
@@ -2742,6 +2801,7 @@ pub mod mcp_and_oauth {
                         close_grace_ms: Some(250),
                         ..McpStdioTransportOptions::default()
                     });
+                    let mut starting = Starting(Some(Arc::clone(&transport)));
                     let client = Arc::new(McpClient::new("aiden-cli", "0.1.0"));
                     let dirty_c = Arc::clone(&list_dirty);
                     let version_c = Arc::clone(&list_changed_version);
@@ -2758,6 +2818,11 @@ pub mod mcp_and_oauth {
                         let _ignored = transport.close().await;
                         return Err(err.to_string());
                     }
+                    starting.0 = None;
+                    let tells_of_changes = client.server_capabilities().is_some_and(|told| {
+                        let tools = told.get("tools").and_then(|tools| tools.get("listChanged"));
+                        tools.and_then(aiden_json::Value::as_bool) == Some(true)
+                    });
                     Ok(Arc::new(McpLiveConnection {
                         server_id: id.to_owned(),
                         incarnation_id: inc,
@@ -2768,6 +2833,7 @@ pub mod mcp_and_oauth {
                         list_changed_version,
                         list_changed_notify,
                         cached_inventory: tokio::sync::Mutex::new(None),
+                        tells_of_changes,
                         secrets,
                     }))
                 }
@@ -2802,6 +2868,7 @@ pub mod mcp_and_oauth {
                         list_changed_version,
                         list_changed_notify,
                         cached_inventory: tokio::sync::Mutex::new(None),
+                        tells_of_changes: false,
                         secrets,
                     });
                     let _init = conn
@@ -2857,6 +2924,18 @@ pub mod mcp_and_oauth {
                 return Err(format!("MCP server {server_id} changed or was disabled."));
             }
             Ok(())
+        }
+
+        /// Everything `server` lists as it describes it, hidden or not (`inspectTools` in
+        /// `packages/cli/src/mcp.ts:808`).
+        ///
+        /// # Errors
+        /// Returns an error if connecting or listing fails.
+        pub(crate) async fn listed_tools(
+            &self,
+            server: &Value,
+        ) -> Result<Vec<aiden_bots::mcp_inventory::BotMcpRemoteTool>, String> {
+            Ok(self.connection(server).await?.inventory().await?.iter().map(remote_descriptor).collect())
         }
 
         /// Builds model-facing [`McpAgentToolHandle`]s for `server`, honoring `exposure: "hidden"`,
@@ -2956,14 +3035,7 @@ pub mod mcp_and_oauth {
                 let rname_c = raw_name.clone();
                 let hash_c = expected_schema_hash.clone();
 
-                let remote_descriptor = aiden_bots::mcp_inventory::BotMcpRemoteTool {
-                    name: raw_name.clone(),
-                    description: tool.get("description").and_then(Value::as_str).map(ToOwned::to_owned),
-                    input_schema: tool.get("inputSchema").map(sj_to_aj),
-                    output_schema: tool.get("outputSchema").map(sj_to_aj),
-                    annotations: tool.get("annotations").map(sj_to_aj),
-                    execution: tool.get("execution").map(sj_to_aj),
-                };
+                let described = remote_descriptor(&tool);
 
                 let conn_for_desc = Arc::clone(&conn);
                 let rname_for_desc = raw_name.clone();
@@ -2975,14 +3047,7 @@ pub mod mcp_and_oauth {
                         let found = current_inventory
                             .iter()
                             .find(|t| t.get("name").and_then(Value::as_str) == Some(rname_d.as_str()));
-                        Ok(found.map(|t| aiden_bots::mcp_inventory::BotMcpRemoteTool {
-                            name: rname_d,
-                            description: t.get("description").and_then(Value::as_str).map(ToOwned::to_owned),
-                            input_schema: t.get("inputSchema").map(sj_to_aj),
-                            output_schema: t.get("outputSchema").map(sj_to_aj),
-                            annotations: t.get("annotations").map(sj_to_aj),
-                            execution: t.get("execution").map(sj_to_aj),
-                        }))
+                        Ok(found.map(remote_descriptor))
                     })
                 });
 
@@ -2991,7 +3056,7 @@ pub mod mcp_and_oauth {
                     name: exposed_name,
                     label,
                     parameters: normalized_params,
-                    remote_descriptor,
+                    remote_descriptor: described,
                     live_descriptor,
                     exec: Arc::new(move |_call_id, args| {
                         let conn_c = Arc::clone(&conn_c);
@@ -3836,6 +3901,11 @@ pub mod bots_and_subagents {
             ));
             let adapter = Arc::new(BotAvatarApplicationAdapter::new(Arc::clone(&store), "cli-owner"));
             Self { store, adapter }
+        }
+
+        /// The shared photo service over the same store.
+        pub(crate) fn adapter(&self) -> Arc<BotAvatarApplicationAdapter> {
+            Arc::clone(&self.adapter)
         }
 
         /// Uploads and normalizes a Bot avatar photo with revision fencing.

@@ -24,8 +24,8 @@ pub use inventory::{
 pub use service::{
     STORAGE_SCAN_STALE_MS, StorageBroadcastEvent, StorageBroadcastKind, StorageChatMeta, StorageCleanupScope,
     StorageItemInUseError, StorageManagedWorktree, StorageServiceDependencies, StorageServiceError,
-    StorageUsageService, StorageWorkspace, ThreadPinState, WorktreeGitState, create_storage_usage_service,
-    image_hashes,
+    StorageUsageService, StorageWorkspace, ThreadPinState, WorktreeGitState, WorktreeGitStateTarget,
+    create_storage_usage_service, image_hashes,
 };
 pub use shared::{
     DEFAULT_STORAGE_INACTIVE_DAYS, STORAGE_CATEGORIES, STORAGE_CATEGORY_IDS, STORAGE_CLEANUP_ACTIONS,

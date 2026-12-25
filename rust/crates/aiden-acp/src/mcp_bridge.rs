@@ -23,7 +23,13 @@ use uuid::Uuid;
 use crate::errors::{AcpHarnessError, AcpHarnessErrorCode};
 use crate::protocol::{McpHeader, McpServer};
 
-const BODY_LIMIT: usize = 1024 * 1024;
+/// Room for the largest inline visual (512 KiB) with every byte JSON-escaped in six, plus the
+/// request around it: 3.5 MiB.
+const BODY_LIMIT: usize = 7 * 1024 * 1024 / 2;
+/// A body over the limit is read and discarded up to this many bytes and for this long, so the 413
+/// that follows reaches an agent still sending.
+const DRAIN_LIMIT: usize = 16 * 1024 * 1024;
+const DRAIN_TIME: std::time::Duration = std::time::Duration::from_secs(5);
 const SCHEMA_LIMIT: usize = 64 * 1024;
 const MAX_TOOLS: usize = 64;
 pub const BRIDGE_SERVER_NAME: &str = "aiden";
@@ -131,8 +137,8 @@ impl AcpMcpBridge {
         if let Some(existing) = self.running.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             return Ok(self.descriptor(&existing.url));
         }
-        let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
-            .await
+        let listener = aiden_core::spawn_lock::bind_nonblocking(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .and_then(TcpListener::from_std)
             .map_err(|_| AcpHarnessError::new(AcpHarnessErrorCode::Spawn, "The tool bridge could not start."))?;
         let addr = listener
             .local_addr()
@@ -190,6 +196,36 @@ impl AcpMcpBridge {
     }
 }
 
+/// The request's body, or `None` when it is over [`BODY_LIMIT`] by its declared length or as it
+/// arrives. A larger body is drained, not kept.
+async fn read_body(mut body: Incoming, declared: Option<usize>) -> Result<Option<Vec<u8>>, hyper::Error> {
+    if declared.is_some_and(|length| length > DRAIN_LIMIT) {
+        return Ok(None);
+    }
+    let mut kept = Vec::new();
+    if declared.is_none_or(|length| length <= BODY_LIMIT) {
+        loop {
+            let Some(frame) = body.frame().await else { return Ok(Some(kept)) };
+            let Ok(chunk) = frame?.into_data() else { continue };
+            if kept.len() + chunk.len() > BODY_LIMIT {
+                break;
+            }
+            kept.extend_from_slice(&chunk);
+        }
+    }
+    let mut size = std::mem::take(&mut kept).len();
+    let drain = async {
+        while let Some(Ok(frame)) = body.frame().await {
+            size += frame.data_ref().map_or(0, Bytes::len);
+            if size > DRAIN_LIMIT {
+                break;
+            }
+        }
+    };
+    drop(tokio::time::timeout(DRAIN_TIME, drain).await);
+    Ok(None)
+}
+
 async fn handle_http(
     req: Request<Incoming>,
     token: String,
@@ -210,8 +246,21 @@ async fn handle_http(
             .unwrap_or_else(|_| Response::new(Full::new(Bytes::new()))));
     }
 
-    let collected = match req.into_body().collect().await {
-        Ok(c) => c.to_bytes(),
+    let declared = req.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse().ok());
+    let collected = match read_body(req.into_body(), declared).await {
+        Ok(Some(body)) => body,
+        // Say why, so the agent can send something smaller instead of retrying.
+        Ok(None) => {
+            let mut response = json_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                &json!({"jsonrpc":"2.0","id":null,"error":{
+                    "code":-32600,
+                    "message":"The tool request is larger than Aiden accepts (3.5 MiB).",
+                }}),
+            );
+            response.headers_mut().insert("connection", http::HeaderValue::from_static("close"));
+            return Ok(response);
+        }
         Err(_) => {
             return Ok(json_response(
                 StatusCode::BAD_REQUEST,
@@ -219,12 +268,6 @@ async fn handle_http(
             ));
         }
     };
-    if collected.len() > BODY_LIMIT {
-        return Ok(json_response(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            &json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"The tool request is too large."}}),
-        ));
-    }
     let Ok(body) = serde_json::from_slice::<Value>(&collected) else {
         return Ok(json_response(
             StatusCode::BAD_REQUEST,
