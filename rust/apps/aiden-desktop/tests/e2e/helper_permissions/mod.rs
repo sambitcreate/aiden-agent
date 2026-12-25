@@ -11,6 +11,8 @@
 //! - `subagent-child-runner.ts` 783-800: the project's own language server runs only for an
 //!   implementer with shell access in Full with an acceptance gate.
 
+mod connector_cards;
+mod phone_cards;
 mod started_chat;
 mod workflow_stages;
 
@@ -73,9 +75,12 @@ pub(crate) fn scenario(
 }
 
 /// The allow button of the approval card on screen (`chat-approval-card.tsx:786-801`: "Allow for
-/// run" for an implementer's run grant, else "Allow once").
+/// run" for an implementer's run grant, else "Allow once", with a warning when an earlier try of the
+/// same connector call never answered).
 pub(crate) fn allow_button(app: &AppHarness) -> Option<&'static str> {
-    ["Allow once", "Allow for run"].into_iter().find(|name| app.button(name).is_some())
+    ["Allow once", "Allow for run", "Allow once after unknown outcome"]
+        .into_iter()
+        .find(|name| app.button(name).is_some())
 }
 
 /// What the open card shows: the texts of every live element, joined.
@@ -193,4 +198,36 @@ fn an_implementers_commands_share_one_grant_for_the_run() {
             assert_eq!(cards[0].0, "Allow for run", "{mode:?}");
         }
     }
+}
+
+/// A task of several lines, longer than a row shows, starts and is kept like any other
+/// (`subagent-foreground-persistence-v2.ts:1514` `task: canonical.taskPreview`).
+#[test]
+fn a_helper_with_a_long_task_of_several_lines_runs_and_is_saved() {
+    let mut app = launch(Mode::Ask);
+    let marker = "E2E helper with a long task";
+    let child = scenario(&app, marker, Vec::new(), "Read every point.");
+    let task = format!("{marker}\n\n{}", "- Read this point of the plan with care.\n".repeat(12));
+    let prompt = "Helper permissions: hand over the whole plan.";
+    let lead = scenario(
+        &app,
+        prompt,
+        vec![call(
+            "subagent",
+            aiden_json::json!({
+                "execution": "foreground",
+                "tasks": [{ "role": "scout", "label": "Long task", "task": task }]
+            }),
+        )],
+        "The lead has its answer.",
+    );
+    app.send_with_button(prompt);
+    app.wait_until("the turn ends", |a| a.has_text_containing("The lead has its answer."));
+    assert!(child.state().completed, "{:?}", lead.state().results);
+    let chat_id = app.state().open_chat_id().expect("the chat").to_owned();
+    let store = app.state().services.subagent_tools.run_store_v2.clone().expect("V2 run store");
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    app.wait_until("the run is saved", |_| {
+        runtime.block_on(store.list_by_chat(&chat_id)).is_ok_and(|runs| runs.iter().any(|run| run.label == "Long task"))
+    });
 }

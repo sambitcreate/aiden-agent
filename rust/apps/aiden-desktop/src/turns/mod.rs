@@ -2124,6 +2124,7 @@ impl App {
             }
         }
         let mut hook_notice: Option<(String, Option<String>)> = None;
+        let asked = matches!(event.body, GenerationEventBody::Approval(_)).then(|| event.notification_payload());
         match event.body {
             GenerationEventBody::Delta { delta, reset } => {
                 if reset {
@@ -2190,13 +2191,15 @@ impl App {
                 self.turns.approval_owners.insert(prompt.approval_id.clone(), event.owner.clone());
                 let now = self.env.clock.now_ms() as f64;
                 self.turns.approval_since.entry(chat_id.clone()).or_insert(now);
-                // `hostRunRegistry.publish("chat:approval")`: the Inbox's live approval row.
-                let mut run_payload = Object::new();
-                run_payload.insert("approvalId", prompt.approval_id.as_str().into());
-                run_payload.insert("summary", prompt.summary.as_str().into());
-                run_payload.insert("toolCallId", prompt.tool_call_id.as_str().into());
-                run_payload.insert("toolName", prompt.tool_name.as_str().into());
-                self.services.run_records.publish(&event.stream_id, "chat:approval", &Value::Object(run_payload));
+                // `recordRunNotification(hostRunRegistry, streamId, "chat:approval", prompt)`: the whole
+                // prompt, so that a phone's card shows the details (or, when it cannot, refuses Allow).
+                // The chat's own calls carry their preview there, which only this window shows.
+                if let Some(Value::Object(mut asked)) = asked.flatten() {
+                    if prompt.preview.is_none() && pending.preview.is_some() {
+                        asked.remove("details");
+                    }
+                    self.services.run_records.publish(&event.stream_id, "chat:approval", &Value::Object(asked));
+                }
                 // `rememberInterruptedWait`: a quit or crash offers the approval again.
                 self.services.interrupted_waits.remember(
                     &chat_id,
