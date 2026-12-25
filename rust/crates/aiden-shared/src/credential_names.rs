@@ -4,11 +4,15 @@
 //! A name is read word by word (`linearAPIKey` and `LINEAR_API_KEY` are both `linear api key`), so
 //! no prefix, suffix or spelling hides it, and `maxTokens` or `next_page_token` stay readable. Main
 //! has a list of spellings instead (`.orch/ELECTRON-DEFECTS.md`).
+//!
+//! Where the value of such a name starts and ends is in [`crate::credential_value`].
 
 use std::ops::Range;
 use std::sync::LazyLock;
 
 use regex::Regex;
+
+use crate::credential_value::escape_rest;
 
 /// `nameSegments`: the lower-case words of a name, split at punctuation and case changes.
 pub fn name_words(name: &str) -> Vec<String> {
@@ -37,7 +41,8 @@ pub fn name_words(name: &str) -> Vec<String> {
     words
 }
 
-/// Words after a credential's name that do not change what it is (`SECRET_KEY_BASE`, `API_KEY_2`).
+/// Words after a credential's name that do not change what it is (`SECRET_KEY_BASE`, `API_KEY_2`,
+/// `API_TOKEN_V2`).
 const SUFFIXES: &[&str] = &[
     "backup",
     "base",
@@ -54,25 +59,47 @@ const SUFFIXES: &[&str] = &[
     "secondary",
     "staging",
     "test",
+    "v",
+    "value",
 ];
 /// One word that is a credential, also at the end of a longer lower-case word (`dbpassword`).
 const WORD_ENDINGS: &[&str] = &[
     "accesskey",
     "accesstoken",
     "apikey",
+    "apisecret",
+    "apitoken",
+    "appsecret",
     "authtoken",
+    "bottoken",
     "clientsecret",
+    "dbpass",
+    "dbpwd",
     "passphrase",
     "passwd",
     "password",
     "privatekey",
     "refreshtoken",
     "secretkey",
+    "sessiontoken",
 ];
-const WORDS: &[&str] = &["authorization", "cookie", "credential", "credentials", "pgpass", "pwd", "secret", "token"];
+const WORDS: &[&str] = &[
+    "authorization",
+    "cookie",
+    "credential",
+    "credentials",
+    "creds",
+    "jwt",
+    "pgpass",
+    "pwd",
+    "secret",
+    "secrets",
+    "token",
+];
 /// What makes a `key` a credential. A database, cache or message key is not one.
 const KEY_KINDS: &[&str] = &[
     "access",
+    "account",
     "admin",
     "anthropic",
     "api",
@@ -129,6 +156,34 @@ const PASS_KINDS: &[&str] = &[
     "postgres", "proxy", "redis", "registry", "root", "smtp", "ssh", "user",
 ];
 
+/// `TESTS_PASS` and `RENDER_PASS`, the only environment names in `_PASS` that are not a password.
+const ORDINARY_PASSES: &[&str] =
+    &["build", "check", "checks", "compiler", "first", "lint", "render", "second", "shader", "shadow", "test", "tests"];
+/// Whose personal access token a `pat` is, outside environment names.
+const PAT_KINDS: &[&str] = &["ado", "azure", "devops", "git", "github", "gitlab"];
+/// What makes a `token` a piece of text or a place in a list, which a reader needs: `next_page_token`,
+/// `cost_per_token`, `eos_token`.
+const ORDINARY_TOKENS: &[&str] = &[
+    "bos",
+    "cls",
+    "continuation",
+    "eos",
+    "first",
+    "last",
+    "mask",
+    "max",
+    "min",
+    "next",
+    "pad",
+    "page",
+    "per",
+    "sep",
+    "total",
+    "unk",
+];
+/// A first word that asks or tells something about a credential: `hasCredentials`, `--no-password`.
+const QUESTIONS: &[&str] = &["generate", "has", "is", "needs", "no", "requires", "show"];
+
 /// The words of a name without its suffixes, and whether it is written like an environment name.
 fn credential_words(name: &str) -> (Vec<String>, bool) {
     let mut words = name_words(name);
@@ -148,10 +203,15 @@ pub fn is_credential_name(name: &str) -> bool {
     let Some((last, before)) = words.split_last() else { return false };
     let kind = before.last().map(String::as_str);
     let is = |list: &[&str]| kind.is_some_and(|kind| list.contains(&kind));
+    if is_ordinary(&words) {
+        return false;
+    }
     match last.as_str() {
-        "token" => !is_ordinary_token(kind),
         "key" => is(KEY_KINDS) || (environment && kind.is_some() && !is(ORDINARY_KEYS)),
-        "pass" => is(PASS_KINDS) || (environment && kind.is_some()),
+        "keys" => is(KEY_KINDS),
+        "pass" => is(PASS_KINDS) || (environment && kind.is_some() && !is(ORDINARY_PASSES)),
+        "passwords" => true,
+        "pat" => is(PAT_KINDS) || (environment && kind.is_some()),
         "string" => is(&["connection"]),
         "url" => is(&["database", "db"]),
         "id" => is(&["session"]) || words.ends_with(&["access".into(), "key".into(), "id".into()]),
@@ -159,24 +219,26 @@ pub fn is_credential_name(name: &str) -> bool {
     }
 }
 
-/// `next_page_token`: a place in a list, which a reader needs.
-fn is_ordinary_token(kind: Option<&str>) -> bool {
-    kind.is_some_and(|kind| ["continuation", "next", "page"].contains(&kind))
+/// Whether these words end in a credential's and yet name something that a reader needs.
+fn is_ordinary(words: &[String]) -> bool {
+    let Some((last, before)) = words.split_last() else { return true };
+    let is = |word: Option<&String>, list: &[&str]| word.is_some_and(|word| list.contains(&word.as_str()));
+    is(before.first(), QUESTIONS) || (last == "token" && is(before.last(), ORDINARY_TOKENS))
 }
 
-/// Whether the name that ends at `end` is one a reader needs, although it ends in `token`.
-pub(crate) fn names_ordinary_token(text: &str, end: usize) -> bool {
+/// Whether the name that ends at `end` is one a reader needs, although it ends in `token` or
+/// `password`.
+pub(crate) fn names_ordinary_value(text: &str, end: usize) -> bool {
     // A name is short: a longer run is hostile text, which must not be read again and again.
-    let start = text.as_bytes()[..end]
+    let bytes = text.as_bytes();
+    let length = bytes[..end]
         .iter()
         .rev()
         .take(64)
         .take_while(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
         .count();
-    let words = name_words(&text[end - start..end]);
-    words
-        .split_last()
-        .is_some_and(|(last, before)| last == "token" && is_ordinary_token(before.last().map(String::as_str)))
+    let start = end - length;
+    is_ordinary(&name_words(&text[(start + escape_rest(bytes, start)).min(end)..end]))
 }
 
 /// `name = value` in text.
@@ -189,17 +251,31 @@ pub(crate) struct Assignment {
 /// The next assignment at or after `from` whose name owns a credential. A refused one is stepped
 /// over whole, so no text is read twice.
 pub(crate) fn next_credential_assignment(text: &str, from: usize) -> Option<Assignment> {
-    static ASSIGNMENT: LazyLock<Option<Regex>> = LazyLock::new(|| {
-        Regex::new(concat!(
-            r"([A-Za-z][A-Za-z0-9]*(?:[_.-]+[A-Za-z0-9]+)*)",
-            r#"((?:\\*["'`])?(?:\*{1,2}|_{1,2}|~~)?\s*(?::=|=>|:|={1,3})\s*)"#,
-        ))
-        .ok()
+    // Without and with full-width separators, which make the search slower.
+    static ASSIGNMENT: LazyLock<[Option<Regex>; 2]> = LazyLock::new(|| {
+        ["", "|：|＝"].map(|wide| {
+            let name = r"([A-Za-z][A-Za-z0-9]*(?:[_.-]+[A-Za-z0-9]+)*)";
+            // `config["password"] = …` has a bracket behind the quote.
+            let end = r#"(?:\\*["'`]\]?)?(?:\*{1,2}|_{1,2}|~~)?"#;
+            Regex::new(&format!(r"{name}({end}\s*(?::=|=>|:|={{1,3}}{wide})\s*)")).ok()
+        })
     });
+    let [Some(narrow), Some(wide)] = &*ASSIGNMENT else { return None };
+    let next = |search: usize| {
+        let found = narrow.captures_at(text, search);
+        let end = found.as_ref().and_then(|found| found.get(0)).map_or(text.len(), |whole| whole.end());
+        let is_wide = ["：", "＝"].iter().any(|separator| text[search..end].contains(separator));
+        if is_wide { wide.captures_at(text, search) } else { found }
+    };
     let mut search = from;
-    while let Some(found) = ASSIGNMENT.as_ref()?.captures_at(text, search) {
+    while let Some(found) = next(search) {
         let (whole, name, separator) = (found.get(0)?, found.get(1)?, found.get(2)?);
         search = whole.end();
+        let start = name.start() + escape_rest(text.as_bytes(), name.start());
+        if start >= name.end() {
+            continue;
+        }
+        let name = labelled_key_start(text, from, &(start..name.end()))..name.end();
         let value = &text[search..];
         // A few characters are enough to tell a number, and the value may be hostile text.
         let first: String =
@@ -216,18 +292,63 @@ pub(crate) fn next_credential_assignment(text: &str, from: usize) -> Option<Assi
         };
         let is_pass = |word: &String| word == "pass";
         let owns = || {
-            let (words, _) = credential_words(name.as_str());
-            if words.last().is_some_and(is_pass) && plain {
-                // `TESTS_PASS=12` counts something.
+            let written = &text[name.clone()];
+            let (words, _) = credential_words(written);
+            let counted = |word: &String| is_pass(word) || ["keys", "passwords", "secrets"].contains(&word.as_str());
+            if words.last().is_some_and(counted) && plain {
+                // `TESTS_PASS=12` and `apiKeys: 3` count something.
                 return false;
             }
-            is_credential_name(name.as_str()) || (words.len() == 1 && is_pass(&words[0]) && separator.as_str() == "=")
+            is_credential_name(written) || (words.len() == 1 && is_pass(&words[0]) && separator.as_str() == "=")
         };
         if accepted && owns() {
-            return Some(Assignment { name: name.range(), value: search });
+            return Some(Assignment { name, value: search });
         }
     }
     None
+}
+
+/// Where the name of `Secret Access Key: …` starts, not before `from`: a lone `key` with up to two words
+/// in front of it. A key without a kind stays one word: `Press key: Enter`.
+fn labelled_key_start(text: &str, from: usize, name: &Range<usize>) -> usize {
+    if !["key", "keys"].iter().any(|key| text[name.clone()].eq_ignore_ascii_case(key)) {
+        return name.start;
+    }
+    let bytes = text.as_bytes();
+    let (mut start, mut label) = (name.start, name.start);
+    for _ in 0..2 {
+        let Some(blank) = label.checked_sub(1).filter(|at| bytes[*at] == b' ') else { break };
+        let letters = bytes[..blank].iter().rev().take(17).take_while(|byte| byte.is_ascii_alphabetic()).count();
+        if letters == 0 || letters > 16 || blank - letters < from {
+            break;
+        }
+        label = blank - letters;
+        if is_credential_name(&text[label..name.end]) {
+            start = label;
+        }
+    }
+    start
+}
+
+/// First words of a sentence behind a colon: `**Credentials:** they stay in the profile`.
+const SENTENCE_STARTS: &[&str] = &[
+    "all", "always", "an", "any", "each", "every", "it", "its", "never", "no", "only", "please", "that", "there",
+    "these", "they", "this", "those", "we", "you", "your",
+];
+
+/// Whether `text` starts with a sentence: one of its usual first words, then at least three more words
+/// of plain letters on the same line.
+pub(crate) fn is_ordinary_sentence(text: &str) -> bool {
+    let mut words = text.lines().next().unwrap_or_default().split_whitespace();
+    let first = words.next().unwrap_or_default().to_ascii_lowercase();
+    (SENTENCE_STARTS.contains(&first.as_str()) || SENTENCE_WORDS.contains(&first.as_str()))
+        && words.by_ref().take(3).filter(|word| is_plain_word(word)).count() == 3
+}
+
+/// A word of a sentence: letters, with punctuation behind them.
+pub(crate) fn is_plain_word(word: &str) -> bool {
+    let letters = word.trim_end_matches(['.', ',', ':', '!', '?', ')']);
+    !letters.is_empty() && letters.chars().all(|ch| ch.is_alphabetic() || matches!(ch, '-' | '\''))
 }
 
 /// Words that follow a flag in a sentence about it (`use --token to sign in`).
@@ -269,28 +390,61 @@ const SENTENCE_WORDS: &[&str] = &[
     "without",
 ];
 
-/// Mask the word after a flag that takes a credential (`--password hunter2`).
+/// Mask the word after a flag that takes a credential (`--password hunter2`, `-token x`).
 pub(crate) fn mask_flag_values(text: &str, placeholder: &str) -> String {
-    static FLAG: LazyLock<Option<Regex>> =
-        LazyLock::new(|| Regex::new(r#"--([A-Za-z][A-Za-z0-9_-]*)[ \t]+("[^"\r\n]*"|'[^'\r\n]*'|[^\s"',;<>]+)"#).ok());
-    let Some(flag) = FLAG.as_ref().filter(|_| text.contains("--")) else { return text.to_owned() };
+    static FLAG: LazyLock<Option<Regex>> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(--?)([A-Za-z][A-Za-z0-9_-]*)",
+            // The value may stand on the next line of a shell command.
+            r"(?:[ \t]+(?:\\\r?\n[ \t]*)?)",
+            r#"("[^"\r\n]*"?|'[^'\r\n]*'?|[^\s"'<>]+)"#,
+        ))
+        .ok()
+    });
+    let Some(flag) = FLAG.as_ref().filter(|_| text.contains('-')) else { return text.to_owned() };
     let mut out = String::with_capacity(text.len());
-    let mut copied = 0;
-    for found in flag.captures_iter(text) {
-        let (Some(whole), Some(name), Some(value)) = (found.get(0), found.get(1), found.get(2)) else { continue };
+    let (mut copied, mut search) = (0, 0);
+    while let Some(found) = flag.captures_at(text, search) {
+        let (Some(whole), Some(dashes), Some(name), Some(value)) =
+            (found.get(0), found.get(1), found.get(2), found.get(3))
+        else {
+            break;
+        };
+        // The word may be a flag itself, with a value of its own.
+        search = value.start();
         let before = text[..whole.start()].chars().next_back();
-        let owns = !name.as_str().to_ascii_lowercase().ends_with("credentials")
-            && (is_credential_name(name.as_str()) || name.as_str() == "pass");
-        let readable = value.as_str().starts_with(['-', '[', '$', '*'])
-            || SENTENCE_WORDS.contains(&value.as_str().to_ascii_lowercase().trim_end_matches(['.', ':']));
-        if owns && !readable && !before.is_some_and(|ch| ch.is_alphanumeric() || ch == '-') {
+        let starts = match dashes.as_str() {
+            "--" => before.is_none_or(|ch| !ch.is_alphanumeric() && ch != '-'),
+            _ => before.is_none_or(|ch| ch.is_whitespace() || matches!(ch, '"' | '\'')),
+        };
+        let word = value.as_str().trim_end_matches([',', ';']);
+        if starts && is_credential_flag(name.as_str()) && !word.is_empty() && !is_readable_argument(word) {
             out.push_str(&text[copied..value.start()]);
             out.push_str(placeholder);
-            copied = value.end();
+            copied = value.start() + word.len();
+            search = value.end();
         }
     }
     out.push_str(&text[copied..]);
     out
+}
+
+/// Whether a flag of this name takes a credential. `--credentials` takes a file.
+pub(crate) fn is_credential_flag(name: &str) -> bool {
+    !name.to_ascii_lowercase().ends_with("credentials") && (is_credential_name(name) || name == "pass")
+}
+
+/// Whether the word behind such a flag is a word of a sentence, a variable, another flag, or masked.
+pub(crate) fn is_readable_argument(word: &str) -> bool {
+    // `-q7Zp0xW3` is a value that starts with a dash.
+    let flag = word.starts_with('-') && (word.starts_with("--") || word.len() < 8 || !holds_digit(word));
+    flag || word.starts_with(['[', '$', '*'])
+        || matches!(word, "true" | "false")
+        || SENTENCE_WORDS.contains(&word.to_ascii_lowercase().trim_end_matches(['.', ':']))
+}
+
+pub(crate) fn holds_digit(word: &str) -> bool {
+    word.bytes().any(|byte| byte.is_ascii_digit())
 }
 
 #[cfg(test)]

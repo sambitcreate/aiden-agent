@@ -56,5 +56,6 @@ pub mod subagent_tool;
 pub mod supervisor;
 mod transcript_sanitize_cache;
 pub mod transcript_store;
+mod unsafe_lines;
 pub mod wire;
 pub mod worktree_hybrid;

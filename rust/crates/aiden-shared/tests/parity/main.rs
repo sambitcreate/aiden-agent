@@ -25,6 +25,8 @@ mod chat_row_state;
 mod command_output_redaction;
 mod command_reading;
 mod computer_noun;
+mod credential_forms;
+mod credential_table;
 mod follow_through;
 mod gemini_usage_scope;
 mod mcp_apps;

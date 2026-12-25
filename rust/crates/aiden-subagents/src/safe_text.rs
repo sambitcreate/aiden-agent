@@ -13,8 +13,10 @@ use base64::Engine as _;
 use icu_normalizer::ComposingNormalizerBorrowed;
 use regex::Regex;
 
+use crate::unsafe_lines::{clean_without_control_splits, hide_unsafe_lines};
+
 static ANSI_ESCAPE_RE: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|[()][0-2A-Z])").ok());
+    LazyLock::new(|| Regex::new(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()][0-2A-Z])").ok());
 
 static SAFE_ID_RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9._:-]+$").ok());
 
@@ -564,6 +566,16 @@ fn is_prose_short_secret_value(key_lower: &str, raw_val: &str) -> bool {
     false
 }
 
+/// Whether what follows such a name is not source code (`pin::Pin<…>`) and, for a PIN, not a sentence
+/// (`library pin: Keep 1.2.0`): it is a number, or the only word.
+fn may_be_short_secret(key_lower: &str, value: &str) -> bool {
+    let mut words = value.split_whitespace();
+    let first = words.next().unwrap_or_default().trim_end_matches(['.', ',', ';', ')', '}', ']']);
+    let number = first.bytes().any(|byte| byte.is_ascii_digit())
+        && first.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+    !value.starts_with(':') && (!key_lower.contains("pin") || number || words.next().is_none())
+}
+
 /// Redacts inline secret-named values (`OTP: 731905`, `PIN=4821`, `CVV: 381`, `Seed phrase: ...`,
 /// `Recovery codes: ...`, `Signature: abcdef0123456789`, etc.) while preserving prose.
 pub fn redact_secret_named_same_line_values(value: &str) -> String {
@@ -610,8 +622,12 @@ pub fn redact_secret_named_same_line_values(value: &str) -> String {
                 let Some(rest) = caps.get(2) else { continue };
                 let key_lower =
                     prefix.as_str().trim_end_matches([':', '=', ' ', '\t', '"', '\'']).trim().to_ascii_lowercase();
-                let rest_str = rest.as_str();
-                if is_prose_short_secret_value(&key_lower, rest_str) {
+                // `**OTP:** 731905`: the marks belong to the name.
+                let marks = rest.as_str().trim_start_matches(['*', '_', '~']);
+                let marks = if marks.starts_with(' ') { rest.as_str().len() - marks.trim_start().len() } else { 0 };
+                let rest_str = &rest.as_str()[marks..];
+                let prefix = &s[prefix.start()..prefix.end() + marks];
+                if is_prose_short_secret_value(&key_lower, rest_str) || !may_be_short_secret(&key_lower, rest_str) {
                     replaced.push_str(&s[cursor..full.end()]);
                     cursor = full.end();
                     continue;
@@ -635,10 +651,10 @@ pub fn redact_secret_named_same_line_values(value: &str) -> String {
                 };
                 replaced.push_str(&s[cursor..full.start()]);
                 if redact_whole {
-                    replaced.push_str(prefix.as_str());
+                    replaced.push_str(prefix);
                     replaced.push_str("[REDACTED]");
                 } else if looks_secret_tok {
-                    replaced.push_str(prefix.as_str());
+                    replaced.push_str(prefix);
                     replaced.push_str("[REDACTED]");
                     let trailing_punct = &first_tok[tok_clean.len()..];
                     replaced.push_str(trailing_punct);
@@ -896,7 +912,13 @@ fn contains_obfuscated_assignment_key(value: &str) -> bool {
         }
         let raw_key: String = chars[start..end].iter().collect();
         let norm_key = ComposingNormalizerBorrowed::new_nfkc().normalize(&raw_key).into_owned();
-        let key = norm_key.trim_matches(['"', '\'', '`']);
+        // Marks around a name (`**Credentials:**`, `"/session"`) hide nothing from the other rules, and
+        // `sessionId?: string` is a type.
+        let line = chars[delim + 1..].iter().take_while(|ch| **ch != '\n');
+        let optional = !line.take(80).any(|ch| ch.is_ascii_digit() || matches!(ch, '"' | '\'' | '`'));
+        let key = norm_key.trim_start_matches(|ch: char| ch.is_ascii_punctuation());
+        let key = key.trim_end_matches(['"', '\'', '`']);
+        let key = if optional { key.trim_end_matches(['?', '!']) } else { key };
         let has_non_ascii = key.chars().any(|c| (c as u32) > 0x7f);
         let mut skeleton = String::new();
         let mut ascii_signals = 0usize;
@@ -1164,11 +1186,27 @@ fn sanitize_paths(value: &str) -> String {
             s = re.replace_all(&s, "${1}[REDACTED ABSOLUTE PATH]${2}").into_owned();
         }
     }
-    for (idx, orig) in preserved.into_iter().enumerate() {
-        let ph = format!("{prefix}{idx}END");
-        s = s.replace(&ph, &orig);
+    sanitize_credentials_only(&restore_preserved(&s, &prefix, &preserved))
+}
+
+/// Put the parts back that `prefix` and their number stand for. A part holds only earlier ones.
+fn restore_preserved(text: &str, prefix: &str, preserved: &[String]) -> String {
+    let mut parts = text.split(prefix);
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let number = part.split_once("END").and_then(|(number, rest)| Some((number.parse::<usize>().ok()?, rest)));
+        match number.filter(|(number, _)| *number < preserved.len()) {
+            Some((number, rest)) => {
+                out.push_str(&restore_preserved(&preserved[number], prefix, &preserved[..number]));
+                out.push_str(rest);
+            }
+            None => {
+                out.push_str(prefix);
+                out.push_str(part);
+            }
+        }
     }
-    sanitize_credentials_only(&s)
+    out
 }
 
 fn is_default_ignorable(ch: char) -> bool {
@@ -1884,9 +1922,13 @@ fn encoded_payload_is_unsafe(value: &str, include_env: bool) -> bool {
         let mut decoded_candidates = Vec::new();
         if let Some((escaped, had_ctrl)) = decode_javascript_escape_layer(&candidate) {
             if had_ctrl {
-                let compact: String =
-                    escaped.chars().filter(|c| !is_non_line_control(*c) && *c != '\n' && *c != '\r').collect();
-                if !compact.is_empty() {
+                // Line by line: a name that is masked already would take the next line for its value.
+                let compact = |line: &str| {
+                    let line = decode_javascript_escape_layer(line).map_or_else(|| line.to_owned(), |(text, _)| text);
+                    line.replace(|c| is_non_line_control(c) || matches!(c, '\n' | '\r'), "")
+                };
+                let compact = candidate.split('\n').map(compact).collect::<Vec<_>>().join("\n");
+                if !compact.trim().is_empty() {
                     decoded_candidates.push(compact);
                 }
             }
@@ -2141,18 +2183,19 @@ fn sanitize_with_policy(value: &str, hide_paths: bool) -> String {
         Some(re) => re.replace_all(&lf, "").into_owned(),
         None => lf,
     });
-    let had_controls = no_ansi.chars().any(is_non_line_control);
-    let spaced: String = if had_controls {
-        no_ansi.chars().map(|c| if is_non_line_control(c) { ' ' } else { c }).collect()
-    } else {
-        no_ansi.clone()
-    };
+    clean_without_control_splits(&no_ansi, "[REDACTED CREDENTIAL]", is_non_line_control, |spaced| {
+        sanitize_plain_text(spaced, hide_paths)
+    })
+}
+
+/// The text without control characters.
+fn sanitize_plain_text(spaced: &str, hide_paths: bool) -> String {
     let pass = |text: &str| {
         let safe = redact_secret_named_same_line_values(&sanitize_credentials_only(text));
         if hide_paths { sanitize_paths(&safe) } else { safe }
     };
     // Blocks first: the credential pass would take the first line of a block and leave the rest.
-    let blocks = redact_multiline_credential_blocks(&spaced);
+    let blocks = redact_multiline_credential_blocks(spaced);
     let mut safe = pass(&redact_sensitive_next_line_blocks(&blocks, false));
     for _ in 0..2 {
         let next = pass(&safe);
@@ -2161,16 +2204,9 @@ fn sanitize_with_policy(value: &str, hide_paths: bool) -> String {
         }
         safe = next;
     }
-    if non_markdown_policy_is_unsafe(&safe, false) {
-        return ENCODED_TEXT_REDACTION.to_owned();
-    }
-    if had_controls {
-        let compact: String = no_ansi.chars().filter(|c| !is_non_line_control(*c)).collect();
-        if sanitize_credentials_only(&compact) != compact || non_markdown_policy_is_unsafe(&compact, false) {
-            return "[REDACTED CREDENTIAL]".to_owned();
-        }
-    }
-    safe
+    hide_unsafe_lines(&safe, ENCODED_TEXT_REDACTION, reads_as_prose_line, |text| {
+        non_markdown_policy_is_unsafe(text, false)
+    })
 }
 
 /// Result of `sanitize_subagent_snapshot_text_with_facts`.
@@ -2198,13 +2234,21 @@ pub fn sanitize_subagent_snapshot_text(value: &str) -> String {
         Some(re) => re.replace_all(&lf, "").into_owned(),
         None => lf,
     });
-    let had_controls = no_ansi.chars().any(is_non_line_control);
-    let spaced: String = if had_controls {
-        no_ansi.chars().map(|c| if is_non_line_control(c) { ' ' } else { c }).collect()
-    } else {
-        no_ansi.clone()
-    };
-    let pem_and_blocks = redact_sensitive_next_line_blocks(&redact_multiline_credential_blocks(&spaced), true);
+    let safe =
+        clean_without_control_splits(&no_ansi, CONTROL_SPLIT_REDACTION, is_non_line_control, sanitize_plain_snapshot);
+    let without_controls = || no_ansi.replace(is_non_line_control, "");
+    if renderer_markdown_is_unsafe(&safe)
+        || (no_ansi.contains(is_non_line_control)
+            && renderer_markdown_is_unsafe(&sanitize_plain_snapshot(&without_controls())))
+    {
+        return MARKDOWN_CONTENT_REDACTION.to_owned();
+    }
+    safe
+}
+
+/// The text of a snapshot without control characters. Its Markdown is not checked yet.
+fn sanitize_plain_snapshot(spaced: &str) -> String {
+    let pem_and_blocks = redact_sensitive_next_line_blocks(&redact_multiline_credential_blocks(spaced), true);
     let mut safe = redact_quoted_and_setting_named_values(&redact_secret_named_same_line_values(&sanitize_variant(
         &pem_and_blocks,
         true,
@@ -2256,23 +2300,9 @@ pub fn sanitize_subagent_snapshot_text(value: &str) -> String {
         }
         safe = next;
     }
-    if non_markdown_policy_is_unsafe(&safe, true) {
-        return ENCODED_TEXT_REDACTION.to_owned();
-    }
-    if had_controls {
-        let compact: String = no_ansi.chars().filter(|c| !is_non_line_control(*c)).collect();
-        let compact_safe = sanitize_variant(&compact, true);
-        if compact_safe != compact || non_markdown_policy_is_unsafe(&compact_safe, true) {
-            return CONTROL_SPLIT_REDACTION.to_owned();
-        }
-        if renderer_markdown_is_unsafe(&compact_safe) {
-            return MARKDOWN_CONTENT_REDACTION.to_owned();
-        }
-    }
-    if renderer_markdown_is_unsafe(&safe) {
-        return MARKDOWN_CONTENT_REDACTION.to_owned();
-    }
-    safe
+    hide_unsafe_lines(&safe, ENCODED_TEXT_REDACTION, reads_as_prose_line, |text| {
+        non_markdown_policy_is_unsafe(text, true)
+    })
 }
 
 fn identifier_encoding_slices_are_safe(value: &str) -> bool {

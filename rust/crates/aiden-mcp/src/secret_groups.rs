@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 use aiden_json::{Object, Value};
-use aiden_shared::credential_names::name_words;
+use aiden_shared::credential_names::{is_credential_name, name_words};
 use aiden_shared::redaction::{clear_secret_group, replace_secret_group};
 use regex::Regex;
 use url::Url;
@@ -82,11 +82,13 @@ const SECRET_NAME_SEGMENTS: &[&str] = &[
     "cookies",
     "credential",
     "credentials",
+    "creds",
     "dsn",
     "jwt",
     "key",
     "keys",
     "pass",
+    "passcode",
     "passphrase",
     "passwd",
     "password",
@@ -152,11 +154,12 @@ const NON_SECRET_NAME_SUFFIXES: &[&str] = &[
     "ms",
 ];
 
-/// `hasSecretNameIntent`: a config, query or flag name that says it holds a secret.
+/// `hasSecretNameIntent`: a config, query or flag name that says it holds a secret: one of main's words,
+/// or a name that every redactor hides in text (`NGROK_AUTHTOKEN`, `MYSQL_PWD`).
 fn has_secret_name_intent(name: &str) -> bool {
     let segments = name_words(name);
     segments.last().is_some_and(|last| !NON_SECRET_NAME_SUFFIXES.contains(&last.as_str()))
-        && segments.iter().any(|segment| SECRET_NAME_SEGMENTS.contains(&segment.as_str()))
+        && (segments.iter().any(|segment| SECRET_NAME_SEGMENTS.contains(&segment.as_str())) || is_credential_name(name))
 }
 
 fn percent_decode(input: &str) -> String {
@@ -186,12 +189,71 @@ pub fn extract_endpoint_secrets(url: &str) -> Result<Vec<String>, url::ParseErro
             values.push(value.into_owned());
         }
     }
+    // `#token=…`, and a server that takes its key as a part of the path (`/s/<key>/mcp`).
+    for (name, value) in url::form_urlencoded::parse(parsed.fragment().unwrap_or_default().as_bytes()) {
+        if !value.is_empty() && has_secret_name_intent(&name) {
+            values.push(value.into_owned());
+        }
+    }
+    values.extend(parsed.path_segments().into_iter().flatten().filter(|part| is_opaque_key(part)).map(percent_decode));
     Ok(values)
+}
+
+/// Whether a part of a path is a key and not a name or an id: 16 characters or more that mix digits with
+/// letters of both cases, or a long hexadecimal number.
+fn is_opaque_key(part: &str) -> bool {
+    let has = |class: fn(&u8) -> bool| part.as_bytes().iter().any(class);
+    let word = part.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'));
+    let mixed = has(u8::is_ascii_digit) && has(u8::is_ascii_uppercase) && has(u8::is_ascii_lowercase);
+    word && ((part.len() >= 16 && mixed) || (part.len() >= 32 && part.bytes().all(|byte| byte.is_ascii_hexdigit())))
 }
 
 /// Every opaque part of a credential value that is a URL (`DATABASE_URL`, `SLACK_WEBHOOK`).
 fn url_secrets(value: &str) -> Vec<String> {
     if value.contains("://") { extract_endpoint_secrets(value).unwrap_or_default() } else { Vec::new() }
+}
+
+/// The credentials in a setting that is a text of its own, whatever its name: a URL, a JSON object of
+/// headers or options (`OPENAPI_MCP_HEADERS`), a connection string, or a Go data source name.
+fn nested_secrets(value: &str) -> Vec<String> {
+    static DATA_SOURCE: LazyLock<Option<Regex>> =
+        LazyLock::new(|| Regex::new(r"^[^:@/\s]+:([^\s]+)@(?:tcp|udp|unix)\(").ok());
+    let mut values = url_secrets(value);
+    if value.trim_start().starts_with('{')
+        && let Ok(Value::Object(object)) = aiden_json::parse(value)
+    {
+        collect_json_secrets(&object, &mut values, 0);
+        return values;
+    }
+    if value.contains('=') {
+        collect_assignments(value, &mut values, false);
+    }
+    values.extend(DATA_SOURCE.as_ref().and_then(|source| source.captures(value)).map(|found| found[1].to_owned()));
+    values
+}
+
+const MAX_JSON_DEPTH: usize = 8;
+
+fn collect_json_secrets(object: &Object, values: &mut Vec<String>, depth: usize) {
+    if depth > MAX_JSON_DEPTH {
+        return;
+    }
+    for (name, value) in object.iter() {
+        match value {
+            Value::String(text) => values.extend(header_secrets(name, text.as_str())),
+            Value::Object(inner) => collect_json_secrets(inner, values, depth + 1),
+            Value::Array(items) => {
+                for item in items.iter() {
+                    match item {
+                        Value::String(text) => values.extend(header_secrets(name, text.as_str())),
+                        Value::Object(inner) => collect_json_secrets(inner, values, depth + 1),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// `extractConfiguredHeaderSecrets`: values of secret-named headers, and the credential behind a
@@ -213,11 +275,20 @@ fn header_secrets(name: &str, value: &str) -> Vec<String> {
             values.push(credential.to_owned());
         }
     }
+    if lower.ends_with("cookie") {
+        // One cookie of several. `theme=dark` is a setting.
+        let opaque = |part: &str| part.len() >= 8 && part.bytes().any(|byte| byte.is_ascii_digit());
+        let parts = value.split(';').filter_map(|pair| pair.split_once('=')).map(|(_, value)| value.trim());
+        values.extend(parts.filter(|part| opaque(part)).map(str::to_owned));
+    } else if value.contains('=') {
+        // `Token token="…"`
+        collect_assignments(value, &mut values, true);
+    }
     values
 }
 
 /// `extractMcpEnvSecrets`: values of secret-named variables, never the login profile, and the
-/// credentials in any variable that holds a URL, which main leaves out.
+/// credentials in any variable that holds a URL, JSON or a connection string, which main leaves out.
 pub fn extract_env_secrets(env: &BTreeMap<String, String>) -> Vec<String> {
     let mut values = Vec::new();
     for (name, value) in env {
@@ -227,7 +298,7 @@ pub fn extract_env_secrets(env: &BTreeMap<String, String>) -> Vec<String> {
         if has_secret_name_intent(name) {
             values.push(value.clone());
         }
-        values.extend(url_secrets(value));
+        values.extend(nested_secrets(value));
     }
     values
 }
@@ -258,14 +329,20 @@ fn collect_assignments(text: &str, values: &mut Vec<String>, nested: bool) {
 }
 
 /// `extractMcpArgsSecrets`: `--token=x`, `--api-key x` and `KEY=x` on a stdio command line. Unlike
-/// main also `--header "Authorization: Bearer x"`, as a bridge to a remote server takes it, and the
-/// credentials in a URL.
+/// main also `--header "Authorization: Bearer x"`, as a bridge to a remote server takes it, `--user
+/// name:x`, and the credentials in a URL, in JSON (`--headers '{…}'`) and in a connection string.
 pub fn extract_args_secrets(args: &[String]) -> Vec<String> {
     let mut values = Vec::new();
     let mut args = args.iter().peekable();
     while let Some(arg) = args.next() {
         collect_assignments(arg, &mut values, false);
-        values.extend(url_secrets(arg.split_once('=').filter(|_| arg.starts_with('-')).map_or(arg, |(_, url)| url)));
+        values
+            .extend(nested_secrets(arg.split_once('=').filter(|_| arg.starts_with('-')).map_or(arg, |(_, text)| text)));
+        let user = match arg.as_str() {
+            "--user" | "-u" | "--proxy-user" => args.peek().map(|value| value.as_str()),
+            arg => arg.strip_prefix("--user=").or_else(|| arg.strip_prefix("--proxy-user=")),
+        };
+        values.extend(user.and_then(|user| user.split_once(':')).map(|(_, password)| password.to_owned()));
         let header = match arg.as_str() {
             "--header" | "-H" => args.next_if(|value| value.contains(':')).map(String::as_str),
             arg => arg.strip_prefix("--header=").or_else(|| arg.strip_prefix("-H")),

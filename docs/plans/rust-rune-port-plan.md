@@ -984,8 +984,9 @@ Each is recorded in its ledger `excludedCases` or the area spec; report detail i
   visual or a suggested goal says is always words, and is quoted when it waits in the composer.
   (`IMPL-P1-VISUALS-MCP-APPS`)
 - **Credential redaction, intended differences:** Rust masks more than Electron: every spelling of a
-  credential's name (`aiden-shared/src/credential_names.rs`, one rule for text, helper text, JSON
-  names and connector settings), values on several lines, whole cookie and authorization headers,
+  credential's name (`aiden-shared/src/credential_names.rs`, one rule for text, helper text, live
+  command output, JSON names and connector settings), values in the forms that ordinary tools print
+  (`credential_value.rs`, `credential_pairs.rs`) and on several lines, whole cookie and authorization headers,
   and more encodings of a registered secret. Logs keep the kind of a provider's failure, not
   its words. The full list is in `.orch/ELECTRON-DEFECTS.md`.
 - **Analytics:** no Rust analytics transport yet (PostHog in distribution builds is v0.3,

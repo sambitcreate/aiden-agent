@@ -7,9 +7,11 @@ use std::sync::LazyLock;
 use aiden_json::Value;
 use regex::Regex;
 
-use crate::credential_names::{mask_flag_values, names_ordinary_token, next_credential_assignment};
+use crate::credential_names::{mask_flag_values, names_ordinary_value, next_credential_assignment};
+use crate::credential_pairs::mask_credential_pairs;
+use crate::credential_value::{ValueReader, is_masked_line, list_lines_end, skip_marks, starts_setting, starts_word};
 use crate::js::is_safe_integer;
-use crate::redaction::{mask_url_userinfo, redact_bare_credential_tokens};
+use crate::redaction::{mask_signed_url_query, mask_url_userinfo, redact_bare_credential_tokens, redact_google_tokens};
 
 const KEY_SEPARATOR: &str = r"(?:[.\t\p{Z}\p{Pd}\p{Pc}\u{00b7}\u{2022}\u{2219}]{1,4})";
 const OPTIONAL_KEY_SEPARATOR: &str = r"(?:[.\t\p{Z}\p{Pd}\p{Pc}\u{00b7}\u{2022}\u{2219}]{1,4})?";
@@ -31,29 +33,33 @@ fn sensitive_field_pattern() -> String {
 
 static ASSIGNMENT_SECRET_HINT: LazyLock<Regex> = LazyLock::new(|| {
     compile_regex(
-        r"(?i)auth|access|api|authorization|aws|client|connection|cookie|credential|database|db|encryption|github|key|pass|private|pwd|refresh|secret|session|signing|token",
+        r"(?i)auth|access|api|authorization|aws|client|connection|cookie|cred|database|db|encryption|github|jwt|key|pass|pat|private|pwd|refresh|secret|session|signing|token",
     )
 });
 
-static BLOCK_SCALAR_HINT: LazyLock<Regex> = LazyLock::new(|| compile_regex(r":\s*[>|]"));
+static BLOCK_SCALAR_HINT: LazyLock<Regex> = LazyLock::new(|| compile_regex(r":\s*(?:[!&]\S+\s+)*[>|]"));
 
 static STANDALONE_CREDENTIAL_HINT: LazyLock<Regex> = LazyLock::new(|| {
     compile_regex(
-        r"(?i)-----BEGIN|PuTTY-User-Key-File|Bearer\s|Basic\s|://|(?:AKIA|AIza|SG\.|eyJ|gh[pousr]_|github_pat_|glpat-|hf_|npm_|pypi-|sk-|(?:sk|rk)_(?:live|test)_|xox[baprs]-|ya29\.)",
+        r"(?i)----[- ]BEGIN|PuTTY-User-Key-File|Bearer\s|Basic\s|://|1//|(?:AKIA|AIza|SG\.|eyJ|gh[pousr]_|github_pat_|glpat-|hf_|npm_|pypi-|sk-|(?:sk|rk)_(?:live|test)_|xox[baprs]-|ya29\.)",
     )
 });
 
 static PRIVATE_KEY_BLOCK: LazyLock<Regex> = LazyLock::new(|| {
     compile_regex(
-        r"(?is)-----BEGIN (?:[A-Z0-9 ]*PRIVATE KEY|OPENSSH PRIVATE KEY|SSH2 ENCRYPTED PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----[\s\S]*?(?:-----END (?:[A-Z0-9 ]*PRIVATE KEY|OPENSSH PRIVATE KEY|SSH2 ENCRYPTED PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----|$)",
+        // ssh.com writes four dashes and a space.
+        r"(?is)----[- ]BEGIN (?:[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)[- ]----[\s\S]*?(?:----[- ]END (?:[A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)[- ]----|$)",
     )
 });
 
 static PUTTY_PRIVATE_KEY: LazyLock<Regex> =
-    LazyLock::new(|| compile_regex(r"(?is)PuTTY-User-Key-File-[123]:.*?(?:Private-MAC:[^\r\n]*|\z)"));
+    LazyLock::new(|| compile_regex(r"(?is)PuTTY-User-Key-File-[123]:(.*?)(?:Private-MAC:[^\r\n]*|\z)"));
 
-static BEARER_SECRET: LazyLock<Regex> =
-    LazyLock::new(|| compile_regex(r"(?i)Bearer\s+(?:\*{1,2}|_{1,2}|~~)?[A-Za-z0-9._~+/=-]+(?:\*{1,2}|_{1,2}|~~)?"));
+static BEARER_SECRET: LazyLock<Regex> = LazyLock::new(|| {
+    compile_regex(
+        r"(?i)Bearer\s+(?:\*{1,2}|_{1,2}|~~)?[A-Za-z0-9._~+/=-]+(?:\|[A-Za-z0-9._~+/=-]+)*(?:\*{1,2}|_{1,2}|~~)?",
+    )
+});
 
 static BASIC_SECRET: LazyLock<Regex> =
     LazyLock::new(|| compile_regex(r"(?i)Basic\s+(?:\*{1,2}|_{1,2}|~~)?[A-Za-z0-9+/=]+(?:\*{1,2}|_{1,2}|~~)?"));
@@ -61,7 +67,7 @@ static BASIC_SECRET: LazyLock<Regex> =
 static COMPLETE_ASSIGNED_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
     let field = sensitive_field_pattern();
     compile_regex(&format!(
-        r#"(?i)((?:\*{{1,2}}|_{{1,2}}|~~)?["'`]?(?:{field})["'`]?(?:\*{{1,2}}|_{{1,2}}|~~)?\s*[:=]\s*)"#
+        r#"(?i)((?:\*{{1,2}}|_{{1,2}}|~~)?["'`]?(?:{field})["'`]?(?:\*{{1,2}}|_{{1,2}}|~~)?\s*(?::=|[:=])\s*)"#
     ))
 });
 
@@ -109,12 +115,12 @@ static SESSION_BRACE_RE: LazyLock<Regex> = LazyLock::new(|| compile_regex(r#"^\{
 static ROLE_BASED_RE: LazyLock<Regex> = LazyLock::new(|| compile_regex(r"(?i)^role(?:[- ]based)?$"));
 static SAFE_JSON_KEY_RE: LazyLock<Regex> = LazyLock::new(|| compile_regex(r"^[A-Za-z0-9_.-]{1,64}$"));
 
-fn prev_byte_is_alnum(s: &str, pos: usize) -> bool {
-    pos > 0 && s.as_bytes()[pos - 1].is_ascii_alphanumeric()
+fn inside_word(s: &str, pos: usize) -> bool {
+    !starts_word(s.as_bytes(), pos)
 }
 
-fn prev_byte_is_ident(s: &str, pos: usize) -> bool {
-    pos > 0 && (s.as_bytes()[pos - 1].is_ascii_alphanumeric() || matches!(s.as_bytes()[pos - 1], b'_' | b'-'))
+fn inside_name(s: &str, pos: usize) -> bool {
+    inside_word(s, pos) || (pos > 0 && matches!(s.as_bytes()[pos - 1], b'_' | b'-'))
 }
 
 fn next_char_boundary(s: &str, pos: usize) -> usize {
@@ -173,9 +179,9 @@ fn listed_prefix(value: &str, mut search: usize) -> Option<std::ops::Range<usize
             !prefix.as_str().contains(['"', '\'']) && !value.trim_start().starts_with(['"', '\''])
         });
         if !function
-            && !prev_byte_is_ident(value, prefix.start())
+            && !inside_name(value, prefix.start())
             && !PUBLIC_TOKEN_PREFIX.is_match(prefix.as_str())
-            && !names_ordinary_token(value, prefix.start() + name.len())
+            && !names_ordinary_value(value, prefix.start() + name.len())
         {
             return Some(prefix.range());
         }
@@ -189,7 +195,9 @@ fn named_prefix(value: &str, mut search: usize) -> Option<std::ops::Range<usize>
         let found = next_credential_assignment(value, search)?;
         let quoted = found.name.start > search && value.as_bytes()[found.name.start - 1] == b'"';
         let prefix = found.name.start - usize::from(quoted)..found.value;
-        if !PUBLIC_TOKEN_PREFIX.is_match(&value[prefix.clone()]) {
+        // Main masks the values of its own names once more, and reads only a saved text that it would not
+        // change. It leaves the masks behind the other names alone.
+        if !PUBLIC_TOKEN_PREFIX.is_match(&value[prefix.clone()]) && !is_masked_line(&value[found.value..]) {
             return Some(prefix);
         }
         search = found.value;
@@ -199,7 +207,7 @@ fn named_prefix(value: &str, mut search: usize) -> Option<std::ops::Range<usize>
 fn connection_string_prefix(value: &str, mut search: usize) -> Option<std::ops::Range<usize>> {
     loop {
         let prefix = CONNECTION_STRING_PREFIX.find_at(value, search)?;
-        if !prev_byte_is_alnum(value, prefix.start()) {
+        if !inside_word(value, prefix.start()) {
             return Some(prefix.range());
         }
         search = next_char_boundary(value, prefix.start());
@@ -210,6 +218,12 @@ fn line_end(value: &str, from: usize) -> usize {
     value[from..].find(['\r', '\n']).map_or(value.len(), |at| from + at)
 }
 
+/// The column of the first name or text on the line of `at`, behind blanks and a list's dashes.
+fn name_column(value: &str, at: usize) -> usize {
+    let line = &value[value[..at].rfind('\n').map_or(0, |end| end + 1)..at];
+    line.len() - line.trim_start_matches([' ', '\t', '-']).len()
+}
+
 /// Redact YAML block-scalar assigned secrets (`secret: |\n  line1\n  line2`).
 fn redact_block_scalars(value: &str, find: FindPrefix, placeholder: &str) -> String {
     let mut out = String::with_capacity(value.len());
@@ -217,13 +231,15 @@ fn redact_block_scalars(value: &str, find: FindPrefix, placeholder: &str) -> Str
     while let Some(prefix) = find(value, search) {
         search = prefix.end;
         let colon = value[prefix.clone()].trim_end().ends_with(':');
-        if !colon || !value[prefix.end..].starts_with(['>', '|']) {
+        // `password: !!str |`
+        if !colon || !value[skip_marks(value, prefix.end, true)..].starts_with(['>', '|']) {
             continue;
         }
+        let column = name_column(value, prefix.start);
         // Must have at least one indented (or blank) continuation line after header.
         let mut pos = line_end(value, prefix.end);
         search = pos;
-        let mut lines = 0usize;
+        let (mut lines, mut text_end) = (0usize, None);
         while pos < value.len() {
             let line_start = pos + if value[pos..].starts_with("\r\n") { 2 } else { 1 };
             if value.as_bytes()[pos] != b'\n' && line_start == pos + 1 {
@@ -231,12 +247,19 @@ fn redact_block_scalars(value: &str, find: FindPrefix, placeholder: &str) -> Str
             }
             let end = line_end(value, line_start);
             let line = &value[line_start..end];
-            if !(line.is_empty() || line.starts_with([' ', '\t'])) {
+            let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
+            // The settings next to the name have its indent: they are not a part of the block.
+            let beside = indent <= column && (text_end.is_some() || starts_setting(value, line_start + indent));
+            if indent < line.len() && (indent == 0 || beside) {
                 break;
             }
             lines += 1;
             pos = end;
+            if indent < line.len() {
+                text_end = Some(end);
+            }
         }
+        let pos = text_end.unwrap_or(pos);
         if lines > 0 {
             out.push_str(&value[cursor..prefix.end]);
             out.push_str(placeholder);
@@ -274,7 +297,18 @@ fn redact_key_blocks(value: &str, key: &str) -> String {
         return value.to_owned();
     }
     let value = PRIVATE_KEY_BLOCK.replace_all(value, regex::NoExpand(key));
-    PUTTY_PRIVATE_KEY.replace_all(&value, regex::NoExpand(key)).into_owned()
+    let replace = |found: &regex::Captures<'_>| {
+        if is_putty_sentence(&found[1]) { found[0].to_owned() } else { key.to_owned() }
+    };
+    PUTTY_PRIVATE_KEY.replace_all(&value, replace).into_owned()
+}
+
+/// Whether what follows `PuTTY-User-Key-File-3:` is a message about the format (`is not supported`): a key
+/// has one word there, its algorithm (`ssh-ed25519`).
+pub(crate) fn is_putty_sentence(after: &str) -> bool {
+    let line = after.split(['\r', '\n', '\\']).next().unwrap_or_default();
+    let mut words = line.split_whitespace();
+    words.next().is_some_and(|first| !first.contains('-')) && words.next().is_some()
 }
 
 fn json_value_has_only_redacted_strings(root: &Value) -> bool {
@@ -389,7 +423,7 @@ fn credential_assignment_is_reference(prefix: &str, raw_value: &str) -> bool {
     }
     if SESSION_PREFIX_RE.is_match(prefix)
         && (SESSION_CALL_RE.is_match(trimmed)
-            || SESSION_MEMBER_RE.is_match(trimmed)
+            || (SESSION_MEMBER_RE.is_match(trimmed) && !trimmed.split('.').any(is_opaque_word))
             || SESSION_IDENT_RE.is_match(trimmed)
             || SESSION_BRACE_RE.is_match(trimmed))
     {
@@ -398,14 +432,28 @@ fn credential_assignment_is_reference(prefix: &str, raw_value: &str) -> bool {
     prefix.to_ascii_lowercase().contains("authorization") && ROLE_BASED_RE.is_match(trimmed)
 }
 
+/// The most lines of one quoted value. A quote that closes later belongs to other text.
+const MAX_VALUE_LINES: usize = 20;
+
+/// Whether letters and digits alternate as in no name that a person wrote: `q7Zp0xW3`.
+fn is_opaque_word(word: &str) -> bool {
+    word.as_bytes().windows(2).filter(|pair| pair[0].is_ascii_digit() && pair[1].is_ascii_alphabetic()).count() >= 2
+}
+
 fn redact_assigned_secret_lines(value: &str, find: FindPrefix, allow_reference: bool) -> String {
     let (mut cursor, mut search) = (0usize, 0usize);
     let mut out = String::with_capacity(value.len());
+    let values = ValueReader::default();
     while let Some(range) = find(value, search) {
         let prefix = &value[range.clone()];
         let value_start = range.end;
         search = value_start;
         if value_start >= value.len() || matches!(value.as_bytes()[value_start], b'\r' | b'\n') {
+            continue;
+        }
+        // `DB_PASSWORD=` and `credentials:` with another setting on the next line have no value.
+        let on_next_line = prefix.contains(['\r', '\n']);
+        if on_next_line && starts_setting(value, value_start) {
             continue;
         }
         if is_json_property_prefix(prefix)
@@ -414,9 +462,22 @@ fn redact_assigned_secret_lines(value: &str, find: FindPrefix, allow_reference: 
             search = safe_end;
             continue;
         }
-        let end = line_end(value, value_start);
+        let name = prefix.trim_end_matches(|ch: char| !ch.is_ascii_alphanumeric());
+        let name = range.start..range.start + name.len();
+        // Source code and sentences have no value.
+        if allow_reference && values.start(value, &name, value_start).is_none() {
+            continue;
+        }
+        let mut end = line_end(value, value_start);
         if allow_reference && credential_assignment_is_reference(prefix, &value[value_start..end]) {
             continue;
+        }
+        // A string or a list may go on in the next lines.
+        let whole = if on_next_line { list_lines_end(value, value_start) } else { None };
+        let whole = whole.or_else(|| values.string_end(value, value_start));
+        if let Some(whole) = whole.filter(|whole| *whole > end && value[end..*whole].lines().count() <= MAX_VALUE_LINES)
+        {
+            end = whole;
         }
         out.push_str(&value[cursor..value_start]);
         out.push_str("[REDACTED]");
@@ -453,7 +514,9 @@ pub fn strip_redacted_json_assignments(value: &str) -> String {
 /// credential URIs, and bare credential tokens).
 pub fn sanitize_credential_text(value: &str) -> String {
     let mut sanitized = value.to_owned();
-    if (value.contains('=') || value.contains(':')) && ASSIGNMENT_SECRET_HINT.is_match(value) {
+    if ["=", ":", "：", "＝"].iter().any(|separator| value.contains(separator))
+        && ASSIGNMENT_SECRET_HINT.is_match(value)
+    {
         sanitized = redact_assigned_secret_lines(&sanitized, connection_string_prefix, false);
         for find in [listed_prefix as FindPrefix, named_prefix] {
             if BLOCK_SCALAR_HINT.is_match(&sanitized) {
@@ -462,16 +525,15 @@ pub fn sanitize_credential_text(value: &str) -> String {
             sanitized = redact_assigned_secret_lines(&sanitized, find, true);
         }
     }
-    sanitized = mask_flag_values(&sanitized, "[REDACTED]");
+    sanitized = mask_credential_pairs(&mask_flag_values(&sanitized, "[REDACTED]"), "[REDACTED]", false);
     if STANDALONE_CREDENTIAL_HINT.is_match(value) {
         sanitized = redact_key_blocks(&sanitized, "[REDACTED PRIVATE KEY]");
-        sanitized = replace_with_boundary(&sanitized, &BEARER_SECRET, prev_byte_is_alnum, None, |_| {
-            "Bearer [REDACTED]".to_owned()
-        });
-        sanitized = replace_with_boundary(&sanitized, &BASIC_SECRET, prev_byte_is_alnum, None, |_| {
-            "Basic [REDACTED]".to_owned()
-        });
-        sanitized = mask_url_userinfo(&sanitized, "[REDACTED]");
+        sanitized =
+            replace_with_boundary(&sanitized, &BEARER_SECRET, inside_word, None, |_| "Bearer [REDACTED]".to_owned());
+        sanitized =
+            replace_with_boundary(&sanitized, &BASIC_SECRET, inside_word, None, |_| "Basic [REDACTED]".to_owned());
+        sanitized = mask_signed_url_query(&mask_url_userinfo(&sanitized, "[REDACTED]"), "[REDACTED]");
+        sanitized = redact_google_tokens(&sanitized, "[REDACTED CREDENTIAL]");
     }
     let bare = redact_bare_credential_tokens(&sanitized, "[REDACTED CREDENTIAL]");
     REDACTED_BRACKET_TRAIL.replace_all(&bare, "$1").into_owned()

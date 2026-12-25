@@ -55,7 +55,8 @@ pub const SUBAGENT_SHELL_MODEL_RESULT_CHARS: usize = 20_000;
 const DIGEST_PREFIX: usize = 12;
 
 static RE_ANSI: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|[()][0-2A-Z])").unwrap_or_else(|_| unreachable!())
+    Regex::new(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()][0-2A-Z])")
+        .unwrap_or_else(|_| unreachable!())
 });
 static RE_UNSAFE_CTRL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]").unwrap_or_else(|_| unreachable!()));

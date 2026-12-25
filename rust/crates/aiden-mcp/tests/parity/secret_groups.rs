@@ -4,11 +4,13 @@
 //! The registry is process-wide and these tests run in parallel, so each uses its own server id
 //! and its own secret values.
 
+use std::collections::BTreeMap;
+
 use aiden_json::{Value, json};
 use aiden_mcp::secret_groups::{
-    McpServerSecretScope, clear_mcp_server_registered_secrets, extract_args_secrets, extract_env_secrets,
-    extract_header_secrets, extract_server_secrets, oauth_token_entries, register_live_mcp_server_secrets,
-    replace_mcp_server_oauth_secrets,
+    McpServerSecretScope, clear_mcp_server_registered_secrets, extract_args_secrets, extract_endpoint_secrets,
+    extract_env_secrets, extract_header_secrets, extract_server_secrets, oauth_token_entries,
+    register_live_mcp_server_secrets, replace_mcp_server_oauth_secrets,
 };
 use aiden_mcp::server::McpServer;
 use aiden_shared::redaction::{clear_secret_group, redact_model_text, replace_secret_group};
@@ -192,4 +194,128 @@ fn only_secret_intent_config_values_register_so_ordinary_prose_stays_intact() {
         assert!(!redact_model_text(&format!("b64 {encoded}")).contains(&encoded));
     }
     clear_secret_group("test:mcp-secret-intent-registry");
+}
+
+const SECRET: &str = "q7Zp0xW3vN8mT2q7Zp0x";
+
+fn setting(name: &str, value: &str) -> BTreeMap<String, String> {
+    BTreeMap::from([(name.to_owned(), value.to_owned())])
+}
+
+// rust-only: main registers only names of its own list, and no credential inside JSON, a connection string,
+// a path or a cookie (.orch/ELECTRON-DEFECTS.md).
+#[test]
+fn every_credential_of_a_connectors_settings_is_registered() {
+    let mut missed = Vec::new();
+    for name in [
+        "GITHUB_PERSONAL_ACCESS_TOKEN",
+        "OPENAI_API_KEY",
+        "MYSQL_PWD",
+        "PGPASSWORD",
+        "NGROK_AUTHTOKEN",
+        "NPM_ACCESSTOKEN",
+        "DBPASSWORD",
+        "MONGO_CREDS",
+        "APIKEY",
+        "X_CLIENTSECRET",
+        "AZURE_STORAGE_CONNECTION_STRING",
+        "BOT_PASSCODE",
+        "API_KEY_2",
+        "SECRET_KEY_BASE",
+        "apiKey",
+        "dbPassword",
+        "LINEAR_API_KEY",
+    ] {
+        if !extract_env_secrets(&setting(name, SECRET)).iter().any(|value| value == SECRET) {
+            missed.push(format!("env {name}"));
+        }
+    }
+    for (name, value) in [
+        (
+            "OPENAPI_MCP_HEADERS",
+            format!("{{\"Authorization\": \"Bearer {SECRET}\", \"Notion-Version\": \"2022-06-28\"}}"),
+        ),
+        ("MCP_CONFIG", format!("{{\"apiKey\":\"{SECRET}\"}}")),
+        ("AZURE_STORAGE_CONNECTION_STRING", format!("AccountName=acme;AccountKey={SECRET};EndpointSuffix=core")),
+        ("DATABASE_URL", format!("postgres://app:{SECRET}@db/x")),
+        ("DATABASE_DSN", format!("app:{SECRET}@tcp(db:3306)/x")),
+        ("DB", format!("host=db user=app password={SECRET}")),
+    ] {
+        if !extract_env_secrets(&setting(name, &value)).iter().any(|value| value == SECRET) {
+            missed.push(format!("env {name}={value}"));
+        }
+    }
+    for name in ["Authorization", "X-Api-Key", "PRIVATE-TOKEN", "X-Figma-Token", "Ocp-Apim-Subscription-Key", "Cookie"]
+    {
+        if !extract_header_secrets(&setting(name, SECRET)).iter().any(|value| value == SECRET) {
+            missed.push(format!("header {name}"));
+        }
+    }
+    for value in [format!("Bearer {SECRET}"), format!("Token {SECRET}"), format!("Token token=\"{SECRET}\"")] {
+        if !extract_header_secrets(&setting("Authorization", &value)).iter().any(|value| value == SECRET) {
+            missed.push(format!("header Authorization: {value}"));
+        }
+    }
+    let cookie = format!("theme=dark; sid={SECRET}");
+    if !extract_header_secrets(&setting("Cookie", &cookie)).iter().any(|value| value == SECRET) {
+        missed.push(format!("header Cookie: {cookie}"));
+    }
+    for args in [
+        vec![format!("--api-key={SECRET}")],
+        vec!["--api-key".into(), SECRET.into()],
+        vec!["--header".into(), format!("Authorization: Bearer {SECRET}")],
+        vec!["--header".into(), format!("Authorization:Bearer {SECRET}")],
+        vec![format!("--header=X-Api-Key: {SECRET}")],
+        vec!["-e".into(), format!("GITHUB_TOKEN={SECRET}")],
+        vec![format!("postgres://app:{SECRET}@db/x")],
+        vec![format!("--dsn=postgres://app:{SECRET}@db/x")],
+        vec![format!("https://h/mcp?api_key={SECRET}")],
+        vec!["--user".into(), format!("bob:{SECRET}")],
+        vec!["--headers".into(), format!("{{\"Authorization\": \"Bearer {SECRET}\"}}")],
+        vec!["--config".into(), format!("{{\"apiKey\":\"{SECRET}\"}}")],
+        vec!["-c".into(), format!("API_KEY={SECRET} exec server")],
+    ] {
+        if !extract_args_secrets(&args).iter().any(|value| value == SECRET) {
+            missed.push(format!("args {args:?}"));
+        }
+    }
+    for url in [
+        format!("https://bob:{SECRET}@h/mcp"),
+        format!("https://h/mcp?apiKey={SECRET}"),
+        format!("https://mcp.h.example/api/mcp/s/{SECRET}/mcp"),
+        format!("https://h/mcp#token={SECRET}"),
+    ] {
+        if !extract_endpoint_secrets(&url).unwrap().iter().any(|value| value == SECRET) {
+            missed.push(format!("url {url}"));
+        }
+    }
+    assert!(missed.is_empty(), "{} not registered\n{}", missed.len(), missed.join("\n"));
+}
+
+/// Settings beside a credential are not registered: every text with such a word would lose it.
+#[test]
+fn ordinary_settings_are_not_registered() {
+    for (name, value) in [
+        ("AUTH_MODE", "production-mode-1"),
+        ("SESSION_TIMEOUT", "36000000"),
+        ("API_URL", "https://h.example/api/v1/projects/12345678"),
+        ("OPTIONS", "{\"theme\": \"dark-theme-2\", \"maxTokens\": 4096, \"list\": [\"a\", 1]}"),
+        ("DB", "host=db.example user=app port=5432"),
+    ] {
+        assert_eq!(extract_env_secrets(&setting(name, value)), Vec::<String>::new(), "{name}");
+    }
+    for name in ["X-Api-Version", "Accept", "X-Client-Mode"] {
+        assert_eq!(extract_header_secrets(&setting(name, "2024-01-automatic")), Vec::<String>::new(), "{name}");
+    }
+    for url in [
+        "https://h.example/v1/projects/my-long-project-name-2024/mcp",
+        "https://h.example/0123abcd-0123-0123-0123-0123456789ab/mcp?tenant=acme&format=json#section=2",
+    ] {
+        assert_eq!(extract_endpoint_secrets(url).unwrap(), Vec::<String>::new(), "{url}");
+    }
+    let args = ["--user", "1000:1000", "--mode", "production", "--port=8080", "server.js", "--config", "{\"port\": 1}"];
+    let found = extract_args_secrets(&args.map(str::to_owned));
+    assert!(found.iter().all(|value| value == "1000"), "{found:?}");
+    let cookie = extract_header_secrets(&setting("Cookie", "theme=dark; sid=q7Zp0xW3vN8"));
+    assert!(!cookie.iter().any(|value| value == "dark"), "{cookie:?}");
 }

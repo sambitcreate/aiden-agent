@@ -7,18 +7,25 @@
 //! It is stricter than the TypeScript where a secret could straddle two records: the unread rest of
 //! an oversized line is dropped instead of becoming its own record, a registered secret cut by the
 //! bound is masked, a private key may start anywhere in a line and be a PuTTY or PGP key, and a line
-//! that ends in a credential's name (`password:`, `token: |`) waits for its value.
+//! that ends in a credential's name (`password:`, `token: |`) or in the middle of its value
+//! (`password: "a`) waits for the rest. A line that starts with another setting is not that value.
 
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::credential_names::is_credential_name;
-use crate::redaction::{redact_cut_secret, redact_diagnostic_text};
+use crate::credential_names::{is_credential_flag, is_credential_name};
+use crate::credential_text::is_putty_sentence;
+use crate::credential_value::starts_setting;
+use crate::redaction::{leaves_credential_open, redact_cut_diagnostic_text, redact_diagnostic_text};
 
 pub const DEFAULT_STDERR_MAX_BUFFER_BYTES: usize = 64 * 1024;
 const MIN_BUFFER_BYTES: usize = 256;
-const PLACEHOLDER: &str = "[redacted]";
+/// The most lines of a quoted value. A quote that closes later belongs to other text.
+const MAX_STRING_LINES: usize = 20;
+
+/// The most settings between `name: DB_PASSWORD` and its `value: x`.
+const MAX_PAIR_LINES: usize = 2;
 
 /// `stripAnsi`: remove CSI, OSC and two-byte escape sequences.
 pub fn strip_ansi(text: &str) -> String {
@@ -96,7 +103,7 @@ fn opens_multiline_block(line: &str) -> i64 {
 
 /// The first or last line of a private key: PEM, PGP or PuTTY's own format.
 fn key_marker(kind: &'static str, putty: &'static str) -> Option<Regex> {
-    Regex::new(&format!(r"(?i)-----{kind} (?:[^-\n]+ )?PRIVATE KEY(?: BLOCK)?-----|{putty}")).ok()
+    Regex::new(&format!(r"(?i)----[- ]{kind} (?:[^-\n]+ )?PRIVATE KEY(?: BLOCK)?[- ]----|{putty}")).ok()
 }
 
 fn ends_private_key(line: &str) -> bool {
@@ -107,7 +114,9 @@ fn ends_private_key(line: &str) -> bool {
 /// The text around the last private key that starts in `text` and does not end in it.
 fn open_private_key(text: &str) -> Option<(&str, &str)> {
     static BEGIN: LazyLock<Option<Regex>> = LazyLock::new(|| key_marker("BEGIN", r"PuTTY-User-Key-File-\d:[^\n]*"));
-    let begin = BEGIN.as_ref()?.find_iter(text).last()?;
+    let is_key =
+        |begin: &regex::Match<'_>| !begin.as_str().split_once(':').is_some_and(|(_, after)| is_putty_sentence(after));
+    let begin = BEGIN.as_ref()?.find_iter(text).filter(is_key).last()?;
     let (before, after) = (&text[..begin.start()], &text[begin.end()..]);
     (!ends_private_key(after)).then_some((before, after))
 }
@@ -130,23 +139,62 @@ const KEY_HEADERS: [&str; 9] = [
     "Private-Lines:",
 ];
 
-/// How a line that ends in a credential's name goes on: `Some(true)` for a YAML block, whose value
-/// is every indented line after it, `Some(false)` for a value on the next line.
-fn awaits_value(line: &str) -> Option<bool> {
+/// What a record that names a credential still waits for.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Awaited {
+    /// The value, on the next line with text.
+    #[default]
+    Value,
+    /// More lines `- item`.
+    List,
+    /// A setting `value: x` close behind `name: DB_PASSWORD`.
+    Pair,
+    /// Every indented line of a YAML block.
+    Block,
+    /// The end of a quoted value.
+    String,
+}
+
+/// What a line leaves open when it ends in a credential's name or in its value.
+fn awaits_value(line: &str) -> Option<Awaited> {
     static NAMED: LazyLock<Option<Regex>> = LazyLock::new(|| {
         Regex::new(concat!(
             r#"([A-Za-z][A-Za-z0-9_.-]*(?: [A-Za-z]+){0,2})(?:\\*["'])?\s*[:=]\s*"#,
-            r"([|>][-+0-9]{0,2})?(?:\s+#.*)?\s*$",
+            r"(?:[!&]\S+\s+)*([|>][-+0-9]{0,2})?(?:\s+#.*)?\s*$",
         ))
         .ok()
     });
     let trimmed = line.trim_end();
     let header = trimmed.strip_suffix("Bearer").or_else(|| trimmed.strip_suffix("bearer"));
     if header.is_some_and(|before| before.trim().is_empty() || before.to_ascii_lowercase().contains("authorization")) {
-        return Some(false);
+        return Some(Awaited::Value);
     }
-    let found = NAMED.as_ref()?.captures(trimmed)?;
-    is_credential_name(&found[1]).then(|| found.get(2).is_some())
+    static PAIR: LazyLock<Option<Regex>> = LazyLock::new(|| {
+        let name = r"[A-Za-z][A-Za-z0-9_.-]*";
+        Regex::new(&format!(
+            r#"(?i)\b(?:name|key|header|variable)["']?\s*[:=]\s*["']?({name})["']?\s*,?$|\s--?({name})\s*\\$"#
+        ))
+        .ok()
+    });
+    if let Some(found) = PAIR.as_ref()?.captures(trimmed) {
+        // `tool --password \` has its value on the next line of the command.
+        if found.get(2).is_some_and(|flag| is_credential_flag(flag.as_str())) {
+            return Some(Awaited::Value);
+        }
+        if found.get(1).is_some_and(|name| is_credential_name(name.as_str())) {
+            return Some(Awaited::Pair);
+        }
+    }
+    if let Some(found) = NAMED.as_ref()?.captures(trimmed)
+        && is_credential_name(&found[1])
+    {
+        return Some(if found.get(2).is_some() { Awaited::Block } else { Awaited::Value });
+    }
+    leaves_credential_open(line).then_some(Awaited::String)
+}
+
+fn ends_in_separator(line: &str) -> bool {
+    line.trim_end().ends_with([':', '='])
 }
 
 /// A line of a private-key body, bare or as a quoted string continuation.
@@ -199,8 +247,7 @@ pub struct StderrDiagnosticFramer {
     discarding_line: bool,
     /// A line that ends in a credential's name, and its value so far.
     named: Block,
-    /// The value is a YAML block.
-    named_is_block: bool,
+    awaited: Awaited,
     /// The rest of a YAML block that outgrew the bound.
     discarding_named: bool,
 }
@@ -222,7 +269,7 @@ impl StderrDiagnosticFramer {
             discarding_pem: false,
             discarding_line: false,
             named: Block::default(),
-            named_is_block: false,
+            awaited: Awaited::default(),
             discarding_named: false,
         }
     }
@@ -323,8 +370,21 @@ impl StderrDiagnosticFramer {
     /// The line after a credential's name.
     fn continue_named(&mut self, line: String) {
         let blank = line.trim().is_empty();
-        if self.named_is_block && !blank && !line.starts_with([' ', '\t']) {
-            if open_private_key(&self.named.lines.join("\n")).is_some() {
+        let ends = match self.awaited {
+            Awaited::Block => !blank && !line.starts_with([' ', '\t']),
+            // The value is empty: this line is a setting of its own.
+            Awaited::Value => starts_setting(&line, line.len() - line.trim_start().len()),
+            Awaited::List => !line.trim_start().starts_with("- "),
+            Awaited::Pair => {
+                let text = line.len() - line.trim_start().len();
+                self.named.lines.len() > MAX_PAIR_LINES
+                    || line[text..].starts_with("- ")
+                    || !starts_setting(&line, text)
+            }
+            Awaited::String => self.named.lines.len() >= MAX_STRING_LINES,
+        };
+        if ends {
+            if self.awaited == Awaited::Block && open_private_key(&self.named.lines.join("\n")).is_some() {
                 // The key in the block is not over: this line decides if it goes on.
                 self.pem = std::mem::take(&mut self.named);
                 self.pem_unsure = true;
@@ -339,7 +399,7 @@ impl StderrDiagnosticFramer {
             self.cut_named(&line);
             return;
         }
-        if !self.named_is_block && !blank {
+        if self.awaited == Awaited::Value && !blank {
             // A value of several lines stays one record with its name.
             let depth = opens_multiline_block(&line);
             if depth > 0 {
@@ -354,13 +414,26 @@ impl StderrDiagnosticFramer {
                 self.pem.push(line);
                 return;
             }
+            let next = if line.trim_start().starts_with("- ") { Some(Awaited::List) } else { awaits_value(&line) };
+            self.named.push(line);
+            match next {
+                Some(next) => self.awaited = next,
+                None => self.emit_named(),
+            }
+            return;
         }
-        let next = if self.named_is_block { None } else { awaits_value(&line) };
+        if self.awaited == Awaited::Pair && line.to_ascii_lowercase().contains("value") {
+            let next = awaits_value(&line).or_else(|| ends_in_separator(&line).then_some(Awaited::Value));
+            self.named.push(line);
+            match next {
+                Some(next) => self.awaited = next,
+                None => self.emit_named(),
+            }
+            return;
+        }
         self.named.push(line);
-        match next {
-            Some(is_block) => self.named_is_block = is_block,
-            None if !self.named_is_block && !blank => self.emit_named(),
-            None => {}
+        if self.awaited == Awaited::String && !leaves_credential_open(&self.named.lines.join("\n")) {
+            self.emit_named();
         }
     }
 
@@ -368,8 +441,9 @@ impl StderrDiagnosticFramer {
     /// of a private key that is open in it.
     fn cut_named(&mut self, line: &str) {
         self.discarding_pem = open_private_key(&format!("{}\n{line}", self.named.lines.join("\n"))).is_some();
-        self.discarding_named = self.named_is_block;
-        self.emit_named();
+        self.discarding_named = self.awaited == Awaited::Block;
+        let record = self.named.take();
+        self.emit_cut(&record);
     }
 
     fn emit_named(&mut self) {
@@ -395,11 +469,11 @@ impl StderrDiagnosticFramer {
                 self.pem_unsure = key_is_unsure(before, &line);
                 self.pem.push(line);
             } else {
-                self.emit(&line);
+                self.emit_cut(&line);
                 self.discarding_pem = true;
             }
-        } else if let Some(is_block) = awaits_value(&line).filter(|_| fits) {
-            self.named_is_block = is_block;
+        } else if let Some(awaited) = fits.then_some(&line).and_then(|line| awaits_value(line)) {
+            self.awaited = awaited;
             self.named.push(line);
         } else {
             self.emit(&line);
@@ -450,7 +524,7 @@ impl StderrDiagnosticFramer {
                 return;
             }
             self.discarding_pem = open_private_key(&line).is_some();
-            self.emit(&redact_cut_secret(&line, PLACEHOLDER));
+            self.emit_cut(&line);
         }
     }
 
@@ -470,15 +544,24 @@ impl StderrDiagnosticFramer {
 
     /// End a block that outgrew the bound. A private key open in it goes on in the next lines.
     fn cut_block(&mut self) {
-        self.discarding_pem |= open_private_key(&self.block.lines.join("\n")).is_some();
-        self.emit_block();
+        let record = self.block.take();
+        self.discarding_pem |= open_private_key(&record).is_some();
+        self.emit_cut(&record);
     }
 
     /// Redact the whole record before bounding it, so the cut can never leave half a secret.
     fn emit(&mut self, record: &str) {
+        self.hand_out(record, redact_diagnostic_text);
+    }
+
+    /// [`emit`](Self::emit) for a record whose rest is dropped: the cut may be inside a credential.
+    fn emit_cut(&mut self, record: &str) {
+        self.hand_out(record, redact_cut_diagnostic_text);
+    }
+
+    fn hand_out(&mut self, record: &str, redact: fn(&str) -> String) {
         if !record.trim().is_empty() {
-            let redacted = redact_diagnostic_text(record);
-            (self.on_record)(truncate_utf8(&redacted, self.max_buffer_bytes).to_owned());
+            (self.on_record)(truncate_utf8(&redact(record), self.max_buffer_bytes).to_owned());
         }
     }
 }
@@ -600,9 +683,9 @@ mod tests {
             let shown = records(&text, 256).join("\n");
             assert!(!shown.contains(body) && shown.ends_with("host: a"), "{shown}");
         }
-        // An object after a credential's name is one record.
+        // An object after a credential's name is one record, and all of it is the value.
         let shown = records(&format!("password:\n{{\n  \"value\": \"{secret}\"\n}}\nhost: a"), 4096);
-        assert!(shown.len() == 2 && shown[0].ends_with('}') && shown[1] == "host: a", "{shown:?}");
+        assert_eq!(shown, ["password:\n[redacted]", "host: a"]);
         // A sentence that names a key format, and a block nobody calls a credential.
         assert_eq!(
             records("PuTTY-User-Key-File-3: unsupported\nretrying\nnotes: |\n  one\nend", 4096),

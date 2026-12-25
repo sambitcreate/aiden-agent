@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
 use aiden_json::Value;
-use aiden_shared::redaction::{redact_cut_secret, redact_diagnostic_text};
+use aiden_shared::redaction::redact_cut_diagnostic_text;
 
 use crate::fetch_policy::{FetchBody, FetchHeaders, FetchRequest, FetchResponse, McpFetchPolicy};
 use crate::rpc::{AbortSignal, McpError, McpErrorKind, McpFuture, SendOptions, Transport, TransportListener};
@@ -268,9 +268,10 @@ fn is_retryable(error: &McpError) -> bool {
 }
 
 /// Pi's `describeHttpFailure`. The body is redacted before it is shortened, so the cut never
-/// leaves half a secret that no pattern knows.
+/// leaves half a secret that no pattern knows. The excerpt itself may be cut, by its limit or by a
+/// connection that broke.
 fn describe_http_failure(status: u16, body: &str) -> String {
-    let safe = redact_cut_secret(&redact_diagnostic_text(body), "[redacted]");
+    let safe = redact_cut_diagnostic_text(body);
     let text = safe.trim();
     let snippet = if text.chars().count() > ERROR_MESSAGE_BODY_CHARS {
         format!("{}...", text.chars().take(ERROR_MESSAGE_BODY_CHARS - 3).collect::<String>())
@@ -1048,5 +1049,11 @@ mod tests {
             assert!(!describe_http_failure(403, &body).contains("q7Zp"), "{body}");
         }
         aiden_shared::redaction::clear_secret_group(group);
+        // Nor does it leave half of a value that only its name gives away.
+        for body in ["{\"password\": \"korrekt pferd9", "postgres://app:q7Zp0xW3", "invalid ghp_q7Zp0"] {
+            let shown = describe_http_failure(403, body);
+            assert!(!["korrekt", "pferd9", "q7Zp"].iter().any(|part| shown.contains(part)), "{shown}");
+        }
+        assert!(describe_http_failure(404, "no such page: /mcp").ends_with(": no such page: /mcp"));
     }
 }

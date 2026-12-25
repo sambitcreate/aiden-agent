@@ -9,14 +9,20 @@
 //! change. Main returns a delta that may rewrite what it returned before; a reader that ignores
 //! the rewrite (its Bot adapter), or applies it after text of the other stream (its hub), shows
 //! the first part of the secret.
+//!
+//! Which names own a secret is the rule of every other redactor ([`crate::credential_names`]), so
+//! `PGPASSWORD=` and `botToken:` are masked here too. What differs is where a value ends: an `env`
+//! print's is the rest of its line.
 
 use std::sync::LazyLock;
 
 use regex::Regex;
 
 use super::trim_command_output_tail;
+use crate::credential_text::is_putty_sentence;
+use crate::credential_value::{ValueReader, is_already_masked, is_only_mask};
 use crate::redaction::{
-    redact_credential_tokens, redact_cut_secret, redact_registered_secrets, redact_url_credentials,
+    CredentialNames, redact_credential_tokens, redact_cut_secret, redact_registered_secrets, redact_url_credentials,
 };
 
 /// Replacement marker for single-line secrets in command output.
@@ -41,9 +47,6 @@ struct Patterns {
     pem_end: Regex,
     /// The last lines of a PuTTY key file.
     putty_end: Regex,
-    /// Name and separator of `ENV_OR_KEYED_SECRET_ASSIGNMENT`. The left boundary and the value are
-    /// checked by hand, because the TS pattern does both with lookarounds and backtracking.
-    keyed_name: Regex,
     /// What may stand between the start of a line and a name whose value is the rest of the line.
     line_lead: Regex,
     /// `STANDALONE_AUTH_SCHEME`.
@@ -57,22 +60,11 @@ fn compile(pattern: &str) -> Regex {
 fn patterns() -> &'static Patterns {
     static PATTERNS: LazyLock<Patterns> = LazyLock::new(|| Patterns {
         key_begin: compile(concat!(
-            r"(?i)-----BEGIN (?:[^-\r\n]+ )?PRIVATE KEY(?: BLOCK)?-----",
+            r"(?i)----[- ]BEGIN (?:[^-\r\n]+ )?PRIVATE KEY(?: BLOCK)?[- ]----",
             r"|(PuTTY-User-Key-File-[123]:)",
         )),
-        pem_end: compile(r"(?i)-----END (?:[^-\r\n]+ )?PRIVATE KEY(?: BLOCK)?-----"),
+        pem_end: compile(r"(?i)----[- ]END (?:[^-\r\n]+ )?PRIVATE KEY(?: BLOCK)?[- ]----"),
         putty_end: compile(r"(?i)^Private-(?:MAC|Hash):"),
-        // Main allows 48 characters before the keyword so that its engine cannot backtrack for
-        // long. This engine is linear, so a longer prefix does not hide a name.
-        keyed_name: compile(concat!(
-            r"(?i)((?:[A-Za-z0-9_-]*[_-])?(?:access[._ -]?token|api[._ -]?key|auth(?:orization)?[._ -]?token",
-            r"|authorization|aws[._ -]?(?:access[._ -]?key[._ -]?id|secret[._ -]?access[._ -]?key|session[._ -]?token)",
-            r"|client[._ -]?secret|connection[._ -]?string|cookie|credential(?:s)?|database[._ -]?url|db[._ -]?url",
-            r"|encryption[._ -]?key|github[._ -]?token|id[._ -]?token|passwd|password|private[._ -]?key",
-            r"|private[._ -]?token|pwd|refresh[._ -]?token|secret(?:[._ -]?(?:key|token))?",
-            r"|session[._ -]?(?:id|key|secret|token)|set[._ -]?cookie|signing[._ -]?key|token))",
-            r#"(\\*["'])?([ \t]*[:=][ \t]*)"#,
-        )),
         line_lead: compile(concat!(
             // A diff's sign, a list's dash.
             r"^[ \t]*(?:[+<>-]+[ \t]*)?",
@@ -91,14 +83,6 @@ fn line_end(line: &str, start: usize) -> usize {
     line[start..].find(['\r', '\n']).map_or(line.len(), |at| start + at)
 }
 
-/// `[^\s,;&\r\n]+`
-fn word_end(line: &str, start: usize) -> usize {
-    line[start..]
-        .char_indices()
-        .find(|(_, ch)| crate::js::is_js_whitespace(*ch) || matches!(ch, ',' | ';' | '&'))
-        .map_or(line.len(), |(offset, _)| start + offset)
-}
-
 /// How a string opened: its quote, and the backslashes in front of it. A string that is quoted
 /// inside another one starts and ends with `\"`.
 #[derive(Clone, Copy)]
@@ -108,14 +92,6 @@ struct Quote {
 }
 
 impl Quote {
-    /// The quote at `start`, and where the text of its string starts.
-    fn at(line: &str, start: usize) -> Option<(Self, usize)> {
-        let bytes = line.as_bytes();
-        let escapes = bytes[start..].iter().take_while(|byte| **byte == b'\\').count();
-        let byte = *bytes.get(start + escapes).filter(|byte| matches!(byte, b'"' | b'\''))?;
-        Some((Self { byte, escapes }, start + escapes + 1))
-    }
-
     /// The quote that ends right before `end`.
     fn before(line: &str, end: usize) -> Option<Self> {
         let (byte, rest) = line.as_bytes()[..end].split_last()?;
@@ -161,7 +137,7 @@ fn list_end(line: &str, start: usize) -> usize {
     line.len()
 }
 
-/// A name that may be a secret's, and the separator behind it.
+/// A secret's name with its prefix, and the separator behind it.
 struct Keyed {
     name: std::ops::Range<usize>,
     /// The name has quotes of its own (`"token": …`).
@@ -170,49 +146,43 @@ struct Keyed {
 }
 
 impl Keyed {
-    /// Where the value ends, or `None` when nothing follows. `leads` tells whether the name is the
-    /// first thing on its line.
-    fn value_end(&self, line: &str, leads: impl FnOnce() -> bool) -> Option<usize> {
+    /// Where the value ends, or `None` when nothing follows. `text` ends where the line of the name
+    /// does, and `leads` tells whether the name is the first thing on it.
+    fn value_end(&self, text: &str, values: &mut ValueReader, leads: impl FnOnce() -> bool) -> Option<usize> {
         let start = self.separator.end;
-        let next = line[start..].chars().next()?;
+        let next = text.get(start..)?.chars().next()?;
         if crate::js::is_js_whitespace(next) || matches!(next, ',' | ';' | '&') {
             return None;
         }
-        let name = line[self.name.clone()].to_ascii_lowercase();
-        let separator = &line[self.separator.clone()];
+        let name = text[self.name.clone()].to_ascii_lowercase();
+        let separator = &text[self.separator.clone()];
         let header = separator.contains(':') && (name.ends_with("cookie") || name.ends_with("authorization"));
         if !self.quoted && (header || separator == "=") {
             // Name and value stand in one string (`-H "Authorization: Token abc" https://…`,
             // `"DB_PASSWORD=a b"`): the value ends with it.
-            if let Some(quote) = Quote::before(line, self.name.start) {
-                let end = quote.close(line, start).0;
+            if let Some(quote) = Quote::before(text, self.name.start) {
+                let end = quote.close(text, start).0;
                 return (end > start).then_some(end);
             }
             // A header holds several words (`Token abc`, `a=1; b=2`).
             if header {
-                return Some(line_end(line, start));
+                return Some(text.len());
             }
         }
-        if let Some((quote, text)) = Quote::at(line, start) {
-            return Some(quote.close(line, text).1);
+        if let Some(end) = values.string_end(text, start) {
+            return Some(end);
         }
         // One line of `env` or of a dotenv file (not a `--db-password=` flag; one dash is a diff's):
         // the rest of the line is the value, whatever it holds.
         if separator == "=" && !name.starts_with("--") && leads() {
-            return Some(line_end(line, start));
+            return Some(text.len());
         }
-        if next == '[' {
-            return Some(list_end(line, start));
+        match next {
+            '[' => Some(list_end(text, start)),
+            // Its names are on the next lines.
+            '{' if text[start + 1..].trim().is_empty() => None,
+            _ => values.end(text, &self.name, start),
         }
-        let first = word_end(line, start);
-        if ["basic", "bearer"].iter().any(|scheme| line[start..first].eq_ignore_ascii_case(scheme)) {
-            let blanks = line[first..].bytes().take_while(|byte| matches!(byte, b' ' | b'\t')).count();
-            let end = word_end(line, first + blanks);
-            if blanks > 0 && end > first + blanks {
-                return Some(end);
-            }
-        }
-        Some(first)
     }
 }
 
@@ -225,32 +195,42 @@ fn redact_assignments(line: &str, continued: bool) -> String {
     let (mut copied, mut search) = (0usize, 0usize);
     // Where the line of the current name starts, until a name on it was asked whether it leads.
     let (mut lead, mut seen) = ((!continued).then_some(0usize), 0usize);
-    while let Some(captures) = patterns().keyed_name.captures_at(line, search) {
-        let (Some(name), Some(separator)) = (captures.get(1), captures.get(3)) else { break };
-        let keyed = Keyed { name: name.range(), quoted: captures.get(2).is_some(), separator: separator.range() };
+    // Where it ends.
+    let mut stop = line_end(line, 0);
+    // The end of the text may be a cut, or the rest has not arrived yet: a value without an end is open.
+    let (mut names, mut values) = (CredentialNames::default(), ValueReader::new(true));
+    while let Some((name, value)) = names.next(line, search) {
+        search = value;
+        // The whole word, with the prefix that the name was found without.
+        let start = line[copied..name.start].trim_end_matches(word).len() + copied;
         // `?token=` and `&token=` belong to a URL, whose other parameters stay readable.
-        let boundary = !line[..name.start()].ends_with(|ch: char| word(ch) || matches!(ch, '?' | '&'));
-        if boundary && let Some(at) = line[seen..name.start()].rfind(['\r', '\n']) {
+        if line[..start].ends_with(['?', '&']) {
+            continue;
+        }
+        if let Some(at) = line[seen..start.max(seen)].rfind(['\r', '\n']) {
             lead = Some(seen + at + 1);
         }
-        let end = if boundary {
-            seen = name.start();
-            keyed.value_end(line, || {
-                lead.take().is_some_and(|from| patterns().line_lead.is_match(&line[from..name.start()]))
-            })
-        } else {
-            None
-        };
-        if let Some(end) = end {
-            out.push_str(&line[copied..separator.end()]);
+        seen = start.max(seen);
+        if stop < name.end {
+            stop = line_end(line, name.end);
+        }
+        // A value on the next line is not one that this redactor could wait for.
+        let Some(value) = values.start(line, &name, value).filter(|value| *value < stop) else { continue };
+        let behind = &line[name.end..value];
+        let closed = behind.trim_start_matches(['\\', '"', '\'', '`', ']']);
+        let separator = value - closed.len()..value;
+        let keyed = Keyed { name: start..name.end, quoted: closed.len() < behind.len(), separator };
+        let end = keyed.value_end(&line[..stop], &mut values, || {
+            lead.take().is_some_and(|from| patterns().line_lead.is_match(&line[from..start.max(from)]))
+        });
+        // `****d974` shows the last characters only.
+        let masked = |shown: &str| shown.starts_with('*') && is_already_masked(shown) && !shown.contains([' ', ';']);
+        if let Some(end) = end.filter(|end| !masked(&line[value..*end]) && !is_only_mask(&line[value..*end])) {
+            out.push_str(&line[copied..value]);
             out.push_str(REDACTED);
             copied = end;
             search = end;
-            continue;
         }
-        // Go on at the next word of the refused name (`xaccess token=`), or after it.
-        let mut chars = line[name.range()].char_indices().skip_while(|(_, ch)| word(*ch));
-        search = chars.find(|(_, ch)| word(*ch)).map_or(name.end(), |(offset, _)| name.start() + offset);
     }
     out.push_str(&line[copied..]);
     out
@@ -451,7 +431,10 @@ fn redact_outside_block(line: &str, complete: bool, continued: bool) -> (String,
     let mut rest = line;
     let mut continued = continued;
     loop {
-        let Some(begin) = patterns.key_begin.captures(rest) else {
+        // `PuTTY-User-Key-File-3: is not supported` is a message about the format.
+        let is_key =
+            |found: &regex::Captures<'_>| found.get(1).is_none_or(|header| !is_putty_sentence(&rest[header.end()..]));
+        let Some(begin) = patterns.key_begin.captures_iter(rest).find(is_key) else {
             out.push_str(&redact_line_part(rest, continued));
             return (out, Block::None);
         };

@@ -22,8 +22,13 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use regex::Regex;
 
-use crate::credential_names::{mask_flag_values, names_ordinary_token, next_credential_assignment};
+use crate::credential_names::{is_plain_word, mask_flag_values, names_ordinary_value, next_credential_assignment};
+use crate::credential_pairs::mask_credential_pairs;
 use crate::credential_text::mask_multiline_credential_blocks;
+use crate::credential_value::{
+    LINE_ENDS, MAX_ESCAPE_BYTES, MAX_ESCAPES, ValueReader, bare_value_end, is_already_masked, is_only_mask,
+    leaves_string_open, line_end, mask_end, starts_word,
+};
 use crate::js::{is_js_whitespace, trim};
 
 /// JavaScript's `\s`, as class members. Patterns here write it as `[\s]`.
@@ -49,7 +54,8 @@ struct Patterns {
     leading_scheme: Regex,
     authorization_scheme: Regex,
     url_secret_query: Regex,
-    already_masked: Regex,
+    /// What signs a URL: a rule of its own for text whose other parameters stay readable.
+    signed_url_query: Regex,
 }
 
 fn patterns() -> &'static Patterns {
@@ -66,17 +72,21 @@ fn patterns() -> &'static Patterns {
             r"|db[._ -]?url|encryption[._ -]?key|github[._ -]?token|id[._ -]?token|passwd|password",
             r"|passphrase|private[._ -]?(?:key|token)|pwd|refresh[._ -]?token|secret(?:[._ -]?(?:key|token))?",
             r"|session[._ -]?(?:id|key|secret|token)|set[._ -]?cookie|signing[._ -]?key|token)",
-            // A quote after the name may be escaped, once or more, in JSON inside a JSON string.
-            r#"[\s]*(?:(?:\\*["'])?[\s]*(?::=?|={1,3})[\s]*)"#,
+            // A quote after the name may be escaped, once or more, in JSON inside a JSON string. A
+            // bracket behind it belongs to `config["password"] = …`.
+            r#"[\s]*(?:(?:\\*["']\]?)?[\s]*(?::=?|={1,3})[\s]*)"#,
         )),
         leading_scheme: compact(r"(?i)^(Basic|Bearer)[\s]*[:=]?[\s]+"),
-        authorization_scheme: compact(r"(?i)(Basic|Bearer)[\s]*[:=]?[\s]+([A-Za-z0-9._~+/=-]{4,})"),
+        authorization_scheme: compact(r"(?i)(Basic|Bearer)[\s]*[:=]?[\s]+([A-Za-z0-9._~+/=|-]{4,})"),
         url_secret_query: compact(concat!(
             r"(?i)([?&](?:access_token|auth|client_id|code|code_challenge|code_verifier|key|password",
             r"|private_token|sig|signature|state|token|x-amz-(?:credential|security-token|signature)",
             r#"|x-goog-(?:credential|signature))=)[^&\s"'<>]+"#,
         )),
-        already_masked: compact(r#"(?i)^["']?(?:\*{3,}|\[(?:redacted|withheld|credential redacted)\])"#),
+        signed_url_query: compact(concat!(
+            r"(?i)([?&](?:sig|signature|x-amz-(?:credential|security-token|signature)",
+            r#"|x-goog-(?:credential|signature))=)[^&\s"'<>]+"#,
+        )),
     });
     &PATTERNS
 }
@@ -373,6 +383,9 @@ pub struct RedactOptions<'a> {
     pub redact_urls: bool,
     /// Mask registered runtime secrets.
     pub include_registered_secrets: bool,
+    /// The text was cut here: a string, an object, a URL or a token that is not finished at its end is
+    /// masked to the end.
+    pub cut: bool,
 }
 
 impl Default for RedactOptions<'_> {
@@ -385,26 +398,25 @@ impl Default for RedactOptions<'_> {
             url_placeholder: None,
             redact_urls: true,
             include_registered_secrets: true,
+            cut: false,
         }
     }
 }
 
-/// Replace matches of `pattern` that `accept` a boundary, scanning on from the next character of a
-/// refused match as a JavaScript lookbehind does. `render` returns the end of the replaced span and
-/// its replacement, or `None` to leave the match alone.
+/// Replace matches of `pattern` that start a word, scanning on from the next character of a refused
+/// match as a JavaScript lookbehind does. `render` returns the end of the replaced span and its
+/// replacement, or `None` to leave the match alone.
 fn replace_checked(
     text: &str,
     pattern: &Regex,
-    accept: impl Fn(Option<char>, Option<char>) -> bool,
     mut render: impl FnMut(&regex::Captures<'_>, usize) -> Option<(usize, String)>,
 ) -> String {
     let mut out = String::with_capacity(text.len());
     let (mut copied, mut search) = (0usize, 0usize);
     while let Some(captures) = pattern.captures_at(text, search) {
         let Some(found) = captures.get(0) else { break };
-        let before = text[..found.start()].chars().next_back();
-        let after = text[found.end()..].chars().next();
-        let rendered = if accept(before, after) { render(&captures, found.end()) } else { None };
+        let starts = starts_word(text.as_bytes(), found.start());
+        let rendered = if starts { render(&captures, found.end()) } else { None };
         match rendered {
             Some((end, replacement)) => {
                 out.push_str(&text[copied..found.start()]);
@@ -420,96 +432,6 @@ fn replace_checked(
     }
     out.push_str(&text[copied..]);
     out
-}
-
-fn is_alnum(ch: Option<char>) -> bool {
-    ch.is_some_and(|ch| ch.is_ascii_alphanumeric())
-}
-
-/// The end of a run of bare value characters: up to whitespace, `,;<>`, or a new `&name=`.
-fn bare_value_end(text: &str, start: usize) -> usize {
-    for (offset, ch) in text[start..].char_indices() {
-        let at = start + offset;
-        if is_js_whitespace(ch) || matches!(ch, ',' | ';' | '<' | '>') {
-            return at;
-        }
-        if ch == '&' {
-            let name = text[at + 1..]
-                .bytes()
-                .take_while(|byte| byte.is_ascii_alphanumeric() || b"_.%+-".contains(byte))
-                .count();
-            if name > 0 && text.as_bytes().get(at + 1 + name) == Some(&b'=') {
-                return at;
-            }
-        }
-    }
-    text.len()
-}
-
-fn quoted_value_end(text: &str, start: usize) -> Option<usize> {
-    let mut chars = text[start..].char_indices();
-    let (_, quote) = chars.next().filter(|(_, ch)| matches!(ch, '"' | '\''))?;
-    while let Some((offset, ch)) = chars.next() {
-        if ch == '\\' {
-            // `\\.` does not cross a line end.
-            chars.next().filter(|(_, ch)| !matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}'))?;
-        } else if ch == quote {
-            return Some(start + offset + 1);
-        }
-    }
-    None
-}
-
-/// The end of a quoted value whose quotes carry backslashes, as in JSON inside a JSON string.
-fn escaped_quoted_value_end(text: &str, start: usize) -> Option<usize> {
-    let bytes = text.as_bytes();
-    let depth = bytes[start..].iter().take_while(|byte| **byte == b'\\').count();
-    let quote =
-        *bytes.get(start + depth).filter(|byte| (1..=MAX_ESCAPES).contains(&depth) && matches!(byte, b'"' | b'\''))?;
-    let mut slashes = 0usize;
-    for (offset, &byte) in bytes[start + depth + 1..].iter().enumerate() {
-        let at = start + depth + 1 + offset;
-        if byte == b'\\' {
-            slashes += 1;
-            continue;
-        }
-        if byte == quote && slashes <= depth {
-            // Fewer backslashes close a string around this one, which stays readable.
-            return Some(if slashes == depth { at + 1 } else { at - slashes });
-        }
-        if matches!(byte, b'\n' | b'\r') {
-            return None;
-        }
-        slashes = 0;
-    }
-    None
-}
-
-/// The end of the value of a keyed assignment, or `None` when nothing follows the separator.
-fn keyed_value_end(text: &str, start: usize) -> Option<usize> {
-    let rest = &text[start..];
-    let scheme = [5usize, 6]
-        .into_iter()
-        .zip(["basic", "bearer"])
-        .find(|(length, name)| rest.get(..*length).is_some_and(|head| head.eq_ignore_ascii_case(name)));
-    if let Some((length, _)) = scheme {
-        let skip = |from: usize| from + text[from..].len() - text[from..].trim_start_matches(is_js_whitespace).len();
-        let gap = skip(start + length);
-        let separator = text[gap..].starts_with([':', '=']);
-        let value = if separator { skip(gap + 1) } else { gap };
-        let end = bare_value_end(text, value);
-        if end > value {
-            return Some(end);
-        }
-        if separator {
-            return Some(gap + 1);
-        }
-    }
-    if let Some(end) = quoted_value_end(text, start).or_else(|| escaped_quoted_value_end(text, start)) {
-        return Some(end);
-    }
-    let end = bare_value_end(text, start);
-    (end > start).then_some(end)
 }
 
 const AUTHORIZATION_SCHEMES: [&str; 12] = [
@@ -538,8 +460,14 @@ fn header_value_end(text: &str, name: std::ops::Range<usize>, value: usize, end:
     }
     let first = &text[value..end];
     // What an earlier pass masked stays, unless it left the other cookies.
-    if patterns().already_masked.is_match(&text[value..]) && !(cookie && bytes.get(end) == Some(&b';')) {
+    if is_already_masked(&text[value..]) && !(cookie && bytes.get(end) == Some(&b';')) {
         return end;
+    }
+    // `Bearer [REDACTED TOKEN]` too.
+    let behind =
+        text[value..].split_at_checked("bearer ".len()).filter(|(word, _)| word.eq_ignore_ascii_case("bearer "));
+    if let Some(masked) = behind.and_then(|(word, rest)| Some(value + word.len() + mask_end(rest)?)) {
+        return masked;
     }
     if !cookie
         && ["basic", "bearer"]
@@ -571,12 +499,25 @@ fn header_value_end(text: &str, name: std::ops::Range<usize>, value: usize, end:
     if !(if cookie { is_cookie_header(text, first, end) } else { is_authorization_header(text, first, end) }) {
         return end;
     }
-    text[value..].find(LINE_ENDS).map_or(text.len(), |at| value + at).max(end)
+    without_sentence(text, value, line_end(text, value)).max(end)
 }
 
-/// Backslashes in front of a quote in JSON inside a JSON string, four levels deep. More is hostile
-/// text, in which every deeper quote would be searched to the end again.
-const MAX_ESCAPES: usize = 15;
+/// The end of a header's value without the sentence behind it: `Cookie: a=1 is the default and stays`.
+fn without_sentence(text: &str, value: usize, end: usize) -> usize {
+    const BLANKS: [char; 2] = [' ', '\t'];
+    let line = &text[value..end];
+    let (mut words, mut kept) = (0usize, line.len());
+    loop {
+        let head = line[..kept].trim_end_matches(BLANKS);
+        let start = head.rfind(BLANKS).map_or(0, |at| at + 1);
+        if !is_plain_word(&head[start..]) {
+            break;
+        }
+        words += 1;
+        kept = start;
+    }
+    if words < 4 { end } else { value + line[..kept].trim_end_matches(BLANKS).len() }
+}
 
 /// Where the text around a cookie or `Authorization` header ends: a header written as one quoted
 /// string (`-H 'Cookie: a=1'`) ends at that quote. Read once, up to the quote or the line's end.
@@ -619,14 +560,12 @@ fn header_limit(text: &str, name: &std::ops::Range<usize>, value: usize) -> usiz
     text.len()
 }
 
-const LINE_ENDS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
-
 /// `name=value`, what an earlier pass left of it, or any word before another pair.
 fn is_cookie_header(text: &str, first: &str, end: usize) -> bool {
     let next =
         text[end..].strip_prefix(';').map(|rest| end + 1 + rest.len() - rest.trim_start_matches([' ', '\t']).len());
     first.contains('=')
-        || patterns().already_masked.is_match(first)
+        || is_already_masked(first)
         || next.is_some_and(|next| text[next..bare_value_end(text, next)].contains('='))
 }
 
@@ -650,10 +589,10 @@ fn is_authorization_header(text: &str, first: &str, end: usize) -> bool {
 
 /// The next listed name and separator. A prefix (`DB_`, `X-`, `--`) does not hide a name. A letter
 /// does: `mytoken` is one word.
-fn keyed_name(text: &str, mut search: usize) -> Option<(std::ops::Range<usize>, usize)> {
+fn keyed_name(text: &str, mut search: usize) -> Option<NamedValue> {
     while let Some(found) = patterns().keyed_prefix.captures_at(text, search) {
         let (whole, name) = (found.get(0)?, found.get(1)?);
-        if !is_alnum(text[..name.start()].chars().next_back()) && !names_ordinary_token(text, name.end()) {
+        if starts_word(text.as_bytes(), name.start()) && !names_ordinary_value(text, name.end()) {
             return Some((name.range(), whole.end()));
         }
         search = name.start() + 1;
@@ -665,16 +604,58 @@ fn keyed_prefix(text: &str, search: usize) -> Option<std::ops::Range<usize>> {
     keyed_name(text, search).map(|(name, value)| name.start..value)
 }
 
+/// A credential's name, and where the text behind its separator starts.
+pub(crate) type NamedValue = (std::ops::Range<usize>, usize);
+
+/// Finds every credential's name of one text, in order: the listed names, which may hold blanks, and
+/// those that only their words give away. Each search goes on where it stopped.
+#[derive(Default)]
+pub(crate) struct CredentialNames {
+    /// What each search found last. The inner `None` says that there is nothing more.
+    found: [Option<Option<NamedValue>>; 2],
+}
+
+impl CredentialNames {
+    /// The next name at or after `from`, which only grows.
+    pub fn next(&mut self, text: &str, from: usize) -> Option<NamedValue> {
+        let finds: [fn(&str, usize) -> Option<NamedValue>; 2] = [keyed_name, named_value];
+        for (found, find) in self.found.iter_mut().zip(finds) {
+            if found.as_ref().is_none_or(|found| found.as_ref().is_some_and(|(name, _)| name.start < from)) {
+                *found = Some(find(text, from));
+            }
+        }
+        self.found.iter().flatten().flatten().min_by_key(|(name, _)| name.start).cloned()
+    }
+}
+
+fn named_value(text: &str, from: usize) -> Option<NamedValue> {
+    next_credential_assignment(text, from).map(|found| (found.name, found.value))
+}
+
+/// Whether the last credential of `text` has a quoted value without an end, which the next line may hold.
+pub(crate) fn leaves_credential_open(text: &str) -> bool {
+    if !text.contains(['"', '\'']) {
+        return false;
+    }
+    let (mut names, mut last) = (CredentialNames::default(), 0usize);
+    while let Some((_, value)) = names.next(text, last) {
+        last = value;
+    }
+    last > 0 && last < text.len() && leaves_string_open(text, last)
+}
+
 fn redact_keyed_assignments(text: &str, options: &RedactOptions<'_>) -> String {
     let patterns = patterns();
     // What replaces `name = value`. A masked value (`****d974`) stays readable, and is stepped over
     // whole.
-    let render = |text: &str, name: std::ops::Range<usize>, value_start: usize| {
-        let text = &text[..header_limit(text, &name, value_start)];
-        let end = header_value_end(text, name.clone(), value_start, keyed_value_end(text, value_start)?);
+    let render = |values: &mut ValueReader, text: &str, name: std::ops::Range<usize>, value_start: usize| {
+        let value_start = values.start(text, &name, value_start)?;
+        let limit = header_limit(text, &name, value_start).min(values.escaped_line_end(text, &name, value_start));
+        let text = &text[..limit];
+        let end = header_value_end(text, name.clone(), value_start, values.end(text, &name, value_start)?);
         let prefix = &text[name.start..value_start];
         let value = &text[value_start..end];
-        if patterns.already_masked.is_match(value) && !value.contains(';') {
+        if (is_already_masked(value) || is_only_mask(value)) && !value.contains(';') {
             return Some((end, format!("{prefix}{value}")));
         }
         let scheme = patterns.leading_scheme.captures(value).filter(|_| options.preserve_auth_scheme);
@@ -698,13 +679,14 @@ fn redact_keyed_assignments(text: &str, options: &RedactOptions<'_>) -> String {
         from = found.value;
     };
     let mut out = text.to_owned();
-    for find in [&keyed_name as &dyn Fn(&str, usize) -> Option<(std::ops::Range<usize>, usize)>, &named] {
+    for find in [&keyed_name as &dyn Fn(&str, usize) -> Option<NamedValue>, &named] {
         let text = std::mem::take(&mut out);
+        let mut values = ValueReader::new(options.cut);
         let (mut copied, mut search) = (0usize, 0usize);
         while let Some((name, value_start)) = find(&text, search) {
             let start = name.start;
             search = value_start;
-            if let Some((end, replacement)) = render(&text, name, value_start) {
+            if let Some((end, replacement)) = render(&mut values, &text, name, value_start) {
                 out.push_str(&text[copied..start]);
                 out.push_str(&replacement);
                 copied = end;
@@ -713,23 +695,17 @@ fn redact_keyed_assignments(text: &str, options: &RedactOptions<'_>) -> String {
         }
         out.push_str(&text[copied..]);
     }
-    mask_flag_values(&out, mask)
+    mask_credential_pairs(&mask_flag_values(&out, mask), mask, options.cut)
 }
 
 fn redact_authorization_schemes(text: &str, options: &RedactOptions<'_>) -> String {
-    let patterns = patterns();
     let mask = options.authorization_placeholder.unwrap_or(options.placeholder);
-    replace_checked(
-        text,
-        &patterns.authorization_scheme,
-        |before, _| !is_alnum(before),
-        |captures, end| {
-            if patterns.already_masked.is_match(&captures[2]) {
-                return Some((end, captures[0].to_owned()));
-            }
-            Some((end, if options.preserve_auth_scheme { format!("{} {mask}", &captures[1]) } else { mask.to_owned() }))
-        },
-    )
+    replace_checked(text, &patterns().authorization_scheme, |captures, end| {
+        if is_already_masked(&captures[2]) {
+            return Some((end, captures[0].to_owned()));
+        }
+        Some((end, if options.preserve_auth_scheme { format!("{} {mask}", &captures[1]) } else { mask.to_owned() }))
+    })
 }
 
 fn is_word(byte: u8) -> bool {
@@ -842,14 +818,21 @@ impl WordRuns {
     }
 }
 
-/// Replace every token that starts where no letter or digit precedes it. The left side is checked
-/// before the token is read: `xsk-xsk-…` costs one look per character, not one run per `sk-`.
+/// Replace every token that starts where a word does. The left side is checked before the token is
+/// read: `xsk-xsk-…` costs one look per character, not one run per `sk-`.
 fn replace_tokens(text: &str, replacement: &str, mut token_end: impl FnMut(&[u8], usize) -> Option<usize>) -> String {
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let (mut copied, mut at) = (0usize, 0usize);
+    // Where the last mark of an escaped character is. Only a word right behind one can start in a word.
+    let mut mark = None;
     while at < bytes.len() {
-        let open = bytes[at].is_ascii_alphanumeric() && !(at > 0 && bytes[at - 1].is_ascii_alphanumeric());
+        if matches!(bytes[at], b'\\' | b'%') {
+            mark = Some(at);
+        }
+        let inside = at > 0 && bytes[at - 1].is_ascii_alphanumeric();
+        let escaped = || mark.is_some_and(|mark| at - mark <= MAX_ESCAPE_BYTES) && starts_word(bytes, at);
+        let open = bytes[at].is_ascii_alphanumeric() && (!inside || escaped());
         match open.then(|| token_end(bytes, at)).flatten() {
             Some(end) => {
                 out.push_str(&text[copied..at]);
@@ -873,10 +856,51 @@ fn google_oauth_end(bytes: &[u8], at: usize) -> Option<usize> {
     bytes[at..].starts_with(b"1//").then(|| run_end(bytes, at + 3, 20, class)).flatten()
 }
 
+pub(crate) fn redact_google_tokens(text: &str, replacement: &str) -> String {
+    if !text.contains("ya29.") && !text.contains("1//") {
+        return text.to_owned();
+    }
+    replace_tokens(text, replacement, google_oauth_end)
+}
+
 /// `redactBareCredentialTokens`: self-identifying credential shapes.
 pub fn redact_bare_credential_tokens(text: &str, replacement: &str) -> String {
     let mut runs = WordRuns::default();
     replace_tokens(text, replacement, |bytes, at| runs.token_end(bytes, at))
+}
+
+/// Mask what a cut left of a token or of a URL's password at the end of `text`: too short for the
+/// other rules, but still a part of the credential.
+fn mask_cut_end(text: &str, placeholder: &str) -> String {
+    let start = text.rfind(|ch: char| is_js_whitespace(ch) || matches!(ch, '"' | '\'' | '`' | '<' | '>' | ',' | ';'));
+    let start = start.map_or(0, |at| at + text[at..].chars().next().map_or(1, char::len_utf8));
+    let word = &text[start..];
+    // The rest of a token would have made it long enough.
+    let whole = format!("{word}{}", "a".repeat(32));
+    let mut runs = WordRuns::default();
+    let token = (0..word.len()).find(|at| {
+        let (bytes, at) = (whole.as_bytes(), *at);
+        let open = bytes[at].is_ascii_alphanumeric() && starts_word(bytes, at);
+        // `sk` alone is a word, `sk-` is the start of a key.
+        open && runs.token_end(bytes, at).or_else(|| google_oauth_end(bytes, at)).is_some_and(|end| end > word.len())
+            && word[at..].contains(['-', '_', '.', '/', 'A'])
+    });
+    if let Some(at) = token {
+        return format!("{}{placeholder}", &text[..start + at]);
+    }
+    let Some((scheme, rest)) = word.split_once("://") else { return text.to_owned() };
+    let host = rest.split(['?', '#']).next().unwrap_or_default();
+    let password = host.split_once(':').is_some_and(|(_, rest)| {
+        let port = rest.split('/').next().unwrap_or_default();
+        port.len() > 5 || !port.bytes().all(|byte| byte.is_ascii_digit())
+    });
+    // `https://q7Zp0xW3…@host` before its `@`: no host has a word like that.
+    let token =
+        host.len() >= 16 && !host.contains(['.', '/', ':', '-']) && host.bytes().any(|byte| byte.is_ascii_digit());
+    if host.contains('@') || host.starts_with(['[', '*']) || !(password || token) {
+        return text.to_owned();
+    }
+    format!("{}{placeholder}", &text[..start + scheme.len() + 3])
 }
 
 /// Mask what stands before the host of every URL. The password may hold `@` and `/`, so the mask
@@ -906,6 +930,10 @@ pub fn mask_url_userinfo(text: &str, placeholder: &str) -> String {
             last_at = None;
             for (offset, ch) in text[start..].char_indices() {
                 if is_js_whitespace(ch) || matches!(ch, '"' | '\'' | '`' | '<' | '>' | '?' | '#') {
+                    break;
+                }
+                // `https://a:b@h/x,https://…`: the next URL has its own.
+                if matches!(ch, ',' | ';' | '|') && starts_url(bytes, start + offset + 1) {
                     break;
                 }
                 span_end = start + offset + ch.len_utf8();
@@ -941,15 +969,26 @@ pub fn mask_url_userinfo(text: &str, placeholder: &str) -> String {
     out
 }
 
+/// Whether a scheme and `://` stand at `at`.
+fn starts_url(bytes: &[u8], at: usize) -> bool {
+    let scheme = bytes[at..].iter().take(24).take_while(|byte| byte.is_ascii_alphanumeric() || **byte == b'+').count();
+    scheme > 0 && bytes[at + scheme..].starts_with(b"://")
+}
+
 /// `redactUrlCredentials(text, placeholder)`: mask URL userinfo and secret-bearing query values,
 /// keeping the URL shape.
 pub fn redact_url_credentials_with(text: &str, placeholder: &str) -> String {
-    patterns()
-        .url_secret_query
-        .replace_all(&mask_url_userinfo(text, placeholder), |captures: &regex::Captures<'_>| {
-            format!("{}{placeholder}", &captures[1])
-        })
-        .into_owned()
+    mask_query(&patterns().url_secret_query, &mask_url_userinfo(text, placeholder), placeholder)
+}
+
+/// Mask what signs a URL (`&sig=…`, `X-Amz-Signature=…`).
+pub(crate) fn mask_signed_url_query(text: &str, placeholder: &str) -> String {
+    mask_query(&patterns().signed_url_query, text, placeholder)
+}
+
+fn mask_query(query: &Regex, text: &str, placeholder: &str) -> String {
+    let render = |captures: &regex::Captures<'_>| format!("{}{placeholder}", &captures[1]);
+    query.replace_all(text, render).into_owned()
 }
 
 /// `redactUrlCredentials(text)`.
@@ -975,8 +1014,11 @@ pub fn redact_text(text: &str, options: &RedactOptions<'_>) -> String {
     };
     let output = redact_keyed_assignments(&output, options);
     let output = redact_authorization_schemes(&output, options);
-    let output = replace_tokens(&output, options.placeholder, google_oauth_end);
-    let output = redact_bare_credential_tokens(&output, options.placeholder);
+    let output = redact_google_tokens(&output, options.placeholder);
+    let mut output = redact_bare_credential_tokens(&output, options.placeholder);
+    if options.cut {
+        output = mask_cut_end(&output, options.placeholder);
+    }
     if options.redact_urls {
         redact_url_credentials_with(&output, options.url_placeholder.unwrap_or(options.placeholder))
     } else {
@@ -1002,11 +1044,25 @@ pub fn redact_model_text(text: &str) -> String {
 
 /// The redaction of child-process diagnostics (`[redacted]`, scheme kept).
 pub fn redact_diagnostic_text(text: &str) -> String {
-    redact_text(
-        text,
-        &RedactOptions { placeholder: "[redacted]", preserve_auth_scheme: true, ..RedactOptions::default() },
-    )
+    redact_text(text, &DIAGNOSTIC)
 }
+
+/// [`redact_diagnostic_text`] for text that was cut at its end: what the cut left of a credential is
+/// still one. In whole text an open quote or half a URL is a coincidence.
+pub fn redact_cut_diagnostic_text(text: &str) -> String {
+    redact_cut_secret(&redact_text(text, &RedactOptions { cut: true, ..DIAGNOSTIC }), DIAGNOSTIC.placeholder)
+}
+
+const DIAGNOSTIC: RedactOptions<'static> = RedactOptions {
+    placeholder: "[redacted]",
+    assignment_placeholder: None,
+    authorization_placeholder: None,
+    preserve_auth_scheme: true,
+    url_placeholder: None,
+    redact_urls: true,
+    include_registered_secrets: true,
+    cut: false,
+};
 
 /// What Git or GitHub printed, for a person to read. Main masks URL credentials only; a token or
 /// registered secret that a hook or a remote printed gets the same `***`.
@@ -1015,11 +1071,10 @@ pub fn redact_command_failure(text: &str) -> String {
 }
 
 /// Text of an error that another program wrote: at most `max_bytes` of it, redacted before
-/// anything shortens it, with the first half of a registered secret at the cut masked too.
+/// anything shortens it, with what the cut left of a credential masked too.
 pub fn redact_untrusted_error(text: &str, max_bytes: usize) -> String {
     let kept = &text[..text.floor_char_boundary(max_bytes)];
-    let redacted = redact_diagnostic_text(kept);
-    if kept.len() == text.len() { redacted } else { redact_cut_secret(&redacted, "[redacted]") }
+    if kept.len() == text.len() { redact_diagnostic_text(kept) } else { redact_cut_diagnostic_text(kept) }
 }
 
 #[cfg(test)]
