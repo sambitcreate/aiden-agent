@@ -51,7 +51,7 @@ pub(crate) fn sync_route(app: &mut App) {
 
 fn frame(app: &App) -> ProfileFrame {
     let ui = app.ui();
-    let inset = ui.split.state().collapsed.then(|| aiden_shell::look::collapsed_header_inset_for(ui.window_chrome));
+    let inset = ui.collapsed_header_inset();
     ProfileFrame {
         header_h: aiden_shell::look::HEADER_BAND,
         left_pad: inset.unwrap_or(16.0) + 12.0,

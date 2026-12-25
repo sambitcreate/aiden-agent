@@ -4,8 +4,8 @@ use aiden_feature_bots::access_request_card::{
     AccessRequestCardHost, BotAccessChoice, BotAccessTarget, BotPendingAccessRequest, access_request_card,
     bot_access_card_title,
 };
-use aiden_feature_bots::live_guard::picked_live_guard;
 use aiden_rune_test::Harness;
+use aiden_ui::live_guard::picked_live_guard;
 use rune::{Cx, El, col};
 
 struct AccessHost {

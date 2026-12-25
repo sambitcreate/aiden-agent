@@ -932,6 +932,9 @@ pub trait BotSidebarHost {
         ListReply::Ready(Ok(Vec::new()))
     }
 
+    /// Try again: starts the Bots once more if they could not start.
+    fn retry_startup(&mut self) {}
+
     /// `bots:live:summary`.
     fn live_summary(&mut self, bot_id: &str, read_id: u64) -> SummaryReply {
         let _ignored = read_id;
@@ -943,8 +946,7 @@ pub trait BotSidebarHost {
         Ok(BotSessionState::paused(0, "mac"))
     }
 
-    fn unpause_bot(&mut self, bot_id: &str) -> Result<BotSessionState, String> {
-        let _ignored = bot_id;
+    fn unpause_bot(&mut self, _bot_id: &str) -> Result<BotSessionState, String> {
         Ok(BotSessionState::Idle)
     }
 
@@ -1276,6 +1278,7 @@ impl BotSidebarState {
 
     /// Retries a failed or refreshing list (`Try again`).
     pub fn retry_bots(&mut self) {
+        self.host.retry_startup();
         self.load_bots();
     }
 

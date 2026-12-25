@@ -271,6 +271,7 @@ pub fn rune_app(init: impl FnOnce() -> App + 'static, state: &MainWindowState) -
             if let Some(handle) = overlay_host_for_init.get() {
                 app.services.bots.bubbles.attach_app(handle.clone());
                 app.navigation.main_window.set(handle.clone());
+                app.shell_cores.background_tray.attach(handle.clone());
             }
             app
         })
@@ -284,12 +285,12 @@ pub fn rune_app(init: impl FnOnce() -> App + 'static, state: &MainWindowState) -
     if let Some((titlebar, chrome)) = window_chrome(&options) {
         app = app.titlebar(titlebar).chrome(chrome);
     }
-    let platform = aiden_core::Platform::current();
-    let app = if !aiden_shell_core::lifecycle::should_quit_after_all_windows_close(platform, false) {
-        app.keep_running().on_reopen(|_, _, _| true)
-    } else {
-        app
-    };
+    // Closing the last window quits only when `App::finish_close_request` says so (Linux without
+    // Aiden Remote): Rune itself keeps going, for the Dock, Remote and the tray icon.
+    let app = app.keep_running().on_reopen(|s, _, _| {
+        s.window_reopened();
+        true
+    });
     let app = menu::install(app);
     let app = window_state::install(app);
     let mut app = app
@@ -299,8 +300,11 @@ pub fn rune_app(init: impl FnOnce() -> App + 'static, state: &MainWindowState) -
             if (s.services.quit.is_committed() || create_images::may_close(s, create_images::CloseRequest::Quit, tx))
                 && kernel_features::teardown::commit_quit(s)
             {
+                s.shell_cores.background_tray.hide();
                 rune::QuitResponse::Quit
             } else {
+                // The question needs a window to be answered in.
+                s.show_closed_main_window();
                 rune::QuitResponse::Defer
             }
         })
@@ -311,6 +315,9 @@ pub fn rune_app(init: impl FnOnce() -> App + 'static, state: &MainWindowState) -
         .on_focus(on_focus)
         .on_ime(terminal::on_ime)
         .on_visibility(|s, visible, _| {
+            if visible {
+                s.window_reopened();
+            }
             s.devices.set_document_visible(visible);
             memory_reclaim::on_visibility(s, visible);
         })

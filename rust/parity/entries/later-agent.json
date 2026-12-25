@@ -3238,7 +3238,27 @@
     "portedAgainst": {
       "commit": "c72afd766ad9",
       "sha256": "a87b1026914c8f18f56541344dde61e2a80aea5fa42d3c96d0f1b4566a585bd4"
-    }
+    },
+    "excludedCases": [
+      {
+        "title": "a goal that settles on its own is announced once, with its reason",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "v0.74 passes the settled goal alone instead of a before/after pair (renderer/lib/goal-notification.test.ts:20 at f50cd3847e); the Rust test 'announced with its reason' covers it."
+      },
+      {
+        "title": "the person's own pause or clear, a new round, an unknown earlier state and a replaced goal say nothing",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "v0.74 decides from the settled goal alone, so an earlier or replaced goal no longer reaches this function (renderer/lib/goal-notification.test.ts:65 at f50cd3847e); the Rust test 'an active goal and the person's own pause say nothing' covers what is left."
+      },
+      {
+        "title": "only a focused window on that chat counts as showing it",
+        "milestone": "n/a",
+        "naCategory": "removed-feature",
+        "reason": "v0.74 removed windowShowsChat from renderer/lib/goal-notification.ts: main posts the notice from main/services/goal/goal-main.ts:330 and checks the focused window itself. The Rust e2e goal_loop_wiring::a_goal_that_settles_off_screen_posts_its_notification and its neighbours cover the focus rule."
+      }
+    ]
   },
   {
     "ts": "renderer/lib/live-chat-approvals.test.ts",

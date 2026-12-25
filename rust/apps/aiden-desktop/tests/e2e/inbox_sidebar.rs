@@ -675,6 +675,8 @@ fn bots_that_need_you_or_have_news_sit_in_the_inbox_open_there_and_the_bots_butt
     app.h.update(|s, _| {
         let mut asker_in = BotCreateInput::new("Trip Planner", "You plan trips.");
         asker_in.description = Some("Plans trips".to_owned());
+        // Startup refuses a Bot without saved access, so this one is added once it is over.
+        s.services.bots.runtime.app_service.initialize().expect("Bots start");
         s.services.bots.runtime.bot_store.create_with_id("bot-asker", &asker_in).expect("seed bot-asker");
 
         let mut writer_in = BotCreateInput::new("News Digest", "You summarize morning news.");

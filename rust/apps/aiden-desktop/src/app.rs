@@ -123,6 +123,8 @@ pub enum AppEvent {
     ExternalEditorsLoaded { editors: Vec<ResolvedExternalEditor> },
     /// NOTE V7-6: a folder could not be opened in an editor (`workspaces:openInEditor` rejected).
     ExternalEditorOpenFailed { label: String, message: String },
+    /// Something a person asked to see outside Aiden did not open, after the request was answered.
+    OpenFailed { message: String },
     /// NOTE V7-10: the Profile page's snapshot was drawn, as a PNG (`crate::profile_page`).
     ProfileSnapshotDrawn { result: Result<Vec<u8>, String> },
     /// A connector's live status changed (`mcp:statusChanged`, pushed by the status registry).
@@ -1129,6 +1131,9 @@ impl Services {
             ui.clone(),
         );
         bots.set_opener(Arc::clone(&env.opener));
+        let late_ui = ui.clone();
+        env.opener
+            .on_late_failure(Box::new(move |message| late_ui.send(UiEvent::App(AppEvent::OpenFailed { message }))));
         bots.runtime.set_mcp_manager(Arc::clone(&mcp));
         let design_mode_enabled = env.env_snapshot.get("AIDEN_DESIGN_MODE").map(str::trim) != Some("0");
         let design_live_enabled = design_mode_enabled
@@ -1604,14 +1609,20 @@ impl App {
             dictation_pill: aiden_feature_voice::pill::DictationPillState::default(),
             dictation: crate::dictation::DictationRuntime::new(
                 &paths.user_data,
-                &paths.home,
+                &env.env_snapshot,
                 env.clock.clone(),
                 env.platform,
+                services.ui.clone(),
             ),
             tts: crate::tts::DesktopTtsState::new(&paths.user_data, &services, &env),
             // NOTE Fix-H1-live: real LiveDesktop over production seams (lazy until Start/Choose).
             live: crate::live::LiveDesktop::new(&paths.user_data, &services, &env),
-            devices: crate::devices::DesktopDevicesState::new(&paths, env.platform, &env.env_snapshot),
+            devices: crate::devices::DesktopDevicesState::new(
+                &paths,
+                env.platform,
+                &env.env_snapshot,
+                Arc::clone(&env.opener),
+            ),
             onboarding_ui: OnboardingUi { open: false, ..OnboardingUi::default() },
             models_ui: ModelsUi::default(),
             slider_settings_ui: aiden_feature_models::slider_settings::SliderSettingsUi::default(),
@@ -1818,6 +1829,12 @@ impl App {
             clock: Arc::clone(&self.env.clock),
             workspaces: Arc::clone(&self.workspace_changes.service),
             chat_application: self.chat_application(),
+            // `--ozone-platform` chooses a window system for Chromium; the session decides here.
+            compact_stage: aiden_shell_core::quick_chat::should_use_compact_quick_chat_stage(
+                self.env.platform,
+                &self.env.env_snapshot,
+                None,
+            ),
         }
     }
 
@@ -2608,7 +2625,7 @@ impl App {
         // NOTE Fix-H1-devices: the Devices tab follows the open chat.
         self.devices.ui.active_chat_id = Some(self.composer_chat_id());
         // NOTE S-final2: `chats:goal:view`: the window reports which chat it shows.
-        self.goals.engine.report_view(self.route(), self.terminal.window_active);
+        self.report_goal_view();
         self.goals.engine.links.set_live(self.turns.live.keys());
         // NOTE S-final3: the sidebar update banner's flags follow the updater snapshot.
         aiden_feature_settings::update_banner::sync_update_banner(self);
@@ -3814,6 +3831,7 @@ impl App {
                 AppEvent::ExternalEditorOpenFailed { label, message } => {
                     self.toast_error_now(&format!("Couldn't open this workspace in {label}."), Some(&message));
                 }
+                AppEvent::OpenFailed { message } => self.toast_error_now(&message, None),
                 AppEvent::ProfileSnapshotDrawn { result } => crate::profile_page::snapshot_drawn(self, result, tx),
                 AppEvent::ExternalEditorsLoaded { editors } => {
                     self.external_editors.editors = editors;

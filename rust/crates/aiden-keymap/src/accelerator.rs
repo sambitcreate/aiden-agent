@@ -149,6 +149,40 @@ pub fn normalize_accelerator(value: &str) -> Option<String> {
     Some(parts.join("+"))
 }
 
+/// TS `acceleratorToXdgPortalTrigger`: the chord as the XDG GlobalShortcuts portal's
+/// `preferred_trigger` (`Command+Shift+D` is `CTRL+SHIFT+d`), or `None` when it is not a chord.
+#[must_use]
+pub fn accelerator_to_xdg_portal_trigger(accelerator: &str) -> Option<String> {
+    let normalized = normalize_accelerator(accelerator)?;
+    let (modifiers, key) = normalized.rsplit_once('+')?;
+    let held = |name: &str| modifiers.split('+').any(|modifier| modifier == name);
+    // Command is the primary modifier (Ctrl on Linux); Control is the secondary one (Super).
+    let mut parts: Vec<&str> = [("Command", "CTRL"), ("Alt", "ALT"), ("Shift", "SHIFT"), ("Control", "LOGO")]
+        .into_iter()
+        .filter(|(name, _)| held(name))
+        .map(|(_, portal)| portal)
+        .collect();
+    let lower = key.to_ascii_lowercase();
+    parts.push(match key {
+        "Space" => "space",
+        "," => "comma",
+        "." => "period",
+        "/" => "slash",
+        ";" => "semicolon",
+        "'" => "apostrophe",
+        "[" => "bracketleft",
+        "]" => "bracketright",
+        "\\" => "backslash",
+        "-" => "minus",
+        "=" => "equal",
+        "`" => "grave",
+        letter if letter.len() == 1 => &lower,
+        // Return, Escape, the arrows and F1 to F24 keep their X keysym names.
+        named => named,
+    });
+    Some(parts.join("+"))
+}
+
 /// TS `prettyAcceleratorForPlatform`.
 #[must_use]
 pub fn pretty_accelerator_for_platform(value: Option<&str>, platform: KeyboardPlatform) -> String {
