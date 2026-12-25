@@ -120,14 +120,19 @@ fn a_helper_granted_read_and_mutating_connector_tools_can_call_either_after_it_i
     });
     assert!(fake.called_tools().is_empty(), "nothing is called before it is allowed");
     app.click_button("Allow once");
+    // The change asks too, and is refused as it would go out: only a sent call spends the budget
+    // (subagent-mcp-mutation.ts:767-779 `consumeNetworkOperation` in `beforeRawBytes`).
+    app.wait_until("the reader's change card", |a| a.has_text_containing("Notes wants to call notes:write_note"));
+    app.click_button("Allow once");
     app.wait_until("the reader's turn settles", |a| a.has_text_containing("Done: Read the notes with a helper."));
     assert!(read_child.state().error.is_none(), "{:?}", read_child.state().error);
     assert_eq!(fake.called_tools(), vec!["read_note"], "the second outbound call is refused");
 
     let writer = "E2E connector helper writer";
     let write_child = run_helper(&mut app, "Update the notes with a helper.", writer, &["write_note"]);
+    // The card's own question (chat-approval-card.tsx:630, subagent-mcp-mutation-approval.tsx).
     app.wait_until("the change card", |a| {
-        a.has_text_containing("Mutate through notes:write_note") && a.button("Allow once").is_some()
+        a.has_text_containing("Notes wants to call notes:write_note") && a.button("Allow once").is_some()
     });
     assert_eq!(fake.called_tools(), vec!["read_note"]);
     app.click_button("Allow once");

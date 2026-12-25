@@ -3,8 +3,9 @@
 //! [`WorkflowSupervisor`] (journaled steps, verified-step reuse, resume claims, shared launch
 //! budget) with the desktop child runner and snapshot publishing as its hooks.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use aiden_subagent_tools::file_mutation::workspace_write::{WorkspacePermission, WorkspaceRecord};
 use aiden_subagent_tools::workflow::lanes_core::{
@@ -16,20 +17,26 @@ use aiden_subagent_tools::workflow::script_orchestrator::{
 };
 use aiden_subagent_tools::workflow::supervisor::{
     WorkflowChildRunInput, WorkflowHostCommandInput, WorkflowLaunchCounter, WorkflowPrepareRunInput,
-    WorkflowPreparedRun, WorkflowProgressUpdate, WorkflowResumeOptions, WorkflowStagePersistRecord, WorkflowSupervisor,
+    WorkflowPreparedRun, WorkflowResumeOptions, WorkflowStagePersistRecord, WorkflowSupervisor,
     WorkflowSupervisorHooks, WorkflowSupervisorInput,
 };
-use aiden_subagents::contracts::{SubagentTaskResult, SubagentTaskStatus};
+use aiden_subagents::contracts::SubagentTaskResult;
 use aiden_subagents::safe_text::is_safe_subagent_identifier;
-use aiden_subagents::supervisor::SubagentSupervisor;
+use aiden_subagents::supervisor::{SubagentSupervisor, SupervisorAgentProfile};
 use aiden_subagents::wire::{
     SubagentContextModeV2, SubagentExecutionModeV2, SubagentMilestoneKind, SubagentRunSnapshot, SubagentRunSnapshotV2,
-    SubagentRunStateV2, SubagentWorkflowMetaV1,
+    SubagentRunStateV2,
 };
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
-use super::{DesktopSubagentRuntime, build_v2_native_manifest, now_ms, parse_role, run_one_child, snapshot_fields};
+use super::supervisor_bridge::workspace_permission_str;
+use super::turn_permission::lower;
+use super::{DesktopSubagentRuntime, build_v2_native_manifest, now_ms, parse_role};
+use crate::subagent_tools::approval_cards::CardAsker;
+
+#[path = "subagents_ui/workflow_stages.rs"]
+mod stages;
 
 /// The generation's `SubagentSupervisor` launch count, shared with task batches (TS `this.launches`).
 struct SupervisorLaunchCounter(Arc<SubagentSupervisor>);
@@ -56,9 +63,19 @@ pub(super) struct WorkflowScope {
 struct DesktopWorkflowHooks {
     runtime: Arc<DesktopSubagentRuntime>,
     scope: WorkflowScope,
+    /// The turn's own supervisor: stages run on it like its other foreground helpers.
+    generation: Arc<SubagentSupervisor>,
+    /// The approved custom agents this workflow resolved, by name.
+    agent_profiles: Mutex<HashMap<String, SupervisorAgentProfile>>,
 }
 
 impl DesktopWorkflowHooks {
+    /// What the turn may do in its workspace (`toolPermission`).
+    fn permission(&self) -> WorkspacePermission {
+        let WorkflowScope { chat_id, workspace_id, generation_id, .. } = &self.scope;
+        lower(self.workspace().permission, self.runtime.turn_permission(chat_id, generation_id, workspace_id))
+    }
+
     fn workspace(&self) -> WorkspaceRecord {
         self.runtime
             .subagent_tools
@@ -132,220 +149,22 @@ impl DesktopWorkflowHooks {
     }
 }
 
-/// TS `onStageSettled` → `updateWorkflowProgress`: the run's one terminal snapshot carries the
-/// settled workflow meta (held by the child runner until now).
-fn publish_workflow_progress(
-    runtime: &DesktopSubagentRuntime,
-    chat_id: &str,
-    run_id: &str,
-    meta: SubagentWorkflowMetaV1,
-) {
-    let held = runtime.settling_stage_terminals.lock().unwrap_or_else(PoisonError::into_inner).remove(run_id);
-    if let Some((held_chat, mut terminal)) = held {
-        terminal.workflow = Some(meta);
-        runtime.emit_snapshot(&held_chat, SubagentRunSnapshot::V2(Box::new(terminal)));
-        return;
-    }
-    let existing = runtime.snapshots_for_chat(chat_id).into_iter().find(|s| snapshot_fields(s).run_id == run_id);
-    if let Some(SubagentRunSnapshot::V2(mut v2)) = existing {
-        v2.revision += 1;
-        v2.workflow = Some(meta);
-        runtime.emit_snapshot(chat_id, SubagentRunSnapshot::V2(v2));
-    }
-}
-
 #[async_trait]
 impl WorkflowSupervisorHooks for DesktopWorkflowHooks {
     async fn prepare_run(&self, input: WorkflowPrepareRunInput) -> Result<WorkflowPreparedRun, String> {
-        // TS `prepareRun: subagentPersistence.prepareRun` (workflow stage): the generation's
-        // foreground persistence mints the stage's grant (`workflowStage`, implicit implementer
-        // degradation); an external lane's grant binds its managed worktree.
-        let persistence = super::supervisor_bridge::existing_generation_foreground_persistence(
-            &self.runtime,
-            &self.scope.chat_id,
-            &self.scope.generation_id,
-        );
-        let mut authority = None;
-        if let Some(persistence) = persistence.as_ref() {
-            let lane_root = input.external_lane_workspace.as_ref().map(|lane| lane.workspace_root.clone());
-            let ws = self.runtime.subagent_tools.resolve_workspace_record(
-                &self.scope.workspace_id,
-                lane_root.as_deref().or(self.scope.workspace_root.as_deref()),
-            );
-            let requested = &input.requested_capabilities;
-            if !requested.mcp.is_empty() || !requested.mcp_mutations.is_empty() {
-                // Workflow stage requests carry server ids only (no exact tool scopes), so a
-                // requested MCP scope fails closed as a tool missing from the inventory does.
-                return Err("Requested MCP tools are unavailable for this run.".to_owned());
-            }
-            let requested = aiden_subagents::contracts::SubagentRequestedCapabilities {
-                workspace_read: requested.workspace_read,
-                workspace_write: requested.workspace_write,
-                shell: Some(requested.shell),
-                delegate: Some(requested.delegate),
-                web: requested.web,
-                mcp: Vec::new(),
-                mcp_mutations: None,
-            };
-            let stop = Arc::clone(&input.stop);
-            let prepared = persistence
-                .prepare_run_with_options(
-                    aiden_subagents::foreground_persistence::PrepareForegroundRunInput {
-                        run_id: input.identity.run_id.clone(),
-                        group_id: input.identity.group_id.clone(),
-                        child_id: input.identity.child_id.clone(),
-                        task: input.task.clone(),
-                        requested_capabilities: Some(requested),
-                        context_mode: input.context_mode,
-                        context_revision: input.context_revision.clone(),
-                        deadline_ms: input.deadline_ms,
-                        child_model_override: None,
-                    },
-                    aiden_subagents::foreground_persistence::ForegroundPrepareOptions {
-                        implicit: aiden_subagents::foreground_persistence::ForegroundImplicitImplementer {
-                            write: input.implicit_implementer_write,
-                            shell: input.implicit_implementer_shell,
-                        },
-                        workspace_revision_override: ws
-                            .as_ref()
-                            .map(aiden_subagent_tools::file_mutation::workspace_write::subagent_workspace_revision_v2),
-                        workflow_stage: true,
-                        stop: Some(Arc::new(move || stop(None))),
-                        ..aiden_subagents::foreground_persistence::ForegroundPrepareOptions::default()
-                    },
-                )
-                .await?;
-            authority = prepared.authority;
-        }
-        let workspace_root = input
-            .external_lane_workspace
-            .as_ref()
-            .map(|lane| lane.workspace_root.clone())
-            .or_else(|| self.scope.workspace_root.clone());
-        let runtime = Arc::clone(&self.runtime);
-        let chat_id = self.scope.chat_id.clone();
-        let run_id = input.identity.run_id.clone();
-        let complete: Option<aiden_subagent_tools::workflow::supervisor::WorkflowPreparedCompleteFn> =
-            persistence.as_ref().map(|persistence| {
-                let (persistence, run_id) = (Arc::clone(persistence), input.identity.run_id.clone());
-                Arc::new(move |result: SubagentTaskResult| {
-                    let (persistence, run_id) = (Arc::clone(&persistence), run_id.clone());
-                    Box::pin(async move {
-                        persistence.complete(&run_id, Some(&result));
-                        aiden_subagents::supervisor::PreparedRunDisposition::Accepted
-                    }) as aiden_subagents::supervisor::BoxFuture<'static, _>
-                }) as aiden_subagent_tools::workflow::supervisor::WorkflowPreparedCompleteFn
-            });
-        let abort_preparation: Option<aiden_subagent_tools::workflow::supervisor::WorkflowPreparedAbortFn> =
-            persistence.as_ref().map(|persistence| {
-                let (persistence, run_id) = (Arc::clone(persistence), input.identity.run_id.clone());
-                Arc::new(move |_reason: String| {
-                    let (persistence, run_id) = (Arc::clone(&persistence), run_id.clone());
-                    Box::pin(async move { persistence.abort_preparation(&run_id).await })
-                        as aiden_subagents::supervisor::BoxFuture<'static, ()>
-                }) as aiden_subagent_tools::workflow::supervisor::WorkflowPreparedAbortFn
-            });
-        Ok(WorkflowPreparedRun {
-            authority,
-            complete,
-            abort_preparation,
-            workspace_root,
-            update_workflow_progress: Some(Arc::new(move |update: WorkflowProgressUpdate| {
-                publish_workflow_progress(&runtime, &chat_id, &run_id, update.workflow_meta);
-            })),
-            ..WorkflowPreparedRun::default()
-        })
+        self.prepare_stage(input).await
     }
 
     async fn run_child(&self, input: WorkflowChildRunInput) -> Result<SubagentTaskResult, String> {
-        let run_id = input.identity.run_id.clone();
-        // Workflow stop / parent stop reaches the desktop child runner's cancel flag.
-        let watcher = {
-            let runtime = Arc::clone(&self.runtime);
-            let signal = input.signal.clone();
-            let run_id = run_id.clone();
-            tokio::spawn(async move {
-                signal.cancelled().await;
-                let flag = runtime.cancels.lock().unwrap_or_else(PoisonError::into_inner).get(&run_id).cloned();
-                if let Some(flag) = flag {
-                    flag.store(true, std::sync::atomic::Ordering::SeqCst);
-                }
-            })
-        };
-        let output_schema = input
-            .request
-            .output_schema
-            .as_ref()
-            .and_then(|v| serde_json::to_string(v).ok())
-            .and_then(|s| aiden_json::parse(&s).ok());
-        let workspace_root = Some(input.workspace_root.clone()).filter(|p| !p.as_os_str().is_empty());
-        let outcome = run_one_child(
-            Arc::clone(&self.runtime),
-            self.scope.chat_id.clone(),
-            self.scope.workspace_id.clone(),
-            workspace_root,
-            self.scope.generation_id.clone(),
-            input.identity.group_id.clone(),
-            self.scope.provider_id.clone(),
-            self.scope.model_id.clone(),
-            run_id,
-            input.request.role,
-            input.request.label.clone(),
-            input.request.task.clone(),
-            SubagentExecutionModeV2::Foreground,
-            None,
-            output_schema,
-            Some(input.workflow_meta.clone()),
-            // TS `customAgent: { name, promptBody }` of a resolved custom agent stage.
-            input.custom_agent.as_ref().map(|agent| aiden_subagents::role_catalog::SubagentCustomAgentPrompt {
-                name: agent.name.clone(),
-                prompt_body: agent.prompt_body.clone(),
-            }),
-            Some(input.v2_authority.clone()),
-        )
-        .await;
-        watcher.abort();
-        let status = match outcome.state {
-            SubagentRunStateV2::Completed => SubagentTaskStatus::Completed,
-            SubagentRunStateV2::TimedOut => SubagentTaskStatus::TimedOut,
-            SubagentRunStateV2::Stopped | SubagentRunStateV2::Interrupted => SubagentTaskStatus::Interrupted,
-            _ => SubagentTaskStatus::Failed,
-        };
-        let structured_output = outcome
-            .submitted_result
-            .as_ref()
-            .and_then(|v| serde_json::from_str::<serde_json::Value>(&aiden_json::to_string(v)).ok());
-        Ok(SubagentTaskResult {
-            role: outcome.role,
-            label: outcome.label,
-            status,
-            summary: outcome.text,
-            summary_truncated: None,
-            warning: None,
-            structured_output_status: structured_output.as_ref().map(|_| "valid".to_owned()),
-            structured_output,
-            structured_output_source: None,
-            output_schema_digest: None,
-            acceptance_status: None,
-            acceptance_blockers: None,
-            lsp_blocker_count: None,
-            lsp_blockers: None,
-            usage: None,
-            watchdog_status: None,
-            changed_files: None,
-        })
+        self.run_stage(input).await
     }
 
-    /// TS `resolveCustomAgent: (agentName, workspaceRoot) =>
-    /// subagentAgentsService.resolveForLaunch(agentName, workspaceRoot)`.
     async fn resolve_custom_agent(
         &self,
         agent_name: &str,
         workspace_root: &std::path::Path,
     ) -> Option<Result<aiden_subagents::custom_agents::ParsedCustomSubagentDefinition, String>> {
-        let service = self.runtime.subagent_tools.custom_agent_resolver()?;
-        let root = Some(workspace_root).filter(|root| !root.as_os_str().is_empty());
-        Some(service.resolve_for_launch(agent_name, root).map(|resolved| resolved.definition))
+        self.resolve_stage_agent(agent_name, workspace_root)
     }
 
     async fn read_base_git_head_sha(&self) -> Option<String> {
@@ -389,10 +208,11 @@ impl WorkflowSupervisorHooks for DesktopWorkflowHooks {
         let ws = tools
             .resolve_workspace_record(&self.scope.workspace_id, root.as_deref())
             .ok_or_else(|| "Workflow host command requires a workspace folder.".to_owned())?;
-        let approval = tools.shell_approval_callback(self.scope.generation_id.clone());
+        let approval = tools.shell_approval_callback(CardAsker::turn(&self.scope.chat_id, &self.scope.generation_id));
         tools
             .run_workflow_host_command(
                 ws,
+                self.permission(),
                 self.scope.chat_id.clone(),
                 self.scope.generation_id.clone(),
                 input.workflow_id,
@@ -404,14 +224,6 @@ impl WorkflowSupervisorHooks for DesktopWorkflowHooks {
                 input.signal,
             )
             .await
-    }
-}
-
-fn permission_str(permission: WorkspacePermission) -> &'static str {
-    match permission {
-        WorkspacePermission::Full => "full",
-        WorkspacePermission::Ask => "ask",
-        WorkspacePermission::Read => "none",
     }
 }
 
@@ -428,15 +240,19 @@ fn workflow_supervisor(
         &scope.generation_id,
     );
     let tools = &runtime.subagent_tools;
-    let hooks = DesktopWorkflowHooks { runtime: Arc::clone(runtime), scope };
-    let ws = hooks.workspace();
+    let hooks = DesktopWorkflowHooks {
+        runtime: Arc::clone(runtime),
+        scope,
+        generation: Arc::clone(&generation),
+        agent_profiles: Mutex::default(),
+    };
     let root = hooks.scope.workspace_root.clone().unwrap_or_default();
     let mut input = WorkflowSupervisorInput::new(
         hooks.scope.generation_id.clone(),
         hooks.scope.chat_id.clone(),
         hooks.scope.workspace_id.clone(),
         root,
-        permission_str(ws.permission),
+        workspace_permission_str(hooks.permission()),
     );
     input.env = tools.env_map().clone();
     input.launch_budget = Some(generation.launch_budget());
@@ -449,18 +265,6 @@ fn workflow_supervisor(
     let clock_tools = Arc::clone(tools);
     input.now = Arc::new(move || clock_tools.now_ms());
     WorkflowSupervisor::new(input, Arc::new(hooks)).map(Arc::new)
-}
-
-/// Terminal snapshots of stages the executor never settled still publish once.
-fn flush_unsettled_stage_terminals(runtime: &DesktopSubagentRuntime, chat_id: &str) {
-    let unsettled: Vec<(String, SubagentRunSnapshotV2)> = {
-        let mut held = runtime.settling_stage_terminals.lock().unwrap_or_else(PoisonError::into_inner);
-        let ids: Vec<String> = held.iter().filter(|(_, (chat, _))| chat == chat_id).map(|(id, _)| id.clone()).collect();
-        ids.into_iter().filter_map(|id| held.remove(&id)).collect()
-    };
-    for (chat, terminal) in unsettled {
-        runtime.emit_snapshot(&chat, SubagentRunSnapshot::V2(Box::new(terminal)));
-    }
 }
 
 fn to_sj(v: &aiden_json::Value) -> serde_json::Value {
@@ -478,11 +282,8 @@ pub(super) async fn run_pipeline(
         pipeline,
         &ParseSubagentPipelineOptions { allow_pipelines: true, ..ParseSubagentPipelineOptions::default() },
     )?;
-    let chat_id = scope.chat_id.clone();
     let supervisor = workflow_supervisor(runtime, scope)?;
-    let out = supervisor.run_pipeline(parsed, signal, WorkflowResumeOptions::default()).await;
-    flush_unsettled_stage_terminals(runtime, &chat_id);
-    out.map_err(|e| e.to_string())
+    supervisor.run_pipeline(parsed, signal, WorkflowResumeOptions::default()).await.map_err(|e| e.to_string())
 }
 
 /// `action: "run_workflow"` → TS `supervisor.runWorkflow(parsed, signal)`.
@@ -493,11 +294,8 @@ pub(super) async fn run_workflow(
     signal: Option<CancellationToken>,
 ) -> Result<String, String> {
     let parsed = parse_workflow_script_request(workflow, &ParseWorkflowScriptRequestOptions::default())?;
-    let chat_id = scope.chat_id.clone();
     let supervisor = workflow_supervisor(runtime, scope)?;
-    let out = supervisor.run_workflow(parsed, signal, WorkflowResumeOptions::default()).await;
-    flush_unsettled_stage_terminals(runtime, &chat_id);
-    out.map_err(|e| e.to_string())
+    supervisor.run_workflow(parsed, signal, WorkflowResumeOptions::default()).await.map_err(|e| e.to_string())
 }
 
 /// `action: "resume_workflow"` → TS `supervisor.resumeWorkflow(workflowId, signal)` after the
@@ -520,11 +318,8 @@ pub(super) async fn resume_workflow(
         .filter(|id| !id.is_empty() && id.len() <= MAX_SUBAGENT_WORKFLOW_ID_CHARS && is_safe_subagent_identifier(id))
         .ok_or_else(|| invalid().to_owned())?
         .to_owned();
-    let chat_id = scope.chat_id.clone();
     let supervisor = workflow_supervisor(runtime, scope)?;
-    let out = supervisor.resume_workflow(&workflow_id, signal).await;
-    flush_unsettled_stage_terminals(runtime, &chat_id);
-    out.map_err(|e| e.to_string())
+    supervisor.resume_workflow(&workflow_id, signal).await.map_err(|e| e.to_string())
 }
 
 /// Main's `installWorkflowResumeHandler` prepare step for the panel's Resume:
@@ -576,7 +371,11 @@ pub(super) async fn prepare_panel_resume(
                     return denied("Chat moved to a different workspace; workflow cannot resume across workspaces.");
                 }
                 let workspace = runtime.subagent_tools.resolve_workspace_record(&workspace_id, root.as_deref());
-                let Some(workspace) = workspace.filter(|w| w.permission != WorkspacePermission::Read) else {
+                // A started chat resumes within the limit its lead gave it.
+                let permission = runtime.chat_permission(&chat_id, &workspace_id);
+                let Some(workspace) =
+                    workspace.filter(|w| lower(w.permission, permission) != WorkspacePermission::Read)
+                else {
                     return denied("Workspace access is unavailable or set to \"none\".");
                 };
                 // TS `assertManagedWorktreeAdmission(workspace)`: an Aiden-owned checkout is
@@ -587,7 +386,7 @@ pub(super) async fn prepare_panel_resume(
                     return denied(&reason);
                 }
                 let env = runtime.subagent_tools.env_map();
-                let needs_ask = workspace.permission == WorkspacePermission::Ask
+                let needs_ask = lower(workspace.permission, permission) == WorkspacePermission::Ask
                     && workflow_has_uncompleted_mutating_steps(&workflow, None);
                 Ok(WorkflowResumeLiveAuthorityVerdict::Allowed {
                     permitted_capabilities: WorkflowStepCapabilitiesV2 {

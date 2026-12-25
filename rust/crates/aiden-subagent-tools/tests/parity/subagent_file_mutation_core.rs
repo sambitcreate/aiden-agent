@@ -2,6 +2,8 @@
 
 use std::fs;
 use std::os::unix::fs::symlink;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use aiden_subagent_tools::file_mutation::core::{
     MAX_SUBAGENT_FILE_CONTENT_BYTES, MAX_SUBAGENT_FILE_LINES, SubagentFileInspection, SubagentFileMutationOperation,
@@ -27,6 +29,19 @@ fn pins_an_exact_canonical_decimal_workspace_identity() {
     assert_eq!(pinned.canonical_path, fs::canonicalize(&real_dir).unwrap().to_str().unwrap());
     assert!(pinned.device.chars().all(|c| c.is_ascii_digit()) && !pinned.device.is_empty());
     assert!(pinned.inode.chars().all(|c| c.is_ascii_digit()) && !pinned.inode.is_empty());
+}
+
+/// Not in main (`subagent-file-mutation-core.ts:334` asks once): the journal refuses such an id, so
+/// the write would fail before its card.
+#[test]
+fn a_random_id_that_the_journal_refuses_is_replaced() {
+    let allocated = AtomicUsize::new(0x1f);
+    let preparer = SubagentFileMutationPreparer::new(Some(Arc::new(move || {
+        format!("effect-00000000-0000-4000-8000-{:012x}", allocated.fetch_add(1, Ordering::SeqCst))
+    })));
+    assert_eq!(preparer.create_effect_id().unwrap(), "effect-00000000-0000-4000-8000-000000000020");
+    let refused = || "effect-00000000-0000-4000-8000-00000000001f".to_owned();
+    assert!(SubagentFileMutationPreparer::new(Some(Arc::new(refused))).create_effect_id().is_err());
 }
 
 /// ts: write preparation binds the full postimage and exact effect identity

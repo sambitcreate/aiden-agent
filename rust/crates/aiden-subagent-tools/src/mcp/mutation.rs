@@ -22,6 +22,7 @@ use aiden_subagents::effect_v2::{
     FinishDurableSubagentEffectV2Input, McpToolCallNotSentError, PrepareDurableSubagentEffectV2Input,
 };
 use aiden_subagents::outbound_approval_v2::same_subagent_authority_binding_v2;
+use aiden_subagents::safe_text::is_safe_subagent_identifier;
 use aiden_subagents::wire::SubagentExecutionModeV2;
 use async_trait::async_trait;
 use serde::Serialize;
@@ -313,8 +314,11 @@ fn bounded_mutation_result(
     let Some(obj) = value.as_object() else {
         return Err(UNKNOWN_OUTCOME.to_owned());
     };
-    let Some(is_error) = obj.get("isError").and_then(Value::as_bool) else {
-        return Err(UNKNOWN_OUTCOME.to_owned());
+    // The MCP specification: a result without `isError` is a success. (main asks for the field and
+    // calls every such answer "unknown", subagent-mcp-mutation.ts:327-330.)
+    let is_error = match obj.get("isError") {
+        None => false,
+        Some(flag) => flag.as_bool().ok_or_else(|| UNKNOWN_OUTCOME.to_owned())?,
     };
     let Some(content) = obj.get("content").and_then(Value::as_array) else {
         return Err(UNKNOWN_OUTCOME.to_owned());
@@ -369,14 +373,8 @@ async fn inspect_fresh(
 fn safe_effect_id(allocate: &MutationUuidFn, approval_id: &str) -> Result<String, String> {
     for _ in 0..128 {
         let candidate = format!("effect-{}", allocate());
-        let valid_chars = candidate.bytes().enumerate().all(|(i, b)| {
-            if i == 0 {
-                b.is_ascii_alphanumeric()
-            } else {
-                b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-')
-            }
-        });
-        if candidate != approval_id && candidate.len() <= 128 && valid_chars {
+        // The journal's own rule: it refuses about one random UUID in 470, which main's rule lets through.
+        if candidate != approval_id && candidate.len() <= 128 && is_safe_subagent_identifier(&candidate) {
             return Ok(candidate);
         }
     }
