@@ -1,6 +1,7 @@
 //! port-of: tests/e2e/environment-devices-stream.spec.ts
 
 use aiden_core::Platform;
+use aiden_desktop::environment_ui::launcher::LAUNCHER_MORE_KEY;
 use aiden_e2e::{AppHarness, E2E_ASSISTANT_RESPONSE, Options};
 use aiden_shell::top_bar::ENVIRONMENT_TOGGLE_KEY;
 
@@ -21,7 +22,8 @@ fn setup() -> (AppHarness, TestPortsGuard, FakeDeviceBackend) {
 
 fn open_devices(app: &mut AppHarness) {
     app.click_key(ENVIRONMENT_TOGGLE_KEY);
-    app.wait_until("the environment panel", |a| a.h.by_key("env-launch-devices").is_some());
+    app.wait_until("the environment panel", |a| a.h.by_key(LAUNCHER_MORE_KEY).is_some());
+    app.click_key(LAUNCHER_MORE_KEY);
     app.click_key("env-launch-devices");
     app.wait_until("devices panel", |a| a.h.by_key("environment-devices-panel").is_some());
 }
@@ -189,7 +191,8 @@ fn paints_mjpeg_through_the_proxy_sends_touches_reconnects_input_and_attaches_a_
     });
     assert!(!backend.commands().iter().any(|(_, args)| args.iter().any(|arg| arg == "shutdown")));
     if app.h.by_key("environment-devices-panel").is_none() {
-        app.wait_until("the launcher", |a| a.h.by_key("env-launch-devices").is_some());
+        app.wait_until("the launcher", |a| a.h.by_key(LAUNCHER_MORE_KEY).is_some());
+        app.click_key(LAUNCHER_MORE_KEY);
         app.click_key("env-launch-devices");
     }
     let open = format!("Open {IOS_NAME}");

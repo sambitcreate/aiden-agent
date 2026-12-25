@@ -824,8 +824,9 @@ mod app_wiring {
         );
         child.push("Reading the notes.");
         app.wait_until("the live summary is announced", |a| announcement(a).contains("Voice scout"));
-        toggle(&mut app, ENVIRONMENT_TOGGLE_KEY);
+        // The chip opens the Environment, which then floats over the chat at this width.
         app.click_starting("button", "Open Voice scout");
+        app.wait_until("Subagents panel visible", |a| a.h.by_key(ENVIRONMENT_SUBAGENTS_PANEL_KEY).is_some());
         let regions = polite_regions(&app);
         assert_eq!(regions.len(), 1, "one polite region for the Subagents UI: {regions:?}");
         assert!(regions[0].ends_with(SUBAGENT_LIVE_ANNOUNCER_KEY));

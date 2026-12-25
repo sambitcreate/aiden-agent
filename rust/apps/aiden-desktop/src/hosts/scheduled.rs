@@ -129,7 +129,7 @@ pub(crate) fn leave_scheduled_view(app: &mut App) {
 /// NOTE R-sched-A2: open the Scheduled view (sidebar, Go → Scheduled, `scheduled.open`, Settings).
 pub(crate) fn open_scheduled_view(app: &mut App) {
     sync_scheduled_view_inputs(app);
-    app.navigate(Route::parse(SCHEDULED_PATH));
+    app.go_to(Route::parse(SCHEDULED_PATH));
 }
 
 /// NOTE R-sched-A2: the Scheduled view's look at the window size.

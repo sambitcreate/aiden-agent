@@ -37,7 +37,7 @@ mod providers;
 pub(crate) mod scheduled;
 pub(crate) mod settings;
 mod settings_hooks;
-mod shell;
+pub(crate) mod shell;
 pub(crate) mod storage; // NOTE R-sched: split from scheduled.rs
 pub(crate) mod transcript;
 pub(crate) mod voice;

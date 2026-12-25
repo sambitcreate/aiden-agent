@@ -1,6 +1,7 @@
 //! port-of: tests/e2e/environment-devices-features.spec.ts
 
 use aiden_core::Platform;
+use aiden_desktop::environment_ui::launcher::LAUNCHER_MORE_KEY;
 use aiden_e2e::{AppHarness, Options};
 use aiden_shell::top_bar::ENVIRONMENT_TOGGLE_KEY;
 
@@ -18,7 +19,8 @@ fn saves_a_screenshot_overlays_element_frames_pinches_shows_event_log_and_erases
     );
     app.finish_lm_studio_onboarding();
     app.click_key(ENVIRONMENT_TOGGLE_KEY);
-    app.wait_until("launcher", |a| a.h.by_key("env-launch-devices").is_some());
+    app.wait_until("launcher", |a| a.h.by_key(LAUNCHER_MORE_KEY).is_some());
+    app.click_key(LAUNCHER_MORE_KEY);
     app.click_key("env-launch-devices");
     click_in_view(&mut app, "devices-enable-consent");
     app.wait_until("the simulator row", |a| a.role("button", &format!("Open {IOS_NAME}")).is_some());
@@ -212,7 +214,8 @@ fn a_slow_erase_keeps_the_window_working_behind_a_busy_dialog() {
     );
     app.finish_lm_studio_onboarding();
     app.click_key(ENVIRONMENT_TOGGLE_KEY);
-    app.wait_until("launcher", |a| a.h.by_key("env-launch-devices").is_some());
+    app.wait_until("launcher", |a| a.h.by_key(LAUNCHER_MORE_KEY).is_some());
+    app.click_key(LAUNCHER_MORE_KEY);
     app.click_key("env-launch-devices");
     click_in_view(&mut app, "devices-enable-consent");
     app.wait_until("the simulator row", |a| a.role("button", &format!("Open {IOS_NAME}")).is_some());
