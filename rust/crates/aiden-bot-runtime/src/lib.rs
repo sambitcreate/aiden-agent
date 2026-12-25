@@ -37,7 +37,6 @@ pub mod bot_compaction;
 pub mod bot_computer_approval;
 pub mod bot_computer_candidates;
 pub mod bot_computer_handoff;
-pub mod bot_creation_keys;
 pub mod bot_execution;
 pub mod bot_execution_issues;
 pub mod bot_execution_scope;

@@ -492,21 +492,15 @@ impl CourierCore {
 
     /// Run queued continuations unless already draining (re-entrant calls just enqueue).
     fn run(&self) {
-        {
-            let mut state = self.lock();
-            if state.draining {
-                return;
-            }
-            state.draining = true;
+        if std::mem::replace(&mut self.lock().draining, true) {
+            return;
         }
         loop {
-            let action = {
-                let mut state = self.lock();
-                let action = state.pending.pop_front();
-                // With the lock held: an action queued from now on finds nobody draining, and runs.
-                state.draining = action.is_some();
-                action
-            };
+            let mut state = self.lock();
+            let action = state.pending.pop_front();
+            // With the lock held: an action queued from now on finds nobody draining, and runs.
+            state.draining = action.is_some();
+            drop(state);
             let Some(action) = action else { return };
             self.run_action(action);
         }

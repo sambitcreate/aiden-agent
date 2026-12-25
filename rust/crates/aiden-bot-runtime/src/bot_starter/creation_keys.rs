@@ -9,7 +9,7 @@ use aiden_bots::bot_store::BotStore;
 use aiden_fs::{DataStore, DataStoreOptions};
 use serde::{Deserialize, Serialize};
 
-use crate::bot_starter::{BOT_FIRST_BOT_KEY, BOT_PRESETS, BotStarterBot, bot_preset_idempotency_key};
+use super::{BOT_FIRST_BOT_KEY, BOT_PRESETS, BotStarterBot, bot_preset_idempotency_key};
 
 const BOT_CREATION_KEYS_FILE: &str = "bot-creation-keys.json";
 const MAX_BOT_ID_CHARS: usize = 160;
