@@ -1,10 +1,10 @@
 //! port-of: main/services/bot-runtime/bot-execution.test.ts
 
 #![allow(clippy::all)]
-
 mod error_summary;
 
 mod full_turn_parity {
+    mod guidance;
     mod provider_errors;
     mod release;
     use std::collections::{HashMap, HashSet, VecDeque};

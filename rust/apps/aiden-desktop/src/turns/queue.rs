@@ -447,11 +447,6 @@ pub fn tick(app: &mut App) -> bool {
         }
     }
     app.queue.observed_live = live.clone();
-    // `composer.tsx`: the per-reply busy mode choice resets once generation settles.
-    if !app.open_chat_busy() && app.turns.busy_mode != aiden_composer_core::submission::BusySendMode::Queue {
-        app.turns.busy_mode = aiden_composer_core::submission::BusySendMode::Queue;
-        changed = true;
-    }
     if app.services.background.is_some() {
         // `deliverQueuedMessage`'s `isCurrent`: only the open chat delivers its queue ("Open this
         // chat to continue its queue."), and only once the chat's admission lease and background

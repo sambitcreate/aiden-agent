@@ -1,10 +1,12 @@
 //! Prompt history popover (`composer-history-popover.tsx`) and live-fill key/click helpers
 //! (`composer-edit-last.test.tsx`).
 
+use std::rc::Rc;
+
 use aiden_composer_core::history::{
-    CLOSED_COMPOSER_HISTORY, HistoryEntry, HistoryMove, ReplyStatus, detach_composer_history, dismiss_composer_history,
-    open_composer_history, resolve_composer_history_index, select_composer_history_entry, step_composer_history_down,
-    step_composer_history_up,
+    CLOSED_COMPOSER_HISTORY, HistoryEntry, HistoryMove, HistoryState, ReplyStatus, detach_composer_history,
+    dismiss_composer_history, open_composer_history, resolve_composer_history_index, select_composer_history_entry,
+    step_composer_history_down, step_composer_history_up,
 };
 use aiden_composer_core::text::clipped_unicode;
 use aiden_icons::lucide;
@@ -199,18 +201,51 @@ pub fn unwind_blocked_history(h: &mut dyn ComposerHost) {
     state.edit.set_caret(caret);
 }
 
-/// The prompt history popover above the composer (`composer-history-popover.tsx`): past prompts
-/// oldest first, the highlighted prompt's paired reply in a footer, and a polite announcement.
+/// The prompt history popover above the composer (`composer-history-popover.tsx`).
 pub fn history_popover<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal, t: &Type) -> El {
     let state = host.composer();
     if !state.history.open || host.composer_history_blocked() {
         return el();
     }
-    let entries: Vec<HistoryEntry> = host.history_entries();
-    if entries.is_empty() {
+    let list = HistoryList {
+        entries: &host.history_entries(),
+        state: &state.history,
+        anchor: COMPOSER_KEY,
+        composer_width: state.shell_width,
+    };
+    history_list_popover(&list, Rc::new(|h: &mut H, id: &str, tx: &mut Tx| pick_history_entry(h, id, tx)), m, p, t)
+}
+
+/// What [`history_list_popover`] shows, and where.
+#[derive(Debug, Clone, Copy)]
+pub struct HistoryList<'a> {
+    /// The sent messages, oldest first.
+    pub entries: &'a [HistoryEntry],
+    /// Which one is highlighted.
+    pub state: &'a HistoryState,
+    /// Key of the composer it opens above.
+    pub anchor: &'a str,
+    /// The composer's width; 0 while it is not known.
+    pub composer_width: f32,
+}
+
+/// Run with the id of the pressed row.
+pub type OnPickHistory<S> = Rc<dyn Fn(&mut S, &str, &mut Tx)>;
+
+/// Past prompts oldest first, the highlighted prompt's paired reply in a footer, and a polite
+/// announcement. Every composer that recalls sent messages draws this one.
+pub fn history_list_popover<S: 'static>(
+    list: &HistoryList<'_>,
+    on_pick: OnPickHistory<S>,
+    m: &Motion,
+    p: &Pal,
+    t: &Type,
+) -> El {
+    let HistoryList { entries, state, anchor, composer_width } = *list;
+    if !state.open || entries.is_empty() {
         return el();
     }
-    let active_idx = resolve_composer_history_index(&entries, &state.history);
+    let active_idx = resolve_composer_history_index(entries, state);
     let active_entry = active_idx.and_then(|idx| entries.get(idx));
     let count = entries.len();
 
@@ -226,7 +261,7 @@ pub fn history_popover<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal,
         .scroll(ScrollSpec::default());
     for (idx, entry) in entries.iter().enumerate() {
         let on = active_idx == Some(idx);
-        let entry_id = entry.id.clone();
+        let (entry_id, pick) = (entry.id.clone(), Rc::clone(&on_pick));
         // `flex min-h-9 items-center gap-2 rounded-menu px-2.5 py-1.5`, `bg-control` when selected.
         let mut row_el = row()
             .key(history_option_key(&entry.id))
@@ -241,7 +276,7 @@ pub fn history_popover<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal,
             .radius(aiden_theme::generated::RADII.menu)
             .fill(if on { p.control } else { aiden_ui::pal::CLEAR })
             .hover_fill(if on { p.control } else { p.list_hover })
-            .on_press(move |h: &mut H, tx: &mut Tx| pick_history_entry(h, &entry_id, tx))
+            .on_press(move |s: &mut S, tx: &mut Tx| pick(s, &entry_id, tx))
             .child(icon(&lucide::HISTORY, 14.0).color(if on { p.text2 } else { p.text3 }).a11y_hidden())
             .child(text(entry.prompt_preview.clone()).font(t.regular).color(p.text).truncate().min_w(0.0).grow(1.0));
         if let Some(count) = entry.attachment_count.filter(|&n| n > 0) {
@@ -262,7 +297,7 @@ pub fn history_popover<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal,
         .clip_rounded(aiden_theme::generated::RADII.dialog)
         .radius(aiden_theme::generated::RADII.dialog)
         .fill(p.popover.alpha(p.popover.a * 0.98))
-        .anchored_fit(COMPOSER_KEY.to_owned(), Side::Top, Align::Center, 8.0)
+        .anchored_fit(anchor.to_owned(), Side::Top, Align::Center, 8.0)
         // Keeps focus (and the caret) in the message box when pressing the list or reply footer.
         .preserve_focus_on_press(true)
         .child(list);
@@ -281,7 +316,7 @@ pub fn history_popover<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal,
         let mut top = row().w_full().items_center().justify_between().gap(8.0).child(heading);
         // The key hint hides when the composer is narrow (`max-[520px]:hidden`). v0.1 has no
         // Edit in fork, so the hint never offers it.
-        if !(state.shell_width > 0.0 && state.shell_width <= 520.0) {
+        if !(composer_width > 0.0 && composer_width <= 520.0) {
             top = top.child(text("↑↓ browse · ↩ use · Esc close").font(t.mini).color(p.text3).a11y_hidden());
         }
         let mut reply_box = col()
@@ -293,7 +328,7 @@ pub fn history_popover<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal,
             .border_sides([1.0, 0.0, 0.0, 0.0], p.separator)
             // A press here lands on the footer (not the composer under it) and keeps focus.
             .preserve_focus_on_press(true)
-            .on_press(|_h: &mut H, _tx: &mut Tx| {})
+            .on_press(|_s: &mut S, _tx: &mut Tx| {})
             .child(top);
         if let Some(preview) = active.reply_preview.as_deref().filter(|s| !s.is_empty()) {
             reply_box =
@@ -307,7 +342,7 @@ pub fn history_popover<H: ComposerHost + 'static>(host: &H, m: &Motion, p: &Pal,
     }
 
     // `absolute inset-x-3`: 12 px in from each side of the composer.
-    let width = state.shell_width - 24.0;
+    let width = composer_width - 24.0;
     if width > 0.0 {
         panel = panel.w(width);
     }

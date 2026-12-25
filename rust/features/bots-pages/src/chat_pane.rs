@@ -18,6 +18,8 @@ use crate::approvals::{
     group_bot_approval_prompts,
 };
 use crate::chat_pause::BotSessionState;
+pub use crate::composer_busy::BusySendMode;
+use crate::composer_busy::{BotBusySend, STEER_TEXT_ONLY};
 use crate::remote_bot_session::{BotPendingAccessRequest, BotPlanView, RemoteBotHandoff};
 use crate::transcript_rows::{BotChatActivityLevel, BotQueuedMessage, BotTranscriptRowOptions, bot_transcript_rows};
 use crate::turns::BotTranscriptEntry;
@@ -720,13 +722,6 @@ pub fn pick_bot_status(applies: &HashSet<BotStatusKind>) -> Option<BotStatusKind
     BOT_STATUS_PRIORITY.iter().copied().find(|kind| applies.contains(kind))
 }
 
-/// A queued/steered send's mode (`whenBusy`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BusySendMode {
-    Steer,
-    Queue,
-}
-
 /// One answer to a question (`AskUserQuestionResponseV1` answer entry).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BotQuestionAnswer {
@@ -1271,8 +1266,7 @@ pub struct BotChatPaneState {
     pub access_menu_open: bool,
     pub approval_mode: String,
     pub has_judge_model: bool,
-    pub busy_menu_open: bool,
-    pub busy_mode: BusySendMode,
+    pub busy: BotBusySend,
     pub saved_resumes: Vec<BotResumeAttempt>,
     pub resume_journal_error: Option<String>,
     pub journal: BotResumeJournal,
@@ -1394,8 +1388,7 @@ impl Default for BotChatPaneState {
             access_menu_open: false,
             approval_mode: "ask".to_owned(),
             has_judge_model: false,
-            busy_menu_open: false,
-            busy_mode: BusySendMode::Queue,
+            busy: BotBusySend::default(),
             saved_resumes: Vec::new(),
             resume_journal_error: None,
             journal: BotResumeJournal::default(),
@@ -2205,10 +2198,13 @@ impl BotChatPaneState {
             let draft = self.draft.clone();
             return self.answer_handoff_with_note(&handoff, &draft);
         }
-        let text = self.draft.clone();
-        if text.trim().is_empty() && self.attached_photos == 0 {
+        if self.nothing_to_send() {
             return Err("Empty message.".to_owned());
         }
+        if when_busy == Some(BusySendMode::Steer) && self.is_running() && !self.text_only() {
+            return Err(STEER_TEXT_ONLY.to_owned());
+        }
+        let text = self.draft.clone();
         let identity = format!("photos:{}:{}", self.attached_photos, self.attachment_names.join("|"));
         let request_id = match &self.unsettled_send {
             Some((prev_text, prev_identity, prev_id)) if *prev_text == text && *prev_identity == identity => {
@@ -3299,11 +3295,13 @@ impl BotChatPaneState {
                 self.access_menu_open = !self.access_menu_open;
             }
             BotChatPaneAction::ToggleBusyMenu => {
-                self.busy_menu_open = !self.busy_menu_open;
+                self.busy.menu_open = !self.busy.menu_open;
             }
             BotChatPaneAction::ChooseBusyMode { mode } => {
-                self.busy_mode = mode;
-                self.busy_menu_open = false;
+                self.busy.choose(mode);
+                if self.nothing_to_send() {
+                    return effects;
+                }
                 let action = match mode {
                     BusySendMode::Steer => BotChatPaneAction::Steer,
                     BusySendMode::Queue => BotChatPaneAction::Queue,
@@ -3624,13 +3622,14 @@ impl BotChatPaneState {
     }
 
     /// Puts the pane's texts back in its fields; the host also calls it after applying an answer
-    /// (a failed send gives its words back, an answered question clears its field).
+    /// (a failed send gives its words back, an answered question clears its field). The field keeps
+    /// the keyboard.
     pub fn sync_edits(&self, edits: &mut BotChatPaneEdits) {
         if edits.composer.text != self.draft {
-            edits.composer = TextEdit::new(self.draft.clone());
+            edits.composer.replace_text(self.draft.as_str());
         }
         if edits.question_custom.text != self.question_custom {
-            edits.question_custom = TextEdit::new(self.question_custom.clone());
+            edits.question_custom.replace_text(self.question_custom.as_str());
         }
     }
 

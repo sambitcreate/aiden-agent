@@ -15,20 +15,21 @@ use aiden_ui::ShapeExt as _;
 use aiden_ui::components::button::{Button, Size, Variant};
 use aiden_ui::pal::Tone;
 use aiden_ui::{Pal, Type};
-use rune::{
-    Align, El, Key, KeyEvent, ScrollSpec, Side, TextEdit, TextHighlight, Tx, col, edit_access, el, row, text_input,
-};
+use rune::{Align, El, Key, KeyEvent, ScrollSpec, Side, TextHighlight, Tx, col, edit_access, el, row, text_input};
 use serde_json::Value;
 
 use crate::approvals::BotApprovalPrompt;
 use crate::chat_pane::{
     APPROVAL_STATUS_LINE_MS, BOT_ACCESS_CHANGED_TEXT, BOT_INTERRUPTED_TEXT, BotActivityWording, BotAskQuestion,
-    BotChatPaneEdits, BotPaneText, BotPendingQuestion, BotQuestionAnswer, PENDING_SEND_SETTLE_MS, activity_word,
-    approval_card_label, approval_headline, bot_reply_quote, elapsed_label, failed_send_draft, json_str,
+    BotChatPaneEdits, BotPaneText, BotPendingQuestion, BotQuestionAnswer, BusySendMode, PENDING_SEND_SETTLE_MS,
+    activity_word, approval_card_label, approval_headline, bot_reply_quote, elapsed_label, failed_send_draft, json_str,
     still_going_text, url_host,
 };
 use crate::chat_pane_view::{open_access_title, plan_progress};
 use crate::chat_pause::BotSessionState;
+use crate::composer_busy::{BotBusySend, BusyPress, STEER_TEXT_ONLY, busy_send_controls, remote_busy_action};
+use crate::composer_extras::BotComposerExtras;
+pub use crate::paired_bot_chat::{remote_bot_chat_view, remote_bot_chat_view_with_hooks};
 use crate::remote_bot_session::{
     BotPendingAccessRequest, BotPlanView, RemoteBotActivity, RemoteBotApproval, RemoteBotHandoff,
     RemoteBotLiveSnapshot, RemoteBotSessionEntriesPage, RemoteBotSessionEvent, RemoteBotSessionView,
@@ -367,6 +368,12 @@ pub enum RemoteBotChatAction {
     Send,
     Queue,
     Steer,
+    /// Opens or closes the busy send button's menu.
+    ToggleBusyMenu,
+    /// Picks what a message sent while the Bot replies does, for this reply.
+    ChooseBusyMode {
+        mode: BusySendMode,
+    },
     /// Stops the running turn.
     Stop,
     RetryFailed {
@@ -644,6 +651,8 @@ pub struct RemoteBotChatViewState {
     pub approval_status: Option<(String, i64)>,
     pub now_ms: i64,
     pub more_menu_open: bool,
+    /// What a message sent while the Bot replies does.
+    pub busy_send: BotBusySend,
     pub find_open: bool,
     pub find_query: String,
     pub find_match_index: usize,
@@ -709,6 +718,7 @@ impl Default for RemoteBotChatViewState {
             approval_status: None,
             now_ms: 0,
             more_menu_open: false,
+            busy_send: BotBusySend::default(),
             find_open: false,
             find_query: String::new(),
             find_match_index: 0,
@@ -1388,8 +1398,11 @@ impl RemoteBotChatViewState {
         if let Some(handoff) = self.handoff().cloned() {
             return self.answer_handoff_with_note(&handoff);
         }
-        if self.draft.trim().is_empty() && self.attachments.is_empty() {
+        if self.nothing_to_send() {
             return Ok(());
+        }
+        if when_busy == Some("steer") && self.running() && !self.attachments.is_empty() {
+            return Err(STEER_TEXT_ONLY.to_owned());
         }
         if self.attachments.iter().any(|file| file.kind != "image" && file.kind != "text") {
             return Err("Bots take photos and text files for now.".to_owned());
@@ -1901,6 +1914,12 @@ impl RemoteBotChatViewState {
             RemoteBotChatAction::Send => self.send_or_say_why(None),
             RemoteBotChatAction::Queue => self.send_or_say_why(Some("queue")),
             RemoteBotChatAction::Steer => self.send_or_say_why(Some("steer")),
+            RemoteBotChatAction::ToggleBusyMenu => self.busy_send.menu_open = !self.busy_send.menu_open,
+            RemoteBotChatAction::ChooseBusyMode { mode } => {
+                if let Some(send) = self.choose_busy_mode(mode) {
+                    self.act(send);
+                }
+            }
             RemoteBotChatAction::Stop => {
                 let idempotency_key = Self::new_key();
                 self.outbox.push(RemoteBotChatEffect::BotStop { host_id, resource_id, idempotency_key });
@@ -2117,13 +2136,13 @@ impl RemoteBotChatViewState {
     /// (a failed send gives its words back, an answered question clears its field).
     pub fn sync_edits(&self, edits: &mut BotChatPaneEdits) {
         if edits.composer.text != self.draft {
-            edits.composer = TextEdit::new(self.draft.clone());
+            edits.composer.replace_text(self.draft.as_str());
         }
         if edits.question_custom.text != self.question.custom {
-            edits.question_custom = TextEdit::new(self.question.custom.clone());
+            edits.question_custom.replace_text(self.question.custom.as_str());
         }
         if edits.find_query.text != self.find_query {
-            edits.find_query = TextEdit::new(self.find_query.clone());
+            edits.find_query.replace_text(self.find_query.as_str());
         }
     }
 
@@ -2274,35 +2293,14 @@ impl Clone for RemoteBotChatViewHooks {
     }
 }
 
-/// Renders `RemoteBotChatView` (`remote-bot-chat-view.tsx`).
-pub fn remote_bot_chat_view<S: 'static>(
-    state: &RemoteBotChatViewState,
-    edits: &BotChatPaneEdits,
-    edits_access: fn(&mut S) -> &mut BotChatPaneEdits,
-    on_action: Cb<S>,
-    on_text: crate::ActionCallback<S, BotPaneText>,
-    p: &Pal,
-    t: &Type,
-) -> El {
-    remote_bot_chat_view_with_hooks(
-        state,
-        edits,
-        edits_access,
-        &RemoteBotChatViewHooks::default(),
-        on_action,
-        on_text,
-        p,
-        t,
-    )
-}
-
-/// Renders `RemoteBotChatView` with host-supplied avatar/photo and Markdown hooks.
+/// [`remote_bot_chat_view_with_hooks`] plus what the host mounts inside the composer.
 #[allow(clippy::too_many_arguments, reason = "view function mirrors component props plus hooks")]
-pub fn remote_bot_chat_view_with_hooks<S: 'static>(
+pub fn remote_bot_chat_view_with_composer<S: 'static>(
     state: &RemoteBotChatViewState,
     edits: &BotChatPaneEdits,
     edits_access: fn(&mut S) -> &mut BotChatPaneEdits,
     hooks: &RemoteBotChatViewHooks,
+    mut composer: BotComposerExtras<S>,
     on_action: Cb<S>,
     on_text: crate::ActionCallback<S, BotPaneText>,
     p: &Pal,
@@ -3131,7 +3129,11 @@ pub fn remote_bot_chat_view_with_hooks<S: 'static>(
         let blocked = state.composer_blocked();
         let has_handoff = state.handoff().is_some();
         let offers_queue = state.offers_queue();
-        let cb_enter = on_action.clone();
+        let (cb_enter, cb_other) = (on_action.clone(), on_action.clone());
+        let (mode, text_only) = (state.busy_mode(), state.attachments.is_empty());
+        // ⌘↩ answers an approval first when one can be allowed here.
+        let queues = running && offers_queue && !blocked && !has_handoff && !state.approval_shortcut_offered(true);
+        let other_mode = queues.then(|| state.busy_send.other(text_only));
         let input = text_input(&edits.composer, t.regular)
             .key("rb-composer")
             .role("textbox")
@@ -3153,14 +3155,23 @@ pub fn remote_bot_chat_view_with_hooks<S: 'static>(
                     if !offers_queue {
                         return;
                     }
-                    RemoteBotChatAction::Queue
+                    remote_busy_action(BusyPress::Send(mode))
                 } else {
                     RemoteBotChatAction::Send
                 };
                 cb_enter(s, action);
             });
-        let mut composer_card = col()
-            .key("rb-composer-card")
+        let input = composer.attach(input, move |s: &mut S, ev: &KeyEvent| {
+            let command = (ev.mods.cmd || ev.mods.ctrl) && !ev.mods.alt && !ev.mods.shift;
+            let Some(mode) = other_mode.filter(|_| command && ev.key == Key::Enter) else { return false };
+            cb_other(s, remote_busy_action(BusyPress::Send(mode)));
+            true
+        });
+        if let Some(palette) = composer.palette.take() {
+            root = root.child(palette);
+        }
+        let mut composer_card = composer
+            .measure(col().key("rb-composer-card"))
             .w_full()
             .min_w(0.0)
             .radius(aiden_theme::generated::RADII.card)
@@ -3205,7 +3216,7 @@ pub fn remote_bot_chat_view_with_hooks<S: 'static>(
             }
             composer_card = composer_card.child(chips);
         }
-        let nothing_to_send = state.draft.trim().is_empty() && state.attachments.is_empty();
+        let nothing_to_send = state.nothing_to_send();
         let mut actions = row().key("rb-composer-actions").gap(6.0).items_center();
         let cb_attach = on_action.clone();
         actions = actions.child(
@@ -3220,20 +3231,12 @@ pub fn remote_bot_chat_view_with_hooks<S: 'static>(
         );
         if running && !has_handoff {
             if offers_queue {
-                let cb_q = on_action.clone();
-                let q = button(
-                    "rb-busy-send",
-                    "Queue",
-                    Variant::Accent,
-                    Size::Small,
-                    blocked || nothing_to_send,
-                    cb_q,
-                    RemoteBotChatAction::Queue,
-                    p,
-                    t,
-                )
-                .label("Queue message");
-                actions = actions.child(q);
+                let cb_busy = on_action.clone();
+                let press = Rc::new(move |s: &mut S, press| cb_busy(s, remote_busy_action(press)));
+                let can_send = !blocked && !nothing_to_send;
+                for part in busy_send_controls("rb", &state.busy_send, text_only, can_send, press, p, t) {
+                    actions = actions.child(part);
+                }
             }
             let cb_stop = on_action.clone();
             actions = actions.child(

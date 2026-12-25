@@ -82,7 +82,8 @@ pub use views::goal_bar::{goal_bar_el, goal_proposal_card_el};
 pub use views::grabbed_chips::{GRAB_POPOVER_CLOSE_DELAY_MS, GRAB_POPOVER_OPEN_DELAY_MS};
 pub use views::headline::new_chat_headline;
 pub use views::history::{
-    HISTORY_KEY, HISTORY_LIST_KEY, HISTORY_REPLY_KEY, history_option_key, reply_status_label, unwind_blocked_history,
+    HISTORY_KEY, HISTORY_LIST_KEY, HISTORY_REPLY_KEY, HistoryList, OnPickHistory, history_list_popover,
+    history_option_key, reply_status_label, unwind_blocked_history,
 };
 pub use views::mentions::{
     MENTION_CHIPS_KEY, MENTION_LIST_KEY, MENTION_PICKER_KEY, mention_chip_key, mention_option_key,
