@@ -2121,6 +2121,7 @@ impl App {
                 workspaces: s.chat_workspaces.clone(),
                 home: self.paths.home.clone(),
                 extensions: Some(Arc::clone(&s.extensions)),
+                artifacts: Some(Arc::clone(&s.artifacts)),
             }),
             rules: Some(s.rules.clone()),
             limits: Arc::new(s.limits.clone()),

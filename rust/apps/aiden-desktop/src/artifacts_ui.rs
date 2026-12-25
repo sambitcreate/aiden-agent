@@ -41,6 +41,10 @@ use crate::app::{App, UiSender};
 use crate::environment_ui::EnvironmentTab;
 use crate::remote_api::inbox_hints::{RemoteChange, RemoteChanges};
 
+mod approval;
+
+use approval::{ArtifactTurn, ArtifactTurns, on_own_runtime, store_options};
+
 /// The path each owner's native dialog answered, taken by the handler call it was shown for.
 type ChosenFiles = Arc<Mutex<HashMap<String, String>>>;
 
@@ -102,24 +106,21 @@ fn live_artifact_stores() -> std::sync::MutexGuard<'static, HashMap<PathBuf, Wor
 /// `removeWorkspaceArtifacts(workspaceId)`: drops a removed workspace's pages. The workspace record
 /// is already gone, so a failure here only leaves clutter and is logged rather than returned.
 pub(crate) fn remove_workspace_artifacts(user_data: &std::path::Path, workspace_id: &str) {
-    let store = live_artifact_stores()
-        .get(user_data)
-        .cloned()
-        .unwrap_or_else(|| WorkspaceArtifactStore::new(WorkspaceArtifactStoreOptions::new(user_data.to_path_buf())));
-    let remove = || -> Result<(), String> {
-        let runtime =
-            tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|error| error.to_string())?;
-        runtime.block_on(store.remove_workspace(workspace_id))
-    };
-    // Never `block_on` inside a caller's runtime: a removal from async code runs on its own thread.
-    let result = if tokio::runtime::Handle::try_current().is_ok() {
-        std::thread::scope(|scope| scope.spawn(remove).join().unwrap_or_else(|_| Err("panicked".to_owned())))
-    } else {
-        remove()
-    };
+    let store = live_artifact_stores().get(user_data).cloned().unwrap_or_else(|| {
+        let folder_of = Arc::new(|_: &str| Err("No window has this profile open.".to_owned()));
+        WorkspaceArtifactStore::new(WorkspaceArtifactStoreOptions::for_profile(user_data, folder_of))
+    });
+    let result = on_own_runtime(store.remove_workspace(workspace_id));
     if let Err(error) = result {
         eprintln!("aiden: Could not remove the workspace's artifacts. {error}");
     }
+}
+
+/// The saved pages phones read (contract revision 71): the window's own store, so both see one state
+/// of its files under the same file rules.
+pub(crate) fn remote_pages(user_data: &std::path::Path) -> Option<Arc<AidenRemoteWorkspaceArtifactService>> {
+    let store = live_artifact_stores().get(user_data).cloned()?;
+    Some(Arc::new(AidenRemoteWorkspaceArtifactService::from_store(Arc::new(store), None)))
 }
 
 fn parse_permission(raw: Option<&str>) -> WorkspaceArtifactPermission {
@@ -152,6 +153,9 @@ pub struct DesktopArtifacts {
     pub store: WorkspaceArtifactStore,
     pub runner: Arc<WorkspaceArtifactRunner>,
     pub handlers: Arc<WorkspaceArtifactHandlers>,
+    stores: Arc<PortableConfigStores>,
+    /// The artifact tools of the turns now running.
+    turns: ArtifactTurns,
     pending_events: Arc<Mutex<Vec<WorkspaceArtifactsChangedEvent>>>,
     remote_changes: RemoteChanges,
     rt: Arc<tokio::runtime::Runtime>,
@@ -176,7 +180,7 @@ impl DesktopArtifacts {
     ) -> Self {
         let rt =
             Arc::new(tokio::runtime::Builder::new_current_thread().enable_all().build().expect("artifacts runtime"));
-        let store = WorkspaceArtifactStore::new(WorkspaceArtifactStoreOptions::new(user_data.clone()));
+        let store = WorkspaceArtifactStore::new(store_options(&user_data, &stores));
         let chosen_files: ChosenFiles = Arc::default();
         live_artifact_stores().insert(user_data, store.clone());
         let pending_events: Arc<Mutex<Vec<WorkspaceArtifactsChangedEvent>>> = Arc::new(Mutex::new(Vec::new()));
@@ -252,7 +256,17 @@ impl DesktopArtifacts {
             }),
         }));
 
-        Self { store, runner, handlers, pending_events, remote_changes: remote_changes.clone(), rt, chosen_files }
+        Self {
+            store,
+            runner,
+            handlers,
+            stores,
+            turns: ArtifactTurns::default(),
+            pending_events,
+            remote_changes: remote_changes.clone(),
+            rt,
+            chosen_files,
+        }
     }
 
     /// `export`'s checks before its save dialog: the page's title and suggested file name.
@@ -311,14 +325,9 @@ impl DesktopArtifacts {
             .insert(DESKTOP_OWNER.to_owned(), path.to_string_lossy().into_owned());
     }
 
-    /// Builds the `workspace_artifact` AgentTool for a workspace chat turn.
-    pub fn build_tool(
-        &self,
-        workspace_id: &str,
-        chat_id: &str,
-        folder_path: Option<PathBuf>,
-        permission: WorkspaceArtifactPermission,
-    ) -> Arc<dyn AgentTool> {
+    /// Builds the `workspace_artifact` AgentTool for a workspace chat's `turn`.
+    fn build_tool(&self, chat_id: &str, folder_path: Option<PathBuf>, turn: &Arc<ArtifactTurn>) -> Arc<dyn AgentTool> {
+        let (workspace_id, permission) = (turn.workspace_id.as_str(), turn.permission);
         let notify_events = Arc::clone(&self.pending_events);
         let notify_remote = self.remote_changes.clone();
         let on_changed: Arc<dyn Fn(WorkspaceArtifactsChangedEvent) + Send + Sync> = Arc::new(move |ev| {
@@ -333,6 +342,13 @@ impl DesktopArtifacts {
             self.store.clone(),
             on_changed,
         );
+        let approved = Arc::clone(turn);
+        opts.take_approved_digest = Some(Arc::new(move |call_id| approved.take(call_id)));
+        let (stores, checked) = (Arc::clone(&self.stores), workspace_id.to_owned());
+        opts.workspace_exists = Some(Arc::new(move || {
+            let exists = find_workspace_in_local(&stores, &checked).is_some();
+            Box::pin(async move { exists })
+        }));
         let runner_ref = Arc::clone(&self.runner);
         let ws_id_r = workspace_id.to_owned();
         let fp_r = folder_path.clone();
@@ -385,11 +401,6 @@ impl DesktopArtifacts {
             })
         }));
         create_workspace_artifact_tool(opts)
-    }
-
-    /// Remote Saved Pages service over the same store (contract revision 71).
-    pub fn remote_service(&self) -> Arc<AidenRemoteWorkspaceArtifactService> {
-        Arc::new(AidenRemoteWorkspaceArtifactService::from_store(Arc::new(self.store.clone()), None))
     }
 
     /// Drains any pending change notifications emitted by background tools or handlers.

@@ -15,6 +15,7 @@ use aiden_approvals::rules::{MAC_GRANT_OFFER, SCOPED_APPROVAL_OFFER};
 use aiden_approvals::workspace_tool_approval::{
     RunModeGrants, WorkspaceBlockReason, WorkspaceToolApproval, WorkspaceToolApprovalInput, workspace_tool_approval,
 };
+use aiden_artifacts::tool::WorkspaceArtifactCallApproval;
 use aiden_chat_orchestration::{ApprovalAsk, ApprovalNeed, ToolCatalog, TurnToolContext};
 use aiden_chats::ChatStore;
 use aiden_config::PortableConfigStores;
@@ -37,6 +38,10 @@ use aiden_web::search::registry::{
 };
 use aiden_web::search::{AdapterFor, ExaAdapter, WebSearchService};
 use aiden_web::transport::{AllowAddress, Lookup, WebFetchOptions, fetch_public_page};
+
+mod computer_use_access;
+
+pub use computer_use_access::{computer_use_access_need, computer_use_run_mode};
 
 /// Whether a window on this computer watches the turn. Nobody watches a scheduled run: main starts
 /// it with a background owner, so it gets no browser or simulator and proposes nothing to remember.
@@ -959,12 +964,11 @@ impl WorkspaceTools {
         if let Some(artifacts) = &self.artifacts
             && let Some(ws_id) = workspace_id.as_deref().filter(|id| !id.trim().is_empty())
         {
-            let artifact_perm = match permission.as_deref() {
-                Some("full") => aiden_artifacts::types::WorkspaceArtifactPermission::Full,
-                Some("none") => aiden_artifacts::types::WorkspaceArtifactPermission::None,
-                _ => aiden_artifacts::types::WorkspaceArtifactPermission::Ask,
-            };
-            tools.push(artifacts.build_tool(ws_id, chat_id, artifact_folder, artifact_perm));
+            // The run's own access, as the gate reads it, also under a started chat's ceiling.
+            let ceiling = self.child_links.as_deref().and_then(|links| {
+                crate::child_chats::started_chat_approval_ceiling(links, &self.chats, &self.stores, chat_id)
+            });
+            tools.push(artifacts.build_turn_tool(ws_id, chat_id, artifact_folder, ceiling.as_ref(), turn.is_some()));
         }
         // NOTE O-browser3: browser agent tools (`llm-client.ts` `createBrowserAgentTools` behind the
         // `browser` discovery gateway): an ordinary workspace chat a desktop window attends, with
@@ -1760,60 +1764,6 @@ pub fn review_workspace_tool_call_in_run(
     review_workspace_tool_call_in_run_with_chats(stores, None, workspaces, chat_id, tool_name, tool_call_id, args, run)
 }
 
-/// The run's approval mode for Computer Use (`runApproval?.mode`): the chat's workspace mode, a
-/// Full workspace being Never ask, else the global mode.
-pub fn computer_use_run_mode(
-    stores: &PortableConfigStores,
-    workspaces: &Arc<Mutex<HashMap<String, (String, PathBuf)>>>,
-    chat_id: &str,
-) -> ApprovalMode {
-    let settings_doc = stores.settings.load().ok();
-    let settings_obj = settings_doc.as_ref().and_then(|d| d.get("settings"));
-    let local_doc = stores.local.load().ok();
-    let workspace_id = workspaces.lock().unwrap_or_else(PoisonError::into_inner).get(chat_id).map(|(id, _)| id.clone());
-    let workspace_record = workspace_id.as_deref().and_then(|id| find_workspace_record(local_doc.as_ref(), id));
-    let global_mode = effective_approval_mode(settings_obj, true);
-    workspace_record.as_ref().and_then(|w| parse_approval_mode(w.get("approvalMode"))).unwrap_or_else(|| {
-        if workspace_record.as_ref().and_then(|w| w.get("permission")).and_then(Value::as_str) == Some("full") {
-            ApprovalMode::Never
-        } else {
-            global_mode
-        }
-    })
-}
-
-/// The `computer_use` access verdict where no Computer Use service runs the stream's access gate
-/// (`main/services/computer-use/access-gate.ts` without readiness): Never ask (Full mode), Always
-/// allow, or a persisted chat grant skips the card; otherwise the once-per-chat
-/// `computer-use-access` card asks (scopes: chat, always).
-pub fn computer_use_access_need(
-    stores: &PortableConfigStores,
-    chats: Option<&ChatStore>,
-    workspaces: &Arc<Mutex<HashMap<String, (String, PathBuf)>>>,
-    chat_id: &str,
-) -> ApprovalNeed {
-    let settings_doc = stores.settings.load().ok();
-    let settings_obj = settings_doc.as_ref().and_then(|d| d.get("settings"));
-    let always_allow =
-        settings_obj.and_then(|s| s.get("computerUseAlwaysAllow")).and_then(Value::as_bool) == Some(true);
-    let chat_allowed = chats
-        .and_then(|store| store.get_meta(chat_id).ok().flatten())
-        .and_then(|meta| meta.get("computerUseAllowed").and_then(Value::as_bool))
-        == Some(true);
-    let ws_mode = computer_use_run_mode(stores, workspaces, chat_id);
-    if ws_mode == ApprovalMode::Never || always_allow || chat_allowed {
-        return ApprovalNeed::Allow;
-    }
-    ApprovalNeed::Ask(Box::new(ApprovalAsk {
-        summary: aiden_computer_use::access_gate::COMPUTER_USE_ACCESS_SUMMARY.to_owned(),
-        details: Some(aiden_json::json!({
-            "kind": aiden_computer_use::contract::COMPUTER_USE_ACCESS_APPROVAL_KIND
-        })),
-        scopes: Some(aiden_computer_use::contract::COMPUTER_USE_ACCESS_SCOPES.to_vec()),
-        rule_target: None,
-    }))
-}
-
 /// Same as [`review_workspace_tool_call_in_run`] with access to [`ChatStore`] for persisted
 /// per-chat Computer Use grants (`chat.computerUseAllowed`).
 #[allow(clippy::too_many_arguments, reason = "approval gate inputs from AskPolicy")]
@@ -1837,12 +1787,14 @@ pub fn review_workspace_tool_call_in_run_with_chats(
         args,
         run,
         None,
+        None,
     )
 }
 
 /// [`review_workspace_tool_call_in_run_with_chats`] under a started chat's approval ceiling
 /// (`generationApprovalPolicy({ ceiling })` → `withApprovalCeiling`): a chat another chat
-/// started never gets more than its lead allowed.
+/// started never gets more than its lead allowed. `artifact` is what a `workspace_artifact` call's
+/// card must show (`workspaceArtifactCallApproval`).
 #[allow(clippy::too_many_arguments)]
 pub fn review_workspace_tool_call_in_run_with_ceiling(
     stores: &PortableConfigStores,
@@ -1854,7 +1806,9 @@ pub fn review_workspace_tool_call_in_run_with_ceiling(
     args: &Object,
     run: &dyn aiden_chat_orchestration::run_approval::RunApprovalPort,
     ceiling: Option<&aiden_approvals::run_approval::ApprovalCeiling>,
+    artifact: Option<&WorkspaceArtifactCallApproval>,
 ) -> ApprovalNeed {
+    let artifact = artifact.filter(|artifact| artifact.required);
     // A chat-only ceiling runs the chat with No Access: its turn declares no workspace tools
     // (`legacyAccessOf`), so the model's call is refused before it runs ("Tool … not found"). The
     // gate refuses such a call too, should a turn that started before the ceiling narrowed make it.
@@ -1901,6 +1855,7 @@ pub fn review_workspace_tool_call_in_run_with_ceiling(
     }
     let (mut input, args_value) = workspace_gate_input(stores, workspaces, chat_id, tool_name, args, run, ceiling);
     input.browser_file_required = browser_file_summary.is_some();
+    input.artifact_required = artifact.is_some();
 
     let mut gate = workspace_tool_approval(&input);
     if gate.reads_judge {
@@ -1940,6 +1895,8 @@ pub fn review_workspace_tool_call_in_run_with_ceiling(
                 };
             let summary = if let Some(summary) = summary {
                 summary
+            } else if let Some(artifact) = artifact {
+                artifact.summary.clone().unwrap_or_else(|| "Save this artifact.".to_owned())
             } else if aiden_browser::tools::is_browser_mutation_tool(tool_name) {
                 // `prepareBrowserToolApproval`: pin the page the card names; a target that cannot
                 // be read blocks the call with its reason.
@@ -1962,14 +1919,11 @@ pub fn review_workspace_tool_call_in_run_with_ceiling(
             } else {
                 summarize_tool_call(tool_name, &args_value)
             };
-            let pattern = match tool_name {
-                "run_command" => args.get("command").and_then(Value::as_str).unwrap_or_default().trim().to_owned(),
-                _ => String::new(),
+            let command = match tool_name {
+                "run_command" => Some(args.get("command").and_then(Value::as_str).unwrap_or_default().trim()),
+                _ => artifact.and_then(|artifact| artifact.preview.as_ref()).map(|preview| preview.command.as_str()),
             };
-            let preview = match tool_name {
-                "run_command" => Some(aiden_json::json!({ "kind": "command", "command": pattern })),
-                _ => None,
-            };
+            let preview = command.map(|command| aiden_json::json!({ "kind": "command", "command": command }));
             let scopes = if mac_grant.is_some() {
                 Some(MAC_GRANT_OFFER.to_vec())
             } else if rule_target.is_some() {
@@ -2056,10 +2010,11 @@ pub fn auto_would_judge_in_run(
     args: &Object,
     run: &dyn aiden_chat_orchestration::run_approval::RunApprovalPort,
 ) -> bool {
-    auto_would_judge_in_run_with_ceiling(stores, workspaces, chat_id, tool_name, args, run, None)
+    auto_would_judge_in_run_with_ceiling(stores, workspaces, chat_id, tool_name, args, run, None, None)
 }
 
-/// [`auto_would_judge_in_run`] under a started chat's approval ceiling.
+/// [`auto_would_judge_in_run`] under a started chat's approval ceiling, for the call's `artifact` card.
+#[allow(clippy::too_many_arguments)]
 pub fn auto_would_judge_in_run_with_ceiling(
     stores: &PortableConfigStores,
     workspaces: &Arc<Mutex<HashMap<String, (String, PathBuf)>>>,
@@ -2068,13 +2023,15 @@ pub fn auto_would_judge_in_run_with_ceiling(
     args: &Object,
     run: &dyn aiden_chat_orchestration::run_approval::RunApprovalPort,
     ceiling: Option<&aiden_approvals::run_approval::ApprovalCeiling>,
+    artifact: Option<&WorkspaceArtifactCallApproval>,
 ) -> bool {
     if crate::app_controls::is_app_control_tool(tool_name)
         || matches!(tool_name, "todo" | "propose_goal" | "ask_user_question" | "advisor" | "display_image")
     {
         return false;
     }
-    let (input, _) = workspace_gate_input(stores, workspaces, chat_id, tool_name, args, run, ceiling);
+    let (mut input, _) = workspace_gate_input(stores, workspaces, chat_id, tool_name, args, run, ceiling);
+    input.artifact_required = artifact.is_some_and(|artifact| artifact.required);
     // TS computes it only in the card branch: `workspaceDecision.outcome === "ask"` (a memory
     // proposal, a refusal or an allowed call never says Auto would judge it).
     if aiden_approvals::workspace_tool_approval::workspace_tool_approval(&input).decision.outcome() != "ask" {
@@ -2857,6 +2814,7 @@ mod tests {
             workspaces: Arc::new(Mutex::new(map)),
             home: PathBuf::from("/home/e2e"),
             extensions: None,
+            artifacts: None,
         }
     }
 
@@ -3094,6 +3052,7 @@ mod tests {
             workspaces,
             home: PathBuf::from("/home/e2e"),
             extensions: None,
+            artifacts: None,
         };
         let read = json!({ "path": "secret.txt" });
         let refused = policy.review("started", "read_file", read.as_object().unwrap());
