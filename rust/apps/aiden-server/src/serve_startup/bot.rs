@@ -4,6 +4,7 @@
 
 pub(super) mod access;
 pub(super) mod host;
+pub(super) mod phone;
 pub(super) mod snapshot;
 pub(super) mod tools;
 pub(super) mod turns;

@@ -237,15 +237,17 @@ impl CliBots {
         self.pending_approvals.lock().unwrap_or_else(PoisonError::into_inner).insert(wait_id.clone(), pending);
         self.signals.set_needs_you(&bot_id, true).await;
         self.bot_changed(&bot_id);
+        // A server that stops ends the turn, which waits for Resume and asks again. Nobody declined.
         let stopped = async {
             match &request.signal {
                 Some(signal) => signal.cancelled().await,
-                None => std::future::pending().await,
+                None => self.stopping.cancelled().await,
             }
         };
+        let interrupted = || "Bot turn interrupted while waiting for approval.".to_owned();
         let answer = tokio::select! {
-            () = stopped => Err("Bot turn interrupted while waiting for approval.".to_owned()),
-            answer = answers => Ok(answer.unwrap_or(false)),
+            () = stopped => Err(interrupted()),
+            answer = answers => answer.map_err(|_| interrupted()),
         };
         self.pending_approvals.lock().unwrap_or_else(PoisonError::into_inner).remove(&wait_id);
         self.signals.set_needs_you(&bot_id, false).await;

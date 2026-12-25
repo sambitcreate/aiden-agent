@@ -210,6 +210,75 @@ async fn a_deleted_bot_leaves_no_routine_behind() {
     host.close().await;
 }
 
+/// rust-only: a server that stops answers no question for the person. Each Bot that waited for one asks it
+/// again after Resume (bots.ts:878-887 only shuts the runtime down)
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_declines_nothing() {
+    let tmp = temp_dir();
+    let mut host = Host::open(tmp.path()).await;
+    let (calendar, calls) = host.connect_calendar(&["list_events"]).await;
+    let mut waiting = vec![host.bot_id.clone()];
+    for name in ["Bea", "Cem", "Dan"] {
+        let bot_id = host.add_bot(name).await;
+        let _ = host.bots.update_access(&bot_id, &json!({ "mcpServers": ["srv-cal"] })).await.unwrap();
+        waiting.push(bot_id);
+    }
+    let mut sent = Vec::new();
+    for bot_id in &waiting {
+        host.bot_id.clone_from(bot_id);
+        host.script([Reply::Call("srv-cal__list_events", json!({}))]);
+        sent.push(host.say("Look at my day."));
+        let _ = host.wait_approval().await;
+    }
+    let _ = host.restart().await;
+    for sent in sent {
+        assert_eq!(ends(sent).await.unwrap()["status"], "interrupted");
+    }
+    assert_eq!((host.asked(), calls.lock().unwrap().len()), (4, 0));
+    for bot_id in &waiting {
+        host.bot_id.clone_from(bot_id);
+        host.script([Reply::Say("Free all day.")]);
+        let (bots, id) = (Arc::clone(&host.bots), bot_id.clone());
+        let resumed = tokio::spawn(async move { bots.resume_durable(&id, Some("resume")).await });
+        host.allow_next().await;
+        assert_eq!(ends(resumed).await.unwrap()["reply"], "Free all day.");
+        assert!(!host.last_asked().contains("declined"), "{}", host.last_asked());
+    }
+    assert_eq!(calls.lock().unwrap().len(), 4, "each call runs once");
+    host.close().await;
+    calendar.close();
+}
+
+/// rust-only: what can't be removed fails the deletion instead of leaving a Bot behind that is said to be
+/// gone, and the next start finishes it; what it spent and the old copy of its memory go with it
+/// (application-service.ts `finishDeleteBot`, bot-durable.ts:695-712)
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deletion_that_failed_is_finished_later() {
+    let tmp = temp_dir();
+    let host = Host::open(tmp.path()).await;
+    host.bots.spending().record_request(&host.bot_id, None, 0.01, false, Some("api_key")).unwrap();
+    let spent = || std::fs::read_to_string(host.dir.join("spending.json")).unwrap().contains(&host.bot_id);
+    assert!(spent());
+    std::fs::create_dir_all(host.bot_dir()).unwrap();
+    std::fs::write(host.bot_dir().join("memory.md"), "Likes tea.").unwrap();
+
+    // The list of Bots takes no change.
+    let list = host.dir.join("bot-service").join("bots.json");
+    let good = std::fs::read(&list).unwrap();
+    std::fs::write(&list, "{ \"version\": 1, \"bots\": [").unwrap();
+    let _ = host.bots.delete_bot(&host.bot_id).await.unwrap_err();
+    std::fs::write(&list, good).unwrap();
+    assert!(host.say("Hello?").await.unwrap().is_err(), "a Bot being deleted takes nothing");
+    host.bots.stop().await;
+
+    let serve = host.serve().await;
+    until("the restarted server finishes it", async || serve.bots.get_bot(&host.bot_id).unwrap().is_none()).await;
+    until("nothing is left to finish", async || !host.bot_dir().exists()).await;
+    assert!(!spent());
+    serve.stop().await;
+    host.close().await;
+}
+
 /// rust-only: when the conversation can't be opened, whoever sends a message or runs a routine is told so
 /// instead of waiting for ever, and the Bot goes on once it can be opened again
 #[tokio::test(flavor = "multi_thread")]

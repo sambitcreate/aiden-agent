@@ -5,6 +5,8 @@
 //! Earlier versions of this server kept a JSON file and one `memory.md` for each Bot. Both are brought
 //! over once, when the Bot is first opened, and stay where they are.
 
+use std::io::ErrorKind;
+use std::path::Component;
 use std::pin::Pin;
 use std::sync::{OnceLock, Weak};
 
@@ -19,7 +21,8 @@ use aiden_bot_runtime::bot_session_service::{
 use aiden_bot_runtime::durable_harness::{DurableConversation, DurableModelRef, DurableModelRequest, DurableRegistry};
 use aiden_bot_runtime::error::BotSignal;
 use aiden_bot_runtime::harness_host::{
-    BotModelRuntime, BotModelSpec, BotModelStream, BotRuntimeModels, bot_directory_name, create_bot_runtime_models,
+    BotModelRuntime, BotModelSpec, BotModelStream, BotRuntimeModels, bot_directory_name, bot_id_from_directory_name,
+    create_bot_runtime_models,
 };
 use aiden_bot_runtime::import_serve_session;
 use aiden_bot_runtime::session_compaction::DEFAULT_BOT_IDLE_COMPACTION;
@@ -187,6 +190,23 @@ impl BotHost {
         session.is_ok_and(|session| session.exists()) || self.old_session(bot_id).exists()
     }
 
+    /// Removes what an earlier version of this server kept of a deleted Bot's conversation and memory.
+    pub(in crate::serve_startup) fn remove_old_files(&self, bot_id: &str) -> Result<(), String> {
+        let mut files = vec![self.old_session(bot_id)];
+        if matches!(Path::new(bot_id).components().collect::<Vec<_>>()[..], [Component::Normal(_)]) {
+            files.push(self.agent_dir.join("bots").join(bot_id).join("memory.md"));
+        }
+        for file in files {
+            match fs::remove_file(&file) {
+                Err(error) if !matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                    return Err(format!("{} could not be removed: {error}", file.display()));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     /// Where an earlier version of this server kept the conversation of `bot_id`.
     pub(in crate::serve_startup) fn old_session(&self, bot_id: &str) -> PathBuf {
         self.agent_dir.join("bot-service").join("sessions").join(format!("{bot_id}.json"))
@@ -202,9 +222,10 @@ pub(in crate::serve_startup) fn open_bot_service(
     let (models, registries, opened) = (Arc::clone(host), Arc::clone(host), Arc::clone(host));
     let (resolving, limits, readmits) = (Arc::clone(host), Arc::clone(host), Arc::clone(host));
     let (preparing, states, erased) = (Arc::clone(host), Arc::clone(host), Arc::clone(host));
+    let bots_dir = host.agent_dir.join("bots");
     let known: Arc<dyn Fn() -> BoxFuture<Result<HashSet<String>, String>> + Send + Sync> = Arc::new(move || {
-        let bot_store = Arc::clone(&bot_store);
-        Box::pin(async move { known_bots(&bot_store) })
+        let (bot_store, bots_dir) = (Arc::clone(&bot_store), bots_dir.clone());
+        Box::pin(async move { known_bots(&bot_store, &bots_dir) })
     });
     let options = BotSessionServiceOptions {
         profile_dir: host.agent_dir.clone(),
@@ -260,12 +281,15 @@ pub(in crate::serve_startup) fn open_bot_service(
     create_bot_session_service_with_hooks(options, hooks)
 }
 
-/// Every Bot whose folder must stay. Never an empty list: a store that reads as empty more likely was
-/// lost than holds folders nobody wants.
-fn known_bots(bot_store: &BotStore) -> Result<HashSet<String>, String> {
+/// Every Bot whose folder must stay. With no Bots at all that is every folder: a store that reads as
+/// empty more likely was lost than leaves folders nobody wants.
+fn known_bots(bot_store: &BotStore, bots_dir: &Path) -> Result<HashSet<String>, String> {
     let mut known: HashSet<String> = bot_store.stored_ids().map_err(|error| error.to_string())?.into_iter().collect();
-    if known.is_empty() {
-        return Err("This computer has no Bots, so their folders stay as they are.".to_owned());
+    if known.is_empty()
+        && let Ok(folders) = fs::read_dir(bots_dir)
+    {
+        let names = folders.flatten().map(|folder| folder.file_name().to_string_lossy().into_owned());
+        known.extend(names.map(|name| bot_id_from_directory_name(&name).unwrap_or(name)));
     }
     known.insert(PENDING_PURGE.to_owned());
     Ok(known)
@@ -620,5 +644,25 @@ impl CliBots {
                 followed.remove(&bot_id);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// rust-only: a list of Bots that reads as empty makes every folder one that stays, and is no error:
+    /// the server then goes on to the turns that wait for Resume (harness-host.ts:779-794)
+    #[test]
+    fn with_no_bots_every_folder_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::at(dir.path().join("bot-service"));
+        let bots = dir.path().join("bots");
+        assert_eq!(known_bots(&store, &bots), Ok(HashSet::from([PENDING_PURGE.to_owned()])));
+        for folder in ["bot~3a1", "bot_2", "bot:3"] {
+            fs::create_dir_all(bots.join(folder)).unwrap();
+        }
+        let all = ["bot:1", "bot_2", "bot:3", PENDING_PURGE].map(ToOwned::to_owned);
+        assert_eq!(known_bots(&store, &bots), Ok(HashSet::from(all)));
     }
 }

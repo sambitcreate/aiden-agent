@@ -5,6 +5,8 @@
 
 #[path = "serve_lifecycle/e2e.rs"]
 mod e2e;
+#[path = "serve_daemon_turns/http_mcp.rs"]
+mod http_mcp;
 #[path = "serve_lifecycle/lifetime.rs"]
 mod lifetime;
 #[path = "serve_lifecycle/log_size.rs"]

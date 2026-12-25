@@ -12,6 +12,7 @@ mod serve_parity {
     pub mod bot {
         pub mod cut_short;
         pub mod outside_words;
+        pub mod phone_errors;
         pub mod planning;
         pub mod queue;
         pub mod routine_hooks;

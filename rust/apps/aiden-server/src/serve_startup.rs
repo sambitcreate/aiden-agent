@@ -243,6 +243,7 @@ mod bot;
 mod routine_host;
 
 use bot::host::{BotHost, PENDING_PURGE, open_bot_service};
+use bot::phone::{phone_view, snapshot_frame};
 use routine_host::CliRoutineHost;
 
 /// Usage string for `aiden serve` (`SERVE_USAGE` in `serve-command.ts`).
@@ -4811,28 +4812,33 @@ impl CliBots {
         deleted
     }
 
-    /// Removes what a deleted Bot had besides its folder and conversation.
+    /// Removes what a deleted Bot had besides its folder and conversation, the Bot itself last. What can't
+    /// be removed fails the deletion, which is then finished at the next start (application-service.ts,
+    /// `finishDeleteBot`). Only what it spent may stay behind (bot-durable.ts:697-703).
     async fn erase_bot(self: &Arc<Self>, bot_id: &str) -> Result<(), String> {
+        self.ensure_init().await?;
+        self.purge_messages_for_bot(bot_id)?;
         self.forget_routines(bot_id).await?;
-        let _ignored = self.bot_store.delete(bot_id);
-        let _ignored = self.capability_store.delete_bot_authority(bot_id);
-        let _ignored = self.managed_workspace.delete_home(bot_id);
-        let _ignored = self.avatars.delete_bot(bot_id);
-        let _ignored = self.bump_anchor();
+        if let Err(error) = self.spending.forget_bot(bot_id) {
+            eprintln!("aiden: Bot {bot_id} spending cleanup: {error}");
+        }
         self.host.forget(bot_id);
-        drop(fs::remove_file(self.host.old_session(bot_id)));
+        self.host.remove_old_files(bot_id)?;
+        self.avatars.delete_bot(bot_id)?;
+        let _ = self.managed_workspace.delete_home(bot_id).map_err(|error| error.to_string())?;
+        let _ = self.capability_store.delete_bot_authority(bot_id).map_err(|error| error.to_string())?;
         if let Ok(Some(mut grants)) = read_json::<Value>(&self.grants_file())
             && let Some(obj) = grants.as_object_mut()
+            && obj.remove(bot_id).is_some()
         {
-            obj.remove(bot_id);
-            let _ignored = atomic_json(&self.grants_file(), &grants);
+            atomic_json(&self.grants_file(), &grants)?;
         }
+        let _ = self.bot_store.delete(bot_id).map_err(|error| error.to_string())?;
+        let _ignored = self.bump_anchor();
         let purge_dir = self.agent_dir.join("bots").join(PENDING_PURGE);
-        let _ignored = ensure_private_dir_0700(&purge_dir);
-        let purge_file = purge_dir.join(format!("{bot_id}.json"));
-        let _ignored = atomic_json(&purge_file, &json!({ "botId": bot_id, "deletedAt": self.clock.now_ms() }));
-        let _ignored = self.purge_messages_for_bot(bot_id);
-        Ok(())
+        ensure_private_dir_0700(&purge_dir)?;
+        let purged = json!({ "botId": bot_id, "deletedAt": self.clock.now_ms() });
+        atomic_json(&purge_dir.join(format!("{bot_id}.json")), &purged)
     }
 
     /// Returns whether `bot_id` is currently paused (fails closed on corrupt `bot-pauses.json`).
@@ -5284,7 +5290,8 @@ impl CliBots {
         Arc::new(CliRemoteBotSessionHost { bots: Arc::clone(self) })
     }
 
-    /// Stops all active durable Bot turns, pending approvals, and SSE streams, and waits for the turns to end.
+    /// Stops all active durable Bot turns and SSE streams, and waits for the turns to end. A question that
+    /// waits for the person ends with its turn, unanswered (bots.ts:882-886).
     pub async fn stop(&self) {
         self.stopping.cancel();
         let sse_cancels: Vec<CancellationToken> = self
@@ -5296,13 +5303,6 @@ impl CliBots {
             .collect();
         for tok in sse_cancels {
             tok.cancel();
-        }
-        let approvals: Vec<PendingBotApproval> =
-            self.pending_approvals.lock().unwrap_or_else(PoisonError::into_inner).drain().map(|(_, v)| v).collect();
-        for pending in approvals {
-            if let Some(tx) = pending.responder.lock().unwrap_or_else(PoisonError::into_inner).take() {
-                let _ignored = tx.send(false);
-            }
         }
         self.inventory_leases
             .invalidate(aiden_bots::runtime_inventory_lease::BotRuntimeInventoryMutation::InventoryChanged);
@@ -5693,7 +5693,7 @@ impl SseCursor for CliBotSessionSseCursor {
             match self.rx.try_recv() {
                 Ok((bid, snap)) if bid == self.bot_id && snap != self.last => {
                     self.last = snap.clone();
-                    frames.push(format!("event: snapshot\ndata: {snap}\n\n"));
+                    frames.push(snapshot_frame(snap));
                 }
                 Ok(_) => {}
                 Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}
@@ -5731,8 +5731,8 @@ impl SseCursor for CliBotSessionSseCursor {
                     msg = self.rx.recv() => {
                         match msg {
                             Ok((bid, snap)) if bid == self.bot_id && snap != self.last => {
-                                self.pending.push(format!("event: snapshot\ndata: {snap}\n\n"));
-                                self.last = snap;
+                                self.last = snap.clone();
+                                self.pending.push(snapshot_frame(snap));
                                 return true;
                             }
                             Ok(_) => continue,
@@ -5770,7 +5770,7 @@ impl RemoteBotSessionHost for CliRemoteBotSessionHost {
     ) -> BoxFut<'a, HostResult<aiden_json::Value>> {
         Box::pin(async move {
             let snap = self.bots.durable_session_snapshot(bot_id).await.map_err(HostError::msg)?;
-            Ok(serde_to_aiden_json(&snap))
+            Ok(serde_to_aiden_json(&phone_view(snap)))
         })
     }
 
@@ -5796,7 +5796,7 @@ impl RemoteBotSessionHost for CliRemoteBotSessionHost {
                 .push(cancel.clone());
             Ok(Box::new(CliBotSessionSseCursor {
                 bot_id: bot_id.to_owned(),
-                initial: Some(format!("event: snapshot\ndata: {snap}\n\n")),
+                initial: Some(snapshot_frame(snap.clone())),
                 last: snap,
                 pending: Vec::new(),
                 rx,
@@ -5816,7 +5816,7 @@ impl RemoteBotSessionHost for CliRemoteBotSessionHost {
     ) -> BoxFut<'a, HostResult<aiden_json::Value>> {
         Box::pin(async move {
             let text = body.get("text").and_then(aiden_json::Value::as_str).unwrap_or("");
-            let res = self.bots.send_durable(bot_id, text, Some(key), None).await.map_err(HostError::msg)?;
+            let res = self.bots.send_from_phone(bot_id, text, key).await.map_err(HostError::msg)?;
             Ok(serde_to_aiden_json(&res))
         })
     }
@@ -5831,7 +5831,7 @@ impl RemoteBotSessionHost for CliRemoteBotSessionHost {
         _routine_models: bool,
     ) -> BoxFut<'a, HostResult<aiden_json::Value>> {
         Box::pin(async move {
-            let res = self.bots.resume_durable(bot_id, Some(key)).await.map_err(HostError::msg)?;
+            let res = self.bots.resume_from_phone(bot_id, key).await.map_err(HostError::msg)?;
             Ok(serde_to_aiden_json(&res))
         })
     }
@@ -5845,7 +5845,8 @@ impl RemoteBotSessionHost for CliRemoteBotSessionHost {
         _handoffs: bool,
     ) -> BoxFut<'a, HostResult<aiden_json::Value>> {
         Box::pin(async move {
-            let res = self.bots.dismiss_durable(bot_id, Some(key)).await.map_err(HostError::msg)?;
+            let mut res = self.bots.dismiss_durable(bot_id, Some(key)).await.map_err(HostError::msg)?;
+            res["session"] = phone_view(res["session"].take());
             Ok(serde_to_aiden_json(&res))
         })
     }
@@ -5861,7 +5862,7 @@ impl RemoteBotSessionHost for CliRemoteBotSessionHost {
         Box::pin(async move {
             self.bots.stop_bot_active_turns(bot_id).await;
             let snap = self.bots.durable_session_snapshot(bot_id).await.map_err(HostError::msg)?;
-            Ok(serde_to_aiden_json(&snap))
+            Ok(serde_to_aiden_json(&phone_view(snap)))
         })
     }
 

@@ -64,9 +64,12 @@ fn shown_entry(entry: &EntryRecord, submission: Option<&SubmissionRecord>) -> Va
     if !calls.is_empty() {
         shown["toolCalls"] = json!(calls);
     }
-    // Its turn failed or was stopped. Why it failed is only told to whoever sent the message.
+    // Its turn failed or was stopped. Why it failed never reaches a phone (`phone_view`).
     if let Some(reason @ ("error" | "aborted")) = message["stopReason"].as_str() {
         shown["stopReason"] = json!(reason);
+        if let (true, Some(error)) = (reason == "error", message["errorMessage"].as_str()) {
+            shown["errorMessage"] = json!(error);
+        }
     }
     if message["role"] == "toolResult" {
         for key in ["toolCallId", "toolName", "isError"] {
@@ -117,6 +120,23 @@ impl CliBots {
     }
 }
 
+/// A message whose turn only failed gives its place to the same message sent again. What a turn did
+/// before it failed stays.
+fn leave_out_resent(entries: &mut Vec<EntryRecord>, resent: &HashSet<u64>) {
+    let failed = |entry: Option<&EntryRecord>| {
+        entry.and_then(|entry| entry.model.first()).is_some_and(|reply| reply["stopReason"] == "error")
+    };
+    let mut at = 0;
+    while let Some(entry) = entries.get(at) {
+        // What only the model reads may stand between the message and its reply.
+        let reply = (at + 1..entries.len()).find(|next| entries[*next].kind != SYSTEM_ENTRY_KIND);
+        match reply.filter(|reply| resent.contains(&entry.id) && failed(entries.get(*reply))) {
+            Some(reply) => drop(entries.drain(at..=reply)),
+            None => at += 1,
+        }
+    }
+}
+
 fn snapshot_of(
     bot_id: &str,
     conversation: &DurableConversation,
@@ -127,7 +147,9 @@ fn snapshot_of(
     let running = conversation.running_inputs();
     let (placed, queued) = (with_status("placed")?, with_status("queued")?);
     let (done, unanswered) = (with_status("done")?, with_status("unanswered")?);
-    let entries = all_entries(conversation)?;
+    let mut entries = all_entries(conversation)?;
+    let resent = conversation.resent_entries().map_err(|error| error.to_string())?;
+    leave_out_resent(&mut entries, &resent);
     // The turn that runs or was cut short starts with its first message.
     let open = placed.first();
     let split = open

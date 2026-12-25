@@ -81,7 +81,7 @@ impl ToolCatalog for Tools {
                 }),
                 ..McpAgentTool::default()
             }],
-            late: None,
+            ..McpTurnTools::default()
         }
     }
 
