@@ -20,9 +20,23 @@ use aiden_bots::messages::tool::MessageBotToolDeps;
 use super::super::*;
 use super::host::STOPPING;
 use super::inventory::blocking_here;
+use super::old_folder::remove_file;
 
 fn report(error: &str) {
     eprintln!("aiden: Bot messages: {error}");
+}
+
+/// What earlier versions of this server kept in the ledger's place: a list of the messages they had
+/// already sent.
+const OLD_MESSAGES: &str = "bot-messages.json.serve-old";
+
+/// Moves such a list out of the way. The ledger can't read it, and would turn the messages off.
+fn set_old_messages_aside(file: &Path) -> Result<(), String> {
+    let Some(kept) = read_json::<Value>(file)? else { return Ok(()) };
+    if kept["messages"].is_array() && kept.get("rows").is_none() {
+        fs::rename(file, file.with_file_name(OLD_MESSAGES)).map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 /// The messages between the Bots of one server.
@@ -75,6 +89,8 @@ impl CliBots {
     fn courier(self: &Arc<Self>) -> BotMessageCourier {
         let runtime = tokio::runtime::Handle::current();
         let file = self.agent_dir.join("bots").join("bot-messages.json");
+        // A file that can't be read is the ledger's to report.
+        drop(set_old_messages_aside(&file).inspect_err(|error| report(error)));
         let (saved, now) = (Arc::clone(&self.clock), Arc::clone(&self.clock));
         // This server owns the messages, so they don't hold on to it.
         let (roster, switch) = (Arc::downgrade(self), Arc::downgrade(self));
@@ -128,7 +144,8 @@ impl CliBots {
 
     /// Removes what a deleted Bot wrote and was written.
     pub(in crate::serve_startup) fn forget_messages(self: &Arc<Self>, bot_id: &str) -> Result<(), String> {
-        blocking_here(|| self.messages().lifecycle.forget_bot(bot_id))
+        blocking_here(|| self.messages().lifecycle.forget_bot(bot_id))?;
+        remove_file(&self.agent_dir.join("bots").join(OLD_MESSAGES))
     }
 
     /// Takes no more messages. The ones that wait for an answer go on at the next start.

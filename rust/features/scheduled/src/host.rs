@@ -162,8 +162,6 @@ pub struct ScheduledSettingsPageState {
     /// `mcpServers.isError`: the connector inventory failed to load.
     pub mcp_unavailable: bool,
     pub keep_awake: KeepAwakeStatusView,
-    /// Last committed default timezone (kept for hosts that read it).
-    pub timezone_draft: String,
     /// The Default timezone input; committed on blur or Enter.
     pub timezone_edit: rune::TextEdit,
     pub timezone_focused: bool,
@@ -180,6 +178,19 @@ pub struct ScheduledSettingsPageState {
     pub menu_highlight: Option<usize>,
 }
 
+impl ScheduledSettingsPageState {
+    /// Shows the saved settings. A saved default timezone that changed replaces what the field holds.
+    pub fn show_settings(&mut self, saved: ScheduledTaskSettings) {
+        if saved.default_timezone != self.settings.default_timezone {
+            let focused = self.timezone_edit.focused;
+            self.timezone_edit = rune::TextEdit::new(saved.default_timezone.clone());
+            self.timezone_edit.focused = focused;
+            self.timezone_empty = false;
+        }
+        self.settings = saved;
+    }
+}
+
 impl std::fmt::Debug for ScheduledSettingsPageState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ScheduledSettingsPageState")
@@ -194,8 +205,7 @@ impl std::fmt::Debug for ScheduledSettingsPageState {
 impl Default for ScheduledSettingsPageState {
     fn default() -> Self {
         let settings = ScheduledTaskSettings::default();
-        let timezone_draft = settings.default_timezone.clone();
-        let timezone_edit = rune::TextEdit::new(timezone_draft.clone());
+        let timezone_edit = rune::TextEdit::new(settings.default_timezone.clone());
         Self {
             save_error: None,
             timezone_empty: false,
@@ -204,7 +214,6 @@ impl Default for ScheduledSettingsPageState {
             enabled_mcp_count: 0,
             mcp_unavailable: false,
             keep_awake: KeepAwakeStatusView::default(),
-            timezone_draft,
             timezone_edit,
             timezone_focused: false,
             loading: false,

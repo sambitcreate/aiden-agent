@@ -1078,6 +1078,7 @@ impl Services {
             Arc::clone(&mcp),
         );
         let acp_approvals = Arc::new(crate::turns::acp::DesktopAcpApprovals::default());
+        let owed_runs = acp_approvals.attach_runs(&host_runs, run_records.clone());
         let subagents_core = Arc::new(crate::subagents_core::DesktopSubagentCore::open(
             &paths.user_data,
             &env.env_snapshot,
@@ -1220,7 +1221,7 @@ impl Services {
             run_records,
             progress_events,
             todo_snapshots,
-            owed_runs: aiden_chat_orchestration::owed_turn_approvals::OwedTurnRuns::new(),
+            owed_runs,
             detached_prompts: Arc::default(),
             titles: Arc::default(),
             limits,
@@ -1333,9 +1334,7 @@ impl App {
         if let Some(chat_id) = self.open_chat_id().map(str::to_owned) {
             self.pause_goal(&chat_id);
         }
-        let bot = self.services.bots.get_bot(bot_id).ok().flatten();
-        self.bots_ui.open_bot(bot.as_ref(), bot_id);
-        self.services.bots.watch_bot(bot_id);
+        crate::bots::ui::show_bot(self, bot_id);
         self.navigate(Route::NotFound { pathname: format!("/bots/{bot_id}") });
     }
 
@@ -1345,9 +1344,7 @@ impl App {
         if let Some(chat_id) = self.open_chat_id().map(str::to_owned) {
             self.pause_goal(&chat_id);
         }
-        let bot = self.services.bots.get_bot(bot_id).ok().flatten();
-        self.bots_ui.open_bot(bot.as_ref(), bot_id);
-        self.services.bots.watch_bot(bot_id);
+        crate::bots::ui::show_bot(self, bot_id);
         self.replace_route(Route::NotFound { pathname: format!("/bots/{bot_id}") });
     }
     /// Opens the profile at `paths` with the launch environment `env`. Nothing runs in the
@@ -1948,6 +1945,7 @@ impl App {
             let (settings, local) = (search_stores.settings.load().ok(), search_stores.local.load().ok());
             tools.web_search_for_turn(settings.as_ref(), local.as_ref()).1
         })));
+        s.subagents.attach_chats(&s.child_chats.links, &tools, &s.stores);
         // NOTE D-remote-d: keep the computer awake while Aiden works (TS `startKeepAwake`), over
         // the host-run, usage-limit, goal, check and check-back services the window already runs.
         let keep_awake = crate::keep_awake::start(self);
@@ -1994,6 +1992,8 @@ impl App {
                 post_turn_settlement: Arc::clone(&s.post_turn_settlement),
                 fork_summaries: s.fork_summaries.clone(),
                 titles: s.titles.clone(),
+                helper_cards: Arc::clone(&s.acp_approvals),
+                helpers: Arc::clone(&s.subagents),
                 tool_folders: s.tool_folders.clone(),
                 chat_workspaces: s.chat_workspaces.clone(),
                 skills: s.skills.clone(),
@@ -2024,6 +2024,7 @@ impl App {
                 spending: Arc::clone(&s.limits.spending),
             }));
         remote_runtime.set_provider_services(s.provider_services.clone());
+        s.acp_approvals.attach_phones(&remote_runtime.mirror());
         // NOTE D-remote-d: `/server/keep-awake` reads and applies this window's controller.
         remote_runtime.set_keep_awake(self.keep_awake.slot());
         // NOTE R-remote/F3: `answerQuestionnaireAsHost` — a paired controller answers a window
@@ -3505,11 +3506,9 @@ impl App {
             }
             Some(crate::bots::ui::DesktopBotsRoute::Bot { bot_id }) => {
                 self.bots_ui.bots_home_entered_at_ms = None;
-                let bot = self.services.bots.get_bot(&bot_id).ok().flatten();
-                self.bots_ui.open_bot(bot.as_ref(), &bot_id);
+                crate::bots::ui::show_bot(self, &bot_id);
                 let now = self.now();
                 self.bots_ui.chat_pane.on_mount(now);
-                self.services.bots.watch_bot(&bot_id);
             }
             Some(_) => {
                 self.bots_ui.bots_home_entered_at_ms = None;
@@ -3551,6 +3550,9 @@ impl App {
         }
         crate::profile_page::sync_route(self);
         crate::remote_chat::hold::follow_route(self);
+        let chat = matches!(self.route(), Route::Home | Route::Chat { .. }).then(|| self.composer_chat_id());
+        self.app_controls.proposals.follow_chat(chat);
+        crate::turns::queue::follow_route(self);
         self.sync();
     }
 
@@ -3566,11 +3568,7 @@ impl App {
         let mut state = std::mem::take(&mut self.approvals);
         state.clear_answered();
         if !previous.is_empty() {
-            if let Some(pending) = state.pending.clone()
-                && self.detach_local_approval_on_leave(&previous, &pending)
-            {
-                state.pending = None;
-            }
+            state.keep_waiting(|pending| !self.detach_local_approval_on_leave(&previous, pending));
             if state.pending.is_some() {
                 self.approvals_by_chat.insert(previous, state);
             }
@@ -3866,6 +3864,7 @@ impl App {
                     }
                 }
                 AppEvent::McpStatusChanged { status } => {
+                    self.app_controls.proposals.sign_ins_changed();
                     self.settings_ui.mcp.apply_live_status(status);
                 }
                 AppEvent::PendingAttentionChanged => {

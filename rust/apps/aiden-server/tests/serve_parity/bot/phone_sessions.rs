@@ -242,7 +242,7 @@ async fn a_phones_requests_are_answered_at_once_and_carried_out_once() {
         let view = act(action, key).await;
         assert_eq!(view["state"], if action == "resume" { "running" } else { "idle" }, "{action}: {view}");
         let session = phone.session_when(&host, |session| session["state"] == "idle").await;
-        assert_eq!(texts(&session["entries"]).contains(&"Resumed."), true, "{session}");
+        assert!(texts(&session["entries"]).contains(&"Resumed."), "{session}");
         let _ = act(action, key).await;
         assert_eq!(phone.session(&host).await["state"], "idle", "{action} is not done again");
         if action == "dismiss" {

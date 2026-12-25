@@ -218,6 +218,13 @@ When a chat's agent proposes a change to Aiden itself, such as a new MCP server,
 - **What a phone sees.** Folder paths, commands and file contents stay on the computer. A key you type on the phone goes to the computer's keychain and is never saved with the card.
 - **Once only.** A card applies its change once, whichever device answers first; the others show the result.
 
+**Rust app:** these cards differ from the Electron app's:
+
+- A card older than 30 days can no longer be approved, and its message reads "Proposal no longer active."
+- A card for a local MCP server saves it and says that its command still waits for approval in Settings → Connectors. The Electron app says it is running, which it isn't.
+- A card that adds a server is refused if one with the same id was set up since; ask for a new card.
+- A Create Worktree card shows the name the workspace gets. A pull request or review reply shows its whole text before you approve it.
+
 ## Notifications
 
 Aiden On The Go for iPhone alerts you when a chat run needs you while you're away from it: one Time Sensitive notification when it first waits for an approval or a question, and one when it finishes or fails. These are local notifications, so they fire only while the app still holds the run's connection; there is no cloud push yet. When you leave the app while a run is going, it asks iOS for a little more time (usually about half a minute) so a run that finishes then still alerts and its Live Activity reads Done. A longer run's card shows the last status it had.

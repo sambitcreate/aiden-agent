@@ -227,6 +227,10 @@ fn slug_id(turn: &ProposalTurn, name: &str) -> String {
     if slug.is_empty() { format!("mcp-{}", &id[..8]) } else { format!("mcp-{slug}-{}", &id[..6]) }
 }
 
+/// A card never approves the command of a local server. Main's card says it does, and then the server
+/// can't start.
+const LAUNCH_IN_SETTINGS: &str = "It starts only once its command is approved in Settings.";
+
 struct Tool {
     turn: Arc<ProposalTurn>,
     port: Arc<dyn McpManagePort>,
@@ -308,12 +312,12 @@ impl Tool {
             .with("expectedEnvDigest", digest("env"))
             .with("expectedHeadersDigest", digest("headers"))
             .build();
-        let mut card = self.turn.draft(
-            ProposalKind::McpEnable,
-            format!("Enable {name}"),
-            format!("Enable and connect MCP server \"{name}\" immediately."),
-            payload,
-        );
+        let summary = if transport == Some("http") {
+            format!("Enable and connect MCP server \"{name}\" immediately.")
+        } else {
+            format!("Turn on MCP server \"{name}\". {LAUNCH_IN_SETTINGS}")
+        };
+        let mut card = self.turn.draft(ProposalKind::McpEnable, format!("Enable {name}"), summary, payload);
         card.details =
             vec![DetailRow::mono("Server ID", id), DetailRow::new("Transport", transport.unwrap_or("stdio"))];
         card.details.extend(inspected.as_ref().map(|found| DetailRow::mono("URL", &found.masked_url)));
@@ -323,7 +327,7 @@ impl Tool {
             card.details.push(DetailRow::mono("Env keys", keys.join(", ")));
         }
         card.warnings = inspected.map(|found| found.warnings).unwrap_or_default();
-        card.approve_label = Some("Enable & Connect".to_owned());
+        card.approve_label = Some(if transport == Some("http") { "Enable & Connect" } else { "Enable" }.to_owned());
         let view = self.turn.present(card)?;
         Ok(answer(&json!({ "status": "proposal_shown", "proposalId": view.id, "serverId": id })))
     }
@@ -579,7 +583,7 @@ impl Tool {
         let summary = if http {
             format!("Add \"{name}\" and connect its tools immediately without restarting.")
         } else {
-            format!("Review local command and approve launching \"{name}\". Hot-reloads immediately.")
+            format!("Save the local command of \"{name}\". {LAUNCH_IN_SETTINGS}")
         };
         let mut card = self.turn.draft(ProposalKind::McpSave, title, summary, base.clone());
         if let Some(workspace) = self.turn.workspace_id().filter(|_| !edit) {
@@ -609,7 +613,14 @@ impl Tool {
         card.details = details;
         card.warnings = draft.warnings;
         card.secret_fields = draft.secret_fields;
-        card.approve_label = Some(if edit { "Save & Reconnect" } else { "Approve & Connect" }.to_owned());
+        card.approve_label = Some(
+            match (http, edit) {
+                (false, _) => "Save",
+                (true, true) => "Save & Reconnect",
+                (true, false) => "Approve & Connect",
+            }
+            .to_owned(),
+        );
         let view = self.turn.present(card)?;
         Ok(answer(&json!({
             "status": "proposal_shown",

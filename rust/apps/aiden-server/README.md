@@ -163,9 +163,22 @@ npm CLI ignores. If one of the two old limit files can't be read or isn't a JSON
 until it is repaired or removed.
 
 Each turn and each tool call asks for the Bot's access anew. A changed grant, connection, sign-in,
-provider or approved folder ends the work that stood on the old one. Paired phones can change a Bot's
-photo, delete a Bot, and read its inbox and live state. A repeated request gets its first answer, also
-after a restart.
+provider or approved folder ends the work that stood on the old one.
+
+A paired phone opens a Bot's conversation as with the desktop app: older messages page by page, the text
+while the Bot writes it, and a live stream that goes on where it broke off. It can send a message, stop,
+resume or dismiss a turn, answer an approval, make a Bot from a template, and read and change a Bot's
+memory, routines, files and photo. A repeated request gets its first answer, also after a restart. As with
+the npm CLI, phones are not offered attachments, what the Bot is doing step by step, waiting messages to
+take back, a pause, hand-offs, plans or connection requests, and a Bot that is paused reads as
+unavailable. A paired computer sees the Bots in its sidebar.
+
+Bots can write to each other with `message_bot`. The message is saved in `bots/bot-messages.json`, the
+other Bot answers it in a turn of its own, and the answer starts a turn of the sender. A message still open
+when the server stops goes on at the next start. The list an earlier
+version kept there held only messages that had been answered. It is moved to `bot-messages.json.serve-old`
+and goes when a Bot is deleted. `"botMessaging": false` in `aiden.json`, or the switch on a paired phone,
+turns this off.
 
 Pictures are read with `inspect_image` and helpers are started with `subagent`. Helpers only read, share
 one hour per message, and keep their history in `bot-subagent-history/<hash of the chat>/`.
@@ -185,6 +198,9 @@ ETag/304), `POST`/`DELETE` chat attachments, `PATCH`/`DELETE /chats/{chatId}` (`
 `POST /chats/{chatId}/read`, `/triage`, `/move`, `/fork` and `/fork-summary/{retry|skip|cancel}`
 (`serve` writes no fork summaries, as TS `createCliChatForks`), `POST /streams/{streamId}/inputs`, the stream question
 and `POST /questions/{questionId}/respond`, and `GET /chats/{chatId}/skills`.
+
+`aiden serve` (`serve_startup.rs`) also serves `/workspaces/{workspaceId}/files*` and `/git/*` with
+managed worktrees, over the server's own workspaces and its one saved request ledger.
 
 Every other route in the table authenticates and answers 404 `not_found` ("This endpoint is
 unavailable."). `/server` advertises only what is wired, per device in TS order (for example

@@ -5,11 +5,13 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use aiden_core::{Clock, SystemClock};
 use async_trait::async_trait;
+use futures_util::StreamExt as _;
 use regex::Regex;
-use tokio::sync::{Mutex, watch};
+use tokio::sync::{Mutex, Semaphore, watch};
 
 use crate::core::{
     DEFAULT_STORAGE_SCAN_LIMITS, MeasureOptions, StorageScanBudget, StorageScanBudgetLimits,
@@ -33,6 +35,19 @@ pub const STORAGE_SCAN_STALE_MS: i64 = 60_000;
 
 /// Longest transcript read to attribute its images; larger files skip that step.
 const MAX_TRANSCRIPT_ATTRIBUTION_BYTES: usize = 4 * 1024 * 1024;
+
+/// Transcript bytes held at a time across the reads under way: four of the largest.
+const MAX_CONCURRENT_TRANSCRIPT_BYTES: usize = MAX_TRANSCRIPT_ATTRIBUTION_BYTES * 4;
+const RESOLVES_INSIDE_CONCURRENCY: usize = 16;
+const WORKTREE_GIT_CONCURRENCY: usize = 6;
+const THREAD_READ_CONCURRENCY: usize = 16;
+/// How long a scan out of time waits for the Git reads under way to hand over what they have.
+const ABORT_SETTLE_GRACE: Duration = Duration::from_secs(1);
+
+/// Runs `work` `limit` at a time and answers in its order.
+async fn at_most<W: Future>(limit: usize, work: Vec<W>) -> Vec<W::Output> {
+    futures_util::stream::iter(work).buffered(limit).collect().await
+}
 
 /// Managed worktree metadata needed by the storage service.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +83,24 @@ pub struct StorageChatMeta {
 pub struct WorktreeGitState {
     pub uncommitted: usize,
     pub unpushed: usize,
+}
+
+/// One worktree the scan asks Git about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeGitStateTarget {
+    pub repository_path: PathBuf,
+    pub worktree_path: PathBuf,
+    pub branch: String,
+}
+
+impl From<&StorageManagedWorktree> for WorktreeGitStateTarget {
+    fn from(tree: &StorageManagedWorktree) -> Self {
+        Self {
+            repository_path: tree.repository_path.clone(),
+            worktree_path: tree.worktree_path.clone(),
+            branch: tree.branch.clone(),
+        }
+    }
 }
 
 /// Inbox pin state: a read failure is `Unknown` (fail-closed) rather than empty.
@@ -154,6 +187,27 @@ pub trait StorageServiceDependencies: Send + Sync {
         worktree_path: &Path,
         branch: &str,
     ) -> Result<WorktreeGitState, String>;
+    /// The Git state of every worktree, for a scan: one per target in their order, `None` when it
+    /// could not be read or `cancel` came first. A host that can ask Git about many worktrees at
+    /// once answers this itself.
+    async fn worktree_git_states(
+        &self,
+        targets: Vec<WorktreeGitStateTarget>,
+        cancel: watch::Receiver<bool>,
+    ) -> Vec<Option<WorktreeGitState>> {
+        let mut reads = Vec::with_capacity(targets.len());
+        for target in &targets {
+            let mut cancel = cancel.clone();
+            reads.push(async move {
+                tokio::select! {
+                    biased;
+                    _ = cancel.wait_for(|cancelled| *cancelled) => None,
+                    state = self.worktree_git_state(&target.repository_path, &target.worktree_path, &target.branch) => state.ok(),
+                }
+            });
+        }
+        at_most(WORKTREE_GIT_CONCURRENCY, reads).await
+    }
     async fn read_transcript(&self, file_path: &Path, max_bytes: usize) -> Option<Vec<u8>>;
     async fn clear_logs(&self) -> Result<(), String>;
     async fn clear_browser_cache(&self) -> Result<(), String>;
@@ -368,15 +422,18 @@ impl StorageUsageService {
         let real_profile_root = tokio::fs::canonicalize(&profile_root).await.unwrap_or_else(|_| profile_root.clone());
         let real_worktree_root = real_profile_root.join("worktrees");
 
-        let mut measurable = Vec::new();
+        let mut checks = Vec::with_capacity(managed.len());
         for ws in &managed {
-            if let Some(tree) = &ws.managed_worktree
-                && is_inside(&worktree_root, &tree.worktree_path)
-                && resolves_inside(&real_worktree_root, &tree.worktree_path).await
-            {
-                measurable.push(ws.clone());
-            }
+            let (root, real_root) = (&worktree_root, &real_worktree_root);
+            checks.push(async move {
+                let tree = ws.managed_worktree.as_ref()?;
+                let inside =
+                    is_inside(root, &tree.worktree_path) && resolves_inside(real_root, &tree.worktree_path).await;
+                inside.then(|| ws.clone())
+            });
         }
+        let measurable: Vec<StorageWorkspace> =
+            at_most(RESOLVES_INSIDE_CONCURRENCY, checks).await.into_iter().flatten().collect();
 
         let mut worktree_bytes: HashMap<String, (u64, bool)> = HashMap::new();
         let mut image_sizes: HashMap<String, u64> = HashMap::new();
@@ -432,7 +489,8 @@ impl StorageUsageService {
             }
         }
 
-        let worktrees = self.describe_worktrees(&managed, &chats, &worktree_bytes, routines.as_ref()).await;
+        let worktrees =
+            self.describe_worktrees(&managed, &chats, &worktree_bytes, routines.as_ref(), &mut budget).await;
         let threads = self.describe_threads(&profile_root, &chats, &pins, &image_sizes, &mut budget).await;
 
         let scan = StorageScanState {
@@ -497,6 +555,7 @@ impl StorageUsageService {
         chats: &[StorageChatMeta],
         sizes: &HashMap<String, (u64, bool)>,
         routines: Option<&BTreeMap<String, usize>>,
+        budget: &mut StorageScanBudget,
     ) -> Vec<StorageWorktreeView> {
         let mut last_chat_at: HashMap<&str, i64> = HashMap::new();
         for chat in chats {
@@ -509,12 +568,14 @@ impl StorageUsageService {
             }
         }
         let worktree_root = self.deps.profile_root().join("worktrees");
+        // Every worktree is listed even when the walk ran out of time: its size is then a minimum,
+        // and one Git was not asked about is kept as unchecked, not as a failed read.
+        let git_states = self.scan_git_states(managed, budget).await;
         let mut views = Vec::with_capacity(managed.len());
-        for ws in managed {
+        for (ws, (git_state, git_state_skipped)) in managed.iter().zip(git_states) {
             let Some(tree) = &ws.managed_worktree else {
                 continue;
             };
-            let git_state = self.read_git_state(tree).await;
             let (bytes, bytes_complete) =
                 sizes.get(&ws.id).copied().unwrap_or_else(|| (0, !is_inside(&worktree_root, &tree.worktree_path)));
             let max_ts = ws.updated_at.max(ws.created_at).max(last_chat_at.get(ws.id.as_str()).copied().unwrap_or(0));
@@ -536,12 +597,38 @@ impl StorageUsageService {
                     terminal_open: self.deps.has_open_terminal(&ws.id),
                     changing: self.deps.is_workspace_changing(&ws.id),
                     git_state_known: git_state.is_some(),
+                    git_state_skipped,
                     routine_count: routines.map(|m| m.get(&ws.id).copied().unwrap_or(0)),
                 },
                 self.deps.now_ms(),
             ));
         }
         views
+    }
+
+    /// Each worktree's Git state, and whether the scan stopped before Git was asked about it.
+    async fn scan_git_states(
+        &self,
+        managed: &[StorageWorkspace],
+        budget: &mut StorageScanBudget,
+    ) -> Vec<(Option<WorktreeGitState>, bool)> {
+        let skipped = vec![(None, true); managed.len()];
+        if managed.is_empty() || budget.exhausted() {
+            return skipped;
+        }
+        let targets = managed.iter().filter_map(|ws| ws.managed_worktree.as_ref()).map(Into::into).collect();
+        let (cancel, cancelled) = watch::channel(false);
+        let mut reading = self.deps.worktree_git_states(targets, cancelled);
+        let (states, stopped) = tokio::select! {
+            states = &mut reading => (states, false),
+            () = tokio::time::sleep(Duration::from_millis(budget.remaining_ms())) => {
+                budget.stop();
+                cancel.send_replace(true);
+                let Ok(states) = tokio::time::timeout(ABORT_SETTLE_GRACE, reading).await else { return skipped };
+                (states, true)
+            }
+        };
+        states.into_iter().map(|state| (state, stopped && state.is_none())).collect()
     }
 
     async fn describe_threads(
@@ -553,38 +640,38 @@ impl StorageUsageService {
         budget: &mut StorageScanBudget,
     ) -> Vec<StorageThreadView> {
         let chats_dir = profile_root.join("chats");
-        let mut facts: Vec<(&StorageChatMeta, u64, Option<HashSet<String>>)> = Vec::with_capacity(chats.len());
-        let mut users: HashMap<String, usize> = HashMap::new();
-
+        budget.spend_entries(chats.len());
+        let budget = Mutex::new(budget);
+        let transcript_bytes_left = Semaphore::new(MAX_CONCURRENT_TRANSCRIPT_BYTES);
+        // One look at each transcript always happens; only reading it for its images waits for the
+        // budget, so a chat keeps its real size when the scan stopped early.
+        let mut reads = Vec::with_capacity(chats.len());
         for chat in chats {
             let transcript = chats_dir.join(format!("{}.json", chat.id));
-            let mut transcript_bytes = 0u64;
-            let mut size = 0u64;
-            if let Ok(meta) = tokio::fs::symlink_metadata(&transcript).await
-                && meta.is_file()
-            {
-                size = meta.len();
-                transcript_bytes = disk_bytes(&meta);
-            }
-            budget.spend_entries(1);
-            let hashes = if size > 0 {
-                if size <= MAX_TRANSCRIPT_ATTRIBUTION_BYTES as u64 && !budget.exhausted() {
-                    self.deps
-                        .read_transcript(&transcript, MAX_TRANSCRIPT_ATTRIBUTION_BYTES)
-                        .await
-                        .map(|bytes| image_hashes(&String::from_utf8_lossy(&bytes)))
-                } else {
-                    None
+            let (budget, left) = (&budget, &transcript_bytes_left);
+            reads.push(async move {
+                let meta = tokio::fs::symlink_metadata(&transcript).await.ok().filter(std::fs::Metadata::is_file);
+                let size = meta.as_ref().map_or(0, std::fs::Metadata::len);
+                let transcript_bytes = meta.as_ref().map_or(0, disk_bytes);
+                if size == 0 {
+                    return (chat, transcript_bytes, Some(HashSet::new()));
                 }
-            } else {
-                Some(HashSet::new())
-            };
-            if let Some(set) = &hashes {
-                for hash in set {
-                    *users.entry(hash.clone()).or_insert(0) += 1;
+                let mut hashes = None;
+                if size <= MAX_TRANSCRIPT_ATTRIBUTION_BYTES as u64
+                    && let Ok(_held) = left.acquire_many(size as u32).await
+                    && !budget.lock().await.exhausted()
+                {
+                    let bytes = self.deps.read_transcript(&transcript, MAX_TRANSCRIPT_ATTRIBUTION_BYTES).await;
+                    hashes = bytes.map(|bytes| image_hashes(&String::from_utf8_lossy(&bytes)));
                 }
-            }
-            facts.push((chat, transcript_bytes, hashes));
+                (chat, transcript_bytes, hashes)
+            });
+        }
+        let facts: Vec<(&StorageChatMeta, u64, Option<HashSet<String>>)> =
+            at_most(THREAD_READ_CONCURRENCY, reads).await;
+        let mut users: HashMap<String, usize> = HashMap::new();
+        for hash in facts.iter().filter_map(|(_, _, hashes)| hashes.as_ref()).flatten() {
+            *users.entry(hash.clone()).or_insert(0) += 1;
         }
 
         facts
@@ -694,6 +781,7 @@ impl StorageUsageService {
             terminal_open: self.deps.has_open_terminal(&worktree.workspace_id),
             changing: self.deps.is_workspace_changing(&worktree.workspace_id),
             git_state_known: git_state.is_some(),
+            git_state_skipped: false,
             routine_count: routines.map(|m| m.get(&worktree.workspace_id).copied().unwrap_or(0)),
         }) {
             Some(reason) => Ok(LiveCheck::Protected(reason)),

@@ -13,6 +13,7 @@ use aiden_schedule::chat_delivery::{
 };
 use aiden_schedule::types::{ScheduledRunResult, ScheduledTask, ScheduledTaskMode, ScheduledTaskPermission};
 use async_trait::async_trait;
+use tokio::sync::watch;
 
 const HOUR: u64 = 60 * 60 * 1000;
 
@@ -124,7 +125,7 @@ impl TaskRunChatDeliveryDeps for MockDeps {
         _task: &ScheduledTask,
         chat_id: &str,
         event_text: Option<&str>,
-        _admitted: &aiden_schedule::precheck::TurnAdmitted,
+        _options: &TaskRunDeliveryOptions,
     ) -> Result<TaskRunExecution, String> {
         self.own_chat_runs.lock().unwrap().push(chat_id.to_string());
         self.own_chat_events.lock().unwrap().push(event_text.map(str::to_string));
@@ -143,7 +144,11 @@ impl TaskRunChatDeliveryDeps for MockDeps {
     ) -> Result<(), String> {
         Ok(())
     }
-    async fn run_script(&self, _task: &ScheduledTask) -> Result<TaskRunExecution, String> {
+    async fn run_script(
+        &self,
+        _task: &ScheduledTask,
+        _cancel: Option<&watch::Receiver<bool>>,
+    ) -> Result<TaskRunExecution, String> {
         self.script_result.lock().unwrap().clone()
     }
     async fn admit_turn(
@@ -151,6 +156,7 @@ impl TaskRunChatDeliveryDeps for MockDeps {
         _task: &ScheduledTask,
         _chat_id: &str,
         post: &AgentNoticePost,
+        _cancel: Option<&watch::Receiver<bool>>,
     ) -> Result<AdmittedTaskTurn, String> {
         assert!(self.in_order.load(Ordering::SeqCst));
         let idx = self.admit_calls.fetch_add(1, Ordering::SeqCst) + 1;
@@ -604,9 +610,9 @@ async fn choosing_use_own_chat_while_run_waits_sends_run_to_own_chat() {
             task: &ScheduledTask,
             chat_id: &str,
             event_text: Option<&str>,
-            admitted: &aiden_schedule::precheck::TurnAdmitted,
+            options: &TaskRunDeliveryOptions,
         ) -> Result<TaskRunExecution, String> {
-            self.inner.run_in_own_chat(task, chat_id, event_text, admitted).await
+            self.inner.run_in_own_chat(task, chat_id, event_text, options).await
         }
         async fn report_own_chat_failure(
             &self,
@@ -616,16 +622,21 @@ async fn choosing_use_own_chat_while_run_waits_sends_run_to_own_chat() {
         ) -> Result<(), String> {
             self.inner.report_own_chat_failure(task, chat_id, message).await
         }
-        async fn run_script(&self, task: &ScheduledTask) -> Result<TaskRunExecution, String> {
-            self.inner.run_script(task).await
+        async fn run_script(
+            &self,
+            task: &ScheduledTask,
+            cancel: Option<&watch::Receiver<bool>>,
+        ) -> Result<TaskRunExecution, String> {
+            self.inner.run_script(task, cancel).await
         }
         async fn admit_turn(
             &self,
             task: &ScheduledTask,
             chat_id: &str,
             post: &AgentNoticePost,
+            cancel: Option<&watch::Receiver<bool>>,
         ) -> Result<AdmittedTaskTurn, String> {
-            self.inner.admit_turn(task, chat_id, post).await
+            self.inner.admit_turn(task, chat_id, post, cancel).await
         }
         async fn wait_for_idle(&self, chat_id: &str, timeout_ms: u64) -> bool {
             self.inner.wait_for_idle(chat_id, timeout_ms).await

@@ -16,7 +16,8 @@ use aiden_agent_core::AgentToolResult;
 use aiden_pi_ai::{AssistantMessageEvent, Content, Message, MessageContent, StopReason, Tool, UserMessage};
 use aiden_subagent_tools::child_harness::{SubagentChildHarness, SubagentChildHarnessSpec};
 use aiden_subagent_tools::file_mutation::workspace_write::{
-    SubagentWorkspaceWriteApprovalBrokerV2, WorkspaceWriteBeforeToolCallContext, WorkspaceWriteExecuteInput,
+    SubagentWorkspaceWriteApprovalBrokerV2, WorkspacePermission, WorkspaceWriteBeforeToolCallContext,
+    WorkspaceWriteExecuteInput,
 };
 use aiden_subagent_tools::mcp::mutation::{
     McpMutationBeforeToolCallContext, McpMutationExecuteInput, SubagentMcpMutationBrokerV2,
@@ -45,7 +46,6 @@ use aiden_subagents::outbound_approval_v2::{
     OutboundBeforeToolCallContext, OutboundConsumeInput, SubagentOutboundApprovalBrokerV2,
     SubagentOutboundMcpBindingV2, SubagentOutboundToolBindingV2, SubagentOutboundToolKindV2,
 };
-use aiden_subagents::run_store_v2::SubagentPrivateRunManifestV2;
 use aiden_subagents::supervisor::{
     BoxFuture, PrepareSupervisorRunInput, PreparedSubagentRunV2, SubagentSupervisor, SubagentSupervisorConfig,
     SupervisorChildInput, SupervisorChildTelemetry, SupervisorHelperContextLoader, SupervisorHooks, SupervisorPolicy,
@@ -57,69 +57,17 @@ use aiden_tools::subagent_coding::SubagentToolName;
 use tokio_util::sync::CancellationToken;
 
 use super::DesktopSubagentRuntime;
+use super::turn_permission::lower;
+use crate::subagent_tools::child_grant::ChildGrant;
 use crate::subagent_tools::child_mcp_read::ChildMcpReadTools;
 
 // NOTE O-subcore6: desktop background runtime host (coordinator, lifecycle records, re-run/detach).
 #[path = "subagent_background_host.rs"]
 pub(super) mod background_host;
-
-/// TS `wrapBackgroundNeedsAttentionApproval` around one lane's interactive requester: a
-/// background child's mid-run approval moves its durable run to `needs_attention` (with the
-/// bounded activity) while a person decides, honours the 30-minute window and the run's stop
-/// signal, and moves the run back to `running` on settle. Foreground runs keep the plain
-/// interactive callback.
-type LaneApprovalFn<D> = Arc<
-    dyn Fn(
-            D,
-            CancellationToken,
-            String,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>> + Send>>
-        + Send
-        + Sync,
->;
-
-fn background_lane_approval<D: Send + 'static>(
-    runtime: &Arc<DesktopSubagentRuntime>,
-    run_id: &str,
-    request: LaneApprovalFn<D>,
-    summary_of: fn(&D) -> Option<String>,
-) -> LaneApprovalFn<D> {
-    use aiden_subagents::hybrid_approvals::{
-        WrapBackgroundNeedsAttentionApprovalInput, wrap_background_needs_attention_approval,
-    };
-    let weak = Arc::downgrade(runtime);
-    let (enter_weak, enter_run) = (weak.clone(), run_id.to_owned());
-    let (resume_weak, resume_run) = (weak, run_id.to_owned());
-    let wrapped = wrap_background_needs_attention_approval::<D>(WrapBackgroundNeedsAttentionApprovalInput {
-        request_approval: Arc::new(move |descriptor, signal, owner| {
-            let request = Arc::clone(&request);
-            Box::pin(async move { request(descriptor, signal.unwrap_or_default(), owner).await })
-        }),
-        on_needs_attention: Arc::new(move |activity| {
-            let host = enter_weak.upgrade().and_then(|rt| background_host::existing_host(&rt));
-            let run_id = enter_run.clone();
-            Box::pin(async move {
-                let host = host.ok_or_else(|| "Background runtime is unavailable.".to_owned())?;
-                host.coordinator().mark_needs_attention(&run_id, &activity).await.map(drop)
-            })
-        }),
-        on_resumed: Arc::new(move || {
-            let host = resume_weak.upgrade().and_then(|rt| background_host::existing_host(&rt));
-            let run_id = resume_run.clone();
-            Box::pin(async move {
-                if let Some(host) = host {
-                    drop(host.coordinator().resume_from_needs_attention(&run_id).await);
-                }
-            })
-        }),
-        without_inference_lease: None,
-        pause_deadline: None,
-        resume_deadline: None,
-        timeout_ms: None,
-        summary_of: Arc::new(summary_of),
-    });
-    Arc::new(move |descriptor, signal, owner| wrapped(descriptor, Some(signal), owner))
-}
+#[path = "subagents_ui/lane_approval.rs"]
+mod lane_approval;
+#[path = "subagents_ui/stage_runs.rs"]
+pub(super) mod stage_runs;
 
 /// Supervisors are per parent generation (tree/launch budgets); keep the most recent ones.
 const MAX_LIVE_SUPERVISORS: usize = 32;
@@ -194,6 +142,9 @@ fn published_snapshot(
                 }
                 v2.acceptance_status = progress.acceptance_status;
                 v2.watchdog_status = progress.watchdog_status;
+            }
+            if let Some(stage) = runtime.stage_progress(&v2.run_id) {
+                stage.show_on(&mut v2);
             }
             SubagentRunSnapshot::V2(Box::new(v2))
         }
@@ -471,6 +422,7 @@ impl aiden_subagents::transcript_store::SubagentTranscriptSink for DesktopTransc
 // Supervisor hooks.
 // ============================================================================
 
+#[derive(Clone)]
 struct DesktopSupervisorHooks {
     runtime: Arc<DesktopSubagentRuntime>,
     chat_id: String,
@@ -493,6 +445,11 @@ struct DesktopSupervisorHooks {
     /// foreground helper's grant is minted, revalidated and revoked. `None` for background lanes
     /// (their grants come from the background launch) and chats without a workspace folder.
     pub(crate) foreground: Option<Arc<ForegroundSubagentPersistenceV2>>,
+    /// Nobody is asked for these helpers: what no grant covers is refused.
+    pub(crate) fail_closed: bool,
+    /// What the turn or launch that started these helpers may do (`parentPermission`): never more
+    /// than the lead chat allowed a chat it started.
+    pub(crate) parent_permission: WorkspacePermission,
     /// TS `compactionEngine` / `compactionModelOverrides`: the saved preferences when this run
     /// was launched, which every child it starts compacts with.
     pub(crate) compaction: aiden_chat_orchestration::turn_compaction::TurnCompactionPreferences,
@@ -618,6 +575,27 @@ impl DesktopSupervisorHooks {
             .collect()
     }
 
+    /// `currentAuthority` of every broker: the run's grant while it still holds, `None` once the
+    /// run was stopped, finished or lost its workspace.
+    fn live_authorities(&self) -> aiden_subagent_tools::shell::broker::ShellCurrentAuthorityFn {
+        let authorities = Arc::clone(&self.authorities);
+        let foreground = self.foreground.clone();
+        let current: aiden_subagent_tools::shell::broker::ShellCurrentAuthorityFn = Arc::new(move |run_id| {
+            let launched = authorities.lock().unwrap_or_else(PoisonError::into_inner).get(run_id).cloned()?;
+            match foreground.as_ref() {
+                Some(foreground) => foreground.live_authority_for(&launched),
+                None => Some(launched),
+            }
+        });
+        // TS runtime-core `liveAcceptanceHostShell`: a detached run's grant ends with its record.
+        match background_host::existing_host(&self.runtime) {
+            Some(host) if self.execution == SubagentExecutionModeV2::Background => {
+                host.live_authorities().live_current_authority(current)
+            }
+            _ => current,
+        }
+    }
+
     fn build_executors(
         &self,
         input: &SupervisorChildInput,
@@ -629,27 +607,32 @@ impl DesktopSupervisorHooks {
         let mut shutdowns: Vec<BrokerShutdown> = Vec::new();
         let run_root = self.run_root(&input.identity.run_id);
         let ws = tools.resolve_workspace_record(&self.workspace_id, run_root.as_deref());
+        let role = input.request.role;
         let label = input.request.label.clone();
         let child_id = input.identity.child_id.clone();
+
+        let current = self.live_authorities();
+        // A helper's own helper goes to the background with it.
+        let asker = self.card_asker(auth.parent_run_id.as_ref().unwrap_or(&input.identity.run_id));
+        // Every tool that reaches outside asks this before each call.
+        let grant = ChildGrant::new(auth.clone(), current, input.consume_network_operation.clone());
 
         let mut write_broker: Option<SubagentWorkspaceWriteApprovalBrokerV2> = None;
         if auth.capabilities.workspace_write
             && let Some(ref ws) = ws
         {
-            let mut approval = tools.write_approval_callback(self.generation_id.clone());
-            if self.execution == SubagentExecutionModeV2::Background {
-                approval = background_lane_approval(&self.runtime, &input.identity.run_id, approval, |d| {
-                    Some(d.summary.clone())
-                });
-            }
+            let approval = tools.write_approval_callback(asker.clone());
+            let approval = self.lane_approval(&input.identity.run_id, approval, |d| Some(d.summary.clone()));
             // TS `preGrantedRunGrant: entry.runGrants.writeRunGrant` (background launches).
             let pre_granted =
                 self.write_grants.lock().unwrap_or_else(PoisonError::into_inner).get(&input.identity.run_id).cloned();
             if let Ok(broker) = tools.create_workspace_write_broker_with_grant(
-                auth.clone(),
+                &grant,
                 child_id.clone(),
                 label.clone(),
+                role,
                 ws.clone(),
+                lower(ws.permission, self.parent_permission),
                 approval,
                 Some(signal.clone()),
                 pre_granted,
@@ -661,12 +644,8 @@ impl DesktopSupervisorHooks {
         if auth.capabilities.shell
             && let Some(ref ws) = ws
         {
-            let mut approval = tools.shell_approval_callback(self.generation_id.clone());
-            if self.execution == SubagentExecutionModeV2::Background {
-                approval = background_lane_approval(&self.runtime, &input.identity.run_id, approval, |d| {
-                    Some(d.summary.clone())
-                });
-            }
+            let approval = tools.shell_approval_callback(asker.clone());
+            let approval = self.lane_approval(&input.identity.run_id, approval, |d| Some(d.summary.clone()));
             // TS `sharedShellGrant`: an implementer's shell approval also covers its acceptance
             // verify command (the host verifier holds the same grant).
             // A background launch's upfront shell grant (TS `preGrantedRunGrant:
@@ -675,7 +654,7 @@ impl DesktopSupervisorHooks {
                 let mut grants = self.shell_grants.lock().unwrap_or_else(PoisonError::into_inner);
                 match grants.get(&input.identity.run_id) {
                     Some(grant) => Some(Arc::clone(grant)),
-                    None if input.request.role == aiden_subagents::wire::SubagentRole::Implementer => {
+                    None if role == aiden_subagents::wire::SubagentRole::Implementer => {
                         match self.foreground.as_ref() {
                             // TS `sharedShellGrant`: the persistence's one run-scoped grant (Full
                             // only when the run's workspace and the turn are both Full).
@@ -683,21 +662,24 @@ impl DesktopSupervisorHooks {
                                 &input.identity.run_id,
                                 workspace_permission_str(ws.permission),
                             ),
-                            None => Some(Arc::clone(
-                                grants
-                                    .entry(input.identity.run_id.clone())
-                                    .or_insert_with(|| tools.implementer_shell_run_grant(auth, ws)),
-                            )),
+                            None => {
+                                Some(Arc::clone(grants.entry(input.identity.run_id.clone()).or_insert_with(|| {
+                                    let allowed = lower(ws.permission, self.parent_permission);
+                                    tools.implementer_shell_run_grant(auth, allowed)
+                                })))
+                            }
                         }
                     }
                     None => None,
                 }
             };
             if let Ok(broker) = tools.create_shell_broker_with_grant(
-                auth.clone(),
+                &grant,
                 child_id.clone(),
                 label.clone(),
+                role,
                 ws.clone(),
+                lower(ws.permission, self.parent_permission),
                 approval,
                 Some(signal.clone()),
                 shared_grant,
@@ -742,33 +724,22 @@ impl DesktopSupervisorHooks {
         // owner-bound, one-shot person approval (`createSubagentOutboundApprovalBrokerV2`); with
         // no broker the child fails closed ("Subagent outbound approval is unavailable.").
         let outbound_bindings = subagent_outbound_bindings(auth);
+        let web = tools.child_web_search(&grant);
         let outbound: Option<Arc<SubagentOutboundApprovalBrokerV2>> = if outbound_bindings.is_empty() {
             None
         } else {
-            let mut approval = tools.outbound_approval_callback(self.generation_id.clone());
-            if self.execution == SubagentExecutionModeV2::Background {
-                approval = background_lane_approval(&self.runtime, &input.identity.run_id, approval, |d| {
-                    Some(d.summary.clone())
-                });
-            }
-            let authorities = Arc::clone(&self.authorities);
-            let foreground = self.foreground.clone();
-            let mut current: aiden_subagent_tools::shell::broker::ShellCurrentAuthorityFn = Arc::new(move |run_id| {
-                let launched = authorities.lock().unwrap_or_else(PoisonError::into_inner).get(run_id).cloned()?;
-                match foreground.as_ref() {
-                    Some(foreground) => foreground.live_authority_for(&launched),
-                    None => Some(launched),
-                }
-            });
-            if self.execution == SubagentExecutionModeV2::Background
-                && let Some(host) = background_host::existing_host(&self.runtime)
-            {
-                current = host.live_authorities().live_current_authority(current);
-            }
+            let approval = tools.outbound_approval_callback(asker.clone(), web.clone());
+            let approval = self.lane_approval(&input.identity.run_id, approval, |d| Some(d.summary.clone()));
             let request: aiden_subagents::outbound_approval_v2::RequestOutboundApprovalFn =
                 Arc::new(move |prompt, cancel, owner| approval(prompt, cancel.unwrap_or_default(), owner));
             tools
-                .create_outbound_approval_broker(auth.clone(), child_id.clone(), outbound_bindings, current, request)
+                .create_outbound_approval_broker(
+                    auth.clone(),
+                    child_id.clone(),
+                    outbound_bindings,
+                    grant.current(),
+                    request,
+                )
                 .ok()
                 .map(Arc::new)
         };
@@ -787,19 +758,16 @@ impl DesktopSupervisorHooks {
             })
         };
 
-        if auth.capabilities.web
-            && let Some(web) = tools.create_web_proxy_tool(auth)
-        {
-            let web = Arc::new(web);
+        if let Some(web) = web {
             let sig = signal.clone();
             let outbound = outbound.clone();
             execs.web_search = Some(Arc::new(move |call_id, args| {
-                let web = Arc::clone(&web);
+                let web = web.clone();
                 let sig = sig.clone();
                 let consumed = consume_outbound(&outbound, &call_id, "web_search", &args);
                 Box::pin(async move {
                     consumed?;
-                    web.execute(&to_aj(&args), Some(&sig)).await.map(AgentToolResult::text)
+                    web.execute(&call_id, &to_aj(&args), &sig).await.map(AgentToolResult::text)
                 })
             }));
         }
@@ -823,15 +791,11 @@ impl DesktopSupervisorHooks {
                 .any(|s| s.tools.iter().any(|t| matches!(t, SubagentMcpToolScopeV2::Mutating { .. })));
             let mutation_broker: Option<Arc<SubagentMcpMutationBrokerV2>> = has_mutations
                 .then(|| {
-                    let mut approval = tools.mcp_mutation_approval_callback(self.generation_id.clone());
-                    if self.execution == SubagentExecutionModeV2::Background {
-                        approval = background_lane_approval(&self.runtime, &input.identity.run_id, approval, |d| {
-                            Some(d.summary.clone())
-                        });
-                    }
+                    let approval = tools.mcp_mutation_approval_callback(asker.clone());
+                    let approval = self.lane_approval(&input.identity.run_id, approval, |d| Some(d.summary.clone()));
                     tools
                         .create_mcp_mutation_broker(
-                            auth.clone(),
+                            &grant,
                             child_id.clone(),
                             label.clone(),
                             subagent_mcp_mutation_bindings_v2(&auth.capabilities.mcp, |server, tool| {
@@ -848,7 +812,7 @@ impl DesktopSupervisorHooks {
                 shutdowns.push(BrokerShutdown::Mcp(Arc::clone(b)));
             }
             let sig = signal.clone();
-            let read_tools = Arc::new(ChildMcpReadTools::new(Arc::clone(tools), read_scopes, signal.clone()));
+            let read_tools = Arc::new(ChildMcpReadTools::new(Arc::clone(tools), grant, read_scopes, signal.clone()));
             let outbound = outbound.clone();
             execs.mcp_tool = Some(Arc::new(move |server_id, remote_name, call_id, args| {
                 let sig = sig.clone();
@@ -1047,23 +1011,7 @@ impl DesktopSupervisorHooks {
         let tools = &self.runtime.subagent_tools;
         // The reviewer runs its fresh read-only child through this same production child path.
         deps.run_reviewer = Some(Arc::new(DesktopAcceptanceReviewer {
-            hooks: Arc::new(DesktopSupervisorHooks {
-                runtime: Arc::clone(&self.runtime),
-                chat_id: self.chat_id.clone(),
-                workspace_id: self.workspace_id.clone(),
-                workspace_root: self.workspace_root.clone(),
-                generation_id: self.generation_id.clone(),
-                execution: SubagentExecutionModeV2::Foreground,
-                projector: Arc::clone(&self.projector),
-                authorities: Arc::clone(&self.authorities),
-                worktrees: Arc::clone(&self.worktrees),
-                agent_names: Arc::clone(&self.agent_names),
-                shell_grants: Arc::clone(&self.shell_grants),
-                write_grants: Arc::clone(&self.write_grants),
-                pinned_response_model_verification: self.pinned_response_model_verification.clone(),
-                foreground: self.foreground.clone(),
-                compaction: self.compaction.clone(),
-            }),
+            hooks: Arc::new(DesktopSupervisorHooks { execution: SubagentExecutionModeV2::Foreground, ..self.clone() }),
         }));
         if let Some(store) = tools.run_store_v2.clone() {
             // TS `recordAcceptance: async (record) => upsertAcceptanceRecord(record)`: the gate
@@ -1084,22 +1032,18 @@ impl DesktopSupervisorHooks {
             && let Some(ws) = ws
             && ws.folder_path.is_some()
         {
-            let authorities = Arc::clone(&self.authorities);
-            let current: aiden_subagent_tools::shell::broker::ShellCurrentAuthorityFn =
-                Arc::new(move |run_id| authorities.lock().unwrap_or_else(PoisonError::into_inner).get(run_id).cloned());
-            let mut current = current;
-            let mut approval = tools.shell_approval_callback(self.generation_id.clone());
-            if self.execution == SubagentExecutionModeV2::Background {
-                // Detached runs answer host-gate approvals through the needs-attention path.
-                approval = background_lane_approval(&self.runtime, run_id, approval, |d| Some(d.summary.clone()));
-                // TS runtime-core `liveAcceptanceHostShell`: a Stop revokes the run's live
-                // authority, so a verify approved afterwards never dispatches.
-                if let Some(host) = background_host::existing_host(&self.runtime) {
-                    current = host.live_authorities().live_current_authority(current);
-                }
-            }
-            let parent = Some(ws.permission);
-            let pre_granted = self.shell_grants.lock().unwrap_or_else(PoisonError::into_inner).get(run_id).cloned();
+            // A Stop revokes the run's grant, so a verify command approved afterwards never runs.
+            let current = self.live_authorities();
+            let approval = tools.shell_approval_callback(self.card_asker(run_id));
+            let approval = self.lane_approval(run_id, approval, |d| Some(d.summary.clone()));
+            let parent = Some(lower(ws.permission, self.parent_permission));
+            // Read when the command runs: the helper mints its grant with its first command.
+            let (foreground, launched, run) =
+                (self.foreground.clone(), Arc::clone(&self.shell_grants), run_id.to_owned());
+            let pre_granted = Arc::new(move || match &foreground {
+                Some(foreground) => foreground.shell_grant_for(&run),
+                None => launched.lock().unwrap_or_else(PoisonError::into_inner).get(&run).cloned(),
+            });
             deps.host_verifier =
                 Some(Arc::new(tools.create_acceptance_host_verifier(ws, parent, current, approval, pre_granted)));
         }
@@ -1124,9 +1068,7 @@ impl aiden_subagents::acceptance::SubagentAcceptanceReviewerRunnerV2 for Desktop
                 &input.authority.workspace_id,
                 Some(std::path::Path::new(&input.workspace_root)),
             );
-            if live.is_none_or(|ws| {
-                ws.permission == aiden_subagent_tools::file_mutation::workspace_write::WorkspacePermission::Read
-            }) {
+            if live.is_none_or(|ws| ws.permission == WorkspacePermission::Read) {
                 return Err("Workspace access has been revoked; acceptance reviewer cannot inspect files.".to_owned());
             }
             let fresh = aiden_subagents::forked_context::create_fresh_subagent_context(
@@ -1310,7 +1252,7 @@ impl SupervisorHooks for DesktopSupervisorHooks {
         let mut deps = aiden_subagents::supervisor::SupervisorAcceptanceDependencies {
             gates_disabled: !aiden_subagents::feature_flag::subagent_acceptance_gates_enabled(&env),
             shell_enabled: aiden_subagents::feature_flag::subagent_child_shell_enabled(&env),
-            lsp_prepass_disabled: !aiden_subagents::feature_flag::subagent_lsp_prepass_enabled(&env),
+            lsp_prepass_disabled: !self.runtime.subagent_tools.lsp_prepass_enabled(),
             ..Default::default()
         };
         self.install_acceptance_collaborators(&mut deps, &env, &identity.run_id);
@@ -1354,28 +1296,7 @@ impl SupervisorHooks for DesktopSupervisorHooks {
                         return Err(error);
                     }
                 };
-            let manifest = authority.as_ref().map(|auth| {
-                // TS `prepareRun`: the immutable launch manifest carries the minted grant; the V2
-                // run store only accepts snapshots that match it.
-                let mut manifest = SubagentPrivateRunManifestV2::v2_native(
-                    input.identity.run_id.clone(),
-                    self.generation_id.clone(),
-                    input.identity.child_id.clone(),
-                    self.chat_id.clone(),
-                    self.workspace_id.clone(),
-                    input.task.task.clone(),
-                    auth.clone(),
-                );
-                // TS `outputSchemaDigests`: the manifest keeps only the schema digest.
-                manifest.output_schema_digest = input
-                    .task
-                    .output_schema
-                    .as_ref()
-                    .map(aiden_subagents::structured_output::subagent_output_schema_digest);
-                // TS `acceptancePolicyDigests`: pinned when the run's resolved policy is active.
-                manifest.acceptance_policy_digest = self.foreground_acceptance_policy_digest(&input.task, auth);
-                manifest
-            });
+            let manifest = authority.as_ref().map(|auth| self.run_manifest(&input.identity, &input.task, auth));
             if let Some(agent) = input.task.agent.as_ref() {
                 self.agent_names
                     .lock()
@@ -1393,11 +1314,8 @@ impl SupervisorHooks for DesktopSupervisorHooks {
             }
             // Web and MCP calls debit the run's network budget inside
             // `build_production_subagent_child_tools` (TS `consumeNetworkOperation`).
-            // TS `prepared.complete(result)` -> `structuredOutputStatuses`: the terminal snapshot
-            // (projected after `complete`) persists the digest-only status beside the digest.
-            // TS `prepared.complete(result)` -> `structuredOutputStatuses` / `acceptanceStatuses`
-            // (a status lands only beside an output-schema or acceptance-policy digest).
-            // TS `prepared.complete(result)` also revokes the run's grant and approvals.
+            // TS `prepared.complete(result)`: revokes the run's grant and approvals, and the terminal
+            // snapshot (projected after it) carries the digest-only statuses.
             let complete: Option<aiden_subagents::supervisor::PreparedRunCompleteFn> = manifest
                 .as_ref()
                 .filter(|m| {
@@ -1413,18 +1331,7 @@ impl SupervisorHooks for DesktopSupervisorHooks {
                         if let Some(foreground) = foreground.as_ref() {
                             foreground.complete(&run_id, Some(result));
                         }
-                        let status = result.structured_output_status.as_deref().and_then(|status| {
-                            serde_json::from_value(serde_json::Value::String(status.to_owned())).ok()
-                        });
-                        if let Some(mut terminal) = runtime.manifest_for_run(&run_id) {
-                            if status.is_some() {
-                                terminal.structured_output_status = status;
-                            }
-                            if result.acceptance_status.is_some() && terminal.acceptance_policy_digest.is_some() {
-                                terminal.acceptance_status = result.acceptance_status;
-                            }
-                            runtime.register_manifest(terminal);
-                        }
+                        stage_runs::settle_manifest(&runtime, &run_id, result);
                         aiden_subagents::supervisor::PreparedRunDisposition::Accepted
                     }) as aiden_subagents::supervisor::PreparedRunCompleteFn
                 });
@@ -1496,6 +1403,10 @@ impl SupervisorHooks for DesktopSupervisorHooks {
         })
     }
 
+    fn stage_prepared(&self, stage: &aiden_subagents::supervisor::SupervisorStageBinding) {
+        self.bind_stage(stage);
+    }
+
     fn run_child<'a>(&'a self, input: SupervisorChildInput) -> BoxFuture<'a, Result<SubagentTaskResult, String>> {
         Box::pin(async move {
             let signal = input.signal.clone();
@@ -1557,6 +1468,7 @@ impl SupervisorHooks for DesktopSupervisorHooks {
                     SubagentToolName::Grep,
                 ],
             };
+            let lsp_prepass = self.runtime.subagent_tools.lsp_prepass(root.as_deref());
             let shell_enabled = auth.as_ref().is_some_and(|a| a.capabilities.shell);
             let mcp_mutations = auth.as_ref().is_some_and(|a| {
                 a.capabilities
@@ -1607,6 +1519,7 @@ impl SupervisorHooks for DesktopSupervisorHooks {
                     read_tool_ceiling: read_tool_ceiling.clone(),
                     allowed_write_tools: allowed_write_tools.clone(),
                     network_budget: None,
+                    executors_spend_network: true,
                     mcp_mutations_enabled: mcp_mutations,
                     shell_enabled,
                     executors: executors.clone(),
@@ -1793,6 +1706,7 @@ impl SupervisorHooks for DesktopSupervisorHooks {
                         .clone()
                         .map(aiden_subagents::child_runtime::SubagentCachedForkContext::from_prefix),
                     authority_clock: Some(Arc::clone(&app_clock)),
+                    lsp_prepass,
                     // TS `nestedModelOptions: this.input.modelOptions` (llm-client's
                     // `subagentModelOptions` from the chat's bound model policy).
                     nested_model_options: self.runtime.model_policies.get(&self.chat_id).and_then(|binding| {
@@ -1950,6 +1864,7 @@ fn new_supervisor(
     let rt_live = Arc::clone(&runtime);
     let chat_for_tr = scope.chat_id.clone();
     let rt_tr = Arc::clone(&runtime);
+    let parent_permission = runtime.turn_permission(&scope.chat_id, &scope.generation_id, &scope.workspace_id);
     let hooks = Arc::new(DesktopSupervisorHooks {
         runtime: Arc::clone(&runtime),
         chat_id: scope.chat_id.clone(),
@@ -1963,8 +1878,10 @@ fn new_supervisor(
         agent_names,
         shell_grants: Arc::default(),
         write_grants: Arc::default(),
+        fail_closed: false,
         pinned_response_model_verification: None,
         foreground: generation_foreground_persistence(&runtime, &foreground_scope, Some(Arc::clone(&worktrees))),
+        parent_permission,
         compaction: crate::turns::context_lifecycle::turn_compaction_preferences(
             runtime.subagent_tools.config_stores(),
         ),
@@ -2019,6 +1936,8 @@ fn new_supervisor(
         hooks,
     )
     .with_workspace_root(root, has_ws)
+    // TS `permission: toolPermission`: the turn's own, which its children never exceed.
+    .with_permission(workspace_permission_str(parent_permission))
     // TS `forkOverflowProfileRoot: app.getPath("userData")` and `isAttendedWorkspaceChat` (no
     // Bot, not unattended; the desktop has no assistant mode and ACP turns get no subagents).
     .with_fork_overflow_profile_root(runtime.subagent_tools.user_data_dir().to_path_buf())
@@ -2029,14 +1948,7 @@ fn new_supervisor(
     .with_workspace_revision(workspace_revision)
     // TS `inheritedCeiling: inheritedSubagentReadToolCeiling(options.excludeToolNames)`: the
     // turn's own excluded tools (a Bot's home-folder narrowing is Bots, v0.5).
-    .with_inherited_ceiling(
-        aiden_subagents::capability_profile::inherited_subagent_read_tool_ceiling(Some(
-            &runtime.turn_audiences().of(&scope.chat_id).excluded_tool_names.into_iter().collect(),
-        ))
-        .into_iter()
-        .map(str::to_owned)
-        .collect(),
-    )
+    .with_inherited_ceiling(runtime.turn_read_tools(&scope.chat_id))
     // TS `readParentSideCallPrefix: () => chatSideCallPrefixes.latest(chatId)`.
     .with_parent_prefix_reader(Arc::new(move || {
         let chat_id = prefix_chat_id.clone();
@@ -2140,10 +2052,7 @@ fn foreground_persistences() -> &'static ForegroundPersistenceRegistry {
 }
 
 /// The desktop workspace permission as the TS `Workspace.permission` string.
-pub(super) fn workspace_permission_str(
-    permission: aiden_subagent_tools::file_mutation::workspace_write::WorkspacePermission,
-) -> &'static str {
-    use aiden_subagent_tools::file_mutation::workspace_write::WorkspacePermission;
+pub(super) fn workspace_permission_str(permission: WorkspacePermission) -> &'static str {
     match permission {
         WorkspacePermission::Read => "none",
         WorkspacePermission::Ask => "ask",
@@ -2153,7 +2062,7 @@ pub(super) fn workspace_permission_str(
 
 /// TS `ResolvedModelRuntime` for a provider / model pair: the live provider record and request
 /// model the desktop Pi runtime resolves (what the grant's fingerprints bind).
-fn foreground_runtime_identity(
+pub(super) fn foreground_runtime_identity(
     runtime: &DesktopSubagentRuntime,
     provider_id: &str,
     model_id: &str,
@@ -2226,7 +2135,8 @@ fn generation_foreground_persistence(
     let env = tools.env_map();
     let v2 = tools.run_store_v2.is_some();
     let permission = workspace_permission_str(ws.permission);
-    let writable = permission != "none";
+    let turn_permission = runtime.turn_permission(&scope.chat_id, &scope.generation_id, &scope.workspace_id);
+    let writable = permission != "none" && turn_permission != WorkspacePermission::Read;
     let identity = foreground_runtime_identity(runtime, &scope.provider_id, &scope.model_id, None);
     let thinking_level = runtime
         .model_policies
@@ -2254,13 +2164,13 @@ fn generation_foreground_persistence(
         },
         owner_document_id: format!("doc-{}", scope.chat_id),
         permission: permission.to_owned(),
-        // The desktop turn runs at its workspace's permission (no separate turn ceiling).
-        generation_permission: None,
+        // A started chat's turn may do less than its workspace allows.
+        generation_permission: Some(workspace_permission_str(turn_permission).to_owned()),
         write_enabled: v2 && writable && aiden_subagents::feature_flag::subagent_child_write_enabled(env),
         shell_enabled: v2 && writable && aiden_subagents::feature_flag::subagent_child_shell_enabled(env),
         // The desktop runs child shell commands in-process (no helper binary to find).
         shell_binary_available: true,
-        web_enabled: aiden_subagents::feature_flag::subagent_child_web_enabled(env),
+        web_enabled: tools.child_web_enabled(),
         mcp_mutations_enabled: aiden_subagents::feature_flag::subagent_child_mcp_mutations_enabled(env),
         mcp_mutation_host_available: v2,
         // Every desktop helper approval reaches the person through the chat's approval cards.

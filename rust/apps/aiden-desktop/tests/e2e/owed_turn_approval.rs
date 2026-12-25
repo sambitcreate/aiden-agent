@@ -116,21 +116,16 @@ fn waiting_approval(app: &mut AppHarness, chat_id: &str) -> String {
     pending(app).expect("a pending approval")
 }
 
-/// A settled chat, then an owed turn for `PROMPT` saved after it (run-input admission saved the
-/// input; the run ended without reading it), started through the desktop's real
-/// `OwedTurnHost`. Returns the chat id and the owed card's approval id.
-fn owed_turn_card(app: &mut AppHarness) -> (String, String) {
-    app.send("Get ready");
-    app.wait_until("the first reply", |a| a.has_text(E2E_ASSISTANT_RESPONSE));
-    let chat_id = app.state().open_chat_id().map(str::to_owned).expect("the chat");
-    app.wait_until("the first run settles", |a| !a.state().turns.live.contains_key(&chat_id));
+/// Saves `prompt` in the settled chat as input no run read, and starts the owed turn for it through the
+/// desktop's real `OwedTurnHost`.
+pub(crate) fn start_owed_turn(app: &AppHarness, chat_id: &str, prompt: &str) {
     let message_id = "owed-input-1";
     app.state()
         .services
         .chats
         .append_message(
-            &chat_id,
-            &json!({ "id": message_id, "role": "user", "content": PROMPT, "createdAt": 2.0 }),
+            chat_id,
+            &json!({ "id": message_id, "role": "user", "content": prompt, "createdAt": 2.0 }),
             AppendMeta::default(),
         )
         .expect("the owed input is saved");
@@ -142,7 +137,7 @@ fn owed_turn_card(app: &mut AppHarness) -> (String, String) {
         .state()
         .services
         .chats
-        .get_meta(&chat_id)
+        .get_meta(chat_id)
         .ok()
         .flatten()
         .and_then(|meta| meta.get("workspaceId").and_then(Value::as_str).map(str::to_owned));
@@ -151,13 +146,24 @@ fn owed_turn_card(app: &mut AppHarness) -> (String, String) {
         deleting_chats: app.state().services.deleting_chats.clone(),
     };
     host.start(OwedTurnPlan {
-        chat_id: chat_id.clone(),
+        chat_id: chat_id.to_owned(),
         settled_stream_id: "settled-run".to_owned(),
         context: OwedTurnContext { workspace_id, provider_id, model, ..OwedTurnContext::default() },
         inputs: vec![OwedChatInput { message_id: message_id.to_owned(), hook_context: None }],
         stop_origin: None,
     })
     .expect("the owed turn starts");
+}
+
+/// A settled chat, then an owed turn for `PROMPT` saved after it (run-input admission saved the
+/// input; the run ended without reading it), started through the desktop's real
+/// `OwedTurnHost`. Returns the chat id and the owed card's approval id.
+fn owed_turn_card(app: &mut AppHarness) -> (String, String) {
+    app.send("Get ready");
+    app.wait_until("the first reply", |a| a.has_text(E2E_ASSISTANT_RESPONSE));
+    let chat_id = app.state().open_chat_id().map(str::to_owned).expect("the chat");
+    app.wait_until("the first run settles", |a| !a.state().turns.live.contains_key(&chat_id));
+    start_owed_turn(app, &chat_id, PROMPT);
     let approval_id = waiting_approval(app, &chat_id);
     (chat_id, approval_id)
 }

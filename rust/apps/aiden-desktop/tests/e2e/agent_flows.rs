@@ -53,13 +53,13 @@ fn read_http_request(stream: &mut std::net::TcpStream) -> (String, String) {
     (target, String::from_utf8_lossy(&body).into_owned())
 }
 
-struct LoopbackServer {
+pub(crate) struct LoopbackServer {
     addr: std::net::SocketAddr,
     requests: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 impl LoopbackServer {
-    fn start<F>(handler: F) -> Self
+    pub(crate) fn start<F>(handler: F) -> Self
     where
         F: Fn(&str, &str) -> (u16, Vec<(&'static str, String)>, String) + Send + Sync + 'static,
     {
@@ -100,11 +100,11 @@ impl LoopbackServer {
         Self { addr, requests }
     }
 
-    fn url(&self, path: &str) -> String {
+    pub(crate) fn url(&self, path: &str) -> String {
         format!("http://127.0.0.1:{}{path}", self.addr.port())
     }
 
-    fn requests(&self) -> Vec<(String, String)> {
+    pub(crate) fn requests(&self) -> Vec<(String, String)> {
         self.requests.lock().unwrap().clone()
     }
 }

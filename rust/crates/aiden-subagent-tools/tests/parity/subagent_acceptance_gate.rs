@@ -201,7 +201,7 @@ fn make_host_shell(
             requests.lock().unwrap().push((descriptor.tool_name.clone(), command));
             Box::pin(async move { Ok(approve_shell) })
         }),
-        pre_granted_shell_run_grant: pre_granted,
+        pre_granted_shell_run_grant: pre_granted.map(|grant| Arc::new(move || Some(Arc::clone(&grant))) as _),
         run_shell: Some(run_shell),
         binary: None,
         registry: None,
