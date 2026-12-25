@@ -232,6 +232,7 @@ use crate::quit::LateSlot;
 use crate::turns::generation::{PiRuntime, ProviderBook};
 
 mod closing;
+mod helper_ends;
 mod settings;
 
 fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -1504,6 +1505,8 @@ pub struct DesktopBotServices {
     pub push_sink: crate::remote_api::push::BotPushSink,
     /// The app's started chats, once it is running.
     child_chats: OnceLock<Arc<DesktopChildChats>>,
+    /// The person's hooks, approval mode and rules, once the app holds them.
+    pub(super) person_rules: OnceLock<super::hooks::BotPersonRules>,
     /// The workspaces each Bot may start chats in.
     pub chat_place_store: Arc<BotChatPlaceStore>,
     workspace_chat_cards: Arc<Mutex<HashMap<String, Arc<BotChatStartCards>>>>,
@@ -2682,6 +2685,7 @@ impl DesktopBotServices {
             web_search: OnceLock::new(),
             push_sink,
             child_chats: OnceLock::new(),
+            person_rules: OnceLock::new(),
             chat_place_store,
             workspace_chat_cards,
             watched_skill_files: Mutex::new(watched_skill_files),
@@ -3769,6 +3773,7 @@ async fn execute_subagent_tool(
     params: &Value,
     stop: &CancellationToken,
     owner: &SpendingOwner,
+    hooks: Option<&aiden_hooks::SurfaceHooks>,
 ) -> Result<String, String> {
     use aiden_subagents::contracts::{ParseSubagentToolRequestOptions, SubagentTaskStatus};
     let request = aiden_subagents::contracts::parse_subagent_tool_request(
@@ -3911,25 +3916,11 @@ async fn execute_subagent_tool(
             None,
         )
         .await;
-        match outcome {
-            Ok(result) => results.push(serde_json::json!({
-                "role": result.role,
-                "label": result.label,
-                "status": match result.status {
-                    SubagentTaskStatus::Completed => "completed",
-                    SubagentTaskStatus::Failed => "failed",
-                    SubagentTaskStatus::TimedOut => "timed_out",
-                    SubagentTaskStatus::Interrupted => "interrupted",
-                },
-                "summary": result.summary,
-            })),
-            Err(error) => results.push(serde_json::json!({
-                "role": task.role,
-                "label": task.label,
-                "status": "failed",
-                "summary": error,
-            })),
-        }
+        let (role, label, status, summary) = match outcome {
+            Ok(result) => (result.role, result.label, result.status, result.summary),
+            Err(error) => (task.role, task.label, SubagentTaskStatus::Failed, error),
+        };
+        results.push(helper_ends::ended(hooks, [&generation_id, &run_id], role, &label, status, &summary));
     }
     serde_json::to_string(&serde_json::json!({ "tasks": results })).map_err(|error| error.to_string())
 }
@@ -3938,6 +3929,7 @@ fn subagent_candidate(
     ctx: &DesktopBotToolContext,
     bot_id: &str,
     authority: &BotRuntimeEffectiveAuthority,
+    person_rules: Option<&super::hooks::BotPersonRules>,
 ) -> Option<BotToolCandidate> {
     if authority.provider.source_provider_id.is_empty() || authority.provider.source_model_id.is_empty() {
         return None;
@@ -3951,12 +3943,16 @@ fn subagent_candidate(
     let ctx_for_tool = ctx.clone();
     let bot_for_tool = bot_id.to_owned();
     let authority_for_tool = authority.clone();
+    let hooks = person_rules.map(|rules| rules.for_helpers(bot_id, &authority.working_directory));
     let make: MakeSubagentDeclaration = Arc::new(move |stop, owner| {
         let (ctx, bot_id, authority) = (ctx_for_tool.clone(), bot_for_tool.clone(), authority_for_tool.clone());
+        let hooks = hooks.clone();
         let execute: aiden_subagents::subagent_tool::SubagentToolExecuteFn = Arc::new(move |params| {
             let (ctx, bot_id, authority) = (ctx.clone(), bot_id.clone(), authority.clone());
-            let (stop, owner) = (stop.clone(), owner.clone());
-            Box::pin(async move { execute_subagent_tool(&ctx, &bot_id, &authority, &params, &stop, &owner).await })
+            let (stop, owner, hooks) = (stop.clone(), owner.clone(), hooks.clone());
+            Box::pin(async move {
+                execute_subagent_tool(&ctx, &bot_id, &authority, &params, &stop, &owner, hooks.as_ref()).await
+            })
         });
         Arc::new(aiden_subagents::subagent_tool::create_subagent_tool(
             execute,
@@ -4593,7 +4589,7 @@ impl BotToolAssemblySources for DesktopBotToolSources {
 
         // 14. `subagent` when the Bot's access grants it and a model is configured.
         if Self::has_other_capability(&authority, "subagents")
-            && let Some(candidate) = subagent_candidate(&self.ctx, bot_id, &authority)
+            && let Some(candidate) = subagent_candidate(&self.ctx, bot_id, &authority, self.services.person_rules.get())
         {
             tools.push(candidate);
         }
@@ -5796,7 +5792,7 @@ pub(super) mod tests {
         });
         let stop = CancellationToken::new();
         let owner = SpendingOwner::bot(&bot.id);
-        let raw = execute_subagent_tool(&ctx, &bot.id, &authority, &params, &stop, &owner)
+        let raw = execute_subagent_tool(&ctx, &bot.id, &authority, &params, &stop, &owner, None)
             .await
             .expect("Codex helper tool succeeds");
         let parsed: Value = serde_json::from_str(&raw).expect("valid JSON");
@@ -5830,7 +5826,7 @@ pub(super) mod tests {
             Some(rejected_redirect),
         );
         *locked(&ctx.pi_runtime) = Some(rejected_pi);
-        let rejected_raw = execute_subagent_tool(&ctx, &bot.id, &authority, &params, &stop, &owner)
+        let rejected_raw = execute_subagent_tool(&ctx, &bot.id, &authority, &params, &stop, &owner, None)
             .await
             .expect("returns failed task result");
         let rejected_parsed: Value = serde_json::from_str(&rejected_raw).expect("valid JSON");
@@ -5866,7 +5862,7 @@ pub(super) mod tests {
             Arc::new(|_| None),
             Some(forbidden_redirect),
         ));
-        let forbidden_raw = execute_subagent_tool(&ctx, &bot.id, &authority, &params, &stop, &owner)
+        let forbidden_raw = execute_subagent_tool(&ctx, &bot.id, &authority, &params, &stop, &owner, None)
             .await
             .expect("returns failed task result");
         let forbidden_parsed: Value = serde_json::from_str(&forbidden_raw).expect("valid JSON");
@@ -5911,7 +5907,7 @@ pub(super) mod tests {
             Arc::new(|_| None),
             Some(sse_fail_redirect),
         ));
-        let sse_fail_raw = execute_subagent_tool(&ctx, &bot.id, &authority, &params, &stop, &owner)
+        let sse_fail_raw = execute_subagent_tool(&ctx, &bot.id, &authority, &params, &stop, &owner, None)
             .await
             .expect("returns failed task result");
         let sse_fail_parsed: Value = serde_json::from_str(&sse_fail_raw).expect("valid JSON");
@@ -5968,7 +5964,7 @@ pub(super) mod tests {
             let params = params.clone();
             let stop = stop.clone();
             let owner = owner.clone();
-            async move { execute_subagent_tool(&ctx, &bot_id, &authority, &params, &stop, &owner).await }
+            async move { execute_subagent_tool(&ctx, &bot_id, &authority, &params, &stop, &owner, None).await }
         });
         tokio::time::timeout(Duration::from_secs(10), in_flight_rx)
             .await

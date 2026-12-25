@@ -3349,6 +3349,9 @@ fn clone_assembled_child_tool(t: &AssembledChildTool) -> AssembledChildTool {
     }
 }
 
+/// Hears about each helper that ran.
+type HelperEnded = Arc<dyn Fn(&SubagentTaskResult) + Send + Sync>;
+
 /// Live Bot subagent tool (`createBotSubagentTool` in `packages/cli/src/bot-subagents.ts`):
 /// - Filters parent tools strictly to read-only [`SUBAGENT_READ_TOOL_NAMES`] (`read_file`,
 ///   `list_dir`, `glob`, `grep`); helpers can NEVER mutate files or run shell commands.
@@ -3368,6 +3371,7 @@ pub struct BotSubagentTool {
     read_tools: Arc<Vec<AssembledChildTool>>,
     revalidate: Arc<dyn Fn() -> Result<(), String> + Send + Sync>,
     env: HashMap<String, String>,
+    ended: Option<HelperEnded>,
 }
 
 impl BotSubagentTool {
@@ -3403,7 +3407,14 @@ impl BotSubagentTool {
             read_tools: Arc::new(read_tools),
             revalidate: Arc::new(revalidate_before_effect),
             env,
+            ended: None,
         }
+    }
+
+    /// Tell `ended` how each helper that ran ended.
+    pub(crate) fn when_ended(mut self, ended: impl Fn(&SubagentTaskResult) + Send + Sync + 'static) -> Self {
+        self.ended = Some(Arc::new(ended));
+        self
     }
 
     /// Returns the names of tools available to this Bot's subagent helpers (read-only only).
@@ -3500,6 +3511,9 @@ impl BotSubagentTool {
             env: self.env.clone(),
         })
         .await;
+        if let Some(ended) = &self.ended {
+            ended(&output.result);
+        }
         Ok(output.result)
     }
 }
@@ -3542,6 +3556,11 @@ struct PendingBotApproval {
     summary: String,
     created_at: i64,
     responder: Arc<Mutex<Option<tokio::sync::oneshot::Sender<bool>>>>,
+}
+
+/// The folder a Bot works in.
+pub(crate) fn bot_folder(agent_dir: &Path, bot_id: &str) -> PathBuf {
+    agent_dir.join("bots").join(bot_id).join("workspace")
 }
 
 fn pin_dir_identity(path: &Path) -> Option<PinnedWorkspaceRootIdentity> {
@@ -4244,7 +4263,7 @@ impl CliBots {
     }
 
     fn bot_workspace_dir(&self, bot_id: &str) -> PathBuf {
-        self.agent_dir.join("bots").join(bot_id).join("workspace")
+        bot_folder(&self.agent_dir, bot_id)
     }
 
     fn mcp_config_fingerprint(&self) -> String {

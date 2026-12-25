@@ -260,6 +260,56 @@ async fn a_failed_reply_is_not_an_answer() {
     assert_eq!(resent.into_iter().collect::<Vec<_>>(), [all[0].id]);
 }
 
+/// rust-only: what a Stop hook asked for goes on with the turn before it: the answer after it is that
+/// message's, a failure after it is that message's too, and Resume goes on from it
+#[tokio::test]
+async fn a_stop_hooks_words_start_no_turn() {
+    let hook = |at: i64| {
+        json!({ "id": "msg_h", "role": "user", "kind": "pi.user", "content": "Check the pantry", "createdAt": at,
+            "data": { "answerHook": true } })
+    };
+    let sent = |id: &str, text: &str, at: i64| {
+        let mut sent = person(id, id, text, at);
+        sent["requestId"] = json!(id);
+        sent
+    };
+    let failed = json!({ "id": "msg_f", "role": "assistant", "content": "", "stopReason": "error",
+        "errorMessage": "Overloaded", "createdAt": 8 });
+    let entries = vec![
+        sent("req-1", "Tea?", 1),
+        answer("Noted", 2),
+        hook(3),
+        answer("The pantry is full", 4),
+        sent("req-2", "Milk?", 5),
+        answer("Noted too", 6),
+        hook(7),
+        failed,
+    ];
+    let running = json!({ "submissionId": "req-3", "entryId": "msg_3", "requestId": "req-3", "text": "Bread?",
+        "kind": BOT_PERSON_INPUT_KIND, "createdAt": 9 });
+    let doc = saved(
+        entries,
+        json!({ "status": "running", "runningSubmission": "req-3", "runningInput": running,
+            "runningEntries": [answer("Noted as well", 10), hook(11)] }),
+    );
+    let profile = tempfile::tempdir().unwrap();
+    let done = import(profile.path(), &doc).unwrap();
+    assert_eq!(done, ServeSessionImport { entries: 11, queued: 0, interrupted: true });
+
+    let models = Script::new(vec![say("No bread left")]);
+    let service = open(profile.path(), &models);
+    service.initialize().await.unwrap();
+    let id = service.submission_for_request(BOT, "req-1").await.unwrap().unwrap();
+    assert_eq!(reply(&service, BOT, &id).await, completed("The pantry is full"));
+    assert_eq!(service.submission_for_request(BOT, "req-2").await.unwrap(), None, "it may be sent again");
+    service.resume(BOT).await.unwrap();
+    let id = service.submission_for_request(BOT, "req-3").await.unwrap().unwrap();
+    assert_eq!(reply(&service, BOT, &id).await, completed("No bread left"));
+    assert_eq!(models.calls(), 1);
+    let texts: Vec<String> = self::entries(&service).await.iter().map(said).collect();
+    assert_eq!(texts[8..], ["Bread?", "Noted as well", "Check the pantry", "No bread left"]);
+}
+
 /// rust-only: a turn cut off after its answer was saved only has to end: Resume asks no model again
 #[tokio::test]
 async fn a_turn_that_was_answered_is_not_answered_again() {

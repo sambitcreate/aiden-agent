@@ -76,7 +76,7 @@ impl CliBots {
         let bot = self.get_bot(bot_id)?.ok_or_else(|| "This Bot no longer exists.".to_owned())?;
         let grant = self.verify_bot_authority(bot_id)?;
         let model = self.resolve_bound_bot_model(bot_id, &bot)?;
-        let mut places = self.bot_places(bot_id, &bot, &grant)?;
+        let mut places = self.bot_places(bot_id, &bot, &grant, wanted.is_none())?;
         if wanted.is_none_or(|name| name == "web_search") {
             places.specs.extend(self.granted_web_search(bot_id, &grant));
         }
@@ -128,11 +128,11 @@ impl CliBots {
         Ok(self.verify_bot_authority(bot_id)?.get("codemode").and_then(Value::as_bool) != Some(false))
     }
 
-    /// The folder `bot_id` works in now.
+    /// The folder `bot_id` works in now. One that is gone stays gone until the next turn.
     pub(in crate::serve_startup) fn bot_working_dir(&self, bot_id: &str) -> Result<PathBuf, String> {
         let bot = self.get_bot(bot_id)?.ok_or_else(|| "This Bot no longer exists.".to_owned())?;
         let grant = self.verify_bot_authority(bot_id)?;
-        Ok(self.bot_places(bot_id, &bot, &grant)?.working_dir)
+        Ok(self.bot_places(bot_id, &bot, &grant, false)?.working_dir)
     }
 
     pub(in crate::serve_startup) fn bot_approval_rules(&self, bot_id: &str) -> Result<BotApprovalRules, String> {
@@ -152,7 +152,8 @@ impl CliBots {
         })
     }
 
-    fn bot_places(&self, bot_id: &str, bot: &Value, grant: &Value) -> Result<BotPlaces, String> {
+    /// `create` makes the Bot's own folder when it has none.
+    fn bot_places(&self, bot_id: &str, bot: &Value, grant: &Value, create: bool) -> Result<BotPlaces, String> {
         let has_explicit_grant = is_explicit_grant(grant);
         let policy = self.capability_store.get_bot_policy(bot_id).ok();
         let policy_binding = self.capability_store.get_bot_binding(bot_id).ok().flatten();
@@ -188,7 +189,9 @@ impl CliBots {
             }
         };
         if bot_home_granted {
-            ensure_private_dir_0700(&bot_home_dir)?;
+            if create {
+                ensure_private_dir_0700(&bot_home_dir)?;
+            }
             let canonical_home = fs::canonicalize(&bot_home_dir).unwrap_or_else(|_| bot_home_dir.clone());
             let home_id = pin_dir_identity(&canonical_home);
             seen_location_ids.insert("builtin.bot_home.v1".to_owned());
@@ -342,6 +345,9 @@ impl CliBots {
 
         // Build real Bot file tools strictly over granted locations (NEVER ungranted fallback!).
         let working_dir = locations.first().map(|l| l.root.clone()).unwrap_or_else(|| bot_home_dir.clone());
+        if create && (shell_enabled || working_dir == bot_home_dir) {
+            ensure_private_dir_0700(&working_dir)?;
+        }
         let protected_agent_dir = self.agent_dir.clone();
         let protected_bot_home = bot_home_dir.clone();
         let mut admitted_specs: Vec<ToolSpec> = if let Some((default_location, additional)) = locations.split_first() {
@@ -365,7 +371,6 @@ impl CliBots {
 
         // Add `run_command` ONLY when shell is explicitly granted (`authority.shell.enabled`).
         if shell_enabled {
-            ensure_private_dir_0700(&working_dir)?;
             let coding = build_pinned_coding_tools(
                 &working_dir,
                 CodingToolsOptions::new(self.env_pairs(), Arc::clone(&self.clock)),

@@ -397,7 +397,8 @@ impl CliBots {
         let (provider_id, model_id, resolved) = access.model;
         let stream: Arc<dyn aiden_agent_core::StreamFn> = Arc::new(CliModelStreamFn::new(resolved.clone()));
         let revalidate = self.make_authority_revalidator(bot_id);
-        create_bot_subagent_tool(
+        let ended = self.helper_hooks(bot_id, access.working_dir.clone());
+        let helpers = create_bot_subagent_tool(
             Arc::clone(&self.clock),
             self.agent_dir.clone(),
             access.working_dir,
@@ -408,7 +409,8 @@ impl CliBots {
             read_tools,
             move || revalidate(),
             self.env.iter().map(|(key, value)| (key.to_owned(), value.to_owned())).collect(),
-        )
+        );
+        helpers.when_ended(ended)
     }
 }
 

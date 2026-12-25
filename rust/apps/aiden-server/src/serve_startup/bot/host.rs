@@ -36,6 +36,7 @@ use aiden_bots::system_prompt::bot_routine_guidance;
 use tokio::sync::{Notify, broadcast};
 
 use super::super::*;
+use super::hooks::person_hooks;
 use super::turns::NO_BOUND_MODEL;
 
 pub(in crate::serve_startup) type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -380,6 +381,7 @@ fn extension_config(bots: &Arc<CliBots>, bot_id: &str) -> BotExtensionRuntimeCon
         Box::pin(async move { bots?.reads_images(&bot_id) })
     }));
     let of = bots_of.clone();
+    config.hooks = Some(person_hooks(bots));
     config.spending = Some(BotSpendingHooks {
         refusal: Arc::new(move |bot_id, request_ids| {
             let (bots, bot_id, ids) = (of(), bot_id.to_owned(), request_ids.to_vec());
