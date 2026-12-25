@@ -413,7 +413,10 @@ impl WorktreeWindow for &mut App {
 /// From a worker, so the window stays usable while Git runs.
 impl WorktreeWindow for Window {
     fn close_terminals(&mut self, workspace_id: &str) -> Result<(), String> {
-        crate::terminal::TerminalState::close_workspace_from_worker(self, workspace_id)
+        aiden_terminal::pty::close_from_elsewhere(|| {
+            let id = workspace_id.to_owned();
+            self.call(move |s| Ok(s.terminal.close_workspace_to_wait(&id)))
+        })
     }
     fn close_git_watch(&mut self, workspace_id: &str) {
         let id = workspace_id.to_owned();

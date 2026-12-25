@@ -3,22 +3,17 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use aiden_core::{Clock, SystemClock};
 use aiden_kernel::TeardownWork;
 use aiden_terminal::admit_terminal_session;
 use aiden_terminal::helper::{Config, HELPER_BINARY, PtyHelper, Trust};
-use aiden_terminal::pty::PtySpec;
-use aiden_terminal::sessions::{MAX_TERMINAL_SESSIONS, WORKSPACE_EXIT_TIMEOUT};
+use aiden_terminal::pty::{EndWorkspace, PtySpec};
+use aiden_terminal::sessions::MAX_TERMINAL_SESSIONS;
 use rune::Tx;
 
 use super::{DrawerPhase, LocalPty, SpawnCtx, SplitDirection, TerminalState, history_file_path};
 use crate::app::App;
-use crate::app_proposals::Window;
-
-/// How often a worker asks whether the last app's shells have been taken over.
-const ARRIVAL_POLL: Duration = Duration::from_millis(50);
 
 /// The helper that came with the app at `exe`, or `None` in a build without one.
 fn installed_helper(exe: &Path) -> Option<(PathBuf, Trust)> {
@@ -56,27 +51,11 @@ impl TerminalState {
         self.hosting.close_and_wait(workspace_id, &self.sessions)
     }
 
-    /// [`Self::close_workspace_and_wait`] from a worker: the window runs on while the shells end.
-    ///
-    /// # Errors
-    /// When one is still exiting, left a job behind, or could not be checked in time.
-    pub(crate) fn close_workspace_from_worker(window: &Window, workspace_id: &str) -> Result<(), String> {
-        let id = workspace_id.to_owned();
-        window.call(move |s| {
-            s.terminal.leave(&id);
-            s.terminal.hosting.close_known(&id, &s.terminal.sessions);
-            Ok(())
-        })?;
-        let clock = SystemClock::new();
-        let deadline = clock.monotonic() + WORKSPACE_EXIT_TIMEOUT;
-        loop {
-            let (id, left) = (workspace_id.to_owned(), deadline.saturating_sub(clock.monotonic()));
-            let rest = window.call(move |s| s.terminal.hosting.finish_closing(&id, &s.terminal.sessions, left))?;
-            match rest {
-                Some(rest) => return rest(),
-                None => std::thread::sleep(ARRIVAL_POLL),
-            }
-        }
+    /// Ends the workspace's shells. What it returns waits for them on any thread; `None` while some
+    /// may still arrive (`close_from_elsewhere`).
+    pub(crate) fn close_workspace_to_wait(&mut self, workspace_id: &str) -> Option<EndWorkspace> {
+        self.leave(workspace_id);
+        self.hosting.close_to_wait(workspace_id, &self.sessions)
     }
 
     fn leave(&mut self, workspace_id: &str) {
