@@ -12,6 +12,7 @@ mod hooks_on_phone;
 mod lease;
 mod mcp_turn;
 mod prompt;
+mod remote_restart;
 mod remote_service;
 mod revocation;
 mod startup_reaping;

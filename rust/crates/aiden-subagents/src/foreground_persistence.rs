@@ -281,9 +281,6 @@ fn revoke_live_run(
         if let Some(authority) = live.authorities.get(run_id).cloned() {
             live.network.release(&authority);
         }
-        if let Some(grant) = live.implementer_shell_grants.get(run_id) {
-            grant.revoke();
-        }
     }
     approvals.lock().unwrap_or_else(std::sync::PoisonError::into_inner).cancel_run(run_id);
 }

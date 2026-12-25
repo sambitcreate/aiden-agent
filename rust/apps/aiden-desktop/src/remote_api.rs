@@ -40,9 +40,11 @@ use aiden_remote_host::host_runs::{
     AskOutcome, HostRunControls, HostRunRegistry as RemoteRunRegistry, HostRunService, HostRunServiceOptions,
     RunInputMode,
 };
+use aiden_remote_host::operations::ProfileOperations;
 use aiden_remote_host::ports::{HostRunsPort, ModelsPort};
 use aiden_remote_host::progress_events::ChatProgressEvents;
 use aiden_remote_host::state::StateRegistry;
+use aiden_remote_host::streams::journal::{DESKTOP_JOURNAL_FILE, StreamJournal};
 use aiden_remote_host::streams::project::notification_of;
 use aiden_remote_host::streams::{StreamOptions, StreamService};
 use aiden_remote_host::util::BoxFut;
@@ -61,6 +63,7 @@ use aiden_shared::tool_approval_scope::ToolApprovalScope;
 use aiden_skills::HostSkills;
 
 pub mod inbox_hints;
+mod media;
 pub mod window_inbox;
 
 use crate::app::{AppEvent, UiEvent, UiSender};
@@ -147,6 +150,10 @@ pub struct DesktopRemoteDeps {
     pub progress_events: Arc<ChatProgressEvents>,
     /// `readTodo(chatId)`: the chat's durable todo journal, projected for progress reads.
     pub todo_snapshots: crate::app::TodoSnapshots,
+    /// Every phone request this profile has handled, shared by all its Remote services.
+    pub operations: Arc<ProfileOperations>,
+    /// `spending`: a chat or Bot over its limit takes no phone turn.
+    pub spending: Arc<aiden_limits::spending_service::SpendingService>,
     /// The window's owed-turn runs: the only cards `decideOwedTurnApproval` answers.
     pub owed_runs: aiden_chat_orchestration::owed_turn_approvals::OwedTurnRuns,
     /// Bot chats' gate, pauses and owners; `None` where Bots aren't available.
@@ -393,9 +400,9 @@ impl DesktopRemoteRuntime {
             self.deps.stores.clone(),
             self.deps.ids.clone(),
             self.deps.clock.clone(),
-            self.deps.random.clone(),
             self.deps.home.clone(),
             self.deps.user_data.clone(),
+            &self.deps.operations.open_or_refuse(),
             instance_id,
             registry,
             runtime,
@@ -607,6 +614,7 @@ impl DesktopRemoteRuntime {
             self.deps.home.clone(),
             remote_models(&self.deps),
             keep_awake,
+            &self.deps.operations.open_or_refuse(),
         )
     }
 
@@ -1224,12 +1232,12 @@ impl DesktopRemoteRuntime {
         memoize_workspace_api(Arc::new(move |_instance_id| {
             let runtime = Arc::clone(&runtime);
             let registry = Arc::clone(&registry);
-            Box::pin(async move { runtime.build(&registry) })
+            Box::pin(async move { runtime.build(&registry).await })
         }))
     }
 
     /// The API the router serves: chats, streams, workspaces, models and usage.
-    pub fn build(self: &Arc<Self>, registry: &Arc<StateRegistry>) -> Result<RemoteApi, String> {
+    pub async fn build(self: &Arc<Self>, registry: &Arc<StateRegistry>) -> Result<RemoteApi, String> {
         if self.engine().is_none() {
             return Err("Aiden is still starting.".to_owned());
         }
@@ -1278,6 +1286,14 @@ impl DesktopRemoteRuntime {
             let extensions = Arc::clone(&self.deps.extensions);
             Arc::new(move |prompt_id, response, owner| extensions.respond_question(prompt_id, response, owner))
         });
+        let operations = self.deps.operations.open().map_err(|error| error.to_string())?;
+        stream_options.on_persistence_error = Some(Arc::new(|error| {
+            eprintln!("aiden: Could not persist the remote stream journal. {error}");
+        }));
+        // The saved streams, minus what unpaired devices ran; one that was still running reads as
+        // interrupted.
+        let journal = StreamJournal::new(DESKTOP_JOURNAL_FILE, self.deps.user_data.clone());
+        stream_options.restore_from(journal, registry, &operations).await.map_err(|error| error.to_string())?;
         let streams = StreamService::new(stream_options).map_err(|error| error.to_string())?;
         let uuid = {
             let ids = Arc::clone(&self.deps.ids);
@@ -1371,13 +1387,14 @@ impl DesktopRemoteRuntime {
             ))
             .with_continue_in_new_chat(device_continue_in_new_chat(Arc::clone(registry)))
             .with_context_pressure(desktop_context_pressure(&self.deps))
-            .with_inline_visuals(desktop_inline_visuals(&self.deps))
             .with_device_is_outside_app(desktop_device_is_outside_app(Arc::clone(registry)))
             .with_analytics(desktop_chat_analytics(Arc::clone(registry), workspaces.clone()))
             // `chat:new-worktree`: a phone's first message in a Git workspace can start in a new
             // managed worktree, through the window's own first-message coordinator.
             .with_new_worktrees(desktop_new_worktrees(&self.deps));
+        service = media::with_media(service.with_operations(&operations), &self.deps);
         let chats = Arc::new(service);
+        let quitting = streams.clone();
         let usage: Arc<dyn UsageSource> = Arc::new(DesktopUsage { usage: Arc::clone(&self.deps.usage) });
         let api = RemoteApi {
             chats: Some(chats),
@@ -1385,7 +1402,7 @@ impl DesktopRemoteRuntime {
             workspaces: Some(workspaces),
             models: Some(models),
             usage: Some(usage),
-            settle: None,
+            settle: Some(Arc::new(move || quitting.save_before_stop())),
         };
         *lock(&self.served) = Some(api.clone());
         Ok(api)
@@ -1582,25 +1599,6 @@ fn desktop_chat_analytics(registry: Arc<StateRegistry>, workspaces: Arc<Workspac
         // skill_used reporter yet (D-remote-a3 to wire it).
         skill: None,
     }
-}
-
-/// `inlineVisuals()`: the Mac's Appearance preference a phone's turn draws with (revision 28).
-/// `normalizeAppearanceConfig` reads an unknown stored value as `automatic`.
-fn desktop_inline_visuals(deps: &DesktopRemoteDeps) -> aiden_remote_server::chats::InlineVisualsLookup {
-    let stores = Arc::clone(&deps.stores);
-    Arc::new(move || {
-        let stores = Arc::clone(&stores);
-        Box::pin(async move {
-            let value = stores.settings.load().ok().and_then(|document| {
-                document.get("settings")?.get("appearance")?.get("inlineVisuals")?.as_str().map(str::to_owned)
-            });
-            Some(match value.as_deref() {
-                Some("off") => "off".to_owned(),
-                Some("on_request") => "on_request".to_owned(),
-                _ => "automatic".to_owned(),
-            })
-        })
-    })
 }
 
 /// `contextPressure(chatId, selection)` (`chat-context-pressure-v1`, revision 41): the same

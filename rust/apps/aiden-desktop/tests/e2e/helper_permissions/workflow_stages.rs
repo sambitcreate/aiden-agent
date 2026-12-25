@@ -33,10 +33,8 @@ pub(super) fn run_stage(app: &mut AppHarness, stage: Value, capabilities: Value)
     allow_until(app, DONE)
 }
 
-/// "Allow for run" on an implementer stage covers the command that checks its work too
-/// (`subagent-foreground-persistence-v2.ts:1107-1121`).
 #[test]
-fn an_implementer_stages_grant_covers_its_acceptance_check() {
+fn an_implementer_stages_acceptance_check_asks_with_its_command_and_runs() {
     let mut app = launch(super::Mode::Ask);
     let marker = "E2E implementer stage with a check";
     scenario(
@@ -53,9 +51,7 @@ fn an_implementer_stages_grant_covers_its_acceptance_check() {
         }),
         aiden_json::json!({ "workspaceRead": true, "workspaceWrite": true, "shell": true }),
     );
-    assert_eq!(cards.len(), 1, "one card for the run: {cards:?}");
-    assert_eq!(cards[0].0, "Allow for run");
-    assert!(app.workspace_dir().join("checked.txt").exists(), "the check ran");
+    super::assert_check_was_asked_and_ran(&app, &cards);
 }
 
 /// A stage works until it is done (TS `MAX_SUBAGENT_CHILD_TURNS`), not for two model turns.

@@ -12,7 +12,7 @@ use crate::agent_flows::LoopbackServer;
 
 const QUERY: &str = "helper query for the web";
 
-fn search_service() -> LoopbackServer {
+pub(crate) fn search_service() -> LoopbackServer {
     LoopbackServer::start(|_target, _body| {
         let found = aiden_json::json!({
             "results": [{ "title": "Rust Book", "url": "https://doc.rust-lang.org/book/", "text": "What the search found." }]
@@ -26,7 +26,7 @@ fn search_service() -> LoopbackServer {
 }
 
 /// Turns the chat's Web Search on with `provider`, and Exa's address to the loopback service.
-fn turn_on(app: &mut AppHarness, service: &LoopbackServer, provider: &str, credential_mode: &str) {
+pub(crate) fn turn_on(app: &mut AppHarness, service: &LoopbackServer, provider: &str, credential_mode: &str) {
     let endpoint = service.url("/mcp?tools=web_search_exa");
     app.h.update(|s, _| s.services.web_tools.set_for_tests(Some(endpoint.clone()), None));
     save_web_search(app, true, provider, credential_mode);
@@ -48,7 +48,7 @@ fn save_web_search(app: &AppHarness, enabled: bool, provider: &str, credential_m
     app.state().services.stores.patch_settings(object(settings)).expect("Web Search is saved");
 }
 
-fn searches(service: &LoopbackServer) -> Vec<String> {
+pub(crate) fn searches(service: &LoopbackServer) -> Vec<String> {
     service.requests().into_iter().map(|(_, body)| body).collect()
 }
 

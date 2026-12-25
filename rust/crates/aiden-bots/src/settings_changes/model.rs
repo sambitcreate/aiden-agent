@@ -2,9 +2,11 @@
 //! `update_bot` may change, how its arguments are read, and the chat entries a change writes.
 
 use aiden_approvals::text::{js_trim, utf16_len};
+use aiden_shared::bot_computer_target::BotComputerAssignTarget;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
+use super::computer::{bot_settings_computer_line, parse_bot_settings_computer};
 use crate::types::{
     BOT_DESCRIPTION_CHARS, BOT_INSTRUCTIONS_CHARS, BOT_INTERRUPTIONS_MAX_DAILY_LIMIT, BOT_NAME_CHARS, BotAvatarColor,
     BotAvatarShape, BotInterruptions, BotQuietHours,
@@ -36,11 +38,15 @@ pub enum BotSettingsField {
     Notifications,
     /// Model.
     Model,
+    /// The Bot's Linux computer. Always waits for the person.
+    Computer,
+    /// Whether the Bot may run routines. Always waits for the person.
+    Schedules,
 }
 
 impl BotSettingsField {
     /// Every field, in the fixed order a change lists them.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::Name,
         Self::Description,
         Self::Look,
@@ -48,6 +54,8 @@ impl BotSettingsField {
         Self::DailyCheckIns,
         Self::Notifications,
         Self::Model,
+        Self::Computer,
+        Self::Schedules,
     ];
 
     /// The wire name.
@@ -60,17 +68,20 @@ impl BotSettingsField {
             Self::DailyCheckIns => "dailyCheckIns",
             Self::Notifications => "notifications",
             Self::Model => "model",
+            Self::Computer => "computer",
+            Self::Schedules => "schedules",
         }
     }
 
-    fn parse(value: &str) -> Option<Self> {
+    /// The field with this wire name.
+    pub fn parse(value: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|field| field.as_str() == value)
     }
 }
 
 /// `BOT_SETTINGS_PERSON_ONLY`: settings only the person changes, named so the tool can say why it
 /// refuses them.
-const PERSON_ONLY: [&str; 27] = [
+const PERSON_ONLY: [&str; 26] = [
     "access",
     "accessMode",
     "tools",
@@ -82,7 +93,6 @@ const PERSON_ONLY: [&str; 27] = [
     "files",
     "folders",
     "shell",
-    "computer",
     "computerMode",
     "botMessaging",
     "acceptsBotMessages",
@@ -137,6 +147,12 @@ pub struct BotSettingsValues {
     pub notifications: BotInterruptions,
     /// `None` when the Bot has no model of its own yet.
     pub model: Option<BotSettingsModelRef>,
+    /// The Bot's computer (`Some(None)` for none); absent where Bots can't have one.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_or_null")]
+    pub computer: Option<Option<BotComputerAssignTarget>>,
+    /// Whether the Bot may run routines; absent where that isn't known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedules: Option<bool>,
 }
 
 /// `BotSettingsPatch`: the fields present are set.
@@ -164,9 +180,15 @@ pub struct BotSettingsPatch {
     /// Model; `Some(None)` records that the Bot had none (JSON `null`).
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present_or_null")]
     pub model: Option<Option<BotSettingsModelRef>>,
+    /// Computer; `Some(None)` records that the Bot had none (JSON `null`).
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present_or_null")]
+    pub computer: Option<Option<BotComputerAssignTarget>>,
+    /// Schedules.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schedules: Option<bool>,
 }
 
-fn present_or_null<'de, D: Deserializer<'de>>(de: D) -> Result<Option<Option<BotSettingsModelRef>>, D::Error> {
+fn present_or_null<'de, T: Deserialize<'de>, D: Deserializer<'de>>(de: D) -> Result<Option<Option<T>>, D::Error> {
     Option::deserialize(de).map(Some)
 }
 
@@ -182,6 +204,8 @@ impl BotSettingsPatch {
             daily_check_ins: has(BotSettingsField::DailyCheckIns).then_some(values.daily_check_ins),
             notifications: has(BotSettingsField::Notifications).then(|| values.notifications.clone()),
             model: has(BotSettingsField::Model).then(|| values.model.clone()),
+            computer: has(BotSettingsField::Computer).then(|| values.computer.clone()).flatten(),
+            schedules: values.schedules.filter(|_| has(BotSettingsField::Schedules)),
         }
     }
 
@@ -197,6 +221,8 @@ impl BotSettingsPatch {
                     BotSettingsField::DailyCheckIns => self.daily_check_ins = None,
                     BotSettingsField::Notifications => self.notifications = None,
                     BotSettingsField::Model => self.model = None,
+                    BotSettingsField::Computer => self.computer = None,
+                    BotSettingsField::Schedules => self.schedules = None,
                 }
             }
         }
@@ -213,6 +239,8 @@ impl BotSettingsPatch {
             daily_check_ins: self.daily_check_ins.unwrap_or(current.daily_check_ins),
             notifications: self.notifications.clone().unwrap_or_else(|| current.notifications.clone()),
             model: self.model.clone().unwrap_or_else(|| current.model.clone()),
+            computer: self.computer.clone().or_else(|| current.computer.clone()),
+            schedules: self.schedules.or(current.schedules),
         }
     }
 }
@@ -227,6 +255,8 @@ pub fn same_bot_settings_value(field: BotSettingsField, left: &BotSettingsValues
         BotSettingsField::DailyCheckIns => left.daily_check_ins == right.daily_check_ins,
         BotSettingsField::Notifications => left.notifications == right.notifications,
         BotSettingsField::Model => left.model == right.model,
+        BotSettingsField::Computer => left.computer == right.computer,
+        BotSettingsField::Schedules => left.schedules == right.schedules,
     }
 }
 
@@ -254,7 +284,7 @@ pub enum BotSettingsHeldReason {
     NotOwner,
     /// The conversation already read content from outside the chat.
     OutsideContent,
-    /// The Bot would reach out more on its own.
+    /// The Bot would reach out more on its own, change computer, or run on a schedule.
     Widens,
 }
 
@@ -315,6 +345,9 @@ pub struct BotSettingsChangeEntryData {
     /// The instructions when the held change was proposed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_instructions: Option<String>,
+    /// The proposed computer, when the change has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<BotComputerAssignTarget>,
     /// Why a held change waits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_reason: Option<BotSettingsHeldReason>,
@@ -341,7 +374,17 @@ pub fn bot_settings_change_of(data: &Value) -> Option<BotSettingsChangeEntryData
         .iter()
         .any(|key| record.get(*key).is_some_and(Value::is_null))
         || record.get("undoable").is_some_and(|value| *value != Value::Bool(false));
-    if damaged { None } else { serde_json::from_value(data.clone()).ok() }
+    if damaged {
+        return None;
+    }
+    let mut change: BotSettingsChangeEntryData = serde_json::from_value(data.clone()).ok()?;
+    // The derived read is looser about ids, names and extra keys than a target may be.
+    change.computer = match record.get("computer") {
+        None => None,
+        Some(Value::Object(_)) => Some(parse_bot_settings_computer(&record["computer"]).ok()?),
+        Some(_) => return None,
+    };
+    Some(change)
 }
 
 /// `botSettingsChangeStatusOf`.
@@ -360,9 +403,15 @@ fn quiet_minute(quiet: &BotQuietHours, minute: u32) -> bool {
     if start <= end { (start..end).contains(&minute) } else { minute >= start || minute < end }
 }
 
-/// `botSettingsPatchWidens`: whether a patch has the Bot reach out more on its own. Those always wait
-/// for the person, whoever started the run.
+/// `botSettingsPatchWidens`: whether a patch has the Bot reach out more on its own, moves it to another
+/// computer, or lets it run on a schedule. Those always wait for the person, whoever started the run.
 pub fn bot_settings_patch_widens(current: &BotSettingsValues, patch: &BotSettingsPatch) -> bool {
+    if patch.computer.is_some() && patch.computer != current.computer {
+        return true;
+    }
+    if patch.schedules == Some(true) && current.schedules != Some(true) {
+        return true;
+    }
     if patch.daily_check_ins == Some(true) && !current.daily_check_ins {
         return true;
     }
@@ -381,7 +430,12 @@ pub fn bot_settings_receipt_label(fields: &[BotSettingsField]) -> &'static str {
 
 /// `botSettingsHeldTitle`.
 pub fn bot_settings_held_title(fields: &[BotSettingsField]) -> &'static str {
-    if fields.contains(&BotSettingsField::Instructions) { "Update instructions?" } else { "Update settings?" }
+    match fields {
+        fields if fields.contains(&BotSettingsField::Instructions) => "Update instructions?",
+        [BotSettingsField::Computer] => "Change computer?",
+        [BotSettingsField::Schedules] => "Enable schedules?",
+        _ => "Update settings?",
+    }
 }
 
 /// `BOT_AVATAR_COLOR_LABELS` and `BOT_AVATAR_SHAPE_LABELS`: the name with its first letter raised.
@@ -390,12 +444,14 @@ fn label(name: &str) -> String {
     chars.next().map(|first| first.to_ascii_uppercase().to_string() + chars.as_str()).unwrap_or_default()
 }
 
-/// `botSettingsLine`: one readable line for a changed field. `model_label` names a model.
+/// `botSettingsLine`: one readable line for a changed field. `model_label` names a model;
+/// `global_schedules_off` says that turning on the Bot's schedules turns on everyone's.
 pub fn bot_settings_line(
     field: BotSettingsField,
     before: &BotSettingsValues,
     after: &BotSettingsValues,
     model_label: &dyn Fn(Option<&BotSettingsModelRef>) -> String,
+    global_schedules_off: bool,
 ) -> String {
     match field {
         BotSettingsField::Name => format!("Name: {} → {}", before.name, after.name),
@@ -418,6 +474,16 @@ pub fn bot_settings_line(
             format!("Notifications: {} a day, {hours}", after.notifications.daily_limit)
         }
         BotSettingsField::Model => format!("Model: {}", model_label(after.model.as_ref())),
+        BotSettingsField::Computer => {
+            bot_settings_computer_line(after.computer.as_ref().and_then(Option::as_ref), &|_| None)
+        }
+        BotSettingsField::Schedules => match after.schedules {
+            Some(true) if global_schedules_off => {
+                "Schedules: On (also enables Scheduled tasks in Aiden Settings)".to_owned()
+            }
+            Some(true) => "Schedules: On".to_owned(),
+            _ => "Schedules: Off".to_owned(),
+        },
     }
 }
 
@@ -550,6 +616,15 @@ pub fn parse_bot_settings_args(raw: &Value, current: &BotSettingsValues) -> Resu
         });
         patch.model = Some(Some(model.ok_or("model takes providerId and modelId, from the models update_bot lists.")?));
     }
+    if let Some(value) = raw.get("computer") {
+        patch.computer = Some(Some(parse_bot_settings_computer(value)?));
+    }
+    if let Some(value) = raw.get("schedules") {
+        if *value != Value::Bool(true) {
+            return Err("schedules only supports true to request enabling Schedules for this Bot.".to_owned());
+        }
+        patch.schedules = Some(true);
+    }
     Ok(patch)
 }
 
@@ -610,6 +685,8 @@ mod tests {
     use crate::types::default_bot_interruptions;
     use serde_json::json;
 
+    const COMPUTER_SHAPE: &str = r#"computer takes "shared", "new", or { kind: "shared" | "existing" | "new", ... }."#;
+
     fn current() -> BotSettingsValues {
         BotSettingsValues {
             name: "Chief".into(),
@@ -619,6 +696,8 @@ mod tests {
             daily_check_ins: true,
             notifications: default_bot_interruptions(),
             model: None,
+            computer: None,
+            schedules: None,
         }
     }
 
@@ -633,7 +712,7 @@ mod tests {
             ),
             (
                 json!({ "extra": 1 }),
-                "update_bot can't change extra. It changes only: name, description, look, instructions, dailyCheckIns, notifications, model.",
+                "update_bot can't change extra. It changes only: name, description, look, instructions, dailyCheckIns, notifications, model, computer, schedules.",
             ),
             (json!({ "name": "x".repeat(81) }), "name must be 1–80 characters."),
             (json!({ "name": "a\u{7}b" }), "name must be 1–80 characters."),
@@ -655,6 +734,16 @@ mod tests {
                 json!({ "model": { "providerId": "p", "modelId": "m", "key": "k" } }),
                 "model takes providerId and modelId, from the models update_bot lists.",
             ),
+            (
+                json!({ "computerMode": "full" }),
+                "You can't change computerMode from chat. Only the person changes that, in this Bot's settings.",
+            ),
+            (json!({ "computer": "vm-1" }), COMPUTER_SHAPE),
+            (json!({ "computer": { "kind": "existing" } }), COMPUTER_SHAPE),
+            (json!({ "computer": { "kind": "new", "name": "" } }), COMPUTER_SHAPE),
+            (json!({ "computer": { "kind": "shared", "name": "x" } }), COMPUTER_SHAPE),
+            (json!({ "computer": null }), COMPUTER_SHAPE),
+            (json!({ "schedules": false }), "schedules only supports true to request enabling Schedules for this Bot."),
         ];
         for (raw, message) in cases {
             assert_eq!(parse_bot_settings_args(&raw, &current()).unwrap_err(), message);
@@ -681,7 +770,8 @@ mod tests {
         let mut after = before.clone();
         after.description = String::new();
         after.notifications.quiet_hours.enabled = false;
-        let line = |field, after: &BotSettingsValues| bot_settings_line(field, &before, after, &|_| "Fast".into());
+        let line =
+            |field, after: &BotSettingsValues| bot_settings_line(field, &before, after, &|_| "Fast".into(), false);
         assert_eq!(line(BotSettingsField::Description, &after), "Description cleared");
         assert_eq!(line(BotSettingsField::Notifications, &after), "Notifications: 5 a day, no quiet hours");
         assert_eq!(line(BotSettingsField::Notifications, &before), "Notifications: 5 a day, quiet 22:00–07:00");
@@ -704,6 +794,10 @@ mod tests {
             ("heldReason", json!("bored")),
             ("fields", json!(["access"])),
             ("mode", json!("done")),
+            ("computer", json!(null)),
+            ("computer", json!("shared")),
+            ("computer", json!({ "kind": "existing", "computerId": "../x" })),
+            ("computer", json!({ "kind": "new", "size": "big" })),
         ] {
             let mut damaged = entry.clone();
             damaged[key] = value;

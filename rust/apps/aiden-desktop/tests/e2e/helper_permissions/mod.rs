@@ -15,7 +15,7 @@ mod background_cards;
 mod connector_cards;
 mod phone_cards;
 mod started_chat;
-mod web_search;
+pub(crate) mod web_search;
 mod workflow_stages;
 
 use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario};
@@ -202,10 +202,18 @@ fn an_implementers_commands_share_one_grant_for_the_run() {
     }
 }
 
-/// The one grant covers the command that checks its work too
-/// (`subagent-foreground-persistence-v2.ts:1107-1121`).
+/// The two cards of an implementer whose work a command checks. Its shell ends before the check and
+/// takes the grant for the run with it (`subagent-child-runner.ts:1803-1813`,
+/// `subagent-shell.ts:661`), so the check shows its own command, and runs once it was allowed.
+fn assert_check_was_asked_and_ran(app: &AppHarness, cards: &[(String, String)]) {
+    let labels: Vec<&str> = cards.iter().map(|(label, _)| label.as_str()).collect();
+    assert_eq!(labels, ["Allow for run", "Allow once"], "{cards:?}");
+    assert!(cards[1].1.contains("cp made.txt checked.txt"), "the card shows the check: {cards:?}");
+    assert!(app.workspace_dir().join("checked.txt").exists(), "the check ran");
+}
+
 #[test]
-fn an_implementers_grant_covers_its_acceptance_check() {
+fn an_implementers_acceptance_check_asks_with_its_command_and_runs() {
     let mut app = launch(Mode::Ask);
     let marker = "E2E implementer with a check";
     let commands = vec![call("run_command", aiden_json::json!({ "command": "echo made > made.txt" }))];
@@ -229,9 +237,7 @@ fn an_implementers_grant_covers_its_acceptance_check() {
     );
     app.send_with_button(prompt);
     let cards = allow_until(&mut app, "The lead has its answer.");
-    assert_eq!(cards.len(), 1, "one card for the run: {cards:?}");
-    assert_eq!(cards[0].0, "Allow for run");
-    assert!(app.workspace_dir().join("checked.txt").exists(), "the check ran");
+    assert_check_was_asked_and_ran(&app, &cards);
 }
 
 /// A task of several lines, longer than a row shows, starts and is kept like any other

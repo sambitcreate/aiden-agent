@@ -12,6 +12,7 @@ use aiden_bot_computers::computer_tool::{
     BotComputerTool, BotComputerToolState, BotComputerToolTurn, ComputerToolHostPort, ScreenOpenError,
 };
 use aiden_bot_computers::control::{BOT_COMPUTER_GIVE_BACK_NOTE, BotComputerControlRegistry};
+use aiden_bot_computers::lease::ComputerLease;
 use aiden_bot_computers::shared::{BotComputerController, BotComputerPointer, BotComputerRunState, BotComputerStatus};
 use aiden_bot_computers::types::{
     BotComputerCapture, BotComputerConnection, BotComputerError, BotComputerGuestCommandResult, BotComputerScreen,
@@ -44,6 +45,8 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::support::{FauxModels, faux_call, faux_text, faux_tool_use, open_memory_harness, registry_with};
+
+mod linux;
 
 const BOT: &str = "bot-1";
 const ROUTINE: &str = "routine:task-1:2026-10-07T09:00:00.000Z";
@@ -143,16 +146,29 @@ struct FakeComputerHost {
 
 #[async_trait::async_trait]
 impl BotComputerHostServices for FakeComputerHost {
+    async fn acquire_lease(
+        &self,
+        _bot_id: &str,
+        _cancel: Option<CancelToken>,
+        _on_progress: Option<Arc<dyn for<'a> Fn(&'a str) + Send + Sync>>,
+    ) -> Result<Option<ComputerLease>, BotComputerError> {
+        Ok(None)
+    }
     async fn computer(&self, bot_id: &str) -> BotResult<Option<BotComputerStatus>> {
         Ok(Some(BotComputerStatus {
             bot_id: bot_id.to_owned(),
             vm_name: "aiden-bot-1".to_owned(),
+            computer_id: "bot-1".to_owned(),
+            computer_name: "Research".to_owned(),
+            shared: false,
             state: BotComputerRunState::Stopped,
             base_build: String::new(),
             outdated: false,
             last_used_at: None,
             controller: BotComputerController::Bot,
             activity: None,
+            active_bot_id: None,
+            queue_position: None,
         }))
     }
 

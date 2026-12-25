@@ -229,8 +229,6 @@ pub struct SubagentShellBrokerV2Input {
     pub binary: Option<PathBuf>,
     pub run_signal: Option<CancellationToken>,
     pub implementer_run_grant: bool,
-    /// The run's own grant, which its acceptance check uses after this broker has shut down. Its
-    /// owner revokes it when the run ends.
     pub pre_granted_run_grant: Option<Arc<SubagentRunGrantV2>>,
     pub registry: Option<Arc<WorkspaceOperationRegistry>>,
     pub now: Option<ShellClockFn>,
@@ -392,8 +390,6 @@ pub struct SubagentShellBrokerV2 {
     workspace_root: String,
     grant_permission: GateAccess,
     run_grant: Option<Arc<SubagentRunGrantV2>>,
-    /// The grant belongs to the run, not to this broker.
-    shares_run_grant: bool,
     ledger: Arc<Mutex<SubagentApprovalLedgerV2>>,
     journal: Arc<dyn SubagentMcpMutationJournalV2>,
     current_authority: ShellCurrentAuthorityFn,
@@ -438,7 +434,6 @@ impl SubagentShellBrokerV2 {
             } else {
                 GateAccess::Ask
             };
-        let shares_run_grant = input.pre_granted_run_grant.is_some();
         let run_grant = if let Some(pre) = input.pre_granted_run_grant {
             Some(pre)
         } else if input.implementer_run_grant {
@@ -466,7 +461,6 @@ impl SubagentShellBrokerV2 {
             workspace_root: input.workspace_root,
             grant_permission,
             run_grant,
-            shares_run_grant,
             ledger: input.ledger,
             journal: input.journal,
             current_authority: input.current_authority,
@@ -912,9 +906,7 @@ impl SubagentShellBrokerV2 {
                 {
                     self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).shutting_down = true;
                 }
-                if let Some(ref rg) = self.run_grant
-                    && !self.shares_run_grant
-                {
+                if let Some(ref rg) = self.run_grant {
                     rg.revoke();
                 }
                 self.stop.cancel_with_reason("The subagent run ended.");
