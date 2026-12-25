@@ -1064,13 +1064,14 @@ impl BotsUiState {
     }
 }
 
-/// Opens a Bot's chat. A panel left open by another Bot reads its tab again for this one.
+/// Opens a Bot's chat and follows it. A panel left open by another Bot reads its tab again for this one.
 pub(crate) fn show_bot(app: &mut App, bot_id: &str) {
     let bot = app.services.bots.get_bot(bot_id).ok().flatten();
     if app.bots_ui.open_bot(bot.as_ref(), bot_id) && app.bots_ui.panel_open {
         let tab = app.bots_ui.panel_tab.clone();
         load_bot_panel(app, &tab);
     }
+    app.services.bots.watch_bot(bot_id);
 }
 
 impl BotModelPickerHost for App {
