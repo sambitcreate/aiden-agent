@@ -750,8 +750,8 @@ fn input_surface<S: 'static>(
             let (x, y) = unit_point((drag.x, drag.y), (drag.w, drag.h));
             on_drag(s, BotComputerTabAction::ScreenInput(BotComputerInput::Pointer { phase, x, y }));
         })
-        .on_key(move |s: &mut S, ev, tx| {
-            let Some(input) = screen_key(&ev.key, tx.mods()) else { return false };
+        .on_key(move |s: &mut S, ev, _tx| {
+            let Some(input) = screen_key(&ev.key, ev.mods) else { return false };
             on_key(s, BotComputerTabAction::ScreenInput(input));
             true
         })
