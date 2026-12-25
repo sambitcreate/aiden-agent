@@ -509,11 +509,13 @@ struct MountedConnectorHost {
     held: Arc<HeldChecks>,
 }
 
-/// While on, a connected app never answers: a check ends only when it is cancelled.
+/// While on, a connected app never answers: a check ends only when it is cancelled. And how many watches
+/// keep their connection open.
 #[derive(Default)]
 struct HeldChecks {
     on: AtomicBool,
     waiting: AtomicUsize,
+    kept_open: Arc<AtomicUsize>,
 }
 
 impl MountedConnectorHost {
@@ -673,6 +675,7 @@ fn mount_real_connector_host(
     // connector stands in for it here.
     let app_deps = DesktopBotEventRoutinesHost::app_deps(app.state()).expect("the app's own wiring");
     let (ids, retain) = (app_deps.source_selection_ids.expect("ids"), app_deps.retain_source.expect("retain"));
+    let kept_open = Arc::clone(&held.kept_open);
     let deps = DesktopRoutineEventsDeps {
         profile_dir: app.state().paths.user_data.clone(),
         clock,
@@ -694,12 +697,17 @@ fn mount_real_connector_host(
         canonical_chat,
         schedules_enabled,
         source_selection_ids: Some(Arc::new(move |server_id: &str| {
-            assert_eq!(server_id, IMCP_SERVER_ID);
-            ids(FIXTURE_ID)
+            ids(if server_id == IMCP_SERVER_ID { FIXTURE_ID } else { server_id })
         })),
         retain_source: Some(Arc::new(move |binding: &BotConnectorWatchBinding| {
-            assert_eq!(binding.server_id, IMCP_SERVER_ID);
-            retain(&BotConnectorWatchBinding { server_id: FIXTURE_ID.to_owned(), ..binding.clone() })
+            let id = if binding.server_id == IMCP_SERVER_ID { FIXTURE_ID } else { &binding.server_id };
+            let release = retain(&BotConnectorWatchBinding { server_id: id.to_owned(), ..binding.clone() })?;
+            let kept_open = Arc::clone(&kept_open);
+            kept_open.fetch_add(1, Ordering::SeqCst);
+            Some(Arc::new(move || {
+                release();
+                kept_open.fetch_sub(1, Ordering::SeqCst);
+            }))
         })),
         known_bot,
         is_paused,
@@ -717,7 +725,10 @@ fn mount_real_connector_host(
         enabled: true,
     };
     let host = DesktopBotEventRoutinesHost::new(deps).expect("real DesktopBotEventRoutinesHost");
-    host.start();
+    // The Calendar test asks for each check itself: a check of the host's own would start the run it counts.
+    if !include_calendar {
+        host.start();
+    }
     MountedConnectorHost { rt, host, sessions, connections, held }
 }
 
@@ -1067,17 +1078,23 @@ fn a_watched_connection_stays_open_until_its_watch_is_removed() {
     crate::mcp_turn::add_fixture_server(&app, &[]);
     create_full_access_bot(&mut app, BOT_MAIL, "Inbox Helper");
     let mcp = Arc::clone(&app.state().services.mcp);
-    let status = mcp.status(FIXTURE_ID);
-    assert!(status.connected, "{:?}", status.error);
+    assert!(!mcp.tools_for_turn(Some(&[FIXTURE_ID.to_owned()]), None, false).is_empty());
+    assert!(mcp.has_existing_connector(FIXTURE_ID), "a chat opened it");
     let mounted = mount_real_connector_host(&app, false, "work@example.test");
     open_watches(&mut app, BOT_MAIL);
     add_mail_watch(&mut app);
+    let kept_open = |count| {
+        let held = Arc::clone(&mounted.held);
+        move |_: &AppHarness| held.kept_open.load(Ordering::SeqCst) == count
+    };
+    app.wait_until("the watch holds it", kept_open(1));
 
     app.advance_clock(11 * 60_000);
     assert_eq!(mcp.close_idle_connections_now(), 0, "the watch keeps it open");
     app.click_button("Remove watch Work invoices");
     app.click_key("cw-rm-confirm");
     app.wait_until("the watch is gone", |a| a.has_text("No connected-app watches"));
+    app.wait_until("nothing holds it", kept_open(0));
     app.advance_clock(11 * 60_000);
     assert_eq!(mcp.close_idle_connections_now(), 1, "nothing needs it any more");
     drop(mounted);

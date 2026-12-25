@@ -3183,14 +3183,15 @@ impl DesktopBotEventRoutinesHost {
         let mut last_rearm = self.clock.now_ms();
         let mut tick = tokio::time::interval(Duration::from_millis(500));
         loop {
-            tokio::select! {
-                _ = tick.tick() => {}
-                _ = self.signals.rearm.notified() => {}
-            }
+            // A changed routine is watched, or let go, at once (`rearmBotEventRoutines`).
+            let changed = tokio::select! {
+                _ = tick.tick() => false,
+                _ = self.signals.rearm.notified() => true,
+            };
             if self.stopped.load(Ordering::SeqCst) {
                 break;
             }
-            if self.clock.now_ms() - last_rearm >= 300_000 {
+            if changed || self.clock.now_ms() - last_rearm >= 300_000 {
                 self.rearm().await;
                 last_rearm = self.clock.now_ms();
             }

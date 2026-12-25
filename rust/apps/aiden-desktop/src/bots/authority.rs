@@ -444,6 +444,11 @@ impl DesktopBotCatalog {
             load_opaque_selection_key: Some(Arc::new(load_key)),
             load_notice_status: Some(Arc::new(move |audience| notices.notice_status(audience))),
             list_providers: Some(Arc::new(move || {
+                // A catalog without them would count every provider as removed, and a Bot whose
+                // provider "came back" has to choose its model again.
+                if !providers_for_list.is_read() {
+                    return Err(message("Aiden is still reading your AI providers. Try again in a moment."));
+                }
                 providers_for_list
                     .all()
                     .into_iter()

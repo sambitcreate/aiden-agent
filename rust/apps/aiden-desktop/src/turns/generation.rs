@@ -337,6 +337,7 @@ pub struct ProviderBook(
     Arc<std::sync::OnceLock<Arc<aiden_acp::provider::AcpHarnessProvider>>>,
     Arc<std::sync::OnceLock<aiden_providers::pi_catalog_refresh::PiModelsRegistry>>,
     Arc<std::sync::OnceLock<Arc<crate::providers::codex::DesktopCodex>>>,
+    Arc<std::sync::atomic::AtomicBool>,
 );
 
 impl ProviderBook {
@@ -373,6 +374,12 @@ impl ProviderBook {
     /// Replaces the list.
     pub fn set(&self, providers: Vec<Provider>) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = providers;
+        self.4.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether the providers were read. Until then an empty list doesn't mean there are none.
+    pub fn is_read(&self) -> bool {
+        self.4.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Every configured provider (`GET /models` on a paired phone).

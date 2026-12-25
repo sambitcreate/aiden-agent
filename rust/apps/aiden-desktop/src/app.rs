@@ -1771,8 +1771,6 @@ impl App {
         }
         app.terminal.restore_height(&app.paths.user_data, app.viewport().1);
         app.reload_settings();
-        crate::hosts::approval_rules::refresh_cache(&mut app);
-        crate::hosts::approval_rules::follow(&app);
         {
             let pref = match app.appearance.linux_title_bar {
                 aiden_theme::LinuxTitleBar::Auto => aiden_shared::window_chrome::LinuxTitleBarPreference::Auto,
@@ -1789,6 +1787,8 @@ impl App {
             ));
         }
         app.reload_providers();
+        crate::hosts::approval_rules::refresh_cache(&mut app);
+        crate::hosts::approval_rules::follow(&app);
         app.reconcile_mcp_credential_cleanup();
         app.workspace_changes.runtime.chat_application.set(app.chat_application());
         crate::workspaces::prepare_no_workspace_chats(&app);

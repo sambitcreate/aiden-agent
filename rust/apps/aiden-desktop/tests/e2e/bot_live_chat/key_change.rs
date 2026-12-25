@@ -23,7 +23,11 @@ fn answering(app: &mut AppHarness, prompt: &str) -> aiden_fake_provider::Streame
 
 fn signed_in(grant: &str, token: &str) -> McpOAuthSession {
     McpOAuthSession {
-        tokens: Some(OAuthTokens { access_token: token.to_owned(), ..OAuthTokens::default() }),
+        tokens: Some(OAuthTokens {
+            access_token: token.to_owned(),
+            token_type: "Bearer".to_owned(),
+            ..OAuthTokens::default()
+        }),
         grant_id: Some(grant.to_owned()),
         ..McpOAuthSession::bound("https://mail.example.test/mcp")
     }
@@ -42,7 +46,8 @@ fn a_running_reply_ends_when_a_key_or_a_connector_changes_and_not_when_a_token_i
 
     let _news = answering(&mut app, "What is in the news?");
     sign_ins.set("mcp-mail", &signed_in("grant-1", "renewed"), &|| true).expect("the renewed token");
-    assert!(!app.try_wait_until(1_000, &|a| !running(a, BOT)), "a renewed token changes nothing");
+    let ended = app.try_wait_until(1_000, &|a| !running(a, BOT));
+    assert!(!ended, "a renewed token changes nothing");
     sign_ins.clear("mcp-mail", &|| true).expect("sign out");
     app.wait_until("the sign-out ended the reply", |a| !running(a, BOT));
 
