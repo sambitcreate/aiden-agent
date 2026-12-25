@@ -995,10 +995,12 @@ impl BotsUiState {
         }
     }
 
-    /// Select a Bot for the active chat pane and sync its basic metadata.
-    pub fn open_bot(&mut self, bot: Option<&BotDefinition>, bot_id: &str) {
+    /// Select a Bot for the active chat pane and sync its basic metadata. Returns whether another
+    /// Bot was open before.
+    pub fn open_bot(&mut self, bot: Option<&BotDefinition>, bot_id: &str) -> bool {
         self.active_bot_id = Some(bot_id.to_owned());
-        if !self.chat_pane.bot_id.is_empty() && self.chat_pane.bot_id != bot_id {
+        let changed = !self.chat_pane.bot_id.is_empty() && self.chat_pane.bot_id != bot_id;
+        if changed {
             // Another Bot's conversation, draft and cards never show under this one's name.
             self.chat_pane = BotChatPaneState::default();
             self.chat_edits = BotChatPaneEdits::default();
@@ -1013,6 +1015,10 @@ impl BotsUiState {
             self.advanced_saved_notice = false;
             self.chat_places_view = None;
             self.advanced.chat_places_summary = bot_chat_places_summary(None);
+            self.routines.clear();
+            self.routines_load_error = false;
+            self.wake_ups.clear();
+            self.cancelled_wake_ups.clear();
         }
         self.chat_pane.bot_id = bot_id.to_owned();
         self.chat_header.bot_id = bot_id.to_owned();
@@ -1049,6 +1055,16 @@ impl BotsUiState {
             let journal = super::chat_sync::resume_journal_at(&self.resume_journal_path);
             self.chat_pane.attach_resume_journal_store(journal);
         }
+        changed
+    }
+}
+
+/// Opens a Bot's chat. A panel left open by another Bot reads its tab again for this one.
+pub(crate) fn show_bot(app: &mut App, bot_id: &str) {
+    let bot = app.services.bots.get_bot(bot_id).ok().flatten();
+    if app.bots_ui.open_bot(bot.as_ref(), bot_id) && app.bots_ui.panel_open {
+        let tab = app.bots_ui.panel_tab.clone();
+        load_bot_panel(app, &tab);
     }
 }
 
@@ -1786,7 +1802,7 @@ fn bot_side_panel_view(
             body = body
                 .child(bot_routines_view_with_edits::<App>(
                     bot_name,
-                    Some(&s.bots_ui.routines),
+                    (!s.bots_ui.routines_load_error || !s.bots_ui.routines.is_empty()).then_some(&s.bots_ui.routines),
                     s.bots_ui.wake_ups.iter().any(|it| !s.bots_ui.cancelled_wake_ups.contains(&it.id)),
                     s.bots_ui.routines_load_error,
                     &s.bots_ui.fixing_routines,
@@ -1811,8 +1827,8 @@ fn bot_side_panel_view(
                     &s.bots_ui.cancelled_wake_ups,
                     &s.bots_ui.fixing_routines,
                     Rc::new(|app: &mut App, id: String| {
-                        let updated_at = app.bots_ui.wake_ups.iter().find(|it| it.id == id).map(|it| it.updated_at);
-                        if let (Some(bot_id), Some(updated_at)) = (app.bots_ui.active_bot_id.clone(), updated_at)
+                        let shown = app.bots_ui.wake_ups.iter().find(|it| it.id == id);
+                        if let Some((bot_id, updated_at)) = shown.map(|it| (it.bot_id.clone(), it.updated_at))
                             && app.bots_ui.cancelled_wake_ups.insert(id.clone())
                         {
                             app.services.bots.delete_routine_async(&bot_id, id, updated_at);
@@ -2171,12 +2187,12 @@ fn handle_bot_routines_action(app: &mut App, action: BotRoutinesAction) {
             }
         }
         BotRoutinesAction::FixWithAiden(id) => {
-            let Some(bot_id) = app.bots_ui.active_bot_id.clone() else { return };
-            let routines = app.bots_ui.routines.iter().map(|it| (&it.id, &it.name, &it.last_error));
-            let wake_ups = app.bots_ui.wake_ups.iter().map(|it| (&it.id, &it.name, &it.last_error));
+            let routines = app.bots_ui.routines.iter().map(|it| (&it.id, &it.bot_id, &it.name, &it.last_error));
+            let wake_ups = app.bots_ui.wake_ups.iter().map(|it| (&it.id, &it.bot_id, &it.name, &it.last_error));
             let failed = routines.chain(wake_ups).find(|(found, ..)| **found == id);
-            let failed = failed.map(|(_, name, error)| (name.clone(), error.clone()));
-            if let Some((name, error)) = failed.filter(|_| app.bots_ui.fixing_routines.insert(id.clone())) {
+            let failed = failed.map(|(_, bot_id, name, error)| (bot_id.clone(), name.clone(), error.clone()));
+            // Its own Bot is asked, whichever one is open: the error may hold that Bot's private data.
+            if let Some((bot_id, name, error)) = failed.filter(|_| app.bots_ui.fixing_routines.insert(id.clone())) {
                 let done = format!("Asked {} to fix {name}.", app.bots_ui.chat_pane.bot_name);
                 let prompt =
                     aiden_feature_scheduled::task_view::build_fix_bot_routine_prompt(&id, &name, error.as_deref());
@@ -6217,6 +6233,7 @@ fn remote_bot_chat_route_view(s: &App, host_id: &str, bot_id: &str) -> El {
 
 #[cfg(test)]
 mod tests {
+    mod bot_switch;
     mod remote_bot_offline;
 
     use std::sync::Arc;
@@ -6346,6 +6363,7 @@ mod tests {
                 if *tab == "routines" {
                     s.bots_ui.wake_ups = vec![BotWakeUpRoutine {
                         id: "wake-1".to_owned(),
+                        bot_id: "bot-ui-test".to_owned(),
                         name: "Wake-up".to_owned(),
                         prompt: "Check the oven.".to_owned(),
                         enabled: true,

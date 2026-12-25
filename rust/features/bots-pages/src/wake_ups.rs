@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase")]
 pub struct BotWakeUpRoutine {
     pub id: String,
+    /// The Bot that set it.
+    pub bot_id: String,
     pub name: String,
     pub prompt: String,
     pub enabled: bool,

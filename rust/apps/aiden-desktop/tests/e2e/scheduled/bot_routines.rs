@@ -150,6 +150,44 @@ fn fix_with_aiden_asks_the_bot_about_its_failed_wake_up() {
     assert_eq!(data["routineRepair"], json!({ "routineId": wake_up_id }));
 }
 
+/// main gives every Bot a panel of its own (`bot-chat-route.tsx:7`, `key={botId}`).
+#[test]
+fn an_open_routines_tab_follows_the_bot_and_a_fix_goes_to_the_routines_own_bot() {
+    let (mut app, ops, _) = launch_with_a_routine();
+    let editor = crate::bot_live_chat::create_bot(&mut app, "Editor");
+    record_failure(&mut app, "Morning review", "The private feed of Ops failed");
+    app.h.update(|s, _| {
+        s.open_bot_route(&ops);
+        s.bots_ui.panel_open = true;
+        s.bots_ui.panel_tab = "routines".to_owned();
+    });
+    app.state().services.bots.load_panel_async(&ops, BotPanelPart::of_tab("routines"));
+    app.wait_until("the error", |a| a.has_text("The private feed of Ops failed"));
+    let of_ops = app.state().bots_ui.routines.clone();
+
+    // Nothing of Ops is under the other Bot, not even while its own list is being read.
+    app.h.update(|s, _| {
+        s.open_bot_route(&editor);
+        assert!(s.bots_ui.routines.is_empty());
+    });
+    app.pump();
+    assert!(app.button("Fix Morning review with Aiden").is_none());
+    // The tab stays open, and going back reads the first Bot's list again.
+    app.h.update(|s, _| s.open_bot_route(&ops));
+    app.wait_until("the routine again", |a| a.button("Fix Morning review with Aiden").is_some());
+
+    // A row that is on screen too long still asks the Bot it belongs to.
+    app.h.update(|s, _| s.open_bot_route(&editor));
+    app.wait_until("the other Bot's chat", |a| a.state().bots_ui.chat_pane.bot_name == "Editor");
+    app.h.update(|s, _| s.bots_ui.routines = of_ops.clone());
+    app.pump();
+    app.click_button("Fix Morning review with Aiden");
+    app.wait_until("the request", |a| {
+        !crate::bot_live_chat::saved_inputs(a, &ops, "The private feed of Ops failed").is_empty()
+    });
+    assert!(crate::bot_live_chat::saved_inputs(&app, &editor, "The private feed of Ops failed").is_empty());
+}
+
 /// Presses **Fix with Aiden** after a run failed with `error`, and lets the Bot answer with a new prompt.
 fn ask_for_a_fix(app: &mut AppHarness, bot_id: &str, error: &str, prompt: &str) {
     record_failure(app, "Morning review", error);

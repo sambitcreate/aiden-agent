@@ -1333,8 +1333,7 @@ impl App {
         if let Some(chat_id) = self.open_chat_id().map(str::to_owned) {
             self.pause_goal(&chat_id);
         }
-        let bot = self.services.bots.get_bot(bot_id).ok().flatten();
-        self.bots_ui.open_bot(bot.as_ref(), bot_id);
+        crate::bots::ui::show_bot(self, bot_id);
         self.services.bots.watch_bot(bot_id);
         self.navigate(Route::NotFound { pathname: format!("/bots/{bot_id}") });
     }
@@ -1345,8 +1344,7 @@ impl App {
         if let Some(chat_id) = self.open_chat_id().map(str::to_owned) {
             self.pause_goal(&chat_id);
         }
-        let bot = self.services.bots.get_bot(bot_id).ok().flatten();
-        self.bots_ui.open_bot(bot.as_ref(), bot_id);
+        crate::bots::ui::show_bot(self, bot_id);
         self.services.bots.watch_bot(bot_id);
         self.replace_route(Route::NotFound { pathname: format!("/bots/{bot_id}") });
     }
@@ -3500,8 +3498,7 @@ impl App {
             }
             Some(crate::bots::ui::DesktopBotsRoute::Bot { bot_id }) => {
                 self.bots_ui.bots_home_entered_at_ms = None;
-                let bot = self.services.bots.get_bot(&bot_id).ok().flatten();
-                self.bots_ui.open_bot(bot.as_ref(), &bot_id);
+                crate::bots::ui::show_bot(self, &bot_id);
                 let now = self.now();
                 self.bots_ui.chat_pane.on_mount(now);
                 self.services.bots.watch_bot(&bot_id);
