@@ -17,27 +17,27 @@ use std::rc::Rc;
 use aiden_feature_bots::bot_panel::{
     ActivityTabModel, BOT_PANEL_ID, BOT_PANEL_OPEN_KEY, BOT_PANEL_TAB_KEY, BOT_PANEL_WIDTH_BOUNDS, BotChatHeaderState,
     BotChatPaneState, BotDeleteHost, BotFilesHost, BotFilesState, BotLibraryFileKind, BotLibraryFilter, BotLiveEvent,
-    BotLiveHost, BotLiveRuntime, BotLiveSnapshot, BotMemoryEdit, BotMemoryEntry, BotMemoryHost, BotMemoryTarget,
-    BotMemoryView, BotPanelFileRequest, BotPanelScreen, BotPanelShowOptions, BotPanelStore, BotPanelTab,
-    BotPanelWidthState, BotRoutine, BotRoutinesHost, BotToolPhase, BotTranscriptEntry, BotTranscriptToolCall,
-    FilesReply, FocusElement, FocusSwap, LiveSubscribeReply, Load, MemoryEditInput, MemoryPanelStorage, MemoryRouter,
-    PanelStorage, RoutedBotPanelProvider, RoutineEditorState, RoutineUpdateInput, RoutinesState, StopReason,
-    ToolResultStatus, WorkspaceFileDocument, WorkspaceFileEntry, WorkspaceFileIndex, WorkspaceImageDocument,
-    bot_activity_log, bot_chat_route_bot_id, bot_panel_view, bot_step_row_text, build_library_sections,
-    classify_library_file, format_bot_activity_when, is_bot_panel_focus_key, should_restore_environment_focus,
+    BotLiveHost, BotLiveRuntime, BotLiveSnapshot, BotPanelFileRequest, BotPanelShowOptions, BotPanelStore, BotPanelTab,
+    BotPanelWidthState, BotToolPhase, BotTranscriptEntry, BotTranscriptToolCall, FilesReply, LiveSubscribeReply, Load,
+    MemoryPanelStorage, MemoryRouter, PanelStorage, RoutedBotPanelProvider, StopReason, ToolResultStatus,
+    WorkspaceFileDocument, WorkspaceFileEntry, WorkspaceFileIndex, WorkspaceImageDocument, bot_activity_log,
+    bot_chat_route_bot_id, bot_step_row_text, build_library_sections, classify_library_file, format_bot_activity_when,
 };
 use aiden_feature_bots::sidebar_preferences::{
     BOT_SIDEBAR_PREFERENCES_KEY, BotSidebarPreferencesStore, SidebarPreferencesStorage, parse_bot_sidebar_preferences,
 };
-use aiden_rune_test::Harness;
-use rune::{Key, KeyEvent, Mods};
+use rune::Key;
 
-// Test-only aliases for production helpers whose names are exported by the module.
-use aiden_feature_bots::bot_panel::{ActivityPanelState, library_visible_count};
+use aiden_feature_bots::bot_panel::library_visible_count;
 
 // ---------------------------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------------------------
+
+/// The start of the UTC day of `now`: the tests' own time zone.
+fn day_start(now: f64) -> f64 {
+    now - now.rem_euclid(86_400_000.0)
+}
 
 fn new_storage() -> MemoryPanelStorage {
     MemoryPanelStorage::new()
@@ -270,44 +270,6 @@ fn groceries_host() -> TestFilesHost {
         .read(|_, path| FilesReply::Ready(Ok(groceries_doc(path))))
 }
 
-fn memory_view(entries: &[(&str, &str)]) -> BotMemoryView {
-    let list =
-        entries.iter().map(|(id, text)| BotMemoryEntry { id: (*id).to_owned(), text: (*text).to_owned() }).collect();
-    BotMemoryView::new("bot-1", &format!("rev-{}", entries.len()), list, Vec::new())
-}
-
-struct TestMemoryHost {
-    edits: Rc<RefCell<Vec<MemoryEditInput>>>,
-    view: BotMemoryView,
-}
-
-impl BotMemoryHost for TestMemoryHost {
-    fn memory_edit(&mut self, input: MemoryEditInput) -> Result<BotMemoryView, String> {
-        self.edits.borrow_mut().push(input);
-        Ok(self.view.clone())
-    }
-}
-
-struct TestRoutinesHost {
-    list: Vec<BotRoutine>,
-    updates: Rc<RefCell<Vec<RoutineUpdateInput>>>,
-    saved_enabled: bool,
-}
-
-impl BotRoutinesHost for TestRoutinesHost {
-    fn routines_list(&mut self, _bot_id: &str) -> Result<Vec<BotRoutine>, String> {
-        Ok(self.list.clone())
-    }
-
-    fn routines_update(&mut self, input: RoutineUpdateInput) -> Result<BotRoutine, String> {
-        self.updates.borrow_mut().push(input.clone());
-        let mut saved = self.list[0].clone();
-        saved.enabled = self.saved_enabled;
-        saved.updated_at = 11;
-        Ok(saved)
-    }
-}
-
 struct TestDeleteHost {
     calls: Rc<RefCell<Vec<String>>>,
 }
@@ -358,54 +320,6 @@ fn document_title(replies: &[aiden_feature_bots::bot_panel::BotActivityReply], i
 
 fn step_texts(reply: &aiden_feature_bots::bot_panel::BotActivityReply) -> Vec<String> {
     reply.steps.iter().map(bot_step_row_text).collect()
-}
-
-fn node_marker<T: Clone + 'static, S: 'static>(h: &Harness<S>, key: &str) -> Option<T> {
-    let node = h.by_key(key)?;
-    let (x, y) = node.center();
-    let picked = h.rt.element_at(x, y)?;
-    picked.data::<T>().cloned()
-}
-
-fn panel_marker<S: 'static>(h: &Harness<S>) -> aiden_feature_bots::bot_panel::BotPanelStateMarker {
-    node_marker(h, "bot-panel").expect("panel marker")
-}
-
-fn header_marker<S: 'static>(h: &Harness<S>) -> aiden_feature_bots::bot_panel::BotPanelHeaderMarker {
-    node_marker(h, "bot-panel-header").expect("header marker")
-}
-
-fn a11y_node<S: 'static>(h: &Harness<S>, key: &str) -> Option<serde_json::Value> {
-    let suffix = format!("/{key}");
-    let mut stack = vec![h.a11y()];
-    while let Some(node) = stack.pop() {
-        if node.get("key").and_then(serde_json::Value::as_str).is_some_and(|k| k == key || k.ends_with(&suffix)) {
-            return Some(node);
-        }
-        if let Some(children) = node.get("children").and_then(serde_json::Value::as_array) {
-            stack.extend(children.iter().cloned());
-        }
-    }
-    None
-}
-
-fn has_state<S: 'static>(h: &Harness<S>, key: &str, state: &str) -> bool {
-    a11y_node(h, key)
-        .and_then(|n| n.get("states").and_then(serde_json::Value::as_array).cloned())
-        .unwrap_or_default()
-        .iter()
-        .any(|s| s.as_str() == Some(state))
-}
-
-fn inside_panel_nodes<S: 'static>(h: &Harness<S>, panel_key: &str, role: &str) -> Vec<aiden_rune_test::Node> {
-    let panel = h.by_key(panel_key).expect("panel keyed node");
-    let prefix = format!("{}/", panel.info.path);
-    h.all_by_role(role).into_iter().filter(|n| n.info.path.starts_with(&prefix)).collect()
-}
-
-fn press_key<S: 'static>(h: &mut Harness<S>, key: Key) {
-    h.rt.key(KeyEvent { key, mods: Mods::default() });
-    h.rt.frame(0.0);
 }
 
 fn temp_root(name: &str) -> PathBuf {
@@ -820,98 +734,6 @@ fn a_joining_consumers_retry_that_fails_too_keeps_the_last_view_on_screen_flagge
     assert!(panel_view.failed);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Rune panel view: toggle, tabs, focus, Escape, header, Home/End, Activity scroller
-// ---------------------------------------------------------------------------------------------
-
-fn view_screen() -> BotPanelScreen {
-    let storage = new_storage();
-    let panel = panel_store(&storage);
-    let shared: Rc<dyn PanelStorage> = Rc::new(storage);
-    BotPanelScreen::new(panel, "bot-1", "Planner", shared)
-}
-
-/// ts: the panel toggle opens the Bot panel with the hero and primary tabs, focused on the selected tab, and Close gives focus back
-#[test]
-fn the_panel_toggle_opens_the_bot_panel_with_the_hero_and_primary_tabs_focused_on_the_selected_tab_and_close_gives_focus_back()
- {
-    let mut h = Harness::mount(view_screen(), bot_panel_view, (900.0, 700.0), false);
-    assert_eq!(panel_marker(&h).open, false);
-    let toggle = h.by_role("button", "Show panel").expect("Show panel");
-    h.focus(toggle.key());
-    h.click_node(&toggle);
-    h.settle();
-    assert_eq!(panel_marker(&h).open, true);
-    let panel = h.by_role("complementary", "Bot panel").expect("Bot panel");
-    assert_eq!(panel.info.key.as_deref(), Some("bot-panel"));
-    assert!(inside_panel_nodes(&h, "bot-panel", "button").iter().any(|n| n.name() == Some("Change Planner’s look")));
-    assert!(inside_panel_nodes(&h, "bot-panel", "button").iter().any(|n| n.name() == Some("Rename Planner")));
-    let tabs: Vec<String> =
-        inside_panel_nodes(&h, "bot-panel", "tab").iter().map(|n| n.name().unwrap_or_default().to_owned()).collect();
-    assert_eq!(tabs, ["Activity", "Library", "Settings"]);
-    let labels: Vec<String> = h.all_by_role("button").iter().filter_map(|n| n.name().map(str::to_owned)).collect();
-    assert!(!labels.iter().any(|label| label.starts_with("Close ") && label.ends_with(" tab")));
-    assert!(!labels.iter().any(|label| label == "New workspace tab"));
-    assert!(!labels.iter().any(|label| label == "Open tabs"));
-    assert_eq!(h.focused().as_deref(), Some("bot-panel-activity-tab"));
-    assert!(!should_restore_environment_focus(Some(&FocusElement::new("bot-panel-activity-tab")), "tools"));
-    press_key(&mut h, Key::Right);
-    h.settle();
-    assert_eq!(h.focused().as_deref(), Some("bot-panel-files-tab"));
-    assert!(has_state(&h, "bot-panel-files-tab", "selected"));
-    assert!(has_state(&h, "bot-panel-toggle", "checked"), "Hide panel is pressed");
-    let close = h.by_key("bot-panel-close").expect("close");
-    h.click_node(&close);
-    h.settle();
-    assert_eq!(panel_marker(&h).open, false);
-    assert_eq!(h.focused().as_deref(), Some("bot-panel-toggle"));
-}
-
-/// ts: a panel restored open at launch does not take focus
-#[test]
-fn a_panel_restored_open_at_launch_does_not_take_focus() {
-    let storage = new_storage();
-    storage.set("aiden-agent.bot-panel.open", "true");
-    let panel = panel_store(&storage);
-    let shared: Rc<dyn PanelStorage> = Rc::new(storage);
-    let screen = BotPanelScreen::new(panel, "bot-1", "Planner", shared);
-    let mut h = Harness::mount(screen, bot_panel_view, (900.0, 700.0), false);
-    assert_eq!(panel_marker(&h).open, true);
-    assert!(h.by_label("No activity yet").is_some());
-    h.advance(16.0);
-    assert!(!h.state().panel.focus_inside_panel());
-    assert_ne!(h.focused().as_deref(), Some("bot-panel-activity-tab"));
-}
-
-/// ts: Escape inside the Bot panel closes it and leaves the workspace panel's saved state alone
-#[test]
-fn escape_inside_the_bot_panel_closes_it_and_leaves_the_workspace_panels_saved_state_alone() {
-    let storage = new_storage();
-    storage.set("aiden-agent.environment.open", "true");
-    storage.set("aiden-agent.environment.open-tabs-v1", "[\"files\"]");
-    let panel = panel_store(&storage);
-    let shared: Rc<dyn PanelStorage> = Rc::new(storage.clone());
-    let screen = BotPanelScreen::new(panel, "bot-1", "Planner", shared);
-    let mut h = Harness::mount(screen, bot_panel_view, (900.0, 700.0), false);
-    h.click("bot-panel-toggle");
-    h.settle();
-    assert_eq!(panel_marker(&h).open, true);
-    h.update(|s, _| s.select_tab(BotPanelTab::Files));
-    h.settle();
-    h.focus("bot-panel-files-tab");
-    assert_eq!(h.focused().as_deref(), Some("bot-panel-files-tab"));
-    assert!(has_state(&h, "bot-panel-files-tab", "selected"));
-    press_key(&mut h, Key::Escape);
-    h.settle();
-    assert_eq!(panel_marker(&h).open, false);
-    assert_eq!(storage.get("aiden-agent.environment.open").as_deref(), Some("true"));
-    assert_eq!(storage.get("aiden-agent.environment.open-tabs-v1").as_deref(), Some("[\"files\"]"));
-    h.click("bot-panel-toggle");
-    h.settle();
-    assert_eq!(panel_marker(&h).tab, "files", "it reopens where it was");
-    assert!(has_state(&h, "bot-panel-files-tab", "selected"));
-}
-
 /// ts: Activity lists every step newest reply first, names a routine run, and tells failed from blocked
 #[test]
 fn activity_lists_every_step_newest_reply_first_names_a_routine_run_and_tells_failed_from_blocked() {
@@ -1007,35 +829,6 @@ fn activity_shows_every_step_even_when_the_chat_keeps_its_activity_quiet() {
     assert_eq!(steps, ["Read 1 file"]);
 }
 
-/// ts: Library lists the Bot's files and opens a file read-only, with All files to go back, keeping focus in the panel
-#[test]
-fn library_lists_the_bots_files_and_opens_a_file_read_only_with_all_files_to_go_back_keeping_focus_in_the_panel() {
-    let storage = new_storage();
-    let panel = panel_store(&storage);
-    let host = groceries_host();
-    let host_rc = host.clone().into_rc();
-    let shared: Rc<dyn PanelStorage> = Rc::new(storage);
-    let mut screen = BotPanelScreen::new(panel, "bot-1", "Planner", shared);
-    screen.files = BotFilesState::new("bot-1", "Planner", false, host_rc);
-    screen.panel.actions().toggle();
-    screen.select_tab(BotPanelTab::Files);
-    let sections = screen.files.sections(Some(1_000.0));
-    assert!(sections.iter().any(|s| s.items.iter().any(|i| i.entry.path == "lists/groceries.md")));
-    screen.files.open_file("lists/groceries.md");
-    assert_eq!(screen.files.viewer.as_ref().and_then(|v| v.text_content()), Some("eggs\nmilk"));
-    assert_eq!(host.args_for("bots:files:read"), vec![vec!["bot-1".to_owned(), "lists/groceries.md".to_owned()]]);
-    assert_eq!(screen.files.focus_after_swap_taken(), Some(FocusSwap::Heading));
-    screen.files.show_all_files();
-    assert!(screen.files.path.is_none());
-    assert_eq!(screen.files.focus_after_swap_taken(), Some(FocusSwap::Row("lists/groceries.md".to_owned())));
-    assert!(screen.files.all_entries().iter().any(|e| e.path == "lists/groceries.md"));
-    // Focus never fell out of the panel, so Escape still closes it.
-    screen.panel.set_focused(Some("bot-panel-files-tab"));
-    assert!(screen.panel.focus_inside_panel());
-    screen.close_panel();
-    assert!(!screen.panel.is_open());
-}
-
 /// ts: Files opens a requested file only for its own Bot, once, and not again after a remount
 #[test]
 fn files_opens_a_requested_file_only_for_its_own_bot_once_and_not_again_after_a_remount() {
@@ -1073,30 +866,6 @@ fn files_opens_a_requested_file_only_for_its_own_bot_once_and_not_again_after_a_
     remounted.apply_request(Some(&fresh));
     assert_eq!(remounted.viewer.as_ref().and_then(|v| v.text_content()), Some("eggs\nmilk"));
     assert_eq!(host.count("bots:files:read"), 2, "the same chip again is a new request");
-}
-
-/// ts: a file the Bot wrote is a chip that opens the panel's Library tab on that file, again after going back
-#[test]
-fn a_file_the_bot_wrote_is_a_chip_that_opens_the_panels_library_tab_on_that_file_again_after_going_back() {
-    let storage = new_storage();
-    let panel = panel_store(&storage);
-    let host = groceries_host();
-    let shared: Rc<dyn PanelStorage> = Rc::new(storage);
-    let mut screen = BotPanelScreen::new(panel, "bot-1", "Planner", shared);
-    screen.files = BotFilesState::new("bot-1", "Planner", false, host.clone().into_rc());
-    assert_eq!(BotTranscriptEntry::file_chip_label("lists/groceries.md"), "Open groceries.md");
-
-    screen.open_file_chip("lists/groceries.md");
-    assert!(screen.panel.is_open());
-    assert_eq!(screen.panel.tab(), BotPanelTab::Files);
-    assert_eq!(screen.files.path.as_deref(), Some("lists/groceries.md"));
-    assert_eq!(screen.files.viewer.as_ref().and_then(|v| v.text_content()), Some("eggs\nmilk"));
-    screen.files.show_all_files();
-    assert!(screen.files.path.is_none());
-    screen.open_file_chip("lists/groceries.md");
-    assert_eq!(screen.files.viewer.as_ref().and_then(|v| v.text_content()), Some("eggs\nmilk"));
-    assert_eq!(host.count("bots:files:read"), 2, "the same chip selects its file again");
-    assert!(screen.memory.editing.is_none(), "no Files dialog any more");
 }
 
 /// ts: the Bot's name opens the panel on its settings, and Pin to top in ••• pins the Bot
@@ -1140,163 +909,6 @@ fn delete_bot_in_the_chats_menu_asks_first_and_deletes_nothing_until_confirmed()
     assert_eq!(calls.borrow().as_slice(), ["bot-1"]);
 }
 
-/// ts: Memory in the panel opens from Activity and edits an entry
-#[test]
-fn memory_in_the_panel_opens_from_activity_and_edits_an_entry() {
-    let storage = new_storage();
-    let panel = panel_store(&storage);
-    let shared: Rc<dyn PanelStorage> = Rc::new(storage.clone());
-    let mut screen = BotPanelScreen::new(panel, "bot-1", "Planner", shared);
-    screen.panel.actions().toggle();
-    screen.open_memory_from_activity();
-    assert_eq!(screen.panel.tab(), BotPanelTab::Memory);
-    assert_eq!(screen.focus_key().as_deref(), Some("bot-panel-back"));
-    let view = memory_view(&[("u-short", "Prefers short answers.")]);
-    screen.memory.load(view);
-    assert_eq!(screen.memory.view.as_ref().unwrap().user.entries[0].text, "Prefers short answers.");
-    screen.memory.open_options("u-short");
-    assert!(screen.memory.choose_edit());
-    assert_eq!(screen.memory.editing.as_ref().unwrap().draft.text, "Prefers short answers.");
-    screen.memory.set_edit_text("Prefers short, friendly answers.");
-    let edits = Rc::new(RefCell::new(Vec::new()));
-    let mut host = TestMemoryHost {
-        edits: Rc::clone(&edits),
-        view: memory_view(&[("u-short", "Prefers short, friendly answers.")]),
-    };
-    assert!(screen.memory.save_edit(&mut host));
-    assert_eq!(
-        screen.memory.edits,
-        [MemoryEditInput {
-            bot_id: "bot-1".to_owned(),
-            edit: BotMemoryEdit::Replace {
-                target: BotMemoryTarget::User,
-                entry_id: "u-short".to_owned(),
-                text: "Prefers short, friendly answers.".to_owned(),
-            },
-        }]
-    );
-    assert_eq!(edits.borrow().len(), 1);
-    assert_eq!(screen.memory.view.as_ref().unwrap().user.entries[0].text, "Prefers short, friendly answers.");
-}
-
-/// ts: Activity shows the Bot's routines with inline enable toggles and Add routine
-#[test]
-fn activity_shows_the_bots_routines_with_inline_enable_toggles_and_add_routine() {
-    let storage = new_storage();
-    let storage_rc: Rc<dyn PanelStorage> = Rc::new(storage);
-    let mut routines = RoutinesState::new("bot-1", storage_rc);
-    let sample = BotRoutine::sample("task-1", "bot-1", "Weekly meal prep", "Every Sunday at 8:41 AM", 10);
-    let updates = Rc::new(RefCell::new(Vec::new()));
-    let mut host = TestRoutinesHost { list: vec![sample.clone()], updates: Rc::clone(&updates), saved_enabled: false };
-    routines.load(&mut host);
-    assert_eq!(routines.routines.len(), 1);
-    assert_eq!(routines.routines[0].label, "Every Sunday at 8:41 AM");
-    assert!(routines.routines[0].enabled, "switch starts checked");
-    assert!(routines.toggle_enabled("task-1", false, &mut host));
-    assert_eq!(updates.borrow().len(), 1);
-    assert_eq!(
-        updates.borrow()[0],
-        RoutineUpdateInput {
-            bot_id: "bot-1".to_owned(),
-            id: "task-1".to_owned(),
-            expected_updated_at: 10,
-            enabled: false,
-        }
-    );
-    routines.open_add_routine();
-    assert!(matches!(routines.editor, RoutineEditorState::New));
-}
-
-/// ts: Activity offers Suggested Create a routine when empty and Hide dismisses it while keeping focus in panel
-#[test]
-fn activity_offers_suggested_create_a_routine_when_empty_and_hide_dismisses_it_while_keeping_focus_in_panel() {
-    let storage = new_storage();
-    let storage_rc: Rc<dyn PanelStorage> = Rc::new(storage.clone());
-    let mut routines = RoutinesState::new("bot-1", storage_rc);
-    assert!(routines.show_suggested());
-    routines.open_suggested();
-    assert!(matches!(routines.editor, RoutineEditorState::Suggestion));
-    assert_eq!(routines.editor_title(), Some("Add routine"));
-    routines.cancel_editor();
-    assert!(matches!(routines.editor, RoutineEditorState::Closed));
-    routines.hide_suggested();
-    assert!(!routines.show_suggested());
-    assert!(is_bot_panel_focus_key(&routines.focus_target), "focus stays in the panel");
-    assert_eq!(storage.get("aiden-agent.bot-panel.suggested-hidden.bot-1").as_deref(), Some("true"));
-    // Persisted across a remount of the Activity view.
-    let mut reopened = RoutinesState::new("bot-1", Rc::new(storage));
-    assert!(!reopened.show_suggested());
-    reopened.open_suggested();
-    assert!(matches!(reopened.editor, RoutineEditorState::Suggestion));
-}
-
-/// ts: BotPanelHeader keeps one persistent <header> node across Hero and Sub-view transitions
-#[test]
-fn bot_panel_header_keeps_one_persistent_header_node_across_hero_and_subview_transitions() {
-    let storage = new_storage();
-    let panel = panel_store(&storage);
-    panel.actions().toggle();
-    let shared: Rc<dyn PanelStorage> = Rc::new(storage);
-    let screen = BotPanelScreen::new(panel, "bot-1", "Planner", shared);
-    let mut h = Harness::mount(screen, bot_panel_view, (900.0, 700.0), false);
-    let header_before = h.by_key("bot-panel-header").expect("header");
-    assert_eq!(header_before.info.key.as_deref(), Some("bot-panel-header"));
-    assert_eq!(header_marker(&h).0, "hero");
-    h.click("bot-panel-open-memory");
-    h.settle();
-    assert_eq!(header_marker(&h).0, "subview");
-    let header_after = h.by_key("bot-panel-header").expect("header still mounted");
-    assert_eq!(header_after.info.path, header_before.info.path, "the persistent header node stays");
-}
-
-/// ts: clicking Search library while viewing an open file returns directly to search in one click
-#[test]
-fn clicking_search_library_while_viewing_an_open_file_returns_directly_to_search_in_one_click() {
-    let storage = new_storage();
-    let panel = panel_store(&storage);
-    let host = TestFilesHost::new()
-        .list(|_| {
-            FilesReply::Ready(Ok(WorkspaceFileIndex {
-                entries: vec![WorkspaceFileEntry::in_dir("notes/plan.md", "plan.md", "notes", 1, Some(1_000.0))],
-                truncated: false,
-                skipped_directories: 0,
-                root_path: Some("/bot".to_owned()),
-            }))
-        })
-        .read(|_, path| {
-            FilesReply::Ready(Ok(WorkspaceFileDocument {
-                path: path.to_owned(),
-                content: "Ship it".to_owned(),
-                size: Some(7.0),
-                modified_at: None,
-                version: None,
-            }))
-        });
-    let host_rc = host.clone().into_rc();
-    let shared: Rc<dyn PanelStorage> = Rc::new(storage);
-    let mut screen = BotPanelScreen::new(panel, "bot-1", "Planner", shared);
-    screen.files = BotFilesState::new("bot-1", "Planner", false, host_rc);
-    screen.panel.actions().toggle();
-    screen.select_tab(BotPanelTab::Files);
-    screen.handle_toggle_library_search();
-    screen.files.set_query("plan");
-    screen.files.sync_search(screen.tabs.library_search_open, screen.tabs.library_search_request);
-    screen.files.open_file("notes/plan.md");
-    screen.tabs.on_file_open_change(true);
-    assert_eq!(screen.files.viewer.as_ref().and_then(|v| v.text_content()), Some("Ship it"));
-    assert!(!screen.tabs.search_pressed(), "search button reads not pressed while a file is open");
-
-    // One click on Search library returns directly to the search box with the query preserved.
-    screen.handle_toggle_library_search();
-    assert!(screen.tabs.library_search_open);
-    assert_eq!(screen.tabs.library_search_request, 1);
-    screen.files.sync_search(screen.tabs.library_search_open, screen.tabs.library_search_request);
-    assert!(screen.files.path.is_none(), "returns from the open file to the list");
-    assert_eq!(screen.files.query, "plan", "the query is preserved");
-    assert!(screen.tabs.search_pressed());
-    assert_eq!(screen.files.focus_target.as_deref(), Some("library-searchbox"));
-}
-
 /// ts: buildLibrarySections handles NaN modifiedAt and NFD macOS filenames cleanly
 #[test]
 fn build_library_sections_handles_nan_modified_at_and_nfd_macos_filenames_cleanly() {
@@ -1307,7 +919,7 @@ fn build_library_sections_handles_nan_modified_at_and_nfd_macos_filenames_cleanl
         WorkspaceFileEntry::file("Cafe\u{0301}.md", "Cafe\u{0301}.md", Some(now - 1000.0)),
         WorkspaceFileEntry::file("b.md", "b.md", Some(now - 2000.0)),
     ];
-    let sections = build_library_sections(&entries, BotLibraryFilter::All, "", Some(now));
+    let sections = build_library_sections(&entries, BotLibraryFilter::All, "", day_start(now));
     let shape: Vec<(String, Vec<String>)> = sections
         .iter()
         .map(|section| {
@@ -1328,28 +940,11 @@ fn build_library_sections_handles_nan_modified_at_and_nfd_macos_filenames_cleanl
         &[WorkspaceFileEntry::file("Cafe\u{0301}.md", "Cafe\u{0301}.md", Some(now - 1000.0))],
         BotLibraryFilter::All,
         "cafe",
-        Some(now),
+        day_start(now),
     );
     assert_eq!(matched.len(), 1);
     assert_eq!(matched[0].items[0].display_name, "Café.md");
     assert_eq!(matched[0].items[0].ranges, vec![std::ops::Range { start: 0usize, end: 4 }]);
-}
-
-/// ts: Home and End in the tab strip jump to the first and last tab, and focus follows
-#[test]
-fn home_and_end_in_the_tab_strip_jump_to_the_first_and_last_tab_and_focus_follows() {
-    let mut h = Harness::mount(view_screen(), bot_panel_view, (900.0, 700.0), false);
-    h.click("bot-panel-toggle");
-    h.settle();
-    assert_eq!(h.focused().as_deref(), Some("bot-panel-activity-tab"));
-    press_key(&mut h, Key::End);
-    h.settle();
-    assert_eq!(h.focused().as_deref(), Some("bot-panel-advanced-tab"));
-    assert!(has_state(&h, "bot-panel-advanced-tab", "selected"));
-    press_key(&mut h, Key::Home);
-    h.settle();
-    assert_eq!(h.focused().as_deref(), Some("bot-panel-activity-tab"));
-    assert!(has_state(&h, "bot-panel-activity-tab", "selected"));
 }
 
 /// ts: resizing the Bot panel saves its width under its own key and leaves the workspace width alone
@@ -1389,8 +984,6 @@ fn activity_says_when_the_conversation_couldnt_be_read_and_try_again_reads_it() 
         }
     });
     let mut activity = ActivityTabModel::mount_live(&runtime, Some("bot-1"), "Planner", true);
-    let failed_text = ActivityPanelState::new("Planner").failed_message;
-    assert_eq!(failed_text, "Aiden couldn’t load Planner’s activity.");
     assert!(activity.failed());
     assert!(activity.replies(1).is_empty(), "a failure is not an empty log");
     failing.set(false);
@@ -1398,25 +991,6 @@ fn activity_says_when_the_conversation_couldnt_be_read_and_try_again_reads_it() 
     let replies = activity.replies(1);
     let steps: Vec<String> = replies.iter().flat_map(step_texts).collect();
     assert_eq!(steps, ["Read 1 file"]);
-}
-
-/// ts: the Activity log's scroller can be reached by keyboard, inside a tab panel named once
-#[test]
-fn the_activity_logs_scroller_can_be_reached_by_keyboard_inside_a_tab_panel_named_once() {
-    let mut h = Harness::mount(view_screen(), bot_panel_view, (900.0, 700.0), false);
-    h.click("bot-panel-toggle");
-    h.settle();
-    let tab_panels = inside_panel_nodes(&h, "bot-panel", "tabpanel");
-    assert_eq!(tab_panels.len(), 1);
-    assert_eq!(tab_panels[0].name(), Some("Activity"));
-    let scroller = h.by_key("bot-panel-activity-scroller").expect("scroller");
-    assert!(scroller.info.focusable, "the scroller takes a tab stop");
-    h.focus("bot-panel-activity-scroller");
-    assert_eq!(h.focused().as_deref(), Some("bot-panel-activity-scroller"));
-    assert!(
-        !inside_panel_nodes(&h, "bot-panel", "region").iter().any(|n| n.name() == Some("Activity")),
-        "no second landmark repeats the name"
-    );
 }
 
 /// ts: coming back to Library keeps the list and the open file on screen while they are read again
@@ -1516,10 +1090,10 @@ fn a_bots_turn_ending_rereads_the_open_library_list_so_a_file_it_just_wrote_show
     });
     let mut files = BotFilesState::new("bot-1", "Planner", true, host.into_rc());
     files.mount(None);
-    assert!(!files.sections(Some(1_000.0)).iter().any(|s| s.items.iter().any(|i| i.entry.name == "todo.md")));
+    assert!(!files.sections(0.0).iter().any(|s| s.items.iter().any(|i| i.entry.name == "todo.md")));
     written.set(true);
     files.on_bot_changed("bot-1", true);
-    assert!(files.sections(Some(1_000.0)).iter().any(|s| s.items.iter().any(|i| i.entry.name == "todo.md")));
+    assert!(files.sections(0.0).iter().any(|s| s.items.iter().any(|i| i.entry.name == "todo.md")));
 }
 
 /// ts: a chip whose file can't be read shows why, Try again reads only that file, and All files still works
@@ -1563,24 +1137,6 @@ fn a_chip_whose_file_cant_be_read_shows_why_try_again_reads_only_that_file_and_a
     assert!(matches!(files.index, Load::Ready { .. }));
 }
 
-/// ts: a chip clicked while the panel is open on Memory switches it to Library on that file
-#[test]
-fn a_chip_clicked_while_the_panel_is_open_on_memory_switches_it_to_library_on_that_file() {
-    let storage = new_storage();
-    let panel = panel_store(&storage);
-    let host = groceries_host();
-    let shared: Rc<dyn PanelStorage> = Rc::new(storage);
-    let mut screen = BotPanelScreen::new(panel, "bot-1", "Planner", shared);
-    screen.files = BotFilesState::new("bot-1", "Planner", false, host.into_rc());
-    screen.panel.actions().toggle();
-    screen.open_memory_from_activity();
-    assert_eq!(screen.panel.tab(), BotPanelTab::Memory);
-    assert_eq!(screen.focus_key().as_deref(), Some("bot-panel-back"), "entering a sub-view focuses Back");
-    screen.open_file_chip("lists/groceries.md");
-    assert_eq!(screen.panel.tab(), BotPanelTab::Files);
-    assert_eq!(screen.files.viewer.as_ref().and_then(|v| v.text_content()), Some("eggs\nmilk"));
-}
-
 /// ts: a live event re-renders the Activity tab and leaves the Library tab alone
 #[test]
 fn a_live_event_rerenders_the_activity_tab_and_leaves_the_library_tab_alone() {
@@ -1621,11 +1177,11 @@ fn library_filters_by_all_media_files_searches_and_folds_long_groups_behind_show
     assert_eq!(classify_library_file("shot-1.png"), BotLibraryFileKind::Media);
     assert_eq!(classify_library_file("claims.csv"), BotLibraryFileKind::Spreadsheet);
     assert_eq!(classify_library_file("roadster.zip"), BotLibraryFileKind::Archive);
-    let media = build_library_sections(&entries, BotLibraryFilter::Media, "", Some(now));
+    let media = build_library_sections(&entries, BotLibraryFilter::Media, "", day_start(now));
     let media_shape: Vec<(&str, Vec<String>)> =
         media.iter().map(|s| (s.label, s.items.iter().map(|i| i.entry.name.clone()).collect())).collect();
     assert_eq!(media_shape, [("Today", vec!["shot-1.png".to_owned()])]);
-    let file_sections = build_library_sections(&entries, BotLibraryFilter::Files, "", Some(now));
+    let file_sections = build_library_sections(&entries, BotLibraryFilter::Files, "", day_start(now));
     assert_eq!(file_sections.iter().map(|s| s.label).collect::<Vec<_>>(), ["Older"]);
     assert_eq!(file_sections[0].items.len(), 6);
 
@@ -1642,7 +1198,7 @@ fn library_filters_by_all_media_files_searches_and_folds_long_groups_behind_show
     });
     let mut files = BotFilesState::new("bot-1", "Planner", true, host.into_rc());
     files.mount(None);
-    let sections = files.sections(Some(now));
+    let sections = files.sections(day_start(now));
     let older = sections.iter().find(|s| s.id.label() == "Older").expect("Older");
     let visible = library_visible_count(older.items.len(), files.expanded_buckets.contains(&older.id), false);
     assert_eq!(visible, 5);
@@ -1652,13 +1208,13 @@ fn library_filters_by_all_media_files_searches_and_folds_long_groups_behind_show
     assert!(older.items.iter().take(visible).any(|i| i.entry.name == "notes-4.md"));
 
     files.set_filter(BotLibraryFilter::Media);
-    let media_sections = files.sections(Some(now));
+    let media_sections = files.sections(day_start(now));
     assert!(media_sections.iter().any(|s| s.items.iter().any(|i| i.entry.name == "shot-1.png")));
     assert!(!media_sections.iter().any(|s| s.items.iter().any(|i| i.entry.name == "claims.csv")));
 
     files.set_filter(BotLibraryFilter::All);
     files.set_query("roadster");
-    let searched = files.sections(Some(now));
+    let searched = files.sections(day_start(now));
     assert!(searched.iter().any(|s| s.items.iter().any(|i| i.entry.name == "roadster.zip")));
     assert!(!searched.iter().any(|s| s.items.iter().any(|i| i.entry.name == "claims.csv")));
 
@@ -1669,7 +1225,7 @@ fn library_filters_by_all_media_files_searches_and_folds_long_groups_behind_show
     let mut panel = panel_store(&storage);
     panel.actions().toggle();
     assert!(files.on_search_escape());
-    assert_eq!(files.query, "", "first Escape clears query");
+    assert_eq!(files.query(), "", "first Escape clears query");
     assert!(files.search_open);
     assert!(panel.is_open());
     assert!(files.on_search_escape());
@@ -1693,7 +1249,7 @@ fn library_search_ranks_prefix_and_word_start_matches_ahead_of_scattered_letter_
         WorkspaceFileEntry::file("weekly-plan.md", "weekly-plan.md", Some(now - 3000.0)),
         WorkspaceFileEntry::file("plan.md", "plan.md", Some(now - 4000.0)),
     ];
-    let sections = build_library_sections(&entries, BotLibraryFilter::All, "plan", Some(now));
+    let sections = build_library_sections(&entries, BotLibraryFilter::All, "plan", day_start(now));
     let shape: Vec<(&str, Vec<String>)> =
         sections.iter().map(|s| (s.label, s.items.iter().map(|i| i.entry.name.clone()).collect())).collect();
     assert_eq!(

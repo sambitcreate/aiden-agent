@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use aiden_feature_bots_pages::browser_tab::{
-    BotBrowserTabInfo, BotBrowserTabState, BotPanelTab, BrowserHistoryEntry, BrowserPanelVariant, BrowserTabHold,
-    bot_browser_panel, browser_menu_items,
+    BotBrowserTabInfo, BotBrowserTabState, BotBrowserToolbarAction, BotPanelTab, BrowserHistoryEntry,
+    BrowserPanelVariant, BrowserTabHold, bot_browser_panel_with_actions, browser_menu_items,
 };
 use rune::{Cx, El};
 
@@ -33,15 +33,16 @@ struct State {
 
 fn view(s: &State, _: &mut Cx<State>) -> El {
     let (p, t, _) = kit();
-    bot_browser_panel(
+    bot_browser_panel_with_actions(
         &s.browser,
         s.variant,
-        Rc::new(|st: &mut State| st.browser.back_to_activity()),
-        Rc::new(|st: &mut State| {
-            if st.browser.menu_open {
-                st.browser.menu_open = false;
-            } else {
-                st.browser.open_menu();
+        Rc::new(|st: &mut State, action| {
+            if action == BotBrowserToolbarAction::ToggleMenu {
+                if st.browser.menu_open {
+                    st.browser.menu_open = false;
+                } else {
+                    st.browser.open_menu();
+                }
             }
         }),
         &p,

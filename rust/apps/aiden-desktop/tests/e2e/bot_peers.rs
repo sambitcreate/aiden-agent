@@ -199,8 +199,8 @@ fn open_planner_peers_panel(app: &mut AppHarness) {
         a.state().bots_ui.active_bot_id.as_deref() == Some(BOT_PLANNER) && a.state().bots_ui.chat_pane.bot_found
     });
     app.click_role("button", "Planner settings");
-    app.wait_until("Bot side panel opens", |a| a.h.by_key("bot-panel-tab-peers").is_some());
-    app.click_role("tab", "Peers");
+    app.wait_until("the row in Settings", |a| a.h.by_key("ba-peers").is_some());
+    app.click_key("ba-peers");
     app.wait_until("Peers settings and catalog load from DesktopBotPeersService", |a| {
         a.state().bots_ui.peers_manager.settings.is_some()
             && a.state().bots_ui.peers_manager.catalog.is_some()

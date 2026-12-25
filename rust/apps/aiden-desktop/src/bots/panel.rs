@@ -69,7 +69,8 @@ impl BotPanelPart {
             "learning" => &[Self::Learning],
             "open_work" => &[Self::OpenWork],
             "peers" => &[Self::PeerSettings, Self::PeerCatalog, Self::PeerExchanges],
-            "routines" => &[Self::Routines, Self::EventRoutines],
+            "activity" => &[Self::Routines, Self::Memory, Self::OpenWork, Self::Browser, Self::Computer],
+            "routines" => &[Self::Routines, Self::EventRoutines, Self::Watches],
             "watches" => &[Self::Watches],
             _ => &[],
         }
@@ -806,7 +807,9 @@ pub(super) fn land(app: &mut App, part: BotPanelPart, result: Result<Value, Stri
     if part == BotPanelPart::Routines {
         app.bots_ui.routines_load_error = shown.is_err();
     }
+    super::side_panel::landed(app, part, shown.is_ok());
     if part == BotPanelPart::Computer && shown.is_ok() {
+        super::side_panel::start_chosen_computer(app);
         super::computer_screen::drain_starts(app);
     }
     if let Err(error) = shown {
@@ -958,12 +961,7 @@ fn show(app: &mut App, part: BotPanelPart, mut value: Value) -> Result<(), Strin
             let active = value.get("activeTabId").and_then(Value::as_str).map(str::to_owned);
             app.bots_ui.browser_tab.workspace_id = workspace_id.clone();
             app.bots_ui.browser_tab.on_browser_state(&workspace_id, tabs, active);
-            if app.bots_ui.browser_tab.panel_open {
-                app.bots_ui.panel_open = true;
-            }
-            if app.bots_ui.browser_tab.active_tab == aiden_feature_bots_pages::browser_tab::BotPanelTab::Browser {
-                app.bots_ui.panel_tab = "browser".to_owned();
-            }
+            super::side_panel::reveal_browser(app);
         }
         BotPanelPart::Computer => super::computers::land(app, &value)?,
         BotPanelPart::RoutineModelLoad => {
@@ -1089,15 +1087,7 @@ fn show(app: &mut App, part: BotPanelPart, mut value: Value) -> Result<(), Strin
             let error = value.get("error").and_then(Value::as_str).map(str::to_owned);
             app.bots_ui.chat_pane.on_handoff_open(&wait_id, &opened, error.as_deref());
             if error.is_none() && (opened == "browser" || opened == "computer") {
-                app.bots_ui.panel_open = true;
-                app.bots_ui.panel_tab = opened.clone();
-                if opened == "browser" {
-                    app.bots_ui.browser_tab.panel_open = true;
-                } else {
-                    app.bots_ui.computer_tab.panel_open = true;
-                    app.bots_ui.computer_tab.active_tab = aiden_feature_bots_pages::browser_tab::BotPanelTab::Computer;
-                }
-                super::ui::load_bot_panel(app, &opened);
+                super::side_panel::reveal(app, &opened);
             }
         }
     }

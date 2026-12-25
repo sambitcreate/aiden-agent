@@ -13,9 +13,8 @@ use crate::bot_create_flow::{
 };
 use crate::bot_panel::BotLiveSnapshot;
 use crate::bot_panel::{
-    BotDeleteHost, BotFilesHost, BotLiveHost, BotMemoryHost, BotRoutine, BotRoutinesHost, FilesReply,
-    LiveSubscribeReply, MemoryEditInput, RoutineUpdateInput, WorkspaceFileDocument, WorkspaceFileIndex,
-    WorkspaceImageDocument,
+    BotDeleteHost, BotFilesHost, BotLiveHost, FilesReply, LiveSubscribeReply, WorkspaceFileDocument,
+    WorkspaceFileIndex, WorkspaceImageDocument,
 };
 use crate::bot_profile_photo::{BotAvatarUploadRequest, BotPhotoUi, BotProfilePhotoHost, BotRendererCanonicalPhoto};
 use crate::bot_sidebar::BotSidebarHost;
@@ -62,8 +61,6 @@ pub struct FakeBotsHost {
     pub live_calls: Vec<String>,
     /// Optional live subscription failure per Bot id.
     pub live_fail: BTreeMap<String, String>,
-    /// Routines by Bot id.
-    pub routines: BTreeMap<String, Vec<BotRoutine>>,
     /// Files index status by Bot id (None: empty list).
     pub files_error: BTreeMap<String, String>,
 }
@@ -91,7 +88,6 @@ impl FakeBotsHost {
             toasts: Vec::new(),
             live_calls: Vec::new(),
             live_fail: BTreeMap::new(),
-            routines: BTreeMap::new(),
             files_error: BTreeMap::new(),
         }
     }
@@ -280,28 +276,6 @@ impl BotLiveHost for FakeBotsHost {
 
     fn unsubscribe(&mut self, bot_id: &str) {
         self.live_calls.push(format!("unsubscribe:{bot_id}"));
-    }
-}
-
-impl BotMemoryHost for FakeBotsHost {
-    fn memory_edit(&mut self, _input: MemoryEditInput) -> Result<crate::bot_panel::BotMemoryView, String> {
-        Err("No memory to edit.".to_owned())
-    }
-}
-
-impl BotRoutinesHost for FakeBotsHost {
-    fn routines_list(&mut self, bot_id: &str) -> Result<Vec<BotRoutine>, String> {
-        Ok(self.routines.get(bot_id).cloned().unwrap_or_default())
-    }
-
-    fn routines_update(&mut self, input: RoutineUpdateInput) -> Result<BotRoutine, String> {
-        let list = self.routines.entry(input.bot_id.clone()).or_default();
-        let Some(routine) = list.iter_mut().find(|r| r.id == input.id) else {
-            return Err("Routine not found.".to_owned());
-        };
-        routine.enabled = input.enabled;
-        routine.updated_at += 1;
-        Ok(routine.clone())
     }
 }
 

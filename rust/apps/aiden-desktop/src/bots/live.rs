@@ -105,7 +105,7 @@ pub enum BotUiOutcome {
     /// Something the Files tab read.
     Files {
         bot_id: String,
-        read: super::files::BotFilesRead,
+        read: super::side_panel::BotFilesRead,
     },
     Panel {
         bot_id: String,
@@ -290,8 +290,12 @@ fn final_entries(snapshot: &RuntimeSnapshot) -> HashSet<String> {
         .collect()
 }
 
-/// Land the mailbox on the open chat. Returns whether anything changed.
+/// Land the mailbox on the open chat and its panel. Returns whether anything changed.
 pub fn poll(app: &mut App, tx: &mut rune::Tx) -> bool {
+    poll_mail(app, tx) | super::side_panel::poll(app, tx)
+}
+
+fn poll_mail(app: &mut App, tx: &mut rune::Tx) -> bool {
     if let Some(text) = app.bots_ui.copy_next.take() {
         tx.copy(text);
     }
@@ -369,7 +373,7 @@ pub fn poll(app: &mut App, tx: &mut rune::Tx) -> bool {
 fn land(app: &mut App, outcome: BotUiOutcome) {
     let open = app.bots_ui.chat_pane.bot_id.clone();
     match outcome {
-        BotUiOutcome::Files { bot_id, read } => super::files::land(app, &bot_id, read),
+        BotUiOutcome::Files { bot_id, read } => super::side_panel::land_files(app, &bot_id, read),
         BotUiOutcome::Summary { bot_id, result } => super::bubble_feed::land_summary(app, &bot_id, result),
         BotUiOutcome::Send { bot_id, request_id, result } => match (request_id.filter(|_| bot_id == open), result) {
             (Some(request_id), Ok(())) => app.bots_ui.chat_pane.on_send_ack(&request_id),

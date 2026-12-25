@@ -7,22 +7,17 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
-use aiden_bot_computers::shared::{BotComputerController, BotComputerRunState, BotComputerViewerRequest};
+use aiden_bot_computers::shared::{BotComputerController, BotComputerRunState};
 use aiden_bot_computers::vm_names::BOT_COMPUTER_SHARED_VM as VM;
 use aiden_bots::application_service::CreateBotApplicationInput;
 use aiden_bots::types::BotCreateInput;
 use aiden_core::Platform;
 use aiden_e2e::{AppHarness, Options};
-use aiden_feature_bots_pages::browser_tab::BotPanelTab;
-use aiden_feature_bots_pages::computer_tab::{BotComputerTabAction, BotComputerTabState, bot_computer_activity_card};
-use aiden_rune_test::Harness;
 use aiden_theme::statics::Cascade;
+use aiden_ui::Pal;
 use aiden_ui::pal::{Tone, to_color};
-use aiden_ui::{Pal, Type};
-use rune::{Cx, El, col};
 use serde_json::json;
 
 use crate::bot_computers::fakes::{BUILD, Computers, World};
@@ -45,21 +40,6 @@ fn install_low_memory_computers(app: &mut AppHarness) -> Computers {
     Computers::install_over(app, World { free_memory: 1024 * 1024 * 1024, ..World::default() }, Some(&saved))
 }
 
-struct ActivityCardHost {
-    tab: BotComputerTabState,
-    palette: Pal,
-    typography: Type,
-}
-
-fn render_activity_card(host: &ActivityCardHost, _: &mut Cx<ActivityCardHost>) -> El {
-    let on_action = Rc::new(|h: &mut ActivityCardHost, action: BotComputerTabAction| {
-        if action == BotComputerTabAction::OpenComputerCard {
-            h.tab.open_from_activity();
-        }
-    });
-    col().child(bot_computer_activity_card(&host.tab, on_action, &host.palette, &host.typography))
-}
-
 fn app_color_of_text(app: &AppHarness, text: &str) -> rune::Color {
     app.h
         .elements()
@@ -70,14 +50,11 @@ fn app_color_of_text(app: &AppHarness, text: &str) -> rune::Color {
         .unwrap_or_else(|| panic!("text element {text:?} has no resolved color"))
 }
 
-/// ts: a computer that fails to start says why in the status red, not in the empty state's grey
-#[test]
-fn a_computer_that_fails_to_start_says_why_in_the_status_red_not_in_the_empty_states_grey() {
+/// Planner, made through the real application service, with a stopped computer that can't start.
+fn launch_with_planner() -> (AppHarness, Computers) {
     let mut app = AppHarness::launch(Options::default().with_platform(Platform::MacOs));
     app.resize((1280.0, 900.0));
     app.finish_lm_studio_onboarding();
-
-    // Real Bot created through DesktopBots's application service.
     app.state()
         .services
         .bots
@@ -93,10 +70,26 @@ fn a_computer_that_fails_to_start_says_why_in_the_status_red_not_in_the_empty_st
             source: Some("e2e".to_owned()),
         })
         .expect("create Planner");
-    assert_eq!(app.state().services.bots.get_bot(BOT_ID).expect("get Bot").map(|b| b.name), Some("Planner".to_owned()));
-
-    // Real DesktopBotComputers backed by fake Lume/secrets/low-memory resource probe.
     let computers = install_low_memory_computers(&mut app);
+    (app, computers)
+}
+
+fn open_planner(app: &mut AppHarness) {
+    app.click_role("button", "Bots");
+    app.wait_until("Planner listed under Bots", |a| a.button("Planner").is_some());
+    app.click_button("Planner");
+    app.wait_until("real live feed delivered Planner's chat snapshot", |a| {
+        a.state().bots_ui.active_bot_id.as_deref() == Some(BOT_ID)
+            && a.state().bots_ui.chat_pane.snapshot().is_some()
+            && a.role("textbox", "Message Planner").is_some()
+    });
+}
+
+/// ts: a computer that fails to start says why in the status red, not in the empty state's grey
+#[test]
+fn a_computer_that_fails_to_start_says_why_in_the_status_red_not_in_the_empty_states_grey() {
+    let (mut app, computers) = launch_with_planner();
+    assert_eq!(app.state().services.bots.get_bot(BOT_ID).expect("get Bot").map(|b| b.name), Some("Planner".to_owned()));
     let checks = || computers.calls.memory_checks.load(Ordering::SeqCst);
     let started = || computers.calls.lume("run").len();
     let status = app
@@ -116,15 +109,7 @@ fn a_computer_that_fails_to_start_says_why_in_the_status_red_not_in_the_empty_st
     assert_eq!(computer.controller, BotComputerController::Bot);
     assert_eq!(started(), 0, "status listing must never start a VM");
 
-    // Navigate to Planner through the real Bots sidebar and let the real live feed deliver its snapshot.
-    app.click_role("button", "Bots");
-    app.wait_until("Planner listed under Bots", |a| a.button("Planner").is_some());
-    app.click_button("Planner");
-    app.wait_until("real live feed delivered Planner's chat snapshot", |a| {
-        a.state().bots_ui.active_bot_id.as_deref() == Some(BOT_ID)
-            && a.state().bots_ui.chat_pane.snapshot().is_some()
-            && a.role("textbox", "Message Planner").is_some()
-    });
+    open_planner(&mut app);
 
     // The desktop's applied appearance supplies the exact same palette and type scale the Bot
     // views use. Resolve `--status-red` and `--text-secondary` from the cascade as the page does.
@@ -135,42 +120,13 @@ fn a_computer_that_fails_to_start_says_why_in_the_status_red_not_in_the_empty_st
     let resolved_red = to_color(css_status_red);
     let resolved_secondary = to_color(css_text_secondary);
     let palette = Pal::new(&applied);
-    let typography = Type::of(&applied);
     assert_eq!(palette.status(Tone::Red).ink, resolved_red);
     assert_eq!(palette.text2, resolved_secondary);
 
-    // Clicking the Activity card requests `start: true` on the Computer tab.
-    let mut activity_tab = BotComputerTabState::new(BOT_ID, "Planner", true, true, BotPanelTab::Activity);
-    activity_tab.on_computer_status(Some(computer));
-    let mut activity_h = Harness::mount(
-        ActivityCardHost { tab: activity_tab, palette, typography },
-        render_activity_card,
-        (600.0, 200.0),
-        false,
-    );
-    activity_h.settle();
-    activity_h.click("bot-computer-card");
-    activity_h.settle();
-    assert_eq!(activity_h.state().tab.active_tab, BotPanelTab::Computer);
-    assert_eq!(
-        activity_h.state().tab.viewer_grants_requested,
-        vec![BotComputerViewerRequest { start: true }],
-        "clicking the Activity card asks main to start the computer"
-    );
-
-    // Open Planner's real mounted Bot side panel on the Computer tab; it loads the stopped
-    // computer from `DesktopBotComputers::status_snapshot()` without starting any VM.
-    app.click_button("Planner settings");
-    app.wait_until("Computer tab visible in Bot panel", |a| a.role("tab", "Computer").is_some());
-    app.click_role("tab", "Computer");
-    app.wait_until("Computer tab loaded Planner's stopped computer", |a| {
-        a.h.by_key("bot-computer-tab").is_some() && a.button("Start").is_some()
-    });
-    assert_eq!(started(), 0, "opening Computer tab did not start a VM");
-
-    // Clicking Start in the real mounted Computer tab invokes `start_computer_async` ->
-    // `DesktopBotComputers::viewer_grant(BOT_ID, true)` -> `require_resources` low-memory refusal.
-    app.click_button("Start");
+    // The panel opens on Activity, so the person switching to Computer is what starts it.
+    app.click_button("Show panel");
+    app.wait_until("the computer's card", |a| a.h.by_key("bot-computer-card").is_some());
+    app.click_key("bot-computer-card");
     app.wait_until("failed start alert visible in Bot panel", |a| {
         a.h.by_key("bot-computer-start-error").is_some() && a.button("Try again").is_some()
     });
@@ -205,4 +161,37 @@ fn a_computer_that_fails_to_start_says_why_in_the_status_red_not_in_the_empty_st
     });
     assert_eq!(started(), 0, "Try again still refused before starting a VM");
     assert_eq!(app_color_of_text(&app, &start_error), resolved_red);
+}
+
+/// rust-only: `handleSelectTab` (`bot-workbench.tsx`) starts a stopped computer when a person picks the
+/// Computer view from another one, `/computer` included. A panel that comes back on it starts nothing.
+#[test]
+fn picking_the_computer_starts_it_and_a_panel_that_comes_back_on_it_does_not() {
+    let (mut app, computers) = launch_with_planner();
+    // As the last launch left it.
+    app.h.update(|s, _| {
+        s.bots_ui.panel_open = true;
+        s.bots_ui.panel_tab = "computer".to_owned();
+    });
+    open_planner(&mut app);
+    let asked = |a: &AppHarness| {
+        let tab = &a.state().bots_ui.computer_tab;
+        tab.starting || tab.start_error.is_some() || tab.viewer_grants_requested.iter().any(|request| request.start)
+    };
+    app.wait_until("Start", |a| a.button("Start").is_some());
+    app.pump();
+    app.pump();
+    assert!(!asked(&app), "a restored view only shows the computer");
+    app.click_button("Hide panel");
+    app.click_button("Show panel");
+    app.wait_until("Start again", |a| a.button("Start").is_some());
+    app.pump();
+    assert!(!asked(&app), "neither does opening the panel again where it was");
+
+    app.click_key("bot-panel-back");
+    app.wait_until("Activity", |a| a.role("tabpanel", "Activity").is_some());
+    app.fill("bcp-composer", "/computer");
+    app.press("Enter");
+    app.wait_until("why it could not start", |a| a.h.by_key("bot-computer-start-error").is_some());
+    assert!(computers.calls.lume("run").is_empty(), "too little memory, so nothing ran");
 }

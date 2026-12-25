@@ -51,6 +51,7 @@ pub mod issue_card;
 pub mod learning_page;
 pub mod memory_page;
 pub mod open_work_page;
+pub mod panel_overview;
 pub mod peers;
 pub mod remote_bot_chat_view;
 pub mod remote_bot_session;

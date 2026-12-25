@@ -79,7 +79,7 @@ fn create_app_bot(app: &AppHarness, id: &str, name: &str, description: &str, ins
         .unwrap_or_else(|error| panic!("create Bot {id}: {error}"));
 }
 
-fn append_planner_transcript(app: &AppHarness, bot_id: &str) {
+pub(crate) fn append_planner_transcript(app: &AppHarness, bot_id: &str) {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
     let sessions = app.state().services.bots.runtime.sessions.clone();
     rt.block_on(async move {

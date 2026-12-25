@@ -208,3 +208,18 @@ pub fn bot_routines_view_with_edits<S: 'static>(
 
     root
 }
+
+/// The routine editor in parts, for a dialog over the panel's overview: its title, its fields and
+/// its buttons.
+pub fn bot_routine_editor_parts<S: 'static>(
+    draft: &RoutineEditorDraft,
+    edits: &RoutineEditorEdits,
+    access: fn(&mut S) -> &mut RoutineEditorEdits,
+    on_action: &crate::ActionCallback<S, BotRoutinesAction>,
+    on_change: crate::ActionCallback<S, RoutineEditorChange>,
+    p: &Pal,
+    t: &Type,
+) -> (&'static str, El, El) {
+    let form = editor::Form { edits, access, on_change, p, t };
+    (editor::title(draft), form.fields(draft), editor::footer(draft, on_action, p, t))
+}

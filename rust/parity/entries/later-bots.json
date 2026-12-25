@@ -3812,7 +3812,8 @@
       "sha256": "363f42e0cefa80fcd1eb1753c999304db39d52cc611a5025e2c8482a29f2be6a"
     },
     "rust": [
-      "rust/features/bots-pages/tests/parity/bot_advanced.rs"
+      "rust/features/bots-pages/tests/parity/bot_advanced.rs",
+      "rust/apps/aiden-desktop/tests/e2e/bot_side_panel/rename.rs"
     ]
   },
   {
@@ -4153,7 +4154,9 @@
     "milestone": "v0.5",
     "status": "ported",
     "rust": [
-      "rust/features/bots/tests/parity/bot_panel.rs"
+      "rust/features/bots/tests/parity/bot_panel.rs",
+      "rust/features/bots-pages/tests/parity/panel_overview.rs",
+      "rust/apps/aiden-desktop/tests/e2e/bot_side_panel/mod.rs"
     ],
     "portedAgainst": {
       "commit": "7aaa78340",

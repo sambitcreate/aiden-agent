@@ -5,6 +5,7 @@ use aiden_kernel::{CommandHandler, Kernel, KernelBuilder, KernelHost};
 use aiden_keymap::accelerator::KeyboardPlatform;
 use aiden_keymap::dispatch::{DispatchFlags, resolve_command_for_key_event};
 use aiden_keymap::{CommandId, CommandSurface};
+use aiden_shared::bots::routes::{EnvironmentToggleTarget, environment_toggle_target};
 use aiden_shell::split::split_event;
 use aiden_shell_core::route::Route;
 use aiden_ui::components::shell::SplitEvent;
@@ -239,6 +240,12 @@ pub fn handlers() -> Vec<CommandHandler<App>> {
         CommandHandler::new(CommandId::EnvironmentToggle, |s: &mut App, tx| {
             if matches!(s.route(), Route::Settings { .. }) {
                 return;
+            }
+            // A Bot's chat has its own panel, and the other Bot pages have none.
+            match environment_toggle_target(&s.route().path()) {
+                EnvironmentToggleTarget::BotPanel => return crate::bots::side_panel::toggle(s, tx),
+                EnvironmentToggleTarget::None => return,
+                EnvironmentToggleTarget::Workspace => {}
             }
             if s.environment_ui.git_busy {
                 aiden_kernel::AppFeedback::toast(

@@ -7,7 +7,11 @@
 //! workspace Environment panel. Its data layer is here too: the shared per-Bot live
 //! subscription with remembered views, the Library's classification, NFD-safe matching and
 //! chronological bucketing, the Activity log's turn walk, the files state machine with
-//! stale-while-refresh, routines and memory state and the Rune panel view.
+//! stale-while-refresh. The views are [`header`]
+//! and [`library`]; the Activity overview is in `aiden-feature-bots-pages`.
+
+pub mod header;
+pub mod library;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -15,16 +19,11 @@ use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use aiden_icons::lucide;
 pub use aiden_shared::bots::activity::BotToolPhase;
 use aiden_shared::bots::activity::{bot_phase_word, bot_step_infinitive};
 pub use aiden_shared::bots::routes::bot_chat_route_bot_id;
 use aiden_shared::text_match::{MatchRange, match_item};
-use aiden_ui::components::button::{Button, Size, Variant};
-use aiden_ui::components::controls::switch;
-use aiden_ui::components::text::{Ink, Step, heading, styled};
-use aiden_ui::{FocusExt, Pal, Type};
-use rune::{Cx, El, Key, TextEdit, Tx, col, el, row, text, text_input};
+use rune::{Key, TextEdit};
 
 // ---------------------------------------------------------------------------------------------
 // Panel context, persistence and routing
@@ -1671,6 +1670,8 @@ pub struct WorkspaceFileEntry {
     pub parent_path: String,
     pub kind: WorkspaceFileKind,
     pub modified_at: Option<f64>,
+    /// In bytes, when the listing gives it.
+    pub size: Option<f64>,
     pub depth: Option<u32>,
 }
 
@@ -1684,6 +1685,7 @@ impl WorkspaceFileEntry {
             parent_path,
             kind: WorkspaceFileKind::File,
             modified_at,
+            size: None,
             depth: Some(depth),
         }
     }
@@ -1695,6 +1697,7 @@ impl WorkspaceFileEntry {
             parent_path: parent.to_owned(),
             kind: WorkspaceFileKind::File,
             modified_at,
+            size: None,
             depth: Some(depth),
         }
     }
@@ -1706,6 +1709,7 @@ impl WorkspaceFileEntry {
             parent_path: parent.to_owned(),
             kind: WorkspaceFileKind::Directory,
             modified_at: None,
+            size: None,
             depth: Some(depth),
         }
     }
@@ -1888,12 +1892,13 @@ fn bucket_for(modified_at: Option<f64>, start_of_today: f64, seven_days_ago: f64
     }
 }
 
-/// `buildLibrarySections`: filter, rank, group into Today / This week / Older.
+/// `buildLibrarySections`: filter, rank, group into Today / This week / Older. `start_of_today` is
+/// when the person's day began, in milliseconds since the epoch.
 pub fn build_library_sections(
     entries: &[WorkspaceFileEntry],
     filter: BotLibraryFilter,
     query: &str,
-    now_ms: Option<f64>,
+    start_of_today: f64,
 ) -> Vec<BotLibrarySection> {
     let files: Vec<&WorkspaceFileEntry> =
         entries.iter().filter(|entry| entry.kind == WorkspaceFileKind::File).collect();
@@ -1952,10 +1957,7 @@ pub fn build_library_sections(
             }
         });
     }
-    let now = now_ms.unwrap_or(0.0);
-    let day_ms = 86_400_000.0;
-    let start_of_today = (now / day_ms).floor() * day_ms;
-    let seven_days_ago = start_of_today - 6.0 * day_ms;
+    let seven_days_ago = start_of_today - 6.0 * 86_400_000.0;
     let mut grouped: HashMap<BotLibraryBucketId, Vec<BotLibraryItem>> = HashMap::new();
     for (item, _, _) in matched {
         let bucket = bucket_for(item.entry.modified_at, start_of_today, seven_days_ago);
@@ -2325,415 +2327,6 @@ pub fn format_bot_activity_when(at: Option<i64>, now: i64) -> String {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Memory and routines
-// ---------------------------------------------------------------------------------------------
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BotMemoryEntry {
-    pub id: String,
-    pub text: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
-pub struct BotMemoryStoreView {
-    pub entries: Vec<BotMemoryEntry>,
-    pub limit_chars: usize,
-    pub over_budget: bool,
-}
-
-impl BotMemoryStoreView {
-    pub fn new(entries: Vec<BotMemoryEntry>, limit_chars: usize) -> Self {
-        Self { entries, limit_chars, over_budget: false }
-    }
-
-    pub fn used_chars(&self) -> usize {
-        self.entries.iter().map(|entry| entry.text.chars().count()).sum()
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BotMemoryView {
-    pub bot_id: String,
-    pub revision: String,
-    pub readable: bool,
-    pub user: BotMemoryStoreView,
-    pub memory: BotMemoryStoreView,
-    pub updated_at: i64,
-}
-
-impl BotMemoryView {
-    pub fn new(
-        bot_id: &str,
-        revision: &str,
-        user_entries: Vec<BotMemoryEntry>,
-        memory_entries: Vec<BotMemoryEntry>,
-    ) -> Self {
-        Self {
-            bot_id: bot_id.to_owned(),
-            revision: revision.to_owned(),
-            readable: true,
-            user: BotMemoryStoreView::new(user_entries, 1375),
-            memory: BotMemoryStoreView::new(memory_entries, 2200),
-            updated_at: 1,
-        }
-    }
-
-    pub fn count(&self) -> usize {
-        self.user.entries.len() + self.memory.entries.len()
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BotMemoryTarget {
-    User,
-    Memory,
-}
-
-impl BotMemoryTarget {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::User => "user",
-            Self::Memory => "memory",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum BotMemoryEdit {
-    Replace { target: BotMemoryTarget, entry_id: String, text: String },
-}
-
-impl BotMemoryEdit {
-    pub fn replace(target: BotMemoryTarget, entry_id: &str, text: &str) -> Self {
-        Self::Replace { target, entry_id: entry_id.to_owned(), text: text.to_owned() }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MemoryEditInput {
-    pub bot_id: String,
-    pub edit: BotMemoryEdit,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum MemoryEditMenu {
-    Closed,
-    Open { entry_id: String },
-}
-
-/// Production memory view state for the panel's Memory sub-view.
-pub struct MemoryPanelState {
-    pub bot_id: String,
-    pub bot_name: String,
-    pub view: Option<BotMemoryView>,
-    pub loading: bool,
-    pub error: Option<String>,
-    pub menu: MemoryEditMenu,
-    pub editing: Option<MemoryEditDialog>,
-    pub edits: Vec<MemoryEditInput>,
-}
-
-pub struct MemoryEditDialog {
-    pub entry_id: String,
-    pub target: BotMemoryTarget,
-    pub draft: TextEdit,
-}
-
-impl MemoryPanelState {
-    pub fn new(bot_id: &str, bot_name: &str) -> Self {
-        Self {
-            bot_id: bot_id.to_owned(),
-            bot_name: bot_name.to_owned(),
-            view: None,
-            loading: false,
-            error: None,
-            menu: MemoryEditMenu::Closed,
-            editing: None,
-            edits: Vec::new(),
-        }
-    }
-
-    pub fn load(&mut self, view: BotMemoryView) {
-        self.view = Some(view);
-        self.loading = false;
-        self.error = None;
-    }
-
-    pub fn open_options(&mut self, entry_id: &str) {
-        self.menu = MemoryEditMenu::Open { entry_id: entry_id.to_owned() };
-    }
-
-    /// Choosing Edit in the entry's menu opens the Edit memory dialog with its text.
-    pub fn choose_edit(&mut self) -> bool {
-        let MemoryEditMenu::Open { entry_id } = &self.menu else { return false };
-        let Some(view) = &self.view else { return false };
-        let Some((target, entry)) =
-            [(BotMemoryTarget::User, &view.user), (BotMemoryTarget::Memory, &view.memory)].into_iter().find_map(
-                |(target, store)| store.entries.iter().find(|entry| entry.id == *entry_id).map(|entry| (target, entry)),
-            )
-        else {
-            return false;
-        };
-        self.editing = Some(MemoryEditDialog { entry_id: entry.id.clone(), target, draft: TextEdit::new(&entry.text) });
-        self.menu = MemoryEditMenu::Closed;
-        true
-    }
-
-    pub fn set_edit_text(&mut self, text: &str) {
-        if let Some(editing) = &mut self.editing {
-            editing.draft = TextEdit::new(text);
-        }
-    }
-
-    /// Saves the dialog's draft, sending the production edit input through `host`.
-    pub fn save_edit(&mut self, host: &mut dyn BotMemoryHost) -> bool {
-        let Some(editing) = self.editing.take() else { return false };
-        let text = editing.draft.text.clone();
-        let input = MemoryEditInput {
-            bot_id: self.bot_id.clone(),
-            edit: BotMemoryEdit::replace(editing.target, &editing.entry_id, &text),
-        };
-        self.edits.push(input.clone());
-        match host.memory_edit(input) {
-            Ok(view) => {
-                self.load(view);
-                true
-            }
-            Err(message) => {
-                self.error = Some(message);
-                false
-            }
-        }
-    }
-
-    pub fn cancel_edit(&mut self) {
-        self.editing = None;
-    }
-
-    /// Applies the dialog's draft to the shown view locally (the view's Save without a host).
-    pub fn apply_draft_to_view(&mut self) -> bool {
-        let Some(editing) = self.editing.take() else { return false };
-        let text = editing.draft.text.clone();
-        let Some(view) = &mut self.view else { return false };
-        let stores = match editing.target {
-            BotMemoryTarget::User => [&mut view.user],
-            BotMemoryTarget::Memory => [&mut view.memory],
-        };
-        for store in stores {
-            if let Some(entry) = store.entries.iter_mut().find(|entry| entry.id == editing.entry_id) {
-                entry.text = text;
-                return true;
-            }
-        }
-        false
-    }
-}
-
-pub trait BotMemoryHost {
-    fn memory_edit(&mut self, input: MemoryEditInput) -> Result<BotMemoryView, String>;
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BotRoutineSchedule {
-    pub kind: String,
-    pub days: Vec<u32>,
-    pub time: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BotRoutine {
-    pub id: String,
-    pub bot_id: String,
-    pub name: String,
-    pub prompt: String,
-    pub schedule: BotRoutineSchedule,
-    pub timezone: String,
-    pub label: String,
-    pub enabled: bool,
-    pub pending_fire_count: u32,
-    pub updated_at: i64,
-    pub wake_up: bool,
-    pub overdue_since: Option<i64>,
-    pub next_run_at: Option<i64>,
-}
-
-impl BotRoutine {
-    pub fn sample(id: &str, bot_id: &str, name: &str, label: &str, updated_at: i64) -> Self {
-        Self {
-            id: id.to_owned(),
-            bot_id: bot_id.to_owned(),
-            name: name.to_owned(),
-            prompt: "Plan this week's meals.".to_owned(),
-            schedule: BotRoutineSchedule { kind: "weekly".to_owned(), days: vec![0], time: "08:41".to_owned() },
-            timezone: "UTC".to_owned(),
-            label: label.to_owned(),
-            enabled: true,
-            pending_fire_count: 0,
-            updated_at,
-            wake_up: false,
-            overdue_since: None,
-            next_run_at: None,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RoutineUpdateInput {
-    pub bot_id: String,
-    pub id: String,
-    pub expected_updated_at: i64,
-    pub enabled: bool,
-}
-
-pub trait BotRoutinesHost {
-    fn routines_list(&mut self, bot_id: &str) -> Result<Vec<BotRoutine>, String>;
-    fn routines_update(&mut self, input: RoutineUpdateInput) -> Result<BotRoutine, String>;
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RoutineEditorState {
-    Closed,
-    New,
-    Suggestion,
-    Edit(String),
-}
-
-/// Production routines overview state (Suggested card, list, toggles, Add routine dialog).
-pub struct RoutinesState {
-    pub bot_id: String,
-    pub storage: Rc<dyn PanelStorage>,
-    pub routines: Vec<BotRoutine>,
-    pub loading: bool,
-    pub failed: bool,
-    pub suggested_hidden: bool,
-    pub editor: RoutineEditorState,
-    pub focus_target: String,
-    pub updates: Vec<RoutineUpdateInput>,
-}
-
-impl RoutinesState {
-    pub fn new(bot_id: &str, storage: Rc<dyn PanelStorage>) -> Self {
-        let key = format!("{BOT_PANEL_SUGGESTED_HIDDEN_PREFIX}{bot_id}");
-        let suggested_hidden = read_stored(&storage, &key).as_deref() == Some("true");
-        Self {
-            bot_id: bot_id.to_owned(),
-            storage,
-            routines: Vec::new(),
-            loading: false,
-            failed: false,
-            suggested_hidden,
-            editor: RoutineEditorState::Closed,
-            focus_target: "bot-panel-activity-tab".to_owned(),
-            updates: Vec::new(),
-        }
-    }
-
-    pub fn set_bot(&mut self, bot_id: &str) {
-        self.bot_id = bot_id.to_owned();
-        let key = format!("{BOT_PANEL_SUGGESTED_HIDDEN_PREFIX}{bot_id}");
-        self.suggested_hidden = read_stored(&self.storage, &key).as_deref() == Some("true");
-    }
-
-    pub fn load(&mut self, host: &mut dyn BotRoutinesHost) -> bool {
-        self.loading = true;
-        match host.routines_list(&self.bot_id) {
-            Ok(routines) => {
-                self.routines = routines;
-                self.loading = false;
-                self.failed = false;
-                true
-            }
-            Err(_) => {
-                self.loading = false;
-                self.failed = true;
-                false
-            }
-        }
-    }
-
-    pub fn set_routines(&mut self, routines: Vec<BotRoutine>) {
-        self.routines = routines;
-        self.loading = false;
-        self.failed = false;
-    }
-
-    /// Inline switch toggle: optimistic update, production update input, placeholder on error.
-    pub fn toggle_enabled(&mut self, routine_id: &str, enabled: bool, host: &mut dyn BotRoutinesHost) -> bool {
-        let Some(existing) = self.routines.iter().find(|r| r.id == routine_id).cloned() else {
-            return false;
-        };
-        if let Some(routine) = self.routines.iter_mut().find(|r| r.id == routine_id) {
-            routine.enabled = enabled;
-        }
-        let input = RoutineUpdateInput {
-            bot_id: self.bot_id.clone(),
-            id: routine_id.to_owned(),
-            expected_updated_at: existing.updated_at,
-            enabled,
-        };
-        self.updates.push(input.clone());
-        match host.routines_update(input) {
-            Ok(saved) => {
-                if let Some(routine) = self.routines.iter_mut().find(|r| r.id == saved.id) {
-                    *routine = saved;
-                }
-                true
-            }
-            Err(_) => {
-                if let Some(routine) =
-                    self.routines.iter_mut().find(|r| r.id == existing.id && r.updated_at == existing.updated_at)
-                {
-                    routine.enabled = existing.enabled;
-                }
-                false
-            }
-        }
-    }
-
-    pub fn editor_title(&self) -> Option<&'static str> {
-        match self.editor {
-            RoutineEditorState::Closed => None,
-            _ => Some("Add routine"),
-        }
-    }
-
-    /// Local inline toggle used by the view when no persistence host is attached.
-    pub fn toggle_local(&mut self, routine_id: &str) {
-        if let Some(routine) = self.routines.iter_mut().find(|r| r.id == routine_id) {
-            routine.enabled = !routine.enabled;
-        }
-    }
-
-    pub fn open_editor(&mut self, editor: RoutineEditorState) {
-        self.editor = editor;
-    }
-
-    pub fn open_add_routine(&mut self) {
-        self.open_editor(RoutineEditorState::New);
-    }
-
-    pub fn open_suggested(&mut self) {
-        self.open_editor(RoutineEditorState::Suggestion);
-    }
-
-    pub fn cancel_editor(&mut self) {
-        self.editor = RoutineEditorState::Closed;
-    }
-
-    /// The Suggested card's Hide button: persists per-Bot and keeps focus in the panel.
-    pub fn hide_suggested(&mut self) {
-        self.suggested_hidden = true;
-        let key = format!("{BOT_PANEL_SUGGESTED_HIDDEN_PREFIX}{}", self.bot_id);
-        let _ignored = self.storage.set_item(&key, "true");
-        self.focus_target = "bot-panel-activity-tab".to_owned();
-    }
-
-    pub fn show_suggested(&self) -> bool {
-        self.routines.is_empty() && !self.suggested_hidden && !self.loading && !self.failed
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
 // Files state machine (stale-while-refresh, previews, reveal, search, filters)
 // ---------------------------------------------------------------------------------------------
 
@@ -2749,33 +2342,6 @@ pub trait BotFilesHost {
     fn files_read(&mut self, bot_id: &str, path: &str) -> FilesReply<WorkspaceFileDocument>;
     fn files_read_image(&mut self, bot_id: &str, path: &str) -> FilesReply<WorkspaceImageDocument>;
     fn files_reveal(&mut self, bot_id: &str, path: &str) -> Result<String, String>;
-}
-
-/// A host whose reads are all empty (for view-only contexts).
-pub struct EmptyFilesHost;
-
-impl BotFilesHost for EmptyFilesHost {
-    fn files_list(&mut self, _bot_id: &str) -> FilesReply<WorkspaceFileIndex> {
-        FilesReply::Ready(Ok(WorkspaceFileIndex::default()))
-    }
-
-    fn files_read(&mut self, _bot_id: &str, path: &str) -> FilesReply<WorkspaceFileDocument> {
-        FilesReply::Ready(Ok(WorkspaceFileDocument {
-            path: path.to_owned(),
-            content: String::new(),
-            size: Some(0.0),
-            modified_at: None,
-            version: None,
-        }))
-    }
-
-    fn files_read_image(&mut self, _bot_id: &str, path: &str) -> FilesReply<WorkspaceImageDocument> {
-        FilesReply::Ready(Err(format!("{path} is not a supported image.")))
-    }
-
-    fn files_reveal(&mut self, _bot_id: &str, _path: &str) -> Result<String, String> {
-        Ok(String::new())
-    }
 }
 
 static HANDLED_FILE_REQUESTS: OnceLock<Mutex<HashSet<u64>>> = OnceLock::new();
@@ -2956,6 +2522,34 @@ pub enum FocusSwap {
     Row(String),
 }
 
+/// How long typing pauses before the result count is spoken.
+const SEARCH_ANNOUNCE_AFTER_MS: f64 = 500.0;
+
+/// `resultCountMessage`.
+fn result_count_message(count: usize, query: &str) -> String {
+    match count {
+        _ if query.trim().is_empty() => String::new(),
+        0 => "No results".to_owned(),
+        1 => "1 result".to_owned(),
+        n => format!("{n} results"),
+    }
+}
+
+#[derive(PartialEq)]
+struct SectionsKey {
+    list: u64,
+    filter: BotLibraryFilter,
+    query: String,
+    day: u64,
+}
+
+/// The Library's search box, the list it filters, and the open file's heading: where focus goes.
+pub const LIBRARY_SEARCH_KEY: &str = "library-search";
+pub const LIBRARY_SEARCH_INPUT_KEY: &str = "library-search-input";
+pub const LIBRARY_SEARCH_BUTTON_KEY: &str = "library-search-button";
+pub const LIBRARY_LIST_KEY: &str = "library-list";
+pub const LIBRARY_HEADING_KEY: &str = "library-file-heading";
+
 /// The Library tab's production state machine (`BotPanelFiles`).
 pub struct BotFilesState {
     pub bot_id: String,
@@ -2968,7 +2562,6 @@ pub struct BotFilesState {
     pub viewer: Option<FileViewerState>,
     pub reveal_error: Option<String>,
     pub filter: BotLibraryFilter,
-    pub query: String,
     pub expanded_buckets: HashSet<BotLibraryBucketId>,
     pub search_open: bool,
     pub search_request: u64,
@@ -2986,6 +2579,10 @@ pub struct BotFilesState {
     pending_image_token: Option<u64>,
     next_token: u64,
     handled_request_key: Option<u64>,
+    list_revision: u64,
+    kept_sections: RefCell<Option<(SectionsKey, Rc<Vec<BotLibrarySection>>)>>,
+    announcement: String,
+    next_announcement: Option<(String, f64)>,
 }
 
 impl BotFilesState {
@@ -3001,7 +2598,6 @@ impl BotFilesState {
             viewer: None,
             reveal_error: None,
             filter: BotLibraryFilter::All,
-            query: String::new(),
             expanded_buckets: HashSet::new(),
             search_open: false,
             search_request: 0,
@@ -3019,6 +2615,10 @@ impl BotFilesState {
             pending_image_token: None,
             next_token: 1,
             handled_request_key: None,
+            list_revision: 0,
+            kept_sections: RefCell::new(None),
+            announcement: String::new(),
+            next_announcement: None,
         }
     }
 
@@ -3104,7 +2704,6 @@ impl BotFilesState {
     }
 
     pub fn set_query(&mut self, query: &str) {
-        self.query = query.to_owned();
         self.search_query_edit = TextEdit::new(query);
     }
 
@@ -3120,7 +2719,6 @@ impl BotFilesState {
         }
         self.search_open = open;
         if !open {
-            self.query.clear();
             self.search_query_edit = TextEdit::new("");
         }
         self.sync_search_effect();
@@ -3140,12 +2738,11 @@ impl BotFilesState {
         self.search_open = search_open;
         if (opening || (requested && search_open)) && self.path.is_some() {
             self.set_path_internal(None, false);
-            self.focus_target = Some("library-searchbox".to_owned());
+            self.focus_target = Some(LIBRARY_SEARCH_INPUT_KEY.to_owned());
         } else if !search_open {
-            self.query.clear();
             self.search_query_edit = TextEdit::new("");
         } else if requested && search_open {
-            self.focus_target = Some("library-searchbox".to_owned());
+            self.focus_target = Some(LIBRARY_SEARCH_INPUT_KEY.to_owned());
         }
     }
 
@@ -3159,12 +2756,11 @@ impl BotFilesState {
         if !self.search_open {
             return false;
         }
-        if !self.query.is_empty() {
-            self.query.clear();
+        if !self.query().is_empty() {
             self.search_query_edit = TextEdit::new("");
         } else {
             self.search_open = false;
-            self.focus_target = Some("library-search-button".to_owned());
+            self.focus_target = Some(LIBRARY_SEARCH_BUTTON_KEY.to_owned());
         }
         true
     }
@@ -3218,6 +2814,7 @@ impl BotFilesState {
     }
 
     fn apply_list_result(&mut self, result: Result<WorkspaceFileIndex, String>) {
+        self.list_revision += 1;
         match result {
             Ok(value) => {
                 self.index = Load::Ready { value, refresh_error: None };
@@ -3242,6 +2839,10 @@ impl BotFilesState {
 
     pub fn pending_read_token(&self) -> Option<u64> {
         self.pending_read_token
+    }
+
+    pub fn pending_image_token(&self) -> Option<u64> {
+        self.pending_image_token
     }
 
     pub fn resolve_list(&mut self, token: u64, result: Result<WorkspaceFileIndex, String>) -> bool {
@@ -3274,12 +2875,12 @@ impl BotFilesState {
     }
 
     pub fn retry_list(&mut self) {
-        self.focus_target = Some("library-list".to_owned());
+        self.focus_target = Some(LIBRARY_LIST_KEY.to_owned());
         self.start_list();
     }
 
     pub fn retry_document(&mut self) {
-        self.focus_target = Some("library-file-heading".to_owned());
+        self.focus_target = Some(LIBRARY_HEADING_KEY.to_owned());
         if self.active && self.path.is_some() {
             self.start_viewer();
         }
@@ -3300,6 +2901,9 @@ impl BotFilesState {
     }
 
     fn start_viewer(&mut self) {
+        // An answer for the file shown before never lands on this one.
+        self.pending_read_token = None;
+        self.pending_image_token = None;
         let Some(path) = self.path.clone() else {
             self.viewer = None;
             return;
@@ -3428,8 +3032,90 @@ impl BotFilesState {
         }
     }
 
-    pub fn sections(&self, now_ms: Option<f64>) -> Vec<BotLibrarySection> {
-        build_library_sections(self.all_entries(), self.filter, &self.query, now_ms)
+    /// The files the filter and the search leave, in their groups. Kept until one of them changes.
+    pub fn sections(&self, start_of_today: f64) -> Rc<Vec<BotLibrarySection>> {
+        let asked = SectionsKey {
+            list: self.list_revision,
+            filter: self.filter,
+            query: self.query().to_owned(),
+            day: start_of_today.to_bits(),
+        };
+        let mut kept = self.kept_sections.borrow_mut();
+        if let Some((key, sections)) = kept.as_ref()
+            && *key == asked
+        {
+            return Rc::clone(sections);
+        }
+        let sections = Rc::new(build_library_sections(self.all_entries(), self.filter, self.query(), start_of_today));
+        *kept = Some((asked, Rc::clone(&sections)));
+        sections
+    }
+
+    /// What the search box holds.
+    pub fn query(&self) -> &str {
+        &self.search_query_edit.text
+    }
+
+    /// The header's Search button: opens or closes the box, or comes back from an open file to the
+    /// same search (`handleToggleLibrarySearch`).
+    pub fn toggle_search(&mut self) {
+        if self.path.is_some() {
+            self.request_search();
+        } else {
+            self.set_search_open(!self.search_open);
+        }
+    }
+
+    /// The Search button reads as pressed while the box shows over the list.
+    pub fn search_pressed(&self) -> bool {
+        self.search_open && !self.file_open
+    }
+
+    /// Another view took the panel: the search closes, the open file stays.
+    pub fn leave_library(&mut self) {
+        self.set_active(false);
+        self.set_search_open(false);
+    }
+
+    /// The open image could not be drawn.
+    pub fn image_undecodable(&mut self) {
+        if let Some(FileViewerState::Image { preview, .. }) = &self.viewer {
+            let path = preview.path.clone();
+            self.revoke_image_url();
+            self.viewer =
+                Some(FileViewerState::Unavailable { path, message: "Aiden couldn’t display this image.".to_owned() });
+        }
+    }
+
+    /// Brings the spoken result count up to date once typing pauses (`useDebouncedAnnouncement`).
+    /// Returns how long to wait before asking again, in milliseconds.
+    pub fn settle_announcement(&mut self, now_ms: f64, start_of_today: f64) -> Option<f64> {
+        let message = if self.path.is_none() && matches!(self.index, Load::Ready { .. }) {
+            let found = self.sections(start_of_today).iter().map(|section| section.items.len()).sum();
+            result_count_message(found, self.query())
+        } else {
+            String::new()
+        };
+        if message == self.announcement {
+            self.next_announcement = None;
+            return None;
+        }
+        let due = match &self.next_announcement {
+            Some((next, due)) if *next == message => *due,
+            _ => now_ms + SEARCH_ANNOUNCE_AFTER_MS,
+        };
+        if now_ms < due {
+            self.next_announcement = Some((message, due));
+            return Some(due - now_ms);
+        }
+        self.next_announcement = None;
+        self.announcement = message;
+        None
+    }
+
+    /// What a screen reader hears about the search.
+    pub fn announcement(&self) -> &str {
+        &self.announcement
     }
 
     pub fn total_files(&self) -> usize {
@@ -3446,54 +3132,8 @@ impl BotFilesState {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Panel tab UI state and chat/sidebar integration
+// Chat and sidebar integration
 // ---------------------------------------------------------------------------------------------
-
-#[derive(Clone, Debug, Default)]
-pub struct PanelTabUiState {
-    pub visited: HashSet<BotPanelTab>,
-    pub last_primary_tab: Option<BotPanelTab>,
-    pub library_search_open: bool,
-    pub library_file_open: bool,
-    pub library_search_request: u64,
-}
-
-impl PanelTabUiState {
-    pub fn mark_visited(&mut self, tab: BotPanelTab) -> bool {
-        self.visited.insert(tab)
-    }
-
-    pub fn select_tab(&mut self, tab: BotPanelTab) {
-        if !is_bot_panel_sub_view(tab) {
-            self.last_primary_tab = Some(tab);
-        }
-        if tab != BotPanelTab::Files && self.library_search_open {
-            self.library_search_open = false;
-        }
-        self.visited.insert(tab);
-    }
-
-    pub fn back_to_primary(&mut self) -> BotPanelTab {
-        self.last_primary_tab.unwrap_or(BotPanelTab::Activity)
-    }
-
-    pub fn handle_toggle_library_search(&mut self) {
-        if self.library_file_open {
-            self.library_search_open = true;
-            self.library_search_request += 1;
-            return;
-        }
-        self.library_search_open = !self.library_search_open;
-    }
-
-    pub fn search_pressed(&self) -> bool {
-        self.library_search_open && !self.library_file_open
-    }
-
-    pub fn on_file_open_change(&mut self, open: bool) {
-        self.library_file_open = open;
-    }
-}
 
 /// The chat pane's live reaction to the sidebar pin preference. Only the open Bot's own pin
 /// change re-renders it; another Bot's pin or visit leaves `render_count` alone.
@@ -3721,910 +3361,4 @@ impl ActivityTabModel {
         }
         self.refresh();
     }
-}
-
-/// The panel's Activity overview model for the Rune view (snapshot, routines, memory summary).
-pub struct ActivityPanelState {
-    pub entries: Vec<BotTranscriptEntry>,
-    pub running: bool,
-    pub loading: bool,
-    pub failed: bool,
-    pub failed_message: String,
-}
-
-impl ActivityPanelState {
-    pub fn new(bot_name: &str) -> Self {
-        Self {
-            entries: Vec::new(),
-            running: false,
-            loading: false,
-            failed: false,
-            failed_message: format!("Aiden couldn’t load {bot_name}’s activity."),
-        }
-    }
-
-    pub fn set_snapshot(&mut self, snapshot: &BotLiveSnapshot) {
-        self.entries = snapshot.entries.clone();
-        self.running = snapshot.state.is_running();
-        self.loading = false;
-        self.failed = false;
-    }
-
-    pub fn set_failed(&mut self, failed: bool) {
-        self.failed = failed;
-        if failed {
-            self.loading = false;
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
-// Panel screen and Rune view
-// ---------------------------------------------------------------------------------------------
-
-/// The production panel screen state the Rune view draws and handlers mutate.
-pub struct BotPanelScreen {
-    pub panel: BotPanelStore,
-    pub bot_id: String,
-    pub bot_name: String,
-    pub width: BotPanelWidthState,
-    pub tabs: PanelTabUiState,
-    pub activity: ActivityPanelState,
-    pub routines: RoutinesState,
-    pub memory: MemoryPanelState,
-    pub files: BotFilesState,
-    pub files_host: Rc<RefCell<dyn BotFilesHost>>,
-    pub focus: Option<String>,
-}
-
-impl BotPanelScreen {
-    pub fn new(panel: BotPanelStore, bot_id: &str, bot_name: &str, storage: Rc<dyn PanelStorage>) -> Self {
-        let host: Rc<RefCell<dyn BotFilesHost>> = Rc::new(RefCell::new(EmptyFilesHost));
-        let files = BotFilesState::new(bot_id, bot_name, false, Rc::clone(&host));
-        let mut screen = Self {
-            panel,
-            bot_id: bot_id.to_owned(),
-            bot_name: bot_name.to_owned(),
-            width: BotPanelWidthState::new(storage, BOT_PANEL_WIDTH_BOUNDS),
-            tabs: PanelTabUiState::default(),
-            activity: ActivityPanelState::new(bot_name),
-            routines: RoutinesState::new(bot_id, Rc::new(MemoryPanelStorage::new())),
-            memory: MemoryPanelState::new(bot_id, bot_name),
-            files,
-            files_host: host,
-            focus: None,
-        };
-        screen.tabs.mark_visited(BotPanelTab::Activity);
-        screen
-    }
-
-    pub fn with_routines_storage(mut self, storage: Rc<dyn PanelStorage>) -> Self {
-        self.routines.storage = storage;
-        self
-    }
-
-    pub fn with_files_host(mut self, host: Rc<RefCell<dyn BotFilesHost>>) -> Self {
-        let files = BotFilesState::new(&self.bot_id, &self.bot_name, false, Rc::clone(&host));
-        self.files = files;
-        self.files_host = host;
-        self
-    }
-
-    pub fn focus_key(&self) -> Option<String> {
-        self.panel.focused().or_else(|| self.focus.clone())
-    }
-
-    fn set_focus(&mut self, key: &str) {
-        self.focus = Some(key.to_owned());
-        self.panel.set_focused(Some(key));
-    }
-
-    fn selected_focus_key(&self) -> String {
-        let tab = self.panel.tab();
-        if is_bot_panel_sub_view(tab) {
-            "bot-panel-back".to_owned()
-        } else {
-            match tab {
-                BotPanelTab::Files => "bot-panel-files-tab".to_owned(),
-                BotPanelTab::Advanced => "bot-panel-advanced-tab".to_owned(),
-                _ => "bot-panel-activity-tab".to_owned(),
-            }
-        }
-    }
-
-    /// The person flipped the panel toggle: open focuses the selected tab; close returns focus.
-    pub fn toggle_panel(&mut self) {
-        if self.panel.is_open() {
-            self.panel.actions().close();
-            let target = self.panel.focused().unwrap_or_else(|| BOT_PANEL_TOGGLE_KEY.to_owned());
-            self.set_focus(&target);
-        } else {
-            self.panel.actions().toggle();
-            if self.panel.actions().consume_focus_request() {
-                let target = self.selected_focus_key();
-                self.set_focus(&target);
-            }
-        }
-    }
-
-    pub fn consume_focus_request(&mut self) -> Option<String> {
-        if self.panel.actions().consume_focus_request() {
-            let target = self.selected_focus_key();
-            self.set_focus(&target);
-            Some(target)
-        } else {
-            None
-        }
-    }
-
-    pub fn select_tab(&mut self, tab: BotPanelTab) {
-        self.panel.actions().set_tab(tab);
-        self.tabs.select_tab(tab);
-        self.files.set_active(tab == BotPanelTab::Files);
-        let key = if is_bot_panel_sub_view(tab) {
-            "bot-panel-back".to_owned()
-        } else {
-            format!("bot-panel-{}-tab", tab.as_str())
-        };
-        self.set_focus(&key);
-    }
-
-    pub fn back_from_sub_view(&mut self) {
-        let tab = self.tabs.back_to_primary();
-        self.select_tab(tab);
-    }
-
-    pub fn close_panel(&mut self) {
-        self.panel.actions().close();
-        let target = self.panel.focused().unwrap_or_else(|| BOT_PANEL_TOGGLE_KEY.to_owned());
-        self.set_focus(&target);
-    }
-
-    pub fn open_memory_from_activity(&mut self) {
-        self.select_tab(BotPanelTab::Memory);
-    }
-
-    pub fn handle_toggle_library_search(&mut self) {
-        self.tabs.handle_toggle_library_search();
-        self.files.sync_search(self.tabs.library_search_open, self.tabs.library_search_request);
-        self.tabs.on_file_open_change(self.files.file_open);
-    }
-
-    pub fn open_file_chip(&mut self, path: &str) {
-        self.panel.actions().show(BotPanelTab::Files, BotPanelShowOptions::path(self.bot_id.clone(), path.to_owned()));
-        self.tabs.select_tab(BotPanelTab::Files);
-        self.files.set_active(true);
-        let request = self.panel.file_request();
-        self.files.apply_request(request.as_ref());
-        self.tabs.on_file_open_change(self.files.file_open);
-    }
-
-    pub fn on_panel_file_request_applied(&mut self, was_file_open: bool) {
-        let _ignored = was_file_open;
-        self.tabs.on_file_open_change(self.files.file_open);
-    }
-}
-
-fn header_mode(tab: BotPanelTab) -> &'static str {
-    if is_bot_panel_sub_view(tab) { "subview" } else { "hero" }
-}
-
-/// Data marker on the panel root for hit-test inspection (`data-state` / tab).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BotPanelStateMarker {
-    pub open: bool,
-    pub tab: &'static str,
-}
-
-/// Data marker on the persistent header (`data-bot-panel-header`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BotPanelHeaderMarker(pub &'static str);
-
-/// The Bot panel's Rune view. It draws the persistent header, the fixed primary tabs and the
-/// selected tab body; handlers mutate the production state machine.
-pub fn bot_panel_view(s: &BotPanelScreen, _cx: &mut Cx<BotPanelScreen>) -> El {
-    let look = crate::Look::fallback(false);
-    bot_panel_ui(s, &look.p, &look.t)
-}
-
-pub fn bot_panel_ui(s: &BotPanelScreen, p: &Pal, t: &Type) -> El {
-    let panel_state = s.panel.state();
-    let open = panel_state.open;
-    let tab = panel_state.tab;
-    let mut root = col().key("bot-panel-root").w_full().h_full().gap(8.0).fill(p.window_base);
-    // The chat header's panel toggle.
-    let toggle_label = if open { "Hide panel" } else { "Show panel" };
-    let toggle = Button::<BotPanelScreen>::new(BOT_PANEL_TOGGLE_KEY, toggle_label)
-        .variant(Variant::Muted)
-        .size(Size::Small)
-        .pressed(open)
-        .on_press(|s, tx| {
-            s.toggle_panel();
-            if let Some(target) = s.focus_key() {
-                tx.focus(target, true);
-            }
-        })
-        .build(p, t)
-        .on_focus_change(|s: &mut BotPanelScreen, on, _tx| {
-            if on {
-                s.set_focus(BOT_PANEL_TOGGLE_KEY);
-            }
-        });
-    root = root.child(row().key("bot-panel-chat-chrome").gap(8.0).items_center().child(toggle));
-
-    let mut panel = col()
-        .key("bot-panel")
-        .role("complementary")
-        .label("Bot panel")
-        .data(BotPanelStateMarker { open, tab: tab.as_str() })
-        .w(420.0)
-        .h_full()
-        .padding(12.0)
-        .fill(p.popover)
-        .on_key_preview(|s: &mut BotPanelScreen, ev: &rune::KeyEvent, tx: &mut Tx| {
-            if ev.key == Key::Escape && s.panel.is_open() && s.panel.focus_inside_panel() {
-                s.close_panel();
-                tx.focus(BOT_PANEL_TOGGLE_KEY, false);
-                return true;
-            }
-            false
-        });
-
-    if open {
-        panel = panel.child(bot_panel_header_ui(s, p, t));
-        panel = panel.child(bot_panel_body_ui(s, p, t));
-    }
-    root = root.on_key_preview(|s: &mut BotPanelScreen, ev: &rune::KeyEvent, tx: &mut Tx| {
-        if ev.key == Key::Escape && s.panel.is_open() && s.panel.focus_inside_panel() {
-            s.close_panel();
-            tx.focus(BOT_PANEL_TOGGLE_KEY, false);
-            return true;
-        }
-        false
-    });
-    root.child(panel)
-}
-
-fn bot_panel_header_ui(s: &BotPanelScreen, p: &Pal, t: &Type) -> El {
-    let tab = s.panel.tab();
-    let sub_view = is_bot_panel_sub_view(tab);
-    let mode = header_mode(tab);
-    let mut header = col()
-        .key("bot-panel-header")
-        .data(BotPanelHeaderMarker(mode))
-        .w_full()
-        .h(if sub_view { 44.0 } else { 150.0 })
-        .padding(8.0)
-        .gap(6.0)
-        .fill(p.control);
-    if sub_view {
-        let top = row().w_full().gap(8.0).items_center();
-        let back_label = format!("Back to {}", if s.bot_name.is_empty() { "Activity" } else { &s.bot_name });
-        let back = Button::<BotPanelScreen>::new("bot-panel-back", &back_label)
-            .variant(Variant::Bar)
-            .size(Size::Small)
-            .icon(&lucide::CHEVRON_LEFT)
-            .aria_label(&back_label)
-            .on_press(|s, tx| {
-                s.back_from_sub_view();
-                tx.focus(s.selected_focus_key(), true);
-            })
-            .build(p, t)
-            .on_focus_change(|s: &mut BotPanelScreen, on, _| {
-                if on {
-                    s.set_focus("bot-panel-back")
-                }
-            });
-        let title = bot_panel_sub_view_title(tab).unwrap_or("");
-        let h2 = text(title)
-            .key("bot-panel-subview-heading")
-            .role("heading")
-            .level(2)
-            .label(title)
-            .font(t.strong)
-            .color(p.text);
-        header = header.child(top.child(back).child(h2).child(bot_panel_close_button(s, p, t)));
-    } else {
-        let mut top = row().w_full().gap(8.0).items_center();
-        if tab == BotPanelTab::Files {
-            let pressed = s.tabs.search_pressed();
-            let search = Button::<BotPanelScreen>::new("library-search-button", "Search library")
-                .variant(Variant::Bar)
-                .size(Size::Small)
-                .icon_only()
-                .icon(&lucide::SEARCH)
-                .pressed(pressed)
-                .on_press(|s, tx| {
-                    s.handle_toggle_library_search();
-                    if s.files.search_open && s.files.path.is_none() {
-                        tx.focus("library-searchbox", true);
-                    }
-                })
-                .build(p, t);
-            top = top.child(search);
-        }
-        top = top.child(bot_panel_close_button(s, p, t));
-        header = header.child(top);
-        let look_label = format!("Change {}’s look", s.bot_name);
-        let look_button = Button::<BotPanelScreen>::new("bot-panel-look", &look_label)
-            .variant(Variant::Muted)
-            .size(Size::Small)
-            .aria_label(&look_label)
-            .build(p, t);
-        let name_label = format!("Rename {}", s.bot_name);
-        let name_button = Button::<BotPanelScreen>::new("bot-panel-name", &s.bot_name)
-            .variant(Variant::Transparent)
-            .size(Size::Small)
-            .aria_label(&name_label)
-            .build(p, t);
-        header = header.child(row().gap(8.0).items_center().child(look_button).child(name_button));
-
-        let mut tablist =
-            row().key("bot-panel-tablist").role("tablist").label("Bot panel views").gap(4.0).focus_group();
-        for (index, (entry_tab, label)) in BOT_PANEL_PRIMARY_TABS.iter().enumerate() {
-            let selected = tab == *entry_tab;
-            let key = format!("bot-panel-{}-tab", entry_tab.as_str());
-            let mut trigger = el()
-                .key(key.clone())
-                .role("tab")
-                .label(*label)
-                .focusable(true)
-                .tab_index(if selected { 0 } else { -1 })
-                .focus_selected(selected)
-                .h(28.0)
-                .px(10.0)
-                .items_center()
-                .focus_default(p)
-                .fill(if selected { p.fill_accent.rest } else { p.control })
-                .child(text(*label).font(t.button).color(if selected { p.fill_accent.foreground } else { p.text }))
-                .on_press(move |s: &mut BotPanelScreen, tx: &mut Tx| {
-                    s.select_tab(*entry_tab);
-                    tx.focus(format!("bot-panel-{}-tab", entry_tab.as_str()), true);
-                })
-                .on_key(move |s: &mut BotPanelScreen, ev: &rune::KeyEvent, tx: &mut Tx| {
-                    let next_index = match ev.key {
-                        Key::Left => (index + BOT_PANEL_PRIMARY_TABS.len() - 1) % BOT_PANEL_PRIMARY_TABS.len(),
-                        Key::Right => (index + 1) % BOT_PANEL_PRIMARY_TABS.len(),
-                        Key::Home => 0,
-                        Key::End => BOT_PANEL_PRIMARY_TABS.len() - 1,
-                        _ => return false,
-                    };
-                    let (next_tab, _) = BOT_PANEL_PRIMARY_TABS[next_index];
-                    s.select_tab(next_tab);
-                    tx.focus(format!("bot-panel-{}-tab", next_tab.as_str()), true);
-                    true
-                });
-            let focus_key = key.clone();
-            trigger = trigger.on_focus_change(move |s: &mut BotPanelScreen, on, _| {
-                if on {
-                    s.set_focus(&focus_key);
-                }
-            });
-            tablist = tablist.child(trigger);
-        }
-        header = header.child(tablist);
-    }
-    header
-}
-
-fn bot_panel_close_button(_s: &BotPanelScreen, p: &Pal, t: &Type) -> El {
-    Button::<BotPanelScreen>::new("bot-panel-close", "Close Bot panel")
-        .variant(Variant::Bar)
-        .size(Size::Small)
-        .icon_only()
-        .icon(&lucide::X)
-        .aria_label("Close Bot panel")
-        .on_press(|s, tx| {
-            s.close_panel();
-            tx.focus(BOT_PANEL_TOGGLE_KEY, false);
-        })
-        .build(p, t)
-}
-
-fn bot_panel_body_ui(s: &BotPanelScreen, p: &Pal, t: &Type) -> El {
-    let tab = s.panel.tab();
-    if is_bot_panel_sub_view(tab) {
-        let title = bot_panel_sub_view_title(tab).unwrap_or("");
-        let mut region = col()
-            .key(format!("bot-panel-{}-panel", tab.as_str()))
-            .role("region")
-            .label(title)
-            .w_full()
-            .h_full()
-            .gap(8.0);
-        if tab == BotPanelTab::Memory {
-            region = region.child(memory_content_ui(s, p, t));
-        } else if tab == BotPanelTab::Routines {
-            let header = text("Routines").font(t.heading1).color(p.text);
-            region = region.child(header).child(routines_ui(s, p, t));
-        }
-        return region;
-    }
-    let tab_label = match tab {
-        BotPanelTab::Activity => "Activity",
-        BotPanelTab::Files => "Library",
-        BotPanelTab::Advanced => "Settings",
-        _ => "Activity",
-    };
-    let mut panel =
-        col().key(format!("bot-panel-{}-panel", tab.as_str())).role("tabpanel").label(tab_label).w_full().h_full();
-    match tab {
-        BotPanelTab::Activity => {
-            let mut scroller = col()
-                .key("bot-panel-activity-scroller")
-                .tab_index(0)
-                .focusable(true)
-                .w_full()
-                .h_full()
-                .gap(8.0)
-                .child(routines_ui(s, p, t))
-                .child(
-                    Button::<BotPanelScreen>::new("bot-panel-open-memory", "Memory")
-                        .variant(Variant::Transparent)
-                        .size(Size::Small)
-                        .on_press(|s, tx| {
-                            s.open_memory_from_activity();
-                            tx.focus("bot-panel-back", true);
-                        })
-                        .build(p, t),
-                )
-                .child(text("Recent activity").font(t.strong).color(p.text2))
-                .child(activity_log_ui(s, p, t));
-            let _ignored = &mut scroller;
-            panel = panel.child(scroller);
-        }
-        BotPanelTab::Files => {
-            panel = panel.child(library_ui(s, p, t));
-        }
-        BotPanelTab::Advanced => {
-            panel = panel.child(text("Settings").font(t.strong).color(p.text));
-        }
-        _ => {}
-    }
-    panel
-}
-
-fn routines_ui(s: &BotPanelScreen, p: &Pal, t: &Type) -> El {
-    let routines = &s.routines;
-    let mut card = col().key("bot-panel-routines").w_full().gap(6.0);
-    if routines.loading {
-        card = card.child(el().key("routines-loading").role("status").label("Loading routines"));
-    } else if routines.failed {
-        card = card.child(
-            el().key("routines-error")
-                .role("alert")
-                .child(text("Couldn’t load routines.").font(t.small).color(p.text2)),
-        );
-    } else if routines.routines.is_empty() {
-        if routines.show_suggested() {
-            card = card.child(text("Suggested").font(t.small).color(p.text2));
-            card = card.child(
-                Button::<BotPanelScreen>::new("bot-panel-hide-suggested", "Hide")
-                    .variant(Variant::Transparent)
-                    .size(Size::Small)
-                    .on_press(|s, tx| {
-                        s.routines.hide_suggested();
-                        tx.focus("bot-panel-activity-tab", true);
-                    })
-                    .build(p, t),
-            );
-            card = card.child(
-                Button::<BotPanelScreen>::new("bot-panel-create-routine", "Create a routine")
-                    .variant(Variant::Transparent)
-                    .size(Size::Small)
-                    .on_press(|s, _tx| s.routines.open_suggested())
-                    .build(p, t),
-            );
-        }
-    } else {
-        let add = Button::<BotPanelScreen>::new("bot-panel-add-routine", "Add routine")
-            .variant(Variant::Transparent)
-            .size(Size::Small)
-            .icon_only()
-            .icon(&lucide::PLUS)
-            .aria_label("Add routine")
-            .on_press(|s, _tx| s.routines.open_add_routine())
-            .build(p, t);
-        let mut list = el().key("routines-list").role("list").label("Routines").gap(4.0);
-        for routine in &routines.routines {
-            let id = routine.id.clone();
-            let switch_el = switch(
-                &format!("routine-toggle-{}", routine.id),
-                &format!("Enable {}", routine.name),
-                routine.enabled,
-                move |_s: &mut BotPanelScreen| {},
-                p,
-            );
-            let _ignored = id;
-            let row_el = row()
-                .gap(6.0)
-                .items_center()
-                .child(text(routine.label.clone()).font(t.small).color(p.text2))
-                .child(switch_el);
-            list = list.child(el().role("listitem").child(row_el));
-        }
-        card = card.child(add).child(list);
-    }
-    if !matches!(routines.editor, RoutineEditorState::Closed) {
-        let dialog = col()
-            .key("routine-editor-dialog")
-            .role("dialog")
-            .label("Add routine")
-            .padding(12.0)
-            .gap(6.0)
-            .fill(p.popover)
-            .child(text("Add routine").font(t.strong).color(p.text))
-            .child(
-                Button::<BotPanelScreen>::new("routine-editor-cancel", "Cancel")
-                    .variant(Variant::Muted)
-                    .size(Size::Small)
-                    .on_press(|s, _tx| s.routines.cancel_editor())
-                    .build(p, t),
-            );
-        card = card.child(dialog);
-    }
-    card
-}
-
-fn activity_log_ui(s: &BotPanelScreen, p: &Pal, t: &Type) -> El {
-    let activity = &s.activity;
-    if activity.failed {
-        return row()
-            .key("activity-alert")
-            .role("alert")
-            .gap(6.0)
-            .items_center()
-            .child(text(activity.failed_message.clone()).font(t.small).color(p.status(aiden_ui::pal::Tone::Red).ink))
-            .child(
-                Button::<BotPanelScreen>::new("activity-retry", "Try again")
-                    .variant(Variant::Filled)
-                    .size(Size::Small)
-                    .icon(&lucide::ROTATE_CCW)
-                    .on_press(|s, _tx| {
-                        s.activity.set_failed(false);
-                        s.activity.set_snapshot(&BotLiveSnapshot::idle(&s.bot_id));
-                    })
-                    .build(p, t),
-            );
-    }
-    if activity.loading {
-        return el().key("activity-loading").role("status").label("Loading activity");
-    }
-    let replies = bot_activity_log(&activity.entries, activity.running);
-    if replies.is_empty() {
-        return col().key("activity-empty").child(styled("No activity yet", Step::Strong, Ink::Primary, p, t)).child(
-            styled(
-                format!("When {} reads, searches or edits something, every step shows up here.", s.bot_name),
-                Step::Small,
-                Ink::Secondary,
-                p,
-                t,
-            ),
-        );
-    }
-    let now = 0;
-    let mut list = col().key("activity-replies").gap(6.0);
-    for reply in &replies {
-        let title = if reply.routine { format!("{} (routine)", reply.title) } else { reply.title.clone() };
-        let heading_text = format!("{} · {title}", format_bot_activity_when(reply.at, now));
-        let mut steps =
-            col().key(format!("activity-steps-{}", reply.id)).role("list").label(format!("Steps for {title}"));
-        for step in &reply.steps {
-            steps = steps.child(
-                el().key(format!("activity-step-{}", step.id))
-                    .role("listitem")
-                    .child(text(bot_step_row_text(step)).font(t.small).color(p.text2)),
-            );
-        }
-        list = list.child(
-            col()
-                .key(format!("activity-reply-{}", reply.id))
-                .child(heading(heading_text, 3, Step::Small, p, t))
-                .child(steps),
-        );
-    }
-    list
-}
-
-fn library_ui(s: &BotPanelScreen, p: &Pal, t: &Type) -> El {
-    let files = &s.files;
-    let mut body = col().key("library-body").w_full().h_full().gap(6.0);
-    if let Some(path) = &files.path {
-        let file_name = path.rsplit('/').next().unwrap_or(path).to_owned();
-        let mut top = row().gap(6.0).items_center();
-        top = top.child(
-            Button::<BotPanelScreen>::new("library-all-files", "All files")
-                .variant(Variant::Transparent)
-                .size(Size::Small)
-                .icon(&lucide::CHEVRON_LEFT)
-                .on_press(|s, _tx| {
-                    s.files.show_all_files();
-                    s.tabs.on_file_open_change(false);
-                })
-                .build(p, t),
-        );
-        let show_header_reveal = matches!(&files.viewer, Some(v) if !matches!(v, FileViewerState::Unavailable { .. }))
-            && files.viewer.is_some();
-        if show_header_reveal {
-            let path_for_reveal = path.clone();
-            top = top.child(
-                Button::<BotPanelScreen>::new("library-reveal", "Show in Finder")
-                    .variant(Variant::Transparent)
-                    .size(Size::Small)
-                    .icon(&lucide::FOLDER_OPEN)
-                    .on_press(move |s, _tx| s.files.reveal(&path_for_reveal))
-                    .build(p, t),
-            );
-        }
-        body = body.child(top);
-        body = body.child(heading(file_name.clone(), 2, Step::Strong, p, t).key("library-file-heading"));
-        if let Some(error) = &files.reveal_error {
-            body = body.child(
-                el().role("alert")
-                    .child(text(error.clone()).font(t.small).color(p.status(aiden_ui::pal::Tone::Red).ink)),
-            );
-        }
-        match &files.viewer {
-            None | Some(FileViewerState::Loading) => {
-                body = body.child(el().key("library-opening").role("status").label("Opening file"));
-            }
-            Some(FileViewerState::Failed { message }) => {
-                body = body.child(file_retry_alert(message, p, t));
-            }
-            Some(FileViewerState::Unavailable { message, path: file_path, .. }) => {
-                let path_for_reveal = file_path.clone();
-                body = body.child(text(message.clone()).font(t.regular).color(p.text)).child(
-                    Button::<BotPanelScreen>::new("library-reveal", "Show in Finder")
-                        .variant(Variant::Filled)
-                        .size(Size::Small)
-                        .icon(&lucide::FOLDER_OPEN)
-                        .on_press(move |s, _tx| s.files.reveal(&path_for_reveal))
-                        .build(p, t),
-                );
-            }
-            Some(FileViewerState::Image { preview, refresh_error }) => {
-                if let Some(error) = refresh_error {
-                    body = body.child(file_retry_alert(error, p, t));
-                }
-                let alt = format!("Preview of {}", preview.path);
-                body = body.child(
-                    el().key("library-image-preview")
-                        .role("image")
-                        .label(&alt)
-                        .data(ImagePreviewMarker {
-                            url: preview.url.clone(),
-                            mime_type: preview.mime_type.clone(),
-                            size: preview.bytes_len,
-                        })
-                        .size(120.0, 80.0),
-                );
-            }
-            Some(FileViewerState::Text { document, refresh_error }) => {
-                if let Some(error) = refresh_error {
-                    body = body.child(file_retry_alert(error, p, t));
-                }
-                let label = format!("Contents of {}", document.path);
-                body = body.child(
-                    text(document.content.clone())
-                        .key("library-file-contents")
-                        .label(label)
-                        .data(LibraryFileContentsMarker {
-                            path: document.path.clone(),
-                            content: document.content.clone(),
-                        })
-                        .font(t.small)
-                        .color(p.text),
-                );
-            }
-        }
-        return body;
-    }
-    if files.search_open {
-        let edit = TextEdit::new(&files.query);
-        let searchbox = text_input(&edit, t.regular)
-            .key("library-searchbox")
-            .role("searchbox")
-            .label("Search library")
-            .placeholder("Search library…", p.text2)
-            .single_line()
-            .w_full()
-            .on_edit(|s: &mut BotPanelScreen| &mut s.files.search_query_edit)
-            .on_input_change(|s: &mut BotPanelScreen, _tx| {
-                s.files.query = s.files.search_query_edit.text.clone();
-            })
-            .on_key(|s: &mut BotPanelScreen, ev: &rune::KeyEvent, _tx| {
-                if ev.key == Key::Escape {
-                    s.files.on_search_escape();
-                    return true;
-                }
-                false
-            });
-        body = body.child(searchbox);
-    }
-    let mut filters = row().key("library-filters").role("group").label("Filter library").gap(4.0);
-    for (filter, label) in
-        [(BotLibraryFilter::All, "All"), (BotLibraryFilter::Media, "Media"), (BotLibraryFilter::Files, "Files")]
-    {
-        filters = filters.child(
-            Button::<BotPanelScreen>::new(format!("library-filter-{}", label.to_lowercase()), label)
-                .variant(if files.filter == filter { Variant::Filled } else { Variant::Transparent })
-                .size(Size::Small)
-                .pressed(files.filter == filter)
-                .on_press(move |s, _tx| s.files.set_filter(filter))
-                .build(p, t),
-        );
-    }
-    body = body.child(filters);
-    match &files.index {
-        Load::Ready { refresh_error: Some(error), .. } => {
-            body = body.child(file_retry_alert(error, p, t));
-        }
-        _ => {}
-    }
-    match &files.index {
-        Load::Loading => {
-            body = body.child(el().key("library-loading").role("status").label("Loading files"));
-        }
-        Load::Failed { message } => {
-            body = body.child(file_retry_alert(message, p, t));
-        }
-        Load::Ready { .. } => {
-            let sections = files.sections(None);
-            if files.total_files() == 0 {
-                body = body.child(el().role("status").label("No files yet"));
-            } else if sections.is_empty() {
-                let title = if !files.query.trim().is_empty() {
-                    "No matching files"
-                } else if files.filter == BotLibraryFilter::Media {
-                    "No media yet"
-                } else {
-                    "No files yet"
-                };
-                body = body.child(el().role("status").label(title));
-            } else {
-                let list_label = if sections.len() == 1 { "Files".to_owned() } else { String::new() };
-                for section in &sections {
-                    let label = if list_label == "Files" { "Files" } else { "files" };
-                    let _ignored = label;
-                    let this_label =
-                        if sections.len() == 1 { "Files".to_owned() } else { format!("{} files", section.label) };
-                    let limit = if files.query.trim().is_empty() { 5 } else { 25 };
-                    let expanded = files.expanded_buckets.contains(&section.id);
-                    let visible = if expanded { section.items.len() } else { section.items.len().min(limit) };
-                    let mut list = el()
-                        .key(format!("library-list-{}", section.label.to_lowercase()))
-                        .role("list")
-                        .label(this_label);
-                    for item in section.items.iter().take(visible) {
-                        let path = item.entry.path.clone();
-                        let label = if item.show_parent_path {
-                            format!("{}, {}", item.display_name, item.entry.parent_path)
-                        } else {
-                            item.display_name.clone()
-                        };
-                        list = list.child(
-                            Button::<BotPanelScreen>::new(format!("library-file-{}", item.entry.path), label)
-                                .variant(Variant::Transparent)
-                                .size(Size::Small)
-                                .on_press(move |s, _tx| {
-                                    s.files.open_file(&path);
-                                    s.tabs.on_file_open_change(true);
-                                })
-                                .build(p, t),
-                        );
-                    }
-                    body = body.child(heading(section.label.to_owned(), 2, Step::Small, p, t));
-                    body = body.child(list);
-                    if section.items.len() > limit {
-                        let bucket = section.id;
-                        let label = if expanded { "Show less" } else { "Show more" };
-                        body = body.child(
-                            Button::<BotPanelScreen>::new(
-                                format!("library-more-{}", section.label.to_lowercase()),
-                                label,
-                            )
-                            .variant(Variant::Transparent)
-                            .size(Size::Small)
-                            .on_press(move |s, _tx| s.files.toggle_bucket(bucket))
-                            .build(p, t),
-                        );
-                    }
-                }
-            }
-        }
-    }
-    body
-}
-
-fn file_retry_alert(message: &str, p: &Pal, t: &Type) -> El {
-    let message = message.to_owned();
-    row()
-        .role("alert")
-        .gap(6.0)
-        .items_center()
-        .child(text(message).font(t.small).color(p.status(aiden_ui::pal::Tone::Red).ink))
-        .child(
-            Button::<BotPanelScreen>::new("library-retry", "Try again")
-                .variant(Variant::Filled)
-                .size(Size::Small)
-                .icon(&lucide::ROTATE_CCW)
-                .on_press(move |s, _tx| {
-                    if s.files.path.is_some() {
-                        s.files.retry_document();
-                    } else {
-                        s.files.retry_list();
-                    }
-                })
-                .build(p, t),
-        )
-}
-
-fn memory_content_ui(s: &BotPanelScreen, p: &Pal, t: &Type) -> El {
-    let mut body = col().key("memory-content").gap(6.0);
-    match &s.memory.view {
-        Some(view) => {
-            for entry in view.user.entries.iter().chain(view.memory.entries.iter()) {
-                let entry_id = entry.id.clone();
-                body = body.child(
-                    row().gap(6.0).items_center().child(text(entry.text.clone()).font(t.regular).color(p.text)).child(
-                        Button::<BotPanelScreen>::new("memory-options", "Memory options")
-                            .variant(Variant::Transparent)
-                            .size(Size::Small)
-                            .icon_only()
-                            .aria_label("Memory options")
-                            .on_press(move |s, _tx| s.memory.open_options(&entry_id))
-                            .build(p, t),
-                    ),
-                );
-            }
-        }
-        None => {
-            body = body.child(text("Nothing yet").font(t.small).color(p.text2));
-        }
-    }
-    if let Some(editing) = &s.memory.editing {
-        let mut dialog = col().key("memory-edit-dialog").role("dialog").label("Edit memory").gap(6.0);
-        dialog = dialog.child(text("Edit memory").font(t.strong).color(p.text));
-        let field = text_input(&editing.draft, t.regular)
-            .key("memory-edit-input")
-            .role("textbox")
-            .label("Memory")
-            .single_line()
-            .w_full()
-            .on_edit(|s: &mut BotPanelScreen| match s.memory.editing.as_mut() {
-                Some(dialog) => &mut dialog.draft,
-                None => panic!("memory edit dialog is open while its field is drawn"),
-            });
-        dialog = dialog.child(field).child(
-            Button::<BotPanelScreen>::new("memory-save", "Save")
-                .variant(Variant::Accent)
-                .size(Size::Small)
-                .on_press(|s: &mut BotPanelScreen, _tx| {
-                    s.memory.apply_draft_to_view();
-                })
-                .build(p, t),
-        );
-        body = body.child(dialog);
-    }
-    body
-}
-
-/// Data marker for the image preview element.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ImagePreviewMarker {
-    pub url: String,
-    pub mime_type: String,
-    pub size: usize,
-}
-
-/// Data marker for an open text file's contents.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LibraryFileContentsMarker {
-    pub path: String,
-    pub content: String,
-}
-
-/// A compact BotPanelHeader-only view helper for tests or hosts embedding the header.
-pub fn bot_panel_header_only(s: &BotPanelScreen, p: &Pal, t: &Type) -> El {
-    bot_panel_header_ui(s, p, t)
 }

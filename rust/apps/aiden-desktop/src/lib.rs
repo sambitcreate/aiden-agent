@@ -161,7 +161,11 @@ pub fn on_key(s: &mut App, ev: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     if command_palette::handle_key(s, ev, tx) {
         return true;
     }
-    if ev.key == rune::Key::Escape && (environment_ui::handle_escape(s, tx) || workspace_folder::handle_escape(s, tx)) {
+    if ev.key == rune::Key::Escape
+        && (environment_ui::handle_escape(s, tx)
+            || workspace_folder::handle_escape(s, tx)
+            || bots::side_panel::handle_escape(s, tx))
+    {
         return true;
     }
     menu::on_key(s, ev, tx) || commands::dispatch_key(s, ev, tx) || type_to_compose::handle_key(s, ev, tx)

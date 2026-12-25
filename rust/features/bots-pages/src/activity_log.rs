@@ -179,3 +179,12 @@ pub fn format_bot_activity_when(at: Option<i64>, now: i64) -> String {
         format!("{} {d}, {time}", month_short(m))
     }
 }
+
+/// "10/6/2026, 7:00:00 PM", as `Date.toLocaleString()` writes it, from local milliseconds.
+pub fn format_bot_local_date_time(local_ms: i64) -> String {
+    let (year, month, day, hour, minute) = utc_components(local_ms);
+    let second = local_ms.div_euclid(1_000).rem_euclid(60);
+    let clock = format_clock_12h(hour, minute);
+    let (time, half) = clock.split_once(' ').unwrap_or((&clock, ""));
+    format!("{month}/{day}/{year}, {time}:{second:02} {half}")
+}
