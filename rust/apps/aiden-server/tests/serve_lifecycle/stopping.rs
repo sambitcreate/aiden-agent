@@ -22,7 +22,7 @@ const PARTIAL: &str = "The first half of the answer";
 #[derive(Clone)]
 enum Answer {
     /// Says [`PARTIAL`] and never finishes.
-    HalfAnswer,
+    Half,
     Run(String),
     /// Answers in full once this connector has its event stream open.
     Whole(HttpMcp),
@@ -67,7 +67,7 @@ fn serve_model(mut stream: TcpStream, answer: &Answer) -> std::io::Result<()> {
             assert!(connector.wait_for_a_stream(), "the connector's stream is open");
             (json!({ "role": "assistant", "content": "All of it" }), "stop")
         }
-        Answer::HalfAnswer => {
+        Answer::Half => {
             stream.write_all(chunk(json!({ "role": "assistant", "content": PARTIAL }), Value::Null).as_bytes())?;
             stream.flush()?;
             // Open until the server hangs up.
@@ -189,7 +189,7 @@ impl Working {
 /// serve.ts `finally`: a stop in the middle of an answer keeps the half that arrived and ends cleanly
 #[tokio::test(flavor = "multi_thread")]
 async fn stopping_in_the_middle_of_an_answer_keeps_what_arrived() {
-    let mut working = Working::on(|_| Answer::HalfAnswer).await;
+    let mut working = Working::on(|_| Answer::Half).await;
     let socket = working.sandbox.agent_dir.join("serve.sock");
     assert!(socket.exists());
     working.until_the_phone_reads(PARTIAL).await;

@@ -56,6 +56,17 @@ async fn a_run_ends_although_a_connector_keeps_its_stream_open() {
     let ended = tokio::time::timeout(CLOSES, finish(child)).await.expect("the run ends");
     assert_eq!((ended.code, ended.stdout.as_str(), ended.stderr.as_str()), (Some(0), "ok\n", ""));
     assert!(sandbox.tool_names().iter().any(|name| name.contains("echo")), "{:?}", sandbox.tool_names());
+    until(|| mcp.open_streams() == 0, "the stream to close").await;
+    sandbox.assert_nothing_left();
+
+    // Nor does it hold up a stop.
+    let sandbox = Sandbox::new(vec![hang_after("Half an answer")]);
+    mcp.connect(&sandbox.agent_dir);
+    let child = sandbox.start(&JSON).await;
+    assert!(mcp.wait_for_a_stream());
+    send(&child, Signal::TERM);
+    let ended = tokio::time::timeout(CLOSES, finish(child)).await.expect("the run ends");
+    assert_eq!((ended.code, ended.last()), (Some(143), cancelled(143)), "{}", ended.stderr);
     sandbox.assert_nothing_left();
 }
 

@@ -3,8 +3,7 @@
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use aiden_json::{Value, json};
@@ -19,19 +18,32 @@ pub enum Mcp {
     NeverAnswers,
 }
 
+#[derive(Default)]
+struct Streams {
+    open: Mutex<usize>,
+    changed: Condvar,
+}
+
+impl Streams {
+    fn change(&self, by: impl FnOnce(&mut usize)) {
+        by(&mut self.open.lock().unwrap());
+        self.changed.notify_all();
+    }
+}
+
 /// The server, with one tool: `echo`.
 #[derive(Clone)]
 pub struct HttpMcp {
     url: String,
     /// Event streams that are open now.
-    streams: Arc<AtomicUsize>,
+    streams: Arc<Streams>,
 }
 
 impl HttpMcp {
     pub fn start(mcp: Mcp) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://127.0.0.1:{}/mcp", listener.local_addr().unwrap().port());
-        let streams = Arc::new(AtomicUsize::new(0));
+        let streams = Arc::new(Streams::default());
         let open = Arc::clone(&streams);
         std::thread::spawn(move || {
             for stream in listener.incoming() {
@@ -50,18 +62,14 @@ impl HttpMcp {
     }
 
     pub fn open_streams(&self) -> usize {
-        self.streams.load(Ordering::SeqCst)
+        *self.streams.open.lock().unwrap()
     }
 
     /// Waits until a client has its event stream open. `false` after 5 s without one.
     pub fn wait_for_a_stream(&self) -> bool {
-        (0..500).any(|_| {
-            let open = self.open_streams() > 0;
-            if !open {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            open
-        })
+        let open = self.streams.open.lock().unwrap();
+        let none = |open: &mut usize| *open == 0;
+        !self.streams.changed.wait_timeout_while(open, Duration::from_secs(5), none).unwrap().1.timed_out()
     }
 }
 
@@ -69,7 +77,7 @@ fn wait_until_the_client_leaves(mut stream: TcpStream) {
     while stream.read(&mut [0; 1024]).is_ok_and(|read| read > 0) {}
 }
 
-fn serve(mut stream: TcpStream, mcp: Mcp, open: &AtomicUsize) {
+fn serve(mut stream: TcpStream, mcp: Mcp, streams: &Streams) {
     if mcp == Mcp::NeverAnswers {
         return wait_until_the_client_leaves(stream);
     }
@@ -81,9 +89,9 @@ fn serve(mut stream: TcpStream, mcp: Mcp, open: &AtomicUsize) {
     }
     if head.starts_with("get ") {
         stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n").ok();
-        open.fetch_add(1, Ordering::SeqCst);
+        streams.change(|open| *open += 1);
         wait_until_the_client_leaves(stream);
-        open.fetch_sub(1, Ordering::SeqCst);
+        streams.change(|open| *open -= 1);
         return;
     }
     let length = head.lines().find_map(|line| line.strip_prefix("content-length:")?.trim().parse().ok()).unwrap_or(0);
