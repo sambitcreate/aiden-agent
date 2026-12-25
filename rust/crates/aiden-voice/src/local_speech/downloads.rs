@@ -3,17 +3,17 @@
 //!
 //! Downloads are only ever triggered by explicit user action from pinned URLs.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel, sync_channel};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-static ASIDE_SEQ: AtomicU64 = AtomicU64::new(1);
-
+use aiden_core::spawn_lock::SpawnLocked as _;
 use sha2::{Digest, Sha256};
 
 use crate::local_speech::catalog::{
@@ -47,18 +47,62 @@ pub struct LocalModelDownloadState {
     pub model_id: String,
     /// Status.
     pub status: LocalModelDownloadStatus,
-    /// Active phase when downloading.
-    pub phase: Option<DownloadPhase>,
-    /// Bytes downloaded so far.
-    pub downloaded: u64,
-    /// Total expected bytes.
-    pub total: u64,
+    /// The phase it is in, or stopped in.
+    pub phase: DownloadPhase,
+    /// How far it is, or got: download 0-90, verify 90, extract 90-100.
+    pub percentage: u8,
     /// Error message when failed.
     pub error: Option<String>,
 }
 
-/// Default per-read stall timeout (30 s).
-pub const DEFAULT_STALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// A download ends when no bytes arrive for this long.
+pub const DEFAULT_STALL_TIMEOUT: Duration = Duration::from_secs(60);
+/// A download ends when the server does not answer within this long.
+pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// The longest `tar` may take to unpack a model.
+const EXTRACT_TIMEOUT: Duration = Duration::from_secs(300);
+/// How often a waiting download looks for a cancel.
+const POLL: Duration = Duration::from_millis(50);
+
+const PARTIAL_DIR: &str = ".partial";
+const PARTIAL_SUFFIX: &str = ".tar.bz2.part";
+const EXTRACTING_SUFFIX: &str = ".extracting";
+const REPLACED_INFIX: &str = ".replaced-";
+
+const CANCELLED: &str = "Download cancelled.";
+const STALLED: &str = "The download stalled. Press Download to resume.";
+const CONNECT_TIMEOUT: &str = "Could not reach the download server. Press Download to try again.";
+const WRONG_RANGE: &str = "The download server returned an unexpected range. Press Download to restart.";
+const OVERSIZE: &str = "The download is larger than expected and was corrupted. Try again.";
+const CORRUPTED: &str = "The download was corrupted. Try again.";
+const INTERRUPTED: &str = "The download was interrupted. Press Download to resume.";
+const EXTRACT_TIMED_OUT: &str =
+    "Unpacking the voice model took too long. Check that the disk has free space and try again.";
+const MISSING_FILES: &str = "The downloaded model is missing expected files.";
+
+/// The partial files this process is downloading into, across every manager over the same folder
+/// (the desktop makes one per download): one model is never downloaded twice at once, and never
+/// deleted while it downloads.
+static ACTIVE: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// How far a download in `phase` is, as the model manager shows it.
+#[must_use]
+pub fn download_percentage(phase: DownloadPhase, downloaded: u64, total: u64) -> u8 {
+    let of = |share: u64| {
+        let total = u128::from(total.max(1));
+        let scaled = (u128::from(downloaded) * u128::from(share) * 2 + total) / (total * 2);
+        u8::try_from(scaled.min(u128::from(share))).unwrap_or(100)
+    };
+    match phase {
+        DownloadPhase::Download => of(90),
+        DownloadPhase::Verify => 90,
+        DownloadPhase::Extract => 90 + of(10),
+    }
+}
 
 /// Owned download specification so both static catalog entries and test fixtures
 /// can be managed identically.
@@ -159,6 +203,8 @@ pub struct DownloadProgress {
     pub downloaded: u64,
     /// Total expected bytes.
     pub total: u64,
+    /// See [`download_percentage`].
+    pub percentage: u8,
 }
 
 /// Progress callback.
@@ -177,6 +223,8 @@ pub struct SpeechModelManagerOptions {
     pub catalog: Option<Vec<DownloadModelSpec>>,
     /// Per-read stall timeout.
     pub stall_timeout: Duration,
+    /// How long the server may take to answer.
+    pub connect_timeout: Duration,
     /// Optional progress callback.
     pub progress: Option<ProgressCallback>,
     /// Optional rename hook (defaults to `std::fs::rename`).
@@ -187,7 +235,14 @@ impl SpeechModelManagerOptions {
     /// Create options with a root directory and sensible defaults.
     #[must_use]
     pub fn new(root: PathBuf) -> Self {
-        Self { root, catalog: None, stall_timeout: DEFAULT_STALL_TIMEOUT, progress: None, rename: None }
+        Self {
+            root,
+            catalog: None,
+            stall_timeout: DEFAULT_STALL_TIMEOUT,
+            connect_timeout: DEFAULT_CONNECT_TIMEOUT,
+            progress: None,
+            rename: None,
+        }
     }
 }
 
@@ -244,31 +299,33 @@ pub fn errno_code_name(err: &io::Error) -> Option<&'static str> {
 /// advises checking write permissions to Aiden's data folder.
 #[must_use]
 pub fn disk_failure_message(code: Option<&str>) -> String {
-    match code {
-        Some(c @ ("ENOSPC" | "EDQUOT")) => {
-            format!("Could not save the voice model to disk ({c}). Free up space and try again.")
-        }
-        Some(c) => {
-            format!(
-                "Could not save the voice model to disk ({c}). Check that Aiden can write to its data folder and try again."
-            )
-        }
-        None => "Could not save the voice model to disk. Check that Aiden can write to its data folder and try again."
-            .to_string(),
-    }
+    let code = code.unwrap_or("unknown error");
+    let advice = if matches!(code, "ENOSPC" | "EDQUOT") {
+        "Free up space and try again."
+    } else {
+        "Check that Aiden can write to its data folder and try again."
+    };
+    format!("Aiden couldn't write the voice model to disk: {code}. {advice}")
+}
+
+fn disk_error(err: &io::Error) -> String {
+    disk_failure_message(errno_code_name(err))
 }
 
 /// Format a user-facing archive extraction failure message.
 #[must_use]
 pub fn extract_failure_message(stderr: &str, killed: bool, signal: Option<&str>) -> String {
     let lower = stderr.to_ascii_lowercase();
-    if lower.contains("no space left on device") || lower.contains("enospc") || lower.contains("disk quota exceeded") {
+    if lower.contains("no space left on device") || lower.contains("enospc") {
         return disk_failure_message(Some("ENOSPC"));
     }
-    if killed || signal.is_some() {
-        return "Unpacking the voice model took too long. Check free space and try again.".to_string();
+    if lower.contains("disk quota exceeded") || lower.contains("edquot") {
+        return disk_failure_message(Some("EDQUOT"));
     }
-    "Could not unpack the downloaded voice model. Please try again.".to_string()
+    if killed || signal.is_some() {
+        return EXTRACT_TIMED_OUT.to_string();
+    }
+    "Aiden couldn't unpack the voice model. Press Download to try again.".to_string()
 }
 
 /// Inspect a `.part` path and return its byte count (0 if missing).
@@ -279,7 +336,7 @@ pub fn partial_download_bytes(path: &Path) -> Result<u64, String> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
             if !meta.is_file() {
-                let code = if meta.is_dir() { "EISDIR" } else { "EINVAL" };
+                let code = if meta.is_dir() { "EISDIR" } else { "EEXIST" };
                 return Err(disk_failure_message(Some(code)));
             }
             Ok(meta.len())
@@ -294,10 +351,36 @@ pub struct SpeechModelManager {
     root: PathBuf,
     catalog: Vec<DownloadModelSpec>,
     stall_timeout: Duration,
+    connect_timeout: Duration,
     progress: Option<ProgressCallback>,
     rename: RenameFn,
     states: Mutex<BTreeMap<String, LocalModelDownloadState>>,
     cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    settled: Condvar,
+}
+
+/// One running download: registered while it lives, so nothing starts or deletes the same model.
+struct Running<'a> {
+    manager: &'a SpeechModelManager,
+    id: &'a str,
+    part: PathBuf,
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        locked(&ACTIVE).remove(&self.part);
+        locked(&self.manager.cancels).remove(self.id);
+        self.manager.settled.notify_all();
+    }
+}
+
+/// What the network thread reports, in order: one head, then chunks until the end or an error.
+enum Arrival {
+    Head { status: u16, content_range: Option<String> },
+    Chunk(Vec<u8>),
+    End,
+    Unreachable,
+    Broken,
 }
 
 impl SpeechModelManager {
@@ -312,15 +395,17 @@ impl SpeechModelManager {
             root: options.root,
             catalog,
             stall_timeout: options.stall_timeout,
+            connect_timeout: options.connect_timeout,
             progress: options.progress,
             rename,
             states: Mutex::new(BTreeMap::new()),
             cancels: Mutex::new(HashMap::new()),
+            settled: Condvar::new(),
         }
     }
 
     fn find_spec(&self, model_id: &str) -> Result<&DownloadModelSpec, String> {
-        self.catalog.iter().find(|m| m.id == model_id).ok_or_else(|| format!("Unknown speech model: {model_id}"))
+        self.catalog.iter().find(|m| m.id == model_id).ok_or_else(|| format!("Unknown model \"{model_id}\"."))
     }
 
     /// Path to a model's installed directory.
@@ -332,7 +417,11 @@ impl SpeechModelManager {
     /// Path to a model's `.part` file under `.partial/`.
     #[must_use]
     pub fn partial_path(&self, model_id: &str) -> PathBuf {
-        self.root.join(".partial").join(format!("{model_id}.tar.bz2.part"))
+        self.root.join(PARTIAL_DIR).join(format!("{model_id}{PARTIAL_SUFFIX}"))
+    }
+
+    fn is_active(&self, model_id: &str) -> bool {
+        locked(&ACTIVE).contains(&self.partial_path(model_id))
     }
 
     /// Whether all required files for `model_id` are present on disk.
@@ -379,43 +468,49 @@ impl SpeechModelManager {
     /// Snapshot of active and failed download states.
     #[must_use]
     pub fn local_model_download_states(&self) -> Vec<LocalModelDownloadState> {
-        self.states.lock().map(|guard| guard.values().cloned().collect()).unwrap_or_default()
+        locked(&self.states).values().cloned().collect()
     }
 
     /// Cancel an active download, keeping its partial file for resume.
     pub fn cancel_download(&self, model_id: &str) -> bool {
-        let flag = self.cancels.lock().ok().and_then(|guard| guard.get(model_id).cloned());
-        if let Some(flag) = flag {
-            flag.store(true, Ordering::SeqCst);
-            if let Ok(mut states) = self.states.lock() {
-                states.remove(model_id);
-            }
-            true
-        } else {
-            false
-        }
+        let Some(flag) = locked(&self.cancels).get(model_id).cloned() else {
+            return false;
+        };
+        flag.store(true, Ordering::SeqCst);
+        locked(&self.states).remove(model_id);
+        true
     }
 
-    /// Remove an installed model directory and any partial download.
-    pub fn delete_model(&self, model_id: &str) -> io::Result<()> {
-        let dir = self.model_dir(model_id);
-        if dir.exists() {
-            fs::remove_dir_all(&dir)?;
+    /// `stopDownloads`: cancels every download this manager runs and waits up to `wait` for them
+    /// to settle. Returns whether they all did.
+    pub fn stop_downloads(&self, wait: Duration) -> bool {
+        let running: Vec<String> = locked(&self.cancels).keys().cloned().collect();
+        for id in running {
+            self.cancel_download(&id);
         }
-        let part = self.partial_path(model_id);
-        if part.exists() {
-            drop(fs::remove_file(&part));
+        let (cancels, _) = self
+            .settled
+            .wait_timeout_while(locked(&self.cancels), wait, |cancels| !cancels.is_empty())
+            .unwrap_or_else(PoisonError::into_inner);
+        cancels.is_empty()
+    }
+
+    /// Remove an installed model directory and any partial download. Only an id of the catalog
+    /// names a folder: a paired phone sends this one, and `..` is not a model.
+    pub fn delete_model(&self, model_id: &str) -> Result<(), String> {
+        self.find_spec(model_id)?;
+        if self.is_active(model_id) {
+            return Err("Cancel the model download before deleting it.".to_string());
         }
-        if let Ok(mut states) = self.states.lock() {
-            states.remove(model_id);
-        }
-        Ok(())
+        locked(&self.states).remove(model_id);
+        remove_if_present(fs::remove_dir_all(self.model_dir(model_id)))?;
+        remove_if_present(fs::remove_file(self.partial_path(model_id)))
     }
 
     /// Clean up stale staging directories, oversized/unknown partials, and
-    /// recover or remove `.replaced-<ts>` backups.
+    /// recover or remove `.replaced-<n>` backups. Nothing of a running download is touched.
     pub fn cleanup_leftovers(&self) -> io::Result<()> {
-        let partial_dir = self.root.join(".partial");
+        let partial_dir = self.root.join(PARTIAL_DIR);
         if partial_dir.is_dir() {
             for entry in fs::read_dir(&partial_dir)?.flatten() {
                 let path = entry.path();
@@ -423,17 +518,18 @@ impl SpeechModelManager {
                 let Some(name_str) = name.to_str() else {
                     continue;
                 };
-                let Some(model_id) = name_str.strip_suffix(".tar.bz2.part") else {
-                    drop(fs::remove_file(&path));
+                let model_id = name_str.strip_suffix(PARTIAL_SUFFIX);
+                if model_id.is_some_and(|id| self.is_active(id)) {
                     continue;
-                };
-                let spec = self.catalog.iter().find(|m| m.id == model_id);
-                let keep = match (spec, fs::metadata(&path)) {
-                    (Some(s), Ok(meta)) if meta.is_file() => meta.len() < s.bytes,
+                }
+                let spec = model_id.and_then(|id| self.find_spec(id).ok());
+                // A partial of exactly the pinned size only needs verifying, so it stays.
+                let keep = match (spec, fs::symlink_metadata(&path)) {
+                    (Some(s), Ok(meta)) if meta.is_file() => meta.len() <= s.bytes,
                     _ => false,
                 };
                 if !keep {
-                    drop(fs::remove_file(&path));
+                    drop(fs::remove_file(&path).or_else(|_| fs::remove_dir_all(&path)));
                 }
             }
         }
@@ -445,14 +541,24 @@ impl SpeechModelManager {
                 let Some(name_str) = name.to_str() else {
                     continue;
                 };
-                if name_str == ".partial" {
+                if name_str == PARTIAL_DIR || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                     continue;
                 }
-                if name_str.ends_with(".extracting") || (name_str.starts_with('.') && name_str.contains(".staging-")) {
+                if let Some(model_id) = name_str.strip_suffix(EXTRACTING_SUFFIX) {
+                    if !self.is_active(model_id) {
+                        drop(fs::remove_dir_all(&path));
+                    }
+                    continue;
+                }
+                if name_str.starts_with('.') && name_str.contains(".staging-") {
                     drop(fs::remove_dir_all(&path));
                     continue;
                 }
-                if let Some((model_id, _ts)) = name_str.split_once(".replaced-") {
+                if let Some((model_id, stamp)) = name_str.rsplit_once(REPLACED_INFIX)
+                    && !stamp.is_empty()
+                    && stamp.bytes().all(|b| b.is_ascii_digit())
+                    && !self.is_active(model_id)
+                {
                     let live = self.root.join(model_id);
                     if live.exists() {
                         drop(fs::remove_dir_all(&path));
@@ -466,333 +572,387 @@ impl SpeechModelManager {
     }
 
     fn emit_progress(&self, model_id: &str, phase: DownloadPhase, downloaded: u64, total: u64) {
-        if let Ok(mut states) = self.states.lock() {
-            states.insert(
+        let percentage = download_percentage(phase, downloaded, total);
+        // A cancelled download is no longer listed, even while it winds down.
+        if locked(&self.cancels).get(model_id).is_some_and(|flag| !flag.load(Ordering::SeqCst)) {
+            locked(&self.states).insert(
                 model_id.to_string(),
                 LocalModelDownloadState {
                     model_id: model_id.to_string(),
                     status: LocalModelDownloadStatus::Downloading,
-                    phase: Some(phase),
-                    downloaded,
-                    total,
+                    phase,
+                    percentage,
                     error: None,
                 },
             );
         }
         if let Some(cb) = &self.progress {
-            cb(DownloadProgress { model_id: model_id.to_string(), phase, downloaded, total });
+            cb(DownloadProgress { model_id: model_id.to_string(), phase, downloaded, total, percentage });
         }
     }
 
-    fn record_failure(&self, model_id: &str, total: u64, message: &str) {
-        if let Ok(mut states) = self.states.lock() {
-            states.insert(
-                model_id.to_string(),
-                LocalModelDownloadState {
-                    model_id: model_id.to_string(),
-                    status: LocalModelDownloadStatus::Failed,
-                    phase: None,
-                    downloaded: 0,
-                    total,
-                    error: Some(message.to_string()),
-                },
-            );
-        }
+    /// The failed state keeps how far the download got.
+    fn record_failure(&self, model_id: &str, message: &str) {
+        let mut states = locked(&self.states);
+        let (phase, percentage) =
+            states.get(model_id).map_or((DownloadPhase::Download, 0), |state| (state.phase, state.percentage));
+        states.insert(
+            model_id.to_string(),
+            LocalModelDownloadState {
+                model_id: model_id.to_string(),
+                status: LocalModelDownloadStatus::Failed,
+                phase,
+                percentage,
+                error: Some(message.to_string()),
+            },
+        );
     }
 
     /// Download, verify (SHA-256), extract/place, prune, and atomically install
     /// `model_id`. Manual-only: called only on explicit user action.
     pub fn download_model(&self, model_id: &str) -> Result<(), String> {
-        let spec = self.find_spec(model_id)?.clone();
-        let cancel_flag = Arc::new(AtomicBool::new(false));
-        if let Ok(mut cancels) = self.cancels.lock() {
-            cancels.insert(spec.id.clone(), Arc::clone(&cancel_flag));
+        let spec = self.find_spec(model_id)?;
+        let part = self.partial_path(model_id);
+        if !locked(&ACTIVE).insert(part.clone()) {
+            return Err("This model is already downloading.".to_string());
         }
+        let cancelled = Arc::new(AtomicBool::new(false));
+        locked(&self.cancels).insert(spec.id.clone(), Arc::clone(&cancelled));
+        let running = Running { manager: self, id: &spec.id, part };
 
-        let result = self.download_model_inner(&spec, &cancel_flag);
-
-        if let Ok(mut cancels) = self.cancels.lock() {
-            cancels.remove(&spec.id);
-        }
-        match &result {
+        let result = self.download_model_inner(spec, &running.part, &cancelled);
+        let result = match result {
+            Err(_) if cancelled.load(Ordering::SeqCst) => {
+                locked(&self.states).remove(&spec.id);
+                Err(CANCELLED.to_string())
+            }
+            Err(message) => {
+                self.record_failure(&spec.id, &message);
+                Err(message)
+            }
             Ok(()) => {
-                if let Ok(mut states) = self.states.lock() {
-                    states.remove(&spec.id);
-                }
+                locked(&self.states).remove(&spec.id);
+                Ok(())
             }
-            Err(msg) => {
-                if cancel_flag.load(Ordering::SeqCst) {
-                    if let Ok(mut states) = self.states.lock() {
-                        states.remove(&spec.id);
-                    }
-                } else {
-                    self.record_failure(&spec.id, spec.bytes, msg);
-                }
-            }
-        }
+        };
+        drop(running);
         result
     }
 
-    fn download_model_inner(&self, spec: &DownloadModelSpec, cancel_flag: &AtomicBool) -> Result<(), String> {
-        let partial_dir = self.root.join(".partial");
-        fs::create_dir_all(&partial_dir).map_err(|err| disk_failure_message(errno_code_name(&err)))?;
+    fn download_model_inner(
+        &self,
+        spec: &DownloadModelSpec,
+        part_path: &Path,
+        cancelled: &AtomicBool,
+    ) -> Result<(), String> {
+        self.emit_progress(&spec.id, DownloadPhase::Download, 0, spec.bytes);
+        create_private_dir(&self.root.join(PARTIAL_DIR)).map_err(|err| disk_error(&err))?;
 
-        let part_path = self.partial_path(&spec.id);
-        let existing = partial_download_bytes(&part_path)?;
-        let resume_from = if existing > 0 && existing < spec.bytes {
-            existing
-        } else {
-            if existing > 0 {
-                drop(fs::remove_file(&part_path));
+        let mut have = partial_download_bytes(part_path)?;
+        if have > spec.bytes {
+            fs::remove_file(part_path).map_err(|err| disk_error(&err))?;
+            have = 0;
+        }
+        // A partial of the full size only needs verifying.
+        if have < spec.bytes {
+            self.fetch_into(spec, part_path, have, cancelled)?;
+        }
+
+        // Verify the whole partial in one pass, which covers resumed bytes too.
+        self.emit_progress(&spec.id, DownloadPhase::Verify, spec.bytes, spec.bytes);
+        let actual_sha = sha256_file(part_path, cancelled).map_err(|err| disk_error(&err))?;
+        if cancelled.load(Ordering::SeqCst) {
+            return Err(CANCELLED.to_string());
+        }
+        if actual_sha != spec.sha256 {
+            drop(fs::remove_file(part_path));
+            return Err(CORRUPTED.to_string());
+        }
+
+        self.emit_progress(&spec.id, DownloadPhase::Extract, 0, 1);
+        let staging = self.root.join(format!("{}{EXTRACTING_SUFFIX}", spec.id));
+        let installed =
+            stage(spec, part_path, &staging, cancelled).and_then(|()| self.replace_install(&spec.id, &staging));
+        if let Err(message) = installed {
+            drop(fs::remove_dir_all(&staging));
+            return Err(message);
+        }
+        drop(fs::remove_file(part_path));
+        self.emit_progress(&spec.id, DownloadPhase::Extract, 1, 1);
+        Ok(())
+    }
+
+    /// Append the archive's remaining bytes to the partial, resuming from `have`.
+    fn fetch_into(
+        &self,
+        spec: &DownloadModelSpec,
+        part_path: &Path,
+        have: u64,
+        cancelled: &AtomicBool,
+    ) -> Result<(), String> {
+        let arrivals = fetch(&spec.url, have, self.connect_timeout);
+        let mut offset = match next_arrival(&arrivals, self.connect_timeout, CONNECT_TIMEOUT, cancelled)? {
+            Arrival::Head { status: 206, content_range } => {
+                if content_range.as_deref().and_then(parse_content_range_start) != Some(have) {
+                    drop(fs::remove_file(part_path));
+                    return Err(WRONG_RANGE.to_string());
+                }
+                have
             }
-            0
+            // Verification decides whether the partial is complete and valid.
+            Arrival::Head { status: 416, .. } => return Ok(()),
+            // A 200 to a Range request restarts from zero.
+            Arrival::Head { status: 200..=299, .. } => 0,
+            Arrival::Head { status, .. } => return Err(format!("Download failed: {status}")),
+            Arrival::Unreachable => return Err(CONNECT_TIMEOUT.to_string()),
+            Arrival::Chunk(_) | Arrival::End | Arrival::Broken => return Err(INTERRUPTED.to_string()),
         };
 
-        self.emit_progress(&spec.id, DownloadPhase::Download, resume_from, spec.bytes);
-
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_connect(Some(self.stall_timeout))
-            .timeout_recv_response(Some(self.stall_timeout))
-            .http_status_as_error(false)
-            .build()
-            .into();
-
-        let mut req = agent.get(&spec.url);
-        if resume_from > 0 {
-            req = req.header("Range", &format!("bytes={resume_from}-"));
-        }
-        let resp = req.call().map_err(|err| classify_ureq_error(&err))?;
-
-        let status = resp.status().as_u16();
-        let content_range = resp.headers().get("content-range").and_then(|v| v.to_str().ok()).map(str::to_string);
-
-        let mut offset: u64;
-        let mut file: File;
-
-        if status == 416 {
-            drop(fs::remove_file(&part_path));
-            return Err("Downloaded voice model is corrupted (range unsatisfiable). Please try again.".to_string());
-        } else if status == 206 && resume_from > 0 {
-            let range_start = content_range.as_deref().and_then(parse_content_range_start);
-            if range_start != Some(resume_from) {
-                drop(fs::remove_file(&part_path));
-                return Err("Download offset mismatch; partial discarded. Please restart and try again.".to_string());
-            }
-            offset = resume_from;
-            file = OpenOptions::new()
-                .append(true)
-                .open(&part_path)
-                .map_err(|err| disk_failure_message(errno_code_name(&err)))?;
-        } else if status == 200 {
-            offset = 0;
-            file = OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(true)
-                .open(&part_path)
-                .map_err(|err| disk_failure_message(errno_code_name(&err)))?;
-        } else {
-            return Err(format!("Download failed with HTTP {status}. Please try again."));
-        }
-
-        #[allow(clippy::disallowed_methods, reason = "streams a download to disk")]
-        let mut reader = resp.into_body().into_reader();
-        let (chunk_tx, chunk_rx) = std::sync::mpsc::sync_channel::<io::Result<Vec<u8>>>(4);
-        std::thread::spawn(move || {
-            let mut buf = [0u8; 32 * 1024];
-            loop {
-                match reader.read(&mut buf) {
-                    Ok(0) => {
-                        drop(chunk_tx.send(Ok(Vec::new())));
-                        break;
-                    }
-                    Ok(n) => {
-                        if chunk_tx.send(Ok(buf[..n].to_vec())).is_err() {
-                            break;
-                        }
-                    }
-                    Err(err) => {
-                        drop(chunk_tx.send(Err(err)));
-                        break;
-                    }
-                }
-            }
-        });
-
-        let mut left = self.stall_timeout;
+        let mut file = open_partial(part_path, offset > 0).map_err(|err| disk_error(&err))?;
+        self.emit_progress(&spec.id, DownloadPhase::Download, offset, spec.bytes);
         loop {
-            if cancel_flag.load(Ordering::SeqCst) {
-                return Err("Download cancelled.".to_string());
-            }
-            if left.is_zero() {
-                return Err("Download stalled. Please try again.".to_string());
-            }
-            let step = left.min(Duration::from_millis(50));
-            match chunk_rx.recv_timeout(step) {
-                Ok(Ok(chunk)) if chunk.is_empty() => break,
-                Ok(Ok(chunk)) => {
-                    left = self.stall_timeout;
+            match next_arrival(&arrivals, self.stall_timeout, STALLED, cancelled)? {
+                Arrival::Chunk(chunk) => {
                     let next = offset.saturating_add(chunk.len() as u64);
                     if next > spec.bytes {
                         drop(file);
-                        drop(fs::remove_file(&part_path));
-                        return Err("Downloaded voice model exceeded expected size and may be corrupted.".to_string());
+                        drop(fs::remove_file(part_path));
+                        return Err(OVERSIZE.to_string());
                     }
-                    file.write_all(&chunk).map_err(|err| disk_failure_message(errno_code_name(&err)))?;
+                    file.write_all(&chunk).map_err(|err| disk_error(&err))?;
                     offset = next;
                     self.emit_progress(&spec.id, DownloadPhase::Download, offset, spec.bytes);
-                    if cancel_flag.load(Ordering::SeqCst) {
-                        return Err("Download cancelled.".to_string());
-                    }
                 }
-                Ok(Err(err)) => {
-                    if cancel_flag.load(Ordering::SeqCst) {
-                        return Err("Download cancelled.".to_string());
-                    }
-                    if matches!(err.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock)
-                        || err.to_string().to_ascii_lowercase().contains("timeout")
-                    {
-                        return Err("Download stalled. Please try again.".to_string());
-                    }
-                    return Err(format!("Download interrupted: {err}"));
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    left = left.saturating_sub(step);
-                    if left.is_zero() {
-                        return Err("Download stalled. Please try again.".to_string());
-                    }
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                Arrival::End => break,
+                Arrival::Head { .. } | Arrival::Unreachable | Arrival::Broken => return Err(INTERRUPTED.to_string()),
             }
         }
-        file.flush().map_err(|err| disk_failure_message(errno_code_name(&err)))?;
-        drop(file);
+        file.flush().map_err(|err| disk_error(&err))?;
+        // The server ended cleanly but early: the partial stays, so the next run resumes.
+        if offset < spec.bytes { Err(INTERRUPTED.to_string()) } else { Ok(()) }
+    }
 
-        if offset < spec.bytes {
-            return Err("Download interrupted before all bytes arrived. Please try again.".to_string());
+    /// Publishes `staging` by rename-swap: a previous install is moved aside first and only removed
+    /// once the new files are in place, so a failed commit puts it back.
+    fn replace_install(&self, model_id: &str, staging: &Path) -> Result<(), String> {
+        let target = self.model_dir(model_id);
+        let aside = target.exists().then(|| free_aside_path(&self.root, model_id));
+        if let Some(aside_path) = &aside {
+            (self.rename)(&target, aside_path).map_err(|err| err.to_string())?;
         }
-
-        // Phase: verify SHA-256
-        self.emit_progress(&spec.id, DownloadPhase::Verify, spec.bytes, spec.bytes);
-        let actual_sha = sha256_file(&part_path).map_err(|err| disk_failure_message(errno_code_name(&err)))?;
-        if actual_sha != spec.sha256 {
-            drop(fs::remove_file(&part_path));
-            return Err("Downloaded voice model is corrupted (checksum mismatch). Please try again.".to_string());
-        }
-
-        // Phase: extract / stage
-        self.emit_progress(&spec.id, DownloadPhase::Extract, spec.bytes, spec.bytes);
-        let staging = self.root.join(format!("{}.extracting", spec.id));
-        if staging.exists() {
-            drop(fs::remove_dir_all(&staging));
-        }
-        fs::create_dir_all(&staging).map_err(|err| disk_failure_message(errno_code_name(&err)))?;
-
-        let stage_result = match spec.format {
-            ArchiveFormat::File => self.stage_single_file(spec, &part_path, &staging),
-            ArchiveFormat::TarBz2 => self.stage_tar_bz2(spec, &part_path, &staging),
-        };
-        if let Err(err) = stage_result {
-            drop(fs::remove_dir_all(&staging));
-            return Err(err);
-        }
-
-        // Atomic swap with rollback if final rename fails.
-        let target = self.model_dir(&spec.id);
-        let aside = if target.exists() {
-            let seq = ASIDE_SEQ.fetch_add(1, Ordering::Relaxed);
-            let aside_path = self.root.join(format!("{}.replaced-{seq}", spec.id));
-            (self.rename)(&target, &aside_path).map_err(|err| {
-                drop(fs::remove_dir_all(&staging));
-                err.to_string()
-            })?;
-            Some(aside_path)
-        } else {
-            None
-        };
-
-        if let Err(err) = (self.rename)(&staging, &target) {
-            drop(fs::remove_dir_all(&staging));
+        if let Err(err) = (self.rename)(staging, &target) {
             if let Some(aside_path) = aside {
                 drop(fs::rename(&aside_path, &target));
             }
             return Err(err.to_string());
         }
-
         if let Some(aside_path) = aside {
             drop(fs::remove_dir_all(&aside_path));
         }
-        drop(fs::remove_file(&part_path));
-        Ok(())
-    }
-
-    fn stage_single_file(&self, spec: &DownloadModelSpec, part_path: &Path, staging: &Path) -> Result<(), String> {
-        let (_, filename) = spec.files.first().ok_or_else(|| "Model spec has no target file".to_string())?;
-        let dest = staging.join(filename);
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent).map_err(|err| disk_failure_message(errno_code_name(&err)))?;
-        }
-        fs::rename(part_path, &dest)
-            .or_else(|_| fs::copy(part_path, &dest).map(|_| ()))
-            .map_err(|err| disk_failure_message(errno_code_name(&err)))?;
-        Ok(())
-    }
-
-    fn stage_tar_bz2(&self, spec: &DownloadModelSpec, part_path: &Path, staging: &Path) -> Result<(), String> {
-        let unpack = self.root.join(format!(".{}.staging-unpack", spec.id));
-        if unpack.exists() {
-            drop(fs::remove_dir_all(&unpack));
-        }
-        fs::create_dir_all(&unpack).map_err(|err| disk_failure_message(errno_code_name(&err)))?;
-
-        let output = Command::new("tar").arg("-xjf").arg(part_path).arg("-C").arg(&unpack).output();
-
-        let output = match output {
-            Ok(out) => out,
-            Err(err) => {
-                drop(fs::remove_dir_all(&unpack));
-                return Err(extract_failure_message(&err.to_string(), false, None));
-            }
-        };
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            drop(fs::remove_dir_all(&unpack));
-            return Err(extract_failure_message(&stderr, false, None));
-        }
-
-        // Locate top-level directory inside unpack (or unpack itself) and copy only spec.files.
-        let src_root = find_extracted_root(&unpack, &spec.files).unwrap_or_else(|| unpack.clone());
-        for (_, rel) in &spec.files {
-            let src = src_root.join(rel);
-            if !src.is_file() {
-                drop(fs::remove_dir_all(&unpack));
-                return Err("Could not unpack the downloaded voice model (missing expected file). Please try again."
-                    .to_string());
-            }
-            let dst = staging.join(rel);
-            if let Some(parent) = dst.parent() {
-                fs::create_dir_all(parent).map_err(|err| disk_failure_message(errno_code_name(&err)))?;
-            }
-            fs::rename(&src, &dst)
-                .or_else(|_| fs::copy(&src, &dst).map(|_| ()))
-                .map_err(|err| disk_failure_message(errno_code_name(&err)))?;
-        }
-        drop(fs::remove_dir_all(&unpack));
         Ok(())
     }
 }
 
-fn find_extracted_root(unpack: &Path, files: &[(String, String)]) -> Option<PathBuf> {
-    if files.iter().all(|(_, rel)| unpack.join(rel).is_file()) {
-        return Some(unpack.to_path_buf());
+fn remove_if_present(removed: io::Result<()>) -> Result<(), String> {
+    match removed {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err.to_string()),
+        _ => Ok(()),
     }
-    for entry in fs::read_dir(unpack).ok()?.flatten() {
-        let p = entry.path();
-        if p.is_dir() && files.iter().all(|(_, rel)| p.join(rel).is_file()) {
-            return Some(p);
+}
+
+/// `<id>.replaced-<n>`, the first name no earlier crash left behind.
+fn free_aside_path(root: &Path, model_id: &str) -> PathBuf {
+    let mut n = 1_u64;
+    loop {
+        let path = root.join(format!("{model_id}{REPLACED_INFIX}{n}"));
+        if !path.exists() {
+            return path;
+        }
+        n += 1;
+    }
+}
+
+fn create_private_dir(path: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(path)
+}
+
+fn open_partial(path: &Path, append: bool) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.create(true);
+    if append {
+        options.append(true);
+    } else {
+        options.write(true).truncate(true);
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
+}
+
+/// Requests `url` from byte `have` on a thread of its own, so a cancel never waits for the server.
+/// The thread ends with the connection, or when nobody listens any more.
+fn fetch(url: &str, have: u64, connect_timeout: Duration) -> Receiver<Arrival> {
+    let (tx, rx) = sync_channel(4);
+    let url = url.to_owned();
+    std::thread::spawn(move || {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_connect(Some(connect_timeout))
+            .timeout_recv_response(Some(connect_timeout))
+            .http_status_as_error(false)
+            .build()
+            .into();
+        let mut request = agent.get(&url);
+        if have > 0 {
+            request = request.header("Range", &format!("bytes={have}-"));
+        }
+        let response = match request.call() {
+            Ok(response) => response,
+            Err(err) => {
+                let arrival =
+                    if matches!(err, ureq::Error::Timeout(_)) { Arrival::Unreachable } else { Arrival::Broken };
+                tx.send(arrival).ok();
+                return;
+            }
+        };
+        let content_range = response.headers().get("content-range").and_then(|v| v.to_str().ok()).map(str::to_string);
+        if tx.send(Arrival::Head { status: response.status().as_u16(), content_range }).is_err() {
+            return;
+        }
+        #[allow(clippy::disallowed_methods, reason = "streams a download to disk")]
+        let mut reader = response.into_body().into_reader();
+        let mut buf = [0_u8; 32 * 1024];
+        loop {
+            let arrival = match reader.read(&mut buf) {
+                Ok(0) => Arrival::End,
+                Ok(n) => Arrival::Chunk(buf[..n].to_vec()),
+                Err(_) => Arrival::Broken,
+            };
+            let more = matches!(arrival, Arrival::Chunk(_));
+            if tx.send(arrival).is_err() || !more {
+                return;
+            }
+        }
+    });
+    rx
+}
+
+/// The next arrival within `limit` (else `late`), looking for a cancel as it waits.
+fn next_arrival(
+    arrivals: &Receiver<Arrival>,
+    limit: Duration,
+    late: &str,
+    cancelled: &AtomicBool,
+) -> Result<Arrival, String> {
+    let mut left = limit;
+    loop {
+        if cancelled.load(Ordering::SeqCst) {
+            return Err(CANCELLED.to_string());
+        }
+        let step = left.min(POLL);
+        match arrivals.recv_timeout(step) {
+            Ok(arrival) => return Ok(arrival),
+            Err(RecvTimeoutError::Disconnected) => return Ok(Arrival::Broken),
+            Err(RecvTimeoutError::Timeout) => {
+                left = left.saturating_sub(step);
+                if left.is_zero() {
+                    return Err(late.to_string());
+                }
+            }
         }
     }
-    None
+}
+
+/// Puts the verified download's files, and only those the spec names, into `staging`.
+fn stage(spec: &DownloadModelSpec, part: &Path, staging: &Path, cancelled: &AtomicBool) -> Result<(), String> {
+    drop(fs::remove_dir_all(staging));
+    create_private_dir(staging).map_err(|err| disk_error(&err))?;
+    match spec.format {
+        ArchiveFormat::File => {
+            let [(_, name)] = spec.files.as_slice() else {
+                return Err(format!("{} must name exactly one file.", spec.id));
+            };
+            fs::rename(part, staging.join(name)).map_err(|err| disk_error(&err))?;
+        }
+        ArchiveFormat::TarBz2 => unpack(part, staging, cancelled)?,
+    }
+    let keep: BTreeSet<&Path> = spec.files.iter().map(|(_, rel)| Path::new(rel.as_str())).collect();
+    prune_to_spec(staging, staging, &keep).map_err(|err| disk_error(&err))?;
+    let complete = keep.iter().all(|rel| fs::symlink_metadata(staging.join(rel)).is_ok_and(|meta| meta.is_file()));
+    if complete { Ok(()) } else { Err(MISSING_FILES.to_string()) }
+}
+
+/// `tar -xjf`, stopped by a cancel or after [`EXTRACT_TIMEOUT`].
+fn unpack(archive: &Path, staging: &Path, cancelled: &AtomicBool) -> Result<(), String> {
+    let system = Path::new("/usr/bin/tar");
+    let mut child = Command::new(if system.exists() { system } else { Path::new("tar") })
+        .arg("-xjf")
+        .arg(archive)
+        .arg("-C")
+        .arg(staging)
+        .arg("--strip-components=1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn_locked()
+        .map_err(|err| extract_failure_message(&err.to_string(), false, None))?;
+    let (tx, ended) = channel();
+    if let Some(stderr) = child.stderr.take() {
+        std::thread::spawn(move || {
+            let mut text = Vec::new();
+            let read = stderr.take(64 * 1024).read_to_end(&mut text);
+            tx.send(read.map(|_| String::from_utf8_lossy(&text).into_owned()).unwrap_or_default()).ok();
+        });
+    }
+    // Waits on a channel nobody sends on.
+    let (_open, tick) = channel::<()>();
+    let mut left = EXTRACT_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(_)) => {
+                let stderr = ended.recv_timeout(Duration::from_secs(1)).unwrap_or_default();
+                return Err(extract_failure_message(&stderr, false, None));
+            }
+            Ok(None) => {
+                tick.recv_timeout(POLL).ok();
+                left = left.saturating_sub(POLL);
+            }
+            Err(err) => return Err(extract_failure_message(&err.to_string(), false, None)),
+        }
+        let stop = cancelled.load(Ordering::SeqCst);
+        if stop || left.is_zero() {
+            drop(child.kill());
+            drop(child.wait());
+            return Err(if stop { CANCELLED.to_string() } else { extract_failure_message("", true, None) });
+        }
+    }
+}
+
+/// Removes every file the spec does not name, then the folders that left empty. Returns whether
+/// `current` is empty now.
+fn prune_to_spec(root: &Path, current: &Path, keep: &BTreeSet<&Path>) -> io::Result<bool> {
+    let mut empty = true;
+    for entry in fs::read_dir(current)? {
+        let entry = entry?;
+        let path = entry.path();
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            if prune_to_spec(root, &path, keep)? {
+                fs::remove_dir(&path)?;
+            } else {
+                empty = false;
+            }
+        } else if kind.is_file() && path.strip_prefix(root).is_ok_and(|rel| keep.contains(rel)) {
+            empty = false;
+        } else {
+            fs::remove_file(&path)?;
+        }
+    }
+    Ok(empty)
 }
 
 fn parse_content_range_start(header: &str) -> Option<u64> {
@@ -801,11 +961,12 @@ fn parse_content_range_start(header: &str) -> Option<u64> {
     start_str.parse::<u64>().ok()
 }
 
-fn sha256_file(path: &Path) -> io::Result<String> {
+/// The file's digest; it stops early, with a digest of nothing useful, once cancelled.
+fn sha256_file(path: &Path, cancelled: &AtomicBool) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
+    let mut buf = vec![0_u8; 256 * 1024];
+    while !cancelled.load(Ordering::SeqCst) {
         let n = file.read(&mut buf)?;
         if n == 0 {
             break;
@@ -813,13 +974,6 @@ fn sha256_file(path: &Path) -> io::Result<String> {
         hasher.update(&buf[..n]);
     }
     Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
-}
-
-fn classify_ureq_error(err: &ureq::Error) -> String {
-    match err {
-        ureq::Error::Timeout(_) => "Download stalled. Please try again.".to_string(),
-        other => format!("Download interrupted: {other}"),
-    }
 }
 
 #[cfg(test)]
@@ -860,9 +1014,8 @@ mod tests {
             }
         });
 
-        let root =
-            std::env::temp_dir().join(format!("aiden-voice-drip-test-{}", ASIDE_SEQ.fetch_add(1, Ordering::Relaxed)));
-        drop(fs::remove_dir_all(&root));
+        let folder = tempfile::tempdir().expect("temp folder");
+        let root = folder.path().to_path_buf();
         let spec = DownloadModelSpec {
             id: "drip-model".to_string(),
             name: "Drip Model".to_string(),
@@ -896,6 +1049,5 @@ mod tests {
         let installed = fs::read(root.join("drip-model").join("model.bin")).expect("installed model file");
         assert_eq!(installed, payload);
         drop(server.join());
-        drop(fs::remove_dir_all(&root));
     }
 }

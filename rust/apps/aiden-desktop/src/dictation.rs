@@ -427,8 +427,7 @@ impl LocalVoice {
         manager.is_some_and(|m| m.cancel_download(model_id))
     }
 
-    /// The latest progress of every running download, as the model manager shows it
-    /// (`emit`'s percentage: download 0–90, verify 90, extract 90–100).
+    /// The latest progress of every running download, as the model manager shows it.
     pub fn download_progress(
         &self,
     ) -> std::collections::BTreeMap<String, aiden_feature_voice::local_voice::ModelDownloadProgressView> {
@@ -440,13 +439,12 @@ impl LocalVoice {
             .iter()
             .map(|(id, d)| {
                 let view = d.progress.as_ref().map_or_else(ModelDownloadProgressView::default, |p| {
-                    let ratio = p.downloaded as f64 / p.total.max(1) as f64;
-                    let (phase, percentage) = match p.phase {
-                        DownloadPhase::Download => (ModelDownloadPhase::Download, (ratio * 90.0).round().min(90.0)),
-                        DownloadPhase::Verify => (ModelDownloadPhase::Verify, 90.0),
-                        DownloadPhase::Extract => (ModelDownloadPhase::Extract, 90.0 + (ratio * 10.0).round()),
+                    let phase = match p.phase {
+                        DownloadPhase::Download => ModelDownloadPhase::Download,
+                        DownloadPhase::Verify => ModelDownloadPhase::Verify,
+                        DownloadPhase::Extract => ModelDownloadPhase::Extract,
                     };
-                    ModelDownloadProgressView { percentage: percentage.clamp(0.0, 100.0) as u8, phase }
+                    ModelDownloadProgressView { percentage: p.percentage, phase }
                 });
                 (id.clone(), view)
             })
@@ -476,7 +474,7 @@ impl LocalVoice {
                 host.release();
                 idle.lock().unwrap_or_else(PoisonError::into_inner).unloader.forget();
             }
-            let result = manager.delete_model(&id).map_err(|e| e.to_string());
+            let result = manager.delete_model(&id);
             let mut jobs = jobs.lock().unwrap_or_else(PoisonError::into_inner);
             jobs.running.remove(&id);
             jobs.finished.push((id, result));

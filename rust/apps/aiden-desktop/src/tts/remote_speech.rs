@@ -382,7 +382,7 @@ impl AidenRemoteSpeechDependencies for DesktopSpeech {
 
     fn delete_model(&self, id: String) -> BoxFut<'_, HostResult<()>> {
         self.blocking(move |parts| {
-            let deleted = parts.manager().delete_model(&id).map_err(|e| HostError::msg(e.to_string()));
+            let deleted = parts.manager().delete_model(&id).map_err(HostError::msg);
             parts.downloads.forget(&id);
             parts.jobs.post(crate::hosts::voice::reload_voice_models);
             deleted
