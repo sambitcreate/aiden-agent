@@ -4564,13 +4564,18 @@ fn image_preview_dialog(s: &App, name: &str, image: &rune::Image) -> El {
 }
 
 fn handle_bot_pane_text(app: &mut App, text: BotPaneText) {
-    if let BotPaneText::Composer(val) = text {
-        super::composer_sync::detach(app);
-        app.bots_ui.composer_slash_selected = 0;
-        if app.bots_ui.composer_slash_dismissed.as_deref() != Some(val.as_str()) {
-            app.bots_ui.composer_slash_dismissed = None;
+    match text {
+        BotPaneText::Composer(val) => {
+            super::composer_sync::detach(app);
+            app.bots_ui.composer_slash_selected = 0;
+            if app.bots_ui.composer_slash_dismissed.as_deref() != Some(val.as_str()) {
+                app.bots_ui.composer_slash_dismissed = None;
+            }
+            app.bots_ui.chat_pane.draft = val;
         }
-        app.bots_ui.chat_pane.draft = val;
+        BotPaneText::QuestionCustom(val) => app.bots_ui.chat_pane.question_custom = val,
+        // Only a paired computer's Bot chat has a find field in its pane.
+        BotPaneText::FindQuery(_) => {}
     }
 }
 

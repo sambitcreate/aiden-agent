@@ -3295,6 +3295,9 @@ impl BotChatPaneState {
                 effects.push(BotChatEffect::RespondPlan { bot_id: self.bot_id.clone(), plan_id, decision });
             }
             BotChatPaneAction::SelectQuestionOption { label } => {
+                // Picking an answer drops the one being typed (`selectOption`, `toggleMulti`).
+                self.question_custom_open = false;
+                self.question_custom.clear();
                 if self.current_question().is_some_and(|question| question.multi_select) {
                     if self.question_selected.contains(&label) {
                         self.question_selected.retain(|chosen| *chosen != label);

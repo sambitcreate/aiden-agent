@@ -334,6 +334,9 @@ impl RemoteQuestionDraft {
     }
 
     fn choose(&mut self, label: String) {
+        // Picking an answer drops the one being typed (`selectOption`, `toggleMulti`).
+        self.custom_open = false;
+        self.custom.clear();
         let multi = self
             .prompt
             .as_ref()

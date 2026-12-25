@@ -447,6 +447,11 @@ fn several_questions_are_answered_one_at_a_time_and_sent_together() {
     click_named(&mut h, "Next");
     h.click("rb-question-custom-toggle");
     h.settle();
+    set_text(&mut h, "rb-question-custom", "Never mind");
+    choose(&mut h, "Hello");
+    assert!(h.by_key("rb-question-custom").is_none(), "picking an answer drops the one being typed");
+    h.click("rb-question-custom-toggle");
+    h.settle();
     set_text(&mut h, "rb-question-custom", "  Back soon  ");
     click_named(&mut h, "Submit");
     let sent = question_answers(&h);

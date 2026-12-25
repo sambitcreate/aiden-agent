@@ -3733,6 +3733,25 @@ fn several_questions_are_answered_together_and_the_next_prompt_starts_empty() {
     assert!(states(&h, "button", "Submit").iter().any(|s| s == "disabled"), "nothing is chosen for it yet");
 }
 
+/// rust-only (`selectOption` at renderer/components/ask-user-question-composer.tsx:133): an option picked
+/// after typing an own answer is the answer that is sent
+#[test]
+fn picking_an_option_drops_the_answer_that_was_being_typed() {
+    let mut h = mount_pane(running(|snap| snap.question = Some(colour_question())));
+    h.click("bcp-question-custom-toggle");
+    h.settle();
+    set_text(&mut h, "bcp-question-custom", "Teal");
+    h.click("bcp-question-option-Red");
+    h.settle();
+    assert!(h.by_key("bcp-question-custom").is_none());
+    assert!(click_role(&mut h, "button", "Submit"));
+    h.settle();
+    let Some(BotChatEffect::AnswerQuestion { response, .. }) = h.state().effects.last() else {
+        panic!("the prompt was answered")
+    };
+    assert_eq!((response.answers[0].kind.as_str(), response.answers[0].answer.as_str()), ("option", "Red"));
+}
+
 /// rust-only: a refused send gives its photos back with its words, before anything typed since
 #[test]
 fn a_refused_send_gives_words_and_photos_back() {

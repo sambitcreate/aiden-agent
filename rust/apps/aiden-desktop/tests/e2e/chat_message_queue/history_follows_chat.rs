@@ -71,3 +71,55 @@ fn leaving_a_chat_with_history_open_leaves_both_drafts_alone() {
     open(&mut app, &first);
     assert_eq!(draft(&app), "");
 }
+
+/// Guidance waits for the run to start; `meanwhile` happens, then ↑ opens history and it is refused.
+fn refused_behind_open_history(meanwhile: impl Fn(&mut AppHarness)) {
+    let mut app = launched();
+    hold(&app);
+    send_and_hold(&mut app, "A message from before");
+    let hint = "maximum pending guidance";
+    app.h.update(|s, _| {
+        s.queue.admission_fault_fallback = Some(AdmissionFault::Refuse(RunInputRejectionReason::RunNotActive));
+    });
+    app.fill(COMPOSER_INPUT_KEY, "Guidance nobody took");
+    app.click_button("Choose message action");
+    app.click_role("menuitemradio", "Steer Add guidance without stopping");
+    meanwhile(&mut app);
+    app.h.focus(COMPOSER_INPUT_KEY);
+    app.press("ArrowUp");
+    assert_eq!((draft(&app), history_open(&app)), ("A message from before", true));
+    assert!(!app.has_text_containing(hint));
+    app.h.update(|s, _| {
+        s.queue.admission_fault_fallback = Some(AdmissionFault::Refuse(RunInputRejectionReason::Capacity));
+    });
+    app.wait_until("the refusal", |a| a.has_text_containing(hint));
+    assert_eq!((draft(&app), history_open(&app)), ("Guidance nobody took", false));
+    app.h.focus(COMPOSER_INPUT_KEY);
+    app.press("Escape");
+    assert_eq!(draft(&app), "Guidance nobody took");
+    release(&app);
+}
+
+/// rust-only (`closeHistoryForExternalUpdate` at renderer/components/composer.tsx:708): refused
+/// guidance comes back as the draft, not joined to a message that was only being looked at.
+#[test]
+fn guidance_refused_while_history_is_open_is_not_lost() {
+    refused_behind_open_history(|_| {});
+}
+
+/// rust-only: the same after the person went to another page and came back before the answer.
+#[test]
+fn guidance_refused_after_coming_back_to_open_history_is_not_lost() {
+    refused_behind_open_history(|app| {
+        let chat_id = app.state().open_chat_id().expect("the chat").to_owned();
+        app.h.update(|s, _| {
+            assert!(s.composer.sending, "the guidance waits for the run to start");
+            s.navigate(Route::Home);
+            s.sync();
+            s.navigate(Route::Chat { chat_id });
+            s.sync();
+        });
+        app.pump();
+        assert!(!app.state().composer.sending, "leaving put the guidance aside");
+    });
+}

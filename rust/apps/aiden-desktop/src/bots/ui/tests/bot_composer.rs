@@ -108,3 +108,91 @@ fn escape_in_an_empty_bot_box_stops_the_reply() {
     h.settle();
     assert!(stopping(&h));
 }
+
+/// rust-only (`customDrafts` at renderer/components/ask-user-question-composer.tsx:31, mounted at
+/// renderer/main/bots/bot-chat-pane.tsx:1838): an answer in the person's own words stays while other
+/// news of the Bots lands, and Submit sends exactly it.
+#[test]
+fn an_answer_in_the_persons_own_words_reaches_the_bot() {
+    use aiden_feature_bots_pages::chat_pane::{BotAskOption, BotAskQuestion, BotPendingQuestion};
+    let (_dir, mut h) = opened();
+    let text = "Which colour should the banner use?";
+    let option = |label: &str| (label.to_owned(), format!("{label} paint"));
+    let options = [option("Red"), option("Blue")];
+    let mut answered =
+        h.state().services.bots.runtime.questions.request(aiden_bot_runtime::bot_questions::BotQuestionRequest {
+            bot_id: "bot-ui-test".to_owned(),
+            wait_id: "wait-1".to_owned(),
+            tool_call_id: "tool-1".to_owned(),
+            questions: vec![aiden_composer_core::ask_user_question::AskUserQuestion {
+                question: text.to_owned(),
+                header: "Colour".to_owned(),
+                multi_select: false,
+                options: options
+                    .iter()
+                    .map(|(label, description)| aiden_composer_core::ask_user_question::AskUserQuestionOption {
+                        label: label.clone(),
+                        description: description.clone(),
+                    })
+                    .collect(),
+            }],
+            signal: None,
+        });
+    assert!(futures_util::FutureExt::now_or_never(&mut answered).is_none(), "the Bot waits");
+    h.update(|s, _| {
+        let snapshot = s.bots_ui.chat_pane.snapshot().expect("the chat").clone();
+        let question = BotPendingQuestion {
+            bot_id: "bot-ui-test".to_owned(),
+            wait_id: "wait-1".to_owned(),
+            tool_call_id: "tool-1".to_owned(),
+            questions: vec![BotAskQuestion {
+                question: text.to_owned(),
+                header: "Colour".to_owned(),
+                multi_select: false,
+                options: options
+                    .iter()
+                    .map(|(label, description)| BotAskOption {
+                        label: label.clone(),
+                        description: Some(description.clone()),
+                    })
+                    .collect(),
+            }],
+        };
+        let state = BotSessionState::Running { submission_id: "s-1".to_owned() };
+        s.bots_ui.chat_pane.on_snapshot(BotLiveSnapshot { seq: 2, state, question: Some(question), ..snapshot });
+    });
+    h.settle();
+    h.click("bcp-question-custom-toggle");
+    h.settle();
+    h.focus("bcp-question-custom");
+    h.type_text("Teal, like the logo");
+    h.update(|s, tx| {
+        let summary = aiden_bot_runtime::live_projection::BotLiveSummary {
+            bot_id: "bot-ui-test".to_owned(),
+            preview: Some("Working".to_owned()),
+            updated_at: None,
+            state: aiden_bot_runtime::live_projection::BotLiveSessionState::Idle,
+            needs_you: true,
+            last_reply_at: None,
+            recent_reply_at: None,
+            last_turn_end: None,
+        };
+        let outcome =
+            crate::bots::live::BotUiOutcome::Summary { bot_id: "bot-ui-test".to_owned(), result: Ok(summary) };
+        s.services.bots.live.report(outcome);
+        crate::app::poll(s, 0.0, tx);
+    });
+    h.settle();
+    assert_eq!(h.state().bots_ui.chat_edits.question_custom.text, "Teal, like the logo");
+    h.click("bcp-question-submit");
+    h.settle();
+    let response = futures_util::FutureExt::now_or_never(answered).expect("answered").expect("a valid answer");
+    assert_eq!(
+        response.answers,
+        [aiden_composer_core::ask_user_question::AskUserQuestionAnswer::Custom {
+            question_index: 0,
+            answer: "Teal, like the logo".to_owned(),
+        }]
+    );
+    assert_eq!(boxed(&h), "", "an answer is not the message draft");
+}

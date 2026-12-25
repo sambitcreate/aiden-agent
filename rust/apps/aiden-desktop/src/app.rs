@@ -3631,6 +3631,7 @@ impl App {
             return;
         }
         let edit = if self.composer_owner == chat_id {
+            aiden_feature_composer::close_history_for_external_update(self);
             &mut self.composer.edit
         } else {
             &mut self.composer_drafts.entry(chat_id.to_owned()).or_default().0

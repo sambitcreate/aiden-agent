@@ -195,6 +195,15 @@ pub fn unwind_blocked_history(h: &mut dyn ComposerHost) {
     }
 }
 
+/// Closes history before words from elsewhere join the draft (`closeHistoryForExternalUpdate`):
+/// they join what the person wrote, not a message that is only being looked at.
+pub fn close_history_for_external_update(h: &mut dyn ComposerHost) {
+    if h.composer().history.open {
+        let mv = dismiss_composer_history(&h.composer().history);
+        show_history_move(h, mv);
+    }
+}
+
 /// Keeps open history level with the chat: it follows the sent messages when they change, and
 /// closes while something else owns the keys. Returns whether anything changed.
 pub fn settle_history(h: &mut dyn ComposerHost) -> bool {
