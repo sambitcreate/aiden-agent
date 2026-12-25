@@ -141,13 +141,18 @@ impl CliRoutineHost {
         };
         let ports: Arc<dyn BotRoutineExecutorPorts> = Arc::new(ports);
         let hook_runtime = runtime.clone();
+        let (deliveries, tasks, reading) =
+            (Arc::clone(&bots.deliveries), Arc::clone(&scheduler.store), runtime.clone());
         let executor = BotRoutineExecutor::new(BotRoutineExecutorDeps {
             store: store.clone(),
             ports: Arc::new(move || {
                 let durable = port_bots.upgrade().is_some_and(|bots| bots.is_durable_active());
                 if durable { Ok(Arc::clone(&ports)) } else { Err(CLI_ROUTINE_DURABLE_REQUIRED.to_owned()) }
             }),
-            deliver: None,
+            deliver: Some(Arc::new(move |result| {
+                let notify = reading.block_on(tasks.get(&result.task_id)).is_none_or(|task| task.notify);
+                deliveries.deliver(result, notify)
+            })),
             after_run: None,
             hook_dispatch: Some(Arc::new(move |event| {
                 if let Some(bots) = port_hooks.upgrade() {
@@ -335,9 +340,10 @@ impl CliBots {
     }
 
     /// Goes on with what was under way when this computer last stopped: messages nobody answered, and
-    /// routine fires with no known end.
+    /// routine fires with no known end. Messages held through quiet hours show when those end.
     pub(super) fn recover(self: &Arc<Self>) {
         self.answer_all_queued();
+        tokio::spawn(Arc::clone(&self.deliveries).show_held(self.stopping.clone()));
         if let Some(host) = self.routine_host() {
             tokio::spawn(host.replay_fires(self.stopping.clone()));
         }

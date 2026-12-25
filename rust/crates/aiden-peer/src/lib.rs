@@ -44,7 +44,8 @@ pub mod transport_codec;
 pub mod types;
 
 pub use bonjour_browse::{
-    MdnsBrowseInterfaces, PEER_BONJOUR_SERVICE_TYPE, create_mdns_peer_bonjour_browse, peer_bonjour_service,
+    PEER_BONJOUR_SERVICE_TYPE, create_loopback_test_browse, create_mdns_peer_bonjour_browse,
+    loopback_test_service_type, peer_bonjour_service,
 };
 pub use bootstrap::{
     PeerBootstrapClient, PeerBootstrapFactory, PeerBootstrapMode, PeerBootstrapOptions, PeerBootstrapRequest,
