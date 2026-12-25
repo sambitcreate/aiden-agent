@@ -186,6 +186,9 @@ ETag/304), `POST`/`DELETE` chat attachments, `PATCH`/`DELETE /chats/{chatId}` (`
 (`serve` writes no fork summaries, as TS `createCliChatForks`), `POST /streams/{streamId}/inputs`, the stream question
 and `POST /questions/{questionId}/respond`, and `GET /chats/{chatId}/skills`.
 
+`aiden serve` (`serve_startup.rs`) also serves `/workspaces/{workspaceId}/files*` and `/git/*` with
+managed worktrees, over the server's own workspaces and its one saved request ledger.
+
 Every other route in the table authenticates and answers 404 `not_found` ("This endpoint is
 unavailable."). `/server` advertises only what is wired, per device in TS order (for example
 `chat-triage-v1`, `chat-run-input-v1`, `chat-question-prompts-v1`, `chat-skills-v1`,
