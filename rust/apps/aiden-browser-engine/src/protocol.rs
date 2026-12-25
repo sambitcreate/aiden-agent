@@ -88,6 +88,9 @@ pub struct HtmlSnapshotRequest {
     pub column_width: u32,
     pub padding: u32,
     pub timeout_ms: u64,
+    /// The host wants to know when the browser is up. An older one takes the first line as the answer.
+    #[serde(default)]
+    pub announce_browser: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

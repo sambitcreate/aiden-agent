@@ -72,7 +72,7 @@ fn html_and_pdf_files_expose_a_saved_workspace_file_preview_through_the_browser_
     let files_btn =
         app.within(&panel.info.path, "button").into_iter().find(|n| n.name() == Some("Files")).expect("Files");
     app.h.click_node(&files_btn);
-    app.pump();
+    app.wait_until("the listing", |a| a.h.by_key("file-row-notes.md").is_some());
 
     // `/\.(?:html?|pdf)$/iu`: a Markdown file has no Open in Browser.
     select_file(&mut app, "notes.md");
