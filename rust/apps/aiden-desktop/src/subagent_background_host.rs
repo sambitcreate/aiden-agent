@@ -384,18 +384,25 @@ impl DesktopBackgroundDriver {
             );
             Arc::new(aiden_subagents::transcript_store::SubagentTranscriptRecorder::new(options))
         };
-        // TS background runtime `execution.createWatchdogController(...)` for depth-1 runs: the
-        // child's mid-run checks.
-        let watchdog_controller = hooks
-            .prepared_watchdog_controller(&request, &authority)
-            .map(aiden_subagent_tools::watchdog::runner::supervisor_watchdog_controller);
-        let watchdog = watchdog_controller.as_ref().and_then(|c| c.child_hook.clone());
-        let watchdog_boundary = watchdog_controller.and_then(|c| c.boundary_runner);
         let identity = SubagentRunIdentity {
             run_id: snapshot.run_id.clone(),
             group_id: snapshot.group_id.clone(),
             child_id: snapshot.child_id.clone(),
         };
+        // TS background runtime `execution.createWatchdogController(...)` for depth-1 runs: the
+        // child's mid-run checks.
+        let child_model = aiden_subagents::supervisor::ResolvedSupervisorChildModel {
+            provider_id: snapshot.provider_id.clone().unwrap_or_default(),
+            model_id: snapshot.model_id.clone(),
+            thinking_level: launch.execution.thinking_level.clone(),
+            selection_source: aiden_subagents::wire::SubagentModelSelectionSource::Inherited,
+            context_window: None,
+        };
+        let watchdog_controller = hooks
+            .prepared_watchdog_controller(&identity, &request, &authority, &child_model)
+            .map(aiden_subagent_tools::watchdog::runner::supervisor_watchdog_controller);
+        let watchdog = watchdog_controller.as_ref().and_then(|c| c.child_hook.clone());
+        let watchdog_boundary = watchdog_controller.and_then(|c| c.boundary_runner);
         let acceptance_request = request.clone();
         let acceptance_authority = authority.clone();
         let acceptance_signal = signal.clone();

@@ -1811,6 +1811,7 @@ async fn cli_bundle_enforces_watchdog_md_o_nofollow_toctou_digest_trust_additive
                     stop_reason: "stop".to_owned(),
                     text: serde_json::json!({ "severity": "pass", "scopeDrift": false, "findings": [] }).to_string(),
                     had_tool_calls: false,
+                    message: None,
                 })
             })
         }),

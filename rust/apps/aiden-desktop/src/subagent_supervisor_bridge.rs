@@ -13,7 +13,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use aiden_agent_core::AgentToolResult;
-use aiden_pi_ai::{AssistantMessageEvent, Content, Message, MessageContent, StopReason, Tool, UserMessage};
+use aiden_pi_ai::{AssistantMessageEvent, Content, Message, MessageContent, Tool, UserMessage};
 use aiden_subagent_tools::child_harness::{SubagentChildHarness, SubagentChildHarnessSpec};
 use aiden_subagent_tools::file_mutation::workspace_write::{
     SubagentWorkspaceWriteApprovalBrokerV2, WorkspacePermission, WorkspaceWriteBeforeToolCallContext,
@@ -66,6 +66,8 @@ use crate::subagent_tools::child_mcp_read::ChildMcpReadTools;
 pub(super) mod background_host;
 #[path = "subagents_ui/stage_runs.rs"]
 pub(super) mod stage_runs;
+#[path = "subagents_ui/watchdog_review.rs"]
+mod watchdog_review;
 
 /// TS `wrapBackgroundNeedsAttentionApproval` around one lane's interactive requester: a
 /// background child's mid-run approval moves its durable run to `needs_attention` (with the
@@ -968,82 +970,6 @@ enum BrokerShutdown {
     Mcp(Arc<SubagentMcpMutationBrokerV2>),
 }
 
-/// `WatchdogModelCaller` over the desktop model runtime: a tool-free, single-turn call.
-fn pi_watchdog_caller(
-    runtime: Arc<DesktopSubagentRuntime>,
-) -> aiden_subagent_tools::watchdog::runner::WatchdogModelCaller {
-    use aiden_subagent_tools::watchdog::runner::WatchdogModelResponse;
-    Arc::new(move |req, signal| {
-        let runtime = Arc::clone(&runtime);
-        Box::pin(async move {
-            let pi = runtime.pi_runtime.get().ok_or("Model runtime is not ready.")?;
-            let messages = vec![Message::User(UserMessage {
-                content: MessageContent::Text(req.user_prompt),
-                timestamp: runtime.subagent_tools.now_ms() as f64,
-            })];
-            // TS wraps the Watchdog's stream with the same inference isolation.
-            let (mut stream, abort) = crate::subagent_inference::stream_helper_call(
-                &pi,
-                &req.provider_id,
-                &req.model_id,
-                None,
-                req.system_prompt,
-                messages,
-                Vec::new(),
-            )?;
-            let reader = tokio::task::spawn_blocking(move || {
-                let mut last: Option<(aiden_pi_ai::AssistantMessage, StopReason)> = None;
-                let poll = std::time::Duration::from_millis(25);
-                loop {
-                    if signal.is_cancelled() {
-                        abort.abort();
-                        break;
-                    }
-                    let ev = match stream.next_event_timeout(poll) {
-                        Ok(Some(ev)) => ev,
-                        Ok(None) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-                    };
-                    match ev {
-                        AssistantMessageEvent::Done { reason, message } => last = Some((message, reason)),
-                        AssistantMessageEvent::Error { reason, error } => last = Some((error, reason)),
-                        _ => {}
-                    }
-                }
-                last
-            });
-            let Some((msg, stop)) = reader.await.map_err(|e| e.to_string())? else {
-                return Ok(WatchdogModelResponse {
-                    observed_model: None,
-                    stop_reason: "aborted".to_owned(),
-                    text: String::new(),
-                    had_tool_calls: false,
-                });
-            };
-            let text = msg
-                .content
-                .iter()
-                .filter_map(|c| if let Content::Text(t) = c { Some(t.text.as_str()) } else { None })
-                .collect::<Vec<_>>()
-                .join("");
-            let had_tool_calls = msg.content.iter().any(|c| matches!(c, Content::ToolCall(_)));
-            let stop_reason = match stop {
-                StopReason::Error => "error",
-                StopReason::Aborted => "aborted",
-                StopReason::Length => "length",
-                StopReason::ToolUse => "toolUse",
-                _ => "stop",
-            };
-            Ok(WatchdogModelResponse {
-                observed_model: msg.response_model.clone().or_else(|| Some(msg.model.clone())),
-                stop_reason: stop_reason.to_owned(),
-                text,
-                had_tool_calls,
-            })
-        })
-    })
-}
-
 impl DesktopSupervisorHooks {
     /// TS `createForegroundSubagentPersistenceV2({ acceptanceGatesEnabled,
     /// acceptanceReviewerAvailable })` `acceptancePolicyDigests`: the desktop installs the
@@ -1220,66 +1146,6 @@ impl aiden_subagents::acceptance::SubagentAcceptanceReviewerRunnerV2 for Desktop
     }
 }
 
-impl DesktopSupervisorHooks {
-    /// TS `createWatchdogController({ ... })` for one prepared depth-1 run: built before the
-    /// child starts so mid-run checks, the boundary review and a detach share one controller.
-    pub(crate) fn prepared_watchdog_controller(
-        &self,
-        task: &SubagentTaskRequest,
-        authority: &SubagentAuthorityV2,
-    ) -> Option<Arc<aiden_subagent_tools::watchdog::runner::SubagentWatchdogController>> {
-        use aiden_subagent_tools::watchdog::runner::{RunSubagentWatchdogCallInput, run_subagent_watchdog_call};
-        let tools = &self.runtime.subagent_tools;
-        // TS: `createWatchdogController` only for depth-1, non-Bot runs with a workspace; the
-        // canonical workspace root (never a child worktree) resolves approved WATCHDOG.md.
-        let root = self.workspace_root.clone()?;
-        if authority.depth != 1 {
-            return None;
-        }
-        let config = tools.effective_watchdog_config();
-        let (turn_provider, turn_model) = {
-            let (_, p, m) = self.runtime.turn_context(&self.chat_id);
-            (p, m)
-        };
-        let (provider_id, model_id) = match config.model.as_deref().and_then(|m| m.split_once('/')) {
-            Some((p, m)) if !p.is_empty() && !m.is_empty() => (p.to_owned(), m.to_owned()),
-            _ => (turn_provider, turn_model),
-        };
-        let thinking = config.effort.clone().or_else(|| Some(authority.thinking_level.clone()));
-        let caller = pi_watchdog_caller(Arc::clone(&self.runtime));
-        let role = task.role.as_str().to_owned();
-        let label = task.label.clone();
-        let child_task = task.task.clone();
-        let invoke: aiden_subagent_tools::watchdog::runner::WatchdogInvokeFn =
-            Arc::new(move |trigger, changed_files, lsp, recent_work, tool_events, guidance, signal| {
-                let input = RunSubagentWatchdogCallInput {
-                    provider_id: provider_id.clone(),
-                    model_id: model_id.clone(),
-                    thinking_level: thinking.clone(),
-                    trigger,
-                    child_role: role.clone(),
-                    child_label: label.clone(),
-                    child_task: child_task.clone(),
-                    changed_files,
-                    lsp_diagnostics: lsp,
-                    recent_work,
-                    recent_tool_events: tool_events,
-                    trusted_watchdog_guidance: guidance.map(|g| g.content),
-                    verify_response_model: false,
-                    model_aliases: HashMap::new(),
-                    check_spending_refusal: None,
-                    record_usage: None,
-                    record_spending: None,
-                    caller: Arc::clone(&caller),
-                    signal,
-                    timeout_ms: None,
-                };
-                Box::pin(run_subagent_watchdog_call(input))
-            });
-        Some(Arc::new(tools.create_watchdog_controller(root, true, invoke)))
-    }
-}
-
 impl SupervisorHooks for DesktopSupervisorHooks {
     /// TS llm-client `loadPersistedChatForFork`: the chat's saved conversation, only on the V2
     /// run store and only while the chat still belongs to this workspace.
@@ -1347,11 +1213,12 @@ impl SupervisorHooks for DesktopSupervisorHooks {
 
     fn create_watchdog_controller(
         &self,
-        _identity: &aiden_subagents::supervisor::SubagentRunIdentity,
+        identity: &aiden_subagents::supervisor::SubagentRunIdentity,
         task: &SubagentTaskRequest,
         authority: &SubagentAuthorityV2,
+        model: &aiden_subagents::supervisor::ResolvedSupervisorChildModel,
     ) -> Option<aiden_subagents::acceptance::SupervisorWatchdogController> {
-        self.prepared_watchdog_controller(task, authority)
+        self.prepared_watchdog_controller(identity, task, authority, model)
             .map(aiden_subagent_tools::watchdog::runner::supervisor_watchdog_controller)
     }
 

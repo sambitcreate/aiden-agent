@@ -1,9 +1,10 @@
 //! rust-only: what a helper's workspace gives and refuses it, through the real `subagent` tool against
-//! the loopback fake provider: the code check after its edits, the contract a Retry keeps, and the
-//! worktree it works in.
+//! the loopback fake provider: the code check after its edits, the second model's review, the
+//! contract a Retry keeps, and the worktree it works in.
 
 mod code_check;
 mod rerun;
+mod second_model;
 mod settings;
 mod worktree;
 
@@ -75,9 +76,7 @@ fn background_runs(app: &AppHarness) -> Vec<BackgroundSubagentRunV2> {
 fn ended_run(app: &mut AppHarness, label: &str, known: &[String]) -> BackgroundSubagentRunV2 {
     let find = |a: &AppHarness| {
         background_runs(a).into_iter().find(|run| {
-            run.snapshot.label == label
-                && run.snapshot.state.is_terminal()
-                && !known.contains(&run.snapshot.run_id)
+            run.snapshot.label == label && run.snapshot.state.is_terminal() && !known.contains(&run.snapshot.run_id)
         })
     };
     app.wait_until("the background helper ends", |a| find(a).is_some());

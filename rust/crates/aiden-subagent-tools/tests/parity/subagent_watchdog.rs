@@ -448,6 +448,7 @@ async fn run_subagent_watchdog_call_enforces_isolation_non_acp_spending_model_an
                     stop_reason: "stop".to_owned(),
                     text: r#"{"severity":"pass","scopeDrift":false,"findings":[]}"#.to_owned(),
                     had_tool_calls: false,
+                    message: None,
                 })
             })
         }),
@@ -491,6 +492,7 @@ async fn run_subagent_watchdog_call_enforces_isolation_non_acp_spending_model_an
                     stop_reason: "stop".to_owned(),
                     text: "{}".to_owned(),
                     had_tool_calls: false,
+                    message: None,
                 })
             })
         }),
@@ -533,6 +535,7 @@ async fn run_subagent_watchdog_call_enforces_isolation_non_acp_spending_model_an
                     stop_reason: "stop".to_owned(),
                     text: "{}".to_owned(),
                     had_tool_calls: false,
+                    message: None,
                 })
             })
         }),
@@ -576,6 +579,7 @@ async fn run_subagent_watchdog_call_enforces_isolation_non_acp_spending_model_an
                     stop_reason: "stop".to_owned(),
                     text: r#"{"severity":"pass","scopeDrift":false,"findings":[]}"#.to_owned(),
                     had_tool_calls: false,
+                    message: None,
                 })
             })
         }),
@@ -1296,6 +1300,7 @@ async fn run_subagent_watchdog_call_handles_late_rejection_and_post_completion_a
                     stop_reason: "stop".to_owned(),
                     text: r#"{"severity":"pass","scopeDrift":false,"findings":[]}"#.to_owned(),
                     had_tool_calls: false,
+                    message: None,
                 })
             })
         }),

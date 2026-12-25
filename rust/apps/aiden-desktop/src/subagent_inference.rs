@@ -53,6 +53,42 @@ pub(crate) fn stream_helper_call_for_chat(
     messages: Vec<Message>,
     tools: Vec<Tool>,
 ) -> Result<(EventStream, AbortHandle), String> {
+    let mut options = serde_json::Map::new();
+    if let Some(level) = thinking_level.filter(|level| *level != "off") {
+        options.insert("reasoning".to_owned(), Value::String(level.to_owned()));
+    }
+    stream_through_owner(pi, chat_id, provider_id, model_id, options, system_prompt, messages, tools)
+}
+
+/// A helper call that runs once (the Watchdog's review): no tools, `maxTokens` and no prompt cache.
+pub(crate) fn stream_one_off_helper_call(
+    pi: &PiRuntime,
+    provider_id: &str,
+    model_id: &str,
+    options: &aiden_pi_ai::SimpleStreamOptions,
+    system_prompt: String,
+    messages: Vec<Message>,
+) -> Result<(EventStream, AbortHandle), String> {
+    let mut wire = serde_json::Map::new();
+    if let Some(level) = options.reasoning.as_deref().filter(|level| *level != "off") {
+        wire.insert("reasoning".to_owned(), json!(level));
+    }
+    wire.insert("maxTokens".to_owned(), json!(options.max_tokens));
+    wire.insert("cacheRetention".to_owned(), json!("none"));
+    stream_through_owner(pi, None, provider_id, model_id, wire, system_prompt, messages, Vec::new())
+}
+
+#[allow(clippy::too_many_arguments, reason = "stream_helper_call_for_chat with its shaped options")]
+fn stream_through_owner(
+    pi: &PiRuntime,
+    chat_id: Option<&str>,
+    provider_id: &str,
+    model_id: &str,
+    options: serde_json::Map<String, Value>,
+    system_prompt: String,
+    messages: Vec<Message>,
+    tools: Vec<Tool>,
+) -> Result<(EventStream, AbortHandle), String> {
     let model = pi.child_model_value(provider_id, model_id)?;
     let context = serde_json::to_value(Context {
         system_prompt: Some(system_prompt),
@@ -60,10 +96,6 @@ pub(crate) fn stream_helper_call_for_chat(
         tools: (!tools.is_empty()).then_some(tools),
     })
     .map_err(|_| "The isolated provider request could not be serialized.".to_owned())?;
-    let mut options = serde_json::Map::new();
-    if let Some(level) = thinking_level.filter(|level| *level != "off") {
-        options.insert("reasoning".to_owned(), Value::String(level.to_owned()));
-    }
     static NEXT_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let request_id =
         format!("helper-{}-{}", std::process::id(), NEXT_REQUEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
@@ -138,10 +170,16 @@ fn pi_provider(
                 context.messages,
                 context.tools.unwrap_or_default(),
             )?,
-            None => pi.stream_child_with_thinking(
+            None => pi.stream_side_call(
                 &provider_id,
                 &model_id,
-                reasoning.as_deref(),
+                aiden_pi_ai::SimpleStreamOptions {
+                    reasoning,
+                    max_tokens: request.options.get("maxTokens").and_then(Value::as_f64),
+                    cache_retention: (request.options.get("cacheRetention").and_then(Value::as_str) == Some("none"))
+                        .then_some(aiden_pi_ai::CacheRetention::None),
+                    ..aiden_pi_ai::SimpleStreamOptions::default()
+                },
                 context.system_prompt.unwrap_or_default(),
                 context.messages,
                 context.tools.unwrap_or_default(),

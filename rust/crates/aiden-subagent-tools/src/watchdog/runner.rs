@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use aiden_subagents::eligibility::{can_dispatch_subagent_model, is_acp_harness_provider};
+use aiden_subagents::model_selection::{SubagentResponseModelVerification, verify_subagent_response_model};
 use aiden_subagents::wire::SubagentWorktreeSummary;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
@@ -42,6 +43,8 @@ pub struct WatchdogModelResponse {
     pub stop_reason: String,
     pub text: String,
     pub had_tool_calls: bool,
+    /// The whole answer, for the chat's spending and Usage.
+    pub message: Option<Arc<aiden_pi_ai::AssistantMessage>>,
 }
 
 pub type WatchdogModelCaller = Arc<
@@ -84,23 +87,6 @@ pub struct RunSubagentWatchdogCallInput {
     pub caller: WatchdogModelCaller,
     pub signal: Option<CancellationToken>,
     pub timeout_ms: Option<u64>,
-}
-
-fn verify_model_matches(
-    expected_model_id: &str,
-    observed_model: Option<&str>,
-    aliases: &HashMap<String, Vec<String>>,
-) -> Result<(), String> {
-    let Some(obs) = observed_model.filter(|s| !s.is_empty()) else {
-        return Err("Watchdog response omitted observed model id.".to_owned());
-    };
-    if obs == expected_model_id {
-        return Ok(());
-    }
-    if aliases.get(expected_model_id).is_some_and(|list| list.iter().any(|a| a == obs)) {
-        return Ok(());
-    }
-    Err(format!("Watchdog observed model {obs:?} did not match expected {expected_model_id:?}."))
 }
 
 /// `runSubagentWatchdogCall`.
@@ -187,9 +173,14 @@ pub async fn run_subagent_watchdog_call(input: RunSubagentWatchdogCallInput) -> 
     }
 
     if input.verify_response_model
-        && let Err(reason) = verify_model_matches(&input.model_id, resp.observed_model.as_deref(), &input.model_aliases)
+        && let SubagentResponseModelVerification::Failed { message, .. } = verify_subagent_response_model(
+            &input.provider_id,
+            &input.model_id,
+            resp.observed_model.as_deref(),
+            Some(&input.model_aliases),
+        )
     {
-        return SubagentWatchdogCallOutcome::Unavailable { reason };
+        return SubagentWatchdogCallOutcome::Unavailable { reason: message };
     }
 
     if let Some(ref rec) = input.record_spending {
