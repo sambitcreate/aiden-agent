@@ -71,7 +71,7 @@ use aiden_chat_orchestration::{
 use aiden_chats::{AppendMeta, NewChat};
 use aiden_compaction::CompactionEvent;
 use aiden_composer_core::queue::CompactionHoldOutcome;
-use aiden_feature_approvals::{ApprovalReply, ApprovalsState, Decision, PendingApproval};
+use aiden_feature_approvals::{ApprovalReply, ApprovalsState, Decision};
 use aiden_feature_composer::WorkspaceEntry;
 use aiden_generation_core::compaction::CompactionEngine;
 pub use aiden_generation_core::contracts::RunInputMode;
