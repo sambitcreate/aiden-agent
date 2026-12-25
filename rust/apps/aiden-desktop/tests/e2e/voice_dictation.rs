@@ -1001,7 +1001,7 @@ fn composer_dictation_streams_to_gemini_live_and_shows_its_words_while_the_user_
         "usageMetadata": { "promptTokenCount": 100, "candidatesTokenCount": 20, "totalTokenCount": 120 },
     }));
     app.wait_until("the final words", |a| a.state().composer.edit.text == "Please ship the new build");
-    app.wait_until("the mic is idle again", |a| a.button("Start voice input").is_some());
+    app.wait_until("the mic is idle again", |a| a.button("Start voice input").is_some_and(|b| b.info.focusable));
     assert_eq!(live.calls(|c| c.closed), 1, "the socket closes with the dictation");
     assert_eq!(app.state().dictation.gemini_live_transcription.active_count(), 0);
     assert_eq!(*uploads.lock().unwrap(), 0, "the recording itself is not sent");
@@ -1025,7 +1025,7 @@ fn words_gemini_live_finalized_survive_a_lost_connection() {
     app.wait_until("live words", |a| a.state().composer.edit.text == "keep this");
     live.hangs_up();
     app.click_button("Stop recording");
-    app.wait_until("the kept words land", |a| a.button("Start voice input").is_some());
+    app.wait_until("the kept words land", |a| a.button("Start voice input").is_some_and(|b| b.info.focusable));
     assert_eq!(app.state().composer.edit.text, "keep this");
     assert!(!app.has_text("Retry Gemini transcription?"));
     assert_eq!(*uploads.lock().unwrap(), 0);
