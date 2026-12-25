@@ -12,6 +12,7 @@ use aiden_mcp_oauth::client::{DiscoveryOptions, discover_mcp_oauth, refresh_toke
 use aiden_mcp_oauth::hook::challenge_resource_metadata_url;
 use aiden_mcp_oauth::http::UreqHttp;
 use aiden_mcp_oauth::identity::mcp_oauth_binding_for_server as binding_for_server;
+use aiden_mcp_oauth::metadata::AuthorizationServerMetadata;
 use aiden_mcp_oauth::session::{
     ClientInformation, McpOAuthSession, OAuthTokens, mcp_oauth_sign_in_state, session_after_token_invalidation,
     session_matches_mcp_binding, session_with_refreshed_mcp_tokens, session_with_saved_mcp_tokens,
@@ -19,8 +20,10 @@ use aiden_mcp_oauth::session::{
 };
 use aiden_mcp_oauth::{McpOAuthFailure, explain_mcp_oauth_failure};
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 use super::super::credentials::{InsightCredentials, with_credential_writer_lease};
+use super::super::state::http_request;
 use super::super::{now_ms, sha256_hex, sj_to_aj};
 use super::resolve_client_secret;
 
@@ -28,8 +31,10 @@ use super::resolve_client_secret;
 pub(super) const SIGN_IN_FIRST: &str = "Sign in with aiden mcp login";
 /// How long a refresh waits for another process's refresh of the same sign-in.
 const REFRESH_LEASE_WAIT_MS: u64 = 30_000;
-/// How long each request of a refresh may take.
-const REFRESH_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long each request to an authorization server may take.
+const OAUTH_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a server may take to refuse a request without a sign-in.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn text<'v>(server: &'v Value, key: &str) -> Option<&'v str> {
     server.get(key).and_then(Value::as_str)
@@ -261,35 +266,68 @@ struct Renewal {
 impl Renewal {
     /// Finds the authorization server and asks it for new tokens. Blocks.
     fn send(&self) -> Result<OAuthTokens, McpOAuthFailure> {
-        let service_url = self.server.url.as_deref().unwrap_or_default();
-        let mut service_headers = self.server.headers.clone();
-        service_headers.retain(|_, value| !is_mcp_field_secret_marker(value));
-        let http = UreqHttp::with_service_headers(service_url, service_headers.clone())?;
-        let found = discover_mcp_oauth(
-            &http,
-            &DiscoveryOptions {
-                service_url,
-                service_headers,
-                metadata_url: mcp_oauth_metadata_url_for_server(&self.server).map_err(McpOAuthFailure::plain)?,
-                resource_metadata_url: self.resource_metadata_url.clone(),
-                timeout: REFRESH_REQUEST_TIMEOUT,
-                is_current: None,
-            },
-        )?;
-        let metadata = found
-            .authorization_server_metadata
-            .ok_or_else(|| McpOAuthFailure::plain("The authorization server describes no token endpoint."))?;
-        let resource = select_resource(service_url, found.resource_metadata.as_ref())?;
+        let Discovered { http, authority, resource } = discover(&self.server, self.resource_metadata_url.clone())?;
         refresh_tokens(
             &http,
-            &metadata.token_endpoint,
+            &authority.token_endpoint,
             &self.client,
-            &metadata.token_endpoint_auth_methods(),
+            &authority.token_endpoint_auth_methods(),
             &self.refresh_token,
             resource.as_deref(),
-            REFRESH_REQUEST_TIMEOUT,
+            OAUTH_REQUEST_TIMEOUT,
         )
     }
+}
+
+/// Where the sign-in of a connector is made and renewed.
+struct Discovered {
+    http: UreqHttp,
+    authority: AuthorizationServerMetadata,
+    /// The `resource` the tokens are for, when the connector describes one.
+    resource: Option<String>,
+}
+
+/// Finds the authorization server of `server`, for a sign-in and for each renewal: a sign-in with a
+/// server that a renewal cannot find would end with its first token. `resource_metadata_url` is the
+/// place a 401 named. Blocks.
+fn discover(server: &McpServer, resource_metadata_url: Option<String>) -> Result<Discovered, McpOAuthFailure> {
+    let service_url = server.url.as_deref().unwrap_or_default();
+    let mut service_headers = server.headers.clone();
+    service_headers.retain(|_, value| !is_mcp_field_secret_marker(value));
+    let http = UreqHttp::with_service_headers(service_url, service_headers.clone())?;
+    let options = DiscoveryOptions {
+        service_url,
+        service_headers,
+        metadata_url: mcp_oauth_metadata_url_for_server(server).map_err(McpOAuthFailure::plain)?,
+        resource_metadata_url,
+        timeout: OAUTH_REQUEST_TIMEOUT,
+        is_current: None,
+    };
+    let found = discover_mcp_oauth(&http, &options)?;
+    let resource = select_resource(service_url, found.resource_metadata.as_ref())?;
+    let authority = found
+        .authorization_server_metadata
+        .ok_or_else(|| McpOAuthFailure::plain("The authorization server describes no token endpoint."))?;
+    Ok(Discovered { http, authority, resource })
+}
+
+/// The authorization server a person signs in to for `server`.
+///
+/// # Errors
+/// Returns why there is none that Aiden can use.
+pub(super) async fn authorization_server(server: &Value) -> Result<AuthorizationServerMetadata, String> {
+    let server = McpServer::from_value(&sj_to_aj(server));
+    let service_url = server.url.clone().ok_or_else(|| "MCP OAuth server is missing url.".to_owned())?;
+    // The refusal of a request without a sign-in may name the place of the resource metadata.
+    let json = [("content-type".to_owned(), "application/json".to_owned())];
+    let cancel = CancellationToken::new();
+    let refusal = http_request("POST", &service_url, &json, b"{}".to_vec(), PROBE_TIMEOUT, false, &cancel).await;
+    let named = refusal
+        .ok()
+        .and_then(|refusal| refusal.headers.get("www-authenticate").and_then(|it| challenge_resource_metadata_url(it)));
+    let found =
+        tokio::task::spawn_blocking(move || discover(&server, named)).await.map_err(|error| error.to_string())?;
+    found.map(|found| found.authority).map_err(|failure| explain_mcp_oauth_failure(&failure).message)
 }
 
 /// What a Bot's permission for `server` stands on (`mcpCredentialSignature`): its connection and its

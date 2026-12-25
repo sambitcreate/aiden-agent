@@ -315,10 +315,15 @@ pub fn discover_protected_resource_metadata(
     };
     let (status, found) = at(&path)?;
     // Without one for its path, a service may have one for its whole origin.
-    if !path.is_empty() && matches!(status, 400..=499 | 502) {
+    if !path.is_empty() && is_discovery_miss(status) {
         return at("").map(|(_, found)| found);
     }
     Ok(found)
+}
+
+/// `isDiscoveryMiss`: the document is not at this address, so the next one is tried.
+pub(crate) const fn is_discovery_miss(status: u16) -> bool {
+    matches!(status, 400..=499 | 502)
 }
 
 /// The document at `url`, with the status of the last answer.

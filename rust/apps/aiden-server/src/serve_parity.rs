@@ -1980,14 +1980,13 @@ pub mod sessions_usage_cache {
 /// `aiden_mcp::transport::StdioTransport` + `ureq` TLS HTTP, Composio, and OAuth PKCE/OIDC/DCR.
 pub mod mcp_and_oauth {
     use super::credentials::InsightCredentials;
-    use super::state::{http_request, is_loopback_url, read_json_value};
+    use super::state::{http_request, read_json_value};
     use super::*;
     use aiden_mcp::rpc::{McpClient, McpRequester, Transport};
     use aiden_mcp::schema::normalize_mcp_tool_input_schema;
     use aiden_mcp::secret_groups::McpServerSecretScope;
-    use aiden_mcp::server::{McpServer, is_mcp_loopback_service_url, parse_mcp_oauth_metadata_url};
+    use aiden_mcp::server::{McpServer, is_mcp_loopback_service_url};
     use aiden_mcp::transport::{McpStdioTransportOptions, StdioTransport};
-    use aiden_mcp_oauth::metadata::AuthorizationServerMetadata;
     use aiden_mcp_oauth::session::ClientInformation;
     use aiden_shared::redaction::redact_diagnostic_text;
 
@@ -2115,132 +2114,6 @@ pub mod mcp_and_oauth {
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest)
     }
 
-    fn validate_oauth_endpoint(raw_url: &str, label: &str) -> Result<url::Url, String> {
-        let parsed = url::Url::parse(raw_url).map_err(|_| format!("Invalid OAuth {label} URL: {raw_url}"))?;
-        if parsed.scheme() == "https" || (parsed.scheme() == "http" && is_loopback_url(&parsed)) {
-            Ok(parsed)
-        } else {
-            Err(format!("OAuth {label} endpoint must use HTTPS: {raw_url}"))
-        }
-    }
-
-    async fn discover_oauth_metadata(server: &Value, cancel: &CancellationToken) -> Result<Value, String> {
-        // Explicit configured metadata URL takes precedence (never follows protected resource hint to wrong server).
-        if let Some(meta_url) = server.get("authServerMetadataUrl").and_then(Value::as_str) {
-            let service_url = server.get("url").and_then(Value::as_str);
-            let validated_url = parse_mcp_oauth_metadata_url(meta_url, service_url)?;
-            let resp =
-                http_request("GET", &validated_url, &[], Vec::new(), Duration::from_secs(15), false, cancel).await?;
-            if !(200..300).contains(&resp.status) {
-                return Err(format!("Failed to fetch OAuth metadata from {validated_url} (HTTP {})", resp.status));
-            }
-            let doc: Value =
-                serde_json::from_slice(&resp.body).map_err(|e| format!("Invalid OAuth metadata JSON: {e}"))?;
-            validate_oauth_metadata_document(&doc, None)?;
-            return Ok(doc);
-        }
-        // Inline metadata object (if supplied directly in server.oauth.metadata):
-        if let Some(inline) = server.get("oauth").and_then(|o| o.get("metadata")) {
-            validate_oauth_metadata_document(inline, None)?;
-            return Ok(inline.clone());
-        }
-
-        let service_url =
-            server.get("url").and_then(Value::as_str).ok_or_else(|| "MCP OAuth server is missing url.".to_owned())?;
-        let parsed_service = url::Url::parse(service_url).map_err(|e| e.to_string())?;
-        let origin = format!(
-            "{}://{}{}",
-            parsed_service.scheme(),
-            parsed_service.host_str().unwrap_or(""),
-            parsed_service.port().map_or_else(String::new, |p| format!(":{p}"))
-        );
-
-        // 1. Try protected-resource metadata discovery via unauthenticated probe or well-known URL:
-        let mut auth_server_issuer = origin.clone();
-        let probe_resp = http_request(
-            "POST",
-            service_url,
-            &[("content-type".to_owned(), "application/json".to_owned())],
-            b"{}".to_vec(),
-            Duration::from_secs(10),
-            false,
-            cancel,
-        )
-        .await;
-        if let Ok(pr) = probe_resp
-            && let Some(www) = pr.headers.get("www-authenticate")
-            && let Some(start) = www.find("resource_metadata=\"")
-        {
-            let rest = &www[start + "resource_metadata=\"".len()..];
-            if let Some(end) = rest.find('"') {
-                let prm_url = &rest[..end];
-                let _ = validate_oauth_endpoint(prm_url, "resource_metadata")?;
-                if let Ok(prm_resp) =
-                    http_request("GET", prm_url, &[], Vec::new(), Duration::from_secs(10), false, cancel).await
-                    && (200..300).contains(&prm_resp.status)
-                    && let Ok(prm_doc) = serde_json::from_slice::<Value>(&prm_resp.body)
-                    && let Some(first_as) = prm_doc
-                        .get("authorization_servers")
-                        .and_then(Value::as_array)
-                        .and_then(|a| a.first())
-                        .and_then(Value::as_str)
-                {
-                    auth_server_issuer = first_as.trim_end_matches('/').to_owned();
-                }
-            }
-        }
-
-        // 2. Try RFC 8414 first, then OIDC Discovery:
-        let candidates = [
-            format!("{auth_server_issuer}/.well-known/oauth-authorization-server"),
-            format!("{auth_server_issuer}/.well-known/openid-configuration"),
-        ];
-        for candidate in &candidates {
-            let _ = validate_oauth_endpoint(candidate, "discovery")?;
-            if let Ok(resp) =
-                http_request("GET", candidate, &[], Vec::new(), Duration::from_secs(15), false, cancel).await
-                && (200..300).contains(&resp.status)
-                && let Ok(doc) = serde_json::from_slice::<Value>(&resp.body)
-            {
-                validate_oauth_metadata_document(&doc, Some(&auth_server_issuer))?;
-                return Ok(doc);
-            }
-        }
-        Err(format!("Failed to discover OAuth authorization server metadata for {service_url}."))
-    }
-
-    fn validate_oauth_metadata_document(doc: &Value, expected_issuer: Option<&str>) -> Result<(), String> {
-        // A sign-in with a server whose document a refresh cannot read would end with its first token.
-        if AuthorizationServerMetadata::from_value(&sj_to_aj(doc)).is_none() {
-            return Err("OAuth metadata document is invalid.".to_owned());
-        }
-        let issuer = doc
-            .get("issuer")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| "OAuth metadata is missing issuer.".to_owned())?;
-        let _ = validate_oauth_endpoint(issuer, "issuer")?;
-        if let Some(expected) = expected_issuer
-            && issuer.trim_end_matches('/') != expected.trim_end_matches('/')
-        {
-            return Err(format!("OAuth metadata issuer mismatch: expected {expected}, got {issuer}."));
-        }
-        let auth_ep = doc
-            .get("authorization_endpoint")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "OAuth metadata is missing authorization_endpoint.".to_owned())?;
-        let _ = validate_oauth_endpoint(auth_ep, "authorization_endpoint")?;
-        let token_ep = doc
-            .get("token_endpoint")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "OAuth metadata is missing token_endpoint.".to_owned())?;
-        let _ = validate_oauth_endpoint(token_ep, "token_endpoint")?;
-        if let Some(reg_ep) = doc.get("registration_endpoint").and_then(Value::as_str) {
-            let _ = validate_oauth_endpoint(reg_ep, "registration_endpoint")?;
-        }
-        Ok(())
-    }
-
     /// Performs MCP OAuth PKCE sign-in (with RFC 8414 / OIDC discovery, issuer verification,
     /// HTTPS enforcement, DCR or pre-registered confidential client, and encrypted credential storage).
     ///
@@ -2256,12 +2129,9 @@ pub mod mcp_and_oauth {
             .map(ToOwned::to_owned);
 
         let cancel = CancellationToken::new();
-        let meta = discover_oauth_metadata(server, &cancel).await?;
-        let issuer = meta.get("issuer").and_then(Value::as_str).unwrap_or("").to_owned();
-        let auth_endpoint = meta.get("authorization_endpoint").and_then(Value::as_str).unwrap_or("").to_owned();
-        let token_endpoint = meta.get("token_endpoint").and_then(Value::as_str).unwrap_or("").to_owned();
-        let require_iss =
-            meta.get("authorization_response_iss_parameter_supported").and_then(Value::as_bool).unwrap_or(false);
+        let meta = sign_in::authorization_server(server).await?;
+        let require_iss = meta.requires_authorization_response_iss();
+        let (issuer, auth_endpoint, token_endpoint) = (meta.issuer, meta.authorization_endpoint, meta.token_endpoint);
 
         let loopback = options.loopback.unwrap_or_else(|| cli_mcp_oauth_loopback(server, None));
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", loopback.port))
@@ -2280,8 +2150,7 @@ pub mod mcp_and_oauth {
             (ClientInformation::new(cid), client_secret)
         } else {
             let reg_ep = meta
-                .get("registration_endpoint")
-                .and_then(Value::as_str)
+                .registration_endpoint
                 .ok_or_else(|| "OAuth server does not support dynamic client registration.".to_owned())?;
             let client_name =
                 aiden_mcp::presets::mcp_oauth_client_name_for_server(&McpServer::from_value(&sj_to_aj(server)));
@@ -2293,7 +2162,7 @@ pub mod mcp_and_oauth {
             });
             let reg_resp = http_request(
                 "POST",
-                reg_ep,
+                &reg_ep,
                 &[("content-type".to_owned(), "application/json".to_owned())],
                 serde_json::to_vec(&reg_body).map_err(|e| e.to_string())?,
                 Duration::from_secs(15),

@@ -203,6 +203,43 @@ async fn a_renewed_sign_in_keeps_the_refresh_token_the_answer_leaves_out() {
     }
 }
 
+/// A sign-in and its renewals look for the authorization server at the same places, in the same way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sign_in_is_made_only_where_it_can_be_renewed() {
+    let plain = FakeOAuthOptions::default;
+    let cases = [
+        ("at the first place", plain(), None),
+        ("refused there", FakeOAuthOptions { first_place_answers: Some(403), ..plain() }, None),
+        ("below the issuer's path", FakeOAuthOptions { issuer_path: "/realms/acme", ..plain() }, None),
+        (
+            "an error at the first place",
+            FakeOAuthOptions { first_place_answers: Some(500), ..plain() },
+            Some("OAuth metadata request failed (HTTP 500)"),
+        ),
+        (
+            "for another resource",
+            FakeOAuthOptions { other_resource: Some("/other"), ..plain() },
+            Some("does not match this MCP server"),
+        ),
+    ];
+    for (what, options, refusal) in cases {
+        let cli = Cli::new();
+        let oauth = FakeOAuthServer::start(options).await;
+        add(&cli, &entry("remote", &oauth.mcp_url()));
+        if let Some(refusal) = refusal {
+            let refused = cli.refused(&["mcp", "login", "remote"]);
+            assert!(refused.contains(refusal), "{what}: {refused}");
+            assert_eq!(InsightCredentials::new(&cli.agent()).list().await.unwrap(), Vec::<String>::new(), "{what}");
+            continue;
+        }
+        sign_in(&cli, "remote").await;
+        oauth.expire_access_token();
+        assert_eq!(connect(&cli, "remote").await.as_deref(), Ok(&["remote__ping".to_owned()][..]), "{what}");
+        assert_eq!(oauth.seen().refresh_count, 1, "{what}");
+        oauth.stop();
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sign_out_while_the_tokens_are_renewed_stays_signed_out() {
     let cli = Arc::new(Cli::new());

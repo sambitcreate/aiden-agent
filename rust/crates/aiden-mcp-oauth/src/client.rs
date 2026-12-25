@@ -12,7 +12,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use crate::http::{HttpClient, HttpRequest, HttpResponse, TRANSPORT_LIMIT_EXCEEDED};
 use crate::metadata::{
     AuthorizationServerMetadata, DiscoveryState, MetadataOverrideOptions, ProtectedResourceMetadata,
-    discover_protected_resource_metadata, load_mcp_oauth_metadata_override,
+    discover_protected_resource_metadata, is_discovery_miss, load_mcp_oauth_metadata_override,
 };
 use crate::session::{McpOAuthSession, OAuthTokens, mcp_oauth_display_text, same_mcp_oauth_issuer};
 use crate::urls::parse_mcp_oauth_endpoint_url;
@@ -349,34 +349,42 @@ fn string_array(value: Option<&Value>) -> Option<Vec<String>> {
     entries.iter().map(|entry| entry.as_str().map(str::to_owned)).collect()
 }
 
-fn well_known(issuer: &str, suffix: &str) -> Option<String> {
-    let mut url = url::Url::parse(issuer).ok()?;
+/// `buildAuthorizationServerDiscoveryUrls`: where an authorization server may describe itself. An issuer
+/// with a path has RFC 8414's two places first, then OpenID Connect Discovery's, below its own path.
+fn authorization_server_metadata_urls(authorization_server_url: &str) -> Vec<String> {
+    let Ok(mut url) = url::Url::parse(authorization_server_url) else { return Vec::new() };
     let path = url.path().trim_end_matches('/').to_owned();
-    url.set_path(&format!("/.well-known/{suffix}{path}"));
     url.set_query(None);
     url.set_fragment(None);
-    Some(url.to_string())
+    let mut paths = vec![
+        format!("/.well-known/oauth-authorization-server{path}"),
+        format!("/.well-known/openid-configuration{path}"),
+    ];
+    if !path.is_empty() {
+        paths.push(format!("{path}/.well-known/openid-configuration"));
+    }
+    let at = |path: String| {
+        url.set_path(&path);
+        url.to_string()
+    };
+    paths.into_iter().map(at).collect()
 }
 
-/// `discoverAuthorizationServerMetadata`: RFC 8414 first, then the OpenID Connect document, and an
-/// issuer that names another server is refused.
+/// `discoverAuthorizationServerMetadata`: the first document one of the server's places has. A 4xx or
+/// a 502 there means "not here" (`isDiscoveryMiss`). An issuer that names another server is refused.
 pub fn discover_authorization_server_metadata(
     http: &dyn HttpClient,
     authorization_server_url: &str,
     timeout: Duration,
 ) -> Result<AuthorizationServerMetadata, McpOAuthFailure> {
-    let candidates = [
-        well_known(authorization_server_url, "oauth-authorization-server"),
-        well_known(authorization_server_url, "openid-configuration"),
-    ];
-    let mut last_status = None;
-    for candidate in candidates.into_iter().flatten() {
+    let mut last_status = 404;
+    for candidate in authorization_server_metadata_urls(authorization_server_url) {
         let response = http.send(&HttpRequest::get(&candidate).with_timeout(timeout))?;
         if response.truncated {
             return Err(McpOAuthFailure::plain(TRANSPORT_LIMIT_EXCEEDED));
         }
-        if response.status == 404 || response.status == 410 {
-            last_status = Some(response.status);
+        if is_discovery_miss(response.status) {
+            last_status = response.status;
             continue;
         }
         if !(200..300).contains(&response.status) {
@@ -391,7 +399,7 @@ pub fn discover_authorization_server_metadata(
         }
         return Ok(metadata);
     }
-    Err(McpOAuthFailure::plain(format!("OAuth metadata request failed (HTTP {}).", last_status.unwrap_or(404))))
+    Err(McpOAuthFailure::plain(format!("OAuth metadata request failed (HTTP {last_status}).")))
 }
 
 /// The discovery one sign-in uses: a configured metadata document when the server names one,
@@ -1037,5 +1045,71 @@ mod tests {
         let named = find(Some("https://elsewhere.example.test/described")).unwrap().unwrap();
         assert_eq!(named.resource, "https://mcp.example.test/mcp");
         assert!(find(Some("http://10.0.0.1/described")).unwrap_err().message().starts_with("OAuth endpoint URL"));
+    }
+
+    const REALM: &str = "https://as.example.test/realms/acme";
+
+    fn described_as(issuer: &str) -> HttpResponse {
+        let body = format!(
+            r#"{{"issuer":"{issuer}","authorization_endpoint":"{issuer}/authorize","token_endpoint":"{issuer}/token","response_types_supported":["code"]}}"#
+        );
+        HttpResponse::json(200, &body)
+    }
+
+    /// What discovery found for `issuer`, and the addresses it asked.
+    fn discovery(issuer: &str, answer: fn(&HttpRequest) -> HttpResponse) -> (Result<String, String>, Vec<String>) {
+        let http = recording(answer);
+        let found = discover_authorization_server_metadata(&http, issuer, Duration::from_secs(1));
+        let asked = http.requests.lock().unwrap().iter().map(|request| request.url.clone()).collect();
+        (found.map(|found| found.token_endpoint).map_err(|failure| failure.message().to_owned()), asked)
+    }
+
+    #[test]
+    fn an_issuer_with_a_path_may_describe_itself_below_that_path() {
+        let everywhere = [
+            "https://as.example.test/.well-known/oauth-authorization-server/realms/acme",
+            "https://as.example.test/.well-known/openid-configuration/realms/acme",
+            "https://as.example.test/realms/acme/.well-known/openid-configuration",
+        ];
+        let below = |request: &HttpRequest| match request.url.as_str() {
+            "https://as.example.test/realms/acme/.well-known/openid-configuration" => described_as(REALM),
+            _ => HttpResponse::json(404, "{}"),
+        };
+        let (found, asked) = discovery(REALM, below);
+        assert_eq!(found, Ok(format!("{REALM}/token")));
+        assert_eq!(asked, everywhere);
+        let another = |request: &HttpRequest| match request.url.starts_with(REALM) {
+            true => described_as("https://as.example.test/realms/other"),
+            false => HttpResponse::json(404, "{}"),
+        };
+        assert!(discovery(REALM, another).0.is_err(), "the issuer is checked there too");
+        let (found, asked) = discovery("https://as.example.test", |_| HttpResponse::json(410, "{}"));
+        assert_eq!(found, Err("OAuth metadata request failed (HTTP 410).".to_owned()));
+        assert_eq!(asked.len(), 2, "an issuer without a path has two places");
+    }
+
+    type Answer = fn(&HttpRequest) -> HttpResponse;
+
+    #[test]
+    fn a_refusal_or_a_502_at_one_place_goes_on_to_the_next_and_another_error_ends_the_search() {
+        let first_answers: [(Answer, bool); 6] = [
+            (|request| at_the_second_place(request, 400), true),
+            (|request| at_the_second_place(request, 401), true),
+            (|request| at_the_second_place(request, 403), true),
+            (|request| at_the_second_place(request, 502), true),
+            (|request| at_the_second_place(request, 500), false),
+            (|request| at_the_second_place(request, 503), false),
+        ];
+        for (index, (answer, goes_on)) in first_answers.into_iter().enumerate() {
+            let (found, asked) = discovery("https://as.example.test", answer);
+            assert_eq!((found.is_ok(), asked.len()), (goes_on, if goes_on { 2 } else { 1 }), "{index}");
+        }
+    }
+
+    fn at_the_second_place(request: &HttpRequest, first: u16) -> HttpResponse {
+        if request.url.ends_with("/openid-configuration") {
+            return described_as("https://as.example.test");
+        }
+        HttpResponse::json(first, "{}")
     }
 }

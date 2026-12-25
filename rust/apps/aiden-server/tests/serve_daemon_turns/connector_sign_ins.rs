@@ -26,9 +26,12 @@ struct Known {
     method: &'static str,
     /// It describes the connector as a protected resource, and renews only for that resource.
     resource: bool,
+    /// The path of its issuer, and where it describes itself. Its other places refuse the request.
+    described: (&'static str, &'static str),
 }
 
-const PUBLIC: Known = Known { id: "registered", secret: None, method: "none", resource: false };
+const DESCRIBED: (&str, &str) = ("", "/.well-known/oauth-authorization-server");
+const PUBLIC: Known = Known { id: "registered", secret: None, method: "none", resource: false, described: DESCRIBED };
 
 /// An authorization server that describes itself, and renews a sign-in only for its client.
 pub struct Authority {
@@ -61,19 +64,22 @@ impl Authority {
         let service = self.service.lock().unwrap().clone();
         let origin = service.trim_end_matches("/mcp");
         let known = self.known.lock().unwrap().clone();
+        let (issuer_path, described_at) = known.described;
+        let issuer = format!("{origin}{issuer_path}");
         match path {
             "/.well-known/oauth-protected-resource/mcp" if known.resource => {
-                Some((200, json!({ "resource": service.as_str(), "authorization_servers": [origin] })))
+                Some((200, json!({ "resource": service.as_str(), "authorization_servers": [issuer.as_str()] })))
             }
-            "/.well-known/oauth-authorization-server" => {
+            _ if path == described_at => {
                 let at = |path: &str| format!("{origin}{path}");
                 let description = json!({
-                    "issuer": origin, "authorization_endpoint": at("/authorize"), "token_endpoint": at("/token"),
+                    "issuer": issuer.as_str(), "authorization_endpoint": at("/authorize"), "token_endpoint": at("/token"),
                     "response_types_supported": ["code"], "token_endpoint_auth_methods_supported": [known.method],
                 });
                 Some((200, description))
             }
             "/token" => Some(self.token(&service, &known, authorization, body)),
+            _ if path.starts_with("/.well-known/oauth-authorization-server") => Some((403, json!({}))),
             _ if path.starts_with("/.well-known/") => Some((404, json!({}))),
             _ => None,
         }
@@ -250,13 +256,21 @@ async fn a_turn_renews_as_the_client_the_sign_in_was_made_with() {
         Some(client)
     };
     let (basic, post) = ("client_secret_basic", "client_secret_post");
-    let known = |id, secret, method| Known { id, secret, method, resource: false };
+    let known = |id, secret, method| Known { id, secret, method, ..PUBLIC };
+    let realm = Known {
+        resource: true,
+        described: ("/realms/acme", "/realms/acme/.well-known/openid-configuration"),
+        ..PUBLIC
+    };
+    let second_place = Known { described: ("", "/.well-known/openid-configuration"), ..PUBLIC };
     let cases = [
         ("registered, public", registered(None, None), PUBLIC),
         ("registered, by header", registered(Some("s"), Some(basic)), known("registered", Some("s"), basic)),
         ("registered, no method named", registered(Some("s"), None), known("registered", Some("s"), basic)),
         ("registered, in the form", registered(Some("s"), Some(post)), known("registered", Some("s"), post)),
         ("registered, for one resource", registered(None, None), Known { resource: true, ..PUBLIC }),
+        ("registered, described below the issuer's path", registered(None, None), realm),
+        ("registered, refused at the first place", registered(None, None), second_place),
         ("the entry's, by header", None, known("own-client", Some("own secret"), basic)),
         ("the entry's, in the form", None, known("own-client", Some("own secret"), post)),
         ("the entry's, public", None, known("own-client", None, "none")),
