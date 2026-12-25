@@ -1,92 +1,152 @@
-//! On-demand live command output disclosure toggle and bounded output panel inside `ActivityFeed`
-//! (`CommandOutputPanel` and `TrailRow` in `renderer/components/activity-feed.tsx`, `#1157`).
+//! Live output of a `run_command` step, on demand: the trail row's disclosure and its panel
+//! (`CommandOutputPanel` and `TrailRow`, `renderer/components/activity-feed.tsx`).
+//!
+//! An open panel holds its subscription ([`CommandOutputSubscription`]); dropping the panel, for
+//! whatever reason, ends it. The host queues the frames and hands them to
+//! [`crate::TranscriptUi::apply_command_output_frame`].
+
+use std::any::Any;
+use std::rc::Rc;
 
 use aiden_markdown::MarkdownTheme;
 use aiden_shared::command_output::{
-    CommandOutputStatus, CommandOutputViewState, empty_command_output_label, is_valid_command_tool_call_id,
+    CommandOutputFrame, CommandOutputSnapshot, CommandOutputStatus, CommandOutputViewState, MAX_COMMAND_TAIL_BYTES,
+    apply_command_output_frame, apply_command_output_snapshot, empty_command_output_label,
+    initial_command_output_view_state,
 };
-use rune::{El, col, icon, row, scroll, text};
+use rune::{El, ScrollSpec, col, icon, row, text};
 
+use crate::activity_feed::CommandRef;
 use crate::host::TranscriptHost;
 
-/// Whether a trail step supports expanding live command output (`canInspectOutput`).
-pub fn can_inspect_command_output(stream_id: &str, tool_name: Option<&str>, tool_call_id: Option<&str>) -> bool {
-    !stream_id.is_empty()
-        && tool_name == Some("run_command")
-        && tool_call_id.is_some_and(is_valid_command_tool_call_id)
+pub const SHOW_COMMAND_OUTPUT: &str = "Show command output";
+pub const HIDE_COMMAND_OUTPUT: &str = "Hide command output";
+pub const OUTPUT_TRUNCATED: &str = "Showing latest output (truncated)";
+pub const OUTPUT_EVICTED: &str = "Live output buffer was evicted.";
+/// `max-h-48`.
+pub const OUTPUT_MAX_H: f32 = 192.0;
+
+/// What the host answers when a panel opens.
+#[derive(Clone)]
+pub struct CommandOutputSubscription {
+    /// Names the panel in the frames that follow; unique in the process.
+    pub id: u64,
+    pub snapshot: CommandOutputSnapshot,
+    /// Ends the subscription when it is dropped.
+    pub guard: Option<Rc<dyn Any>>,
 }
 
-/// Stable Rune key for the `run_command` row's expand/collapse chevron button.
+impl CommandOutputSubscription {
+    /// The host has no live output.
+    pub fn unavailable() -> Self {
+        let snapshot = CommandOutputSnapshot {
+            status: CommandOutputStatus::Unavailable,
+            text: String::new(),
+            truncated: false,
+            finished: true,
+        };
+        Self { id: 0, snapshot, guard: None }
+    }
+}
+
+/// One open panel.
+#[derive(Clone)]
+pub struct CommandOutputPanelUi {
+    pub output: CommandOutputViewState,
+    /// Raises with every frame, so that only this panel's row draws again.
+    pub revision: u64,
+    subscription: CommandOutputSubscription,
+}
+
+impl CommandOutputPanelUi {
+    fn new(subscription: CommandOutputSubscription) -> Self {
+        let initial = initial_command_output_view_state();
+        let output = apply_command_output_snapshot(&initial, &subscription.snapshot, MAX_COMMAND_TAIL_BYTES);
+        Self { output, revision: 0, subscription }
+    }
+
+    /// Tells this opening of the panel from an earlier one.
+    pub fn id(&self) -> u64 {
+        self.subscription.id
+    }
+
+    /// Takes the next frame of the subscription `id`; `false` when it is not this panel's.
+    pub(crate) fn apply(&mut self, id: u64, frame: &CommandOutputFrame) -> bool {
+        if self.subscription.guard.is_none() || self.subscription.id != id {
+            return false;
+        }
+        self.output = apply_command_output_frame(&self.output, frame, MAX_COMMAND_TAIL_BYTES);
+        self.revision += 1;
+        true
+    }
+}
+
+/// The row's disclosure button.
 pub fn toggle_key(feed_key: &str, step_id: &str) -> String {
     format!("{feed_key}-trail-{step_id}-output-toggle")
 }
 
-/// Stable Rune key for the expanded command output panel container.
+/// The panel, and its state in [`crate::TranscriptUi::command_outputs`].
 pub fn panel_key(feed_key: &str, step_id: &str) -> String {
-    format!("{feed_key}-trail-{step_id}-output-panel")
+    format!("{feed_key}-trail-{step_id}-output")
 }
 
-/// Stable Rune key for the command output text node (`data-testid="command-output-text"`).
+/// The panel's scrolling box. It has a key of its own, because a notice may appear above it while a
+/// person reads: a box known by its place would start at the top again.
+pub fn scroll_key(feed_key: &str, step_id: &str) -> String {
+    format!("{}-scroll", panel_key(feed_key, step_id))
+}
+
+/// The panel's text (`data-testid="command-output-text"`).
 pub fn text_key(feed_key: &str, step_id: &str) -> String {
-    format!("{feed_key}-trail-{step_id}-output-text")
+    format!("{}-text", panel_key(feed_key, step_id))
 }
 
-/// Expand/collapse chevron button rendered beside a `run_command` trail row.
-pub fn command_output_toggle<H: TranscriptHost + 'static>(
+/// The chevron in front of a `run_command` row.
+pub(crate) fn toggle<H: TranscriptHost + 'static>(
     feed_key: &str,
     step_id: &str,
-    stream_id: String,
-    tool_call_id: String,
-    expanded: bool,
+    command: &CommandRef,
+    open: bool,
     theme: &MarkdownTheme,
 ) -> El {
     let p = &theme.pal;
-    let label = if expanded { "Hide command output" } else { "Show command output" };
+    let panel = panel_key(feed_key, step_id);
+    let command = command.clone();
     row()
         .key(toggle_key(feed_key, step_id))
         .role("button")
         .focusable(true)
-        .expanded(expanded)
-        .label(label)
+        .expanded(open)
+        .label(if open { HIDE_COMMAND_OUTPUT } else { SHOW_COMMAND_OUTPUT })
         .mt(2.0)
-        .p(2.0)
+        .padding(2.0)
         .radius(aiden_theme::generated::RADII.control)
         .hover_fill(p.list_hover)
+        .hover_group_pointer()
         .items_center()
         .justify_center()
         .child(
             icon(&aiden_icons::lucide::CHEVRON_RIGHT, 12.0)
                 .color(p.text3)
+                .group_color(p.text2)
                 .a11y_hidden()
-                .rotate(if expanded { std::f32::consts::FRAC_PI_2 } else { 0.0 }),
+                .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }),
         )
-        .on_press(move |h: &mut H, _tx: &mut rune::Tx| {
-            let pair = (stream_id.clone(), tool_call_id.clone());
-            let ui = h.transcript_ui_mut();
-            let now_expanded = if ui.expanded_command_outputs.remove(&pair) {
-                false
-            } else {
-                ui.expanded_command_outputs.insert(pair);
-                true
-            };
-            if now_expanded {
-                h.subscribe_command_output(&stream_id, &tool_call_id);
-            } else {
-                h.unsubscribe_command_output(&stream_id, &tool_call_id);
+        .on_press(move |h: &mut H, _: &mut rune::Tx| {
+            if h.transcript_ui_mut().command_outputs.remove(&panel).is_none() {
+                let subscription = h.subscribe_command_output(&command.stream_id, &command.tool_call_id);
+                h.transcript_ui_mut().command_outputs.insert(panel.clone(), CommandOutputPanelUi::new(subscription));
             }
         })
+        .press_on_return()
 }
 
-/// Bounded scrollable monospace command output panel shown when a `run_command` row is expanded.
-pub fn command_output_panel(
-    feed_key: &str,
-    step_id: &str,
-    output: &CommandOutputViewState,
-    theme: &MarkdownTheme,
-) -> El {
+/// The open panel.
+pub(crate) fn panel(feed_key: &str, step_id: &str, output: &CommandOutputViewState, theme: &MarkdownTheme) -> El {
     let p = &theme.pal;
     let t = &theme.ty;
-    let mut box_el = col()
+    let mut panel = col()
         .key(panel_key(feed_key, step_id))
         .mt(4.0)
         .mb(6.0)
@@ -96,21 +156,22 @@ pub fn command_output_panel(
         .fill(p.list_hover)
         .px(10.0)
         .py(6.0);
-
+    let notice = |words: &'static str| text(words).font(t.mini).color(p.text3).mb(4.0);
     if output.truncated {
-        box_el = box_el.child(text("Showing latest output (truncated)").font(t.mini).color(p.text3).mb(4.0));
+        panel = panel.child(notice(OUTPUT_TRUNCATED));
     }
     if output.status == CommandOutputStatus::Evicted {
-        box_el = box_el.child(text("Live output buffer was evicted.").font(t.mini).color(p.text3).mb(4.0));
+        panel = panel.child(notice(OUTPUT_EVICTED));
     }
-
-    let body_text = if output.text.is_empty() {
+    let shown = if output.text.is_empty() {
         empty_command_output_label(output).to_owned()
     } else {
-        output.text.clone()
+        // As in a browser's `<pre>`, the line break that ends the output starts no line of its own.
+        let text = output.text.as_str();
+        text.strip_suffix("\r\n").or_else(|| text.strip_suffix('\n')).unwrap_or(text).to_owned()
     };
     let mono = rune::TextStyle { size: t.mini.size, line_height: t.mini.line_height, ..t.code };
-    let pre = text(body_text).key(text_key(feed_key, step_id)).font(mono).color(p.text2).wrap();
-    box_el = box_el.child(scroll().max_h(192.0).min_w(0.0).w_full().child(pre));
-    box_el
+    let body = text(shown).key(text_key(feed_key, step_id)).font(mono).color(p.text2).wrap().selectable(true);
+    let key = scroll_key(feed_key, step_id);
+    panel.child(col().key(key).scroll(ScrollSpec::default()).max_h(OUTPUT_MAX_H).min_w(0.0).w_full().child(body))
 }

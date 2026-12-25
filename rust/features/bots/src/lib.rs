@@ -39,7 +39,6 @@ pub mod bot_bubble_card;
 pub mod bot_character_card;
 pub mod bot_create_flow;
 pub mod bot_delete_dialog;
-pub mod bot_issue_card;
 pub mod bot_model_choice;
 pub mod bot_model_picker;
 pub mod bot_panel;
@@ -53,7 +52,6 @@ pub mod connect_card;
 pub mod fake;
 pub mod handoff_card;
 pub mod host;
-pub mod live_guard;
 pub mod needs_you_slot;
 pub mod plan_card;
 pub mod routine_proposal_card;
@@ -64,9 +62,9 @@ pub mod skill_proposal_card;
 pub mod sprite;
 pub mod wake_up_chip;
 
+pub use aiden_ui::live_guard::picked_live_guard;
 pub use fake::FakeBotsHost;
 pub use host::BotsHost;
-pub use live_guard::{BotLiveGuard, is_user_guarded, picked_live_guard};
 
 /// The palette, type scale and motion one view renders with.
 #[derive(Clone, Copy, Debug)]

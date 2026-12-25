@@ -1001,8 +1001,7 @@ impl CliBots {
                                 let reply = sent["reply"]["reply"].as_str().unwrap_or("");
                                 Ok((format!("<bot_reply from=\"{to}\">{reply}</bot_reply>"), false))
                             };
-                            let allowed = std::future::ready(Ok(None));
-                            executor.with_hooks(call, cancel, allowed, send).await?
+                            executor.with_hooks(call, cancel, send).await?
                         }
                     } else {
                         match executor.execute_tool(&tc.id, &tc.name, &parsed_args, false, cancel).await {

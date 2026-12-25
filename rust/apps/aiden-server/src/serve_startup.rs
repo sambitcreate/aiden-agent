@@ -723,6 +723,34 @@ pub fn render_pairing_terminal(pairing: &PairingDisplay, options: PairingTermina
 /// process-global file descriptors).
 pub type OutputSink = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// How to install and start an mDNS responder on the distribution `/etc/os-release` names
+/// (`linuxMdnsInstallHint`).
+#[must_use]
+pub fn linux_mdns_install_hint(os_release: &str) -> &'static str {
+    const ARCH: [&str; 5] = ["arch", "omarchy", "cachyos", "endeavouros", "manjaro"];
+    const RPM: [&str; 5] = ["fedora", "rhel", "centos", "rocky", "almalinux"];
+    const DEB: [&str; 4] = ["debian", "ubuntu", "pop", "linuxmint"];
+    let ids: Vec<String> = os_release
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("ID=").or_else(|| line.trim().strip_prefix("ID_LIKE=")))
+        .flat_map(|value| {
+            let value = value.strip_prefix(['"', '\'']).unwrap_or(value);
+            let value = value.strip_suffix(['"', '\'']).unwrap_or(value).to_lowercase();
+            value.split_whitespace().map(str::to_owned).collect::<Vec<_>>()
+        })
+        .collect();
+    let is_one_of = |family: &[&str]| ids.iter().any(|id| family.contains(&id.as_str()));
+    if is_one_of(&ARCH) {
+        "`sudo pacman -S avahi nss-mdns && sudo systemctl enable --now avahi-daemon`"
+    } else if is_one_of(&RPM) {
+        "`sudo dnf install avahi avahi-tools && sudo systemctl enable --now avahi-daemon`"
+    } else if is_one_of(&DEB) {
+        "`sudo apt install avahi-daemon avahi-utils && sudo systemctl enable --now avahi-daemon`"
+    } else {
+        "`sudo apt install avahi-daemon avahi-utils` on Debian/Ubuntu, or `sudo pacman -S avahi nss-mdns && sudo systemctl enable --now avahi-daemon` on Arch Linux / Omarchy"
+    }
+}
+
 /// Linux/macOS CLI Bonjour publisher (`bonjourPublisher` in `packages/cli/src/remote.ts`).
 ///
 /// On macOS (`"darwin"`), delegates to [`SystemBonjour`] (`/usr/bin/dns-sd`). On Linux, spawns
@@ -778,12 +806,14 @@ impl CliBonjourPublisher {
         let port_str = input.port.to_string();
         let instance_arg = format!("instance={}", input.instance_id);
 
+        let mdns_hint = linux_mdns_install_hint(&std::fs::read_to_string("/etc/os-release").unwrap_or_default());
+
         let initial_spawn = spawn_avahi(&display_name, &port_str, &instance_arg, &env);
         match initial_spawn {
             Err(err) => {
                 let line = if err.kind() == std::io::ErrorKind::NotFound {
                     format!(
-                        "aiden: avahi-publish-service is not installed, so phones will not discover this server. LAN pairing still needs {host} to resolve on the phone's network; if no mDNS responder answers for it, install one (`sudo apt install avahi-daemon avahi-utils`) or pair over Tailscale with `aiden remote pair tailscale`.\n"
+                        "aiden: avahi-publish-service is not installed, so phones will not discover this server. LAN pairing still needs {host} to resolve on the phone's network; if no mDNS responder answers for it, install one ({mdns_hint}) or pair over Tailscale with `aiden remote pair tailscale`.\n"
                     )
                 } else {
                     format!(
@@ -816,7 +846,7 @@ impl CliBonjourPublisher {
                                 .and_then(|s| s.code())
                                 .map_or_else(|| "null".to_owned(), |c| c.to_string());
                             warn(&format!(
-                                "aiden: avahi-publish-service exited (code {code}), usually because avahi-daemon is not running, so {host} may not resolve and phones cannot pair over LAN. Aiden keeps retrying every {}s. Start it (`sudo apt install avahi-daemon && sudo systemctl enable --now avahi-daemon`), or pair over Tailscale with `aiden remote pair tailscale`.\n",
+                                "aiden: avahi-publish-service exited (code {code}), usually because avahi-daemon is not running, so {host} may not resolve and phones cannot pair over LAN. Aiden keeps retrying every {}s. Start it ({mdns_hint}), or pair over Tailscale with `aiden remote pair tailscale`.\n",
                                 (retry_interval.as_millis() + 500) / 1_000
                             ));
                         }
@@ -3839,6 +3869,17 @@ struct DurableBotToolExecutor {
     script_calls: AtomicU64,
 }
 
+const BOT_CALL_DECLINED: &str = "The person declined this action.";
+const BOT_CONNECTION_TOOL_CHANGED: &str = "Error: The connection tool changed before invocation.";
+
+/// What the PreToolUse hooks, and the person a hook asked, say about a call.
+enum HooksSay {
+    /// It may not run, and why.
+    No(String),
+    /// It may run. `asked` when a hook heard of it, so time may have passed.
+    Yes { addition: Option<String>, asked: bool },
+}
+
 impl DurableBotToolExecutor {
     /// Shows what the turn waits for. A turn that ended meanwhile shows nothing.
     fn show_waiting(&self, pending: Option<Value>) {
@@ -3945,8 +3986,22 @@ impl DurableBotToolExecutor {
             false => call_id.to_owned(),
         };
         let call = HookedCall { id: &hook_id, name, args };
-        let allowed = self.unless_refused(name, args, cancel);
-        self.with_hooks(call, cancel, allowed, self.run_tool(call_id, name, args, cancel)).await
+        // Hooks hear only of calls Aiden's own rules allow, and can only tighten them.
+        if let Some(refusal) = self.refusal(name, args).await? {
+            return Ok((refusal, true));
+        }
+        let (addition, asked) = match self.ask_hooks(call, cancel).await? {
+            HooksSay::No(why) => return Ok((why, true)),
+            HooksSay::Yes { addition, asked } => (addition, asked),
+        };
+        // A hook, and above all its card, holds the call: decide on today's rules.
+        if asked && let Some(refusal) = self.refusal(name, args).await? {
+            return Ok((refusal, true));
+        }
+        if let Some(refusal) = self.unless_approved(name, args, cancel).await? {
+            return Ok((refusal, true));
+        }
+        self.run_hooked(call, cancel, addition, self.run_tool(call_id, name, args, cancel)).await
     }
 
     /// The tools this Bot plans its work with, when `name` is one of them.
@@ -3965,35 +4020,50 @@ impl DurableBotToolExecutor {
             || (name == "subagents" && self.subagent_tool.is_some())
     }
 
-    /// Runs one call between the person's PreToolUse and PostToolUse hooks. `allowed` answers why the
-    /// call may not run after all; no hook hears of a call that never ran.
+    /// Runs one call Aiden's rules allow between the person's PreToolUse and PostToolUse hooks. No hook
+    /// hears of a call that never ran.
     async fn with_hooks(
         &self,
         call: HookedCall<'_>,
         cancel: &CancellationToken,
-        allowed: impl Future<Output = Result<Option<String>, String>>,
         run: impl Future<Output = Result<(String, bool), String>>,
     ) -> Result<(String, bool), String> {
+        match self.ask_hooks(call, cancel).await? {
+            HooksSay::No(why) => Ok((why, true)),
+            HooksSay::Yes { addition, .. } => self.run_hooked(call, cancel, addition, run).await,
+        }
+    }
+
+    /// Asks the PreToolUse hooks about a call, and the person when a hook wants that.
+    async fn ask_hooks(&self, call: HookedCall<'_>, cancel: &CancellationToken) -> Result<HooksSay, String> {
         let before = self.hooks.before(call, cancel).await?;
         log_hook_lines(&self.bot_id, &before.notices);
         match before.verdict {
             Verdict::Run => {}
-            Verdict::Block(why) => return Ok((why, true)),
+            Verdict::Block(why) => return Ok(HooksSay::No(why)),
             Verdict::Ask(why) => {
                 if !self.ask_person(why, cancel).await? {
-                    return Ok(("The person declined this action.".to_owned(), true));
+                    return Ok(HooksSay::No(BOT_CALL_DECLINED.to_owned()));
                 }
             }
         }
         (self.admission.revalidate_before_effect)()?;
-        if let Some(refusal) = allowed.await? {
-            return Ok((refusal, true));
-        }
+        Ok(HooksSay::Yes { addition: before.addition, asked: before.asked })
+    }
+
+    /// Runs a call and adds what the hooks before and after it have for the model.
+    async fn run_hooked(
+        &self,
+        call: HookedCall<'_>,
+        cancel: &CancellationToken,
+        addition: Option<String>,
+        run: impl Future<Output = Result<(String, bool), String>>,
+    ) -> Result<(String, bool), String> {
         let (text, is_error) = match run.await {
             Err(error) if !cancel.is_cancelled() => (format!("Error: {error}"), true),
             ran => ran?,
         };
-        let additions = [before.addition, self.after_call(call, &text, is_error, cancel).await];
+        let additions = [addition, self.after_call(call, &text, is_error, cancel).await];
         let told = std::iter::once(text).chain(additions.into_iter().flatten().filter(|text| !text.is_empty()));
         Ok((told.collect::<Vec<_>>().join("\n\n"), is_error))
     }
@@ -4014,26 +4084,13 @@ impl DurableBotToolExecutor {
         after.addition
     }
 
-    /// Why a call may not run, once everyone who must allow it was asked.
-    async fn unless_refused(
-        &self,
-        name: &str,
-        args: &Value,
-        cancel: &CancellationToken,
-    ) -> Result<Option<String>, String> {
-        const DECLINED: &str = "The person declined this action.";
-        const CHANGED: &str = "Error: The connection tool changed before invocation.";
+    /// Why Aiden refuses a call without asking anyone.
+    async fn refusal(&self, name: &str, args: &Value) -> Result<Option<String>, String> {
         if self.admitted_specs.iter().any(|spec| spec.name == name) {
-            if self.requires_approval(name, false) {
-                if self.routine_context.is_some() {
-                    return Ok(Some(crate::bot_routines_proactive::CLI_ROUTINE_STEP_APPROVAL_REFUSED.to_owned()));
-                }
-                if !self.request_approval(name, None, args, cancel).await? {
-                    return Ok(Some(DECLINED.to_owned()));
-                }
-                (self.admission.revalidate_before_effect)()?;
-            }
-            return Ok(None);
+            let nobody_to_ask = self.routine_context.is_some() && self.requires_approval(name, false);
+            return Ok(
+                nobody_to_ask.then(|| crate::bot_routines_proactive::CLI_ROUTINE_STEP_APPROVAL_REFUSED.to_owned())
+            );
         }
         // Schema-fenced MCP tools (always approval-gated + re-verified against stored grant facts).
         let Some((handle, stored_facts)) = self.admitted_mcp.iter().find(|(handle, _)| handle.name == name) else {
@@ -4043,31 +4100,49 @@ impl DurableBotToolExecutor {
         if !bot_mcp_live_tool_matches_grant(stored_facts, Some(&handle.remote_descriptor))
             || !bot_mcp_live_tool_matches_grant(stored_facts, live_desc.as_ref())
         {
-            return Ok(Some(CHANGED.to_owned()));
+            return Ok(Some(BOT_CONNECTION_TOOL_CHANGED.to_owned()));
         }
-        if let Some(ref routine_ctx) = self.routine_context {
-            let verified_desc = live_desc.as_ref().unwrap_or(&handle.remote_descriptor);
-            // Asked at every call: the person can take a read back while the turn runs.
-            let approved_reads = match (&self.routine_tools, &routine_ctx.task_id) {
-                (Some(tools), Some(task_id)) => tools.approved_reads(task_id).await,
-                _ => None,
-            };
-            if let Err(reason) = crate::bot_routines_proactive::check_cli_routine_mcp_call(
-                approved_reads.as_deref(),
-                &handle.server_id,
-                verified_desc,
-                args,
-            ) {
-                return Ok(Some(reason.to_owned()));
-            }
-        } else if self.requires_approval(name, true) {
-            if !self.request_approval(name, Some(&handle.label), args, cancel).await? {
-                return Ok(Some(DECLINED.to_owned()));
-            }
-            (self.admission.revalidate_before_effect)()?;
-            let post_approval_desc = handle.live_remote_descriptor().await.unwrap_or(None);
-            if !bot_mcp_live_tool_matches_grant(stored_facts, post_approval_desc.as_ref()) {
-                return Ok(Some(CHANGED.to_owned()));
+        let Some(routine_ctx) = &self.routine_context else { return Ok(None) };
+        let verified_desc = live_desc.as_ref().unwrap_or(&handle.remote_descriptor);
+        // Asked at every call: the person can take a read back while the turn runs.
+        let approved_reads = match (&self.routine_tools, &routine_ctx.task_id) {
+            (Some(tools), Some(task_id)) => tools.approved_reads(task_id).await,
+            _ => None,
+        };
+        let checked = crate::bot_routines_proactive::check_cli_routine_mcp_call(
+            approved_reads.as_deref(),
+            &handle.server_id,
+            verified_desc,
+            args,
+        );
+        Ok(checked.err().map(|reason| reason.to_owned()))
+    }
+
+    /// Asks the person about a call that needs their approval. Returns why it may not run after all.
+    async fn unless_approved(
+        &self,
+        name: &str,
+        args: &Value,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, String> {
+        let connection = self.admitted_mcp.iter().find(|(handle, _)| handle.name == name);
+        let connection = connection.filter(|_| !self.admitted_specs.iter().any(|spec| spec.name == name));
+        let asks = match connection {
+            Some(_) => self.routine_context.is_none() && self.requires_approval(name, true),
+            None => self.admitted_specs.iter().any(|spec| spec.name == name) && self.requires_approval(name, false),
+        };
+        if !asks {
+            return Ok(None);
+        }
+        let label = connection.map(|(handle, _)| handle.label.as_str());
+        if !self.request_approval(name, label, args, cancel).await? {
+            return Ok(Some(BOT_CALL_DECLINED.to_owned()));
+        }
+        (self.admission.revalidate_before_effect)()?;
+        if let Some((handle, stored_facts)) = connection {
+            let live_desc = handle.live_remote_descriptor().await.unwrap_or(None);
+            if !bot_mcp_live_tool_matches_grant(stored_facts, live_desc.as_ref()) {
+                return Ok(Some(BOT_CONNECTION_TOOL_CHANGED.to_owned()));
             }
         }
         Ok(None)

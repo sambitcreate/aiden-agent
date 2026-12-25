@@ -1,9 +1,8 @@
 //! What runs between a Bot's final answer and the end of its turn.
 
-use super::*;
+pub use aiden_bots::open_work::provenance::BOT_ANSWER_HOOK_INPUT_KEY as ANSWER_HOOK_INPUT_KEY;
 
-/// Set in the data of a user entry an [`AnswerHook`] wrote: nobody sent it.
-pub const ANSWER_HOOK_INPUT_KEY: &str = "answerHook";
+use super::*;
 
 /// Async hook run after each turn finishes (before the submission settles).
 pub type AfterTurnHook =

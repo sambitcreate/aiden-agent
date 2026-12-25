@@ -98,6 +98,15 @@ const CHROMIUM_DEFS: &[ChromiumDef] = &[
         application: "chrome",
     },
     ChromiumDef {
+        id: "chromium",
+        name: "Chromium",
+        mac: &["Chromium"],
+        linux: &["chromium"],
+        service: "Chromium Safe Storage",
+        account: "Chromium",
+        application: "chromium",
+    },
+    ChromiumDef {
         id: "edge",
         name: "Microsoft Edge",
         mac: &["Microsoft Edge"],
@@ -712,6 +721,7 @@ pub fn running_browsers(platform: &str) -> HashSet<String> {
 pub fn running_browsers_in(process_list: &str) -> HashSet<String> {
     const ALIASES: &[(&str, &[&str])] = &[
         ("Chrome", &["Google Chrome", "chrome", "google-chrome"]),
+        ("Chromium", &["Chromium", "chromium", "chromium-browser"]),
         ("Microsoft Edge", &["Microsoft Edge", "msedge"]),
         ("Brave", &["Brave Browser", "brave", "brave-browser"]),
         ("Vivaldi", &["Vivaldi", "vivaldi-bin"]),

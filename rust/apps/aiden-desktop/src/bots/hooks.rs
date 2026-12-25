@@ -4,14 +4,18 @@
 use std::sync::Arc;
 
 use aiden_approvals::approval_mode::{ApprovalMode, effective_approval_mode};
-use aiden_approvals::approval_rules::ApprovalRuleOwner;
+use aiden_approvals::approval_rules::{ApprovalRule, ApprovalRuleDecision, ApprovalRuleOwner, approval_text_rules_for};
 use aiden_approvals::rules_page::ApprovalRuleBook;
 use aiden_bot_runtime::bot_extension::{BotExtensionRuntimeConfig, BotHookDeps};
-use aiden_bot_runtime::bot_tool_assembly::BotToolAssemblyPorts;
+use aiden_bot_runtime::bot_tool_assembly::{BotToolAssemblyPorts, page_text_bot_rule};
 use aiden_bots::ingress::bot_turn_attended;
 use aiden_bots::managed_workspace::BotManagedWorkspaceCore;
+use aiden_bots::rules::store::BotRuleStore;
+use aiden_bots::rules::types::{BotRule, default_bot_rules};
 use aiden_config::PortableConfigStores;
-use aiden_hooks::{HookDispatcher, HookLinesReporter, HookService, SurfaceHooks, bot_surface_hooks};
+use aiden_hooks::{
+    HookDispatcher, HookLinesReporter, HookService, SurfaceHooks, bot_surface_hooks, hook_lines_for_log,
+};
 use aiden_shared::bots::rules::bot_routines_go_ahead;
 
 /// The app's hooks and approval rules, as Bots read them.
@@ -30,21 +34,24 @@ impl BotPersonRules {
     ///
     /// Both come together: Never ask may only skip the cards the rules leave to it.
     pub(super) fn bind_approvals(&self, ports: &mut BotToolAssemblyPorts, stores: &Arc<PortableConfigStores>) {
-        let (mode, go_ahead, page) = (Arc::clone(stores), Arc::clone(stores), Arc::clone(&self.page));
+        let (mode, go_ahead, person) = (Arc::clone(stores), Arc::clone(stores), self.clone());
         ports.approval_mode = Some(Arc::new(move || approval_mode(&mode)));
         ports.routines_go_ahead = Some(Arc::new(move || {
             let document = go_ahead.settings.load().map_err(|error| error.to_string())?;
             Ok(bot_routines_go_ahead(document.get("settings")))
         }));
-        ports.page_rules = Some(Arc::new(move |bot_id| {
-            let mut rules = page.list().map_err(|error| error.to_string())?;
-            rules.retain(|rule| match &rule.owner {
-                ApprovalRuleOwner::Mac => true,
-                ApprovalRuleOwner::Bot { bot_id: owner } => owner == bot_id,
-                _ => false,
-            });
-            Ok(rules)
-        }));
+        ports.page_rules = Some(Arc::new(move |bot_id| person.page_for(bot_id)));
+    }
+
+    /// The rules on Settings, Approvals that are about this Bot.
+    fn page_for(&self, bot_id: &str) -> Result<Vec<ApprovalRule>, String> {
+        let mut rules = self.page.list().map_err(|error| error.to_string())?;
+        rules.retain(|rule| match &rule.owner {
+            ApprovalRuleOwner::Mac => true,
+            ApprovalRuleOwner::Bot { bot_id: owner } => owner == bot_id,
+            _ => false,
+        });
+        Ok(rules)
     }
 
     /// The Bot's turns run the person's hooks in its folder. A call a hook could match does not run
@@ -75,6 +82,25 @@ impl BotPersonRules {
     }
 }
 
+/// The rules a Bot reads in its prompt (`promptRules`, bot-session-main.ts:528-552): its own, and the
+/// "When a Bot wants to..." ones on Settings, Approvals that ask. What can't be read is left out here;
+/// its calls are still refused.
+pub(super) fn prompt_rules(own: &BotRuleStore, person: Option<&BotPersonRules>, bot_id: &str) -> Vec<BotRule> {
+    let mut rules = own.rules(bot_id).unwrap_or_else(|error| {
+        eprintln!("aiden: Bot {bot_id} rules could not be read for its prompt: {error}");
+        default_bot_rules()
+    });
+    match person.map(|person| person.page_for(bot_id)) {
+        Some(Ok(page)) => {
+            let asks = approval_text_rules_for(&page, bot_id).into_iter();
+            rules.extend(asks.filter(|rule| rule.decision == ApprovalRuleDecision::Ask).map(page_text_bot_rule));
+        }
+        Some(Err(error)) => eprintln!("aiden: the approval rules could not be read for a Bot's prompt: {error}"),
+        None => {}
+    }
+    rules
+}
+
 /// The mode a Bot's calls are asked under. An error leaves it at Ask.
 pub(super) fn approval_mode(stores: &PortableConfigStores) -> Result<ApprovalMode, String> {
     let document = stores.settings.load().map_err(|error| error.to_string())?;
@@ -82,7 +108,7 @@ pub(super) fn approval_mode(stores: &PortableConfigStores) -> Result<ApprovalMod
 }
 
 fn report(bot_id: &str, lines: &[String]) {
-    eprintln!("aiden: Bot {bot_id} hook messages: {}", lines.join("\n"));
+    eprintln!("aiden: Bot {bot_id} hook messages: {}", hook_lines_for_log(lines).join("\n"));
 }
 
 #[cfg(test)]

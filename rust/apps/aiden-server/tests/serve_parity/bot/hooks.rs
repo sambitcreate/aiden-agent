@@ -6,7 +6,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aiden_hooks::{HookOrigin, HookProposalInput, HookScope, HookService, HookServiceDeps};
+use aiden_schedule::service::ScheduledRunTrigger;
+use aiden_schedule::types::{ScheduledTaskInput, ScheduledTaskMode};
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 use crate::serve_parity::bot::routine_turns::{Host, Reply, TASK};
 use crate::serve_parity::support::temp_dir;
@@ -219,6 +222,50 @@ async fn turns_nobody_started_run_the_hooks() {
     turn.await.unwrap().unwrap();
     assert_eq!(on.answers().await[2], "", "the call ran");
     on.host.close().await;
+}
+
+/// rust-only: a hook never hears of a routine's connection call that Aiden refuses, and the model reads
+/// Aiden's reason (bot-extension.ts:1428, bot-durable.ts:569-615). A read the person takes back while a
+/// hook holds the call does not run
+#[tokio::test]
+async fn hooks_hear_only_of_calls_aiden_allows() {
+    let tmp = temp_dir();
+    let on = Hooked::open(tmp.path()).await;
+    let (calendar, calls) = on.host.connect_calendar(&["list_events", "delete_event"]).await;
+    let scheduler = on.host.scheduler();
+    on.own("PreToolUse", None, "cat > heard.tmp && mv heard.tmp heard.json; while [ ! -e go ]; do sleep 0.05; done")
+        .await;
+    let call = |name| Reply::Call(name, json!({}));
+    on.host.script([call("srv-cal__delete_event"), call("srv-cal__list_events"), Reply::Say("Digest.")]);
+    // Not through the scheduler, which stops a run whose routine is edited.
+    let trigger = ScheduledRunTrigger::Automatic { fire_time: 1_700_000_000_000 };
+    let run = on.host.bots.bot_routine_executor();
+    let running = tokio::spawn(run(on.host.task(), None, trigger, CancellationToken::new()));
+    on.host.wait_asked(2).await;
+    let heard = told(&on.folder().join("heard.json")).await;
+    assert_eq!(heard["aiden_tool_name"], "srv-cal__list_events", "{heard}");
+
+    let task = on.host.task();
+    let edit = ScheduledTaskInput {
+        id: Some(TASK.to_owned()),
+        name: task.name,
+        mode: Some(ScheduledTaskMode::Llm),
+        prompt: task.prompt,
+        timezone: Some("UTC".to_owned()),
+        bot_id: task.bot_id,
+        routine_schedule: task.routine_schedule,
+        approved_read_actions: Some(Vec::new()),
+        ..ScheduledTaskInput::default()
+    };
+    let _ = scheduler.save(edit, false).await.unwrap();
+    std::fs::write(on.folder().join("go"), "").unwrap();
+    let _ = running.await.unwrap().unwrap();
+    let answers = on.answers().await;
+    assert_eq!(answers.len(), 2, "{answers:?}");
+    assert!(answers.iter().all(|answer| answer.contains("nobody is watching a routine run")), "{answers:?}");
+    assert!(calls.lock().unwrap().is_empty());
+    on.host.close().await;
+    calendar.close();
 }
 
 /// rust-only: each call a script makes asks the PreToolUse hooks for itself, and the script as a whole

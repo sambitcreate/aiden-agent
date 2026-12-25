@@ -132,6 +132,19 @@ impl AgentListener for EventRecorder {
     }
 }
 
+/// Whether each ended call has a duration.
+struct RanRecorder(Arc<Mutex<BTreeMap<String, bool>>>);
+
+#[async_trait]
+impl AgentListener for RanRecorder {
+    async fn on_event(&self, event: &AgentEvent, _signal: &CancelSignal) -> Result<(), AgentError> {
+        if let AgentEvent::ToolExecutionEnd { tool_call_id, duration_ms, .. } = event {
+            self.0.lock().unwrap().insert(tool_call_id.clone(), duration_ms.is_some());
+        }
+        Ok(())
+    }
+}
+
 /// ts: codemode nested calls retain approval, schema validation, sequential execution and durable effect ownership
 #[tokio::test]
 async fn codemode_nested_calls_retain_approval_schema_validation_sequential_execution_and_durable_effect_ownership() {
@@ -253,9 +266,14 @@ async fn codemode_nested_calls_retain_approval_schema_validation_sequential_exec
 
     let events = Arc::new(Mutex::new(Vec::new()));
     harness.subscribe(Arc::new(EventRecorder(Arc::clone(&events))));
+    let ran = Arc::new(Mutex::new(BTreeMap::new()));
+    harness.subscribe(Arc::new(RanRecorder(Arc::clone(&ran))));
 
     let outcome = harness.run_managed(append("run"), RunOptions::default()).await.unwrap();
     assert_eq!(outcome.kind, OutcomeKind::Completed);
+    // Only a call whose tool ran has a duration (the live command output reads this).
+    let expected = [("script", true), ("script/1", true), ("script/2", true), ("script/3", false), ("script/4", false)];
+    assert_eq!(*ran.lock().unwrap(), expected.map(|(id, ran)| (id.to_owned(), ran)).into());
     assert_eq!(*trace.lock().unwrap(), vec!["start:one", "end:one", "start:two", "end:two"]);
 
     let effects = effect_store.effects_by_chat("nested-chat").unwrap();

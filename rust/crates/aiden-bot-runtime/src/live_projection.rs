@@ -14,6 +14,7 @@ use aiden_bots::open_work::provenance::words_to_retry;
 use aiden_bots::plans::model::{BotPlanStatus, BotPlanView};
 use aiden_bots::routine_proposals::{
     BOT_ROUTINE_PROPOSAL_ENTRY_KIND, BOT_ROUTINE_PROPOSAL_STATUS_ENTRY_KIND, BotRoutineProposalEntryData,
+    read_stored_card,
 };
 use aiden_bots::scheduled_routines::{BOT_ROUTINE_SILENT_TOKEN, bot_routine_prompt_of};
 use aiden_bots::settings_changes::model::{
@@ -32,6 +33,12 @@ use aiden_shared::bots::messages::BOT_MESSAGE_STATUS_ENTRY_KIND;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
+
+mod turns;
+
+use turns::{
+    ProjectedTurn, continue_turn, continues_turn, find_active_turn_boundary, has_same_raw_prefix, silence_turn,
+};
 
 use crate::active_transcript_watch::{ActiveConversationView, watch_active_conversation};
 use crate::bot_activity::{BotActivityPhase, BotToolPhase};
@@ -241,6 +248,9 @@ pub fn project_bot_transcript(entries: &[EntryRecord]) -> Vec<BotTranscriptEntry
         }
         if entry.kind == "aiden.bot-notice" {
             current_turn.extend(projected_notice(entry));
+            continue;
+        }
+        if continues_turn(entry) {
             continue;
         }
         if is_bot_input_entry_kind(&entry.kind) {
@@ -1516,7 +1526,8 @@ fn memory_text_of(args: &Value) -> String {
 }
 
 fn routine_proposal_of(value: Option<&Value>) -> Option<BotRoutineProposalEntryData> {
-    let obj = value?.as_object()?;
+    let card = read_stored_card(value?)?;
+    let obj = card.as_object()?;
     for key in ["proposalId", "name", "prompt", "label"] {
         obj.get(key)?.as_str()?;
     }
@@ -1534,7 +1545,7 @@ fn routine_proposal_of(value: Option<&Value>) -> Option<BotRoutineProposalEntryD
     if has_trigger && (obj.contains_key("schedule") || obj.contains_key("timezone")) {
         return None;
     }
-    serde_json::from_value(value?.clone()).ok()
+    serde_json::from_value(card).ok()
 }
 
 fn routine_proposal_status_of(value: Option<&Value>) -> Option<BotRoutineProposalStatusEntryData> {
@@ -1895,14 +1906,6 @@ pub fn bot_transcript_rows_summary(
 // Checkpointed active-turn transcript projection
 // =========================================================================
 
-#[derive(Debug, Clone)]
-struct ProjectedTurn {
-    silent: bool,
-    retry_text: Option<String>,
-    entry_id: Option<String>,
-    is_person: bool,
-}
-
 #[derive(Default)]
 struct ChangedStatusKeys {
     proposals: HashSet<String>,
@@ -1981,27 +1984,6 @@ impl BotTranscriptCheckpoint {
             _ => {}
         }
     }
-}
-
-fn find_active_turn_boundary(entries: &[EntryRecord]) -> usize {
-    for (i, record) in entries.iter().enumerate().rev() {
-        if record.kind == BOT_PEER_INPUT_KIND {
-            return i;
-        }
-        if is_bot_input_entry_kind(&record.kind)
-            && record.model.first().and_then(|m| m.get("role")).and_then(Value::as_str) == Some("user")
-        {
-            return i;
-        }
-    }
-    0
-}
-
-fn has_same_raw_prefix(entries: &[EntryRecord], prefix: &[EntryRecord]) -> bool {
-    if entries.len() < prefix.len() {
-        return false;
-    }
-    entries[..prefix.len()] == prefix[..]
 }
 
 fn tail_references_prefix_call(entries: &[EntryRecord], start_index: usize, cp: &BotTranscriptCheckpoint) -> bool {
@@ -2361,7 +2343,7 @@ fn project_range(
                 Some("silent") => {
                     let iter = turns.iter().enumerate().map(|(i, t)| (i, t.entry_id.as_deref(), t.is_person));
                     if let Some(idx) = crate::bot_proactive_tools::resolve_silent_notice_target(data, iter) {
-                        turns[idx].silent = true;
+                        silence_turn(&mut turns, idx);
                     }
                 }
                 Some(notice @ ("interrupted" | "session_reset")) => {
@@ -2620,6 +2602,10 @@ fn project_range(
                     current_turn,
                 ));
             }
+            continue;
+        }
+        if continues_turn(record) {
+            current_turn = continue_turn(&mut turns, current_turn);
             continue;
         }
         if is_bot_input_entry_kind(&record.kind)
@@ -5254,9 +5240,9 @@ impl SessionBotLiveProjection {
                     }
                 }
                 let maybe_feed = core_unsub.feeds.lock().unwrap_or_else(|e| e.into_inner()).get(&bot_id_owned).cloned();
-                if let Some(live) = maybe_feed {
+                if let (Some(live), Ok(runtime)) = (maybe_feed, tokio::runtime::Handle::try_current()) {
                     let core = Arc::clone(&core_unsub);
-                    tokio::spawn(async move {
+                    runtime.spawn(async move {
                         core.close_if_unwatched(&live).await;
                     });
                 }
@@ -5538,6 +5524,14 @@ impl SessionBotLiveProjection {
         })
     }
 
+    /// Lets go of every feed without waiting for its session, as a crash would.
+    pub fn abandon(&self) {
+        for (_, feed) in std::mem::take(&mut *self.core.feeds.lock().unwrap_or_else(|e| e.into_inner())) {
+            feed.inner.lock().unwrap_or_else(|e| e.into_inner()).ended = true;
+            feed.classifier.close();
+        }
+    }
+
     /// Close one Bot's feed (or all feeds when `bot_id` is `None`).
     pub async fn close(&self, bot_id: Option<&str>) {
         let targets: Vec<Arc<Feed>> = {
@@ -5563,16 +5557,8 @@ impl SessionBotLiveProjection {
                 last_seq.remove(&key);
             }
         }
-        {
-            let mut obs = self.core.run_observers.lock().unwrap_or_else(|e| e.into_inner());
-            let keys: Vec<String> = obs.keys().cloned().collect();
-            for key in keys {
-                if bot_id.is_some_and(|id| id != key) {
-                    continue;
-                }
-                obs.remove(&key);
-            }
-        }
+        let closing = |key: &String| bot_id.is_none_or(|id| id == key);
+        self.core.run_observers.lock().unwrap_or_else(|e| e.into_inner()).retain(|key, _| !closing(key));
         for feed in targets {
             self.core.stop_feed(&feed).await;
         }

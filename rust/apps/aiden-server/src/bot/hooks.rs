@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use aiden_hooks::{
     HookDispatcher, HookEvent, HookLinesReporter, HookOutcome, HookPayload, HookPermissionDecision, HookService,
     MAX_STOP_HOOK_CONTINUATIONS, SubagentStop, SurfaceHooks, bot_hooks_without_folder, bot_surface_hooks,
-    hook_ask_text, hook_block_text, hook_context_text, hook_notice_lines, hook_post_tool_additions,
+    hook_ask_text, hook_block_text, hook_context_text, hook_lines_for_log, hook_notice_lines, hook_post_tool_additions,
     hook_stop_continuation, hook_stop_message, hook_tool_payload, observe_subagent_stop,
 };
 use aiden_subagents::contracts::SubagentTaskResult;
@@ -47,6 +47,8 @@ pub(crate) enum Verdict {
 /// What the hooks around one call said.
 pub(crate) struct HookAnswer {
     pub(crate) verdict: Verdict,
+    /// A hook heard of the call before it ran, so time may have passed.
+    pub(crate) asked: bool,
     /// What the model reads with the call's result.
     pub(crate) addition: Option<String>,
     /// What the person reads.
@@ -64,14 +66,13 @@ impl HookAnswer {
         {
             notices.push(line);
         }
-        Self { verdict: Verdict::Run, addition, notices, stop: stop.is_some() }
+        Self { verdict: Verdict::Run, asked: false, addition, notices, stop: stop.is_some() }
     }
 }
 
 /// Writes what hooks print for the person to the server's log: a Bot's conversation has no row for it.
 pub(crate) fn log_hook_lines(bot_id: &str, lines: &[String]) {
-    for line in lines {
-        let line: String = line.replace(['\r', '\n'], " ").chars().take(500).collect();
+    for line in hook_lines_for_log(lines) {
         eprintln!("aiden: Bot {bot_id} hook: {line}");
     }
 }
@@ -115,13 +116,14 @@ impl BotTurnHooks {
     /// Asks the PreToolUse hooks about a call Aiden's own rules let through.
     pub(crate) async fn before(&self, call: HookedCall<'_>, cancel: &CancellationToken) -> Result<HookAnswer, String> {
         let name = hook_name(call.name);
+        let asked = self.surface().is_some_and(|hooks| hooks.has(HookEvent::PreToolUse, Some(name)));
         let payload = hook_tool_payload(HookEvent::PreToolUse, name, call.args, Some(call.id));
         let outcome = self.dispatch(HookEvent::PreToolUse, Some(name), payload, cancel).await;
         if cancel.is_cancelled() {
             return Err("The turn stopped before the hook answered.".to_owned());
         }
         let context = outcome.as_ref().and_then(|outcome| outcome.additional_context.clone());
-        let mut answer = HookAnswer::new(outcome.as_ref(), context);
+        let mut answer = HookAnswer { asked, ..HookAnswer::new(outcome.as_ref(), context) };
         if let Some(outcome) = &outcome {
             answer.verdict = match outcome.decision {
                 Some(HookPermissionDecision::Deny) => Verdict::Block(hook_block_text(outcome)),

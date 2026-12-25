@@ -8,7 +8,10 @@ use aiden_agent_core::signal::CancelSignal;
 use aiden_agent_core::tool::{AgentTool, AgentToolResult, ToolFailure, ToolUpdates};
 use aiden_bot_runtime::bot_extension::BotHookDeps;
 use aiden_bot_runtime::bot_proactive_tools::call_turn_read_outside;
-use aiden_bot_runtime::durable_harness::{ASSISTANT_ENTRY_KIND, DurableRegistry, SubmitInput};
+use aiden_bot_runtime::durable_harness::{ASSISTANT_ENTRY_KIND, DurableRegistry, EntryRecord, SubmitInput};
+use aiden_bot_runtime::live_projection::{
+    LiveTranscriptEntry, create_bot_transcript_checkpoint, project_bot_transcript_full,
+};
 use aiden_bot_runtime::tools::{BotToolCall, BotToolCandidate, BotToolReplay};
 use aiden_hooks::{
     HookDispatchContext, HookDispatcher, HookEvent, HookOutcome, HookPayload, HookPermissionDecision, HookScope,
@@ -261,6 +264,77 @@ async fn without_the_bots_folder_a_matched_call_does_not_run() {
         assert_eq!(text.contains("the folder is gone"), matched, "{text}");
         harness.close().await.unwrap();
     }
+}
+
+/// rust-only: a folder that goes missing while the Bot runs blocks the next call one of its hooks could
+/// match. The Electron app keeps the hooks it built first (bot-extension.ts:1851-1881)
+#[tokio::test]
+async fn a_folder_that_goes_missing_blocks_the_next_matched_call() {
+    let tool = Arc::new(CountingTool::new("lookup"));
+    let (_asked, config) = runtime_recording(vec![unsafe_tool(&tool)], None);
+    let hooks = FakeHooks::new(|_, _| None, |event, _| event == HookEvent::PreToolUse);
+    let mut config = with_runtime_hooks(config, Arc::clone(&hooks), "/bots/bot-1");
+    let ran = Arc::clone(&tool);
+    config.hooks.as_mut().unwrap().cwd = Arc::new(move |_| {
+        let folder = if runs(&ran) == 0 { Ok("/bots/bot-1".to_owned()) } else { Err("the folder is gone".to_owned()) };
+        Box::pin(async { folder })
+    });
+    let (registry, _handle) = install_runtime(config).await;
+    let models = FauxModels::new(vec![one_call("1", "lookup"), one_call("2", "lookup"), faux_text("understood")]);
+    let (harness, root) = open_runtime_harness(models, registry);
+    finish(&root, SubmitInput::input("go")).await;
+    assert_eq!((runs(&tool), hooks.runs().len()), (1, 1));
+    let results = tool_results_with_tool(&root);
+    assert!(result_text_of(&results[1]).contains("the folder is gone"), "{results:?}");
+    harness.close().await.unwrap();
+}
+
+fn saved(id: u64, kind: &str, data: Option<Value>, message: Value) -> EntryRecord {
+    let kind = kind.to_owned();
+    EntryRecord { id, conversation_id: "root".to_owned(), kind, head: None, data, model: vec![message], created_at: 1 }
+}
+
+fn said(id: u64, text: &str, stop: &str) -> EntryRecord {
+    let content = json!([{ "type": "text", "text": text }]);
+    saved(id, ASSISTANT_ENTRY_KIND, None, json!({ "role": "assistant", "content": content, "stopReason": stop }))
+}
+
+/// rust-only: Retry after a Stop hook made the Bot go on sends the person's words again, never the
+/// hook's, which no row shows either. The Electron app offers the hook's (live-projection.ts:1222, :1295)
+#[test]
+fn a_failed_answer_after_a_stop_hook_offers_the_persons_words_again() {
+    let hook = "[Aiden hook] Stop hook asked you to keep going before you finish:\nThe tests fail.";
+    let asked = |id, data, text: &str| saved(id, "pi.user", data, json!({ "role": "user", "content": text }));
+    for mark in [Some(json!({ "answerHook": true })), None] {
+        let entries = [asked(1, None, "Fix it"), said(2, "Done.", "stop"), asked(3, mark, hook), said(4, "", "error")];
+        // Read as the turn goes on, as the live view does.
+        let mut checkpoint = create_bot_transcript_checkpoint();
+        for end in 1..=entries.len() {
+            let rows = project_bot_transcript_full(&entries[..end], Some(&mut checkpoint));
+            assert_eq!(rows, project_bot_transcript_full(&entries[..end], None));
+            assert!(!format!("{rows:?}").contains("The tests fail."), "{rows:?}");
+        }
+        let rows = project_bot_transcript_full(&entries, Some(&mut checkpoint));
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert!(
+            matches!(&rows[2], LiveTranscriptEntry::FailedTurn { retry_text: Some(text), .. } if text == "Fix it"),
+            "{rows:?}"
+        );
+    }
+}
+
+/// rust-only: a routine with nothing to say hides only that answer, not what it said before a Stop hook
+/// made it go on
+#[test]
+fn a_silent_answer_after_a_stop_hook_hides_only_itself() {
+    let asked = |id, data, text: &str| saved(id, "pi.user", data, json!({ "role": "user", "content": text }));
+    let hook = asked(3, Some(json!({ "answerHook": true })), "Check again");
+    let rows = |before, after| {
+        let entries = [asked(1, None, "Digest"), said(2, before, "stop"), hook.clone(), said(4, after, "stop")];
+        format!("{:?}", project_bot_transcript_full(&entries, None))
+    };
+    assert!(rows("Two new mails.", "[SILENT]").contains("Two new mails."));
+    assert!(rows("[SILENT]", "One new mail.").contains("One new mail."));
 }
 
 struct Background;

@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use aiden_core::utf16_prefix;
+use aiden_shared::command_output::CommandOutputRedactor;
 use async_trait::async_trait;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -27,6 +28,20 @@ pub struct SurfaceHookTarget {
 }
 
 pub type HookLinesReporter = Arc<dyn Fn(Vec<String>) + Send + Sync>;
+
+/// How much of one hook message a log keeps (bot-durable.ts:228, bots.ts:320).
+const LOGGED_HOOK_LINE_CHARS: usize = 500;
+
+/// Hook messages as Aiden's log may hold them: secrets masked, each on one line and cut. Main logs
+/// them as the hook printed them.
+pub fn hook_lines_for_log(lines: &[String]) -> Vec<String> {
+    let logged = |line: &String| {
+        let masked = CommandOutputRedactor::new().push(&format!("{line}\n"));
+        let parts = masked.split(['\r', '\n']).filter(|part| !part.is_empty());
+        utf16_prefix(&parts.collect::<Vec<_>>().join(" "), LOGGED_HOOK_LINE_CHARS).to_owned()
+    };
+    lines.iter().map(logged).collect()
+}
 
 #[derive(Clone)]
 pub struct SurfaceHooks {

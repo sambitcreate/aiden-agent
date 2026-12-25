@@ -12,8 +12,8 @@ use aiden_ui::typo::Type;
 use rune::{Cx, El, Tx};
 
 use crate::Look;
-use crate::live_guard::live_guard_you;
 use crate::shared_cards::{NoticeCard, ReceiptActionSpec, notice_card, receipt_line};
+use aiden_ui::live_guard::live_guard_you;
 
 /// `BOT_WAKE_UP_TOOL_NAME`.
 pub const BOT_WAKE_UP_TOOL_NAME: &str = "wake_up";

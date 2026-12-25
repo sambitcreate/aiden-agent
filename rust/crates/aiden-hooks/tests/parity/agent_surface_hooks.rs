@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex};
 use aiden_hooks::{
     HookDispatchContext, HookDispatcher, HookEvent, HookOutcome, HookPayload, HookPermissionDecision, HookScope,
     SubagentStop, WorktreeSetupHookInput, bot_hooks_without_folder, bot_surface_hooks, hook_block_text,
-    hook_post_tool_additions, hook_stop_continuation, observe_subagent_stop, run_worktree_setup_hooks,
+    hook_lines_for_log, hook_post_tool_additions, hook_stop_continuation, observe_subagent_stop,
+    run_worktree_setup_hooks,
 };
 use async_trait::async_trait;
 
@@ -263,4 +264,22 @@ async fn worktree_setup_hook_that_throws_reports_nothing() {
         run_worktree_setup_hooks(&input, Arc::new(move || ok_disp.clone())).await,
         vec!["Hook setup timed out."]
     );
+}
+
+/// rust-only: a key a hook prints is masked in Aiden's log, and each message is one line of at most 500
+/// characters (bot-durable.ts:228 logs the key too)
+#[test]
+fn a_log_never_holds_the_keys_a_hook_prints() {
+    let block = "-----BEGIN PRIVATE KEY-----\nTUlJRXZR\n-----END PRIVATE KEY-----";
+    let key = "x".repeat(490) + " API_KEY=notarealkeyatall";
+    let logged = hook_lines_for_log(&[
+        "Hook check: API_KEY=notarealkeyatall\r\nchecked".to_owned(),
+        format!("Hook check: {block}\nchecked"),
+        key,
+        "y".repeat(600),
+    ]);
+    assert!(!logged.iter().any(|line| line.contains("notareal") || line.contains("TUlJ") || line.contains('\n')));
+    assert!(logged[0].starts_with("Hook check: API_KEY=") && logged[0].ends_with(" checked"), "{logged:?}");
+    assert!(logged[1].ends_with(" checked"), "{logged:?}");
+    assert_eq!((logged[2].len(), logged[3].as_str()), (500, "y".repeat(500).as_str()));
 }

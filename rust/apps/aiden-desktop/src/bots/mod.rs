@@ -19,6 +19,7 @@ mod health;
 pub(crate) mod hooks;
 pub mod issues;
 mod learning;
+mod linked_work;
 pub mod live;
 pub mod panel;
 mod peer_tool_host;
@@ -40,7 +41,7 @@ use std::future::Future;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use aiden_bot_handlers::bot_lazy_groups::BotPlatformCapabilities;
+use aiden_bot_handlers::bot_lazy_groups::{BotPlatformCapabilities, BotStartupOutcome};
 use aiden_bot_runtime::bot_resume_operations::BotResumeOperationOptions;
 use aiden_bot_runtime::bot_session_service::{BotInputAttachment, BotSendInput, BotWithdrawResult};
 use aiden_bot_runtime::bot_starter::{BotStartOptions, BotStarter};
@@ -85,6 +86,8 @@ pub struct DesktopBots {
     tokio_handle: Mutex<Option<tokio::runtime::Handle>>,
     /// Bots that started or stopped needing the person.
     attention: Arc<Mutex<Vec<String>>>,
+    /// Why Bots could not start. Until they do, every list of them is this error (`list`).
+    startup_error: Mutex<Option<String>>,
     ui: UiSender,
 }
 
@@ -170,6 +173,7 @@ impl DesktopBots {
             starter,
             tokio_handle: Mutex::new(None),
             attention,
+            startup_error: Mutex::default(),
             ui,
         })
     }
@@ -185,8 +189,12 @@ impl DesktopBots {
         let handlers = Arc::clone(&self.handlers);
         let runtime = Arc::clone(&self.runtime);
         let ui = self.ui.clone();
+        let bots = Arc::clone(self);
         handle.spawn(async move {
-            let (_, started) = handlers.start_and_reconcile(&runtime).await;
+            let (outcome, started) = handlers.start_and_reconcile(&runtime).await;
+            if outcome != BotStartupOutcome::Started {
+                bots.initialize();
+            }
             // Finish deletes a quit cut short, and find the turns it interrupted.
             let recovered = match started {
                 Ok(()) => runtime.sessions.initialize().await.map(|_| ()),
@@ -199,6 +207,28 @@ impl DesktopBots {
         });
     }
 
+    /// Starts the Bot application service, or remembers why it can't (`ensureInitialized`).
+    fn initialize(&self) {
+        let failed = self.runtime.app_service.initialize().err().map(|error| error.to_string());
+        if let Some(error) = &failed {
+            eprintln!("[bots] Bots could not start: {error}");
+        }
+        *locked(&self.startup_error) = failed;
+        self.live.report(BotUiOutcome::Startup);
+    }
+
+    /// Whether Bots could not start.
+    pub(crate) fn startup_failed(&self) -> bool {
+        locked(&self.startup_error).is_some()
+    }
+
+    /// The list's Try again after Bots could not start: main starts them again for every list.
+    pub(crate) fn retry_startup(self: &Arc<Self>) {
+        let Some(handle) = locked(&self.tokio_handle).clone().filter(|_| self.startup_failed()) else { return };
+        let bots = Arc::clone(self);
+        handle.spawn_blocking(move || bots.initialize());
+    }
+
     /// How a Bot's file is shown in its folder.
     pub fn set_opener(&self, opener: Arc<dyn aiden_core::Opener>) {
         drop(self.handlers.opener.set(opener));
@@ -207,6 +237,13 @@ impl DesktopBots {
     /// Attach desktop's live `PiRuntime` once `App::start` initializes it.
     pub fn set_pi_runtime(&self, pi: PiRuntime) {
         self.runtime.set_pi_runtime(pi);
+    }
+
+    /// Lets go of what `App::start` attached (`crate::quit`). Unlike [`Self::shutdown`] it also runs
+    /// for a simulated crash: it writes nothing.
+    pub fn detach(&self) {
+        drop(locked(&self.tokio_handle).take());
+        self.runtime.detach();
     }
 
     /// Clean shutdown on app quit: tear down live projection disposer and extension handles.
@@ -223,6 +260,9 @@ impl DesktopBots {
     pub fn list_bots(&self) -> Result<Vec<BotDefinition>, String> {
         if !self.capabilities.bots {
             return Ok(Vec::new());
+        }
+        if let Some(error) = locked(&self.startup_error).clone() {
+            return Err(error);
         }
         self.runtime.bot_store.list().map_err(|e| e.to_string())
     }

@@ -154,3 +154,62 @@ fn the_live_page_shows_scheduled_tasks_as_they_were_just_set() {
     reveal(&mut app, "aiden-live-scheduled-row");
     assert_eq!(badge(&app), (before.1, before.0));
 }
+
+/// `hasOpenLayer(isModalLayer)`: commands wait while a dialog of the page is open, and the dialog
+/// ends with the page.
+#[test]
+fn a_question_on_a_settings_page_is_modal_and_ends_with_the_page() {
+    use aiden_feature_models::slider_settings::SliderSettingsHost as _;
+    use aiden_feature_scheduled::host::ScheduledSettingsHost as _;
+    use aiden_feature_scheduled::storage_page::{OpenPreview, StoragePageHost as _};
+    use aiden_storage_usage::shared::{
+        StorageCleanupAction, StorageCleanupPreview, StorageCleanupRequest, StorageInactiveDays,
+    };
+    let mut app = launched();
+    let leaves = |app: &mut AppHarness, what: &str| {
+        app.pump();
+        assert!(app.state().modal_open(), "{what} is modal");
+        app.h.update(|s, _| s.navigate(Route::Home));
+        app.pump();
+        assert!(!app.state().modal_open(), "{what} ended with the page");
+    };
+
+    open_settings_section(&mut app, SettingsSection::ScheduledTasks);
+    app.h.update(|s, _| {
+        let task = aiden_json::json!({
+            "id": "t1", "name": "Weekly notes", "enabled": true, "mode": "llm", "cron": "0 9 * * *",
+            "timezone": "UTC", "permission": "read-only", "prompt": "hello", "notify": false,
+            "createdAt": 1, "updatedAt": 1,
+        });
+        let state = s.scheduled_settings_state_mut();
+        state.tasks = vec![aiden_json::from_value(task).expect("a task")];
+        state.removing_task_id = Some("t1".to_owned());
+    });
+    leaves(&mut app, "Remove task");
+    open_settings_section(&mut app, SettingsSection::ScheduledTasks);
+    assert!(app.state().scheduled_settings_state().removing_task_id.is_none(), "the question does not come back");
+
+    open_settings_section(&mut app, SettingsSection::Storage);
+    app.h.update(|s, _| {
+        let (action, inactive_days) = (StorageCleanupAction::ClearLogs, StorageInactiveDays::default());
+        s.storage_settings_mut().preview = Some(OpenPreview {
+            request: StorageCleanupRequest { action, inactive_days, target_ids: None },
+            single: false,
+            data: StorageCleanupPreview {
+                action,
+                inactive_days,
+                items: Vec::new(),
+                skipped: Vec::new(),
+                total_bytes: 0,
+                total_complete: true,
+            },
+        });
+    });
+    leaves(&mut app, "the cleanup review");
+
+    open_settings_section(&mut app, SettingsSection::AgentSlider);
+    app.h.update(|s, _| s.slider_settings_ui_mut().replace_confirming = true);
+    leaves(&mut app, "Replace slider");
+    open_settings_section(&mut app, SettingsSection::AgentSlider);
+    assert!(!app.state().slider_settings_ui().replace_confirming);
+}

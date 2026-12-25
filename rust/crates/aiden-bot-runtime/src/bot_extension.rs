@@ -64,6 +64,7 @@ use crate::durable_harness::{
     ASSISTANT_ENTRY_KIND, BeforeToolCallDecision, DurableConversation, DurableExtension, DurableModelRequest,
     DurableRegistry, DurableSection, DurableTool, EntryRecord, EntryScanOrder, TOOL_INTERRUPTED,
     TOOL_RESULT_ENTRY_KIND, TOOL_STARTED_MEMO, ToolExecutionApi, ToolExecutionResult, ToolReplay, TurnAnswer,
+    WeakDurableConversation, WeakDurableRegistry,
 };
 use crate::error::{BotError, BotResult, BotSignal};
 use crate::proactive::context_read::conversation_outside_input;
@@ -1374,13 +1375,14 @@ struct NestedContext {
 
 struct Runtime {
     config: BotExtensionRuntimeConfig,
-    registry: DurableRegistry,
+    registry: WeakDurableRegistry,
     sections: Mutex<Option<Vec<String>>>,
     prompt_tails: Mutex<VecDeque<(String, String)>>,
     declined: Mutex<DeclinedActions>,
     admitted: Mutex<bool>,
     admission_failure: Mutex<Option<BotReadmission>>,
-    hook_client: Mutex<Option<RuntimeHooks>>,
+    /// The hooks in the folder they were last built for.
+    hook_client: Mutex<Option<(String, RuntimeHooks)>>,
     session_start: Mutex<String>,
     session_context: Mutex<Option<(String, String)>>,
     stop_continuations: Mutex<VecDeque<(String, u32)>>,
@@ -1389,7 +1391,7 @@ struct Runtime {
     /// Keyed by conversation and tool task.
     execution_authorizations: Mutex<HashMap<String, ExecutionAuthorization>>,
     processed_assistant: Mutex<HashSet<String>>,
-    conversations: Mutex<HashMap<String, DurableConversation>>,
+    conversations: Mutex<HashMap<String, WeakDurableConversation>>,
     nested: Mutex<HashMap<String, NestedContext>>,
     current_candidates: Mutex<Vec<BotToolCandidate>>,
     scriptable: Mutex<Vec<String>>,
@@ -1409,7 +1411,11 @@ impl Runtime {
     }
 
     fn remember_conversation(&self, conversation: &DurableConversation) {
-        lock(&self.conversations).insert(conversation.id().to_owned(), conversation.clone());
+        lock(&self.conversations).insert(conversation.id().to_owned(), conversation.downgrade());
+    }
+
+    fn known_conversation(&self, id: &str) -> Option<DurableConversation> {
+        lock(&self.conversations).get(id)?.upgrade()
     }
 
     async fn read_run_owner(
@@ -1455,10 +1461,14 @@ impl Runtime {
 
     async fn hooks(&self) -> Option<RuntimeHooks> {
         let deps = self.config.hooks.as_ref()?;
-        if let Some(existing) = lock(&self.hook_client).clone() {
-            return Some(existing);
-        }
         let bot_id = &self.config.bot_id;
+        // Read every time: the folder can go missing while the Bot runs.
+        let folder = (deps.cwd)(bot_id).await;
+        if let (Ok(folder), Some((built_for, existing))) = (&folder, &*lock(&self.hook_client))
+            && folder == built_for
+        {
+            return Some(existing.clone());
+        }
         let (to_person, reported) = (deps.report.clone(), bot_id.clone());
         let report: HookLinesReporter = Arc::new(move |lines| {
             if let Some(to_person) = &to_person {
@@ -1468,10 +1478,10 @@ impl Runtime {
             }
         });
         let (dispatcher, reporter) = (Arc::clone(&deps.dispatcher), Some(Arc::clone(&report)));
-        Some(match (deps.cwd)(bot_id).await {
+        Some(match folder {
             Ok(folder) => {
                 let hooks = RuntimeHooks { hooks: bot_surface_hooks(bot_id, &folder, dispatcher, reporter), report };
-                *lock(&self.hook_client) = Some(hooks.clone());
+                *lock(&self.hook_client) = Some((folder, hooks.clone()));
                 hooks
             }
             // Its hooks can't run this time, so a call one of them could match doesn't either.
@@ -3429,8 +3439,7 @@ impl Runtime {
         api: ToolExecutionApi,
         signal: BotSignal,
     ) -> Result<ToolExecutionResult, String> {
-        let conversation = lock(&self.conversations).get(&api.conversation_id).cloned();
-        let Some(conversation) = conversation else {
+        let Some(conversation) = self.known_conversation(&api.conversation_id) else {
             return Err("The Bot conversation is unavailable.".to_owned());
         };
         let signal_for_active = signal.clone();
@@ -3564,8 +3573,7 @@ impl Runtime {
         api: ToolExecutionApi,
         signal: BotSignal,
     ) -> Result<ToolExecutionResult, String> {
-        let conversation = lock(&self.conversations).get(&api.conversation_id).cloned();
-        let Some(conversation) = conversation else {
+        let Some(conversation) = self.known_conversation(&api.conversation_id) else {
             return Err("The Bot conversation is unavailable.".to_owned());
         };
         lock(&self.nested).insert(
@@ -3992,25 +4000,20 @@ impl Runtime {
         let mut durable = Vec::with_capacity(BOT_SECTION_KEYS.len());
         for (index, &key) in BOT_SECTION_KEYS.iter().enumerate() {
             let runtime = Arc::clone(self);
-            let section_key = key.to_owned();
             durable.push(DurableSection {
-                key: section_key.clone(),
-                resolve: Arc::new({
-                    let section_key = section_key.clone();
-                    move || {
-                        let runtime = Arc::clone(&runtime);
-                        let section_key = section_key.clone();
-                        Box::pin(async move {
-                            if section_key == MEMORY_SECTION_KEY {
-                                let Some(resolver) = runtime.config.memory_section.clone() else { return Ok(None) };
-                                let memory_offered =
-                                    runtime.installed_tool_names().iter().any(|name| name == MEMORY_TOOL_NAME);
-                                let text = resolver(memory_offered).await?;
-                                return Ok(if text.is_empty() { None } else { Some(text) });
-                            }
-                            runtime.sections_text(index).await
-                        })
-                    }
+                key: key.to_owned(),
+                resolve: Arc::new(move || {
+                    let runtime = Arc::clone(&runtime);
+                    Box::pin(async move {
+                        if key == MEMORY_SECTION_KEY {
+                            let Some(resolver) = runtime.config.memory_section.clone() else { return Ok(None) };
+                            let memory_offered =
+                                runtime.installed_tool_names().iter().any(|name| name == MEMORY_TOOL_NAME);
+                            let text = resolver(memory_offered).await?;
+                            return Ok(if text.is_empty() { None } else { Some(text) });
+                        }
+                        runtime.sections_text(index).await
+                    })
                 }),
             });
         }
@@ -4150,7 +4153,7 @@ pub async fn install_bot_extension_runtime(
 ) -> Result<BotExtensionRuntimeHandle, String> {
     let runtime = Arc::new(Runtime {
         config,
-        registry: registry.clone(),
+        registry: registry.downgrade(),
         sections: Mutex::new(None),
         prompt_tails: Mutex::new(VecDeque::new()),
         declined: Mutex::new(DeclinedActions::default()),
@@ -4176,22 +4179,19 @@ pub async fn install_bot_extension_runtime(
     });
     runtime.refresh().await?;
     runtime.install_sections(registry);
-    let requests = Arc::clone(&runtime);
+    let [requests, tools, answers, turns] = std::array::from_fn(|_| Arc::clone(&runtime));
     registry.on_before_request(Arc::new(move |conversation, request, entries| {
         let runtime = Arc::clone(&requests);
         Box::pin(async move { runtime.before_request(conversation, request, entries).await })
     }));
-    let tools = Arc::clone(&runtime);
     registry.on_before_tool_call(Arc::new(move |conversation, tool_call, arguments, api, signal| {
         let runtime = Arc::clone(&tools);
         Box::pin(async move { runtime.before_tool(conversation, tool_call, arguments, api, signal).await })
     }));
-    let answers = Arc::clone(&runtime);
     registry.on_answer(Arc::new(move |conversation, answer| {
         let runtime = Arc::clone(&answers);
         Box::pin(async move { runtime.stop_hook(&conversation, &answer).await })
     }));
-    let turns = Arc::clone(&runtime);
     registry.on_after_turn(Arc::new(move |conversation, submission_id, status| {
         let runtime = Arc::clone(&turns);
         Box::pin(async move { runtime.after_turn(conversation, submission_id, status).await })

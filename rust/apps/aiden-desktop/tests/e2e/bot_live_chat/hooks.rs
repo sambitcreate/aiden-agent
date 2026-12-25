@@ -139,18 +139,19 @@ fn a_failing_hook_blocks_only_when_it_must() {
     }
 }
 
-/// rust-only: once the Bot's folder is gone, a call a hook could match does not run
+/// rust-only: once the Bot's folder is gone its turn stops and the next call is never asked for. That a
+/// call whose hooks can't run is blocked is `bot_extension::hooks::a_folder_that_goes_missing...`
 #[test]
-fn a_missing_folder_blocks_the_calls_a_hook_could_match() {
+fn a_turn_whose_folder_goes_missing_stops_and_saves_nothing() {
     let mut app = launch(Options::default().empty());
     create_bot(&app, BOT);
     open(&mut app, BOT);
     let home = folder(&app, BOT);
     let gone = serde_json::json!({ "command": format!("mv '{0}' '{0}.gone'", home.display()) });
     save_hook(&app, of(BOT), "PreToolUse", Some("bot_recall"), gone);
-    save_hook(&app, of(BOT), "PreToolUse", Some("bot_memory"), serde_json::json!({ "command": "exit 0" }));
     let recall = call("bot_recall", json!({ "query": "anything" }));
-    app.provider
+    let scenario = app
+        .provider
         .enqueue_tool_scenario(ToolScenario {
             prompt: "Remember that I cook.".to_owned(),
             calls: vec![recall, remember("Cooks.")],
@@ -163,6 +164,7 @@ fn a_missing_folder_blocks_the_calls_a_hook_could_match() {
         a.has_text_containing("I got interrupted while working on this.") && !a.state().bots_ui.chat_pane.is_running()
     });
     assert!(!home.exists());
+    assert_eq!(scenario.state().issued_tool_names.len(), 1, "{:?}", scenario.state());
     assert!(notes(&app, BOT).is_empty(), "the second call did not run");
 }
 
@@ -337,4 +339,40 @@ fn a_bot_follows_the_persons_approval_mode_and_rules() {
     app.state().approval_rules.book.add(&block).expect("the person's rule");
     let answers = ask(&mut app, "Echo the third line.", vec![echo("third line")]);
     assert!(answers[0].1.contains("rule"), "{answers:?}");
+}
+
+/// rust-only: a Bot reads the "When a Bot wants to..." rules that ask on Settings, Approvals beside its
+/// own, from the next message on, and none about another Bot (`promptRules`, bot-session-main.ts:528-552)
+#[test]
+fn a_bots_prompt_names_the_persons_approval_rules() {
+    use aiden_approvals::approval_rules::{
+        ApprovalRuleAddInput, ApprovalRuleDecision, ApprovalRuleOwner, ApprovalRuleTarget,
+    };
+    let mut app = launch(Options::default().empty());
+    create_bot(&app, BOT);
+    open(&mut app, BOT);
+    ask(&mut app, "First.", vec![]);
+    for (text, owner, decision, hand_off) in [
+        ("post on social media", None, ApprovalRuleDecision::Ask, false),
+        ("water the garden", None, ApprovalRuleDecision::Ask, true),
+        ("feed the cat", Some("bot-other"), ApprovalRuleDecision::Ask, false),
+        ("sell the car", None, ApprovalRuleDecision::Block, false),
+    ] {
+        let rule = ApprovalRuleAddInput {
+            target: ApprovalRuleTarget::Text { text: text.to_owned() },
+            decision,
+            owner: owner.map(|bot| ApprovalRuleOwner::Bot { bot_id: bot.to_owned() }),
+            hand_off,
+            label: None,
+        };
+        app.state().approval_rules.book.add(&rule).expect("the person's rule");
+    }
+    let first = app.provider.requests().len();
+    ask(&mut app, "Second.", vec![]);
+    let sent: Vec<String> = app.provider.requests().iter().map(|request| format!("{:?}", request.body)).collect();
+    let names = |sent: &[String], text: &str| sent.iter().any(|body| body.contains(text));
+    let asks = "Ask the person first: Post on social media";
+    assert!(names(&sent[first..], asks) && names(&sent[first..], "Hand off to the person: Water the garden"));
+    assert!(!names(&sent, "Feed the cat") && !names(&sent, "Sell the car"));
+    assert!(!names(&sent[..first], asks));
 }

@@ -25,6 +25,8 @@ use rune::{Cx, El, Key, KeyEvent, Mods, TextEdit};
 
 use super::{all_text, click_role, field, has_role_name, kit, mount_with, set_text, states, subtree_text};
 
+mod issue_card;
+
 struct PaneHarness {
     pane: BotChatPaneState,
     edits: BotChatPaneEdits,
@@ -3652,41 +3654,6 @@ fn the_approval_keys_answer_only_the_card_on_show() {
     h.press("Meta+Enter");
     h.settle();
     assert_eq!(approvals(&h), 1);
-}
-
-/// rust-only: with two issues open, the card's button answers the issue it shows
-#[test]
-fn each_issue_card_answers_its_own_issue() {
-    let issue = |id: &str, title: &str| BotTranscriptEntry::Issue {
-        id: format!("entry-{id}"),
-        issue: serde_json::json!({
-            "id": id, "botId": "bot-1", "kind": "routine_paused", "dedupeKey": format!("routine:{id}"), "title": title,
-            "body": "It failed.", "routineId": id, "actions": [{ "kind": "resume_routine", "routineId": id }],
-            "createdAt": 1,
-        }),
-        status: "open".to_owned(),
-        at: Some(1),
-    };
-    let mut snap = snapshot();
-    snap.entries = vec![issue("r1", "Brief is paused"), issue("r2", "Digest is paused")];
-    let mut h = mount_pane(pane_with(snap));
-    let shown = |h: &Harness<PaneHarness>, title: &str| has_role_name(h, "group", title);
-    for _ in 0..2 {
-        let expected = if shown(&h, "Brief is paused") { "r1" } else { "r2" };
-        assert!(click_role(&mut h, "button", "Resume routine"));
-        h.settle();
-        let Some(BotChatEffect::AnswerIssue { issue_id, action, .. }) = h.state().effects.last() else {
-            panic!("the issue was answered")
-        };
-        assert_eq!(issue_id, expected);
-        assert_eq!(action["routineId"], expected);
-        assert!(click_role(&mut h, "button", "Next"));
-        h.settle();
-    }
-    let answered = |id: &str| {
-        h.state().effects.iter().any(|e| matches!(e, BotChatEffect::AnswerIssue { issue_id, .. } if issue_id == id))
-    };
-    assert!(answered("r1") && answered("r2"), "both cards had their turn");
 }
 
 /// rust-only: a suggested skill is answered as a skill, never as a routine proposal

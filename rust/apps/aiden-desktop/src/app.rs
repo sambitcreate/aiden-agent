@@ -108,6 +108,8 @@ pub enum UiEvent {
 pub enum AppEvent {
     /// A transcript image load requested by clicking "Load image" finished.
     TranscriptImageLoaded { src: String, result: Result<rune::Image, Option<String>> },
+    /// The next output of a running command, for the open panel `subscription`.
+    CommandOutput { subscription: u64, frame: aiden_shared::command_output::CommandOutputFrame },
     /// A chat's prompt-cache countdown, last refresh or last miss changed.
     PromptCacheChanged,
     /// A stored chat's title changed (`chats:metadata-updated` reveal trigger).
@@ -121,6 +123,8 @@ pub enum AppEvent {
     ExternalEditorsLoaded { editors: Vec<ResolvedExternalEditor> },
     /// NOTE V7-6: a folder could not be opened in an editor (`workspaces:openInEditor` rejected).
     ExternalEditorOpenFailed { label: String, message: String },
+    /// Something a person asked to see outside Aiden did not open, after the request was answered.
+    OpenFailed { message: String },
     /// NOTE V7-10: the Profile page's snapshot was drawn, as a PNG (`crate::profile_page`).
     ProfileSnapshotDrawn { result: Result<Vec<u8>, String> },
     /// A connector's live status changed (`mcp:statusChanged`, pushed by the status registry).
@@ -316,6 +320,7 @@ impl Drop for Background {
             self.remote.stop_and_settle(self.runtime.handle());
             self.foundation_models.settle_stops();
         }
+        crate::quit::end_runtime(&mut self.runtime);
     }
 }
 
@@ -404,7 +409,7 @@ pub struct Services {
     pub background: Option<Background>,
     pub pi_runtime: Option<PiRuntime>,
     /// `forkSummaryService`: summarizes a fork's source after the cut (set in `start`).
-    pub fork_summaries: Arc<std::sync::OnceLock<aiden_chat_orchestration::fork_summary::ForkSummaryService>>,
+    pub fork_summaries: Arc<crate::quit::LateSlot<aiden_chat_orchestration::fork_summary::ForkSummaryService>>,
     /// `interruptedWaits`: approvals and questions a reply was waiting on when Aiden quit or
     /// crashed (`interrupted-waits-main.ts`).
     pub interrupted_waits: Arc<InterruptedWaits>,
@@ -423,7 +428,7 @@ pub struct Services {
     /// `detachedPrompts`: prompts a window left behind, kept for the Inbox's Unavailable rows.
     pub detached_prompts: Arc<aiden_chat_orchestration::pending_attention::DetachedPromptLog>,
     /// `chatTitleService`: a first turn's model-generated title (set in `start`).
-    pub titles: Arc<std::sync::OnceLock<aiden_chat_orchestration::title::ChatTitleService>>,
+    pub titles: Arc<crate::quit::LateSlot<aiden_chat_orchestration::title::ChatTitleService>>,
     pub limits: Limits,
     pub web_tools: Arc<crate::turns::tools::WebToolsRuntime>,
     /// The bounded local diagnostics journal (`diagnostic-journal.ts`).
@@ -463,6 +468,8 @@ pub struct Services {
     pub subagent_tools: Arc<crate::subagent_tools::DesktopSubagentTools>,
     /// Chat background jobs registry shared between `WorkspaceTools` and `keep_awake`.
     pub background_jobs: Arc<aiden_chat_orchestration::background_jobs::BackgroundJobs>,
+    /// Live output of running commands, for open transcript panels (`commandOutputHub`).
+    pub command_output: Arc<crate::turns::command_output::LiveCommandOutput>,
     /// Computer Use & Form Fill service (macOS desktop control + form fill artifact store).
     pub computer_use: Arc<crate::computer_use::DesktopComputerUse>,
     /// Apple Foundation Models: the on-device connection chat titles and Settings share.
@@ -970,8 +977,10 @@ impl Services {
                 let engine = aiden_browser::engine::SidecarBrowserEngine::discover(None)
                     .with_profile_dir(paths.user_data.join("browser").join("engine-profile"))
                     .with_os_keychain();
-                // The e2e harness turns discovery off: tests inject a real engine explicitly.
-                if env.env_snapshot.get("AIDEN_BROWSER_ENGINE_DISCOVERY") == Some("off") {
+                // The e2e harness turns discovery off: tests inject a real engine explicitly. This
+                // crate's unit tests build the app without the harness, so they never get one:
+                // it would ask the person for the Keychain key.
+                if cfg!(test) || env.env_snapshot.get("AIDEN_BROWSER_ENGINE_DISCOVERY") == Some("off") {
                     engine.without_binary()
                 } else {
                     engine
@@ -1117,6 +1126,9 @@ impl Services {
             ui.clone(),
         );
         bots.set_opener(Arc::clone(&env.opener));
+        let late_ui = ui.clone();
+        env.opener
+            .on_late_failure(Box::new(move |message| late_ui.send(UiEvent::App(AppEvent::OpenFailed { message }))));
         bots.runtime.set_mcp_manager(Arc::clone(&mcp));
         let design_mode_enabled = env.env_snapshot.get("AIDEN_DESIGN_MODE").map(str::trim) != Some("0");
         let design_live_enabled = design_mode_enabled
@@ -1264,6 +1276,7 @@ impl Services {
                 Arc::new(crate::workspace_folder::git_service_from_env(env)),
                 ui.clone(),
             ),
+            command_output: Arc::new(crate::turns::command_output::LiveCommandOutput::new(ui.clone())),
             background_jobs: Arc::new(
                 aiden_chat_orchestration::background_jobs::BackgroundJobs::new(paths.user_data.clone())
                     .with_clock(env.clock.clone())
@@ -1520,7 +1533,7 @@ impl App {
                 design: Arc::clone(&services.design),
                 folder_memory_moves: services.folder_memory_moves.clone(),
                 analytics: Arc::clone(&services.analytics),
-                chat_application: std::sync::OnceLock::new(),
+                chat_application: crate::quit::LateSlot::default(),
             },
         ));
         let mut app = Self {
@@ -1582,14 +1595,20 @@ impl App {
             dictation_pill: aiden_feature_voice::pill::DictationPillState::default(),
             dictation: crate::dictation::DictationRuntime::new(
                 &paths.user_data,
-                &paths.home,
+                &env.env_snapshot,
                 env.clock.clone(),
                 env.platform,
+                services.ui.clone(),
             ),
             tts: crate::tts::DesktopTtsState::new(&paths.user_data, &services, &env),
             // NOTE Fix-H1-live: real LiveDesktop over production seams (lazy until Start/Choose).
             live: crate::live::LiveDesktop::new(&paths.user_data, &services, &env),
-            devices: crate::devices::DesktopDevicesState::new(&paths, env.platform, &env.env_snapshot),
+            devices: crate::devices::DesktopDevicesState::new(
+                &paths,
+                env.platform,
+                &env.env_snapshot,
+                Arc::clone(&env.opener),
+            ),
             onboarding_ui: OnboardingUi { open: false, ..OnboardingUi::default() },
             models_ui: ModelsUi::default(),
             slider_settings_ui: aiden_feature_models::slider_settings::SliderSettingsUi::default(),
@@ -1768,7 +1787,7 @@ impl App {
         }
         app.reload_providers();
         app.reconcile_mcp_credential_cleanup();
-        drop(app.workspace_changes.runtime.chat_application.set(app.chat_application()));
+        app.workspace_changes.runtime.chat_application.set(app.chat_application());
         crate::workspaces::prepare_no_workspace_chats(&app);
         app.reload_workspaces();
         // main/index.ts: recover staged artifacts, then the one-time legacy empty-chat cleanup,
@@ -1807,6 +1826,12 @@ impl App {
             clock: Arc::clone(&self.env.clock),
             workspaces: Arc::clone(&self.workspace_changes.service),
             chat_application: self.chat_application(),
+            // `--ozone-platform` chooses a window system for Chromium; the session decides here.
+            compact_stage: aiden_shell_core::quick_chat::should_use_compact_quick_chat_stage(
+                self.env.platform,
+                &self.env.env_snapshot,
+                None,
+            ),
         }
     }
 
@@ -2070,6 +2095,7 @@ impl App {
                     // NOTE O-subui6: a chat-only started-chat ceiling states No Access.
                     child_links: Some(Arc::clone(&s.child_chats.links)),
                 },
+                command_output: Arc::clone(&s.command_output),
                 design: Arc::clone(&s.design),
                 chats: s.chats.clone(),
                 workspaces: s.chat_workspaces.clone(),
@@ -2151,14 +2177,10 @@ impl App {
             self.services.sessions.pi_store(),
             runtime.handle().clone(),
         );
-        drop(self.services.fork_summaries.set(fork_summaries));
+        self.services.fork_summaries.set(fork_summaries);
         // `chatTitleService`: a first turn's title comes from the chat's model.
         if crate::turns::titles::chat_titles_enabled(&self.env) {
-            drop(self.services.titles.set(crate::turns::titles::desktop_chat_titles(
-                &self.services,
-                &self.env,
-                &pi_runtime,
-            )));
+            self.services.titles.set(crate::turns::titles::desktop_chat_titles(&self.services, &self.env, &pi_runtime));
         }
         self.services.remote.attach_runtime(remote_runtime);
         // NOTE R-sched-B: the MCP server starts only when it was left on (`runtime.mcp.initialize()`).
@@ -2600,7 +2622,7 @@ impl App {
         // NOTE Fix-H1-devices: the Devices tab follows the open chat.
         self.devices.ui.active_chat_id = Some(self.composer_chat_id());
         // NOTE S-final2: `chats:goal:view`: the window reports which chat it shows.
-        self.goals.engine.report_view(self.route(), self.terminal.window_active);
+        self.report_goal_view();
         self.goals.engine.links.set_live(self.turns.live.keys());
         // NOTE S-final3: the sidebar update banner's flags follow the updater snapshot.
         aiden_feature_settings::update_banner::sync_update_banner(self);
@@ -3795,6 +3817,9 @@ impl App {
                 AppEvent::AppleRenameFinished { chat_id, result } => {
                     crate::foundation_models::finish_apple_rename(self, &chat_id, result);
                 }
+                AppEvent::CommandOutput { subscription, frame } => {
+                    return self.transcript_ui.apply_command_output_frame(subscription, &frame);
+                }
                 AppEvent::PromptCacheChanged => self.sync(),
                 AppEvent::MentionFilesListed { root, files } => self.mention_files_listed(root, files),
                 AppEvent::WorkspaceLineCounts { folder, additions, deletions } => {
@@ -3803,6 +3828,7 @@ impl App {
                 AppEvent::ExternalEditorOpenFailed { label, message } => {
                     self.toast_error_now(&format!("Couldn't open this workspace in {label}."), Some(&message));
                 }
+                AppEvent::OpenFailed { message } => self.toast_error_now(&message, None),
                 AppEvent::ProfileSnapshotDrawn { result } => crate::profile_page::snapshot_drawn(self, result, tx),
                 AppEvent::ExternalEditorsLoaded { editors } => {
                     self.external_editors.editors = editors;
@@ -3842,20 +3868,7 @@ impl App {
                         return false;
                     }
                 }
-                AppEvent::Subagents(event) => {
-                    let manifest = match &event {
-                        crate::subagents_ui::SubagentsEvent::Snapshot { snapshot, .. } => {
-                            let run_id = match snapshot {
-                                aiden_subagents::wire::SubagentRunSnapshot::V1(s) => s.run_id.as_str(),
-                                aiden_subagents::wire::SubagentRunSnapshot::V2(s) => s.run_id.as_str(),
-                            };
-                            self.services.subagents.manifest_for_run(run_id)
-                        }
-                        _ => None,
-                    };
-                    self.services.subagents_core.on_subagents_event_with_manifest(&event, manifest);
-                    self.handle_subagents_event(event);
-                }
+                AppEvent::Subagents(event) => self.handle_subagents_event(event),
                 AppEvent::Scheduled(event) => crate::schedule_runtime::apply_ui_event(self, event),
                 AppEvent::KeepAwakeChanged => crate::keep_awake::refresh_view(self),
                 AppEvent::CloseWorkspacePanes { workspace_id } => self.close_workspace_panes(&workspace_id),
@@ -4676,17 +4689,22 @@ pub use crate::turns::{LiveTurn, stored_message};
 
 impl Drop for App {
     fn drop(&mut self) {
+        let crashed = self.suppress_graceful_shutdown.load(std::sync::atomic::Ordering::SeqCst);
+        if crashed {
+            self.services.subagents_core.stop_writing();
+        }
         // Before anything below withdraws a question a reply is waiting on.
         self.services.extensions.begin_quit();
-        // NOTE O-subcore6: no background subagent child outlives the app (TS quit shutdown).
-        self.services.subagents.abort_background_children_for_shutdown();
         self.services.bots.bubbles.close_all_overlays();
         // A simulated hard crash (`relaunch_after_crash`) skips every graceful step, including the
         // analytics run marker, so the next launch reports the unclean exit.
-        if self.suppress_graceful_shutdown.load(std::sync::atomic::Ordering::SeqCst) {
+        if crashed {
+            // NOTE O-subcore6: no background subagent child outlives the app.
+            self.services.subagents.abort_background_children_for_shutdown();
             // Electron's guest pages die with the app; the CEF engine is a separate process, so the
             // app ends it on every exit (a crash included) instead of leaving it running.
             self.services.browser.engine().shutdown();
+            self.release_services(false);
             return;
         }
         crate::kernel_features::teardown::run(self);
@@ -4720,6 +4738,7 @@ impl Drop for App {
         {
             self.post_exit_update.arm_install_only(service);
         }
+        self.release_services(true);
     }
 }
 
@@ -4783,9 +4802,11 @@ impl aiden_agent_runtime::RuntimeExtension for DesignModePromptExtension {
 }
 
 /// Prompt wrapper that contributes the Design Mode system prompt section as a [`RuntimeExtension`]
-/// when design mode is active for the chat (`design_mode_prompt_section_for_turn`).
+/// when design mode is active for the chat (`design_mode_prompt_section_for_turn`), and hears of the
+/// turn's commands for their live output.
 struct DesignPromptSource {
     inner: Prompt,
+    command_output: Arc<crate::turns::command_output::LiveCommandOutput>,
     design: Arc<crate::design::DesktopDesignRuntime>,
     chats: Arc<ChatStore>,
     workspaces: Arc<Mutex<HashMap<String, (String, PathBuf)>>>,
@@ -4911,6 +4932,15 @@ impl aiden_chat_orchestration::PromptSource for DesignPromptSource {
     fn on_tool_call_stream(&self, chat_id: &str, event: aiden_chat_orchestration::service::ToolCallStreamEvent) {
         self.inner.on_tool_call_stream(chat_id, event);
     }
+
+    fn on_command_run(
+        &self,
+        chat_id: &str,
+        stream_id: &str,
+        event: aiden_chat_orchestration::service::CommandRunEvent<'_>,
+    ) {
+        self.command_output.on_command_run(chat_id, stream_id, event);
+    }
 }
 
 #[cfg(test)]
@@ -4940,6 +4970,14 @@ mod approval_chat_switch_tests {
             transcript_image_allow_address: None,
         };
         (tmp, App::new(paths, env))
+    }
+
+    #[test]
+    fn an_app_built_by_a_unit_test_never_starts_the_real_browser_engine() {
+        // The dev build's engine is found beside the test binary; it would ask for the Keychain.
+        let (_tmp, app) = test_app();
+        let engine = app.services.browser.engine();
+        assert!(engine.availability().is_err(), "a unit test's app must have no engine to start");
     }
 
     #[test]

@@ -23,11 +23,13 @@ mod answers;
 mod identity;
 mod sqlite_memory;
 mod storage;
+mod weak;
 
 use answers::Concluded;
 pub use answers::{ANSWER_HOOK_INPUT_KEY, AfterTurnHook, AnswerHook, TurnAnswer};
 
 pub use storage::SqliteDurableStorage;
+pub(crate) use weak::{WeakDurableConversation, WeakDurableRegistry, WeakToolExecute};
 
 /// Maximum entries in a windowed `Conversation::watch()` frame (matching Pi Durable 1.5.0).
 pub const WATCH_WINDOW_SIZE: usize = 50;
@@ -565,11 +567,8 @@ impl DurableRegistry {
         } else {
             extensions.push(extension);
         }
-        let mut tool_map = self.tools.lock().unwrap_or_else(|e| e.into_inner());
-        tool_map.clear();
-        for tool in extensions.iter().flat_map(|item| &item.tools) {
-            tool_map.insert(tool.name.clone(), tool.clone());
-        }
+        let tools = extensions.iter().flat_map(|item| &item.tools).map(|tool| (tool.name.clone(), tool.clone()));
+        *self.tools.lock().unwrap_or_else(|e| e.into_inner()) = tools.collect();
     }
 
     /// Replace the registered system prompt sections (in emission order).

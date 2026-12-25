@@ -12,7 +12,7 @@ use aiden_agent_core::signal::CancelSignal;
 use aiden_agent_core::tool::{AgentTool, AgentToolResult, ToolFailure, ToolUpdates};
 use aiden_bots::ingress::bot_history_tool_taints;
 use aiden_bots::mcp_inventory::bot_composio_service_descriptor;
-use aiden_bots::open_work::provenance::input_holds_others_words;
+use aiden_bots::open_work::provenance::{input_from_answer_hook, input_holds_others_words};
 use aiden_bots::proactive::{
     BOT_AWAIT_EVENT_TOOL_NAME, BOT_OPEN_WAITS_HEADER, BOT_ROUTINE_NO_UPDATE_CONSUMED_ENTRY_KIND,
     BOT_ROUTINE_NO_UPDATE_ENTRY_KIND, BOT_ROUTINE_NO_UPDATE_TOOL_NAME, BOT_WAIT_MAX_TTL_HOURS, BOT_WAIT_NOTE_MAX_CHARS,
@@ -33,7 +33,7 @@ use crate::bot_input_entry::{
 use crate::bot_owner_request::{EVENT_TRIGGER_BLOCK_MARKER, bot_run_started_by_owner};
 use crate::bot_session_service::BOT_NOTICE_ENTRY_KIND;
 use crate::bot_tool_policy::{BotToolFacts, bot_turn_of_request};
-use crate::durable_harness::{ANSWER_HOOK_INPUT_KEY, DurableConversation, EntryRecord, EntryScanOrder};
+use crate::durable_harness::{DurableConversation, EntryRecord, EntryScanOrder};
 use crate::tools::{BotToolCall, BotToolCandidate, BotToolReplay, arguments_to_serde, text_result, to_aiden};
 
 /// Callback returning pre-approved read-only connector action slugs for `(bot_id, task_id)`.
@@ -170,7 +170,7 @@ pub fn call_turn_read_outside(call: &BotToolCall) -> bool {
                 break;
             }
         } else if (entry.kind == BOT_PERSON_INPUT_KIND || entry.kind == "pi.user")
-            && entry.data.as_ref().is_none_or(|data| data.get(ANSWER_HOOK_INPUT_KEY).is_none())
+            && !input_from_answer_hook(entry.data.as_ref(), &extract_user_text(&entry.model))
         {
             break;
         }

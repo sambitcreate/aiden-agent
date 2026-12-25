@@ -11,11 +11,16 @@ use std::sync::Arc;
 use aiden_agent_core::signal::CancelSignal;
 use aiden_agent_core::tool::{AgentTool, AgentToolResult, ToolFailure, ToolUpdates};
 use aiden_bot_routine_events::store::{BotEventRoutine, BotEventRoutineCreateInput, BotEventRoutineStore};
+use aiden_bots::open_work::provenance::{
+    BOT_ANSWER_HOOK_INPUT_KEY, BOT_PEER_INPUT_KIND, BOT_PERSON_INPUT_KIND, BOT_ROUTINE_INPUT_KIND,
+    BOT_ROUTINE_REPAIR_INPUT_KEY,
+};
 use aiden_bots::proactive::{BotRoutineDirectCreateInput, BotRoutineDirectPatchInput};
 use aiden_bots::routine_proposals::{
     BOT_ROUTINE_PROPOSAL_REASON_LIMIT, BotRoutineProposalInput, BotRoutineProposalService, BotRoutineProposeResult,
     BotRoutineReviseResult, BotRoutineWithdrawResult, CreatedEventRoutineRef, CreatedRoutineRef,
-    ProposalConversationEntry, ProposalEventRoutinesPort, ProposalScheduledRoutinesPort,
+    ProposalConversationEntry, ProposalEventRoutinesPort, ProposalScheduledRoutinesPort, RoutineChangeOutcome,
+    RoutineDefinition, RoutineRepair,
 };
 use aiden_bots::routine_trigger::format_bot_routine_trigger_label;
 use aiden_bots::scheduled_routines::{BotRoutine, BotRoutineCreateInput, BotRoutineService};
@@ -25,14 +30,22 @@ use aiden_json::Object;
 use aiden_shared::bots::computer_noun::{local_computer_noun_str, runtime_computer_platform};
 use serde_json::{Map, Value, json};
 
+use crate::bot_input_entry::BOT_MESSAGE_INPUT_KIND;
+use crate::durable_harness::USER_ENTRY_KIND;
 use crate::error::{BotError, BotResult};
 use crate::tools::{
     BotCallAppend, BotCallEntries, BotToolCandidate, BotToolReplay, arguments_to_serde, text_result, to_aiden,
 };
 
 const INVALID_REQUEST: &str = "Invalid routine request.";
+const ADD_CARD_SHOWN: &str = "I've shown the person an Add routine card. Don't ask again unless they bring it up; to change it before they answer, use revise.";
+/// After a **Fix with Aiden** request (Rust only).
+const CHANGE_CARD_SHOWN: &str = "I've shown the person a card that changes the routine they asked you to fix. It keeps running as before until they accept. To change the card before they answer, use revise.";
 /// `BOT_ROUTINE_MAX_MONTH_DAY`.
 const MAX_MONTH_DAY: u8 = 28;
+/// What starts a turn: the person's words, another Bot's, a paired Bot's or a routine's.
+const BOT_INPUT_KINDS: [&str; 5] =
+    [USER_ENTRY_KIND, BOT_PERSON_INPUT_KIND, BOT_MESSAGE_INPUT_KIND, BOT_PEER_INPUT_KIND, BOT_ROUTINE_INPUT_KIND];
 const PROPOSAL_FIELDS: [&str; 6] = ["name", "schedule", "trigger", "prompt", "reason", "requested"];
 const DIRECT_CREATE_FIELDS: [&str; 3] = ["name", "schedule", "prompt"];
 const DIRECT_ENABLE_FIELDS: [&str; 4] = ["id", "name", "schedule", "prompt"];
@@ -86,6 +99,20 @@ impl ProposalScheduledRoutinesPort for BotRoutineServicePort {
 
     fn find_by_source_proposal(&self, bot_id: &str, proposal_id: &str) -> Result<Option<CreatedRoutineRef>, String> {
         Ok(self.0.find_by_source_proposal(bot_id, proposal_id).map(|routine| CreatedRoutineRef { id: routine.id }))
+    }
+
+    fn definition(&self, bot_id: &str, routine_id: &str) -> Result<Option<RoutineDefinition>, String> {
+        Ok(self.0.definition(bot_id, routine_id))
+    }
+
+    fn change(
+        &self,
+        bot_id: &str,
+        routine_id: &str,
+        from: &RoutineDefinition,
+        to: &RoutineDefinition,
+    ) -> Result<RoutineChangeOutcome, String> {
+        self.0.change_definition(bot_id, routine_id, from, to)
     }
 }
 
@@ -339,7 +366,7 @@ impl RoutinesTool {
                     BotRoutineProposeResult::Ok { proposal } => json!({
                         "ok": true,
                         "proposalId": proposal.proposal_id,
-                        "message": "I've shown the person an Add routine card. Don't ask again unless they bring it up; to change it before they answer, use revise.",
+                        "message": if proposal.change.is_some() { CHANGE_CARD_SHOWN } else { ADD_CARD_SHOWN },
                     }),
                     BotRoutineProposeResult::Err { code, error, until } => {
                         let mut refused = json!({ "ok": false, "code": code, "error": error });
@@ -433,6 +460,24 @@ impl RoutinesTool {
         off_runtime(move || Ok(json!({ "routine": routine_summary(&routines.pause(&bot_id, &routine_id)?) }))).await
     }
 
+    /// The newest repair request in this conversation, by the id the app saved with it. What the Bot
+    /// or the request's text says never picks the routine.
+    fn repair(&self) -> BotResult<Option<RoutineRepair>> {
+        let Some((_, entries)) = &self.conversation else { return Ok(None) };
+        let mut this_turn = true;
+        // Newest first.
+        for (kind, data) in entries()? {
+            if !BOT_INPUT_KINDS.contains(&kind.as_str()) || !data[BOT_ANSWER_HOOK_INPUT_KEY].is_null() {
+                continue;
+            }
+            if let Some(routine_id) = data[BOT_ROUTINE_REPAIR_INPUT_KEY]["routineId"].as_str() {
+                return Ok(Some(RoutineRepair { routine_id: routine_id.to_owned(), this_turn }));
+            }
+            this_turn = false;
+        }
+        Ok(None)
+    }
+
     fn proposal_input(&self, mut fields: Map<String, Value>) -> BotResult<BotRoutineProposalInput> {
         only(&fields, &PROPOSAL_FIELDS)?;
         if self.deps.event_routines.is_none() && fields.contains_key("trigger") {
@@ -448,6 +493,7 @@ impl RoutinesTool {
             }),
             requested: fields.get("requested") == Some(&Value::Bool(true)),
             host_follow_up: false,
+            repair: self.repair()?,
             read_outside: self.read_outside(),
             schedule: fields.remove("schedule"),
             trigger: fields.remove("trigger"),
@@ -583,6 +629,7 @@ fn description(triggers: bool, can_direct: bool) -> String {
     format!(
         "This Bot's routines: future turns in this same conversation, at a time or when something happens. \
          Actions: list; {direct_actions}propose (name, prompt, and {what}, optional reason) shows the person an Add routine card to approve or decline; \
+         after a request to fix a failing routine, propose shows a card that changes that routine instead: give only what changes, without an id; \
          revise (proposalId from list or propose, plus the same fields) replaces a card that still waits for an answer, without taking another slot; \
          withdraw (proposalId from list or propose) cancels a card still waiting for an answer; \
          pause (id from list) turns a routine off. {guidance} \

@@ -739,6 +739,8 @@ impl DeviceProxyFactory for DesktopProxyFactory {
 
 /// Desktop state for the Devices feature.
 pub struct DesktopDevicesState {
+    /// Shows a saved screenshot or recording in its folder.
+    opener: Arc<dyn aiden_core::Opener>,
     pub enabled_by_flag: bool,
     pub host_platform: String,
     pub service: Arc<Mutex<DeviceService>>,
@@ -834,6 +836,7 @@ struct FeatureHost {
     service: Arc<Mutex<DeviceService>>,
     host: Arc<dyn LocalDeviceHostPort>,
     now_ms: Arc<dyn Fn() -> i64 + Send + Sync>,
+    opener: Arc<dyn aiden_core::Opener>,
 }
 
 impl FeatureHost {
@@ -862,6 +865,7 @@ impl FeatureHost {
             host: Arc::clone(&self.host),
             now_clock: Arc::clone(&self.now_ms),
             now_ms,
+            opener: Arc::clone(&self.opener),
         };
         dispatch_device_feature_ipc(true, true, true, &mut port, channel, arg, framed_png, chosen)
     }
@@ -906,6 +910,7 @@ struct DesktopFeaturePort<'a> {
     host: Arc<dyn LocalDeviceHostPort>,
     now_clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     now_ms: i64,
+    opener: Arc<dyn aiden_core::Opener>,
 }
 
 impl DeviceFeatureIpcPort for DesktopFeaturePort<'_> {
@@ -982,14 +987,7 @@ impl DeviceFeatureIpcPort for DesktopFeaturePort<'_> {
     }
 
     fn reveal_in_finder(&mut self, path: &str) {
-        #[cfg(target_os = "macos")]
-        {
-            let _ignored = Command::new("open").args(["-R", path]).stdin(Stdio::null()).spawn();
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = path;
-        }
+        self.opener.open(aiden_core::OpenRequest::Reveal(PathBuf::from(path))).ok();
     }
 }
 
@@ -1006,6 +1004,7 @@ impl DesktopDevicesState {
             let (fetch, now_ms, mailbox) =
                 (Arc::clone(&self.fetch), Arc::clone(&self.proxy_now_ms), Arc::clone(&self.mailbox));
             let recordings_dir = self.ssh_store_dir.join("recordings");
+            let opener = Arc::clone(&self.opener);
             std::thread::spawn(move || {
                 let clipboard = DesktopClipboard::default();
                 let features = DeviceFeatures::new(
@@ -1024,7 +1023,7 @@ impl DesktopDevicesState {
                     DesktopFiles,
                     DesktopHubClient { fetch },
                 );
-                feature_worker(FeatureHost { features, clipboard, service, host, now_ms }, &queue, &mailbox);
+                feature_worker(FeatureHost { features, clipboard, service, host, now_ms, opener }, &queue, &mailbox);
             });
             jobs
         });
@@ -1138,7 +1137,7 @@ impl std::fmt::Debug for DesktopDevicesState {
 }
 
 impl DesktopDevicesState {
-    pub fn new(paths: &AppPaths, platform: Platform, env: &EnvSnapshot) -> Self {
+    pub fn new(paths: &AppPaths, platform: Platform, env: &EnvSnapshot, opener: Arc<dyn aiden_core::Opener>) -> Self {
         let host_platform = match platform {
             Platform::MacOs => "darwin",
             Platform::Linux => "linux",
@@ -1217,6 +1216,7 @@ impl DesktopDevicesState {
             ..DevicesUiState::default()
         };
         let mut state = Self {
+            opener,
             enabled_by_flag,
             host_platform,
             service,

@@ -33,6 +33,8 @@ const WEEKLY_WHY: &str = "Gather the receipts and share a short summary with the
 const DRAFT: &str = "Keep this draft while the plan waits";
 
 fn seed_bot(app: &AppHarness, id: &str, name: &str) {
+    // Startup refuses a Bot without saved access, so this one is added once it is over.
+    app.state().services.bots.runtime.app_service.initialize().expect("Bots start");
     let input = BotCreateInput::new(name, "Plan the week.");
     app.state()
         .services

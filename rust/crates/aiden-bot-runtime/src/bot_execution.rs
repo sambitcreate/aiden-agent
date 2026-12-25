@@ -10,6 +10,7 @@
 //! CAS, offline reconciliation, dismissal) through the additive hooks on
 //! [`crate::bot_session_service::BotSessionServiceHooks`].
 
+mod empty_claim;
 pub mod error;
 pub mod error_summary;
 
@@ -43,14 +44,16 @@ use crate::bot_resume_operations::{BotResumeOperationOptions, bot_cost_receipt_s
 use crate::bot_session_service::{
     BotExecutionAdmission, BotResumeResult, BotSendInput, BotSendResult, BotSessionErrorReason, BotSessionExecution,
     BotSessionFailure, BotSessionService, BotSessionServiceHooks, BotSessionServiceOptions, BotSessionState,
-    create_bot_session_service_with_hooks,
+    WeakBotSessionService, create_bot_session_service_with_hooks,
 };
 use crate::durable_harness::{
     ASSISTANT_ENTRY_KIND, DurableConversation, DurableExtension, DurableModelProvider, DurableModelRef,
     DurableModelRequest, DurablePartialSink, DurableRegistry, DurableTool, DurableToolExecute, EntryScanOrder,
+    WeakDurableRegistry, WeakToolExecute,
 };
 use crate::error::{BotSignal, HARNESS_CLOSING, random_uuid};
 
+use empty_claim::empty_claim;
 use error_summary::BotProviderErrorSettingsSection;
 
 pub use error::{BotExecutionError, BotExecutionErrorKind, BotFallbackReason, BotProviderFailure};
@@ -1507,6 +1510,9 @@ pub fn usage_with_cost(total_usd: f64) -> Usage {
 // Execution service configuration
 // ---------------------------------------------------------------------------
 
+/// Why the runtime compacts by itself: the conversation outgrew a limit (pi-durable `generation.js:95`).
+const COMPACTION_REASON: &str = "threshold";
+
 /// Compaction behaviour for executed Bot turns.
 #[derive(Debug, Clone)]
 pub struct BotExecutionCompactionConfig {
@@ -1801,17 +1807,27 @@ struct ExecutionInner {
     before_compact: Option<BotBeforeCompactHook>,
     per_turn_tools: Option<BotPerTurnTools>,
     poll_interval_ms: u64,
-    service: OnceLock<BotSessionService>,
+    service: OnceLock<WeakBotSessionService>,
     active: Mutex<HashMap<String, Arc<ActiveRun>>>,
-    registries: Mutex<HashMap<String, DurableRegistry>>,
-    wrapped_tools: Mutex<HashMap<(String, String), DurableTool>>,
+    registries: Mutex<HashMap<String, WeakDurableRegistry>>,
+    wrapped_tools: Mutex<HashMap<(String, String), WeakToolExecute>>,
     doc_lock: Mutex<()>,
     background_compaction: AtomicBool,
 }
 
+fn execution_not_ready() -> String {
+    "The Bot execution service is not ready.".to_owned()
+}
+
 impl ExecutionInner {
-    fn service(&self) -> Result<&BotSessionService, String> {
-        self.service.get().ok_or_else(|| "The Bot execution service is not ready.".to_owned())
+    /// The Bot's tool registry, while its session is open.
+    fn registry(&self, bot_id: &str) -> Option<DurableRegistry> {
+        lock(&self.registries).get(bot_id)?.upgrade()
+    }
+
+    fn service(&self) -> Result<BotSessionService, String> {
+        let service = self.service.get().and_then(WeakBotSessionService::upgrade);
+        service.ok_or_else(execution_not_ready)
     }
 
     fn set_active(&self, run: Arc<ActiveRun>) {
@@ -1895,7 +1911,6 @@ impl ExecutionInner {
             let _ = callback(bot_id, claim, &message, kind, error.settings_section()).await;
         }
         if let Ok(service) = self.service() {
-            let service = service.clone();
             let bot_id = bot_id.to_owned();
             tokio::spawn(async move {
                 let _ = service.suspend_for_execution(&bot_id).await;
@@ -2740,7 +2755,8 @@ impl ExecutionInner {
         };
         let mut summary: Option<String> = None;
         if let Some(hook) = self.before_compact.clone() {
-            let hook_future = hook(env.bot_id.clone(), "auto".to_owned(), false, Some(env.conversation.clone()));
+            let hook_future =
+                hook(env.bot_id.clone(), COMPACTION_REASON.to_owned(), false, Some(env.conversation.clone()));
             let hook_for_scope = {
                 let scope = scope.clone();
                 let handle = Arc::clone(&handle);
@@ -2799,7 +2815,8 @@ impl ExecutionInner {
             summary = Some(last);
         }
         if let Some(summary) = &summary {
-            let _ = env.conversation.append_compaction(first_kept, Some(json!({ "reason": "auto" })), summary);
+            let _ =
+                env.conversation.append_compaction(first_kept, Some(json!({ "reason": COMPACTION_REASON })), summary);
         }
         Ok(summary)
     }
@@ -3346,7 +3363,7 @@ impl ExecutionInner {
         )
         .await?;
         let names: Vec<String> = tools.iter().map(|tool| tool.name.clone()).collect();
-        if let Some(registry) = lock(&self.registries).get(&run.bot_id).cloned() {
+        if let Some(registry) = self.registry(&run.bot_id) {
             registry.replace_extension(DurableExtension { name: "aiden-bot".to_owned(), tools });
         }
         Ok(names)
@@ -3354,7 +3371,7 @@ impl ExecutionInner {
 
     /// Declarations for the tools offered this round, in offer order.
     fn tool_declarations(&self, bot_id: &str, names: &[String]) -> Vec<BotExecutionToolDeclaration> {
-        let Some(registry) = lock(&self.registries).get(bot_id).cloned() else { return Vec::new() };
+        let Some(registry) = self.registry(bot_id) else { return Vec::new() };
         names
             .iter()
             .filter_map(|name| registry.tool(name))
@@ -3367,7 +3384,7 @@ impl ExecutionInner {
     }
 
     fn wrap_registry_tools(self: &Arc<Self>, bot_id: &str) {
-        let registry = lock(&self.registries).get(bot_id).cloned();
+        let registry = self.registry(bot_id);
         let Some(registry) = registry else { return };
         let names = registry.tool_names();
         let mut wrapped_list = Vec::with_capacity(names.len());
@@ -3376,20 +3393,23 @@ impl ExecutionInner {
             let closure_names = names.clone();
             let already_wrapped = lock(&self.wrapped_tools)
                 .get(&(bot_id.to_owned(), name.clone()))
-                .is_some_and(|wrapped| Arc::ptr_eq(&wrapped.execute, &current.execute));
+                .and_then(WeakToolExecute::upgrade)
+                .is_some_and(|wrapped| Arc::ptr_eq(&wrapped, &current.execute));
             if already_wrapped {
                 wrapped_list.push(current);
                 continue;
             }
-            let inner = Arc::clone(self);
+            // The session owns these tools, and this service the session.
+            let inner = Arc::downgrade(self);
             let bot = bot_id.to_owned();
             let original: DurableToolExecute = Arc::clone(&current.execute);
             let execute: DurableToolExecute = Arc::new(move |args, api, signal| {
-                let inner = Arc::clone(&inner);
+                let inner = inner.upgrade();
                 let bot = bot.clone();
                 let original = Arc::clone(&original);
                 let closure_names = closure_names.clone();
                 Box::pin(async move {
+                    let inner = inner.ok_or_else(execution_not_ready)?;
                     let service = inner.service()?;
                     let conversation = service.conversation(&bot).await?;
                     let run = match inner.ensure_active_run(&bot, &conversation, signal.clone()).await {
@@ -3440,34 +3460,10 @@ impl ExecutionInner {
                 prepare_arguments: current.prepare_arguments.clone(),
                 execute,
             };
-            lock(&self.wrapped_tools).insert((bot_id.to_owned(), name.clone()), wrapped.clone());
+            lock(&self.wrapped_tools).insert((bot_id.to_owned(), name.clone()), Arc::downgrade(&wrapped.execute));
             wrapped_list.push(wrapped);
         }
         registry.replace_extension(DurableExtension { name: "aiden-bot".to_owned(), tools: wrapped_list });
-    }
-}
-
-fn empty_binding() -> aiden_bots::capability::bindings::BoundBotProviderModel {
-    use aiden_bots::capability::shared::{BotCapabilityOption, BotModelOption};
-    aiden_bots::capability::bindings::BoundBotProviderModel {
-        provider_option: BotCapabilityOption {
-            id: String::new(),
-            label: String::new(),
-            available: false,
-            description: None,
-        },
-        model_option: BotModelOption {
-            id: String::new(),
-            label: String::new(),
-            available: false,
-            supports_images: None,
-        },
-        source_provider_id: String::new(),
-        source_model_id: String::new(),
-        connection_fingerprint: String::new(),
-        provider_exact_fingerprint: String::new(),
-        model_fingerprint: String::new(),
-        model_exact_fingerprint: String::new(),
     }
 }
 
@@ -3964,14 +3960,16 @@ impl BotSessionExecution for SessionExecution {
     }
 
     fn install_registry(&self, bot_id: &str, registry: &DurableRegistry) {
-        lock(&self.inner.registries).insert(bot_id.to_owned(), registry.clone());
-        let inner = Arc::clone(&self.inner);
+        lock(&self.inner.registries).insert(bot_id.to_owned(), registry.downgrade());
+        let inner = Arc::downgrade(&self.inner);
         let bot_id = bot_id.to_owned();
         registry.on_after_turn(Arc::new(move |conversation, submission_id, status| {
-            let inner = Arc::clone(&inner);
+            let inner = inner.upgrade();
             let bot_id = bot_id.clone();
             Box::pin(async move {
-                inner.on_after_turn(&bot_id, &conversation, submission_id, status).await;
+                if let Some(inner) = inner {
+                    inner.on_after_turn(&bot_id, &conversation, submission_id, status).await;
+                }
             })
         }));
     }
@@ -4029,7 +4027,7 @@ impl ExecutionInner {
         signal: BotSignal,
         partial: DurablePartialSink,
     ) -> Result<AssistantMessage, String> {
-        let service = self.service()?.clone();
+        let service = self.service()?;
         let conversation = service.conversation(bot_id).await?;
         let run = match self.ensure_active_run(bot_id, &conversation, signal.clone()).await {
             Ok(run) => run,
@@ -4204,40 +4202,6 @@ async fn resolve_claim_runtime(
     .await
 }
 
-fn empty_claim(bot_id: &str) -> BotExecutionClaim {
-    BotExecutionClaim {
-        version: 1,
-        id: String::new(),
-        bot_id: bot_id.to_owned(),
-        request_id: String::new(),
-        bot_incarnation: String::new(),
-        routine_id: None,
-        routine_incarnation: None,
-        config_revision: None,
-        primary: BotExecutionModelChoice { binding: empty_binding(), thinking_level: "off".to_owned() },
-        fallback: None,
-        vision: None,
-        actual: "primary".to_owned(),
-        fallback_reason: None,
-        admitted_at: 0,
-        started_at: None,
-        submission_id: None,
-        scheduled_for: None,
-        timezone: None,
-        trigger_kind: None,
-        connector_server_id: None,
-        connector_restriction: None,
-        root: aiden_bots::peers::authority::BotPeerRootBudget {
-            bot_id: bot_id.to_owned(),
-            request_id: String::new(),
-            routine_run_id: None,
-        },
-        peer: None,
-        peer_root: None,
-        delivery_quiet: None,
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Public service facade (`create_bot_execution_service`)
 // ---------------------------------------------------------------------------
@@ -4286,7 +4250,7 @@ pub fn create_bot_execution_service(options: BotExecutionServiceOptions) -> Resu
     });
     hooks.execution = Some(Arc::new(SessionExecution { inner: Arc::clone(&inner) }));
     let service = create_bot_session_service_with_hooks(session, hooks)?;
-    let _ = inner.service.set(service.clone());
+    let _ = inner.service.set(service.downgrade());
     Ok(BotExecutionService { service, inner })
 }
 
@@ -4395,6 +4359,11 @@ impl BotExecutionService {
     /// Shares the app's quit fence ([`BotSessionService::attach_quit_fence`]).
     pub fn attach_quit_fence(&self, quit: aiden_core::QuitFence) {
         self.service.attach_quit_fence(quit);
+    }
+
+    /// Lets go of every open session without closing it, as a crash would.
+    pub fn abandon(&self) {
+        self.service.abandon();
     }
 
     /// Shut down the service.
