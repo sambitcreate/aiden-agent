@@ -587,19 +587,32 @@ impl AppProposalService {
         Ok(CreatedProposal { reference: view.reference(), view })
     }
 
+    /// Whether a card was never answered in its 30 days. It is gone from then on, although [`Self::prune`]
+    /// removes it only with the next card that is written: what it says about the project is that old.
+    fn expired(&self, item: &StoredAppProposal) -> bool {
+        item.status == ProposalStatus::Pending && item.created_at <= self.clock.now_ms() - RETENTION_MS
+    }
+
+    fn live(&self, item: &StoredAppProposal, proposal_id: &str) -> bool {
+        item.id == proposal_id && !self.expired(item)
+    }
+
     /// One card.
     pub fn get(&self, proposal_id: &str) -> Outcome<Option<ProposalView>> {
-        Ok(self.cards()?.iter().find(|item| item.id == proposal_id).map(StoredAppProposal::view))
+        Ok(self.cards()?.iter().find(|item| self.live(item, proposal_id)).map(StoredAppProposal::view))
     }
 
     /// `getPayload`: what a card would apply, for live policy checks. Never leaves the host.
     pub fn payload(&self, proposal_id: &str) -> Outcome<Option<(ProposalKind, Value)>> {
-        Ok(self.cards()?.iter().find(|item| item.id == proposal_id).map(|item| (item.kind, item.payload.clone())))
+        let cards = self.cards()?;
+        Ok(cards.iter().find(|item| self.live(item, proposal_id)).map(|item| (item.kind, item.payload.clone())))
     }
 
     /// A chat's cards, oldest first.
     pub fn list(&self, chat_id: &str) -> Outcome<Vec<ProposalView>> {
-        Ok(self.cards()?.iter().filter(|item| item.chat_id == chat_id).map(StoredAppProposal::view).collect())
+        let cards = self.cards()?;
+        let shown = cards.iter().filter(|item| item.chat_id == chat_id && !self.expired(item));
+        Ok(shown.map(StoredAppProposal::view).collect())
     }
 
     /// Answers a card. An answered card returns its receipt and is never applied again; a commit
@@ -638,7 +651,7 @@ impl AppProposalService {
         }
         let _writing = lock(&self.writing);
         let cards = self.cards()?;
-        let Some(index) = cards.iter().position(|item| item.id == decision.proposal_id) else {
+        let Some(index) = cards.iter().position(|item| self.live(item, &decision.proposal_id)) else {
             return refuse(Kind::NotFound, "Proposal was not found.");
         };
         let proposal = &cards[index];

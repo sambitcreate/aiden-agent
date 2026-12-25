@@ -27,8 +27,14 @@ mod inbox_host;
 #[path = "serve_hosts/inbox_hints.rs"]
 mod inbox_hints;
 
+#[path = "serve_hosts/turn_features.rs"]
+mod turn_features;
+
 #[path = "serve_hosts/workspace_folder_missing.rs"]
 mod workspace_folder_missing;
+
+#[path = "serve_hosts/workspace_services.rs"]
+mod workspace_services;
 
 #[path = "serve_hosts/background_subagents.rs"]
 mod background_subagents;

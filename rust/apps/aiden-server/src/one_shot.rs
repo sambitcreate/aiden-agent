@@ -21,7 +21,7 @@ use aiden_extensions::agents_instructions_notice::{
 };
 use aiden_hooks::{HOOK_EVENTS, HookDispatcher as _, HookScope, HookService, HookServiceDeps};
 use aiden_json::{Value, json};
-use aiden_pi_ai::models::{clamp_thinking_level, supported_thinking_levels};
+use aiden_pi_ai::models::supported_thinking_levels;
 use aiden_pi_ai::types::{AssistantMessage, StopReason};
 use aiden_subagent_tools::watchdog::trust::WATCHDOG_GUIDANCE_TRUST_FILENAME;
 use aiden_subagent_tools::workflow::resources::register_protected_workflow_trust_root;
@@ -32,15 +32,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::daemon_turns::{
     CliModelRuntime, CliWorkspace, DaemonChats, DaemonChatsOptions, DaemonTurnOwnerClient, DaemonTurnStartParams,
-    OneShotTurn, TurnEvent, TurnEventListener, WorkspaceAccess, assistant_text, create_daemon_chat, model_settings_key,
-    raw_env_pairs, read_json_optional, save_cli_workspaces,
+    OneShotTurn, TurnEvent, TurnEventListener, WorkspaceAccess, assistant_text, create_daemon_chat, raw_env_pairs,
+    save_cli_workspaces,
 };
 use crate::serve_startup::{cli_hooks_root, protect_cli_hook_store, stop_cli_hooks};
 
 const CHAT_ID: &str = "run";
 const OWNER_ID: &str = "aiden-run";
-/// Pi's `DEFAULT_THINKING_LEVEL`.
-const DEFAULT_THINKING_LEVEL: &str = "medium";
 
 /// One run's input.
 pub struct OneShotRequest {
@@ -181,33 +179,21 @@ fn open_state(request: &OneShotRequest, workspace_root: &Path) -> Result<PathBuf
     Ok(dir)
 }
 
-/// Resolves the thinking level the run asks for, refusing a model or level the profile does not have.
-fn check_model(request: &OneShotRequest) -> Result<Option<String>, String> {
+/// Refuses a model or a thinking level the profile does not have.
+fn check_model(request: &OneShotRequest) -> Result<(), String> {
     let (provider, id) = (&request.provider_id, &request.model);
     let runtime = CliModelRuntime::open_with_env(&request.agent_dir, request.env.clone())?;
     let Some((model, _)) = runtime.get_model(provider, id) else {
         return Err(format!("The model {provider}/{id} is not set up. See `aiden provider list`."));
     };
-    let level = match &request.thinking {
-        Some(level) => {
-            // Moving an unsupported level to a near one would not be the run that was asked for.
-            let supported = supported_thinking_levels(&model);
-            *supported.iter().find(|known| *known == level).ok_or_else(|| {
-                format!("{provider}/{id} does not support --thinking {level}. Supported: {}.", supported.join(", "))
-            })?
+    // Moving an unsupported level to a near one would not be the run that was asked for.
+    let supported = supported_thinking_levels(&model);
+    match &request.thinking {
+        Some(level) if !supported.contains(&level.as_str()) => {
+            Err(format!("{provider}/{id} does not support --thinking {level}. Supported: {}.", supported.join(", ")))
         }
-        None => {
-            let settings = read_json_optional(&request.agent_dir.join("settings.json")).ok().flatten();
-            let saved = settings.as_ref().and_then(|settings| {
-                let own = settings.get("modelThinkingLevels").and_then(|all| all.get(&model_settings_key(&model)));
-                own.and_then(Value::as_str)
-                    .filter(|level| !level.is_empty())
-                    .or_else(|| settings.get("defaultThinkingLevel").and_then(Value::as_str))
-            });
-            clamp_thinking_level(&model, saved.unwrap_or(DEFAULT_THINKING_LEVEL))
-        }
-    };
-    Ok((level != "off").then(|| level.to_owned()))
+        _ => Ok(()),
+    }
 }
 
 /// Keeps the agent's file tools off the profile's agent trust and memory files
@@ -331,7 +317,6 @@ async fn run_turn(
     request: &OneShotRequest,
     chats: &Arc<DaemonChats>,
     workspace_id: String,
-    thinking_level: Option<String>,
     heard: &Arc<Mutex<Heard>>,
 ) -> Result<(), String> {
     const NOT_STARTED: &str = "The turn could not start.";
@@ -359,9 +344,9 @@ async fn run_turn(
         text: request.task.clone(),
         usage_source: "chat".to_owned(),
         approvals_unavailable: true,
+        thinking_level: request.thinking.clone(),
         one_shot: Some(OneShotTurn {
             command_timeout: request.command_timeout,
-            thinking_level,
             on_event: Arc::new(move |event| {
                 if let TurnEvent::MessageEnd(message) = event
                     && let AgentMessage::Assistant(reply) = message.as_ref()
@@ -391,7 +376,7 @@ async fn run_in_state(request: &OneShotRequest, heard: &Arc<Mutex<Heard>>) -> Re
     let stopped = || if request.cancel.is_cancelled() { Err("The run was stopped.".to_owned()) } else { Ok(()) };
     stopped()?;
     let folder = fs::canonicalize(&request.cwd).map_err(|e| e.to_string())?;
-    let thinking_level = check_model(request)?;
+    check_model(request)?;
     stopped()?;
 
     let state_dir = open_state(request, &folder)?;
@@ -420,7 +405,7 @@ async fn run_in_state(request: &OneShotRequest, heard: &Arc<Mutex<Heard>>) -> Re
             },
         );
         chats.set_hook_service(Arc::clone(&hooks));
-        let ran = run_turn(request, &chats, workspace.id, thinking_level, heard).await;
+        let ran = run_turn(request, &chats, workspace.id, heard).await;
         chats.stop().await;
         ran
     }

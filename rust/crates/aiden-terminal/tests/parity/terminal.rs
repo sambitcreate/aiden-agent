@@ -336,6 +336,11 @@ fn terminal_sessions_cover_input_resize_output_history_and_natural_exit() {
     let (observed, _) = pty.output_since(seen).expect("observed");
     assert!(observed.contains("live-2"), "{observed}");
     assert!(!observed.contains("restored"), "replayed history is not new output");
+    let read = pty.output_snapshot(aiden_terminal::pty::OUTPUT_KEPT_CHARS);
+    assert!(read.text.starts_with("restored") && read.text.contains("live-2"), "{read:?}");
+    assert!(!read.truncated && read.sequence >= seen, "{read:?}");
+    let newest = pty.output_snapshot(4);
+    assert!(newest.truncated && read.text.ends_with(&newest.text), "{newest:?}");
 
     pty.write_input(b"exit 7\r");
     eventually("the exit", || pty.phase() == TerminalPhase::Exited);

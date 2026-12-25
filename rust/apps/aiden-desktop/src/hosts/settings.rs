@@ -26,7 +26,7 @@ fn map_settings_write<T>(
     }
 }
 
-fn restart_refusal(app: &App) -> Option<aiden_updater::AppUpdateRestartRefusal> {
+pub(crate) fn restart_refusal(app: &App) -> Option<aiden_updater::AppUpdateRestartRefusal> {
     if app.environment_ui.git_busy || crate::create_images::is_closing(app) || app.services.quit.is_committed() {
         Some(aiden_updater::AppUpdateRestartRefusal::Busy)
     } else if !app.services.updater.capabilities().app_updates {
@@ -110,6 +110,13 @@ impl SettingsHost for App {
             aiden_keymap::CommandCapability::DesignLive => self.design_live_enabled(),
             aiden_keymap::CommandCapability::CreateImages => self.create_images_enabled(),
         }
+    }
+    fn global_shortcut_state(&self, id: aiden_keymap::CommandId) -> aiden_feature_settings::GlobalShortcutState {
+        use aiden_feature_settings::GlobalShortcutState as State;
+        if let Some(why) = self.menu.refusal(id) {
+            return State::Unavailable(Some(why.to_owned()));
+        }
+        if self.menu.shortcut_status().get(&id) == Some(&true) { State::Active } else { State::Off }
     }
     /// `shortcut:set-recording`: release global shortcuts while the recorder captures a chord.
     fn set_shortcut_recording(&mut self, recording: bool) {
@@ -756,6 +763,7 @@ impl SettingsHost for App {
             .map_err(|err| err.0);
         if let Ok(saved) = &result {
             self.services.mcp.disconnect(&server.id);
+            super::mcp_controls::connections_changed(self);
             self.sync();
             // `prewarmMcpServers([saved])`: saving (or enabling) connects in the background so
             // the next turn is warm, and the row's live status updates when it lands.
@@ -798,6 +806,8 @@ impl SettingsHost for App {
                     .map_err(crate::credential_snapshot::SnapshotMutErr)
             })
             .map_err(|err| err.0);
+        // Also after a failed clean-up: the server may be gone already.
+        super::mcp_controls::connections_changed(self);
         self.sync();
         cleanup
     }
@@ -857,27 +867,7 @@ impl SettingsHost for App {
         Ok(true)
     }
     fn mcp_dependents(&self, server_id: &str) -> aiden_mcp::dependents::McpServerDependents {
-        // NOTE S-final2: `mcp:dependents` — the scheduled tasks whose approved MCP scope names the
-        // server (`scheduledTasksUsingMcpServer`), from the task list the scheduler keeps current;
-        // Bots (v0.4) come from the controls, which have none yet.
-        let scopes: Vec<aiden_mcp::dependents::ScheduledTaskScope> = self
-            .scheduled
-            .view_state
-            .tasks
-            .iter()
-            .map(|task| aiden_mcp::dependents::ScheduledTaskScope {
-                id: task.id.clone(),
-                name: task.name.clone(),
-                mcp_server_ids: task.mcp_server_ids.clone(),
-                mcp_server_bindings: task
-                    .mcp_server_bindings
-                    .as_ref()
-                    .map(|bindings| bindings.iter().map(|binding| binding.id.clone()).collect()),
-            })
-            .collect();
-        let mut dependents = super::mcp_controls::mcp_controls(self).dependents(server_id).unwrap_or_default();
-        dependents.schedules = aiden_mcp::dependents::scheduled_tasks_using_mcp_server(server_id, &scopes);
-        dependents
+        crate::bots::settings_links::mcp_dependents(self, server_id)
     }
     fn mcp_mac_app_status(&self, preset_id: &str) -> aiden_feature_settings::mcp::McpMacAppStatusView {
         super::mcp_controls::mcp_controls(self).mac_app_status(preset_id).map_or_else(
@@ -907,7 +897,9 @@ impl SettingsHost for App {
         super::mcp_controls::mcp_controls(self).cancel_authorize(server_id)
     }
     fn mcp_sign_out(&mut self, server_id: &str) -> Result<(), String> {
-        super::mcp_controls::mcp_controls(self).sign_out(server_id)
+        let signed_out = super::mcp_controls::mcp_controls(self).sign_out(server_id);
+        super::mcp_controls::connections_changed(self);
+        signed_out
     }
     /// `mcp:oauthStatus`: the stored sign-in state plus whether this device approved a provider key
     /// for the exact saved connection.
@@ -955,6 +947,7 @@ impl SettingsHost for App {
             .ok_or_else(|| "Provider key sharing isn’t available in this build yet.".to_owned())?;
         self.services.mcp.disconnect(&server.id);
         self.services.mcp.publish_credential_change(&server.id, || auth.set_grant(server, allowed))?;
+        super::mcp_controls::connections_changed(self);
         self.sync();
         Ok(())
     }
@@ -1014,6 +1007,7 @@ impl SettingsHost for App {
             store.set_provider_key(&secret_id, value, &binding).map_err(|error| error.to_string())?;
             super::mcp_controls::prewarm(self, Some(server_id));
         }
+        super::mcp_controls::connections_changed(self);
         self.sync();
         Ok(!value.is_empty())
     }
@@ -1129,6 +1123,18 @@ impl SettingsHost for App {
         account_id: Option<&str>,
     ) -> Result<aiden_feature_settings::web_search::WebFetchSnapshot, String> {
         super::web_search::web_fetch_set_extract_account_id(self, account_id)
+    }
+    fn bots_detailed_activity(&self) -> bool {
+        crate::bots::settings_links::some_bot_is_detailed(self)
+    }
+    fn remote_access_bots_enabled(&self) -> bool {
+        crate::bots::settings_links::bots_offered(self)
+    }
+    fn web_search_bots_enabled(&self) -> bool {
+        crate::bots::settings_links::bots_offered(self)
+    }
+    fn web_search_navigate_grants(&mut self, target: &str, _tx: &mut rune::Tx) {
+        crate::bots::settings_links::open_grants(self, target);
     }
     fn web_search_open_url(&mut self, url: &str) {
         drop(self.open_external(url));

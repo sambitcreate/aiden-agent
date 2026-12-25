@@ -44,10 +44,10 @@ use aiden_feature_bots_pages::chat_header::{
 use aiden_feature_bots_pages::chat_mode::{BOT_CHAT_COMPOSER_SURFACES, bot_mode_composer_bar};
 use aiden_feature_bots_pages::chat_pane::{
     BotCard, BotChatAttachment, BotChatEffect, BotChatPaneAction, BotChatPaneEdits, BotChatPaneState, BotPaneText,
-    BotQuestionResponse, BusySendMode,
+    BotQuestionResponse,
 };
 use aiden_feature_bots_pages::chat_pane_view::{
-    BotChatPaneViewHooks, BotComposerExtras, bot_chat_pane_view_with_hooks_and_composer, bot_panel_handoff,
+    BotChatPaneViewHooks, bot_chat_pane_view_with_hooks_and_composer, bot_panel_handoff,
 };
 use aiden_feature_bots_pages::chat_pause::{
     BotChatPauseAction, BotChatPauseState, BotSessionState, bot_chat_pause_slot,
@@ -83,7 +83,7 @@ use aiden_feature_bots_pages::peers::{
 };
 use aiden_feature_bots_pages::remote_bot_chat_view::{
     RemoteBotAttachment, RemoteBotChatAction, RemoteBotChatEffect, RemoteBotChatViewHooks, RemoteBotChatViewState,
-    RemoteBotSeen, remote_bot_chat_view_with_hooks,
+    RemoteBotSeen, remote_bot_chat_view_with_composer, remote_bot_chat_view_with_hooks,
 };
 use aiden_feature_bots_pages::remote_bot_session::{
     RemoteBotSessionEntriesPage, RemoteBotSessionEvent, RemoteBotSessionWire, parse_created_at,
@@ -97,7 +97,7 @@ use aiden_feature_bots_pages::routines::{
     BotRoutinesAction, BotScheduledRoutine, RoutineEditorChange, RoutineEditorDraft, RoutineEditorEdits,
     bot_routines_view_with_edits,
 };
-use aiden_feature_bots_pages::wake_ups::{BotWakeUpRoutine, bot_routines_with_wake_ups_list, bot_self_wake_ups_switch};
+use aiden_feature_bots_pages::wake_ups::{BotWakeUpRoutine, bot_self_wake_ups_switch, bot_wake_ups_list};
 use aiden_feature_browser::{BrowserPanelVariant as FeatureBrowserVariant, browser_hold_notice};
 use aiden_generation_core::contracts::UsageOwner;
 use aiden_shell_core::route::Route;
@@ -581,6 +581,9 @@ pub struct BotsUiState {
     pub composer_mode_edit: TextEdit,
     pub composer_slash_selected: usize,
     pub composer_slash_dismissed: Option<String>,
+    /// ↑ in an empty message box: the messages sent to this Bot.
+    pub(super) composer_history: super::composer_sync::BotComposerHistory,
+    pub(super) connected_presets: super::settings_links::ConnectedPresets,
     pub delete_confirm: Option<BotDeleteConfirm>,
     // Real Bot side-panel tab states (Browser, Computer, Routines, Event routines, Watches, Wake-ups,
     // Routine models, Memory, Learning, Open Work, Health, Peers)
@@ -862,6 +865,8 @@ impl BotsUiState {
             composer_mode_edit: TextEdit::new(""),
             composer_slash_selected: 0,
             composer_slash_dismissed: None,
+            composer_history: Default::default(),
+            connected_presets: Default::default(),
             delete_confirm: None,
             browser_tab: default_browser_tab(),
             computer_section: BotComputerSectionState {
@@ -995,10 +1000,12 @@ impl BotsUiState {
         }
     }
 
-    /// Select a Bot for the active chat pane and sync its basic metadata.
-    pub fn open_bot(&mut self, bot: Option<&BotDefinition>, bot_id: &str) {
+    /// Select a Bot for the active chat pane and sync its basic metadata. Returns whether another
+    /// Bot was open before.
+    pub fn open_bot(&mut self, bot: Option<&BotDefinition>, bot_id: &str) -> bool {
         self.active_bot_id = Some(bot_id.to_owned());
-        if !self.chat_pane.bot_id.is_empty() && self.chat_pane.bot_id != bot_id {
+        let changed = !self.chat_pane.bot_id.is_empty() && self.chat_pane.bot_id != bot_id;
+        if changed {
             // Another Bot's conversation, draft and cards never show under this one's name.
             self.chat_pane = BotChatPaneState::default();
             self.chat_edits = BotChatPaneEdits::default();
@@ -1013,6 +1020,10 @@ impl BotsUiState {
             self.advanced_saved_notice = false;
             self.chat_places_view = None;
             self.advanced.chat_places_summary = bot_chat_places_summary(None);
+            self.routines.clear();
+            self.routines_load_error = false;
+            self.wake_ups.clear();
+            self.cancelled_wake_ups.clear();
         }
         self.chat_pane.bot_id = bot_id.to_owned();
         self.chat_header.bot_id = bot_id.to_owned();
@@ -1049,7 +1060,18 @@ impl BotsUiState {
             let journal = super::chat_sync::resume_journal_at(&self.resume_journal_path);
             self.chat_pane.attach_resume_journal_store(journal);
         }
+        changed
     }
+}
+
+/// Opens a Bot's chat and follows it. A panel left open by another Bot reads its tab again for this one.
+pub(crate) fn show_bot(app: &mut App, bot_id: &str) {
+    let bot = app.services.bots.get_bot(bot_id).ok().flatten();
+    if app.bots_ui.open_bot(bot.as_ref(), bot_id) && app.bots_ui.panel_open {
+        let tab = app.bots_ui.panel_tab.clone();
+        load_bot_panel(app, &tab);
+    }
+    app.services.bots.watch_bot(bot_id);
 }
 
 impl BotModelPickerHost for App {
@@ -1247,42 +1269,46 @@ fn bot_chat_pane_route_view(s: &App, collapsed_header_inset: Option<f32>) -> El 
         }
         palette
     });
-    let composer_extras = BotComposerExtras::<App> {
-        palette: slash_palette,
-        on_key_preview: Some(Rc::new(|app: &mut App, ev: &KeyEvent, _tx: &mut Tx| {
-            let draft = app.bots_ui.chat_pane.draft.clone();
-            let options = bot_slash_options(&draft);
-            if options.is_empty() || app.bots_ui.composer_slash_dismissed.as_deref() == Some(draft.as_str()) {
-                return false;
+    let slash_keys = |app: &mut App, ev: &KeyEvent| {
+        let draft = app.bots_ui.chat_pane.draft.clone();
+        let options = bot_slash_options(&draft);
+        if options.is_empty() || app.bots_ui.composer_slash_dismissed.as_deref() == Some(draft.as_str()) {
+            return false;
+        }
+        let len = options.len();
+        let current = app.bots_ui.composer_slash_selected.min(len - 1);
+        match ev.key {
+            Key::Up | Key::Left => {
+                app.bots_ui.composer_slash_selected = (current + len - 1) % len;
+                app.sync();
+                true
             }
-            let len = options.len();
-            let current = app.bots_ui.composer_slash_selected.min(len - 1);
-            match ev.key {
-                Key::Up | Key::Left => {
-                    app.bots_ui.composer_slash_selected = (current + len - 1) % len;
-                    app.sync();
-                    true
-                }
-                Key::Down | Key::Right => {
-                    app.bots_ui.composer_slash_selected = (current + 1) % len;
-                    app.sync();
-                    true
-                }
-                Key::Enter | Key::Tab => {
-                    if let Some(command) = options.get(current) {
-                        apply_bot_slash_command(app, command.action);
-                    }
-                    true
-                }
-                Key::Escape => {
-                    app.bots_ui.composer_slash_dismissed = Some(draft);
-                    app.sync();
-                    true
-                }
-                _ => false,
+            Key::Down | Key::Right => {
+                app.bots_ui.composer_slash_selected = (current + 1) % len;
+                app.sync();
+                true
             }
-        })),
+            Key::Enter | Key::Tab => {
+                if let Some(command) = options.get(current) {
+                    apply_bot_slash_command(app, command.action);
+                }
+                true
+            }
+            Key::Escape => {
+                app.bots_ui.composer_slash_dismissed = Some(draft);
+                app.sync();
+                true
+            }
+            _ => false,
+        }
     };
+    let composer_extras = super::composer_sync::extras(
+        s,
+        "bcp-composer-card",
+        super::composer_sync::LOCAL_BOX,
+        slash_palette,
+        slash_keys,
+    );
     let pane = bot_chat_pane_view_with_hooks_and_composer::<App>(
         &s.bots_ui.chat_pane,
         &s.bots_ui.chat_edits,
@@ -1786,7 +1812,8 @@ fn bot_side_panel_view(
             body = body
                 .child(bot_routines_view_with_edits::<App>(
                     bot_name,
-                    Some(&s.bots_ui.routines),
+                    (!s.bots_ui.routines_load_error || !s.bots_ui.routines.is_empty()).then_some(&s.bots_ui.routines),
+                    s.bots_ui.wake_ups.iter().any(|it| !s.bots_ui.cancelled_wake_ups.contains(&it.id)),
                     s.bots_ui.routines_load_error,
                     &s.bots_ui.fixing_routines,
                     s.bots_ui.routine_editor.as_ref(),
@@ -1800,6 +1827,26 @@ fn bot_side_panel_view(
                     }),
                     Rc::new(|app: &mut App, (routine_id, routine_name): (String, String)| {
                         open_routine_model_dialog(app, &routine_id, &routine_name);
+                    }),
+                    p,
+                    t,
+                ))
+                .children(bot_wake_ups_list::<App>(
+                    &s.bots_ui.wake_ups,
+                    now_ms,
+                    &s.bots_ui.cancelled_wake_ups,
+                    &s.bots_ui.fixing_routines,
+                    Rc::new(|app: &mut App, id: String| {
+                        let shown = app.bots_ui.wake_ups.iter().find(|it| it.id == id);
+                        if let Some((bot_id, updated_at)) = shown.map(|it| (it.bot_id.clone(), it.updated_at))
+                            && app.bots_ui.cancelled_wake_ups.insert(id.clone())
+                        {
+                            app.services.bots.delete_routine_async(&bot_id, id, updated_at);
+                            app.sync();
+                        }
+                    }),
+                    Rc::new(|app: &mut App, id: String| {
+                        handle_bot_routines_action(app, BotRoutinesAction::FixWithAiden(id));
                     }),
                     p,
                     t,
@@ -1838,28 +1885,6 @@ fn bot_side_panel_view(
                             }
                         }
                         app.sync();
-                    }),
-                    p,
-                    t,
-                ))
-                .child(bot_routines_with_wake_ups_list::<App>(
-                    &s.bots_ui.wake_ups,
-                    now_ms,
-                    &s.bots_ui.cancelled_wake_ups,
-                    Rc::new(|app: &mut App, routine_id: String| {
-                        if let Some(routine) =
-                            app.bots_ui.routines.iter().find(|routine| routine.id == routine_id).cloned()
-                        {
-                            app.bots_ui.routine_editor =
-                                Some(RoutineEditorDraft::from_existing(&routine, local_today(app)));
-                            app.bots_ui.routine_editor_edits.sync(app.bots_ui.routine_editor.as_ref());
-                        }
-                        app.sync();
-                    }),
-                    Rc::new(|app: &mut App, wake_up_id: String| {
-                        if let Some(bot_id) = app.bots_ui.active_bot_id.clone() {
-                            app.services.bots.cancel_wake_up_async(&bot_id, wake_up_id);
-                        }
                     }),
                     p,
                     t,
@@ -2172,19 +2197,22 @@ fn handle_bot_routines_action(app: &mut App, action: BotRoutinesAction) {
             }
         }
         BotRoutinesAction::FixWithAiden(id) => {
-            let routine = app.bots_ui.routines.iter().find(|routine| routine.id == id).cloned();
-            if let Some(routine) = routine.filter(|_| app.bots_ui.fixing_routines.insert(id.clone())) {
-                let done = format!("Asked {} to fix {}.", app.bots_ui.chat_pane.bot_name, routine.name);
-                let error = routine.last_error.as_deref();
+            let routines = app.bots_ui.routines.iter().map(|it| (&it.id, &it.bot_id, &it.name, &it.last_error));
+            let wake_ups = app.bots_ui.wake_ups.iter().map(|it| (&it.id, &it.bot_id, &it.name, &it.last_error));
+            let failed = routines.chain(wake_ups).find(|(found, ..)| **found == id);
+            let failed = failed.map(|(_, bot_id, name, error)| (bot_id.clone(), name.clone(), error.clone()));
+            // Its own Bot is asked, whichever one is open: the error may hold that Bot's private data.
+            if let Some((bot_id, name, error)) = failed.filter(|_| app.bots_ui.fixing_routines.insert(id.clone())) {
+                let done = format!("Asked {} to fix {name}.", app.bots_ui.chat_pane.bot_name);
                 let prompt =
-                    aiden_feature_scheduled::task_view::build_fix_bot_routine_prompt(&id, &routine.name, error);
+                    aiden_feature_scheduled::task_view::build_fix_bot_routine_prompt(&id, &name, error.as_deref());
                 // The routine's name and error are not the person's words, so the Bot can't act on them
                 // as if they were.
                 let repair = BotRoutineRepairInput { routine_id: id.clone() };
                 let mut request = BotSendInput::new(prompt);
                 request.request_id = Some(repair.request_id(&app.env.ids.uuid()));
                 request.routine_repair = Some(repair);
-                app.services.bots.fix_routine_async(&routine.bot_id, id, request, done);
+                app.services.bots.fix_routine_async(&bot_id, id, request, done);
             }
         }
         BotRoutinesAction::Delete(id) => {
@@ -4015,7 +4043,7 @@ fn save_bot_access(
                 provider_id: only_web_search.then_some(provider_id),
                 model_id: only_web_search.then_some(model_id),
                 custom: (!only_web_search).then_some(custom),
-                vision_model: photo_model, // none keeps the saved one
+                vision_model: photo_model.map(Some), // none keeps the saved one
             },
         })
         .map_err(|e| e.to_string())?;
@@ -4184,8 +4212,10 @@ fn read_attachments(attachments: &[BotChatAttachment]) -> Result<Vec<BotInputAtt
 }
 
 fn handle_bot_pane_action(app: &mut App, action: BotChatPaneAction) {
+    super::composer_sync::detach(app);
     let effects = app.bots_ui.chat_pane.dispatch(action, &mut app.bots_ui.chat_edits);
     run_effects(app, effects);
+    super::composer_sync::show_draft(app);
     app.sync();
 }
 
@@ -4221,7 +4251,7 @@ pub(super) fn run_effects(app: &mut App, effects: Vec<BotChatEffect>) {
     let (mut answered_waits, mut answers) = (Vec::new(), Vec::new());
     for effect in effects {
         match effect {
-            BotChatEffect::Send { bot_id, request_id, text, when_busy, photos } => {
+            BotChatEffect::Send { bot_id, request_id, text, queue, photos } => {
                 let files = app.bots_ui.chat_pane.sending_attachments.get(&request_id).cloned().unwrap_or_default();
                 let expected_images = files.iter().filter(|file| file.mime_type.starts_with("image/")).count();
                 match read_attachments(&files).and_then(|attachments| {
@@ -4236,13 +4266,7 @@ pub(super) fn run_effects(app: &mut App, effects: Vec<BotChatEffect>) {
                             text: format!("{text}{files}"),
                             attachments,
                             request_id: Some(request_id),
-                            when_busy: when_busy.map(|mode| {
-                                match mode {
-                                    BusySendMode::Steer => "steer",
-                                    BusySendMode::Queue => "queue",
-                                }
-                                .to_owned()
-                            }),
+                            when_busy: queue.then(|| "queue".to_owned()),
                         },
                     ),
                     Err(error) => app.bots_ui.chat_pane.on_send_failed(&request_id, &error),
@@ -4311,14 +4335,14 @@ pub(super) fn run_effects(app: &mut App, effects: Vec<BotChatEffect>) {
                 let granted = app.services.bots.runtime.connect_cards().grant(&bot_id, &plugin_id);
                 if granted.is_ok() {
                     app.services.bots.runtime.services.announce_settings_change(&bot_id);
-                    app.services.bots.refresh_live_async(&bot_id);
+                    app.services.bots.refresh_connect_cards_async(&bot_id);
                 }
                 app.bots_ui.chat_pane.on_connection_result(granted);
             }
             BotChatEffect::DismissConnection { bot_id, plugin_id } => {
                 let dismissed = app.services.bots.runtime.connect_cards().dismiss(&bot_id, &plugin_id);
                 if dismissed.is_ok() {
-                    app.services.bots.refresh_live_async(&bot_id);
+                    app.services.bots.refresh_connect_cards_async(&bot_id);
                 }
                 app.bots_ui.chat_pane.on_connection_result(dismissed);
             }
@@ -4559,12 +4583,18 @@ fn image_preview_dialog(s: &App, name: &str, image: &rune::Image) -> El {
 }
 
 fn handle_bot_pane_text(app: &mut App, text: BotPaneText) {
-    if let BotPaneText::Composer(val) = text {
-        app.bots_ui.composer_slash_selected = 0;
-        if app.bots_ui.composer_slash_dismissed.as_deref() != Some(val.as_str()) {
-            app.bots_ui.composer_slash_dismissed = None;
+    match text {
+        BotPaneText::Composer(val) => {
+            super::composer_sync::detach(app);
+            app.bots_ui.composer_slash_selected = 0;
+            if app.bots_ui.composer_slash_dismissed.as_deref() != Some(val.as_str()) {
+                app.bots_ui.composer_slash_dismissed = None;
+            }
+            app.bots_ui.chat_pane.draft = val;
         }
-        app.bots_ui.chat_pane.draft = val;
+        BotPaneText::QuestionCustom(val) => app.bots_ui.chat_pane.question_custom = val,
+        // Only a paired computer's Bot chat has a find field in its pane.
+        BotPaneText::FindQuery(_) => {}
     }
 }
 
@@ -5148,10 +5178,7 @@ fn apply_remote_bot_metadata(app: &App, state: &mut RemoteBotChatViewState) {
         state.feed_last_reply_at = feed_last_reply_at;
     }
     state.show_tool_activity_setting = app.appearance.show_tool_activity;
-    state.local_bots_show_tool_activity = app.bots_ui.cached_bots.iter().any(|bot| {
-        aiden_bots::types::resolve_bot_chat_activity(bot.chat_activity).level
-            == aiden_bots::types::BotChatActivityLevel::Detailed
-    });
+    state.local_bots_show_tool_activity = super::settings_links::some_bot_is_detailed(app);
 }
 
 fn remote_bot_draft_key(host_id: &str, bot_id: &str) -> String {
@@ -5465,11 +5492,17 @@ pub(super) fn poll_remote_bot(app: &mut App, tx: &mut Tx) -> bool {
                 });
             }
             RemoteBotIncoming::PhotoUploaded { generation, send_key, result } => {
+                if result.is_err() {
+                    super::composer_sync::before_remote_give_back(app, generation, &send_key);
+                }
                 apply_remote_bot_gen(app, generation, &mut queued_effects, &mut changed, |s| {
                     s.on_photo_uploaded(&send_key, result)
                 });
             }
             RemoteBotIncoming::SendResult { generation, key, result } => {
+                if result.is_err() {
+                    super::composer_sync::before_remote_give_back(app, generation, &key);
+                }
                 apply_remote_bot_gen(app, generation, &mut queued_effects, &mut changed, |s| {
                     s.on_send_result(&key, result)
                 });
@@ -6074,22 +6107,13 @@ fn handle_remote_bot_action(app: &mut App, host_id: &str, bot_id: &str, action: 
     if matches!(action, RemoteBotChatAction::Reload) {
         app.peers.manager.wake();
     }
+    super::composer_sync::detach(app);
     let Some(active) = &mut app.bots_ui.remote_bot else {
         return;
     };
     let generation = active.generation;
     let effects = active.state.dispatch(action, &mut active.edits);
-    let (draft, attachments) = (active.state.draft.clone(), active.state.attachments.clone());
-    let now_ms = app.env.clock.now_ms();
-    save_remote_bot_draft(
-        &mut app.bots_ui.remote_drafts,
-        &mut app.bots_ui.remote_staged_attachments,
-        host_id,
-        bot_id,
-        &draft,
-        &attachments,
-        now_ms,
-    );
+    save_remote_draft(app, host_id, bot_id);
     run_remote_bot_effects(app, generation, effects);
     show_remote_bot_notices(app);
     app.sync();
@@ -6097,20 +6121,26 @@ fn handle_remote_bot_action(app: &mut App, host_id: &str, bot_id: &str, action: 
 
 fn handle_remote_bot_text(app: &mut App, host_id: &str, bot_id: &str, text: BotPaneText) {
     ensure_active_remote_bot(app, host_id, bot_id);
-    let now_ms = app.env.clock.now_ms();
+    super::composer_sync::detach(app);
     if let Some(active) = &mut app.bots_ui.remote_bot {
         active.state.on_text(text);
-        let (draft, attachments) = (active.state.draft.clone(), active.state.attachments.clone());
-        save_remote_bot_draft(
-            &mut app.bots_ui.remote_drafts,
-            &mut app.bots_ui.remote_staged_attachments,
-            host_id,
-            bot_id,
-            &draft,
-            &attachments,
-            now_ms,
-        );
+        save_remote_draft(app, host_id, bot_id);
     }
+}
+
+/// Saves what is in the open paired Bot's message box, so leaving the chat keeps it.
+pub(super) fn save_remote_draft(app: &mut App, host_id: &str, bot_id: &str) {
+    let now_ms = app.env.clock.now_ms();
+    let Some(active) = &app.bots_ui.remote_bot else { return };
+    save_remote_bot_draft(
+        &mut app.bots_ui.remote_drafts,
+        &mut app.bots_ui.remote_staged_attachments,
+        host_id,
+        bot_id,
+        &active.state.draft,
+        &active.state.attachments,
+        now_ms,
+    );
 }
 
 fn remote_bot_edits_mut(app: &mut App) -> &mut BotChatPaneEdits {
@@ -6186,11 +6216,12 @@ fn remote_bot_chat_route_view(s: &App, host_id: &str, bot_id: &str) -> El {
         .as_ref()
         .filter(|active| active.state.host_id == host_id && active.state.bot_id == bot_id)
     {
-        Some(active) => remote_bot_chat_view_with_hooks(
+        Some(active) => remote_bot_chat_view_with_composer(
             &active.state,
             &active.edits,
             remote_bot_edits_mut,
             &hooks,
+            super::composer_sync::extras(s, "rb-composer-card", super::composer_sync::REMOTE_BOX, None, |_, _| false),
             on_action,
             on_text,
             &p,
@@ -6215,6 +6246,9 @@ fn remote_bot_chat_route_view(s: &App, host_id: &str, bot_id: &str) -> El {
 
 #[cfg(test)]
 mod tests {
+    mod bot_composer;
+    mod bot_switch;
+    mod remote_bot_composer;
     mod remote_bot_offline;
 
     use std::sync::Arc;
@@ -6342,6 +6376,18 @@ mod tests {
             h.update(|s, _| {
                 s.bots_ui.panel_tab = (*tab).to_owned();
                 if *tab == "routines" {
+                    s.bots_ui.wake_ups = vec![BotWakeUpRoutine {
+                        id: "wake-1".to_owned(),
+                        bot_id: "bot-ui-test".to_owned(),
+                        name: "Wake-up".to_owned(),
+                        prompt: "Check the oven.".to_owned(),
+                        enabled: true,
+                        next_run_at: None,
+                        pending_fire_count: 0,
+                        last_result: None,
+                        last_error: None,
+                        updated_at: 1,
+                    }];
                     s.bots_ui.routine_model_dialog = Some(BotRoutineModelDialogState {
                         routine_name: "Morning check".to_owned(),
                         settings: None,
@@ -6366,7 +6412,7 @@ mod tests {
             assert!(h.by_label(&format!("Bot panel: {tab}")).is_none(), "tab `{tab}` must not render placeholder text");
             if *tab == "routines" {
                 assert!(h.by_key("bot-event-routines").is_some());
-                assert!(h.by_key("bot-routines-list").is_some());
+                assert!(h.by_key("bot-wake-ups-list").is_some());
                 assert!(h.by_key("bot-routine-model-dialog").is_some());
             }
         }
@@ -8125,7 +8171,7 @@ mod tests {
                 request_id: "req-missing-photo".to_owned(),
                 text: "Here is the receipt".to_owned(),
                 photos: 1,
-                when_busy: None,
+                queue: false,
             }],
         );
         assert!(
@@ -8153,7 +8199,7 @@ mod tests {
                 request_id: "req-text-only".to_owned(),
                 text: "Read this".to_owned(),
                 photos: 1,
-                when_busy: None,
+                queue: false,
             }],
         );
         assert!(
@@ -8181,7 +8227,7 @@ mod tests {
                 request_id: "req-mixed".to_owned(),
                 text: "Photo and notes".to_owned(),
                 photos: 2,
-                when_busy: None,
+                queue: false,
             }],
         );
         assert!(

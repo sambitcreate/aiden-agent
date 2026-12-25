@@ -14,6 +14,38 @@ use crate::support::{Served, WORKSPACE_ID, text};
 
 const API: &str = "/api/aiden/v1";
 
+/// rust-only (`onPersonWrote: (chatId) => chatTriage.wake(chatId)`): a message a phone sends in a
+/// running reply is the person writing in the chat, so it ends the chat's snooze.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_steer_from_a_phone_ends_the_chats_snooze() {
+    let mut served = Served::start().await;
+    let (_device, credential) = pair_device(&served, "Steering iPhone").await;
+    let post = async |path: String, key: &str, body: Value| {
+        let answer = served.client.post(&format!("{API}{path}"), &credential, key, &body).await;
+        assert!(matches!(answer.status, 200..300), "{path}: {}", String::from_utf8_lossy(&answer.decoded()));
+        answer.json()
+    };
+    let snoozed = async |chat_id: &str| {
+        let listed = served.client.get(&format!("{API}/chat-summaries"), &credential, &[]).await.json();
+        let rows = listed.get("summaries").and_then(Value::as_array).expect("rows");
+        let row = rows.iter().find(|row| text(row, "id") == chat_id).expect("the chat's row");
+        row.get("snoozedUntil").is_some()
+    };
+    let chat_id = text(&post("/chats".into(), "steer-chat-key-0001", json!({"workspaceId": WORKSPACE_ID})).await, "id");
+    let reply = served.provider.enqueue_streamed_reply("Write the report").unwrap();
+    let asked = json!({"text": "Write the report"});
+    let stream = text(&post(format!("/chats/{chat_id}/turns"), "steer-turn-key-0001", asked).await, "streamId");
+    let later = json!({"snoozeUntil": "2099-01-01T00:00:00.000Z"});
+    post(format!("/chats/{chat_id}/triage"), "steer-snooze-key-001", later).await;
+    assert!(snoozed(&chat_id).await);
+
+    let steer = json!({"mode": "steer", "text": "Keep it short."});
+    post(format!("/streams/{stream}/inputs"), "steer-input-key-0001", steer).await;
+    assert!(!snoozed(&chat_id).await, "the person wrote in it");
+    reply.finish(false);
+    served.stop().await;
+}
+
 fn message_count(chat: &Value) -> usize {
     chat.get("messages").and_then(Value::as_array).map_or(0, Vec::len)
 }

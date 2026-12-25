@@ -82,7 +82,7 @@ impl GenerationService {
             let stopped = result.is_err().then(|| *lock(&starting.stop)).flatten();
             match (result, stopped) {
                 (Err(_), Some((origin, take_back))) if origin != GenerationCancellationOrigin::ApplicationShutdown => {
-                    reply(Ok(StartReceipt { stream_id: stream_id.clone() }));
+                    reply(Ok(StartReceipt { stream_id: stream_id.clone(), stopped: true }));
                     let _settling = service.settling();
                     drop(preparation);
                     service.emit_stopped_start(&stream_id, &owner, origin, take_back);
@@ -124,7 +124,8 @@ impl GenerationService {
         {
             let mut all = lock(&self.0.starting);
             let taken = all.contains_key(stream_id)
-                || all.values().any(|entry| entry.chat_id == params.chat_id)
+                // A turn that has been handed over counts as long as it is in `live`, and no longer.
+                || all.values().any(|entry| entry.is_preparing() && entry.chat_id == params.chat_id)
                 || lock(&self.0.live).contains_key(stream_id)
                 || self.runs_or_owes(&params.chat_id);
             if taken {

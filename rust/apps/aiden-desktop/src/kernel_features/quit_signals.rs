@@ -3,7 +3,7 @@
 //! ordinary quit, so main's `before-quit` saves the replies (main/index.ts:3048).
 //!
 //! A second signal ends Aiden at once, for a quit that hangs or that waits for an answer nobody is
-//! there to give. When the person answered and Aiden stays, the next signal is a first one again.
+//! there to give. When the quit was called off and Aiden stays, the next signal is a first one again.
 
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -17,10 +17,10 @@ use crate::app::{AppEvent, UiEvent, UiSender};
 /// once.
 const ONE_REQUEST: Duration = Duration::from_secs(1);
 
-/// How often the person kept Aiden open when a quit asked.
+/// How often a quit was called off: the person kept Aiden open, or it could not be made final.
 static CALLED_OFF: LazyLock<watch::Sender<u64>> = LazyLock::new(|| watch::channel(0).0);
 
-/// The person kept Aiden open.
+/// Aiden stays open after all.
 pub(crate) fn quit_called_off() {
     CALLED_OFF.send_modify(|times| *times += 1);
 }

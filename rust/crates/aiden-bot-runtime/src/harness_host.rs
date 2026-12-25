@@ -341,6 +341,22 @@ fn remove_dir(dir: &Path) -> Result<(), BotHarnessHostError> {
     }
 }
 
+/// The files of `dir` when it holds nothing but a session's own (the database, its side files, and the
+/// copies and records named after it). None when anything else is in it.
+fn session_files_only(dir: &Path) -> std::io::Result<Option<Vec<PathBuf>>> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let side = name.to_str().and_then(|name| name.strip_prefix(BOT_SESSION_FILE));
+        if !side.is_some_and(|side| side.is_empty() || side.starts_with(['-', '.'])) || !entry.file_type()?.is_file() {
+            return Ok(None);
+        }
+        files.push(entry.path());
+    }
+    Ok(Some(files))
+}
+
 struct OpenEntry {
     harness: DurableHarness,
     conversation: DurableConversation,
@@ -1081,7 +1097,10 @@ impl BotHarnessHost {
         remove_dir(&self.bot_dir(bot_id)?)
     }
 
-    /// Remove Bot directories with no known Bot record. Returns removed directory names.
+    /// Remove the session folders of Bots nobody knows any more. Returns the names of those removed.
+    ///
+    /// Only what is provably one goes: a folder with the name this host gives a Bot, holding nothing but
+    /// the session's own files. A person's files may lie in any other, so it stays and is reported.
     pub async fn sweep_orphans(&self, known_bot_ids: &HashSet<String>) -> Result<Vec<String>, BotHarnessHostError> {
         if self.inner.shut_down.load(Ordering::SeqCst) {
             return Err(BotHarnessHostError::Closed);
@@ -1092,22 +1111,35 @@ impl BotHarnessHost {
         self.hold_profile()?;
         let mut removed = Vec::new();
         for name in self.list_bot_directories()? {
-            let bot_id = bot_id_from_directory_name(&name);
-            if let Some(ref id) = bot_id
-                && known_bot_ids.contains(id)
-            {
+            // `aiden serve` keeps a known Bot's own files in a folder with its plain id.
+            if known_bot_ids.contains(&name) {
                 continue;
             }
-            if let Some(ref id) = bot_id {
-                self.cancel_compaction(id).await;
-                let lock = self.bot_lock(id);
-                let _guard = lock.lock().await;
-                self.cancel_compaction(id).await;
-                if let Err(error) = self.close_entry_locked(id).await {
-                    self.report(id, &error.to_string());
-                }
+            let dir = self.inner.bots_dir.join(&name);
+            let Some(id) = bot_id_from_directory_name(&name) else {
+                self.report(&name, "Its folder is no Bot's session, so it stays.");
+                continue;
+            };
+            if known_bot_ids.contains(&id) {
+                continue;
             }
-            remove_dir(&self.inner.bots_dir.join(&name))?;
+            self.cancel_compaction(&id).await;
+            let lock = self.bot_lock(&id);
+            let _guard = lock.lock().await;
+            self.cancel_compaction(&id).await;
+            if let Err(error) = self.close_entry_locked(&id).await {
+                self.report(&id, &error.to_string());
+            }
+            let io = |error: std::io::Error| BotHarnessHostError::Io(error.to_string());
+            let Some(files) = session_files_only(&dir).map_err(io)? else {
+                self.report(&id, "This Bot is gone, but its folder holds other files, so it stays.");
+                continue;
+            };
+            for file in files {
+                std::fs::remove_file(file).map_err(io)?;
+            }
+            // Fails when something was put there meanwhile, which then stays.
+            std::fs::remove_dir(&dir).map_err(io)?;
             removed.push(name);
         }
         Ok(removed)

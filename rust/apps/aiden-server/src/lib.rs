@@ -5,9 +5,10 @@
 
 #![forbid(unsafe_code)]
 
-mod active_bot_turns;
+mod bot {
+    pub(crate) mod hooks;
+}
 pub mod bot_routines_proactive;
-mod bot_sessions;
 pub mod catalog;
 pub mod cli;
 mod daemon_memory;

@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use aiden_chat_orchestration::service::{ChatHooksRequest, PersonTurnHook, TurnChatHooks};
+use aiden_chat_orchestration::service::{ChatHooksRequest, PersonTurnHook, TurnChatHooks, owed_turn_extra};
 use aiden_generation_core::contracts::CancelOrigin;
 use aiden_hooks::{
     HookDispatchContext, HookDispatcher, HookEvent, HookOutcome, HookPayload, HookScope, WorkspaceChatHookOptions,
@@ -16,7 +16,7 @@ use super::*;
 /// How long the slow parts below take when nothing stops them.
 const SLOW: Duration = Duration::from_secs(20);
 /// How soon a Stop must be over.
-const SOON: Duration = Duration::from_secs(5);
+pub(super) const SOON: Duration = Duration::from_secs(5);
 
 /// One chat's MCP server that does not answer; every other chat has none.
 struct SilentServer {
@@ -44,7 +44,7 @@ impl ToolCatalog for SilentServer {
     }
 }
 
-fn silent_rig(steps: Vec<FauxStep>) -> (Rig, mpsc::UnboundedReceiver<()>) {
+pub(super) fn silent_rig(steps: Vec<FauxStep>) -> (Rig, mpsc::UnboundedReceiver<()>) {
     let (connecting, connects) = mpsc::unbounded_channel();
     let rig = rig_over(steps, Arc::new(SilentServer { chat_id: "slow", connecting }), None, |sink| Arc::new(sink));
     (rig, connects)
@@ -52,7 +52,7 @@ fn silent_rig(steps: Vec<FauxStep>) -> (Rig, mpsc::UnboundedReceiver<()>) {
 
 impl Rig {
     /// Sends `StartTurn` without waiting for its answer.
-    fn send_start(
+    pub(super) fn send_start(
         &self,
         stream_id: &str,
         chat_id: &str,
@@ -80,7 +80,7 @@ impl Rig {
         rx
     }
 
-    fn stop(&self, stream_id: &str, owner_id: &str, origin: CancelOrigin) {
+    pub(super) fn stop(&self, stream_id: &str, owner_id: &str, origin: CancelOrigin) {
         assert!(self.commands.send(AgentCommand::Cancel {
             stream_id: stream_id.to_owned(),
             owner: owner(owner_id),
@@ -258,5 +258,16 @@ async fn the_host_hears_of_a_persons_stop_and_turn_and_of_nobody_elses() {
         started.await.unwrap().unwrap();
         rig.until_end().await;
         assert_eq!(heard(), ["stopped slow"], "{key}");
+    }
+
+    // `screenedPromptAnswersPerson`: a turn for input no run read is the person's when they wrote
+    // that input, and nobody's when it is a helper's news.
+    for (stream_id, for_person) in [("s-news", false), ("s-message", true)] {
+        let started = rig.send_start(stream_id, "slow", owed_turn_extra("input-1", None, for_person));
+        connects.recv().await.unwrap();
+        rig.stop(stream_id, "doc-1", CancelOrigin::Lifecycle(GenerationCancellationOrigin::WorkspaceAuthorityChange));
+        started.await.unwrap().unwrap();
+        rig.until_end().await;
+        assert_eq!(heard(), if for_person { vec!["wrote slow"] } else { Vec::new() }, "{stream_id}");
     }
 }

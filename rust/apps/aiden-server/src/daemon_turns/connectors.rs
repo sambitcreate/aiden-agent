@@ -6,15 +6,14 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use aiden_agent_core::AgentTool;
-use aiden_chat_orchestration::mcp::{McpManager, load_mcp_servers_from_value};
+use aiden_chat_orchestration::mcp::{McpManager, McpTurnTools, load_mcp_servers_from_value};
 use aiden_core::{EnvSnapshot, SystemClock};
 use aiden_json::{Object, Value};
 use aiden_mcp::rpc::{McpError, McpErrorKind};
 use tokio_util::sync::CancellationToken;
 
 use super::{DaemonChats, lock, read_json_optional};
-use crate::serve_parity::mcp_and_oauth::mcp_files_ready;
+use crate::serve_parity::mcp_and_oauth::{mcp_files_ready, mcp_turn_sign_ins};
 
 /// How long a turn's connectors may take to close. A local server still running then is killed.
 const CLOSE_BUDGET: Duration = Duration::from_secs(3);
@@ -105,7 +104,7 @@ pub fn shared_cli_mcp_manager(agent_dir: &Path, env: &EnvSnapshot) -> Arc<McpMan
         env.clone(),
         Arc::new(SystemClock::new()),
     )
-    .with_cli_config_launches();
+    .with_cli_config(mcp_turn_sign_ins(agent_dir));
     Arc::new(manager)
 }
 
@@ -138,13 +137,13 @@ impl DaemonChats {
     pub(super) async fn connector_tools(
         &self,
         cancel: &CancellationToken,
-    ) -> Result<(Vec<Arc<dyn AgentTool>>, Option<OpenConnectors>), String> {
+    ) -> Result<(McpTurnTools, Option<OpenConnectors>), String> {
         let manager = match load_cli_mcp_manager(&self.agent_dir, &self.env) {
             Ok(Some(manager)) => manager,
-            Ok(None) => return Ok((Vec::new(), None)),
+            Ok(None) => return Ok((McpTurnTools::default(), None)),
             Err(error) => {
                 self.log_diagnostic(&format!("MCP servers unavailable ({}).", short(&error)));
-                return Ok((Vec::new(), None));
+                return Ok((McpTurnTools::default(), None));
             }
         };
         let open = OpenConnectors::new(Arc::clone(&manager), Some(Arc::clone(&self.closing_connectors)));
@@ -159,6 +158,6 @@ impl DaemonChats {
             let why = error_text(error);
             self.log_diagnostic(&format!("MCP {id} unavailable ({why}). Check its configuration or sign in."));
         }
-        Ok((turn.tools, Some(open)))
+        Ok((turn, Some(open)))
     }
 }

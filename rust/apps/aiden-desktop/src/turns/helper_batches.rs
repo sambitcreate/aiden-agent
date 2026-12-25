@@ -14,18 +14,38 @@ use async_trait::async_trait;
 
 use crate::subagents_ui::DesktopSubagentRuntime;
 
-/// The batches of the runs that are going on, by stream id.
+/// How a run's helpers hear of the person's guidance.
+enum RunHelpers {
+    /// They may outlast a steer: the batch asks for the waiting input itself.
+    Batch(Arc<SubagentChatBatch>),
+    /// A steer stops them, and nothing starts while this says that one still waits.
+    Alone(UndeliveredSteer),
+}
+
+/// The helpers of the runs that are going on, by stream id.
 #[derive(Default)]
-pub(crate) struct HelperBatches(Mutex<HashMap<String, Arc<SubagentChatBatch>>>);
+pub(crate) struct HelperBatches(Mutex<HashMap<String, RunHelpers>>);
 
 impl HelperBatches {
-    fn all(&self) -> MutexGuard<'_, HashMap<String, Arc<SubagentChatBatch>>> {
+    fn all(&self) -> MutexGuard<'_, HashMap<String, RunHelpers>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The batch of a run whose helpers may outlast a steer.
     pub(crate) fn of(&self, stream_id: &str) -> Option<Arc<SubagentChatBatch>> {
-        self.all().get(stream_id).cloned()
+        match self.all().get(stream_id) {
+            Some(RunHelpers::Batch(batch)) => Some(Arc::clone(batch)),
+            _ => None,
+        }
+    }
+
+    /// `pendingUserGuidance`: guidance the model has not read waits in a run without a batch.
+    pub(crate) fn guidance_waits(&self, stream_id: &str) -> bool {
+        let probe = match self.all().get(stream_id) {
+            Some(RunHelpers::Alone(probe)) => Arc::clone(probe),
+            _ => return false,
+        };
+        probe()
     }
 }
 
@@ -47,11 +67,14 @@ impl TurnContinuationHook for DesktopSubagentRuntime {
     ) {
         // The run's helpers belong to it, whichever surface started it.
         self.register_turn(&params.chat_id, stream_id, &params.provider_id, &params.model);
-        if window_attends(owner, params) {
+        let helpers = if window_attends(owner, params) {
             let batch = SubagentChatBatch::new();
             batch.set_has_queued_input(undelivered_steer);
-            self.batches.all().insert(stream_id.to_owned(), Arc::new(batch));
-        }
+            RunHelpers::Batch(Arc::new(batch))
+        } else {
+            RunHelpers::Alone(undelivered_steer)
+        };
+        self.batches.all().insert(stream_id.to_owned(), helpers);
     }
 
     /// `if (chatBatch) chatBatch.userInput(); else subagentSupervisor.stopLiveChildrenForGuidance();`
@@ -83,8 +106,8 @@ impl TurnContinuationHook for DesktopSubagentRuntime {
     }
 
     async fn run_ended(&self, stream_id: &str) {
-        let batch = self.batches.all().remove(stream_id);
-        if let Some(batch) = batch {
+        let helpers = self.batches.all().remove(stream_id);
+        if let Some(RunHelpers::Batch(batch)) = helpers {
             batch.close().await;
         }
         self.generation_settled(stream_id);

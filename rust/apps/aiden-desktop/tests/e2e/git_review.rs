@@ -15,6 +15,8 @@ use aiden_desktop::git_review_ui::{
 use aiden_e2e::{AppHarness, Options};
 use rune_kit::diff::DiffMode;
 
+mod create_pull_request;
+
 fn git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
     assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
@@ -532,15 +534,11 @@ fn a_slow_commit_hook_runs_off_the_ui_thread_and_the_window_stays_responsive() {
     assert_eq!(git(&ws, &["log", "-1", "--format=%s"]).trim(), "Slow hook commit");
 }
 
-/// NOTE S-final3. `git-push-dialog.tsx` from a chat: the dialog stays open as "Pushed", says what
-/// was pushed, and explains that a non-GitHub destination cannot be matched to a pull request.
-/// Close dismisses it. (A push without an open chat closes the dialog, as above.)
-#[test]
-fn a_push_from_a_chat_keeps_the_dialog_open_as_pushed() {
-    use aiden_desktop::git_review_ui::{PUSH_AND_CREATE_KEY, PUSHED_NONE_KEY, PUSHED_STATUS_KEY};
+/// A chat whose branch was just pushed to a bare repository: the dialog says "Pushed".
+fn pushed_from_a_chat() -> (AppHarness, std::path::PathBuf) {
+    use aiden_desktop::git_review_ui::{PUSH_AND_CREATE_KEY, PUSHED_STATUS_KEY};
     let mut app = launched();
-    let root = app.root().to_path_buf();
-    let remote = root.join("remote.git");
+    let remote = app.root().join("remote.git");
     std::fs::create_dir_all(&remote).unwrap();
     assert!(
         Command::new("git").arg("-C").arg(&remote).args(["init", "--bare", "-b", "main"]).status().unwrap().success()
@@ -566,6 +564,17 @@ fn a_push_from_a_chat_keeps_the_dialog_open_as_pushed() {
     app.h.click(PUSH_CONFIRM_KEY);
     app.pump();
     app.wait_until("the Pushed state", |app| app.h.by_key(PUSHED_STATUS_KEY).is_some());
+    (app, remote)
+}
+
+/// NOTE S-final3. `git-push-dialog.tsx` from a chat: the dialog stays open as "Pushed", says what
+/// was pushed, and explains that a non-GitHub destination cannot be matched to a pull request.
+/// Close dismisses it. (A push without an open chat closes the dialog, as above.)
+#[test]
+fn a_push_from_a_chat_keeps_the_dialog_open_as_pushed() {
+    use aiden_desktop::git_review_ui::PUSHED_NONE_KEY;
+    let (mut app, remote) = pushed_from_a_chat();
+    let ws = app.workspace_dir().to_path_buf();
 
     assert!(app.state().git.push_dialog.open, "the dialog stays open after a push from a chat");
     assert!(app.role("dialog", "Pushed").is_some(), "the dialog is titled Pushed");

@@ -360,6 +360,10 @@ impl ToolCatalog for WorkspaceTools {
         self.turn_audiences.record(chat_id, turn);
     }
 
+    fn call_refusal(&self, chat_id: &str, tool_name: &str) -> Option<String> {
+        self.app_proposals.as_ref()?.turn_refusal(chat_id, tool_name)
+    }
+
     /// `windowOnlyToolNames` (`llm-client.ts`): the browser gateway and the tools it discloses,
     /// and Aiden's settings tools (`createAidenAppTools`). A windowless turn declares them and
     /// refuses their calls.
@@ -437,16 +441,34 @@ impl WorkspaceTools {
         permission
     }
 
-    /// `webSearchService.toolForGeneration()`: the saved settings, and the tool when an attempt is
-    /// ready with the person's saved keys.
-    pub fn web_search_for_turn(
+    /// The workspace and access of the tools that manage Aiden, which main reads from the chat's
+    /// workspace whether or not it has a folder: `workspace?.permission ?? "ask"`. `with_folder` is
+    /// the workspace the turn's folder belongs to. An unreadable config gives no access.
+    fn app_tools_workspace(
+        &self,
+        chat_id: &str,
+        local_doc: Option<&Value>,
+        with_folder: Option<String>,
+    ) -> (Option<String>, String) {
+        let stored = || {
+            let meta = self.chats.get_meta(chat_id).ok().flatten()?;
+            meta.get("workspaceId").and_then(Value::as_str).map(str::to_owned)
+        };
+        let id = with_folder.or_else(stored);
+        let access = if local_doc.is_some() { "ask" } else { "none" };
+        let access = self.chat_workspace_access(chat_id, local_doc, id.as_deref()).unwrap_or_else(|| access.to_owned());
+        (id, access)
+    }
+
+    /// The one `webSearchService` of chats, Bots and helpers over the saved settings: every
+    /// shipped provider, the person's saved keys and their existing sign-in.
+    pub fn web_search_service(
         &self,
         settings_doc: Option<&Value>,
         local_doc: Option<&Value>,
-    ) -> (WebSearchSettings, Option<aiden_tools::seam::ToolSpec>) {
+    ) -> (aiden_web::search::ResolvedForegroundWebSearch, Arc<WebSearchService>) {
         let exa_endpoint = self.web_runtime.snapshot().0;
         let resolved_web_search = self.resolve_and_persist_web_search(settings_doc, local_doc);
-        let web_search_settings = resolved_web_search.settings.clone();
         let adapter_for: AdapterFor = match exa_endpoint {
             Some(endpoint) => Arc::new(move |entry: &RouteEntry| {
                 (entry.provider_id == "exa" && entry.credential_mode == CredentialMode::Anonymous).then(|| {
@@ -463,8 +485,11 @@ impl WorkspaceTools {
         // `api-key`, so the store is never decrypted for a provider that is not in use.
         let existing_auth = self.web_runtime.existing_auth();
         let search_credentials = self.web_extract_keys.as_ref().map(|key_store| {
-            let mut credentials =
-                web_search_turn_credentials(Arc::clone(key_store), Arc::clone(&self.clock), &web_search_settings);
+            let mut credentials = web_search_turn_credentials(
+                Arc::clone(key_store),
+                Arc::clone(&self.clock),
+                &resolved_web_search.settings,
+            );
             // `resolveExistingAuth`: re-verified before every OpenAI request and again after I/O.
             credentials.resolve_existing_auth = existing_auth.clone().map(|service| {
                 Arc::new(move || service.resolve().ok().map(crate::hosts::web_search_existing_auth::adapter_auth))
@@ -480,7 +505,17 @@ impl WorkspaceTools {
         if let Some(credentials) = search_credentials {
             search_service = search_service.with_credentials(credentials);
         }
-        let search_service = Arc::new(search_service);
+        (resolved_web_search, Arc::new(search_service))
+    }
+
+    /// `webSearchService.toolForGeneration()`: the saved settings, and the tool when an attempt is
+    /// ready with the person's saved keys.
+    pub fn web_search_for_turn(
+        &self,
+        settings_doc: Option<&Value>,
+        local_doc: Option<&Value>,
+    ) -> (WebSearchSettings, Option<aiden_tools::seam::ToolSpec>) {
+        let (resolved_web_search, search_service) = self.web_search_service(settings_doc, local_doc);
         let mut tool = None;
         if let Ok(prepared) = search_service.prepare_resolved(&resolved_web_search, &|_| ProviderReadiness::default())
             && prepared.has_runnable_attempt()
@@ -504,7 +539,7 @@ impl WorkspaceTools {
             );
             tool = Some(web_search_tool(run));
         }
-        (web_search_settings, tool)
+        (resolved_web_search.settings, tool)
     }
 
     /// Resolves `settings.webSearch` for foreground use, reading the legacy Exa key once when
@@ -751,15 +786,18 @@ impl WorkspaceTools {
                 specs.extend(crate::app_controls::build_app_control_tools(controls, turn, ui));
             }
             if let Some(proposals) = &self.app_proposals {
+                let (workspace_id, permission) =
+                    self.app_tools_workspace(chat_id, local_doc.as_ref(), workspace_id.clone());
                 specs.extend(crate::app_proposals::build_app_tools(
                     proposals,
                     crate::app_proposals::AppToolsTurn {
                         chat_id: chat_id.to_owned(),
-                        workspace_id: workspace_id.clone(),
-                        permission: permission.clone(),
+                        workspace_id,
+                        permission,
                         folder: save_folder.clone(),
                         on_this_computer: window_attends(chat_id, turn),
                         audience: self.turn_audiences.of(chat_id),
+                        runs: turn.is_some(),
                     },
                 ));
             }
@@ -876,13 +914,17 @@ impl WorkspaceTools {
             .ok()
             .flatten()
             .and_then(|m| m.get("providerId").and_then(Value::as_str).map(str::to_owned));
+        // A routine, handoff or other turn that no person started may not delegate.
+        let subagent_turn = self.turn_audiences.of(chat_id);
+        let subagent_excluded: std::collections::HashSet<String> =
+            subagent_turn.excluded_tool_names.iter().cloned().collect();
         let subagents_allowed = aiden_subagents::eligibility::subagents_allowed_for_generation(
             &aiden_subagents::eligibility::SubagentEligibilityInput {
-                assistant_mode: false,
+                assistant_mode: subagent_turn.assistant,
                 provider_id: subagent_provider_id.as_deref(),
                 allow_subagents: self.subagents_enabled,
-                usage_source: Some("chat"),
-                excluded_tool_names: None,
+                usage_source: Some(subagent_turn.usage_source.as_deref().unwrap_or("chat")),
+                excluded_tool_names: Some(&subagent_excluded),
                 workspace_id: workspace_id.as_deref(),
                 folder_path: subagent_workspace_root.as_deref().and_then(|p| p.to_str()),
                 permission: permission.as_deref().unwrap_or("ask"),
@@ -1819,6 +1861,7 @@ pub fn review_workspace_tool_call_in_run_with_ceiling(
     if ceiling.is_some_and(|ceiling| ceiling.chat_only) && CHAT_ONLY_WITHHELD_TOOL_NAMES.contains(&tool_name) {
         return ApprovalNeed::Refuse(CHAT_ONLY_REFUSAL.to_owned());
     }
+    crate::app_proposals::start_tool_review(workspaces, chat_id, tool_call_id, tool_name);
     if crate::app_controls::is_app_control_tool(tool_name) {
         return ApprovalNeed::Allow;
     }
@@ -1890,10 +1933,11 @@ pub fn review_workspace_tool_call_in_run_with_ceiling(
             rule_target: None,
         })),
         WorkspaceToolApproval::Ask { rule_target, mac_grant } => {
-            let summary = match crate::app_proposals::git_approval(workspaces, chat_id, tool_call_id, tool_name, args) {
-                Ok(pinned) => browser_file_summary.or(pinned),
-                Err(reason) => return ApprovalNeed::Refuse(reason),
-            };
+            let summary =
+                match crate::app_proposals::app_tool_approval(workspaces, chat_id, tool_call_id, tool_name, args) {
+                    Ok(pinned) => browser_file_summary.or(pinned),
+                    Err(reason) => return ApprovalNeed::Refuse(reason),
+                };
             let summary = if let Some(summary) = summary {
                 summary
             } else if aiden_browser::tools::is_browser_mutation_tool(tool_name) {

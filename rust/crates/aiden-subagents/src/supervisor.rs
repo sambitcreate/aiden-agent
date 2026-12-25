@@ -43,6 +43,10 @@ use crate::wire::{
     SubagentRunState, SubagentTranscriptUpdateV1,
 };
 
+mod guidance;
+mod stage_child;
+pub use stage_child::{SupervisorStageAgent, SupervisorStageBinding, SupervisorStageRun, SupervisorStageUsage};
+
 pub const DEFAULT_TREE_DEADLINE_MS: u64 = 86_400_000;
 pub const BOT_TREE_DEADLINE_MS: u64 = 60 * 60_000;
 /// How long a settled turn waits for its helpers' last transcript saves.
@@ -81,6 +85,7 @@ pub trait SupervisorHealthMetricsSink: Send + Sync {
 pub struct SupervisorStopHookEvent {
     pub event: String,
     pub agent_id: String,
+    pub role: SubagentRole,
     pub label: String,
     pub status: String,
     pub session_id: String,
@@ -972,7 +977,12 @@ pub trait SupervisorHooks: Send + Sync {
         Box::pin(async { Err("Background subagent execution is unavailable in this supervisor.".to_owned()) })
     }
 
-    fn manage_action<'a>(&'a self, _action: SubagentManagementToolAction) -> BoxFuture<'a, Result<String, String>> {
+    /// TS `manageAction(action, signal)`: `signal` ends the reply that asked.
+    fn manage_action<'a>(
+        &'a self,
+        _action: SubagentManagementToolAction,
+        _signal: Option<CancellationToken>,
+    ) -> BoxFuture<'a, Result<String, String>> {
         Box::pin(async { Err("Subagent management actions are unavailable in this supervisor.".to_owned()) })
     }
 
@@ -997,6 +1007,10 @@ pub trait SupervisorHooks: Send + Sync {
     ) -> BoxFuture<'a, Result<crate::agent_discovery::ResolvedApprovedCustomSubagent, String>> {
         Box::pin(async { Err("Custom subagents are unavailable for this run.".to_owned()) })
     }
+
+    /// A workflow stage was prepared outside [`Self::prepare_run_v2`]: its child runs through
+    /// [`Self::run_child`] under this grant, in this folder, and publishes as this run.
+    fn stage_prepared(&self, _stage: &SupervisorStageBinding) {}
 
     /// The detach record additions for one prepared foreground run. Default: the supervisor's
     /// workspace root, no worktree, no custom agent.
@@ -1114,6 +1128,8 @@ pub struct SubagentSupervisor {
     /// Parent run ids whose nested batch failed projection durability (TS `abortTree(reason)`);
     /// every other nested failure is the helper's tool error only.
     nested_projection_failures: std::sync::Mutex<HashSet<String>>,
+    /// Workflow stages between their preparation and their settled result.
+    stages: std::sync::Mutex<HashMap<String, stage_child::PreparedStage>>,
 }
 
 /// Resolves a child model's wire API (`anthropic-messages`, `openai-responses`, ...) from its
@@ -1148,6 +1164,7 @@ impl SubagentSupervisor {
             parent_cancelled: AtomicBool::new(false),
             tree_leases: Arc::default(),
             nested_projection_failures: std::sync::Mutex::new(HashSet::new()),
+            stages: std::sync::Mutex::new(HashMap::new()),
             tree_sealed_expired: AtomicBool::new(false),
             time_limit: SubagentTimeLimit::Chat,
             cancellation_grace_ms: crate::child_runtime::DEFAULT_SUBAGENT_CANCELLATION_GRACE_MS,
@@ -1305,35 +1322,6 @@ impl SubagentSupervisor {
         self
     }
 
-    pub fn observe_pending_user_guidance(&self, f: Arc<dyn Fn() -> bool + Send + Sync>) {
-        *self.pending_guidance_fn.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(f);
-    }
-
-    fn has_pending_user_guidance(&self) -> bool {
-        let cb = self.pending_guidance_fn.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-        cb.is_some_and(|f| f())
-    }
-
-    /// Stops all currently live (running + queued) children for user guidance while allowing the
-    /// parent supervisor call to return normally. Returns the number of live children signalled.
-    pub async fn stop_live_children_for_guidance(&self) -> usize {
-        let runs: Vec<ActiveRunHandle> = self.active_runs.lock().await.values().cloned().collect();
-        let mut count = 0usize;
-        for h in runs {
-            if h.detached.load(Ordering::Acquire) {
-                continue;
-            }
-            if !h.guidance_stopped.swap(true, Ordering::AcqRel) {
-                h.stop_flag.store(true, Ordering::Release);
-                *h.cancel_reason.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-                    Some(GUIDANCE_STOP_WARNING.to_owned());
-                h.signal.cancel();
-                count += 1;
-            }
-        }
-        count
-    }
-
     /// Flushes projector/run snapshots and optionally helper transcript saves.
     pub async fn flush(&self, options: Option<SupervisorFlushOptions>) {
         if let Some(ref proj) = self.config.projector {
@@ -1472,6 +1460,7 @@ impl SubagentSupervisor {
         stop_hooks.on_subagent_stop(SupervisorStopHookEvent {
             event: "SubagentStop".to_owned(),
             agent_id: run_id.to_owned(),
+            role: result.role,
             label: result.label.clone(),
             status: status.to_owned(),
             session_id: self.config.chat_id.clone(),
@@ -1515,11 +1504,6 @@ impl SubagentSupervisor {
         if let Some(cb) = self.config.on_live_transcript.as_ref() {
             cb(update);
         }
-    }
-
-    /// Manages background/control actions (`status`, `wait`, `stop`, `steer`, `retry`, `resume`, `detach`).
-    pub async fn manage(&self, action: SubagentManagementToolAction) -> Result<String, String> {
-        self.hooks.manage_action(action).await
     }
 
     /// TS `execute(input)`'s parse options: Bot replies never get structured output, acceptance
@@ -1752,21 +1736,7 @@ impl SubagentSupervisor {
             // 2. Validate per-child model / effort overrides BEFORE preparing or projecting.
             let mut resolved_models: Vec<ResolvedSupervisorChildModel> = Vec::with_capacity(task_count);
             for task in &request.tasks {
-                if let Some(ref selector) = self.model_selector {
-                    let resolved = selector.select(task.clone()).await?;
-                    resolved_models.push(resolved);
-                } else {
-                    if task.model.is_some() || task.effort.is_some() {
-                        return Err("Model and effort overrides are not available for this response.".to_owned());
-                    }
-                    resolved_models.push(ResolvedSupervisorChildModel {
-                        provider_id: self.config.provider_id.clone(),
-                        model_id: self.config.model_id.clone(),
-                        thinking_level: self.config.thinking_level.clone(),
-                        selection_source: SubagentModelSelectionSource::Inherited,
-                        context_window: None,
-                    });
-                }
+                resolved_models.push(self.select_child_model(task).await?);
             }
 
             // 3. Check shared reply tree deadline.
@@ -2376,6 +2346,12 @@ impl SubagentSupervisor {
                 }
             }
 
+            // The person may have written while the batch was being prepared: a steer before the runs
+            // were registered found nothing to stop.
+            if !is_nested && self.has_pending_user_guidance() {
+                self.stop_live_children_for_guidance().await;
+            }
+
             // Wire parent_signal -> batch_signal propagation.
             let parent_cancel_watcher = parent_signal.as_ref().map(|psig| {
                 let ps = psig.clone();
@@ -2531,6 +2507,7 @@ impl SubagentSupervisor {
                 let workspace_root = slot.prep.workspace_root.clone().unwrap_or_else(|| self.workspace_root.clone());
                 let workspace_root_for_accept = workspace_root.clone();
                 let permission = self.permission.clone();
+                let inherited_ceiling = self.inherited_ceiling.clone();
                 let tdh = tree_deadline_hit.clone();
                 let sch = shared_ceiling_hit.clone();
                 let budget_ref = self.tree_budget.clone();
@@ -2774,7 +2751,10 @@ impl SubagentSupervisor {
                         steer_slot: steer_slot.clone(),
                         custom_agent: slot.custom_agent.as_ref().map(|(agent, _, _, _)| agent.clone()),
                         watchdog: watchdog_ctrl.as_ref().and_then(|c| c.child_hook.clone()),
-                        read_tool_ceiling: slot.custom_agent.as_ref().map(|(_, ceiling, _, _)| ceiling.clone()),
+                        // TS `inheritedCeiling: narrowed?.readToolCeiling ?? this.input.inheritedCeiling`.
+                        read_tool_ceiling: Some(
+                            slot.custom_agent.as_ref().map_or(inherited_ceiling, |(_, ceiling, _, _)| ceiling.clone()),
+                        ),
                         // TS `customAgentAllowedWriteTools: narrowed.allowedWriteTools`.
                         allowed_write_tools: slot.custom_agent.as_ref().and_then(|(_, _, _, write)| write.clone()),
                         // TS `resolveAgentProfileContext({ agentName: customName ?? role,

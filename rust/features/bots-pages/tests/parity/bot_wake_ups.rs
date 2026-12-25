@@ -4,9 +4,10 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use aiden_feature_bots_pages::wake_ups::{
-    BotWakeUpRoutine, bot_chat_wake_up_row, bot_routines_with_wake_ups_list, bot_self_wake_ups_switch, bot_wake_up_when,
+    BotWakeUpRoutine, bot_chat_wake_up_row, bot_self_wake_ups_switch, bot_wake_up_when, bot_wake_ups_list,
 };
-use rune::{Cx, El};
+use aiden_ui::components::button::Button;
+use rune::{Cx, El, col};
 
 use super::{all_text, has_role_name, kit, mount_with, role_names, states};
 
@@ -19,12 +20,12 @@ fn wake_up_routine(id: &str, prompt: &str, enabled: bool, pending_fire_count: us
         bot_id: "bot-1".to_owned(),
         name: "Wake-up".to_owned(),
         prompt: prompt.to_owned(),
-        label: "Once".to_owned(),
         enabled,
         next_run_at: if enabled { Some(FIRE_AT) } else { None },
         pending_fire_count,
-        is_wake_up: true,
-        fire_at: Some(FIRE_AT),
+        last_result: None,
+        last_error: None,
+        updated_at: 1,
     }
 }
 
@@ -78,60 +79,50 @@ struct ListState {
     routines: Vec<BotWakeUpRoutine>,
     cancelled: HashSet<String>,
     deleted: Vec<String>,
-    edited: Vec<String>,
+    asked: HashSet<String>,
 }
 
 fn list_view(s: &ListState, _: &mut Cx<ListState>) -> El {
     let (p, t, _) = kit();
-    bot_routines_with_wake_ups_list(
+    let add = Button::new("bot-routines-add", "Add routine").on_press(|_: &mut ListState, _tx| {}).build(&p, &t);
+    col().child(add).children(bot_wake_ups_list(
         &s.routines,
         NOW,
         &s.cancelled,
-        Rc::new(|st: &mut ListState, id: String| st.edited.push(id)),
+        &s.asked,
         Rc::new(|st: &mut ListState, id: String| {
             st.deleted.push(id.clone());
             st.cancelled.insert(id);
         }),
+        Rc::new(|st: &mut ListState, id: String| assert!(st.asked.insert(id), "asked twice")),
         &p,
         &t,
-    )
+    ))
 }
 
 /// ts: the Routines tab lists a wake-up with its note and when, and Cancel removes it without opening the editor
 #[test]
 fn the_routines_tab_lists_a_wake_up_with_its_note_and_when_and_cancel_removes_it_without_opening_the_editor() {
     let when = bot_wake_up_when(FIRE_AT, NOW);
-    let daily = BotWakeUpRoutine {
-        id: "r-daily".to_owned(),
-        bot_id: "bot-1".to_owned(),
-        name: "Morning brief".to_owned(),
-        prompt: "Brief me.".to_owned(),
-        label: "Every day at 8:00 AM".to_owned(),
-        enabled: true,
-        next_run_at: Some(FIRE_AT),
-        pending_fire_count: 0,
-        is_wake_up: false,
-        fire_at: None,
-    };
     let mut h = mount_with(
         ListState {
-            routines: vec![daily, wake_up_routine("wake-1", "Ask whether the flight got rebooked.", true, 0)],
+            routines: vec![wake_up_routine("wake-1", "Ask whether the flight got rebooked.", true, 0)],
             cancelled: HashSet::new(),
             deleted: Vec::new(),
-            edited: Vec::new(),
+            asked: HashSet::new(),
         },
         list_view,
     );
     let txt = all_text(&h);
     assert!(txt.contains("Ask whether the flight got rebooked."));
-    assert!(txt.contains(&when));
-    assert!(has_role_name(&h, "button", "Morning brief"));
+    assert!(txt.contains(&format!("Wake-up {when}")));
 
     h.click("wakeup-cancel-wake-1");
     h.settle();
     assert_eq!(h.state().deleted, vec!["wake-1"]);
     assert!(!all_text(&h).contains("Ask whether the flight got rebooked."));
-    assert!(h.state().edited.is_empty());
+    let focused = h.focused().expect("focus stays in the tab");
+    assert!(focused.ends_with("bot-routines-add"), "{focused}");
 }
 
 /// ts: a wake-up turned off before it fired can still be cancelled from the Routines tab, but not one mid-fire
@@ -145,7 +136,7 @@ fn a_wake_up_turned_off_before_it_fired_can_still_be_cancelled_from_the_routines
             ],
             cancelled: HashSet::new(),
             deleted: Vec::new(),
-            edited: Vec::new(),
+            asked: HashSet::new(),
         },
         list_view,
     );
@@ -155,6 +146,36 @@ fn a_wake_up_turned_off_before_it_fired_can_still_be_cancelled_from_the_routines
     h.click("wakeup-cancel-wake-off");
     h.settle();
     assert_eq!(h.state().deleted, vec!["wake-off"]);
+}
+
+/// main: failing routines and wake-ups show lastError and Fix with Aiden sends one repair prompt while in flight
+#[test]
+fn only_a_failed_wake_up_offers_fix_with_aiden_and_asks_once() {
+    let named = |id: &str, name: &str| BotWakeUpRoutine { name: name.to_owned(), ..wake_up_routine(id, "", true, 0) };
+    let refused = BotWakeUpRoutine {
+        last_result: Some("error".to_owned()),
+        last_error: Some("The provider refused the model".to_owned()),
+        ..named("wake-refused", "Refused")
+    };
+    // A failure without words of its own still offers the way out.
+    let silent = BotWakeUpRoutine { last_result: Some("error".to_owned()), ..named("wake-silent", "Silent") };
+    let mut h = mount_with(
+        ListState {
+            routines: vec![refused, silent, named("wake-fine", "Fine")],
+            cancelled: HashSet::new(),
+            deleted: Vec::new(),
+            asked: HashSet::new(),
+        },
+        list_view,
+    );
+    assert!(all_text(&h).contains("The provider refused the model"));
+    let fixes: Vec<_> = role_names(&h, "button").into_iter().filter(|name| name.starts_with("Fix ")).collect();
+    assert_eq!(fixes, ["Fix Refused with Aiden", "Fix Silent with Aiden"]);
+    for _ in 0..2 {
+        h.click("routine-fix-wake-refused");
+        h.settle();
+    }
+    assert_eq!(h.state().asked.len(), 1);
 }
 
 struct SwitchState {

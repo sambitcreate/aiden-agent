@@ -35,7 +35,7 @@ fn access_for_service(access: BotAccessUpdate) -> AppBotAccessUpdate {
         provider_id: access.provider_id,
         model_id: access.model_id,
         custom: None,
-        vision_model: access.vision_model.map(|model| (model.provider_id, model.model_id)),
+        vision_model: access.vision_model.map(|model| Some((model.provider_id, model.model_id))),
     }
 }
 
@@ -68,6 +68,10 @@ impl BotCreateHost for App {
 
     fn bots_list(&self) -> Vec<UiBotDefinition> {
         self.services.bots.list_bots().unwrap_or_default().iter().map(map_bot_to_ui).collect()
+    }
+
+    fn connection_connected(&self, plugin_id: &str) -> bool {
+        crate::bots::settings_links::connection_connected(self, plugin_id)
     }
 
     fn capability_catalog(&self) -> Option<BotCapabilityCatalog> {

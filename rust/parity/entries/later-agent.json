@@ -1526,7 +1526,7 @@
       "rust/crates/aiden-mcp/tests/parity/mcp_dependents.rs",
       "rust/apps/aiden-desktop/tests/e2e/mcp_dependents.rs"
     ],
-    "reason": "All cases are ported and pass (aiden_mcp::dependents). S-final2: the desktop answers mcp:dependents from its scheduled tasks (hosts/settings.rs mcp_dependents → scheduled_tasks_using_mcp_server over the scheduler-kept task list); e2e removing_a_connector_a_scheduled_task_uses_names_the_task shows the task in the remove confirmation. Bots are v0.4 and have no store yet, so their half answers none.",
+    "reason": "All cases are ported and pass (aiden_mcp::dependents). The desktop answers mcp:dependents from its scheduled tasks (scheduled_tasks_using_mcp_server over the scheduler-kept task list) and from the Bots whose access grants the connector (bots/settings_links.rs mcp_dependents); e2e removing_a_connector_a_scheduled_task_uses_names_the_task and removing_a_connector_a_bot_uses_names_the_bot show both in the remove confirmation.",
     "portedAgainst": {
       "commit": "fef272760",
       "sha256": "cf9345fb1067fa29e12fa845c7247fa9ebd2544decdbf8020b703adaaf4567fb"

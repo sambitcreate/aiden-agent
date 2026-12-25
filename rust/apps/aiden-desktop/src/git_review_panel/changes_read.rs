@@ -1,7 +1,7 @@
-//! The reads of the working tree and the push state (`useGitReview`, `useGitPushCapability`), off
-//! the UI thread: on a large repository each takes Git longer than a frame.
+//! The reads of the working tree, the push state and a pull request's base branches (`useGitReview`,
+//! `useGitPushCapability`, `useGitBranches`), off the UI thread: on a large repository each takes Git longer than a frame.
 
-use aiden_git::GitService;
+use aiden_git::{GitBranches, GitService};
 
 use super::*;
 
@@ -37,6 +37,7 @@ type Changes = Result<(GitReview, PushState), GitError>;
 pub(super) struct ChangesReads {
     review: Option<Job<Changes>>,
     push: Option<Job<PushState>>,
+    base_branches: Option<Job<Result<GitBranches, GitError>>>,
 }
 
 fn stopped() -> GitError {
@@ -88,6 +89,12 @@ pub(super) fn read_push_state(s: &mut App, folder: PathBuf, then: Then) {
     s.git.panel.changes.push = job;
 }
 
+/// Reads the branches "Create pull request" offers, for as long as the dialog is open.
+pub(super) fn read_base_branches(s: &mut App, folder: PathBuf) {
+    let read = |git: &GitService, folder: &std::path::Path, cancel: &CancelToken| git.branches(folder, Some(cancel));
+    s.git.panel.changes.base_branches = start(s, folder, Then::Nothing, read);
+}
+
 impl ChangesReads {
     pub(super) fn reviewing(&self) -> bool {
         self.review.is_some()
@@ -114,7 +121,11 @@ fn finished<T>(slot: &mut Option<Job<Result<T, GitError>>>) -> Option<(PathBuf, 
 pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let review = finished(&mut s.git.panel.changes.review);
     let push = finished(&mut s.git.panel.changes.push);
-    if review.is_none() && push.is_none() {
+    if !s.git.pr_create.dialog.open {
+        s.git.panel.changes.base_branches = None;
+    }
+    let base_branches = finished(&mut s.git.panel.changes.base_branches);
+    if review.is_none() && push.is_none() && base_branches.is_none() {
         return false;
     }
     let shown = match access(s) {
@@ -144,6 +155,10 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         if then == Then::OpenDialog {
             s.git_push_reviewed(tx);
         }
+    }
+    // Without an answer the dialog offers no base, as when the query fails.
+    if let Some((_, _, Ok(branches))) = base_branches.filter(|(folder, ..)| shown.as_ref() == Some(folder)) {
+        s.land_base_branches(&branches);
     }
     s.sync();
     true

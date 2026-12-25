@@ -16,7 +16,7 @@
 //! - Builds tools with `create_bot_tool_assembly(...)` + `suggest_connection_candidate(...)` +
 //!   `aiden-bot-computers` (`BotComputerTool` / `BotComputerShellTool`), and builds extension
 //!   config exclusively via `BotExtensionRuntimeConfig::for_assembly(...)` +
-//!   `install_bot_extension_runtime(...)` + `handle.wrap_model_provider(...)` + `handle.refresh()`.
+//!   `install_bot_extension_runtime(...)` + `handle.refresh()`.
 //! - Shares ONE `LegacyChatWorkHost` between ordinary chat streaming and Bot pause steps.
 //! - Mounts `SessionBotLiveProjection` (`create_session_live_projection` + `wire_bot_live_turn_intents`
 //!   holding the disposer for teardown).
@@ -29,13 +29,14 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
-use super::agent_tools::recall_candidate;
+use super::hooks::{approval_mode, prompt_rules};
 use super::learning::{bot_can_schedule, memory_tool_options};
 use super::pending_changes::PendingChanges;
 use super::remote_lists::RemoteBotFeed;
 use super::starter::SharedBotStarter;
 use super::startup::BotStartup;
 use super::tools::RuntimeMemoryAccess;
+use aiden_approvals::approval_mode::ApprovalMode;
 use aiden_approvals::rules::ToolApprovalRuleBook;
 use aiden_bot_computers::types::BotComputerStopReason;
 use aiden_bot_handlers::AsyncBotMutationGate;
@@ -76,8 +77,7 @@ use aiden_bot_runtime::bot_session_service::{
 };
 use aiden_bot_runtime::bot_tool_assembly::{BotToolAssembly, BotToolAssemblyPorts, create_bot_tool_assembly};
 use aiden_bot_runtime::durable_harness::{
-    DurableConversation, DurableModelProvider, DurableModelRef, DurableModelRequest, DurablePartialSink,
-    DurableRegistry, DurableSection,
+    DurableConversation, DurableModelRef, DurableModelRequest, DurablePartialSink, DurableRegistry, DurableSection,
 };
 use aiden_bot_runtime::error::{BotError, BotSignal};
 use aiden_bot_runtime::harness_host::{BotModelSpec, BotModelStream, BotRuntimeModels, create_bot_runtime_models};
@@ -86,6 +86,7 @@ use aiden_bot_runtime::live_projection::{
     SessionLiveProjectionDeps, create_bot_run_starts, create_bot_turn_intents, create_session_live_projection,
     wire_bot_live_turn_intents,
 };
+use aiden_bot_runtime::tools::host::recall_candidate;
 use aiden_bot_runtime::tools::{BotToolCandidate, BotToolReplay};
 use aiden_bots::application_service::{
     AppApprovedFoldersPort, AppBotStorePort, AppLifecycleJournalPort, BotApplicationDeps, BotApplicationError,
@@ -128,7 +129,7 @@ use aiden_bots::plans::{
 use aiden_bots::routine_models::{
     BotExecutionModelChoice, BotRoutineModelIdentity, BotRoutineModelService, BotRoutineModelServiceOptions,
 };
-use aiden_bots::rules::prompt::render_bot_rules_section;
+use aiden_bots::rules::prompt::{BotRulesSectionOptions, render_bot_rules_section_with};
 use aiden_bots::rules::store::{BotRuleStore, BotRuleStoreOptions};
 use aiden_bots::runtime_authority::BotRuntimeAuthorityResolver;
 use aiden_bots::runtime_inventory_lease::{BotRuntimeInventoryLeaseRegistry, BotRuntimeInventoryMutation};
@@ -139,8 +140,10 @@ use aiden_chat_orchestration::mcp::McpManager;
 use aiden_chats::ChatStore;
 use aiden_config::PortableConfigStores;
 use aiden_core::{Clock, EnvSnapshot};
+use aiden_mcp::status_events::McpStatusSubscription;
 use aiden_pi_ai::types::AssistantMessage;
 use aiden_remote_host::pairing_requests::{PairingRequestNotificationContent, PairingRequestNotifierSystem};
+use aiden_remote_server::bots::session::AidenRemoteBotSessionService;
 use aiden_schedule::store::ScheduleStore as RealScheduleStore;
 use aiden_secrets::pi_store::EncryptedPiCredentialStore;
 use aiden_secrets::provider_keys::ProviderKeyStore;
@@ -387,19 +390,26 @@ fn bot_registry_builder(
     rule_store: Arc<BotRuleStore>,
     memory: Arc<dyn BotMemoryRuntime>,
     (app_service, authority): (BotApplicationService, Arc<BotRuntimeAuthorityResolver>),
+    (stores, services): (Arc<PortableConfigStores>, ServicesSlot),
     registries: Arc<Mutex<HashMap<String, DurableRegistry>>>,
+    handles: Arc<Mutex<HashMap<String, BotExtensionRuntimeHandle>>>,
 ) -> Arc<dyn Fn(&str) -> DurableRegistry + Send + Sync> {
     Arc::new(move |bot_id| {
         let registry = DurableRegistry::new();
         let persona = {
             let (bots, rules, bot_id) = (Arc::clone(&bot_store), Arc::clone(&rule_store), bot_id.to_owned());
+            let (stores, services) = (Arc::clone(&stores), Arc::clone(&services));
             DurableSection {
                 key: "aiden-persona".to_owned(),
                 resolve: Arc::new(move || {
                     let text = (|| {
                         let bot = bots.get(&bot_id).map_err(|e| e.to_string())?.ok_or("This Bot no longer exists.")?;
-                        let rules = rules.rules(&bot_id).map_err(|e| e.to_string())?;
-                        let rules = render_bot_rules_section(&bot.name, &rules);
+                        let services = services.get().map(|(_, services)| services);
+                        let person = services.as_ref().and_then(|services| services.person_rules.get());
+                        let rules = prompt_rules(&rules, person, &bot_id);
+                        let never_ask = approval_mode(&stores).is_ok_and(|mode| mode == ApprovalMode::Never);
+                        let rules =
+                            render_bot_rules_section_with(&bot.name, &rules, BotRulesSectionOptions { never_ask });
                         Ok(Some(format!("{}\n\n{rules}", with_bot_persona("", &bot)).trim().to_owned()))
                     })();
                     Box::pin(async move { text })
@@ -422,6 +432,8 @@ fn bot_registry_builder(
             }
         };
         registry.set_sections(vec![persona, remembered]);
+        // What was installed on the registry before this one checks no call of the reopened chat.
+        locked(&handles).remove(bot_id);
         locked(&registries).insert(bot_id.to_owned(), registry.clone());
         registry
     })
@@ -817,6 +829,10 @@ pub struct DesktopBotRuntime {
     #[cfg(any(test, debug_assertions))]
     composio_watch_inspector: Mutex<Option<ComposioWatchInspector>>,
     extension_handles: Arc<Mutex<HashMap<String, BotExtensionRuntimeHandle>>>,
+    /// The open chats' listener on the connections, which those chats reach themselves.
+    connection_listener: Mutex<Option<McpStatusSubscription>>,
+    /// The phones' chats, which show the same connect cards.
+    remote_cards: Mutex<Weak<AidenRemoteBotSessionService>>,
     /// Empties the slots that let the session and execution services reach parts built after them.
     untie: Box<dyn Fn() + Send + Sync>,
 }
@@ -1224,7 +1240,7 @@ impl DesktopBotRuntime {
             Arc::clone(&capability_store),
             catalog.clone(),
             Arc::clone(&managed_workspace),
-            stores,
+            Arc::clone(&stores),
             inventory_leases,
         ));
         let routine_models = Arc::new(BotRoutineModelService::new(desktop_routine_model_options(RoutineModelDeps {
@@ -1267,7 +1283,9 @@ impl DesktopBotRuntime {
             Arc::clone(&rule_store),
             Arc::clone(&memory),
             (app_service.clone(), Arc::clone(&authority)),
+            (Arc::clone(&stores), Arc::clone(&tool_ctx_slot)),
             Arc::clone(&registries),
+            Arc::clone(&extension_handles),
         );
         let capability_for_model = Arc::clone(&capability_store);
         // The live view is built over the session service, whose changes it then follows.
@@ -1282,7 +1300,6 @@ impl DesktopBotRuntime {
         let handles_for_tools = Arc::clone(&extension_handles);
         let tool_ctx_for_tools = Arc::clone(&tool_ctx_slot);
         let compaction_for_tools = Arc::clone(&compaction_slot);
-        let models_for_tools = models.clone();
         let handles_for_compact = Arc::clone(&extension_handles);
         let compaction_for_exec = Arc::clone(&compaction_slot);
         let tool_ctx_for_state = Arc::clone(&tool_ctx_slot);
@@ -1452,7 +1469,6 @@ impl DesktopBotRuntime {
                 let handles = Arc::clone(&handles_for_tools);
                 let tool_ctx_slot = Arc::clone(&tool_ctx_for_tools);
                 let compaction_slot = Arc::clone(&compaction_for_tools);
-                let models = models_for_tools.clone();
                 Box::pin(async move {
                     let Some(active) = bot_execution_runtime() else {
                         return Ok(Vec::new());
@@ -1477,10 +1493,9 @@ impl DesktopBotRuntime {
                             .map(|b| b.name)
                             .unwrap_or_else(|| "Bot".to_owned());
                         let steering = compaction_slot.get();
-                        let (_, _, handle) = prepare_bot_turn_runtime_inner(
-                            &ctx, &services, &models, steering, &bot_id, &bot_name, &registry,
-                        )
-                        .await?;
+                        let (_, handle) =
+                            prepare_bot_turn_runtime_inner(&ctx, &services, steering, &bot_id, &bot_name, &registry)
+                                .await?;
                         locked(&handles).insert(bot_id.clone(), handle);
                     }
                     Ok(registry.tool_names().into_iter().filter_map(|name| registry.tool(&name)).collect())
@@ -1649,6 +1664,10 @@ impl DesktopBotRuntime {
             let issue = services
                 .issues
                 .on_change(refresh_live(live, |live, bot| async move { live.refresh_activity(&bot).await }));
+            let bot_access =
+                tool_ctx.app_service.on_access_change(Arc::new(refresh_live(live, |live, bot| async move {
+                    live.refresh_connect_cards(Some(&bot)).await;
+                })));
             vec![
                 Box::new(move || question.call()),
                 Box::new(move || handoff.call()),
@@ -1656,6 +1675,7 @@ impl DesktopBotRuntime {
                 Box::new(move || plan.off()),
                 Box::new(move || approval.call()),
                 Box::new(issue),
+                bot_access,
             ]
         };
         let proj_for_intents = live_projection.clone();
@@ -1720,6 +1740,8 @@ impl DesktopBotRuntime {
             #[cfg(any(test, debug_assertions))]
             composio_watch_inspector: Mutex::new(None),
             extension_handles,
+            connection_listener: Mutex::default(),
+            remote_cards: Mutex::default(),
             untie: Box::new(move || {
                 linked_sessions.clear();
                 tool_ctx_slot.clear();
@@ -1775,18 +1797,16 @@ impl DesktopBotRuntime {
 
     /// Build a Bot's tool assembly (`create_bot_tool_assembly` + `suggest_connection_candidate` +
     /// `aiden-bot-computers` `computer` & `computer_shell` tools), install its extension runtime
-    /// exclusively through `BotExtensionRuntimeConfig::for_assembly`, wrap the Bot's model
-    /// provider via `handle.wrap_model_provider`, and `handle.refresh()` before a turn.
+    /// exclusively through `BotExtensionRuntimeConfig::for_assembly`, and `handle.refresh()` before a turn.
     pub async fn prepare_bot_turn_runtime(
         &self,
         bot_id: &str,
         bot_name: &str,
         registry: &DurableRegistry,
-    ) -> Result<(BotToolAssembly, Arc<dyn DurableModelProvider>), String> {
-        let (assembly, wrapped, handle) = prepare_bot_turn_runtime_inner(
+    ) -> Result<BotToolAssembly, String> {
+        let (assembly, handle) = prepare_bot_turn_runtime_inner(
             &self.tool_ctx,
             &self.services,
-            &self.models,
             Some(self.services.compaction_steering.clone()),
             bot_id,
             bot_name,
@@ -1794,7 +1814,7 @@ impl DesktopBotRuntime {
         )
         .await?;
         locked(&self.extension_handles).insert(bot_id.to_owned(), handle);
-        Ok((assembly, wrapped))
+        Ok(assembly)
     }
 
     /// Build the current Bot capability catalog snapshot with the notice the person answered.
@@ -1854,10 +1874,50 @@ impl DesktopBotRuntime {
         }
     }
 
+    /// A connect card a phone shows as pending turns Connected once the app is set up here. The
+    /// listener lives as long as the registry; the handle has nothing to release.
+    pub(super) fn refreshing_remote_cards(
+        &self,
+        sessions: AidenRemoteBotSessionService,
+    ) -> Arc<AidenRemoteBotSessionService> {
+        let sessions = Arc::new(sessions);
+        *locked(&self.remote_cards) = Arc::downgrade(&sessions);
+        let (follower, tasks) = (Arc::downgrade(&sessions), super::peers::runtime_handle());
+        drop(self.services.mcp_manager().status_registry().subscribe(move |_| {
+            if let Some(sessions) = follower.upgrade() {
+                tasks.spawn(async move { sessions.refresh_connect_cards().await });
+            }
+        }));
+        sessions
+    }
+
+    /// `refreshConnectCards`: an app was saved, turned off, removed, signed out or lost its key, so
+    /// every open chat, here and on a phone, looks its connect cards up again.
+    pub fn refresh_connect_cards(&self) {
+        let tasks = super::peers::runtime_handle();
+        let live = self.live_projection.clone();
+        tasks.spawn(async move { live.refresh_connect_cards(None).await });
+        if let Some(phones) = locked(&self.remote_cards).upgrade() {
+            tasks.spawn(async move { phones.refresh_connect_cards().await });
+        }
+    }
+
     /// Attach desktop's shared OAuth/secret-aware [`McpManager`] to both Bot services and catalog.
     pub fn set_mcp_manager(&self, manager: Arc<McpManager>) {
         self.services.set_mcp_manager(Arc::clone(&manager));
+        // An app that was connected or signed in turns its card Connected in every open chat.
+        let refresh =
+            refresh_live(&self.live_projection, |live, _| async move { live.refresh_connect_cards(None).await });
+        let listener = manager.status_registry().subscribe(move |status| refresh(&status.server_id));
+        if let Some(earlier) = locked(&self.connection_listener).replace(listener) {
+            earlier.unsubscribe();
+        }
         self.catalog.set_mcp_manager(manager);
+    }
+
+    /// Bind every Bot's turns to the person's hooks, approval mode and rules.
+    pub(crate) fn set_person_rules(&self, rules: super::hooks::BotPersonRules) {
+        drop(self.services.person_rules.set(rules));
     }
 
     /// Attach desktop's live `PiRuntime` once `App::start` initializes it.
@@ -1886,6 +1946,9 @@ impl DesktopBotRuntime {
     fn stop_listening(&self) {
         if let Some(dispose) = locked(&self.live_intents_disposer).take() {
             dispose();
+        }
+        if let Some(listener) = locked(&self.connection_listener).take() {
+            listener.unsubscribe();
         }
         self.services.shutdown();
     }
@@ -1978,19 +2041,18 @@ fn offer_memory_and_recall(config: &mut BotExtensionRuntimeConfig, ctx: &Desktop
 async fn prepare_bot_turn_runtime_inner(
     ctx: &DesktopBotToolContext,
     services: &Arc<DesktopBotServices>,
-    models: &BotRuntimeModels,
     compaction_steering: Option<BotCompactionSteering>,
     bot_id: &str,
     bot_name: &str,
     registry: &DurableRegistry,
-) -> Result<(BotToolAssembly, Arc<dyn DurableModelProvider>, BotExtensionRuntimeHandle), String> {
+) -> Result<(BotToolAssembly, BotExtensionRuntimeHandle), String> {
     require_bot_protected_roots()?;
     let name_owned = bot_name.to_owned();
     let app_for_admit = ctx.app_service.clone();
     let auth_for_admit = Arc::clone(&ctx.authority);
     let rules_store = Arc::clone(&ctx.rule_store);
     let clock_for_assembly = Arc::clone(&ctx.clock);
-    let assembly = create_bot_tool_assembly(BotToolAssemblyPorts {
+    let mut ports = BotToolAssemblyPorts {
         allow_list: Some(Arc::clone(&ctx.allow_list) as _),
         admit: Arc::new(move |bot_id: String| {
             let app = app_for_admit.clone();
@@ -2011,7 +2073,11 @@ async fn prepare_bot_turn_runtime_inner(
         page_rules: None,
         judge: Some(services.approval_judge.clone()),
         now: Some(Arc::new(move || clock_for_assembly.now_ms())),
-    });
+    };
+    if let Some(rules) = services.person_rules.get() {
+        rules.bind_approvals(&mut ports, &ctx.stores);
+    }
+    let assembly = create_bot_tool_assembly(ports);
     let profile_for_reads = ctx.profile_dir.clone();
     assembly.set_routine_approved_read_actions(Some(Arc::new(move |bot_id, task_id| {
         Ok(super::routine_events::host_for_profile(&profile_for_reads)
@@ -2027,6 +2093,9 @@ async fn prepare_bot_turn_runtime_inner(
         }),
     );
     config.bot_name = Some(bot_name.to_owned());
+    if let Some(rules) = services.person_rules.get() {
+        rules.bind_hooks(&mut config, &ctx.managed_workspace);
+    }
     if let Some(steering) = compaction_steering {
         config.before_compact = Some(Arc::new(move |bot_id, reason, memory_offered, conversation| {
             let steering = steering.clone();
@@ -2053,8 +2122,7 @@ async fn prepare_bot_turn_runtime_inner(
     });
     let handle = install_bot_extension_runtime(registry, config).await?;
     handle.refresh().await?;
-    let wrapped = handle.wrap_model_provider(models.models_for(bot_id));
-    Ok((assembly, wrapped, handle))
+    Ok((assembly, handle))
 }
 
 #[cfg(test)]
@@ -2191,7 +2259,7 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("rt");
         rt.block_on(async {
             let registry = DurableRegistry::new();
-            let (_assembly, _wrapped) = runtime
+            let _assembly = runtime
                 .prepare_bot_turn_runtime(&bot.id, &bot.name, &registry)
                 .await
                 .expect("prepare_bot_turn_runtime must succeed with real admission and sources");
@@ -2355,12 +2423,12 @@ mod tests {
             runtime.services.plan_lifecycle.stopped(&bot.id);
 
             // 2. Compaction steering is attached on prepare_bot_turn_runtime and admits the Bot.
+            let conv = runtime.sessions.conversation(&bot.id).await.expect("conversation");
             let registry = DurableRegistry::new();
-            let (_assembly, _wrapped) = runtime
+            let _assembly = runtime
                 .prepare_bot_turn_runtime(&bot.id, &bot.name, &registry)
                 .await
                 .expect("prepare_bot_turn_runtime");
-            let conv = runtime.sessions.conversation(&bot.id).await.expect("conversation");
             let handle = locked(&runtime.extension_handles).get(&bot.id).cloned().expect("extension handle");
             let _ = handle.before_compact("threshold", Some(&conv)).await;
 

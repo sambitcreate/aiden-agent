@@ -7,6 +7,7 @@
 
 pub mod acp;
 pub mod btw;
+pub mod busy_send;
 pub mod command_output;
 pub mod context_lifecycle;
 pub mod extensions;
@@ -18,7 +19,9 @@ pub mod generation;
 pub mod goal_engine;
 pub mod goals;
 pub(crate) mod helper_batches;
+mod helper_cards;
 pub mod interrupted;
+pub(crate) mod late_answers;
 pub mod limits;
 pub mod model_load;
 pub mod model_operations;
@@ -70,8 +73,8 @@ use aiden_chat_orchestration::{
 use aiden_chats::{AppendMeta, NewChat};
 use aiden_compaction::CompactionEvent;
 use aiden_composer_core::queue::CompactionHoldOutcome;
-use aiden_composer_core::submission::BusySendMode;
-use aiden_feature_approvals::{ApprovalReply, ApprovalsState, Decision, PendingApproval};
+use aiden_extensions::chat_turn_tool_policy::{ScreenedMessage, screened_prompt_answers_person};
+use aiden_feature_approvals::{ApprovalReply, ApprovalsState, Decision};
 use aiden_feature_composer::WorkspaceEntry;
 use aiden_generation_core::compaction::CompactionEngine;
 pub use aiden_generation_core::contracts::RunInputMode;
@@ -181,6 +184,8 @@ pub enum Event {
     Started { chat_id: String, stream_id: String, result: Result<StartReceipt, AgentCommandError> },
     /// An `Approve` reply.
     Approved { approval_id: String, settled: bool },
+    /// The card of a background helper opened or closed, with or without a turn in its chat.
+    BackgroundCard { chat_id: String, change: acp::BackgroundCardChange },
     /// An owed next turn ready to start on the UI thread after run settlement.
     StartOwed(Box<OwedTurnPlan<OwedTurnContext, GenerationCancellationOrigin>>),
     /// Live `compact_context` step snapshot emitted during manual compaction.
@@ -193,6 +198,8 @@ pub enum Event {
     GoalChecksChanged,
     /// The `ask_user_question` extension published a structured questionnaire for the chat.
     QuestionAsked { chat_id: String, prompt: Box<aiden_composer_core::ask_user_question::AskUserQuestionPrompt> },
+    /// The agent stopped waiting for `prompt_id` and goes on with its best judgement.
+    QuestionExpired { prompt_id: String },
     /// `remote:approval-changed`: a paired phone's turn published or settled `prompt_id` on the
     /// chat; the window re-reads the chat's pending phone question.
     RemoteQuestionChanged { chat_id: String, prompt_id: String },
@@ -291,8 +298,8 @@ pub struct TurnsState {
     pub manual_compacting: BTreeMap<String, Option<GenerationTimeline>>,
     /// The runs behind [`Self::manual_compacting`], for the status line and its Cancel.
     pub compaction_runs: BTreeMap<String, ManualCompactionRun>,
-    /// "Send behavior while busy" chosen in the busy send button's menu (this session).
-    pub busy_mode: BusySendMode,
+    /// What the busy send button's menu chose for the reply running now.
+    pub busy_choice: busy_send::BusyChoice,
     /// Each chat's last turn error, shown under its transcript until it sends again.
     pub turn_errors: HashMap<String, String>,
     /// Chats with an unpersisted image response in this session (`hasUnpersistedResponse`).
@@ -321,6 +328,8 @@ pub struct TurnsState {
     pub approval_since: HashMap<String, f64>,
     /// When each chat's current pending question began (ms), for Inbox Needs you wait timers.
     pub question_since: HashMap<String, f64>,
+    /// The open chat's expired question and the answer that came too late for it.
+    pub(crate) late: late_answers::LateAnswers,
     /// Latest durable `rpiv-todo` snapshot per chat, displayed in the composer todo panel.
     pub todos: HashMap<String, aiden_composer_core::todo::TodoSnapshotView>,
     /// Per-chat `/btw` side-question card state and follow-up drafts.
@@ -510,6 +519,19 @@ impl DesktopGenerationStart {
     fn take_refusal(&self) -> Option<String> {
         lock(&self.refusal).take()
     }
+
+    /// `chatTitleService.startForFirstTurn`: `AppendMeta::auto_title` seeded the title from the
+    /// first user text; the model's title replaces that seed on the service's own thread (up to
+    /// `TITLE_TIMEOUT_MS`), so nobody waits for it.
+    fn first_title(&self, params: &StartTurnParams) -> impl FnOnce() + Send + 'static {
+        let (titles, quit) = (self.titles.clone(), self.quit.clone());
+        let (chat_id, provider_id, model) = (self.chat_id.clone(), params.provider_id.clone(), params.model.clone());
+        move || {
+            if let Some(titles) = titles.filter(|_| !quit.is_committed()) {
+                titles.start_for_first_turn(&chat_id, &provider_id, &model);
+            }
+        }
+    }
 }
 
 impl Drop for DesktopGenerationStart {
@@ -538,6 +560,7 @@ impl ChatGenerationStartDependencies for DesktopGenerationStart {
                 params.content = JsString::from(skills::prepared_prompt_for_generation(&self.stores, prepared)?);
             }
             let accepted = Arc::clone(&self.on_turn_accepted);
+            let title = self.first_title(&params);
             self.extensions.begin_turn(&chat_id, stream_id, &params.provider_id, &params.model);
             let sent = self.commands.send(AgentCommand::StartTurn {
                 stream_id: stream_id.to_owned(),
@@ -545,6 +568,10 @@ impl ChatGenerationStartDependencies for DesktopGenerationStart {
                 params: Box::new(params),
                 reply: Box::new(move |result| {
                     release.release();
+                    // `if (started) startTitle(...)`: a turn stopped while it was starting has none.
+                    if result.as_ref().is_ok_and(|receipt| !receipt.stopped) {
+                        title();
+                    }
                     ui.send(crate::app::UiEvent::Turns(Event::Started { chat_id, stream_id: reply_stream_id, result }))
                 }),
             });
@@ -569,14 +596,22 @@ impl ChatGenerationStartDependencies for DesktopGenerationStart {
         Box::pin(std::future::ready(started))
     }
 
-    fn start_title(&self, input: ChatTitleStartInput) {
-        // `chatTitleService.startForFirstTurn`: `AppendMeta::auto_title` seeded the title from
-        // the first user text; the model's title replaces that seed on the service's own thread
-        // (up to `TITLE_TIMEOUT_MS`), so the window never waits for it.
-        if let Some(titles) = self.titles.as_ref().filter(|_| !self.quit.is_committed()) {
-            titles.start_for_first_turn(&input.chat_id, &input.provider_id, &input.model);
-        }
-    }
+    /// The window does not wait for the turn to be prepared, so nothing is known of it here:
+    /// [`DesktopGenerationStart::first_title`] runs when it is.
+    fn start_title(&self, _input: ChatTitleStartInput) {}
+}
+
+/// The saved messages as `screenedPromptAnswersPerson` reads them.
+fn screened_messages(history: &[Value]) -> Vec<ScreenedMessage> {
+    let text = |message: &Value, key| message.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+    history
+        .iter()
+        .map(|message| ScreenedMessage {
+            id: text(message, "id"),
+            role: text(message, "role"),
+            has_notice: message.get("notice").is_some_and(|notice| !matches!(notice, Value::Null | Value::Bool(false))),
+        })
+        .collect()
 }
 
 impl App {
@@ -594,6 +629,10 @@ impl App {
                 ui.send(crate::app::UiEvent::App(crate::app::AppEvent::PendingAttentionChanged));
             })),
         )
+        .with_waiting({
+            let helpers = Arc::clone(&self.services.acp_approvals);
+            Arc::new(move |prompt_id| helpers.outlives_turn(prompt_id))
+        })
     }
 
     /// `hostRunRegistry.begin({ runId, chatId, origin })` for a turn this window started; what the
@@ -608,6 +647,7 @@ impl App {
         // progress channel still needs to know the chat's current generation.
         self.services.progress_events.begin(chat_id, stream_id);
         self.pending_attention_recorder().run_began(chat_id);
+        self.services.acp_approvals.run_began(chat_id);
     }
 
     /// The card lifetimes of `chat-owed-turn-prompts.ts`: a card of a turn Aiden started itself
@@ -1662,7 +1702,7 @@ impl App {
             lease.take(),
             // Quick Chat sends through `chat:send` too (`origin: "desktop"`).
             Some("desktop"),
-            Object::new(),
+            Object::from_iter([("quickChat", Value::Bool(true))]),
         );
         let stream_id = self.turns.live.get(chat_id).and_then(|l| l.stream_id.clone()).unwrap_or_default();
         Ok(stream_id)
@@ -1803,6 +1843,7 @@ impl App {
             return;
         };
         let prompt_text = prompt_msg.get("content").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let answers_person = screened_prompt_answers_person(&screened_messages(&history), Some(prompt_id.as_str()));
         let prior: Vec<Value> = history
             .iter()
             .take_while(|m| m.get("id").and_then(Value::as_str) != Some(prompt_id.as_str()))
@@ -1865,9 +1906,10 @@ impl App {
             // NOTE R-hooksgoals: `options.screenedPrompt`: the saved input was screened by the
             // person's UserPromptSubmit hooks already, so the owed turn keeps that context and
             // never screens it twice.
-            extra: aiden_chat_orchestration::service::screened_prompt_extra(
+            extra: aiden_chat_orchestration::service::owed_turn_extra(
                 prompt_id,
                 request.options.screened_prompt.context.as_deref(),
+                answers_person,
             ),
         };
         let deps = DesktopGenerationStart {
@@ -1942,45 +1984,6 @@ impl App {
                 ui.send(crate::app::UiEvent::Turns(Event::Approved { approval_id, settled }))
             }),
         });
-    }
-
-    /// Leaving a chat mid-approval detaches a local renderer-owned prompt (`detachRenderer`):
-    /// settles the gate so it cannot be answered from another view and records an `Unavailable`
-    /// Inbox row until the person returns to the chat. Remote (paired-phone) approvals stay live.
-    pub(crate) fn detach_local_approval_on_leave(&mut self, chat_id: &str, pending: &PendingApproval) -> bool {
-        if let Some(existing) = self.turns.approval_owners.get(&pending.approval_id)
-            && existing.kind == aiden_generation_core::contracts::GenerationOwnerKind::Remote
-        {
-            return false;
-        }
-        // NOTE G-subui: a started chat's turn runs under its lead chat's audience (`chat:<lead>`),
-        // not the desktop renderer — leaving the child chat keeps its pending approval live.
-        if self.services.child_chats.runs.is_tracked_active_chat(chat_id) {
-            return false;
-        }
-        // `pendingAttentionRecorder.runDetached(runId)` before the prompts settle: the Inbox keeps
-        // the run's waits as Unavailable rows until the chat runs again.
-        if let Some(stream_id) = self.turns.live.get(chat_id).and_then(|live| live.stream_id.clone()) {
-            self.pending_attention_recorder().run_detached(&stream_id);
-        }
-        let target_owner = self.turns.approval_owners.remove(&pending.approval_id).unwrap_or_else(owner);
-        self.turns.approval_since.remove(chat_id);
-        // `detachStream` settles the card synchronously, before a quit can interrupt the run: the
-        // saved wait must not survive as a Resume card a crash later offers again.
-        self.services.interrupted_waits.forget(&pending.approval_id, None);
-        self.services.run_records.resolve_attention(&pending.approval_id);
-        crate::dock_badge::record_detached_approval(self, chat_id, pending.summary.clone());
-        if let Some(background) = &self.services.background {
-            background.commands.send(AgentCommand::Approve {
-                approval_id: pending.approval_id.clone(),
-                owner: target_owner,
-                // `ApprovalOutcome::Detached`: the model is told the card is unavailable while the
-                // response continues in the background, not that the person denied it.
-                decision: ApprovalDecision::Detached,
-                reply: Box::new(|_| {}),
-            });
-        }
-        true
     }
 
     /// `chats:cancelCompact`: stops the chat's running manual compaction, if any.
@@ -2125,6 +2128,7 @@ impl App {
             }
         }
         let mut hook_notice: Option<(String, Option<String>)> = None;
+        let asked = matches!(event.body, GenerationEventBody::Approval(_)).then(|| event.notification_payload());
         match event.body {
             GenerationEventBody::Delta { delta, reset } => {
                 if reset {
@@ -2162,20 +2166,10 @@ impl App {
             // Both local and paired-phone approvals appear on the desktop (TS `remote:getPendingApproval`
             // + `remote:respondApprovalFromHost`), keyed by their generation owner.
             GenerationEventBody::Approval(prompt) => {
-                let mut pending = PendingApproval::new(&prompt.approval_id, &prompt.tool_name, prompt.summary.as_ref());
-                pending.scopes = prompt.scopes.clone().unwrap_or_default();
-                // NOTE R-hooksgoals: the card's structured details (a hook proposal's facts).
-                pending.details = prompt.details.clone();
+                let mut pending = helper_cards::pending_card(&prompt);
                 // NOTE V7-6: a paired phone's card answers to that host's chat, so it never counts.
-                pending.auto_would_judge = prompt.auto_would_judge
-                    && event.owner.kind != aiden_generation_core::contracts::GenerationOwnerKind::Remote;
-                pending.preview = prompt
-                    .preview
-                    .as_ref()
-                    .or(prompt.details.as_ref())
-                    .and_then(aiden_shared::tool_approval_preview::parse_tool_approval_preview);
-                // `commandReadingForCall(...)`: the command in plain words, as the card shows it.
-                pending.reading = aiden_approvals::card_model::parse_command_reading(prompt.reading.as_ref());
+                pending.auto_would_judge &=
+                    event.owner.kind != aiden_generation_core::contracts::GenerationOwnerKind::Remote;
                 // `owedTurnPrompts.approvalForChat`: an owed turn's card shows away from any owning
                 // window, so it offers Deny only for the tools only that window may allow.
                 if self.services.owed_runs.contains(&event.stream_id) {
@@ -2191,13 +2185,15 @@ impl App {
                 self.turns.approval_owners.insert(prompt.approval_id.clone(), event.owner.clone());
                 let now = self.env.clock.now_ms() as f64;
                 self.turns.approval_since.entry(chat_id.clone()).or_insert(now);
-                // `hostRunRegistry.publish("chat:approval")`: the Inbox's live approval row.
-                let mut run_payload = Object::new();
-                run_payload.insert("approvalId", prompt.approval_id.as_str().into());
-                run_payload.insert("summary", prompt.summary.as_str().into());
-                run_payload.insert("toolCallId", prompt.tool_call_id.as_str().into());
-                run_payload.insert("toolName", prompt.tool_name.as_str().into());
-                self.services.run_records.publish(&event.stream_id, "chat:approval", &Value::Object(run_payload));
+                // `recordRunNotification(hostRunRegistry, streamId, "chat:approval", prompt)`: the whole
+                // prompt, so that a phone's card shows the details (or, when it cannot, refuses Allow).
+                // The chat's own calls carry their preview there, which only this window shows.
+                if let Some(Value::Object(mut asked)) = asked.flatten() {
+                    if prompt.preview.is_none() && pending.preview.is_some() {
+                        asked.remove("details");
+                    }
+                    self.services.run_records.publish(&event.stream_id, "chat:approval", &Value::Object(asked));
+                }
                 // `rememberInterruptedWait`: a quit or crash offers the approval again.
                 self.services.interrupted_waits.remember(
                     &chat_id,
@@ -2209,7 +2205,7 @@ impl App {
                         ),
                     },
                 );
-                self.approvals_of(&chat_id).present(pending, 1);
+                self.approvals_of(&chat_id).enqueue(pending);
                 self.services.child_chats.runs.set_approval(
                     &chat_id,
                     &event.stream_id,
@@ -2281,13 +2277,9 @@ impl App {
         if let Some(stream_id) = &live.stream_id {
             self.turns.live_streams.remove(stream_id);
             // The coordinator settled this turn's questionnaire when the turn ended (answered,
-            // cancelled, timed out or aborted): its card must not outlive the turn.
+            // cancelled, timed out or aborted): only a timed-out card outlives the turn.
             if self.turns.pending_questions.get(chat_id).is_some_and(|prompt| &prompt.stream_id == stream_id) {
-                self.turns.pending_questions.remove(chat_id);
-                self.turns.question_since.remove(chat_id);
-                if self.open_chat_id() == Some(chat_id) {
-                    self.composer.question = aiden_feature_composer::QuestionState::default();
-                }
+                late_answers::turn_ended(self, chat_id);
             }
         }
         self.turns.approval_since.remove(chat_id);
@@ -2384,10 +2376,7 @@ impl App {
             Some(error) => self.turns.turn_errors.insert(chat_id.to_owned(), error),
             None => self.turns.turn_errors.remove(chat_id),
         };
-        let approvals = self.approvals_of(chat_id);
-        if approvals.pending.is_some() {
-            *approvals = ApprovalsState::default();
-        }
+        self.close_turn_approvals(chat_id);
         if let Some(stream_id) = live.stream_id.as_deref() {
             self.settle_legacy_chat_stream(stream_id);
         }
@@ -2517,7 +2506,7 @@ pub fn apply_event(s: &mut App, event: Event) {
                 s.note_workspace_allow(&approval_id);
             }
             let result = if settled { Ok(()) } else { Err("This approval is no longer waiting.".to_owned()) };
-            let holds = |state: &ApprovalsState| state.pending.as_ref().is_some_and(|p| p.approval_id == approval_id);
+            let holds = |state: &ApprovalsState| state.waits_for(&approval_id);
             if holds(&s.approvals) || s.approvals_by_chat.values().all(|state| !holds(state)) {
                 s.approvals.settle(&approval_id, result);
             } else if let Some(state) = s.approvals_by_chat.values_mut().find(|state| holds(state)) {
@@ -2525,6 +2514,7 @@ pub fn apply_event(s: &mut App, event: Event) {
             }
         }
         Event::Generation(event) => s.apply_generation(*event),
+        Event::BackgroundCard { chat_id, change } => s.apply_background_card(&chat_id, change),
         Event::StartOwed(plan) => s.start_owed_turn(*plan),
         Event::CompactionTimeline { chat_id, timeline } => {
             s.turns.manual_compacting.insert(chat_id, Some(timeline));
@@ -2609,6 +2599,7 @@ pub fn apply_event(s: &mut App, event: Event) {
             s.turns.pending_questions.insert(chat_id, *prompt);
             s.sync();
         }
+        Event::QuestionExpired { prompt_id } => late_answers::expired(s, &prompt_id),
         Event::RemoteQuestionChanged { chat_id, prompt_id } => {
             // `chat-pane.tsx`: a phone's pending question shows in the window too (`source:
             // "remote"`); once the phone, the window or an expiry settles it, the card goes.

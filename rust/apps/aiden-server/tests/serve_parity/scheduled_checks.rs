@@ -10,7 +10,7 @@ use aiden_server::serve_startup::CliScheduler;
 use serde_json::{Value, json};
 
 use super::mcp_and_oauth::http_mcp_server;
-use super::support::{LoopbackServer, openai_sse_text, shared_log, temp_dir, write_models_json};
+use super::support::{LoopbackServer, openai_sse_text, openai_sse_tool_call, shared_log, temp_dir, write_models_json};
 
 /// A profile with one Full access workspace and a model that logs what it is asked.
 struct Server {
@@ -173,6 +173,58 @@ async fn a_check_uses_the_approved_mcp_servers_and_stops_when_one_changes() {
     let run = server.scheduler.run_now(&task.id, None).await.unwrap();
     assert_eq!(run.result, ScheduledRunResult::Error, "{run:?}");
     assert_eq!(called(&calls), 2, "a server that changed since it was approved is not called");
+}
+
+/// A run stops calling an approved MCP server that is removed, switched off or changed meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_stops_when_an_approved_mcp_server_changes_between_two_calls() {
+    let dir = temp_dir();
+    let server = Server::start(dir.path()).await;
+    let tools = vec![json!({ "name": "status", "description": "Status", "inputSchema": { "type": "object" } })];
+    let (mcp, calls) = http_mcp_server(tools).await;
+    let path = server.agent.join("aiden-mcp.json");
+    let listed = json!([{
+        "id": "vis", "name": "Vis", "transport": "http", "url": format!("{}/mcp", mcp.base_url()), "enabled": true,
+        "headers": { "x-key": "first" }
+    }]);
+    let changed = |pointer: &str, value: Value| {
+        let mut list = listed.clone();
+        *list.pointer_mut(pointer).unwrap() = value;
+        list
+    };
+    let changes = [
+        ("removed", json!([])),
+        ("switched off", changed("/0/enabled", json!(false))),
+        ("moved", changed("/0/url", json!(format!("{}/other", mcp.base_url())))),
+        ("another key", changed("/0/headers/x-key", json!("second"))),
+    ];
+    let next = Arc::new(Mutex::new((0, Value::Null)));
+    let (step, file) = (Arc::clone(&next), path.clone());
+    let model = LoopbackServer::start_sync(move |_, _, _, _| {
+        let mut step = step.lock().unwrap();
+        step.0 += 1;
+        if step.0 == 2 {
+            fs::write(&file, step.1.to_string()).unwrap();
+        }
+        let answer = match step.0 {
+            1 | 2 => openai_sse_tool_call(&format!("call-{}", step.0), "vis__status", &json!({})),
+            _ => openai_sse_text("Looked into it", "stop"),
+        };
+        (200, "text/event-stream".into(), answer)
+    })
+    .await;
+    write_models_json(&server.agent, "cli-test", "openai-completions", &format!("{}/v1", model.base_url()));
+    fs::write(&path, listed.to_string()).unwrap();
+    let asks = json!({ "workspaceId": null, "permission": "full", "mcpServerIds": ["vis"] });
+    let task = server.save(asks).await;
+    for (index, (what, list)) in changes.into_iter().enumerate() {
+        fs::write(&path, listed.to_string()).unwrap();
+        *next.lock().unwrap() = (0, list);
+        let run = server.scheduler.run_now(&task.id, None).await.unwrap();
+        assert_eq!(run.result, ScheduledRunResult::Error, "{what}: {run:?}");
+        let called = calls.lock().unwrap().iter().filter(|request| request["method"] == "tools/call").count();
+        assert_eq!(called, index + 1, "{what}");
+    }
 }
 
 /// `providerFingerprint`: a task keeps to the connection it was saved with.

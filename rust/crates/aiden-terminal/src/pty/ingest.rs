@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use aiden_core::Clock;
 
 use super::watch::ForegroundWatch;
-use super::{SharedSession, append_output_tail, lock};
+use super::{SharedSession, lock};
 use crate::history::{HistoryLog, incomplete_utf8_tail, sanitize_terminal_history_chunk};
 use crate::publish::WakePacer;
 
@@ -60,6 +60,14 @@ impl Ingest {
         }
     }
 
+    /// Saves `bytes`, which the screen has from elsewhere, and keeps them for whoever reads the
+    /// output as text.
+    pub(super) fn catch_up(&mut self, bytes: &[u8]) {
+        self.save(bytes);
+        let decoded = self.shown.decode(bytes);
+        lock(&self.shared).output.keep(&decoded);
+    }
+
     /// Shows `bytes` and wakes the app. Returns the device attribute and cursor reports the
     /// program is owed.
     pub(super) fn show(&mut self, bytes: &[u8]) -> Vec<u8> {
@@ -67,7 +75,7 @@ impl Ingest {
         let decoded = self.shown.decode(bytes);
         let (replies, sync_open) = {
             let mut guard = lock(&self.shared);
-            append_output_tail(&mut guard, &decoded);
+            guard.output.append(&decoded);
             guard.screen.write_bytes(bytes, now);
             guard.revision += 1;
             (guard.screen.take_responses(), guard.screen.sync_deadline_ms().is_some())

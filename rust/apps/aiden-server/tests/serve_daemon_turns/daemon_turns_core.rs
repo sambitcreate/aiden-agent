@@ -798,6 +798,17 @@ async fn shutdown_waits_for_a_cancelled_reservation_whose_append_is_still_in_fli
     assert!(!f.daemon.is_chat_busy("cancelled-append"));
 }
 
+/// What `aiden serve` gives the turns of a Bot's chat.
+fn brief_bot(tools: Vec<DaemonCustomTool>) -> DaemonBotRuntime {
+    DaemonBotRuntime {
+        managed_workspace_id: "bot-workspace".to_owned(),
+        instructions: Arc::new(|_| Box::pin(async { Ok("Be brief.".to_owned()) })),
+        working_directory: Arc::new(|_| Box::pin(async { Err("no hooks here".to_owned()) })),
+        tools,
+        revalidate_before_effect: Arc::new(|_| Box::pin(async { Ok(()) })),
+    }
+}
+
 /// ts: a stop during any Bot authority check before the prompt keeps the provider request from going out
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_during_any_bot_authority_check_before_the_prompt_keeps_the_provider_request_from_going_out() {
@@ -808,10 +819,7 @@ async fn a_stop_during_any_bot_authority_check_before_the_prompt_keeps_the_provi
         let daemon_c = Arc::clone(&f.daemon);
         let chat_c = chat_id.clone();
         f.daemon.set_bots(DaemonBotRuntime {
-            managed_workspace_id: "bot-workspace".to_owned(),
-            instructions: "Be brief.".to_owned(),
-            tools: Vec::new(),
-            revalidate_before_effect: Arc::new(move || {
+            revalidate_before_effect: Arc::new(move |_| {
                 let c = checks.fetch_add(1, Ordering::SeqCst) + 1;
                 let d = Arc::clone(&daemon_c);
                 let cid = chat_c.clone();
@@ -822,6 +830,7 @@ async fn a_stop_during_any_bot_authority_check_before_the_prompt_keeps_the_provi
                     Ok(())
                 })
             }),
+            ..brief_bot(Vec::new())
         });
         let owner = DaemonTurnOwnerClient::new("owner");
         let _ = begin_turn(
@@ -868,10 +877,7 @@ async fn a_stop_during_a_bot_tools_authority_check_keeps_the_tool_from_running()
     let stopping_c = Arc::clone(&stopping);
     let daemon_c = Arc::clone(&f.daemon);
     f.daemon.set_bots(DaemonBotRuntime {
-        managed_workspace_id: "bot-workspace".to_owned(),
-        instructions: "Be brief.".to_owned(),
-        tools: vec![probe],
-        revalidate_before_effect: Arc::new(move || {
+        revalidate_before_effect: Arc::new(move |_| {
             let s = stopping_c.load(Ordering::SeqCst);
             let d = Arc::clone(&daemon_c);
             Box::pin(async move {
@@ -881,6 +887,7 @@ async fn a_stop_during_a_bot_tools_authority_check_keeps_the_tool_from_running()
                 Ok(())
             })
         }),
+        ..brief_bot(vec![probe])
     });
     let stopping_step = Arc::clone(&stopping);
     f.server.push_step(Box::new(move |stream, body, headers| {
@@ -942,12 +949,7 @@ async fn a_stop_during_a_tool_batch_shows_each_unfinished_call_as_stopped_and_th
             Box::pin(async { Ok("ran".to_owned()) })
         }),
     };
-    f.daemon.set_bots(DaemonBotRuntime {
-        managed_workspace_id: "bot-workspace".to_owned(),
-        instructions: "Be brief.".to_owned(),
-        tools: vec![slow, after],
-        revalidate_before_effect: Arc::new(|| Box::pin(async { Ok(()) })),
-    });
+    f.daemon.set_bots(brief_bot(vec![slow, after]));
     f.server.push_step(call_tools(vec![("slow".to_owned(), json!({})), ("after".to_owned(), json!({}))]));
     f.server.push_step(reply("Finished"));
     let owner = DaemonTurnOwnerClient::new("owner");
@@ -1821,12 +1823,7 @@ async fn stale_session_lock_recovers_and_mid_turn_panic_releases_chat_lock() {
             Box::pin(async { Ok("recovered".to_owned()) })
         }),
     };
-    f.daemon.set_bots(DaemonBotRuntime {
-        managed_workspace_id: "bot-workspace".to_owned(),
-        instructions: "Be brief.".to_owned(),
-        tools: vec![panicking_tool],
-        revalidate_before_effect: Arc::new(|| Box::pin(async { Ok(()) })),
-    });
+    f.daemon.set_bots(brief_bot(vec![panicking_tool]));
 
     f.server.push_step(call_tool("boom", json!({})));
     let _t_panic = begin_turn(

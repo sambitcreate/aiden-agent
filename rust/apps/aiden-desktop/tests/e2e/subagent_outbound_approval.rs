@@ -3,10 +3,15 @@
 //! invocation still receives one owner-bound, one-shot user grant"). No TS test drives this
 //! through the app; these run a foreground researcher that requested `web` through the real
 //! desktop supervisor, script its `web_search` call on the loopback fake provider, and answer the
-//! approval card. Denying never reaches the search service; the refusal is what the child sees.
+//! approval card. Denying never reaches the search service; the refusal is what the child sees. A
+//! helper has web search only while the chat's is on and ready (`llm-client.ts:2534`), so these turn
+//! it on with a loopback search service.
 
 use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario};
 use aiden_json::{Object, Value};
+
+use crate::agent_flows::LoopbackServer;
+use crate::helper_permissions::web_search::{search_service, searches, turn_on};
 
 fn object(val: Value) -> Object {
     val.as_object().expect("json object").clone()
@@ -34,8 +39,14 @@ fn child_tool_results(app: &AppHarness, marker: &str) -> String {
         .collect()
 }
 
-fn start_web_helper(app: &mut AppHarness, marker: &str, query: &str) -> aiden_fake_provider::ToolScenarioHandle {
+fn start_web_helper(
+    app: &mut AppHarness,
+    service: &LoopbackServer,
+    marker: &str,
+    query: &str,
+) -> aiden_fake_provider::ToolScenarioHandle {
     app.finish_lm_studio_onboarding();
+    turn_on(app, service, "exa", "anonymous");
     let child = app
         .provider
         .enqueue_tool_scenario(ToolScenario {
@@ -73,7 +84,8 @@ fn a_helpers_web_search_waits_for_a_one_shot_card_and_deny_blocks_it() {
     let mut app =
         AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace").with_workspace_permission("ask"));
     let marker = "E2E outbound approval child (deny)";
-    let child = start_web_helper(&mut app, marker, "aiden release notes");
+    let service = search_service();
+    let child = start_web_helper(&mut app, &service, marker, "aiden release notes");
     app.wait_until("outbound approval card", |a| {
         a.has_text_containing("Search the public web") && a.button("Deny").is_some()
     });
@@ -83,17 +95,18 @@ fn a_helpers_web_search_waits_for_a_one_shot_card_and_deny_blocks_it() {
     assert!(child.state().error.is_none(), "{:?}", child.state().error);
     let results = child_tool_results(&app, marker);
     assert!(results.contains("The user denied this subagent action."), "{results}");
+    assert!(searches(&service).is_empty(), "nothing was sent");
 }
 
 /// Allow once lets exactly that call through the gate: the child's call reaches the search
-/// proxy (which, with no search provider configured in the test profile, reports itself
-/// unavailable without any network), and the person was asked exactly once.
+/// service once, and the person was asked exactly once.
 #[test]
 fn allow_once_lets_that_one_web_search_through_the_gate() {
     let mut app =
         AppHarness::launch(Options::default().with_workspace("Aiden E2E workspace").with_workspace_permission("ask"));
     let marker = "E2E outbound approval child (allow)";
-    let child = start_web_helper(&mut app, marker, "aiden changelog");
+    let service = search_service();
+    let child = start_web_helper(&mut app, &service, marker, "aiden changelog");
     app.wait_until("outbound approval card", |a| {
         a.has_text_containing("Search the public web") && a.button("Allow once").is_some()
     });
@@ -102,7 +115,8 @@ fn allow_once_lets_that_one_web_search_through_the_gate() {
     app.wait_until("parent turn settles", |a| a.has_text_containing("The helper finished."));
     assert!(child.state().error.is_none(), "{:?}", child.state().error);
     let results = child_tool_results(&app, marker);
-    assert!(!results.is_empty(), "the child saw its web_search result");
+    assert!(results.contains("What the search found."), "the child saw its web_search result: {results}");
+    assert_eq!(searches(&service).len(), 1, "one search was sent");
     assert!(!results.contains("The user denied this subagent action."), "{results}");
     assert!(!results.contains("does not have a live one-shot approval"), "{results}");
     assert!(app.button("Allow once").is_none(), "one call, one card");

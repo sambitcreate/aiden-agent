@@ -19,10 +19,15 @@ use crate::error::{BotSignal, HARNESS_CLOSING};
 use crate::harness_host::BOT_PARTIAL_ANSWER_DOC_KEY;
 use crate::pi_session::{CallPlace, Outcome, ResumePoint, ToolOutcome};
 
+mod answers;
 mod identity;
 mod sqlite_memory;
 mod storage;
+mod submissions;
 mod weak;
+
+use answers::Concluded;
+pub use answers::{ANSWER_HOOK_INPUT_KEY, AfterTurnHook, AnswerHook, TurnAnswer};
 
 pub use storage::SqliteDurableStorage;
 pub(crate) use weak::{WeakDurableConversation, WeakDurableRegistry, WeakToolExecute};
@@ -510,10 +515,6 @@ pub type BeforeToolCallHook = Arc<
         + Sync,
 >;
 
-/// Async hook run after each turn finishes (before the submission settles).
-pub type AfterTurnHook =
-    Arc<dyn Fn(DurableConversation, u64, String) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
-
 /// Async resolver for one named system prompt section (`defineExtension({ sections })`).
 pub type SectionResolver =
     Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<Option<String>, String>> + Send>> + Send + Sync>;
@@ -541,6 +542,7 @@ pub struct DurableRegistry {
     before_request_hooks: Arc<Mutex<Vec<BeforeRequestHook>>>,
     before_tool_call_hooks: Arc<Mutex<Vec<BeforeToolCallHook>>>,
     after_turn_hooks: Arc<Mutex<Vec<AfterTurnHook>>>,
+    answer_hooks: Arc<Mutex<Vec<AnswerHook>>>,
 }
 
 impl DurableRegistry {
@@ -593,11 +595,6 @@ impl DurableRegistry {
     /// Register a `before_tool_call` hook.
     pub fn on_before_tool_call(&self, hook: BeforeToolCallHook) {
         self.before_tool_call_hooks.lock().unwrap_or_else(|e| e.into_inner()).push(hook);
-    }
-
-    /// Register an `after_turn` hook.
-    pub fn on_after_turn(&self, hook: AfterTurnHook) {
-        self.after_turn_hooks.lock().unwrap_or_else(|e| e.into_inner()).push(hook);
     }
 
     /// Lookup a registered tool by name.
@@ -1341,11 +1338,6 @@ impl DurableConversation {
         self.inner.storage.submission_by_request(&self.inner.id, request_id)
     }
 
-    /// Lookup a submission by durable id.
-    pub fn submission_by_id(&self, id: u64) -> Result<Option<SubmissionRecord>, DurableError> {
-        self.inner.storage.submission_by_id(id)
-    }
-
     /// Snapshot the current windowed [`ConversationView`].
     pub fn snapshot_view(&self) -> Result<ConversationView, DurableError> {
         let (entries, before) = self.inner.storage.windowed_entries(&self.inner.id)?;
@@ -1861,6 +1853,14 @@ impl DurableConversation {
             } else {
                 Vec::new()
             };
+            // An answer that was complete when the turn was stopped still stands.
+            if asked.is_empty() && !failed && !signal.aborted() {
+                match self.conclude_answer(&assistant, &message, signal, &stopped).await? {
+                    Concluded::Ends => {}
+                    Concluded::GoesOn => continue,
+                    Concluded::Ended(end) => return Ok(end),
+                }
+            }
             let entry = self.append_assistant(message, &asked, !failed)?;
             if failed {
                 return Ok(TurnEnd::unanswered("model_error", assistant.error_message));
@@ -1942,12 +1942,7 @@ impl DurableConversation {
         answers: bool,
     ) -> Result<EntryRecord, DurableError> {
         let entry = self.inner.storage.append_answer(&self.inner.id, message, calls, answers)?;
-        {
-            let mut live = lock(&self.inner.live);
-            live.generation = None;
-            live.saved_at = 0;
-        }
-        let _ = self.inner.notifier.send(());
+        self.answer_saved();
         Ok(entry)
     }
 

@@ -14,12 +14,16 @@ use aiden_e2e::Options;
 use rustix::process::{Pid, Signal, kill_process};
 
 use super::closed_window::{QUESTION, with_an_unsaved_file};
+#[cfg(target_os = "macos")]
+use super::mid_turn::{NOT_SAVED, lock_settings, switch_off_that_is_not_saved};
 use super::mid_turn::{assert_cut_off_by_the_quit, last_message, launch, text};
 
 const CHILD: &str = "signalled-child";
 const REPLYING: &str = "replying";
 const STUCK: &str = "stuck";
 const KEPT: &str = "kept";
+#[cfg(target_os = "macos")]
+const UNSAVED: &str = "unsaved";
 
 struct Signalled {
     child: Child,
@@ -108,6 +112,22 @@ fn a_signal_after_the_person_kept_aiden_open_asks_again() {
     assert_eq!(app.exit_code(), Some(0));
 }
 
+/// `prepareComputerUseForQuit`: a quit that could not save Computer Use was called off, so the next
+/// signal asks for a quit again; it does not end Aiden in the middle of its work.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_signal_after_a_quit_that_could_not_save_asks_again() {
+    let mut app = Signalled::start(UNSAVED);
+    app.wait_for("LISTENING");
+    app.send(Signal::TERM);
+    app.wait_for("STAYED OPEN");
+    // Longer than two signals of one request are apart.
+    app.lines.recv_timeout(Duration::from_millis(1_500)).expect_err("Aiden stays open");
+    app.send(Signal::TERM);
+    app.wait_for("QUIT IN ORDER");
+    assert_eq!(app.exit_code(), Some(0));
+}
+
 /// What the tests above start; on its own it does nothing.
 #[test]
 fn the_copy_that_gets_the_signal() {
@@ -156,6 +176,19 @@ fn the_copy_that_gets_the_signal() {
             println!("ASKED AGAIN");
             app.click_key(&format!("{QUESTION}-confirm"));
             app.wait_until("the quit", |a| a.state().services.quit.is_committed());
+        }
+        #[cfg(target_os = "macos")]
+        UNSAVED => {
+            let mut app = launch(Options::default());
+            switch_off_that_is_not_saved(&mut app);
+            quit_signals::watch(app.state().services.ui.clone());
+            println!("LISTENING");
+            app.wait_until("the reason", |a| a.has_text(NOT_SAVED));
+            lock_settings(&app, "nouchg");
+            assert!(!app.state().services.quit.is_committed());
+            println!("STAYED OPEN");
+            app.wait_until("the quit", |a| a.state().services.quit.is_committed());
+            println!("QUIT IN ORDER");
         }
         other => panic!("unknown copy {other}"),
     }

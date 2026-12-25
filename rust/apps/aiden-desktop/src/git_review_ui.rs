@@ -506,40 +506,10 @@ impl App {
     pub fn open_pr_create(&mut self, tx: &mut Tx) {
         let Some(pushed) = self.git.pushed.as_ref() else { return };
         let title = pushed.result.destination_branch.clone();
-        let (options, default_base) = match review_folder(self) {
-            Some((_, _, folder)) => match git_service(self).branches(&folder, None) {
-                Ok(branches) => {
-                    let mut names: std::collections::BTreeSet<String> = branches.branches.iter().cloned().collect();
-                    for remote in &branches.remote_branches {
-                        if let Some((_, short)) = remote.split_once('/')
-                            && !short.is_empty()
-                        {
-                            names.insert(short.to_owned());
-                        }
-                    }
-                    let fallback = branches.info.default_branch.clone().or_else(|| {
-                        branches
-                            .remote_branches
-                            .iter()
-                            .find(|name| name.ends_with("/main") || name.ends_with("/master"))
-                            .and_then(|name| name.split_once('/').map(|(_, short)| short.to_owned()))
-                    });
-                    (names.into_iter().collect(), fallback)
-                }
-                Err(_) => (Vec::new(), None),
-            },
-            None => (Vec::new(), None),
-        };
         let ui = &mut self.git.pr_create;
         ui.title = TextEdit::new(title);
-        ui.base = default_base.clone().unwrap_or_default();
-        ui.base_options = options;
-        if let Some(base) = default_base
-            && !ui.base_options.contains(&base)
-        {
-            ui.base_options.push(base);
-            ui.base_options.sort();
-        }
+        ui.base = String::new();
+        ui.base_options = Vec::new();
         ui.body = TextEdit::default();
         ui.draft = false;
         ui.busy = false;
@@ -547,6 +517,23 @@ impl App {
         ui.base_menu_open = false;
         ui.dialog.open(&mut self.shell.layers, Some(PUSH_CREATE_PR_KEY));
         tx.focus(PR_CREATE_TITLE_KEY, false);
+        panel::read_base_branches(self);
+    }
+
+    /// `useGitBranches` answered for the open "Create pull request": what it can merge into, and the
+    /// default branch unless one is chosen.
+    fn land_base_branches(&mut self, branches: &aiden_git::GitBranches) {
+        let ui = &mut self.git.pr_create;
+        let short = |remote: &String| remote.split_once('/').map(|(_, short)| short.to_owned());
+        if ui.base.is_empty() {
+            let usual = |name: &&String| name.ends_with("/main") || name.ends_with("/master");
+            let fallback = || branches.remote_branches.iter().find(usual).and_then(short);
+            ui.base = branches.info.default_branch.clone().or_else(fallback).unwrap_or_default();
+        }
+        let mut names: std::collections::BTreeSet<String> = branches.branches.iter().cloned().collect();
+        names.extend(branches.remote_branches.iter().filter_map(short));
+        names.insert(ui.base.clone());
+        ui.base_options = names.into_iter().filter(|name| !name.is_empty()).collect();
     }
 
     /// `pullRequestsApi.create` (off the UI thread).

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use aiden_core::{Clock, Platform, SystemClock};
 use aiden_terminal::helper::{Config, Trust};
-use aiden_terminal::pty::{DetachedPty, Hosting};
+use aiden_terminal::pty::{DetachedPty, Hosting, close_from_elsewhere};
 use aiden_terminal::sessions::{MAX_TERMINAL_SESSIONS, WORKSPACE_EXIT_TIMEOUT, WorkspaceSessions};
 use aiden_terminal::{LocalPty, PtySpec, TerminalPhase};
 
@@ -160,6 +160,26 @@ fn a_shell_keeps_running_while_another_workspace_is_on_screen() {
     pane.resize(100, 30);
     pane.write_input(b"echo $name-$(stty size)\r");
     wait_for(&pane, "kept-30 100");
+    app.quit(vec![pane], false);
+}
+
+/// rust-only: main's `attach` gives `snapshot` the saved history and the helper's screen
+/// (terminal.ts:1077), so a chat that reads a terminal gets what it printed out of sight too.
+#[test]
+fn what_a_hidden_shell_printed_can_be_read_as_text() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = App::launch(temp.path());
+    let mut pane = app.open();
+    let [started, go, done] = ["started", "go", "done"].map(|name| temp.path().join(name));
+    pane.write_input(
+        b"touch started; while [ ! -e go ]; do sleep 0.1; done; echo $((50 + 1))-hidden; sleep 1; touch done\r",
+    );
+    eventually("the job", || started.exists());
+    app.hosting.detach([pane]);
+    fs::write(&go, "").unwrap();
+    eventually("the job to end", || done.exists());
+    let pane = app.resume_only();
+    eventually("the text", || pane.output_snapshot(8_192).text.contains("51-hidden"));
     app.quit(vec![pane], false);
 }
 

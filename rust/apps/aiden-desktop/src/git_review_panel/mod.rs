@@ -108,6 +108,13 @@ pub(super) fn reading_changes(s: &App) -> bool {
     visible(s) && s.environment_ui.review_subtab == ReviewSubtab::Changes && has_access(s)
 }
 
+/// Reads the base branches of "Create pull request".
+pub(super) fn read_base_branches(s: &mut App) {
+    if let Access::Folder(folder) = access(s) {
+        changes_read::read_base_branches(s, folder);
+    }
+}
+
 /// `git:changed` for the shown workspace: Compare reads its branches again.
 pub(crate) fn branches_changed(s: &mut App) {
     s.git.panel.compare.stale = true;

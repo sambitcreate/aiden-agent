@@ -226,6 +226,12 @@ impl DesktopImages {
         self.services.as_ref().and_then(|services| Some((&services.handle, services.studio.as_ref()?)))
     }
 
+    /// The studio's services and the runtime they need, while the studio is on.
+    pub(crate) fn services(&self) -> Result<(Handle, CreateImagesRuntime), String> {
+        let (handle, studio) = self.studio().ok_or(UNAVAILABLE)?;
+        Ok((handle.clone(), studio.runtime.clone()))
+    }
+
     /// The `imageWorkflows` handlers with this document as the one that asks, while the studio is on.
     pub fn channels(&self) -> Option<(Handle, Arc<CreateImagesHandlers>, CreateImagesOwner)> {
         let (handle, studio) = self.studio()?;

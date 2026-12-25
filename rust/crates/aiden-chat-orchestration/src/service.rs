@@ -169,6 +169,12 @@ pub trait ToolCatalog: Send + Sync {
     fn begin_turn(&self, chat_id: &str, turn: &crate::unattended_turn::UnattendedTurn) {
         let _ = (chat_id, turn);
     }
+
+    /// Why the chat's running turn cannot run a tool it declares (`turnToolRefusals`), asked before
+    /// hooks, approvals and the call itself. The default refuses none.
+    fn call_refusal(&self, _chat_id: &str, _tool_name: &str) -> Option<String> {
+        None
+    }
 }
 
 /// What a [`ToolCatalog`] knows about the turn it builds tools for.
@@ -432,8 +438,9 @@ pub fn workspace_chat_hooks_factory(
     })
 }
 
-/// Start fields carrying an owed turn's already-screened prompt (`options.screenedPrompt`).
-pub fn screened_prompt_extra(message_id: &str, context: Option<&str>) -> Object {
+/// The start fields of an owed turn (`startOwedTurn`): its already-screened prompt
+/// (`options.screenedPrompt`), an owner without a window, and whether it answers the person.
+pub fn owed_turn_extra(message_id: &str, context: Option<&str>, answers_person: bool) -> Object {
     let mut screened = Object::new();
     screened.insert("messageId", Value::from(message_id));
     if let Some(context) = context {
@@ -441,6 +448,8 @@ pub fn screened_prompt_extra(message_id: &str, context: Option<&str>) -> Object 
     }
     let mut extra = Object::new();
     extra.insert("screenedPrompt", Value::Object(screened));
+    extra.insert("owedTurn", Value::Bool(true));
+    extra.insert("answersPerson", Value::Bool(answers_person));
     extra
 }
 
@@ -2342,7 +2351,7 @@ impl GenerationService {
             };
             service.settle(&stream_id, &owner, &projector, &outcome, &context_transform);
         });
-        Ok(StartReceipt { stream_id: receipt_stream })
+        Ok(StartReceipt { stream_id: receipt_stream, stopped: starting.is_stopped() })
     }
 
     /// `onCompactionEvent`: a compaction shows as a `compact_context` step on the run's timeline,
@@ -2759,9 +2768,10 @@ impl AgentHooks for ServiceHooks {
             .unattended_refusal
             .as_ref()
             .and_then(|refusal| refusal(&call.tool_call.name, &Value::Object(call.args.clone())));
-        if let Some(reason) = unattended_reason.or_else(|| {
-            deps.prompts.turn_tool_refusal(&self.chat_id).and_then(|refusal_fn| refusal_fn(&call.tool_call.name))
-        }) {
+        if let Some(reason) = unattended_reason
+            .or_else(|| deps.prompts.turn_tool_refusal(&self.chat_id).and_then(|refuse| refuse(&call.tool_call.name)))
+            .or_else(|| deps.tools.call_refusal(&self.chat_id, &call.tool_call.name))
+        {
             service.emit(
                 &self.owner,
                 &self.stream_id,

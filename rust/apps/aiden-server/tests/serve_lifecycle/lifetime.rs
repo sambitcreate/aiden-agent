@@ -1596,19 +1596,19 @@ async fn serve_starts_real_scheduler_and_supports_all_schedule_actions() {
 #[tokio::test(flavor = "multi_thread")]
 async fn bots_create_persists_real_bot_and_apps_manage_real_mcp_host() {
     let box_env = Sandbox::new("aiden-serve-bots-");
-    // Configure a real provider + API key so Bot creation succeeds through aiden-bots.
+    // Configure a real provider + API key so Bot creation succeeds through aiden-bots, in the form Pi's
+    // model runtime reads (packages/cli/src/providers.ts:90-104).
     atomic_json(
         &box_env.agent_dir.join("models.json"),
         &json!({
-            "providers": [{
-                "id": "openai",
-                "label": "OpenAI",
-                "kind": "openai",
-                "baseUrl": "https://api.openai.com/v1",
-                "apiKey": "sk-test-key-1234",
-                "models": ["gpt-4o-mini"],
-                "defaultModel": "gpt-4o-mini"
-            }]
+            "providers": {
+                "openai": {
+                    "api": "openai-completions",
+                    "baseUrl": "https://api.openai.com/v1",
+                    "apiKey": "sk-test-key-1234",
+                    "models": [{ "id": "gpt-4o-mini" }]
+                }
+            }
         }),
     )
     .unwrap();
