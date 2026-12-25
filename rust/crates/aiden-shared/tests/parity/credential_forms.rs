@@ -49,23 +49,9 @@ fn is_exempt(id: &str, surface: &str, input: &str) -> bool {
     match surface {
         // `redactUrls: false` in main: the caller masks URLs itself.
         "tokens" => id.starts_with("url-") || id == "many-urls" || input.contains("&sig="),
-        // It shows a line before the next one arrives, so it knows a value only on the line of its name.
-        "command" => id.starts_with("yaml-block") || ON_ANOTHER_LINE.contains(&id),
         _ => false,
     }
 }
-
-const ON_ANOTHER_LINE: &[&str] = &[
-    "yaml-k8s-env",
-    "yaml-list",
-    "yaml-next-line",
-    "yaml-multi-quoted",
-    "toml-multi-lit",
-    "flag-continued",
-    "m2c",
-    "m10b",
-    "m11e",
-];
 
 fn check(cases: &[Case]) -> Vec<String> {
     let mut failures = Vec::new();
@@ -259,11 +245,54 @@ fn a_text_that_is_masked_already_stays_as_it_is() {
     assert!(changed.is_empty(), "{}\n{}", changed.len(), changed.join("\n"));
 }
 
+/// Whatever a pipe cuts: the parts of a command's output show what the whole does, also when the name of a
+/// credential came in an earlier part than its value.
+#[test]
+fn command_output_in_pieces_shows_the_same_as_in_one() {
+    let mut failures = Vec::new();
+    for (id, input, _, _) in CREDENTIALS.iter().chain(NEIGHBOURS) {
+        let whole = commanded(input);
+        for (at, _) in input.char_indices().skip(1) {
+            let mut redactor = CommandOutputRedactor::new();
+            let done = redactor.push(&input[..at]);
+            let shown = done + &redactor.push(&input[at..]) + redactor.open_line();
+            if shown != whole {
+                failures.push(format!("{id} at {at}: {shown:?} for {whole:?}"));
+                break;
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}\n{}", failures.len(), failures.join("\n"));
+}
+
+/// A filter that reads its own output changes nothing more.
+#[test]
+fn a_redacted_text_stays_the_same_when_it_is_redacted_again() {
+    let mut failures = Vec::new();
+    for (id, input, _, _) in CREDENTIALS.iter().chain(NEIGHBOURS) {
+        let surfaces: [(&str, fn(&str) -> String); 3] = [
+            ("diagnostic", redact_diagnostic_text),
+            ("command", commanded),
+            ("credential_text", sanitize_credential_text),
+        ];
+        for (surface, redact) in surfaces {
+            let once = redact(input);
+            let twice = redact(&once);
+            if once != twice {
+                failures.push(format!("{id} [{surface}] {once:?} then {twice:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}\n{}", failures.len(), failures.join("\n"));
+}
+
 /// Every rule reads a hostile line of any length once.
 #[test]
 fn hostile_lines_are_redacted_in_linear_time() {
     type Surface = (&'static str, fn(&str) -> usize);
-    const SURFACES: [Surface; 4] = [
+    const SURFACES: [Surface; 5] = [
+        // A line that ends is not cut: every place to cut it is another reading.
+        ("command", |text| commanded(&format!("{text}\n")).len()),
         ("shared", |text| redact_diagnostic_text(text).len()),
         ("credential_text", |text| sanitize_credential_text(text).len()),
         ("stderr", |text| framed(text, 1 << 24).len()),
@@ -307,6 +336,27 @@ fn hostile_lines_are_redacted_in_linear_time() {
         "password: Some(\"",
         "botToken=[REDACTED] ",
         "token: a(",
+        "%3Fa%3D%3F",
+        "https:\\/\\/a:b@",
+        "credentials: {",
+        "\"tokens\": [\"a",
+        "tokens: {a: ",
+        "password = \"a\" -> ",
+        "password = a -> \"",
+        "\"DB_PASSWORD=a ",
+        "NO_PASSWORD=a,",
+        "set token ",
+        "token => ",
+        "create_token: a",
+        "login -p ",
+        "curl -su a:",
+        "password: <your ",
+        "credentials:\n  a: b\n",
+        "name: token\n",
+        "token: |\n a\n",
+        "password: \"a\n",
+        "password:\n- a\n",
+        "tool --password \\\n",
     ] {
         for (name, run) in SURFACES {
             let time = |bytes: usize| {

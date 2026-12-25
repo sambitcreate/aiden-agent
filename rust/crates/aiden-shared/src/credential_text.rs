@@ -2,13 +2,17 @@
 //! (`renderer/shared/subagent-safe-text.ts`), for helper text, compaction and Design App logs.
 //! It knows shapes only; the runtime secret registry is in [`crate::redaction`].
 
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use aiden_json::Value;
 use regex::Regex;
 
+use crate::credential::blocks::mask_credential_blocks;
 use crate::credential::pairs::mask_credential_pairs;
-use crate::credential::value::{ValueReader, is_masked_line, list_lines_end, skip_marks, starts_setting, starts_word};
+use crate::credential::value::{
+    ValueReader, is_masked_line, list_lines_end, mixes_digits, skip_marks, starts_setting, starts_word,
+};
 use crate::credential_names::{mask_flag_values, names_ordinary_value, next_credential_assignment};
 use crate::js::is_safe_integer;
 use crate::redaction::{mask_signed_url_query, mask_url_userinfo, redact_bare_credential_tokens, redact_google_tokens};
@@ -41,7 +45,7 @@ static BLOCK_SCALAR_HINT: LazyLock<Regex> = LazyLock::new(|| compile_regex(r":\s
 
 static STANDALONE_CREDENTIAL_HINT: LazyLock<Regex> = LazyLock::new(|| {
     compile_regex(
-        r"(?i)----[- ]BEGIN|PuTTY-User-Key-File|Bearer\s|Basic\s|://|1//|(?:AKIA|AIza|SG\.|eyJ|gh[pousr]_|github_pat_|glpat-|hf_|npm_|pypi-|sk-|(?:sk|rk)_(?:live|test)_|xox[baprs]-|ya29\.)",
+        r"(?i)----[- ]BEGIN|PuTTY-User-Key-File|Bearer\s|Basic\s|:(?:\\*/){2}|1//|(?:AKIA|AIza|SG\.|eyJ|gh[pousr]_|github_pat_|glpat-|hf_|npm_|pypi-|sk-|(?:sk|rk)_(?:live|test)_|xox[baprs]-|ya29\.)",
     )
 });
 
@@ -181,7 +185,7 @@ fn listed_prefix(value: &str, mut search: usize) -> Option<std::ops::Range<usize
         if !function
             && !inside_name(value, prefix.start())
             && !PUBLIC_TOKEN_PREFIX.is_match(prefix.as_str())
-            && !names_ordinary_value(value, prefix.start() + name.len())
+            && !names_ordinary_value(value, prefix.start() + name.len(), prefix.end())
         {
             return Some(prefix.range());
         }
@@ -221,7 +225,17 @@ fn line_end(value: &str, from: usize) -> usize {
 /// The column of the first name or text on the line of `at`, behind blanks and a list's dashes.
 fn name_column(value: &str, at: usize) -> usize {
     let line = &value[value[..at].rfind('\n').map_or(0, |end| end + 1)..at];
-    line.len() - line.trim_start_matches([' ', '\t', '-']).len()
+    line.len() - line.trim_start_matches([' ', '\t', '-', '+']).len()
+}
+
+/// Whether only `|` or `>` stands behind the name on its line. A table on the next lines starts with `|` too.
+fn opens_block_scalar(value: &str, prefix: Range<usize>) -> bool {
+    let start = skip_marks(value, prefix.end, true);
+    let Some(rest) = value[start..].strip_prefix(['>', '|']) else { return false };
+    let rest = rest.trim_start_matches(|ch: char| matches!(ch, '-' | '+') || ch.is_ascii_digit());
+    let behind = rest.trim_start_matches([' ', '\t']);
+    let ends = behind.is_empty() || behind.starts_with(['\r', '\n', '#']);
+    ends && !value[prefix.start..start].contains(['\r', '\n'])
 }
 
 /// Redact YAML block-scalar assigned secrets (`secret: |\n  line1\n  line2`).
@@ -232,14 +246,17 @@ fn redact_block_scalars(value: &str, find: FindPrefix, placeholder: &str) -> Str
         search = prefix.end;
         let colon = value[prefix.clone()].trim_end().ends_with(':');
         // `password: !!str |`
-        if !colon || !value[skip_marks(value, prefix.end, true)..].starts_with(['>', '|']) {
+        if !colon || !opens_block_scalar(value, prefix.clone()) {
             continue;
         }
         let column = name_column(value, prefix.start);
+        // In a diff every line has a sign in front.
+        let header = &value[value[..prefix.start].rfind(['\n', '\r']).map_or(0, |at| at + 1)..prefix.start];
+        let signed = header.starts_with('+') || header.starts_with("-  ");
         // Must have at least one indented (or blank) continuation line after header.
         let mut pos = line_end(value, prefix.end);
         search = pos;
-        let (mut lines, mut text_end) = (0usize, None);
+        let mut text_end = None;
         while pos < value.len() {
             let line_start = pos + if value[pos..].starts_with("\r\n") { 2 } else { 1 };
             if value.as_bytes()[pos] != b'\n' && line_start == pos + 1 {
@@ -247,20 +264,21 @@ fn redact_block_scalars(value: &str, find: FindPrefix, placeholder: &str) -> Str
             }
             let end = line_end(value, line_start);
             let line = &value[line_start..end];
-            let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
+            let sign = usize::from(signed && line.starts_with(['+', '-']));
+            let indent = line.len() - line[sign..].trim_start_matches([' ', '\t']).len();
+            let indent = if indent == sign { 0 } else { indent };
             // The settings next to the name have its indent: they are not a part of the block.
             let beside = indent <= column && (text_end.is_some() || starts_setting(value, line_start + indent));
             if indent < line.len() && (indent == 0 || beside) {
                 break;
             }
-            lines += 1;
             pos = end;
             if indent < line.len() {
                 text_end = Some(end);
             }
         }
-        let pos = text_end.unwrap_or(pos);
-        if lines > 0 {
+        // A name without a block behind it hides nothing, and the line behind it is not its value.
+        if let Some(pos) = text_end {
             out.push_str(&value[cursor..prefix.end]);
             out.push_str(placeholder);
             cursor = pos;
@@ -422,7 +440,7 @@ fn credential_assignment_is_reference(prefix: &str, raw_value: &str) -> bool {
         return true;
     }
     if SESSION_PREFIX_RE.is_match(prefix)
-        && (SESSION_CALL_RE.is_match(trimmed)
+        && ((SESSION_CALL_RE.is_match(trimmed) && !trimmed.split_once('(').is_some_and(|(_, call)| mixes_digits(call)))
             || (SESSION_MEMBER_RE.is_match(trimmed) && !trimmed.split('.').any(is_opaque_word))
             || SESSION_IDENT_RE.is_match(trimmed)
             || SESSION_BRACE_RE.is_match(trimmed))
@@ -513,7 +531,7 @@ pub fn strip_redacted_json_assignments(value: &str) -> String {
 /// Redact credential patterns from `value` (assigned secrets, PEM/PuTTY blocks, Bearer/Basic,
 /// credential URIs, and bare credential tokens).
 pub fn sanitize_credential_text(value: &str) -> String {
-    let mut sanitized = value.to_owned();
+    let mut sanitized = mask_credential_blocks(value, "[REDACTED]");
     if ["=", ":", "：", "＝"].iter().any(|separator| value.contains(separator))
         && ASSIGNMENT_SECRET_HINT.is_match(value)
     {

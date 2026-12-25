@@ -473,7 +473,10 @@ pub fn redact_sensitive_next_line_blocks(value: &str, include_generic_opaque_lab
         let line = lines[i];
         let trimmed = line.trim();
         if let Some(label) = trimmed.strip_suffix(':') {
-            let secret_label = is_secret_block_label(label);
+            let name = label.trim_end_matches(['"', '\'', '`', '\\', '*']);
+            let word = |ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-');
+            let name = &name[name.trim_end_matches(word).len()..];
+            let secret_label = is_secret_block_label(label) || ts_block_name_has_secret_hint(name);
             let phrase_label = is_phrase_or_code_label(label);
             if secret_label {
                 out.push(line.to_owned());
@@ -538,6 +541,10 @@ fn is_prose_short_secret_value(key_lower: &str, raw_val: &str) -> bool {
         return true;
     }
     let lower = val.to_ascii_lowercase();
+    // `(seed: string, id: string)`
+    if lower.starts_with("string,") || lower.starts_with("string)") || lower.starts_with("number,") {
+        return true;
+    }
     if matches!(
         lower.as_str(),
         "string" | "string;" | "number" | "number;" | "sha256" | "sha512" | "ed25519" | "rsa" | "hmac"
@@ -573,6 +580,11 @@ fn may_be_short_secret(key_lower: &str, value: &str) -> bool {
     let first = words.next().unwrap_or_default().trim_end_matches(['.', ',', ';', ')', '}', ']']);
     let number = first.bytes().any(|byte| byte.is_ascii_digit())
         && first.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+    // `Kind::Pin => "Pinned"`
+    let arrow = value.strip_prefix('>').map(|value| value.trim_start_matches([' ', '"', '\'']));
+    if key_lower.contains("pin") && arrow.is_some_and(|value| !value.starts_with(|ch: char| ch.is_ascii_digit())) {
+        return false;
+    }
     !value.starts_with(':') && (!key_lower.contains("pin") || number || words.next().is_none())
 }
 

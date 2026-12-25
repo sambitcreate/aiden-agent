@@ -12,17 +12,20 @@
 //!
 //! Which names own a secret is the rule of every other redactor ([`crate::credential_names`]), so
 //! `PGPASSWORD=` and `botToken:` are masked here too. What differs is where a value ends: an `env`
-//! print's is the rest of its line.
+//! print's is the rest of its line. A name whose value is on a later line is remembered
+//! ([`crate::credential::carried`]), so nothing has to wait for that line.
 
 use std::sync::LazyLock;
 
 use regex::Regex;
 
 use super::trim_command_output_tail;
-use crate::credential::value::{ValueReader, is_already_masked, is_only_mask};
+use crate::credential::carried::CarriedCredential;
+use crate::credential::value::{ValueReader, is_already_masked, is_only_mask, mask_end};
 use crate::credential_text::is_putty_sentence;
 use crate::redaction::{
-    CredentialNames, redact_credential_tokens, redact_cut_secret, redact_registered_secrets, redact_url_credentials,
+    CredentialNames, mask_open_address, redact_credential_tokens, redact_cut_secret, redact_registered_secrets,
+    redact_url_credentials,
 };
 
 /// Replacement marker for single-line secrets in command output.
@@ -158,11 +161,14 @@ impl Keyed {
         let separator = &text[self.separator.clone()];
         let header = separator.contains(':') && (name.ends_with("cookie") || name.ends_with("authorization"));
         if !self.quoted && (header || separator == "=") {
-            // Name and value stand in one string (`-H "Authorization: Token abc" https://…`,
-            // `"DB_PASSWORD=a b"`): the value ends with it.
-            if let Some(quote) = Quote::before(text, self.name.start) {
-                let end = quote.close(text, start).0;
-                return (end > start).then_some(end);
+            // Name and value stand in one string (`-H "Authorization: Token abc" https://…`): the value
+            // ends with it.
+            if let Some(quote) = Quote::before(text, self.name.start).filter(|_| header) {
+                let (end, behind) = quote.close(text, start);
+                // `'Cookie: 'a=1''` is two strings that the shell joins.
+                if end > start || !text[behind..].starts_with(|ch: char| ch.is_alphanumeric()) {
+                    return (end > start).then_some(end);
+                }
             }
             // A header holds several words (`Token abc`, `a=1; b=2`).
             if header {
@@ -174,8 +180,11 @@ impl Keyed {
         }
         // One line of `env` or of a dotenv file (not a `--db-password=` flag; one dash is a diff's):
         // the rest of the line is the value, whatever it holds.
-        if separator == "=" && !name.starts_with("--") && leads() {
-            return Some(text.len());
+        let quoted = Quote::before(text, self.name.start).is_some();
+        if separator == "=" && !quoted && !name.starts_with("--") && leads() {
+            // `password=[REDACTED], port=1` was read already.
+            let mask = mask_end(&text[start..]).map(|length| start + length);
+            return mask.filter(|end| text[*end..].starts_with(", ")).or(Some(text.len()));
         }
         match next {
             '[' => Some(list_end(text, start)),
@@ -225,9 +234,18 @@ fn redact_assignments(line: &str, continued: bool) -> String {
         });
         // `****d974` shows the last characters only.
         let masked = |shown: &str| shown.starts_with('*') && is_already_masked(shown) && !shown.contains([' ', ';']);
-        if let Some(end) = end.filter(|end| !masked(&line[value..*end]) && !is_only_mask(&line[value..*end])) {
+        let Some(mut end) = end else { continue };
+        if !masked(&line[value..end]) && !is_only_mask(&line[value..end]) {
             out.push_str(&line[copied..value]);
             out.push_str(REDACTED);
+            copied = end;
+            search = end;
+        }
+        // `password = "old" -> "new"`
+        while let Some(next) = values.changed_value(&line[..stop.max(end)], &name, end) {
+            out.push_str(&line[copied..next.start]);
+            out.push_str(REDACTED);
+            end = next.end;
             copied = end;
             search = end;
         }
@@ -294,6 +312,8 @@ pub struct CommandOutputRedactor {
     continued: bool,
     /// The open line was cut inside a masked value: nothing more of it is shown.
     hidden: bool,
+    /// The credentials' names on the lines before, whose values the open line may hold.
+    carried: CarriedCredential,
 }
 
 impl CommandOutputRedactor {
@@ -313,10 +333,10 @@ impl CommandOutputRedactor {
         for piece in chunk.split_inclusive('\n') {
             self.open_raw.push_str(piece);
             let complete = piece.ends_with('\n');
-            let (text, block) = redact_line(self.block, &self.open_raw, complete, self.continued);
+            let (text, block, carried) = self.read(&self.open_raw, complete);
             if complete {
                 done.push_str(if self.hidden { "\n" } else { &text });
-                *self = Self { block, ..Self::default() };
+                *self = Self { block, carried, ..Self::default() };
                 continue;
             }
             self.open_chars += piece.chars().count();
@@ -326,10 +346,22 @@ impl CommandOutputRedactor {
             } else if self.open_chars > MAX_OPEN_LINE_CHARS {
                 done.push_str(&self.cut(text, block));
             } else {
-                self.open = text;
+                self.open = mask_open_address(&text, REDACTED);
             }
         }
         done
+    }
+
+    /// Redact the open line, or the start of it.
+    fn read(&self, line: &str, complete: bool) -> (String, Block, CarriedCredential) {
+        // A private key has a rule of its own.
+        if self.block != Block::None || patterns().key_begin.is_match(line) {
+            let (text, block) = redact_line(self.block, line, complete, self.continued);
+            return (text, block, self.carried.clone());
+        }
+        let (masked, carried) = self.carried.mask_line(line, complete, self.continued, REDACTED);
+        let (text, block) = redact_line(self.block, masked.as_deref().unwrap_or(line), complete, self.continued);
+        (text, block, carried)
     }
 
     /// Keep only what may be the start of the marker that begins or ends a key.
@@ -360,12 +392,12 @@ impl CommandOutputRedactor {
             first.get_or_insert(at);
             // A carriage return starts a new line on the screen.
             let continued = !raw[..at].ends_with('\r');
-            let (end, end_block) = redact_line(Block::None, &raw[at..], false, continued);
-            if end_block != Block::None || !text.ends_with(&end) {
-                continue;
-            }
-            let (start, start_block) = redact_line(self.block, &raw[..at], false, self.continued);
+            let (start, start_block, carried) = self.read(&raw[..at], false);
+            let rest = Self { continued, carried, ..Self::default() };
+            let (end, end_block, _) = rest.read(&raw[at..], false);
             if start_block == Block::None
+                && end_block == Block::None
+                && text.ends_with(&end)
                 && start.len() + end.len() == text.len()
                 && text.starts_with(&start)
                 && redact_cut_secret(&raw[..at], REDACTED) == raw[..at]
@@ -375,16 +407,19 @@ impl CommandOutputRedactor {
                 self.open_chars = self.open_raw.chars().count();
                 self.open = end;
                 self.continued = continued;
+                self.carried = rest.carried;
                 return start;
             }
         }
-        let (mut start, _) = redact_line(self.block, &raw[..first.unwrap_or(0)], false, self.continued);
+        let (mut start, _, carried) = self.read(&raw[..first.unwrap_or(0)], false);
+        self.carried = carried;
         if !start.ends_with(REDACTED) {
             start = redact_cut_secret(&start, REDACTED);
             start.push_str(REDACTED);
         }
         self.open_raw = raw;
         self.hidden = true;
+        self.continued = true;
         self.keep_marker(Block::None);
         start
     }

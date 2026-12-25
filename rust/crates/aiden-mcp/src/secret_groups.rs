@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 use aiden_json::{Object, Value};
-use aiden_shared::credential_names::{is_credential_name, name_words};
+use aiden_shared::credential_names::{describes_setting, is_credential_name, name_words};
 use aiden_shared::redaction::{clear_secret_group, replace_secret_group};
 use regex::Regex;
 use url::Url;
@@ -105,60 +105,13 @@ const SECRET_NAME_SEGMENTS: &[&str] = &[
     "tokens",
     "webhook",
 ];
-/// Settings beside a secret-ish word (`AUTH_MODE`, `SECRET_PATH`, `TOKEN_TTL`) are not credentials.
-const NON_SECRET_NAME_SUFFIXES: &[&str] = &[
-    "mode",
-    "path",
-    "paths",
-    "version",
-    "timeout",
-    "ttl",
-    "expiry",
-    "expires",
-    "lifetime",
-    "enabled",
-    "disabled",
-    "type",
-    "name",
-    "url",
-    "uri",
-    "host",
-    "port",
-    "header",
-    "headers",
-    "scope",
-    "scopes",
-    "issuer",
-    "audience",
-    "redirect",
-    "callback",
-    "method",
-    "scheme",
-    "format",
-    "algorithm",
-    "alg",
-    "file",
-    "dir",
-    "directory",
-    "pattern",
-    "patterns",
-    "glob",
-    "prefix",
-    "suffix",
-    "length",
-    "count",
-    "limit",
-    "interval",
-    "delay",
-    "seconds",
-    "ms",
-];
 
 /// `hasSecretNameIntent`: a config, query or flag name that says it holds a secret: one of main's words,
 /// or a name that every redactor hides in text (`NGROK_AUTHTOKEN`, `MYSQL_PWD`).
 fn has_secret_name_intent(name: &str) -> bool {
     let segments = name_words(name);
-    segments.last().is_some_and(|last| !NON_SECRET_NAME_SUFFIXES.contains(&last.as_str()))
+    !segments.is_empty()
+        && !describes_setting(name)
         && (segments.iter().any(|segment| SECRET_NAME_SEGMENTS.contains(&segment.as_str())) || is_credential_name(name))
 }
 
@@ -213,23 +166,102 @@ fn url_secrets(value: &str) -> Vec<String> {
     if value.contains("://") { extract_endpoint_secrets(value).unwrap_or_default() } else { Vec::new() }
 }
 
-/// The credentials in a setting that is a text of its own, whatever its name: a URL, a JSON object of
-/// headers or options (`OPENAPI_MCP_HEADERS`), a connection string, or a Go data source name.
+/// The schemes that stand in front of a credential.
+const SCHEMES: &[&str] = &["apikey", "basic", "bearer", "key", "negotiate", "token"];
+
+fn is_scheme(word: &str) -> bool {
+    SCHEMES.iter().any(|scheme| word.eq_ignore_ascii_case(scheme))
+}
+
+/// Whether a word mixes digits and letters, as in no name of a header or a mode.
+fn is_mixed_word(word: &str) -> bool {
+    word.len() >= 8
+        && !word.contains(char::is_whitespace)
+        && word.bytes().any(|byte| byte.is_ascii_digit())
+        && word.bytes().any(|byte| byte.is_ascii_alphabetic())
+}
+
+/// A credential, and what a program may print of it alone: the word behind its scheme (`Bearer x`), the
+/// password of `user:password`, and every key of a list.
+fn credential_parts(value: &str) -> Vec<String> {
+    let value = value.trim();
+    let mut parts = vec![value.to_owned()];
+    let credential = match value.split_once(char::is_whitespace) {
+        Some((scheme, rest)) if is_scheme(scheme.trim_end_matches(':')) => rest.trim_start(),
+        _ => value,
+    };
+    if !credential.contains(char::is_whitespace) && !credential.contains("://") {
+        let password = credential.split_once(':').map(|(_, password)| password);
+        let listed = credential.split([',', ';']).filter(|part| part.len() < credential.len() && is_mixed_word(part));
+        parts.extend(password.into_iter().chain(listed).filter(|part| !part.is_empty()).map(str::to_owned));
+    }
+    if credential.len() < value.len() {
+        parts.push(credential.to_owned());
+    }
+    parts
+}
+
+/// The secrets of one named setting: a variable, or an argument `NAME=value`.
+fn setting_secrets(name: &str, value: &str) -> Vec<String> {
+    let mut values = nested_secrets(value);
+    if has_secret_name_intent(name) {
+        values.extend(credential_parts(value));
+    } else if ["header", "headers"].iter().any(|last| name.to_ascii_lowercase().ends_with(last))
+        && name.rsplit_once(['_', '-']).is_some_and(|(owner, _)| has_secret_name_intent(owner))
+    {
+        // `AUTH_HEADER` holds the name of a header, or the header's value.
+        let parts = credential_parts(value);
+        if !value.contains(": ") && (parts.len() > 1 || is_mixed_word(value)) {
+            values.extend(parts);
+        }
+    }
+    values
+}
+
+/// The credentials in a setting that is a text of its own, whatever its name: a URL, headers or options in
+/// JSON, YAML or lines (`OPENAPI_MCP_HEADERS`), a connection string, or a Go data source name.
 fn nested_secrets(value: &str) -> Vec<String> {
     static DATA_SOURCE: LazyLock<Option<Regex>> =
         LazyLock::new(|| Regex::new(r"^[^:@/\s]+:([^\s]+)@(?:tcp|udp|unix)\(").ok());
     let mut values = url_secrets(value);
-    if value.trim_start().starts_with('{')
-        && let Ok(Value::Object(object)) = aiden_json::parse(value)
-    {
-        collect_json_secrets(&object, &mut values, 0);
-        return values;
+    if value.trim_start().starts_with(['{', '[']) {
+        match aiden_json::parse(value) {
+            Ok(Value::Object(object)) => {
+                collect_json_secrets(&object, &mut values, 0);
+                return values;
+            }
+            Ok(Value::Array(items)) => {
+                for object in items.iter().filter_map(Value::as_object) {
+                    collect_json_secrets(object, &mut values, 0);
+                }
+                return values;
+            }
+            _ => {}
+        }
     }
     if value.contains('=') {
         collect_assignments(value, &mut values, false);
     }
+    collect_headers(value, &mut values);
     values.extend(DATA_SOURCE.as_ref().and_then(|source| source.captures(value)).map(|found| found[1].to_owned()));
     values
+}
+
+/// `Name: value` on a line of its own, or in a list with commas.
+fn collect_headers(text: &str, values: &mut Vec<String>) {
+    static HEADER: LazyLock<Option<Regex>> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r#"(?m)(?:^|[,;])[ \t]*(?:- )?["']?([A-Za-z][A-Za-z0-9_.-]*)["']?[ \t]*:[ \t]+"#,
+            r#"("[^"\r\n]*"|'[^'\r\n]*'|[^\r\n,;]+)"#,
+        ))
+        .ok()
+    });
+    if !text.contains(':') {
+        return;
+    }
+    for found in HEADER.iter().flat_map(|header| header.captures_iter(text)) {
+        values.extend(header_secrets(&found[1], unquote(found[2].trim())));
+    }
 }
 
 const MAX_JSON_DEPTH: usize = 8;
@@ -269,7 +301,7 @@ fn header_secrets(name: &str, value: &str) -> Vec<String> {
     }
     let mut values = vec![value.to_owned()];
     if let Some((scheme, credential)) = value.trim_start().split_once(char::is_whitespace) {
-        let known = ["basic", "bearer", "token"].iter().any(|name| scheme.eq_ignore_ascii_case(name));
+        let known = is_scheme(scheme);
         let credential = credential.trim_start();
         if (known || lower.ends_with("authorization")) && !credential.is_empty() {
             values.push(credential.to_owned());
@@ -295,10 +327,7 @@ pub fn extract_env_secrets(env: &BTreeMap<String, String>) -> Vec<String> {
         if value.is_empty() || INHERITED_OS_ENV_VARS.contains(&name.to_ascii_uppercase().as_str()) {
             continue;
         }
-        if has_secret_name_intent(name) {
-            values.push(value.clone());
-        }
-        values.extend(nested_secrets(value));
+        values.extend(setting_secrets(name, value));
     }
     values
 }
@@ -319,7 +348,10 @@ fn collect_assignments(text: &str, values: &mut Vec<String>, nested: bool) {
     for found in pattern.captures_iter(text) {
         let value = unquote(&found[2]);
         if !value.is_empty() && has_secret_name_intent(&found[1]) {
-            values.push(value.to_owned());
+            // `Authorization=Bearer x`: the scheme alone is an ordinary word.
+            let rest = &text[found.get(0).map_or(text.len(), |whole| whole.end())..];
+            let credential = if is_scheme(value) { rest.split_whitespace().next() } else { Some(value) };
+            values.extend(credential.map(|value| value.trim_matches(['"', '\'', ',', ';']).to_owned()));
         }
         // `--env=API_KEY=value` carries another assignment behind the first `=`.
         if !nested && value.contains('=') {
@@ -331,10 +363,46 @@ fn collect_assignments(text: &str, values: &mut Vec<String>, nested: bool) {
 /// `extractMcpArgsSecrets`: `--token=x`, `--api-key x` and `KEY=x` on a stdio command line. Unlike
 /// main also `--header "Authorization: Bearer x"`, as a bridge to a remote server takes it, `--user
 /// name:x`, and the credentials in a URL, in JSON (`--headers '{…}'`) and in a connection string.
+///
+/// The command of `sh -c` is a command line too.
 pub fn extract_args_secrets(args: &[String]) -> Vec<String> {
+    args_secrets(args, true)
+}
+
+/// The words of a command for a shell, without their quotes.
+fn shell_words(command: &str) -> Vec<String> {
+    let mut words = vec![String::new()];
+    let mut quote = None;
+    let mut chars = command.chars();
+    while let Some(ch) = chars.next() {
+        let Some(word) = words.last_mut() else { break };
+        match (quote, ch) {
+            (None | Some('"'), '\\') => word.extend(chars.next()),
+            (Some(open), _) if ch == open => quote = None,
+            (None, '"' | '\'') => quote = Some(ch),
+            (None, _) if ch.is_whitespace() || matches!(ch, ';' | '|' | '&') => words.push(String::new()),
+            _ => word.push(ch),
+        }
+    }
+    words.retain(|word| !word.is_empty());
+    words
+}
+
+fn args_secrets(args: &[String], outer: bool) -> Vec<String> {
     let mut values = Vec::new();
     let mut args = args.iter().peekable();
     while let Some(arg) = args.next() {
+        // `sh -c`, `bash -lc`
+        let is_shell = arg.starts_with('-') && !arg.starts_with("--") && arg.ends_with('c');
+        if let Some(command) = args.peek().filter(|command| outer && is_shell && command.contains(' ')) {
+            values.extend(args_secrets(&shell_words(command), false));
+        }
+        // `-e AUTH_HEADER="Bearer x"`
+        if let Some((name, value)) = arg.split_once('=')
+            && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        {
+            values.extend(setting_secrets(name, value));
+        }
         collect_assignments(arg, &mut values, false);
         values
             .extend(nested_secrets(arg.split_once('=').filter(|_| arg.starts_with('-')).map_or(arg, |(_, text)| text)));
@@ -344,8 +412,10 @@ pub fn extract_args_secrets(args: &[String]) -> Vec<String> {
         };
         values.extend(user.and_then(|user| user.split_once(':')).map(|(_, password)| password.to_owned()));
         let header = match arg.as_str() {
-            "--header" | "-H" => args.next_if(|value| value.contains(':')).map(String::as_str),
-            arg => arg.strip_prefix("--header=").or_else(|| arg.strip_prefix("-H")),
+            "--header" | "--headers" | "-H" => {
+                args.next_if(|value| value.contains(':') && !value.starts_with('{')).map(String::as_str)
+            }
+            arg => ["--header=", "--headers=", "-H"].iter().find_map(|flag| arg.strip_prefix(flag)),
         };
         if let Some((name, value)) = header.and_then(|header| unquote(header).split_once(':')) {
             values.extend(header_secrets(name.trim(), value.trim()));
@@ -360,6 +430,7 @@ pub fn extract_args_secrets(args: &[String]) -> Vec<String> {
             values.push(value.clone());
         }
     }
+    values.retain(|value| !is_scheme(value));
     values
 }
 

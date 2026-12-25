@@ -7,12 +7,12 @@ use std::ops::Range;
 
 /// Longer text is not searched for the lines that hide something together.
 const MAX_SEARCHED_BYTES: usize = 128 * 1024;
-/// The most groups of lines that are searched for.
-const MAX_GROUPS: usize = 4;
+/// How often the whole text may be read for them, all searches together.
+const MAX_READS: usize = 48;
 
 /// `text` with `placeholder` in place of every line that `is_unsafe`, and of every group of lines that is
 /// so together. A wrapped encoding goes on beyond the lines that give it away: the lines around them go too,
-/// up to one that `is_prose`. All of the text is replaced when that is not enough.
+/// up to one that `is_prose`. All of the text is replaced when that is not enough, or takes too long.
 pub(crate) fn hide_unsafe_lines(
     text: &str,
     placeholder: &str,
@@ -34,20 +34,34 @@ pub(crate) fn hide_unsafe_lines(
         }
         at += 1;
     }
-    for _ in 0..=MAX_GROUPS {
-        let shown = lines.join("\n");
-        if !is_unsafe(&shown) {
-            return shown;
+    // The groups from the first to the last: what is behind one is not read again for the next.
+    let mut budget = if text.len() > MAX_SEARCHED_BYTES { 0 } else { text.len() * MAX_READS };
+    let mut from = 0;
+    while from < lines.len() {
+        let mut unsafe_lines = |range: Range<usize>| {
+            let part = lines[range].join("\n");
+            budget = budget.saturating_sub(part.len());
+            is_unsafe(&part)
+        };
+        // The shortest part from here that is unsafe, looked for in steps that grow, and the shortest end
+        // of it.
+        let mut length = 1;
+        while from + length < lines.len() && !unsafe_lines(from..from + length) {
+            length *= 2;
         }
-        if shown.len() > MAX_SEARCHED_BYTES {
+        let high = (from + length).min(lines.len());
+        if high == lines.len() && !unsafe_lines(from..high) {
             break;
         }
-        // The shortest beginning that is unsafe, and the shortest end of it.
-        let end = first(1, lines.len(), |end| is_unsafe(&lines[..end].join("\n")));
-        let start = end - first(1, end, |rest| is_unsafe(&lines[end - rest..end].join("\n")));
-        hide_group(&mut lines, start..end, placeholder, |line| !line.is_empty() && !is_prose(line));
+        let end = first(from + 1, high, |end| unsafe_lines(from..end));
+        let start = end - first(1, end - from, |rest| unsafe_lines(end - rest..end));
+        if budget == 0 {
+            break;
+        }
+        from = hide_group(&mut lines, start..end, placeholder, |line| !line.is_empty() && !is_prose(line)) + 1;
     }
-    placeholder.to_owned()
+    let shown = lines.join("\n");
+    if is_unsafe(&shown) { placeholder.to_owned() } else { shown }
 }
 
 /// Put `placeholder` in the place of these lines and of those next to them that `belong`. Returns its place.
@@ -72,7 +86,7 @@ fn is_encoded_part(line: &str) -> bool {
 }
 
 /// The first number in `low..=high` for which `holds`, when it holds for every later one and for `high`.
-fn first(mut low: usize, mut high: usize, holds: impl Fn(usize) -> bool) -> usize {
+fn first(mut low: usize, mut high: usize, mut holds: impl FnMut(usize) -> bool) -> usize {
     while low < high {
         let middle = usize::midpoint(low, high);
         if holds(middle) {

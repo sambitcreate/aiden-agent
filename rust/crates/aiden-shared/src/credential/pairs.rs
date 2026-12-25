@@ -6,9 +6,9 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 
-use crate::credential::value::{ValueReader, is_already_masked};
+use crate::credential::value::{ValueReader, is_already_masked, is_mixed, phrase_end};
 use crate::credential_names::{
-    holds_digit, is_credential_flag, is_credential_name, is_plain_word, is_readable_argument,
+    holds_digit, is_credential_flag, is_credential_name, is_plain_word, is_readable_argument, name_words,
 };
 
 /// One form. Group 1 is the name, and group 2 the value, or nothing where a value of any kind starts.
@@ -47,6 +47,18 @@ fn is_table_cell(found: &Captures<'_>) -> bool {
     is_credential_name(&found[1]) && holds_digit(&found[2]) && found[2].bytes().any(|byte| byte.is_ascii_alphabetic())
 }
 
+/// A word that looks like a value, not like the next word of a sentence (`set password policy`).
+fn is_set_value(found: &Captures<'_>) -> bool {
+    let value = &found[2];
+    is_credential_name(&found[1]) && value.len() >= 6 && is_mixed(value) && !is_readable_argument(value)
+}
+
+/// `value: 12 name: token usage` counts tokens.
+fn is_value_of_name(found: &Captures<'_>) -> bool {
+    let value = &found["value"];
+    is_credential_name(&found[2]) && (value.starts_with(['"', '\'', '\\']) || is_mixed(value))
+}
+
 /// `user:password`, but not the `1000:1000` of `docker run -u`.
 fn is_password(found: &Captures<'_>) -> bool {
     !found[2].bytes().all(|byte| byte.is_ascii_digit())
@@ -73,12 +85,18 @@ fn forms() -> &'static [Form] {
                 &format!(
                     r#"(?i)\b{value}(?:QUOTE)?\s*[:=]\s*(?P<value>\\*"[^"\r\n]*"|'[^'\r\n]*'|[^\s"',{{}}\[\]]+)\s*,?\s*(?:QUOTE)?{label}(?:QUOTE)?\s*[:=]\s*(?:QUOTE)?(NAME)"#
                 ),
-                |found| is_credential_name(&found[2]),
+                is_value_of_name,
             ),
             form(
                 ",",
                 r#"QUOTE(-{0,2}NAME)QUOTE\s*,\s*(\\*"[^"\r\n]*"?|'[^'\r\n]*'?)"#,
                 is_argument,
+            ),
+            // `aws ssm put-parameter --name /prod/db_password --value x`
+            form(
+                "--value",
+                r#"--name[ =]+(?:[^\s"']*/)?(NAME)[ \t]+(?:--[a-z-]+(?:[ =][^\s-]\S*)?[ \t]+){0,3}?--value[ =]+("[^"\r\n]*"|'[^'\r\n]*'|\S+)"#,
+                names_credential,
             ),
             form("</", r"<(?:[A-Za-z0-9]+:)?(NAME)(?:\s[^<>]*)?>\s*([^<>\s][^<>]*)</", names_credential),
             form("|", r"\|\s*[*`]*(NAME)[*`]*\s*\|\s*`?([^\s|`]{8,})`?\s*\|", is_table_cell),
@@ -86,7 +104,12 @@ fn forms() -> &'static [Form] {
             form("@", r"(?i)([a-z0-9_.-]+):([^\s@/:]+)@(?:tcp|udp|unix)\(", is_password),
             form("'", r"(?i)\b(password|identified[ \t]+by)[ \t]+('[^'\r\n]+'?)", |_| true),
             form("login", r"(?i)\blogin\s+(\S+)\s+password\s+(\S+)", |found| !is_plain_word(&found[2])),
-            form("%3", r#"(?i)%(?:3f|26)([a-z0-9_.-]{1,64})%3d((?:[^%&\s"'<>]|%2[0-5789a-f]|%[013-9a-f][0-9a-f])+)"#, names_credential),
+            // `aws configure set aws_secret_access_key x`, `git config github.token x`, `ENV API_KEY x`.
+            form(
+                "",
+                r#"\b(?i:(?:(?:config|configure)[ \t]+)?set|config|env|arg|setx)[ \t]+(?:--?[a-z][a-z-]*[ \t]+)*(?:[^\s"'=]*[/:])?_?(NAME)[ \t]+("[^"\r\n]*"|'[^'\r\n]*'|[^\s"']+)"#,
+                is_set_value,
+            ),
         ]
         .into_iter()
         .flatten()
@@ -100,7 +123,7 @@ fn mask_curl_options(text: &str, placeholder: &str) -> String {
     static COMMAND: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\bcurl\b(?:\\\r?\n|[^\r\n])*").ok());
     static OPTION: LazyLock<Option<Regex>> = LazyLock::new(|| {
         Regex::new(concat!(
-            r"\s(?:(?:-u|-U|--user|--proxy-user)(?:[ \t]*|=)",
+            r"\s(?:(?:-[A-Za-z0-9#]{0,12}[uU]|--user|--proxy-user)(?:[ \t]*|=)",
             r#"(?:'[^':\r\n]*:([^'\r\n]+)|"[^":\r\n]*:([^"\r\n]+)|[^\s:'"]*:([^\s'"]+))"#,
             r#"|-b[ \t]*('[^'=\r\n]+=[^'\r\n]*'?|"[^"=\r\n]+=[^"\r\n]*"?|[^\s'"=]+=[^\s'"]+))"#,
         ))
@@ -124,6 +147,55 @@ fn mask_curl_options(text: &str, placeholder: &str) -> String {
     command.replace_all(text, |line: &Captures<'_>| option.replace_all(&line[0], masked).into_owned()).into_owned()
 }
 
+/// `docker login -u bob -p x`: the option of a login is a password, unless it is a number.
+fn mask_login_options(text: &str, placeholder: &str) -> String {
+    static COMMAND: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\blogin\b(?:\\\r?\n|[^\r\n|;&])*").ok());
+    static OPTION: LazyLock<Option<Regex>> =
+        LazyLock::new(|| Regex::new(r#"(\s-p[ \t=]*)("[^"\r\n]*"?|'[^'\r\n]*'?|[^\s"']+)"#).ok());
+    let (Some(command), Some(option)) = (COMMAND.as_ref(), OPTION.as_ref()) else { return text.to_owned() };
+    let masked = |found: &Captures<'_>| {
+        let value = found[2].trim_matches(['"', '\'']);
+        let readable = value.bytes().all(|byte| byte.is_ascii_digit())
+            || value.starts_with(placeholder)
+            || value.starts_with(['$', '<', '-'])
+            || is_already_masked(value);
+        if readable { found[0].to_owned() } else { format!("{}{placeholder}", &found[1]) }
+    };
+    command.replace_all(text, |line: &Captures<'_>| option.replace_all(&line[0], masked).into_owned()).into_owned()
+}
+
+/// `?next=%2Fa%3Ftoken%3Dx`: a setting in an address that is a value itself. Read by hand, because a name
+/// that owns nothing must not have its value read for it.
+fn mask_encoded_query(text: &str, placeholder: &str) -> String {
+    static NAME: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"(?i)%(?:3f|26)([a-z0-9_.-]{1,64})%3d").ok());
+    let Some(name) = NAME.as_ref() else { return text.to_owned() };
+    let mut out = String::with_capacity(text.len());
+    let (mut copied, mut search) = (0usize, 0usize);
+    while let Some((found, name)) =
+        name.captures_at(text, search).and_then(|found| Some((found.get(0)?, found.get(1)?)))
+    {
+        search = found.end();
+        if !is_credential_name(name.as_str()) || is_already_masked(&text[search..]) {
+            continue;
+        }
+        let rest = &text[search..];
+        // Up to the next setting, encoded or not.
+        let end = rest.char_indices().find(|(at, ch)| {
+            ch.is_whitespace()
+                || matches!(ch, '&' | '"' | '\'' | '<' | '>')
+                || rest.get(*at..at + 3).is_some_and(|code| code == "%26")
+        });
+        let end = search + end.map_or(rest.len(), |(at, _)| at);
+        if end > search {
+            out.push_str(&text[copied..search]);
+            out.push_str(placeholder);
+            (copied, search) = (end, end);
+        }
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
 /// Mask the values of these forms. `cut` says that the text was cut at its end.
 pub(crate) fn mask_credential_pairs(text: &str, placeholder: &str, cut: bool) -> String {
     let mut text = text.to_owned();
@@ -132,7 +204,16 @@ pub(crate) fn mask_credential_pairs(text: &str, placeholder: &str, cut: bool) ->
             text = mask_form(&text, form, placeholder, cut);
         }
     }
-    if text.contains("curl") { mask_curl_options(&text, placeholder) } else { text }
+    for (hint, mask) in [
+        ("curl", mask_curl_options as fn(&str, &str) -> String),
+        ("login", mask_login_options),
+        ("%3", mask_encoded_query),
+    ] {
+        if text.contains(hint) {
+            text = mask(&text, placeholder);
+        }
+    }
+    text
 }
 
 fn mask_form(text: &str, form: &Form, placeholder: &str, cut: bool) -> String {
@@ -150,7 +231,12 @@ fn mask_form(text: &str, form: &Form, placeholder: &str, cut: bool) -> String {
         };
         let span = if value.is_empty() {
             let start = values.start(text, &first.range(), value.start());
-            start.and_then(|start| Some(start..values.end(text, &first.range(), start)?))
+            start.and_then(|start| {
+                let end = values.end(text, &first.range(), start)?;
+                // `value: korrekt pferd9` on a line of its own.
+                let words = name_words(first.as_str()).pop().filter(|_| text[end..].starts_with(' '));
+                Some(start..words.and_then(|last| phrase_end(text, &last, end)).unwrap_or(end))
+            })
         } else {
             Some(value.range())
         };

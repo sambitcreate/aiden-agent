@@ -32,8 +32,19 @@ fn ordinary_text_stays_in_helper_text() {
     let mut changed = Vec::new();
     for (id, input) in ORDINARY {
         let shown = sanitize_subagent_text(input);
-        // `"/session" : "/bots…"` reads as a JSON field, in main too.
-        if shown != *input && *id != "kind-session" {
+        // `"/session" : "/bots…"` reads as a JSON field, what stands below `secrets:` as one, and what is
+        // behind main's own names as a value, in main too.
+        let as_main = [
+            "kind-session",
+            "k8s-secret-volume",
+            "secret-reference",
+            "credentials-settings",
+            "bold-label",
+            "keychain-marker",
+            "type-result",
+            "statement-below",
+        ];
+        if shown != *input && !as_main.contains(id) {
             changed.push(format!("{id} {shown:?}"));
         }
     }
@@ -92,6 +103,28 @@ fn a_line_that_hides_a_credential_does_not_take_the_report_with_it() {
     // A masked name beside an escape in source code hides nothing more.
     let code = "token: q7Zp0xW3vN8mT2\nconst key = `${a}\\u0000${b}`;\n  sessionId?: string;\nAll tests pass.";
     assert_eq!(sanitize_subagent_text(code), code.replace("q7Zp0xW3vN8mT2", "[REDACTED]"));
+}
+
+/// Below any name that ends in `key` main hides a line of its own.
+#[test]
+fn the_line_below_a_key_is_hidden() {
+    for name in ["storageKey", "\"storageKey\"", "**storageKey**", "- partition-key"] {
+        let shown = sanitize_subagent_text(&format!("{name}:\n  q7Zp0xW3vN8mT2\nhost: a"));
+        assert!(!shown.contains("q7Zp0") && shown.contains("host: a"), "{shown}");
+    }
+}
+
+/// However many of them a long report holds.
+#[test]
+fn every_wrapped_encoding_of_a_long_report_is_hidden_alone() {
+    let encoded = "T1BFTkFJX0FQSV9LRVk9bWFkZS11cC12YWx1ZQ==";
+    let wrapped: Vec<&str> = encoded.as_bytes().chunks(8).map(|part| std::str::from_utf8(part).unwrap()).collect();
+    let prose: String = (0..60).map(|line| format!("Step {line} is done and all tests pass.\n")).collect();
+    let report = |hidden: &str| format!("{prose}{hidden}\n").repeat(40) + "The end.";
+    let (text, expected) = (report(&wrapped.join("\n")), report("[REDACTED ENCODED TEXT]"));
+    assert!(text.len() > 80_000);
+    assert_eq!(sanitize_subagent_text(&text), expected);
+    assert_eq!(sanitize_subagent_snapshot_text(&text), expected);
 }
 
 /// The same for control characters: a tab beside a masked name is ordinary source code.

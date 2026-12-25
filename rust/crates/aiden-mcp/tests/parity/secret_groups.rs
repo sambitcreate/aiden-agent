@@ -240,6 +240,21 @@ fn every_credential_of_a_connectors_settings_is_registered() {
         ("DATABASE_URL", format!("postgres://app:{SECRET}@db/x")),
         ("DATABASE_DSN", format!("app:{SECRET}@tcp(db:3306)/x")),
         ("DB", format!("host=db user=app password={SECRET}")),
+        // The setup that mcp-remote documents: `--header Authorization:${AUTH_HEADER}`.
+        ("AUTH_HEADER", format!("Bearer {SECRET}")),
+        ("MCP_AUTH_HEADER", format!("Bearer {SECRET}")),
+        ("AUTHORIZATION_HEADER", format!("Bearer {SECRET}")),
+        ("API_KEY_HEADER", SECRET.to_owned()),
+        ("API_KEY_HEADER", format!("X-Api-Key: {SECRET}")),
+        ("HEADERS", format!("Authorization: Bearer {SECRET}")),
+        ("HEADERS", format!("Accept: text/html, Authorization: Bearer {SECRET}")),
+        ("CUSTOM_HEADERS", format!("Authorization=Bearer {SECRET}")),
+        ("CONFIG_YAML", format!("url: https://h.example\ntoken: {SECRET}\n")),
+        ("SERVERS", format!("[{{\"token\":\"{SECRET}\"}}]")),
+        ("BASIC_AUTH", format!("bob:{SECRET}")),
+        ("API_CREDENTIALS", format!("bob:{SECRET}")),
+        ("GITHUB_AUTH", format!("token {SECRET}")),
+        ("TOKENS", format!("{SECRET},other-1234")),
     ] {
         if !extract_env_secrets(&setting(name, &value)).iter().any(|value| value == SECRET) {
             missed.push(format!("env {name}={value}"));
@@ -274,6 +289,10 @@ fn every_credential_of_a_connectors_settings_is_registered() {
         vec!["--headers".into(), format!("{{\"Authorization\": \"Bearer {SECRET}\"}}")],
         vec!["--config".into(), format!("{{\"apiKey\":\"{SECRET}\"}}")],
         vec!["-c".into(), format!("API_KEY={SECRET} exec server")],
+        vec!["--headers".into(), format!("Authorization: Bearer {SECRET}")],
+        vec!["-e".into(), format!("AUTH_HEADER=Bearer {SECRET}")],
+        vec!["sh".into(), "-c".into(), format!("curl -H 'Authorization: Bearer {SECRET}' https://h")],
+        vec!["bash".into(), "-lc".into(), format!("npx y --api-key {SECRET}")],
     ] {
         if !extract_args_secrets(&args).iter().any(|value| value == SECRET) {
             missed.push(format!("args {args:?}"));
@@ -301,6 +320,12 @@ fn ordinary_settings_are_not_registered() {
         ("API_URL", "https://h.example/api/v1/projects/12345678"),
         ("OPTIONS", "{\"theme\": \"dark-theme-2\", \"maxTokens\": 4096, \"list\": [\"a\", 1]}"),
         ("DB", "host=db.example user=app port=5432"),
+        // The name of a header, and a scheme alone.
+        ("AUTH_HEADER", "Authorization"),
+        ("API_KEY_HEADER", "x-api-key"),
+        ("HEADERS", "Accept: text/html, X-Mode: production-1"),
+        ("CUSTOM_HEADERS", "Authorization=Bearer"),
+        ("CONFIG_YAML", "url: https://h.example\ntokenTimeout: 30000000\n"),
     ] {
         assert_eq!(extract_env_secrets(&setting(name, value)), Vec::<String>::new(), "{name}");
     }
@@ -316,6 +341,8 @@ fn ordinary_settings_are_not_registered() {
     let args = ["--user", "1000:1000", "--mode", "production", "--port=8080", "server.js", "--config", "{\"port\": 1}"];
     let found = extract_args_secrets(&args.map(str::to_owned));
     assert!(found.iter().all(|value| value == "1000"), "{found:?}");
+    let shell = extract_args_secrets(&["sh", "-c", "exec node server.js --mode production-1"].map(str::to_owned));
+    assert_eq!(shell, Vec::<String>::new());
     let cookie = extract_header_secrets(&setting("Cookie", "theme=dark; sid=q7Zp0xW3vN8"));
     assert!(!cookie.iter().any(|value| value == "dark"), "{cookie:?}");
 }

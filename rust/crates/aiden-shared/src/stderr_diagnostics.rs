@@ -14,19 +14,16 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::credential::blocks::{CredentialBlocks, Indent};
+use crate::credential::carried::{Awaited, MAX_PAIR_LINES, MAX_STRING_LINES, awaits_value};
 use crate::credential::value::starts_setting;
-use crate::credential_names::{is_credential_flag, is_credential_name};
 use crate::credential_text::is_putty_sentence;
-use crate::redaction::{leaves_credential_open, redact_cut_diagnostic_text, redact_diagnostic_text};
+use crate::redaction::{
+    DIAGNOSTIC_PLACEHOLDER, open_credential_quote, redact_cut_diagnostic_text, redact_diagnostic_text,
+};
 
 pub const DEFAULT_STDERR_MAX_BUFFER_BYTES: usize = 64 * 1024;
 const MIN_BUFFER_BYTES: usize = 256;
-/// The most lines of a quoted value. A quote that closes later belongs to other text.
-const MAX_STRING_LINES: usize = 20;
-
-/// The most settings between `name: DB_PASSWORD` and its `value: x`.
-const MAX_PAIR_LINES: usize = 2;
-
 /// `stripAnsi`: remove CSI, OSC and two-byte escape sequences.
 pub fn strip_ansi(text: &str) -> String {
     static ESCAPE: LazyLock<Option<Regex>> =
@@ -139,58 +136,9 @@ const KEY_HEADERS: [&str; 9] = [
     "Private-Lines:",
 ];
 
-/// What a record that names a credential still waits for.
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
-enum Awaited {
-    /// The value, on the next line with text.
-    #[default]
-    Value,
-    /// More lines `- item`.
-    List,
-    /// A setting `value: x` close behind `name: DB_PASSWORD`.
-    Pair,
-    /// Every indented line of a YAML block.
-    Block,
-    /// The end of a quoted value.
-    String,
-}
-
-/// What a line leaves open when it ends in a credential's name or in its value.
-fn awaits_value(line: &str) -> Option<Awaited> {
-    static NAMED: LazyLock<Option<Regex>> = LazyLock::new(|| {
-        Regex::new(concat!(
-            r#"([A-Za-z][A-Za-z0-9_.-]*(?: [A-Za-z]+){0,2})(?:\\*["'])?\s*[:=]\s*"#,
-            r"(?:[!&]\S+\s+)*([|>][-+0-9]{0,2})?(?:\s+#.*)?\s*$",
-        ))
-        .ok()
-    });
-    let trimmed = line.trim_end();
-    let header = trimmed.strip_suffix("Bearer").or_else(|| trimmed.strip_suffix("bearer"));
-    if header.is_some_and(|before| before.trim().is_empty() || before.to_ascii_lowercase().contains("authorization")) {
-        return Some(Awaited::Value);
-    }
-    static PAIR: LazyLock<Option<Regex>> = LazyLock::new(|| {
-        let name = r"[A-Za-z][A-Za-z0-9_.-]*";
-        Regex::new(&format!(
-            r#"(?i)\b(?:name|key|header|variable)["']?\s*[:=]\s*["']?({name})["']?\s*,?$|\s--?({name})\s*\\$"#
-        ))
-        .ok()
-    });
-    if let Some(found) = PAIR.as_ref()?.captures(trimmed) {
-        // `tool --password \` has its value on the next line of the command.
-        if found.get(2).is_some_and(|flag| is_credential_flag(flag.as_str())) {
-            return Some(Awaited::Value);
-        }
-        if found.get(1).is_some_and(|name| is_credential_name(name.as_str())) {
-            return Some(Awaited::Pair);
-        }
-    }
-    if let Some(found) = NAMED.as_ref()?.captures(trimmed)
-        && is_credential_name(&found[1])
-    {
-        return Some(if found.get(2).is_some() { Awaited::Block } else { Awaited::Value });
-    }
-    leaves_credential_open(line).then_some(Awaited::String)
+/// Whether blanks stand in front of the text, behind the sign of a diff too.
+fn is_indented(line: &str) -> bool {
+    Indent::of(line).blanks > usize::from(line.starts_with(['+', '-']))
 }
 
 fn ends_in_separator(line: &str) -> bool {
@@ -250,6 +198,8 @@ pub struct StderrDiagnosticFramer {
     awaited: Awaited,
     /// The rest of a YAML block that outgrew the bound.
     discarding_named: bool,
+    /// The names around the settings of the lines so far (`credentials:`).
+    around: CredentialBlocks,
 }
 
 impl StderrDiagnosticFramer {
@@ -271,6 +221,7 @@ impl StderrDiagnosticFramer {
             named: Block::default(),
             awaited: Awaited::default(),
             discarding_named: false,
+            around: CredentialBlocks::default(),
         }
     }
 
@@ -320,8 +271,9 @@ impl StderrDiagnosticFramer {
 
     fn handle_line(&mut self, raw: &str) {
         let line = strip_ansi(raw);
+        let line = self.around.mask_line(&line, DIAGNOSTIC_PLACEHOLDER).unwrap_or(line);
         if self.discarding_named {
-            if line.trim().is_empty() || line.starts_with([' ', '\t']) {
+            if line.trim().is_empty() || is_indented(&line) {
                 self.discarding_pem &= !ends_private_key(&line);
                 return;
             }
@@ -371,7 +323,7 @@ impl StderrDiagnosticFramer {
     fn continue_named(&mut self, line: String) {
         let blank = line.trim().is_empty();
         let ends = match self.awaited {
-            Awaited::Block => !blank && !line.starts_with([' ', '\t']),
+            Awaited::Block => !blank && !is_indented(&line),
             // The value is empty: this line is a setting of its own.
             Awaited::Value => starts_setting(&line, line.len() - line.trim_start().len()),
             Awaited::List => !line.trim_start().starts_with("- "),
@@ -432,7 +384,7 @@ impl StderrDiagnosticFramer {
             return;
         }
         self.named.push(line);
-        if self.awaited == Awaited::String && !leaves_credential_open(&self.named.lines.join("\n")) {
+        if self.awaited == Awaited::String && open_credential_quote(&self.named.lines.join("\n")).is_none() {
             self.emit_named();
         }
     }

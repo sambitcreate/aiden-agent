@@ -9,7 +9,7 @@
 
 use std::ops::Range;
 
-use crate::credential_names::{is_ordinary_sentence, name_words};
+use crate::credential_names::{has_plain_words, is_ordinary_sentence, name_words};
 use crate::js::is_js_whitespace;
 
 /// The most bytes of an object or a list that are read to find its end.
@@ -103,7 +103,12 @@ pub(crate) fn is_already_masked(value: &str) -> bool {
     let shown = value.trim_start_matches('*');
     if value.len() - shown.len() >= 3 {
         // The last characters may be shown. A longer rest is not.
-        return shown.bytes().take_while(u8::is_ascii_alphanumeric).count() <= 6;
+        let last = shown.bytes().take_while(u8::is_ascii_alphanumeric).count();
+        let ends =
+            |ch: char| is_js_whitespace(ch) || matches!(ch, '"' | '\'' | '`' | ',' | ';' | ')' | '}' | ']' | '<');
+        let rest = &shown[last..];
+        return last <= 6
+            && (rest.is_empty() || rest.starts_with(ends) || rest.starts_with(['.', '&', '@', '\\', '|']));
     }
     mask_end(value).is_some()
 }
@@ -214,8 +219,24 @@ pub(crate) fn skip_marks(text: &str, value: usize, yaml: bool) -> usize {
         }
     }
     let mut at = value;
-    while yaml && text[at..].starts_with(['!', '&']) {
-        let tag = text[at..].bytes().take(65).take_while(|byte| byte.is_ascii_graphic()).count();
+    // `<b>Password:</b> <code>x</code>`, but not `<password>`, which waits for a value.
+    while let Some(length) = text[at..].strip_prefix('<').and_then(html_tag_end) {
+        let next = at + 1 + length;
+        if text[at..].starts_with("</") {
+            at = skip_blanks(text, next);
+            continue;
+        }
+        if text[next..].is_empty() || text[next..].starts_with(is_js_whitespace) {
+            break;
+        }
+        at = next;
+    }
+    while yaml && text[at..].starts_with(['!', '&']) && !is_reference_type(&text[at..]) {
+        let anchor = text[at..].starts_with('&');
+        let class = |byte: &u8| {
+            if anchor { byte.is_ascii_alphanumeric() || b"&_-".contains(byte) } else { byte.is_ascii_graphic() }
+        };
+        let tag = text[at..].bytes().take(65).take_while(class).count();
         let next = skip_blanks(text, at + tag);
         if !(2..=64).contains(&tag) || next == at + tag {
             break;
@@ -223,6 +244,33 @@ pub(crate) fn skip_marks(text: &str, value: usize, yaml: bool) -> usize {
         at = next;
     }
     at
+}
+
+/// Where a tag without attributes ends whose `<` is in front of `rest`: `/b>`, `br/>`.
+fn html_tag_end(rest: &str) -> Option<usize> {
+    const TAGS: [&str; 14] =
+        ["b", "br", "code", "dd", "dt", "em", "i", "kbd", "p", "pre", "span", "strong", "td", "tt"];
+    let end = rest.bytes().take(9).position(|byte| byte == b'>')?;
+    TAGS.contains(&rest[..end].trim_matches('/')).then_some(end + 1)
+}
+
+/// `false` and `null` at the end of a setting: no credential (`persist-credentials: false`).
+fn is_truth_value(value: &str) -> bool {
+    ["true", "false", "null", "undefined", "None"].iter().any(|word| {
+        value.strip_prefix(word).is_some_and(|rest| {
+            let behind = rest.trim_start_matches([' ', '\t']);
+            behind.is_empty()
+                || behind.starts_with(['\r', '\n', ',', ';', '}', ')', ']'])
+                || (behind.len() < rest.len() && behind.starts_with('#'))
+        })
+    })
+}
+
+/// The members of a type in source code: `{ path; kind; parts?: Parts }`.
+fn is_type_literal(text: &str, start: usize) -> bool {
+    let inside = &text[start..text.floor_char_boundary(start + MAX_CODE_BYTES)];
+    let inside = inside.split_inclusive('}').next().unwrap_or_default();
+    inside.starts_with('{') && inside.contains(';') && !inside.contains(['"', '\'', '`', '=']) && !is_mixed(inside)
 }
 
 /// Whether the value is source code that names a type, a function or a path instead of a secret.
@@ -242,6 +290,15 @@ fn is_code(text: &str, separator: &str, value: usize) -> bool {
         "usize",
     ];
     let rest = &text[value..];
+    // `typeof token === "string"`
+    if separator.contains("==")
+        && let Some(word) = rest.strip_prefix(['"', '\''])
+    {
+        let end = word.bytes().take_while(u8::is_ascii_lowercase).count();
+        if TYPES.contains(&&word[..end]) && word[end..].starts_with(['"', '\'']) {
+            return true;
+        }
+    }
     // `Token::new()` is a path.
     if separator.ends_with(':') && rest.starts_with(':') {
         return true;
@@ -255,23 +312,241 @@ fn is_code(text: &str, separator: &str, value: usize) -> bool {
     let after = &rest[word..];
     if separator.contains(':')
         && TYPES.contains(&&rest[..word])
-        && (after.is_empty() || after.starts_with([';', ',', ')', '}', '\n', '\r', '[']) || after.starts_with(" |"))
+        && (after.is_empty()
+            || after.starts_with([';', ',', ')', '}', '\n', '\r', '['])
+            || after.starts_with(" |")
+            || after.starts_with(" }"))
     {
         return true;
     }
     let mut rest = rest;
+    if rest.starts_with("typeof ") || is_generic_type(separator, rest) {
+        return true;
+    }
+    // `"a".repeat(64)`
+    if rest.starts_with(['"', '\'']) && rest.get(3..).is_some_and(|call| call.starts_with(".repeat(")) {
+        return true;
+    }
     for keyword in ["await ", "async ", "new "] {
         rest = rest.strip_prefix(keyword).unwrap_or(rest);
     }
+    // `Some(Arc::new(move || call()))`, but not `Some("x")`.
+    rest = rest.strip_prefix("Some(").filter(|inner| inner.contains("::")).unwrap_or(rest);
     let path = rest.bytes().take_while(|byte| byte.is_ascii_alphabetic() || matches!(byte, b'.' | b'_' | b':')).count();
     let Some(call) = rest[path..].strip_prefix('(') else { return false };
-    let Some((arguments, after)) = call.split_once(')') else { return false };
+    let name = &rest[..path];
+    let long = name.contains(['.', '_', ':']) || name[1.min(path)..].bytes().any(|byte| byte.is_ascii_uppercase());
+    let line = &call[..line_end(call, 0)];
+    // `createSender({` goes on in the next lines.
+    let open = || long.then_some((line, ""));
+    let Some((arguments, after)) = line.split_once(')').or_else(open).or_else(|| call.split_once(')')) else {
+        return false;
+    };
     if path == 0 {
         // `() => {}` and `(id: string) => id`.
         return after.trim_start().starts_with("=>");
     }
-    let plain = !arguments.contains(['"', '\'', '`', '(']) || &rest[..path] == "Symbol";
+    // `hunter(q7Zp0)` is a password.
+    // `path.join(root, "id")` works on something else than its strings.
+    let member = name.contains(['.', ':']) && !arguments.starts_with(['"', '\'', '`']);
+    let plain = name == "Symbol"
+        || (member || !arguments.contains(['"', '\'', '`', '(']))
+            && !arguments.split(|ch: char| !ch.is_ascii_alphanumeric()).any(mixes_digits);
     path >= 3 && plain && (after.is_empty() || after.starts_with([';', ',', ')', '}', '.', '\n', '\r', '?', ' ']))
+}
+
+/// `LazyLock<Option<Regex>> =`: a type with parameters, behind the colon of a declaration.
+fn is_generic_type(separator: &str, rest: &str) -> bool {
+    let name = rest.bytes().take_while(|byte| byte.is_ascii_alphabetic() || matches!(byte, b'_' | b':')).count();
+    let class = |byte: &u8| byte.is_ascii_alphanumeric() || b"_:<>, &[]()'".contains(byte);
+    let length = rest.bytes().take_while(class).count();
+    let written = rest[..length].trim_end();
+    let behind = &rest[length..];
+    let ends = behind.is_empty() || behind.starts_with(['=', ';', '{', '}', '\r', '\n']);
+    let generic = name > 0 && rest[name..].starts_with('<') && written.ends_with(['>', ',', ')']) && ends;
+    separator.contains(':') && (generic || is_reference_type(rest)) && !mixes_digits(written)
+}
+
+/// `&str`, `&[u8]`, `&mut Token`: the type of a parameter in Rust.
+fn is_reference_type(rest: &str) -> bool {
+    let Some(kind) = rest.strip_prefix('&') else { return false };
+    let kind = kind.strip_prefix("mut ").unwrap_or(kind).trim_start_matches('[');
+    let length = kind.bytes().take_while(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b':')).count();
+    let known =
+        matches!(&kind[..length], "str" | "u8" | "dyn" | "impl" | "self") || kind.starts_with(char::is_uppercase);
+    let behind = kind[length..].trim_start_matches(']');
+    known && (behind.is_empty() || behind.starts_with([',', ')', ';', '<', ' ', '\r', '\n']))
+}
+
+/// Whether a letter follows a digit, as in no name of a variable that is not generated: `q7Zp0`, not `user1`.
+pub(crate) fn mixes_digits(word: &str) -> bool {
+    word.as_bytes().windows(2).any(|pair| pair[0].is_ascii_digit() && pair[1].is_ascii_alphabetic())
+}
+
+/// Whether letters and digits stand in one word: what a value looks like and a word of a sentence does not.
+pub(crate) fn is_mixed(value: &str) -> bool {
+    value.split(|ch: char| !ch.is_ascii_alphanumeric()).any(|word| {
+        word.bytes().any(|byte| byte.is_ascii_digit()) && word.bytes().any(|byte| byte.is_ascii_alphabetic())
+    })
+}
+
+/// `<your password here>`: words in angle brackets that ask for a value. `${{ secrets.DEPLOY_TOKEN }}` names one.
+pub(crate) fn placeholder_end(value: &str) -> Option<usize> {
+    if let Some(inside) = value.strip_prefix("${{") {
+        let named = |byte: &u8| byte.is_ascii_alphabetic() || matches!(byte, b' ' | b'_' | b'.' | b'-');
+        let length = inside.bytes().take(128).take_while(named).count();
+        return (inside[..length].contains('.') && inside[length..].starts_with("}}")).then_some(length + 5);
+    }
+    let inside = value.strip_prefix('<')?;
+    let length = inside
+        .bytes()
+        .take(65)
+        .take_while(|byte| byte.is_ascii_alphabetic() || matches!(byte, b' ' | b'_' | b'-' | b'.' | b'\''))
+        .count();
+    ((2..=64).contains(&length) && inside[length..].starts_with('>')).then_some(length + 2)
+}
+
+/// Whether the text behind a `,` or `;` in a bare value is something else than the rest of the value: a
+/// setting (`Password=a;Timeout=3`), an address, a string, or the next statement of source code.
+/// `compact` says that the value's own name has no blank behind its `:`, so its neighbour has none either.
+fn starts_neighbour(text: &str, at: usize, value: &str, compact: bool) -> bool {
+    let bytes = text.as_bytes();
+    let rest = &text[at..];
+    if rest.is_empty()
+        || rest.starts_with(is_js_whitespace)
+        || rest.starts_with(['"', '\'', '`', '\\', '[', '{', '(', ']', '}', ')'])
+        || starts_setting(text, at)
+    {
+        return true;
+    }
+    let run =
+        |from: usize, class: fn(&u8) -> bool| bytes[from..].iter().take(65).take_while(|byte| class(byte)).count();
+    let name = run(at, |byte| byte.is_ascii_alphanumeric() || b"_.-$".contains(byte));
+    let first = bytes[at];
+    if name > 64 || !(first.is_ascii_alphabetic() || matches!(first, b'_' | b'$')) {
+        return false;
+    }
+    let word = &rest[..name];
+    match bytes.get(at + name) {
+        // `https://…`, and `host:a` beside `token:b`.
+        Some(b':') => compact || rest[name..].starts_with("://"),
+        // `;User Id=sa`, `;Initial Catalog=x`.
+        Some(b' ') => {
+            let second = run(at + name + 1, u8::is_ascii_alphabetic);
+            let named = bytes.get(at + name + 1 + second) == Some(&b'=');
+            let title = first.is_ascii_uppercase() || word.eq_ignore_ascii_case("user");
+            (named && title && second > 0) || (is_statement(word) && !mixes_digits(value))
+        }
+        // `t.token=e;r(n)`
+        Some(b'(') => !is_mixed(value) && !is_mixed(word),
+        _ => is_statement(word) && !is_mixed(value),
+    }
+}
+
+fn is_statement(word: &str) -> bool {
+    ["break", "case", "const", "continue", "delete", "else", "function", "let", "new", "return", "throw", "var", "void"]
+        .contains(&word)
+}
+
+/// The end of a bare value that the name of a credential owns. A password holds every character, so `,`,
+/// `;`, `<` and `>` end it only where something else starts behind them.
+fn owned_value_end(text: &str, name: &Range<usize>, value: usize) -> usize {
+    let bytes = text.as_bytes();
+    let compact = text[name.end..value].ends_with(':');
+    for (offset, ch) in text[value..].char_indices() {
+        let at = value + offset;
+        let next = at + ch.len_utf8();
+        let rest = &text[next..];
+        // The start of a long value says enough: it may have thousands of these marks.
+        let start = || &text[value..text.floor_char_boundary(at.min(value + MAX_CODE_BYTES))];
+        let ends = match ch {
+            ',' | ';' => offset == 0 || starts_neighbour(text, next, start(), compact),
+            '<' => starts_tag(rest),
+            '>' => {
+                offset == 0
+                    || rest.is_empty()
+                    || rest.starts_with(is_js_whitespace)
+                    || rest.starts_with(['<', ',', ';', ')', ']', '}', '"', '\'', '`', '|'])
+            }
+            '&' => {
+                let name =
+                    rest.bytes().take_while(|byte| byte.is_ascii_alphanumeric() || b"_.%+-".contains(byte)).count();
+                name > 0 && bytes.get(next + name) == Some(&b'=')
+            }
+            ch => is_js_whitespace(ch),
+        };
+        if ends {
+            return at;
+        }
+    }
+    text.len()
+}
+
+/// Whether the value of a string `NAME=value` is all of it: an environment variable's, an argument's, and a
+/// password's when no other setting follows. A token has no blanks.
+fn may_hold_blanks(text: &str, name: &Range<usize>, value: &str) -> bool {
+    let start = word_start(text.as_bytes(), name.start);
+    let word = &text[start..name.end];
+    let environment = !word.bytes().any(|byte| byte.is_ascii_lowercase());
+    if environment || text[..start].ends_with("--") || text[start..].starts_with("--") {
+        return true;
+    }
+    let last = name_words(word).pop().unwrap_or_default();
+    let phrase = ["pass", "password", "passphrase", "passwd", "pwd"].iter().any(|kind| last.ends_with(kind));
+    phrase && value.len() <= 80 && !value.contains(['=', ':']) && value.split_whitespace().count() <= 7
+}
+
+/// Whether `rest` is a tag behind its `<`: `/password>`, `br>`.
+fn starts_tag(rest: &str) -> bool {
+    let name = rest.trim_start_matches('/');
+    let length = name.bytes().take(17).take_while(u8::is_ascii_alphanumeric).count();
+    rest.starts_with('/')
+        || ((1..=16).contains(&length)
+            && !mixes_digits(&name[..length])
+            && name[length..].trim_start_matches('/').starts_with('>'))
+}
+
+/// The end of the string that opens right in front of the name of `value`: `"DB_PASSWORD=a b"`,
+/// `'--password=a b'`. `None` without such a quote, or when the string does not end on this line.
+fn enclosing_string_end(text: &str, name: &Range<usize>, value: usize) -> Option<(usize, bool)> {
+    let bytes = text.as_bytes();
+    let word = bytes[..name.start]
+        .iter()
+        .rev()
+        .take(128)
+        .take_while(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        .count();
+    let opening = name.start - word;
+    let quote = opening.checked_sub(1).map(|at| bytes[at]).filter(|byte| matches!(byte, b'"' | b'\''))?;
+    let depth = bytes[..opening - 1].iter().rev().take(MAX_ESCAPES + 1).take_while(|byte| **byte == b'\\').count();
+    // `"cookie": "a=1"` quotes the name alone.
+    if depth > MAX_ESCAPES || !text[name.end..value].trim_start().starts_with([':', '=']) {
+        return None;
+    }
+    let mut slashes = 0usize;
+    for (offset, ch) in text[value..].char_indices() {
+        let at = value + offset;
+        if ch == '\\' {
+            slashes += 1;
+            continue;
+        }
+        if ch == char::from(quote) && slashes <= depth {
+            return Some((at - slashes, true));
+        }
+        if LINE_ENDS.contains(&ch) {
+            return Some((at, false));
+        }
+        slashes = 0;
+    }
+    Some((text.len(), false))
+}
+
+/// Where the string around a header ends: `-H 'Cookie: a=1'`.
+pub(crate) fn header_string_end(text: &str, name: &Range<usize>, value: usize) -> Option<usize> {
+    // In `'Cookie: 'a=1''` the shell joins two strings.
+    let joined =
+        text[value..].starts_with(['"', '\'']) && text[value + 1..].starts_with(|ch: char| ch.is_alphanumeric());
+    enclosing_string_end(text, name, value).filter(|(_, closed)| *closed && !joined).map(|(end, _)| end)
 }
 
 /// The end of a run of bare value characters: up to whitespace, `,;<>`, or a new `&name=`.
@@ -378,10 +653,18 @@ fn string_quote(text: &str, start: usize) -> Option<usize> {
     (letters || [b"$".as_slice(), b"@", b"r#", b"Some("].contains(&&rest[..lead])).then_some(start + lead)
 }
 
-/// Whether `text` opens a string at `value` that does not end in it.
-pub(crate) fn leaves_string_open(text: &str, value: usize) -> bool {
-    string_quote(text, value).is_some_and(|quote| text.as_bytes()[quote] != b'`')
-        && ValueReader::default().string_end(text, value).is_none()
+/// The quote of the string that `text` opens at `value`, when the string does not end in it.
+pub(crate) fn open_quote(text: &str, value: usize) -> Option<&str> {
+    let at = string_quote(text, value).filter(|at| text.as_bytes()[*at] != b'`')?;
+    if ValueReader::default().string_end(text, value).is_some() {
+        return None;
+    }
+    let quote = &text[at..=at];
+    Some(if text[at..].starts_with(&quote.repeat(3)) { &text[at..at + 3] } else { quote })
+}
+
+fn rest_opens(text: &str, at: usize) -> bool {
+    matches!(text.as_bytes().get(at), Some(b'{' | b'['))
 }
 
 /// Reads the values of one text.
@@ -408,24 +691,73 @@ impl ValueReader {
         if value >= text.len() || (on_next_line(name.end, value) && starts_setting(text, value)) {
             return None;
         }
+        // `these secrets:` with a table below.
+        let statement = || {
+            let letters = text.as_bytes()[value..].iter().take(9).take_while(|byte| byte.is_ascii_lowercase()).count();
+            is_statement(&text[value..value + letters]) && !text[value + letters..].starts_with(['-', '_', '\r', '\n'])
+        };
+        if on_next_line(name.end, value) && (text[value..].starts_with("| ") || statement()) {
+            return None;
+        }
         let start = skip_marks(text, value, separator.contains(':'));
         if start >= text.len() || (on_next_line(value, start) && starts_setting(text, start)) {
+            return None;
+        }
+        // `"node_modules/cookie": {` is a path.
+        if rest_opens(text, start) && text[..word_start(text.as_bytes(), name.start)].ends_with(['/', '@']) {
+            return None;
+        }
+        // `type DesignToken = { name: string }`, `const grant: Credential = { … }`
+        let before = &text[..word_start(text.as_bytes(), name.start)];
+        let is_type = before.ends_with("type ") || (before.ends_with(": ") && separator.trim() == "=");
+        if rest_opens(text, start) && (is_type || is_type_literal(text, start)) {
+            return None;
+        }
+        // `DB_PASSWORD=<your password here>` waits for a value.
+        if placeholder_end(&text[start..]).is_some() || is_truth_value(&text[start..]) {
             return None;
         }
         let sentence = || {
             let words = name_words(&text[word_start(text.as_bytes(), name.start)..name.end]);
             let last = words.last().map_or("", String::as_str);
+            let text = &text[start..text.floor_char_boundary(start + MAX_CODE_BYTES)];
             !last.starts_with("pass")
                 && !matches!(last, "cookie" | "authorization")
-                && is_ordinary_sentence(&text[start..text.floor_char_boundary(start + MAX_CODE_BYTES)])
+                && (is_ordinary_sentence(text) || (separator.contains("**") && has_plain_words(text)))
         };
-        let sentence = text.as_bytes()[start].is_ascii_alphabetic() && sentence();
+        // `resolveFieldSecrets: resolveStoredFieldSecrets,` names a function.
+        let function = || {
+            const VERBS: [&str; 8] = ["create", "fetch", "find", "get", "load", "make", "read", "resolve"];
+            let rest = &text[start..text.floor_char_boundary(start + MAX_CODE_BYTES)];
+            let length = rest.bytes().take_while(|byte| byte.is_ascii_alphabetic() || *byte == b'_').count();
+            let words = name_words(&text[word_start(text.as_bytes(), name.start)..name.end]);
+            words.first().is_some_and(|word| VERBS.contains(&word.as_str()))
+                && name_words(&rest[..length]).len() > 1
+                && rest[length..].starts_with([',', ';', ')', '}'])
+        };
+        let sentence = text.as_bytes()[start].is_ascii_alphabetic() && (sentence() || function());
         (!sentence && !is_code(text, separator, start)).then_some(start)
     }
 
     /// Where the value that starts at `value` ends, or `None` when it has no text, or is an object whose
     /// own names have to be read.
     pub fn end(&mut self, text: &str, name: &Range<usize>, value: usize) -> Option<usize> {
+        let rest = &text[value..];
+        if rest.starts_with(['"', '\'', '`', '\\', '[', '{']) || !text[name.end..value].contains(['=', ':']) {
+            return self.value_end(text, name, value);
+        }
+        // `"DB_PASSWORD=a b"`, `'--password=a b'`: the value ends with the string around it.
+        let around = enclosing_string_end(text, name, value).filter(|(_, closed)| *closed || self.cut);
+        let Some((close, _)) = around.filter(|(close, _)| *close > value) else {
+            return self.value_end(text, name, value);
+        };
+        if &text[name.end..value] == "=" && may_hold_blanks(text, name, &text[value..close]) {
+            return Some(close);
+        }
+        self.value_end(text, name, value).map(|end| end.min(close))
+    }
+
+    fn value_end(&mut self, text: &str, name: &Range<usize>, value: usize) -> Option<usize> {
         let rest = &text[value..];
         let scheme = [5usize, 6]
             .into_iter()
@@ -468,10 +800,26 @@ impl ValueReader {
             }
         }
         let end = environment_value_end(text, name, value).unwrap_or_else(|| {
-            let end = bare_value_end(text, value);
+            let end = owned_value_end(text, name, value);
             password_words_end(text, name, end).unwrap_or(end)
         });
         (end > value).then_some(end)
+    }
+
+    /// The next value of the same name behind one that ends at `end`: `"old" -> "new"` in a plan, a diff or a
+    /// map.
+    pub fn changed_value(&mut self, text: &str, name: &Range<usize>, end: usize) -> Option<Range<usize>> {
+        let arrow = skip_blanks(text, end);
+        if arrow == end || !text.get(arrow..arrow + 2).is_some_and(|arrow| matches!(arrow, "->" | "=>")) {
+            return None;
+        }
+        let start = skip_blanks(text, arrow + 2);
+        if start == arrow + 2 || start == text.len() || text[start..].starts_with(['(', '{', '\r', '\n']) {
+            return None;
+        }
+        let value = start..self.value_end(text, name, start)?;
+        let word = &text[value.clone()];
+        (!matches!(word, "null" | "true" | "false") && !is_already_masked(word)).then_some(value)
     }
 
     /// The end of the string that opens at `start`, with every part that is joined to it: `'a''b'`,
@@ -633,12 +981,20 @@ fn password_words_end(text: &str, name: &Range<usize>, end: usize) -> Option<usi
         bytes[..start].iter().rev().take(64).take_while(|byte| matches!(byte, b' ' | b'\t' | b'-' | b'"' | b'\''));
     let line_start = start - lead.count();
     let leads = line_start == 0 || matches!(bytes[line_start - 1], b'\n' | b'\r');
-    if !leads || !["password", "passphrase", "passwd"].iter().any(|kind| last.ends_with(kind)) {
+    if leads { phrase_end(text, &last, end) } else { None }
+}
+
+/// Where the words of a password end whose first one ends at `end`: with their line. `last` is the last word
+/// of its name.
+pub(crate) fn phrase_end(text: &str, last: &str, end: usize) -> Option<usize> {
+    if !["password", "passphrase", "passwd"].iter().any(|kind| last.ends_with(kind)) {
         return None;
     }
     let stop = line_end(text, end);
     let rest = &text[end..stop];
-    // More settings on the line, or a sentence.
-    let ends = rest.len() > 80 || rest.contains([':', '=', ',', '"', '\'', '(']);
-    (!ends && rest.split_whitespace().count() <= 7).then(|| stop - (rest.len() - rest.trim_end().len()))
+    // More settings on the line, or a sentence: a passphrase is one, and no sentence has `xW3vN8` in it.
+    let whole = last.ends_with("passphrase") || (rest.len() <= 200 && is_mixed(rest));
+    let ends = rest.contains([':', '=', '"', '\'', '(', '{', '}']);
+    let short = rest.len() <= 80 && !rest.contains(',') && rest.split_whitespace().count() <= 7;
+    (!ends && (whole || short)).then(|| stop - (rest.len() - rest.trim_end().len()))
 }

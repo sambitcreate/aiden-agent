@@ -22,10 +22,11 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use regex::Regex;
 
+use crate::credential::blocks::mask_credential_blocks;
 use crate::credential::pairs::mask_credential_pairs;
 use crate::credential::value::{
-    LINE_ENDS, MAX_ESCAPE_BYTES, MAX_ESCAPES, ValueReader, bare_value_end, is_already_masked, is_only_mask,
-    leaves_string_open, line_end, mask_end, starts_word,
+    LINE_ENDS, MAX_ESCAPE_BYTES, MAX_ESCAPES, ValueReader, bare_value_end, header_string_end, is_already_masked,
+    is_only_mask, line_end, mask_end, open_quote, starts_word,
 };
 use crate::credential_names::{is_plain_word, mask_flag_values, names_ordinary_value, next_credential_assignment};
 use crate::credential_text::mask_multiline_credential_blocks;
@@ -520,44 +521,11 @@ fn without_sentence(text: &str, value: usize, end: usize) -> usize {
 }
 
 /// Where the text around a cookie or `Authorization` header ends: a header written as one quoted
-/// string (`-H 'Cookie: a=1'`) ends at that quote. Read once, up to the quote or the line's end.
+/// string (`-H 'Cookie: a=1'`) ends at that quote.
 fn header_limit(text: &str, name: &std::ops::Range<usize>, value: usize) -> usize {
-    let bytes = text.as_bytes();
     let lower = text[name.clone()].to_ascii_lowercase();
-    if !lower.ends_with("cookie") && lower != "authorization" {
-        return text.len();
-    }
-    let word = bytes[..name.start]
-        .iter()
-        .rev()
-        .take(64)
-        .take_while(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-        .count();
-    let opening = name.start - word;
-    let Some(quote) = opening.checked_sub(1).map(|at| bytes[at]).filter(|byte| matches!(byte, b'"' | b'\'')) else {
-        return text.len();
-    };
-    let depth = bytes[..opening - 1].iter().rev().take(MAX_ESCAPES + 1).take_while(|byte| **byte == b'\\').count();
-    // `"cookie": "a=1"` quotes the name alone.
-    if depth > MAX_ESCAPES || !text[name.end..value].trim_start().starts_with([':', '=']) {
-        return text.len();
-    }
-    let mut slashes = 0usize;
-    for (offset, ch) in text[value..].char_indices() {
-        let at = value + offset;
-        if ch == '\\' {
-            slashes += 1;
-            continue;
-        }
-        if ch == char::from(quote) && slashes <= depth {
-            return at - slashes;
-        }
-        if LINE_ENDS.contains(&ch) {
-            break;
-        }
-        slashes = 0;
-    }
-    text.len()
+    let header = lower.ends_with("cookie") || lower == "authorization";
+    header.then(|| header_string_end(text, name, value)).flatten().unwrap_or(text.len())
 }
 
 /// `name=value`, what an earlier pass left of it, or any word before another pair.
@@ -589,10 +557,19 @@ fn is_authorization_header(text: &str, first: &str, end: usize) -> bool {
 
 /// The next listed name and separator. A prefix (`DB_`, `X-`, `--`) does not hide a name. A letter
 /// does: `mytoken` is one word.
+/// `aiden-secret:v1:…` stands in a file for a value that is in the Keychain. Helper text masks it, because
+/// main does and reads only such a text back.
+fn is_keychain_marker(text: &str, name_end: usize, value: usize) -> bool {
+    text[..name_end].ends_with("aiden-secret") && text[name_end..].starts_with(":v1:") && value == name_end + 1
+}
+
 fn keyed_name(text: &str, mut search: usize) -> Option<NamedValue> {
     while let Some(found) = patterns().keyed_prefix.captures_at(text, search) {
         let (whole, name) = (found.get(0)?, found.get(1)?);
-        if starts_word(text.as_bytes(), name.start()) && !names_ordinary_value(text, name.end()) {
+        if starts_word(text.as_bytes(), name.start())
+            && !names_ordinary_value(text, name.end(), whole.end())
+            && !is_keychain_marker(text, name.end(), whole.end())
+        {
             return Some((name.range(), whole.end()));
         }
         search = name.start() + 1;
@@ -629,19 +606,26 @@ impl CredentialNames {
 }
 
 fn named_value(text: &str, from: usize) -> Option<NamedValue> {
-    next_credential_assignment(text, from).map(|found| (found.name, found.value))
+    let mut search = from;
+    loop {
+        let found = next_credential_assignment(text, search)?;
+        if !is_keychain_marker(text, found.name.end, found.value) {
+            return Some((found.name, found.value));
+        }
+        search = found.value;
+    }
 }
 
-/// Whether the last credential of `text` has a quoted value without an end, which the next line may hold.
-pub(crate) fn leaves_credential_open(text: &str) -> bool {
+/// The quote of the last credential of `text`, when its value has no end: the next line may hold it.
+pub(crate) fn open_credential_quote(text: &str) -> Option<&str> {
     if !text.contains(['"', '\'']) {
-        return false;
+        return None;
     }
     let (mut names, mut last) = (CredentialNames::default(), 0usize);
     while let Some((_, value)) = names.next(text, last) {
         last = value;
     }
-    last > 0 && last < text.len() && leaves_string_open(text, last)
+    if last > 0 && last < text.len() { open_quote(text, last) } else { None }
 }
 
 fn redact_keyed_assignments(text: &str, options: &RedactOptions<'_>) -> String {
@@ -672,11 +656,11 @@ fn redact_keyed_assignments(text: &str, options: &RedactOptions<'_>) -> String {
     // the first pass masked already.
     let mask = options.assignment_placeholder.unwrap_or(options.placeholder);
     let named = |text: &str, mut from: usize| loop {
-        let found = next_credential_assignment(text, from)?;
-        if mask.is_empty() || !text[found.value..].starts_with(mask) {
-            return Some((found.name, found.value));
+        let (name, value) = named_value(text, from)?;
+        if mask.is_empty() || !text[value..].starts_with(mask) {
+            return Some((name, value));
         }
-        from = found.value;
+        from = value;
     };
     let mut out = text.to_owned();
     for find in [&keyed_name as &dyn Fn(&str, usize) -> Option<NamedValue>, &named] {
@@ -686,7 +670,13 @@ fn redact_keyed_assignments(text: &str, options: &RedactOptions<'_>) -> String {
         while let Some((name, value_start)) = find(&text, search) {
             let start = name.start;
             search = value_start;
-            if let Some((end, replacement)) = render(&mut values, &text, name, value_start) {
+            if let Some((mut end, mut replacement)) = render(&mut values, &text, name.clone(), value_start) {
+                // `password = "old" -> "new"`
+                while let Some(next) = values.changed_value(&text, &name, end) {
+                    replacement.push_str(&text[end..next.start]);
+                    replacement.push_str(mask);
+                    end = next.end;
+                }
                 out.push_str(&text[copied..start]);
                 out.push_str(&replacement);
                 copied = end;
@@ -890,10 +880,7 @@ fn mask_cut_end(text: &str, placeholder: &str) -> String {
     }
     let Some((scheme, rest)) = word.split_once("://") else { return text.to_owned() };
     let host = rest.split(['?', '#']).next().unwrap_or_default();
-    let password = host.split_once(':').is_some_and(|(_, rest)| {
-        let port = rest.split('/').next().unwrap_or_default();
-        port.len() > 5 || !port.bytes().all(|byte| byte.is_ascii_digit())
-    });
+    let password = holds_open_password(host);
     // `https://q7Zp0xW3…@host` before its `@`: no host has a word like that.
     let token =
         host.len() >= 16 && !host.contains(['.', '/', ':', '-']) && host.bytes().any(|byte| byte.is_ascii_digit());
@@ -901,6 +888,25 @@ fn mask_cut_end(text: &str, placeholder: &str) -> String {
         return text.to_owned();
     }
     format!("{}{placeholder}", &text[..start + scheme.len() + 3])
+}
+
+/// Whether `user:password` stands in the place of a host, whose `@` has not come yet. A port is a number.
+fn holds_open_password(host: &str) -> bool {
+    host.split_once(':').is_some_and(|(_, rest)| {
+        let port = rest.split('/').next().unwrap_or_default();
+        !host.starts_with('[') && (port.len() > 5 || !port.bytes().all(|byte| byte.is_ascii_digit()))
+    })
+}
+
+/// Mask the password of an address at the end of a line that is still arriving.
+pub(crate) fn mask_open_address(text: &str, placeholder: &str) -> String {
+    let word = text.rfind(|ch: char| is_js_whitespace(ch) || matches!(ch, '"' | '\'' | '`' | '<' | '>'));
+    let word = word.map_or(0, |at| at + text[at..].chars().next().map_or(1, char::len_utf8));
+    let host = text[word..].rfind("://").map(|at| word + at + 3).filter(|host| {
+        let rest = text[*host..].split(['?', '#']).next().unwrap_or_default();
+        !rest.contains('@') && !rest.contains(placeholder) && holds_open_password(rest)
+    });
+    host.map_or_else(|| text.to_owned(), |host| format!("{}{placeholder}", &text[..host]))
 }
 
 /// Mask what stands before the host of every URL. The password may hold `@` and `/`, so the mask
@@ -911,9 +917,10 @@ pub fn mask_url_userinfo(text: &str, placeholder: &str) -> String {
     let (mut copied, mut search) = (0usize, 0usize);
     // Where the current URL's text ends, and the last `@` in it.
     let (mut span_end, mut last_at) = (0usize, None);
-    while let Some(found) = text[search..].find("://") {
+    while let Some(found) = text[search..].find(':') {
         let colon = search + found;
-        let start = colon + 3;
+        search = colon + 1;
+        let Some(start) = authority_start(bytes, search) else { continue };
         search = start;
         let scheme = bytes[copied..colon]
             .iter()
@@ -952,7 +959,7 @@ pub fn mask_url_userinfo(text: &str, placeholder: &str) -> String {
             // `user:pa/ss@host`: what follows the colon is not a port. Only a web address has a
             // path with an `@` in it, such as a package's.
             Some((at, '/')) if at > start => {
-                let port = text[start..at].rsplit_once(':').map(|(_, port)| port);
+                let port = text[start..at].trim_end_matches('\\').rsplit_once(':').map(|(_, port)| port);
                 let is_port = port.is_none_or(|port| web && port.bytes().all(|byte| byte.is_ascii_digit()));
                 last.filter(|_| !is_port && bytes[start] != b'[')
             }
@@ -967,6 +974,18 @@ pub fn mask_url_userinfo(text: &str, placeholder: &str) -> String {
     }
     out.push_str(&text[copied..]);
     out
+}
+
+/// Where an address goes on behind the colon of its scheme: after `//`, or `\/\/` as PHP writes it in JSON.
+fn authority_start(bytes: &[u8], mut at: usize) -> Option<usize> {
+    for _ in 0..2 {
+        at += bytes[at..].iter().take(MAX_ESCAPES).take_while(|byte| **byte == b'\\').count();
+        if bytes.get(at) != Some(&b'/') {
+            return None;
+        }
+        at += 1;
+    }
+    Some(at)
 }
 
 /// Whether a scheme and `://` stand at `at`.
@@ -1004,7 +1023,8 @@ pub fn redact_text(text: &str, options: &RedactOptions<'_>) -> String {
     let patterns = patterns();
     let mask = regex::NoExpand(options.placeholder);
     // Blocks first: the keyed pass would take the first line of one and leave the rest.
-    let output = mask_multiline_credential_blocks(text, keyed_prefix, options.placeholder, options.placeholder);
+    let output = mask_credential_blocks(text, options.placeholder);
+    let output = mask_multiline_credential_blocks(&output, keyed_prefix, options.placeholder, options.placeholder);
     let output = patterns.private_key.replace_all(&output, mask.clone());
     let output = patterns.unterminated_private_key.replace_all(&output, mask);
     let output = if options.include_registered_secrets {
@@ -1053,8 +1073,9 @@ pub fn redact_cut_diagnostic_text(text: &str) -> String {
     redact_cut_secret(&redact_text(text, &RedactOptions { cut: true, ..DIAGNOSTIC }), DIAGNOSTIC.placeholder)
 }
 
+pub(crate) const DIAGNOSTIC_PLACEHOLDER: &str = "[redacted]";
 const DIAGNOSTIC: RedactOptions<'static> = RedactOptions {
-    placeholder: "[redacted]",
+    placeholder: DIAGNOSTIC_PLACEHOLDER,
     assignment_placeholder: None,
     authorization_placeholder: None,
     preserve_auth_scheme: true,
