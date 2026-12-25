@@ -276,7 +276,8 @@ fn an_answer_that_the_other_mac_refuses_is_said() {
     let submit = mac_a.button("Submit").expect("Submit");
 
     // Mac B's owner answers first, so the answer from Mac A comes too late.
-    mac_b.h.update(move |s, tx| aiden_shell::host::SidebarHost::open_chat(s, &chat, tx));
+    let theirs = chat_id.clone();
+    mac_b.h.update(move |s, tx| aiden_shell::host::SidebarHost::open_chat(s, &theirs, tx));
     mac_b.wait_until("the question on Mac B", |b| b.role("heading", "Which format?").is_some());
     mac_b.click_key(&aiden_feature_composer::option_key(0, 0));
     mac_b.pump();

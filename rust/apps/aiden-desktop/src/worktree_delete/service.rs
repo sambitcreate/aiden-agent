@@ -26,7 +26,7 @@ use aiden_worktrees::{
     WorktreeProvisionerDependencies, WorktreeServiceError, create_workspace_worktree_application_service,
 };
 
-use super::{delete_error, delete_with_git, git_error, log_purge};
+use super::{delete_error, delete_with_git, forget_worktree_rules, git_error};
 use crate::app::App;
 use crate::app_proposals::Window;
 use crate::workspace_host::{DesktopWorkspaceHost, run_to_end};
@@ -451,7 +451,7 @@ impl WorkspaceWorktreeDependencies for DesktopWorktrees<'_> {
         host.remove_workspace(workspace_id)?;
         // `removeWorkspace`: the record goes, then its artifacts (`removeWorkspaceArtifacts`).
         host.remove_artifacts(workspace_id)?;
-        log_purge(host.forget_approval_rules(workspace_id), host.forget_tool_approvals(workspace_id));
+        forget_worktree_rules(host, workspace_id);
         Ok(host.remove_design_canvas(workspace_id, None)?)
     }
     fn begin_workspace_mutation(&mut self, workspace_id: &str) -> ServiceResult<()> {

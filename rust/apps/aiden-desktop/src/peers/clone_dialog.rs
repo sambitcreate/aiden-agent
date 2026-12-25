@@ -321,7 +321,9 @@ pub fn peer_clone_overlay(app: &App, look: &aiden_feature_settings::Look) -> Opt
                 }
             }),
             // The transfer runs off the window's thread; `poll_background` opens the new chat.
-            on_submit: Box::new(|s, _tx| drop(s.peers.clone_submit_begin())),
+            on_submit: Box::new(|s, _tx| {
+                s.peers.clone_submit_begin();
+            }),
             on_stop: Box::new(|s, _tx| s.peers.clone_stop()),
             on_close: Box::new(|s, _tx| s.peers.close_clone_dialog()),
         },

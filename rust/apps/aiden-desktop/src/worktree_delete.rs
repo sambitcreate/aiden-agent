@@ -40,6 +40,7 @@ pub use service::ManagedWorktrees;
 pub(crate) use service::WINDOW_UNAVAILABLE;
 
 use crate::app::App;
+use crate::workspace_host::DesktopWorkspaceHost;
 
 /// The confirmation's key (`AlertDialog`).
 pub const DELETE_WORKTREE_DIALOG_KEY: &str = "delete-worktree";
@@ -216,8 +217,7 @@ pub fn reconcile_at_launch(s: &mut App) {
 
 /// A deleted worktree's own rules and remembered approvals go with its record. The worktree is gone
 /// by now, so a failure is logged rather than reported as a failed deletion.
-pub(crate) fn forget_worktree_rules(s: &App, workspace_id: &str) {
-    let host = &s.workspace_changes.host;
+pub(crate) fn forget_worktree_rules(host: &DesktopWorkspaceHost, workspace_id: &str) {
     log_purge(host.forget_approval_rules(workspace_id), host.forget_tool_approvals(workspace_id));
 }
 
@@ -375,7 +375,7 @@ impl ManagedWorktreeDeletionRecovery for Recovery<'_> {
         self.app.services.stores.remove_workspace(workspace_id).map_err(|error| error.to_string())?;
         // `removeWorkspaceRecord`: artifacts first after the record, so nothing is left behind.
         crate::artifacts_ui::remove_workspace_artifacts(&self.app.paths.user_data, workspace_id);
-        forget_worktree_rules(self.app, workspace_id);
+        forget_worktree_rules(&self.app.workspace_changes.host, workspace_id);
         Ok(())
     }
     fn finalize_deletion(&mut self, workspace: &RecoveryWorkspace) -> Result<(), String> {

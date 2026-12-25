@@ -5,7 +5,7 @@
 //! without emitting literal `c`, command execution and `<userData>/terminal-history/<sha256>.log`
 //! persistence, clear view, inert closing transition, and horizontal split with settled height.
 
-use aiden_core::{Clock as _, OpenRequest, SystemClock};
+use aiden_core::OpenRequest;
 use aiden_desktop::terminal::{
     DEFAULT_DRAWER_HEIGHT, MIN_DRAWER_HEIGHT, TERMINAL_CLEAR_KEY, TERMINAL_DRAWER_KEY, TERMINAL_FIND_BAR_KEY,
     TERMINAL_FIND_COUNT_KEY, TERMINAL_FIND_INPUT_KEY, TERMINAL_FIND_NEXT_KEY, TERMINAL_FIND_PREV_KEY,
