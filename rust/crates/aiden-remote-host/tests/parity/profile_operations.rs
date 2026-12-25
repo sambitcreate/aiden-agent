@@ -65,6 +65,38 @@ async fn a_record_that_cannot_be_read_is_kept_and_nothing_runs_on_a_guess() {
     assert_eq!(ran.load(Ordering::SeqCst), 1, "requests work again once the file does");
 }
 
+/// The desktop makes its workspace, schedule and Bot services once, at launch: the record they got
+/// while the file could not be read works as soon as it can, and knows what the file says.
+#[tokio::test]
+async fn services_made_while_the_record_was_unreadable_work_once_it_is_repaired() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join(OPERATIONS_FILE);
+    let ran = AtomicUsize::new(0);
+    let first = send(&desktop(root.path()).open().unwrap(), "request-key-0000001", &ran).await.unwrap();
+    let recorded = std::fs::read(&file).unwrap();
+    std::fs::write(&file, "{\"version\":1,").unwrap();
+
+    let host = desktop(root.path());
+    let (workspaces, bots) = (host.open_or_refuse(), host.open_or_refuse());
+    send(&workspaces, "request-key-0000001", &ran).await.unwrap_err();
+    send(&bots, "request-key-0000002", &ran).await.unwrap_err();
+    assert_eq!(ran.load(Ordering::SeqCst), 1, "nothing runs while the record is unreadable");
+
+    std::fs::write(&file, recorded).unwrap();
+    assert_eq!(
+        send(&workspaces, "request-key-0000001", &ran).await.unwrap(),
+        first,
+        "a retry is not carried out again"
+    );
+    let second = send(&bots, "request-key-0000002", &ran).await.unwrap();
+    assert_eq!(ran.load(Ordering::SeqCst), 2);
+    // Chats open the record themselves when Remote Access is turned on again: still the same one.
+    assert_eq!(send(&host.open().unwrap(), "request-key-0000002", &ran).await.unwrap(), second);
+    let restarted = desktop(root.path()).open().unwrap();
+    assert_eq!(send(&restarted, "request-key-0000002", &ran).await.unwrap(), second);
+    assert_eq!(ran.load(Ordering::SeqCst), 2);
+}
+
 fn journal(root: &std::path::Path) -> StreamJournal {
     StreamJournal::new(DESKTOP_JOURNAL_FILE, root)
 }

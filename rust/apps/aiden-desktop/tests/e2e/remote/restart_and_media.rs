@@ -101,7 +101,7 @@ fn launch_and_pair() -> (AppHarness, Phone) {
     });
     let exchange = json!({
         "secret": secret, "deviceName": "Test phone", "deviceType": "iphone", "clientVersion": "1.0",
-        "acceptsProgressCapabilities": true,
+        "acceptsBotCapabilities": true, "acceptsProgressCapabilities": true,
     });
     let (status, body) = phone.send("POST", "/pairing/exchange", &[], Some(&exchange));
     let paired = aiden_json::parse_bytes(&body).expect("pairing exchange JSON");
@@ -229,6 +229,47 @@ fn a_reply_cut_off_by_a_crash_reads_as_ended_and_an_unpaired_phones_streams_are_
         let saved = aiden_json::parse_bytes(&saved).expect("the journal is JSON");
         assert_eq!(saved.get("streams"), Some(&json!([])), "nothing the phone read is kept in {name}");
     }
+}
+
+/// The record of handled requests was unreadable when the desktop started, so Remote Access did not
+/// come on. Once the file is repaired and Remote Access is turned on, every service works again
+/// without another relaunch, and still knows the requests from before.
+#[test]
+fn a_repaired_request_record_brings_every_phone_service_back_without_a_relaunch() {
+    let _remote_ports = aiden_e2e::hold_remote_port_range();
+    let (app, mut phone) = launch_and_pair();
+    let first = json!({ "mode": "folderless", "name": "Phone Project" });
+    let (status, made) = phone.post("/workspaces", "workspace-key-0000003", &first);
+    assert_eq!(status, 201, "{made:?}");
+    let file = app.paths().user_data.join("aiden-remote-operations-v1.json");
+    let mut recorded = Vec::new();
+    let mut app = app.relaunch_after_crash(|_| {
+        recorded = std::fs::read(&file).expect("the record");
+        std::fs::write(&file, "{\"version\":1,").expect("an unreadable record");
+    });
+    app.h.update(|state, _| {
+        let runtime = &state.services.background.as_ref().expect("the app started").runtime;
+        assert!(state.services.remote.set_enabled(runtime, true).is_err(), "nothing is served on a guess");
+    });
+
+    std::fs::write(&file, recorded).expect("the record is repaired");
+    serving_again(&mut app, &mut phone);
+    let (_, again) = phone.post("/workspaces", "workspace-key-0000003", &first);
+    assert_eq!(text(&again, "id"), text(&made, "id"), "the same workspace: {again:?}");
+    let second = json!({ "mode": "folderless", "name": "Another Project" });
+    let (status, workspace) = phone.post("/workspaces", "workspace-key-0000004", &second);
+    assert_eq!(status, 201, "{workspace:?}");
+    let schedule = json!({
+        "name": "Morning summary", "schedule": "0 8 * * *", "timezone": "UTC", "mode": "llm",
+        "permission": "read-only", "prompt": "Summarize yesterday", "workspaceId": phone.workspace(),
+        "confirmedForeground": true,
+    });
+    let (status, task) = phone.post("/scheduled-tasks", "schedule-key-0000004", &schedule);
+    assert_eq!(status, 201, "{task:?}");
+    let bot = json!({ "name": "Planner", "purpose": "Plan the week", "instructions": "Help me plan.",
+        "avatar": { "version": 1, "shape": "orb", "color": "sky" } });
+    let (status, bot) = phone.post("/bots", "create-bot-key-0000004", &bot);
+    assert_eq!(status, 201, "{bot:?}");
 }
 
 /// `chat-visual-viewer-v1` and `chat-browser-recordings-v1`: a phone opens the visuals and plays

@@ -114,8 +114,11 @@ pub struct StreamOptions {
     pub snapshot: Option<Value>,
     /// Journal writer.
     pub persist: Option<PersistJournal>,
-    /// Coalescing window for non-boundary events.
-    pub persist_coalesce_ms: i64,
+    /// Hears of every journal write that failed; the next change is written again.
+    pub on_persistence_error: Option<Arc<dyn Fn(&HostError) + Send + Sync>>,
+    /// Coalescing window for non-boundary events (`None`: [`DEFAULT_PERSIST_COALESCE_MS`], longer
+    /// while the running replies are large).
+    pub persist_coalesce_ms: Option<i64>,
     /// Idempotency for cancel and approval responses.
     pub idempotency: Option<DurableOwner>,
     /// Chat changed.
@@ -145,7 +148,8 @@ impl StreamOptions {
             approve,
             snapshot: None,
             persist: None,
-            persist_coalesce_ms: DEFAULT_PERSIST_COALESCE_MS,
+            on_persistence_error: None,
+            persist_coalesce_ms: None,
             idempotency: None,
             notify_chat_changed: None,
             notify_approval_changed: None,
@@ -281,7 +285,9 @@ struct State {
     questions: IndexMap<String, Question>,
     persist_dirty: bool,
     persist_running: bool,
-    persist_timer: bool,
+    /// The timer whose write is due, by number.
+    persist_timer: Option<u64>,
+    persist_timers: u64,
     archive_key: Option<String>,
     persistence_error: Option<HostError>,
 }
@@ -2220,7 +2226,7 @@ impl Shared {
                 && let (Some((open_seq, opened_at)), Some(tail)) = (stream.open_delta, stream.events.back())
                 && tail.sequence == open_seq
                 && tail.event_type == event_type
-                && now - opened_at < this.options.persist_coalesce_ms
+                && now - opened_at < this.options.persist_coalesce_ms.unwrap_or(DEFAULT_PERSIST_COALESCE_MS)
                 && let Some(merged) = merge_delta_payload(event_type, &tail.payload, &payload)
             {
                 let candidate = Event { payload: merged, ..tail.clone() }.sized(stream_id);

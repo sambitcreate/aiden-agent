@@ -8,6 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use aiden_core::EnvSnapshot;
 use aiden_remote_proto::Capability;
@@ -16,7 +17,8 @@ use aiden_server::serve_startup::{CliRemote, workspace_admin_command};
 use serde_json::{Value, json};
 
 use crate::serve_parity::support::{
-    LoopbackServer, https_remote_request, openai_sse_text, temp_dir, write_models_json_for,
+    HttpsSseStream, LoopbackServer, https_remote_request, openai_sse_text, openai_sse_tool_call, temp_dir,
+    write_models_json_for,
 };
 
 fn profile(base: &Path) -> (PathBuf, EnvSnapshot) {
@@ -146,6 +148,75 @@ async fn a_phone_that_retries_after_serve_restarted_repeats_nothing_and_reads_th
         let saved: Value = serde_json::from_slice(&fs::read(agent.join(name)).unwrap()).unwrap();
         assert_eq!(saved["streams"], json!([]), "{name}");
     }
+}
+
+/// Stopping the server ends a running reply before the phone's connections close and the streams are
+/// saved (`packages/cli/src/remote.ts:883-893`): the phone hears that it was cancelled, and reads
+/// the same after a restart instead of a reply that was cut off.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_still_running_when_serve_stops_is_saved_as_cancelled() {
+    let base = temp_dir();
+    let (agent, env) = profile(base.path());
+    let folder = base.path().join("proj");
+    fs::create_dir_all(&folder).unwrap();
+    let add = ["add".into(), folder.to_string_lossy().into()];
+    let workspace_id = workspace_admin_command(&agent, &add, &env).await.unwrap()["id"].as_str().unwrap().to_owned();
+    workspace_admin_command(&agent, &["access".into(), workspace_id.clone(), "full".into()], &env).await.unwrap();
+    // It ignores the polite signal, so ending it takes a second.
+    let script = "trap '' TERM; echo yes > started; sleep 30; sleep 30";
+    let command = json!({ "command": script, "description": "Waits for a minute" });
+    let model = LoopbackServer::start_sync(move |_, _, _, asked| {
+        let first = !asked.contains("\"tool_call_id\"");
+        let answer = if first {
+            openai_sse_tool_call("call-1", "run_command", &command)
+        } else {
+            openai_sse_text("It ended by itself.", "stop")
+        };
+        (200, "text/event-stream".into(), answer)
+    })
+    .await;
+    write_models_json_for(&agent, "cli-test", "openai-completions", &model.base_url(), "test");
+
+    let mut serving = Serving::start(&agent, &env, "").await;
+    let access = [Capability::ServerRead, Capability::ChatRead, Capability::ChatWrite];
+    let (_, credential) = serving.remote.issue_device("Test phone", Some(access.to_vec()), false, false).await.unwrap();
+    serving.credential = credential.clone();
+    let new_chat = json!({ "workspaceId": workspace_id, "providerId": "cli-test", "modelId": "test" });
+    let (status, chat, raw) = serving.send("POST", "/chats", "create-chat-key-0001", Some(&new_chat)).await;
+    assert_eq!(status, 201, "{raw}");
+    let turns = format!("/chats/{}/turns", chat["id"].as_str().unwrap());
+    let ask = json!({ "text": "Run it" });
+    let (status, sent, raw) = serving.send("POST", &turns, "send-message-key-0001", Some(&ask)).await;
+    assert_eq!(status, 202, "{raw}");
+    let stream = format!("/streams/{}", sent["streamId"].as_str().unwrap());
+    let (port, ca) = (serving.remote.port().await, serving.remote.ca_cert_path());
+    let mut watching = HttpsSseStream::open(port, &ca, &format!("{stream}/events"), &credential).await.unwrap();
+    let started = async {
+        while !folder.join("started").exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    if tokio::time::timeout(Duration::from_secs(20), started).await.is_err() {
+        let (_, _, events) = serving.send("GET", &format!("{stream}/events"), "", None).await;
+        panic!("the command starts: {events}");
+    }
+
+    serving.remote.stop().await;
+    let mut heard = Vec::new();
+    while heard.len() < 100
+        && let Some(event) = watching.next_event(Duration::from_secs(5)).await
+    {
+        heard.push(event);
+    }
+    assert!(heard.last().is_some_and(|event| event.contains("\"type\":\"cancelled\"")), "{heard:?}");
+    let saved: Value = serde_json::from_slice(&fs::read(agent.join("remote-streams.json")).unwrap()).unwrap();
+    assert_eq!(saved["streams"][0]["state"], "cancelled", "saved before the server goes on stopping");
+    serving.daemon.stop().await;
+
+    let serving = Serving::start(&agent, &env, &credential).await;
+    let (status, ended, raw) = serving.send("GET", &stream, "", None).await;
+    assert_eq!((status, ended["state"].as_str()), (200, Some("cancelled")), "{raw}");
+    serving.stop().await;
 }
 
 /// A ledger this build cannot read is never replaced by an empty one: Remote says so and does not

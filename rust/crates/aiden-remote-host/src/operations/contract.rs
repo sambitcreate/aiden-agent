@@ -403,7 +403,13 @@ pub struct IdempotencyLedger {
     options: LedgerOptions,
     /// Operations whose owner has not finished writing: every owner over this ledger sees them.
     pub(super) unfinished: Unfinished,
+    /// Reads the saved entries in first, when they could not be read yet; false while they still
+    /// cannot be.
+    pub(super) ready: Option<ReadyCheck>,
 }
+
+/// See [`IdempotencyLedger::ready`].
+pub(super) type ReadyCheck = Arc<dyn Fn(&IdempotencyLedger) -> bool + Send + Sync>;
 
 fn is_operation_id(value: &str) -> bool {
     !value.is_empty() && value.encode_utf16().count() <= 128
@@ -492,7 +498,7 @@ impl IdempotencyLedger {
         options.ttl_ms = options.ttl_ms.max(1);
         let last_observed_at = (options.now)();
         let inner = Inner { entries: indexmap::IndexMap::new(), last_observed_at, rollback: false, serial: 0 };
-        Self { inner: Arc::new(Mutex::new(inner)), options, unfinished: Unfinished::default() }
+        Self { inner: Arc::new(Mutex::new(inner)), options, unfinished: Unfinished::default(), ready: None }
     }
 
     /// `new AidenIdempotencyLedger(snapshot?, options)`.
@@ -562,6 +568,11 @@ impl IdempotencyLedger {
         ledger.assert_budget(&snapshot)?;
         drop(inner);
         Ok(ledger)
+    }
+
+    /// Takes over the entries of `loaded`: everyone who holds this ledger now has them.
+    pub(super) fn adopt(&self, loaded: &Self) {
+        std::mem::swap(&mut *lock(&self.inner), &mut *lock(&loaded.inner));
     }
 
     fn observe(&self, inner: &mut Inner) -> i64 {

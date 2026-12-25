@@ -80,6 +80,10 @@ where
     let Some(persist) = owner.persist.clone() else {
         return owner.ledger.execute(scope, input, action).await;
     };
+    // Without the saved entries nobody can tell whether this request already ran.
+    if owner.ledger.ready.as_ref().is_some_and(|ready| !ready(&owner.ledger)) {
+        return Err(not_prepared(owner));
+    }
     let key = operation_key(scope);
     let unfinished =
         || owner.ledger.unfinished.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key).cloned();

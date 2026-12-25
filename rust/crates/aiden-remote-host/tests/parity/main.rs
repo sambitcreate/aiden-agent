@@ -50,6 +50,7 @@ mod profile_operations;
 mod run_event_projection;
 mod scratch_workspace;
 mod server_visuals;
+mod stream_persistence;
 mod support;
 mod workspace_application_service;
 mod workspace_environment_application_service;

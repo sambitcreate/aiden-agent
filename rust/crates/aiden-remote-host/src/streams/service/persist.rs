@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use super::{Shared, State, StreamService, lock, stream_snapshot, turn_index_values};
+use super::{DEFAULT_PERSIST_COALESCE_MS, Shared, State, StreamService, lock, stream_snapshot, turn_index_values};
 use crate::error::HostResult;
 use crate::streams::journal::{JournalWrite, snapshot_value};
 use crate::util::BoxFut;
@@ -42,7 +42,8 @@ impl Shared {
         let Some(persist) = this.options.persist.clone() else { return };
         {
             let mut state = lock(this);
-            state.persist_timer = false;
+            // The write below holds what the timer was waiting to save.
+            state.persist_timer = None;
             state.persist_dirty = true;
             if state.persist_running {
                 return;
@@ -71,12 +72,13 @@ impl Shared {
                         state.archive_key = Some(key);
                         state.persistence_error = None;
                     }
+                    // A change that came in meanwhile gets a write of its own; without one the loop
+                    // ends here, and the next change tries again.
                     Err(error) => {
-                        let mut state = lock(&shared);
-                        state.persistence_error = Some(error);
-                        state.persist_running = false;
-                        state.persist_dirty = false;
-                        break;
+                        lock(&shared).persistence_error = Some(error.clone());
+                        if let Some(report) = &shared.options.on_persistence_error {
+                            report(&error);
+                        }
                     }
                 }
             }
@@ -84,24 +86,41 @@ impl Shared {
         });
     }
 
+    /// `liveCoalesceDelayMs()`: the whole live file is rewritten each time, so the more text the
+    /// running replies hold, the longer the next write waits.
+    fn live_coalesce_delay_ms(&self, state: &State) -> i64 {
+        if let Some(chosen) = self.options.persist_coalesce_ms {
+            return chosen;
+        }
+        let live = state.streams.values().filter(|stream| !stream.state.is_terminal());
+        match live.map(|stream| stream.event_bytes).sum::<usize>() {
+            1_048_576.. => DEFAULT_PERSIST_COALESCE_MS * 4,
+            262_144.. => DEFAULT_PERSIST_COALESCE_MS * 2,
+            _ => DEFAULT_PERSIST_COALESCE_MS,
+        }
+    }
+
     pub(super) fn schedule_persist(this: &Arc<Self>) {
         if this.options.persist.is_none() {
             return;
         }
-        {
+        let (timer, delay) = {
             let mut state = lock(this);
-            if state.persist_timer {
+            if state.persist_timer.is_some() {
                 return;
             }
-            state.persist_timer = true;
-        }
+            state.persist_timers += 1;
+            state.persist_timer = Some(state.persist_timers);
+            (state.persist_timer, this.live_coalesce_delay_ms(&state))
+        };
         let Some(handle) = this.runtime() else { return };
         let weak = Arc::downgrade(this);
-        let delay = u64::try_from(this.options.persist_coalesce_ms).unwrap_or(0);
+        let delay = u64::try_from(delay).unwrap_or(0);
         handle.spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            // A write that came first ended this wait; a later one has its own timer.
             if let Some(shared) = weak.upgrade()
-                && lock(&shared).persist_timer
+                && lock(&shared).persist_timer == timer
             {
                 Self::persist(&shared);
             }
@@ -117,10 +136,12 @@ impl StreamService {
             let (busy, waiting) = {
                 let state = lock(&self.shared);
                 // A change nobody is writing yet: its timer is pending, or no runtime was there.
-                (state.persist_running, state.persist_timer || (state.persist_dirty && !state.persist_running))
+                (
+                    state.persist_running,
+                    state.persist_timer.is_some() || (state.persist_dirty && !state.persist_running),
+                )
             };
             if waiting && self.shared.runtime().is_some() {
-                lock(&self.shared).persist_timer = false;
                 Shared::persist(&self.shared);
                 continue;
             }

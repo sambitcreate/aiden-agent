@@ -533,6 +533,9 @@ impl Host {
             let extensions = server_extensions.clone();
             Arc::new(move |prompt_id, response, owner| extensions.respond_question(prompt_id, response, owner))
         });
+        stream_options.on_persistence_error = Some(Arc::new(|error| {
+            eprintln!("aiden: Could not persist the remote stream journal. {error}");
+        }));
         let operations = crate::remote_extensions::saved_operations(&options).map_err(failed)?;
         let journal = StreamJournal::new(DESKTOP_JOURNAL_FILE, &options.user_data);
         stream_options.restore_from(journal, &registry, &operations).await.map_err(|e| failed(e.to_string()))?;

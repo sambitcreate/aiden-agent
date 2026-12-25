@@ -7928,6 +7928,9 @@ impl CliRemote {
                 approve_chats.approve(approval_id, mapped, owner)
             }),
         );
+        let journal_warn = Arc::clone(&stderr);
+        stream_options.on_persistence_error =
+            Some(Arc::new(move |_| journal_warn("aiden: Remote stream persistence failed.\n")));
         // Every Remote service records the requests it handled in one saved ledger, so a phone's
         // retry after a restart replays; a ledger that cannot be read keeps Remote from starting.
         let operations = ProfileOperations::server(agent_dir, Arc::clone(&clock), Arc::clone(&random))
@@ -9109,11 +9112,17 @@ impl CliRemote {
         Ok(())
     }
 
-    /// Stops MCP and Remote HTTPS listeners and settles in-flight work.
+    /// Stops MCP and the Remote HTTPS listeners. The replies end in between: a connected phone still
+    /// hears how its reply ended, and the streams are saved with that ending.
     pub async fn stop(&self) {
-        // Close MCP listener first so no outside app starts a turn while the rest stops.
-        self.mcp.stop().await;
-        self.inbox_hints.service().close();
+        let replies = async {
+            // The MCP listener closes first, so no outside app starts a turn while the rest stops.
+            self.mcp.stop().await;
+            self.inbox_hints.service().close();
+            self.daemon_chats.stop().await;
+        };
+        // Replies that do not end in time are named by whoever stops the chats themselves.
+        drop(tokio::time::timeout(stopping::CHATS, replies).await);
         self.service.stop_and_settle().await;
     }
 

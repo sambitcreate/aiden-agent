@@ -1257,6 +1257,9 @@ impl DesktopRemoteRuntime {
             Arc::new(move |prompt_id, response, owner| extensions.respond_question(prompt_id, response, owner))
         });
         let operations = self.deps.operations.open().map_err(|error| error.to_string())?;
+        stream_options.on_persistence_error = Some(Arc::new(|error| {
+            eprintln!("aiden: Could not persist the remote stream journal. {error}");
+        }));
         // The saved streams, minus what unpaired devices ran; one that was still running reads as
         // interrupted.
         let journal = StreamJournal::new(DESKTOP_JOURNAL_FILE, self.deps.user_data.clone());
