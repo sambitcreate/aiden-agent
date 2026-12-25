@@ -361,7 +361,7 @@ impl ToolCatalog for WorkspaceTools {
         }
     }
 
-    fn turn_notes(&self) -> Option<Arc<dyn aiden_chat_orchestration::turn_notes::TurnNotes>> {
+    fn turn_notes(&self) -> Option<Arc<dyn aiden_chat_orchestration::request_notes::TurnNotes>> {
         let design = self.design.as_ref().filter(|design| design.design_mode_enabled())?;
         Some(Arc::new(crate::design::turn_notes::CanvasNotes(Arc::clone(design))))
     }
