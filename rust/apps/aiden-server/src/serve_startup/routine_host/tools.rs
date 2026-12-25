@@ -110,20 +110,7 @@ impl CliBots {
         if settings["scheduledTasksEnabled"].as_bool() == Some(false) {
             return false;
         }
-        let Ok(grant) = self.verify_bot_authority(bot_id) else { return false };
-        if let Some(granted) = grant["schedules"].as_bool() {
-            return granted;
-        }
-        let Ok(policy) = self.capability_store.get_bot_policy(bot_id) else { return false };
-        let Some(custom) = policy.custom else {
-            // Access narrowed with `bots access` grants only what it names.
-            return policy.access_mode == "full" && !super::super::is_explicit_grant(&grant);
-        };
-        let binding = self.capability_store.get_bot_binding(bot_id).ok().flatten();
-        binding.is_some_and(|binding| {
-            let mut options = binding.other_capabilities.iter();
-            options.any(|item| item.kind == "schedules" && custom.other_capability_ids.contains(&item.option.id))
-        })
+        self.authority.admit(bot_id).is_ok_and(|admitted| admitted.holds("schedules"))
     }
 
     pub(in crate::serve_startup) fn wakes_itself(&self, bot_id: &str) -> bool {
