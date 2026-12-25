@@ -59,6 +59,8 @@ mod compaction_preferences;
 mod composer_dictation;
 #[cfg(target_os = "macos")]
 mod computer_use_status_probe;
+#[path = "computer_use/turn_one.rs"]
+mod computer_use_turn_one;
 mod crash_reporting;
 mod custom_model_options;
 mod cut_off_reply;

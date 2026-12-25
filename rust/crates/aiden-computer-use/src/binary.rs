@@ -16,9 +16,9 @@ use tokio_util::sync::CancellationToken;
 use crate::contract::{CUA_DRIVER_BROKER_EXECUTABLE, CUA_DRIVER_VERSION, CuaDriverError, codesign_verify_arguments};
 
 /// Pinned upstream `cua-driver` SHA-256 (`CUA_DRIVER_BINARY_SHA256`).
-pub const CUA_DRIVER_BINARY_SHA256: &str = "92067848d0eeb9de76929fbd06a137af801b0ff6caedbb3109bd7a6cc84a1f9f";
+pub const CUA_DRIVER_BINARY_SHA256: &str = "000aa657665192698111adec176cd84f22cc46c29cf0feedab797609cd4756bf";
 /// Pinned upstream `cua-driver` size, checked before the file is hashed (`CUA_DRIVER_BINARY_BYTES`).
-pub const CUA_DRIVER_BINARY_BYTES: u64 = 80_571_376;
+pub const CUA_DRIVER_BINARY_BYTES: u64 = 57_123_936;
 /// Pinned upstream signing identifier.
 pub const CUA_DRIVER_UPSTREAM_SIGNING_IDENTIFIER: &str = "cua-driver";
 /// Pinned upstream signing team ID.
@@ -51,12 +51,12 @@ pub struct CuaDriverLinuxArm64Pin {
 /// See [`CuaDriverLinuxArm64Pin`].
 pub const CUA_DRIVER_LINUX_ARM64_PIN: CuaDriverLinuxArm64Pin = CuaDriverLinuxArm64Pin {
     version: CUA_DRIVER_VERSION,
-    tag: "cua-driver-rs-v0.38.0",
-    url: "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.38.0/cua-driver-rs-0.38.0-linux-arm64-binary.tar.gz",
-    archive_bytes: 36_674_648,
-    archive_sha256: "80c9ae66bc7322052dd426c6133c96086b33894bf06c972bca8215384400b33d",
-    binary_bytes: 56_512_184,
-    binary_sha256: "26e9eee8165e9ce7b614b5e3d68e5d963231385a82b65236406718b5ce1ff936",
+    tag: "cua-driver-rs-v0.84.1",
+    url: "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.84.1/cua-driver-rs-0.84.1-linux-arm64-binary.tar.gz",
+    archive_bytes: 29_594_397,
+    archive_sha256: "a78b0641a23af47b96608c13b7b1fe01635a0e5f6a9a1b6a5bb9340519a33769",
+    binary_bytes: 34_385_040,
+    binary_sha256: "e4efa6c995d5d040758e21df2e2e11d6c2cd3cf8fea2c30aa96d3e83503df243",
 };
 
 /// Path resolution options (`CuaDriverPathOptions`).

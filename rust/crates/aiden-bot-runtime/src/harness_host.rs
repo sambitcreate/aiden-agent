@@ -347,6 +347,8 @@ struct OpenEntry {
     idle_timer: Option<JoinHandle<()>>,
     pending_notice: Option<String>,
     needs_teardown: bool,
+    /// Only the startup scan has asked for this session, so the scan may close it again.
+    scan_only: bool,
 }
 
 struct ActiveCompaction {
@@ -703,7 +705,17 @@ impl BotHarnessHost {
         &self,
         bot_id: &str,
         take_notice: bool,
+    ) -> Result<(DurableHarness, DurableConversation, Option<String>), BotHarnessHostError> {
+        self.ensure_open_for(bot_id, take_notice, None, false).await
+    }
+
+    /// [`Self::ensure_open`], or the startup `scan`'s own opening with the check it already made.
+    async fn ensure_open_for(
+        &self,
+        bot_id: &str,
+        take_notice: bool,
         precomputed_preflight: Option<SessionPreflight>,
+        scan: bool,
     ) -> Result<(DurableHarness, DurableConversation, Option<String>), BotHarnessHostError> {
         assert_bot_id(bot_id)?;
         if self.inner.shut_down.load(Ordering::SeqCst) {
@@ -727,6 +739,7 @@ impl BotHarnessHost {
             let mut open = self.inner.open.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(entry) = open.get_mut(bot_id) {
                 if !entry.needs_teardown {
+                    entry.scan_only &= scan;
                     let notice = if take_notice { entry.pending_notice.take() } else { None };
                     let res = (entry.harness.clone(), entry.conversation.clone(), notice);
                     drop(open);
@@ -816,6 +829,7 @@ impl BotHarnessHost {
                     // Kept until a caller that reports it opens the Bot; a state read never drops it.
                     pending_notice: if take_notice { None } else { notice.clone() },
                     needs_teardown: false,
+                    scan_only: scan,
                 },
             );
         }
@@ -864,13 +878,13 @@ impl BotHarnessHost {
 
     /// Lazily open a Bot's durable harness and root conversation.
     pub async fn open(&self, bot_id: &str) -> Result<BotHarnessOpenResult, BotHarnessHostError> {
-        let (harness, conversation, recovered_corrupt_file) = self.ensure_open(bot_id, true, None).await?;
+        let (harness, conversation, recovered_corrupt_file) = self.ensure_open(bot_id, true).await?;
         Ok(BotHarnessOpenResult { harness, conversation, recovered_corrupt_file })
     }
 
     /// The Bot's conversation, opened if needed, leaving a damaged session's notice for [`Self::open`].
     pub async fn peek(&self, bot_id: &str) -> Result<DurableConversation, BotHarnessHostError> {
-        Ok(self.ensure_open(bot_id, false, None).await?.1)
+        Ok(self.ensure_open(bot_id, false).await?.1)
     }
 
     /// Restart the idle close timer for `bot_id`.
@@ -887,7 +901,7 @@ impl BotHarnessHost {
     /// Inspect an open (or openable) Bot without starting its scheduler.
     pub async fn inspect(&self, bot_id: &str) -> Result<HarnessInspection, BotHarnessHostError> {
         let _inspect_guard = self.inner.active_inspections.read().await;
-        let (harness, _, _) = self.ensure_open(bot_id, false, None).await?;
+        let (harness, _, _) = self.ensure_open(bot_id, false).await?;
         Ok(harness.inspect_async().await?)
     }
 
@@ -963,13 +977,13 @@ impl BotHarnessHost {
                 continue;
             }
             let preflight = preflight_by_bot.remove(&bot_id);
-            match self.ensure_open(&bot_id, false, preflight).await {
+            match self.ensure_open_for(&bot_id, false, preflight, true).await {
                 Ok((harness, _, _)) => match harness.inspect() {
                     Ok(insp) => {
                         if let Some(sub_id) = insp.interrupted_submissions.first().or(insp.active_submissions.first()) {
                             result.push(BotInterruption { bot_id, submission_id: sub_id.clone() });
                         } else if insp.queued_submissions.is_empty() {
-                            let _ = self.close(&bot_id).await;
+                            self.close_after_scan(&bot_id).await;
                         }
                     }
                     Err(error) => self.report(&bot_id, &error.to_string()),
@@ -980,6 +994,18 @@ impl BotHarnessHost {
             }
         }
         Ok(result)
+    }
+
+    /// Nothing to recover: do not keep this Bot's database open. A launch shows its window before the
+    /// scan ends, so a session someone else asked for meanwhile (the open chat) stays open: closing it
+    /// ended that chat's feed. The idle timer closes it later.
+    async fn close_after_scan(&self, bot_id: &str) {
+        let lock = self.bot_lock(bot_id);
+        let _guard = lock.lock().await;
+        let ours = self.inner.open.lock().unwrap_or_else(|e| e.into_inner()).get(bot_id).is_some_and(|e| e.scan_only);
+        if ours && let Err(error) = self.close_entry_locked(bot_id).await {
+            self.report(bot_id, &error.to_string());
+        }
     }
 
     /// Close a Bot's harness.
