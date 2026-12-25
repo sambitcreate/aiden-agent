@@ -4,6 +4,7 @@
 
 mod code_check;
 mod rerun;
+mod settings;
 mod worktree;
 
 use aiden_e2e::{AppHarness, Options, ScriptedCall, ToolScenario, ToolScenarioHandle};

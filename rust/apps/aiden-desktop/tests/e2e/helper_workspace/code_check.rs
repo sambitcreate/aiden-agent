@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use aiden_e2e::AppHarness;
 use aiden_json::Value;
+use aiden_settings_core::SettingsSection;
 use aiden_subagents::wire::{SubagentAcceptanceStatus, SubagentRunStateV2};
 
 use super::{call, ended_run, launch, lead_turn, runtime, script, write_file};
@@ -191,12 +192,9 @@ fn the_projects_language_server_does_not_start_without_mains_whole_condition() {
         let mut app = launch(case.permission, case.env);
         let started = plant_server(&app, false);
         if case.switch_off {
-            app.h.update(|s, _| {
-                s.services
-                    .settings
-                    .set(&aiden_json::json!({ "subagentWatchdog": { "lspPrepass": false } }))
-                    .expect("the switch");
-            });
+            super::settings::flip(&mut app, SettingsSection::SubagentWatchdog, super::settings::PREPASS);
+            app.click_button("Back to app");
+            app.pump();
         }
         let child = script(
             &app,
